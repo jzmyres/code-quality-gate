@@ -152,12 +152,16 @@ class ElispTests(FixtureCase):
             self.assertIn(needle, result.stderr)
         return result, check
 
-    def use_workers(self, count: int) -> None:
+    def use_workers(self, count: int, *, edit_reports=None) -> None:
         run = collector.run
 
         def run_with_coverage(argv, **options):
             if argv[-1] == str(Path(collector.__file__).resolve()):
-                return run([*self.python_prefix(), argv[-1]], **options)
+                result = run([*self.python_prefix(), argv[-1]], **options)
+                if edit_reports is not None:
+                    _, _, _, directory, _, _ = json.loads(options["stdin"])
+                    edit_reports(Path(directory))
+                return result
             return run(argv, **options)
 
         self.enterContext(mock.patch.object(collector, "default_workers", return_value=count))
@@ -215,6 +219,57 @@ class ElispTests(FixtureCase):
         self.add_shard_suite(["case-one", "case-two"], selector=selector)
         _result, check = self.assert_outcome("unsupported", "child 1", "position 1", "case-two")
         self.assertNotIn("test_results", check)
+
+    def test_child_result_count_must_match_its_share(self) -> None:
+        def edit_reports(directory):
+            path = directory / "child-1" / "result.json"
+            report = json.loads(path.read_text(encoding="utf-8"))
+            report.update(selected=2, passed=2)
+            path.write_text(json.dumps(report), encoding="utf-8")
+
+        self.use_workers(2, edit_reports=edit_reports)
+        _result, check = self.assert_outcome("unsupported")
+        self.assertIn("child 1: result.json: expected a valid result, got "
+                      "ERT result counts disagree with native totals", check["reason"])
+
+    def test_child_missing_position_is_unsupported(self) -> None:
+        def edit_reports(directory):
+            path = directory / "child-1" / "result.json"
+            report = json.loads(path.read_text(encoding="utf-8"))
+            report["test_results"].clear()
+            path.write_text(json.dumps(report), encoding="utf-8")
+
+        self.use_workers(2, edit_reports=edit_reports)
+        _result, check = self.assert_outcome("unsupported")
+        self.assertIn("child 1: result.json: expected a valid result, got "
+                      "ERT selection position 1 ('sample-two'): missing result", check["reason"])
+
+    def test_child_worker_count_must_match_the_parent(self) -> None:
+        def edit_reports(directory):
+            first_path = directory / "child-0" / "result.json"
+            first = json.loads(first_path.read_text(encoding="utf-8"))
+            second = json.loads((directory / "child-1" / "result.json").read_text(encoding="utf-8"))
+            first.update(selected=2, passed=2, test_results=first["test_results"] + second["test_results"])
+            for definition in first["definitions"]:
+                del definition["visits"]
+            first_path.write_text(json.dumps(first), encoding="utf-8")
+            (directory / "workers.json").write_text("1", encoding="utf-8")
+
+        self.use_workers(2, edit_reports=edit_reports)
+        _result, check = self.assert_outcome("unsupported")
+        self.assertIn("child 0: expected child 0 to report a worker count of 2, got 1", check["reason"])
+
+    def test_child_instrumented_definitions_must_match(self) -> None:
+        def edit_reports(directory):
+            path = directory / "child-1" / "result.json"
+            report = json.loads(path.read_text(encoding="utf-8"))
+            report["definitions"].clear()
+            path.write_text(json.dumps(report), encoding="utf-8")
+
+        self.use_workers(2, edit_reports=edit_reports)
+        _result, check = self.assert_outcome("unsupported")
+        self.assertIn("child 1: result.json: expected a valid result, got "
+                      "instrumented definitions differ", check["reason"])
 
     def test_stop_point_visits_are_summed_across_two_children(self) -> None:
         self.use_workers(2)

@@ -136,14 +136,27 @@ def _uses_shard_runner(root: Path, command: tuple[str, ...]) -> bool:
         return False
 
 
+def _refuse_worker_options(arguments: tuple[str, ...]) -> None:
+    for argument, following in zip(arguments, (*arguments[1:], None), strict=False):
+        option, equals, value = argument.partition("=")
+        if option in ("-j", "--workers"):
+            value = value if equals else following
+        elif argument.startswith("-j"):
+            option, value = "-j", argument[2:]
+        else:
+            continue
+        detail = "without a value" if value is None else repr(value)
+        raise UsageError(f"{option} {detail}: the adapter supplies the worker count")
+
+
 def _test_command(
-    root: Path, argv: tuple[str, ...], prefix: list[str], data_dir: Path,
-) -> tuple[list[str], Path | None]:
-    command = expand_run(argv, prefix)
+    root: Path, argv: tuple[str, ...], data_dir: Path,
+) -> tuple[tuple[str, ...], Path | None]:
     if not _uses_shard_runner(root, argv):
-        return command, None
+        return argv, None
+    _refuse_worker_options(argv[2:])
     report = data_dir / "test-results.json"
-    return [*command, "--result-report", str(report), "--workers", str(default_workers())], report
+    return (*argv, "--result-report", str(report), "--workers", str(default_workers())), report
 
 
 def _read_result_report(path: Path) -> dict:
@@ -588,19 +601,19 @@ def _run_python_tests(context: Any) -> Any:
     start = time.monotonic()
     deadline = start + spec.budget_seconds
     evidence_dir = context.evidence_dir
-    setup = _tests_setup(root, check, spec, start, prefix, evidence_dir)
-    if isinstance(setup, CheckResult):
-        return setup
-    data_dir, python_prefix = setup
-
     try:
-        command, result_report = _test_command(root, spec.run, python_prefix, data_dir)
-    except OSError as error:
-        reason = str(error)
+        argv, result_report = _test_command(root, spec.run, evidence_dir / "data")
+    except (OSError, UsageError) as error:
+        reason = f"checks.{check.id}.run: {error}"
         return _tests_result(
             check, spec, start, prefix, reason, outcome="error", execution="error",
             diagnostics=Diagnostics(error=reason), configuration_error=True,
         )
+    setup = _tests_setup(root, check, spec, start, prefix, evidence_dir)
+    if isinstance(setup, CheckResult):
+        return setup
+    data_dir, python_prefix = setup
+    command = expand_run(argv, python_prefix)
     environment = _test_environment(python_prefix)
     temporary = _temporary_test_directory()
     environment["TMPDIR"] = str(temporary)

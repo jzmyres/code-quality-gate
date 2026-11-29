@@ -444,6 +444,28 @@ class PythonTestsTests(FixtureCase):
         self.assert_failed_ids(check, "test_failures.Sample.test_one", "test_failures.Sample.test_two")
         self.assertEqual(check["measurement"], {"tests": 2})
 
+    def test_shard_runner_refuses_a_policy_worker_count(self) -> None:
+        script = GATE / "quality_gate" / "test_shards.py"
+        self.add_test("test_unused", "    def test_passes(self):\n        pass\n")
+        for arguments, detail in (
+            (["-j", "7"], "-j '7'"),
+            (["-j7"], "-j '7'"),
+            (["-j=7"], "-j '7'"),
+            (["--workers", "7"], "--workers '7'"),
+            (["--workers=7"], "--workers '7'"),
+            (["-j"], "-j without a value"),
+        ):
+            with self.subTest(arguments=arguments):
+                self.write_config(tests_config(run=json.dumps([
+                    "{python}", str(script), "-s", "tests", *arguments,
+                ])))
+                result, document = self.run_tests()
+                self.assertEqual(result.returncode, 2, output(result))
+                self.assertEqual(document["decision"], "error")
+                self.assertIn("checks.tests.run", result.stderr)
+                self.assertIn(detail, result.stderr)
+                self.assertIn("the adapter supplies the worker count", result.stderr)
+
     def test_shard_suite_reports_unittest_import_error_id(self) -> None:
         self.use_shard_runner()
         self.add_file("tests/test_broken.py", "raise ImportError('broken fixture import')\n")
@@ -1213,13 +1235,13 @@ class PythonTestsCheckHelperTests(unittest.TestCase):
         data = self.result_report_path().parent
         with mock.patch.object(python_tests, "default_workers", return_value=4):
             command, report = python_tests._test_command(
-                GATE, ("{python}", "quality_gate/test_shards.py", "-s", "tests"), ["covered"], data,
+                GATE, ("{python}", "quality_gate/test_shards.py", "-s", "tests"), data,
             )
         self.assertEqual(report, data / "test-results.json")
-        self.assertEqual(command, [
-            "covered", "quality_gate/test_shards.py", "-s", "tests", "--result-report", str(report),
+        self.assertEqual(command, (
+            "{python}", "quality_gate/test_shards.py", "-s", "tests", "--result-report", str(report),
             "--workers", "4",
-        ])
+        ))
 
     def test_missing_or_unreadable_coverage_configuration_is_reported(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -1354,12 +1376,14 @@ class PythonTestsCheckHelperTests(unittest.TestCase):
             ),
         )
         report_path = self.result_report_path()
-        context = mock.Mock(root=GATE, check=self.check, prefix="check: tests")
+        context = mock.Mock(
+            root=GATE, check=self.check, prefix="check: tests", evidence_dir=report_path.parent,
+        )
         for run_result, outcome, execution, reason in cases:
             with self.subTest(execution=run_result.execution):
                 with (
                     mock.patch.object(python_tests, "_tests_setup", return_value=(report_path.parent, [])),
-                    mock.patch.object(python_tests, "_test_command", return_value=([], report_path)),
+                    mock.patch.object(python_tests, "_test_command", return_value=((), report_path)),
                     mock.patch.object(python_tests, "run", return_value=run_result),
                     mock.patch.object(python_tests, "_read_result_report") as read_report,
                     contextlib.redirect_stderr(io.StringIO()),

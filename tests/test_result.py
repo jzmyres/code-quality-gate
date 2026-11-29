@@ -566,7 +566,7 @@ allowed_dependencies = []
         return record
 
     def test_empty_targeted_diff_keeps_runtime_and_records_real_execution(self):
-        argv = ["{python}", str(GATE / "quality_gate" / "test_shards.py"), "-s", "tests", "-j", "1"]
+        argv = ["{python}", str(GATE / "quality_gate" / "test_shards.py"), "-s", "tests"]
         self.write_config(_policy_with(("smoke", "suite", "lint"), [rf"""
 [checks.suite]
 adapter = "python_tests"

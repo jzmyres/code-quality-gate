@@ -677,8 +677,9 @@ authorized coverage upgrade.
 
 When `run` starts with `{python}` immediately followed by this gate installation's
 `test_shards.py` script, the adapter appends `--result-report` with a path in the check's fresh
-data directory and `--workers` with the host worker limit. The check validates the report even
-when the command exits zero.
+data directory and `--workers` with the host worker limit. A policy `run` for the shard runner
+that includes `-j` or `--workers` is a usage error because the adapter supplies the worker count.
+The check validates the report even when the command exits zero.
 Failing occurrences and fixture errors produce findings, with subtest failures
 attributed to their parent case. A missing or invalid report fails the check and
 the reason names the report and any identifiable occurrence. The configured

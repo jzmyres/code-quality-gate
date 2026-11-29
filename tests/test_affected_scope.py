@@ -19,8 +19,11 @@ from quality_gate import (
 )
 
 
-SHARD_RUNNER = GATE / "quality_gate" / "test_shards.py"
-SHARD_COMMAND = json.dumps(["{python}", str(SHARD_RUNNER), "-s", "tests", "-j", "1"])
+def shard_command(gate):
+    return json.dumps(["{python}", str(gate / "quality_gate" / "test_shards.py"), "-s", "tests"])
+
+
+SHARD_COMMAND = shard_command(GATE)
 
 CONFIG = r"""
 schema = 2
@@ -256,6 +259,9 @@ class GateDeltaTests(FixtureCase):
     def tool_env(self):
         return {"QG_TOOLS_DIR": str(self.tools_dir), "QG_AGENT": "0"}
 
+    def config_for_gate(self):
+        return CONFIG.replace(SHARD_COMMAND, shard_command(self.gate))
+
     def run_gate(self, *args):
         if self.gate == GATE:
             return self.run_json(*args, env=self.tool_env())
@@ -475,7 +481,7 @@ class GateDeltaTests(FixtureCase):
 
     def case_tool(self, name):
         self.fixture_gate()
-        self.write_config(CONFIG.replace(
+        self.write_config(self.config_for_gate().replace(
             '["python3", "-c", "import sys; print(sys.argv[1:])", "{files}"]',
             '["{tool:ruff}", "--version"]',
         ))
@@ -590,7 +596,7 @@ class GateDeltaTests(FixtureCase):
         self.assertFalse(problems, "\n".join(problems))
 
     def source_policy(self):
-        self.write_config(CONFIG.replace('scope = "changed"\nbase = "HEAD"', 'scope = "all"'))
+        self.write_config(self.config_for_gate().replace('scope = "changed"\nbase = "HEAD"', 'scope = "all"'))
 
     def assert_widened(self, fragment, *args):
         with mock.patch.object(source_chars, "_scan_file", wraps=source_chars._scan_file) as scan:
