@@ -729,6 +729,48 @@ class GateDeltaTests(FixtureCase):
         self.assertEqual(record["end"], {"revision": head, "dirty": True})
         self.assertIsNone(record["attribution_revision"])
 
+    def test_prune_reports_whether_baseline_bytes_changed_before_a_write_failure(self):
+        path = self.prune_fixture()
+        before = path.read_bytes()
+        config = self.repo / "quality-gate.toml"
+        second_check = CHARACTERS.replace("[checks.chars]", "[checks.chars-second]")
+        second_check = second_check.replace("character-baseline.toml", "second-baseline.toml")
+        self.write_config(config.read_text(encoding="utf-8").replace(
+            '"lint", "tests", "chars"', '"lint", "tests", "chars", "chars-second"',
+        ) + second_check)
+        second = self.add_file("second-baseline.toml", baseline_text(
+            [], check="chars-second", metric_version="source-chars/1",
+        ))
+        self.commit_all()
+        second_before = second.read_bytes()
+        ledger = self.base / "failed-write.jsonl"
+        write_baseline = checks.write_baseline
+        error = "fixture baseline write failure"
+
+        for failed_check, with_ledger in (("chars-second", False), ("chars-second", True), ("chars", False)):
+            with self.subTest(failed_check=failed_check, with_ledger=with_ledger):
+                path.write_bytes(before)
+
+                def fail_write(destination, entries, failed_check=failed_check, **kwargs):
+                    if kwargs["check_id"] == failed_check:
+                        raise checks.GateError(error)
+                    return write_baseline(destination, entries, **kwargs)
+
+                args = ("--ledger", str(ledger)) if with_ledger else ()
+                with mock.patch.object(checks, "write_baseline", side_effect=fail_write):
+                    result, report = self.run_gate("--prune", "chars", "--prune", "chars-second", *args)
+
+                changed = failed_check == "chars-second"
+                self.assertEqual(path.read_bytes() != before, changed, output(result))
+                self.assertEqual(second.read_bytes(), second_before)
+                if with_ledger:
+                    record = json.loads(ledger.read_text(encoding="utf-8"))
+                    self.assertFalse(record["start"]["dirty"])
+                    self.assertTrue(record["end"]["dirty"])
+                self.assertIs(report["prune"]["performed"], changed)
+                self.assertEqual(report["prune"]["reason"], f"{failed_check}: {error}" if changed else error)
+                self.assertEqual(result.returncode, 2 if changed else 1, output(result))
+
     def test_prune_reports_performed_when_ledger_publication_fails(self):
         path = self.prune_fixture()
         before = path.read_bytes()

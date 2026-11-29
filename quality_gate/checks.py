@@ -1269,12 +1269,11 @@ def _write_pruned(
     check: CheckDef,
     destination: Path,
     entries: list[BaselineEntry],
-    writes: list[bool] | None,
+    writes: list[bool],
 ) -> tuple[bool, str | None]:
     before = None
-    if writes is not None:
-        with contextlib.suppress(GateError):
-            before = read_regular(destination.parent, destination.name)
+    with contextlib.suppress(GateError):
+        before = read_regular(destination.parent, destination.name)
     try:
         written = write_baseline(
             destination,
@@ -1285,8 +1284,7 @@ def _write_pruned(
     except GateError as error:
         print(f"check: {check.id}: {error}", file=sys.stderr)
         return False, str(error)
-    if writes is not None:
-        writes.append(before != written)
+    writes.append(before != written)
     if entries:
         print(f"check: {check.id}: baseline updated at {destination}")
     else:
@@ -1322,7 +1320,7 @@ def _perform_prune(
     config: Config,
     requested: list[str],
     results: list[CheckResult],
-    writes: list[bool] | None,
+    writes: list[bool],
 ) -> dict[str, Any]:
     failure = _first_measurement_failure(results)
     if failure is not None:
@@ -1336,12 +1334,17 @@ def _perform_prune(
 
 def _write_prune_set(
     requested: list[str], plan: list[tuple[CheckDef, Path, list[BaselineEntry]]],
-    writes: list[bool] | None,
+    writes: list[bool],
 ) -> dict[str, Any]:
     for check, destination, entries in plan:
         performed, reason = _write_pruned(check, destination, entries, writes)
         if not performed:
-            return {"requested": requested, "performed": False, "reason": reason}
+            changed = any(writes)
+            return {
+                "requested": requested,
+                "performed": changed,
+                "reason": f"{check.id}: {reason}" if changed else reason,
+            }
     return {"requested": requested, "performed": True, "reason": None}
 
 
@@ -1946,10 +1949,13 @@ def _finish_prune(
     if ledger is not None:
         gate_result.prepare_ledger(ledger.destination, ledger.supplied)
     with _check_output(json_output):
-        document["prune"] = _perform_prune(config, requested, results, writes if ledger else None)
+        prune = _perform_prune(config, requested, results, writes)
+    document["prune"] = prune
     assert stage_day is not None
     document.update(_stage_summary(config, results, stage_day))
-    return _decision_exit_code(document["decision"], requested, document["prune"])
+    if prune["performed"] and prune["reason"] is not None:
+        return 2
+    return _decision_exit_code(document["decision"], requested, prune)
 
 
 def _finish_ledger(
