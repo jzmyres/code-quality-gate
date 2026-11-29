@@ -12,13 +12,12 @@ import keyword
 import re
 import sys
 import time
-from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import TYPE_CHECKING, Any, Callable, Literal
+from typing import TYPE_CHECKING, Any, Callable
 
 from . import (
     clones, command, comments, dead_code, elisp_batch, elisp_crap, elisp_lint, elisp_tests, env_surface,
@@ -28,7 +27,7 @@ from . import (
 )
 from .files import (
     SOURCE_LANGUAGE_BY_SUFFIX, DiffBaseOverride, InventoryClasses, _parent_fd, enumerate_entries,
-    git_argv, source_languages,
+    run_git, source_languages,
 )
 from .json_input import load_json
 from .module_graph import DependencyEvidence
@@ -56,7 +55,6 @@ from .policy import (
 from .runner import Diagnostics, RunResult, RunTimeout, execution_outcome, mark_step, remaining_budget, run
 from .tools import tool_binary
 
-is_files_argument = command.is_files_argument
 
 if TYPE_CHECKING:
     from .checks import CheckSelection
@@ -118,7 +116,6 @@ class AdapterDescriptor:
     entry_direction: Callable[[str, str], str] | None = None
     parse_candidate_inputs: bool = False
     no_tests_hint: str = ""
-    file_selection: Literal["expanded", "affected"] | None = None
     runs_suite: bool = field(kw_only=True)
 
     def allowed_keys(self) -> tuple[str, ...]:
@@ -246,6 +243,8 @@ def _graph_candidates(context: AdapterContext, spec: module_graph.GraphSpec) -> 
     return sorted(path for path in context.inventory_files if context.classes.get(path) in spec.classes)
 
 
+bounded_graph_report = module_graph.bounded_report
+
 GraphInputs = tuple[list[str], list[str], list[str]]
 _GRAPH_LANGUAGES = tuple(SOURCE_LANGUAGE_BY_SUFFIX[suffix] for suffix in (".py", ".el", ".sh"))
 
@@ -268,6 +267,11 @@ def _graph_modules(languages: dict[str, str | None]) -> GraphInputs:
     return partitions[python], partitions[lisp], partitions[bash]
 
 
+def _elisp_feature_key(record: dict) -> bool:
+    key = record.get("feature-key")
+    return isinstance(key, list) and all(type(code) is int and 0 <= code < 2**22 for code in key)
+
+
 def _valid_elisp_payload(record: dict, modules: set[str], *, single: bool) -> bool:
     match record:
         case {"kind": "require" | "path-load", "target": str() as target}:
@@ -275,10 +279,20 @@ def _valid_elisp_payload(record: dict, modules: set[str], *, single: bool) -> bo
         case {"kind": "outside", "form": "require" | "provide" | "load" | "load-file",
               "operand": str(), "reason": str(), "message": str()}:
             return True
-        case {"kind": "provider", "feature": str()}:
-            return True
         case {"kind": "reader-error", "message": str(), "stage": "preparation" | "reader"}:
             return single
+    return _valid_elisp_lookup(record)
+
+
+def _valid_elisp_lookup(record: dict) -> bool:
+    match record:
+        case {"kind": "provider", "feature": str()} | {"kind": "binding"}:
+            return _elisp_feature_key(record)
+        case {"kind": "feature-lookup", "operand": str(), "description": str()}:
+            return _elisp_feature_key(record)
+        case {"kind": "filename-lookup", "form": "require" | "load" | "load-file", "name": str(),
+              "operand": str(), "description": str(), "exact": bool(), "append": bool()}:
+            return True
     return False
 
 
@@ -313,7 +327,7 @@ def _read_graph_elisp(
         with TemporaryDirectory(prefix="qg-module-graph-", dir=context.evidence_dir) as directory:
             manifest = Path(directory) / "files.json"
             report = Path(directory) / "result.json"
-            inputs = {"sources": files, "modules": modules}
+            inputs = {"sources": files}
             manifest.write_text(json.dumps(inputs, ensure_ascii=False), encoding="utf-8")
             mark_step("Emacs module graph")
             command = elisp_batch.batch_command("emacs", None, elisp_batch.MODULE_GRAPH_READER)
@@ -322,7 +336,8 @@ def _read_graph_elisp(
             if not execution_outcome(child.execution).completed or child.returncode != 0:
                 status = f"Emacs execution {child.execution}, exit code {child.returncode}"
                 raise ValueError(child.error or child.stderr_text.strip() or status)
-            return _graph_elisp_report(report, files, set(modules))
+            extracted = _graph_elisp_report(report, files, set(modules))
+            return module_graph.bind_elisp(extracted, set(modules))
     except (OSError, ValueError, RecursionError) as error:
         raise ValueError(f"cannot read Emacs Lisp module graph for {', '.join(files)}: {error}") from error
 
@@ -398,25 +413,6 @@ def module_contract_findings(
     if config.shared_base is not None:
         findings.extend(module_graph.multi_module_findings(owners, graph.edges, tracked_code_paths))
     return findings
-
-
-def affected_graph(
-    root: Path, config: Any, files: list[str], classes: dict[str, str],
-    evidence_dir: Path, changed: set[str], graph_cache: GraphCache | None = None,
-) -> tuple[set[str], dict[str, str], dict[str, str]]:
-    context = AdapterContext(
-        root, config, None, files, classes, "affected scope", {}, evidence_dir,
-        inventory_files=files, graph_cache=graph_cache,
-    )
-    partial = DependencyEvidence()
-    try:
-        graph = _extract_graph(context, _graph_modules(_graph_languages(context, sorted(files))), partial)
-    finally:
-        _print_graph_diagnostics(context, partial.reader_refusals)
-    if partial.reader_refusals:
-        raise ValueError("Emacs Lisp reader refused source")
-    expanded, affected = module_graph.affected_paths(graph.modules, graph.edges, changed)
-    return set(graph.modules), expanded, affected
 
 
 def _print_graph_diagnostics(context: AdapterContext, rows: list[dict]) -> None:
@@ -1113,9 +1109,13 @@ def _secrets_git_command(
     remaining = remaining_budget(budget)
     if remaining <= 0:
         return None
-    return run(
-        git_argv(root, "-c", "advice.graftFileDeprecated=false", *args),
-        env=env, budget_seconds=remaining, capture_limit=capture_limit,
+    probe = args[:2] in (
+        ("config", "--get-regexp"), ("rev-parse", "--verify"), ("merge-base", "--is-ancestor"),
+    )
+    return run_git(
+        root, ["-c", "advice.graftFileDeprecated=false", *args], "Git payload inspection",
+        expected=(0, 1) if probe else (0,), env=env, budget_seconds=remaining,
+        capture_limit=capture_limit, execute=run,
     )
 
 
@@ -1166,235 +1166,6 @@ def _run_secrets(context: AdapterContext) -> Any:
         )
 
 
-def _affected_test_child(
-    context: AdapterContext, plan: Path, command: list[str], environment: dict, start: float,
-) -> tuple[Any, str | None]:
-    from .checks import _finish_temporary, _temporary_reason, _temporary_test_directory
-
-    temporary = _temporary_test_directory()
-    environment["TMPDIR"] = str(temporary)
-    mark_step("affected unittest discovery and execution")
-    try:
-        result = run(
-            [*command, str(Path(__file__).with_name("test_shards.py")), "--affected", str(plan)],
-            cwd=context.root, env=environment,
-            budget_seconds=max(0.0, start + context.check.spec.budget_seconds - time.monotonic()),
-        )
-    finally:
-        temporary_paths = _finish_temporary(temporary)
-    return result, _temporary_reason(temporary_paths)
-
-
-def _affected_failure_reason(report: dict, returncode: int) -> str | None:
-    from .checks import _combined_reason
-
-    if returncode:
-        return _combined_reason(f"command exited {returncode}", report["error"])
-    if report["findings"]:
-        subjects = ", ".join(finding.subject for finding in report["findings"])
-        reason = f"command exited 0 with failing unittest evidence: {subjects}"
-        return _combined_reason(report["error"], reason)
-    return report["error"]
-
-
-def _affected_test_verdict(report: dict, returncode: int) -> tuple[str, str | None]:
-    reason = _affected_failure_reason(report, returncode)
-    if reason is not None:
-        return "fail", reason
-    if report["omitted"]:
-        return "not_run", report["selection"]["reason"]
-    if not report["executed"]:
-        return "fail", "no test executed"
-    return "pass", None
-
-
-def _occurrence_labels(ids: list[str], failed: list[int]) -> dict[int, str]:
-    failed_positions = set(failed)
-    names = {pos: name for pos, name in enumerate(ids) if pos not in failed_positions}
-    counts = Counter(names.values())
-    reserved = set(counts)
-    return {
-        pos: _duplicate_label(name, ordinal, reserved) if counts[name] > 1 else name
-        for ordinal, (pos, name) in enumerate(names.items(), 1)
-    }
-
-
-def _duplicate_label(name: str, ordinal: int, reserved: set[str]) -> str:
-    label = f"{name} (discovery occurrence {ordinal})"
-    while label in reserved:
-        label += " (duplicate)"
-    reserved.add(label)
-    return label
-
-
-def _affected_selection_report(labels: dict[int, str], full: str | None) -> dict:
-    if full is None:
-        return {
-            "selected": {},
-            "left_out": dict.fromkeys(labels.values(), "no changed file affects this test"),
-            "reason": "no affected tests discovered",
-        }
-    return {"selected": dict.fromkeys(labels.values(), full), "left_out": {}, "reason": full}
-
-
-def _affected_invocations(labels: dict[int, str], events: dict[str, list]) -> dict:
-    outcomes = {record[0]: record[2] for record in events["terminal"]}
-    started = set(events["started"])
-    executed, skipped, outstanding = [], [], {}
-    for position, label in labels.items():
-        outcome = outcomes.get(position)
-        if outcome in (None, "blocked"):
-            outstanding[label] = _outstanding_reason(outcome, position in started)
-        elif python_tests.FIXTURE_OUTCOMES.get(outcome, outcome) == "skipped":
-            skipped.append(label)
-        else:
-            executed.append(label)
-    return {"executed": executed, "skipped": skipped, "not_executed": outstanding}
-
-
-def _outstanding_reason(outcome: str | None, started: bool) -> str:
-    if outcome == "blocked":
-        return "fixture setup failed"
-    if started:
-        return "invocation interrupted"
-    return "the run did not invoke this selected test"
-
-
-def _affected_report_error(path: Path, finished: bool, errors: list, events: list) -> str | None:
-    from .checks import _combined_reason
-
-    error = (errors[0].splitlines() or ["discovery failed"])[0] if errors else next(iter(events), None)
-    if finished:
-        return error
-    return _combined_reason(error, f"{path}: unittest did not finish validating the discovery occurrences")
-
-
-def _has_inflight_occurrence(events: dict) -> bool:
-    measured = sum(record[4] is not None for record in events["terminal"])
-    return len(events["started"]) > measured
-
-
-def _affected_result_rows(events: dict, interrupted: bool, valid: bool) -> dict:
-    if valid and _has_result_evidence(events, interrupted):
-        return {"test_results": python_tests._result_rows(events["terminal"])}
-    return {}
-
-
-def _has_result_evidence(events: dict, interrupted: bool) -> bool:
-    if events["finished"]:
-        return True
-    return bool(events["terminal"]) and (interrupted or _has_inflight_occurrence(events))
-
-
-def _read_affected_report(path: Path, *, interrupted: bool = False) -> dict:
-    header, events, valid = python_tests._read_result_journal(path, interrupted=interrupted)
-    labels = _occurrence_labels(header["ids"], header["discovery_failed"])
-    full, errors = header["full"], header["discovery_errors"]
-    return {
-        "selection": _affected_selection_report(labels, full),
-        "discovery_errors": errors,
-        "omitted": full is None,
-        "error": _affected_report_error(path, bool(events["finished"]), errors, events["error"]),
-        "findings": python_tests._unittest_findings(events["terminal"], events["fixture"], labels),
-        **_affected_result_rows(events, interrupted, valid),
-        **_affected_invocations(labels if full is not None else {}, events),
-    }
-
-
-def _affected_test_report(context: AdapterContext, path: Path, child: Any, start: float) -> Any:
-    from .checks import _combined_reason, _tests_result
-
-    check, spec, prefix = context.check, context.check.spec, context.prefix
-    diagnostics = child.diagnostics()
-    failure = python_tests._tests_execution_failure(
-        check, spec, child, diagnostics, child.combined_text, prefix, start,
-    )
-    interrupted = failure is not None or bool(child.returncode)
-    try:
-        report = _read_affected_report(path, interrupted=interrupted)
-    except ValueError as error:
-        if failure is not None:
-            return failure
-        exit_reason = f"command exited {child.returncode}" if child.returncode else None
-        return _tests_result(
-            check, spec, start, prefix, _combined_reason(exit_reason, str(error)),
-            diagnostics=diagnostics, report=False,
-        )
-    return _affected_test_check(check, start, child, report, failure)
-
-
-def _affected_test_check(check: Any, start: float, child: Any, report: dict, failure: Any) -> Any:
-    from .checks import _check_result
-
-    outcome, reason = (failure.outcome, failure.reason) if failure else _affected_test_verdict(
-        report, child.returncode,
-    )
-    executed, skipped = len(report["executed"]), len(report["skipped"])
-    report.pop("omitted")
-    report.pop("error")
-    findings = report.pop("findings")
-    fields = {
-        "reason": reason, "diagnostics": child.diagnostics(), "budget_seconds": check.spec.budget_seconds,
-        "report_fields": report, "findings": findings,
-    }
-    if outcome == "not_run":
-        return _check_result(check, start, outcome, execution="not_run", satisfied=True, **fields)
-    return _check_result(check, start, outcome, execution=child.execution, measurement={"tests": executed},
-                         tests_ran=executed + skipped, tests_skipped=skipped, **fields)
-
-
-def _affected_test_plan(context: AdapterContext, argv: tuple[str, ...]) -> Path:
-    selection = context.selection
-    assert selection is not None
-    plan = context.evidence_dir / "discovery.json"
-    plan.write_text(json.dumps({
-        "argv": argv, "full": selection.full_suite,
-    }), encoding="utf-8")
-    return plan
-
-
-def _affected_unittest(context: AdapterContext, argv: tuple[str, ...]) -> Any:
-    from .checks import CheckResult
-
-    start = time.monotonic()
-    check, prefix = context.check, context.prefix
-    plan = _affected_test_plan(context, argv)
-    setup = python_tests._tests_setup(context.root, check, check.spec, start, prefix, context.evidence_dir)
-    if isinstance(setup, CheckResult):
-        return setup
-    data_dir, command = setup
-    child, temporary_reason = _affected_test_child(
-        context, plan, command, python_tests._test_environment(command), start,
-    )
-    result = _affected_test_report(context, plan.with_suffix(".result.jsonl"), child, start)
-    return _finish_affected_unittest(context, result, data_dir, start, temporary_reason, child)
-
-
-def _finish_affected_unittest(context: AdapterContext, result: Any, data_dir: Path, start: float,
-                              temporary_reason: str | None, child: Any) -> Any:
-    from .checks import _finish_test_result
-
-    check, prefix = context.check, context.prefix
-    if result.outcome == "pass" and temporary_reason is None:
-        evidence = python_tests._tests_evidence(
-            check, check.spec, start, prefix, context.evidence_dir, context.root, data_dir,
-            result.tests_ran, result.tests_skipped, result.measurement["tests"], result.diagnostics,
-        )
-        evidence.report_fields = result.report_fields
-        return _finish_test_result(evidence, None, prefix)
-    return _finish_test_result(result, temporary_reason, prefix, child.combined_text)
-
-
-def _run_python_tests(context: AdapterContext) -> Any:
-    if context.selection is None:
-        return python_tests._run_python_tests(context)
-    argv = context.check.spec.run
-    if python_tests._uses_shard_runner(context.root, argv):
-        return _affected_unittest(context, argv[2:])
-    context.selection.reason = "full run: custom Python test command is opaque"
-    return python_tests._run_python_tests(context)
-
-
 def _spec_budget(spec: Any) -> int:
     return spec.budget_seconds
 
@@ -1407,9 +1178,6 @@ def register_adapter(descriptor: AdapterDescriptor) -> AdapterDescriptor:
     label = f"adapter {name!r}"
     if name in ADAPTERS:
         raise ValueError(f"{label}: duplicate name")
-    mode = descriptor.file_selection
-    if mode is not None and (not isinstance(mode, str) or mode not in ("expanded", "affected")):
-        raise ValueError(f"{label}: file_selection must be 'expanded', 'affected', or None")
     _validate_adapter_keys(descriptor.keys, label)
     if not callable(descriptor.budget):
         raise ValueError(f"{label}: budget must be callable")
@@ -1475,14 +1243,13 @@ register_adapter(AdapterDescriptor(
     location_coverage="complete",
     subject_noun="character",
     failure_wording="occurrences",
-    file_selection="expanded",
     runs_suite=False,
 ))
 register_adapter(AdapterDescriptor(
     "python_tests",
     ("run", "tests_pattern", "skipped_pattern", "budget_seconds"),
     python_tests._python_tests_spec,
-    _run_python_tests,
+    python_tests._run_python_tests,
     budget=_spec_budget,
     runs_suite=True,
 ))
@@ -1502,7 +1269,6 @@ register_adapter(AdapterDescriptor(
     partial(elisp_lint.run_lint, mode="compile"),
     budget=_spec_budget,
     parse_candidate_inputs=True,
-    file_selection="affected",
     runs_suite=False,
 ))
 register_adapter(AdapterDescriptor(
@@ -1512,7 +1278,6 @@ register_adapter(AdapterDescriptor(
     partial(elisp_lint.run_lint, mode="checkdoc"),
     budget=_spec_budget,
     parse_candidate_inputs=True,
-    file_selection="affected",
     runs_suite=False,
 ))
 register_adapter(AdapterDescriptor(
@@ -1523,7 +1288,6 @@ register_adapter(AdapterDescriptor(
     location_coverage="complete",
     display=lambda value: f"{value:.1f}",
     requires_adapter="python_tests",
-    file_selection="expanded",
     runs_suite=True,
 ))
 register_adapter(AdapterDescriptor(
@@ -1571,7 +1335,6 @@ register_adapter(AdapterDescriptor(
     location_coverage="complete",
     display=lambda value: f"{value:.1f}",
     requires_adapter="elisp_tests",
-    file_selection="expanded",
     runs_suite=True,
 ))
 register_adapter(AdapterDescriptor(
@@ -1615,7 +1378,6 @@ register_adapter(AdapterDescriptor(
     ("baseline",),
     _comments_spec,
     _run_comments,
-    file_selection="expanded",
     runs_suite=False,
 ))
 register_adapter(AdapterDescriptor(

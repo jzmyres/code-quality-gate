@@ -6,6 +6,7 @@ and exit-status selection.
 from __future__ import annotations
 
 import contextlib
+import datetime
 import json
 import os
 import shutil
@@ -17,9 +18,8 @@ import uuid
 from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
 from datetime import date
-from fnmatch import fnmatchcase
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any
 
 from . import gate_result, stages
 from .adapters import (
@@ -28,9 +28,8 @@ from .adapters import (
     DependencyEvidence,
     GraphCache,
     adapter_for,
-    affected_graph,
+    bounded_graph_report,
     extract_contract_graph,
-    is_files_argument,
     module_contract_findings,
     module_ownership,
 )
@@ -38,13 +37,18 @@ from .files import (
     BUILTIN_RESULT_KINDS,
     DiffBase,
     DiffBaseOverride,
+    GitInspectionError,
     InventoryClasses,
     _git,
     _split_nul,
-    affected_diff,
+    _untracked_files,
+    CheckScope,
     changed_paths,
     hygiene_result,
+    read_regular,
+    requested_scope,
     resolve_diff_base,
+    resolve_scope,
     source_languages,
     validate_inventory,
 )
@@ -61,6 +65,7 @@ from .ratchet import (
     BaselineEntry,
     Domain,
     RatchetResult,
+    RUN_DATE,
     evaluate,
     load_baseline,
     pruned_entries,
@@ -71,6 +76,7 @@ from .runner import (
     Diagnostics,
     RunTimeout,
     check_deadline,
+    execution_outcome,
     mark_step,
     remaining_budget,
 )
@@ -535,7 +541,7 @@ def _adapter_runner(
 ) -> CheckResult:
     effective = _staged_check(check) if stages.staged(config, check.id) else check
     context = AdapterContext(
-        root, config, effective, files if selection is None else selection.files,
+        root, config, effective, files,
         classes, prefix, prior, evidence_dir, base_override, selection, inventory_files=files,
         graph_cache=graph_cache,
     )
@@ -708,11 +714,10 @@ def _run_inventory(
 
 
 def _prune_option_error(
-    root: Path, config: Config, requested: list[str], message: str
+    config: Config, requested: list[str], message: str
 ) -> tuple[int, dict[str, Any]]:
     print(message, file=sys.stderr)
     return 2, gate_result.error_document(
-        root,
         config.path,
         message,
         loaded_digest=config.policy_sha256,
@@ -901,188 +906,8 @@ class CheckSelection:
     selected: dict[str, str]
     left_out: dict[str, str]
     reason: str
-    skip: bool = False
-    full_suite: str | None = None
-    files: list[str] = field(default_factory=list)
-    adapter_report: bool = False
-
     def report(self) -> dict[str, Any]:
         return {"selected": self.selected.copy(), "left_out": self.left_out.copy(), "reason": self.reason}
-
-
-OUTSIDE_SCOPE = "no changed file affects this input"
-RUNTIME_SUITE_REASON = "full run: suite runtime inputs are undeclared"
-
-
-def _command_suite(check: CheckDef) -> bool:
-    return check.adapter == "command" and "tests" in check.evidence
-
-
-def _file_selection_mode(check: CheckDef) -> Literal["expanded", "affected"] | None:
-    if check.adapter == "command" and not _command_suite(check):
-        if any(map(is_files_argument, check.spec.run)):
-            return "affected"
-    return _check_descriptor(check).file_selection
-
-
-def _global_input(config: Config, classes: dict[str, str], changed: frozenset[str]) -> str | None:
-    for path in sorted(changed):
-        if path in {"quality-gate.toml", "tools.lock.toml"}:
-            return f"full run: configuration input {path} changed"
-        if path not in classes and sum(fnmatchcase(path, rule.pattern) for rule in config.rules) != 1:
-            return f"full run: cannot attribute changed file {path}"
-    return None
-
-
-def _selection_inputs(
-    root: Path, config: Config, files: list[str], classes: dict[str, str],
-    evidence_dir: Path, changed: frozenset[str], graph_cache: GraphCache,
-) -> tuple[dict[str, str], dict[str, str], str | None]:
-    full = _global_input(config, classes, changed)
-    if full or not changed:
-        return {}, {}, full
-    try:
-        with check_deadline("affected scope", time.monotonic(), RATCHET_BUDGET_SECONDS):
-            nodes, expanded, affected = affected_graph(
-                root, config, files, classes, evidence_dir, set(changed), graph_cache,
-            )
-    except (GateError, ValueError, RecursionError) as error:
-        return {}, {}, f"full run: module graph unavailable ({error})"
-    unplaced = sorted(changed - nodes)
-    return expanded, affected, f"full run: unplaced file {unplaced[0]}" if unplaced else None
-
-
-def _forced_inputs(config: Config, selected: list[CheckDef]) -> dict[str, str]:
-    return {
-        identifier: f"full run: required by {check.id}"
-        for check in selected if check.adapter == "verification"
-        for identifier in _needed_order(config, [check])
-        if identifier != check.id
-    }
-
-
-def _file_scope(
-    check: CheckDef, files: list[str], expanded: dict[str, str],
-    affected: dict[str, str], full: str | None,
-) -> CheckSelection:
-    mode = _file_selection_mode(check)
-    if mode is None:
-        reason = full or "full run"
-        return CheckSelection(
-            dict.fromkeys(files, reason), {}, reason, files=files,
-            adapter_report=check.adapter in {"python_shape", "module_tree"},
-        )
-    if full is not None:
-        reason = full if files else f"{full} (no files in the input class)"
-        return CheckSelection(dict.fromkeys(files, full), {}, reason, skip=not files, files=files)
-    reasons = expanded if mode == "expanded" else affected
-    return _affected_file_scope(files, reasons)
-
-
-def _affected_file_scope(files: list[str], reasons: dict[str, str]) -> CheckSelection:
-    paths = set(files)
-    selected = {path: reasons[path] for path in sorted(paths & reasons.keys())}
-    left_out = dict.fromkeys(sorted(paths - reasons.keys()), OUTSIDE_SCOPE)
-    reason = "affected files" if selected else OUTSIDE_SCOPE
-    return CheckSelection(selected, left_out, reason, skip=not selected, files=list(selected))
-
-
-def _elisp_suite_scope(path: str, reason: str | None, files: list[str]) -> CheckSelection:
-    if reason is None:
-        return CheckSelection({}, {path: OUTSIDE_SCOPE}, OUTSIDE_SCOPE, skip=True)
-    return CheckSelection({path: reason}, {}, reason, files=files)
-
-
-def _check_selection(
-    check: CheckDef, inputs: list[str], expanded: dict[str, str], affected: dict[str, str],
-    full: str | None, runtime_reason: str | None,
-) -> CheckSelection:
-    suite_reason = full or runtime_reason
-    if check.adapter == "elisp_tests":
-        return _elisp_suite_scope(Path(check.spec.suite).as_posix(), suite_reason, inputs)
-    if check.adapter == "python_tests":
-        return CheckSelection(
-            {}, {}, suite_reason or "full run", full_suite=suite_reason, files=inputs, adapter_report=True,
-        )
-    if _command_suite(check):
-        reason = "full run: command adapter suite is opaque"
-        return CheckSelection({}, {}, reason, files=inputs)
-    return _file_scope(check, inputs, expanded, affected, full)
-
-
-def _affected_selection(
-    root: Path, config: Config, files: list[str], classes: dict[str, str],
-    evidence_dir: Path, changed: frozenset[str], checks: list[CheckDef],
-    graph_cache: GraphCache,
-) -> dict[str, CheckSelection]:
-    expanded, affected, full = _selection_inputs(
-        root, config, files, classes, evidence_dir, changed, graph_cache,
-    )
-    forced = _forced_inputs(config, checks)
-    runtime_reason = RUNTIME_SUITE_REASON if changed else None
-    selections = {}
-    for check in checks:
-        inputs = _select_files(config, check, files, classes)[0]
-        selections[check.id] = _check_selection(
-            check, inputs, expanded, affected, full or forced.get(check.id), runtime_reason,
-        )
-    return selections
-
-
-def _record_check_selection(
-    result: CheckResult, selection: CheckSelection | None, planned_report: dict[str, Any] | None,
-) -> None:
-    if planned_report is not None:
-        result.report_fields["selection"] = planned_report
-    elif selection is not None:
-        result.report_fields.setdefault("selection", selection.report())
-
-
-def _run_selected_check(
-    root: Path, config: Config, check: CheckDef, files: list[str],
-    classes: dict[str, str], evidence_dir: Path, prior: dict[str, CheckResult],
-    base_override: DiffBaseOverride, selection: CheckSelection | None, graph_cache: GraphCache,
-) -> CheckResult:
-    prefix = f"check: {check.id}"
-    planned_report = selection.report() if selection is not None and not selection.adapter_report else None
-    if selection is not None and selection.skip:
-        result = _check_result(
-            check, None, "not_run", execution="not_run",
-            reason=selection.reason, satisfied=True,
-        )
-        print(f"{prefix}: not run ({selection.reason})")
-    else:
-        print(f"{prefix} ({check.adapter})", flush=True)
-        result = run_check(
-            root, config, check, files, classes, prefix=prefix, evidence_dir=evidence_dir,
-            prior=prior, base_override=base_override, selection=selection, graph_cache=graph_cache,
-        )
-    _record_check_selection(result, selection, planned_report)
-    return result
-
-
-def _scope_selections(
-    root: Path, config: Config, files: list[str], classes: dict[str, str],
-    evidence_dir: Path, changed: frozenset[str] | None, checks: list[CheckDef], inventory_code: int,
-    graph_cache: GraphCache,
-) -> dict[str, CheckSelection]:
-    if changed is None or not checks:
-        return {}
-    if inventory_code != 0:
-        return {check.id: CheckSelection({}, {}, "inventory failed") for check in checks}
-    return _affected_selection(
-        root, config, files, classes, evidence_dir, changed, checks, graph_cache,
-    )
-
-
-def _run_inventory_blocked_check(check: CheckDef, selection: CheckSelection | None) -> CheckResult:
-    result = _skipped(check)
-    print(f"check: {check.id}: {result.reason}", file=sys.stderr)
-    if selection is None and check.adapter == "module_tree":
-        selection = CheckSelection({}, {}, "inventory failed")
-    if selection is not None:
-        result.report_fields["selection"] = selection.report()
-    return result
 
 
 def _contract_message(finding: dict) -> str:
@@ -1184,9 +1009,9 @@ def _shared_changed_paths(
     try:
         base = diff.for_scope(root, config.shared_base)
         _validate_protected_tree(root, config, base)
-        if diff.changed_paths is not None:
-            return diff.changed_paths, base.commit
-        return changed_paths(root, base.commit, "changed-file selection"), base.commit
+        paths = changed_paths(root, base.commit, "changed-file selection")
+        paths.update(_untracked_files(root))
+        return paths, base.commit
     except UsageError:
         raise
     except GateError as error:
@@ -1265,9 +1090,8 @@ class LedgerRun:
     supplied: str
     run_id: str | None = None
     selected: list[str] | None = None
-    affected_base: str | None = None
-    diff: DiffBaseOverride = field(default_factory=DiffBaseOverride)
-    start: dict[str, Any] = field(default_factory=lambda: {"revision": None, "dirty": None})
+    scope: CheckScope = field(default_factory=requested_scope)
+    start: dict[str, Any] = field(default_factory=gate_result.unknown_identity)
     interrupted: dict[str, Any] | None = None
 
     @contextlib.contextmanager
@@ -1290,13 +1114,10 @@ class LedgerRun:
 
 
 def _begin_ledger(
-    ledger: LedgerRun, root: Path, selected: list[str] | None, affected_base: str | None,
-    diff: DiffBaseOverride | None,
+    ledger: LedgerRun, root: Path, selected: list[str] | None, scope: CheckScope,
 ) -> None:
-    if diff is not None:
-        ledger.diff = diff
     ledger.selected = selected
-    ledger.affected_base = affected_base
+    ledger.scope = scope
     ledger.run_id = str(uuid.uuid4())
     ledger.start = gate_result.consumer_identity(root, strict=True)
 
@@ -1317,26 +1138,31 @@ def _dispatch_module_contracts(
             root, config, files, classes, inventory_code, evidence_dir, diff, graph_cache,
         )
         results.append(result)
-    if diff.changed_paths is not None:
-        result.report_fields["selection"] = _builtin_selection(files, inventory_code)
 
 
-def _run_configured_check(
+def _run_selected_check(
     root: Path, config: Config, check: CheckDef, files: list[str], classes: dict[str, str],
     directory: Path, prior: dict[str, CheckResult], diff: DiffBaseOverride,
-    selection: CheckSelection | None, inventory_code: int, graph_cache: GraphCache,
+    inventory_code: int, graph_cache: GraphCache,
 ) -> CheckResult:
     if inventory_code != 0:
-        return _run_inventory_blocked_check(check, selection)
+        result = _skipped(check)
+        print(f"check: {check.id}: {result.reason}", file=sys.stderr)
+        if check.adapter == "module_tree":
+            result.report_fields["selection"] = CheckSelection({}, {}, "inventory failed").report()
+        return result
     evidence_dir = directory / check.id
     evidence_dir.mkdir()
-    return _run_selected_check(
-        root, config, check, files, classes, evidence_dir, prior, diff, selection, graph_cache,
+    prefix = f"check: {check.id}"
+    print(f"{prefix} ({check.adapter})", flush=True)
+    return run_check(
+        root, config, check, files, classes, prefix=prefix, evidence_dir=evidence_dir,
+        prior=prior, base_override=diff, graph_cache=graph_cache,
     )
 
 
-def _read_only_graph_check(check: CheckDef) -> bool:
-    return check.adapter in {"module_graph", "module_tree"}
+def _read_only_graph_check(adapter: str) -> bool:
+    return adapter in {"module_graph", "module_tree"}
 
 
 def _snapshot_graph_languages(root: Path, config: Config, classes: dict[str, str], cache: GraphCache) -> None:
@@ -1352,12 +1178,12 @@ def _snapshot_graph_languages(root: Path, config: Config, classes: dict[str, str
 
 def _policy_graph_cache(
     root: Path, config: Config, classes: dict[str, str], inventory_code: int,
-    checks: list[CheckDef], diff: DiffBaseOverride, module_contracts: bool,
+    checks: list[CheckDef], module_contracts: bool,
 ) -> GraphCache:
     cache = GraphCache()
     if inventory_code != 0:
         return cache
-    if module_contracts or diff.changed_paths is not None or any(map(_read_only_graph_check, checks)):
+    if module_contracts or any(_read_only_graph_check(check.adapter) for check in checks):
         _snapshot_graph_languages(root, config, classes, cache)
     return cache
 
@@ -1367,18 +1193,15 @@ def _dispatch_configured_checks(
     checks: list[CheckDef], diff: DiffBaseOverride, directory: Path, graph_cache: GraphCache,
     results: list[CheckResult], ledger: LedgerRun | None,
 ) -> None:
-    selections = _scope_selections(
-        root, config, files, classes, directory, diff.changed_paths, checks, inventory_code, graph_cache,
-    )
     prior: dict[str, CheckResult] = {}
     for check in checks:
         with _dispatch_attempt(ledger, check.id, check):
-            outcome = _run_configured_check(
+            outcome = _run_selected_check(
                 root, config, check, files, classes, directory, prior, diff,
-                selections.get(check.id), inventory_code, graph_cache,
+                inventory_code, graph_cache,
             )
             results.append(outcome)
-        if not _read_only_graph_check(check):
+        if not _read_only_graph_check(check.adapter):
             graph_cache.clear()
         prior[check.id] = outcome
 
@@ -1393,10 +1216,8 @@ def _policy_results(
         results = []
     if base_override is None:
         base_override = resolve_diff_base(root)
-    if ledger is not None:
-        ledger.diff = base_override
     graph_cache = _policy_graph_cache(
-        root, config, classes, inventory_code, selected_checks, base_override, module_contracts,
+        root, config, classes, inventory_code, selected_checks, module_contracts,
     )
     if module_contracts:
         _dispatch_module_contracts(
@@ -1446,13 +1267,16 @@ def _run_policy_checks(
 
 def _write_pruned(
     check: CheckDef,
-    result: CheckResult,
     destination: Path,
+    entries: list[BaselineEntry],
+    writes: list[bool] | None,
 ) -> tuple[bool, str | None]:
+    before = None
+    if writes is not None:
+        with contextlib.suppress(GateError):
+            before = read_regular(destination.parent, destination.name)
     try:
-        assert result.ratchet is not None
-        entries = pruned_entries(result.ratchet)
-        write_baseline(
+        written = write_baseline(
             destination,
             entries,
             check_id=check.id,
@@ -1461,6 +1285,8 @@ def _write_pruned(
     except GateError as error:
         print(f"check: {check.id}: {error}", file=sys.stderr)
         return False, str(error)
+    if writes is not None:
+        writes.append(before != written)
     if entries:
         print(f"check: {check.id}: baseline updated at {destination}")
     else:
@@ -1496,27 +1322,24 @@ def _perform_prune(
     config: Config,
     requested: list[str],
     results: list[CheckResult],
+    writes: list[bool] | None,
 ) -> dict[str, Any]:
-    if not requested:
-        return {"requested": [], "performed": False, "reason": None}
+    failure = _first_measurement_failure(results)
+    if failure is not None:
+        return _prune_refusal(failure.id, requested)
     ids = _expand_prune_ids(config, requested)
     refusal = _prune_targets_refusal(results, ids, requested)
     if refusal is not None:
         return refusal
-    return _write_prune_set(
-        config, results, requested, _prune_destinations(config, ids)
-    )
+    return _write_prune_set(requested, _prune_plan(config, results, ids), writes)
 
 
 def _write_prune_set(
-    config: Config, results: list[CheckResult], requested: list[str],
-    destinations: list[tuple[str, Path]],
+    requested: list[str], plan: list[tuple[CheckDef, Path, list[BaselineEntry]]],
+    writes: list[bool] | None,
 ) -> dict[str, Any]:
-    for identifier, destination in destinations:
-        target = _prune_check_result(results, identifier)
-        performed, reason = _write_pruned(
-            config.checks[identifier], target, destination
-        )
+    for check, destination, entries in plan:
+        performed, reason = _write_pruned(check, destination, entries, writes)
         if not performed:
             return {"requested": requested, "performed": False, "reason": reason}
     return {"requested": requested, "performed": True, "reason": None}
@@ -1535,6 +1358,14 @@ def _prune_targets_refusal(
     return None
 
 
+def _first_measurement_failure(results: list[CheckResult]) -> CheckResult | None:
+    for result in results:
+        outcome = execution_outcome(result.execution)
+        if any((outcome.error, outcome.budget, outcome.signal)):
+            return result
+    return None
+
+
 def _first_unsatisfied(results: list[CheckResult]) -> CheckResult | None:
     for result in results:
         if not result.is_satisfied():
@@ -1542,15 +1373,16 @@ def _first_unsatisfied(results: list[CheckResult]) -> CheckResult | None:
     return None
 
 
-def _prune_destinations(
-    config: Config, ids: list[str]
-) -> list[tuple[str, Path]]:
-    destinations = []
+def _prune_plan(
+    config: Config, results: list[CheckResult], ids: list[str],
+) -> list[tuple[CheckDef, Path, list[BaselineEntry]]]:
+    plan = []
     for identifier in ids:
         check = config.checks[identifier]
-        assert check.baseline is not None
-        destinations.append((identifier, check.baseline))
-    return destinations
+        ratchet = _prune_check_result(results, identifier).ratchet
+        assert check.baseline is not None and ratchet is not None
+        plan.append((check, check.baseline, pruned_entries(ratchet)))
+    return plan
 
 
 def _builtin_failures(results: list[CheckResult]) -> list[str]:
@@ -1775,27 +1607,57 @@ def _stage_summary(config: Config, results: list[CheckResult], day: date) -> dic
     return {**stages.report(stages.statuses(config.stages, counts, failing)), "stage_date": day.isoformat()}
 
 
+_FULL_MEASUREMENT_REASONS = {
+    "command": "command runtime dependencies have no measurement contract",
+    "python_tests": "Python suite runtime dependencies have no measurement contract",
+    "elisp_tests": "ERT suite runtime dependencies have no measurement contract",
+    "elisp_compile": "Emacs load and compilation inputs require the full batch",
+    "elisp_checkdoc": "Emacs load and Checkdoc inputs require the full batch",
+    "clones": "the pinned detector requires the complete clone corpus",
+}
+
+
+def _bounded_graph_result(result: CheckResult, scope: CheckScope) -> None:
+    measurement = result.measurement
+    if measurement is not None:
+        if measurement.get("unresolved") or measurement.get("reader_refusals"):
+            scope.reasons.append(f"{result.id}: unresolved dependencies require full graph work")
+        result.measurement = bounded_graph_report(measurement)
+    selection = result.report_fields.get("selection")
+    if selection:
+        selection["selected_count"] = len(selection["selected"])
+        selection["selected"] = {}
+
+
+def _bounded_results(results: list[CheckResult], scope: CheckScope) -> None:
+    for result in results:
+        reason = _FULL_MEASUREMENT_REASONS.get(result.adapter)
+        if reason and result.execution != "not_run":
+            scope.reasons.append(f"{result.id}: {reason}")
+        if result.adapter == "module-contracts" or _read_only_graph_check(result.adapter):
+            _bounded_graph_result(result, scope)
+
+
 def _finalize_check(
     root: Path, config: Config, results: list[CheckResult],
-    prune_ids: list[str], selected: list[str] | None,
-    affected_base: str | None, stage_day: date,
+    prune_ids: list[str], selected: list[str] | None, scope: CheckScope,
 ) -> tuple[int, dict[str, Any]]:
-    partial = selected is not None or affected_base is not None
+    partial = selected is not None
     for result in results:
         result.stage_enforced = stages.staged(config, result.id)
     _assign_causes(config, results)
     obligations = gate_result.obligations(config, results, partial=partial)
-    prune_document = _perform_prune(config, prune_ids, results)
+    prune_document = {"requested": prune_ids, "performed": False, "reason": None}
     decision, configuration_error = _check_decision(results, obligations, partial)
-    exit_code = _decision_exit_code(decision, prune_ids, prune_document)
+    exit_code = _decision_exit_code(decision, [], prune_document)
+    if scope.name == "targeted":
+        _bounded_results(results, scope)
     document = _result_document(
         root, config, decision, results, obligations, prune_document, selected,
     )
     if configuration_error is not None:
         document["error"] = configuration_error
-    if affected_base is not None:
-        document.update(scope="affected", base=affected_base)
-    document.update(_stage_summary(config, results, stage_day))
+    document.update(scope.report())
     return exit_code, document
 
 
@@ -1821,45 +1683,28 @@ def _selected_check_ids(config: Config, only_ids: list[str] | None) -> list[str]
     return selected
 
 
-def _builtin_selection(files: list[str], inventory_code: int) -> dict[str, Any]:
-    selected = dict.fromkeys(files, "full run") if inventory_code == 0 else {}
-    return CheckSelection(selected, {}, "full run").report()
-
-
 def _run_builtins(
-    root: Path, config: Config, affected: bool, results: list[CheckResult], ledger: LedgerRun | None,
+    root: Path, config: Config, results: list[CheckResult], ledger: LedgerRun | None,
 ) -> tuple[list[str], dict[str, str], int]:
     with _dispatch_attempt(ledger, "inventory"):
         inventory, files, classes, code = _inventory_check(root, config)
         results.append(inventory)
-    if affected:
-        inventory.report_fields["selection"] = _builtin_selection(files, code)
     with _dispatch_attempt(ledger, "hygiene"):
-        hygiene = _hygiene_check(root, config)
-        results.append(hygiene)
-    if affected:
-        hygiene.report_fields["selection"] = inventory.report_fields["selection"]
+        results.append(_hygiene_check(root, config))
     return files, classes, code
 
 
 def _check_command(
     root: Path, config: Config, prune_ids: list[str], selected: list[str] | None,
-    affected_base: str | None, diff: DiffBaseOverride | None,
-    results: list[CheckResult], ledger: LedgerRun | None, stage_day: date,
+    scope: CheckScope, results: list[CheckResult], ledger: LedgerRun | None,
 ) -> tuple[int, dict[str, Any]]:
-    files, classes, code = _run_builtins(root, config, diff is not None, results, ledger)
+    files, classes, code = _run_builtins(root, config, results, ledger)
     configured = None if selected is None else [name for name in selected if name in config.checks]
     _run_policy_checks(
-        root, config, files, classes, code, configured, base_override=diff,
+        root, config, files, classes, code, configured, base_override=scope.judged,
         module_contracts=config.module_contracts, results=results, ledger=ledger,
     )
-    exit_code, document = _finalize_check(
-        root, config, results, prune_ids, selected, affected_base, stage_day,
-    )
-    if diff is not None:
-        assert diff.changed_paths is not None
-        document["changed_paths"] = sorted(diff.changed_paths)
-    return exit_code, document
+    return _finalize_check(root, config, results, prune_ids, selected, scope)
 
 
 @contextlib.contextmanager
@@ -1894,7 +1739,7 @@ class StageAdmission:
     refusal: str | None = None
 
     @classmethod
-    def begin(cls, root: Path, trust: Any, affected_base: str | None) -> StageAdmission:
+    def begin(cls, root: Path, trust: Any, requested_base: str | None) -> StageAdmission:
         day = stages.today()
         if trust is None or not (trust.config.stages or trust.rev_config.stages):
             return cls(day)
@@ -1905,13 +1750,13 @@ class StageAdmission:
         target = stages.target_from_commit(root, revision)
         if target is None:
             return cls(day)
-        return cls.for_target(trust, day, target, identity, affected_base)
+        return cls.for_target(trust, day, target, identity, requested_base)
 
     @classmethod
     def for_target(
-        cls, trust: Any, day: date, target: str, identity: dict[str, Any], affected_base: str | None,
+        cls, trust: Any, day: date, target: str, identity: dict[str, Any], requested_base: str | None,
     ) -> StageAdmission:
-        if affected_base is not None or identity["dirty"] is not False:
+        if requested_base is not None or identity["dirty"] is not False:
             raise UsageError("a targeted burn-down needs a full trusted check of a clean commit")
         revision = identity["revision"]
         counts = stages.baseline_counts(trust.rev_config, day, _baseline_entries)
@@ -1942,56 +1787,92 @@ class StageAdmission:
         document["target_stage"] = self.target
 
 
+def _check_diff_reference(check: CheckDef | None) -> str | None:
+    if check is None:
+        return None
+    if check.adapter in {"source_chars", "variant_dispatch"} and check.spec.scope != "changed":
+        return None
+    return getattr(check.spec, "base", None)
+
+
+def _policy_diff_references(config: Config, selected: list[str] | None) -> Iterable[str]:
+    if config.shared_base is not None:
+        yield config.shared_base
+    identifiers = config.checks if selected is None else selected
+    for identifier in identifiers:
+        if base := _check_diff_reference(config.checks.get(identifier)):
+            yield base
+
+
 def _run_check_engine(
     root: Path, config: Config, requested: list[str], only_ids: list[str] | None,
-    affected_base: str | None, json_output: bool, trust: Any,
-    ledger: LedgerRun | None, results: list[CheckResult],
-) -> tuple[int, dict[str, Any]]:
+    scope: CheckScope, json_output: bool,
+    ledger: LedgerRun | None, results: list[CheckResult], trust: Any,
+) -> tuple[int, dict[str, Any], date | None]:
     problem = _prune_request_problem(config, requested)
     if problem is not None:
-        return _prune_option_error(root, config, requested, problem)
+        code, document = _prune_option_error(config, requested, problem)
+        document.update(scope.report())
+        return code, document, None
     selected = _selected_check_ids(config, only_ids)
-    admission = StageAdmission.begin(root, trust, affected_base)
+    admission = StageAdmission.begin(root, trust, scope.reference)
     blocked = admission.blocked_document(root, config)
     if blocked is not None:
-        return 1, blocked
-    diff = affected_diff(root, affected_base) if affected_base is not None else None
+        blocked.update(scope.report())
+        return 1, blocked, admission.day
+    scope.judged.pin(root, _policy_diff_references(config, selected))
+    day = datetime.date.today()
+    scope.evaluation_date = day.isoformat()
     if ledger is not None:
-        _begin_ledger(ledger, root, selected, affected_base, diff)
-    scope = trust.activate() if trust is not None else contextlib.nullcontext()
-    with scope, _check_output(json_output):
-        code, document = _check_command(
-            root, config, requested, selected, affected_base, diff, results, ledger, admission.day,
-        )
+        _begin_ledger(ledger, root, selected, scope)
+    token = RUN_DATE.set(day)
+    try:
+        with _check_output(json_output):
+            code, document = _check_command(root, config, requested, selected, scope, results, ledger)
+            if not requested:
+                document.update(_stage_summary(config, results, admission.day))
+    finally:
+        RUN_DATE.reset(token)
     admission.bind_result(root, document)
-    return code, document
+    return code, document, admission.day
 
 
 def _append_check_evidence(
-    root: Path, config: Config, ledger: LedgerRun | None, results: list[CheckResult],
-    document: dict[str, Any], status: int | None, termination: str | None = None,
+    config: Config, ledger: LedgerRun, results: list[CheckResult], document: dict[str, Any],
+    end: dict[str, Any], status: int | None, termination: str | None = None,
 ) -> None:
-    if ledger is None or ledger.run_id is None:
-        return
+    assert ledger.run_id is not None
     version = document["gate_version"] if "gate_version" in document else gate_result.gate_version()
     record = gate_result.ledger_record(
-        run_id=ledger.run_id, start=ledger.start, end=gate_result.consumer_identity(root, strict=True),
-        version=version, digest=config.policy_sha256, selected=ledger.selected, base=ledger.affected_base,
-        diff=ledger.diff, results=results, interrupted=ledger.interrupted, document=document,
+        run_id=ledger.run_id, start=ledger.start, end=end,
+        version=version, digest=config.policy_sha256, selected=ledger.selected, scope=ledger.scope,
+        results=results, interrupted=ledger.interrupted, document=document,
         status=status, termination=termination,
     )
     gate_result.append_ledger(ledger.destination, ledger.supplied, record)
+
+
+def _unwind_identity(root: Path, error: BaseException) -> dict[str, Any]:
+    if not isinstance(error, GitInspectionError):
+        try:
+            return gate_result.consumer_identity(root, strict=True)
+        except GitInspectionError as sample_error:
+            error.add_note(str(sample_error))
+    return gate_result.unknown_identity()
 
 
 def _append_during_unwind(
     root: Path, config: Config, ledger: LedgerRun | None, results: list[CheckResult],
     document: dict[str, Any], error: BaseException,
 ) -> None:
-    if ledger is None:
+    if ledger is None or ledger.run_id is None:
         return
     status = error.exit_code if isinstance(error, GateError) else None
+    if isinstance(error, GitInspectionError):
+        document = {"gate_version": "unknown: verification did not complete", **document}
     try:
-        _append_check_evidence(root, config, ledger, results, document, status, type(error).__name__)
+        end = _unwind_identity(root, error)
+        _append_check_evidence(config, ledger, results, document, end, status, type(error).__name__)
     except Exception as append_error:
         error.add_note(str(append_error))
 
@@ -2005,7 +1886,87 @@ def _publish_check(
         print(json.dumps(document, indent=2, allow_nan=False), flush=True)
     if results:
         with _check_output(json_output):
+            if document["scope"] == "targeted" and document["widening_reasons"]:
+                reasons = ", ".join(document["widening_reasons"])
+                print(f"check: targeted widening ({reasons})", flush=True)
             _print_check_report(document, results, notices)
+
+
+def _check_scope(
+    root: Path, scope: CheckScope | None, only: list[str] | None, prune: list[str],
+) -> CheckScope:
+    if scope is not None:
+        return replace(scope, name="prune") if prune else scope
+    choice = requested_scope(only=only, prune=bool(prune))
+    resolve_scope(root, choice, None, None)
+    return choice
+
+
+def _execute_check_run(
+    root: Path, config: Config, requested: list[str], only_ids: list[str] | None,
+    scope: CheckScope, json_output: bool, ledger: LedgerRun | None, results: list[CheckResult],
+    trust: Any, notices: list[str],
+) -> tuple[int, dict[str, Any], date | None]:
+    document: dict[str, Any] = {}
+    try:
+        with _check_trust(trust):
+            active = trust.activate() if trust is not None else contextlib.nullcontext()
+            with active:
+                code, document, stage_day = _run_check_engine(
+                    root, config, requested, only_ids, scope, json_output, ledger, results, trust,
+                )
+            if trust is not None:
+                code, document = trust.finish(code, document, notices=notices)
+    except BaseException as error:
+        _append_during_unwind(root, config, ledger, results, document, error)
+        raise
+    return code, document, stage_day
+
+
+def _sample_ledger_end(
+    root: Path, config: Config, ledger: LedgerRun | None,
+    results: list[CheckResult], document: dict[str, Any],
+) -> dict[str, Any] | None:
+    if ledger is None or ledger.run_id is None:
+        return None
+    try:
+        return gate_result.consumer_identity(root, strict=True)
+    except GitInspectionError as error:
+        _append_during_unwind(root, config, ledger, results, document, error)
+        raise
+
+
+def _finish_prune(
+    config: Config, requested: list[str], results: list[CheckResult],
+    document: dict[str, Any], code: int, json_output: bool,
+    ledger: LedgerRun | None, writes: list[bool], stage_day: date | None,
+) -> int:
+    if not requested or not results:
+        return code
+    if ledger is not None:
+        gate_result.prepare_ledger(ledger.destination, ledger.supplied)
+    with _check_output(json_output):
+        document["prune"] = _perform_prune(config, requested, results, writes if ledger else None)
+    assert stage_day is not None
+    document.update(_stage_summary(config, results, stage_day))
+    return _decision_exit_code(document["decision"], requested, document["prune"])
+
+
+def _finish_ledger(
+    config: Config, ledger: LedgerRun, results: list[CheckResult], document: dict[str, Any],
+    end: dict[str, Any], code: int, writes: list[bool],
+) -> int:
+    if any(writes):
+        end["dirty"] = True
+    try:
+        _append_check_evidence(config, ledger, results, document, end, code)
+    except UsageError as error:
+        if not writes:
+            raise
+        document["prune"]["performed"] = True
+        document.update(decision="error", error=str(error))
+        return error.exit_code
+    return code
 
 
 def command_check(
@@ -2016,23 +1977,22 @@ def command_check(
     prune_ids: list[str] | None = None,
     only_ids: list[str] | None = None,
     trust: Any = None,
-    affected_base: str | None = None,
+    scope: CheckScope | None = None,
     ledger_path: str | None = None,
 ) -> int:
+    requested = prune_ids or []
+    scope = _check_scope(root, scope, only_ids, requested)
     ledger = LedgerRun(Path.cwd() / ledger_path, ledger_path) if ledger_path is not None else None
     results: list[CheckResult] = []
     notices: list[str] = []
-    document: dict[str, Any] = {}
-    try:
-        with _check_trust(trust):
-            code, document = _run_check_engine(
-                root, config, prune_ids or [], only_ids, affected_base, json_output, trust, ledger, results,
-            )
-            if trust is not None:
-                code, document = trust.finish(code, document, notices=notices)
-    except BaseException as error:
-        _append_during_unwind(root, config, ledger, results, document, error)
-        raise
-    _append_check_evidence(root, config, ledger, results, document, code)
+    code, document, stage_day = _execute_check_run(
+        root, config, requested, only_ids, scope, json_output, ledger, results,
+        trust, notices,
+    )
+    end = _sample_ledger_end(root, config, ledger, results, document)
+    writes: list[bool] = []
+    code = _finish_prune(config, requested, results, document, code, json_output, ledger, writes, stage_day)
+    if ledger is not None and end is not None:
+        code = _finish_ledger(config, ledger, results, document, end, code, writes)
     _publish_check(document, results, notices, json_output)
     return code

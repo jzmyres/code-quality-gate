@@ -4,6 +4,7 @@ import ast
 import os.path
 import re
 import symtable
+import tokenize
 from collections import Counter, defaultdict, deque
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
@@ -16,7 +17,6 @@ from inspect import signature
 from operator import itemgetter
 from pathlib import Path
 from runpy import run_path
-from tokenize import open as open_source
 from typing import Any
 
 
@@ -532,12 +532,12 @@ def _unresolved(
 
 
 def _path_loads(
-    discovery: _PythonDiscovery, source: str, paths: dict[str, str], tree: ast.Module,
-    binding_refusals: dict[str, str], shadow_modules: dict[str, str], outside: list[dict],
+    discovery: _PythonDiscovery, source: str, paths: dict[str, str], facts: _PythonSource,
+    shadow_modules: dict[str, str], outside: list[dict],
 ) -> Iterator[Edge]:
-    positions = _loader_import_positions(tree)
-    import_refusals = _loader_import_refusals(discovery, source, binding_refusals, shadow_modules, positions)
-    for reference in _loader_references(tree):
+    positions = facts.positions
+    import_refusals = _loader_import_refusals(discovery, source, facts.refusals, shadow_modules, positions)
+    for reference in facts.references:
         target = reference.target
         reason = _loader_reference_refusal(reference, positions, import_refusals)
         if reason is None:
@@ -554,7 +554,7 @@ def _path_loads(
 
 def _parse_source(root: Path, source: str) -> tuple[ast.Module, symtable.SymbolTable]:
     try:
-        with open_source(root / source) as stream:
+        with tokenize.open(root / source) as stream:
             text = stream.read()
         tree = ast.parse(text, filename=source)
         table = symtable.symtable(text, source, "exec")
@@ -573,23 +573,39 @@ def _from_loader_diagnostics(source: str, imports: list[ast.Import | ast.ImportF
     )
 
 
+@dataclass(frozen=True)
+class _PythonSource:
+    imports: list[ast.Import | ast.ImportFrom]
+    positions: dict[str, int]
+    refusals: dict[str, str]
+    references: list[_LoaderReference]
+
+
+def _extract_python(root: Path, source: str) -> _PythonSource:
+    tree, table = _parse_source(root, source)
+    nodes = list(ast.walk(tree))
+    imports = [node for node in nodes if isinstance(node, _IMPORTS)]
+    return _PythonSource(
+        imports, _loader_import_positions(tree), _loader_binding_refusals(table, nodes, imports),
+        list(_loader_references(tree)),
+    )
+
+
 def _source_edges(
     discovery: _PythonDiscovery, source: str, paths: dict[str, str], literal_paths: dict[str, str],
     shadow_modules: dict[str, str], outside: list[dict],
 ) -> Iterator[Edge]:
-    tree, table = _parse_source(discovery.imports.root, source)
-    nodes = list(ast.walk(tree))
-    imports = [node for node in nodes if isinstance(node, _IMPORTS)]
+    root = discovery.imports.root
+    facts = _extract_python(root, source)
     yield from (
         Edge(source, paths[origin], node.lineno)
-        for node in imports
+        for node in facts.imports
         for origin in _import_origins(discovery, source, node, paths)
         if origin in paths
     )
-    outside.extend(_from_loader_diagnostics(source, imports))
-    binding_refusals = _loader_binding_refusals(table, nodes, imports)
+    outside.extend(_from_loader_diagnostics(source, facts.imports))
     yield from _path_loads(
-        discovery, source, literal_paths, tree, binding_refusals, shadow_modules, outside,
+        discovery, source, literal_paths, facts, shadow_modules, outside,
     )
 
 
@@ -601,7 +617,9 @@ def _python_edges(
     discovery = _PythonDiscovery(imports, _repository_finder())
     paths = {str(imports.root / module): module for module in python_modules}
     for module in sorted(python_modules):
-        yield from _source_edges(discovery, module, paths, literal_paths, shadow_modules, outside)
+        yield from _source_edges(
+            discovery, module, paths, literal_paths, shadow_modules, outside,
+        )
 
 
 _SHELL_LITERAL = "Lit"
@@ -1080,6 +1098,57 @@ def _elisp_records(elisp: dict[str, list[dict]], kind: str) -> Iterator[tuple[st
     )
 
 
+def _elisp_filename_candidates(row: dict, modules: set[str]) -> set[str]:
+    names = ((row["name"], row["exact"]), (row["name"] + ".el", row["append"]))
+    return {name for name, allowed in names if allowed and name in modules}
+
+
+def _elisp_binding(row: dict, head: str, candidates: set[str], missing: str, ambiguous: str) -> dict:
+    if len(candidates) == 1:
+        kind = "require" if head == "require" else "path-load"
+        return {"kind": kind, "line": row["line"], "target": next(iter(candidates))}
+    reason = f'{row["description"]} {ambiguous if candidates else missing}'
+    return {
+        "kind": "outside", "line": row["line"], "form": head, "operand": row["operand"],
+        "reason": reason, "message": f"{reason} and is outside the extractor",
+    }
+
+
+def _elisp_lookup(row: dict, modules: set[str], providers: dict[tuple[int, ...], set[str]]) -> dict:
+    if row["kind"] == "feature-lookup":
+        return _elisp_binding(
+            row, "require", providers.get(tuple(row["feature-key"]), set()),
+            "has no measured provider", "has multiple measured providers",
+        )
+    if row["kind"] == "filename-lookup":
+        return _elisp_binding(
+            row, row["form"], _elisp_filename_candidates(row, modules),
+            "has no measured target", "matches multiple measured files",
+        )
+    return _elisp_display_row(row)
+
+
+def _elisp_providers(sources: dict[str, list[dict]]) -> dict[tuple[int, ...], set[str]]:
+    providers: dict[tuple[int, ...], set[str]] = defaultdict(set)
+    for path, rows in sources.items():
+        for row in rows:
+            if row["kind"] in {"provider", "binding"}:
+                providers[tuple(row["feature-key"])].add(path)
+    return providers
+
+
+def bind_elisp(sources: dict[str, list[dict]], modules: set[str]) -> dict[str, list[dict]]:
+    providers = _elisp_providers(sources)
+    return {
+        path: [_elisp_lookup(row, modules, providers) for row in rows if row["kind"] != "binding"]
+        for path, rows in sources.items()
+    }
+
+
+def _elisp_display_row(row: dict) -> dict:
+    return {name: value for name, value in row.items() if name != "feature-key"}
+
+
 def _graph_edges(
     imports: PythonImports, modules: list[str], python_modules: list[str],
     elisp: dict[str, list[dict]], shell: dict[str, tuple[_ShellFields, dict]], outside: list[dict],
@@ -1091,7 +1160,9 @@ def _graph_edges(
         for kind in ("require", "path-load") for source, row in _elisp_records(elisp, kind)
     )
     return [
-        *_python_edges(imports, python_modules, paths, _measured_loader_shadows(modules), outside),
+        *_python_edges(
+            imports, python_modules, paths, _measured_loader_shadows(modules), outside,
+        ),
         *elisp_edges,
         *_shell_edges(imports.root, shell, paths, outside),
     ]
@@ -1285,32 +1356,6 @@ def dependencies(
     return Extraction(modules, edges, evidence)
 
 
-def _affected_seeds(modules: list[str], changed: set[str]) -> dict[str, str]:
-    affected = dict.fromkeys(sorted(changed), "changed")
-    initializers = (Path(path) for path in sorted(changed) if Path(path).name == "__init__.py")
-    for initializer in initializers:
-        for module in modules:
-            if Path(module).is_relative_to(initializer.parent):
-                affected.setdefault(module, f"package initializer {initializer} changed")
-    return affected
-
-
-def affected_paths(
-    modules: list[str], edges: list[Edge], changed: set[str],
-) -> tuple[dict[str, str], dict[str, str]]:
-    _, incoming = _adjacency(modules, edges)
-    expanded = _affected_seeds(modules, changed)
-    affected = expanded.copy()
-    pending = deque(affected)
-    while pending:
-        path = pending.popleft()
-        for dependent in sorted(incoming.get(path, ())):
-            if dependent not in affected:
-                affected[dependent] = f"depends on {path}"
-                pending.append(dependent)
-    return expanded, affected
-
-
 def measure(
     root: Path, python_modules: list[str], spec: GraphSpec, *,
     elisp: dict[str, list[dict]] | None = None, shell_modules: Sequence[str] = (),
@@ -1436,3 +1481,34 @@ def measure_tree(
         for depth in range(max(map(len, parents.values()), default=-1) + 1)
     ]
     return report, cycles
+
+
+_GRAPH_COUNTS = {"modules": "module_count", "edges": "edge_count", "providers": "provider_count"}
+_GRAPH_TOTALS = ("fan_in", "fan_out")
+
+
+def _bounded_rollup(row: dict) -> dict:
+    return {
+        "depth": row["depth"],
+        "directory_count": len(row["directories"]),
+        "edge_count": len(row["edges"]),
+        "cycles": row["cycles"],
+    }
+
+
+def _graph_counts(report: dict) -> dict:
+    counts = {count: len(report[field]) for field, count in _GRAPH_COUNTS.items()}
+    counts.update({name + "_total": sum(report[name].values()) for name in _GRAPH_TOTALS if name in report})
+    return counts
+
+
+def bounded_report(report: dict) -> dict:
+    """Project the current graph's aggregates and diagnostic evidence."""
+    if "modules" not in report:
+        return report
+    detailed = {*_GRAPH_COUNTS, *_GRAPH_TOTALS, "tree", "directory_rollups"}
+    summary = {key: value for key, value in report.items() if key not in detailed}
+    summary.update(_graph_counts(report))
+    if "directory_rollups" in report:
+        summary["directory_rollups"] = [_bounded_rollup(row) for row in report["directory_rollups"]]
+    return summary

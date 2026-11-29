@@ -7,7 +7,7 @@ SHELL := /bin/bash
 .PHONY: check mutation
 
 check:
-	$(PYTHON) -I qg.py check
+	$(PYTHON) -I qg.py check --full
 
 mutation:
 	$(PYTHON) -I tests/mutate_gate.py

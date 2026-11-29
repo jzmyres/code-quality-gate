@@ -29,6 +29,10 @@ if str(GATE) not in sys.path:
     sys.path.insert(0, str(GATE))
 
 
+class UncheckedGitLaunch(AssertionError):
+    pass
+
+
 BASE_CONFIG = """\
 schema = 2
 
@@ -554,6 +558,8 @@ class FixtureCase(unittest.TestCase):
                     if not isinstance(code, int):
                         print(code, file=sys.stderr)
                         code = 1
+                except UncheckedGitLaunch:
+                    raise
                 except Exception:
                     traceback.print_exc()
                     code = 1

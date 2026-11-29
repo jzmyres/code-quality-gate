@@ -13,7 +13,7 @@ from support import (
     output,
 )
 
-from quality_gate import files
+from quality_gate import checks, files
 
 
 SOURCE_BASELINE = "quality-gate-source-chars.toml"
@@ -106,6 +106,55 @@ class OneResolutionTests(FixtureCase):
             {self.base_commit},
         )
 
+    def test_full_diff_base_wins_and_evaluates_tiers(self):
+        result, document = self.run_json(
+            "--full", "--diff-base", self.base_commit,
+            env=self.default_tool_env() | {"QG_DIFF_BASE": "invalid", "QG_AGENT": "0"},
+        )
+        self.assertEqual(result.returncode, 1, output(result))
+        self.assertEqual(document["scope"], "full")
+        self.assertIsNone(document["resolved_base"])
+        expected = {"commit": self.base_commit, "source": "--diff-base"}
+        self.assertEqual(document["diff_base"], expected)
+        self.assertEqual(self.measurements(document), [expected, expected])
+        self.assertTrue(document["obligations"])
+        self.assertTrue(all(row["status"] != "not_evaluated" for row in document["obligations"]))
+
+    def test_partial_keeps_a_separate_targeted_reference(self):
+        result, document = self.run_json(
+            "--only", "source-chars", "--base", "HEAD", "--diff-base", self.base_commit,
+        )
+        self.assertEqual(result.returncode, 1, output(result))
+        self.assertEqual(document["scope"], "partial")
+        self.assertEqual(document["resolved_base"], self.git("rev-parse", "HEAD").stdout.strip())
+        self.assertEqual(document["diff_base"]["commit"], self.base_commit)
+        self.assertTrue(all(row["status"] == "not_evaluated" for row in document["obligations"]))
+        for options in (("--only", "shape"), ("--base", "HEAD")):
+            with self.subTest(options=options):
+                result, document = self.run_json("--full", *options)
+                self.assertEqual(result.returncode, 2, output(result))
+                self.assertEqual(document["scope"], "full")
+                self.assertIn("cannot be combined", document["error"])
+
+    def test_policy_diff_base_is_pinned_before_dispatch(self):
+        self.git("branch", "judged", self.base_commit)
+        self.write_config(combined_config().replace('base = "HEAD"', 'base = "judged"'))
+        dispatch = checks._run_selected_check
+
+        def move_reference(root, config, check, *args):
+            if check.id == "source-chars":
+                files.run_git(root, ["branch", "-f", "judged", "HEAD"], "move fixture's judged branch")
+            return dispatch(root, config, check, *args)
+
+        with mock.patch.object(checks, "_run_selected_check", side_effect=move_reference):
+            result, document = self.run_all()
+        self.assertEqual(result.returncode, 1, output(result))
+        self.assertEqual(document["policy_diff_bases"], {"judged": self.base_commit})
+        self.assertEqual(self.measurements(document), [
+            {"commit": self.base_commit, "source": "base"},
+            {"commit": self.base_commit, "source": "base"},
+        ])
+
     def test_an_existing_tree_is_not_a_base_commit(self) -> None:
         tree = self.git("rev-parse", "HEAD^{tree}").stdout.strip()
         result, document = self.run_all(env={"QG_DIFF_BASE": tree})
@@ -133,7 +182,7 @@ class OneResolutionTests(FixtureCase):
         def verify_then_move(root: Any, value: str) -> Any:
             commit, problem = original(root, value)
             if value == "moving":
-                self.git("branch", "-f", "moving", "HEAD")
+                files.run_git(root, ["branch", "-f", "moving", "HEAD"], "move fixture's branch")
             return commit, problem
 
         with mock.patch.object(

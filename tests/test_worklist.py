@@ -497,7 +497,7 @@ class WorklistGitFailureTests(FixtureCase):
         super().setUp()
         write_debt_fixture(self)
 
-    def fake_git_failing(self, argument: str) -> dict[str, str]:
+    def fake_git_failing(self, argument: str, failure: str = "exit 128") -> dict[str, str]:
         bin_dir = self.base / "fake-bin-log"
         bin_dir.mkdir(exist_ok=True)
         real_git = shutil.which("git")
@@ -508,7 +508,7 @@ class WorklistGitFailureTests(FixtureCase):
             'for arg in "$@"; do\n'
             f'  if [ "$arg" = "{argument}" ]; then\n'
             '    echo "fatal: simulated Git failure" >&2\n'
-            "    exit 128\n"
+            f"    {failure}\n"
             "  fi\n"
             "done\n"
             f'exec "{real_git}" "$@"\n',
@@ -527,6 +527,16 @@ class WorklistGitFailureTests(FixtureCase):
         self.assertIn("log --follow --format=%H --", result.stderr)
         self.assertIn("expected exit status 0", result.stderr)
         self.assertIn("128", result.stderr)
+        self.assertIn("fatal: simulated Git failure", result.stderr)
+        self.assertNotIn("CHURN", result.stdout)
+
+    def test_signalled_git_churn_preserves_stderr(self) -> None:
+        env = self.fake_git_failing("log", 'kill -TERM "$$"')
+        result = run_worklist(self, "--json", "crap", env=env)
+        self.assertEqual(result.returncode, 1, output(result))
+        self.assertIn("log --follow --format=%H --", result.stderr)
+        self.assertIn("git signal", result.stderr)
+        self.assertIn("fatal: simulated Git failure", result.stderr)
         self.assertNotIn("CHURN", result.stdout)
 
 

@@ -21,11 +21,12 @@ import tokenize
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
+from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING, Any
 
 from .files import (
-    DiffBase, _git, _split_nul, _untracked_files, diff_base, is_python_blob, is_python_program,
-    matching_rules,
+    DiffBase, _git, _split_nul, _untracked_files, compare_hidden_paths, diff_base,
+    is_python_blob, is_python_program, live_diff_paths, matching_rules,
 )
 from .policy import (
     ConfigError,
@@ -311,7 +312,8 @@ def _file_index(relative: str, source: str) -> FileIndex:
 
 def _read_source(root: Path, relative: str) -> str:
     try:
-        return (root / relative).read_text(encoding="utf-8")
+        path = root / relative
+        return path.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError) as error:
         raise GateError(f"cannot read {relative}: {error}") from error
 
@@ -352,10 +354,41 @@ def _hunks(raw: bytes) -> tuple[set[str], dict[str, set[int]]]:
     return paths, added
 
 
-def _diff_lines(
-    root: Path, base: str, *, changed_paths: frozenset[str] | None = None,
-    untracked: frozenset[str] = frozenset(),
-) -> Diff:
+def _live_added_lines(root: Path, base: str, path: str, data: bytes) -> set[int]:
+    previous = _git(root, ["show", f"{base}:{path}"], "python-shape base content")
+    with TemporaryDirectory(prefix="qg-live-diff-") as directory:
+        before, after = Path(directory) / "before", Path(directory) / "after"
+        before.write_bytes(previous)
+        after.write_bytes(data)
+        patch = _git(
+            root,
+            ["diff", "--no-index", "--unified=0", "--no-color", "--no-ext-diff", "--",
+             str(before), str(after)],
+            "python-shape live diff", success=(0, 1),
+        )
+    return {
+        number for line in patch.decode("utf-8", "surrogateescape").split("\n")
+        if line.startswith("@@") for number in _added_lines(line)
+    }
+
+
+def _overlay_live_diff(
+    root: Path, base: str, paths: set[str], added: dict[str, set[int]],
+) -> set[str]:
+    new_live_paths = set()
+    for path, live in compare_hidden_paths(root, base, "python-shape live diff").items():
+        paths.discard(path)
+        added.pop(path, None)
+        if live.changed and live.data is not None:
+            paths.add(path)
+            if live.base_mode in (None, "160000"):
+                new_live_paths.add(path)
+            else:
+                added[path] = _live_added_lines(root, base, path, live.data)
+    return new_live_paths
+
+
+def _diff_lines(root: Path, base: str) -> Diff:
     """The added line numbers of every changed path, and new whole files."""
     raw = _git(
         root,
@@ -363,29 +396,24 @@ def _diff_lines(
             "-c", "core.quotePath=false",
             "diff", "--unified=0", "--no-color", "--no-ext-diff",
             "--src-prefix=a/", "--dst-prefix=b/", "--diff-filter=ACMRTUXB",
-            *(["--no-renames"] if changed_paths is not None else []),
             base, "--",
         ],
         "python-shape diff",
     )
     paths, added = _hunks(raw)
-    if changed_paths is None:
-        untracked = frozenset(_untracked_files(root, "python-shape untracked-file selection"))
-        changed_paths = frozenset(paths) | untracked
+    new_live_paths = _overlay_live_diff(root, base, paths, added)
+    untracked = frozenset(_untracked_files(root, "python-shape untracked-file selection"))
+    changed_paths = frozenset(paths) | untracked
     return Diff(
         changed_paths,
         {name: frozenset(lines) for name, lines in added.items()},
-        untracked,
+        untracked | new_live_paths,
     )
 
 
 def _base_caller_paths(root: Path, base: str) -> list[str]:
     """Paths whose base contents may have lost calls, including deleted paths."""
-    return _split_nul(_git(
-        root,
-        ["diff", "--name-only", "--no-renames", "--no-ext-diff", "-z", base, "--"],
-        "python-shape base caller selection",
-    ))
+    return live_diff_paths(root, base, "python-shape base caller selection", include_deleted=True)
 
 
 class _BaseSources:
@@ -546,12 +574,16 @@ def _added_functions(
     )
 
 
+def _current_index(root: Path, relative: str) -> FileIndex:
+    return _file_index(relative, _read_source(root, relative))
+
+
 def _scan_files(
     context: Any, scoped: list[str], selected: set[str],
 ) -> dict[str, FileIndex]:
     measured = set(scoped)
     return {
-        path: _file_index(path, _read_source(context.root, path))
+        path: _current_index(context.root, path)
         for path in dict.fromkeys(context.inventory_files)
         if path not in measured and (path in selected or is_python_program(context.root, path))
     }
@@ -634,14 +666,6 @@ def _orphaned_functions(
     return tuple(orphans)
 
 
-def _shape_diff(
-    root: Path, spec: ShapeSpec, base: DiffBase, changed: frozenset[str] | None, untracked: frozenset[str],
-) -> Diff:
-    if changed is not None and spec.scope == "changed":
-        return Diff(changed, {}, untracked)
-    return _diff_lines(root, base.commit, changed_paths=changed, untracked=untracked)
-
-
 def _shape_functions(
     spec: ShapeSpec, diff: Diff, indexes: dict[str, FileIndex], before: dict[str, dict[str, ShapeFunction]],
 ) -> tuple[tuple[ShapeFunction, ...], tuple[ShapeFunction, ...], tuple[ShapeFunction, ...]]:
@@ -655,19 +679,18 @@ def _shape_functions(
 
 def _shape_input(
     context: Any, spec: ShapeSpec, limit: float, base: DiffBase,
-    *, changed: frozenset[str] | None = None, untracked: frozenset[str] = frozenset(),
 ) -> ShapeInput:
     """Build the current and historical indexes shared by the rules."""
     from .checks import _select_files
 
-    diff = _shape_diff(context.root, spec, base, changed, untracked)
+    diff = _diff_lines(context.root, base.commit)
     selected, classes = _select_files(
         context.config, context.check, context.inventory_files, context.classes,
     )
     inputs = sorted(set(selected).intersection(context.files))
     scoped = _scoped_paths(_production_paths(inputs), spec, diff)
     indexes = {
-        path: _file_index(path, _read_source(context.root, path))
+        path: _current_index(context.root, path)
         for path in dict.fromkeys(scoped)
     }
     sources = _BaseSources(context.root, base.commit)
@@ -1170,28 +1193,6 @@ def _findings(data: ShapeInput) -> list[Finding]:
     return findings
 
 
-def _shape_selection(context: Any, data: ShapeInput, start: float) -> Any:
-    from .checks import _check_result
-
-    selection = context.selection
-    if selection is None:
-        return None
-    candidates = selection.selected
-    reason = "in the requested diff" if data.spec.scope == "changed" else selection.reason
-    selection.selected = dict.fromkeys(data.paths, reason)
-    for function in data.orphans:
-        selection.selected.setdefault(function.path, "lost its last production call")
-    selection.left_out = dict.fromkeys(
-        sorted(candidates.keys() - selection.selected.keys()), "outside the shape measurement",
-    )
-    if selection.selected:
-        return None
-    selection.reason = "no files in the shape measurement"
-    return _check_result(
-        context.check, start, "not_run", execution="not_run", satisfied=True, reason=selection.reason,
-    )
-
-
 def _run_python_shape(context: Any) -> Any:
     from .checks import _configuration_error, _finish_ratchet
 
@@ -1202,14 +1203,9 @@ def _run_python_shape(context: Any) -> Any:
         limit = _crap_limit(context.config, check.spec)
         base = diff_base(context.root, check.spec.base, resolved=override)
         mark_step("python-shape analysis")
-        changed = override.changed_paths if override is not None else None
-        untracked = override.untracked_paths if override is not None else frozenset()
-        data = _shape_input(context, check.spec, limit, base, changed=changed, untracked=untracked)
+        data = _shape_input(context, check.spec, limit, base)
     except GateError as error:
         return _configuration_error(check, start, context.prefix, error)
-    omitted = _shape_selection(context, data, start)
-    if omitted is not None:
-        return omitted
     mark_step("python-shape rules")
     functions = set(data.functions).union(data.orphans)
     measured = Domain.of_files(

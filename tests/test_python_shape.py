@@ -1103,7 +1103,7 @@ class UncalledTests(ShapeCase):
                 definition = sources[shifted].removeprefix("shifted()\n")
                 definition = definition.replace("def recursive_only", "\n\n\ndef recursive_only")
                 self.add_file(shifted, definition.replace("    return", "\n    return", 1))
-            for override in ((), ("--base", "HEAD^")):
+            for override in ((), ("--base", "HEAD", "--diff-base", "HEAD^")):
                 with self.subTest(moved=bool(moved), base=override):
                     result, document = self.run_json("--only", "shape", *override)
                     self.assertEqual(result.returncode, 1, output(result))
@@ -1125,12 +1125,7 @@ class UncalledTests(ShapeCase):
                     self.assertEqual(check["measurement"]["added"], 0)
                     base = self.policy_base()
                     if override:
-                        base["source"] = "--base"
-                        selected = check["selection"]["selected"]
-                        self.assertEqual(selected[archive], "lost its last production call")
-                        self.assertEqual(selected[notes], "lost its last production call")
-                        if not moved:
-                            self.assertEqual(set(selected), {archive, notes})
+                        base["source"] = "--diff-base"
                     self.assertEqual(check["measurement"]["base"], base)
 
     def test_a_dispatch_table_of_uncalled_functions_is_refused(self) -> None:
@@ -1268,6 +1263,17 @@ class DiffBaseTests(ShapeCase):
         self.assertIn("CPF pkg/app.py:process CC 7 -> 3", subject)
         self.assertIn("helper pkg/app.py:_step", subject)
         assert_base_measurement(self, check, base, "QG_DIFF_BASE")
+
+    def test_hidden_worktree_edits_keep_the_judged_lines(self):
+        self.base_commit({"pkg/app.py": COMPLEX_BASE})
+        base = self.override_base()
+        self.git("update-index", "--assume-unchanged", "pkg/app.py")
+        self.add_file("pkg/app.py", CPF_FRAGMENT)
+        hidden = _diff_lines(self.repo, base)
+        self.git("update-index", "--no-assume-unchanged", "pkg/app.py")
+        visible = _diff_lines(self.repo, base)
+        self.assertTrue(visible.added["pkg/app.py"])
+        self.assertEqual(hidden, visible)
 
     def test_the_clean_tree_passes_without_the_variable(self) -> None:
         self.base_commit({"pkg/app.py": COMPLEX_BASE})

@@ -16,7 +16,10 @@ from .files import (
     STANDALONE_BUILTINS,
     command_hygiene,
     command_inventory,
+    CheckScope,
+    requested_scope,
     resolve_repo,
+    resolve_scope,
 )
 from .gate_result import error_document
 from .policy import CheckDef, Config, GateError, UsageError, load_config
@@ -142,7 +145,9 @@ def build_parser() -> argparse.ArgumentParser:
     path = tool_commands.add_parser("path", help="print a pinned tool's binary")
     path.add_argument("name", metavar="NAME")
     check = commands.add_parser("check", help="run every configured check")
-    check.add_argument("--base", metavar="REV", help="run checks over the scope affected since REV")
+    check.add_argument("--base", metavar="REV", help="target the merge base with REV (default: main)")
+    check.add_argument("--full", action="store_true", help="run full verification")
+    check.add_argument("--diff-base", metavar="REV", help="judge diff-sensitive checks from REV")
     check.add_argument("--ledger", metavar="PATH", help="append per-check evidence to PATH")
     check.add_argument(
         "--json",
@@ -207,14 +212,15 @@ def _print_error_document(
     root: Path | None,
     message: str,
     *,
-    prune: dict[str, Any] | None = None,
-    affected_base: str | None = None,
+    raw: list[str],
+    scope: CheckScope | None = None,
     loaded_digest: str | None = None,
 ) -> None:
+    root = root if root is not None else _repo_hint(raw)
     policy = root / "quality-gate.toml" if root is not None else None
-    document = error_document(root, policy, message, prune=prune, loaded_digest=loaded_digest)
-    if affected_base is not None:
-        document.update(scope="affected", base=affected_base)
+    document = error_document(policy, message, loaded_digest=loaded_digest)
+    if scope is not None:
+        document.update(scope.report())
     print(
         json.dumps(
             document,
@@ -222,6 +228,7 @@ def _print_error_document(
             allow_nan=False,
         ),
         file=sys.stdout,
+        flush=True,
     )
 
 
@@ -240,7 +247,6 @@ def _run_builtin(root: Path, config: Any, args: Any) -> int:
 
 
 def _dispatch(root: Path, config: Any, args: Any) -> int:
-    _reject_partial_options(args)
     if args.command in STANDALONE_BUILTINS:
         return _run_builtin(root, config, args)
     if args.command == "worklist":
@@ -252,7 +258,7 @@ def _dispatch(root: Path, config: Any, args: Any) -> int:
         json_output=args.json,
         prune_ids=args.prune,
         only_ids=args.only,
-        affected_base=args.base,
+        scope=args.scope,
         ledger_path=args.ledger,
     )
 
@@ -269,7 +275,6 @@ def _run_tools(args: Any) -> int:
 
 
 def _run_trusted_check(root: Path, args: Any) -> int:
-    _reject_partial_options(args)
     if args.prune:
         raise UsageError(
             "qg.py: --prune: cannot be combined with --policy-from"
@@ -288,7 +293,7 @@ def _run_trusted_check(root: Path, args: Any) -> int:
         prune_ids=args.prune,
         only_ids=args.only,
         trust=trust,
-        affected_base=args.base,
+        scope=args.scope,
         ledger_path=args.ledger,
     )
 
@@ -321,9 +326,18 @@ def _reject_affected_prune(args: Any) -> None:
         raise UsageError("qg.py: --base: cannot be combined with --prune")
 
 
+def _requested_check_scope(args: Any) -> None:
+    if args.command != "check":
+        return
+    args.scope = requested_scope(full=args.full, only=args.only, base=args.base, prune=bool(args.prune))
+    if args.full and (args.only is not None or args.base is not None):
+        raise UsageError("qg.py: --full: cannot be combined with --only or --base")
+    _reject_partial_options(args)
+
+
 def _reject_partial_options(args: Any) -> None:
     _reject_affected_prune(args)
-    if not getattr(args, "only", None):
+    if not args.only:
         return
     if args.prune:
         raise UsageError("qg.py: --only: cannot be combined with --prune")
@@ -347,16 +361,27 @@ def _run_gate(root: Path, args: Any) -> int:
     return _dispatch(root, config, args)
 
 
+def _error_check_scope(options: dict[str, Any]) -> CheckScope | None:
+    scope = options.get("scope")
+    if scope is not None or options.get("command") != "check":
+        return scope
+    return requested_scope(
+        full=options.get("full", False), only=options.get("only"), base=options.get("base"),
+        prune=bool(options.get("prune")),
+    )
+
+
 def _report_cli_error(
     error: GateError, root: Path | None, args: argparse.Namespace, raw: list[str],
 ) -> int:
+    options = vars(args)
+    if not isinstance(error, UsageError) and options.get("command") != "check":
+        raise error
     if "--json" in raw:
-        options = vars(args)
         _print_error_document(
-            root or _repo_hint(raw), str(error), affected_base=options.get("base"),
+            root, str(error), raw=raw, scope=_error_check_scope(options),
             loaded_digest=options.get("loaded_digest"),
         )
-        sys.stdout.flush()
     print(error, *getattr(error, "__notes__", ()), sep="\n", file=sys.stderr)
     return error.exit_code
 
@@ -366,14 +391,15 @@ def _main(raw: list[str]) -> int:
     args = argparse.Namespace()
     try:
         _reject_nul(raw)
-        args = build_parser().parse_args(raw)
+        build_parser().parse_args(raw, namespace=args)
         if args.command == "tools":
             return _run_tools(args)
+        _requested_check_scope(args)
         root = resolve_repo(args.repo)
+        if args.command == "check":
+            resolve_scope(root, args.scope, args.base, args.diff_base)
         return _run_gate(root, args)
     except GateError as error:
-        if not isinstance(error, UsageError) and vars(args).get("command") != "check":
-            raise
         return _report_cli_error(error, root, args, raw)
 
 

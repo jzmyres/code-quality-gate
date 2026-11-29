@@ -19,7 +19,7 @@ from .checks import (
     _require_distinct,
     _run_policy_checks,
 )
-from .files import git_argv
+from .files import GitInspectionError, run_git
 from .policy import (
     CheckDef,
     Config,
@@ -28,7 +28,6 @@ from .policy import (
     _config_from_data,
 )
 from .ratchet import BaselineEntry, FindingResult, RatchetResult
-from .runner import RunResult, execution_outcome, run
 
 
 GIT_BUDGET_SECONDS = 60.0
@@ -188,19 +187,12 @@ def _finding_file(finding: FindingResult) -> str:
     return _location_file(finding.location)
 
 
-def _churn_failure(command: str, result: RunResult) -> GateError:
-    actual = result.error if result.execution == "error" else str(result.returncode)
-    detail = result.stderr_text.strip()
-    message = f"{command}: expected exit status 0, got {actual}"
-    return GateError(f"{message}: {detail}" if detail else message)
-
-
 def _git_churn(root: Path, file: str) -> int | None:
-    argv = git_argv(root, "--literal-pathspecs", "log", "--follow", "--format=%H", "--", file)
-    result = run(argv, cwd=str(root), budget_seconds=GIT_BUDGET_SECONDS, capture_limit=None)
     command = f"git --literal-pathspecs log --follow --format=%H -- {file}"
-    if result.execution != "completed" or result.returncode != 0:
-        raise _churn_failure(command, result)
+    result = run_git(
+        root, ["--literal-pathspecs", "log", "--follow", "--format=%H", "--", file], command,
+        budget_seconds=GIT_BUDGET_SECONDS,
+    )
     if result.output_truncated:
         raise GateError(f"{command}: expected complete output, got truncated output")
     commits = result.stdout_text.splitlines()
@@ -524,29 +516,13 @@ class CheckDebt:
         }
 
 
-def _git(root: Path, *args: str) -> RunResult:
-    return run(
-        git_argv(root, *args),
-        cwd=str(root),
-        budget_seconds=GIT_BUDGET_SECONDS,
-        capture_limit=None,
-    )
-
-
-def _failure(result: RunResult) -> str:
-    outcome = execution_outcome(result.execution)
-    if outcome.error:
-        return str(result.error)
-    if not outcome.completed:
-        return f"git {result.execution}"
-    return result.stderr_text.strip() or f"git exited {result.returncode}"
-
-
 def _content(root: Path, revision: str, name: str, label: str) -> bytes:
-    result = _git(root, "show", f"{revision}:{name}")
-    if result.execution != "completed" or result.returncode != 0:
-        raise UsageError(f"{label}: expected readable content, got {_failure(result)}")
-    return result.stdout
+    try:
+        return run_git(
+            root, ["show", f"{revision}:{name}"], "git show", budget_seconds=GIT_BUDGET_SECONDS,
+        ).stdout
+    except GitInspectionError as error:
+        raise UsageError(f"{label}: expected readable content, got {error}") from error
 
 
 def _relative_name(root: Path, name: str, label: str) -> str:
@@ -585,11 +561,15 @@ def _stage_baseline(
 def _revision_config(
     root: Path, revision: str, temporary: Path
 ) -> tuple[str, Config, dict[str, str]]:
-    resolved = _git(root, "rev-parse", "--verify", f"{revision}^{{commit}}")
-    if resolved.execution != "completed" or resolved.returncode != 0:
-        raise UsageError(
-            f"{revision}: expected a readable revision, got {_failure(resolved)}"
+    try:
+        resolved = run_git(
+            root, ["rev-parse", "--verify", "--end-of-options", f"{revision}^{{commit}}"], "git rev-parse",
+            budget_seconds=GIT_BUDGET_SECONDS,
         )
+    except GitInspectionError as error:
+        raise UsageError(
+            f"{revision}: expected a readable revision, got {error}"
+        ) from error
     sha = resolved.stdout_text.strip()
     label = f"{revision} ({sha})"
     raw = _content(root, sha, POLICY_NAME, f"{label}:{POLICY_NAME}")

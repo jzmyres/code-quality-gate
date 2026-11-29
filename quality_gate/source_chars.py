@@ -15,7 +15,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from .files import DiffBase, _git, _split_nul, _untracked_files, diff_base, read_regular
+from .files import (
+    DiffBase, _untracked_files, diff_base, live_diff_paths, read_regular,
+)
 from .policy import (
     ConfigError,
     GateError,
@@ -176,14 +178,17 @@ def _file_findings(relative: str, data: bytes) -> list[Finding]:
     return _rejected_findings(relative, text, _REJECTED)
 
 
+def _scan_file(root: Path, relative: str) -> list[Finding]:
+    data = read_regular(root, relative)
+    if data is None:
+        return [_not_scanned_finding(relative)]
+    return _file_findings(relative, data)
+
+
 def measure_source_chars(root: Path, files: list[str]) -> list[Finding]:
     findings: list[Finding] = []
     for relative in files:
-        data = read_regular(root, relative)
-        if data is None:
-            findings.append(_not_scanned_finding(relative))
-        else:
-            findings.extend(_file_findings(relative, data))
+        findings.extend(_scan_file(root, relative))
     findings.sort(key=lambda item: item.subject)
     return findings
 
@@ -218,13 +223,7 @@ def _domain_subjects(files: list[str], unscanned: set[str]) -> list[str]:
 
 
 def _changed_files(root: Path, spec: SourceCharsSpec, base: DiffBase) -> list[str]:
-    raw = _git(
-        root,
-        ["diff", "--name-only", "-z", "--diff-filter=ACMRTUXB",
-         base.commit, "--"],
-        "source-character change selection",
-    )
-    names = _split_nul(raw)
+    names = live_diff_paths(root, base.commit, "source-character change selection", include_deleted=False)
     if spec.include_untracked:
         names.extend(_untracked_files(root))
     return list(dict.fromkeys(names))
@@ -241,7 +240,7 @@ def _source_chars_measurement(
         context.config, context.check, context.files, context.classes
     )[0]
     base = None
-    if spec.scope == "changed" and context.selection is None:
+    if spec.scope == "changed":
         base = diff_base(
             context.root, spec.base,
             resolved=getattr(context, "base_override", None),

@@ -10,11 +10,15 @@ import sys
 import tempfile
 import tomllib
 from contextlib import suppress
+from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable
 
 from .policy import GateError, UnsupportedError, _describe, _unique
+
+
+RUN_DATE: ContextVar[datetime.date | None] = ContextVar("qg_ratchet_date", default=None)
 
 
 @dataclass(frozen=True)
@@ -1036,7 +1040,7 @@ def evaluate(
     today: datetime.date | None = None,
     direction: str = "max",
 ) -> RatchetResult:
-    today = today or datetime.date.today()
+    today = today or RUN_DATE.get() or datetime.date.today()
     _finite_inputs(findings, entries, threshold, prefix)
     entries = [
         replace(

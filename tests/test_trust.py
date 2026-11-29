@@ -21,6 +21,7 @@ from support import (
     GATE,
     PYTHON_TEST_HEADER,
     FixtureCase,
+    _add_check_to_class,
     baseline_text,
     output,
     sarif_report,
@@ -1508,6 +1509,34 @@ class PreparationCleanupTests(TrustCase):
 
 
 class IdentityTrustTests(TrustCase):
+    def test_effective_baseline_digest_uses_canonical_utf8(self) -> None:
+        path = "caf\u00e9.py"
+        reason = "cr\u00e8me"
+        subject = f"{path}:U+001B"
+        self.write_config(_add_check_to_class(BASE_CONFIG, "python", "source-chars") + """
+[checks.source-chars]
+adapter = "source_chars"
+tier = 1
+enforcement = "enforced"
+baseline = "quality-gate-source-chars.toml"
+""")
+        self.add_file(path, "value = '" + chr(27) + "'\n")
+        self.add_file("quality-gate-source-chars.toml", baseline_text([
+            {"subject": subject, "bound": 1, "reason": reason},
+        ], check="source-chars", metric_version="source-chars/1"))
+        revision = self.directory_revision()
+        result, document = self.trust_json(revision, "--full")
+        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(document["decision"], "accepted_with_exceptions")
+        canonical = (
+            '{"check":"source-chars","entries":[{"bound":1,"direction":"max","expires":null,'
+            f'"extras":{{}},"reason":"{reason}","subject":"{subject}"}}],"metric_version":"source-chars/1"}}'
+        )
+        expected = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+        for snapshot in ("identity_before", "identity_after"):
+            inputs = document["trust"][snapshot]["effective_inputs"]
+            self.assertEqual(inputs["baseline quality-gate-source-chars.toml"], expected)
+
     def gate_identity_with_files(
         self, paths: tuple[str, ...], content: bytes
     ) -> dict[str, object]:
