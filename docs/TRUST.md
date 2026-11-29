@@ -83,8 +83,11 @@ elsewhere cannot change lint policy.
 A literal path is protected whether or not it exists. A glob is matched against
 the union of the trusted directory's files and the candidate's tracked and
 untracked paths, so a new candidate path under a protected glob is a protected
-input too. The protected list always comes from the trusted directory; a
-candidate policy cannot unprotect a path.
+input too. The protected scope includes every path from the trusted policy and
+every baseline or `[protect]` path introduced by an authorized replacement.
+Newly protected files with identical trusted and candidate bytes are unchanged.
+New or changed files in the added scope require their own `--allow-protected`
+grants.
 
 Candidate versions are read from the working tree only to compare them with the
 trusted directory, to apply an allowed tightening, or after the caller
@@ -198,12 +201,12 @@ Before any check runs, the gate records in `trust.identity_before`:
   (`qg.py` and every file under `quality_gate/`, regardless of extension or
   tracking status, except the running interpreter's `__pycache__` directories).
 
-It enumerates the protected scope again after the checks, including ignored
+The initial identity must match the protected dispositions recorded before the
+run. The gate enumerates the same scope again after the checks, including ignored
 untracked files, and compares those facts. Any protected path added, removed or
 changed under that scope, any effective input whose recorded value changed, and
 any pinned tool payload or gate file that changed during the run makes the
-decision `error` (exit 2) with a message naming what changed. The identity also
-tracks the candidate source of a baseline introduced by an authorized policy.
+decision `error` (exit 2) with a message naming what changed.
 `trust.identity_after` records the snapshot captured after the checks. A
 missing tool install is recorded as
 `null`; a tree that has no payload digest is recorded as `invalid`; a candidate

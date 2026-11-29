@@ -773,6 +773,117 @@ class NoBaselineTrustTests(TrustCase):
         ))
 
 
+class EffectiveScopeTrustTests(TrustCase):
+    baseline = "review/comments.toml"
+    protected_setting = "runtime/settings.toml"
+    policy_grant = ("--allow-protected", "quality-gate.toml")
+
+    def declare_effective_scope(self) -> None:
+        config = BASE_CONFIG.replace('checks = ["smoke"]', 'checks = ["smoke", "comments"]')
+        checks = (
+            '\n[checks.comments]\nadapter = "comments"\ntier = 1\nenforcement = "enforced"\n'
+            f'baseline = "{self.baseline}"\n'
+        )
+        self.write_config(with_protect(config + checks, "runtime/*.toml"))
+
+    def write_scope_files(self) -> None:
+        self.add_file(self.baseline, baseline_text(
+            [{"subject": "old comment", "bound": 1, "reason": "Reviewed example"}],
+            check="comments", metric_version="comments/1",
+        ))
+        self.add_file(self.protected_setting, 'mode = "review"\n')
+
+    def test_only_authorized_policy_contributes_effective_protected_scope(self) -> None:
+        revision = self.directory_revision()
+        self.declare_effective_scope()
+        self.write_scope_files()
+
+        result, document = self.trust_json(revision)
+        self.assertEqual(result.returncode, 1, output(result))
+        self.assertEqual(document["decision"], "blocked")
+        self.assertEqual(self.protected(document, "quality-gate.toml")["status"], "blocked")
+        protected = document["trust"]["identity_before"]["protected"]
+        self.assertNotIn(self.baseline, protected)
+        self.assertNotIn(self.protected_setting, protected)
+
+    def test_policy_grant_does_not_grant_new_baseline_or_protected_setting(self) -> None:
+        revision = self.directory_revision()
+        self.declare_effective_scope()
+        self.write_scope_files()
+
+        result, document = self.trust_json(revision, *self.policy_grant)
+        self.assertEqual(result.returncode, 1, output(result))
+        self.assertEqual(document["decision"], "blocked")
+        for path in (self.baseline, self.protected_setting):
+            self.assertEqual(self.protected(document, path)["status"], "blocked")
+        prepared = prepare_trust(self.repo, revision, ["quality-gate.toml"])
+        self.addCleanup(prepared.close)
+        self.assertEqual(prepared.config.checks["comments"].effective_baseline, ())
+
+    def test_exact_path_grants_record_the_same_scope_and_hashes(self) -> None:
+        revision = self.directory_revision()
+        self.declare_effective_scope()
+        self.write_scope_files()
+
+        result, document = self.trust_json(
+            revision, *self.policy_grant, "--allow-protected", self.baseline,
+            "--allow-protected", self.protected_setting,
+        )
+        self.assertEqual(result.returncode, 0, output(result))
+        receipt = document["trust"]
+        before = receipt["identity_before"]["protected"]
+        self.assertEqual(before, receipt["identity_after"]["protected"])
+        self.assertEqual(set(before), {entry["path"] for entry in receipt["protected"]})
+        for path in (self.baseline, self.protected_setting):
+            entry = self.protected(document, path)
+            self.assertEqual(entry["status"], "authorized")
+            self.assertEqual(before[path], {
+                "rev_sha256": None,
+                "candidate_sha256": hashlib.sha256((self.repo / path).read_bytes()).hexdigest(),
+            })
+            self.assertEqual(entry["candidate_sha256"], before[path]["candidate_sha256"])
+
+    def test_previously_tracked_identical_bytes_need_only_policy_grant(self) -> None:
+        self.write_scope_files()
+        revision = self.directory_revision()
+        self.declare_effective_scope()
+
+        result, document = self.trust_json(revision, *self.policy_grant)
+        self.assertEqual(result.returncode, 0, output(result))
+        for path in (self.baseline, self.protected_setting):
+            entry = self.protected(document, path)
+            self.assertEqual(entry["status"], "unchanged")
+            self.assertEqual(entry["candidate_sha256"], entry["rev_sha256"])
+            self.assertIsNotNone(entry["rev_sha256"])
+
+    def test_appearing_effective_glob_match_makes_the_identity_stale(self) -> None:
+        self.write_scope_files()
+        revision = self.directory_revision()
+        self.declare_effective_scope()
+        prepared = prepare_trust(self.repo, revision, ["quality-gate.toml"])
+        self.addCleanup(prepared.close)
+
+        late = "runtime/late.toml"
+        self.add_file(late, 'mode = "late"\n')
+        code, document = prepared.finish(0, {"decision": "accepted"})
+        self.assertEqual((code, document["decision"]), (2, "error"))
+        self.assertIn(f"protected input {late} changed during the run", document["error"])
+
+    def test_precheck_identity_rejects_changes_since_disposition_was_read(self) -> None:
+        self.write_scope_files()
+        revision = self.directory_revision()
+        self.declare_effective_scope()
+        capture = trust._capture_identity
+
+        def add_effective_glob_match(prepared):
+            self.add_file("runtime/precheck.toml", 'mode = "precheck"\n')
+            return capture(prepared)
+
+        with mock.patch.object(trust, "_capture_identity", side_effect=add_effective_glob_match):
+            with self.assertRaisesRegex(trust.UsageError, r"protected input runtime/precheck\.toml changed"):
+                prepare_trust(self.repo, revision, ["quality-gate.toml"])
+
+
 class PolicyTrustTests(TrustCase):
     def test_historical_package_lock_remains_usable(self) -> None:
         lock = (
