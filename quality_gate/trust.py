@@ -19,7 +19,7 @@ from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from . import policy
+from . import policy, stages
 from . import tools as tools_module
 from .files import _type_name, git_argv
 from .payload import PayloadError
@@ -41,6 +41,15 @@ class ProtectedInput:
     candidate_sha256: str | None
     status: str
     ignored_entries: tuple[str, ...] = ()
+
+    def parent_blob_refusal(self, root: Path, candidate: str) -> str | None:
+        object_name = f"{candidate}^:{self.path}"
+        result = _git(root, ["cat-file", "blob", object_name])
+        if result.returncode != 0 or result.execution != "completed":
+            return f"cannot verify {self.path!r} at the targeted candidate's first parent"
+        if result.output_truncated or _sha256(result.stdout) != self.rev_sha256:
+            return f"trusted stage input {self.path!r} differs from the candidate's first parent"
+        return None
 
     def to_json(self) -> dict[str, Any]:
         document: dict[str, Any] = {
@@ -109,6 +118,14 @@ class Trust:
             "identity_before": self.identity_before,
             "identity_after": self.identity_after,
         }
+
+    def stage_parent_refusal(self, candidate: str) -> str | None:
+        for item in self.protected:
+            if item.kind not in ("policy", "baseline") or item.rev_sha256 is None:
+                continue
+            if refusal := item.parent_blob_refusal(self.root, candidate):
+                return refusal
+        return None
 
     def blocked_notices(self) -> list[str]:
         blocked = _blocked_paths(self.protected)
@@ -620,7 +637,8 @@ def _merged_baseline(
     check: Any,
     item: _Input,
     raw: bytes,
-) -> tuple[list[BaselineEntry], str, tuple[str, ...]]:
+    *, staged: bool = False,
+) -> tuple[list[BaselineEntry], str, tuple[str, ...], tuple[BaselineEntry, ...]]:
     revision_entries = _rev_entries(temporary, source, relative, check)
     candidate_entries, invalid = _candidate_entries(
         temporary, raw, relative, check
@@ -635,6 +653,18 @@ def _merged_baseline(
         merged,
         _baseline_status(item, tightened, ignored, invalid),
         ignored,
+        _staged_reductions(check, revision_entries, merged) if staged else (),
+    )
+
+
+def _staged_reductions(
+    check: Any, revision: list[BaselineEntry], effective: list[BaselineEntry],
+) -> tuple[BaselineEntry, ...]:
+    bounds = {entry.subject: entry.bound for entry in effective}
+    return tuple(
+        entry for entry in revision
+        if stages.entry_has_debt(entry, check.threshold)
+        and bounds.get(entry.subject, float("-inf")) < entry.bound
     )
 
 
@@ -679,6 +709,7 @@ def _apply_baselines(
             checks[name] = check
             continue
         raw = _candidate_baseline(root, name, relative)
+        reductions = ()
         if relative not in rev_names or relative in allowed:
             entries = _required_candidate_entries(
                 temporary, raw, relative, check
@@ -686,13 +717,15 @@ def _apply_baselines(
             if relative in rev_names:
                 statuses[relative] = _declared_status(inputs[relative], allowed)
         else:
-            entries, status, ignored = _merged_baseline(
-                temporary, source, relative, check, inputs[relative], raw
+            entries, status, ignored, reductions = _merged_baseline(
+                temporary, source, relative, check, inputs[relative], raw,
+                staged=stages.staged(config, name),
             )
             statuses[relative] = status
             ignored_entries[relative] = ignored
         checks[name] = replace(
-            check, baseline=root / relative, effective_baseline=tuple(entries)
+            check, baseline=root / relative, effective_baseline=tuple(entries),
+            staged_baseline_reductions=reductions,
         )
     return (
         replace(config, root=root, checks=checks),

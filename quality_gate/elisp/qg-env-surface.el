@@ -178,6 +178,12 @@ Use VALUES and SUPPRESS to avoid recounting operands."
    ((not (qg-env-surface--covered-p form suppress))
     (qg-env-surface--direct form path position))))
 
+(defun qg-env-surface--signed-rows (form rows)
+  "Bind each row in ROWS to the parsed access FORM."
+  (when rows
+    (let ((signature (secure-hash 'sha256 (prin1-to-string form))))
+      (mapcar (lambda (row) (cons (cons 'signature signature) row)) rows))))
+
 (defun qg-env-surface--read (path context suppress)
   "Read one form in PATH with CONTEXT and inherited SUPPRESS."
   (let* ((position (point))
@@ -187,7 +193,8 @@ Use VALUES and SUPPRESS to avoid recounting operands."
     (prog1
         (unless (eq (car-safe form) 'quote)
           (goto-char position)
-          (nconc (qg-env-surface--rows form path position values suppress)
+          (nconc (qg-env-surface--signed-rows
+                  form (qg-env-surface--rows form path position values suppress))
                  (qg-env-surface--nested form path end context values
                                          (qg-env-surface--coverage form suppress))))
       (goto-char end))))

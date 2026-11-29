@@ -120,6 +120,8 @@ files = [
     "quality_gate/ratchet.py",
     "quality_gate/regexrun.py",
     "quality_gate/runner.py",
+    "quality_gate/stages.py",
+    "quality_gate/static_findings.py",
     "quality_gate/tools.py",
     "quality_gate/trust.py",
     "quality_gate/worklist.py",
@@ -136,6 +138,8 @@ entry_points = [
     "quality_gate/policy.py",
     "quality_gate/ratchet.py",
     "quality_gate/runner.py",
+    "quality_gate/stages.py",
+    "quality_gate/static_findings.py",
     "quality_gate/tools.py",
     "quality_gate/trust.py",
     "quality_gate/worklist.py",
@@ -145,6 +149,7 @@ allowed_dependencies = ["python", "elisp", "other-adapters"]
 [modules.python]
 files = [
     "quality_gate/coverage_tool.py",
+    "quality_gate/dead_code.py",
     "quality_gate/covrun.py",
     "quality_gate/python_crap.py",
     "quality_gate/python_mutation.py",
@@ -156,6 +161,7 @@ files = [
 ]
 entry_points = [
     "quality_gate/coverage_tool.py",
+    "quality_gate/dead_code.py",
     "quality_gate/python_crap.py",
     "quality_gate/python_mutation.py",
     "quality_gate/python_shape.py",

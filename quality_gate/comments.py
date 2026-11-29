@@ -2,13 +2,14 @@
 from __future__ import annotations
 
 import ast
+import hashlib
 import io
 import json
 import re
 import subprocess
 import tokenize
 from collections.abc import Callable, Iterator, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
@@ -21,6 +22,15 @@ class Finding:
     path: str
     line: int
     text: str
+    signature: str | None = field(default=None, compare=False, repr=False)
+
+    @classmethod
+    def from_text(cls, path: str, line: int, text: str) -> Finding:
+        signature = hashlib.sha256(text.encode("utf-8")).hexdigest()
+        return cls(path, line, text[:60], signature)
+
+    def report(self) -> dict[str, Any]:
+        return {"path": self.path, "line": self.line, "text": self.text}
 
 
 @dataclass(frozen=True)
@@ -54,7 +64,7 @@ def _python_findings(source: Path, path: str) -> list[Finding]:
     ast.parse(content, filename=path)
     tokens = tokenize.generate_tokens(io.StringIO(content).readline)
     return [
-        Finding(path, token.start[0], token.string[:60])
+        Finding.from_text(path, token.start[0], token.string)
         for token in tokens if token.type == tokenize.COMMENT
         and not (token.start[0] == 1 and not has_bom and _allowed("shebang", token.line.rstrip("\n")))
     ]
@@ -99,7 +109,7 @@ Temporarily mask character literals during the syntax scan."
                 (and (nth 4 after) (eq (nth 8 after) start)))
               (end-of-line)
               (push (vector (line-number-at-pos start)
-                            (buffer-substring-no-properties start (min (+ start 60) (point)))
+                            (buffer-substring-no-properties start (point))
                             (save-excursion
                               (goto-char start)
                               (buffer-substring-no-properties
@@ -201,9 +211,9 @@ def _elisp_rows(path: str, report: list) -> list[Finding]:
     rows, *positions, shebang = report
     emacs_script = _emacs_script(shebang or "")
     exempt = _elisp_exempt_lines(rows, Path(path).name, positions, emacs_script)
-    findings = [Finding(path, line, text) for line, text, _ in rows if line not in exempt]
+    findings = [Finding.from_text(path, line, text) for line, text, _ in rows if line not in exempt]
     if shebang and not emacs_script:
-        findings.insert(0, Finding(path, 1, shebang.removeprefix("\ufeff")[:60]))
+        findings.insert(0, Finding.from_text(path, 1, shebang.removeprefix("\ufeff")))
     return findings
 
 
@@ -255,7 +265,7 @@ def _shell_findings(
         line = node["Hash"]["Line"]
         text = "#" + node.get("Text", "")
         if not (line == 1 and content.startswith(b"#!") and _allowed("shebang", text)):
-            findings.append(Finding(path, line, text[:60]))
+            findings.append(Finding.from_text(path, line, text))
     return findings
 
 

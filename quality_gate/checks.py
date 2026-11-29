@@ -15,12 +15,13 @@ import tempfile
 import time
 import uuid
 from collections.abc import Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from datetime import date
 from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import Any, Literal
 
-from . import gate_result
+from . import gate_result, stages
 from .adapters import (
     AdapterContext,
     AdapterDescriptor,
@@ -128,6 +129,7 @@ class CheckResult:
     tool: dict[str, str] | None = None
     report_fields: dict[str, Any] = field(default_factory=dict)
     excluded_lines: dict[str, tuple[int, ...]] | None = None
+    stage_enforced: bool = False
     resolved_base: str | None = None
 
     def is_satisfied(self) -> bool:
@@ -135,7 +137,7 @@ class CheckResult:
             return self.satisfied
         if self.outcome == "pass":
             return True
-        return self.kind == "check" and self.enforcement == "advisory"
+        return self.kind == "check" and self.enforcement == "advisory" and not self.stage_enforced
 
     def to_json(self) -> dict[str, Any]:
         document: dict[str, Any] = {
@@ -164,6 +166,8 @@ class CheckResult:
         }
         if self.tool is not None:
             document["tool"] = self.tool
+        if self.stage_enforced:
+            document["stage_enforced"] = True
         document.update(self.report_fields)
         if self.measurement is not None:
             document["measurement"] = self.measurement
@@ -529,12 +533,54 @@ def _adapter_runner(
     selection: CheckSelection | None = None,
     graph_cache: GraphCache | None = None,
 ) -> CheckResult:
+    effective = _staged_check(check) if stages.staged(config, check.id) else check
     context = AdapterContext(
-        root, config, check, files if selection is None else selection.files,
+        root, config, effective, files if selection is None else selection.files,
         classes, prefix, prior, evidence_dir, base_override, selection, inventory_files=files,
         graph_cache=graph_cache,
     )
-    return _check_descriptor(check).run(context)
+    result = _check_descriptor(check).run(context)
+    result.enforcement = check.enforcement
+    result.stage_enforced = effective is not check
+    if check.staged_baseline_reductions:
+        _require_measured_reductions(check, result, prefix)
+    return result
+
+
+def _staged_check(check: CheckDef) -> CheckDef:
+    entries = check.effective_baseline
+    if not check.staged_baseline_reductions:
+        return replace(check, enforcement="enforced")
+    assert entries is not None and check.threshold is not None
+    subjects = {entry.subject for entry in entries}
+    withdrawn = tuple(
+        replace(entry, bound=check.threshold)
+        for entry in check.staged_baseline_reductions if entry.subject not in subjects
+    )
+    return replace(check, enforcement="enforced", effective_baseline=entries + withdrawn)
+
+
+def _unproved_reductions(check: CheckDef, result: CheckResult) -> list[str]:
+    remaining = {entry.subject for entry in (check.effective_baseline or ())}
+    resolved = set(result.resolved_baseline_entries)
+    if result.ratchet is not None:
+        resolved.update(remaining & result.ratchet.measured.keys())
+    return sorted(
+        entry.subject for entry in check.staged_baseline_reductions if entry.subject not in resolved
+    )
+
+
+def _require_measured_reductions(check: CheckDef, result: CheckResult, prefix: str) -> None:
+    missing = _unproved_reductions(check, result)
+    if not missing:
+        return
+    message = f"baseline reductions require measured evidence: {', '.join(missing)}"
+    print(f"{prefix}: {message}", file=sys.stderr)
+    result.report_fields["unvalidated_baseline_reductions"] = missing
+    result.satisfied = False
+    if result.outcome == "pass":
+        result.outcome = "fail"
+    result.reason = f"{result.reason}\n{message}" if result.reason else message
 
 
 def run_check(
@@ -1245,7 +1291,10 @@ class LedgerRun:
 
 def _begin_ledger(
     ledger: LedgerRun, root: Path, selected: list[str] | None, affected_base: str | None,
+    diff: DiffBaseOverride | None,
 ) -> None:
+    if diff is not None:
+        ledger.diff = diff
     ledger.selected = selected
     ledger.affected_base = affected_base
     ledger.run_id = str(uuid.uuid4())
@@ -1718,12 +1767,22 @@ def _check_decision(
     return gate_result.decision(results, obligations, partial=partial), None
 
 
+def _stage_summary(config: Config, results: list[CheckResult], day: date) -> dict[str, Any]:
+    if not config.stages:
+        return {}
+    counts = stages.baseline_counts(config, day, _baseline_entries)
+    failing = {result.id for result in results if not result.is_satisfied()}
+    return {**stages.report(stages.statuses(config.stages, counts, failing)), "stage_date": day.isoformat()}
+
+
 def _finalize_check(
     root: Path, config: Config, results: list[CheckResult],
-    prune_ids: list[str], selected: list[str] | None = None,
-    affected_base: str | None = None,
+    prune_ids: list[str], selected: list[str] | None,
+    affected_base: str | None, stage_day: date,
 ) -> tuple[int, dict[str, Any]]:
     partial = selected is not None or affected_base is not None
+    for result in results:
+        result.stage_enforced = stages.staged(config, result.id)
     _assign_causes(config, results)
     obligations = gate_result.obligations(config, results, partial=partial)
     prune_document = _perform_prune(config, prune_ids, results)
@@ -1736,6 +1795,7 @@ def _finalize_check(
         document["error"] = configuration_error
     if affected_base is not None:
         document.update(scope="affected", base=affected_base)
+    document.update(_stage_summary(config, results, stage_day))
     return exit_code, document
 
 
@@ -1785,7 +1845,7 @@ def _run_builtins(
 def _check_command(
     root: Path, config: Config, prune_ids: list[str], selected: list[str] | None,
     affected_base: str | None, diff: DiffBaseOverride | None,
-    results: list[CheckResult], ledger: LedgerRun | None,
+    results: list[CheckResult], ledger: LedgerRun | None, stage_day: date,
 ) -> tuple[int, dict[str, Any]]:
     files, classes, code = _run_builtins(root, config, diff is not None, results, ledger)
     configured = None if selected is None else [name for name in selected if name in config.checks]
@@ -1793,7 +1853,9 @@ def _check_command(
         root, config, files, classes, code, configured, base_override=diff,
         module_contracts=config.module_contracts, results=results, ledger=ledger,
     )
-    exit_code, document = _finalize_check(root, config, results, prune_ids, selected, affected_base)
+    exit_code, document = _finalize_check(
+        root, config, results, prune_ids, selected, affected_base, stage_day,
+    )
     if diff is not None:
         assert diff.changed_paths is not None
         document["changed_paths"] = sorted(diff.changed_paths)
@@ -1821,6 +1883,65 @@ def _check_output(json_output: bool):
     return contextlib.redirect_stdout(sys.stderr) if json_output else contextlib.nullcontext()
 
 
+@dataclass(frozen=True)
+class StageAdmission:
+    """Keep the UTC date, trusted order and exact candidate together for one check run."""
+
+    day: date
+    target: str | None = None
+    revision: str | None = None
+    rows: tuple[stages.StageStatus, ...] = ()
+    refusal: str | None = None
+
+    @classmethod
+    def begin(cls, root: Path, trust: Any, affected_base: str | None) -> StageAdmission:
+        day = stages.today()
+        if trust is None or not (trust.config.stages or trust.rev_config.stages):
+            return cls(day)
+        identity = gate_result.consumer_identity(root, strict=True)
+        revision = identity["revision"]
+        if revision is None:
+            raise UsageError("a trusted stage check needs a Git commit")
+        target = stages.target_from_commit(root, revision)
+        if target is None:
+            return cls(day)
+        return cls.for_target(trust, day, target, identity, affected_base)
+
+    @classmethod
+    def for_target(
+        cls, trust: Any, day: date, target: str, identity: dict[str, Any], affected_base: str | None,
+    ) -> StageAdmission:
+        if affected_base is not None or identity["dirty"] is not False:
+            raise UsageError("a targeted burn-down needs a full trusted check of a clean commit")
+        revision = identity["revision"]
+        counts = stages.baseline_counts(trust.rev_config, day, _baseline_entries)
+        rows = stages.statuses(trust.rev_config.stages, counts, set())
+        refusal = trust.stage_parent_refusal(revision) or stages.target_refusal(rows, target)
+        return cls(day, target, revision, rows, refusal)
+
+    def blocked_document(self, root: Path, config: Config) -> dict[str, Any] | None:
+        if self.refusal is None:
+            return None
+        document = _result_document(
+            root, config, "blocked", [], [],
+            {"requested": [], "performed": False, "reason": None},
+        )
+        document.update(
+            stages.report(self.rows), target_stage=self.target,
+            blocked_reason=self.refusal, stage_date=self.day.isoformat(),
+        )
+        print(f"check: blocked: {self.refusal}", file=sys.stderr)
+        return document
+
+    def bind_result(self, root: Path, document: dict[str, Any]) -> None:
+        if self.target is None:
+            return
+        identity = gate_result.consumer_identity(root, strict=True)
+        if identity != {"revision": self.revision, "dirty": False}:
+            raise UsageError("the targeted candidate changed while its checks ran")
+        document["target_stage"] = self.target
+
+
 def _run_check_engine(
     root: Path, config: Config, requested: list[str], only_ids: list[str] | None,
     affected_base: str | None, json_output: bool, trust: Any,
@@ -1830,14 +1951,20 @@ def _run_check_engine(
     if problem is not None:
         return _prune_option_error(root, config, requested, problem)
     selected = _selected_check_ids(config, only_ids)
+    admission = StageAdmission.begin(root, trust, affected_base)
+    blocked = admission.blocked_document(root, config)
+    if blocked is not None:
+        return 1, blocked
     diff = affected_diff(root, affected_base) if affected_base is not None else None
     if ledger is not None:
-        if diff is not None:
-            ledger.diff = diff
-        _begin_ledger(ledger, root, selected, affected_base)
+        _begin_ledger(ledger, root, selected, affected_base, diff)
     scope = trust.activate() if trust is not None else contextlib.nullcontext()
     with scope, _check_output(json_output):
-        return _check_command(root, config, requested, selected, affected_base, diff, results, ledger)
+        code, document = _check_command(
+            root, config, requested, selected, affected_base, diff, results, ledger, admission.day,
+        )
+    admission.bind_result(root, document)
+    return code, document
 
 
 def _append_check_evidence(

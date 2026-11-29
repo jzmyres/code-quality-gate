@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import time
 from importlib import import_module
+from types import SimpleNamespace
 from unittest import mock
 
 from support import BASE_CONFIG, GATE, FixtureCase, output
@@ -20,6 +21,14 @@ def fixture_source(language: str) -> str:
 
 
 class CommentsTests(FixtureCase):
+    def test_comment_diagnostics_preserve_the_raw_reason_and_measurement(self):
+        check = policy.load_config(self.repo).checks["comments"]
+        context = SimpleNamespace(check=check, prefix="comments diagnostic")
+        measurement = {"findings": [{"path": "a.py", "line": 2, "text": "# note"}]}
+        result = adapters._comment_diagnostics(context, time.monotonic(), measurement, ["one", "two"])
+        self.assertEqual((result.outcome, result.reason), ("fail", "one\ntwo"))
+        self.assertEqual(result.measurement, measurement)
+
     def setUp(self):
         super().setUp()
         config = BASE_CONFIG.replace('checks = ["smoke"]', 'checks = ["comments"]')

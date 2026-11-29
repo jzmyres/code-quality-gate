@@ -4,8 +4,11 @@ from __future__ import annotations
 import hashlib
 import math
 import operator
+import re
 import tomllib
 from dataclasses import dataclass, replace
+from datetime import date
+from itertools import chain
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, TypeVar
 
@@ -35,6 +38,8 @@ TOP_LEVEL_KEYS = (
     "protect",
     "modules",
     "capabilities",
+    "stages",
+    "stage_exceptions",
 )
 
 
@@ -88,6 +93,7 @@ class CheckDef:
     direction: str = "max"
     effective_baseline: tuple[BaselineEntry, ...] | None = None
     required: tuple[str, ...] = ()
+    staged_baseline_reductions: tuple[BaselineEntry, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -119,6 +125,20 @@ class PublicationTree:
 
 
 @dataclass(frozen=True)
+class Stage:
+    name: str
+    checks: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class ExitException:
+    check: str
+    subject: str
+    reason: str
+    expires: date
+
+
+@dataclass(frozen=True)
 class Config:
     path: Path
     root: Path
@@ -143,6 +163,8 @@ class Config:
     policy_from_trusted_directory: bool = False
     publication_trees: tuple[PublicationTree, ...] = ()
     forbidden_paths: tuple[str, ...] = ()
+    stages: tuple[Stage, ...] = ()
+    stage_exceptions: tuple[ExitException, ...] = ()
 
 
 def _config_error(path: Path | str, key: str, expected: str, actual: str) -> ConfigError:
@@ -1023,18 +1045,12 @@ def _declared_schema(data: dict[str, Any], path: Path) -> int:
     return SUPPORTED_SCHEMA
 
 
-def _parse_publication_trees(
-    hygiene: dict[str, Any], path: Path
+def _reasoned_path_patterns(
+    parent: dict[str, Any], path: Path, key: str, label: str
 ) -> tuple[PublicationTree, ...]:
-    key = "hygiene.publication_trees"
-    raw_trees = hygiene.get("publication_trees", [])
-    if not isinstance(raw_trees, list):
-        raise _config_error(path, key, "an array of tables", _describe(raw_trees))
     trees = []
     patterns: set[str] = set()
-    for index, raw in enumerate(raw_trees):
-        item = f"{key}[{index}]"
-        _read_scalar(path, item, raw, _TABLE)
+    for item, raw in _table_rows(parent, path, key, label):
         _check_keys(raw, ("pattern", "reason"), path, item)
         pattern = _string(raw, "pattern", path, f"{item}.pattern")
         _validate_module_path(path, f"{item}.pattern", pattern)
@@ -1060,7 +1076,8 @@ def _parse_hygiene(
     forbidden = _optional_string_list(hygiene, "forbidden_paths", path, key)
     for index, pattern in enumerate(forbidden):
         _validate_module_path(path, f"{key}[{index}]", pattern)
-    return max_bytes, _parse_publication_trees(hygiene, path), forbidden
+    trees = _reasoned_path_patterns(hygiene, path, "publication_trees", "hygiene.publication_trees")
+    return max_bytes, trees, forbidden
 
 
 def _parse_protect(data: dict[str, Any], path: Path) -> tuple[str, ...]:
@@ -1108,6 +1125,91 @@ def _parse_python_import_roots(data: dict[str, Any], path: Path) -> tuple[str, .
     return roots
 
 
+def _table_rows(data: dict[str, Any], path: Path, name: str, label: str):
+    raw = data.get(name, [])
+    if not isinstance(raw, list):
+        raise _config_error(path, label, "an array of tables", _describe(raw))
+    for index, row in enumerate(raw):
+        key = f"{label}[{index}]"
+        yield key, _read_scalar(path, key, row, _TABLE)
+
+
+def _stage_check(path: Path, key: str, check: CheckDef) -> None:
+    inputs = (check.baseline, check.threshold)
+    if check.enforcement == "advisory" and None in inputs:
+        raise _config_error(path, key, "an advisory check with a threshold and baseline", repr(check.id))
+    if check.baseline is not None and getattr(check.spec, "scope", None) == "changed":
+        raise _config_error(path, key, "a tree-scoped ratchet", repr(check.id))
+
+
+def _stage_row(row: dict[str, Any], path: Path, key: str) -> Stage:
+    _check_keys(row, ("name", "checks"), path, key)
+    name = _string(row, "name", path, f"{key}.name")
+    if re.fullmatch(r"[a-z][a-z0-9-]*", name) is None:
+        raise _config_error(path, f"{key}.name", "a lowercase stage name", repr(name))
+    members = _string_list(row, "checks", path, f"{key}.checks")
+    if not members:
+        raise _config_error(path, f"{key}.checks", "at least one check", "empty")
+    return Stage(name, members)
+
+
+def _parse_stages(
+    data: dict[str, Any], path: Path, checks: dict[str, CheckDef], module_contracts: bool
+) -> tuple[Stage, ...]:
+    available: dict[str, CheckDef | None] = {**checks}
+    if module_contracts:
+        available[MODULE_CONTRACTS_ID] = None
+    stages = []
+    names: set[str] = set()
+    staged_checks: set[str] = set()
+    for key, row in _table_rows(data, path, "stages", "stages"):
+        stage = _stage_row(row, path, key)
+        _unique(
+            names, stage.name, path, f"{key}.name", "a unique stage name", repr(stage.name), _config_error,
+        )
+        for identifier in stage.checks:
+            _unique(
+                staged_checks, identifier, path, f"{key}.checks",
+                "a unique staged check", repr(identifier), _config_error,
+            )
+            if identifier not in available:
+                raise _config_error(path, f"{key}.checks", "a configured check", repr(identifier))
+            if (check := available[identifier]) is not None:
+                _stage_check(path, f"{key}.checks", check)
+        stages.append(stage)
+    return tuple(stages)
+
+
+def _stage_exception(
+    row: dict[str, Any], path: Path, key: str, baselined: set[str]
+) -> ExitException:
+    _check_keys(row, ("check", "subject", "reason", "expires"), path, key)
+    identifier = _string(row, "check", path, f"{key}.check")
+    if identifier not in baselined:
+        raise _config_error(path, f"{key}.check", "a staged check with a baseline", repr(identifier))
+    subject = _string(row, "subject", path, f"{key}.subject")
+    reason = _string(row, "reason", path, f"{key}.reason")
+    expires = row.get("expires")
+    if type(expires) is not date:
+        raise _config_error(path, f"{key}.expires", "a TOML date", _describe(expires))
+    return ExitException(identifier, subject, reason, expires)
+
+
+def _parse_stage_exceptions(
+    data: dict[str, Any], path: Path, stages: tuple[Stage, ...], checks: dict[str, CheckDef]
+) -> tuple[ExitException, ...]:
+    staged = set(chain.from_iterable(stage.checks for stage in stages))
+    baselined = staged.intersection(check.id for check in checks.values() if check.baseline is not None)
+    exceptions = []
+    seen: set[tuple[str, str]] = set()
+    for key, row in _table_rows(data, path, "stage_exceptions", "stage_exceptions"):
+        item = _stage_exception(row, path, key, baselined)
+        identity = (item.check, item.subject)
+        _unique(seen, identity, path, key, "a unique check and subject", repr(identity), _config_error)
+        exceptions.append(item)
+    return tuple(exceptions)
+
+
 def _config_from_data(
     root: Path, path: Path, decoded: DecodedPolicy, *, validate_headers: bool = True,
     candidate_root: Path | None = None, parse_candidate_inputs: bool = True,
@@ -1137,6 +1239,7 @@ def _config_from_data(
         _parse_modules(data, path) if module_contracts or "modules" in data else {}
     )
 
+    stages = _parse_stages(data, path, checks, module_contracts)
     return Config(
         path=path,
         root=root,
@@ -1149,6 +1252,8 @@ def _config_from_data(
         max_bytes=max_bytes,
         publication_trees=publication_trees,
         forbidden_paths=forbidden_paths,
+        stages=stages,
+        stage_exceptions=_parse_stage_exceptions(data, path, stages, checks),
         checks=checks,
         required_tiers=required_tiers,
         not_applicable=not_applicable,

@@ -6,7 +6,7 @@ owners that share at least two literals belong to one finding, whose remedy is
 one declared table read through one path.  A second rule reports a function
 that guesses a format by trying two same-annotation readers in a fallback
 chain.  A missing or invalid input is a configuration error, never a skipped
-rule, and the check has no baseline or exemption list.
+rule. Tree scans can ratchet reviewed findings against stable source identities.
 
 The literal-set reader is selected from one dispatch table keyed by node kind.
 """
@@ -21,6 +21,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from . import static_findings
 from .files import DiffBase, diff_base, is_python_program
 from .policy import ConfigError, GateError, _optional_string
 from .python_crap import (
@@ -75,7 +76,7 @@ class Candidate:
 def _variant_dispatch_spec(
     raw: dict[str, Any], root: Path, path: Path, full_key: str
 ) -> ParsedSpec:
-    from .adapters import ParsedSpec
+    from .adapters import ParsedSpec, _baseline
 
     scope = _optional_string(raw, "scope", "tree", path, full_key)
     if scope not in SCOPES:
@@ -86,7 +87,10 @@ def _variant_dispatch_spec(
     spec = VariantSpec(
         scope, _optional_string(raw, "base", "HEAD", path, full_key)
     )
-    return ParsedSpec(spec, METRIC_VERSION, ("static",), threshold=0)
+    baseline = _baseline(raw, root, path, full_key)
+    if baseline is not None and scope != "tree":
+        raise ConfigError(f"{path}: {full_key}.baseline: expected scope = 'tree'")
+    return ParsedSpec(spec, METRIC_VERSION, ("static",), threshold=0, baseline=baseline)
 
 
 def _has_letter(value: str) -> bool:
@@ -855,24 +859,39 @@ def _measure(
     return candidates, len(owners), base
 
 
+def _variant_occurrence(finding: Finding) -> static_findings.Occurrence:
+    detail = finding.measurement or {}
+    locations = finding.locations or ()
+    owners = detail.get("owners")
+    if owners is None:
+        identity = detail
+    else:
+        identity = sorted(
+            (row["path"], row["name"], row["kind"], tuple(row["literals"]))
+            for row in owners
+        )
+    return static_findings.Occurrence(locations[0].path, identity, locations, detail)
+
+
+def _finding_domain(candidates: list[Candidate], *, tree_baseline: bool) -> tuple[list[Finding], Domain]:
+    findings = [candidate.finding for candidate in candidates]
+    if tree_baseline:
+        occurrences = (_variant_occurrence(row) for row in findings)
+        return static_findings.aggregate("variant", occurrences), Domain.all()
+    subjects = [finding.subject for finding in findings]
+    findings.sort(key=lambda finding: finding.subject)
+    return findings, Domain.of_subjects(subjects, "the measured owners and vocabularies")
+
+
 def _finish(
     context: Any, check: Any, start: float, measured: tuple[Any, int, Any]
 ) -> Any:
-    from .checks import _evaluate_ratchet, _ratchet_result
+    from .checks import _baseline_entries, _evaluate_ratchet, _ratchet_result
 
     candidates, count, base = measured
-    findings: list[Finding] = []
-    subjects: list[str] = []
-    for candidate in candidates:
-        finding = candidate.finding
-        findings.append(finding)
-        subjects.append(finding.subject)
-    findings.sort(key=lambda finding: finding.subject)
-    domain = Domain.of_subjects(
-        subjects, "the measured owners and vocabularies",
-    )
+    findings, domain = _finding_domain(candidates, tree_baseline=check.baseline is not None)
     ratchet, failure = _evaluate_ratchet(
-        findings, [], check, context.prefix, domain
+        findings, _baseline_entries(check), check, context.prefix, domain
     )
     measurement: dict[str, Any] = {"owners": count}
     if base is not None:
