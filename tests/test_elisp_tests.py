@@ -20,6 +20,7 @@ from support import (
 )
 
 from quality_gate import adapters
+from quality_gate import elisp_tests as collector
 from quality_gate import runner as gate_runner
 
 
@@ -151,6 +152,118 @@ class ElispTests(FixtureCase):
             self.assertIn(needle, result.stderr)
         return result, check
 
+    def use_workers(self, count: int) -> None:
+        run = collector.run
+
+        def run_with_coverage(argv, **options):
+            if argv[-1] == str(Path(collector.__file__).resolve()):
+                return run([*self.python_prefix(), argv[-1]], **options)
+            return run(argv, **options)
+
+        self.enterContext(mock.patch.object(collector, "default_workers", return_value=count))
+        self.enterContext(mock.patch.object(collector, "run", side_effect=run_with_coverage))
+
+    def add_shard_suite(self, names, *, bodies=None, selector=None):
+        runs = self.base / "runs"
+        runs.mkdir()
+        log = json.dumps(str(runs / "%d"))
+        marker = f"(format {log} (emacs-pid))"
+        bodies = bodies or {}
+        tests = [
+            f"(ert-deftest {name} () "
+            f'(write-region (format "%s %d %s\\n" \'{name} (emacs-pid) (getenv "TMPDIR")) '
+            f'nil {marker} t \'silent) {bodies.get(name, "(should t)")})'
+            for name in names
+        ]
+        selector = selector or "'(member " + " ".join(names) + ")"
+        self.add_file("tests/suite.el", "\n".join(
+            ["(require 'ert)", f"(with-temp-file {marker})", *tests,
+             f"(ert-run-tests-batch-and-exit {selector})", ""],
+        ))
+
+    def shard_runs(self):
+        rows = [line.split(maxsplit=2) for path in (self.base / "runs").iterdir()
+                for line in path.read_text().splitlines()]
+        return [(name, pid, Path(directory)) for name, pid, directory in rows]
+
+    def test_seven_tests_run_once_in_selector_order_across_three_children(self) -> None:
+        self.use_workers(3)
+        names = ["case-z", "case-a", "case-y", "case-b", "case-x", "case-c", "case-w"]
+        self.add_shard_suite(names, bodies={"case-x": '(ert-skip "fixture")'})
+        with mock.patch.object(collector, "apply_document", wraps=collector.apply_document) as apply:
+            _result, check = self.assert_outcome("pass")
+        document = apply.call_args.args[1]
+        self.assertEqual([document[key] for key in ("selected", "passed", "failed", "skipped")], [7, 6, 0, 1])
+        self.assertEqual(check["measurement"], {"tests": 6})
+        self.assertEqual([(row["position"], row["id"]) for row in check["test_results"]],
+                         list(enumerate(names)))
+        self.assertEqual([row["outcome"] for row in check["test_results"]].count("ert-test-skipped"), 1)
+        runs = self.shard_runs()
+        self.assertCountEqual([name for name, _, _ in runs], names)
+        groups = {pid: [name for name, process, _ in runs if process == pid] for _, pid, _ in runs}
+        self.assertCountEqual([tuple(group) for group in groups.values()],
+                              [tuple(names[index::3]) for index in range(3)])
+        directories = {directory for _, _, directory in runs}
+        self.assertEqual(len(directories), 3)
+        self.assertTrue(all(not directory.exists() for directory in directories))
+
+    def test_child_selection_difference_is_unsupported(self) -> None:
+        self.use_workers(2)
+        marker = json.dumps(str(self.base / "selection"))
+        selector = (f"(if (file-exists-p {marker}) '(member case-one) "
+                    f"(with-temp-file {marker} (insert \"selected\")) '(member case-one case-two))")
+        self.add_shard_suite(["case-one", "case-two"], selector=selector)
+        _result, check = self.assert_outcome("unsupported", "child 1", "position 1", "case-two")
+        self.assertNotIn("test_results", check)
+
+    def test_stop_point_visits_are_summed_across_two_children(self) -> None:
+        self.use_workers(2)
+        self.add_file("src/core.el", "(defun sample-once () (+ 1 2))\n")
+        names = ["case-one", "case-two"]
+        self.add_shard_suite(names, bodies=dict.fromkeys(names, "(should (= (sample-once) 3))"))
+        original = getattr(collector, "_reached", None)
+        visited = []
+
+        def collect(counts):
+            visited.append(list(counts))
+            return original(counts)
+
+        with mock.patch.object(collector, "_reached", side_effect=collect, create=True):
+            _result, check = self.assert_outcome("pass")
+        definition, = check["definitions"]
+        self.assertIn([2] * definition["stop_points"], visited)
+        self.assertEqual(definition["reached"], definition["stop_points"])
+        self.assertEqual(len({pid for _, pid, _ in self.shard_runs()}), 2)
+
+    def test_failure_in_one_shard_names_the_test(self) -> None:
+        self.use_workers(2)
+        self.add_shard_suite(["case-passing", "case-broken"],
+                             bodies={"case-broken": '(ert-fail "fixture shard failure")'})
+        _result, check = self.assert_outcome("fail", "case-broken", "fixture shard failure")
+        self.assertEqual([finding["subject"] for finding in check["findings"]], ["case-broken"])
+        self.assertEqual(len({pid for _, pid, _ in self.shard_runs()}), 2)
+
+    def test_worker_count_is_capped_at_the_selection_size(self) -> None:
+        self.use_workers(4)
+        self.add_shard_suite(["case-one", "case-two"])
+        self.assert_outcome("pass")
+        self.assertEqual(len(list((self.base / "runs").iterdir())), 2)
+
+    def test_cgroup_read_error_names_the_file(self) -> None:
+        membership = self.base / "cgroup-membership"
+        membership.write_text("0::/\n", encoding="utf-8")
+        cpu_max = self.base / "cpu.max"
+        cpu_max.mkdir()
+        with (
+            mock.patch.object(gate_runner, "CGROUP_ROOT", self.base),
+            mock.patch.object(gate_runner, "CGROUP_MEMBERSHIP", membership),
+        ):
+            result, check = self.run_check()
+        self.assertEqual(result.returncode, 2, output(result))
+        self.assertEqual((check["execution"], check["outcome"]), ("error", "error"))
+        self.assertIn(str(cpu_max), check["reason"])
+        self.assertIn("content unavailable", check["reason"])
+
     def test_pass_definitions_and_version(self) -> None:
         result, check = self.assert_outcome("pass")
         self.assertEqual(check["measurement"], {"tests": 2})
@@ -272,7 +385,10 @@ requires = "legacy-tests"
         caller_env["TMPDIR"] = str(caller)
         result, document = self.run_json(env=caller_env)
         self.assertEqual(result.returncode, 0, output(result))
-        assert_gate_temporary_directory(self, marker, caller)
+        temporary = Path(marker.read_text(encoding="utf-8")).parent
+        self.assertEqual(temporary.parent, caller)
+        self.assertFalse(temporary.exists())
+        assert_gate_temporary_directory(self, marker, temporary)
 
     def test_redefined_symbols_keep_each_definition_and_position(self) -> None:
         self.add_file("src/core.el", "(defun redefined () (+ 0 1))\n(defun redefined () (+ 1 1))\n")
@@ -523,6 +639,7 @@ baseline = "crap.toml"
         self.add_file("tests/suite.el", SUITE + f"(defun json-encode (_object) {encoded})\n")
 
     def test_report_version_must_equal_preflight_before_use(self) -> None:
+        self.use_workers(1)
         for version in REPORT_VERSION_MISMATCHES:
             for exit_code in (0, 7):
                 with self.subTest(version=str(version)[:32], exit_code=exit_code):
@@ -533,6 +650,7 @@ baseline = "crap.toml"
                     self.assertNotIn("tool", check)
 
     def test_report_matching_preflight_is_accepted(self) -> None:
+        self.use_workers(1)
         self.report_version("30.1")
         _result, check = self.assert_outcome("pass")
         self.assertEqual(check["tool"], {"name": "Emacs", "version": "30.1"})

@@ -615,14 +615,16 @@ with an explicit escape or remove it.
 The `run` value above uses the shared unittest runner from a gate submodule at
 `code-quality-gate/`. Pass `-s DIR` (`--start-directory DIR`) to select the discovery directory
 and optionally `-p GLOB` (`--pattern GLOB`) to change unittest's default `test*.py` pattern.
-`-j N` (`--workers N`) sets the maximum number of workers. By default the runner uses the smaller
-of the process's CPU affinity size and its effective cgroup v2 CPU quota, with a minimum of one
-worker. The runner walks from the process's cgroup up to and including the cgroup root and takes
-the smallest rounded-up `quota / period` from each `cpu.max`. A missing `cpu.max` or a quota of
-`max` sets no limit at that level. With no finite quota or no cgroup v2 entry, the runner uses the
-affinity size. An unreadable or unparsable `cpu.max` at any level raises an error naming the file.
-If the process's cgroup directory is missing, the error names the directory. An explicit count
-bypasses this default. Use `-j 1` to run in-process. The gate's own policy uses the default.
+For a standalone run, pass `-j N` (`--workers N`) with a positive worker limit. Use `-j 1` to run
+in-process. The gate adapter supplies `--workers` and `--result-report` for the command above.
+The gate sets the worker limit to the smaller of the process's CPU affinity size and its effective
+cgroup v2 CPU quota, with a minimum of one worker. It walks from the process's cgroup through
+the cgroup root, taking the smallest rounded-up `quota / period` from each `cpu.max`.
+A missing `cpu.max` or a quota of
+`max` sets no limit at that level. With no finite quota or no cgroup v2 entry, the gate uses the
+affinity size. A cgroup read error, including an unreadable or unparsable `cpu.max` at any level,
+makes the check report an error naming the file. If the process's cgroup directory is missing, the
+error names the directory.
 
 The runner uses standard unittest discovery in every worker. It keeps discovered instances from
 `load_tests` and assigns whole classes to workers, keeping tests that share module fixtures
@@ -674,8 +676,9 @@ digest are the authorized effective lock's, so the parent and the coverage runne
 authorized coverage upgrade.
 
 When `run` starts with `{python}` immediately followed by this gate installation's
-`test_shards.py` script, the adapter requests `--result-report` in the check's fresh
-data directory. The check validates the report even when the command exits zero.
+`test_shards.py` script, the adapter appends `--result-report` with a path in the check's fresh
+data directory and `--workers` with the host worker limit. The check validates the report even
+when the command exits zero.
 Failing occurrences and fixture errors produce findings, with subtest failures
 attributed to their parent case. A missing or invalid report fails the check and
 the reason names the report and any identifiable occurrence. The configured
@@ -769,19 +772,30 @@ renamed copy of the gate's child helper does the measuring, so the original help
 measured files without replacing the active measuring code.
 
 The suite must load its tests and call `ert-run-tests-batch-and-exit` exactly once, as a suite ending
-in `suite-guard-run` does. The helper intercepts that call and records ERT's statistics without exiting;
-the suite runs once, in that same child Emacs. Expected ERT results count as passed, unexpected results
-as failed, and skipped tests are counted separately. A passing check requires an exit status of zero,
-a valid result, at least one executed test (`selected - skipped`), and a completed result or
-skip for every selected test. Unexpected results fail the check.
-The adapter reads the selected tests, native outcomes, expectedness, and durations from the
-child's ERT statistics. It checks the rows against the native selection order and totals,
-counting skips separately. Each unexpected result yields a finding whose subject is the ERT
-symbol name. An expected failure and an unexpected pass have distinct native outcomes.
+in `suite-guard-run` does. Each child loads the suite and the helper intercepts that call. The gate
+automatically runs as many Emacs children as there are selected tests, up to the same host worker
+limit as the Python test runner, with a minimum of one. Each child uses ERT to compute the suite's
+full ordered selection and runs the tests whose zero-based positions modulo the worker count equal
+its index. The children run concurrently within one wall-clock budget.
+Tests assigned to different children must be independent. A cgroup read error makes the check
+report an error naming the file.
 
-`elisp_tests` gives its suite the same temporary-directory rule as `python_tests`: `TMPDIR` is a
-fresh gate-owned directory created in the caller's temporary directory with the same short prefix,
-and every path left under it after the child exits fails the check with the same message,
+Expected ERT results count as passed, unexpected results as failed, and skipped tests are counted
+separately. A passing check requires exit statuses of zero, valid results, at least one executed
+test (`selected - skipped`), and a completed result or skip for every selected test. Unexpected
+results fail the check.
+The adapter reads the selected tests, native outcomes, expectedness, and durations from the
+children's ERT statistics. It reports `unsupported` and names the child and the difference if the
+ordered selections or instrumented definitions disagree, a position is missing or duplicated, or
+a child's result count differs from its assigned share. The gate writes one `result.json` with the
+results in the suite's original selection order, summed test totals, and coverage computed by
+summing visits at each Edebug stop point. Each unexpected result yields a finding whose subject is
+the ERT symbol name. An expected failure and an unexpected pass have distinct native outcomes.
+
+`elisp_tests` applies the `python_tests` temporary-directory rule to each child. The gate creates a
+check directory in the caller's temporary directory with the same short prefix. Each child gets its
+own `TMPDIR` inside it and a separate staged result path. Every path left under a child's `TMPDIR`
+after it exits fails the check and names the child with the same path summary,
 `87 entries (109 paths) left in the suite's TMPDIR: a-dir (17 paths), b.el, ...`, counting and listing
 the entries left directly in the directory as `python_tests` does: ten sorted entries at most, then
 `and N more`, with a count for an entry holding more than one path. A child that failed for another
@@ -790,10 +804,11 @@ owner's read, write and search bits first; a listing or removal that still fails
 naming the directory and the operating-system error.
 
 A failed test names the test and its printed ERT condition. Zero executed tests, a missing or repeated
-batch call, errors instrumenting a file or loading the suite, and an expired budget fail the check;
-a timeout reports `execution = "budget"`. A missing Emacs command or a child that exits, crashes or
-writes an invalid result without completing a valid measurement is `unsupported`. Errors identify the
-input, and invalid-result messages state what was expected and found.
+batch call, errors instrumenting a file or loading the suite, and an expired budget fail the check.
+A timeout reports `execution = "budget"`. A child that exits nonzero or writes an error document
+fails the check. A missing Emacs command, a child terminated by a signal, or an invalid or absent
+measurement after a zero exit is `unsupported`. Child errors identify the child and the input.
+Invalid-result messages state what was expected and found.
 
 The check reports `tool` (`{"name": "Emacs", "version": "30.1"}`), its executed and skipped counts
 for verification, and `definitions` in JSON; the human report includes the Emacs version. Each

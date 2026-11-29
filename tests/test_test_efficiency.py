@@ -142,26 +142,28 @@ ERT_SUITE = """\
 (require 'ert)
 (require 'json)
 
+(defconst fixture-selector '(member fixture-pass fixture-skip fixture-expected))
+
+(defun fixture-log-ert (event row)
+  (let ((create-lockfiles nil))
+    (write-region
+     (concat (json-encode (list (emacs-pid) (symbol-name event) row)) "\\n")
+     nil NATIVE-LOG t 'silent)))
+
 (defun fixture-observe-ert (run selector listener &rest args)
-  (let ((calls 0))
+  (let ((full-selection (ert-select-tests fixture-selector t)))
     (apply run selector
            (lambda (event &rest data)
              (when (eq event 'run-started)
-               (write-region
-                (concat (json-encode
-                         (vconcat (mapcar (lambda (test) (symbol-name (ert-test-name test)))
-                                          (ert--stats-tests (car data))))) "\n")
-                nil NATIVE-LOG t 'silent))
+               (fixture-log-ert
+                event (vconcat (mapcar #'ert-test-name full-selection))))
              (when (eq event 'test-ended)
                (let* ((test (nth 1 data))
                       (result (nth 2 data)))
-                 (write-region
-                  (concat (json-encode
-                           (list calls (symbol-name (ert-test-name test))
-                                 (symbol-name (type-of result))
-                                 (ert-test-result-duration result))) "\n")
-                  nil NATIVE-LOG t 'silent)
-                 (setq calls (1+ calls))))
+                 (fixture-log-ert
+                  event (list (cl-position test full-selection)
+                              (ert-test-name test) (type-of result)
+                              (ert-test-result-duration result)))))
              (apply listener event data))
            args)))
 
@@ -169,7 +171,7 @@ ERT_SUITE = """\
 (ert-deftest fixture-pass () (should (= (fixture-increment 1) 2)))
 (ert-deftest fixture-expected () :expected-result :failed (should nil))
 (ert-deftest fixture-skip () (ert-skip "measured skip"))
-(ert-run-tests-batch-and-exit '(member fixture-pass fixture-skip fixture-expected))
+(ert-run-tests-batch-and-exit fixture-selector)
 """
 
 
@@ -203,7 +205,8 @@ class TestEvidenceTests(FixtureCase):
         (self.repo / "a.py").unlink()
         self.add_file("tests/test_repeat.py", PYTHON_CASES + PYTHON_HOOK)
         self.add_file("tests/test_other.py", PYTHON_CASES)
-        argv = ["{python}", str(SHARDS), "-s", "tests", "-j", "2"]
+        self.enterContext(mock.patch.object(python_tests, "default_workers", return_value=2))
+        argv = ["{python}", str(SHARDS), "-s", "tests"]
         self.write_config(python_policy(argv))
         self.commit_all()
 
@@ -263,10 +266,16 @@ class TestEvidenceTests(FixtureCase):
                 self.assert_native_ert_results(check, native)
 
     def assert_native_ert_results(self, check, native):
-        selected, *expected = map(json.loads, native.read_text(encoding="utf-8").splitlines())
+        records = [json.loads(line) for line in native.read_text(encoding="utf-8").splitlines()]
         native.unlink()
-        self.assertEqual(selected, ["fixture-pass", "fixture-skip", "fixture-expected"])
-        self.assert_occurrences(selected, [row[1] for row in expected])
+        selected = ["fixture-pass", "fixture-skip", "fixture-expected"]
+        selections = [(pid, row) for pid, event, row in records if event == "run-started"]
+        completions = [(pid, row) for pid, event, row in records if event == "test-ended"]
+        self.assertCountEqual([pid for pid, _ in selections], {pid for pid, _ in completions})
+        for pid, selection in selections:
+            self.assertEqual(selection, selected, f"Emacs process {pid}")
+        expected = sorted((row for _, row in completions), key=lambda row: row[0])
+        self.assert_occurrences(list(enumerate(selected)), [tuple(row[:2]) for row in expected])
         keys = ("position", "id", "outcome", "duration_seconds")
         rows = check["test_results"]
         self.assert_occurrences(expected, [[row[key] for key in keys] for row in rows])
@@ -278,7 +287,7 @@ class TestEvidenceTests(FixtureCase):
         if "--result-report" not in command:
             return child
         self.assertEqual(child.returncode, 0, child.combined_text)
-        path = Path(command[-1])
+        path = Path(command[command.index("--result-report") + 1])
         if defect == "absent":
             path.unlink()
         else:
@@ -386,9 +395,7 @@ class TestEvidenceTests(FixtureCase):
         commands = (*launch.call_args_list, *adapter_launch.call_args_list)
         command, = [call.args[0] for call in commands if str(SHARDS) in call.args[0]]
         self.assertNotIn("--affected", command)
-        self.assertIn("-j", command)
-        workers = command.index("-j")
-        self.assertEqual(command[workers + 1], "2")
+        self.assertEqual(command[-2:], ["--workers", "2"])
         self.assertIn("--result-report", command)
         self.assertTrue(check["test_results"])
 

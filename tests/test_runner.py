@@ -138,6 +138,94 @@ def _run_detached(
     return result, pid
 
 
+class WorkerCountTests(unittest.TestCase):
+    def setUp(self):
+        self.cgroup_root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.cgroup_membership = self.cgroup_root / "self-cgroup"
+        self.cgroup_membership.write_text("0::/user.slice/gate.scope\n", encoding="utf-8")
+        self.cpu_max = self.cgroup_root / "user.slice/gate.scope/cpu.max"
+        self.cpu_max.parent.mkdir(parents=True)
+        self.parent_cpu_max = self.cpu_max.parent.parent / "cpu.max"
+        self.enterContext(mock.patch.object(runner, "CGROUP_ROOT", self.cgroup_root, create=True))
+        self.enterContext(mock.patch.object(runner, "CGROUP_MEMBERSHIP", self.cgroup_membership, create=True))
+        self.enterContext(mock.patch.object(runner.os, "cpu_count", return_value=16))
+        self.enterContext(mock.patch.object(runner.os, "sched_getaffinity", return_value=set(range(12))))
+
+    def test_default_workers_respect_quota_and_affinity(self):
+        for content, expected in (
+            ("300000 100000", 3), ("150000 100000", 2), ("max 100000", 12),
+            ("10000 100000", 1), ("1300000 100000", 12),
+        ):
+            with self.subTest(content=content):
+                self.cpu_max.write_text(content + "\n", encoding="utf-8")
+                self.assertEqual(runner.default_workers(), expected)
+
+    def test_default_workers_without_cgroup_v2(self):
+        self.cgroup_membership.write_text("2:cpu:/user.slice/gate.scope\n", encoding="utf-8")
+        self.cpu_max.write_text("300000 100000\n", encoding="utf-8")
+        self.assertEqual(runner.default_workers(), 12)
+
+    def test_default_workers_without_cpu_max(self):
+        self.assertEqual(runner.default_workers(), 12)
+
+    def test_default_workers_inherit_parent_quota_without_child_quota(self):
+        self.parent_cpu_max.write_text("300000 100000\n", encoding="utf-8")
+        self.assertEqual(runner.default_workers(), 3)
+
+    def test_default_workers_use_tighter_of_parent_and_child_quotas(self):
+        for parent, child in ((600000, 200000), (200000, 600000)):
+            with self.subTest(parent=parent, child=child):
+                self.parent_cpu_max.write_text(f"{parent} 100000\n", encoding="utf-8")
+                self.cpu_max.write_text(f"{child} 100000\n", encoding="utf-8")
+                self.assertEqual(runner.default_workers(), 2)
+
+    def test_default_workers_walk_to_cgroup_root(self):
+        (self.cgroup_root / "cpu.max").write_text("100000 100000\n", encoding="utf-8")
+        self.parent_cpu_max.write_text("max 100000\n", encoding="utf-8")
+        self.cpu_max.write_text("200000 100000\n", encoding="utf-8")
+        self.assertEqual(runner.default_workers(), 1)
+
+    def test_default_workers_reject_missing_cgroup_directory(self):
+        self.cgroup_membership.write_text("0::/user.slice/missing.scope\n", encoding="utf-8")
+        with self.assertRaises(OSError) as raised:
+            runner.default_workers()
+        self.assertIn(str(self.cgroup_root / "user.slice/missing.scope"), str(raised.exception))
+
+    def test_default_workers_reject_invalid_ancestor_cpu_max(self):
+        self.cpu_max.write_text("100000 100000\n", encoding="utf-8")
+        content = b"invalid\n"
+        self.parent_cpu_max.write_bytes(content)
+        with self.assertRaises(OSError) as raised:
+            runner.default_workers()
+        self.assertIn(str(self.parent_cpu_max), str(raised.exception))
+        self.assertIn(repr(content), str(raised.exception))
+
+    def test_default_workers_reject_unreadable_ancestor_cpu_max(self):
+        self.parent_cpu_max.mkdir()
+        with self.assertRaises(OSError) as raised:
+            runner.default_workers()
+        self.assertIn(str(self.parent_cpu_max), str(raised.exception))
+        self.assertIn("content unavailable", str(raised.exception))
+
+    def test_default_workers_reject_invalid_cpu_max(self):
+        for content in (b"invalid\n", b"300000 0\n", b"max nope\n", b"\xff 100000\n"):
+            with self.subTest(content=content):
+                self.cpu_max.write_bytes(content)
+                with self.assertRaises(OSError) as raised:
+                    runner.default_workers()
+                self.assertIn(str(self.cpu_max), str(raised.exception))
+                self.assertIn(repr(content), str(raised.exception))
+
+    def test_default_workers_reject_unreadable_cpu_max(self):
+        self.cpu_max.write_text("300000 100000\n", encoding="utf-8")
+        with mock.patch.object(Path, "read_bytes", side_effect=PermissionError("permission denied")):
+            with self.assertRaises(OSError) as raised:
+                runner.default_workers()
+        self.assertIn(str(self.cpu_max), str(raised.exception))
+        self.assertIn("content unavailable", str(raised.exception))
+        self.assertIn("permission denied", str(raised.exception))
+
+
 class ReadChunkTests(unittest.TestCase):
     def test_reads_available_bytes(self) -> None:
         read_fd, write_fd = os.pipe()

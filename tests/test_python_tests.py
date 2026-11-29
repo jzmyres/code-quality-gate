@@ -423,7 +423,7 @@ class PythonTestsTests(FixtureCase):
     def use_shard_runner(self, start: str = "tests") -> None:
         script = GATE / "quality_gate" / "test_shards.py"
         self.write_config(tests_config(run=json.dumps([
-            "{python}", str(script), "-s", start, "-j", "1",
+            "{python}", str(script), "-s", start,
         ])))
 
     def assert_failed_ids(self, check: dict[str, object], *ids: str) -> None:
@@ -467,6 +467,24 @@ class PythonTestsTests(FixtureCase):
         _result, check = self.failed_tests("command exited 1", "expected an importable test directory")
         self.assertIn("test-results.json: test result report is missing", check["reason"])
         self.assertEqual(check["findings"], [])
+
+    def test_shard_cgroup_read_error_names_the_file(self) -> None:
+        self.use_shard_runner()
+        self.add_test("test_unused", "    def test_passes(self):\n        pass\n")
+        membership = self.base / "cgroup-membership"
+        membership.write_text("0::/\n", encoding="utf-8")
+        cpu_max = self.base / "cpu.max"
+        cpu_max.mkdir()
+        with (
+            mock.patch.object(runner, "CGROUP_ROOT", self.base),
+            mock.patch.object(runner, "CGROUP_MEMBERSHIP", membership),
+        ):
+            result, document = self.run_tests()
+        self.assertEqual(result.returncode, 2, output(result))
+        check = self.check_by_id(document, "tests")
+        self.assertEqual((check["execution"], check["outcome"]), ("error", "error"))
+        self.assertIn(str(cpu_max), check["reason"])
+        self.assertIn("content unavailable", check["reason"])
 
     def test_failed_command_without_summary_has_no_measurement(self) -> None:
         self.add_file(
@@ -1193,12 +1211,14 @@ class PythonTestsCheckHelperTests(unittest.TestCase):
 
     def test_test_command_matches_policy_runner_relative_to_the_root(self) -> None:
         data = self.result_report_path().parent
-        command, report = python_tests._test_command(
-            GATE, ("{python}", "quality_gate/test_shards.py", "-s", "tests"), ["covered"], data,
-        )
+        with mock.patch.object(python_tests, "default_workers", return_value=4):
+            command, report = python_tests._test_command(
+                GATE, ("{python}", "quality_gate/test_shards.py", "-s", "tests"), ["covered"], data,
+            )
         self.assertEqual(report, data / "test-results.json")
         self.assertEqual(command, [
             "covered", "quality_gate/test_shards.py", "-s", "tests", "--result-report", str(report),
+            "--workers", "4",
         ])
 
     def test_missing_or_unreadable_coverage_configuration_is_reported(self) -> None:

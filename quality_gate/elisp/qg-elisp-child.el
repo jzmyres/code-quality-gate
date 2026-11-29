@@ -13,6 +13,12 @@
 (defvar qg-elisp-child--counts nil
   "Visit counts for the instrumented definition that is running.")
 
+(defvar qg-elisp-child--shard nil
+  "Worker index, worker limit and selection handoff path for a staged suite.")
+
+(defvar qg-elisp-child--assignment nil
+  "Test positions, worker index and worker count for the active shard.")
+
 (defun qg-elisp-child--enter (name _args body)
   "Run BODY of instrumented definition NAME, counting its stop points."
   (let ((qg-elisp-child--counts (get name 'edebug-freq-count)))
@@ -55,15 +61,15 @@
         (qg-elisp-child--instrument-file root file)))
     names))
 
-(defun qg-elisp-child--run-tests (root suite)
-  "Load SUITE under ROOT, intercepting exactly one batch invocation."
+(defun qg-elisp-child--run-tests (root suite &optional run)
+  "Load SUITE under ROOT, intercepting one batch invocation with RUN."
   (let ((calls 0) stats)
     (cl-letf (((symbol-function 'ert-run-tests-batch-and-exit)
                (lambda (&optional selector)
                  (cl-incf calls)
                  (when (> calls 1)
                    (error "ert-run-tests-batch-and-exit called more than once"))
-                 (setq stats (ert-run-tests-batch selector)))))
+                 (setq stats (funcall (or run #'ert-run-tests-batch) selector)))))
       (condition-case failure
           (load (expand-file-name suite root) nil t)
         (error (error "Loading suite %s: %s" suite (error-message-string failure)))))
@@ -85,19 +91,35 @@
         (string-trim-right (buffer-string)))
     (ert-string-for-test-result result nil)))
 
-(defun qg-elisp-child--test-results (stats)
-  "Return the selected IDs and terminal result rows from STATS."
+(defun qg-elisp-child--result-position (test position positions)
+  "Return TEST's original POSITION from POSITIONS when sharding."
+  (if positions (gethash test positions -1) position))
+
+(defun qg-elisp-child--result-ids (tests ids)
+  "Return the full selection IDS.
+When IDS is nil, derive it from TESTS."
+  (or ids (vconcat (mapcar #'qg-elisp-child--test-id tests))))
+
+(defun qg-elisp-child--result-rows (tests results positions)
+  "Return a vector of ERT result rows.
+Use TESTS and RESULTS from the current run with its original POSITIONS."
+  (vconcat (cl-loop for test across tests
+                    for result across results
+                    for position from 0
+                    when (ert-test-result-p result)
+                    collect (qg-elisp-child--test-result
+                             test result (qg-elisp-child--result-position
+                                          test position positions)))))
+
+(defun qg-elisp-child--test-results (stats &optional ids positions)
+  "Return full selection IDS and result rows from STATS using POSITIONS."
   (let ((tests (ert--stats-tests stats))
         (results (ert--stats-test-results stats)))
     (unless (and (vectorp tests) (vectorp results)
                  (= (length tests) (length results) (ert-stats-total stats)))
       (error "ERT selected-test and result vectors disagree with the selection total"))
-    `((selected_ids . ,(vconcat (mapcar #'qg-elisp-child--test-id tests)))
-      (test_results . ,(vconcat
-                        (cl-loop for test across tests
-                                 for result across results
-                                 for position from 0
-                                 collect (qg-elisp-child--test-result test result position)))))))
+    `((selected_ids . ,(qg-elisp-child--result-ids tests ids))
+      (test_results . ,(qg-elisp-child--result-rows tests results positions)))))
 
 (defun qg-elisp-child--test-id (test)
   "Return the selected TEST's symbol name."
@@ -109,8 +131,6 @@
 (defun qg-elisp-child--test-result (test result position)
   "Return TEST's native RESULT at selection POSITION as a JSON object."
   (let ((id (qg-elisp-child--test-id test)))
-    (unless (ert-test-result-p result)
-      (error "Missing native ERT result for %s at position %d" id position))
     (let ((expected (ert-test-result-expected-p test result)))
       `((position . ,position)
         (id . ,id)
@@ -120,8 +140,8 @@
         ,@(unless expected
             `((condition . ,(qg-elisp-child--condition result))))))))
 
-(defun qg-elisp-child--definition (root definition)
-  "Return DEFINITION's stop-point counts as a JSON object relative to ROOT."
+(defun qg-elisp-child--definition (root definition &optional sharded)
+  "Return DEFINITION's coverage relative to ROOT, with visit counts if SHARDED."
   (let ((name (nth 0 definition))
         (position (nth 1 definition))
         (counts (nth 2 definition)))
@@ -129,7 +149,8 @@
       (file . ,(file-relative-name (buffer-file-name (marker-buffer position)) root))
       (position . ,(marker-position position))
       (stop_points . ,(length counts))
-      (reached . ,(cl-count-if (lambda (count) (> count 0)) counts)))))
+      (reached . ,(cl-count-if (lambda (count) (> count 0)) counts))
+      ,@(when sharded `((visits . ,counts))))))
 
 (defun qg-elisp-child--write (file document)
   "Write DOCUMENT as JSON to FILE."
@@ -137,25 +158,75 @@
     (with-temp-file file
       (insert (json-encode document)))))
 
+(defun qg-elisp-child--worker-count (index limit selection ready)
+  "Return the shard count from LIMIT, publishing it to READY for INDEX zero."
+  (if (= index 0)
+      (let ((workers (max 1 (min limit (length selection))))
+            (staged (concat ready ".tmp")))
+        (qg-elisp-child--write staged workers)
+        (rename-file staged ready)
+        workers)
+    limit))
+
+(defun qg-elisp-child--positions (selection)
+  "Index each test in SELECTION by its original position."
+  (let ((positions (make-hash-table :test 'eq)))
+    (cl-loop for test in selection for position from 0
+             do (puthash test position positions))
+    positions))
+
+(defun qg-elisp-child--assigned-p (test)
+  "Return whether TEST belongs to the active shard."
+  (pcase-let ((`(,positions ,index ,workers) qg-elisp-child--assignment))
+    (when-let* ((position (gethash test positions)))
+      (= (% position workers) index))))
+
+(defun qg-elisp-child--execution-selector (selector selection workers)
+  "Restrict SELECTOR to this worker, reusing SELECTION with one of WORKERS."
+  (if (= workers 1)
+      `(member ,@selection)
+    (list 'and selector '(satisfies qg-elisp-child--assigned-p))))
+
+(defun qg-elisp-child--run-shard (selector report)
+  "Run this shard of SELECTOR and record its selection details in REPORT."
+  (pcase-let* ((`(,index ,limit ,ready) qg-elisp-child--shard)
+               (selection (ert-select-tests selector t))
+               (positions (qg-elisp-child--positions selection))
+               (workers (qg-elisp-child--worker-count index limit selection ready))
+               (qg-elisp-child--assignment (list positions index workers)))
+    (aset report 0 (vconcat (mapcar #'qg-elisp-child--test-id selection)))
+    (aset report 1 positions)
+    (aset report 2 (> workers 1))
+    (ert-run-tests-batch (qg-elisp-child--execution-selector selector selection workers))))
+
+(defun qg-elisp-child--suite-report (root suite)
+  "Load SUITE under ROOT and return its statistics and selection details."
+  (let* ((report (vector nil nil nil))
+         (run (when qg-elisp-child--shard
+                (lambda (selector)
+                  (qg-elisp-child--run-shard (or selector t) report)))))
+    (cons (qg-elisp-child--run-tests root suite run) (append report nil))))
+
 (defun qg-elisp-child-run (root files suite result-file)
   "Instrument FILES under ROOT, run SUITE and write JSON to RESULT-FILE.
 ROOT is a staged copy.  Run one batch suite and report its results and
 Edebug stop-point counts."
   (let ((default-directory root))
     (condition-case failure
-        (let* ((names (qg-elisp-child--instrument root files))
-               (stats (qg-elisp-child--run-tests root suite)))
-          (qg-elisp-child--write
-           result-file
-           `((emacs_version . ,emacs-version)
-             (selected . ,(ert-stats-total stats))
-             (passed . ,(ert-stats-completed-expected stats))
-             (failed . ,(ert-stats-completed-unexpected stats))
-             (skipped . ,(ert-stats-skipped stats))
-             ,@(qg-elisp-child--test-results stats)
-             (definitions . ,(vconcat (mapcar (lambda (name)
-                                               (qg-elisp-child--definition root name))
-                                             names))))))
+        (let ((names (qg-elisp-child--instrument root files)))
+          (pcase-let ((`(,stats ,ids ,positions ,sharded)
+                       (qg-elisp-child--suite-report root suite)))
+            (qg-elisp-child--write
+             result-file
+             `((emacs_version . ,emacs-version)
+               (selected . ,(ert-stats-total stats))
+               (passed . ,(ert-stats-completed-expected stats))
+               (failed . ,(ert-stats-completed-unexpected stats))
+               (skipped . ,(ert-stats-skipped stats))
+               ,@(qg-elisp-child--test-results stats ids positions)
+               (definitions . ,(vconcat (mapcar (lambda (name)
+                                                 (qg-elisp-child--definition root name sharded))
+                                               names)))))))
       (error
        (qg-elisp-child--write result-file `((error . ,(error-message-string failure))))
        (kill-emacs 1)))))

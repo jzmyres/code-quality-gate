@@ -29,7 +29,7 @@ from .policy import (
     _integer,
 )
 from .ratchet import FindingResult
-from .runner import Diagnostics, RunResult, execution_outcome, mark_step, run
+from .runner import Diagnostics, RunResult, default_workers, execution_outcome, mark_step, run
 from .test_shards import FIXTURE_OUTCOMES as FIXTURE_OUTCOMES
 from .tools import installed_tool
 
@@ -143,7 +143,7 @@ def _test_command(
     if not _uses_shard_runner(root, argv):
         return command, None
     report = data_dir / "test-results.json"
-    return [*command, "--result-report", str(report)], report
+    return [*command, "--result-report", str(report), "--workers", str(default_workers())], report
 
 
 def _read_result_report(path: Path) -> dict:
@@ -580,6 +580,7 @@ def _run_python_tests(context: Any) -> Any:
         _finish_temporary,
         _temporary_reason,
         _temporary_test_directory,
+        _tests_result,
     )
 
     root, check, prefix = context.root, context.check, context.prefix
@@ -592,7 +593,14 @@ def _run_python_tests(context: Any) -> Any:
         return setup
     data_dir, python_prefix = setup
 
-    command, result_report = _test_command(root, spec.run, python_prefix, data_dir)
+    try:
+        command, result_report = _test_command(root, spec.run, python_prefix, data_dir)
+    except OSError as error:
+        reason = str(error)
+        return _tests_result(
+            check, spec, start, prefix, reason, outcome="error", execution="error",
+            diagnostics=Diagnostics(error=reason), configuration_error=True,
+        )
     environment = _test_environment(python_prefix)
     temporary = _temporary_test_directory()
     environment["TMPDIR"] = str(temporary)

@@ -1,26 +1,32 @@
-"""Run an ERT suite once and collect Edebug definition coverage."""
+"""Shard an ERT suite and collect Edebug definition coverage."""
 from __future__ import annotations
 
 import json
 import os
 import re
+import subprocess
 import sys
 import tempfile
 import time
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass, replace
+from itertools import zip_longest
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from .json_input import load_json
-from .policy import (
+if __name__ == "__main__":
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from quality_gate.json_input import load_json
+from quality_gate.policy import (
     DEFAULT_TESTS_BUDGET_SECONDS,
+    UsageError,
     _config_error,
     _integer,
     _optional_string_list,
     _string,
 )
-from .ratchet import FindingResult
-from .runner import execution_outcome, mark_step, run
+from quality_gate.ratchet import FindingResult
+from quality_gate.runner import Diagnostics, RunResult, default_workers, execution_outcome, mark_step, run
 
 
 if TYPE_CHECKING:
@@ -177,12 +183,108 @@ def _command(spec: ElispTestsSpec, root: Path, files: list[str], stage: Path, re
     return [spec.emacs, "-Q", "--batch", *directories, "-l", str(stage), "--eval", form]
 
 
-def _stage(directory: Path) -> Path:
+def _stage(directory: Path, index: int, workers: int, ready: Path) -> None:
     source = Path(__file__).with_name("elisp") / "qg-elisp-child.el"
     stage = directory / "stage.el"
-    stage.write_text(source.read_text(encoding="utf-8").replace("qg-elisp-child", "qg-elisp-stage"),
-                     encoding="utf-8")
-    return stage
+    text = source.read_text(encoding="utf-8").replace("qg-elisp-child", "qg-elisp-stage")
+    if workers > 1:
+        text += f"\n(setq qg-elisp-stage--shard '({index} {workers} {_lisp_string(str(ready))}))\n"
+    stage.write_text(text, encoding="utf-8")
+
+
+@dataclass(frozen=True)
+class _Shards:
+    spec: ElispTestsSpec
+    root: Path
+    selected: list[str]
+    directory: Path
+    temporary: Path
+
+    @property
+    def ready(self) -> Path:
+        return self.directory / "workers.json"
+
+    def workdir(self, index: int) -> Path:
+        return self.directory / f"child-{index}"
+
+    def command(self, index: int) -> list[str]:
+        workdir = self.workdir(index)
+        return _command(self.spec, self.root, self.selected, workdir / "stage.el", workdir / "result.json")
+
+    def tmpdir(self, index: int) -> Path:
+        return self.temporary / f"qg-t-{index}"
+
+
+def _write_status(workdir: Path, status: int | str) -> None:
+    staged = workdir / "exit.tmp"
+    staged.write_text(json.dumps(status), encoding="utf-8")
+    staged.rename(workdir / "exit.json")
+
+
+def _launch(shards: _Shards, index: int, workers: int) -> subprocess.Popen | None:
+    workdir = shards.workdir(index)
+    workdir.mkdir()
+    try:
+        shards.tmpdir(index).mkdir(mode=0o700)
+        _stage(workdir, index, workers, shards.ready)
+        return subprocess.Popen(
+            shards.command(index), cwd=shards.root, stdin=subprocess.DEVNULL,
+            env=os.environ | {"TMPDIR": str(shards.tmpdir(index))},
+        )
+    except OSError as error:
+        _write_status(workdir, str(error))
+        return None
+
+
+def _selected_worker_count(path: Path, limit: int) -> int | None:
+    try:
+        workers = load_json(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+    if not _count(workers) or not 1 <= workers <= limit:
+        raise ValueError(f"expected worker count 1 through {limit}, got {workers!r}")
+    return workers
+
+
+def _record_exits(shards: _Shards, pending: dict[int, subprocess.Popen]) -> None:
+    for index, process in list(pending.items()):
+        status = process.poll()
+        if status is not None:
+            _write_status(shards.workdir(index), status)
+            del pending[index]
+
+
+def _launch_followers(shards: _Shards, pending: dict[int, subprocess.Popen], workers: int) -> None:
+    for index in range(1, workers):
+        child = _launch(shards, index, workers)
+        if child is not None:
+            pending[index] = child
+
+
+def _supervise() -> None:
+    raw_spec, root, selected, directory, temporary, limit = json.load(sys.stdin)
+    shards = _Shards(ElispTestsSpec(**raw_spec), Path(root), selected, Path(directory), Path(temporary))
+    first = _launch(shards, 0, limit)
+    if first is None:
+        return
+    pending = {0: first}
+    workers = None
+    while pending:
+        time.sleep(0.01)
+        _record_exits(shards, pending)
+        if workers is not None:
+            continue
+        workers = _selected_worker_count(shards.ready, limit)
+        if workers is not None:
+            _launch_followers(shards, pending, workers)
+
+
+def _run_shards(shards: _Shards, limit: int) -> RunResult:
+    argv = [sys.executable, "-I", str(Path(__file__).resolve())]
+    request = [asdict(shards.spec), str(shards.root), shards.selected, str(shards.directory),
+               str(shards.temporary), limit]
+    return run(argv, cwd=shards.root, stdin=json.dumps(request).encode("utf-8"),
+               budget_seconds=shards.spec.budget_seconds)
 
 
 def _count(value: Any) -> bool:
@@ -283,44 +385,82 @@ def _validate_selected_ids(ids: list) -> None:
         seen.add(name)
 
 
-def _result_counts(ids: list, rows: list) -> dict:
+def _result_counts(ids: list, rows: list, positions: range) -> dict:
     counts = dict.fromkeys(("passed", "failed", "skipped"), 0)
-    for position, name in enumerate(ids):
-        if position >= len(rows):
+    for offset, position in enumerate(positions):
+        name = ids[position]
+        if offset >= len(rows):
             raise ValueError(f"ERT selection position {position} ({name!r}): missing result")
-        row = rows[position]
+        row = rows[offset]
         _validate_result(row, position, name)
         category = _result_class(row)
         if category is not None:
             counts[category] += 1
-    if len(rows) > len(ids):
-        raise ValueError(f"unexpected ERT result at position {len(ids)}: {rows[len(ids)]!r}")
+    if len(rows) > len(positions):
+        raise ValueError(f"unexpected ERT result beyond {len(positions)} assigned rows: "
+                         f"{rows[len(positions)]!r}")
     return counts
 
 
-def _validate_results(document: dict[str, Any]) -> None:
+def _compare_selection(expected: list, actual: list) -> None:
+    for position, (first, current) in enumerate(zip_longest(expected, actual)):
+        if first != current:
+            raise ValueError(f"ERT selection differs at position {position}: "
+                             f"expected {first!r} from child 0, got {current!r}")
+
+
+def _validate_results(document: dict[str, Any], index: int, workers: int, expected: list | None) -> None:
     ids, rows = document["selected_ids"], document["test_results"]
     if not isinstance(ids, list) or not isinstance(rows, list):
         raise ValueError("expected selected_ids and test_results arrays")
     _validate_selected_ids(ids)
-    counts = _result_counts(ids, rows)
+    if expected is not None:
+        _compare_selection(expected, ids)
+    positions = range(index, len(ids), workers)
+    counts = _result_counts(ids, rows, positions)
     native_counts = {key: document[key] for key in counts}
-    if (len(ids), counts) != (document["selected"], native_counts):
-        raise ValueError(f"ERT result counts disagree with native totals: selected={len(ids)}, {counts}")
+    if (len(positions), counts) != (document["selected"], native_counts):
+        raise ValueError("ERT result counts disagree with native totals: "
+                         f"expected selected={len(positions)}, {counts}, "
+                         f"got selected={document['selected']}, {native_counts}")
 
 
-def _validate_definitions(document: dict[str, Any], selected: list[str]) -> None:
+def _reached(visits: list[int]) -> int:
+    return sum(count > 0 for count in visits)
+
+
+def _valid_visits(item: dict, visits: Any) -> bool:
+    return (isinstance(visits, list) and len(visits) == item["stop_points"]
+            and all(map(_count, visits)) and _reached(visits) == item["reached"])
+
+
+def _definition_report(item: Any, selected: list[str], workers: int) -> bool:
+    if workers == 1 or not isinstance(item, dict):
+        return _definition(item, selected)
+    fields = item.copy()
+    visits = fields.pop("visits", None)
+    return _definition(fields, selected) and _valid_visits(fields, visits)
+
+
+def _validate_definitions(document: dict[str, Any], selected: list[str], workers: int) -> None:
     definitions = document["definitions"]
-    if not isinstance(definitions, list) or not all(_definition(item, selected) for item in definitions):
+    if not isinstance(definitions, list):
         raise ValueError("a list of valid instrumented definitions")
+    for definition in definitions:
+        if not _definition_report(definition, selected, workers):
+            name = definition.get("symbol") if isinstance(definition, dict) else definition
+            raise ValueError(f"valid instrumented definition and stop-point counts, got invalid {name!r}")
 
 
-def validate_document(document: Any, selected: list[str]) -> dict[str, Any]:
+def validate_document(
+    document: Any, selected: list[str], index: int = 0, workers: int = 1,
+    expected: list | None = None,
+) -> dict[str, Any]:
     """Validate a child measurement, raising ValueError on malformed evidence."""
     _validate_shape(document)
     _validate_counts(document)
-    _validate_results(document)
-    _validate_definitions(document, selected)
+    _validate_results(document, index, workers, expected)
+    _validate_definitions(document, selected, workers)
     return document
 
 
@@ -331,22 +471,45 @@ def _error_document(document: Any) -> bool:
     return isinstance(error, str) and bool(error)
 
 
-def _read_document(path: Path, selected: list[str], version: str) -> dict[str, Any]:
+def _read_document(path: Path) -> Any:
     try:
-        document = load_json(path.read_text(encoding="utf-8"))
+        return load_json(path.read_text(encoding="utf-8"))
     except (OSError, ValueError, RecursionError) as error:
         raise ValueError(f"a JSON result document, got {error}") from error
-    _validate_report_version(document, version)
-    if _error_document(document):
-        return document
-    try:
-        validated = validate_document(document, selected)
-        path.write_bytes(json.dumps(
-            validated, sort_keys=True, separators=(",", ":"), ensure_ascii=True, allow_nan=False
-        ).encode("utf-8"))
-        return validated
-    except (OSError, ValueError) as error:
-        raise ValueError(f"a valid result, got {error}") from error
+
+
+def _definition_location(item: dict) -> tuple:
+    return item["file"], item["position"], item["symbol"]
+
+
+def _definition_signature(item: dict | None) -> tuple | None:
+    if item is not None:
+        return (*_definition_location(item), item["stop_points"])
+    return None
+
+
+def _sum_definitions(first: list[dict], current: list[dict]) -> None:
+    expected = sorted(first, key=_definition_location)
+    actual = sorted(current, key=_definition_location)
+    for previous, definition in zip_longest(expected, actual):
+        before, after = _definition_signature(previous), _definition_signature(definition)
+        if before != after:
+            raise ValueError("instrumented definitions differ: "
+                             f"expected {before!r} from child 0, got {after!r}")
+        previous["visits"] = [a + b for a, b in zip(previous["visits"], definition["visits"], strict=True)]
+
+
+def _merge_documents(documents: list[dict]) -> dict:
+    merged = documents[0]
+    for document in documents[1:]:
+        for key in ("selected", "passed", "failed", "skipped"):
+            merged[key] += document[key]
+        merged["test_results"].extend(document["test_results"])
+    merged["test_results"].sort(key=lambda row: row["position"])
+    for definition in merged["definitions"]:
+        if "visits" in definition:
+            definition["reached"] = _reached(definition.pop("visits"))
+    return merged
 
 
 def apply_document(result: Any, document: dict[str, Any]) -> None:
@@ -390,51 +553,18 @@ def _failure_findings(document: dict[str, Any], suite: str) -> list[FindingResul
     ]
 
 
-def _finish(context: Any, start: float, run_result: Any, document: dict[str, Any],
+def _finish(context: Any, start: float, run_result: RunResult, document: dict[str, Any],
             evidence: Path) -> Any:
-    from .checks import _check_result, _combined_reason, _tests_result
+    from .checks import _check_result
 
     check, spec = context.check, context.check.spec
-    diagnostics = run_result.diagnostics()
-    if "error" in document:
-        return _tests_result(
-            check, spec, start, context.prefix, f"child exit {run_result.returncode}: {document['error']}",
-            diagnostics=diagnostics, report=False,
-        )
     reason = _verdict(document)
     outcome = "fail" if reason else "pass"
-    if run_result.returncode != 0:
-        reason = _combined_reason(
-            f"expected child exit 0 with a result, got exit {run_result.returncode}", reason,
-        )
-        outcome = "unsupported"
     result = _check_result(check, start, outcome, budget_seconds=spec.budget_seconds,
-                           diagnostics=diagnostics, reason=reason, evidence_path=evidence)
+                           diagnostics=run_result.diagnostics(), reason=reason, evidence_path=evidence)
     result.findings = _failure_findings(document, spec.suite)
     apply_document(result, document)
     return result
-
-
-def _execution_failure(context: Any, start: float, run_result: Any) -> Any:
-    from .checks import _tests_result
-
-    check, prefix, spec = context.check, context.prefix, context.check.spec
-    outcome = execution_outcome(run_result.execution)
-    if outcome.budget:
-        return _tests_result(
-            check, spec, start, prefix, "Emacs exceeded its budget",
-            execution=outcome.name, diagnostics=run_result.diagnostics(), report=False,
-        )
-    if outcome.signal:
-        return _tests_result(
-            check, spec, start, prefix, f"Emacs terminated by signal {-run_result.returncode}",
-            outcome="unsupported", execution=outcome.name, diagnostics=run_result.diagnostics(), report=False,
-        )
-    if outcome.error:
-        reason = f"expected Emacs command {spec.emacs!r}, got {run_result.error}"
-        return _tests_result(check, spec, start, prefix, reason, outcome="unsupported",
-                             execution=outcome.name, diagnostics=run_result.diagnostics(), report=False)
-    return None
 
 
 def _same_file(first: Path, second: Path) -> bool:
@@ -457,14 +587,11 @@ def _suite_collision(context: Any, selected: list[str], start: float) -> Any:
     return None
 
 
-def _report_finish(context: Any, result: Any, document: dict[str, Any],
-                   child: Any, temporary_reason: str | None) -> Any:
+def _report_finish(context: Any, result: Any, document: dict[str, Any], temporary_reason: str | None) -> Any:
     from .checks import _merge_temporary_reason
 
     result = _merge_temporary_reason(result, temporary_reason)
-    if "error" in document or child.returncode != 0:
-        print(f"{context.prefix}: {result.reason}", file=sys.stderr)
-    elif result.reason is not None:
+    if result.reason is not None:
         print(f"{context.prefix}: {result.reason} (Emacs {document['emacs_version']})",
               file=sys.stderr)
     else:
@@ -474,51 +601,195 @@ def _report_finish(context: Any, result: Any, document: dict[str, Any],
     return result
 
 
-def run_tests(context: Any) -> Any:
-    """Run the configured suite and return its check result and evidence."""
+def _missing_child_status(child: RunResult, path: Path) -> RunResult:
+    if not execution_outcome(child.execution).completed:
+        return child
+    return replace(child, returncode=None, execution="error",
+                   error=f"missing status {path.name}, supervisor exit {child.returncode}")
+
+
+def _child_status(shards: _Shards, index: int, group: RunResult) -> RunResult:
+    path = shards.workdir(index) / "exit.json"
+    child = replace(group, argv=tuple(shards.command(index)))
+    try:
+        status = load_json(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return _missing_child_status(child, path)
+    if isinstance(status, str):
+        return replace(child, returncode=None, execution="error", error=status)
+    if type(status) is not int:
+        raise ValueError(f"expected an exit status, got {status!r}")
+    return replace(child, returncode=status, execution="signal" if status < 0 else "completed")
+
+
+class _ChildFailure(Exception):
+    def __init__(self, reason: str, outcome: str = "unsupported") -> None:
+        super().__init__(reason)
+        self.outcome = outcome
+
+
+def _require_child_execution(child: RunResult, command: str) -> None:
+    execution = execution_outcome(child.execution)
+    if execution.budget:
+        raise _ChildFailure("Emacs exceeded its budget", "fail")
+    if execution.signal:
+        raise _ChildFailure(f"Emacs terminated by signal {-child.returncode}")
+    if execution.error:
+        raise _ChildFailure(f"expected Emacs command {command!r}, got {child.error}")
+
+
+def _read_child_document(path: Path, child: RunResult, version: str) -> Any:
+    try:
+        document = _read_document(path)
+    except ValueError as error:
+        reason = f"{path.name}: expected {error}; child exit {child.returncode}, execution {child.execution}"
+        raise _ChildFailure(reason, "fail" if child.returncode else "unsupported") from error
+    try:
+        _validate_report_version(document, version)
+    except ValueError as error:
+        raise _ChildFailure(f"{path.name}: expected {error}") from error
+    return document
+
+
+def _child_document(
+    shards: _Shards, index: int, workers: int, version: str, child: RunResult, first: dict | None,
+) -> dict:
+    _require_child_execution(child, shards.spec.emacs)
+    document = _read_child_document(shards.workdir(index) / "result.json", child, version)
+    if _error_document(document):
+        raise _ChildFailure(f"child exit {child.returncode}: {document['error']}", "fail")
+    if child.returncode:
+        raise _ChildFailure(f"expected child exit 0 with a result, got exit {child.returncode}", "fail")
+    validate_document(document, shards.selected, index, workers, first["selected_ids"] if first else None)
+    if first is not None:
+        _sum_definitions(first["definitions"], document["definitions"])
+    return document
+
+
+def _inspect_child(shards: _Shards, index: int, workers: int, version: str,
+                   group: RunResult, first: dict | None) -> tuple[dict | None, tuple | None]:
+    child = group
+    try:
+        child = _child_status(shards, index, group)
+        return _child_document(shards, index, workers, version, child, first), None
+    except _ChildFailure as error:
+        return None, (index, str(error), error.outcome, child)
+    except ValueError as error:
+        return None, (index, f"result.json: expected a valid result, got {error}", "unsupported", child)
+
+
+def _validate_worker_count(limit: int, reported: int | None, selected: list[str]) -> None:
+    if limit == 1:
+        return
+    expected = max(1, min(limit, len(selected)))
+    if reported != expected:
+        raise ValueError(f"expected child 0 to report a worker count of {expected}, got {reported!r}")
+
+
+def _group_failures(group: RunResult) -> list[tuple]:
+    execution = execution_outcome(group.execution)
+    if execution.budget:
+        return [(0, "Emacs exceeded its budget", "fail", group)]
+    if not execution.completed or group.returncode != 0:
+        reason = f"Emacs supervisor exit {group.returncode}, execution {group.execution}"
+        return [(0, reason, "unsupported", group)]
+    return []
+
+
+def _shard_reports(shards: _Shards, limit: int, version: str, group: RunResult) -> tuple[list[dict], list]:
+    reported_workers = _selected_worker_count(shards.ready, limit)
+    workers = reported_workers or 1
+    documents = {}
+    failures = []
+    for index in range(workers):
+        document, failure = _inspect_child(shards, index, workers, version, group, documents.get(0))
+        if failure is not None:
+            failures.append(failure)
+        else:
+            documents[index] = document
+    if not failures:
+        _validate_worker_count(limit, reported_workers, documents[0]["selected_ids"])
+        failures = _group_failures(group)
+    return list(documents.values()), failures
+
+
+def _finish_shards(context: Any, start: float, shards: _Shards, group: RunResult,
+                   limit: int, version: str, temporary_reason: str | None) -> Any:
+    from .checks import _finish_test_result, _tests_result
+
+    mark_step("Emacs result validation")
+    try:
+        documents, failures = _shard_reports(shards, limit, version, group)
+    except (OSError, ValueError, RecursionError) as error:
+        failures = [(0, str(error), "unsupported", group)]
+    if failures:
+        reason = "; ".join(f"child {index}: {detail}" for index, detail, _, _ in failures)
+        _, _, outcome, child = max(
+            failures, key=lambda item: (item[3].execution == "budget", item[2] == "fail"),
+        )
+        result = _tests_result(
+            context.check, shards.spec, start, context.prefix, reason, outcome=outcome,
+            execution=child.execution, diagnostics=child.diagnostics(), report=False,
+        )
+        return _finish_test_result(result, temporary_reason, context.prefix)
+    document = _merge_documents(documents)
+    evidence = shards.directory / "result.json"
+    evidence.write_text(json.dumps(document, sort_keys=True, separators=(",", ":"), allow_nan=False),
+                        encoding="utf-8")
+    result = _finish(context, start, _child_status(shards, 0, group), document, evidence)
+    return _report_finish(context, result, document, temporary_reason)
+
+
+def _finish_shard_temporary(directory: Path) -> str | None:
     from .checks import (
-        _finish_test_result,
         _finish_temporary,
-        _select_files,
+        _remove_temporary_directory,
         _temporary_reason,
-        _temporary_test_directory,
-        _tests_result,
     )
 
+    reasons = []
+    try:
+        for temporary in sorted(directory.iterdir()):
+            reason = _temporary_reason(_finish_temporary(temporary))
+            if reason:
+                index = temporary.name.removeprefix("qg-t-")
+                reasons.append(f"child {index}: {reason}")
+    finally:
+        error = _remove_temporary_directory(directory)
+        if error is not None:
+            raise UsageError(error)
+    return "; ".join(reasons) or None
+
+
+def run_tests(context: Any) -> Any:
+    """Run the configured suite and return its check result and evidence."""
+    from .checks import _select_files, _temporary_test_directory, _tests_result
+
+    start = time.monotonic()
     version, failure = probe_version(context)
     if failure is not None:
         return failure
-    start = time.monotonic()
-    spec = context.check.spec
     selected, _classes = _select_files(context.config, context.check, context.files, context.classes)
     collision = _suite_collision(context, selected, start)
     if collision is not None:
         return collision
-    directory = context.evidence_dir
-    stage = _stage(directory)
-    evidence = directory / "result.json"
+    try:
+        limit = default_workers()
+    except OSError as error:
+        reason = str(error)
+        return _tests_result(
+            context.check, context.check.spec, start, context.prefix, reason, outcome="error",
+            execution="error", diagnostics=Diagnostics(error=reason), configuration_error=True,
+        )
     temporary = _temporary_test_directory()
-    environment = os.environ.copy()
-    environment["TMPDIR"] = str(temporary)
+    shards = _Shards(context.check.spec, context.root, selected, context.evidence_dir, temporary)
     mark_step("Emacs test command")
     try:
-        child = run(_command(spec, context.root, selected, stage, evidence), cwd=context.root,
-                    env=environment, budget_seconds=spec.budget_seconds)
+        group = _run_shards(shards, limit)
     finally:
-        temporary_paths = _finish_temporary(temporary)
-    temporary_reason = _temporary_reason(temporary_paths)
-    failure = _execution_failure(context, start, child)
-    if failure is not None:
-        return _finish_test_result(failure, temporary_reason, context.prefix)
-    try:
-        mark_step("Emacs result validation")
-        document = _read_document(evidence, selected, version)
-    except ValueError as error:
-        reason = (
-            f"{evidence.name}: expected {error}; child exit {child.returncode}, execution {child.execution}"
-        )
-        result = _tests_result(context.check, spec, start, context.prefix, reason, outcome="unsupported",
-                               execution=child.execution, diagnostics=child.diagnostics(), report=False)
-        return _finish_test_result(result, temporary_reason, context.prefix)
-    result = _finish(context, start, child, document, evidence)
-    return _report_finish(context, result, document, child, temporary_reason)
+        temporary_reason = _finish_shard_temporary(temporary)
+    return _finish_shards(context, start, shards, group, limit, version, temporary_reason)
+
+
+if __name__ == "__main__":
+    _supervise()

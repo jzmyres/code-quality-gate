@@ -24,11 +24,14 @@ import subprocess
 import sys
 import time
 from dataclasses import dataclass, field
+from pathlib import Path
 from tempfile import TemporaryFile
 from typing import Any
 
 from .policy import UsageError
 
+CGROUP_ROOT = Path("/sys/fs/cgroup")
+CGROUP_MEMBERSHIP = Path("/proc/self/cgroup")
 CAPTURE_LIMIT = 1024 * 1024
 TAIL_LIMIT = 4096
 GRACE_SECONDS = 5.0
@@ -42,6 +45,62 @@ DESCENDANT_ERROR = (
 )
 _PR_SET_CHILD_SUBREAPER = 36
 _PIPE_READ = 65536
+
+
+def _cpu_max_cores(content):
+    quota, period = content.split()
+    if not period.isdigit() or not (period_us := int(period)):
+        raise ValueError
+    if quota == b"max":
+        return None
+    if not quota.isdigit():
+        raise ValueError
+    return (int(quota) + period_us - 1) // period_us
+
+
+def _cgroup_directory(root, membership):
+    for line in membership.read_text(encoding="utf-8").splitlines():
+        if not line.startswith("0::"):
+            continue
+        relative = Path(line[3:].lstrip("/"))
+        directory = root / relative
+        if ".." in relative.parts or not directory.is_dir():
+            raise OSError(f"{directory}: expected an existing cgroup directory under {root}")
+        return directory
+    return None
+
+
+def _read_cpu_max(path):
+    try:
+        content = path.read_bytes()
+    except FileNotFoundError:
+        return None
+    except OSError as error:
+        raise OSError(f"{path}: expected readable CPU quota, content unavailable: {error}") from error
+    try:
+        return _cpu_max_cores(content)
+    except ValueError as error:
+        raise OSError(f"{path}: expected a CPU quota and positive period, got {content!r}") from error
+
+
+def _cgroup_cpu_quota(root, membership):
+    directory = _cgroup_directory(root, membership)
+    if directory is None:
+        return None
+    quotas = []
+    for ancestor in (directory, *directory.parents):
+        quota = _read_cpu_max(ancestor / "cpu.max")
+        if quota is not None:
+            quotas.append(quota)
+        if ancestor == root:
+            break
+    return min(quotas, default=None)
+
+
+def default_workers() -> int:
+    affinity = len(os.sched_getaffinity(0))
+    quota = _cgroup_cpu_quota(CGROUP_ROOT, CGROUP_MEMBERSHIP)
+    return max(1, min(affinity, quota if quota is not None else affinity))
 
 
 @dataclass

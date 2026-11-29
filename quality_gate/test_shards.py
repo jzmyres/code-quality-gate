@@ -17,9 +17,6 @@ import unittest
 from collections import Counter, deque
 from pathlib import Path
 
-
-CGROUP_ROOT = Path("/sys/fs/cgroup")
-CGROUP_MEMBERSHIP = Path("/proc/self/cgroup")
 FAILED_OUTCOMES = ("unexpected success", "failure", "error")
 EVENT_OUTCOMES = ("passed", "skipped", "expected failure", *FAILED_OUTCOMES)
 FIXTURE_OUTCOMES = {"fixture skipped": "skipped", "blocked": "error"}
@@ -630,56 +627,6 @@ def _write_result_report(path, ids, reports, status):
     return status
 
 
-def _cpu_max_cores(content):
-    quota, period = content.split()
-    if not period.isdigit() or not (period_us := int(period)):
-        raise ValueError
-    if quota == b"max":
-        return None
-    if not quota.isdigit():
-        raise ValueError
-    return (int(quota) + period_us - 1) // period_us
-
-
-def _cgroup_directory(root, membership):
-    for line in membership.read_text(encoding="utf-8").splitlines():
-        if not line.startswith("0::"):
-            continue
-        relative = Path(line[3:].lstrip("/"))
-        directory = root / relative
-        if ".." in relative.parts or not directory.is_dir():
-            raise ShardError(f"{directory}: expected an existing cgroup directory under {root}")
-        return directory
-    return None
-
-
-def _read_cpu_max(path):
-    try:
-        content = path.read_bytes()
-    except FileNotFoundError:
-        return None
-    except OSError as error:
-        raise ShardError(f"{path}: expected readable CPU quota, content unavailable: {error}") from error
-    try:
-        return _cpu_max_cores(content)
-    except ValueError as error:
-        raise ShardError(f"{path}: expected a CPU quota and positive period, got {content!r}") from error
-
-
-def _cgroup_cpu_quota(root, membership):
-    directory = _cgroup_directory(root, membership)
-    if directory is None:
-        return None
-    quotas = []
-    for ancestor in (directory, *directory.parents):
-        quota = _read_cpu_max(ancestor / "cpu.max")
-        if quota is not None:
-            quotas.append(quota)
-        if ancestor == root:
-            break
-    return min(quotas, default=None)
-
-
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("-s", "--start-directory", dest="start", required=True)
@@ -693,12 +640,9 @@ def build_parser() -> argparse.ArgumentParser:
 def _options(argv):
     parser = build_parser()
     options = parser.parse_args(argv)
-    if options.workers is None:
-        if not options.worker:
-            affinity = len(os.sched_getaffinity(0))
-            quota = _cgroup_cpu_quota(CGROUP_ROOT, CGROUP_MEMBERSHIP)
-            options.workers = max(1, min(affinity, quota if quota is not None else affinity))
-    elif options.workers < 1:
+    if options.workers is None and options.worker is None:
+        parser.error("--workers is required")
+    if options.workers is not None and options.workers < 1:
         parser.error(f"--workers: expected an integer >= 1, got {options.workers}")
     return options
 
