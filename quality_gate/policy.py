@@ -103,6 +103,7 @@ class ModuleDef:
     entry_points: tuple[str, ...]
     allowed_dependencies: tuple[str, ...]
     protected_paths: tuple[str, ...] = ()
+    residual: bool = False
 
 
 @dataclass(frozen=True)
@@ -393,15 +394,34 @@ def _validate_exact_path(path: Path, item: str, value: str) -> None:
         raise _config_error(path, item, "an exact path without glob syntax", repr(value))
 
 
+def _module_file_patterns(
+    raw: dict[str, Any], name: str, path: Path, modules: dict[str, Any], *, residual: bool,
+) -> tuple[str, ...]:
+    if not residual:
+        return _module_values(raw, name, "files", path, modules)
+    key = f"modules.{name}.files"
+    patterns = _optional_string_list(raw, "files", path, key)
+    if patterns:
+        raise _config_error(path, key, "omitted or empty files for a residual module", repr(raw["files"]))
+    return patterns
+
+
 def _parse_modules(data: dict[str, Any], path: Path) -> dict[str, ModuleDef]:
     raw_modules = _read_value(data, "modules", path, "[modules]", _TABLE)
-    fields = ("files", "entry_points", "allowed_dependencies")
+    fields = ("files", "entry_points", "allowed_dependencies", "protected_paths", "residual")
     protected: set[str] = set()
+    residual_owner = None
     modules = {}
     for name in raw_modules:
         key = f"modules.{name}"
         raw = _read_value(raw_modules, name, path, key, _TABLE)
-        _check_keys(raw, (*fields, "protected_paths"), path, key)
+        _check_keys(raw, fields, path, key)
+        residual = _optional_boolean(raw, "residual", False, path, key)
+        if residual:
+            if residual_owner is not None:
+                raise _config_error(path, f"{key}.residual", "at most one residual module",
+                                    f"already declared by {residual_owner!r}")
+            residual_owner = name
         protected_key = f"{key}.protected_paths"
         paths = _optional_string_list(raw, "protected_paths", path, protected_key)
         for index, value in enumerate(paths):
@@ -410,7 +430,11 @@ def _parse_modules(data: dict[str, Any], path: Path) -> dict[str, ModuleDef]:
             _unique(protected, value, path, item, "a unique protected path", f"duplicate {value!r}",
                     _config_error)
         modules[name] = ModuleDef(
-            *(_module_values(raw, name, field, path, raw_modules) for field in fields), protected_paths=paths,
+            files=_module_file_patterns(raw, name, path, raw_modules, residual=residual),
+            entry_points=_module_values(raw, name, "entry_points", path, raw_modules),
+            allowed_dependencies=_module_values(raw, name, "allowed_dependencies", path, raw_modules),
+            protected_paths=paths,
+            residual=residual,
         )
     return modules
 

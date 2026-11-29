@@ -66,6 +66,41 @@ class PolicyTests(FixtureCase):
                     text = MODULE_POLICY.replace(f"{field} = {original}", f"{field} = {value}")
                     self.config_error(text, f"{self.config_path}: modules.fixture.{field}{suffix}")
 
+    def test_residual_module_files_are_optional_and_empty(self) -> None:
+        for declaration in ("residual = true", "residual = true\nfiles = []"):
+            with self.subTest(declaration=declaration):
+                self.write_config(MODULE_POLICY.replace('files = ["*"]', declaration))
+                module = policy.load_config(self.repo).modules["fixture"]
+                self.assertTrue(module.residual)
+                self.assertEqual(module.files, ())
+
+        self.write_config(MODULE_POLICY.replace('files = ["*"]', 'residual = false\nfiles = ["*"]'))
+        module = policy.load_config(self.repo).modules["fixture"]
+        self.assertFalse(module.residual)
+        self.assertEqual(module.files, ("*",))
+
+    def test_residual_module_rejects_invalid_declarations(self) -> None:
+        for declaration, field, detail in (
+            ('residual = "true"\nfiles = ["*"]', "residual", "expected a boolean"),
+            ("residual = true\nfiles = false", "files", "expected a list"),
+            ('residual = true\nfiles = ["*"]', "files", "omitted or empty files"),
+            ("residual = false", "files", "missing"),
+            ("residual = false\nfiles = []", "files", "a non-empty list of file patterns"),
+        ):
+            with self.subTest(declaration=declaration):
+                text = MODULE_POLICY.replace('files = ["*"]', declaration)
+                self.config_error(text, f"modules.fixture.{field}", detail)
+
+    def test_only_one_residual_module_is_allowed(self) -> None:
+        text = MODULE_POLICY.replace('files = ["*"]', "residual = true") + """
+
+[modules.other]
+residual = true
+entry_points = []
+allowed_dependencies = []
+"""
+        self.config_error(text, "modules.other.residual", "at most one residual module", "'fixture'")
+
     def test_module_paths_are_canonical(self) -> None:
         for field, original in (("files", '["*"]'), ("entry_points", "[]")):
             for path in ("", "/a", "a/", "a//b", "./a", "a/../b", "a/./b", "a\x00b"):

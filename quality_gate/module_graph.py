@@ -79,12 +79,23 @@ def _entry_point_findings(
                    "reason": reason, "message": f"{item}: {path}: {reason}"}
 
 
+def _assign_residual_ownership(modules: dict[str, Any], matches: dict[str, list[str]]) -> None:
+    for name, module in modules.items():
+        if not module.residual:
+            continue
+        for owners in matches.values():
+            if not owners:
+                owners.append(name)
+        return
+
+
 def resolve_ownership(
     modules: dict[str, Any], files: Iterable[str], code_paths: frozenset[str],
     capabilities: Iterable[tuple[str, Any]] = (),
 ) -> tuple[dict[str, str], list[dict]]:
     findings: list[dict] = []
     matches = _pattern_owners(modules, code_paths, findings)
+    _assign_residual_ownership(modules, matches)
     ownership = {}
     for path, owners in matches.items():
         if len(owners) == 1:
