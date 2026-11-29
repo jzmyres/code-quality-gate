@@ -46,6 +46,13 @@ allowed_dependencies = []
 CONTRACT_CONFIG = BASE_CONFIG + CONTRACT_CHECK + CONTRACT_MAP
 NO_ALLOWANCE = CONTRACT_CONFIG.replace('allowed_dependencies = ["library"]', "allowed_dependencies = []")
 ENTRY_POINTS = ["library/api.py", "library/z.py"]
+RESIDUAL_MAP = """\
+[modules.fallback]
+residual = true
+entry_points = ["fallback/api.py"]
+allowed_dependencies = ["library"]
+
+"""
 
 
 GRAPH_CHECKS = """[checks.graph]
@@ -451,6 +458,82 @@ class ModuleContractTests(FixtureCase):
         self.assertIn("app/main.py: multiple module owners: app, library", result.stderr)
         self.assertEqual([row["file"] for row in findings], ["app/helper.py", "app/main.py"])
         self.assertTrue(all(row["owners"] == ["app", "library"] for row in findings))
+
+    def test_residual_owns_unclaimed_code_from_inventory(self) -> None:
+        config = (CONTRACT_CONFIG + RESIDUAL_MAP).replace(
+            'allowed_dependencies = ["library"]', 'allowed_dependencies = ["library", "fallback"]', 1,
+        ).replace('patterns = ["*.py",', 'patterns = ["*.lua", "*.py",')
+        config += '\n[[rule]]\npattern = "*.lua"\nclass = "python"\nreason = "Lua source"\n'
+        self.write_config(config + capability("fallback/api.py", owner="fallback"))
+        self.add_file("app/main.py", "import fallback.api\n")
+        self.add_file("fallback/api.py", "import library.api\n")
+        self.add_file(".gitignore", "ignored.py\n")
+        self.git("add", "-A")
+        self.add_file("fallback/data.lua", "return 1\n")
+        self.add_file("ignored.py", "value = 2\n")
+        policy = load_config(self.repo)
+        paths, classes, violations = validate_inventory(self.repo, policy)
+        owners, findings = adapters.module_ownership(policy, paths, classes)
+        self.assertEqual(violations, [])
+        self.assertEqual(findings, [])
+        self.assertEqual(owners, {
+            "app/helper.py": "app",
+            "app/main.py": "app",
+            "fallback/api.py": "fallback",
+            "fallback/data.lua": "fallback",
+            "library/api.py": "library",
+            "library/private.py": "library",
+            "library/z.py": "library",
+        })
+        _, _, check = self.contract(0, stage=False)
+        self.assertEqual(check["findings"], [])
+
+    def test_residual_preserves_unused_patterns_and_explicit_overlap(self) -> None:
+        self.add_file("fallback/api.py", "value = 0\n")
+        self.write_config((CONTRACT_CONFIG + RESIDUAL_MAP).replace(
+            'files = ["library/*.py"]', 'files = ["library/*.py", "app/main.py", "missing/*.py"]',
+        ))
+        _, findings = self.assert_map_failure()
+        unused, overlap = findings
+        self.assertEqual((unused["rule"], unused["pattern"]), ("unused-pattern", "missing/*.py"))
+        self.assertEqual((overlap["rule"], overlap["file"], overlap["owners"]),
+                         ("ambiguous-ownership", "app/main.py", ["app", "library"]))
+
+    def test_residual_entry_points_require_owned_code(self) -> None:
+        config = (CONTRACT_CONFIG + RESIDUAL_MAP).replace(
+            'entry_points = ["fallback/api.py"]', 'entry_points = ["README.md", "app/main.py"]',
+        )
+        self.write_config(config + capability("library/api.py", owner="fallback"))
+        _, findings = self.assert_map_failure()
+        self.assertEqual([(row["key"], row["reason"]) for row in findings], [
+            ("modules.fallback.entry_points[0]", "not an inventoried code file"),
+            ("modules.fallback.entry_points[1]", "owned by app"),
+            ("capabilities.run-library.entry_points[0]", "owned by library"),
+        ])
+
+    def test_residual_enforces_dependencies_private_targets_and_capabilities_with_empty_diff(self) -> None:
+        config = (CONTRACT_CONFIG + RESIDUAL_MAP).replace(
+            'allowed_dependencies = ["library"]', 'allowed_dependencies = ["library", "fallback"]', 1,
+        )
+        self.write_config(config + capability("fallback/api.py", name="run-api", owner="fallback"))
+        self.add_file(
+            "app/main.py", 'import runpy\nimport fallback.private\nrunpy.run_path("../fallback/api.py")\n',
+        )
+        self.add_file("fallback/api.py", "import app.helper\n")
+        self.add_file("fallback/private.py", "value = 0\n")
+        self.commit_all()
+        _, document, check = self.contract(1, "--only", "module-contracts", "--base", "HEAD")
+        self.assertEqual(document["changed_paths"], [])
+        private_target, undeclared_dependency, capability_owner = check["findings"]
+        self.assertEqual(private_target["rule"], "module-interface")
+        self.assertEqual(private_target["failed_conditions"], ["target-not-entry-point"])
+        self.assertEqual(private_target["target_module"], "fallback")
+        self.assertEqual(undeclared_dependency["rule"], "module-interface")
+        self.assertEqual(undeclared_dependency["failed_conditions"],
+                         ["dependency-not-allowed", "target-not-entry-point"])
+        self.assertEqual(undeclared_dependency["source_module"], "fallback")
+        self.assertEqual(capability_owner["rule"], "capability-owner")
+        self.assertEqual((capability_owner["owner"], capability_owner["source_module"]), ("fallback", "app"))
 
     def test_patterns_may_overlap_within_a_module(self) -> None:
         self.write_config(CONTRACT_CONFIG.replace(
@@ -1068,6 +1151,17 @@ class SharedSurfaceTests(FixtureCase):
             [("shared-entry-point", "app", feature, protected)],
         )
         self.contract(0)
+
+    def test_shared_entry_point_includes_an_untracked_residual_feature(self) -> None:
+        self.write_config(self.config.replace('files = ["app/*.py"]', "residual = true"))
+        self.commit_all()
+        self.add_file("orphan.py", "value = 2\n")
+        self.add_file("README.md", "# changed\n")
+        _, document, findings = self.contract(1, "--base", "HEAD")
+        self.assertEqual(document["changed_paths"], ["README.md", "orphan.py"])
+        finding, = findings
+        self.assertEqual((finding["rule"], finding["module"], finding["file"], finding["protected_path"]),
+                         ("shared-entry-point", "app", "orphan.py", "README.md"))
 
     def test_protected_deletion_reports_the_pair_when_its_inventory_rule_is_unmatched(self) -> None:
         (self.repo / "README.md").unlink()

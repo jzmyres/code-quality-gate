@@ -152,9 +152,12 @@ Rules:
 * `[checks.module-contracts]` enables the built-in and requires `[modules]`. The shared loader
   applies that requirement to standalone commands and historical `debt --revision` reads.
   Existing policies can omit both tables.
-* Each `[modules.NAME]` has three required arrays of unique strings. `files` is nonempty
-  and uses case-sensitive `fnmatchcase` over the full repository-relative path. A wildcard can
-  span slashes. `entry_points` names exact repository-relative files. Both path arrays reject
+* Each `[modules.NAME]` requires `entry_points` and `allowed_dependencies` arrays of unique
+  strings. It also requires a nonempty `files` array of unique patterns unless the module
+  declares `residual = true`. `files` uses case-sensitive `fnmatchcase` over the full
+  repository-relative path. A wildcard can span slashes. A policy may declare at most one
+  residual module. Its `files` array must be omitted or empty. `residual` is a boolean and
+  defaults to `false`. `entry_points` names exact repository-relative files. Both path arrays reject
   empty, `.` and `..` components and NUL characters. `allowed_dependencies` names modules anywhere
   in the table. The optional `protected_paths` array uses the same path validation and names
   exact, case-sensitive repository-relative files without glob syntax. Each path may be
@@ -883,8 +886,25 @@ baseline. Directory cycles have no baseline subjects.
 
 `module-contracts` assigns each inventoried code file exactly one module. It uses present tracked
 and staged files and nonignored untracked files, excluding gitlinks and non-code files. Each
-pattern must match code. Patterns within one module may overlap. Entry points must be present,
-uniquely owned code files of the declaring module. An empty `[modules]` requires a code-free tree.
+pattern must match code. Patterns within one module may overlap. A match in multiple modules is
+an ownership error. The optional residual module owns exactly the code files that match no module
+pattern. A file with no matching pattern or residual module is an ownership error. An empty
+`[modules]` requires a code-free tree.
+
+```toml
+[modules.application]
+files = ["app/*.py"]
+entry_points = ["app/api.py"]
+allowed_dependencies = []
+
+[modules.remaining]
+residual = true
+entry_points = []
+allowed_dependencies = ["application"]
+```
+
+Entry points must be present, uniquely owned code files of the declaring module. The residual
+module uses the same entry point, dependency, capability and protected path rules as other modules.
 Capability entry points are validated during the same ownership pass, including in a single-module
 map. Each must be an inventoried code file uniquely owned by the capability's `owner`. The file
 can be private to that module, and multiple capabilities can name the same file with that owner.

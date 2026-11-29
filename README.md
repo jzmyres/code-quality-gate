@@ -1453,6 +1453,9 @@ them. A malformed module declaration or a missing map for an enabled check exits
 
 Enable `module-contracts` with `[checks.module-contracts]` and a `[modules]` table. The check
 validates ownership over every inventoried code file using the effective policy.
+One optional module can declare `residual = true` to own all inventoried code files that match
+no module's `files` patterns. Explicit matches in multiple modules still reject the map. See the
+[module declaration schema](docs/SCHEMA.md#module-contracts-and-consumer-cutover).
 The inventory includes present tracked and staged files and nonignored untracked files. Gitlinks and
 non-code files are outside the ownership set. A direct cross-module edge must target an entry point
 of a module that the source module allows. Ownership, edge and required extraction failures reject
