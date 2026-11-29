@@ -225,7 +225,7 @@ class ArchitectureTests(unittest.TestCase):
         core = {
             "__init__", "adapters", "checks", "cli", "files", "gate_result",
             "json_input", "output_patterns", "payload", "policy", "ratchet", "regexrun",
-            "runner", "tools", "trust", "worklist",
+            "runner", "stages", "static_findings", "tools", "trust", "worklist",
         }
         for module in sorted(core | {"qg"}):
             path = GATE / "qg.py" if module == "qg" else GATE / "quality_gate" / f"{module}.py"

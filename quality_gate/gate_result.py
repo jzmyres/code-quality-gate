@@ -293,7 +293,7 @@ def _enforced_checks_pass(results: list[Any]) -> bool:
         result.is_satisfied()
         for result in results
         if result.kind == "check"
-        and result.enforcement == "enforced"
+        and (result.enforcement == "enforced" or getattr(result, "stage_enforced", False))
     )
 
 

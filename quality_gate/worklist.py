@@ -6,10 +6,11 @@ import json
 import sys
 import tempfile
 from dataclasses import dataclass
+from datetime import date
 from pathlib import Path, PurePosixPath
 from typing import Any, cast
 
-from . import policy
+from . import policy, stages
 from .checks import (
     CheckResult,
     _baseline_entries,
@@ -430,19 +431,55 @@ def _document(rows: list[Row], slack: list[Slack], notes: list[Note]) -> dict[st
     }
 
 
+def _active_worklist(config: Config, check_ids: list[str], day: date) -> tuple[list[str], dict]:
+    if not config.stages:
+        return check_ids, {}
+    counts = stages.baseline_counts(config, day, _baseline_entries)
+    rows = stages.statuses(config.stages, counts, set())
+    active = stages.active_stage(rows)
+    eligible = _select_checks(config, [])
+    members = () if active is None else active.checks
+    scope = [check.id for check in eligible if check.id in members]
+    return check_ids or scope, stages.report(rows)
+
+
+def _worklist_unexcepted[T: (Row, Note)](
+    rows: list[T], excluded: set[tuple[str, str]],
+) -> list[T]:
+    return [row for row in rows if (row.check, row.subject) not in excluded]
+
+
+def _print_active_stage(status: dict) -> None:
+    if status:
+        print(f"active stage: {status['active_stage'] or 'none'}")
+
+
+def _worklist_output(
+    root: Path, config: Config, check_ids: list[str],
+) -> tuple[int, list[Row], list[Slack], list[Note], dict]:
+    day = stages.today()
+    selected, status = _active_worklist(config, check_ids, day)
+    if not selected and status:
+        return 0, [], [], [], status
+    code, rows, slack, notes = _worklist_report(root, config, selected)
+    if check_ids or not status:
+        return code, rows, slack, notes, status
+    excluded = stages.excluded_entries(config, day)
+    return code, _worklist_unexcepted(rows, excluded), slack, _worklist_unexcepted(notes, excluded), status
+
+
 def command_worklist(
     root: Path, config: Config, check_ids: list[str], json_output: bool
 ) -> int:
     if json_output:
         with contextlib.redirect_stdout(sys.stderr):
-            code, rows, slack, notes = _worklist_report(root, config, check_ids)
+            code, rows, slack, notes, status = _worklist_output(root, config, check_ids)
         if code == 0:
-            print(
-                json.dumps(_document(rows, slack, notes), indent=2, allow_nan=False)
-            )
+            print(json.dumps({**_document(rows, slack, notes), **status}, indent=2, allow_nan=False))
         return code
-    code, rows, slack, notes = _worklist_report(root, config, check_ids)
+    code, rows, slack, notes, status = _worklist_output(root, config, check_ids)
     if code == 0:
+        _print_active_stage(status)
         _print_report(rows, slack, notes)
     return code
 
@@ -620,6 +657,17 @@ def _debt_document(
     }
 
 
+def _debt_stage_status(config: Config, reports: list[CheckDebt]) -> dict:
+    if not config.stages:
+        return {}
+    excluded = stages.excluded_entries(config, stages.today())
+    counts = {
+        report.id: sum((report.id, row.subject) not in excluded for row in report.rows)
+        for report in reports
+    }
+    return stages.report(stages.statuses(config.stages, counts, set()))
+
+
 @contextlib.contextmanager
 def _staging_area():
     """A temporary staging area whose creation and removal are usage errors."""
@@ -665,8 +713,10 @@ def command_debt(
     except UsageError as error:
         print(f"debt: {error}", file=sys.stderr)
         return 2
+    status = _debt_stage_status(config, reports)
     if json_output:
-        print(json.dumps(_debt_document(sha, reports), indent=2, allow_nan=False))
+        print(json.dumps({**_debt_document(sha, reports), **status}, indent=2, allow_nan=False))
     else:
+        _print_active_stage(status)
         _print_debt_report(reports)
     return 0

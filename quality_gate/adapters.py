@@ -13,16 +13,17 @@ import re
 import sys
 import time
 from collections import Counter
-from dataclasses import asdict, dataclass, field
+from collections.abc import Iterable
+from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING, Any, Callable, Literal
 
 from . import (
-    clones, command, comments, elisp_batch, elisp_crap, elisp_lint, elisp_tests, env_surface,
+    clones, command, comments, dead_code, elisp_batch, elisp_crap, elisp_lint, elisp_tests, env_surface,
     module_graph, public_git_revision, public_hardware_model, public_vocab, python_crap, python_mutation,
-    secrets, shell_syntax,
+    secrets, shell_syntax, stages, static_findings,
     python_shape, python_tests, ratchet, source_chars, variant_dispatch, verification,
 )
 from .files import (
@@ -502,11 +503,18 @@ def _finish_module_tree(
     context: AdapterContext, start: float, graph: module_graph.Extraction, measurement: dict,
     cycles: list[tuple[module_graph.Edge, ...]], entries: list[ratchet.BaselineEntry],
 ) -> Any:
-    from .checks import _finish_ratchet
+    from .checks import _finish_ratchet, _ratchet_result
+
+    refusals = graph.evidence.reader_refusals
+    if refusals and stages.staged(context.config, context.check.id):
+        reason = f"module tree incomplete: {len(refusals)} source reader refusal(s)"
+        return _ratchet_result(
+            context.check, start, "error", execution="error", reason=reason, measurement=measurement,
+        )
 
     findings = [_tree_cycle_finding(edges) for edges in cycles]
     domain = (ratchet.Domain.of_subjects([finding.subject for finding in findings])
-              if graph.evidence.reader_refusals else ratchet.Domain.all())
+              if refusals else ratchet.Domain.all())
     return _finish_ratchet(
         context.check, findings, entries, context.prefix, start, domain,
         f"{len(graph.modules)} modules measured", measurement=measurement,
@@ -539,7 +547,7 @@ def _env_allow_entry(raw: Any, path: Path, key: str) -> AllowEntry:
     )
 
 
-def _env_surface_spec(raw: dict[str, Any], _root: Path, path: Path, key: str) -> ParsedSpec:
+def _env_surface_spec(raw: dict[str, Any], root: Path, path: Path, key: str) -> ParsedSpec:
     """Parse an allowlist, defaulting to no allowed names."""
     entries = raw.get("allow", [])
     if not isinstance(entries, list):
@@ -548,14 +556,49 @@ def _env_surface_spec(raw: dict[str, Any], _root: Path, path: Path, key: str) ->
         _env_allow_entry(entry, path, f"{key}.allow[{index}]")
         for index, entry in enumerate(entries)
     )
-    return ParsedSpec(allowed, "env-surface/1", ("static",))
+    return ParsedSpec(allowed, "env-surface/1", ("static",), threshold=0,
+                      baseline=_baseline(raw, root, path, key))
+
+
+def _env_violations(
+    findings: list[env_surface.Finding], allow: tuple[AllowEntry, ...]
+) -> list[env_surface.Finding]:
+    return [
+        row for row in findings
+        if row.name is None or not any(entry.matches(row.name) for entry in allow)
+    ]
 
 
 def _env_problems(findings: list[env_surface.Finding], allow: tuple[AllowEntry, ...]) -> list[str]:
     return [
         f"{row.path}:{row.line}: {row.access} {row.name!r}"
-        for row in findings if row.name is None or not any(entry.matches(row.name) for entry in allow)
+        for row in _env_violations(findings, allow)
     ]
+
+
+def _source_occurrences(
+    context: AdapterContext, start: float, errors: list[str],
+    measurement: dict[str, Any], rows: Iterable[static_findings.Occurrence], family: str,
+) -> Any:
+    from .checks import _baseline_entries, _finish_ratchet, _ratchet_error
+
+    if errors:
+        return _ratchet_error(context.check, start, context.prefix, GateError("\n".join(errors)))
+    try:
+        entries = _baseline_entries(context.check)
+    except GateError as error:
+        return _ratchet_error(context.check, start, context.prefix, error)
+    findings = static_findings.aggregate(family, rows)
+    return _finish_ratchet(
+        context.check, findings, entries, context.prefix, start, ratchet.Domain.all(),
+        f"{len(findings)} distinct source findings measured", measurement=measurement,
+    )
+
+
+def _env_occurrence(row: env_surface.Finding) -> static_findings.Occurrence:
+    location = ratchet.Location(row.path, row.line, row.line)
+    identity = (row.access, row.name, row.signature)
+    return static_findings.Occurrence(row.path, identity, (location,), row.report())
 
 
 def _env_failure_reason(errors: list[str], violations: int) -> str | None:
@@ -571,18 +614,27 @@ def _run_env_surface(context: AdapterContext) -> Any:
 
     allow, start, selected, _classes = _adapter_selection(context)
     findings, errors = env_surface.measure(context.root, selected)
+    measurement = {"findings": [row.report() for row in findings]}
+    if context.check.baseline is not None:
+        occurrences = (_env_occurrence(row) for row in _env_violations(findings, allow))
+        return _source_occurrences(context, start, errors, measurement, occurrences, "environment")
     violations = _env_problems(findings, allow)
     for problem in [*errors, *violations]:
         print(f"{context.prefix}: {problem}", file=sys.stderr)
     reason = _env_failure_reason(errors, len(violations))
     return _check_result(
         context.check, start, "fail" if reason else "pass", reason=reason,
-        measurement={"findings": [asdict(row) for row in findings]},
+        measurement=measurement,
     )
 
 
-def _comments_spec(_raw: dict[str, Any], _root: Path, _path: Path, _key: str) -> ParsedSpec:
-    return ParsedSpec(None, "comments/1", ("static",))
+def _comments_spec(raw: dict[str, Any], root: Path, path: Path, key: str) -> ParsedSpec:
+    return ParsedSpec(None, "comments/1", ("static",), threshold=0, baseline=_baseline(raw, root, path, key))
+
+
+def _comment_occurrence(row: comments.Finding) -> static_findings.Occurrence:
+    location = ratchet.Location(row.path, row.line, row.line)
+    return static_findings.Occurrence(row.path, row.signature, (location,), row.report())
 
 
 def _comments_problems(findings: list[comments.Finding], errors: list[comments.ReadError]) -> list[str]:
@@ -611,21 +663,32 @@ def _parse_shell(
 GRAPH_SHELL_PARSER = partial(_parse_shell, required_fields=lambda _node: {}, verify_reproduction=True)
 
 
+def _comment_diagnostics(
+    context: AdapterContext, start: float, measurement: dict[str, Any], problems: list[str],
+) -> Any:
+    from .checks import _check_result
+
+    for problem in problems:
+        print(f"{context.prefix}: {problem}", file=sys.stderr)
+    reason = "\n".join(problems) or None
+    return _check_result(context.check, start, "fail" if reason else "pass", reason=reason,
+                         measurement=measurement)
+
+
 def _run_comments(context: AdapterContext) -> Any:
-    from .checks import _adapter_selection, _check_result
+    from .checks import _adapter_selection
 
     _spec, start, selected, _classes = _adapter_selection(context)
     languages = source_languages(context.root, selected, context.config, context.classes)
     findings, errors = comments.measure(
         context.root, selected, languages, _parse_shell, remaining_budget,
     )
-    problems = _comments_problems(findings, errors)
-    for problem in problems:
-        print(f"{context.prefix}: {problem}", file=sys.stderr)
-    return _check_result(
-        context.check, start, "fail" if problems else "pass",
-        reason="\n".join(problems) or None,
-        measurement={"findings": [asdict(row) for row in findings]},
+    measurement = {"findings": [row.report() for row in findings]}
+    if context.check.baseline is None:
+        return _comment_diagnostics(context, start, measurement, _comments_problems(findings, errors))
+    return _source_occurrences(
+        context, start, [error.text for error in errors], measurement,
+        (_comment_occurrence(row) for row in findings), "comment",
     )
 
 
@@ -1485,10 +1548,19 @@ register_adapter(AdapterDescriptor(
 ))
 register_adapter(AdapterDescriptor(
     "variant_dispatch",
-    ("scope", "base"),
+    ("scope", "base", "baseline"),
     variant_dispatch._variant_dispatch_spec,
     variant_dispatch._run_variant_dispatch,
     location_coverage="complete",
+    runs_suite=False,
+))
+register_adapter(AdapterDescriptor(
+    "dead_code",
+    ("baseline", "native_only"),
+    dead_code._dead_code_spec,
+    dead_code._run_dead_code,
+    location_coverage="complete",
+    default_direction="max",
     runs_suite=False,
 ))
 register_adapter(AdapterDescriptor(
@@ -1533,14 +1605,14 @@ register_adapter(AdapterDescriptor(
 ))
 register_adapter(AdapterDescriptor(
     "env_surface",
-    ("allow",),
+    ("allow", "baseline"),
     _env_surface_spec,
     _run_env_surface,
     runs_suite=False,
 ))
 register_adapter(AdapterDescriptor(
     "comments",
-    (),
+    ("baseline",),
     _comments_spec,
     _run_comments,
     file_selection="expanded",

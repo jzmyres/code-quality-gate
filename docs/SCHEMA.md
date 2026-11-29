@@ -258,6 +258,54 @@ Rules:
   `check --policy-from DIR`; without that option it is parsed and ignored. The
   list used by a trust run always comes from `DIR`.
 
+### Dead code
+
+A `dead_code` check measures the tracked production tree, even in an affected
+run. Add its check ID to the classes whose definitions it should examine. The
+metric `dead-code/1` supplies static evidence and produces a finding of `1`
+against threshold `0` for each supported definition with no production consumer.
+Baseline and finding subjects use `PATH:qualified_name`. Coverage and test-only
+references supply no consumer evidence. Files under `tests/`, files named
+`test_*.py` or `*_test.py`, and untracked files are excluded from the consumer scan.
+
+The supported definitions are unique, private Python functions with simple
+signatures. This covers functions defined directly in a module and those defined
+directly inside a module-level function. Signatures can have literal defaults
+and literal annotations. Public names, special methods, decorated definitions,
+methods and functions in other scopes are outside the measured syntax. The check
+follows possible references from production statements, including imports,
+attributes, callback registration and literal symbol names. A group of functions
+that only reference each other has no such root. Same-spelled references are
+conservative and can retain multiple definitions. Tracked production code in
+other languages and recognized manifest files can also retain a module-level name
+by spelling it explicitly.
+
+The JSON measurement lists recognized namespace and frame access, ambiguous
+definitions, exclusions and the number of definitions outside supported syntax.
+Recognized indirect module or frame access can make an entire domain ambiguous.
+Passing a module object to an unknown caller is one example.
+For a staged check, each ambiguous eligible definition contributes a finding of
+`1` with rule `production-consumer-unresolved`. This records uncertainty about
+reachability. It shares the subject identity and ratchet with a proved dead
+definition and keeps its stage active while the debt remains. A measured
+production consumer or removal of the definition can resolve either finding.
+In a standalone check, ambiguous definitions are reported in the measurement
+and their existing baseline subjects remain unmeasured. Invalid production
+Python input is a check error.
+
+Declare native-only paths with a repository-relative pattern and a nonblank
+reason. Both fields are required. Patterns use the same case-sensitive matching
+as publication trees. Matching tracked paths remain production consumers and
+appear in `measurement.native_only_paths` with their reasons.
+
+```toml
+[checks.dead]
+adapter = "dead_code"
+tier = 1
+enforcement = "enforced"
+native_only = [{ pattern = "src/native/*.py", reason = "Qualified on the device backend" }]
+```
+
 ### Hygiene path policy
 
 `[[hygiene.publication_trees]]` declares a repository-relative path pattern and
@@ -378,7 +426,7 @@ produces a computed read of the entire environment.
 ### Source comments policy
 
 The `comments` adapter reads every file in the classes that list its check.
-It accepts the common check keys and uses a fixed table of
+It accepts the common check keys and an optional `baseline`, and uses a fixed table of
 [tool-required lines](../README.md#source-comments).
 
 ```toml
@@ -858,6 +906,69 @@ as `unmeasured` and kept; prune never drops it. A clone entry naming a file
 deleted from the repository resolves. A baseline whose entries all resolve
 keeps its header and no entries, and prune reports that it is now empty; the
 policy's `baseline` key and the file are then deleted by hand.
+
+### Ordered burn-down stages
+
+An optional array of `[[stages]]` tables declares the protected order for burn-down work.
+Each stage has a unique, lowercase `name` and a nonempty `checks` list. A configured check
+can belong to at most one stage. The built-in `module-contracts` is eligible when configured.
+An advisory check in a stage needs a threshold and a tree-wide baseline. An enforced check
+can participate without a baseline.
+
+```toml
+[[stages]]
+name = "structure"
+checks = ["module-contracts", "cycles"]
+
+[[stages]]
+name = "readability"
+checks = ["comments"]
+```
+
+The normal check still runs all configured checks. Staged checks enforce their ratchets
+even when their policy says advisory and stored debt is nonzero. A new finding, higher bound
+or incomplete measurement cannot pass as advisory. Each staged check reports
+`stage_enforced: true`. Change the declared mode to enforced through trusted policy review
+when the check clears its debt. An enforced check can then remove its empty baseline using
+the same protected policy procedure as other checks.
+
+Put a `Quality-Gate-Stage: structure` Git trailer on the exact burn-down candidate commit.
+A full `check --policy-from` authorizes the target against the **trusted** baseline before
+candidate changes. The commit must be clean and its first-parent policy and baselines
+must agree with the supplied trusted snapshot. A target after the trusted active stage is blocked, with
+`target_stage`, `active_stage` and `blocked_reason` in the JSON result. Ordinary commits
+omit the trailer and undergo the full ratchet. Run `check --prune all` on the draft before
+committing its trailer to capture improvements in all baselines, including side effects
+in later stages. Prune never seeds or increases a bound.
+
+The first stage with stored debt is active. `check --json` also reports newly discovered
+failed checks on an unadmitted tree. `debt --json` computes its stage from the stored
+policy and baselines without running checks. Each includes `active_stage` (null when
+complete) and its ordered `stages` ledger. Default `worklist` reports only the active
+stage and accepts explicit check IDs for diagnostics.
+
+A separate protected exception can let the stage advance while a specific subject remains
+ratcheted. An exception neither raises the bound nor suppresses its globally reported debt.
+New exceptions, changes to the stage list and initial debt seeding all require trusted
+policy authorization. An exception remains effective through its written UTC date.
+The stage reopens the next day when the exempted debt still exists. A check records the
+UTC date it used for both admission and the result as `stage_date`.
+
+```toml
+[[stage_exceptions]]
+check = "comments"
+subject = "pkg/example.py:comment/REVIEWED-FINGERPRINT"
+reason = "Generated text will change in the next generator release"
+expires = 2030-03-01
+```
+
+For `comments`, `env_surface` and tree-scoped `variant_dispatch`, an optional baseline
+uses the ordinary reasoned format with a fixed threshold of zero. Subjects bind a path
+and a fingerprint of stable finding data. The bound is the count of matching occurrences.
+Moving an occurrence within its file leaves its identity intact.
+Before staged adoption, measure with empty baseline headers in a disposable checkout.
+Seed only the findings reviewed in that output and admit the new policy and baselines
+through the maintainer's trusted-policy path.
 
 ### Module tree baselines
 

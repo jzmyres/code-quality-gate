@@ -14,7 +14,7 @@ from support import (
     output,
 )
 
-from quality_gate import policy, variant_dispatch
+from quality_gate import policy, ratchet, variant_dispatch
 
 
 VARIANT_CHECK = "variant-dispatch"
@@ -829,7 +829,7 @@ class FinishTests(unittest.TestCase):
             "quality_gate.checks._ratchet_result", return_value=result
         ) as finish:
             returned = variant_dispatch._finish(
-                SimpleNamespace(prefix="pkg"), SimpleNamespace(), 1.0,
+                SimpleNamespace(prefix="pkg"), SimpleNamespace(baseline=None, effective_baseline=None), 1.0,
                 (candidates, count, base),
             )
         return returned, result, evaluate, finish
@@ -1414,3 +1414,31 @@ class TrialTests(VariantCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class VariantSubjectTests(unittest.TestCase):
+    def test_vocabulary_baseline_identity_survives_line_shifts(self):
+        def owner(name, line):
+            return variant_dispatch.Owner("a.py", name, "function", line, line + 3, frozenset({"one", "two"}))
+
+        original = variant_dispatch._vsd_finding([owner("read", 4), owner("write", 22)])
+        shifted = variant_dispatch._vsd_finding([owner("read", 10), owner("write", 28)])
+        renamed = variant_dispatch._vsd_finding([owner("read", 10), owner("update", 28)])
+        original_row = variant_dispatch._variant_occurrence(original)
+        shifted_row = variant_dispatch._variant_occurrence(shifted)
+        renamed_row = variant_dispatch._variant_occurrence(renamed)
+        self.assertEqual(original_row.subject("variant"), shifted_row.subject("variant"))
+        self.assertNotEqual(original_row.subject("variant"), renamed_row.subject("variant"))
+
+    def test_trial_baseline_domain_groups_equivalent_access_with_distinct_spans(self):
+        def trial(line):
+            where = ratchet.Location("a.py", line, line + 2)
+            detail = {"caller": "load", "first": "load_json", "second": "load_yaml", "argument": "path"}
+            finding = ratchet.Finding("human-facing trial", 1, str(where), detail, (where,))
+            return variant_dispatch.Candidate(finding, ())
+
+        findings, domain = variant_dispatch._finding_domain([trial(2), trial(12)], tree_baseline=True)
+        item, = findings
+        self.assertEqual(item.value, 2)
+        self.assertEqual(tuple(row.start_line for row in item.locations), (2, 12))
+        self.assertTrue(domain.contains(item.subject))

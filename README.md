@@ -1035,8 +1035,8 @@ never a fallback to the policy `base`.
 
 `variant-dispatch` refuses the same vocabulary of names written in two places: two functions
 dispatching on it, a function and a table, or two tables, so every vocabulary lives in one declared
-table read through one path. It has no baseline, threshold or exemption key: every finding is value
-`1` against threshold `0`, its metric version is `variant-dispatch/1` and its evidence is `static`.
+table read through one path. Its threshold is `0`, its metric version is `variant-dispatch/1`
+and its evidence is `static`. Tree scope can use a reasoned baseline to ratchet existing findings.
 
 Every selected Python file is parsed with `ast`. Shell files are not read yet: a line reader
 cannot read bash exactly, and a shell front end needs an exact parser. An owner is a function
@@ -1615,6 +1615,14 @@ Test failure findings use value `1` and threshold `0` and are blocking, with no 
 Their display location is `unittest` for Python or the configured suite path for ERT.
 Source spans are unavailable, so `locations` is null. Failure details stay in the check's log.
 
+### Ordered burn-down
+
+Policies can opt in to [ordered stages](docs/SCHEMA.md#ordered-burn-down-stages).
+The stage order limits the declared target of a burn-down commit. Every configured
+ratchet still runs, and unlabelled feature commits can improve any stage. A trusted full
+check judges a `Quality-Gate-Stage` commit trailer against the previous approved policy
+and baselines. By default, worklist ranks the first stage that still carries debt.
+
 ### worklist
 
     python3 -I qg.py worklist
@@ -1622,7 +1630,7 @@ Source spans are unavailable, so `locations` is null. Failure details stay in th
     python3 -I qg.py worklist crap
     python3 -I qg.py --repo /path/to/repo worklist crap elisp-crap
 
-`worklist` ranks the debt a reasoned baseline still carries. With no `CHECK` it covers every
+`worklist` ranks the debt a reasoned baseline still carries. With no `CHECK` and no staged policy it covers every
 configured check that has a baseline and a threshold; with ids it covers exactly those checks. For
 each selected check it runs the check and every check it requires, with each prerequisite before
 the check that needs it, using the same policy order and producer selection as `check`: every
@@ -1989,7 +1997,7 @@ Notes:
   `changed`; `base` is required. `mutant_seconds` (default 10), `function_mutants` (default 20)
   and `run_seconds` (default 300) are positive integers. Its files come from the classes that list
   it, minus test files; its test files are what the policy's `python_tests` checks select.
-* A `variant_dispatch` check takes no `baseline` key: every finding is enforced. `scope` is
+* A `variant_dispatch` check supports a reasoned `baseline` for `tree` scope. `scope` is
   `tree` (the default) or `changed`; `base` defaults to `HEAD` and is used with `changed`.
 * A `verification` check may name a `baseline` path, which must exist; without one it accepts no
   baseline entries. Its optional `requires` names an earlier check with `tests` evidence:

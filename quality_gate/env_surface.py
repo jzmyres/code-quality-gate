@@ -2,10 +2,11 @@
 from __future__ import annotations
 
 import ast
+import hashlib
 import json
 import re
 import subprocess
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
@@ -19,6 +20,16 @@ class Finding:
     path: str
     line: int
     access: str
+    signature: str | None = field(default=None, compare=False, repr=False)
+
+    def report(self) -> dict[str, Any]:
+        return {"name": self.name, "path": self.path, "line": self.line, "access": self.access}
+
+
+def _access_signature(node: ast.AST, key: ast.AST | str | None, access: str) -> str:
+    operand = ast.dump(key) if isinstance(key, ast.AST) else key
+    value = json.dumps([access, ast.dump(node), operand], ensure_ascii=True)
+    return hashlib.sha256(value.encode("ascii")).hexdigest()
 
 
 
@@ -138,7 +149,8 @@ class PythonReader(ast.NodeVisitor):
         value = key.value if isinstance(key, ast.Constant) else key
         name = value if isinstance(value, str) else None
         kind = access if name is not None else "computed"
-        self.findings.append(Finding(name, self.path, node.lineno, kind))
+        signature = _access_signature(node, key, access)
+        self.findings.append(Finding(name, self.path, node.lineno, kind, signature))
 
     def visit(self, node: ast.AST) -> Any:
         if node not in self.consumed and self.environ(node):
