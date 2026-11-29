@@ -11,69 +11,34 @@ import tempfile
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Iterable
 
-from .files import BUILTIN_RESULT_KINDS, DiffBaseOverride, _verified_commit, git_argv
+from .files import BUILTIN_RESULT_KINDS, CheckScope, _verified_commit, run_git
 from .policy import UsageError
 from .ratchet import FindingResult
-from .runner import RunResult, run
 
 if TYPE_CHECKING:
     from .checks import CheckResult
 
 
-def _git(root: Path, args: list[str]) -> RunResult | None:
-    result = run(
-        git_argv(root, *args), budget_seconds=600, capture_limit=None
-    )
-    if result.execution == "error":
-        return None
-    return result
-
-
-def _git_problem(result: RunResult | None, what: str) -> str | None:
-    if result is None:
-        return "unknown: cannot run git"
-    if result.execution != "completed":
-        return f"unknown: git {result.execution}"
-    if result.returncode != 0:
-        return f"unknown: {result.stderr_text.strip() or what}"
-    return None
-
-
 def gate_version() -> str:
     root = Path(__file__).resolve().parent.parent
-    result = _git(root, ["rev-parse", "HEAD"])
-    problem = _git_problem(result, "git rev-parse failed")
-    if problem is not None:
-        return problem
-    assert result is not None
-    revision = result.stdout_text.strip()
-    return revision or "unknown: git returned no revision"
-
-
-def _successful_probe(root: Path, args: list[str]) -> RunResult | None:
-    result = _git(root, args)
-    return result if _git_problem(result, "") is None else None
+    if not os.path.lexists(root / ".git"):
+        return "unknown: gate installed without a Git checkout"
+    return _consumer_head(root) or "unknown: git returned no revision"
 
 
 def _consumer_head(root: Path) -> str | None:
-    head = _successful_probe(root, ["rev-parse", "HEAD"])
-    if head is None:
-        return None
+    head = run_git(root, ["rev-parse", "--verify", "--quiet", "HEAD"], "git rev-parse", expected=(0, 1))
     return head.stdout_text.strip() or None
 
 
 def _index_supports_clean_status(root: Path) -> bool:
-    index = _successful_probe(root, ["ls-files", "-v", "-z"])
-    if index is None:
-        return False
+    index = run_git(root, ["ls-files", "-v", "-z"], "git ls-files")
     flags = (entry[:1] for entry in index.stdout.split(b"\0"))
     return not any(flag == b"S" or flag.islower() for flag in flags)
 
 
 def _consumer_dirty(root: Path, options: list[str]) -> bool | None:
-    status = _successful_probe(root, ["status", "--porcelain", *options])
-    if status is None:
-        return None
+    status = run_git(root, ["status", "--porcelain", *options], "git status")
     if status.stdout_text.strip():
         return True
     if options and not _index_supports_clean_status(root):
@@ -89,6 +54,10 @@ def consumer_identity(root: Path, *, strict: bool = False) -> dict[str, Any]:
         revision = _consumer_head(root)
         options = []
     return {"revision": revision, "dirty": _consumer_dirty(root, options)}
+
+
+def unknown_identity() -> dict[str, Any]:
+    return {"revision": None, "dirty": None}
 
 
 def policy_sha256(path: Path) -> str | None:
@@ -339,7 +308,6 @@ def decision(
 
 
 def error_document(
-    root: Path | None,
     policy: Path | None,
     message: str,
     *,
@@ -348,8 +316,8 @@ def error_document(
 ) -> dict[str, Any]:
     return {
         "schema": 3,
-        "gate_version": gate_version(),
-        **(consumer_identity(root) if root is not None else {"revision": None, "dirty": None}),
+        "gate_version": "unknown: verification did not complete",
+        **unknown_identity(),
         "policy_sha256": loaded_digest if loaded_digest is not None else (
             policy_sha256(policy) if policy is not None else None
         ),
@@ -371,15 +339,18 @@ def _open_ledger(path: Path) -> int:
     return os.open(path, os.O_RDWR | os.O_APPEND | os.O_NONBLOCK)
 
 
+def _lock_ledger(fd: int) -> None:
+    if not stat.S_ISREG(os.fstat(fd).st_mode):
+        raise OSError(errno.EINVAL, "ledger destination must be a regular file")
+    fcntl.flock(fd, fcntl.LOCK_EX)
+    size = os.fstat(fd).st_size
+    if size and os.pread(fd, 1, size - 1) != b"\n":
+        raise OSError(errno.EINVAL, "ledger ends with an incomplete record")
+
+
 def _append_record(fd: int, line: bytes) -> None:
     try:
-        info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode):
-            raise OSError(errno.EINVAL, "ledger destination must be a regular file")
-        fcntl.flock(fd, fcntl.LOCK_EX)
-        size = os.fstat(fd).st_size
-        if size and os.pread(fd, 1, size - 1) != b"\n":
-            raise OSError(errno.EINVAL, "ledger ends with an incomplete record")
+        _lock_ledger(fd)
         _write_record(fd, line)
     finally:
         os.close(fd)
@@ -401,6 +372,27 @@ def _publish_record(path: Path, line: bytes) -> None:
         _publish_first_record(path, line)
     else:
         _append_record(fd, line)
+
+
+def _prepare_ledger(path: Path) -> None:
+    try:
+        fd = _open_ledger(path)
+    except FileNotFoundError:
+        if path.is_symlink():
+            raise
+        with tempfile.NamedTemporaryFile(dir=path.parent, prefix=".qg-ledger-"):
+            return
+    try:
+        _lock_ledger(fd)
+    finally:
+        os.close(fd)
+
+
+def prepare_ledger(path: Path, supplied: str) -> None:
+    try:
+        _prepare_ledger(path)
+    except OSError as error:
+        raise UsageError(f"check: cannot write the gate ledger to {supplied}: {error}") from error
 
 
 def append_ledger(path: Path, supplied: str, record: dict[str, Any]) -> None:
@@ -557,19 +549,6 @@ def _ledger_check(result: CheckResult) -> dict[str, Any]:
     return row
 
 
-def _ledger_scope(
-    selected: list[str] | None, base: str | None, diff: DiffBaseOverride,
-) -> dict[str, Any]:
-    changed = diff.changed_paths
-    return {
-        "scope": "affected" if base is not None else "partial" if selected is not None else "full",
-        "selected": selected,
-        "base": base,
-        "resolved_base": diff.base.commit if diff.base is not None else None,
-        "changed_paths": sorted(changed) if changed is not None else None,
-    }
-
-
 def _exemptions(document: dict[str, Any]) -> list[dict[str, Any]]:
     return [
         _fields(item, ("class", "tier")) for item in document.get("obligations", ())
@@ -579,7 +558,7 @@ def _exemptions(document: dict[str, Any]) -> list[dict[str, Any]]:
 
 def ledger_record(
     *, run_id: str, start: dict[str, Any], end: dict[str, Any], version: str, digest: str,
-    selected: list[str] | None, base: str | None, diff: DiffBaseOverride, results: list[CheckResult],
+    selected: list[str] | None, scope: CheckScope, results: list[CheckResult],
     interrupted: dict[str, Any] | None, document: dict[str, Any], status: int | None,
     termination: str | None,
 ) -> dict[str, Any]:
@@ -595,7 +574,8 @@ def ledger_record(
         "start": start,
         "end": end,
         "attribution_revision": start["revision"] if attributable else None,
-        **_ledger_scope(selected, base, diff),
+        **scope.report(),
+        "selected": selected,
         "decision": document["decision"] if termination is None else "error",
         "exit_status": status,
         "complete": termination is None,

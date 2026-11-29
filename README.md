@@ -70,7 +70,7 @@ in how each one invokes the gate.
 
 | Consumer | Language | `[code]` | Classes, then checks | How it runs the gate |
 | --- | --- | --- | --- | --- |
-| This repository | Python, with Emacs Lisp helpers | `*.py`, `*.sh`, `*.el`; shebangs `sh`, `bash`, `python*` | `python`, `test`, `elisp`, `elisp-suite`, `config`, `build`, `doc`; `ruff` (`command`), `clones`, `tests` (`python_tests`), `crap` (`python_crap`), `shape` (`python_shape`), `variant-dispatch` (`variant_dispatch`), `verification`, `elisp-tests`, `elisp-crap`, `elisp-compile`, `elisp-checkdoc` | `make check` runs `python3 -I qg.py check`; CI runs `make -k check` with `QG_DIFF_BASE` naming the pushed change |
+| This repository | Python, with Emacs Lisp helpers | `*.py`, `*.sh`, `*.el`; shebangs `sh`, `bash`, `python*` | `python`, `test`, `elisp`, `elisp-suite`, `config`, `build`, `doc`; `ruff` (`command`), `clones`, `tests` (`python_tests`), `crap` (`python_crap`), `shape` (`python_shape`), `variant-dispatch` (`variant_dispatch`), `verification`, `elisp-tests`, `elisp-crap`, `elisp-compile`, `elisp-checkdoc` | `make check` runs `python3 -I qg.py check --full`; CI runs `make -k check` with `QG_DIFF_BASE` naming the pushed change |
 | A shell and Python agent harness | Shell and Python | `*.py`, `*.sh`; shebangs `sh`, `bash`, `python*` | `python`, `test`, `shell-tested`, `shell-sourced`, `shell-probe`, `config`, `build`, `doc`, `gate`; `ruff`, `shellcheck`, `json` (`command`), `clones`, `tests` (`python_tests`), `crap` (`python_crap`), `verification` | A runner gates each candidate with `--policy-from` the last landed commit |
 | An Emacs Lisp editor configuration | Emacs Lisp, with shell helpers | Emacs Lisp sources and their shell helpers | `modules`, `tools`, `suites`, `startup`, `shell`, `config`, `data`, `docs`, `fixture`, `gate`; `emacs-tests`, `tooling-tests` (`elisp_tests`), `emacs-crap`, `tooling-crap` (`elisp_crap`), `elisp-compile`, `elisp-checkdoc`, `shellcheck` (`command`) | Ran beside its own older gate, recording parity first |
 
@@ -406,7 +406,7 @@ Files with a Python shebang are read as Python even when their names end in `.el
 
 For a project with packages under `src/`, add `python_import_roots = ["src"]` at the top level of
 `quality-gate.toml`. The default is `["."]` for packages at the repository root. A mixed layout can
-list both directories. Module graph reports, module contracts, affected selection, and Python
+list both directories. Module graph reports, module contracts, and Python
 mutation test association share this setting. See the [policy schema](docs/SCHEMA.md#python-import-roots).
 
 Python recognizes two forms for `path-load` edges.
@@ -522,7 +522,7 @@ Subprocess dependency discovery is tracked in `GATE-MODULE-GRAPH-SUBPROCESS`.
 ### Module tree
 
 Add a `module_tree` check to measure the full inventory of Python, Emacs Lisp, and Bash files.
-It measures that inventory whenever selected, including on affected runs and when no
+It measures that inventory whenever selected, including on targeted runs and when no
 inventory class lists the check.
 
 ```toml
@@ -543,8 +543,8 @@ A complete extraction resolves absent baseline subjects. With an Emacs reader re
 observed cycles still enforce the baseline and absent subjects remain unmeasured in the
 result and worklist. Prune retains unmeasured entries. Module contracts enforce interface
 and capability rules on the same dependency kinds. They measure resolved owners, while
-the configured graph measures its selected inventory classes. The graph, tree, contracts,
-and affected selection reuse completed extraction when their language partitions and
+the configured graph measures its selected inventory classes. The graph, tree, and contracts
+reuse completed extraction when their language partitions and
 Python roots match. A configured check other than graph or tree ends that reuse segment,
 so later graph consumers reread inventoried paths.
 
@@ -1017,7 +1017,7 @@ rule at `scope = "changed"`.
 
 This repository's own `quality-gate.toml` enables `python_shape` in the `python` class. Its
 `base = "HEAD"` judges a local check's uncommitted change; a caller that knows the change's base
-sets `QG_DIFF_BASE` instead: a runner gates one item from the item's base commit, a landing check
+passes `--diff-base` or sets `QG_DIFF_BASE`. A runner gates one item from the item's base commit, a landing check
 gives the main commit it lands on, and CI gives the pushed commits. A gate run resolves
 `QG_DIFF_BASE` once before any adapter runs, and every check that diffs uses that commit, so a branch
 that moves during the run cannot make checks judge different changes. The variable must name a
@@ -1461,43 +1461,35 @@ non-code files are outside the ownership set. A direct cross-module edge must ta
 of a module that the source module allows. Ownership, edge and required extraction failures reject
 with exit 1. The check validates ownership even for code without a supported extractor. A valid map
 with zero or one module requires no extraction. With two or more modules the gate extracts the
-graph for the full owned-code tree on every scope, including an empty affected diff. The extractors
+graph for the full owned-code tree on every scope, including an empty targeted diff. The extractors
 cover Python, Emacs Lisp and shell. Emacs preparation and reader errors block the contract.
 `worklist` runs its selected configured checks and omits `module-contracts`.
 
-`check --base REV` is an affected-scope run for branch feedback. Its path set is the union of
-merge-base-to-`HEAD`, staged, and unstaged tracked changes, including deletions and both sides of
-renames, plus every untracked path that Git lists for inventory under standard exclusions. Inventory,
-hygiene and any enabled module contracts run in full. For every per-file check, a changed or
-deleted package initializer counts as a change to every module in its package. Lint and compilation
-also receive the transitive module graph dependents of those inputs. Any changed path outside the
-module graph expands every per-file check to its full input class, including changes to
-configuration, tool pins, data, and documentation. Complete dependency evidence gives
-reverse closure across language boundaries, including literal Lisp path loads. A reader
-refusal or hard extraction error selects each per-file check's full inputs. The tree
-measures all supported paths in either case and records its selection reason.
+Bare `check` requests targeted verification against the local merge base with `main`.
+`check --base REV` selects another reference for that merge base. Git resolves and pins
+the reference before checks run. The resulting path union includes changes committed since
+the merge base, staged and unstaged changes, both names of a move, and inventory-visible
+untracked files. A valid reference with no available merge base widens verification.
+An invalid explicit reference is a usage error.
 
-Every selected suite that reaches execution runs in full on a nonempty affected diff. The module
-graph records extractable dependencies and cannot account for test runtime inputs such as files read as
-data. The unittest shard runner uses the configured discovery arguments and requires standard
-unittest suite execution. It checks for one terminal record per scheduled discovery occurrence.
-On an empty diff it still reports discovery errors and runs the full suite when discovery uses
-`load_tests` or returns a test without a source file. ERT, command-adapter suites, and custom
-Python test commands retain their configured invocations and result contracts.
+`check --full` requests full verification. The Makefile and CI use this flag.
+Targeted runs measure the current inputs on every invocation. Checks with a
+configured changed-file scope measure the judged selection. Inventory, hygiene,
+dependency checks, and other corpus-wide rules measure their current corpus.
+Commands, test suites, coverage, Emacs lint batches, and the pinned clone detector
+run over their ordinary inputs. This work still runs when the targeted path union
+is empty. The result keeps `scope: targeted` and reports its widening reasons.
 
-Verification runs with its full prerequisites. CRAP schedules its prerequisite coverage suite for
-changed inputs. If that suite fails, CRAP reports `unsupported`.
-The JSON records `"scope": "affected"`, the `base` revision, the union of `changed_paths`,
-and each check's selection and reasons. Selection, affected module contracts, and Python shape use
-that same union. Python shape reports which files it measured and treats untracked paths as whole
-new files for added-helper analysis. Unittest reports selected discovery occurrences, any left out
-on an empty diff, and invocation results separately. The report preserves duplicate IDs as
-distinct occurrences, accounts for fixture blocks at their scheduled positions, and retains
-completed records and outstanding positions after an interruption. The `test_results` rows
-use positions in the original discovery order, including when only discovery failures ran.
+The [gate delta acceptance cases](docs/GATE-DELTA-CASES.md) exercise coverage,
+corpus membership, runtime inputs, dependency binding, and input identity changes.
 
-Attempt consumers requiring full assurance must use an unscoped `check` result with decision
-`accepted` or `accepted_with_exceptions`.
+`--diff-base REV` identifies the change judged by diff-sensitive checks in either
+complete scope. It overrides `QG_DIFF_BASE`. When both are absent, the effective policy
+supplies each check's judged base. `--base` sets the scope reference independently.
+Both complete scopes evaluate every tier obligation. A targeted pass has the same
+decision as full verification with the same current inputs, judged change, and ratchet
+evaluation date. Trusted full verification requires an explicit `--full` run in the trusted
+runner with `scope: full` and a decision of `accepted` or `accepted_with_exceptions`.
 
 A rejected run's stderr summary lists only its **root** failures. A failure is a consequence when the
 gate itself can name its cause: an unsatisfied check whose dependency is unsatisfied, or an
@@ -1513,10 +1505,12 @@ The final line `check: failed (...)` names the roots in the usual order. When co
 summary spells it and `CAUSE` is a root check id. A consequence still rejects and still exits 1.
 
 `check --only CHECK [CHECK ...]` runs inventory, hygiene and module contracts if enabled, then the
-selected checks and their requirements in policy order. Combine it with `--base` to use affected
-scope for those checks. An unknown or repeated check id is a usage error (exit 2) naming it,
-before any check runs. Combining `--only` with `--prune` or `--policy-from` is a usage error
-(exit 2) naming both options before any check runs.
+selected checks and their requirements in policy order. It remains partial when combined
+with `--base`, which records the scope reference for diagnostics. The suite runner
+uses the policy's configured arguments in both cases. An unknown or repeated check id
+is a usage error. `--full` excludes `--only` and `--base`. `--only` also excludes
+`--prune` and `--policy-from`. Pruning uses complete measurements and reports `scope: prune`,
+including when combined with `--full`.
 
 Add `--ledger PATH` to a `check` invocation to append a single JSON Lines record
 of the checks reached, their evidence, and the final decision. A check's validated `test_results`
@@ -1722,6 +1716,7 @@ null for a root and for a satisfied entry. A satisfied check has null there even
 `--prune ID` to tighten several baselines in one run, or use `--prune all` to select every configured
 baseline. Each selected check must be satisfied; `all` also requires every other check to be satisfied.
 The gate validates the entire request before writing, so a failed check refuses all requested prunes.
+The gate requires successful check execution and candidate identity sampling before writing any baseline.
 An unknown id or a check without a baseline exits 2. A refused or failed prune makes the command exit 1
 and leaves `decision` reporting the gate evaluation. If a write itself fails, earlier writes in the
 same request may already have completed. `--prune` with `--policy-from` is a usage error (exit 2)
@@ -1731,7 +1726,7 @@ The decision is `error` (exit 2) for invalid policy, usage or configuration, whe
 its limit, when the run directory cannot be removed, or when a test check cannot remove its temporary
 suite directory, `rejected` (exit 1) when
 inventory, hygiene, module contracts, any enforced check or any obligation is not satisfied,
-`partial` (exit 0) when a run scoped by `--base` or `--only` satisfies its built-ins and enforced
+`partial` (exit 0) when a run scoped by `--only` satisfies its built-ins and enforced
 checks, and `accepted_with_exceptions` (exit 0) when every obligation and enforced check is
 satisfied but at least one finding passes only through a baseline entry or an advisory check does
 not pass, and `accepted` (exit 0) otherwise. A partial run evaluates no obligations, so its
@@ -1971,8 +1966,8 @@ Notes:
   `allow` and `deny` may restate it but cannot change it. `scope` defaults
   to `all`; `changed` uses `base` (default `HEAD^`) and includes untracked files unless
   `include_untracked = false`. A file that is not valid UTF-8 reports `PATH:decode`. For a
-  `changed` scope, `QG_DIFF_BASE` replaces `base`, and the check's measurement names the commit
-  it judged and whether `QG_DIFF_BASE` or the policy key named it.
+  `changed` scope, the caller's judged-diff override replaces `base`. The check's measurement
+  reports the judged commit and its source.
 * A `python_tests` check needs `run` and a one-group `tests_pattern`; `skipped_pattern` is optional
   with one group. Its `{python}` token and `QG_PYTHON` export are described above.
 * A `python_crap` check needs `requires`, naming one `python_tests` check declared earlier in the

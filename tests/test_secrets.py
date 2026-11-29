@@ -269,6 +269,14 @@ class SecretsTests(FixtureCase):
         self.assertEqual(parsed, {span: ("tokens_sha256",)})
         self.assertEqual(digest_fields._marked_fields(json.loads, encoded, {span, (start + 1, span[1])}), {})
 
+    def test_digest_fields_bind_the_selected_sequence_member(self) -> None:
+        digest = hashlib.sha256(b"synthetic sequence witness").hexdigest().encode()
+        record = b'[{"tokens_sha256": "' + digest + b'"}, {"tokens_sha256": "' + digest + b'"}]'
+        first = record.index(digest)
+        span = first, first + len(digest)
+        bound = digest_fields._marked_fields(json.loads, record, {span})
+        self.assertEqual(bound, {span: ("0", "tokens_sha256")})
+
     def test_digest_fields_yaml_tracks_scope_and_opaque_sequence_contents(self) -> None:
         mappings = digest_fields._YamlMappings()
         self.assertIsNone(mappings.read(0, b"choices:", 0))

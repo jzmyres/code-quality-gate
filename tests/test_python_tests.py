@@ -205,6 +205,23 @@ class PythonTestsTests(FixtureCase):
         self.assertEqual(check["findings"], [])
         self.assertIn("passed (2 tests", result.stderr)
 
+    def test_full_run_passes_configured_unittest_discovery_arguments(self) -> None:
+        self.add_test("selected", "    def test_selected(self):\n        pass\n")
+        self.add_test("test_unselected", "    def test_unselected(self):\n        self.fail('excluded')\n")
+        argv = ["-m", "unittest", "discover", "-s", "tests", "-p", "selected.py", "-v"]
+        for adapter, interpreter in (("python_tests", "{python}"), ("command", sys.executable)):
+            with self.subTest(adapter=adapter):
+                config = tests_config(run=json.dumps([interpreter, *argv]))
+                self.write_config(config.replace('adapter = "python_tests"', f'adapter = "{adapter}"'))
+                result, document = self.run_json("--full", env=self.default_tool_env())
+                check = assert_tests_pass(self, result, document, 1)
+                self.assertEqual(document["scope"], "full")
+                diagnostics = check["diagnostics"]
+                self.assertIn(
+                    "test_selected (selected.Sample.test_selected) ... ok", diagnostics["output_tail"],
+                )
+                self.assertEqual(diagnostics["argv"][-len(argv):], argv)
+
     def test_a_crashing_suite_fails_with_its_exit_status(self) -> None:
         self.add_test(
             "test_crash",
@@ -1173,21 +1190,6 @@ class PythonTestsCheckHelperTests(unittest.TestCase):
             with self.subTest(value=value):
                 path.write_text(json.dumps({"ids": value, "records": [], "fixtures": []}), encoding="utf-8")
                 self.assert_report_refused(path, "discovery ID list of strings")
-
-    def test_journal_rejects_malformed_discovery_positions_and_finish_markers(self) -> None:
-        path = self.result_report_path()
-        header = {"ids": ["first", "second"], "discovery_failed": [], "full": None, "discovery_errors": []}
-        for update, frame, diagnosis in (
-            ({"discovery_failed": [True]}, ["finished", None], "invalid discovery failure positions"),
-            ({"discovery_failed": [1, 0]}, ["finished", None], "invalid discovery failure position order"),
-            ({}, ["finished", 0], "invalid finished journal event"),
-            ({}, ["error", 0], "invalid error journal event"),
-        ):
-            with self.subTest(update=update, frame=frame):
-                path.write_text(json.dumps({**header, **update}) + "\n" + json.dumps(frame) + "\n",
-                                encoding="utf-8")
-                with self.assertRaisesRegex(ValueError, diagnosis):
-                    python_tests._read_result_journal(path, interrupted=False)
 
     def test_test_command_matches_policy_runner_relative_to_the_root(self) -> None:
         data = self.result_report_path().parent

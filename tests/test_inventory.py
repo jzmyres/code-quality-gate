@@ -1220,3 +1220,17 @@ class InventoryTests(FixtureCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ExactWorktreeLinkTests(FixtureCase):
+    def test_read_link_uses_the_link_spelling_and_refuses_symlink_parents(self):
+        from quality_gate import files
+
+        (self.repo / "link").symlink_to("missing")
+        self.assertEqual(files._read_link(self.repo, "link"), b"missing")
+        folder = self.repo / "dir"
+        folder.mkdir()
+        (folder / "inner").symlink_to("another")
+        (self.repo / "alias").symlink_to("dir")
+        with self.assertRaises(OSError):
+            files._read_link(self.repo, "alias/inner")

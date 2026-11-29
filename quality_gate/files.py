@@ -6,19 +6,20 @@ check run. The runner, decision rule and command dispatch all read it.
 from __future__ import annotations
 
 import fnmatch
+import hashlib
 import os
 import re
 import shlex
 import stat
 import sys
 from collections import deque
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from itertools import product
 from pathlib import Path, PurePosixPath
 
 from .policy import Config, ConfigError, GateError, Rule, UsageError
-from .runner import execution_outcome, run
+from .runner import RunResult, execution_outcome, run
 
 
 SHEBANG_LIMIT = 4096
@@ -101,9 +102,10 @@ class HygieneResult:
 
 
 class GitInspectionError(GateError):
-    def __init__(self, message: str, argv: list[str]) -> None:
+    def __init__(self, message: str, argv: list[str], *, result: RunResult | None = None) -> None:
         super().__init__(message)
         self.argv = argv
+        self.result = result
 
 
 def git_argv(root: Path, *args: str) -> list[str]:
@@ -116,6 +118,8 @@ def git_argv(root: Path, *args: str) -> list[str]:
         f"safe.directory={root}",
         "-c",
         "core.fsmonitor=false",
+        "-c",
+        "diff.autoRefreshIndex=false",
         "-C",
         str(root),
         *args,
@@ -123,25 +127,19 @@ def git_argv(root: Path, *args: str) -> list[str]:
 
 
 def _git_toplevel(root: Path) -> str:
-    result = run(
-        git_argv(root, "rev-parse", "--show-toplevel"),
-        budget_seconds=600,
-        capture_limit=None,
-    )
-    outcome = execution_outcome(result.execution)
-    if outcome.error:
-        raise UsageError(f"{root}: cannot run git: {result.error}")
-    if not outcome.completed:
-        raise UsageError(
-            f"{root}: expected the top level of a git work tree, got "
-            f"git {result.execution}"
-        )
-    if result.returncode != 0:
-        detail = result.stderr_text.strip() or "git rev-parse failed"
-        raise UsageError(
-            f"{root}: expected the top level of a git work tree, got {detail}"
-        )
-    return result.stdout_text.strip()
+    try:
+        return run_git(root, ["rev-parse", "--show-toplevel"], "git rev-parse").stdout_text.strip()
+    except GitInspectionError as error:
+        result = error.result
+        assert result is not None
+        outcome = execution_outcome(result.execution)
+        if not outcome.completed:
+            detail = _git_failure_detail(result, (0,))
+            if outcome.error:
+                raise UsageError(f"{root}: cannot run git: {detail}") from error
+        else:
+            detail = result.stderr_text.strip() or "git rev-parse failed"
+        raise UsageError(f"{root}: expected the top level of a git work tree, got {detail}") from error
 
 
 def resolve_repo(value: str | None) -> Path:
@@ -168,19 +166,35 @@ def resolve_repo(value: str | None) -> Path:
     return root
 
 
-def _git(root: Path, args: list[str], what: str) -> bytes:
+def run_git(
+    root: Path, args: list[str], what: str, *, expected: tuple[int, ...] = (0,),
+    env: dict[str, str] | None = None, budget_seconds: float = 600, capture_limit: int | None = None,
+    execute: Callable[..., RunResult] | None = None,
+) -> RunResult:
     argv = git_argv(root, *args)
-    result = run(argv, budget_seconds=600, capture_limit=None)
+    launch = run if execute is None else execute
+    result = launch(argv, env=env, budget_seconds=budget_seconds, capture_limit=capture_limit)
     outcome = execution_outcome(result.execution)
-    if outcome.error:
-        detail = result.error
-    elif not outcome.completed:
-        detail = f"git {result.execution}"
-    elif result.returncode != 0:
-        detail = result.stderr_text.strip() or f"git exited {result.returncode}"
-    else:
-        return result.stdout
-    raise GitInspectionError(f"{what} failed: {detail}", argv)
+    if outcome.completed and result.returncode in expected:
+        return result
+    detail = _git_failure_detail(result, expected)
+    raise GitInspectionError(f"{what} failed: {detail}", argv, result=result)
+
+
+def _git_failure_detail(result: RunResult, expected: tuple[int, ...]) -> str:
+    outcome = execution_outcome(result.execution)
+    diagnostic = result.stderr_text.strip()
+    if not outcome.completed:
+        detail = result.error or f"git {result.execution}"
+        return f"{detail}: {diagnostic}" if diagnostic else detail
+    if diagnostic:
+        statuses = " or ".join(map(str, expected))
+        return f"expected exit status {statuses}, got {result.returncode}: {diagnostic}"
+    return f"git exited {result.returncode}"
+
+
+def _git(root: Path, args: list[str], what: str, *, success: tuple[int, ...] = (0,)) -> bytes:
+    return run_git(root, args, what, expected=success).stdout
 
 
 @dataclass(frozen=True)
@@ -196,40 +210,45 @@ class DiffBase:
 
 def _verified_commit(root: Path, value: str) -> tuple[str | None, str]:
     """The commit VALUE names, and why it does not when it names none."""
-    checked = run(
-        git_argv(root, "rev-parse", "--verify", "--quiet", "--end-of-options", f"{value}^{{commit}}"),
-        budget_seconds=600,
-        capture_limit=None,
+    checked = run_git(
+        root, ["rev-parse", "--verify", "--quiet", "--end-of-options", f"{value}^{{commit}}"],
+        f"git rev-parse for {value!r}", expected=(0, 1),
     )
-    if checked.execution == "completed" and checked.returncode == 0:
-        return checked.stdout_text.strip(), ""
-    problem = (
-        f"got git {checked.execution}"
-        if checked.execution != "completed"
-        else "got no such revision"
-    )
-    return None, problem
+    if checked.returncode == 1:
+        return None, "got no such revision"
+    return checked.stdout_text.strip(), ""
 
 
 @dataclass(frozen=True)
 class DiffBaseOverride:
-    """A run's resolved diff base and any shared affected path selection."""
+    """A run's independently resolved judged-diff override."""
 
     base: DiffBase | None = None
     error: ConfigError | None = None
-    changed_paths: frozenset[str] | None = None
-    untracked_paths: frozenset[str] = frozenset()
+    policy_bases: dict[str, tuple[str | None, str]] = field(default_factory=dict)
+
+    def pin(self, root: Path, references: Iterable[str]) -> None:
+        if self.base is None and self.error is None:
+            for ref in dict.fromkeys(references):
+                if ref not in self.policy_bases:
+                    self.policy_bases[ref] = _verified_commit(root, ref)
 
     def for_scope(
         self, root: Path, policy_base: str, *, override: bool = True
     ) -> DiffBase:
         """The override for a scope that takes it, else the policy base."""
-        if override:
-            if self.error is not None:
-                raise self.error
-            if self.base is not None:
-                return self.base
-        commit, problem = _verified_commit(root, policy_base)
+        if not override:
+            return self._policy_base(root, policy_base)
+        if self.error is not None:
+            raise self.error
+        if self.base is not None:
+            return self.base
+        return self._policy_base(root, policy_base)
+
+    def _policy_base(self, root: Path, policy_base: str) -> DiffBase:
+        if policy_base not in self.policy_bases:
+            self.policy_bases[policy_base] = _verified_commit(root, policy_base)
+        commit, problem = self.policy_bases[policy_base]
         if commit is None:
             raise GateError(
                 f"base {policy_base!r}: expected an existing revision, {problem}"
@@ -237,15 +256,16 @@ class DiffBaseOverride:
         return DiffBase(commit, "base")
 
 
-def resolve_diff_base(root: Path) -> DiffBaseOverride:
+def resolve_diff_base(root: Path, explicit: str | None = None) -> DiffBaseOverride:
     """Resolve QG_DIFF_BASE once, keeping a failure for each diff check."""
-    value = os.environ.get(DIFF_BASE_ENV)
+    source = "--diff-base" if explicit is not None else DIFF_BASE_ENV
+    value = explicit if explicit is not None else os.environ.get(DIFF_BASE_ENV)
     if value is None:
         return DiffBaseOverride()
     if not value.strip():
         return DiffBaseOverride(
             error=ConfigError(
-                f"{DIFF_BASE_ENV} {value!r}: expected a commit id, "
+                f"{source} {value!r}: expected a commit id, "
                 "got an empty value"
             )
         )
@@ -253,11 +273,11 @@ def resolve_diff_base(root: Path) -> DiffBaseOverride:
     if commit is None:
         return DiffBaseOverride(
             error=ConfigError(
-                f"{DIFF_BASE_ENV} {value!r}: expected an existing commit, "
+                f"{source} {value!r}: expected an existing commit, "
                 f"{problem}"
             )
         )
-    return DiffBaseOverride(base=DiffBase(commit, DIFF_BASE_ENV))
+    return DiffBaseOverride(base=DiffBase(commit, source))
 
 
 def diff_base(
@@ -309,29 +329,149 @@ def _split_nul(raw: bytes) -> list[str]:
 
 def changed_paths(root: Path, commit: str, operation: str) -> set[str]:
     names = set()
+    options = ["diff", "--name-only", "--no-renames", "--no-ext-diff", "--no-textconv", "-z"]
     for comparison in ([commit, "HEAD"], ["--cached"], []):
-        names.update(_split_nul(_git(
-            root, ["diff", "--name-only", "--no-renames", "-z", *comparison, "--"],
-            operation,
-        )))
+        names.update(_split_nul(_git(root, [*options, *comparison, "--"], operation)))
+    names.update(path for path, live in compare_hidden_paths(root, commit, operation).items() if live.changed)
     return names
 
 
-def affected_diff(root: Path, revision: str) -> DiffBaseOverride:
-    commit, problem = _verified_commit(root, revision)
-    if commit is None:
-        raise UsageError(f"check: --base {revision!r}: expected an existing commit, {problem}")
-    operation = f"check: --base {revision!r}: changed-file selection"
+def _hidden_paths(root: Path, operation: str) -> set[str]:
+    rows = _split_nul(_git(root, ["ls-files", "-v", "-z"], operation))
+    return {row[2:] for row in rows if row[0].islower() or row[0] == "S"}
+
+
+@dataclass(frozen=True)
+class LiveComparison:
+    base_mode: str | None
+    live_mode: str | None
+    data: bytes | None
+    changed: bool
+
+
+def _live_comparison(
+    root: Path, path: str, base: tuple[str, str] | None, operation: str,
+) -> LiveComparison:
+    mode, digest = base or (None, None)
     try:
-        merge_base = _git(root, ["merge-base", commit, "HEAD"], operation).decode().strip()
-        names = changed_paths(root, merge_base, operation)
-        untracked = frozenset(_untracked_files(root, operation))
+        stamp = path_stamp(root, path)
+        if stamp is None:
+            return LiveComparison(mode, None, None, mode is not None)
+        live_mode, data = worktree_blob(root, path, stamp[2])
+        final = path_stamp(root, path)
+    except (OSError, GateError) as error:
+        raise GateError(f"{operation}: cannot verify live input {path!r}: {error}") from error
+    if final != stamp:
+        raise GateError(f"{operation}: live input {path!r} changed during inspection")
+    live_digest = _worktree_digest(data, digest)
+    return LiveComparison(mode, live_mode, data, base != (live_mode, live_digest))
+
+
+def _worktree_digest(data: bytes | None, expected: str | None) -> str | None:
+    return git_blob_id(data, expected) if data is not None and expected is not None else None
+
+
+def compare_hidden_paths(root: Path, commit: str, operation: str) -> dict[str, LiveComparison]:
+    hidden = _hidden_paths(root, operation)
+    if not hidden:
+        return {}
+    base = {}
+    for row in _split_nul(_git(root, ["ls-tree", "-rz", commit], operation)):
+        metadata, path = row.split("\t", 1)
+        if path in hidden:
+            mode, _, digest = metadata.split()
+            base[path] = mode, digest
+    return {path: _live_comparison(root, path, base.get(path), operation) for path in sorted(hidden)}
+
+
+def live_diff_paths(root: Path, commit: str, operation: str, *, include_deleted: bool) -> list[str]:
+    options = ["diff", "--name-only", "--no-renames", "--no-ext-diff", "--no-textconv", "-z"]
+    if not include_deleted:
+        options.append("--diff-filter=ACMRTUXB")
+    names = dict.fromkeys(_split_nul(_git(root, [*options, commit, "--"], operation)))
+    for path, live in compare_hidden_paths(root, commit, operation).items():
+        if live.changed and (include_deleted or live.live_mode is not None):
+            names[path] = None
+        else:
+            names.pop(path, None)
+    return list(names)
+
+
+@dataclass
+class CheckScope:
+    name: str
+    reference: str | None = None
+    commit: str | None = None
+    changed: frozenset[str] | None = None
+    reason: str | None = None
+    reasons: list[str] = field(default_factory=list)
+    judged: DiffBaseOverride = field(default_factory=DiffBaseOverride)
+    evaluation_date: str | None = None
+
+    def report(self) -> dict:
+        return {
+            "scope": self.name,
+            "evaluation_date": self.evaluation_date,
+            "base": self.reference,
+            "resolved_base": self.commit,
+            "diff_base": self.judged.base.measurement() if self.judged.base else None,
+            "policy_diff_bases": {
+                ref: commit for ref, (commit, _) in self.judged.policy_bases.items() if commit is not None
+            },
+            "changed_paths": sorted(self.changed) if self.changed is not None else None,
+            "widening_reasons": ([self.reason] if self.reason else []) + self.reasons,
+        }
+
+
+def requested_scope(
+    *, full: bool = False, only: list[str] | None = None, base: str | None = None, prune: bool = False,
+) -> CheckScope:
+    if prune:
+        return CheckScope("prune")
+    if full:
+        return CheckScope("full")
+    if only is not None:
+        return CheckScope("partial", base)
+    return CheckScope("targeted", base if base is not None else "main")
+
+
+def resolve_scope(root: Path, scope: CheckScope, explicit_base: str | None, judged: str | None) -> None:
+    scope.judged = resolve_diff_base(root, judged)
+    if scope.reference is None:
+        return
+    commit, problem = _verified_commit(root, scope.reference)
+    if commit is None:
+        _unresolved_scope(scope, explicit_base, problem)
+        return
+    operation = f"check: --base {scope.reference!r}: changed-file selection"
+    scope.commit = _merge_base(root, commit, operation)
+    if scope.commit is None:
+        scope.reason = f"scope merge base unavailable for {scope.reference!r}"
+        return
+    scope.changed = _scope_paths(root, scope.commit, operation)
+
+
+def _unresolved_scope(scope: CheckScope, explicit_base: str | None, problem: str) -> None:
+    if explicit_base is not None:
+        raise UsageError(f"check: --base {explicit_base!r}: expected an existing commit, {problem}")
+    scope.reason = f"scope base unavailable: {scope.reference!r} {problem}"
+
+
+def _merge_base(root: Path, commit: str, operation: str) -> str | None:
+    result = run_git(root, ["merge-base", commit, "HEAD"], f"{operation}: merge-base", expected=(0, 1))
+    if result.returncode == 1:
+        return None
+    if base := result.stdout_text.strip():
+        return base
+    raise GitInspectionError(f"{operation}: merge-base returned no revision", list(result.argv))
+
+
+def _scope_paths(root: Path, commit: str, operation: str) -> frozenset[str]:
+    try:
+        names = changed_paths(root, commit, operation)
+        return frozenset(names).union(_untracked_files(root, operation))
     except GateError as error:
         raise UsageError(str(error)) from error
-    return DiffBaseOverride(
-        base=DiffBase(merge_base, "--base"), changed_paths=untracked.union(names),
-        untracked_paths=untracked,
-    )
 
 
 def _untracked_files(
@@ -517,6 +657,44 @@ def read_regular(root: Path, relative: str) -> bytes | None:
     finally:
         if parent >= 0:
             os.close(parent)
+
+
+def stat_stamp(info: os.stat_result) -> tuple[int, ...]:
+    return (info.st_dev, info.st_ino, info.st_mode, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+
+def path_stamp(root: Path, relative: str) -> tuple[int, ...] | None:
+    try:
+        parent = _parent_fd(root, relative)
+        try:
+            info = os.stat(PurePosixPath(relative).name, dir_fd=parent, follow_symlinks=False)
+        finally:
+            os.close(parent)
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    return stat_stamp(info)
+
+
+def _read_link(root: Path, relative: str) -> bytes:
+    parent = _parent_fd(root, relative)
+    try:
+        return os.readlink(os.fsencode(PurePosixPath(relative).name), dir_fd=parent)
+    finally:
+        os.close(parent)
+
+
+def worktree_blob(root: Path, path: str, mode: int) -> tuple[str | None, bytes | None]:
+    if stat.S_ISLNK(mode):
+        return "120000", _read_link(root, path)
+    if not stat.S_ISREG(mode):
+        return None, None
+    git_mode = "100755" if mode & stat.S_IXUSR else "100644"
+    return git_mode, read_regular(root, path)
+
+
+def git_blob_id(data: bytes, expected: str) -> str:
+    algorithm = "sha1" if len(expected) == 40 else "sha256"
+    return hashlib.new(algorithm, f"blob {len(data)}\0".encode() + data).hexdigest()
 
 
 @dataclass(frozen=True)
@@ -738,24 +916,17 @@ class _InventoryValidator:
 
     def _classify_files(self) -> None:
         for entry in self.entries:
-            relative = entry.path
-            hits = matching_rules(relative, self.config.rules)
-            for index, _rule in hits:
+            indices = [index for index, _ in matching_rules(entry.path, self.config.rules)]
+            for index in indices:
                 self.matched[index] += 1
-            patterns = ", ".join(
-                repr(rule.pattern) for _index, rule in hits
-            )
-            message = _FILE_HIT_MESSAGES[min(len(hits), 2)]
+            patterns = ", ".join(repr(self.config.rules[index].pattern) for index in indices)
+            message = _FILE_HIT_MESSAGES[min(len(indices), 2)]
             if message is not None:
-                self.violations.append(
-                    message.format(
-                        relative=relative,
-                        count=len(hits),
-                        patterns=patterns,
-                    )
-                )
+                self.violations.append(message.format(
+                    relative=entry.path, count=len(indices), patterns=patterns,
+                ))
                 continue
-            self._classify(entry, hits[0][1])
+            self._classify(entry, self.config.rules[indices[0]])
 
     def _classify(self, entry: GitFile, rule: Rule) -> None:
         relative = entry.path
@@ -970,33 +1141,26 @@ def _ignored_tracked_files(root: Path) -> list[str]:
     ]
 
 
-def _size_violations(
-    root: Path, entries: list[GitFile], max_bytes: int
-) -> list[str]:
-    violations: list[str] = []
+def _size_violation(root: Path, relative: str, max_bytes: int) -> str | None:
+    try:
+        info = (root / relative).lstat()
+    except OSError as error:
+        return f"hygiene: {relative}: cannot measure size: {error}"
+    kind = _type_name(info.st_mode)
+    if kind is not None:
+        return f"hygiene: {relative}: unsupported file type {kind} (expected a regular file or symlink)"
+    if info.st_size > max_bytes:
+        return f"hygiene: {relative}: {info.st_size} bytes exceeds max_bytes {max_bytes}"
+    return None
+
+
+def _size_violations(root: Path, entries: list[GitFile], max_bytes: int) -> list[str]:
+    violations = []
     for entry in entries:
-        if entry.gitlink:
-            continue
-        relative = entry.path
-        try:
-            info = (root / relative).lstat()
-        except OSError as error:
-            violations.append(
-                f"hygiene: {relative}: cannot measure size: {error}"
-            )
-            continue
-        kind = _type_name(info.st_mode)
-        if kind is not None:
-            violations.append(
-                f"hygiene: {relative}: unsupported file type {kind} "
-                "(expected a regular file or symlink)"
-            )
-            continue
-        if info.st_size > max_bytes:
-            violations.append(
-                f"hygiene: {relative}: {info.st_size} bytes exceeds max_bytes "
-                f"{max_bytes}"
-            )
+        if not entry.gitlink:
+            problem = _size_violation(root, entry.path, max_bytes)
+            if problem is not None:
+                violations.append(problem)
     return violations
 
 

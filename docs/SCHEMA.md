@@ -328,7 +328,7 @@ Set the top-level key `python_import_roots = ["src"]` when `src/pkg/mod.py` is i
 paths. Use `.` for the repository root. It defaults to `["."]`. Roots must exist as directories
 without symlink components when the analysis runs.
 
-The module graph, module tree, module contracts, and affected selection search those directories
+The module graph, module tree, and module contracts search those directories
 in order for absolute imports and then search the importing file's directory. A relative import
 starts from the package containing the importing file under its most specific configured root.
 Python mutation uses names relative to the same roots to associate test imports with changed
@@ -337,8 +337,7 @@ suite's own setup.
 
 A package initializer has its package's dotted name and its explicit `.__init__` import name.
 A file can also have multiple dotted names when configured roots overlap. Graph extraction and
-mutation fail when two files in their inputs provide the same dotted name. If affected selection
-cannot extract the graph, it selects full inputs according to the affected-scope rules.
+mutation fail when two files in their inputs provide the same dotted name.
 
 ### Module graph policy
 
@@ -366,11 +365,11 @@ allowed dependencies, and capabilities are configured through module contracts.
 
 ### Static dependency extraction
 
-Graph, tree, module contracts, and affected selection share extraction when their
+Graph, tree, and module contracts share extraction when their
 sorted Python, Lisp, and Bash partitions and effective Python roots match. Inventory
 supplies membership and language classification. Configured graph uses its policy
-classes, module contracts use resolved ownership paths, and tree and affected selection
-use the whole supported inventory. Dispatching a configured check other than graph or
+classes, module contracts use resolved ownership paths, and tree uses the whole
+supported inventory. Dispatching a configured check other than graph or
 tree invalidates completed extraction and diagnostic reuse. Later consumers reread source
 bytes from the same inventory. Inventory or language changes require a new invocation.
 
@@ -385,11 +384,10 @@ outside the measured inventory are outside static resolution.
 
 A valid Emacs preparation or reader refusal replaces a file's outgoing evidence and
 providers with one located refusal. Incoming literal path edges may still resolve.
-Refusals block module contracts, limit the tree's measured baseline domain, and make
-affected selection use the full-input path before reverse closure. Hard parser and
-extraction errors use the same full-input path for affected selection. Inventory or policy
-failure blocks extraction for the affected check. Only successful, refusal-free extractions
-are eligible for reuse.
+Refusals block module contracts and limit the tree's measured baseline domain. Inventory
+or policy failure can prevent extraction. Binding runs over all current files and includes unresolved
+lookup operands. Graph,
+tree, and module contracts evaluate their existing rules over the reconstructed graph.
 
 ### Environment access policy
 
@@ -963,7 +961,7 @@ when the check clears its debt. An enforced check can then remove its empty base
 the same protected policy procedure as other checks.
 
 Put a `Quality-Gate-Stage: structure` Git trailer on the exact burn-down candidate commit.
-A full `check --policy-from` authorizes the target against the **trusted** baseline before
+An explicit `check --full --policy-from` authorizes the target against the **trusted** baseline before
 candidate changes. The commit must be clean and its first-parent policy and baselines
 must agree with the supplied trusted snapshot. A target after the trusted active stage is blocked, with
 `target_stage`, `active_stage` and `blocked_reason` in the JSON result. Ordinary commits
@@ -1068,14 +1066,12 @@ uses only resolved graph edges, so an unresolved operand produces no capability 
 violations are checked across the full graph, regardless of the diff, `shared_base`, allowed
 dependencies or module entry points. A call can violate both the interface and capability rules.
 
-With `shared_base` enabled, `--base` takes precedence and supplies the same affected path union
-used for check selection, Python shape, and `changed_paths`. Without `--base`, the check compares the
-run's resolved `QG_DIFF_BASE` commit to `HEAD` when set, or the configured `shared_base` revision to
-`HEAD` when unset. Use `shared_base = "HEAD"` to check staged and unstaged tracked edits on a
-plain local run. Both forms include committed, staged, and unstaged tracked changes, with rename
-detection disabled to include both names. The affected union also includes the inventory's standard
-exclusion listing of untracked paths. Invalid bases and failed Git enumeration are command errors
-even when inventory reports violations.
+With `shared_base` enabled, the check uses the run's resolved `--diff-base` or
+`QG_DIFF_BASE` override. When no override is supplied it uses the policy's `shared_base`.
+Use `shared_base = "HEAD"` to judge staged and unstaged edits. The path union includes
+committed, staged, and unstaged tracked changes, both names of a rename, and untracked
+paths visible to inventory. Invalid judged bases and failed Git enumeration are command
+errors even when inventory reports violations.
 
 For opted-in policies, Git must report each declared protected path as a regular file in the
 selected base commit's tree. Directories, symlinks, gitlinks and missing entries in that tree
@@ -1173,6 +1169,7 @@ Top-level keys:
 * `schema` - `3`, or `4` when a `trust` object is present.
 * `gate_version` - the gate's own revision, or `unknown: ...`.
 * `revision`, `dirty` - the consumer's HEAD (or null) and worktree state.
+  CLI error documents can report null for both fields.
 * `policy_sha256` - the effective policy file's SHA-256, or null. With
   `--policy-from` and an unauthorized candidate policy, this is the trusted
   directory's policy; an authorized replacement is the candidate's.
@@ -1187,15 +1184,22 @@ Top-level keys:
   Preflight error documents have an empty array.
 * `selected` - present only on a `check --only` result. Lists the requested check IDs and
   prerequisites in policy order, with `module-contracts` first when requested by ID.
-* `scope`, `base`, `changed_paths` - present on finalized `check --base REV` results,
-  including trusted runs. Scope is `affected`, base is the requested revision, and
-  changed paths are the sorted union of merge-base-to-HEAD, index, and worktree
-  comparisons and every inventory-visible untracked path. Both names of a rename are included.
-  For a nonempty union, each selected test suite that reaches execution runs the full
-  configured command or discovery suite. The graph remains an input to per-file selection.
-  Affected unittest uses the shard runner's standard-suite admission and validates one
-  terminal record per scheduled occurrence. Its report uses distinct labels for duplicate
-  IDs and retains completed records and outstanding positions after interruption.
+* `scope` - `targeted` for bare `check` or `--base`, `full` for explicit full
+  verification, `prune` for pruning (including with `--full`), and `partial` for `--only`.
+  The requested scope survives widening and errors.
+* `base`, `resolved_base`, `changed_paths` - the selected scope reference spelling,
+  its resolved merge base with HEAD, and the sorted path union against that merge base.
+  The default reference for targeted runs is `main`. The union includes committed, staged,
+  and unstaged changes, both names of a rename, and inventory-visible untracked paths.
+  The gate inspects live files whose index flags hide unstaged changes. Unavailable or
+  inapplicable values are null.
+* `diff_base`, `policy_diff_bases` - the caller's resolved judged-diff override with
+  `commit` and `source`, or null. Policy base spellings and their resolved commits are
+  reported separately. `--diff-base` takes precedence over `QG_DIFF_BASE`.
+* `evaluation_date` - the local date used to evaluate ratchets for this invocation.
+  It is null before evaluation begins.
+* `widening_reasons` - reasons why targeted measurement uses wider work. Each
+  invocation measures current inputs, including when the scope path union is empty.
 * `prune` - the prune request, whether it was performed and its refusal
   reason.
 * `trust` - present only on a `--policy-from` result; see below.
@@ -1321,8 +1325,8 @@ Check keys:
   `ert-test-failed`, `ert-test-skipped`, `ert-test-quit`, or `ert-test-aborted-with-non-local-exit`.
   ERT rows also have boolean `expected` and include a string `condition` for unexpected results.
   Native ERT totals exclude quits and non-local exits from the completed and skipped counts.
-  Positions distinguish repeated unittest IDs.
-  The affected unittest journal can retain the validated terminal prefix after an interruption.
+  Positions distinguish repeated unittest IDs. The built-in unittest shard runner
+  accounts for every occurrence and uses the configured worker count with `--only --base`.
   An empty array represents a validated report with zero terminal occurrences. The field is
   absent if evidence is unavailable or the adapter cannot supply native per-test evidence.
 
@@ -1373,8 +1377,11 @@ is available.
 
 A hard failure after a validated refusal can report refusal evidence without a completed
 edge report. Graph and tree emit ordinary diagnostics once per completed extraction
-per reuse segment, including repeats within that emission. Affected selection reports
-refusals with the `affected scope` prefix. Contract findings keep their own diagnostics.
+per reuse segment, including repeats within that emission. Contract findings keep their
+own diagnostics. Targeted measurements report `module_count`, `edge_count` and
+`provider_count`, preserve the findings and diagnostics, and omit the full path and edge lists.
+Where applicable they also report `fan_in_total`, `fan_out_total`, and directory rollup counts
+and cycle evidence.
 
 Graph and tree also report `fan_in` and `fan_out` as counts of distinct source and
 target neighbors, along with `value` and `threshold`. Graph `value` counts legacy
@@ -1454,13 +1461,14 @@ is spelled as the summary spells it: a check id or `obligation CLASS tier
 TIER`. A consequence still rejects and still exits 1.
 
 The decision is `rejected` when inventory, hygiene or module contracts fail, when an enforced
-check is not satisfied, or when any evaluated obligation is `unsatisfied`. A run scoped by
-`--base`, `--only`, or both skips obligation evaluation. Its result is `rejected` when a built-in
-or any enforced check that ran is unsatisfied and `partial` (exit 0) otherwise. The text summary
+check is not satisfied, or when any evaluated obligation is `unsatisfied`. Full and targeted
+runs apply the same obligations. A run scoped by `--only` reports each obligation as unevaluated.
+Its result is `rejected` when a built-in or an enforced check that ran is unsatisfied and
+`partial` (exit 0) otherwise. The text summary
 lists the unevaluated class and tier pairs for both decisions. `accepted_with_exceptions` means
 every obligation and enforced check is satisfied, but a baseline exception or a non-passing
-advisory check exists. Attempt consumers requiring full assurance must use an unscoped result with
-`decision` equal to `accepted` or `accepted_with_exceptions`.
+advisory check exists. Consumers requiring full verification require `scope: full` and a
+`decision` of `accepted` or `accepted_with_exceptions`.
 `blocked` (exit 1, trust runs only) means an unauthorized protected input
 differs from the trusted directory: the policy, the tools lock or another
 protected path, or a baseline whose candidate entries are not all at least as
@@ -1499,8 +1507,10 @@ schema-3 and schema-4 result documents keep their existing formats.
 | `start`, `end` | Consumer Git samples with `revision` (HEAD resolved as a commit) and `dirty` (a boolean), each nullable when unknown. |
 | `attribution_revision` | The common commit when both samples resolve to that commit and explicitly report clean. Otherwise null. |
 | `gate_version`, `policy_sha256` | The gate revision and the SHA-256 of the policy bytes decoded for this run. |
-| `scope`, `selected` | `full`, `partial` for `--only`, or `affected` for `--base`. `selected` lists the IDs from `--only` with their prerequisites, or is null. Built-ins run according to the effective policy. |
-| `base`, `resolved_base`, `changed_paths` | The requested `--base` spelling, the resolved shared diff base, and the affected path set, respectively. The resolved base for an affected run is the merge base. The ledger also records a valid `QG_DIFF_BASE` override once resolved. Unavailable or inapplicable values are null. |
+| `scope`, `selected` | The requested scope and the IDs from `--only` with their prerequisites, or null. |
+| `base`, `resolved_base`, `changed_paths` | The scope reference, its resolved merge base, and the scope path set. Unavailable or inapplicable values are null. |
+| `diff_base`, `policy_diff_bases` | The caller's judged-diff override and the resolved policy diff bases. |
+| `evaluation_date`, `widening_reasons` | The ratchet evaluation date and reasons for widening targeted measurement. |
 | `decision`, `exit_status` | The final decision and command status, including overrides from trusted-input checks. An unwind records `error` and the status when handled by the CLI, or null if no command status has been selected. |
 | `complete`, `termination` | A normal engine return has `complete: true`, including rejected, blocked, and errored decisions. An unwind has `complete: false` and the exception class in `termination`. Otherwise `termination` is null. |
 | `checks` | Rows in scheduler order, including inventory, hygiene, enabled module contracts, and any configured result or explicit skip. |
@@ -1550,12 +1560,19 @@ place of the verdict. JSON mode emits one error document. When the command is
 already unwinding, the original exception and status take precedence, and the
 append failure is attached as an exception note.
 
+Pruning validates the ledger destination before writing baselines. A change
+to baseline bytes records a dirty ledger end. If ledger publication fails
+after a baseline was written, the error result reports `prune.performed: true`
+and exits 2.
+
 The two Git samples describe Git-visible state at the endpoints. Porcelain
 status includes untracked files and disables submodule ignore settings.
-Visible changes report `dirty: true`. A failed status probe or an otherwise
-clean status with a failed index probe or a change-hiding index flag, such
-as assume-unchanged or skip-worktree, reports `dirty: null`. Changes reverted
-between samples can escape detection. Ignored untracked files, external inputs,
+Visible changes report `dirty: true`. An apparently clean worktree with a
+change-hiding index flag, such as assume-unchanged or skip-worktree, reports
+`dirty: null`. An unexpected Git failure during either endpoint sample fails
+the run with Git's diagnostic and records an incomplete error with an unknown
+end identity. Changes reverted between samples can escape detection.
+Ignored untracked files, external inputs,
 and recursive content verification are outside the scope of the endpoint
 claim. The effective policy digest is recorded separately. The schema-4 stdout
 document carries the trusted-input evidence for trusted runs.

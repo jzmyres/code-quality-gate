@@ -9,8 +9,8 @@ from a revision the candidate cannot change. A candidate therefore cannot
 commit a protected change that the trusted gate did not apply.
 
 ```
-python3 -I qg.py check --policy-from DIR
-python3 -I qg.py check --policy-from DIR --allow-protected PATH
+python3 -I qg.py check --full --policy-from DIR
+python3 -I qg.py check --full --policy-from DIR --allow-protected PATH
 ```
 
 `DIR` is an absolute path to an existing directory outside the candidate.
@@ -29,8 +29,7 @@ Any other value, including a Git revision or a relative path, is a usage error
   its own program files lie inside the candidate root, naming both paths. Run a
   trusted copy instead.
 
-Without `--policy-from`, nothing changes. A developer checking their own tree
-trusts that tree.
+A developer checking their own tree without `--policy-from` trusts that tree.
 
 ## The trusted directory
 
@@ -221,6 +220,10 @@ sorted, separators are `,` and `:`, dates are ISO strings, and non-ASCII text
 is encoded directly. The same encoding is used for the `tool pins` digest.
 
 ## Result document
+
+A trusted invocation evaluates the current candidate with the effective inputs and
+retains the requested scope in its result. Trusted full verification requires an
+explicit `--full` run with an accepted decision and `scope: full`.
 
 A trust run writes result `schema = 4` and adds:
 

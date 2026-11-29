@@ -83,6 +83,8 @@ def _markers(data: bytes, spans: set[Span]) -> tuple[bytearray, dict[str, Span]]
 
 
 def _paired_children(original: Any, marked: Any) -> Iterable[tuple[str, Any, Any]]:
+    if original == marked:
+        return
     match original, marked:
         case dict() as before, dict() as after if before.keys() == after.keys():
             yield from ((key, before[key], after[key]) for key in before)

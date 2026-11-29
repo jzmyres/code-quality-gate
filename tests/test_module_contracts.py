@@ -896,27 +896,6 @@ reason = "Lisp source"
         self.assertEqual(document["decision"], "error")
         self.assertIn("during module-contracts: module graph dependencies", document["error"])
 
-    def test_affected_selection_reuses_identical_language_inputs(self) -> None:
-        self.commit_all()
-        self.add_file("library/api.py", "value = 7\n")
-        with mock.patch.object(module_graph, "dependencies", wraps=module_graph.dependencies) as extract:
-            self.contract(0, "--base", "HEAD")
-        extract.assert_called_once()
-
-    def test_affected_selection_extracts_again_for_different_language_inputs(self) -> None:
-        self.write_config(CONTRACT_CONFIG.replace(
-            'patterns = ["*.py",', 'patterns = ["app/*.py", "library/*.py",',
-        ))
-        self.add_file("data.py", "value = 0\n")
-        self.commit_all()
-        self.add_file("data.py", "value = 1\n")
-        with mock.patch.object(module_graph, "dependencies", wraps=module_graph.dependencies) as extract:
-            _, document, _ = self.contract(0, "--base", "HEAD")
-        contract, affected = [call.args[1] for call in extract.call_args_list]
-        self.assertEqual(sorted([*contract, "data.py"]), affected)
-        self.assertEqual(document["changed_paths"], ["data.py"])
-
-
     def add_scan_check(self) -> None:
         config = self.read_file("quality-gate.toml").replace(
             'checks = ["smoke"]', 'checks = ["smoke", "scan"]',
@@ -957,7 +936,7 @@ reason = "Lisp source"
             with self.subTest(contents=contents):
                 self.configure_elisp("\n" + contents + "\n")
                 self.allow_library_target(target)
-                result, _, check = self.contract(1)
+                result, _, check = self.contract(1, "--full")
                 finding, = check["findings"]
                 self.assert_capability_finding(
                     result, finding, source="app/use.el", line=2, target=target, kind="path-load",
@@ -973,7 +952,7 @@ reason = "Lisp source"
         args = ("--base", "HEAD", "--only", "graph", "tree", "scan")
         with mock.patch.object(module_graph, "dependencies", wraps=module_graph.dependencies) as extract:
             result, document, contract = self.contract(1, *args)
-        self.assertEqual(extract.call_count, 4, result.stderr)
+        self.assertEqual(extract.call_count, 3, result.stderr)
         refusal, = contract["measurement"]["reader_refusals"]
         for call in extract.call_args_list:
             self.assertEqual(list(call.kwargs["elisp"]), ["app/use.el", "library/fixture.el"])
@@ -982,13 +961,9 @@ reason = "Lisp source"
             check = self.check_by_id(document, identifier)
             self.assertTrue(check["satisfied"])
             self.assertEqual(check["measurement"]["reader_refusals"], [refusal])
-        self.assertIn("affected scope: app/use.el:", result.stderr)
         eligible = ["app/helper.py", "app/main.py", "app/use.el", "library/api.py",
                     "library/fixture.el", "library/private.py", "library/z.py"]
         scan = self.check_by_id(document, "scan")
-        reason = "full run: module graph unavailable (Emacs Lisp reader refused source)"
-        self.assertEqual(scan["selection"], {"reason": reason, "selected": dict.fromkeys(eligible, reason),
-                                            "left_out": {}})
         self.assertEqual(scan["diagnostics"]["argv"][1:], eligible)
 
         self.add_file("app/use.el", "")
@@ -1009,13 +984,7 @@ reason = "Lisp source"
         self.assertIn("injected extraction failure", contract["findings"][-1]["message"])
         self.assertNotIn("measurement", contract)
         scan = self.check_by_id(document, "scan")
-        self.assertEqual(scan["selection"], {
-            "reason": "affected files", "selected": {"library/api.py": "changed"},
-            "left_out": dict.fromkeys(
-                set(eligible) - {"library/api.py"}, "no changed file affects this input",
-            ),
-        })
-        self.assertEqual(scan["diagnostics"]["argv"][1:], ["library/api.py"])
+        self.assertEqual(scan["diagnostics"]["argv"][1:], eligible)
         reports = []
         for identifier in ("graph", "tree"):
             check = self.check_by_id(document, identifier)
@@ -1028,7 +997,7 @@ reason = "Lisp source"
         diagnostics = [line for line in result.stderr.splitlines() if location in line]
         self.assertEqual(len(diagnostics), 1)
 
-    def test_complete_extraction_is_shared_by_all_four_consumers(self) -> None:
+    def test_complete_extraction_is_shared_by_graph_consumers(self) -> None:
         self.configure_elisp('(load-file "../library/api.py")\n')
         self.write_config(self.read_file("quality-gate.toml") + GRAPH_CHECKS)
         self.add_scan_check()
@@ -1038,11 +1007,10 @@ reason = "Lisp source"
             _, document, contract = self.contract(0, "--base", "HEAD", "--only", "graph", "tree", "scan")
         extract.assert_called_once()
         scan = self.check_by_id(document, "scan")
-        self.assertEqual(scan["selection"]["selected"], {
-            "library/api.py": "changed", "app/main.py": "depends on library/api.py",
-            "app/use.el": "depends on library/api.py",
-        })
-        self.assertEqual(scan["diagnostics"]["argv"][1:], ["app/main.py", "app/use.el", "library/api.py"])
+        self.assertEqual(scan["diagnostics"]["argv"][1:], [
+            "app/helper.py", "app/main.py", "app/use.el", "library/api.py",
+            "library/fixture.el", "library/private.py", "library/z.py",
+        ])
         for identifier in ("graph", "tree"):
             report = self.check_by_id(document, identifier)["measurement"]
             for key, value in contract["measurement"].items():
@@ -1056,12 +1024,11 @@ reason = "Lisp source"
         self.add_file("library/api.py", "import (\n")
         with mock.patch.object(module_graph, "dependencies", wraps=module_graph.dependencies) as extract:
             result, document, contract = self.contract(1, "--base", "HEAD", "--only", "graph", "tree", "scan")
-        self.assertEqual(extract.call_count, 4, result.stderr)
+        self.assertEqual(extract.call_count, 3, result.stderr)
         self.assertEqual(contract["execution"], "error")
         refusal, = contract["measurement"]["reader_refusals"]
         self.assertEqual((refusal["file"], refusal["line"], refusal["stage"]), ("app/use.el", 2, "reader"))
         self.assertIn("library/api.py", contract["findings"][-1]["message"])
-        self.assertIn("affected scope: app/use.el:2:", result.stderr)
         for identifier in ("graph", "tree"):
             check = self.check_by_id(document, identifier)
             self.assertEqual(check["outcome"], "error")
@@ -1128,7 +1095,7 @@ class SharedSurfaceTests(FixtureCase):
         self.add_file("README.md", "# changed\n")
         self.git("add", "README.md")
         self.contract(0)
-        document = self.assert_shared_entry_point("--base", "HEAD^")
+        document = self.assert_shared_entry_point("--base", "HEAD^", "--diff-base", "HEAD^")
         self.assertEqual(document["changed_paths"], ["README.md", "app/main.py"])
 
     def test_protected_rename_counts_as_an_edit(self) -> None:
@@ -1150,7 +1117,7 @@ class SharedSurfaceTests(FixtureCase):
             [(row["rule"], row["module"], row["file"], row["protected_path"]) for row in findings],
             [("shared-entry-point", "app", feature, protected)],
         )
-        self.contract(0)
+        self.contract(1, "--full")
 
     def test_shared_entry_point_includes_an_untracked_residual_feature(self) -> None:
         self.write_config(self.config.replace('files = ["app/*.py"]', "residual = true"))
@@ -1301,8 +1268,10 @@ class SharedSurfaceTests(FixtureCase):
         self.commit_all("feature and shared edit")
         self.contract(0)
         self.assert_shared_entry_point(env={"QG_DIFF_BASE": "HEAD^"})
-        self.contract(0, "--base", "HEAD", env={"QG_DIFF_BASE": "HEAD^"})
-        self.assert_shared_entry_point("--base", "HEAD^", env={"QG_DIFF_BASE": "invalid"})
+        self.assert_shared_entry_point("--base", "HEAD", env={"QG_DIFF_BASE": "HEAD^"})
+        self.assert_shared_entry_point(
+            "--base", "HEAD", "--diff-base", "HEAD^", env={"QG_DIFF_BASE": "invalid"},
+        )
         self.write_config(self.config.replace('shared_base = "HEAD"', 'shared_base = "HEAD^"'))
         self.assert_shared_entry_point()
         self.contract(0, env={"QG_DIFF_BASE": "HEAD"})
@@ -1315,7 +1284,8 @@ class SharedSurfaceTests(FixtureCase):
         self.add_file("README.md", "# changed\n")
         self.change_feature()
         self.commit_all("edit documentation and feature on main")
-        self.assert_shared_entry_point("--base", "other")
+        self.contract(0, "--base", "other")
+        self.assert_shared_entry_point("--base", "other", "--diff-base", "HEAD^")
         self.contract(0, env={"QG_DIFF_BASE": "other"})
 
     def test_invalid_base_is_a_command_error(self) -> None:
@@ -1366,7 +1336,7 @@ class SharedSurfaceTests(FixtureCase):
         self.commit_all("add a registry after the comparison base")
         self.write_config(self.config.replace('["README.md"]', '["docs/registry.md"]'))
         self.contract(0)
-        self.assert_command_error("no entry for 'docs/registry.md'", "--base", "HEAD^")
+        self.assert_command_error("no entry for 'docs/registry.md'", "--diff-base", "HEAD^")
         self.assert_command_error("no entry for 'docs/registry.md'", env={"QG_DIFF_BASE": "HEAD^"})
         self.write_config(self.config.replace('["README.md"]', '["readme.md"]'))
         self.assert_command_error("no entry for 'readme.md'")
@@ -1379,7 +1349,8 @@ class SharedSurfaceTests(FixtureCase):
         self.add_file("README.md", "# changed\n")
         self.change_feature()
         self.commit_all("edit the protected file and a feature on main")
-        self.assert_shared_entry_point("--base", "other")
+        self.contract(0, "--base", "other")
+        self.assert_shared_entry_point("--base", "other", "--diff-base", "HEAD^")
         self.assert_command_error("no entry for 'README.md'", env={"QG_DIFF_BASE": "other"})
 
     def test_rejects_a_symlink_in_the_base(self) -> None:

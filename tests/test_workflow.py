@@ -1,29 +1,41 @@
 """The CI step that finds the base commit for every event."""
 from __future__ import annotations
 
+import json
+import os
+import re
 import subprocess
+import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from support import GATE, FixtureCase
+from quality_gate import files, runner
 
 
 WORKFLOW = GATE / ".github" / "workflows" / "check.yml"
 STEP = "      - name: Resolve the judged change"
-RUN = "        run: |"
 
 
-def workflow_script() -> str:
-    """Read the workflow script without its Git user wrapper because the test uses its own user."""
-    lines = WORKFLOW.read_text(encoding="utf-8").splitlines()
-    start = lines.index(STEP)
-    run_at = lines.index(RUN, start)
+def step_script(lines: list[str], step: str) -> str:
+    start = lines.index(step)
+    run_at = next(index for index in range(start + 1, len(lines)) if lines[index].startswith("        run:"))
+    inline = lines[run_at].removeprefix("        run:").strip()
+    if inline != "|":
+        return inline + "\n"
     body: list[str] = []
     for line in lines[run_at + 1:]:
         if not line.startswith("          "):
             break
         body.append(line[10:])
-    return "\n".join(body).replace("runuser -u gate -- ", "") + "\n"
+    return "\n".join(body) + "\n"
+
+
+def workflow_script() -> str:
+    """Read the base step with the test's own user in place of the workflow user."""
+    lines = WORKFLOW.read_text(encoding="utf-8").splitlines()
+    return step_script(lines, STEP).replace("runuser -u gate -- ", "")
 
 
 class ResolveChangeStepTests(FixtureCase):
@@ -169,3 +181,122 @@ class ResolveChangeStepTests(FixtureCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+_FULL_ENTRIES = {"Makefile:check", ".github/workflows/check.yml:Run the gate"}
+_MAKE_CHECK = re.compile(r'(?:^|[\s;])make\s+(?:-[^\s]+\s+)*check(?:\s|$)')
+_GATE_CHECK = re.compile(r'\bqg\.py\s+check(?:\s|$)')
+
+
+def _make_recipes(text: str) -> dict[str, str]:
+    targets: tuple[str, ...] = ()
+    recipes: dict[str, str] = {}
+    for line in text.splitlines():
+        if line.startswith("\t"):
+            for target in targets:
+                recipes[target] = recipes[target] + line[1:] + "\n"
+        elif matched := re.match(r"^([^\s:#=]+(?: +[^\s:#=]+)*):(?:[^=]|$)", line):
+            targets = tuple(matched[1].split())
+            recipes.update(dict.fromkeys(targets, ""))
+        elif line and not line.startswith("#"):
+            targets = ()
+    return recipes
+
+
+def _tracked_full_entries() -> dict[str, str]:
+    tracked = files.run_git(
+        GATE, ["ls-files", "-z", "Makefile", ".github/workflows"], "tracked gate entry discovery",
+    ).stdout
+    entries = {}
+    for path in os.fsdecode(tracked).split("\0"):
+        if path == "Makefile":
+            text = (GATE / path).read_text(encoding="utf-8")
+            for name, recipe in _make_recipes(text).items():
+                if _GATE_CHECK.search(recipe):
+                    entries[f"{path}:{name}"] = recipe
+        elif path.endswith((".yml", ".yaml")):
+            lines = (GATE / path).read_text(encoding="utf-8").splitlines()
+            for line in lines:
+                if line.startswith("      - name: "):
+                    step = _script_if_present(lines, line)
+                    if _GATE_CHECK.search(step) or _MAKE_CHECK.search(step):
+                        entries[f"{path}:{line.split(': ', 1)[1]}"] = step
+    return entries
+
+
+def _script_if_present(lines: list[str], line: str) -> str:
+    index = lines.index(line)
+    body = []
+    for current in lines[index + 1:]:
+        if current.startswith("      - ") or (current and not current.startswith("        ")):
+            break
+        body.append(current)
+    if not any(item.startswith("        run:") for item in body):
+        return ""
+    return step_script([line, *body], line)
+
+
+class FullVerificationEntryTests(FixtureCase):
+    def test_tracked_discovery_preserves_git_diagnostics(self):
+        diagnostic = "fatal: injected workflow discovery failure"
+        child = runner.RunResult(("git",), "completed", 128, stderr=diagnostic.encode())
+        with mock.patch.object(files, "run", return_value=child):
+            with self.assertRaisesRegex(files.GitInspectionError, diagnostic):
+                _tracked_full_entries()
+
+    def _capture_invocation(self, entry: str, recipe: str) -> list[dict]:
+        gate = self.base / "capture-gate"
+        gate.write_text(
+            f"#!{sys.executable}\n"
+            "import json, os, sys\n"
+            "print(json.dumps(dict(argv=sys.argv[1:], base=os.environ.get('QG_DIFF_BASE'), "
+            "user=os.environ.get('CAPTURE_USER'))))\n",
+            encoding="utf-8",
+        )
+        gate.chmod(0o700)
+        makefile = self.add_file("Makefile", (GATE / "Makefile").read_bytes())
+        if entry.startswith("Makefile:"):
+            self.assertRegex(recipe, r"^\$\(PYTHON\) [^\n;&|$]+\n$")
+            command = ["make", "--no-print-directory", "-f", str(makefile), "check", f"PYTHON={gate}"]
+        else:
+            executable_lines = [line for line in recipe.splitlines() if line.strip()]
+            self.assertEqual(len(executable_lines), 2, f"{entry}: unresolvable shell body")
+            self.assertRegex(executable_lines[0], r"""^printf '[^']+' "\$QG_DIFF_BASE"$""")
+            self.assertRegex(
+                executable_lines[1],
+                r'^runuser -u [\w-]+ -- env QG_DIFF_BASE="\$QG_DIFF_BASE" make [-\w ]+check$',
+            )
+            wrapper = (
+                'runuser() { test "$1" = -u && test "$3" = -- || return 91; '
+                'export CAPTURE_USER="$2"; shift 3; "$@"; }\n'
+                'env() { export "$1"; shift; "$@"; }\n'
+                'make() { command make --no-print-directory "$@" "PYTHON=$CAPTURE_GATE"; }\n'
+            )
+            command = ["/bin/bash", "-eu", "-c", wrapper + recipe]
+        environment = self.env({"QG_DIFF_BASE": "fixture-event-base", "CAPTURE_GATE": str(gate)})
+        result = subprocess.run(
+            command, cwd=self.repo, env=environment,
+            capture_output=True, text=True, timeout=15,
+        )
+        self.assertEqual(result.returncode, 0, f"{entry}: {result.stdout}{result.stderr}")
+        return [json.loads(line) for line in result.stdout.splitlines() if line.startswith("{")]
+
+    def test_tracked_full_verification_entries_capture_explicit_full(self):
+        discovered = _tracked_full_entries()
+        missing = sorted(_FULL_ENTRIES - discovered.keys())
+        extra = sorted(discovered.keys() - _FULL_ENTRIES)
+        errors = [
+            *(f"{entry}: no mapped assertion" for entry in extra),
+            *(f"{entry}: invocation could not be discovered" for entry in missing),
+        ]
+        for entry in sorted(discovered.keys() & _FULL_ENTRIES):
+            with self.subTest(entry=entry):
+                captured = self._capture_invocation(entry, discovered[entry])
+                self.assertTrue(captured, f"{entry}: gate invocation did not resolve")
+                for row in captured:
+                    self.assertIn("--full", row["argv"], f"{entry}: missing --full in {row['argv']}")
+                    self.assertIn("check", row["argv"], entry)
+                    self.assertEqual(row["base"], "fixture-event-base")
+                    if entry.endswith(":Run the gate"):
+                        self.assertEqual(row["user"], "gate")
+        self.assertFalse(errors, "\n".join(errors))

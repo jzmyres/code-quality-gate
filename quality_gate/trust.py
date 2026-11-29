@@ -21,11 +21,10 @@ from typing import Any
 
 from . import policy, stages
 from . import tools as tools_module
-from .files import _type_name, git_argv
+from .files import GitInspectionError, _git, _split_nul, _type_name, run_git
 from .payload import PayloadError
 from .policy import Config, GateError, UsageError, _config_from_data, load_config
 from .ratchet import BaselineEntry, load_baseline, tighter_bound
-from .runner import RunResult, run
 from .tools import Tool, _default_lock_path, _tool_payload_digest, _tools_dir, load_tools
 
 POLICY_NAME = "quality-gate.toml"
@@ -47,10 +46,19 @@ class ProtectedInput:
 
     def parent_blob_refusal(self, root: Path, candidate: str) -> str | None:
         object_name = f"{candidate}^:{self.path}"
-        result = _git(root, ["cat-file", "blob", object_name])
-        if result.returncode != 0 or result.execution != "completed":
-            return f"cannot verify {self.path!r} at the targeted candidate's first parent"
-        if result.output_truncated or _sha256(result.stdout) != self.rev_sha256:
+        operation = f"verify {self.path!r} at the targeted candidate's first parent"
+        resolved = run_git(
+            root, ["rev-parse", "--verify", "--quiet", "--end-of-options", object_name],
+            operation, expected=(0, 1),
+        )
+        object_id = resolved.stdout_text.strip()
+        if (
+            resolved.returncode == 1
+            or _git(root, ["cat-file", "-t", object_id], operation).strip() != b"blob"
+        ):
+            return f"cannot {operation}"
+        blob = _git(root, ["cat-file", "blob", object_id], operation)
+        if _sha256(blob) != self.rev_sha256:
             return f"trusted stage input {self.path!r} differs from the candidate's first parent"
         return None
 
@@ -182,18 +190,6 @@ class _Input:
     candidate_sha256: str | None
 
 
-def _git(root: Path, args: list[str]) -> RunResult:
-    return run(
-        git_argv(root, *args),
-        budget_seconds=600,
-        capture_limit=None,
-    )
-
-
-def _git_detail(result: RunResult) -> str:
-    return result.stderr_text.strip() or f"git exited {result.returncode}"
-
-
 class _TrustedTree:
     """Plain reads of a caller-supplied extracted tree; symlinks are not followed."""
 
@@ -260,15 +256,10 @@ def _candidate_files(root: Path) -> list[str]:
     The protected scope includes ignored untracked files, so Git must
     include those files in its listing.
     """
-    result = _git(root, ["ls-files", "-z", "-c", "-o"])
-    if result.execution != "completed" or result.returncode != 0:
-        raise UsageError(
-            f"{root}: cannot list the candidate: {_git_detail(result)}"
-        )
-    return [
-        item for item in result.stdout.decode("utf-8", "surrogateescape").split("\0")
-        if item
-    ]
+    try:
+        return _split_nul(_git(root, ["ls-files", "-z", "-c", "-o"], f"{root}: cannot list the candidate"))
+    except GitInspectionError as error:
+        raise UsageError(str(error)) from error
 
 
 def _candidate_error(path: Path, detail: str) -> UsageError:

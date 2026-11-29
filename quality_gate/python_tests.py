@@ -166,105 +166,6 @@ def _validate_result_document(document: Any) -> None:
     test_shards._validate_records(ids, range(len(ids)), document["records"], document["fixtures"])
 
 
-def _journal_header(line: str) -> dict:
-    if not line.endswith("\n"):
-        raise ValueError("missing complete discovery header")
-    header = load_json(line)
-    _validate_journal_header(header)
-    return header
-
-
-def _validate_journal_header(header: Any) -> None:
-    _require_discovery_header(header)
-    ids = header["ids"]
-    if not all(map(test_shards._valid_ids, (ids, header["discovery_errors"]))):
-        raise ValueError("expected discovery IDs and errors as lists of strings")
-    _validate_discovery_failures(header["discovery_failed"], len(ids))
-    if type(header["full"]) not in (str, type(None)):
-        raise ValueError("invalid full-run reason")
-
-
-def _require_discovery_header(header: Any) -> None:
-    keys = {"ids", "discovery_failed", "full", "discovery_errors"}
-    if not isinstance(header, dict) or set(header) != keys:
-        raise ValueError("invalid discovery header")
-
-
-def _discovery_position(position: Any, size: int) -> bool:
-    return type(position) is int and 0 <= position < size
-
-
-def _validate_discovery_failures(failed: Any, size: int) -> None:
-    if not isinstance(failed, list) or not all(_discovery_position(pos, size) for pos in failed):
-        raise ValueError(f"invalid discovery failure positions: {failed!r}")
-    if failed != sorted(set(failed)):
-        raise ValueError(f"invalid discovery failure position order: {failed!r}")
-
-
-def _read_result_journal(path: Path, *, interrupted: bool) -> tuple[dict, dict, bool]:
-    try:
-        with path.open(encoding="utf-8") as journal:
-            header, events = _read_journal_frames(journal, interrupted)
-        valid = _validate_journal_records(header, events)
-    except (OSError, ValueError, RecursionError, test_shards.ShardError) as error:
-        raise ValueError(f"{path}: invalid unittest result journal: {error}") from error
-    return header, events, valid
-
-
-def _validate_journal_records(header: dict, events: dict) -> bool:
-    ids = header["ids"]
-    selected = range(len(ids)) if header["full"] is not None else header["discovery_failed"]
-    try:
-        test_shards._validate_records(
-            ids, selected, events["terminal"], events["fixture"],
-            complete=bool(events["finished"]), started=events["started"],
-        )
-    except test_shards.ShardError:
-        if not events["error"]:
-            raise
-        _recover_journal_accounting(ids, selected, events)
-        return False
-    return True
-
-
-def _recover_journal_accounting(ids: list, selected: Any, events: dict) -> None:
-    """Keep invocation diagnostics when the runner reports a schedule defect."""
-    unique = {}
-    for record in events["terminal"]:
-        unique.setdefault(test_shards._record_position(record), record)
-    positions = sorted(unique.keys() & set(selected))
-    records = list(map(unique.__getitem__, positions))
-    test_shards._validate_records(ids, positions, records, events["fixture"])
-    events["terminal"] = records
-    if not all(map(test_shards._valid_position, events["started"])):
-        raise ValueError("invalid journal start positions")
-
-
-def _read_journal_frames(journal: Any, interrupted: bool) -> tuple[dict, dict]:
-    header = _journal_header(journal.readline())
-    events = {name: [] for name in ("started", "terminal", "fixture", "error", "finished")}
-    for line in journal:
-        if interrupted and not line.endswith("\n"):
-            break
-        _append_journal_frame(events, line)
-    return header, events
-
-
-def _append_journal_frame(events: dict, line: str) -> None:
-    event, value = test_shards._decode_journal_frame(line, load_json)
-    if event not in events or events["finished"] or events["error"]:
-        raise ValueError(f"unexpected journal event: {event!r}")
-    _validate_journal_marker(event, value)
-    events[event].append(value)
-
-
-def _validate_journal_marker(event: str, value: Any) -> None:
-    if event == "finished" and value is not None:
-        raise ValueError(f"invalid finished journal event: {value!r}")
-    if event == "error" and not isinstance(value, str):
-        raise ValueError(f"invalid error journal event: {value!r}")
-
-
 def _result_rows(records: list) -> list[dict]:
     return [
         {"position": position, "id": name, "outcome": outcome, "duration_seconds": duration}
@@ -272,13 +173,13 @@ def _result_rows(records: list) -> list[dict]:
     ]
 
 
-def _unittest_findings(records: list, fixtures: list, labels: dict | None = None) -> list[FindingResult]:
+def _unittest_findings(records: list, fixtures: list) -> list[FindingResult]:
     return [
         FindingResult(
             subject=name, value=1, bound=None, threshold=0, baseline_reason=None,
             blocking=True, location="unittest",
         )
-        for name in test_shards.failed_subjects(records, fixtures, labels)
+        for name in test_shards.failed_subjects(records, fixtures)
     ]
 
 

@@ -225,7 +225,7 @@ class TestEvidenceTests(FixtureCase):
             self.assertCountEqual(path.read_text(encoding="utf-8").splitlines(), lines)
             path.unlink()
 
-    def test_unittest_direct_ordinary_and_affected_report_native_occurrences(self):
+    def test_unittest_direct_and_partial_report_native_occurrences(self):
         self.setup_python()
         expected = self.native_unittest()
         report_path = self.base / "result.json"
@@ -246,7 +246,7 @@ class TestEvidenceTests(FixtureCase):
                 keys = ("position", "id", "outcome")
                 self.assert_occurrences(expected, [[row[key] for key in keys] for row in rows])
                 self.assertTrue(all(row["duration_seconds"] >= 0 for row in rows))
-                self.assert_work(expected, discoveries=1 if scope else 3)
+                self.assert_work(expected, discoveries=3)
 
     def test_ert_matches_native_completions_from_the_child_run(self):
         self.assertIsNotNone(shutil.which("emacs"))
@@ -275,12 +275,9 @@ class TestEvidenceTests(FixtureCase):
 
     def replace_python_report(self, run, defect, command, **kwargs):
         child = run(command, **kwargs)
-        if "--result-report" not in command and "--affected" not in command:
+        if "--result-report" not in command:
             return child
         self.assertEqual(child.returncode, 0, child.combined_text)
-        if "--affected" in command:
-            self.replace_affected_journal(Path(command[-1]), defect)
-            return child
         path = Path(command[-1])
         if defect == "absent":
             path.unlink()
@@ -289,17 +286,6 @@ class TestEvidenceTests(FixtureCase):
             self.corrupt_report(report["records"], defect)
             path.write_text(json.dumps(report), encoding="utf-8")
         return child
-
-    def replace_affected_journal(self, plan, defect):
-        journal = plan.with_suffix(".result.jsonl")
-        frames = [json.loads(line) for line in journal.read_text(encoding="utf-8").splitlines()]
-        self.assertEqual(frames[-1], ["finished", None])
-        if defect == "unfinished":
-            frames.pop()
-        else:
-            records = [frame[1] for frame in frames[1:] if frame[0] == "terminal"]
-            self.corrupt_report(records, defect)
-        journal.write_text("".join(json.dumps(frame) + "\n" for frame in frames), encoding="utf-8")
 
     def test_completed_shard_command_requires_valid_evidence(self):
         self.setup_python()
@@ -390,22 +376,21 @@ class TestEvidenceTests(FixtureCase):
         else:
             records[0][4] = None
 
-    def test_exit_zero_affected_journal_requires_valid_completed_evidence(self):
+    def test_partial_base_preserves_the_configured_workers(self):
         self.setup_python()
-        run = adapters.run
-        for defect, diagnosis in (
-            ("unfinished", "did not finish"),
-            ("wrong-id", "test_other.Repeated.test_pass"),
-            ("duration", "invalid outcome or duration"),
+        with (
+            mock.patch.object(python_tests, "run", wraps=python_tests.run) as launch,
+            mock.patch.object(adapters, "run", wraps=adapters.run) as adapter_launch,
         ):
-            with self.subTest(defect=defect), mock.patch.object(
-                adapters, "run", side_effect=functools.partial(self.replace_python_report, run, defect),
-            ):
-                check = self.gate_rows("tests", "--base", "HEAD", status=1)
-                self.assertIn("discovery.result.jsonl", check["reason"])
-                self.assertIn(diagnosis, check["reason"])
-                self.assertNotIn("test_results", check)
-                self.clear_work_logs()
+            check = self.gate_rows("tests", "--base", "HEAD")
+        commands = (*launch.call_args_list, *adapter_launch.call_args_list)
+        command, = [call.args[0] for call in commands if str(SHARDS) in call.args[0]]
+        self.assertNotIn("--affected", command)
+        self.assertIn("-j", command)
+        workers = command.index("-j")
+        self.assertEqual(command[workers + 1], "2")
+        self.assertIn("--result-report", command)
+        self.assertTrue(check["test_results"])
 
 
 class CallbackTimingTests(unittest.TestCase):

@@ -9,6 +9,7 @@ import io
 import sys
 import tempfile
 import unittest
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -20,8 +21,7 @@ import hashlib
 import json
 import re
 
-from quality_gate import elisp_lint, elisp_tests, python_crap, trust, worklist
-from quality_gate.files import DiffBaseOverride
+from quality_gate import elisp_lint, elisp_tests, files, python_crap, trust, worklist
 from quality_gate.python_tests import _parse_python_tests
 from quality_gate.runner import Diagnostics, RunResult
 
@@ -29,7 +29,6 @@ sys.path.insert(0, str(GATE))
 adapters = importlib.import_module("quality_gate.adapters")
 checks = importlib.import_module("quality_gate.checks")
 policy = importlib.import_module("quality_gate.policy")
-gate_result = importlib.import_module("quality_gate.gate_result")
 ratchet = importlib.import_module("quality_gate.ratchet")
 
 
@@ -237,6 +236,30 @@ class ArchitectureTests(unittest.TestCase):
                             imported, core,
                             f"{path.relative_to(GATE)} imports quality_gate.{imported} outside the core",
                         )
+
+
+class GitPayloadCommandTests(unittest.TestCase):
+    def test_only_expected_git_payload_statuses_are_returned(self) -> None:
+        cases = (
+            (("config", "--get-regexp", "fixture"), 1, True),
+            (("rev-parse", "--verify", "--quiet", "missing"), 1, True),
+            (("merge-base", "--is-ancestor", "one", "two"), 1, True),
+            (("cat-file", "blob", "missing"), 1, False),
+            (("merge-base", "--is-ancestor", "one", "two"), 128, False),
+        )
+        for args, code, expected in cases:
+            with self.subTest(args=args, code=code):
+                child = RunResult(("git",), "completed", code, stderr=b"fixture Git diagnostic")
+                with mock.patch.object(adapters, "run", return_value=child) as launch:
+                    command = partial(
+                        adapters._secrets_git_command, GATE, 60, *args, env={}, capture_limit=8192,
+                    )
+                    if expected:
+                        self.assertIs(command(), child)
+                    else:
+                        with self.assertRaisesRegex(files.GitInspectionError, "fixture Git diagnostic"):
+                            command()
+                    launch.assert_called_once()
 
 
 class PolicyAdapterBoundaryTests(FixtureCase):
@@ -694,18 +717,6 @@ class AdapterRegistrationTests(unittest.TestCase):
 
     def test_shipped_adapters_register_unchanged(self) -> None:
         descriptors = tuple(adapters.ADAPTERS.values())
-        modes = {
-            "source_chars": "expanded",
-            "python_crap": "expanded",
-            "elisp_crap": "expanded",
-            "comments": "expanded",
-            "elisp_compile": "affected",
-            "elisp_checkdoc": "affected",
-        }
-        self.assertEqual(
-            {item.name: item.file_selection for item in descriptors},
-            {name: modes.get(name) for name in adapters.ADAPTERS} | modes,
-        )
         with mock.patch.dict(adapters.ADAPTERS, clear=True):
             for descriptor in descriptors:
                 with self.subTest(adapter=descriptor.name):
@@ -732,8 +743,6 @@ class AdapterRegistrationTests(unittest.TestCase):
     def test_invalid_metadata_is_rejected(self) -> None:
         descriptor = dataclasses.replace(STUB, name="unregistered-fixture")
         cases = [
-            ("file_selection", "all"),
-            ("file_selection", ["expanded"]),
             ("keys", ["count"]),
             ("keys", ("count", 42)),
             ("keys", ("count", "")),
@@ -871,117 +880,29 @@ class StubAdapterTests(unittest.TestCase):
         config = self.config(with_clones())
         check = config.checks["clones"]
         classes = {"a.py": "python", "README.md": "doc"}
-        graph = (set(classes), {"a.py": "changed"}, {"a.py": "changed"})
         measurement = adapters.clones.CloneMeasurement([], Diagnostics(), "completed")
-        for changed in (None, {"a.py"}):
-            with (
-                self.subTest(changed=changed),
-                mock.patch.object(adapters.clones, "measure_clones", return_value=measurement) as measure,
-                contextlib.redirect_stderr(io.StringIO()),
-            ):
-                document = self.run_selection(config, check, classes, changed, graph).to_json()
-                measure.assert_called_once()
-                self.assertEqual(measure.call_args.args[1], {"a.py": "python"})
-                self.assertEqual(document["resolved_baseline_entries"], [])
-                self.assertEqual(document["unmeasured_baseline_entries"], ["fp-present"])
-
-    def test_descriptor_selection_controls_the_runner_and_report(self) -> None:
-        initializer, seed = "pkg/__init__.py", "pkg/seed.py"
-        dependent, unrelated, external = "consumer.py", "unrelated.py", "external.py"
-        classes = dict.fromkeys((initializer, seed, dependent, unrelated), "python") | {external: "other"}
-        expanded = {initializer: "changed", seed: f"package initializer {initializer} changed"}
-        affected = expanded | {dependent: f"depends on {seed}", external: f"depends on {dependent}"}
-        graph = (set(classes), expanded, affected)
-        incomplete_graph = (set(classes) - {unrelated}, expanded, affected)
-        for name, mode, reasons in (
-            ("fixture-expand", "expanded", expanded),
-            ("fixture-depend", "affected", affected),
-            ("fixture-full", None, {}),
-        ):
-            runner = mock.Mock(side_effect=self.run_selection_stub)
-            descriptor = dataclasses.replace(STUB, name=name, file_selection=mode, run=runner)
-            adapters.register_adapter(descriptor)
-            self.addCleanup(adapters.remove_adapter, name)
-            config = self.config(STUB_CONFIG.replace('adapter = "stub"', f'adapter = "{name}"') + """
-[classes.other]
-code = true
-description = "Other source"
-""")
-            check = config.checks["stub"]
-            inputs = {
-                path for path, class_name in classes.items()
-                if check.id in config.classes[class_name].checks
-            }
-            full_override = f"full run: unplaced file {unrelated}"
-            default_reason = "full run" if mode is None else None
-            for case, changed, facts, expected_reasons, full in (
-                ("changed", {initializer}, graph, reasons, default_reason),
-                ("clean", set(), graph, {}, default_reason),
-                ("full override", {initializer, unrelated}, incomplete_graph, reasons, full_override),
-            ):
-                with self.subTest(adapter=name, check=check.id, case=case):
-                    runner.reset_mock()
-                    result = self.run_selection(config, check, classes, changed, facts)
-                    selected = (
-                        dict.fromkeys(inputs, full) if full else
-                        {path: expected_reasons[path] for path in inputs & expected_reasons.keys()}
-                    )
-                    left_out = dict.fromkeys(inputs - selected.keys(), checks.OUTSIDE_SCOPE)
-                    reason = full or ("affected files" if selected else checks.OUTSIDE_SCOPE)
-                    report = result.to_json()["selection"]
-                    self.assertDictEqual(report["selected"], selected, f"{check.id} selected inputs")
-                    self.assertDictEqual(report["left_out"], left_out, f"{check.id} left-out inputs")
-                    self.assertEqual(report["reason"], reason, check.id)
-                    if selected:
-                        runner.assert_called_once()
-                        context = runner.call_args.args[0]
-                        self.assertEqual(context.files, sorted(selected), check.id)
-                        self.assertCountEqual(context.inventory_files, classes, check.id)
-                    else:
-                        runner.assert_not_called()
-                        self.assertEqual(result.execution, "not_run", check.id)
-
-    def test_selection_evidence_uses_the_scheduler_report(self):
-        descriptor = dataclasses.replace(STUB, file_selection="affected", run=self.run_selection_stub)
-        classes = {"a.py": "python", "b.py": "python"}
-        graph = (set(classes), {"a.py": "changed"}, {"a.py": "changed"})
-        with mock.patch.dict(adapters.ADAPTERS, {STUB.name: descriptor}):
-            config = self.config(STUB_CONFIG)
-            result = self.run_selection(config, config.checks["stub"], classes, {"a.py"}, graph)
-        selection = result.to_json()["selection"]
-        evidence = gate_result._ledger_check(result)["selection"]
-        self.assertEqual(evidence, {key: list(selection[key]) for key in ("selected", "left_out")})
-        self.assertEqual(evidence, {"selected": ["a.py"], "left_out": ["b.py"]})
-        self.assertNotIn("reason", evidence)
-
-    def run_selection(self, config, check, classes, changed, graph):
-        diff = DiffBaseOverride(changed_paths=None if changed is None else frozenset(changed))
         with (
-            tempfile.TemporaryDirectory(dir=self.root) as directory,
-            mock.patch.object(checks, "affected_graph", return_value=graph),
+            mock.patch.object(adapters.clones, "measure_clones", return_value=measurement) as measure,
             contextlib.redirect_stdout(io.StringIO()),
+            contextlib.redirect_stderr(io.StringIO()),
         ):
-            return checks._policy_results(
-                self.root, config, sorted(classes), classes, 0, [check], diff, Path(directory), False,
-            )[0]
+            result = checks.run_check(
+                self.root, config, check, sorted(classes), classes, prefix="check: clones",
+                evidence_dir=self.root,
+            )
+        measure.assert_called_once()
+        self.assertEqual(measure.call_args.args[1], {"a.py": "python"})
+        self.assertEqual(result.resolved_baseline_entries, [])
+        self.assertEqual(result.unmeasured_baseline_entries, ["fp-present"])
 
-    @staticmethod
-    def run_selection_stub(context: adapters.AdapterContext) -> checks.CheckResult:
-        assert context.selection is not None
-        context.selection.selected.clear()
-        context.selection.left_out["injected.py"] = "adapter reason"
-        result = run_stub(context)
-        result.report_fields["selection"] = {"reason": "adapter report"}
-        return result
-
-    def test_parsed_command_selection_uses_only_an_exact_files_argument(self) -> None:
+    def test_only_exact_files_argument_expands_the_inventory(self) -> None:
         import json
 
-        for argument, suite, mode in (
-            ("{files}", False, "affected"),
-            ("prefix={files}", False, None),
-            ("{files}\n", False, None),
-            ("{files}", True, None),
+        for argument, suite in (
+            ("{files}", False),
+            ("prefix={files}", False),
+            ("{files}\n", False),
+            ("{files}", True),
         ):
             with self.subTest(argument=argument, suite=suite):
                 run = json.dumps([sys.executable, "-c", "print('Ran 1 test')", argument])
@@ -991,7 +912,6 @@ description = "Other source"
                     config_text += "\ntests_pattern = 'Ran ([0-9]+) test'\n"
                 config = self.config(config_text)
                 check = config.checks["stub"]
-                self.assertEqual(checks._file_selection_mode(check), mode, check.id)
                 with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
                     result = checks.run_check(
                         self.root, config, check, ["a.py"], {"a.py": "python"},
@@ -1008,7 +928,7 @@ description = "Other source"
                 else:
                     self.assertEqual(empty.outcome, "pass", empty.reason)
 
-    def test_coverage_suites_are_scheduled_by_runtime_and_dependencies(self) -> None:
+    def test_coverage_checks_keep_their_runtime_prerequisites(self) -> None:
         descriptor = dataclasses.replace(
             STUB, name="coverage-bridge", keys=("requires",), parse=parse_coverage_bridge,
         )
@@ -1016,36 +936,12 @@ description = "Other source"
         self.addCleanup(adapters.remove_adapter, descriptor.name)
         (self.root / "suite.el").touch()
         config = self.config(COVERAGE_CONFIG)
-        measures = [check for check in config.checks.values() if "crap" in check.evidence]
-        for case, changed, targets, should_run in (
-            ("changed", {"a.py"}, measures, True),
-            ("clean", set(), measures, False),
-            ("forced", set(), [config.checks["verify"]], True),
-        ):
-            with self.subTest(case=case):
-                scheduled = [config.checks[name] for name in checks._needed_order(config, targets)]
-                graph = ({"a.py"}, {"a.py": "changed"}, {"a.py": "changed"})
-                with (
-                    mock.patch.object(checks, "affected_graph", return_value=graph),
-                    mock.patch.object(checks, "_require_coverage", create=True,
-                                      side_effect=AssertionError("planner invoked coverage repair")),
-                ):
-                    plan = checks._affected_selection(
-                        self.root, config, ["a.py"], {"a.py": "python"}, self.root,
-                        frozenset(changed), scheduled, None,
-                    )
-                running = {name for name, selection in plan.items() if not selection.skip}
-                for measure in measures:
-                    self.assertEqual(measure.id in running, should_run, measure.id)
-                    if measure.id in running:
-                        missing = set(measure.required) - running
-                        self.assertFalse(
-                            missing, f"{measure.id} is missing required suites {sorted(missing)}",
-                        )
-                if case == "forced":
-                    for measure in measures:
-                        for suite in measure.required:
-                            self.assertEqual(plan[suite].reason, "full run: required by verify", suite)
+        scheduled = checks._needed_order(config, [config.checks["verify"]])
+        for check in config.checks.values():
+            if "crap" in check.evidence:
+                self.assertIn(check.id, scheduled)
+                for prerequisite in check.required:
+                    self.assertLess(scheduled.index(prerequisite), scheduled.index(check.id))
 
     def test_stub_is_parsed_run_and_displayed_through_the_registry(self) -> None:
         config = self.config(STUB_CONFIG)

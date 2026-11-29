@@ -1816,22 +1816,6 @@ enforcement = "enforced"
                 result = adapters._run_module_graph(replace(context, inventory_files=inventory_files))
                 self.assertEqual(result.measurement["modules"], expected)
 
-    def test_affected_graph_receives_the_full_inventory(self) -> None:
-        self.configure_graph()
-        self.add_file("caller.py", "import a\n")
-        config = policy.load_config(self.repo)
-        paths, classes, violations = inventory.validate_inventory(self.repo, config)
-        self.assertEqual(violations, [])
-        with mock.patch.object(adapters, "_extract_graph", wraps=adapters._extract_graph) as extract:
-            nodes, expanded, affected = adapters.affected_graph(
-                self.repo, config, paths, classes, self.base, {"a.py"},
-            )
-        context = extract.call_args.args[0]
-        self.assertIs(context.inventory_files, paths)
-        self.assertEqual(nodes, {"a.py", "caller.py"})
-        self.assertEqual(expanded, {"a.py": "changed"})
-        self.assertEqual(affected, {"a.py": "changed", "caller.py": "depends on a.py"})
-
     def test_module_graph_program_dependency(self) -> None:
         self.configure_graph()
         self.add_file("library.py", "import guarded\nimport program_cli\n")
@@ -1876,6 +1860,31 @@ enforcement = "enforced"
         self.assertEqual(result.measurement["value"], 1)
         self.assertEqual(finding.measurement, {"edge": expected_edge})
         self.assertEqual(finding.location, "a.el:1")
+
+    def test_extracted_elisp_lookups_rebind_when_a_provider_appears(self) -> None:
+        requests = {
+            "caller.el": [{"kind": "feature-lookup", "line": 4, "feature-key": [112], "operand": "p",
+                           "description": "require feature 'p'"}],
+        }
+        missing = module_graph.bind_elisp(requests, set(requests))
+        self.assertEqual(missing["caller.el"][0]["reason"], "require feature 'p' has no measured provider")
+        provider = {"kind": "provider", "line": 1, "feature-key": [112], "feature": "p"}
+        current = {**requests, "provider.el": [provider]}
+        bound = module_graph.bind_elisp(current, set(current))
+        self.assertEqual(bound["caller.el"], [{"kind": "require", "line": 4, "target": "provider.el"}])
+        self.assertEqual(bound["provider.el"], [{"kind": "provider", "line": 1, "feature": "p"}])
+
+    def test_bounded_report_counts_members_without_losing_diagnostics(self) -> None:
+        report = {
+            "modules": ["a", "b"], "edges": [edge("a", "b", 1)], "providers": [],
+            "fan_in": {"a": 0, "b": 1}, "fan_out": {"a": 1, "b": 0},
+            "value": 0, "threshold": 0, "unresolved": [{"file": "b"}],
+        }
+        self.assertEqual(module_graph.bounded_report(report), {
+            "module_count": 2, "edge_count": 1, "provider_count": 0,
+            "fan_in_total": 1, "fan_out_total": 1, "value": 0, "threshold": 0,
+            "unresolved": [{"file": "b"}],
+        })
 
     def test_module_graph_elisp_launch_failure(self) -> None:
         self.configure_graph(elisp=True)
@@ -1927,10 +1936,10 @@ enforcement = "enforced"
         (component, _), = cycles
         self.assertEqual(len(component), 26)
         self.assertTrue(all(path.startswith("quality_gate/") for path in component))
-        self.assertEqual(len(suite_edges), 21)
+        self.assertEqual(len(suite_edges), 22)
         self.assertEqual(program_edges, [])
         self.assertIn(
-            module_graph.Edge("tests/test_adapters.py", "tests/test_python_tests.py", 17),
+            module_graph.Edge("tests/test_adapters.py", "tests/test_python_tests.py", 18),
             suite_edges,
         )
         self.assertIn(
@@ -1954,7 +1963,7 @@ enforcement = "enforced"
             suite_edges,
         )
         self.assertEqual(measurement["modules"], sorted(modules))
-        self.assertEqual(measurement["value"], 22)
+        self.assertEqual(measurement["value"], 23)
 
     def declare_check(
         self, name: str, adapter: str, *, tier: int, enforcement: str,
@@ -2843,7 +2852,8 @@ sh ./caller.sh
             original_witness, = self.check_by_id(document, "module-graph")["findings"]
         self.assertEqual(self.assert_cycle_subjects(moved, occurrences), original)
         self.assertTrue(all(finding["covered_by_baseline"] for finding in moved["findings"]))
-        self.assert_edge_rows(moved["measurement"]["edges"], occurrences)
+        self.assertEqual(moved["measurement"]["edge_count"], len(occurrences))
+        self.assertNotIn("edges", moved["measurement"])
         trees, occurrences = self.cycle_fixture(4, extra=True)
         with self.mock_shell_parser(trees):
             check = self.tree(1)
@@ -3205,8 +3215,8 @@ sh ./caller.sh
         self.configure_tree(elisp=True)
         self.add_file("a.el", "(load-file \"a.py\")\n")
         reader = adapters.elisp_batch.MODULE_GRAPH_READER.replace(
-            "(defun qg-graph-walk (forms path modules providers)",
-            '(defun qg-graph-walk (forms path modules providers) (error "forced walker failure")',
+            "(defun qg-graph-walk (forms path)",
+            '(defun qg-graph-walk (forms path) (error "forced walker failure")',
         )
         with mock.patch.object(adapters.elisp_batch, "MODULE_GRAPH_READER", reader):
             check = self.tree(1)

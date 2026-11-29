@@ -23,7 +23,6 @@ CGROUP_MEMBERSHIP = Path("/proc/self/cgroup")
 FAILED_OUTCOMES = ("unexpected success", "failure", "error")
 EVENT_OUTCOMES = ("passed", "skipped", "expected failure", *FAILED_OUTCOMES)
 FIXTURE_OUTCOMES = {"fixture skipped": "skipped", "blocked": "error"}
-RUNTIME_SUITE_REASON = "full run: suite runtime inputs are undeclared"
 
 
 class ShardError(Exception):
@@ -34,10 +33,10 @@ def _journal_event(journal, event, value):
     print(json.dumps([event, value]), file=journal, flush=True)
 
 
-def _decode_journal_frame(line, decode):
+def _decode_journal_frame(line):
     if not line.endswith("\n"):
         raise ValueError("incomplete journal frame")
-    frame = decode(line)
+    frame = json.loads(line)
     if not isinstance(frame, list) or len(frame) != 2 or not isinstance(frame[0], str):
         raise ValueError(f"invalid journal frame: {frame!r}")
     return frame
@@ -195,8 +194,8 @@ def _flatten(suite):
             yield test
 
 
-def _discover(start, pattern, loader=None):
-    loader = unittest.TestLoader() if loader is None else loader
+def _discover(start, pattern):
+    loader = unittest.TestLoader()
     try:
         suite = loader.discover(start, pattern)
     except ImportError as error:
@@ -204,95 +203,6 @@ def _discover(start, pattern, loader=None):
             f"discovery start {start!r}: expected an importable test directory, got {error}"
         ) from error
     return list(_flatten(suite))
-
-
-class AffectedLoader(unittest.TestLoader):
-    def __init__(self):
-        super().__init__()
-        self.used_hook = False
-        self.sourced_cases = set()
-
-    def loadTestsFromModule(self, module, *args, **kwargs):
-        self.used_hook |= getattr(module, "load_tests", None) is not None
-        suite = super().loadTestsFromModule(module, *args, **kwargs)
-        if not self.used_hook and getattr(module, "__file__", None) is not None:
-            self.sourced_cases.update(id(test) for test in _flatten(suite))
-        return suite
-
-
-def _suite_reason(full, loader, cases):
-    if loader.used_hook:
-        return "full run: unittest discovery used load_tests"
-    if full not in (None, RUNTIME_SUITE_REASON):
-        return full
-    if not cases.issubset(loader.sourced_cases):
-        return "full run: discovery returned a test without a source file"
-    return full
-
-
-def _affected_discovery(path, journal):
-    plan = json.loads(path.read_text(encoding="utf-8"))
-    options = _options(plan["argv"])
-    loader = AffectedLoader()
-    tests = _discover(options.start, options.pattern, loader)
-    return _affected_schedule(tests, _test_ids(tests), loader, plan["full"], journal)
-
-
-def _affected_schedule(tests, ids, loader, full, journal):
-    cases = set()
-    failed = []
-    for position, test in enumerate(tests):
-        if isinstance(test, unittest.loader._FailedTest):
-            failed.append(position)
-        else:
-            cases.add(id(test))
-    full = _suite_reason(full, loader, cases)
-    header = {
-        "ids": ids,
-        "discovery_failed": failed,
-        "full": full,
-        "discovery_errors": loader.errors,
-    }
-    print(json.dumps(header), file=journal, flush=True)
-    positions = range(len(tests)) if full is not None else failed
-    return tests, ids, positions
-
-
-def _affected_event(journal, event, value):
-    _journal_event(journal, event, value)
-    if event == "started":
-        return
-    events = [value] if event == "fixture" else value[3]
-    _print_details(events)
-    for name, outcome, detail in events:
-        if outcome == "skipped":
-            print(f"skipped {name}: {detail}", flush=True)
-    sys.stdout.flush()
-
-
-def _affected_execution(tests, ids, positions, journal):
-    report = _execute(tests, ids, positions, functools.partial(_affected_event, journal))
-    _validate_records(ids, positions, report["records"], report["fixtures"], started=report["started"])
-    _journal_event(journal, "finished", None)
-    return int(bool(failed_subjects(report["records"], report["fixtures"])))
-
-
-def _run_affected(path):
-    with path.with_suffix(".result.jsonl").open("w", encoding="utf-8") as journal:
-        try:
-            tests, ids, positions = _affected_discovery(path, journal)
-            return _affected_execution(tests, ids, positions, journal)
-        except ShardError as error:
-            return _affected_error(journal, error)
-
-
-def _affected_error(journal, error):
-    if journal.tell() == 0:
-        header = {"ids": [], "discovery_failed": [], "full": None, "discovery_errors": []}
-        print(json.dumps(header), file=journal, flush=True)
-    _journal_event(journal, "error", str(error))
-    print(f"unittest shards: {error}", file=sys.stderr)
-    return 1
 
 
 def _module_blocks(modules):
@@ -565,7 +475,7 @@ def _read_worker_frames(journal, events, interrupted):
     for line in journal:
         if interrupted and not line.endswith("\n"):
             break
-        event, value = _decode_journal_frame(line, json.loads)
+        event, value = _decode_journal_frame(line)
         _append_worker_frame(events, event, value)
 
 
@@ -698,15 +608,10 @@ def _summary(reports, elapsed):
     return int(failed)
 
 
-def failed_subjects(records, fixtures, labels=None):
-    labels = {} if labels is None else labels
-    tests = {labels.get(position, name) for position, name in _failed_occurrences(records)}
+def failed_subjects(records, fixtures):
+    tests = {row[1] for row in records if row[2] in FAILED_OUTCOMES}
     fixtures = {name for name, outcome, _ in fixtures if outcome in FAILED_OUTCOMES}
     return sorted(tests | fixtures)
-
-
-def _failed_occurrences(records):
-    return [(record[0], record[1]) for record in records if record[2] in FAILED_OUTCOMES]
 
 
 def _write_result_report(path, ids, reports, status):
@@ -839,13 +744,7 @@ def main(argv=None):
     return _write_result_report(options.result_report, ids, reports, status)
 
 
-def _entry(argv):
-    if len(argv) == 2 and argv[0] == "--affected":
-        return _run_affected(Path(argv[1]))
-    return main(argv)
-
-
 if __name__ == "__main__":
     with os.fdopen(os.dup(2), "w", encoding="utf-8") as diagnostics:
         faulthandler.enable(file=diagnostics)
-        sys.exit(_entry(sys.argv[1:]))
+        sys.exit(main(sys.argv[1:]))

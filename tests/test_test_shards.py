@@ -289,23 +289,24 @@ class ShardsTests(unittest.TestCase):
                 with self.assertRaisesRegex(shards.ShardError, f"{defect}.*{re.escape(ids[0])}"):
                     shards._validate_records(ids, range(1), report["records"], [], started=starts)
 
-    def test_affected_runner_records_discovery_failure_with_real_id(self):
-        loader = shards.AffectedLoader()
+    def test_ordinary_runner_records_discovery_failure_without_omitting_other_cases(self):
         failed = unittest.loader._FailedTest("missing", ImportError("missing fixture"))
         regular = unittest.FunctionTestCase(lambda: None)
-        loader.sourced_cases.add(id(regular))
-        ids = [regular.id(), failed.id()]
-        journal = io.StringIO()
-        loader.errors.append("missing fixture")
+        tests = [regular, failed]
+        ids = [case.id() for case in tests]
         with contextlib.redirect_stdout(io.StringIO()):
-            tests, recorded_ids, positions = shards._affected_schedule(
-                [regular, failed], ids, loader, None, journal,
-            )
-            self.assertEqual(shards._affected_execution(tests, recorded_ids, positions, journal), 1)
-        header, *events = [json.loads(line) for line in journal.getvalue().splitlines()]
-        self.assertEqual(header["ids"], ids)
-        self.assertEqual(header["discovery_failed"], [1])
-        self.assertEqual(events[1][1][:3], [1, ids[1], "error"])
+            report = shards._execute(tests, ids)
+        self.assertEqual([row[:3] for row in report["records"]],
+                         [[0, ids[0], "passed"], [1, ids[1], "error"]])
+
+    def test_runner_rejects_the_removed_affected_protocol(self):
+        plan = self.temporary / "discovery.json"
+        plan.write_text(json.dumps({"argv": ["-s", "tests", "-j", "2"]}), encoding="utf-8")
+        argv = [sys.executable, "-B", str(self.script), "--affected", str(plan)]
+        result = subprocess.run(argv, cwd=self.root, text=True, capture_output=True, timeout=15)
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn("usage:", result.stderr)
+        self.assertFalse(plan.with_suffix(".result.jsonl").exists())
 
     def test_shards_assign_shares_keeps_modules_and_classes_together(self):
         self.enterContext(mock.patch.dict(sys.modules))

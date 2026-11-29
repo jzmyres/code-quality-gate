@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import importlib
 import sys
+import tempfile
 import unittest
+from pathlib import Path
 from unittest import mock
 
 from support import GATE
@@ -12,44 +14,50 @@ sys.path.insert(0, str(GATE))
 gate_result = importlib.import_module("quality_gate.gate_result")
 runner = importlib.import_module("quality_gate.runner")
 files = importlib.import_module("quality_gate.files")
+policy = importlib.import_module("quality_gate.policy")
 ratchet = importlib.import_module("quality_gate.ratchet")
 
 
-class GitProblemTests(unittest.TestCase):
-    def test_no_run_is_unknown(self) -> None:
-        self.assertEqual(
-            gate_result._git_problem(None, "git failed"),
-            "unknown: cannot run git",
-        )
+class GateVersionTests(unittest.TestCase):
+    def test_version_propagates_unexpected_git_failure(self) -> None:
+        child = runner.RunResult(("git",), "completed", 128, stderr=b"fatal: broken gate HEAD")
+        with mock.patch.object(files, "run", return_value=child):
+            with self.assertRaisesRegex(files.GitInspectionError, "fatal: broken gate HEAD"):
+                gate_result.gate_version()
 
-    def test_unfinished_execution_names_it(self) -> None:
-        result = runner.RunResult(("git",), "budget", None)
-        self.assertEqual(
-            gate_result._git_problem(result, "git failed"),
-            "unknown: git budget",
-        )
 
-    def test_failed_run_reports_stderr(self) -> None:
-        result = runner.RunResult(
-            ("git",), "completed", 1, stderr=b"fatal: bad\n"
+class CheckedGitTests(unittest.TestCase):
+    def test_keeps_git_stderr_on_signal_budget_and_cleanup_failure(self) -> None:
+        argv = ("git",)
+        diagnostic = "fatal: Git diagnostic before termination"
+        cases = (
+            ("signal", -15, None, "git signal"),
+            ("budget", -9, None, "git budget"),
+            ("error", 0, runner.CLEANUP_ERROR, runner.CLEANUP_ERROR),
         )
-        self.assertEqual(
-            gate_result._git_problem(result, "git failed"),
-            "unknown: fatal: bad",
-        )
+        for execution, code, error, detail in cases:
+            with self.subTest(execution=execution):
+                child = runner.RunResult(argv, execution, code, stderr=diagnostic.encode(), error=error)
+                with self.assertRaises(files.GitInspectionError) as caught:
+                    files.run_git(GATE, ["status"], "status sample", execute=mock.Mock(return_value=child))
+                self.assertIn(detail, str(caught.exception))
+                self.assertIn(diagnostic, str(caught.exception))
 
-    def test_failed_run_without_stderr_uses_the_context(self) -> None:
-        result = runner.RunResult(("git",), "completed", 1)
-        self.assertEqual(
-            gate_result._git_problem(result, "git failed"),
-            "unknown: git failed",
+    def test_reports_launch_failure_budget_and_exit_without_stderr(self) -> None:
+        argv = ("git",)
+        cases = (
+            (runner.RunResult(argv, "error", None, error="fixture launch failed"), "fixture launch failed"),
+            (runner.RunResult(argv, "budget", None), "git budget"),
+            (runner.RunResult(argv, "completed", 128), "git exited 128"),
         )
-
-    def test_successful_run_has_no_problem(self) -> None:
-        result = runner.RunResult(("git",), "completed", 0)
-        self.assertIsNone(
-            gate_result._git_problem(result, "git failed")
-        )
+        args = ["ls-files", "-v", "-z"]
+        for child, diagnostic in cases:
+            with self.subTest(diagnostic=diagnostic):
+                launch = mock.Mock(return_value=child)
+                with self.assertRaises(files.GitInspectionError) as caught:
+                    files.run_git(GATE, args, "index inspection", execute=launch)
+                self.assertEqual(str(caught.exception), f"index inspection failed: {diagnostic}")
+                self.assertEqual(caught.exception.argv, files.git_argv(GATE, *args))
 
 
 class StrictEndpointTests(unittest.TestCase):
@@ -58,16 +66,14 @@ class StrictEndpointTests(unittest.TestCase):
         status = runner.RunResult(("git",), "completed", 0)
         cases = (
             (b"H ordinary\0", False), (b"h assumed\0", None), (b"S sparse\0", None),
-            (b"s sparse-assumed\0", None), (None, None),
+            (b"s sparse-assumed\0", None),
         )
         for entries, expected in cases:
             with self.subTest(entries=entries):
-                index = (
-                    None if entries is None else runner.RunResult(("git",), "completed", 0, stdout=entries)
-                )
+                index = runner.RunResult(("git",), "completed", 0, stdout=entries)
                 with (
                     mock.patch.object(gate_result, "_verified_commit", return_value=(head, "")) as commit,
-                    mock.patch.object(gate_result, "_git", side_effect=(status, index)) as probe,
+                    mock.patch.object(gate_result, "run_git", side_effect=(status, index)) as probe,
                 ):
                     result = gate_result.consumer_identity(GATE, strict=True)
                 self.assertEqual(result, {"revision": head, "dirty": expected})
@@ -75,19 +81,44 @@ class StrictEndpointTests(unittest.TestCase):
                 self.assertEqual(probe.call_args_list, [
                     mock.call(GATE, [
                         "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none",
-                    ]),
-                    mock.call(GATE, ["ls-files", "-v", "-z"]),
+                    ], "git status"),
+                    mock.call(GATE, ["ls-files", "-v", "-z"], "git ls-files"),
                 ])
 
     def test_visible_changes_take_precedence_over_index_uncertainty(self) -> None:
         status = runner.RunResult(("git",), "completed", 0, stdout=b" M visible\n")
         with (
             mock.patch.object(gate_result, "_verified_commit", return_value=(None, "unknown commit")),
-            mock.patch.object(gate_result, "_git", return_value=status) as probe,
+            mock.patch.object(gate_result, "run_git", return_value=status) as probe,
         ):
             result = gate_result.consumer_identity(GATE, strict=True)
         self.assertEqual(result, {"revision": None, "dirty": True})
         probe.assert_called_once()
+
+
+class LedgerDestinationTests(unittest.TestCase):
+    def test_prepare_ledger_validates_without_publishing(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            path = root / "evidence.jsonl"
+            gate_result.prepare_ledger(path, path.name)
+            self.assertEqual(list(root.iterdir()), [])
+
+            dangling = root / "dangling.jsonl"
+            dangling.symlink_to(root / "absent.jsonl")
+            path.write_bytes(b"partial")
+            for invalid, problem in (
+                (root / "missing" / path.name, "No such file or directory"),
+                (dangling, "No such file or directory"),
+                (path, "incomplete record"),
+            ):
+                with self.subTest(invalid=invalid), self.assertRaisesRegex(policy.UsageError, problem):
+                    gate_result.prepare_ledger(invalid, invalid.name)
+
+            self.assertEqual(path.read_bytes(), b"partial")
+            path.write_bytes(b"{}\n")
+            gate_result.prepare_ledger(path, path.name)
+            self.assertEqual(path.read_bytes(), b"{}\n")
 
 
 class LedgerProjectionTests(unittest.TestCase):
@@ -96,11 +127,13 @@ class LedgerProjectionTests(unittest.TestCase):
         active = {"id": "inventory", "execution": "interrupted", "termination": "RuntimeError"}
         record = gate_result.ledger_record(
             run_id="fixture", start=endpoint, end=endpoint, version="gate", digest="digest",
-            selected=None, base=None, diff=files.DiffBaseOverride(), results=[], interrupted=active,
+            selected=None, scope=files.CheckScope("targeted", "main"), results=[], interrupted=active,
             document={}, status=None, termination="RuntimeError",
         )
         self.assertEqual(record["checks"], [active])
-        self.assertEqual(record["scope"], "full")
+        self.assertEqual(record["scope"], "targeted")
+        self.assertEqual(record["base"], "main")
+        self.assertIsNone(record["diff_base"])
         self.assertIsNone(record["attribution_revision"])
         self.assertIsNone(record["exit_status"])
         self.assertFalse(record["complete"])

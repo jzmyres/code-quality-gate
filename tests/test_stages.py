@@ -73,7 +73,7 @@ class StageCase(FixtureCase):
         self.trusted = self.trusted_directory("HEAD")
 
     def check_trusted(self, code, *options):
-        result = self.run_qg("check", "--json", "--policy-from", str(self.trusted), *options)
+        result = self.run_qg("check", "--json", "--full", "--policy-from", str(self.trusted), *options)
         self.assertEqual(result.returncode, code, output(result))
         return self.parse_json(result)
 
@@ -85,15 +85,31 @@ class StageCase(FixtureCase):
         self.commit_all(message)
 
     def test_debt_and_default_worklist_rank_the_original_stage_only(self):
-        unscoped = self.check_trusted(0)
-        self.assertEqual(unscoped["decision"], "accepted_with_exceptions")
-        self.assertEqual(unscoped["active_stage"], "documentation")
+        full = self.check_trusted(0)
+        self.assertEqual(full["decision"], "accepted_with_exceptions")
+        self.assertEqual(full["active_stage"], "documentation")
         debt = self.parse_json(self.run_qg("debt", "--json", "--revision", "HEAD"))
         self.assertEqual((debt["active_stage"], debt["debt"]), ("documentation", 2))
         ranked = self.parse_json(self.run_qg("worklist", "--json"))
         self.assertEqual({row["check"] for row in ranked["rows"]}, {"comments"})
         ranked = self.parse_json(self.run_qg("worklist", "--json", "environment"))
         self.assertEqual({row["check"] for row in ranked["rows"]}, {"environment"})
+
+    def test_stage_target_requires_explicit_full_trusted_check(self):
+        self.replace_source(SOURCE.replace("# A stale observation.\n", ""), target="documentation")
+        result, targeted = self.run_json("--policy-from", str(self.trusted))
+        self.assertEqual(result.returncode, 2, output(result))
+        self.assertEqual(targeted["scope"], "targeted")
+        self.assertEqual(targeted["base"], "main")
+        self.assertEqual(targeted["decision"], "error")
+        message = "a targeted burn-down needs a full trusted check of a clean commit"
+        self.assertEqual(targeted["error"], message)
+        self.assertIn(message, result.stderr)
+
+        full = self.check_trusted(0)
+        self.assertEqual(full["scope"], "full")
+        self.assertEqual(full["decision"], "accepted_with_exceptions")
+        self.assertEqual(full["target_stage"], "documentation")
 
     def test_candidate_deleting_earlier_debt_cannot_choose_a_later_target(self):
         self.add_file(COMMENTS, self.comments_header)

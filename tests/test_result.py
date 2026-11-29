@@ -541,12 +541,9 @@ allowed_dependencies = []
         revision = self.git("rev-parse", "HEAD").stdout.strip()
         status = subprocess.run(
             ["git", "--no-optional-locks", "status", "--porcelain"],
-            cwd=self.repo, env=self.env(), capture_output=True, text=True, check=False,
+            cwd=self.repo, env=self.env(), capture_output=True, text=True, check=True,
         )
-        dirty = bool(status.stdout.strip()) if status.returncode == 0 else None
-        probe = gate_result._git
-        if isinstance(probe, mock.Mock) and probe(self.repo, ["status", "--porcelain"]) is None:
-            dirty = None
+        dirty = bool(status.stdout.strip())
         self.assertEqual({"revision": document["revision"], "dirty": document["dirty"]},
                          {"revision": revision, "dirty": dirty})
         if record["end"]["revision"] is not None:
@@ -568,7 +565,7 @@ allowed_dependencies = []
         self.assert_result_identity(document, record)
         return record
 
-    def test_discovery_preserves_runtime_and_undispatched_skip_takes_zero_seconds(self):
+    def test_empty_targeted_diff_keeps_runtime_and_records_real_execution(self):
         argv = ["{python}", str(GATE / "quality_gate" / "test_shards.py"), "-s", "tests", "-j", "1"]
         self.write_config(_policy_with(("smoke", "suite", "lint"), [rf"""
 [checks.suite]
@@ -586,43 +583,28 @@ run = ["python3", "-c", "raise SystemExit(8)", "{{files}}"]
 """]))
         self.add_file("tests/test_discovery.py", PYTHON_TEST_HEADER + """
 class Discovery(unittest.TestCase):
-    def test_omitted(self):
-        self.fail("outside affected scope")
+    def test_runtime(self):
+        self.fail("runtime assertion")
 """)
         self.commit_all()
-        execute = checks._run_selected_check
-        returned = {}
-
-        def observe(root, config, check, *args, **kwargs):
-            clock = mock.Mock(side_effect=(1.0, 2.0))
-            timer = mock.patch.object(checks, "time", SimpleNamespace(monotonic=clock))
-            with timer if check.id == "lint" else contextlib.nullcontext():
-                result = execute(root, config, check, *args, **kwargs)
-            returned[check.id] = result.duration_seconds
-            return result
-
         with (
             mock.patch.object(cli, "_refuse_in_agent_sandbox"),
             mock.patch.object(
                 adapters.python_tests, "coverage_prefix", return_value=[sys.executable, "-I", "-B"],
             ),
-            mock.patch.object(checks, "_run_selected_check", side_effect=observe),
         ):
             result, document = self.run_json("--base", "HEAD")
-        record = self.assert_json_ledger(result, document)
+        self.assertEqual(document["changed_paths"], [])
+        self.assertEqual(document["scope"], "targeted")
+        record = self.assert_json_ledger(result, document, status=1)
         for identifier in ("suite", "lint"):
-            with self.subTest(identifier=identifier):
-                row = self.check_by_id(record, identifier)
-                self.assertEqual((row["execution"], row["outcome"]), ("not_run", "not_run"))
-                self.assertEqual(row["duration_seconds"], round(returned[identifier], 6))
+            row = self.check_by_id(record, identifier)
+            self.assertEqual((row["execution"], row["outcome"]), ("completed", "fail"))
+            self.assertGreater(row["duration_seconds"], 0)
         suite = self.check_by_id(document, "suite")
-        self.assertEqual(suite["executed"], [])
-        self.assertEqual(suite["test_results"], [])
+        self.assertEqual(suite["test_results"][0]["id"], "test_discovery.Discovery.test_runtime")
         self.assertEqual(self.check_by_id(record, "suite")["test_results"], suite["test_results"])
         self.assertNotIn("test_results", self.check_by_id(record, "lint"))
-        self.assertEqual(list(suite["selection"]["left_out"]), ["test_discovery.Discovery.test_omitted"])
-        self.assertGreater(returned["suite"], 0)
-        self.assertEqual(returned["lint"], 0.0)
 
     def test_git_visible_dirty_inputs_are_ineligible(self):
         self.commit_all()
@@ -672,29 +654,88 @@ reason = "Submodule configuration"
                 self.git("update-index", f"--no-{flag}", "a.py")
                 self.git("restore", "a.py")
 
-    def test_failed_identity_probes_make_clean_inputs_unknown(self):
+    def test_identity_git_failures_reach_result_and_ledger(self):
         self.commit_all()
-        execute = gate_result._git
-        for command in ("status", "ls-files"):
-            with self.subTest(probe=command):
-                def fail_probe(root, args, command=command):
-                    return None if args[0] == command else execute(root, args)
+        launch = files.run
+        cases = (
+            ("result", "rev-parse", "HEAD", None),
+            ("result", "status", "--porcelain", None),
+            ("ledger verdict", "rev-parse", "HEAD", 1),
+            ("ledger verdict", "status", "--porcelain", 1),
+            ("ledger start", "rev-parse", "HEAD^{commit}", 1),
+            ("ledger start", "status", "--untracked-files=all", 1),
+            ("ledger start", "ls-files", "-v", 1),
+            ("ledger end", "rev-parse", "HEAD^{commit}", 2),
+            ("ledger end", "status", "--untracked-files=all", 2),
+            ("ledger end", "ls-files", "-v", 2),
+        )
+        for phase, command, argument, failure_at in cases:
+            with self.subTest(phase=phase, command=command):
+                self.ledger_path.unlink(missing_ok=True)
+                diagnostic = f"fatal: injected {phase} reading {command}"
+                calls = 0
 
-                with mock.patch.object(gate_result, "_git", side_effect=fail_probe):
-                    self.assert_identity_run(dirty=None)
+                def fail_identity(argv, command=command, argument=argument, failure_at=failure_at,
+                                  diagnostic=diagnostic, **kwargs):
+                    nonlocal calls
+                    root, *arguments = argv[argv.index("-C") + 1:]
+                    strict_status = argument == "--porcelain" and "--untracked-files=all" in arguments
+                    matching = root == str(self.repo) and command in arguments and argument in arguments
+                    if matching and not strict_status:
+                        calls += 1
+                        if failure_at is None or calls == failure_at:
+                            return runner.RunResult(tuple(argv), "completed", 128, stderr=diagnostic.encode())
+                    return launch(argv, **kwargs)
 
-    def test_noncommit_head_is_unknown_to_the_ledger_and_cli_json(self):
+                options = ("--ledger", str(self.ledger_path)) if failure_at is not None else ()
+                with (
+                    mock.patch.object(files, "run", side_effect=fail_identity),
+                    mock.patch.object(self, "gate_arguments", super().gate_arguments),
+                ):
+                    result, report = self.run_json("--full", *options)
+                self.assertEqual(result.returncode, 1, output(result))
+                self.assertEqual((report["scope"], report["decision"]), ("full", "error"))
+                self.assertIn(diagnostic, report["error"])
+                self.assertIn(diagnostic, result.stderr)
+                self.assertEqual(calls, failure_at or 1)
+                if failure_at is not None:
+                    record = json.loads(self.ledger_path.read_text(encoding="utf-8"))
+                    self.assertEqual((record["scope"], record["decision"], record["exit_status"]),
+                                     ("full", "error", result.returncode))
+                    self.assertFalse(record["complete"])
+                    self.assertEqual(record["termination"], "GitInspectionError")
+                    self.assertEqual(record["end"], {"revision": None, "dirty": None})
+                    self.assertIsNone(record["attribution_revision"])
+
+    def test_status_failure_on_noncommit_head_is_a_gate_error(self):
         self.commit_all()
         blob = self.git("rev-parse", "HEAD:a.py").stdout.strip()
         self.add_file(".git/HEAD", f"{blob}\n")
         self.assertEqual(self.git("rev-parse", "HEAD").stdout.strip(), blob)
-        result, document = self.run_json()
+        failed, targeted = self.run_json()
+        self.assertNotEqual(failed.returncode, 0, output(failed))
+        self.assertEqual(targeted["scope"], "targeted")
+        self.assertIn("merge-base failed", targeted["error"])
+        result, document = self.run_json("--full")
         record = self.read_ledger(result.stdout, result.stderr)
-        self.assert_ids(record, self.expected_ids())
+        self.assertEqual(result.returncode, 1, output(result))
+        self.assertEqual(document["decision"], "error")
+        self.assertIn("git status failed", document["error"])
+        argv = files.git_argv(
+            self.repo, "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none",
+        )
+        status = subprocess.run(
+            argv,
+            env=self.env(), capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(status.returncode, 128, output(status))
+        self.assertTrue(status.stderr.strip())
+        self.assertIn(status.stderr.strip(), document["error"])
+        self.assertEqual(record["checks"], [])
+        self.assertEqual(record["decision"], "error")
         self.assertIsNone(record["start"]["revision"])
         self.assertIsNone(record["end"]["revision"])
         self.assertIsNone(record["attribution_revision"])
-        self.assert_result_identity(document, record)
 
     def test_clean_full_text_and_json_rerun_with_enabled_builtin_and_exemption(self):
         self.write_config(BASE_CONFIG + self.module_policy + """
@@ -704,9 +745,9 @@ tier = 1
 reason = "fixture exemption"
 """)
         self.commit_all()
-        text_result = self.run_qg_process("check")
+        text_result = self.run_qg_process("check", "--full")
         first = self.read_ledger(text_result.stdout, text_result.stderr)
-        result, document = self.run_json()
+        result, document = self.run_json("--full")
         second = self.read_ledger(result.stdout, result.stderr)
         for invocation, record in ((text_result, first), (result, second)):
             self.assertEqual(invocation.returncode, 0, output(invocation))
@@ -750,14 +791,14 @@ reason = "fixture exemption"
         self.assertEqual(record["selected"], ["smoke", "first", "last"])
         self.assertEqual(record["policy_sha256"], hashlib.sha256(original.encode()).hexdigest())
 
-    def test_trusted_affected_uses_merge_base_and_records_final_trust_decision(self):
+    def test_trusted_targeted_uses_merge_base_and_records_final_trust_decision(self):
         self.write_config(_policy_with(("smoke", "lint"), ["""
 [checks.lint]
 adapter = "command"
 tier = 1
 enforcement = "enforced"
 run = ["python3", "-c", "print('lint')", "{files}"]
-"""]))
+"""]) + '\n[protect]\npaths = ["*.md"]\n')
         self.add_file("tools.lock.toml", "")
         self.commit_all()
         merge_base = self.git("rev-parse", "HEAD").stdout.strip()
@@ -770,21 +811,25 @@ run = ["python3", "-c", "print('lint')", "{files}"]
         result = self.run_qg_process("check", *options)
         first = self.read_ledger(result.stdout, result.stderr)
         self.assertEqual(result.returncode, 0, output(result))
-        self.assertIn("check: lint: not run", result.stdout)
-        self.assertEqual((first["decision"], first["exit_status"]), ("partial", 0))
+        self.assertIn("check: lint: passed", result.stdout)
+        self.assertEqual((first["decision"], first["exit_status"]), ("accepted", 0))
         self.assert_identity(first)
         self.assert_ids(first, self.expected_ids())
-        skip = self.check_by_id(first, "lint")
-        self.assertEqual(
-            (skip["execution"], skip["outcome"], skip["duration_seconds"]), ("not_run", "not_run", 0.0),
+        lint = self.check_by_id(first, "lint")
+        self.assertEqual((lint["execution"], lint["outcome"]), ("completed", "pass"))
+        self.assertIsNone(lint["selection"])
+        self.assertIn(
+            "lint: command runtime dependencies have no measurement contract", first["widening_reasons"],
         )
-        self.assertEqual(skip["selection"], {"selected": [], "left_out": ["a.py"]})
-        result, document = self.run_json(*options)
+        with mock.patch.object(files, "run", wraps=files.run) as probes:
+            result, document = self.run_json(*options)
+        self.assertTrue(any(call.args[0][-4:] == ["ls-files", "-z", "-c", "-o"]
+                            for call in probes.call_args_list))
         clean = self.read_ledger(result.stdout, result.stderr)
         self.assert_ids(clean, self.expected_ids())
         self.assert_identity(clean)
         self.assert_json_evidence(result, document, clean)
-        self.assertEqual(self.check_by_id(clean, "lint")["execution"], "not_run")
+        self.assertEqual(self.check_by_id(clean, "lint")["execution"], "completed")
         policy_text = self.read_file("quality-gate.toml")
         self.write_config(policy_text + "\n# unauthorized change\n")
         result, document = self.run_json(*options)
@@ -803,7 +848,7 @@ run = ["python3", "-c", "print('lint')", "{files}"]
         self.assertEqual(first["changed_paths"], [])
         self.assertEqual(second["changed_paths"], ["quality-gate.toml"])
         for record in (first, clean, second):
-            self.assertEqual(record["scope"], "affected")
+            self.assertEqual(record["scope"], "targeted")
             self.assertEqual(record["base"], "other")
             self.assertEqual(record["resolved_base"], merge_base)
 
@@ -868,7 +913,8 @@ enforcement = "enforced"
 
         def interrupt(root, config, check, *args, **kwargs):
             if check.id == "abort":
-                self.git("commit", "--allow-empty", "-m", "move HEAD during check")
+                files.run_git(root, ["commit", "--allow-empty", "-m", "move HEAD during check"],
+                              "move fixture's HEAD")
                 time.sleep(0.02)
                 raise policy.GateError("injected interruption")
             return execute(root, config, check, *args, **kwargs)
@@ -1007,8 +1053,8 @@ enforcement = "enforced"
         for args in ((), ("--json",)):
             with self.subTest(args=args):
                 log = self.merged_check("--base", "HEAD", *args, status=1)
-                self.assertIn("check: skipped: not run", log)
-                self.assertEqual(log.splitlines()[-1], "check: failed (reject)")
+                self.assertIn("check: skipped: command exited 9", log)
+                self.assertEqual(log.splitlines()[-1], "check: failed (reject, skipped)")
                 record = self.read_ledger(log)
                 self.assert_ids(record, self.expected_ids())
                 self.assertEqual((record["decision"], record["exit_status"]), ("rejected", 1))
@@ -1036,6 +1082,28 @@ enforcement = "enforced"
         self.assertIn(f"check: cannot write the gate ledger to {self.ledger_path}:", message)
         self.assertIn(os.strerror(errno.EISDIR), message)
         self.assertEqual(result.stderr.splitlines()[-1], message)
+
+    def test_failed_git_sample_preserves_an_unwind_and_its_ledger(self):
+        self.commit_all()
+        error = policy.GateError("original check error")
+        diagnostic = "fatal: cannot sample the endpoint"
+        argv = files.git_argv(self.repo, "status", "--porcelain")
+        sample_error = files.GitInspectionError(diagnostic, argv)
+        start = gate_result.consumer_identity(self.repo, strict=True)
+        with (
+            mock.patch.object(checks, "run_check", side_effect=error),
+            mock.patch.object(gate_result, "consumer_identity", side_effect=(start, sample_error)),
+        ):
+            result, document = self.run_json("--full")
+        record = self.read_ledger(result.stdout, result.stderr)
+        self.assertEqual(result.returncode, 1, output(result))
+        self.assertEqual(document["error"], str(error))
+        self.assertIn(diagnostic, result.stderr)
+        self.assertEqual((record["decision"], record["termination"]), ("error", "GateError"))
+        self.assertEqual(record["start"], start)
+        self.assertEqual(record["end"], {"revision": None, "dirty": None})
+        self.assertFalse(record["complete"])
+        self.assertIsNone(record["attribution_revision"])
 
 
     def test_authorized_trusted_run_uses_the_candidate_policy_digest(self):
@@ -1084,18 +1152,17 @@ enforcement = "enforced"
         before = snapshot()
         with (
             mock.patch.object(files, "run", wraps=files.run) as file_probes,
-            mock.patch.object(gate_result, "run", wraps=gate_result.run) as result_probes,
             mock.patch.object(self, "gate_arguments", super().gate_arguments),
         ):
             result, document = self.run_json()
         self.assertEqual((result.returncode, document["decision"]), (0, "accepted"), output(result))
         self.assertIs(document["dirty"], False)
         self.assertEqual(snapshot(), before)
-        calls = [entry.args[0] for probe in (file_probes, result_probes) for entry in probe.call_args_list]
-        self.assertTrue(calls)
+        calls = [entry.args[0] for entry in file_probes.call_args_list]
+        self.assertTrue(any(argv[-4:] == ["rev-parse", "--verify", "--quiet", "HEAD"] for argv in calls))
+        self.assertTrue(any(argv[-2:] == ["status", "--porcelain"] for argv in calls))
         for argv in calls:
             self.assertEqual(argv[:2], ["git", "--no-optional-locks"], argv)
-            self.assertNotIn("--absolute-git-dir", argv)
         for check in document["checks"][:2]:
             argv = check["diagnostics"]["argv"]
             if argv is not None:
@@ -1120,7 +1187,7 @@ enforcement = "enforced"
         self.assertEqual([row["id"] for row in record["checks"]], expected_order)
         self.assertEqual(result.returncode, 1, output(result))
         self.assert_json_evidence(result, document, record)
-        self.assertEqual(record["scope"], "affected")
+        self.assertEqual(record["scope"], "partial")
         self.assertEqual(record["selected"], ["smoke", "later", "last", "comments"])
         self.assertEqual(record["base"], document["base"])
         self.assertEqual(record["changed_paths"], document["changed_paths"])
@@ -1192,11 +1259,14 @@ enforcement = "enforced"
         self.write_config(BASE_CONFIG + self.module_policy)
         self.commit_all()
         head = self.git("rev-parse", "HEAD").stdout.strip()
-        result, document = self.run_json(env={"QG_DIFF_BASE": "HEAD"})
+        result, document = self.run_json("--full", "--diff-base", "HEAD", env={"QG_DIFF_BASE": "invalid"})
         record = self.assert_json_ledger(result, document)
         self.assertIsNone(record["base"])
         self.assertIsNone(record["changed_paths"])
-        self.assertEqual(record["resolved_base"], head)
+        self.assertIsNone(record["resolved_base"])
+        self.assertEqual(record["diff_base"], {"commit": head, "source": "--diff-base"})
+        self.assertEqual(document["scope"], "full")
+        self.assertEqual([row["status"] for row in document["obligations"]], ["satisfied"])
         self.assertEqual(self.check_by_id(record, "module-contracts")["resolved_base"], head)
 
     def test_dispatch_unwind_preserves_the_observed_prefix(self):

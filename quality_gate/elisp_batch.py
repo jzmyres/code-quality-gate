@@ -51,30 +51,22 @@ MODULE_GRAPH_READER = r"""
   (defun qg-graph-feature (operand)
     (and (qg-graph-quoted-symbol-p operand) (bare-symbol (cadr operand))))
 
+  (defun qg-graph-feature-key (feature)
+    (vconcat (string-to-list (string-to-multibyte (symbol-name feature)))))
+
   (defun qg-graph-feature-problem (operand feature)
     (cond ((not (qg-graph-quoted-symbol-p operand)) "computed")
           ((not (eq feature (intern-soft feature))) "uninterned")))
 
-  (defun qg-graph-candidates (name modules append-suffix must-suffix)
-    (delq nil
-          (list (and (or (not must-suffix) (string-suffix-p ".el" name))
-                     (gethash name modules))
-                (and append-suffix (gethash (concat name ".el") modules)))))
+  (defun qg-graph-filename-lookup (line head operand filename name append-suffix must-suffix)
+    (list (cons 'kind "filename-lookup") (cons 'line line)
+          (cons 'form (symbol-name head)) (cons 'operand operand)
+          (cons 'description (format "%s filename '%s'" head filename))
+          (cons 'name name)
+          (cons 'exact (if (or (not must-suffix) (string-suffix-p ".el" name)) t :json-false))
+          (cons 'append (if append-suffix t :json-false))))
 
-  (defun qg-graph-edge (line head target)
-    (list (cons 'kind (if (eq head 'require) "require" "path-load"))
-          (cons 'line line) (cons 'target target)))
-
-  (defun qg-graph-filename-result (line head operand filename candidates)
-    (if (eq (length candidates) 1)
-        (qg-graph-edge line head (car candidates))
-      (qg-graph-outside line head operand
-                        (format "%s filename '%s' %s" head filename
-                                (if candidates "matches multiple measured files"
-                                  "has no measured target"))
-                        t)))
-
-  (defun qg-graph-require (form line operand modules providers)
+  (defun qg-graph-require (form line operand)
     (let* ((feature-operand (cadr form))
            (feature (qg-graph-feature feature-operand))
            (feature-problem (qg-graph-feature-problem feature-operand feature))
@@ -94,17 +86,10 @@ MODULE_GRAPH_READER = r"""
                                           (qg-graph-operand filename)
                                         operand)
                                       problem))
-            (filename (qg-graph-filename-result
-                       line 'require filename filename (qg-graph-candidates filename modules t nil)))
-            (t
-             (let ((matches (gethash feature providers)))
-               (if (eq (length matches) 1)
-                   (qg-graph-edge line 'require (car matches))
-                 (qg-graph-outside
-                  line 'require operand
-                  (format "require feature '%S' %s" feature
-                          (if matches "has multiple measured providers" "has no measured provider"))
-                  t)))))))
+            (filename (qg-graph-filename-lookup line 'require filename filename filename t nil))
+            (t (list (cons 'kind "feature-lookup") (cons 'line line)
+                     (cons 'operand operand) (cons 'feature-key (qg-graph-feature-key feature))
+                     (cons 'description (format "require feature '%S'" feature)))))))
 
   (defun qg-graph-provide (form line operand arity)
     (let* ((feature-operand (cadr form))
@@ -133,7 +118,7 @@ MODULE_GRAPH_READER = r"""
                   (t (push part parts))))
           (when parts (mapconcat #'identity (nreverse parts) "/"))))))
 
-  (defun qg-graph-load (form line head operand path modules)
+  (defun qg-graph-load (form line head operand path)
     (let* ((file-call (eq head 'load-file))
            (filename (cadr form))
            (no-suffix (nth 4 form))
@@ -144,11 +129,10 @@ MODULE_GRAPH_READER = r"""
              (qg-graph-outside line head operand "load with unsupported arguments"))
             ((not name)
              (qg-graph-outside line head operand (format "%s with an unusable filename" head)))
-            (t (qg-graph-filename-result
-                line head operand filename
-                (qg-graph-candidates name modules (not (or file-call no-suffix)) must-suffix))))))
+            (t (qg-graph-filename-lookup
+                line head operand filename name (not (or file-call no-suffix)) must-suffix)))))
 
-  (defun qg-graph-declaration (form head role path modules providers)
+  (defun qg-graph-declaration (form head role path)
     (let* ((line (qg-graph-head-line form))
            (operand (qg-graph-operand (car-safe (cdr form))))
            (arity (proper-list-p form)))
@@ -160,8 +144,8 @@ MODULE_GRAPH_READER = r"""
                                      ('load-file 2) ('provide 3) ('require 4) ('load 6)))))
         (qg-graph-outside line head operand (format "%s with unsupported arguments" head)))
        ((eq head 'provide) (qg-graph-provide form line operand arity))
-       ((eq head 'require) (qg-graph-require form line operand modules providers))
-       (t (qg-graph-load form line head operand path modules)))))
+       ((eq head 'require) (qg-graph-require form line operand))
+       (t (qg-graph-load form line head operand path)))))
 
   (defun qg-graph-walk-template (form depth visit)
     (cond
@@ -182,7 +166,7 @@ MODULE_GRAPH_READER = r"""
       (setq form (cdr-safe form)))
     form)
 
-  (defun qg-graph-walk (forms path modules providers)
+  (defun qg-graph-walk (forms path)
     (let (rows)
       (cl-labels
           ((body (forms role)
@@ -190,7 +174,7 @@ MODULE_GRAPH_READER = r"""
            (visit (form role)
              (pcase (car-safe form)
                ((and (or 'require 'provide 'load 'load-file) head)
-                (push (qg-graph-declaration form (bare-symbol head) role path modules providers) rows)
+                (push (qg-graph-declaration form (bare-symbol head) role path) rows)
                 (body (cdr form) nil))
                ((or 'let 'let*)
                 (let ((bindings (car-safe (cdr form))))
@@ -216,16 +200,6 @@ MODULE_GRAPH_READER = r"""
                     (qg-graph-walk-template (car-safe (cdr form)) 1 #'visit))))))
         (body forms 'top))
       (nreverse rows)))
-
-  (defun qg-graph-index-providers (forms path modules providers)
-    (dolist (form forms)
-      (let ((candidates (if (eq (car-safe form) 'progn) (cdr form) (list form))))
-        (while (consp candidates)
-          (let ((candidate (pop candidates)))
-            (when (eq (car-safe candidate) 'provide)
-              (pcase (qg-graph-declaration candidate 'provide 'provider path modules providers)
-                (`(provide ,_ ,feature ,_)
-                 (cl-pushnew path (gethash feature providers) :test #'equal)))))))))
 
   (defun qg-graph-file (path)
     (let ((read-circle nil)
@@ -288,8 +262,11 @@ MODULE_GRAPH_READER = r"""
        (list (cons 'kind "reader-error") (cons 'line line) (cons 'stage stage)
              (cons 'message (format "%s is outside the extractor" description))))
       (`(provide ,line ,feature t)
-       (list (cons 'kind "provider") (cons 'line line) (cons 'feature (symbol-name feature))))
-      (`(provide . ,_) nil)
+       (list (cons 'kind "provider") (cons 'line line) (cons 'feature (symbol-name feature))
+             (cons 'feature-key (qg-graph-feature-key feature))))
+      (`(provide ,line ,feature nil)
+       (list (cons 'kind "binding") (cons 'line line)
+             (cons 'feature-key (qg-graph-feature-key feature))))
       (_ row)))
 
   (let* ((manifest (pop command-line-args-left))
@@ -298,23 +275,15 @@ MODULE_GRAPH_READER = r"""
                    (insert-file-contents manifest)
                    (json-parse-buffer :object-type 'alist :array-type 'list)))
          (paths (alist-get 'sources inputs))
-         (modules (make-hash-table :test 'equal))
-         (providers (make-hash-table :test 'eq))
          (results (make-hash-table :test 'equal)))
-    (dolist (path (alist-get 'modules inputs))
-      (puthash path path modules))
     (dolist (path paths)
-      (let ((input (qg-graph-file path)))
-        (puthash path input results)
-        (when (stringp (car input))
-          (qg-graph-at-source
-           (car input) (lambda () (qg-graph-index-providers (cadr input) path modules providers))))))
+      (puthash path (qg-graph-file path) results))
     (dolist (path paths)
       (let* ((input (gethash path results))
              (rows (if (stringp (car input))
                        (qg-graph-at-source
                         (car input)
-                        (lambda () (qg-graph-walk (cadr input) path modules providers)))
+                        (lambda () (qg-graph-walk (cadr input) path)))
                      input)))
         (puthash path (vconcat (delq nil (mapcar #'qg-graph-protocol rows))) results)))
     (let ((coding-system-for-write 'utf-8-unix))
