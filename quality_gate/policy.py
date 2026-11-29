@@ -112,6 +112,12 @@ class CapabilityDef:
 
 
 @dataclass(frozen=True)
+class PublicationTree:
+    pattern: str
+    reason: str
+
+
+@dataclass(frozen=True)
 class Config:
     path: Path
     root: Path
@@ -134,6 +140,8 @@ class Config:
     python_import_roots: tuple[str, ...] = DEFAULT_PYTHON_IMPORT_ROOTS
     trusted_policy: bool = False
     policy_from_trusted_directory: bool = False
+    publication_trees: tuple[PublicationTree, ...] = ()
+    forbidden_paths: tuple[str, ...] = ()
 
 
 def _config_error(path: Path | str, key: str, expected: str, actual: str) -> ConfigError:
@@ -991,12 +999,32 @@ def _declared_schema(data: dict[str, Any], path: Path) -> int:
     return SUPPORTED_SCHEMA
 
 
-def _parse_hygiene(data: dict[str, Any], path: Path) -> int:
-    hygiene = _optional_table(data, "hygiene", path, "hygiene")
-    if hygiene is None:
-        return DEFAULT_MAX_BYTES
-    _check_keys(hygiene, ("max_bytes",), path, "hygiene")
-    return _integer(
+def _parse_publication_trees(
+    hygiene: dict[str, Any], path: Path
+) -> tuple[PublicationTree, ...]:
+    key = "hygiene.publication_trees"
+    raw_trees = hygiene.get("publication_trees", [])
+    if not isinstance(raw_trees, list):
+        raise _config_error(path, key, "an array of tables", _describe(raw_trees))
+    trees = []
+    patterns: set[str] = set()
+    for index, raw in enumerate(raw_trees):
+        item = f"{key}[{index}]"
+        _read_scalar(path, item, raw, _TABLE)
+        _check_keys(raw, ("pattern", "reason"), path, item)
+        pattern = _string(raw, "pattern", path, f"{item}.pattern")
+        _validate_module_path(path, f"{item}.pattern", pattern)
+        _unique(patterns, pattern, path, item, "a unique pattern", f"duplicate {pattern!r}", _config_error)
+        trees.append(PublicationTree(pattern, _string(raw, "reason", path, f"{item}.reason")))
+    return tuple(trees)
+
+
+def _parse_hygiene(
+    data: dict[str, Any], path: Path
+) -> tuple[int, tuple[PublicationTree, ...], tuple[str, ...]]:
+    hygiene = _optional_table(data, "hygiene", path, "hygiene") or {}
+    _check_keys(hygiene, ("max_bytes", "publication_trees", "forbidden_paths"), path, "hygiene")
+    max_bytes = _integer(
         hygiene,
         "max_bytes",
         path,
@@ -1004,6 +1032,11 @@ def _parse_hygiene(data: dict[str, Any], path: Path) -> int:
         default=DEFAULT_MAX_BYTES,
         minimum=0,
     )
+    key = "hygiene.forbidden_paths"
+    forbidden = _optional_string_list(hygiene, "forbidden_paths", path, key)
+    for index, pattern in enumerate(forbidden):
+        _validate_module_path(path, f"{key}[{index}]", pattern)
+    return max_bytes, _parse_publication_trees(hygiene, path), forbidden
 
 
 def _parse_protect(data: dict[str, Any], path: Path) -> tuple[str, ...]:
@@ -1066,7 +1099,7 @@ def _config_from_data(
 
     classes = _parse_classes(data, path)
     rules = _parse_rules(data, path)
-    max_bytes = _parse_hygiene(data, path)
+    max_bytes, publication_trees, forbidden_paths = _parse_hygiene(data, path)
     checks, shared_base = _parse_checks(
         data, root, path, validate_headers=validate_headers, candidate_root=candidate_root,
         parse_candidate_inputs=parse_candidate_inputs,
@@ -1090,6 +1123,8 @@ def _config_from_data(
         classes=classes,
         rules=rules,
         max_bytes=max_bytes,
+        publication_trees=publication_trees,
+        forbidden_paths=forbidden_paths,
         checks=checks,
         required_tiers=required_tiers,
         not_applicable=not_applicable,

@@ -35,6 +35,11 @@ allowed_dependencies = []
 
 [hygiene]
 max_bytes = 10485760          # optional
+forbidden_paths = ["*.log", "*/artifact/*"]  # optional
+
+[[hygiene.publication_trees]]  # optional
+pattern = "reports/*"
+reason = "Reviewed reports are explicitly published from a local output tree"
 
 [levels]
 required_tiers = [1]          # optional; must contain 1
@@ -249,6 +254,21 @@ Rules:
   paths or `fnmatch` globs. It is the caller's protected-input list for
   `check --policy-from DIR`; without that option it is parsed and ignored. The
   list used by a trust run always comes from `DIR`.
+
+### Hygiene path policy
+
+`[[hygiene.publication_trees]]` declares a repository-relative path pattern and
+a nonblank reason. Names match case-sensitively against the full path with
+`fnmatchcase`, so `*` spans subdirectories. Duplicate patterns are invalid.
+The policy permits tracked ignored files matched by a declaration. It leaves
+Git's ignore and staging behavior, file classification, and size and type
+checks in force. Tracked ignored files outside the declarations fail hygiene.
+
+`[hygiene].forbidden_paths` lists optional path patterns with the same matching
+semantics. Both pattern forms reject empty, `.` or `..` components and NUL
+characters. Forbidden paths fail for tracked and stageable files, including
+inside a publication tree. Both settings follow the selected trusted policy
+when using `--policy-from`.
 
 ### Python import roots
 

@@ -2,15 +2,103 @@
 from __future__ import annotations
 
 import importlib
+import json
 import os
 import stat
 import sys
 import unittest
+from unittest import mock
 
 from support import BASE_CONFIG, GATE, FixtureCase, output
 
 sys.path.insert(0, str(GATE))
 files = importlib.import_module("quality_gate.files")
+runner = importlib.import_module("quality_gate.runner")
+
+PUBLICATION = """
+[[hygiene.publication_trees]]
+pattern = "reports/[ab]/*"
+reason = "Reviewed reports are explicitly published from a local output tree"
+"""
+
+
+class PublicationTests(FixtureCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.add_file(".gitignore", "/reports/\n")
+        self.write_config(BASE_CONFIG + PUBLICATION)
+
+    def publish(self, path: str, content: str = "fixture\n") -> None:
+        self.add_file(path, content)
+        self.git("add", "-f", path)
+
+    def test_reviewed_report_is_admitted_but_stays_git_ignored(self) -> None:
+        path = "reports/a/deep/summary.md"
+        self.publish(path)
+        self.assertEqual(self.git("check-ignore", "--no-index", path).stdout.strip(), path)
+        self.assertEqual(self.git("check-ignore", "reports/a/new.md").stdout.strip(), "reports/a/new.md")
+        result = self.run_qg("hygiene")
+        self.assertEqual(result.returncode, 0, output(result))
+
+    def test_unlisted_tracked_ignored_file_still_fails(self) -> None:
+        self.publish("reports/a/summary.md")
+        self.publish("reports/abc/summary.md")
+        result = self.run_qg("hygiene")
+        self.assertEqual(result.returncode, 1, output(result))
+        self.assertIn("tracked file matches ignore rules: reports/abc/summary.md", result.stderr)
+        self.assertNotIn("reports/a/summary.md", result.stderr)
+
+    def test_artifacts_and_oversize_are_rejected_inside_publication(self) -> None:
+        self.write_config(BASE_CONFIG + '''
+[hygiene]
+forbidden_paths = ["*.pt", "*.ckpt", "*/artifact/*", "*/training.jsonl", "*.log"]
+''' + PUBLICATION)
+        artifacts = (
+            "reports/a/checkpoint.ckpt", "reports/a/weights.pt",
+            "reports/a/artifact/manifest.json", "reports/a/training.jsonl",
+            "reports/a/worker.log",
+        )
+        for path in artifacts:
+            self.publish(path)
+        self.add_file("ordinary/worker.log", "fixture\n")
+        path = "reports/b/oversized.md"
+        with self.add_file(path, "").open("wb") as stream:
+            stream.truncate(10_485_761)
+        self.git("add", "-f", path)
+        result = self.run_qg("hygiene")
+        self.assertEqual(result.returncode, 1, output(result))
+        for path in artifacts:
+            self.assertIn(f"forbidden artifact path: {path}", result.stderr)
+        self.assertIn("forbidden artifact path: ordinary/worker.log", result.stderr)
+        self.assertIn("reports/b/oversized.md: 10485761 bytes exceeds max_bytes 10485760", result.stderr)
+
+    def test_invalid_publication_policy_is_refused(self) -> None:
+        for config, field in (
+            ('[hygiene]\npublication_trees = "reports/*"\n', "hygiene.publication_trees"),
+            (PUBLICATION.split("reason =", 1)[0], ".reason"),
+            (PUBLICATION.replace("reports/[ab]/*", "../reports/*"), ".pattern"),
+            (PUBLICATION + PUBLICATION, "duplicate"),
+            ('[hygiene]\nforbidden_paths = ["/absolute/*"]\n', "hygiene.forbidden_paths[0]"),
+        ):
+            with self.subTest(field=field):
+                self.write_config(BASE_CONFIG + "\n" + config)
+                result = self.run_qg("hygiene")
+                self.assertEqual(result.returncode, 2, output(result))
+                self.assertIn(field, result.stderr)
+
+    def test_candidate_cannot_authorize_its_own_publication(self) -> None:
+        self.write_config(BASE_CONFIG)
+        self.commit_all()
+        trusted = self.trusted_directory(self.git("rev-parse", "HEAD").stdout.strip())
+        self.write_config(BASE_CONFIG + PUBLICATION)
+        self.publish("reports/a/summary.md")
+        arguments = ("check", "--json", "--policy-from", str(trusted))
+        result = self.run_qg(*arguments)
+        self.assertEqual(result.returncode, 1, output(result))
+        self.assertEqual(json.loads(result.stdout)["decision"], "blocked")
+        self.assertIn("quality-gate.toml", result.stderr)
+        allowed = self.run_qg(*arguments, "--allow-protected", "quality-gate.toml")
+        self.assertEqual(allowed.returncode, 0, output(allowed))
 
 
 class HygieneTests(FixtureCase):
@@ -120,6 +208,18 @@ class HygieneTests(FixtureCase):
         result = self.run_qg("hygiene")
         self.assertEqual(result.returncode, 0, output(result))
         self.assertIn("10485760", result.stdout)
+
+    def test_unusable_git_discovery_refuses_the_repository(self) -> None:
+        cases = (
+            (runner.RunResult(("git",), "error", None, error="unavailable"), "cannot run git: unavailable"),
+            (runner.RunResult(("git",), "budget", None), "got git budget"),
+            (runner.RunResult(("git",), "completed", 128), "got git rev-parse failed"),
+        )
+        for outcome, message in cases:
+            with self.subTest(execution=outcome.execution):
+                with mock.patch.object(files, "run", return_value=outcome):
+                    with self.assertRaisesRegex(files.UsageError, message):
+                        files.resolve_repo(str(self.repo))
 
 
 class FileTypeTests(unittest.TestCase):
