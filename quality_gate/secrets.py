@@ -21,7 +21,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
 
-from . import public_vocab
+from . import digest_fields, public_vocab
 from .json_input import load_json
 
 _MAX_FILES_PER_INVOCATION = 24
@@ -45,6 +45,8 @@ _RAW_FINDING_FIELDS = {
     *_MATCH_FIELDS, "File",
     "Attributes", "Tags", "Fingerprint", "SymlinkFile", "Description", "Entropy", *_GIT_FINDING_FIELDS,
 }
+_DIGEST_FIELD_RULES = frozenset({"generic-api-key", "generic-password", "generic-username"})
+_DIGEST_FIELD_REDACTION = re.compile(r"((?:(?!REDACTED)[\t -~])+)REDACTED((?:(?!REDACTED)[\t -~])*)")
 _OpenParent = Callable[[Path, str], int]
 _DigestSpan = tuple[int, int, str]
 _Coordinate = tuple[str, str, int, int, int, int]
@@ -613,7 +615,7 @@ def _direct_generic_match(finding: dict[str, Any], path: str) -> bool:
         and finding["Tags"] == []
         and finding["SymlinkFile"] == ""
         and all(finding[field] == "" for field in _GIT_FINDING_FIELDS)
-        and finding["Fingerprint"] == f"{path}:generic-api-key:{finding['StartLine']}"
+        and finding["Fingerprint"] == f"{path}:{finding['RuleID']}:{finding['StartLine']}"
     )
 
 
@@ -775,6 +777,137 @@ def _replayed_candidates(
         | _unique_direct_rows(findings, archives, run_report, archive_depth=1)
         | _unique_direct_rows(findings, python, run_report, archive_depth=0)
     )
+
+
+def _digest_field_row(row: dict[str, Any], path: str) -> bool:
+    return (
+        row["RuleID"] in _DIGEST_FIELD_RULES and "\ufffd" not in path
+        and _raw_file_match(row, path) and _direct_generic_match(row, path)
+    )
+
+
+def _digest_field_template(row: dict[str, Any]) -> tuple[bytes, bytes] | None:
+    template = row.get("Match")
+    if row.get("Secret") != "REDACTED" or not isinstance(template, str):
+        return None
+    match = _DIGEST_FIELD_REDACTION.fullmatch(template)
+    if match is None:
+        return None
+    return match[1].encode("ascii"), match[2].encode("ascii")
+
+
+def _literal_digest_position(
+    data: bytes, start: int, stop: int, minimum: int, prefix: bytes, suffix: bytes, width: int,
+) -> int | None:
+    found = -1
+    while (position := data.find(prefix, start, stop - width - len(suffix))) != -1:
+        first = position + len(prefix)
+        if data.startswith(suffix, first + width, stop):
+            if found >= 0:
+                return None
+            found = first
+        start = position + 1
+    return found if found >= minimum + len(prefix) else None
+
+
+def _digest_field_span(
+    row: dict[str, Any], record: _Record, widths: frozenset[int],
+) -> digest_fields.Span | None:
+    template, bounds = _digest_field_template(row), _finding_bounds(row, record)
+    if template is None or bounds is None:
+        return None
+    prefix, suffix = template
+    minimum, stop, width = bounds
+    value_width = width - len(prefix) - len(suffix)
+    if value_width not in widths:
+        return None
+    line_start = record.starts[row["StartLine"] - 1]
+    start = _literal_digest_position(record.data, line_start, stop, minimum, prefix, suffix, value_width)
+    if start is None:
+        return None
+    span = start, start + value_width
+    return span if digest_fields.is_lower_hex(record.data[slice(*span)]) else None
+
+
+def _python_digest_fields(
+    record: _Record, declarations: tuple[digest_fields.Declaration, ...],
+) -> dict[digest_fields.Span, digest_fields.Pointer]:
+    tree = _python_tree(record.data)
+    if tree is None:
+        return {}
+    names = {item.pointer[0] for item in declarations}
+    return {
+        (start, end): (name, key)
+        for name, dictionary in _named_dictionaries(record, tree, names).items()
+        for key, (start, end, _) in dictionary.items()
+    }
+
+
+def _matched_digest_fields(
+    record: _Record, spans: dict[int, digest_fields.Span],
+    pointers: dict[digest_fields.Span, digest_fields.Pointer],
+    declarations: tuple[digest_fields.Declaration, ...],
+) -> set[int]:
+    return {
+        index for index, span in spans.items() if span in pointers
+        and any(item.matches(pointers[span], record.data[slice(*span)]) for item in declarations)
+    }
+
+
+def _record_digest_field_rows(
+    path: str, record: _Record, findings: list[dict[str, Any]], indexes: list[int],
+    declarations: tuple[digest_fields.Declaration, ...],
+) -> set[int]:
+    widths = frozenset(digest_fields.HEX_WIDTHS[item.algorithm] for item in declarations)
+    spans = {
+        index: span for index in indexes
+        if (span := _digest_field_span(findings[index], record, widths)) is not None
+    }
+    if not spans:
+        return set()
+    pointers = (
+        _python_digest_fields(record, declarations) if record.python
+        else digest_fields.structured_fields(path, record.data, set(spans.values()))
+    )
+    return _matched_digest_fields(record, spans, pointers, declarations)
+
+
+def _digest_field_candidates(
+    findings: list[dict[str, Any]], directory: Path,
+    declarations: dict[str, tuple[digest_fields.Declaration, ...]],
+) -> set[int]:
+    by_path = defaultdict(list)
+    for index, row in enumerate(findings):
+        path = row["File"]
+        if path in declarations and _digest_field_row(row, path):
+            by_path[path].append(index)
+    candidates = set()
+    for path, indexes in by_path.items():
+        if (record := _read_record(directory / path)) is not None:
+            candidates.update(_record_digest_field_rows(path, record, findings, indexes, declarations[path]))
+    return candidates
+
+
+def _verified_digest_field_rows(
+    findings: list[dict[str, Any]], directory: Path, run_report: _ReportRun,
+    declarations: dict[str, tuple[digest_fields.Declaration, ...]],
+) -> set[int]:
+    candidates = _digest_field_candidates(findings, directory, declarations)
+    archives = {index for index in candidates if findings[index]["File"].endswith(".json.gz")}
+    return (
+        _unique_direct_rows(findings, candidates - archives, run_report, archive_depth=0)
+        | _unique_direct_rows(findings, archives, run_report, archive_depth=1)
+    )
+
+
+def _digest_field_declarations(
+    paths: dict[str, bool], tracked: set[str], declarations: tuple[digest_fields.Declaration, ...],
+) -> dict[str, tuple[digest_fields.Declaration, ...]]:
+    return {
+        path: matches for path, regular in paths.items()
+        if regular and path in tracked
+        and (matches := digest_fields.declarations_for(path, declarations))
+    }
 
 
 def _print_unresolved(findings: list[dict[str, Any]], verified: set[int]) -> int:
@@ -995,6 +1128,7 @@ class VerifiedScan:
     vocabulary: tuple[tuple[_Coordinate, ...], ...] = ()
     public_models: int = 0
     public_git_revisions: tuple[_Coordinate, ...] = ()
+    declared_digest_fields: tuple[_Coordinate, ...] = ()
 
 
 def _selected_vocabulary(
@@ -1024,6 +1158,7 @@ def scan_verified(
     public_vocabulary: tuple[public_vocab.PublishedVocabulary, ...] = (),
     prepare_models: _PrepareRows | None = None,
     prepare_git_revisions: _PrepareRows | None = None,
+    field_declarations: tuple[digest_fields.Declaration, ...] = (),
 ) -> VerifiedScan:
     paths = _snapshot(root, directory, selected, open_parent)
     candidates = _selected_provenance(paths, tracked, declarations)
@@ -1045,8 +1180,12 @@ def scan_verified(
     vocabulary = _selected_vocabulary(public_vocabulary, paths, tracked)
     verify_models = _prepare_row_proof(prepare_models, paths, tracked, git)
     verify_revisions = _prepare_row_proof(prepare_git_revisions, paths, tracked, git)
+    verify_fields = partial(_verified_digest_field_rows, declarations=_digest_field_declarations(
+        paths, tracked, field_declarations,
+    )) if field_declarations else None
     return _scan_reports(
-        directory, sorted(paths) or ["."], pinned, vocabulary, run_report, verify_models, verify_revisions,
+        directory, sorted(paths) or ["."], pinned, vocabulary, run_report,
+        verify_models, verify_revisions, verify_fields,
     )
 
 
@@ -1054,34 +1193,39 @@ def _scan_reports(
     directory: Path, paths: list[str], pinned: dict[str, list[Provenance]],
     public_vocabulary: dict[str, public_vocab.PublishedVocabulary], run_report: _ReportRun,
     verify_models: _VerifyRows | None = None, verify_revisions: _VerifyRows | None = None,
+    verify_fields: _VerifyRows | None = None,
 ) -> VerifiedScan:
     unresolved = verified = models = 0
     reports_by_exit = {}
     vocabulary = []
     revisions = []
+    digest_locations = []
     for targets in batched(paths, _MAX_FILES_PER_INVOCATION):
         child = run_report(targets)
         safe_child = replace(child, stdout=b"", stderr=b"", output_tail=b"", output_bytes=0)
         if child.execution != "completed":
             return VerifiedScan(
                 safe_child, unresolved, verified, tuple(sorted(vocabulary)), models, tuple(sorted(revisions)),
+                tuple(sorted(digest_locations)),
             )
         findings = _report(child)
         records = _verified_records(directory, targets, pinned)
         public_rows = _verified_vocabulary_rows(directory, findings, public_vocabulary, run_report)
         model_rows = _verified_rows(findings, directory, run_report, verify_models)
         revision_rows = _verified_rows(findings, directory, run_report, verify_revisions)
+        field_rows = _verified_rows(findings, directory, run_report, verify_fields)
         batch_unresolved, batch_verified = _report_findings(
             child, records, run_report, findings=findings,
-            public_verified=public_rows.keys() | model_rows | revision_rows,
+            public_verified=public_rows.keys() | model_rows | revision_rows | field_rows,
         )
         unresolved += batch_unresolved
         verified += batch_verified
         models += len(model_rows)
         vocabulary.extend(_vocabulary_location(public_rows[index]) for index in sorted(public_rows))
         revisions.extend(_coordinate(findings[index]) for index in revision_rows)
+        digest_locations.extend(_coordinate(findings[index]) for index in field_rows)
         reports_by_exit[child.returncode] = safe_child
     return VerifiedScan(
         reports_by_exit.get(_FINDINGS_EXIT, safe_child), unresolved, verified,
-        tuple(sorted(vocabulary)), models, tuple(sorted(revisions)),
+        tuple(sorted(vocabulary)), models, tuple(sorted(revisions)), tuple(sorted(digest_locations)),
     )
