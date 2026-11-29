@@ -42,6 +42,9 @@ class ProtectedInput:
     status: str
     ignored_entries: tuple[str, ...] = ()
 
+    def identity(self) -> dict[str, str | None]:
+        return {"rev_sha256": self.rev_sha256, "candidate_sha256": self.candidate_sha256}
+
     def parent_blob_refusal(self, root: Path, candidate: str) -> str | None:
         object_name = f"{candidate}^:{self.path}"
         result = _git(root, ["cat-file", "blob", object_name])
@@ -54,8 +57,7 @@ class ProtectedInput:
     def to_json(self) -> dict[str, Any]:
         document: dict[str, Any] = {
             "path": self.path,
-            "rev_sha256": self.rev_sha256,
-            "candidate_sha256": self.candidate_sha256,
+            **self.identity(),
             "status": self.status,
         }
         if self.kind == "baseline":
@@ -401,16 +403,14 @@ def _baseline_names(config: Config) -> set[str]:
 
 
 def _protected_scope(
-    root: Path, source: _TrustedTree, config: Config
-) -> set[str]:
-    paths = {POLICY_NAME, LOCK_NAME} | _baseline_names(config)
-    literals = {
-        pattern for pattern in config.protect_paths if not _has_magic(pattern)
-    }
-    globs = tuple(
-        pattern for pattern in config.protect_paths if _has_magic(pattern)
-    )
-    return paths | _expand_protect(literals, globs, root, source)
+    root: Path, source: _TrustedTree, rev_config: Config, config: Config,
+) -> dict[str, str]:
+    baselines = _baseline_names(rev_config) | _baseline_names(config)
+    patterns = {*rev_config.protect_paths, *config.protect_paths}
+    literals = {pattern for pattern in patterns if not _has_magic(pattern)}
+    globs = tuple(pattern for pattern in patterns if _has_magic(pattern))
+    paths = {POLICY_NAME, LOCK_NAME} | baselines | _expand_protect(literals, globs, root, source)
+    return {path: _input_kind(path, baselines) for path in sorted(paths)}
 
 
 def _input_kind(path: str, baselines: set[str]) -> str:
@@ -431,12 +431,11 @@ def _protected_input(
 
 
 def _protected_inputs(
-    root: Path, source: _TrustedTree, config: Config
+    root: Path, source: _TrustedTree, scope: dict[str, str], policy_input: _Input,
 ) -> dict[str, _Input]:
-    baselines = _baseline_names(config)
     return {
-        path: _protected_input(root, source, path, _input_kind(path, baselines))
-        for path in sorted(_protected_scope(root, source, config))
+        path: policy_input if path == POLICY_NAME else _protected_input(root, source, path, kind)
+        for path, kind in scope.items()
     }
 
 
@@ -492,7 +491,10 @@ def _policy_config(
     if not _input_changed(item):
         return rev_config, "unchanged"
     if authorized:
-        return load_config(root, validate_headers=False), "authorized"
+        config = load_config(root, validate_headers=False)
+        if config.policy_sha256 != item.candidate_sha256:
+            raise UsageError(f"{item.path}: protected input changed during preparation")
+        return config, "authorized"
     return rev_config, "blocked"
 
 
@@ -679,13 +681,16 @@ def _required_candidate_entries(
         ) from error
 
 
-def _candidate_baseline(root: Path, name: str, relative: str) -> bytes:
+def _candidate_baseline(root: Path, name: str, item: _Input) -> bytes:
+    relative = item.path
     raw = _candidate_bytes(root, relative)
     if raw is None:
         raise UsageError(
             f"{POLICY_NAME}: checks.{name}.baseline: expected an existing "
             f"baseline file in the candidate, got {relative} does not exist"
         )
+    if _sha256(raw) != item.candidate_sha256:
+        raise UsageError(f"{relative}: protected input changed during preparation")
     return raw
 
 
@@ -708,17 +713,18 @@ def _apply_baselines(
         if relative is None:
             checks[name] = check
             continue
-        raw = _candidate_baseline(root, name, relative)
+        item = inputs[relative]
+        raw = _candidate_baseline(root, name, item)
         reductions = ()
         if relative not in rev_names or relative in allowed:
-            entries = _required_candidate_entries(
-                temporary, raw, relative, check
+            status = _declared_status(item, allowed)
+            entries = (
+                [] if status == "blocked" else _required_candidate_entries(temporary, raw, relative, check)
             )
-            if relative in rev_names:
-                statuses[relative] = _declared_status(inputs[relative], allowed)
+            statuses[relative] = status
         else:
             entries, status, ignored, reductions = _merged_baseline(
-                temporary, source, relative, check, inputs[relative], raw,
+                temporary, source, relative, check, item, raw,
                 staged=stages.staged(config, name),
             )
             statuses[relative] = status
@@ -862,7 +868,7 @@ def _effective_identity(trust: Trust) -> dict[str, str | None]:
 
 
 def _tree_protected_identity(
-    trust: Trust, scope: set[str]
+    trust: Trust, scope: dict[str, str],
 ) -> dict[str, dict[str, str | None]]:
     assert isinstance(trust.reader, _TrustedTree)
     return {
@@ -870,13 +876,12 @@ def _tree_protected_identity(
             "rev_sha256": _sha256(trust.reader.read(path)),
             "candidate_sha256": _candidate_identity_sha256(trust.root, path),
         }
-        for path in sorted(scope)
+        for path in scope
     }
 
 
 def _capture_identity(trust: Trust) -> dict[str, Any]:
-    scope = _protected_scope(trust.root, trust.reader, trust.rev_config)
-    scope |= _baseline_names(trust.config)
+    scope = _protected_scope(trust.root, trust.reader, trust.rev_config, trust.config)
     return {
         "revision": trust.revision,
         "protected": _tree_protected_identity(trust, scope),
@@ -985,10 +990,8 @@ def _prepare_source(
     raw_policy = _rev_policy_bytes(root, source)
     data = _materialize(policy_root, root, source, raw_policy)
     allowed_paths = {_normalise(path) for path in allowed}
-    authorized = (
-        _sha256(raw_policy) != _sha256(_candidate_bytes(root, POLICY_NAME))
-        and POLICY_NAME in allowed_paths
-    )
+    policy_input = _protected_input(root, source, POLICY_NAME, "policy")
+    authorized = _input_changed(policy_input) and POLICY_NAME in allowed_paths
     rev_config = _config_from_data(
         policy_root,
         policy_root / POLICY_NAME,
@@ -996,10 +999,9 @@ def _prepare_source(
         candidate_root=root,
         parse_candidate_inputs=not authorized,
     )
-    inputs = _protected_inputs(root, source, rev_config)
-    config, policy_status = _policy_config(
-        root, rev_config, inputs[POLICY_NAME], authorized
-    )
+    config, policy_status = _policy_config(root, rev_config, policy_input, authorized)
+    scope = _protected_scope(root, source, rev_config, config)
+    inputs = _protected_inputs(root, source, scope, policy_input)
     config, baseline_statuses, ignored = _apply_baselines(
         root,
         source,
@@ -1039,7 +1041,11 @@ def _prepare_source(
         trusted=source.root,
         temporary=temporary,
     )
-    trust.identity_before = _capture_identity(trust)
+    prepared = {"protected": {item.path: item.identity() for item in protected}}
+    before = _capture_identity(trust)
+    if problems := _protected_problems(prepared, before):
+        raise UsageError("; ".join(problems))
+    trust.identity_before = before
     return trust
 
 

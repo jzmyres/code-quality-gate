@@ -1330,6 +1330,7 @@ class VerificationTrustTests(FindingMixin, TrustCase):
         )
         result, document = self.trust_json(
             revision, "--allow-protected", "quality-gate.toml",
+            "--allow-protected", new_baseline,
             env=self.default_tool_env(),
         )
         self.assertEqual(result.returncode, 2, output(result))
