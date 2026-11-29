@@ -550,7 +550,37 @@ the file-wide subject is covered.
 
 ### SHA-256 provenance policy
 
-A `secrets` adapter can declare an array of `sha256_provenance` tables. For
+A publisher can declare public content identities by record and field in a
+trusted policy. The declaration makes the writer responsible for that field
+and is covered by the normal `--policy-from` protected-policy comparison.
+
+```toml
+[[checks.secrets.digest_fields]]
+paths = ["reports/*.json", "reports/*.json.gz"]
+pointer = ["summary", "content_sha256"]
+algorithm = "sha256"
+writer = "report publisher"
+reason = "The report publisher hashes the public input bytes for reproducibility."
+```
+
+`paths` uses repository-relative shell-style patterns. Each `pointer` item
+matches one field name or decimal array index. A leading `**` matches any
+number of enclosing fields. A selector must end with a named field pattern.
+The algorithm must be `sha256`, `sha384` or `sha512`. The value must be one
+whole lowercase hexadecimal string of the exact algorithm width.
+
+The gate verifies scanner coordinates against regular tracked files. It
+accepts JSON, single-member gzip JSON, TOML, unambiguous YAML block-mapping
+scalars, and Python literal string values in a named top-level dictionary.
+For Python the pointer begins with the exact assignment name. YAML sequence
+contents, block scalars and ambiguous constructs do not qualify.
+Only direct `generic-api-key`, `generic-password` and `generic-username`
+findings can be classified this way. All format-specific rules run on the
+same original bytes. Ambiguous or transformed matches remain findings.
+Reports include `measurement.verified_digest_fields` and redacted
+`measurement.digest_field_locations`.
+
+A `secrets` adapter can also declare an array of `sha256_provenance` tables. For
 example, this policy is for a JSON record whose first pack records the digest
 of a four-byte payload containing `abc` and a newline.
 

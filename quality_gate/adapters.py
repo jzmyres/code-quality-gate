@@ -20,7 +20,8 @@ from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING, Any, Callable
 
 from . import (
-    clones, command, comments, dead_code, elisp_batch, elisp_crap, elisp_lint, elisp_tests, env_surface,
+    clones, command, comments, dead_code, digest_fields, elisp_batch, elisp_crap, elisp_lint,
+    elisp_tests, env_surface,
     module_graph, public_git_revision, public_hardware_model, public_vocab, python_crap, python_mutation,
     secrets, shell_syntax, stages, static_findings,
     python_shape, python_tests, ratchet, source_chars, variant_dispatch, verification,
@@ -51,6 +52,7 @@ from .policy import (
     _string_list,
     _unique,
     _validate_exact_path,
+    _validate_module_path,
 )
 from .runner import Diagnostics, RunResult, RunTimeout, execution_outcome, mark_step, remaining_budget, run
 from .tools import tool_binary
@@ -1032,18 +1034,68 @@ def _public_revisions(
     return tuple(declarations)
 
 
+_DIGEST_FIELD_KEY = "digest_fields"
+
+
+def _digest_field_paths(row: dict[str, Any], path: Path, where: str) -> tuple[str, ...]:
+    field = f"{where}.paths"
+    patterns = _string_list(row, "paths", path, field)
+    if not patterns:
+        raise _config_error(path, field, "one or more relative record patterns", "empty list")
+    for pattern in patterns:
+        _validate_module_path(path, field, pattern)
+    return patterns
+
+
+def _digest_field_pointer(row: dict[str, Any], path: Path, where: str) -> tuple[str, ...]:
+    field = f"{where}.pointer"
+    pointer = _string_list(row, "pointer", path, field)
+    if not pointer or pointer == ("**",) or "**" in pointer[1:] or pointer[-1] == "*":
+        raise _config_error(
+            path, field, "a named field selector with an optional leading '**'", "invalid selector",
+        )
+    return pointer
+
+
+def _digest_field_declaration(row: Any, path: Path, where: str) -> digest_fields.Declaration:
+    if not isinstance(row, dict):
+        raise _config_error(path, where, "a table", type(row).__name__)
+    _check_keys(row, ("paths", "pointer", "algorithm", "writer", "reason"), path, where)
+    algorithm, writer, reason = (
+        _string(row, field, path, f"{where}.{field}") for field in ("algorithm", "writer", "reason")
+    )
+    if algorithm not in digest_fields.HEX_WIDTHS:
+        raise _config_error(path, f"{where}.algorithm", "sha256, sha384 or sha512", repr(algorithm))
+    if writer not in reason:
+        raise _config_error(path, f"{where}.reason", "a reason naming the declared writer", "writer missing")
+    return digest_fields.Declaration(
+        _digest_field_paths(row, path, where), _digest_field_pointer(row, path, where),
+        algorithm, writer, reason,
+    )
+
+
+def _digest_field_specs(raw: dict[str, Any], path: Path, key: str) -> tuple[digest_fields.Declaration, ...]:
+    name = f"{key}.{_DIGEST_FIELD_KEY}"
+    rows = raw.get(_DIGEST_FIELD_KEY, [])
+    if not isinstance(rows, list):
+        raise _config_error(path, name, "an array of tables", type(rows).__name__)
+    return tuple(_digest_field_declaration(row, path, f"{name}[{index}]") for index, row in enumerate(rows))
+
+
 @dataclass(frozen=True)
 class _SecretsSpec:
     digests: tuple[secrets.Provenance, ...]
     vocabulary: tuple[public_vocab.PublishedVocabulary, ...]
     models: tuple[public_hardware_model.Declaration, ...]
     revisions: tuple[public_git_revision.Declaration, ...]
+    digest_fields: tuple[digest_fields.Declaration, ...] = ()
 
 
 def _secrets_spec(raw: dict[str, Any], _root: Path, path: Path, key: str) -> ParsedSpec:
     return ParsedSpec(
         _SecretsSpec(_secrets_provenance(raw, path, key), _public_vocabulary(raw, path, key),
-                     _public_models(raw, path, key), _public_revisions(raw, path, key)),
+                     _public_models(raw, path, key), _public_revisions(raw, path, key),
+                     _digest_field_specs(raw, path, key)),
         "secrets/1", ("static",),
     )
 
@@ -1076,6 +1128,9 @@ def _scanner_measurement(scan: secrets.VerifiedScan, spec: _SecretsSpec) -> dict
     if spec.revisions:
         measurement["verified_public_git_revisions"] = len(scan.public_git_revisions)
         measurement["public_git_revision_locations"] = _redacted_locations(scan.public_git_revisions)
+    if spec.digest_fields:
+        measurement["verified_digest_fields"] = len(scan.declared_digest_fields)
+        measurement["digest_field_locations"] = _redacted_locations(scan.declared_digest_fields)
     return measurement
 
 
@@ -1119,24 +1174,28 @@ def _secrets_git_command(
     )
 
 
-def _trusted_proof_spec(context: AdapterContext) -> _SecretsSpec:
+def _trusted_proof_spec(context: AdapterContext) -> _SecretsSpec | None:
+    if not context.config.trusted_policy:
+        return None
     spec = context.check.spec
-    if context.config.policy_from_trusted_directory:
-        return spec
-    return _SecretsSpec(spec.digests, (), (), ())
+    if not context.config.policy_from_trusted_directory:
+        spec = _SecretsSpec(spec.digests, (), (), (), spec.digest_fields)
+    proofs = (spec.digests, spec.vocabulary, spec.models, spec.revisions, spec.digest_fields)
+    return spec if sum(map(len, proofs)) else None
 
 
 def _scan_secrets(context: AdapterContext, binary: Path, directory: Path, start: float, budget: int) -> Any:
     root = context.root.resolve()
     selected, tracked = _secrets_paths(root)
     spec = _trusted_proof_spec(context)
-    if context.config.trusted_policy and (spec.digests or spec.vocabulary or spec.models or spec.revisions):
+    if spec is not None:
         verified = secrets.scan_verified(
             binary, root, directory, selected, budget, spec.digests,
             tracked=tracked, open_parent=_parent_fd, run=run,
             git_run=partial(_secrets_git_command, root, budget), public_vocabulary=spec.vocabulary,
             prepare_models=partial(public_hardware_model.prepare_scan, spec.models),
             prepare_git_revisions=partial(public_git_revision.prepare_scan, spec.revisions),
+            field_declarations=spec.digest_fields,
         )
         return _verified_secrets_result(context, start, verified, budget, spec)
     child = secrets.scan(binary, root, directory, selected, budget, open_parent=_parent_fd, run=run)
@@ -1382,7 +1441,7 @@ register_adapter(AdapterDescriptor(
 ))
 register_adapter(AdapterDescriptor(
     "secrets",
-    ("sha256_provenance", "public_vocabulary", _PUBLIC_MODEL_KEY, _PUBLIC_REVISION_KEY),
+    ("sha256_provenance", "public_vocabulary", _PUBLIC_MODEL_KEY, _PUBLIC_REVISION_KEY, _DIGEST_FIELD_KEY),
     _secrets_spec,
     _run_secrets,
     runs_suite=False,
