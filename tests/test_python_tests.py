@@ -340,15 +340,9 @@ class PythonTestsTests(FixtureCase):
             "    def test_socket(self):\n"
             "        import os\n"
             "        import pathlib\n"
-            "        import socket\n"
             "        path = pathlib.Path(os.environ['TMPDIR']) / "
             f"{socket_name!r}\n"
-            "        listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)\n"
-            "        try:\n"
-            "            listener.bind(str(path))\n"
-            "        finally:\n"
-            "            listener.close()\n"
-            "        path.unlink()\n",
+            "        self.assertLessEqual(len(os.fsencode(path)), 107)\n",
         )
         caller_env = self.default_tool_env()
         caller_env["TMPDIR"] = str(caller)

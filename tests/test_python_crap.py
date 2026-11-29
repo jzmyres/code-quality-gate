@@ -1022,14 +1022,14 @@ class CoverageConfigurationAttackTests(FixtureCase):
             "FIFO": "os.mkfifo(configuration)",
             "symlink": "configuration.symlink_to('elsewhere')",
             "directory": "configuration.mkdir()",
-            "socket": "sock = socket.socket(socket.AF_UNIX)\n        sock.bind(str(configuration))",
+            "socket": "os.mknod(configuration, stat.S_IFSOCK | 0o600)",
         }
         for kind, replace in replacements.items():
             with self.subTest(kind=kind):
                 self.add_file(
                     "tests/test_risky.py",
                     PYTHON_TEST_HEADER
-                    + "import json\nimport os\nimport socket\n"
+                    + "import json\nimport os\nimport stat\n"
                     + "class Sample(unittest.TestCase):\n"
                     + "    def test_replace(self):\n"
                     + "        configuration = pathlib.Path(json.loads(os.environ['QG_PYTHON'])[8])\n"

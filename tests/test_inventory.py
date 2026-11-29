@@ -4,7 +4,7 @@ from __future__ import annotations
 import importlib
 import os
 import shutil
-import socket
+import stat
 import subprocess
 import sys
 import unittest
@@ -637,12 +637,10 @@ class InventoryTests(FixtureCase):
             + '\n[[rule]]\npattern = "sock"\nclass = "doc"\n'
             'reason = "a socket"\n'
         )
-        server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        self.addCleanup(server.close)
         self.add_file("sock", "regular\n")
         self.git("add", "sock")
         (self.repo / "sock").unlink()
-        server.bind(str(self.repo / "sock"))
+        os.mknod(self.repo / "sock", stat.S_IFSOCK | 0o600)
         result = self.run_qg("inventory")
         text = output(result)
         self.assertEqual(result.returncode, 1, text)
