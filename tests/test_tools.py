@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import contextlib
 import ctypes
+import errno
 import hashlib
 import io
 import json
@@ -623,6 +624,25 @@ class ToolsTests(FixtureCase):
         for path in [destination, *destination.rglob("*")]:
             self.assertFalse(path.lstat().st_mode & 0o222, str(path))
         self.assertEqual(self.payload_digest(destination), payload)
+
+    def test_fetch_keeps_a_read_only_install_without_chmod(self) -> None:
+        tools = self.base / "tools"
+        destination = self.seed_check_install(tools)
+        for path in [destination, *destination.rglob("*")]:
+            path.chmod(stat.S_IMODE(path.lstat().st_mode) & ~0o222)
+        digest = payload_digest(destination)
+        lock = self.check_lock(destination)
+
+        with mock.patch(
+            "quality_gate.tools.os.chmod",
+            side_effect=OSError(errno.EROFS, "Read-only file system"),
+        ) as chmod:
+            result = self.fetch(lock, tools)
+
+        self.assertEqual(result.returncode, 0, output(result))
+        self.assertIn("already installed", result.stdout)
+        self.assertEqual(payload_digest(destination), digest)
+        chmod.assert_not_called()
 
     def test_fetch_replaces_an_existing_broken_install(self) -> None:
         archive = self.make_tarball()

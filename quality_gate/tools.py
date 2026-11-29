@@ -715,7 +715,7 @@ def _make_read_only(tool: Tool, directory: Path) -> None:
     try:
         for path in [directory, *directory.rglob("*")]:
             mode = path.lstat().st_mode
-            if stat.S_ISDIR(mode) or stat.S_ISREG(mode):
+            if mode & 0o222 and (stat.S_ISDIR(mode) or stat.S_ISREG(mode)):
                 os.chmod(path, stat.S_IMODE(mode) & ~0o222)
     except OSError as error:
         raise GateError(
