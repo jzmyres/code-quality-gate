@@ -150,7 +150,7 @@ def interface_findings(
     return findings
 
 
-_CAPABILITY_CALL_KINDS = frozenset(("path-load", "require", "source", "execute"))
+_CAPABILITY_CALL_KINDS = frozenset(("path-load", "require", "deferred-require", "source", "execute"))
 
 
 def _capabilities_by_target(capabilities: dict[str, Any]) -> dict[str, list[tuple[str, str]]]:
@@ -1105,7 +1105,9 @@ def _elisp_filename_candidates(row: dict, modules: set[str]) -> set[str]:
 
 def _elisp_binding(row: dict, head: str, candidates: set[str], missing: str, ambiguous: str) -> dict:
     if len(candidates) == 1:
-        kind = "require" if head == "require" else "path-load"
+        kind = "path-load"
+        if head == "require":
+            kind = "deferred-require" if row.get("deferred") is True else "require"
         return {"kind": kind, "line": row["line"], "target": next(iter(candidates))}
     reason = f'{row["description"]} {ambiguous if candidates else missing}'
     return {
@@ -1157,7 +1159,8 @@ def _graph_edges(
     paths = {str(resolved_root / module): module for module in modules}
     elisp_edges = (
         Edge(source, row["target"], row["line"], row["kind"])
-        for kind in ("require", "path-load") for source, row in _elisp_records(elisp, kind)
+        for kind in ("require", "deferred-require", "path-load")
+        for source, row in _elisp_records(elisp, kind)
     )
     return [
         *_python_edges(

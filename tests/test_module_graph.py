@@ -1165,6 +1165,54 @@ reason = "Shell option lookalike measured by the graph"
         self.add_file("b.el", "(provide 'b)\n")
         self.assert_elisp_outcomes(self.graph(0)["measurement"], [edge("a.el", "b.el", 2, "require")])
 
+    def test_module_graph_elisp_deferred_require_in_function_body(self) -> None:
+        self.configure_graph(elisp=True)
+        self.add_file("b.el", "(provide 'b)\n")
+        for source, line in (
+            ("(defun later ()\n  (require 'b))\n", 2),
+            ("(defmacro later ()\n  (let ((value (cond (t (require 'b))))) value))\n", 2),
+            ("#'(lambda ()\n    (condition-case nil nil\n      (error `(active ,(require 'b)))))\n", 3),
+        ):
+            with self.subTest(source=source):
+                self.add_file("a.el", source)
+                self.assert_elisp_outcomes(self.graph(0)["measurement"], [
+                    edge("a.el", "b.el", line, "deferred-require"),
+                ])
+
+    def test_module_graph_elisp_deferred_require_after_load(self) -> None:
+        self.configure_graph(elisp=True)
+        self.add_file("a.el", "(with-eval-after-load 'c\n  (require 'b))\n")
+        self.add_file("b.el", "(provide 'b)\n")
+        self.assert_elisp_outcomes(self.graph(0)["measurement"], [
+            edge("a.el", "b.el", 2, "deferred-require"),
+        ])
+
+    def test_module_graph_elisp_deferred_require_cycle(self) -> None:
+        self.configure_graph(elisp=True)
+        self.add_file("a.el", "(provide 'a)\n(require 'b)\n")
+        self.add_file("b.el", "(provide 'b)\n(defun later ()\n  (require 'a))\n")
+        finding, = self.graph(1)["findings"]
+        self.assertTrue(finding["subject"].startswith("Cyclic dependency ("))
+        self.assertIn(edge("b.el", "a.el", 3, "deferred-require"), finding["measurement"]["cycle"])
+
+    def test_module_graph_elisp_deferred_body_keeps_other_calls_outside(self) -> None:
+        self.configure_graph(elisp=True)
+        self.add_file("a.el", (
+            "(defun later ()\n"
+            "  (provide 'a)\n"
+            '  (load "b")\n'
+            '  (load-file "b.el")\n'
+            "  (require 'b))\n"
+        ))
+        self.add_file("b.el", "(provide 'b)\n")
+        report = self.graph(0)["measurement"]
+        self.assert_elisp_outcomes(report, [edge("a.el", "b.el", 5, "deferred-require")], [
+            {"file": "a.el", "line": line,
+             "message": f"{kind} in an unsupported evaluation context is outside the extractor"}
+            for line, kind in enumerate(("provide", "load", "load-file"), 2)
+        ])
+        self.assertEqual(report["providers"], [{"file": "b.el", "line": 1, "feature": "b"}])
+
     def test_module_graph_elisp_compile_time_require(self) -> None:
         self.configure_graph(elisp=True)
         self.add_file("a.el", "(eval-when-compile\n  (\n   require 'b))\n")
@@ -1394,6 +1442,12 @@ reason = "Shell option lookalike measured by the graph"
             "(eval-when-compile (progn (require 'unique)))\n"
             "(load \"unique\")\n"
             "(load-file \"unique.el\")\n"
+            "(with-eval-after-load 'external\n"
+            "  (require 'external)\n"
+            "  (require 'shared)\n"
+            '  (require (intern "unique"))\n'
+            "  (require '#:unique)\n"
+            '  (require \'unused "unique"))\n'
         ))
         targets = {
             "unique.el": "(provide 'unique)\n(progn (provide 'unique))\n",
@@ -1404,7 +1458,9 @@ reason = "Shell option lookalike measured by the graph"
             self.add_file(target, contents)
         result = adapters._run_module_graph(self.graph_context([source, *targets]))
         expected_edges = [edge(source, "unique.el", line, "require") for line in (1, 4, 5, 6)]
+        expected_edges.append(edge(source, "unique.el", 12, "deferred-require"))
         expected_edges.extend(edge(source, "unique.el", line, "path-load") for line in (15, 16))
+        expected_edges.append(edge(source, "unique.el", 22, "deferred-require"))
         expected = {
             7: "require filename 'missing' has no measured target and is outside the extractor",
             8: "require filename 'both.el' matches multiple measured files and is outside the extractor",
@@ -1412,8 +1468,12 @@ reason = "Shell option lookalike measured by the graph"
             10: "require with a computed feature and a computed filename is outside the extractor",
             11: "require feature 'external' has no measured provider and is outside the extractor",
             **dict.fromkeys(
-                (12, 13, 14), "require in an unsupported evaluation context is outside the extractor",
+                (13, 14), "require in an unsupported evaluation context is outside the extractor",
             ),
+            18: "require feature 'external' has no measured provider and is outside the extractor",
+            19: "require feature 'shared' has multiple measured providers and is outside the extractor",
+            20: "computed require feature is outside the extractor",
+            21: "uninterned require feature is outside the extractor",
         }
         expected_outside = [
             {"file": source, "line": line, "message": message} for line, message in expected.items()
@@ -1706,15 +1766,16 @@ reason = "Python script measured by the graph"
 
     def assert_nested_requires_and_loads(self, report: dict) -> None:
         self.assert_elisp_outcomes(report, [
+            edge("a.el", "b.el", 1, "deferred-require"),
             edge("a.el", "b.el", 4, "path-load"), edge("a.el", "b.el", 5, "path-load"),
             edge("a.el", "b.el", 6, "require"),
         ], [
             {"file": "a.el", "line": line,
              "message": "require in an unsupported evaluation context is outside the extractor"}
-            for line in (1, 2, 3)
+            for line in (2, 3)
         ])
 
-    def test_module_graph_elisp_ignores_nested_requires_and_loads(self) -> None:
+    def test_module_graph_elisp_distinguishes_deferred_and_unsupported_requires(self) -> None:
         self.configure_nested_requires_and_loads()
         self.assert_nested_requires_and_loads(self.graph(0)["measurement"])
 

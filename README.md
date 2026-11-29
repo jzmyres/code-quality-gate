@@ -456,9 +456,14 @@ reproduction failures are check errors.
 The batch Emacs reader uses load-time coding and line-ending detection and applies file-local
 `read-symbol-shorthands`. It reads the file without evaluating its forms. Dependency calls
 `require`, `load`, and `load-file` resolve at the top level and directly inside a top-level
-`eval-when-compile`. Locations use the position of the head symbol. The expression walker
-reports recognized calls in other visited evaluation positions as unresolved, including active
-quasiquote unquotes. It skips ordinary quoted data, binding names, and opaque forms.
+`eval-when-compile`. In the bodies of `defun`, `defmacro`, `lambda`, and `with-eval-after-load`,
+`require` calls produce `deferred-require` edges using the same lookup rules. This includes
+nested evaluation positions the walker visits, such as `let` bindings, `cond` branches, and
+active quasiquote unquotes. The feature operand of `with-eval-after-load` only controls when the
+body runs. Calls to `provide`, `load`, and `load-file` in deferred bodies are reported as
+unresolved. Locations use the position of the head symbol. The walker reports recognized calls
+in other visited evaluation positions as unresolved and skips ordinary quoted data, binding
+names, and opaque forms.
 
 With an omitted or nil filename, `require` matches a quoted, interned feature against
 the unique measured provider file. Providers are literal `provide` declarations at top
@@ -483,9 +488,10 @@ Incoming literal path loads can still resolve to that file. Launch, protocol, ex
 and Python syntax failures are hard errors.
 
 The graph reports one finding per strongly connected component with at least two modules
-and shows a shortest cycle with its edge locations. It also reports dependencies between
-distinct test suites. Suite patterns match repository-relative paths, so suites can share
-support modules outside those patterns.
+and shows a shortest cycle with its edge locations. Deferred requires count in all graph
+checks, including cycle detection. The graph also reports dependencies between distinct test
+suites. Suite patterns match repository-relative paths, so suites can share support modules
+outside those patterns.
 
 Rule 3 reports each dependency from a non-program module to a policy-declared program.
 Each finding names both modules and gives the source file and line of the edge.
