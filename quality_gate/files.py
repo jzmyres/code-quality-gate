@@ -1000,6 +1000,21 @@ def _size_violations(
     return violations
 
 
+def _publication_violations(ignored: list[str], config: Config) -> list[str]:
+    patterns = tuple(tree.pattern for tree in config.publication_trees)
+    return [
+        f"hygiene: tracked file matches ignore rules: {path}"
+        for path in ignored if not _matches_patterns(path, patterns)
+    ]
+
+
+def _forbidden_path_violations(entries: list[GitFile], patterns: tuple[str, ...]) -> list[str]:
+    return [
+        f"hygiene: forbidden artifact path: {entry.path}"
+        for entry in entries if _matches_patterns(entry.path, patterns)
+    ]
+
+
 def hygiene_result(root: Path, config: Config) -> HygieneResult:
     try:
         ignored = _ignored_tracked_files(root)
@@ -1012,16 +1027,11 @@ def hygiene_result(root: Path, config: Config) -> HygieneResult:
             execution="error",
             argv=error.argv if isinstance(error, GitInspectionError) else None,
         )
-    if ignored:
-        return HygieneResult(
-            False,
-            [
-                f"hygiene: tracked file matches ignore rules: {relative}"
-                for relative in ignored
-            ],
-            "",
-        )
+    unexpected = _publication_violations(ignored, config)
+    if unexpected:
+        return HygieneResult(False, unexpected, "")
     violations = _size_violations(root, entries, config.max_bytes)
+    violations.extend(_forbidden_path_violations(entries, config.forbidden_paths))
     if violations:
         return HygieneResult(False, violations, "")
     return HygieneResult(

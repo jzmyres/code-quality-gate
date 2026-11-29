@@ -13,7 +13,8 @@ The gate is deliberately narrow. It owns the orchestration no maintained tool ow
 * **inventory** - every tracked or stageable file matches exactly one class rule, with a reason;
 * **obligations** - every code class is checked against the evidence its required tiers demand, with
   reasoned exemptions reported rather than hidden;
-* **hygiene** - no tracked file is ignored, no file is oversized, enumeration never lies;
+* **hygiene** - tracked ignored files require an explicit publication policy, forbidden
+  paths and oversized files fail, and enumeration errors fail;
 * **checks** - checks are declared in policy and run in policy order; adapters measure, the core decides;
 * **one reasoned ratchet** - measured checks fail by default, and a baseline entry can accept a
   measured subject outside its threshold only with a non-empty reason and an optional expiry;
@@ -267,11 +268,11 @@ list disallows all code files.
 
     python3 -I qg.py hygiene
 
-Hygiene fails (exit 1) when a tracked file matches the repository's ignore rules
-(`git ls-files -z -c -i --exclude-standard` returns it), an enumerated file is larger than
-`[hygiene].max_bytes` (default `10485760`), an enumerated path is a FIFO, socket or device, or
-enumeration or a size measurement fails. Sizes are measured with `lstat`, so a symlink is never
-followed. It prints every offending path and, for oversized files, the actual and allowed sizes.
+Hygiene fails (exit 1) for tracked ignored files outside declared publication trees, paths
+matching a configured forbidden pattern, files larger than `[hygiene].max_bytes` (default
+`10485760`), and FIFO, socket or device paths. Enumeration and size measurement errors also
+fail. Git supplies the tracked ignored paths. Sizes use `lstat`, including each symlink's own metadata.
+See the [publication and forbidden-path policy](docs/SCHEMA.md#hygiene-path-policy).
 
 ### Clone checks
 
