@@ -5,7 +5,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 
 from .comments import CommentSource, ReadError
-from .files import MeasurementUnavailable, partition_languages
+from .files import MeasurementUnavailableError, partition_languages
 
 
 @dataclass(frozen=True)
@@ -43,6 +43,6 @@ def _measure_language(
 ) -> tuple[list[Finding], list[ReadError]]:
     try:
         driver = driver_for(language)
-    except MeasurementUnavailable as error:
+    except MeasurementUnavailableError as error:
         return [], [ReadError(path, f"{path}: {error}") for path in paths]
     return driver(source, paths)

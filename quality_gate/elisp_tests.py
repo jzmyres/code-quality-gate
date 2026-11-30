@@ -18,7 +18,7 @@ if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from quality_gate import resources, test_results
-from quality_gate.files import MeasurementUnavailable, _select_files
+from quality_gate.files import MeasurementUnavailableError, _select_files
 from quality_gate.gate_result import _check_result, _finish_test_result, _tests_result
 from quality_gate.json_input import load_json
 from quality_gate.policy import (
@@ -564,7 +564,7 @@ def _child_status(shards: _Shards, index: int, group: RunResult) -> RunResult:
     return replace(child, returncode=status, execution="signal" if status < 0 else "completed")
 
 
-class _ChildFailure(Exception):
+class _ChildProcessError(Exception):
     def __init__(self, reason: str, outcome: str = "unsupported") -> None:
         super().__init__(reason)
         self.outcome = outcome
@@ -573,11 +573,11 @@ class _ChildFailure(Exception):
 def _require_child_execution(child: RunResult, command: str) -> None:
     execution = execution_outcome(child.execution)
     if execution.budget:
-        raise _ChildFailure("Emacs exceeded its budget", "fail")
+        raise _ChildProcessError("Emacs exceeded its budget", "fail")
     if execution.signal:
-        raise _ChildFailure(f"Emacs terminated by signal {-child.returncode}")
+        raise _ChildProcessError(f"Emacs terminated by signal {-child.returncode}")
     if execution.error:
-        raise _ChildFailure(f"expected Emacs command {command!r}, got {child.error}")
+        raise _ChildProcessError(f"expected Emacs command {command!r}, got {child.error}")
 
 
 def _read_child_document(path: Path, child: RunResult, version: str) -> Any:
@@ -585,11 +585,11 @@ def _read_child_document(path: Path, child: RunResult, version: str) -> Any:
         document = _read_document(path)
     except ValueError as error:
         reason = f"{path.name}: expected {error}; child exit {child.returncode}, execution {child.execution}"
-        raise _ChildFailure(reason, "fail" if child.returncode else "unsupported") from error
+        raise _ChildProcessError(reason, "fail" if child.returncode else "unsupported") from error
     try:
         _validate_report_version(document, version)
     except ValueError as error:
-        raise _ChildFailure(f"{path.name}: expected {error}") from error
+        raise _ChildProcessError(f"{path.name}: expected {error}") from error
     return document
 
 
@@ -599,9 +599,9 @@ def _child_document(
     _require_child_execution(child, shards.spec.emacs)
     document = _read_child_document(shards.workdir(index) / "result.json", child, version)
     if _error_document(document):
-        raise _ChildFailure(f"child exit {child.returncode}: {document['error']}", "fail")
+        raise _ChildProcessError(f"child exit {child.returncode}: {document['error']}", "fail")
     if child.returncode:
-        raise _ChildFailure(f"expected child exit 0 with a result, got exit {child.returncode}", "fail")
+        raise _ChildProcessError(f"expected child exit 0 with a result, got exit {child.returncode}", "fail")
     validate_document(
         document, shards.selected, index, workers, first["selected_ids"] if first else None,
         translate=shards.translate,
@@ -617,9 +617,9 @@ def _inspect_child(shards: _Shards, index: int, workers: int, version: str,
     try:
         child = _child_status(shards, index, group)
         return _child_document(shards, index, workers, version, child, first), None
-    except MeasurementUnavailable as error:
+    except MeasurementUnavailableError as error:
         return None, (index, str(error), "unsupported", child)
-    except _ChildFailure as error:
+    except _ChildProcessError as error:
         return None, (index, str(error), error.outcome, child)
     except ValueError as error:
         return None, (index, f"result.json: expected a valid result, got {error}", "unsupported", child)

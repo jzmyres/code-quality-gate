@@ -4,117 +4,117 @@
 
 (require 'json)
 
-(defun qg-swallowed-row (head construct form)
+(defun qg-elisp-swallowed--row (head construct form)
   "Describe CONSTRUCT at HEAD using the reader representation of FORM."
   (let ((print-symbols-bare t)
         (print-escape-newlines t))
     (vector (line-number-at-pos (symbol-with-pos-pos head))
             construct (prin1-to-string form))))
 
-(defun qg-swallowed-handler-kind (head)
+(defun qg-elisp-swallowed--handler-kind (head)
   "Return the broad condition caught by the handler HEAD."
   (let ((conditions (if (listp head) head (list head))))
     (cond ((memq 'error conditions) "error")
           ((memq t conditions) "t"))))
 
-(defun qg-swallowed-handlers (form)
+(defun qg-elisp-swallowed--handlers (form)
   "Find empty broad handlers in the `condition-case' FORM."
   (let (rows)
     (dolist (handler (nthcdr 3 form))
       (let* ((head (car-safe handler))
-             (kind (qg-swallowed-handler-kind head)))
+             (kind (qg-elisp-swallowed--handler-kind head)))
         (when (and kind (member (cdr handler) '(nil (nil))))
-          (push (qg-swallowed-row (if (consp head) (car head) head)
+          (push (qg-elisp-swallowed--row (if (consp head) (car head) head)
                                   (concat "condition-case " kind) form)
                 rows))))
     rows))
 
-(defun qg-swallowed-unquotes (form depth)
+(defun qg-elisp-swallowed--unquotes (form depth)
   "Return the evaluated subforms of the template FORM at nesting DEPTH."
   (pcase (car-safe form)
-    ('\` (qg-swallowed-unquotes (cadr form) (1+ depth)))
+    ('\` (qg-elisp-swallowed--unquotes (cadr form) (1+ depth)))
     ((or '\, '\,@)
      (if (= depth 1)
          (list (cadr form))
-       (qg-swallowed-unquotes (cadr form) (1- depth))))
+       (qg-elisp-swallowed--unquotes (cadr form) (1- depth))))
     (_ (cond ((consp form)
-              (nconc (qg-swallowed-unquotes (car form) depth)
-                     (qg-swallowed-unquotes (cdr form) depth)))
+              (nconc (qg-elisp-swallowed--unquotes (car form) depth)
+                     (qg-elisp-swallowed--unquotes (cdr form) depth)))
              ((vectorp form)
-              (mapcan (lambda (item) (qg-swallowed-unquotes item depth)) (append form nil)))))))
+              (mapcan (lambda (item) (qg-elisp-swallowed--unquotes item depth)) (append form nil)))))))
 
-(defun qg-swallowed-body (form)
+(defun qg-elisp-swallowed--body (form)
   "Return the body and binding initializers evaluated by FORM."
   (append (mapcar (lambda (binding) (car-safe (cdr-safe binding))) (cadr form))
           (nthcdr 2 form)))
 
-(defun qg-swallowed-case-body (form)
+(defun qg-elisp-swallowed--case-body (form)
   "Return the protected expression and the handler bodies evaluated by FORM."
   (cons (nth 2 form) (apply #'append (mapcar #'cdr-safe (nthcdr 3 form)))))
 
-(defun qg-swallowed-list-body (form)
+(defun qg-elisp-swallowed--list-body (form)
   "Return the elements of FORM up to a dotted tail."
   (let (items)
     (while (consp form)
       (push (pop form) items))
     items))
 
-(defconst qg-elisp-definition-forms
-  '((defun function qg-generality-function nil cdddr)
-    (defmacro function qg-generality-function nil cdddr)
-    (defsubst function qg-generality-function nil cdddr)
-    (cl-defun function qg-generality-function nil cdddr)
-    (cl-defmacro function qg-generality-function nil cdddr)
-    (cl-defsubst function qg-generality-function cdddr)
-    (cl-defgeneric function qg-generality-generic ignore)
-    (cl-defmethod function qg-generality-method qg-generality-method-body)
+(defconst qg-elisp-swallowed-definition-forms
+  '((defun function qg-elisp-generality-function nil cdddr)
+    (defmacro function qg-elisp-generality-function nil cdddr)
+    (defsubst function qg-elisp-generality-function nil cdddr)
+    (cl-defun function qg-elisp-generality-function nil cdddr)
+    (cl-defmacro function qg-elisp-generality-function nil cdddr)
+    (cl-defsubst function qg-elisp-generality-function cdddr)
+    (cl-defgeneric function qg-elisp-generality-generic ignore)
+    (cl-defmethod function qg-elisp-generality-method qg-elisp-generality-method-body)
     (define-derived-mode function)
     (define-minor-mode function)
     (define-globalized-minor-mode function)
-    (defclass function qg-generality-class ignore)
-    (defvar variable qg-generality-variable qg-generality-initializer)
-    (defvar-local variable qg-generality-variable qg-generality-initializer)
-    (defconst variable qg-generality-variable qg-generality-initializer)
-    (defcustom variable qg-generality-custom qg-generality-initializer))
+    (defclass function qg-elisp-generality-class ignore)
+    (defvar variable qg-elisp-generality-variable qg-elisp-generality-initializer)
+    (defvar-local variable qg-elisp-generality-variable qg-elisp-generality-initializer)
+    (defconst variable qg-elisp-generality-variable qg-elisp-generality-initializer)
+    (defcustom variable qg-elisp-generality-custom qg-elisp-generality-initializer))
   "Definition heads with their namespace, event reader and two body readers.
 The body readers serve the generality and swallowed-error checks respectively.")
 
-(defconst qg-swallowed-body-readers
+(defconst qg-elisp-swallowed--body-readers
   '((quote . ignore) (lambda . cddr)
-    (let . qg-swallowed-body) (let* . qg-swallowed-body)
-    (condition-case . qg-swallowed-case-body)
+    (let . qg-elisp-swallowed--body) (let* . qg-elisp-swallowed--body)
+    (condition-case . qg-elisp-swallowed--case-body)
     (ignore-errors . cdr) (ignore-error . cdr))
   "Readers for evaluated parts of other forms with special syntax.")
 
-(defun qg-swallowed-body-reader (head)
+(defun qg-elisp-swallowed--body-reader (head)
   "Return the reader for the evaluated parts of a form headed by HEAD."
-  (or (nth 3 (alist-get head qg-elisp-definition-forms))
-      (alist-get head qg-swallowed-body-readers)))
+  (or (nth 3 (alist-get head qg-elisp-swallowed-definition-forms))
+      (alist-get head qg-elisp-swallowed--body-readers)))
 
-(defun qg-swallowed-children (form head)
+(defun qg-elisp-swallowed-children (form head)
   "Read the parts of FORM evaluated by HEAD."
-  (let ((reader (qg-swallowed-body-reader head)))
-    (cond ((eq head '\`) (qg-swallowed-unquotes (cadr form) 1))
+  (let ((reader (qg-elisp-swallowed--body-reader head)))
+    (cond ((eq head '\`) (qg-elisp-swallowed--unquotes (cadr form) 1))
           (reader (copy-sequence (funcall reader form)))
-          (t (qg-swallowed-list-body form)))))
+          (t (qg-elisp-swallowed--list-body form)))))
 
-(defun qg-swallowed-findings (form head)
+(defun qg-elisp-swallowed--findings (form head)
   "Find swallowed errors introduced by HEAD in FORM."
   (cond ((memq head '(ignore-errors ignore-error))
-         (list (qg-swallowed-row head (symbol-name head) form)))
-        ((eq head 'condition-case) (qg-swallowed-handlers form))))
+         (list (qg-elisp-swallowed--row head (symbol-name head) form)))
+        ((eq head 'condition-case) (qg-elisp-swallowed--handlers form))))
 
-(defun qg-swallowed-forms (form)
+(defun qg-elisp-swallowed--forms (form)
   "Find swallowed errors in the reader FORM."
   (let (rows (pending (list form)))
     (while pending
       (let* ((current (pop pending))
              (head (car-safe current)))
-        (setq rows (nconc (qg-swallowed-findings current head) rows)
-              pending (nconc (qg-swallowed-children current head) pending))))
+        (setq rows (nconc (qg-elisp-swallowed--findings current head) rows)
+              pending (nconc (qg-elisp-swallowed-children current head) pending))))
     rows))
 
-(defun qg-swallowed-read (path)
+(defun qg-elisp-swallowed--read (path)
   "Read PATH without evaluating its forms and return reader findings."
   (let ((read-circle nil)
         (symbols-with-pos-enabled t)
@@ -126,12 +126,12 @@ The body readers serve the generality and swallowed-error checks respectively.")
          (let ((load-read-function
                 (lambda (stream)
                   (let ((load-read-function nil))
-                    (setq rows (nconc (qg-swallowed-forms (read-positioning-symbols stream)) rows)))
+                    (setq rows (nconc (qg-elisp-swallowed--forms (read-positioning-symbols stream)) rows)))
                   nil)))
            (eval-buffer buffer)))))
     (vconcat (nreverse rows))))
 
-(defun qg-swallowed-main ()
+(defun qg-elisp-swallowed-main ()
   "Write the findings or reader error for each path in the batch manifest."
   (let* ((manifest (pop command-line-args-left))
          (paths (with-temp-buffer
@@ -142,7 +142,7 @@ The body readers serve the generality and swallowed-error checks respectively.")
       (vconcat
        (mapcar (lambda (path)
                  (condition-case failure
-                     (vector path (qg-swallowed-read path) nil)
+                     (vector path (qg-elisp-swallowed--read path) nil)
                    (error (vector path nil (error-message-string failure)))))
                paths))))))
 
@@ -164,7 +164,7 @@ The body readers serve the generality and swallowed-error checks respectively.")
             (with-temp-file manifest
               (insert (json-encode (vector source (concat source "/missing")))))
             (let* ((command-line-args-left (list manifest))
-                   (report (json-parse-string (with-output-to-string (qg-swallowed-main))))
+                   (report (json-parse-string (with-output-to-string (qg-elisp-swallowed-main))))
                    (rows (aref (aref report 0) 1)))
               (should (equal (sort (mapcar (lambda (row) (aref row 1)) rows) #'string<)
                              '("condition-case error" "condition-case t"

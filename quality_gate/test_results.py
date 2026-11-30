@@ -14,7 +14,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
-from .files import MeasurementUnavailable
+from .files import MeasurementUnavailableError
 from .gate_result import (
     _check_result,
     _combined_reason,
@@ -144,15 +144,15 @@ def _suite_probe_error(child: RunResult) -> str:
 
 def read_suite_evidence(report: Path, child: RunResult) -> SuiteEvidence:
     if (child.execution, child.returncode) != ("completed", 0):
-        raise MeasurementUnavailable(f"suite could not start or complete: {_suite_probe_error(child)}")
+        raise MeasurementUnavailableError(f"suite could not start or complete: {_suite_probe_error(child)}")
     try:
-        data = load_json(report.read_text(encoding="utf-8"))
+        document = load_json(report.read_text(encoding="utf-8"))
         return SuiteEvidence(
-            data["tests"], {name: Outcome(status) for name, status in data["outcomes"].items()},
-            data["collection_errors"],
+            document["tests"], {name: Outcome(status) for name, status in document["outcomes"].items()},
+            document["collection_errors"],
         )
     except (KeyError, TypeError, AttributeError, OSError, ValueError) as error:
-        raise MeasurementUnavailable(f"invalid suite evidence: {error}") from error
+        raise MeasurementUnavailableError(f"invalid suite evidence: {error}") from error
 
 
 @dataclass(frozen=True)
@@ -442,7 +442,7 @@ def finish_python(
         return _finish_test_result(failure, temporary_reason, context.prefix, combined)
     try:
         records, error = translate(translator, report)
-    except MeasurementUnavailable as unavailable:
+    except MeasurementUnavailableError as unavailable:
         result = _tests_result(
             context.check, context.check.spec, start, context.prefix, str(unavailable),
             outcome="unsupported", report=False,

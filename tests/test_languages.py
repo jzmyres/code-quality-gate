@@ -16,7 +16,7 @@ from quality_gate import (
     adapters, comments, elisp_crap, elisp_lang, elisp_tests, languages, module_graph,
     python_crap, python_lang, runner, shell_lang, test_results,
 )
-from quality_gate.files import MeasurementUnavailable
+from quality_gate.files import MeasurementUnavailableError
 
 
 class LanguageRegistryTests(unittest.TestCase):
@@ -45,13 +45,13 @@ class LanguageRegistryTests(unittest.TestCase):
     def test_swallowed_errors_refuse_a_registered_language_without_a_driver(self) -> None:
         shell = replace(adapters.LANGUAGE_DRIVERS["bash"], swallowed_errors=None)
         with mock.patch.dict(adapters.LANGUAGE_DRIVERS, {"bash": shell}):
-            with self.assertRaisesRegex(MeasurementUnavailable, "bash: swallowed errors not measured"):
+            with self.assertRaisesRegex(MeasurementUnavailableError, "bash: swallowed errors not measured"):
                 adapters._language_driver("swallowed_errors", "bash")
 
     def test_module_graph_refuses_a_registered_language_without_a_driver(self) -> None:
         shell = replace(adapters.LANGUAGE_DRIVERS["bash"], module_edges=None)
         with mock.patch.dict(adapters.LANGUAGE_DRIVERS, {"bash": shell}), TemporaryDirectory() as root:
-            with self.assertRaisesRegex(MeasurementUnavailable, "bash: module edges not measured"):
+            with self.assertRaisesRegex(MeasurementUnavailableError, "bash: module edges not measured"):
                 module_graph.dependencies(Path(root), {"sample.sh": "bash"}, driver_for=adapters._edge_driver)
             graph = module_graph.dependencies(Path(root), {}, driver_for=adapters._edge_driver)
         self.assertEqual(graph.modules, [])
@@ -59,11 +59,11 @@ class LanguageRegistryTests(unittest.TestCase):
     def test_registered_language_without_variant_shapes_is_unmeasured(self) -> None:
         shell = replace(adapters.LANGUAGE_DRIVERS[languages.BASH], variant_shapes=None)
         with mock.patch.dict(adapters.LANGUAGE_DRIVERS, {languages.BASH: shell}):
-            with self.assertRaisesRegex(MeasurementUnavailable, "bash: variant shapes not measured"):
+            with self.assertRaisesRegex(MeasurementUnavailableError, "bash: variant shapes not measured"):
                 adapters._variant_driver(languages.BASH)
 
     def test_crap_refuses_an_unavailable_measurement(self) -> None:
-        with self.assertRaisesRegex(MeasurementUnavailable, "bash: CRAP not measured"):
+        with self.assertRaisesRegex(MeasurementUnavailableError, "bash: CRAP not measured"):
             adapters._language_driver("crap", "bash")
 
     def test_crap_checks_report_missing_registered_drivers(self) -> None:
@@ -82,7 +82,7 @@ class LanguageRegistryTests(unittest.TestCase):
         self.assertEqual((python_result.findings, lisp_result.findings), ([], []))
 
     def test_suite_translation_refuses_an_unavailable_measurement(self) -> None:
-        with self.assertRaisesRegex(MeasurementUnavailable, "bash: suite translation not measured"):
+        with self.assertRaisesRegex(MeasurementUnavailableError, "bash: suite translation not measured"):
             adapters._language_driver("suite_translation", "bash")
 
     def test_suite_result_reports_a_missing_translator(self) -> None:

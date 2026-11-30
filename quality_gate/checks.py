@@ -92,7 +92,7 @@ from .trust import (
 )
 from .runner import (
     CheckDeadline,
-    RunTimeout,
+    RunTimeoutError,
     check_deadline,
     execution_outcome,
     mark_step,
@@ -292,7 +292,7 @@ def _run_limit(selected_checks: Iterable[CheckDef], *, contract_extraction: bool
 
 def _arm_run_limit(limit: float) -> Any:
     def handler(_signum: int, _frame: Any) -> None:
-        raise RunTimeout(limit, RUN_ALLOWANCE_SECONDS)
+        raise RunTimeoutError(limit, RUN_ALLOWANCE_SECONDS)
 
     previous = signal.signal(signal.SIGALRM, handler)
     signal.setitimer(signal.ITIMER_REAL, limit)
@@ -369,7 +369,7 @@ def _extract_module_contracts(
             mark_step("module interface evaluation")
             findings.extend(module_contract_findings(config, owners, graph, classes.tracked_code_paths))
             _require_contract_budget()
-        except RunTimeout:
+        except RunTimeoutError:
             raise
         except (GateError, ValueError, TimeoutError, RecursionError) as error:
             return _contract_extraction_error(error, deadline, partial, findings)

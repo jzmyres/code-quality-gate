@@ -165,8 +165,8 @@ class Sample(unittest.TestCase):
         results = [SimpleNamespace(
             adapter="python_crap", measurement={"function_measurements": [row]},
         )]
-        data = history.run_git(self.repo, [*history.LOG, "-3", "HEAD", "--"], "fixture log").stdout
-        commits = history._parse_log(data, 3)
+        evidence = history.run_git(self.repo, [*history.LOG, "-3", "HEAD", "--"], "fixture log").stdout
+        commits = history._parse_log(evidence, 3)
 
         measured, = history._function_churn(self.repo, commits, results)
 

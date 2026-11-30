@@ -5,7 +5,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 
 from .comments import CommentSource, ReadError
-from .files import MeasurementUnavailable, partition_languages
+from .files import MeasurementUnavailableError, partition_languages
 
 
 @dataclass(frozen=True)
@@ -37,7 +37,7 @@ def measure(
     for language, paths in partition_languages(languages).items():
         try:
             rows, failures = driver_for(language)(source, paths)
-        except MeasurementUnavailable as error:
+        except MeasurementUnavailableError as error:
             errors.extend(ReadError(path, f"{path}: {error}") for path in paths)
         else:
             findings += rows

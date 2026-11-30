@@ -1,3 +1,14 @@
 target-version = "py312"
 line-length = 110
-select = ["E", "F", "W", "B", "RUF100", "PLR0124"]
+
+[lint]
+select = ["E", "F", "W", "B", "N", "RUF100", "PLR0124"]
+
+[lint.pep8-naming]
+extend-ignore-names = [
+    "runTest", "runTests", "startTest", "stopTest", "addSuccess",
+    "addSubTest", "addSkip", "addError", "_handleClassSetUp",
+    "visit_AnnAssign", "visit_AsyncFunctionDef", "visit_Call", "visit_ClassDef",
+    "visit_Compare", "visit_DictComp", "visit_FunctionDef", "visit_GeneratorExp",
+    "visit_ListComp", "visit_SetComp", "visit_Subscript",
+]

@@ -1768,10 +1768,10 @@ class ProductionCallerTests(unittest.TestCase):
                 _file_index("tests/test_app.py", self.indirect_test(method))
             )
         calls, tests = _uses(indexes, {helper.final_name})
-        data = ShapeInput(
+        shape = ShapeInput(
             (helper,), {}, (helper,), (helper,), (), calls, tests, SHAPE_SPEC, 6,
         )
-        return _cpf_findings(data)
+        return _cpf_findings(shape)
 
     def test_cpf_counts_only_production_callers(self) -> None:
         for method in (False, True):
@@ -1965,19 +1965,19 @@ class HelperTests(unittest.TestCase):
         still_complex = shape_function(
             "def still_complex():\n    return 2\n", cc=7
         )
-        data = ShapeInput(
+        shape = ShapeInput(
             (paid, still_complex),
             {"pkg/app.py": {paid.identity: 7, still_complex.identity: 7}},
             (), (), (), {}, frozenset(), SHAPE_SPEC, 6,
         )
-        self.assertEqual(_cpf_targets(data), {paid.identity: (7, paid)})
+        self.assertEqual(_cpf_targets(shape), {paid.identity: (7, paid)})
 
     def test_chain_edges_ignore_callers_outside_the_candidates(self) -> None:
         head = shape_function("def head():\n    return 1\n")
         tail = shape_function("def tail():\n    return 2\n")
         outside = shape_function("def outside():\n    return 3\n")
         candidates = (head, tail, outside)
-        data = ShapeInput(
+        shape = ShapeInput(
             candidates, {}, (), candidates, (),
             {
                 "tail": (
@@ -1994,7 +1994,7 @@ class HelperTests(unittest.TestCase):
             frozenset(), SHAPE_SPEC, 6,
         )
         successors, heads = _chain_edges(
-            data, {item.identity: item for item in candidates}
+            shape, {item.identity: item for item in candidates}
         )
         self.assertEqual(successors, {head.identity: [tail.identity]})
         self.assertEqual(heads, [head.identity, outside.identity])
@@ -2051,12 +2051,12 @@ class HelperTests(unittest.TestCase):
     def test_clone_finding_skips_an_empty_shorter_body(self) -> None:
         first = shape_function("def first():\n    return 1\n")
         second = shape_function("def second():\n    return 2\n")
-        data = ShapeInput(
+        shape = ShapeInput(
             (first, second), {}, (), (first, second), (), {},
             frozenset(), SHAPE_SPEC, 6,
         )
         tokens = {first.identity: ("ID",), second.identity: ()}
-        self.assertIsNone(_clone_finding(data, first, second, tokens))
+        self.assertIsNone(_clone_finding(shape, first, second, tokens))
 
     def test_uncalled_findings_need_no_call_or_test(self) -> None:
         recursive = shape_function(
@@ -2065,7 +2065,7 @@ class HelperTests(unittest.TestCase):
         named = shape_function("def named():\n    return 1\n")
         tested = shape_function("def tested():\n    return 2\n")
         lonely = shape_function("def lonely():\n    return 3\n")
-        data = ShapeInput(
+        shape = ShapeInput(
             (recursive, named, tested, lonely), {}, (),
             (recursive, named, tested, lonely), (lonely,),
             {
@@ -2081,7 +2081,7 @@ class HelperTests(unittest.TestCase):
             },
             frozenset({"tested"}), SHAPE_SPEC, 6,
         )
-        findings = _uncalled_findings(data)
+        findings = _uncalled_findings(shape)
         self.assertEqual(
             [item.measurement["name"] for item in findings],
             ["recursive", "lonely"],
@@ -2091,7 +2091,7 @@ class HelperTests(unittest.TestCase):
     def test_findings_are_in_subject_order(self) -> None:
         before = SimpleNamespace(subject="b")
         after = SimpleNamespace(subject="a")
-        rules = (lambda data: [before], lambda data: [after])
+        rules = (lambda shape: [before], lambda shape: [after])
         with mock.patch("quality_gate.python_shape.RULES", rules):
             self.assertEqual(_findings(None), [after, before])
 
@@ -2183,22 +2183,22 @@ class HelperInputTests(ShapeCase):
         context = self.shape_context([path, path, other, other])
         base = DiffBase(self.git("rev-parse", "HEAD").stdout.strip(), "base")
         with mock.patch.object(python_shape, "_parse_tree", wraps=python_shape._parse_tree) as parse:
-            data = _shape_input(context, SHAPE_SPEC, 6, base)
+            shape = _shape_input(context, SHAPE_SPEC, 6, base)
         self.assertCountEqual(
             parse.call_args_list, [
                 mock.call(path, before), mock.call(path, after), mock.call(other, other_source),
             ],
         )
         self.assertEqual(
-            [function.name for function in data.added], ["second"]
+            [function.name for function in shape.added], ["second"]
         )
         self.assertEqual(
-            [function.name for function in data.candidates], ["second"]
+            [function.name for function in shape.candidates], ["second"]
         )
-        self.assertEqual([function.name for function in data.functions], ["second"])
-        self.assertEqual([function.name for function in data.orphans], ["first"])
-        self.assertEqual(set(data.calls), {"second"})
-        self.assertEqual(data.tests, frozenset())
+        self.assertEqual([function.name for function in shape.functions], ["second"])
+        self.assertEqual([function.name for function in shape.orphans], ["first"])
+        self.assertEqual(set(shape.calls), {"second"})
+        self.assertEqual(shape.tests, frozenset())
 
     def test_orphan_invalid_deleted_base_source_names_the_path(self) -> None:
         path = "pkg/broken.py"
@@ -2399,16 +2399,16 @@ class ShippedPolicyTests(FixtureCase):
 
 
 MUTATIONS = {
-    "CPF payoff": ("before is not None and before > data.limit >= function.cc", "False"),
+    "CPF payoff": ("before is not None and before > shape.limit >= function.cc", "False"),
     "PTW-SU rule": (
-        "            _single_call_site(data, function) is not None",
+        "            _single_call_site(shape, function) is not None",
         "            False",
     ),
-    "SCC depth": ("if depth > data.spec.max_chain", "if False"),
+    "SCC depth": ("if depth > shape.spec.max_chain", "if False"),
     "LTC rule": (
         "    if (\n"
-        "        not data.spec.clone_min_tokens <= run <= CLONE_MAX_TOKENS\n"
-        "        or ratio < data.spec.clone_similarity\n"
+        "        not shape.spec.clone_min_tokens <= run <= CLONE_MAX_TOKENS\n"
+        "        or ratio < shape.spec.clone_similarity\n"
         "    ):",
         "    if True:",
     ),
@@ -2429,12 +2429,12 @@ MUTATIONS = {
         "if False:",
     ),
     "LTC similarity": (
-        "or ratio < data.spec.clone_similarity",
+        "or ratio < shape.spec.clone_similarity",
         "or False",
     ),
     "LTC token cap": (
-        "data.spec.clone_min_tokens <= run <= CLONE_MAX_TOKENS",
-        "data.spec.clone_min_tokens <= run",
+        "shape.spec.clone_min_tokens <= run <= CLONE_MAX_TOKENS",
+        "shape.spec.clone_min_tokens <= run",
     ),
     "LTC ancestor": (
         "        second.name.startswith(first.name + \".\")\n"

@@ -14,7 +14,7 @@ from pathlib import Path
 from unittest import mock
 
 from support import (
-    BASE_CONFIG, GATE, PYTHON_TEST_HEADER, FixtureCase, UncheckedGitLaunch, baseline_text, output,
+    BASE_CONFIG, GATE, PYTHON_TEST_HEADER, FixtureCase, UncheckedGitLaunchError, baseline_text, output,
 )
 
 from quality_gate import (
@@ -241,7 +241,7 @@ def _check_git_launch(event, args):
         frame = frame.f_back
     if source is not None:
         command = args[:3] if event == "os.spawn" else args[:2]
-        raise UncheckedGitLaunch(f"Git launch outside run_git from {source}: {command!r}")
+        raise UncheckedGitLaunchError(f"Git launch outside run_git from {source}: {command!r}")
 
 
 sys.addaudithook(_check_git_launch)
@@ -702,10 +702,10 @@ class GateDeltaTests(FixtureCase):
         self.assertEqual(self.check_by_id(before, "chars")["outcome"], "pass")
         path = gate / "quality_gate" / "source_chars.py"
         source = path.read_text(encoding="utf-8")
-        original = "return _file_findings(relative, data)"
+        original = "return _file_findings(relative, source_bytes)"
         self.assertEqual(source.count(original), 1)
         path.write_text(source.replace(
-            original, r'return _file_findings(relative, data.replace(b"value", b"\x1balue"))',
+            original, r'return _file_findings(relative, source_bytes.replace(b"value", b"\x1balue"))',
         ), encoding="utf-8")
         targeted = self.run_gate("--base", self.revision, "--diff-base", self.revision)
         self.assertEqual(targeted[1]["changed_paths"], [])

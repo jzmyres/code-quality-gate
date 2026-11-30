@@ -1111,8 +1111,8 @@ _MEASUREMENT_FIELDS = (
 )
 
 
-def _fields(data: dict[str, Any], names: Iterable[str]) -> dict[str, Any]:
-    return {key: data[key] for key in names if key in data}
+def _fields(record: dict[str, Any], names: Iterable[str]) -> dict[str, Any]:
+    return {key: record[key] for key in names if key in record}
 
 
 _MEASUREMENT_SEQUENCES = {
@@ -1122,25 +1122,25 @@ _MEASUREMENT_SEQUENCES = {
 }
 
 
-def _measurement_sequences(data: dict[str, Any]) -> dict[str, Any]:
+def _measurement_sequences(record: dict[str, Any]) -> dict[str, Any]:
     sequences = _MEASUREMENT_SEQUENCES
-    if data.get("rule") == "file-cycle":
+    if record.get("rule") == "file-cycle":
         sequences = {**sequences, "occurrences": _EDGE_FIELDS}
     return {
-        key: [_fields(row, fields) for row in data[key]]
-        for key, fields in sequences.items() if key in data
+        key: [_fields(row, fields) for row in record[key]]
+        for key, fields in sequences.items() if key in record
     }
 
 
-def _measurement_values(data: dict[str, Any]) -> dict[str, Any]:
+def _measurement_values(record: dict[str, Any]) -> dict[str, Any]:
     fields = _MEASUREMENT_FIELDS
-    if data.get("rule") == "file-cycle":
+    if record.get("rule") == "file-cycle":
         fields = (*fields, "boundary")
-    projected = _fields(data, fields)
-    if "edge" in data:
-        projected["edge"] = _fields(data["edge"], _EDGE_FIELDS)
-    if "limit" in data:
-        limit = data["limit"]
+    projected = _fields(record, fields)
+    if "edge" in record:
+        projected["edge"] = _fields(record["edge"], _EDGE_FIELDS)
+    if "limit" in record:
+        limit = record["limit"]
         projected["limit"] = (
             _fields(limit, ("min_tokens", "max_tokens", "similarity")) if isinstance(limit, dict) else limit
         )

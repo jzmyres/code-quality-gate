@@ -90,8 +90,9 @@ to the policy judging the current tree. A layer-order comparison can load a poli
 the profile and reports `not_measured` if its configuration or historical inputs fail to load.
 When upgrading the gate pin, add an enforced `secrets` check to every consumer policy and install
 the pinned Betterleaks scanner. Consumers with Python also need an enforced `dead_code` check
-assigned to their production Python classes. The editor repository's next pin bump must satisfy
-these requirements and the rest of the profile. The gate never relaxes it.
+assigned to their production Python classes. Consumers with Python or Emacs Lisp must configure
+the [naming policy](#source-names) and assign an enforced `names` check to their source classes.
+The editor repository's next pin bump must satisfy these requirements and the rest of the profile.
 
 A class-scoped check selecting zero files reports `not_applicable` and `0 files`. The JSON
 result records the outcome and the summary counts it separately, as in
@@ -423,7 +424,7 @@ the published vocabulary prover, run
 ### Source language registry
 
 [The language registry](quality_gate/languages.py) defines how checks resolve comments,
-shell environment access, swallowed errors, module edges, CRAP, and native suite discovery,
+shell environment access, swallowed errors, names, module edges, CRAP, and native suite discovery,
 selection, and result translation.
 [Composition](quality_gate/adapters.py) binds records for Python (`python`),
 Emacs Lisp (`lisp`), shell (`bash`), Makefiles (`make`), and TOML (`toml`).
@@ -436,6 +437,29 @@ map. Add any new suffixes or interpreter names to inventory's classification
 tables in `quality_gate/files.py`. Use `None` for unavailable measurements. The adapter
 registry supplies the functions to the existing checks. The gate's module map allows
 the composition module to import the drivers and forbids those imports from the checks.
+
+### Source names
+
+The gate's Python Ruff configuration enables pep8-naming (`N`). Its exact
+additional Ruff exceptions preserve the callback spellings required by
+`ast.NodeVisitor` and `unittest`.
+
+The `names` adapter uses Python's AST and the Emacs Lisp batch reader to
+measure source bindings. Put the exact, case-sensitive spellings in the shared
+`[names].banned` list and set `[names].min_length` to a positive integer.
+Comprehension and loop index bindings and the discard name `_` are exempt.
+Leading and trailing underscores do not count toward length or hide a banned name.
+
+An Emacs Lisp global definition uses its file's stem and a dash, such as
+`sample-update` in `sample.el`. Use two dashes for a private definition, such
+as `sample--update`. A leading dash or underscore, a double dash, and a
+`private` or `internal` component at either end of the name after the file
+prefix are markers of private intent. For example, `sample-internal-update`
+must use the `sample--` prefix.
+
+The interface-layer check fails on any finding, and has no baseline. Findings
+give the path, line, name, and rule. Selected shell paths report
+`bash: names not measured`. See the [policy schema](docs/SCHEMA.md#names-policy).
 
 ### Source comments
 
@@ -1870,7 +1894,7 @@ The gate uses the same order for every repository.
 
 1. **Elimination** (`dead_code`). Deleting unused code shrinks everything the later layers measure.
 2. **Architecture** (`module_contracts`, `module_graph`, `module_tree`). Module boundaries decide where code lives.
-3. **Interface** (`variant_dispatch`, `env_surface`, `clones`). Unifying variants, inputs and duplicated behavior changes signatures and callers.
+3. **Interface** (`variant_dispatch`, `env_surface`, `clones`, `names`). This layer measures variants, inputs, duplication and names.
 4. **Shape** (`python_shape`, `speculative_generality`, `domain_model`). Function boundaries and signatures determine the units measured by detail checks.
 5. **Detail** (CRAP, verification, comments, source characters, Emacs lint and the other debt-capable adapters). These checks measure the code left after the earlier fixes.
 

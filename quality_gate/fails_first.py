@@ -10,7 +10,7 @@ from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
 from typing import Any
 
-from .files import DiffBaseOverride, MeasurementUnavailable, path_stamp, run_git, worktree_blob
+from .files import DiffBaseOverride, MeasurementUnavailableError, path_stamp, run_git, worktree_blob
 from .gate_result import AdapterContext, CheckResult, _check_result, _not_measured
 from .languages import Language, SuiteDriver
 from .policy import Config, GateError, decode_policy
@@ -30,7 +30,7 @@ class Suite:
             try:
                 return self.driver.probe(root, self.spec, Path(work), selection)
             except (OSError, GateError, ValueError) as error:
-                raise MeasurementUnavailable(f"suite {self.name}: {error}") from error
+                raise MeasurementUnavailableError(f"suite {self.name}: {error}") from error
 
 
 def _checkout(root: Path, base: str, target: Path) -> None:
@@ -47,10 +47,10 @@ def _base_suites(root: Path, drivers: dict[str, SuiteDriver], adapters: Mapping[
     policy_path = root / "quality-gate.toml"
     if not policy_path.exists():
         return []
-    raw = decode_policy(policy_path.read_bytes(), policy_path).data
+    raw = decode_policy(policy_path.read_bytes(), policy_path).document
     checks = raw.get("checks", {})
     if not isinstance(checks, dict):
-        raise MeasurementUnavailable("expected a table of base suite declarations")
+        raise MeasurementUnavailableError("expected a table of base suite declarations")
     suites = []
     for name, check in checks.items():
         driver = drivers.get(check["adapter"])
@@ -64,7 +64,7 @@ def _discover(suite: Suite, root: Path) -> dict[str, str]:
     evidence = suite.probe(root)
     if evidence.collection_errors:
         file, detail = next(iter(evidence.collection_errors.items()))
-        raise MeasurementUnavailable(f"suite {suite.name} could not collect {file}: {detail}")
+        raise MeasurementUnavailableError(f"suite {suite.name} could not collect {file}: {detail}")
     return evidence.tests
 
 
@@ -75,7 +75,7 @@ def _characterizations(root: Path, base: str) -> dict[str, str]:
                f"{base}..HEAD", "--"], "fails-first characterization trailers",
     )
     if log.output_truncated:
-        raise MeasurementUnavailable("incomplete characterization trailer history")
+        raise MeasurementUnavailableError("incomplete characterization trailer history")
     commits = {}
     for row in log.stdout_text.split("\0"):
         commit, _, trailers = row.partition("\n")
@@ -87,32 +87,32 @@ def _characterizations(root: Path, base: str) -> dict[str, str]:
 def _test_path(relative: str) -> PurePosixPath:
     path = PurePosixPath(relative)
     if path.is_absolute() or not path.parts or ".." in path.parts or path.parts[0] == ".git":
-        raise MeasurementUnavailable(f"invalid defining test file: {relative!r}")
+        raise MeasurementUnavailableError(f"invalid defining test file: {relative!r}")
     return path
 
 
 def _test_blob(root: Path, name: str) -> tuple[bytes, int]:
     stamp = path_stamp(root, name)
     if stamp is None:
-        raise MeasurementUnavailable(f"defining test file is missing: {name!r}")
-    mode, data = worktree_blob(root, name, stamp[2])
-    if mode not in ("100644", "100755") or data is None:
-        raise MeasurementUnavailable(f"defining test file is not a regular file: {name!r}")
+        raise MeasurementUnavailableError(f"defining test file is missing: {name!r}")
+    mode, test_bytes = worktree_blob(root, name, stamp[2])
+    if mode not in ("100644", "100755") or test_bytes is None:
+        raise MeasurementUnavailableError(f"defining test file is not a regular file: {name!r}")
     if path_stamp(root, name) != stamp:
-        raise MeasurementUnavailable(f"defining test file changed during inspection: {name!r}")
-    return data, 0o644 | (stamp[2] & 0o111)
+        raise MeasurementUnavailableError(f"defining test file changed during inspection: {name!r}")
+    return test_bytes, 0o644 | (stamp[2] & 0o111)
 
 
 def _overlay(source: Path, target: Path, relative: str) -> None:
     path = _test_path(relative)
-    data, mode = _test_blob(source, relative)
+    test_bytes, mode = _test_blob(source, relative)
     destination = target / path
     if destination.parent.resolve() != destination.parent:
-        raise MeasurementUnavailable(f"defining test file has a symlinked base parent: {relative!r}")
+        raise MeasurementUnavailableError(f"defining test file has a symlinked base parent: {relative!r}")
     destination.parent.mkdir(parents=True, exist_ok=True)
     if destination.is_symlink():
         destination.unlink()
-    destination.write_bytes(data)
+    destination.write_bytes(test_bytes)
     destination.chmod(mode)
 
 
@@ -137,7 +137,7 @@ class Evidence:
             return
         try:
             evidence = suite.probe(root, tests)
-        except MeasurementUnavailable as error:
+        except MeasurementUnavailableError as error:
             self.errors.append(str(error))
             return
         unrelated = evidence.collection_errors.keys() - tests.values()

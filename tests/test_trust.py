@@ -1975,7 +1975,7 @@ class RepositoryPolicyTests(TrustCase):
         self.add_file("a.py", "import os\n")
         self.write_config(self.repository_config())
         revision = self.directory_revision()
-        self.add_file("ruff.toml", ruff_config + 'ignore = ["F401"]\n')
+        self.add_file("ruff.toml", ruff_config.replace('[lint]\n', '[lint]\nignore = ["F401"]\n', 1))
         result, document = self.trust_json(
             revision, env=self.default_tool_env()
         )

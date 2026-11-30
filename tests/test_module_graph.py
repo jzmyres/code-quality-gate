@@ -292,14 +292,14 @@ reason = "Shell measured by the graph"
             self.add_file(path, source)
         check = self.graph(1)
         finding, = check["findings"]
-        a, b = "pkg/a.py", "pkg/b.py"
-        self.assertIn(f"Cyclic import ({a} -> {b} -> {a})", finding["subject"])
+        first_path, second_path = "pkg/a.py", "pkg/b.py"
+        self.assertIn(f"Cyclic import ({first_path} -> {second_path} -> {first_path})", finding["subject"])
         self.assertEqual(finding["measurement"], {
-            "component": [a, b],
-            "cycle": [edge(a, b, 2), edge(b, a, 1)],
+            "component": [first_path, second_path],
+            "cycle": [edge(first_path, second_path, 2), edge(second_path, first_path, 1)],
         })
-        self.assertEqual(finding["location"], f"{a}:2, {b}:1")
-        self.add_file(b, "")
+        self.assertEqual(finding["location"], f"{first_path}:2, {second_path}:1")
+        self.add_file(second_path, "")
         self.assertEqual(self.graph(0)["findings"], [])
 
     def test_module_graph_component_and_acyclic_chain(self) -> None:

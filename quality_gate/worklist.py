@@ -588,13 +588,13 @@ def _read_debt(
     if revision is None:
         path = root / POLICY_NAME
         try:
-            data = policy.read_policy(path)
+            decoded_policy = policy.read_policy(path)
         except FileNotFoundError as error:
             raise UsageError(f"{path}: expected a readable configuration file, got {error}") from error
-        config = _config_from_data(root, path, data, parse_candidate_inputs=False)
-        names = policy.raw_baselines(data)
+        config = _config_from_data(root, path, decoded_policy, parse_candidate_inputs=False)
+        names = policy.raw_baselines(decoded_policy)
         if any(check.enforcement == "advisory" for check in config.checks.values()):
-            config = _config_from_data(root, path, data)
+            config = _config_from_data(root, path, decoded_policy)
         return None, config, names, _read_debt_baselines(config, names, None)
     with revision_staging_area() as temporary:
         sha, config, names = revision_config(root, revision, temporary)

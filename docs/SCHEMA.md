@@ -293,6 +293,7 @@ without a language condition apply to every consumer.
 | `module_contracts` | Yes | Repository | — |
 | `module_graph` | Yes | Python, Emacs Lisp, Bash | 0 |
 | `module_tree` | Yes | Python, Emacs Lisp, Bash, across the whole tree | 0 |
+| `names` | Yes | Python, Emacs Lisp | 0 |
 | `python_crap` | Yes | Python | 6 |
 | `python_mutation` | No | Python | — |
 | `python_shape` | Yes | Python | 0 findings, `max_chain` at most 6, `clone_min_tokens` at most 30, `clone_similarity` at most 0.95 |
@@ -312,8 +313,10 @@ The comments adapter also reads selected Make and TOML files.
 
 When upgrading the gate pin, every consumer must declare an enforced `secrets` check and install
 the pinned Betterleaks scanner. Consumers with detected Python files must also declare an enforced
-`dead_code` check and assign it to classes that select their tracked production Python files. These
-requirements apply to the editor repository on its next pin bump.
+`dead_code` check and assign it to classes that select their tracked production Python files.
+Consumers with Python or Emacs Lisp must declare an enforced `names` check, assign it to
+the relevant classes, and supply the shared `[names]` table. These requirements apply to the editor
+repository on its next pin bump.
 
 With `--policy-from`, the gate applies the profile to the trusted policy against the candidate
 inventory. The profile applies only to the policy judging the current tree. Layer-order comparisons
@@ -513,7 +516,7 @@ enforcement = "enforced"
 ```
 
 `quality_gate/languages.py` resolves measurement functions for comments, shell
-environment access, swallowed errors, module edges, CRAP, and native suite discovery,
+environment access, swallowed errors, names, module edges, CRAP, and native suite discovery,
 selection, and result translation. The driver table in
 `quality_gate/adapters.py` binds one record per supported language. A `None` entry
 marks an unavailable measurement.
@@ -563,6 +566,42 @@ Any forbidden comment, parser error, timeout, or selected file without a driver 
 an outcome of `fail`. The reason includes each finding and each file error,
 sorted by repository-relative path and line. File errors sort at line 0.
 A complete scan with zero findings passes.
+
+### Names policy
+
+`names` is a static check in the `interface` layer. It uses metric version
+`names/1`, a fixed maximum threshold of zero, and the common check keys.
+The adapter accepts no baseline. All configured `names` checks share one
+top-level policy table. Both keys are required when the adapter is configured.
+
+```toml
+[names]
+banned = ["x", "tmp", "temp", "data", "obj", "res", "val", "ret", "foo", "bar", "baz", "l", "s"]
+min_length = 2
+
+[checks.names]
+adapter = "names"
+tier = 1
+enforcement = "enforced"
+```
+
+`banned` is a case-sensitive array of strings. `min_length` is a positive
+integer. The adapter measures the source spellings of Python and Emacs Lisp
+bindings. It exempts comprehension and loop targets at their binding sites
+and the discard name `_`. It compares banned names both as spelled and
+after trimming surrounding underscores, and counts length after trimming.
+Python's separate lint check uses Ruff's `N` selection in the shipped
+`ruff.toml` for pep8-naming.
+
+The Emacs Lisp driver checks explicit global definitions for the file stem
+followed by `-` and a name. Private globals require the stem followed by
+`--`. After removing the file prefix, a leading dash or underscore, a double
+dash, or a leading or trailing `private` or `internal` component signals
+private intent. For example, `sample-internal-update` requires `sample--`.
+The batch reader inspects the source without evaluating it.
+
+The first violation fails the check. A reader error also fails and names the
+file. Shell has no driver and reports `bash: names not measured`.
 
 ### Swallowed errors policy
 
@@ -690,6 +729,7 @@ The same `tests` evidence identifies producers for verification and its
 | `python_tests` | `tests` |
 | `elisp_tests` | `tests` |
 | `lint` | `static` |
+| `names` | `static` |
 | `clones` | `duplication` |
 | `python_crap` | `crap` |
 | `python_shape` | `duplication` |
@@ -1611,6 +1651,13 @@ has a null `name` because the source provides no literal name. The check fails
 on any computed row, any name outside the allowlist, or any file the drivers
 cannot read. The inventory includes allowed rows and retains rows from files
 that were read successfully when other files fail.
+
+A `names` check reports `measurement.findings` sorted by repository-relative
+`path` and one-based `line`. Each row includes `name`, `rule`, and `message`.
+Rules are `banned`, `min_length`, `file_prefix`, and `private_prefix`.
+Prefix findings identify the expected prefix in `message`.
+`measurement.not_measured` lists the `path` and `reason` for each selected
+file without a driver.
 
 A `comments` check reports `measurement.findings` sorted by repository-relative
 `path` and one-based `line`. Each row has `path`, `line`, and `text`. The text

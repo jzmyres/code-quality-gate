@@ -23,7 +23,7 @@ from pathlib import Path
 from runpy import run_path
 from typing import Any
 
-from . import comments, compat_shims, domain_model, module_graph, swallowed_errors
+from . import comments, compat_shims, domain_model, module_graph, names, swallowed_errors
 from . import speculative_generality as generality
 from .comments import Finding, _allowed
 from .json_input import load_json
@@ -98,6 +98,48 @@ def measure_comments(
     errors = (OSError, SyntaxError, tokenize.TokenError, ValueError)
     read = partial(comments._python_findings, read=_python_findings)
     return comments.read_files(context.root, files, read, errors)
+
+
+def _bound_name(node: ast.AST) -> str | None:
+    match node:
+        case ast.Name(id=name, ctx=ast.Store()) | ast.arg(arg=name):
+            return name
+        case (ast.FunctionDef(name=name) | ast.AsyncFunctionDef(name=name) | ast.ClassDef(name=name)
+              | ast.ExceptHandler(name=name) | ast.MatchAs(name=name) | ast.MatchStar(name=name)
+              | ast.TypeVar(name=name) | ast.TypeVarTuple(name=name) | ast.ParamSpec(name=name)):
+            return name
+        case ast.MatchMapping(rest=name):
+            return name
+        case ast.alias(name=imported, asname=alias) if imported != "*":
+            return alias or imported.split(".")[0]
+    return None
+
+
+def _loop_targets(tree: ast.Module) -> set[ast.AST]:
+    return {
+        target for node in ast.walk(tree)
+        if isinstance(node, (ast.For, ast.AsyncFor, ast.comprehension))
+        for target in ast.walk(node.target)
+    }
+
+
+def _python_names(source: Path, path: str) -> list[names.Binding]:
+    with tokenize.open(source) as stream:
+        tree = ast.parse(stream.read(), filename=path)
+    loop_targets = _loop_targets(tree)
+    return [
+        names.Binding(path, node.lineno, name)
+        for node in ast.walk(tree)
+        if node not in loop_targets and (name := _bound_name(node)) is not None
+    ]
+
+
+def measure_names(
+    context: comments.CommentSource, files: list[str],
+) -> tuple[list[names.Binding], list[comments.ReadError]]:
+    return comments.read_files(
+        context.root, files, _python_names, (OSError, SyntaxError, ValueError, RecursionError),
+    )
 
 
 _BROAD_EXCEPTIONS = {"Exception", "BaseException"}

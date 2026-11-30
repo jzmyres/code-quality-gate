@@ -16,7 +16,7 @@ from typing import Any, Callable
 
 from . import crap
 from .coverage_tool import coverage_config_data, import_coverage
-from .files import MeasurementUnavailable, _class_text
+from .files import MeasurementUnavailableError, _class_text
 from .gate_result import (
     CheckResult,
     _adapter_selection,
@@ -984,7 +984,7 @@ def measure_crap(
     """Measure every function and outside-function subject in SELECTED."""
     try:
         records, failures = crap.measure(measure, root, selected, evidence, settings)
-    except MeasurementUnavailable as error:
+    except MeasurementUnavailableError as error:
         return CrapMeasurement([], [str(error)], None)
     if failures:
         return CrapMeasurement([], failures, None)
@@ -1001,8 +1001,9 @@ def _file_present(path: Path | None) -> bool:
 def _crap_missing_evidence(required: Any) -> str | None:
     if not _file_present(required.evidence_path):
         return "combined coverage data"
-    data = required.adapter_data or {}
-    if not _file_present(data.get("coverage_config")) or data.get("coverage_settings") is None:
+    evidence_fields = required.adapter_data or {}
+    if (not _file_present(evidence_fields.get("coverage_config"))
+            or evidence_fields.get("coverage_settings") is None):
         return "gate coverage configuration"
     return None
 

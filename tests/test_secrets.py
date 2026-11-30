@@ -662,11 +662,11 @@ payload_sha256 = "{digest}"
         return secrets.GitPayload(filename, commit, blob, len(source)), hashlib.sha256(source).hexdigest()
 
     def _declare_typed_proof(
-        self, operand: secrets.GitPayload | secrets.GzipPayload, digest: str, data: str,
+        self, operand: secrets.GitPayload | secrets.GzipPayload, digest: str, record_bytes: str,
         *, archive: bool = False,
     ) -> Path:
         name = "report.json.gz" if archive else "report.json"
-        original = data.encode()
+        original = record_bytes.encode()
         content = gzip.compress(original, mtime=0) if archive else original
         self.add_file(name, content)
         if isinstance(operand, secrets.GitPayload):
@@ -938,11 +938,11 @@ reason = "synthetic compressed payload"
         field = f"'asset_config.json': '{digest}'"
         assignment = f"DIGESTS = {{{field}}}"
 
-        def accepted(data: bytes, pointer=("DIGESTS", "asset_config.json")) -> set[int]:
-            record = secrets._record(data, python=True)
+        def accepted(record_bytes: bytes, pointer=("DIGESTS", "asset_config.json")) -> set[int]:
+            record = secrets._record(record_bytes, python=True)
             record.pointers[digest] = [pointer]
-            start = data.index(b"asset_config")
-            line = data.count(b"\n", 0, start) + 1
+            start = record_bytes.index(b"asset_config")
+            line = record_bytes.count(b"\n", 0, start) + 1
             column = start - record.starts[line - 1]
             row = {
                 "RuleID": "generic-api-key", "File": "checksums.py",
@@ -1092,9 +1092,11 @@ reason = "synthetic compressed payload"
         prefix = b'tokens_sha256": "'
         span = prefix + b"x" * 64 + b'"'
         offset = len(span) - 1 - prefix.index(b'"')
-        data = span[:offset] + span
-        self.assertIsNone(secrets._unique_value(data, prefix, 0, len(data)))
-        self.assertEqual(secrets._unique_value(data, prefix, 1, len(data)), offset + len(prefix))
+        record_bytes = span[:offset] + span
+        self.assertIsNone(secrets._unique_value(record_bytes, prefix, 0, len(record_bytes)))
+        self.assertEqual(
+            secrets._unique_value(record_bytes, prefix, 1, len(record_bytes)), offset + len(prefix),
+        )
 
     def test_nonmatching_payload_and_wrong_pointer_leave_findings(self) -> None:
         binary, trusted, digest = self._provenance_fixture()
@@ -1391,7 +1393,7 @@ decoded_sha256 = "{decoded_pin or hashlib.sha256(record).hexdigest()}"
             mock.patch.object(secrets, "_MAX_COMPRESSED_BYTES", len(archive)),
             mock.patch.object(secrets, "_MAX_RECORD_BYTES", len(record)),
         ):
-            self.assertEqual(secrets._read_gzip_record(path).data, record)
+            self.assertEqual(secrets._read_gzip_record(path).content, record)
 
         oversized = b'{"record":"' + b"x" * (16 << 20) + b'"}'
         path.write_bytes(gzip.compress(oversized, mtime=0))
@@ -1532,12 +1534,12 @@ decoded_sha256 = "{decoded_pin or hashlib.sha256(record).hexdigest()}"
 
     def test_unattested_match_locations_do_not_verify(self) -> None:
         digest = hashlib.sha256(b"example source").hexdigest()
-        data = json.dumps({"tokens_sha256": digest}).encode()
-        record = secrets._Record(data, (0,), {digest: [("tokens_sha256",)]})
+        record_bytes = json.dumps({"tokens_sha256": digest}).encode()
+        record = secrets._Record(record_bytes, (0,), {digest: [("tokens_sha256",)]})
         finding = {
             "RuleID": "generic-api-key", "File": "report.json", "Secret": "REDACTED",
             "Match": 'tokens_sha256": "REDACTED"', "StartLine": 1, "EndLine": 1,
-            "StartColumn": 3, "EndColumn": len(data) - 1,
+            "StartColumn": 3, "EndColumn": len(record_bytes) - 1,
             "Attributes": {"path": "report.json", "resource": "fs.content"},
         }
         records = {"report.json": record}
@@ -1545,8 +1547,8 @@ decoded_sha256 = "{decoded_pin or hashlib.sha256(record).hexdigest()}"
         observations = [finding, dict(finding, Secret="incorrect redaction"), finding]
         self.assertEqual(secrets._verified_finding_rows(observations, records), {0, 2})
         for changed in (
-            {"EndLine": 2}, {"EndColumn": len(data) + 1}, {"StartColumn": 1},
-            {"StartColumn": 4, "EndColumn": len(data)},
+            {"EndLine": 2}, {"EndColumn": len(record_bytes) + 1}, {"StartColumn": 1},
+            {"StartColumn": 4, "EndColumn": len(record_bytes)},
             {"Match": "unrelated"}, {"Match": 123},
             {"Match": 'REDACTEDtokens_sha256": "REDACTED"'},
             {"Secret": "incorrect redaction"}, {"Tags": ["decoded:base64"]},

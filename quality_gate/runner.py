@@ -120,7 +120,7 @@ _check_deadline: contextvars.ContextVar[CheckDeadline | None] = (
 )
 
 
-class RunTimeout(UsageError):
+class RunTimeoutError(UsageError):
     """The run exceeded the wall-clock limit of its checks' budgets."""
 
     def __init__(self, limit: float, allowance: float) -> None:
@@ -232,8 +232,8 @@ class RunResult:
     timed_out: bool = False
 
     @staticmethod
-    def _text(data: bytes) -> str:
-        return data.decode("utf-8", "replace")
+    def _text(output_bytes: bytes) -> str:
+        return output_bytes.decode("utf-8", "replace")
 
     @property
     def stdout_text(self) -> str:

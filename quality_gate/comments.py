@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from .files import MeasurementUnavailable, partition_languages
+from .files import MeasurementUnavailableError, partition_languages
 from .languages import comment_language
 
 
@@ -228,7 +228,7 @@ def measure_make(context: CommentSource, files: list[str]) -> tuple[list[Finding
     return read_files(context.root, files, _make_comments)
 
 
-def _unmeasured(path: str, language: str | None, error: MeasurementUnavailable) -> ReadError:
+def _unmeasured(path: str, language: str | None, error: MeasurementUnavailableError) -> ReadError:
     if language is None:
         return ReadError(path, f"{path}: no comments driver")
     return ReadError(path, f"{path}: {error}")
@@ -246,7 +246,7 @@ def measure(
     for language, paths in partition_languages(selected).items():
         try:
             driver = driver_for(language)
-        except MeasurementUnavailable as error:
+        except MeasurementUnavailableError as error:
             errors.extend(_unmeasured(path, language, error) for path in paths)
             continue
         rows, failures = driver(source, paths)

@@ -171,28 +171,28 @@ def _pointer_value(value: Any, pointer: tuple[str, ...]) -> Any:
 
 @dataclass
 class _Record:
-    data: bytes
+    content: bytes
     starts: Sequence[int]
     pointers: dict[str, list[tuple[str, ...]]]
     gzip: GzipDigests | None = None
     python: bool = False
 
 
-def _record(data: bytes, gzip: GzipDigests | None = None, *, python: bool = False) -> _Record:
+def _record(content: bytes, gzip: GzipDigests | None = None, *, python: bool = False) -> _Record:
     starts = array("I", (0,))
-    starts.extend(match.end() for match in re.finditer(b"\n", data))
-    return _Record(data, starts, {}, gzip, python)
+    starts.extend(match.end() for match in re.finditer(b"\n", content))
+    return _Record(content, starts, {}, gzip, python)
 
 
 def _single_gzip_member(compressed: bytes, limit: int) -> bytes | None:
     inflater = zlib.decompressobj(16 + zlib.MAX_WBITS)
     try:
-        data = inflater.decompress(compressed, limit + 1)
+        content = inflater.decompress(compressed, limit + 1)
     except zlib.error:
         return None
-    if not inflater.eof or inflater.unused_data or len(data) > limit:
+    if not inflater.eof or inflater.unused_data or len(content) > limit:
         return None
-    return data
+    return content
 
 
 def _read_gzip_bytes(path: Path) -> bytes | None:
@@ -205,21 +205,21 @@ def _read_gzip_record(path: Path) -> _Record | None:
     compressed = _read_gzip_bytes(path)
     if compressed is None:
         return None
-    data = _single_gzip_member(compressed, _MAX_RECORD_BYTES)
-    if data is None:
+    content = _single_gzip_member(compressed, _MAX_RECORD_BYTES)
+    if content is None:
         return None
-    digests = GzipDigests(hashlib.sha256(compressed).hexdigest(), hashlib.sha256(data).hexdigest())
-    return _record(data, digests)
+    digests = GzipDigests(hashlib.sha256(compressed).hexdigest(), hashlib.sha256(content).hexdigest())
+    return _record(content, digests)
 
 
 def _read_record(path: Path) -> _Record | None:
     if path.name.endswith(".json.gz"):
         return _read_gzip_record(path)
     with path.open("rb") as stream:
-        data = stream.read(_MAX_RECORD_BYTES + 1)
-    if len(data) > _MAX_RECORD_BYTES:
+        content = stream.read(_MAX_RECORD_BYTES + 1)
+    if len(content) > _MAX_RECORD_BYTES:
         return None
-    return _record(data, python=path.name.endswith(".py"))
+    return _record(content, python=path.name.endswith(".py"))
 
 
 def _tracked_record(declaration: Provenance, tracked: set[str]) -> bool:
@@ -255,16 +255,16 @@ def _exact_tree_entry(entry: bytes, payload: GitPayload) -> bool:
     )
 
 
-def _checked_blob(data: bytes | None, payload: GitPayload) -> tuple[bytes, str] | None:
-    if data is None or len(data) != payload.size:
+def _checked_blob(content: bytes | None, payload: GitPayload) -> tuple[bytes, str] | None:
+    if content is None or len(content) != payload.size:
         return None
     algorithm = "sha1" if len(payload.blob) == 40 else "sha256"
     object_hash = hashlib.new(algorithm, usedforsecurity=False)
     object_hash.update(f"blob {payload.size}\0".encode("ascii"))
-    object_hash.update(data)
+    object_hash.update(content)
     if object_hash.hexdigest() != payload.blob:
         return None
-    return data, hashlib.sha256(data).hexdigest()
+    return content, hashlib.sha256(content).hexdigest()
 
 
 class _GitPayloadReader:
@@ -291,10 +291,10 @@ class _GitPayloadReader:
         return self._commit("HEAD")
 
     def _commit(self, revision: str) -> str | None:
-        data = self._read("rev-parse", "--verify", "--quiet", "--end-of-options", f"{revision}^{{commit}}")
-        if data is None:
+        content = self._read("rev-parse", "--verify", "--quiet", "--end-of-options", f"{revision}^{{commit}}")
+        if content is None:
             return None
-        value = data.decode("ascii", "replace").removesuffix("\n")
+        value = content.decode("ascii", "replace").removesuffix("\n")
         return value if FULL_GIT_OBJECT.fullmatch(value) else None
 
     def _reachable_commit(self, commit: str) -> bool:
@@ -315,8 +315,8 @@ class _GitPayloadReader:
         )
         if entry is None or not _exact_tree_entry(entry, payload):
             return None
-        data = self._read("cat-file", "blob", payload.blob, limit=payload.size)
-        return _checked_blob(data, payload)
+        content = self._read("cat-file", "blob", payload.blob, limit=payload.size)
+        return _checked_blob(content, payload)
 
     def digest(self, payload: GitPayload) -> str | None:
         checked = self.read(payload)
@@ -329,10 +329,10 @@ def _gzip_payload_digest(path: Path, payload: GzipPayload) -> str | None:
     compressed = _read_gzip_bytes(path)
     if compressed is None or hashlib.sha256(compressed).hexdigest() != payload.compressed_sha256:
         return None
-    data = _single_gzip_member(compressed, payload.decoded_size)
-    if data is None or len(data) != payload.decoded_size:
+    content = _single_gzip_member(compressed, payload.decoded_size)
+    if content is None or len(content) != payload.decoded_size:
         return None
-    return hashlib.sha256(data).hexdigest()
+    return hashlib.sha256(content).hexdigest()
 
 
 def _payload_digest(directory: Path, payload: Payload, git: _GitPayloadReader | None) -> str | None:
@@ -380,7 +380,7 @@ def _finding_bounds(finding: dict[str, Any], record: _Record) -> tuple[int, int,
     if not (line == finding["EndLine"] and 1 <= line <= len(record.starts) and 0 <= start < end):
         return None
     line_start = record.starts[line - 1]
-    line_end = record.starts[line] - 1 if line < len(record.starts) else len(record.data)
+    line_end = record.starts[line] - 1 if line < len(record.starts) else len(record.content)
     if line_start + end > line_end:
         return None
     return line_start + start, line_end, end - start
@@ -398,14 +398,14 @@ def _match_prefix(finding: dict[str, Any], *, python: bool) -> bytes | None:
 
 
 def _unique_value(
-    data: bytes, prefix: bytes, start: int, line_end: int, width: int = _DIGEST_WIDTH,
+    content: bytes, prefix: bytes, start: int, line_end: int, width: int = _DIGEST_WIDTH,
 ) -> int | None:
     """Locate the sole fixed-width raw value, including overlapping candidates."""
     prefix_end = line_end - width - 1
     first = None
-    while (position := data.find(prefix, start, prefix_end)) != -1:
+    while (position := content.find(prefix, start, prefix_end)) != -1:
         value_start = position + len(prefix)
-        if data[value_start + width] == prefix[-1]:
+        if content[value_start + width] == prefix[-1]:
             if first is not None:
                 return None
             first = value_start
@@ -419,7 +419,7 @@ def _digest_start(record: _Record, line: int, bounds: tuple[int, int, int], pref
     if width != len(prefix) + _DIGEST_WIDTH + 1:
         return None
     search_start = record.starts[line - 1] if record.python else start
-    first = _unique_value(record.data, prefix, search_start, line_end)
+    first = _unique_value(record.content, prefix, search_start, line_end)
     return first if first is not None and first - len(prefix) >= start else None
 
 
@@ -432,21 +432,21 @@ def _matched_digest(finding: dict[str, Any], record: _Record) -> _DigestSpan | N
     if first is None:
         return None
     last = first + _DIGEST_WIDTH
-    digest = record.data[first:last]
+    digest = record.content[first:last]
     if not _SHA256.fullmatch(digest):
         return None
     return first, last, digest.decode("ascii")
 
 
 def _marked_record(
-    data: bytes, spans: Iterable[_DigestSpan],
+    content: bytes, spans: Iterable[_DigestSpan],
 ) -> tuple[bytearray, dict[_DigestSpan, str]]:
     """Give each candidate span its own fixed-width marker.
 
     A matched digest sits between unescaped quotes, so distinct spans cannot
     overlap in a valid document. The markers keep all other offsets intact.
     """
-    marked_bytes = bytearray(data)
+    marked_bytes = bytearray(content)
     markers = {}
     for span in spans:
         start, end, _ = span
@@ -458,9 +458,9 @@ def _marked_record(
 
 def _proven_spans(record: _Record, spans: Iterable[_DigestSpan]) -> Iterable[_DigestSpan]:
     """Bind each candidate span to the declared scalar in both record parses."""
-    marked_bytes, markers = _marked_record(record.data, spans)
+    marked_bytes, markers = _marked_record(record.content, spans)
     try:
-        original = load_json(record.data.decode("utf-8"))
+        original = load_json(record.content.decode("utf-8"))
         marked = load_json(marked_bytes.decode("utf-8"))
     except (ValueError, RecursionError):
         return
@@ -473,14 +473,14 @@ def _proven_spans(record: _Record, spans: Iterable[_DigestSpan]) -> Iterable[_Di
             yield span
 
 
-def _python_tree(data: bytes) -> ast.Module | None:
+def _python_tree(content: bytes) -> ast.Module | None:
     try:
-        encoding, _ = tokenize.detect_encoding(io.BytesIO(data).readline)
-        if encoding != "utf-8" or re.search(rb"\r(?!\n)", data):
+        encoding, _ = tokenize.detect_encoding(io.BytesIO(content).readline)
+        if encoding != "utf-8" or re.search(rb"\r(?!\n)", content):
             return None
         with warnings.catch_warnings():
             warnings.simplefilter("error", SyntaxWarning)
-            return ast.parse(data.decode("utf-8"))
+            return ast.parse(content.decode("utf-8"))
     except (SyntaxError, SyntaxWarning, ValueError, RecursionError):
         return None
 
@@ -490,7 +490,7 @@ def _line_source(record: _Record, node: ast.expr) -> tuple[int, bytes] | None:
         return None
     line = record.starts[node.lineno - 1]
     start = line + node.col_offset
-    return start, record.data[start:line + node.end_col_offset]
+    return start, record.content[start:line + node.end_col_offset]
 
 
 def _plain_quoted_text(raw: bytes, value: str) -> bool:
@@ -574,7 +574,7 @@ def _named_dictionaries(
 
 
 def _proven_python_spans(record: _Record, spans: Iterable[_DigestSpan]) -> Iterable[_DigestSpan]:
-    tree = _python_tree(record.data)
+    tree = _python_tree(record.content)
     if tree is None:
         return
     names = {pointer[0] for pointer in chain.from_iterable(record.pointers.values())}
@@ -749,12 +749,12 @@ def _digest_field_template(row: dict[str, Any]) -> tuple[bytes, bytes] | None:
 
 
 def _literal_digest_position(
-    data: bytes, start: int, stop: int, minimum: int, prefix: bytes, suffix: bytes, width: int,
+    content: bytes, start: int, stop: int, minimum: int, prefix: bytes, suffix: bytes, width: int,
 ) -> int | None:
     found = -1
-    while (position := data.find(prefix, start, stop - width - len(suffix))) != -1:
+    while (position := content.find(prefix, start, stop - width - len(suffix))) != -1:
         first = position + len(prefix)
-        if data.startswith(suffix, first + width, stop):
+        if content.startswith(suffix, first + width, stop):
             if found >= 0:
                 return None
             found = first
@@ -774,17 +774,17 @@ def _digest_field_span(
     if value_width not in widths:
         return None
     line_start = record.starts[row["StartLine"] - 1]
-    start = _literal_digest_position(record.data, line_start, stop, minimum, prefix, suffix, value_width)
+    start = _literal_digest_position(record.content, line_start, stop, minimum, prefix, suffix, value_width)
     if start is None:
         return None
     span = start, start + value_width
-    return span if digest_fields.is_lower_hex(record.data[slice(*span)]) else None
+    return span if digest_fields.is_lower_hex(record.content[slice(*span)]) else None
 
 
 def _python_digest_fields(
     record: _Record, declarations: tuple[digest_fields.Declaration, ...],
 ) -> dict[digest_fields.Span, digest_fields.Pointer]:
-    tree = _python_tree(record.data)
+    tree = _python_tree(record.content)
     if tree is None:
         return {}
     names = {item.pointer[0] for item in declarations}
@@ -802,7 +802,7 @@ def _matched_digest_fields(
 ) -> set[int]:
     return {
         index for index, span in spans.items() if span in pointers
-        and any(item.matches(pointers[span], record.data[slice(*span)]) for item in declarations)
+        and any(item.matches(pointers[span], record.content[slice(*span)]) for item in declarations)
     }
 
 
@@ -819,7 +819,7 @@ def _record_digest_field_rows(
         return set()
     pointers = (
         _python_digest_fields(record, declarations) if record.python
-        else digest_fields.structured_fields(path, record.data, set(spans.values()))
+        else digest_fields.structured_fields(path, record.content, set(spans.values()))
     )
     return _matched_digest_fields(record, spans, pointers, declarations)
 

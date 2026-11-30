@@ -271,9 +271,9 @@ class FailsFirstTests(FixtureCase):
 
     def test_pytest_launcher_must_exist_and_uses_its_python(self):
         from quality_gate import python_tests
-        from quality_gate.files import MeasurementUnavailable
+        from quality_gate.files import MeasurementUnavailableError
 
-        with self.assertRaisesRegex(MeasurementUnavailable, "pytest command is missing"):
+        with self.assertRaisesRegex(MeasurementUnavailableError, "pytest command is missing"):
             python_tests._probe_command(self.repo, ("bin/pytest",))
         launcher = self.add_file("bin/pytest", "#!/bin/sh\n")
         launcher.chmod(0o755)
@@ -282,7 +282,7 @@ class FailsFirstTests(FixtureCase):
         python = self.add_file("bin/python", "")
         self.assertEqual(python_tests._probe_command(self.repo, ("bin/pytest",)),
                          (str(python), "pytest", ()))
-        with self.assertRaisesRegex(MeasurementUnavailable, "expected unittest"):
+        with self.assertRaisesRegex(MeasurementUnavailableError, "expected unittest"):
             python_tests._probe_command(self.repo, ("{python}", "-c", "print(1)"))
 
     def test_fails_first_policy_requires_enforcement(self):

@@ -183,7 +183,7 @@ def _parse_tool(lock: Path, name: str, raw: Any) -> Tool:
 def load_tools(lock: Path) -> dict[str, Tool]:
     try:
         with lock.open("rb") as stream:
-            data = tomllib.load(stream)
+            document = tomllib.load(stream)
     except FileNotFoundError:
         raise UsageError(f"{lock}: expected a tool lock file, got missing") from None
     except OSError as error:
@@ -194,7 +194,7 @@ def load_tools(lock: Path) -> dict[str, Tool]:
         raise UsageError(f"{lock}: expected valid TOML, got {error}") from error
 
     tools: dict[str, Tool] = {}
-    for name, raw in data.items():
+    for name, raw in document.items():
         if TOOL_COMPONENT.fullmatch(name) is None:
             raise _tool_error(
                 lock,

@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from . import languages
-from .files import MeasurementUnavailable, partition_languages
+from .files import MeasurementUnavailableError, partition_languages
 from .policy import GateError, RATCHET_BUDGET_SECONDS
 from .runner import mark_step
 
@@ -397,7 +397,7 @@ def _measure_edges(
         sources = groups.get(language, [])
         try:
             measure = driver_for(language)
-        except MeasurementUnavailable:
+        except MeasurementUnavailableError:
             if sources:
                 raise
         else:

@@ -65,6 +65,7 @@ PROFILE = {
     "module_contracts": ProfileRule(True, repository_wide=True),
     AdapterName.MODULE_GRAPH: ProfileRule(True, 0, "module_edges"),
     AdapterName.MODULE_TREE: ProfileRule(True, 0, "module_edges", repository_wide=True),
+    AdapterName.NAMES: ProfileRule(True, 0, "names"),
     AdapterName.PYTHON_CRAP: ProfileRule(True, 6, "crap", languages.PYTHON),
     "python_mutation": ProfileRule(False, language=languages.PYTHON),
     "python_shape": ProfileRule(

@@ -42,6 +42,7 @@ from . import (
     languages,
     lint,
     module_graph,
+    names,
     policy,
     profile,
     python_crap,
@@ -103,7 +104,9 @@ from .policy import (
     _validate_exact_path,
     _validate_module_path,
 )
-from .runner import Diagnostics, RunResult, RunTimeout, execution_outcome, mark_step, remaining_budget, run
+from .runner import (
+    Diagnostics, RunResult, RunTimeoutError, execution_outcome, mark_step, remaining_budget, run,
+)
 from .tools import tool_binary
 
 
@@ -260,7 +263,7 @@ def _parse_shell(
             tool_binary=tool_binary, run=run, execution_outcome=execution_outcome,
             remaining_budget=remaining_budget, verify_reproduction=verify_reproduction,
         )
-    except RunTimeout:
+    except RunTimeoutError:
         raise
     except (GateError, OSError) as error:
         raise ValueError(f"{filename}: cannot run shfmt: {error}") from error
@@ -284,6 +287,7 @@ LANGUAGE_DRIVERS = {
         environment_reads=_elisp_environment_reads, variant_shapes=elisp_lang.measure_variant_shapes,
         lint=elisp_lint.measure,
         suite=languages.SuiteDriver("elisp_tests", elisp_tests.probe_suite),
+        names=elisp_lang.measure_names,
     ),
     languages.BASH: languages.Language(
         shell_lang.measure_comments, shell_lang.measure_edges, None, None,
@@ -302,6 +306,7 @@ LANGUAGE_DRIVERS = {
         environment_reads=_python_environment_reads, variant_shapes=_python_variant_shapes,
         lint=lambda root, files, spec: python_lang.measure_lint(root, files, spec),
         suite=languages.SuiteDriver("python_tests", python_tests.probe_suite),
+        names=python_lang.measure_names,
     ),
 }
 
@@ -1521,6 +1526,20 @@ register_adapter(AdapterDescriptor(
     runs_suite=False,
     default_direction="max",
     layer="shape",
+))
+register_adapter(AdapterDescriptor(
+    policy.AdapterName.NAMES,
+    (),
+    lambda *_: ParsedSpec(None, "names/1", ("static",), threshold=0),
+    lambda context: names.run(
+        context,
+        source=comments.CommentSource(context.root, _parse_shell, remaining_budget, "emacs", 30),
+        driver_for=partial(_language_driver, "names"),
+    ),
+    location_coverage="complete",
+    default_direction="max",
+    runs_suite=False,
+    layer="interface",
 ))
 register_adapter(AdapterDescriptor(
     "domain_model",

@@ -216,15 +216,15 @@ class _TrustedTree:
         path = _safe_join(self.root, relative)
         if path is None or not self._regular(path):
             return None
-        data = self._read_file(path)
-        if data is not None:
-            self._reads[relative] = data
-        return data
+        content = self._read_file(path)
+        if content is not None:
+            self._reads[relative] = content
+        return content
 
     def digest(self) -> str:
         encoded = "".join(
-            f"{relative}\0{_sha256(data)}\n"
-            for relative, data in sorted(self._reads.items())
+            f"{relative}\0{_sha256(content)}\n"
+            for relative, content in sorted(self._reads.items())
         )
         return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
@@ -327,10 +327,10 @@ def _candidate_bytes(root: Path, relative: str) -> bytes | None:
     return _read_regular(path)
 
 
-def _sha256(data: bytes | None) -> str | None:
-    if data is None:
+def _sha256(content: bytes | None) -> str | None:
+    if content is None:
         return None
-    return hashlib.sha256(data).hexdigest()
+    return hashlib.sha256(content).hexdigest()
 
 
 def _normalise(path: str) -> str:
@@ -435,8 +435,8 @@ def _materialize(
     raw_policy: bytes,
 ) -> policy.DecodedPolicy:
     (policy_root / POLICY_NAME).write_bytes(raw_policy)
-    data = policy.decode_policy(raw_policy, f"{root / POLICY_NAME} at {source.location}")
-    for name, baseline in policy.raw_baselines(data).items():
+    decoded_policy = policy.decode_policy(raw_policy, f"{root / POLICY_NAME} at {source.location}")
+    for name, baseline in policy.raw_baselines(decoded_policy).items():
         target = _safe_join(policy_root, baseline)
         if target is None:
             continue
@@ -449,7 +449,7 @@ def _materialize(
             )
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(raw)
-    return data
+    return decoded_policy
 
 
 def _policy_config(
@@ -940,14 +940,14 @@ def _prepare_source(
 ) -> Trust:
     policy_root = Path(temporary[0].name)
     raw_policy = _rev_policy_bytes(root, source)
-    data = _materialize(policy_root, root, source, raw_policy)
+    decoded_policy = _materialize(policy_root, root, source, raw_policy)
     allowed_paths = {_normalise(path) for path in allowed}
     policy_input = _protected_input(root, source, POLICY_NAME, "policy")
     authorized = _input_changed(policy_input) and POLICY_NAME in allowed_paths
     rev_config = _config_from_data(
         policy_root,
         policy_root / POLICY_NAME,
-        data,
+        decoded_policy,
         candidate_root=root,
         parse_candidate_inputs=not authorized,
     )
@@ -1087,7 +1087,7 @@ def _stage_baseline(
 
 
 def _drop_class_check_assignments(decoded: policy.DecodedPolicy, removed: tuple[str, ...]) -> None:
-    classes = decoded.data.get("classes")
+    classes = decoded.document.get("classes")
     if isinstance(classes, dict):
         for raw in classes.values():
             match raw:
@@ -1096,7 +1096,7 @@ def _drop_class_check_assignments(decoded: policy.DecodedPolicy, removed: tuple[
 
 
 def _drop_unregistered_checks(decoded: policy.DecodedPolicy) -> dict[str, str]:
-    checks = decoded.data.get("checks")
+    checks = decoded.document.get("checks")
     if not isinstance(checks, dict):
         return {}
     removed = {}
@@ -1132,15 +1132,15 @@ def read_revision_config(
         sha = _resolve_revision(root, revision)
     label = f"{revision} ({sha})"
     raw = _revision_content(root, sha, POLICY_NAME, f"{label}:{POLICY_NAME}")
-    data = policy.decode_policy(raw, f"{label}:{POLICY_NAME}")
-    removed = _drop_unregistered_checks(data) if historical else {}
-    names = policy.raw_baselines(data)
-    checks = cast(dict[str, Any], data.data.get("checks", {}))
+    decoded_policy = policy.decode_policy(raw, f"{label}:{POLICY_NAME}")
+    removed = _drop_unregistered_checks(decoded_policy) if historical else {}
+    names = policy.raw_baselines(decoded_policy)
+    checks = cast(dict[str, Any], decoded_policy.document.get("checks", {}))
     try:
         for name, baseline in names.items():
             checks[name]["baseline"] = _stage_baseline(root, sha, label, temporary, baseline)
         config = _config_from_data(
-            temporary, root / POLICY_NAME, data, candidate_root=candidate_root,
+            temporary, root / POLICY_NAME, decoded_policy, candidate_root=candidate_root,
             parse_candidate_inputs=candidate_root is not None,
         )
     except UsageError as error:

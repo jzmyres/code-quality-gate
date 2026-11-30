@@ -12,6 +12,7 @@ from tempfile import TemporaryDirectory
 from typing import Any
 
 from . import compat_shims, domain_model, elisp_batch, swallowed_errors
+from . import names as naming
 from . import speculative_generality as generality
 from .comments import CommentSource, Finding, ReadError, _allowed, _shebang_words, read_files
 from .json_input import load_json
@@ -185,12 +186,14 @@ def measure_comments(context: CommentSource, files: list[str]) -> tuple[list[Fin
     return _elisp_findings(context.root, files, context.emacs, context.budget)
 
 
-def _form_batch(context: CommentSource, files: list[str], helper_name: str, form: str) -> bytes:
+_ELISP_HELPERS = Path(__file__).with_name("elisp")
+
+
+def _form_batch(context: CommentSource, files: list[str], helper: Path | None, form: str) -> bytes:
     with TemporaryDirectory(prefix="qg-elisp-reader-") as directory:
         manifest = Path(directory) / "files.json"
         manifest.write_text(json.dumps(files, ensure_ascii=False), encoding="utf-8")
-        helper = Path(__file__).with_name("elisp") / helper_name
-        command = elisp_batch.batch_command(context.emacs, helper, form, (str(helper.parent),))
+        command = elisp_batch.batch_command(context.emacs, helper, form)
         result = run([*command, str(manifest)], cwd=context.root,
                      budget_seconds=context.budget, capture_limit=None)
     if not execution_outcome(result.execution).completed or result.returncode != 0:
@@ -199,11 +202,29 @@ def _form_batch(context: CommentSource, files: list[str], helper_name: str, form
     return result.stdout
 
 
-def _swallowed_reports(data: bytes, files: list[str]) -> dict[str, tuple]:
-    reports = {path: (rows, error) for path, rows, error in json.loads(data)}
+def _form_reports(report_bytes: bytes, files: list[str]) -> dict[str, tuple]:
+    reports = {path: (rows, error) for path, rows, error in json.loads(report_bytes)}
     if reports.keys() != set(files):
         raise ValueError("expected an Emacs reader report for each selected file")
     return reports
+
+
+def _elisp_names_file(reports: dict[str, tuple], _source: Path, path: str) -> list[naming.Binding]:
+    rows, error = reports[path]
+    if error is not None:
+        raise ValueError(error)
+    return [naming.Binding(path, line, name, global_symbol) for line, name, global_symbol in rows]
+
+
+def measure_names(
+    context: CommentSource, files: list[str],
+) -> tuple[list[naming.Binding], list[ReadError]]:
+    try:
+        report = _form_batch(context, files, None, elisp_batch.NAMES_READER)
+        reports = _form_reports(report, files)
+    except (OSError, ValueError, TypeError) as error:
+        return [], [ReadError(path, f"cannot read {path}: {error}") for path in files]
+    return read_files(context.root, files, partial(_elisp_names_file, reports))
 
 
 def _swallowed_file(reports: dict[str, tuple], _source: Path, path: str) -> list[swallowed_errors.Finding]:
@@ -220,8 +241,10 @@ def measure_swallowed_errors(
     context: CommentSource, files: list[str],
 ) -> tuple[list[swallowed_errors.Finding], list[ReadError]]:
     try:
-        data = _form_batch(context, files, "qg-elisp-swallowed.el", "(qg-swallowed-main)")
-        reports = _swallowed_reports(data, files)
+        report_bytes = _form_batch(
+            context, files, _ELISP_HELPERS / "qg-elisp-swallowed.el", "(qg-elisp-swallowed-main)",
+        )
+        reports = _form_reports(report_bytes, files)
     except (OSError, ValueError, TypeError) as error:
         return [], [ReadError(path, f"cannot read {path}: {error}") for path in files]
     return read_files(context.root, files, partial(_swallowed_file, reports))
@@ -241,8 +264,10 @@ def measure_compat_shims(
     context: compat_shims.Source, files: list[str],
 ) -> tuple[list[compat_shims.Finding], list[ReadError]]:
     try:
-        data = _form_batch(context, files, "qg-elisp-shims.el", "(qg-shim-main)")
-        reports = _swallowed_reports(data, files)
+        report_bytes = _form_batch(
+            context, files, _ELISP_HELPERS / "qg-elisp-shims.el", "(qg-elisp-shims-main)",
+        )
+        reports = _form_reports(report_bytes, files)
     except (OSError, ValueError, TypeError) as error:
         return [], [ReadError(path, f"cannot read {path}: {error}") for path in files]
     rows, errors = read_files(context.root, files, partial(_elisp_shim_file, reports))
@@ -421,8 +446,10 @@ def _generality_elisp_file(reports: dict[str, tuple], _source: Path, path: str) 
 
 def _generality_elisp_reports(context: CommentSource, files: list[str]) -> dict[str, tuple]:
     try:
-        data = _form_batch(context, files, "qg-elisp-generality.el", "(qg-generality-main)")
-        return _swallowed_reports(data, files)
+        report_bytes = _form_batch(
+            context, files, _ELISP_HELPERS / "qg-elisp-generality.el", "(qg-elisp-generality-main)",
+        )
+        return _form_reports(report_bytes, files)
     except (OSError, ValueError, TypeError) as error:
         return dict.fromkeys(files, ((), str(error)))
 
@@ -565,19 +592,19 @@ def _elisp_implementation_counts(events: dict) -> Counter:
     return implementations
 
 
-def _generality_elisp_data(events: dict, data: _GeneralityElispData) -> Iterator[generality.Finding]:
+def _generality_elisp_data(events: dict, evidence: _GeneralityElispData) -> Iterator[generality.Finding]:
     for path, line, name, default in events["custom"]:
-        if data.unchanged(name, default):
+        if evidence.unchanged(name, default):
             yield generality.Finding(generality.Definition(path, line, name), "unchanged_defcustom")
     for path, line, family, name in events["abstraction"]:
-        if data.implementations[family, name] == 1:
+        if evidence.implementations[family, name] == 1:
             yield generality.Finding(generality.Definition(path, line, name), "single_implementation")
 
 
-def _generality_elisp_tables(events: dict, data: _GeneralityElispData) -> Iterator[generality.Finding]:
+def _generality_elisp_tables(events: dict, evidence: _GeneralityElispData) -> Iterator[generality.Finding]:
     tables = {generality.Definition(path, line, name) for path, line, name in events["literal_lookup"]}
     for path, line, name, table in events["binding"]:
-        if data.singleton(name, table):
+        if evidence.singleton(name, table):
             tables.add(generality.Definition(path, line, name))
     for definition in tables:
         yield generality.Finding(definition, "single_entry_dispatch")
@@ -593,9 +620,9 @@ def measure_speculative_generality(
     extra, settings_errors = read_files(context.root, settings, reader)
     result.errors.extend([*errors, *settings_errors])
     grouped = _elisp_group(events)
-    data = _GeneralityElispData.from_events(grouped, _elisp_group(extra))
+    evidence = _GeneralityElispData.from_events(grouped, _elisp_group(extra))
     _generality_elisp_calls(grouped, context.policy, result)
-    for row in (*_generality_elisp_data(grouped, data), *_generality_elisp_tables(grouped, data)):
+    for row in (*_generality_elisp_data(grouped, evidence), *_generality_elisp_tables(grouped, evidence)):
         result.record(context.policy, row)
 
 

@@ -1406,8 +1406,8 @@ class LedgerBoundaryTests(FixtureCase):
         original = path.read_bytes()
         write = os.write
 
-        def short_write(fd, data):
-            return write(fd, data[:5])
+        def short_write(fd, output_bytes):
+            return write(fd, output_bytes[:5])
 
         with mock.patch.object(gate_result.os, "write", side_effect=short_write):
             result, document = self.run_json(*args)

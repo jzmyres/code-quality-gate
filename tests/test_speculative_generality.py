@@ -481,10 +481,10 @@ class ElispGeneralityReaderTests(unittest.TestCase):
         }
         grouped = elisp_lang._elisp_group(elisp_lang._generality_elisp_file(reports, Path(source), source))
         writes = elisp_lang._elisp_group(elisp_lang._generality_elisp_file(reports, Path(settings), settings))
-        data = elisp_lang._GeneralityElispData.from_events(grouped, writes)
-        self.assertTrue(data.singleton("table", "alist"))
-        self.assertFalse(data.unchanged("width", "3"))
-        self.assertTrue(data.unchanged("width", "4"))
+        measurement = elisp_lang._GeneralityElispData.from_events(grouped, writes)
+        self.assertTrue(measurement.singleton("table", "alist"))
+        self.assertFalse(measurement.unchanged("width", "3"))
+        self.assertTrue(measurement.unchanged("width", "4"))
 
 
 if __name__ == "__main__":

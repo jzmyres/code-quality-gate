@@ -63,11 +63,11 @@ class ShardsTests(unittest.TestCase):
         self.assertEqual(len(coverage_tool.registered_datasets(data_dir)), invocations)
         combined = data_dir / "combined" / ".coverage"
         coverage_tool.combine_coverage(data_dir, combined, coverage_tool.coverage_config_text(self.root))
-        data = coverage_tool.import_coverage().CoverageData(str(combined))
-        data.read()
+        manifest = coverage_tool.import_coverage().CoverageData(str(combined))
+        manifest.read()
         lines = {
-            Path(path).name: sorted(data.lines(path))
-            for path in data.measured_files() if Path(path).parent == self.root / "tests"
+            Path(path).name: sorted(manifest.lines(path))
+            for path in manifest.measured_files() if Path(path).parent == self.root / "tests"
         }
         return result, lines
 

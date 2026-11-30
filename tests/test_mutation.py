@@ -333,8 +333,9 @@ class MutationRunnerTests(unittest.TestCase):
             "def test_value(self):\n    with self.subTest():\n        self.assertTrue(decision())"
         )
         self.run_targeted_fixture("parent_body_subtest")
+        self.check_parent_test_body_assertion_after_cleanups()
 
-    def test_parent_test_body_assertion_after_doCleanups_is_still_a_kill(self) -> None:
+    def check_parent_test_body_assertion_after_cleanups(self) -> None:
         self.source("def decision():\n    return True\n")
         self.write_parent_fixture(
             "def setUp(self):\n    self.addCleanup(self.cleanup)\n"

@@ -89,6 +89,135 @@ _POSITIONED_READER = r"""
 """
 
 
+NAMES_READER = _POSITIONED_READER + READ_MANIFEST + r"""
+  (defun qg-names-row (symbol global)
+    (when (and (symbolp symbol) (symbol-with-pos-p symbol))
+      (let ((name (symbol-name symbol)))
+        (unless (or (memq symbol '(nil t)) (string-prefix-p "&" name) (keywordp symbol))
+          (vector (line-number-at-pos (symbol-with-pos-pos symbol)) name
+                  (if global t :json-false))))))
+
+  (defun qg-names-arguments (arguments)
+    (mapcan (lambda (argument)
+              (let ((name (if (consp argument) (car argument) argument)))
+                (append (list (qg-names-row name nil))
+                        (when (consp argument)
+                          (cons (qg-names-row (nth 2 argument) nil)
+                                (qg-names-forms (list (cadr argument))))))))
+            arguments))
+
+  (defun qg-names-bindings (bindings index)
+    (mapcan (lambda (binding)
+              (let ((name (if (consp binding) (car binding) binding)))
+                (cons (unless index (qg-names-row name nil))
+                      (when (consp binding) (qg-names-forms (cdr binding))))))
+            bindings))
+
+  (defun qg-names-clauses (clauses)
+    (mapcan (lambda (clause) (qg-names-forms (cdr-safe clause))) clauses))
+
+  (defun qg-names-assignments (operands)
+    (let (rows)
+      (while operands
+        (push (qg-names-row (pop operands) nil) rows)
+        (setq rows (nconc (qg-names-form (pop operands)) rows)))
+      rows))
+
+  (defun qg-names-definition (head)
+    (pcase head
+      ((or 'defun 'defmacro 'defsubst 'cl-defun 'cl-defmacro 'cl-defsubst
+           'cl-defmethod 'cl-defgeneric 'cl-deftype) 'function)
+      ((or 'defvar 'defvar-local 'defconst 'defcustom 'defvar-keymap 'defgroup
+           'defface 'defclass 'cl-defstruct 'define-symbol-macro 'cl-define-compiler-macro
+           'define-derived-mode 'define-minor-mode 'define-globalized-minor-mode) 'symbol)
+      ((or 'defalias 'defvaralias 'define-obsolete-function-alias
+           'define-obsolete-variable-alias 'define-error 'fset 'defsetf 'gv-define-setter
+           'gv-define-simple-setter) 'quoted)))
+
+  (defun qg-names-definition-rows (head operands kind)
+    (let* ((operand (car operands))
+           (name (cond ((and (eq head 'cl-defstruct) (consp operand)) (car operand))
+                       ((memq (car-safe operand) '(quote function setf)) (cadr operand))
+                       ((memq head '(defsetf gv-define-setter gv-define-simple-setter)) operand)
+                       ((not (eq kind 'quoted)) operand))))
+      (cons (unless (and (eq head 'defvar) (null (cdr operands)))
+              (qg-names-row name t))
+            (if (eq kind 'function)
+                (let ((tail (seq-drop-while #'keywordp (cdr operands))))
+                  (append (qg-names-arguments (car tail)) (qg-names-forms (cdr tail))))
+              (qg-names-forms (cdr operands))))))
+
+  (defun qg-names-unquotes (form depth)
+    (pcase (car-safe form)
+      ('\` (qg-names-unquotes (cadr form) (1+ depth)))
+      ((or '\, '\,@)
+       (if (= depth 1)
+           (qg-names-form (cadr form))
+         (qg-names-unquotes (cadr form) (1- depth))))
+      (_ (cond ((consp form)
+                (nconc (qg-names-unquotes (car form) depth)
+                       (qg-names-unquotes (cdr form) depth)))
+               ((vectorp form)
+                (mapcan (lambda (item) (qg-names-unquotes item depth)) (append form nil)))))))
+
+  (defun qg-names-form (form)
+    (when (and (consp form) (proper-list-p form))
+      (let* ((head (car form))
+             (operands (cdr form))
+             (kind (qg-names-definition head)))
+        (if kind
+            (qg-names-definition-rows head operands kind)
+          (pcase head
+            ('quote nil)
+            ('\` (qg-names-unquotes (car operands) 1))
+            ('function (qg-names-forms operands))
+            ('lambda (nconc (qg-names-arguments (car operands))
+                            (qg-names-forms (cdr operands))))
+            ((or 'setq 'setq-default 'setopt) (qg-names-assignments operands))
+            ((or 'cl-flet 'cl-labels 'cl-macrolet)
+             (nconc (mapcan (lambda (definition)
+                              (cons (qg-names-row (car definition) nil)
+                                    (nconc (qg-names-arguments (cadr definition))
+                                           (qg-names-forms (cddr definition)))))
+                            (car operands))
+                    (qg-names-forms (cdr operands))))
+            ((or 'let 'let* 'if-let 'if-let* 'when-let 'when-let* 'and-let*)
+             (let ((bindings (car operands)))
+               (nconc (qg-names-bindings
+                       (if (and (consp bindings) (symbolp (car bindings))
+                                (memq head '(if-let when-let)))
+                           (list bindings) bindings) nil)
+                      (qg-names-forms (cdr operands)))))
+            ((or 'dolist 'dotimes 'cl-dolist 'cl-dotimes 'dolist-with-progress-reporter)
+             (nconc (qg-names-forms (cdar operands)) (qg-names-forms (cdr operands))))
+            ((or 'cl-do 'cl-do*)
+             (nconc (qg-names-bindings (car operands) t) (qg-names-forms (cdr operands))))
+            ((or 'condition-case 'condition-case-unless-debug)
+             (cons (qg-names-row (car operands) nil)
+                   (nconc (qg-names-form (cadr operands)) (qg-names-clauses (cddr operands)))))
+            ('cond (mapcan #'qg-names-forms operands))
+            ((or 'pcase 'pcase-exhaustive 'cl-case 'cl-ecase 'cl-typecase)
+             (nconc (qg-names-form (car operands)) (qg-names-clauses (cdr operands))))
+            (_ (nconc (when (consp head) (qg-names-form head))
+                      (qg-names-forms operands))))))))
+
+  (defun qg-names-forms (forms)
+    (when (proper-list-p forms)
+      (mapcan #'qg-names-form forms)))
+
+  (defun qg-names-file (path)
+    (let ((input (qg-reader-file path)))
+      (if (stringp (car input))
+          (qg-reader-at-source
+           (car input)
+           (lambda ()
+             (vector path (vconcat (delq nil (qg-names-forms (cadr input)))) nil)))
+        (vector path nil (nth 3 (car input))))))
+
+  (princ (json-encode (vconcat (mapcar #'qg-names-file (qg-reader-manifest))))))
+"""
+
+
 MODULE_GRAPH_READER = _POSITIONED_READER + READ_MANIFEST + r"""
   (defun qg-graph-quoted-symbol-p (form)
     (and (eq (proper-list-p form) 2)

@@ -22,7 +22,7 @@ from .coverage_tool import (
     registry_dir,
     write_coverage_config,
 )
-from .files import MeasurementUnavailable
+from .files import MeasurementUnavailableError
 from .gate_result import CheckResult, _tests_result
 from .json_input import load_json
 from .policy import (
@@ -497,14 +497,14 @@ def _python_executable(launcher: str) -> str:
         return sys.executable
     if re.fullmatch(r"python(?:3(?:\.\d+)?)?", Path(launcher).name):
         return launcher
-    raise MeasurementUnavailable(f"unsupported Python suite launcher: {launcher!r}")
+    raise MeasurementUnavailableError(f"unsupported Python suite launcher: {launcher!r}")
 
 
 def _pytest_executable(root: Path, launcher: str) -> str:
     command = root / launcher if "/" in launcher else launcher
     selected = shutil.which(command)
     if selected is None:
-        raise MeasurementUnavailable(f"pytest command is missing: {launcher!r}")
+        raise MeasurementUnavailableError(f"pytest command is missing: {launcher!r}")
     executable = Path(selected).with_name("python")
     return str(executable) if executable.is_file() else sys.executable
 
@@ -525,7 +525,7 @@ def _probe_command(root: Path, argv: tuple[str, ...]) -> tuple[str, str, tuple[s
         return executable, arguments[1], tuple(arguments[2:])
     if arguments and _known_sharder(root, arguments[0]):
         return executable, "shards", tuple(arguments[1:])
-    raise MeasurementUnavailable(f"expected unittest, test_shards.py or pytest: {argv!r}")
+    raise MeasurementUnavailableError(f"expected unittest, test_shards.py or pytest: {argv!r}")
 
 
 def probe_suite(

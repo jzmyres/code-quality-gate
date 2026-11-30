@@ -6,7 +6,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass
 
 from .comments import CommentSource, ReadError
-from .files import MeasurementUnavailable, partition_languages
+from .files import MeasurementUnavailableError, partition_languages
 from .ratchet import Location
 
 DATA_CLUMP = "data_clump"
@@ -79,7 +79,7 @@ def measure(
     for language, paths in partition_languages(languages).items():
         try:
             driver = driver_for(language)
-        except MeasurementUnavailable as error:
+        except MeasurementUnavailableError as error:
             unavailable.extend({"path": path, "reason": str(error)} for path in paths)
         else:
             rows, failures = driver(source, paths)

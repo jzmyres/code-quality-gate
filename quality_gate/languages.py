@@ -5,7 +5,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import PurePath
 
-from .files import MeasurementUnavailable
+from .files import MeasurementUnavailableError
 from .policy import AdapterName
 
 PYTHON = "python"
@@ -38,6 +38,7 @@ class Language:
     variant_shapes: Callable | None = None
     lint: Callable | None = None
     suite: SuiteDriver | None = None
+    names: Callable | None = None
 
 _MEASUREMENT_LABELS = {
     "crap": "CRAP",
@@ -62,7 +63,7 @@ def measurement(registry: Mapping[str, Language], kind: str, language: str | Non
     if driver is None:
         name = language or "unknown language"
         label = _MEASUREMENT_LABELS.get(kind, kind.replace("_", " "))
-        raise MeasurementUnavailable(f"{name}: {label} not measured")
+        raise MeasurementUnavailableError(f"{name}: {label} not measured")
     return driver
 
 

@@ -16,8 +16,13 @@ from quality_gate.profile import PROFILE
 PROFILE_POLICY = BASE_CONFIG.replace(
     'checks = ["smoke"]',
     'checks = ["smoke", "lint", "comments", "swallowed", "shims", "generality", '
-    '"env", "variants", "tests", "crap", "shape", "verification", "clones", "chars", "dead", "fails-first"]',
+    '"env", "variants", "tests", "crap", "shape", "verification", "clones", "chars", "dead", '
+    '"fails-first", "names"]',
 ) + r'''
+[names]
+banned = ["data"]
+min_length = 2
+
 [classes.shell]
 code = true
 description = "Shell source"
@@ -56,6 +61,11 @@ enforcement = "enforced"
 
 [checks.lint]
 adapter = "lint"
+tier = 1
+enforcement = "enforced"
+
+[checks.names]
+adapter = "names"
 tier = 1
 enforcement = "enforced"
 

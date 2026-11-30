@@ -209,7 +209,7 @@ allowed_dependencies = []
         self.add_file("data.bin", b"\x00\x01")
         self.commit_all()
 
-        with self.assertRaisesRegex(change_cost.MeasurementUnavailable, "data.bin.*binary"):
+        with self.assertRaisesRegex(change_cost.MeasurementUnavailableError, "data.bin.*binary"):
             change_cost._lines(self.repo, "HEAD^", "HEAD")
         cost = adapters.measure_change_cost(self.repo, "HEAD^", "HEAD")
         self.assertEqual(cost["files_added"], 1)
@@ -253,5 +253,7 @@ allowed_dependencies = []
 
         edges = change_cost._source_change(before, after, "outgoing_edges", adapters._language_driver)
         self.assertEqual(edges, (1, 0))
-        with self.assertRaisesRegex(change_cost.MeasurementUnavailable, "reader.py.*computed environment"):
+        with self.assertRaisesRegex(
+            change_cost.MeasurementUnavailableError, "reader.py.*computed environment",
+        ):
             change_cost._environment_change(before, after, adapters._language_driver)

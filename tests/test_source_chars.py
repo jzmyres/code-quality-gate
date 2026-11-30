@@ -49,8 +49,8 @@ def character_entry(subject: str, bound: int = 1) -> dict[str, Any]:
 
 
 class MeasurementTests(FixtureCase):
-    def findings_for(self, data: bytes) -> list[Any]:
-        self.add_file("pkg/mod.py", data)
+    def findings_for(self, source_bytes: bytes) -> list[Any]:
+        self.add_file("pkg/mod.py", source_bytes)
         return measure_source_chars(self.repo, ["pkg/mod.py"])
 
     def test_each_rejected_kind_reports_path_line_column_and_codepoint(self) -> None:
@@ -123,14 +123,14 @@ class MeasurementTests(FixtureCase):
                 )
 
     def test_allowed_characters_are_not_findings(self) -> None:
-        data = (
+        source_bytes = (
             b"tab\there\n"
             b"crlf\r\n"
             b"line\n"
             b"\x0cpage\n"
             b"escape = \"\\r\"\n"
         )
-        self.assertEqual(self.findings_for(data), [])
+        self.assertEqual(self.findings_for(source_bytes), [])
 
     def test_undecodable_file_is_a_decode_finding(self) -> None:
         findings = self.findings_for(b"good\nbad:\xff\n")

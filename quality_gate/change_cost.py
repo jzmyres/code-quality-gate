@@ -11,7 +11,7 @@ from tempfile import TemporaryDirectory
 from typing import Hashable
 
 from . import languages, module_graph, policy
-from .files import MeasurementUnavailable, _split_nul, matching_rules, run_git, source_language
+from .files import MeasurementUnavailableError, _split_nul, matching_rules, run_git, source_language
 from .tools import load_tools
 
 Cost = dict[str, int | dict[str, str]]
@@ -64,7 +64,7 @@ class Endpoint:
         if mode == "000000":
             return {}
         if not mode.startswith("100"):
-            raise MeasurementUnavailable(f"{_POLICY}: expected a regular file")
+            raise MeasurementUnavailableError(f"{_POLICY}: expected a regular file")
         return tomllib.loads(self.blob(_POLICY).decode("utf-8"))
 
     @cached_property
@@ -108,7 +108,7 @@ class Endpoint:
                 yield from driver(self.stage, path)
             except Exception as error:
                 reason = str(error).strip() or type(error).__name__
-                raise MeasurementUnavailable(f"{path}: {reason}") from error
+                raise MeasurementUnavailableError(f"{path}: {reason}") from error
 
     @cached_property
     def module_map(self) -> dict:
@@ -130,7 +130,7 @@ class Endpoint:
         if self.modes[_LOCK] == "000000":
             return ()
         if not self.modes[_LOCK].startswith("100"):
-            raise MeasurementUnavailable(f"{_LOCK}: expected a regular file")
+            raise MeasurementUnavailableError(f"{_LOCK}: expected a regular file")
         return load_tools(self.stage_blob(_LOCK)).values()
 
 
@@ -157,7 +157,7 @@ def _lines(root: Path, base: str, head: str) -> Counts:
     for row in _split_nul(raw):
         plus, minus, path = row.split("\t", 2)
         if plus == "-":
-            raise MeasurementUnavailable(f"{path}: Git numstat reports binary content")
+            raise MeasurementUnavailableError(f"{path}: Git numstat reports binary content")
         added += int(plus)
         removed += int(minus)
     return added, removed
@@ -216,7 +216,7 @@ def _environment_change(before: Endpoint, after: Endpoint, driver_for: DriverLoo
     computed = min((path for access, path, _ in added.keys() | removed.keys() if access == "computed"),
                    default=None)
     if computed is not None:
-        raise MeasurementUnavailable(f"{computed}: a changed computed environment access may be a read")
+        raise MeasurementUnavailableError(f"{computed}: a changed computed environment access may be a read")
     return added.total(), removed.total()
 
 
@@ -251,7 +251,7 @@ def _unavailable(error: Exception) -> dict[str, str]:
 def measure(root: Path, base: str, head: str | None, *, driver_for: DriverLookup) -> Cost:
     try:
         if head is None:
-            raise MeasurementUnavailable("the candidate revision is unavailable")
+            raise MeasurementUnavailableError("the candidate revision is unavailable")
         with TemporaryDirectory(prefix="qg-change-cost-") as directory:
             return _measure_diff(root, base, head, Path(directory), driver_for)
     except Exception as error:

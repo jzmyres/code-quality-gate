@@ -1,0 +1,121 @@
+"""Evaluate binding names measured by the language drivers."""
+from __future__ import annotations
+
+import sys
+from collections.abc import Callable
+from dataclasses import asdict, dataclass
+from pathlib import PurePosixPath
+
+from . import ratchet, static_findings
+from .comments import CommentSource
+from .files import MeasurementUnavailableError, partition_languages, source_languages
+from .gate_result import AdapterContext, CheckResult, _adapter_selection, _finish_ratchet, _ratchet_error
+from .policy import GateError, NamesPolicy
+
+
+@dataclass(frozen=True)
+class Binding:
+    path: str
+    line: int
+    name: str
+    global_symbol: bool = False
+
+
+@dataclass(frozen=True, order=True)
+class Finding:
+    path: str
+    line: int
+    name: str
+    rule: str
+    message: str
+
+
+def _elisp_prefix(stem: str, name: str) -> tuple[str, str]:
+    public = f"{stem}-"
+    tail = name.removeprefix(public)
+    private = tail.startswith(("-", "_")) or "--" in tail
+    parts = tail.split("-")
+    private |= not {"private", "internal"}.isdisjoint((parts[0], parts[-1]))
+    return ("private_prefix", f"{stem}--") if private else ("file_prefix", public)
+
+
+def _prefix_finding(binding: Binding) -> Finding | None:
+    path, line, name = binding.path, binding.line, binding.name
+    if not binding.global_symbol:
+        return None
+    rule, expected = _elisp_prefix(PurePosixPath(path).stem, name)
+    if not name.startswith(expected) or name == expected:
+        return Finding(path, line, name, rule, f"expected prefix {expected!r}")
+    return None
+
+
+def _name_finding(binding: Binding, policy: NamesPolicy) -> Finding | None:
+    path, line, name = binding.path, binding.line, binding.name
+    if name == "_":
+        return None
+    spelling = name.strip("_")
+    if not policy.banned.isdisjoint((name, spelling)):
+        return Finding(path, line, name, "banned", "banned name")
+    if len(spelling) < policy.min_length:
+        return Finding(path, line, name, "min_length", f"expected at least {policy.min_length} characters")
+    return None
+
+
+def _findings(bindings: list[Binding], policy: NamesPolicy) -> list[Finding]:
+    return sorted({
+        row for binding in bindings
+        for row in (_prefix_finding(binding), _name_finding(binding, policy))
+        if row is not None
+    })
+
+
+def _collect(
+    source: CommentSource, groups: dict[str | None, list[str]], driver_for: Callable,
+) -> tuple[list[Binding], dict[str, str], list[str]]:
+    bindings, unavailable, errors = [], {}, []
+    for language, paths in groups.items():
+        try:
+            driver = driver_for(language)
+        except MeasurementUnavailableError as error:
+            unavailable.update(dict.fromkeys(paths, str(error)))
+            continue
+        rows, failures = driver(source, paths)
+        bindings.extend(rows)
+        errors.extend(failure.text for failure in failures)
+    return bindings, unavailable, errors
+
+
+def run(context: AdapterContext, *, source: CommentSource, driver_for: Callable) -> CheckResult:
+    _, start, selected, _ = _adapter_selection(context)
+    policy = context.config.names
+    assert policy is not None
+    files = source_languages(context.root, selected, context.config, context.classes)
+    bindings, unavailable, errors = _collect(source, partition_languages(files), driver_for)
+    if errors:
+        return _ratchet_error(context.check, start, context.prefix, GateError("\n".join(errors)))
+    return _report(context, start, _findings(bindings, policy), unavailable)
+
+
+def _report(
+    context: AdapterContext, start: float, findings: list[Finding], unavailable: dict[str, str],
+) -> CheckResult:
+    for row in findings:
+        print(f"{context.prefix}: {row.path}:{row.line}: {row.name!r}: {row.rule}: {row.message}",
+              file=sys.stderr)
+    for reason in sorted(set(unavailable.values())):
+        print(f"{context.prefix}: {reason}", file=sys.stderr)
+    measurement = {
+        "findings": [asdict(row) for row in findings],
+        "not_measured": [{"path": path, "reason": reason} for path, reason in sorted(unavailable.items())],
+    }
+    occurrences = (
+        static_findings.Occurrence(
+            row.path, (row.name, row.rule), (ratchet.Location(row.path, row.line, row.line),), asdict(row),
+        )
+        for row in findings
+    )
+    return _finish_ratchet(
+        context.check, static_findings.aggregate("names", occurrences),
+        [], context.prefix, start, ratchet.Domain.all(),
+        f"{len(findings)} naming findings measured", measurement=measurement,
+    )

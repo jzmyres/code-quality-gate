@@ -359,7 +359,7 @@ def _hidden_paths(root: Path, operation: str) -> set[str]:
 class LiveComparison:
     base_mode: str | None
     live_mode: str | None
-    data: bytes | None
+    content: bytes | None
     changed: bool
 
 
@@ -371,18 +371,18 @@ def _live_comparison(
         stamp = path_stamp(root, path)
         if stamp is None:
             return LiveComparison(mode, None, None, mode is not None)
-        live_mode, data = worktree_blob(root, path, stamp[2])
+        live_mode, content = worktree_blob(root, path, stamp[2])
         final = path_stamp(root, path)
     except (OSError, GateError) as error:
         raise GateError(f"{operation}: cannot verify live input {path!r}: {error}") from error
     if final != stamp:
         raise GateError(f"{operation}: live input {path!r} changed during inspection")
-    live_digest = _worktree_digest(data, digest)
-    return LiveComparison(mode, live_mode, data, base != (live_mode, live_digest))
+    live_digest = _worktree_digest(content, digest)
+    return LiveComparison(mode, live_mode, content, base != (live_mode, live_digest))
 
 
-def _worktree_digest(data: bytes | None, expected: str | None) -> str | None:
-    return git_blob_id(data, expected) if data is not None and expected is not None else None
+def _worktree_digest(content: bytes | None, expected: str | None) -> str | None:
+    return git_blob_id(content, expected) if content is not None and expected is not None else None
 
 
 def compare_hidden_paths(root: Path, commit: str, operation: str) -> dict[str, LiveComparison]:
@@ -649,8 +649,8 @@ def _shebang_line(path: Path) -> str:
         return _bounded_shebang(stream.read(SHEBANG_LIMIT))
 
 
-def _bounded_shebang(data: bytes) -> str:
-    return data[:SHEBANG_LIMIT].decode("utf-8", "replace").split("\n", 1)[0]
+def _bounded_shebang(content: bytes) -> str:
+    return content[:SHEBANG_LIMIT].decode("utf-8", "replace").split("\n", 1)[0]
 
 
 def _python_shebang(first_line: str, path: Path | str) -> bool:
@@ -658,9 +658,9 @@ def _python_shebang(first_line: str, path: Path | str) -> bool:
     return interpreter is not None and _PYTHON_INTERPRETER.fullmatch(interpreter) is not None
 
 
-def is_python_blob(relative: str, data: bytes) -> bool:
+def is_python_blob(relative: str, content: bytes) -> bool:
     """Classify a regular Git blob by the same suffix and shebang as the worktree."""
-    return relative.endswith(".py") or _python_shebang(_bounded_shebang(data), relative)
+    return relative.endswith(".py") or _python_shebang(_bounded_shebang(content), relative)
 
 
 def is_python_program(root: Path, relative: str) -> bool:
@@ -740,9 +740,9 @@ def worktree_blob(root: Path, path: str, mode: int) -> tuple[str | None, bytes |
     return git_mode, read_regular(root, path)
 
 
-def git_blob_id(data: bytes, expected: str) -> str:
+def git_blob_id(content: bytes, expected: str) -> str:
     algorithm = "sha1" if len(expected) == 40 else "sha256"
-    return hashlib.new(algorithm, f"blob {len(data)}\0".encode() + data).hexdigest()
+    return hashlib.new(algorithm, f"blob {len(content)}\0".encode() + content).hexdigest()
 
 
 @dataclass(frozen=True)
@@ -818,7 +818,7 @@ def _selected_language(root: Path, path: str, config: Config) -> str | None:
         raise GateError(f"cannot read shebang of {path}: {error}") from error
 
 
-class MeasurementUnavailable(UnsupportedError):
+class MeasurementUnavailableError(UnsupportedError):
     """The selected language has no driver for a requested measurement."""
 
 

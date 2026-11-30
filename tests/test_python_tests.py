@@ -922,9 +922,9 @@ class CovrunTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, output(result))
         self.combine()
         coverage = coverage_tool.import_coverage()
-        data = coverage.CoverageData(str(self.base / "combined" / ".coverage"))
-        data.read()
-        self.assertIn(2, data.lines(str(candidate)) or [])
+        coverage_bytes = coverage.CoverageData(str(self.base / "combined" / ".coverage"))
+        coverage_bytes.read()
+        self.assertIn(2, coverage_bytes.lines(str(candidate)) or [])
 
     def test_measured_program_has_no_quality_gate_module(self) -> None:
         report = self.base / "modules.json"
@@ -1351,12 +1351,12 @@ class PythonTestsCheckHelperTests(unittest.TestCase):
                 self.assert_report_refused(path, "discovery ID list of strings")
 
     def test_test_command_matches_policy_runner_relative_to_the_root(self) -> None:
-        data = self.result_report_path().parent
+        coverage_bytes = self.result_report_path().parent
         with mock.patch.object(python_tests, "default_workers", return_value=4):
             command, report = python_tests._test_command(
-                GATE, ("{python}", "quality_gate/test_shards.py", "-s", "tests"), data,
+                GATE, ("{python}", "quality_gate/test_shards.py", "-s", "tests"), coverage_bytes,
             )
-        self.assertEqual(report, data / "test-results.json")
+        self.assertEqual(report, coverage_bytes / "test-results.json")
         self.assertEqual(command, (
             "{python}", "quality_gate/test_shards.py", "-s", "tests", "--result-report", str(report),
             "--workers", "4",

@@ -32,6 +32,7 @@ TOP_LEVEL_KEYS = (
     "rule",
     "hygiene",
     "checks",
+    "names",
     "history",
     "levels",
     "not_applicable",
@@ -54,6 +55,7 @@ class AdapterName:
     LINT = "lint"
     MODULE_GRAPH = "module_graph"
     MODULE_TREE = "module_tree"
+    NAMES = "names"
     PYTHON_CRAP = "python_crap"
     PYTHON_TESTS = "python_tests"
     SOURCE_CHARS = "source_chars"
@@ -163,6 +165,12 @@ class HistorySpec:
 
 
 @dataclass(frozen=True)
+class NamesPolicy:
+    banned: frozenset[str]
+    min_length: int
+
+
+@dataclass(frozen=True)
 class Config:
     path: Path
     root: Path
@@ -189,6 +197,7 @@ class Config:
     publication_trees: tuple[PublicationTree, ...] = ()
     forbidden_paths: tuple[str, ...] = ()
     history: HistorySpec | None = None
+    names: NamesPolicy | None = None
 
 
 @dataclass(frozen=True)
@@ -480,8 +489,8 @@ def _module_file_patterns(
     return patterns
 
 
-def _parse_modules(data: dict[str, Any], path: Path) -> dict[str, ModuleDef]:
-    raw_modules = _read_value(data, "modules", path, "[modules]", _TABLE)
+def _parse_modules(document: dict[str, Any], path: Path) -> dict[str, ModuleDef]:
+    raw_modules = _read_value(document, "modules", path, "[modules]", _TABLE)
     fields = ("files", "entry_points", "allowed_dependencies", "protected_paths", "residual")
     protected: set[str] = set()
     residual_owner = None
@@ -526,9 +535,9 @@ def _capability_entry_points(raw: dict[str, Any], path: Path, key: str) -> tuple
 
 
 def _parse_capabilities(
-    data: dict[str, Any], path: Path, modules: dict[str, ModuleDef], module_contracts: bool,
+    document: dict[str, Any], path: Path, modules: dict[str, ModuleDef], module_contracts: bool,
 ) -> dict[str, CapabilityDef]:
-    declarations = _read_value(data, "capabilities", path, "capabilities", _TABLE, default={})
+    declarations = _read_value(document, "capabilities", path, "capabilities", _TABLE, default={})
     if declarations and not module_contracts:
         raise _config_error(path, "capabilities", "[checks.module-contracts]", "missing")
     capabilities = {}
@@ -632,9 +641,9 @@ def _integer_list(
 
 
 def _parse_classes(
-    data: dict[str, Any], path: Path
+    document: dict[str, Any], path: Path
 ) -> dict[str, ClassDef]:
-    classes_raw = _read_value(data, "classes", path, "classes", _TABLE)
+    classes_raw = _read_value(document, "classes", path, "classes", _TABLE)
     classes: dict[str, ClassDef] = {}
     for name, raw in classes_raw.items():
         full_key = f"classes.{name}"
@@ -651,8 +660,8 @@ def _parse_classes(
     return classes
 
 
-def _parse_rules(data: dict[str, Any], path: Path) -> tuple[Rule, ...]:
-    raw_rules = data.get("rule", [])
+def _parse_rules(document: dict[str, Any], path: Path) -> tuple[Rule, ...]:
+    raw_rules = document.get("rule", [])
     if not isinstance(raw_rules, list):
         raise _config_error(path, "rule", "an array of tables", _describe(raw_rules))
     rules: list[Rule] = []
@@ -908,11 +917,11 @@ def _reject_builtin_check(name: str, raw: Any, path: Path) -> None:
 
 
 def _parse_checks(
-    data: dict[str, Any], root: Path, path: Path, *,
+    document: dict[str, Any], root: Path, path: Path, *,
     adapters: Mapping[str, Any], validate_headers: bool = True,
     candidate_root: Path | None = None, parse_candidate_inputs: bool = True,
 ) -> tuple[dict[str, CheckDef], str | None]:
-    raw_checks = _optional_table(data, "checks", path, "checks")
+    raw_checks = _optional_table(document, "checks", path, "checks")
     if raw_checks is None:
         return {}, None
     checks: dict[str, CheckDef] = {}
@@ -952,9 +961,9 @@ def _validate_module_contract_check(checks: dict[str, Any], path: Path) -> str |
 
 
 def _header_string(
-    data: dict[str, Any], key: str, path: Path, expected: str
+    document: dict[str, Any], key: str, path: Path, expected: str
 ) -> str:
-    value = data.get(key)
+    value = document.get(key)
     if not isinstance(value, str) or not value.strip():
         raise _config_error(
             path,
@@ -969,7 +978,7 @@ def _baseline_header(path: Path) -> tuple[str, str] | None:
     """Read a baseline's identity header, deferring malformed TOML to the check."""
     try:
         with path.open("rb") as stream:
-            data = tomllib.load(stream)
+            document = tomllib.load(stream)
     except FileNotFoundError as error:
         raise ConfigError(
             f"{path}: expected an existing baseline file, got missing"
@@ -978,10 +987,10 @@ def _baseline_header(path: Path) -> tuple[str, str] | None:
         return None
     return (
         _header_string(
-            data, "check", path, 'a baseline header check = "CHECK ID"'
+            document, "check", path, 'a baseline header check = "CHECK ID"'
         ),
         _header_string(
-            data,
+            document,
             "metric_version",
             path,
             'a baseline header metric_version = "VERSION"',
@@ -1050,9 +1059,9 @@ def _validate_baselines(
 
 
 def _parse_levels(
-    data: dict[str, Any], path: Path
+    document: dict[str, Any], path: Path
 ) -> tuple[int, ...]:
-    levels = _optional_table(data, "levels", path, "levels")
+    levels = _optional_table(document, "levels", path, "levels")
     if levels is None:
         return (1,)
     _check_keys(levels, ("required_tiers",), path, "levels")
@@ -1090,10 +1099,10 @@ _NOT_APPLICABLE_LIST = _ValueRule(
 
 
 def _parse_not_applicable(
-    data: dict[str, Any], classes: dict[str, ClassDef], path: Path
+    document: dict[str, Any], classes: dict[str, ClassDef], path: Path
 ) -> tuple[NotApplicable, ...]:
     raw_entries = _read_value(
-        data,
+        document,
         "not_applicable",
         path,
         "not_applicable",
@@ -1135,10 +1144,10 @@ def _parse_not_applicable(
     return tuple(entries)
 
 
-def _declared_schema(data: dict[str, Any], path: Path) -> int:
-    if "schema" not in data:
+def _declared_schema(document: dict[str, Any], path: Path) -> int:
+    if "schema" not in document:
         raise _config_error(path, "schema", str(SUPPORTED_SCHEMA), "missing")
-    declared_schema = data["schema"]
+    declared_schema = document["schema"]
     if (
         isinstance(declared_schema, bool)
         or not isinstance(declared_schema, int)
@@ -1165,9 +1174,9 @@ def _reasoned_path_patterns(
 
 
 def _parse_hygiene(
-    data: dict[str, Any], path: Path
+    document: dict[str, Any], path: Path
 ) -> tuple[int, tuple[PublicationTree, ...], tuple[str, ...]]:
-    hygiene = _optional_table(data, "hygiene", path, "hygiene") or {}
+    hygiene = _optional_table(document, "hygiene", path, "hygiene") or {}
     _check_keys(hygiene, ("max_bytes", "publication_trees", "forbidden_paths"), path, "hygiene")
     max_bytes = _integer(
         hygiene,
@@ -1185,8 +1194,8 @@ def _parse_hygiene(
     return max_bytes, trees, forbidden
 
 
-def _parse_protect(data: dict[str, Any], path: Path) -> tuple[str, ...]:
-    protect = _optional_table(data, "protect", path, "protect")
+def _parse_protect(document: dict[str, Any], path: Path) -> tuple[str, ...]:
+    protect = _optional_table(document, "protect", path, "protect")
     if protect is None:
         return ()
     _check_keys(protect, ("paths",), path, "protect")
@@ -1200,10 +1209,10 @@ def _validate_module_directory(path: Path, key: str, directory: object) -> None:
         raise _config_error(path, key, "a repository-relative directory path", repr(directory))
 
 
-def _parse_module_dirs(data: dict[str, Any], path: Path) -> tuple[str, ...] | None:
-    if "module_dirs" not in data:
+def _parse_module_dirs(document: dict[str, Any], path: Path) -> tuple[str, ...] | None:
+    if "module_dirs" not in document:
         return None
-    directories = data["module_dirs"]
+    directories = document["module_dirs"]
     if not isinstance(directories, list):
         raise _config_error(path, "module_dirs", "a list of strings", repr(directories))
     seen: set[str] = set()
@@ -1214,11 +1223,11 @@ def _parse_module_dirs(data: dict[str, Any], path: Path) -> tuple[str, ...] | No
     return tuple(directories)
 
 
-def _parse_python_import_roots(data: dict[str, Any], path: Path) -> tuple[str, ...]:
+def _parse_python_import_roots(document: dict[str, Any], path: Path) -> tuple[str, ...]:
     key = "python_import_roots"
-    if key not in data:
+    if key not in document:
         return DEFAULT_PYTHON_IMPORT_ROOTS
-    roots = _string_list(data, key, path, key)
+    roots = _string_list(document, key, path, key)
     if not roots:
         raise _config_error(path, key, "a non-empty list of directories", "an empty list")
     seen: set[str] = set()
@@ -1230,8 +1239,8 @@ def _parse_python_import_roots(data: dict[str, Any], path: Path) -> tuple[str, .
     return roots
 
 
-def _table_rows(data: dict[str, Any], path: Path, name: str, label: str):
-    raw = data.get(name, [])
+def _table_rows(document: dict[str, Any], path: Path, name: str, label: str):
+    raw = document.get(name, [])
     if not isinstance(raw, list):
         raise _config_error(path, label, "an array of tables", _describe(raw))
     for index, row in enumerate(raw):
@@ -1239,10 +1248,10 @@ def _table_rows(data: dict[str, Any], path: Path, name: str, label: str):
         yield key, _read_scalar(path, key, row, _TABLE)
 
 
-def _parse_history(data: dict[str, Any], path: Path) -> HistorySpec | None:
-    if "history" not in data:
+def _parse_history(document: dict[str, Any], path: Path) -> HistorySpec | None:
+    if "history" not in document:
         return None
-    raw = _read_value(data, "history", path, "history", _TABLE)
+    raw = _read_value(document, "history", path, "history", _TABLE)
     _check_keys(
         raw, ("commits", "min_revs", "min_shared_revs", "min_coupling", "max_changeset_size"),
         path, "history",
@@ -1262,34 +1271,50 @@ def _parse_history(data: dict[str, Any], path: Path) -> HistorySpec | None:
     )
 
 
+def _parse_names(
+    document: dict[str, Any], path: Path, checks: dict[str, CheckDef],
+) -> NamesPolicy | None:
+    table = _optional_table(document, "names", path, "names")
+    if table is None:
+        if any(check.adapter == AdapterName.NAMES for check in checks.values()):
+            raise _config_error(path, "names", "a table for the names check", "missing")
+        return None
+    _check_keys(table, ("banned", "min_length"), path, "names")
+    return NamesPolicy(
+        frozenset(_string_list(table, "banned", path, "names.banned")),
+        _integer(table, "min_length", path, "names.min_length", minimum=1),
+    )
+
+
 def _config_from_data(
     root: Path, path: Path, decoded: DecodedPolicy, *,
     adapters: Mapping[str, Any], validate_headers: bool = True,
     candidate_root: Path | None = None, parse_candidate_inputs: bool = True,
 ) -> Config:
-    data = decoded.data
-    _check_keys(data, TOP_LEVEL_KEYS, path, "")
-    schema = _declared_schema(data, path)
+    document = decoded.document
+    _check_keys(document, TOP_LEVEL_KEYS, path, "")
+    schema = _declared_schema(document, path)
 
-    code = _read_value(data, "code", path, "code", _TABLE)
+    code = _read_value(document, "code", path, "code", _TABLE)
     _check_keys(code, ("patterns", "shebangs"), path, "code")
     patterns = _string_list(code, "patterns", path, "code.patterns")
     shebangs = _string_list(code, "shebangs", path, "code.shebangs")
 
-    classes = _parse_classes(data, path)
-    rules = _parse_rules(data, path)
-    max_bytes, publication_trees, forbidden_paths = _parse_hygiene(data, path)
+    classes = _parse_classes(document, path)
+    rules = _parse_rules(document, path)
+    max_bytes, publication_trees, forbidden_paths = _parse_hygiene(document, path)
     checks, shared_base = _parse_checks(
-        data, root, path, adapters=adapters, validate_headers=validate_headers, candidate_root=candidate_root,
+        document, root, path, adapters=adapters, validate_headers=validate_headers,
+        candidate_root=candidate_root,
         parse_candidate_inputs=parse_candidate_inputs,
     )
-    required_tiers = _parse_levels(data, path)
-    not_applicable = _parse_not_applicable(data, classes, path)
-    protect_paths = _parse_protect(data, path)
-    module_dirs = _parse_module_dirs(data, path)
-    module_contracts = MODULE_CONTRACTS_ID in data.get("checks", {})
+    required_tiers = _parse_levels(document, path)
+    not_applicable = _parse_not_applicable(document, classes, path)
+    protect_paths = _parse_protect(document, path)
+    module_dirs = _parse_module_dirs(document, path)
+    module_contracts = MODULE_CONTRACTS_ID in document.get("checks", {})
     modules = (
-        _parse_modules(data, path) if module_contracts or "modules" in data else {}
+        _parse_modules(document, path) if module_contracts or "modules" in document else {}
     )
 
     return Config(
@@ -1305,7 +1330,8 @@ def _config_from_data(
         publication_trees=publication_trees,
         forbidden_paths=forbidden_paths,
         checks=checks,
-        history=_parse_history(data, path),
+        history=_parse_history(document, path),
+        names=_parse_names(document, path, checks),
         required_tiers=required_tiers,
         not_applicable=not_applicable,
         protect_paths=protect_paths,
@@ -1313,30 +1339,30 @@ def _config_from_data(
         modules=modules,
         module_contracts=module_contracts,
         module_contracts_layer=adapters["module_contracts"].layer if module_contracts else None,
-        capabilities=_parse_capabilities(data, path, modules, module_contracts),
+        capabilities=_parse_capabilities(document, path, modules, module_contracts),
         shared_base=shared_base,
-        python_import_roots=_parse_python_import_roots(data, path),
+        python_import_roots=_parse_python_import_roots(document, path),
     )
 
 
 @dataclass(frozen=True)
 class DecodedPolicy:
-    data: dict[str, Any]
+    document: dict[str, Any]
     sha256: str
 
 
 def decode_policy(raw: bytes, label: str) -> DecodedPolicy:
     """Decode the policy bytes from the caller's selected source."""
     try:
-        data = tomllib.loads(raw.decode("utf-8"))
+        document = tomllib.loads(raw.decode("utf-8"))
     except (tomllib.TOMLDecodeError, UnicodeDecodeError) as error:
         raise ConfigError(f"{label}: expected valid TOML, got {error}") from error
-    return DecodedPolicy(data, hashlib.sha256(raw).hexdigest())
+    return DecodedPolicy(document, hashlib.sha256(raw).hexdigest())
 
 
 def raw_baselines(decoded: DecodedPolicy) -> dict[str, str]:
     """Return string baseline declarations in their original order and spelling."""
-    checks = decoded.data.get("checks")
+    checks = decoded.document.get("checks")
     if not isinstance(checks, dict):
         return {}
     return {
@@ -1364,11 +1390,11 @@ def load_config(root: Path, *, adapters: Mapping[str, Any], validate_headers: bo
                 parse_candidate_inputs: bool = True) -> Config:
     path = root / "quality-gate.toml"
     try:
-        data = read_policy(path)
+        decoded = read_policy(path)
     except FileNotFoundError:
         raise ConfigError(
             f"{path}: expected a configuration file, got missing"
         ) from None
-    return _config_from_data(root, path, data, adapters=adapters, validate_headers=validate_headers,
+    return _config_from_data(root, path, decoded, adapters=adapters, validate_headers=validate_headers,
                              candidate_root=candidate_root,
                              parse_candidate_inputs=parse_candidate_inputs)

@@ -207,15 +207,15 @@ class ToolsTests(FixtureCase):
     def raw_tar(
         self, files: dict[str, tuple[bytes, int]], extra: tarfile.TarInfo | None = None
     ) -> bytes:
-        data = io.BytesIO()
-        with tarfile.open(fileobj=data, mode="w:") as archive:
+        lock = io.BytesIO()
+        with tarfile.open(fileobj=lock, mode="w:") as archive:
             for name, (content, mode) in files.items():
                 member = tarfile.TarInfo(name)
                 member.mode, member.size = mode, len(content)
                 archive.addfile(member, io.BytesIO(content))
             if extra is not None:
                 archive.addfile(extra)
-        return data.getvalue()
+        return lock.getvalue()
 
     def conda_compress(self, raw: bytes) -> bytes:
         zstd = ctypes.CDLL("libzstd.so.1")
@@ -1464,8 +1464,8 @@ class ToolsTests(FixtureCase):
         members = self.conda_members()
         stream = Unseekable()
         with mock.patch.object(zipfile, "ZIP64_LIMIT", 16), zipfile.ZipFile(stream, "w") as archive:
-            for name, data in members.items():
-                archive.writestr(name, data)
+            for name, lock in members.items():
+                archive.writestr(name, lock)
         package = self.base / "streamed.conda"
         raw = stream.getvalue()
         package.write_bytes(raw)

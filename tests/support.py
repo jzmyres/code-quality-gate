@@ -29,7 +29,7 @@ if str(GATE) not in sys.path:
     sys.path.insert(0, str(GATE))
 
 
-class UncheckedGitLaunch(AssertionError):
+class UncheckedGitLaunchError(AssertionError):
     pass
 
 
@@ -597,7 +597,7 @@ class FixtureCase(unittest.TestCase):
                     if not isinstance(code, int):
                         print(code, file=sys.stderr)
                         code = 1
-                except UncheckedGitLaunch:
+                except UncheckedGitLaunchError:
                     raise
                 except Exception:
                     traceback.print_exc()

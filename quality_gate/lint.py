@@ -7,7 +7,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from . import ratchet, static_findings
-from .files import MeasurementUnavailable, partition_languages, source_languages
+from .files import MeasurementUnavailableError, partition_languages, source_languages
 from .gate_result import AdapterContext, _adapter_selection, _baseline_entries, _finish_ratchet, _tests_result
 from .policy import BaselineEntry, GateError
 
@@ -45,7 +45,7 @@ def _collect(
     for language, paths in partition_languages(sources).items():
         try:
             driver = driver_for(language)
-        except MeasurementUnavailable as error:
+        except MeasurementUnavailableError as error:
             unavailable.update(dict.fromkeys(paths, str(error)))
         else:
             diagnostics.extend(driver(root, paths, spec))

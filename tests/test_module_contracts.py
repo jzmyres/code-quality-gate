@@ -1016,7 +1016,9 @@ reason = "Lisp source"
 
     def test_enclosing_run_timeout_preserves_error_path(self) -> None:
         with mock.patch.object(checks, "_run_limit", return_value=0.2), \
-                mock.patch.object(module_graph, "dependencies", side_effect=lambda *_a, **_kw: time.sleep(2)):
+                mock.patch.object(
+                    module_graph, "dependencies", side_effect=lambda *_args, **_kw: time.sleep(2),
+                ):
             result, document = self.run_json()
         self.assertEqual(result.returncode, 2, output(result))
         self.assertEqual(document["decision"], "error")

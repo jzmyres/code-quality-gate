@@ -137,10 +137,10 @@ def _finding(
 
 
 def _decode_finding(
-    relative: str, data: bytes, error: UnicodeDecodeError
+    relative: str, source_bytes: bytes, error: UnicodeDecodeError
 ) -> Finding:
-    line = data.count(b"\n", 0, error.start) + 1
-    column = error.start - data.rfind(b"\n", 0, error.start)
+    line = source_bytes.count(b"\n", 0, error.start) + 1
+    column = error.start - source_bytes.rfind(b"\n", 0, error.start)
     return Finding(
         _subject(relative, "decode"),
         1,
@@ -168,22 +168,22 @@ def _not_scanned_finding(relative: str) -> Finding:
     )
 
 
-def _file_findings(relative: str, data: bytes) -> list[Finding]:
+def _file_findings(relative: str, source_bytes: bytes) -> list[Finding]:
     try:
-        text = data.decode("utf-8")
+        text = source_bytes.decode("utf-8")
     except UnicodeDecodeError as error:
         return [
-            *_rejected_findings(relative, data, _REJECTED_BYTES),
-            _decode_finding(relative, data, error),
+            *_rejected_findings(relative, source_bytes, _REJECTED_BYTES),
+            _decode_finding(relative, source_bytes, error),
         ]
     return _rejected_findings(relative, text, _REJECTED)
 
 
 def _scan_file(root: Path, relative: str) -> list[Finding]:
-    data = read_regular(root, relative)
-    if data is None:
+    source_bytes = read_regular(root, relative)
+    if source_bytes is None:
         return [_not_scanned_finding(relative)]
-    return _file_findings(relative, data)
+    return _file_findings(relative, source_bytes)
 
 
 def measure_source_chars(root: Path, files: list[str]) -> list[Finding]:

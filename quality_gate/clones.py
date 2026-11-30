@@ -212,10 +212,10 @@ def _complete_range(raw: dict[str, Any], location: Location) -> bool:
     )
 
 
-def _sarif_run(data: Any, report: Path) -> dict[str, Any]:
-    if not isinstance(data, dict):
+def _sarif_run(report_document: Any, report: Path) -> dict[str, Any]:
+    if not isinstance(report_document, dict):
         raise _no_completed(report, "expected a JSON object")
-    runs = data.get("runs")
+    runs = report_document.get("runs")
     if not isinstance(runs, list) or len(runs) != 1:
         raise _no_completed(report, "expected exactly one run")
     run = runs[0]
@@ -313,8 +313,8 @@ def _format_source(name: object, raw: object) -> int | None:
     return sources
 
 
-def _format_sources(data: dict[str, Any]) -> dict[str, int] | None:
-    statistics = data.get("statistics")
+def _format_sources(report_document: dict[str, Any]) -> dict[str, int] | None:
+    statistics = report_document.get("statistics")
     if not isinstance(statistics, dict):
         return None
     formats = statistics.get("formats")
@@ -329,8 +329,8 @@ def _format_sources(data: dict[str, Any]) -> dict[str, int] | None:
     return analyzed
 
 
-def _selected_skipped(formats: dict[str, str], data: dict[str, Any]) -> list[str]:
-    analyzed = _format_sources(data)
+def _selected_skipped(formats: dict[str, str], report_document: dict[str, Any]) -> list[str]:
+    analyzed = _format_sources(report_document)
     if analyzed is None:
         return list(formats)
     selected = Counter(formats.values())
@@ -342,11 +342,11 @@ def _selected_skipped(formats: dict[str, str], data: dict[str, Any]) -> list[str
 
 
 def _jscpd_sources(report: Path) -> tuple[int, dict[str, Any]]:
-    data = _required_object(
+    report_document = _required_object(
         _read_report(report), report, "expected a JSON object"
     )
     statistics = _required_object(
-        data.get("statistics"), report, "statistics is not an object"
+        report_document.get("statistics"), report, "statistics is not an object"
     )
     total = _required_object(
         statistics.get("total"),
@@ -358,13 +358,13 @@ def _jscpd_sources(report: Path) -> tuple[int, dict[str, Any]]:
         raise _no_completed(
             report, "statistics.total.sources is not an integer"
         )
-    return sources, data
+    return sources, report_document
 
 
 def _parse_jscpd_json(report: Path, formats: dict[str, str]) -> None:
-    sources, data = _jscpd_sources(report)
+    sources, report_document = _jscpd_sources(report)
     if sources != len(formats):
-        skipped = _selected_skipped(formats, data)
+        skipped = _selected_skipped(formats, report_document)
         raise _no_completed(
             report,
             f"analysed {sources} of {len(formats)} selected files; "
@@ -480,8 +480,8 @@ def _eligibility_tokens(
 
 
 def _input_summary(report: Path, root: Path, inputs: dict[str, str]) -> dict[str, int]:
-    data = _required_object(_read_report(report), report, "expected a JSON object")
-    summary = _required_object(data.get("summary"), report, "summary is not an object")
+    report_document = _required_object(_read_report(report), report, "expected a JSON object")
+    summary = _required_object(report_document.get("summary"), report, "summary is not an object")
     files = summary.get("files")
     if not isinstance(files, list) or type(summary.get("totalFiles")) is not int:
         raise _no_completed(report, "missing source eligibility inventory")
@@ -662,9 +662,9 @@ def _clone_findings(clones: list[Clone], files: list[str]) -> list[Finding]:
 
 
 def _directive_lines(
-    relative: str, data: bytes
+    relative: str, source_bytes: bytes
 ) -> list[tuple[str, int, str]]:
-    text = data.decode("utf-8", "replace")
+    text = source_bytes.decode("utf-8", "replace")
     return [
         (relative, number, directive)
         for number, line in enumerate(text.splitlines(), 1)
@@ -676,9 +676,9 @@ def _directive_lines(
 def _directive_matches(root: Path, files: list[str]) -> list[tuple[str, int, str]]:
     matches: list[tuple[str, int, str]] = []
     for relative in files:
-        data = read_regular(root, relative)
-        if data is not None:
-            matches.extend(_directive_lines(relative, data))
+        report_document = read_regular(root, relative)
+        if report_document is not None:
+            matches.extend(_directive_lines(relative, report_document))
     return matches
 
 

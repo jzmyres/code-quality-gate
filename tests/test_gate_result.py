@@ -127,12 +127,14 @@ class RepoMapHistoryTests(unittest.TestCase):
 
         snapshot = gate_result.repository_map(document)
 
-        a, b = snapshot["modules"][0]["files"]
-        self.assertEqual(a["churn"], {"status": "measured", **churn})
-        self.assertEqual(a["hotspot"], {"status": "measured", "score": 10})
-        self.assertEqual(a["functions"][0]["churn"], {"status": "measured", **function, "stopped": None})
-        self.assertEqual(a["functions"][0]["hotspot"], {"status": "measured", "score": 4})
-        self.assertEqual(b["hotspot"]["status"], "not measured")
+        first_file, second_file = snapshot["modules"][0]["files"]
+        self.assertEqual(first_file["churn"], {"status": "measured", **churn})
+        self.assertEqual(first_file["hotspot"], {"status": "measured", "score": 10})
+        self.assertEqual(
+            first_file["functions"][0]["churn"], {"status": "measured", **function, "stopped": None},
+        )
+        self.assertEqual(first_file["functions"][0]["hotspot"], {"status": "measured", "score": 4})
+        self.assertEqual(second_file["hotspot"]["status"], "not measured")
         self.assertEqual(snapshot["edges"], [{"source": "history", **pair}])
         self.assertEqual(snapshot["hotspot_formula"], {
             "file": "revisions * sum(function complexity)", "function": "revisions * complexity",

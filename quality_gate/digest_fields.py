@@ -68,8 +68,8 @@ def _record_suffix(path: str) -> str:
     return suffix if separator else ""
 
 
-def _markers(data: bytes, spans: set[Span]) -> tuple[bytearray, dict[str, Span]]:
-    marked = bytearray(data)
+def _markers(source_bytes: bytes, spans: set[Span]) -> tuple[bytearray, dict[str, Span]]:
+    marked = bytearray(source_bytes)
     markers = {}
     previous_end = 0
     for start, end in sorted(spans):
@@ -93,23 +93,27 @@ def _paired_children(original: Any, marked: Any) -> Iterable[tuple[str, Any, Any
                 yield str(index), old, new
 
 
-def _bound_markers(original: Any, marked: Any, data: bytes, markers: dict[str, Span]) -> dict[Span, Pointer]:
+def _bound_markers(
+    original: Any, marked: Any, source_bytes: bytes, markers: dict[str, Span],
+) -> dict[Span, Pointer]:
     bound = {}
     pending = [((), original, marked)]
     while pending:
         pointer, old, new = pending.pop()
         span = markers.get(new) if isinstance(new, str) else None
-        if span is not None and old == data[slice(*span)].decode("ascii"):
+        if span is not None and old == source_bytes[slice(*span)].decode("ascii"):
             bound[span] = pointer
         pending.extend(((*pointer, key), before, after) for key, before, after in _paired_children(old, new))
     return bound
 
 
-def _marked_fields(parse: Callable[[str], Any], data: bytes, spans: set[Span]) -> dict[Span, Pointer]:
+def _marked_fields(parse: Callable[[str], Any], source_bytes: bytes, spans: set[Span]) -> dict[Span, Pointer]:
     """Require a marked span to be the entire parsed scalar at the same pointer."""
     try:
-        marked, markers = _markers(data, spans)
-        return _bound_markers(parse(data.decode("utf-8")), parse(marked.decode("utf-8")), data, markers)
+        marked, markers = _markers(source_bytes, spans)
+        return _bound_markers(
+            parse(source_bytes.decode("utf-8")), parse(marked.decode("utf-8")), source_bytes, markers,
+        )
     except (ValueError, RecursionError):
         return {}
 
@@ -134,10 +138,10 @@ def _indent(line: bytes) -> int:
     return len(line) - len(line.lstrip(b" "))
 
 
-def _yaml_lines(data: bytes) -> list[tuple[int, bytes]]:
+def _yaml_lines(source_bytes: bytes) -> list[tuple[int, bytes]]:
     lines = []
     offset = 0
-    for raw in data.splitlines(keepends=True):
+    for raw in source_bytes.splitlines(keepends=True):
         line = raw.rstrip(b"\r\n")
         if line.strip() and not line.lstrip(b" ").startswith(b"#"):
             lines.append((offset, line))
@@ -237,12 +241,12 @@ def _yaml_members(lines: list[tuple[int, bytes]]) -> Iterable[tuple[Span, Pointe
             yield member
 
 
-def _yaml_fields(data: bytes, spans: set[Span]) -> dict[Span, Pointer]:
+def _yaml_fields(source_bytes: bytes, spans: set[Span]) -> dict[Span, Pointer]:
     """Read unambiguous block-mapping scalars; leave sequences and continuations opaque."""
     try:
-        if _YAML_UNSUPPORTED.search(data.decode("utf-8")):
+        if _YAML_UNSUPPORTED.search(source_bytes.decode("utf-8")):
             return {}
-        return {span: pointer for span, pointer in _yaml_members(_yaml_lines(data)) if span in spans}
+        return {span: pointer for span, pointer in _yaml_members(_yaml_lines(source_bytes)) if span in spans}
     except ValueError:
         return {}
 
@@ -258,6 +262,6 @@ _RECORD_READERS = {
 }
 
 
-def structured_fields(path: str, data: bytes, spans: set[Span]) -> dict[Span, Pointer]:
+def structured_fields(path: str, source_bytes: bytes, spans: set[Span]) -> dict[Span, Pointer]:
     reader = _RECORD_READERS.get(_record_suffix(path))
-    return reader(data, spans) if reader is not None else {}
+    return reader(source_bytes, spans) if reader is not None else {}

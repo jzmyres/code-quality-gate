@@ -1,0 +1,180 @@
+"""Exercise naming rules through the gate on disposable repositories."""
+from __future__ import annotations
+
+from support import BASE_CONFIG, GATE, FixtureCase, output
+
+
+NAMES_POLICY = BASE_CONFIG.replace(
+    'checks = ["smoke"]', 'checks = ["smoke", "names"]',
+) + '''
+[names]
+banned = ["data", "x"]
+min_length = 2
+
+[checks.names]
+adapter = "names"
+tier = 1
+enforcement = "enforced"
+
+[classes.other]
+code = true
+description = "Elisp and shell fixtures"
+checks = ["smoke", "names"]
+
+[[rule]]
+pattern = "*.el"
+class = "other"
+reason = "Elisp fixture"
+
+[[rule]]
+pattern = "*.sh"
+class = "other"
+reason = "Shell fixture"
+'''
+
+LINT_POLICY = BASE_CONFIG.replace(
+    'checks = ["smoke"]', 'checks = ["smoke", "lint"]',
+) + '''
+[checks.lint]
+adapter = "lint"
+tier = 1
+enforcement = "enforced"
+'''
+
+
+class NamesTests(FixtureCase):
+    def check_names(self, expected_code):
+        self.add_file("sample.sh", "#!/bin/bash\nx=1\n")
+        self.write_config(NAMES_POLICY)
+        result, document = self.run_json("--only", "names")
+        self.assertEqual(result.returncode, expected_code, output(result))
+        return result, self.check_by_id(document, "names")
+
+    def test_ruff_rejects_a_mixed_case_python_function(self):
+        self.write_config(LINT_POLICY)
+        self.add_file("ruff.toml", (GATE / "ruff.toml").read_bytes())
+        self.add_file("a.py", "def CalculateTotal():\n    return 1\n")
+
+        result, document = self.run_json("--only", "lint", env=self.default_tool_env())
+
+        self.assertEqual(result.returncode, 1, output(result))
+        check = self.check_by_id(document, "lint")
+        self.assertEqual([row["rule"] for row in check["measurement"]["diagnostics"]], ["N802"])
+
+    def test_rejects_banned_bindings_in_python_and_elisp(self):
+        self.add_file("a.py", "\ndef calculate(data):\n    return data\n")
+        self.add_file("sample.el", "(defun sample-compute (data) data)\n(setq x 1)\n")
+
+        _, check = self.check_names(1)
+
+        self.assertTrue(all(row["blocking"] and row["threshold"] == 0 for row in check["findings"]))
+        self.assertEqual([
+            (row["path"], row["line"], row["name"], row["rule"])
+            for row in check["measurement"]["findings"]
+        ], [
+            ("a.py", 2, "data", "banned"),
+            ("sample.el", 1, "data", "banned"),
+            ("sample.el", 2, "x", "banned"),
+        ])
+
+    def test_rejects_short_bindings_in_python_and_elisp(self):
+        self.add_file("a.py", "q = 1\n")
+        self.add_file("sample.el", "(defvar sample-count (let ((q 1)) q))\n")
+
+        _, check = self.check_names(1)
+
+        self.assertEqual([
+            (row["path"], row["line"], row["name"], row["rule"])
+            for row in check["measurement"]["findings"]
+        ], [("a.py", 1, "q", "min_length"), ("sample.el", 1, "q", "min_length")])
+
+    def test_rejects_an_elisp_global_without_the_file_prefix(self):
+        self.add_file("sample.el", "(eval-and-compile\n  (defalias 'calculate #'identity))\n")
+
+        result, check = self.check_names(1)
+
+        finding, = check["measurement"]["findings"]
+        self.assertEqual((finding["path"], finding["line"], finding["name"], finding["rule"]),
+                         ("sample.el", 2, "calculate", "file_prefix"))
+        self.assertIn("expected prefix 'sample-'", result.stderr)
+
+    def test_rejects_an_elisp_private_global_with_a_single_dash(self):
+        self.add_file("sample.el", "(defun sample-internal-compute () 1)\n")
+
+        result, check = self.check_names(1)
+
+        finding, = check["measurement"]["findings"]
+        self.assertEqual((finding["name"], finding["rule"]), ("sample-internal-compute", "private_prefix"))
+        self.assertIn("expected prefix 'sample--'", result.stderr)
+
+    def test_clean_names_pass_and_shell_is_reported_as_unmeasured(self):
+        from quality_gate import adapters, languages
+        from quality_gate.profile import PROFILE
+
+        self.add_file(
+            "a.py", "from math import prod\n\n"
+            "def calculate(values):\n"
+            "    match values:\n"
+            "        case {'count': count, **remaining}:\n"
+            "            return count, remaining\n"
+            "    for x, q in values:\n"
+            "        return prod(q for _, q in values)\n"
+            "    _ = None\n",
+        )
+        self.add_file(
+            "sample.el", "(defun sample--internal-compute (values)\n"
+            "  (dolist (x values) (identity x))\n"
+            "  '(defvar data 1))\n",
+        )
+        result, check = self.check_names(0)
+
+        self.assertEqual(check["measurement"], {
+            "findings": [],
+            "not_measured": [{"path": "sample.sh", "reason": "bash: names not measured"}],
+        })
+        self.assertIn("bash: names not measured", result.stderr)
+        rule = PROFILE["names"]
+        self.assertTrue(rule.required)
+        self.assertTrue(rule.supports(languages.PYTHON, adapters.LANGUAGE_DRIVERS))
+        self.assertTrue(rule.supports(languages.LISP, adapters.LANGUAGE_DRIVERS))
+        self.assertFalse(rule.supports(languages.BASH, adapters.LANGUAGE_DRIVERS))
+
+    def test_python_reader_preserves_encoded_names_and_reports_syntax_errors(self):
+        from quality_gate import adapters, comments, names, python_lang, runner
+
+        path = self.add_file("encoded.py", b"# coding: latin-1\ncaf\xe9 = 1\n")
+        broken = self.add_file("broken.py", "def invalid(:\n")
+        source = comments.CommentSource(
+            self.repo, adapters._parse_shell, runner.remaining_budget, "emacs", 30,
+        )
+
+        expected = [names.Binding("encoded.py", 2, "caf\u00e9")]
+        self.assertEqual(python_lang._python_names(path, path.name), expected)
+        bindings, errors = python_lang.measure_names(source, [broken.name, path.name])
+
+        self.assertEqual(bindings, expected)
+        failure, = errors
+        self.assertEqual(failure.path, "broken.py")
+        self.assertIn("invalid syntax", failure.text)
+
+    def test_elisp_reader_preserves_global_flags_and_reports_reader_errors(self):
+        from quality_gate import adapters, comments, elisp_lang, names, runner
+
+        path = self.add_file("sample.el", "(defun sample-build\n    (values) values)\n")
+        broken = self.add_file("broken.el", ")\n")
+        source = comments.CommentSource(
+            self.repo, adapters._parse_shell, runner.remaining_budget, "emacs", 30,
+        )
+
+        expected = [
+            names.Binding("sample.el", 1, "sample-build", True),
+            names.Binding("sample.el", 2, "values"),
+        ]
+        reports = {"sample.el": ([[1, "sample-build", True], [2, "values", False]], None)}
+        self.assertEqual(elisp_lang._elisp_names_file(reports, path, path.name), expected)
+        bindings, errors = elisp_lang.measure_names(source, [broken.name, path.name])
+
+        self.assertEqual(bindings, expected)
+        failure, = errors
+        self.assertEqual(failure.path, "broken.el")
+        self.assertIn("Emacs Lisp source with a reader error", failure.text)

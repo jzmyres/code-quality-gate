@@ -244,10 +244,10 @@ def _groups(path: str, tree: ast.Module) -> Iterator[Group]:
 
 
 def _scan_tree(root: Path, path: str) -> ast.Module:
-    data = read_regular(root, path)
-    if data is None:
+    source_bytes = read_regular(root, path)
+    if source_bytes is None:
         raise GateError(f"cannot scan {path}: expected a regular Python source file")
-    return _parse_tree(path, data)
+    return _parse_tree(path, source_bytes)
 
 
 @dataclass
@@ -319,11 +319,11 @@ def _external_words(root: Path, paths: list[str]) -> tuple[set[str], list[str]]:
     names: set[str] = set()
     opaque = []
     for path in paths:
-        data = read_regular(root, path)
-        if data is None or b"\x00" in data:
+        source_bytes = read_regular(root, path)
+        if source_bytes is None or b"\x00" in source_bytes:
             opaque.append(path)
         else:
-            names.update(_WORDS.findall(data.decode("utf-8", errors="replace")))
+            names.update(_WORDS.findall(source_bytes.decode("utf-8", errors="replace")))
     return names, opaque
 
 

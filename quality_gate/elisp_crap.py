@@ -10,7 +10,7 @@ from typing import Any
 
 from . import crap
 from .elisp_tests import _lisp_string, _temporary, probe_version
-from .files import MeasurementUnavailable, _class_text, _select_files
+from .files import MeasurementUnavailableError, _class_text, _select_files
 from .gate_result import (
     _adapter_selection,
     _check_result,
@@ -60,11 +60,11 @@ def _command(
 ) -> list[str]:
     helper = Path(__file__).with_name("elisp") / "qg-elisp-complexity.el"
     names = " ".join(_lisp_string(name) for name in files)
-    data = " ".join(
+    rule_forms = " ".join(
         f"({family} . ,(mapcar #'intern '({" ".join(_lisp_string(name) for name in values)})))"
         for family, values in rules.items()
     )
-    form = (f"(let ((qg-elisp-complexity--rules `({data}))) "
+    form = (f"(let ((qg-elisp-complexity--rules `({rule_forms}))) "
             f"(qg-elisp-complexity-run {_lisp_string(str(root) + os.sep)} '({names}) "
             f"{_lisp_string(str(result))}))")
     return [emacs, "-Q", "--batch", "-l", str(helper), "--eval", form]
@@ -191,7 +191,7 @@ def _analyse(
         return crap.Scores([], failures)
     try:
         records = crap.measure(measure, root, definitions, evidence)
-    except MeasurementUnavailable as error:
+    except MeasurementUnavailableError as error:
         return crap.Scores([], [str(error)])
     return crap.score(records)
 

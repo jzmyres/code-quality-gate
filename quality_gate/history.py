@@ -71,9 +71,9 @@ def _parse_commit(record: bytes) -> Commit:
     return Commit(sha.decode("ascii"), files)
 
 
-def _parse_log(data: bytes, limit: int) -> list[Commit]:
-    records = data.removeprefix(b"\0").removesuffix(b"\0")
-    if len(data) - len(records) != 2:
+def _parse_log(log_bytes: bytes, limit: int) -> list[Commit]:
+    records = log_bytes.removeprefix(b"\0").removesuffix(b"\0")
+    if len(log_bytes) - len(records) != 2:
         raise ValueError("missing or malformed commit records")
     commits = [_parse_commit(row) for row in records.split(b"\0\0")]
     if len(commits) > limit or len({commit.sha for commit in commits}) != len(commits):
@@ -186,8 +186,8 @@ def _file_type_change(previous: Patch, replacement: Patch) -> Patch:
     return Patch([Hunk(old.old_start, old.removed, new.new_start, new.added)], False, type_changed=True)
 
 
-def _parse_patches(data: bytes) -> dict[str, Patch]:
-    header, *blocks = data.split(b"\ndiff --git ")
+def _parse_patches(patch_bytes: bytes) -> dict[str, Patch]:
+    header, *blocks = patch_bytes.split(b"\ndiff --git ")
     if header.strip():
         raise ValueError("invalid unified diff")
     files = {}
@@ -200,9 +200,9 @@ def _parse_patches(data: bytes) -> dict[str, Patch]:
     return files
 
 
-def _patches_for_commit(data: bytes, commit: Commit, paths: set[str]) -> dict[str, Patch]:
+def _patches_for_commit(patch_bytes: bytes, commit: Commit, paths: set[str]) -> dict[str, Patch]:
     """Check that changed text has hunks, regardless of Git's numstat diff context."""
-    patches = _parse_patches(data)
+    patches = _parse_patches(patch_bytes)
     for path in commit.files.keys() & paths:
         counts = commit.files[path]
         if counts and any(counts) and path not in patches:
@@ -210,8 +210,8 @@ def _patches_for_commit(data: bytes, commit: Commit, paths: set[str]) -> dict[st
     return patches
 
 
-def _parse_patch_log(data: bytes, commits: list[Commit], paths: set[str]) -> list[dict[str, Patch]]:
-    header, *records = data.split(b"\0")
+def _parse_patch_log(log_bytes: bytes, commits: list[Commit], paths: set[str]) -> list[dict[str, Patch]]:
+    header, *records = log_bytes.split(b"\0")
     if header or len(records) != len(commits):
         raise ValueError("unexpected patch record count")
     patches = []
@@ -356,7 +356,7 @@ def _pathspecs(paths: set[str]) -> list[str]:
 
 def _working_patches(root: Path, revision: str, paths: set[str]) -> dict[str, Patch]:
     args = ["diff", *PATCH, revision, *_pathspecs(paths)]
-    return _git_output(root, args, lambda data: _parse_patches(b"\n" + data))
+    return _git_output(root, args, lambda log_bytes: _parse_patches(b"\n" + log_bytes))
 
 
 def _historical_patches(root: Path, commits: list[Commit], paths: set[str]) -> list[dict[str, Patch]]:
@@ -365,7 +365,7 @@ def _historical_patches(root: Path, commits: list[Commit], paths: set[str]) -> l
         "--diff-merges=first-parent", "--no-notes", "--no-show-signature", "--format=%x00%H",
         *(commit.sha for commit in commits), *_pathspecs(paths),
     ]
-    return _git_output(root, args, lambda data: _parse_patch_log(data, commits, paths))
+    return _git_output(root, args, lambda log_bytes: _parse_patch_log(log_bytes, commits, paths))
 
 
 def _walk_commit(
@@ -413,7 +413,7 @@ def _function_churn(root: Path, commits: list[Commit], results: Iterable[CheckRe
 
 def _measure(root: Path, spec: HistorySpec, revision: str, results: Iterable[CheckResult]) -> dict:
     args = [*LOG, f"--max-count={spec.commits}", revision, "--"]
-    commits = _git_output(root, args, lambda data: _parse_log(data, spec.commits))
+    commits = _git_output(root, args, lambda log_bytes: _parse_log(log_bytes, spec.commits))
     coupling, skipped = _coupling(commits, spec)
     return {
         "status": "measured",

@@ -358,12 +358,12 @@ def _hunks(raw: bytes) -> tuple[set[str], dict[str, set[int]]]:
     return paths, added
 
 
-def _live_added_lines(root: Path, base: str, path: str, data: bytes) -> set[int]:
+def _live_added_lines(root: Path, base: str, path: str, source_bytes: bytes) -> set[int]:
     previous = _git(root, ["show", f"{base}:{path}"], "python-shape base content")
     with TemporaryDirectory(prefix="qg-live-diff-") as directory:
         before, after = Path(directory) / "before", Path(directory) / "after"
         before.write_bytes(previous)
-        after.write_bytes(data)
+        after.write_bytes(source_bytes)
         patch = _git(
             root,
             ["diff", "--no-index", "--unified=0", "--no-color", "--no-ext-diff", "--",
@@ -383,12 +383,12 @@ def _overlay_live_diff(
     for path, live in compare_hidden_paths(root, base, "python-shape live diff").items():
         paths.discard(path)
         added.pop(path, None)
-        if live.changed and live.data is not None:
+        if live.changed and live.content is not None:
             paths.add(path)
             if live.base_mode in (None, "160000"):
                 new_live_paths.add(path)
             else:
-                added[path] = _live_added_lines(root, base, path, live.data)
+                added[path] = _live_added_lines(root, base, path, live.content)
     return new_live_paths
 
 
@@ -444,13 +444,13 @@ class _BaseSources:
             f"python-shape base content for {relative}",
         )
 
-    def index(self, relative: str, data: bytes | None = None) -> FileIndex:
+    def index(self, relative: str, source_bytes: bytes | None = None) -> FileIndex:
         if relative in self.indexes:
             return self.indexes[relative]
-        if data is None:
-            data = self.blob(relative)
+        if source_bytes is None:
+            source_bytes = self.blob(relative)
         try:
-            source = data.decode("utf-8")
+            source = source_bytes.decode("utf-8")
         except UnicodeDecodeError as error:
             raise GateError(f"cannot decode {relative}: {error}") from error
         index = _file_index(relative, source)
@@ -465,8 +465,8 @@ class _BaseSources:
         hits = matching_rules(relative, rules)
         if len(hits) == 1 and hits[0][1].class_name in classes:
             return self.index(relative)
-        data = self.blob(relative)
-        return self.index(relative, data) if is_python_blob(relative, data) else None
+        source_bytes = self.blob(relative)
+        return self.index(relative, source_bytes) if is_python_blob(relative, source_bytes) else None
 
     def definitions(self, relative: str) -> dict[str, ShapeFunction]:
         if relative not in self.paths:
@@ -728,13 +728,13 @@ def _crap_limit(config: Any, spec: ShapeSpec) -> float:
 
 
 def _single_call_site(
-    data: ShapeInput, function: ShapeFunction, *, untested: bool = False
+    shape: ShapeInput, function: ShapeFunction, *, untested: bool = False
 ) -> CallSite | None:
     """The function's one call site outside its own body, if it has exactly one."""
-    if untested and function.final_name in data.tests:
+    if untested and function.final_name in shape.tests:
         return None
     sites = [
-        site for site in data.calls.get(function.final_name, ())
+        site for site in shape.calls.get(function.final_name, ())
         if _outside(site, function)
     ]
     return sites[0] if len(sites) == 1 else None
@@ -845,22 +845,22 @@ def _number_text(value: float) -> str:
 
 
 def _cpf_targets(
-    data: ShapeInput
+    shape: ShapeInput
 ) -> dict[str, tuple[int, ShapeFunction]]:
     """The functions the diff lowered from above the CRAP limit to at most it."""
     targets: dict[str, tuple[int, ShapeFunction]] = {}
-    for function in data.functions:
-        before = data.before.get(function.path, {}).get(function.identity)
-        if before is not None and before > data.limit >= function.cc:
+    for function in shape.functions:
+        before = shape.before.get(function.path, {}).get(function.identity)
+        if before is not None and before > shape.limit >= function.cc:
             targets[function.identity] = (before, function)
     return targets
 
 
-def _uncalled_findings(data: ShapeInput) -> list[Finding]:
+def _uncalled_findings(shape: ShapeInput) -> list[Finding]:
     """Each candidate or orphan that no outside call or direct test names."""
     findings: dict[str, Finding] = {}
-    for function in (*data.candidates, *data.orphans):
-        if function.identity in findings or not _has_no_use(function, data.calls, data.tests):
+    for function in (*shape.candidates, *shape.orphans):
+        if function.identity in findings or not _has_no_use(function, shape.calls, shape.tests):
             continue
         subject = (
             f"UNCALLED {function.identity} (0 call sites, no direct test; "
@@ -881,12 +881,12 @@ def _uncalled_findings(data: ShapeInput) -> list[Finding]:
     return list(findings.values())
 
 
-def _cpf_findings(data: ShapeInput) -> list[Finding]:
+def _cpf_findings(shape: ShapeInput) -> list[Finding]:
     """Each added untested single-use helper, and each one inside a payoff target."""
-    targets = _cpf_targets(data)
+    targets = _cpf_targets(shape)
     findings = []
-    for helper in data.added:
-        site = _single_call_site(data, helper, untested=True)
+    for helper in shape.added:
+        site = _single_call_site(shape, helper, untested=True)
         if site is None:
             continue
         target = targets.get(site.caller)
@@ -895,7 +895,7 @@ def _cpf_findings(data: ShapeInput) -> list[Finding]:
             subject = (
                 f"CPF {function.identity} CC {before} -> {function.cc}, helper "
                 f"{helper.identity} (1 call site, no direct test; limit "
-                f"{_number_text(data.limit)} CC; expected the helper to have a direct "
+                f"{_number_text(shape.limit)} CC; expected the helper to have a direct "
                 "test or a second caller, or the function to stay unsplit)"
             )
             measurement = {
@@ -910,7 +910,7 @@ def _cpf_findings(data: ShapeInput) -> list[Finding]:
                 "helper_name": helper.name,
                 "cc_before": before,
                 "cc_after": function.cc,
-                "limit": data.limit,
+                "limit": shape.limit,
             }
             findings.append(Finding(
                 subject, 1, _span(function), measurement,
@@ -942,14 +942,14 @@ def _cpf_findings(data: ShapeInput) -> list[Finding]:
     return findings
 
 
-def _ptw_findings(data: ShapeInput) -> list[Finding]:
+def _ptw_findings(shape: ShapeInput) -> list[Finding]:
     """Each candidate that is a pass-through wrapper with one untested call site."""
     findings = []
-    for function in data.candidates:
+    for function in shape.candidates:
         wrapper = _wrapper(function.node)
         if (
-            _single_call_site(data, function) is not None
-            and function.final_name not in data.tests
+            _single_call_site(shape, function) is not None
+            and function.final_name not in shape.tests
             and wrapper is not None
         ):
             subject = (
@@ -976,13 +976,13 @@ def _ptw_findings(data: ShapeInput) -> list[Finding]:
 
 
 def _chain_edges(
-    data: ShapeInput, candidates: dict[str, ShapeFunction]
+    shape: ShapeInput, candidates: dict[str, ShapeFunction]
 ) -> tuple[dict[str, list[str]], list[str]]:
     """The single-caller edges among the candidates, and the chain heads."""
     successors: dict[str, list[str]] = {}
     called: set[str] = set()
-    for function in data.candidates:
-        site = _single_call_site(data, function)
+    for function in shape.candidates:
+        site = _single_call_site(shape, function)
         if site is not None and site.caller in candidates:
             successors.setdefault(site.caller, []).append(function.identity)
             called.add(function.identity)
@@ -1003,15 +1003,15 @@ def _chain_path(
     return best
 
 
-def _scc_findings(data: ShapeInput) -> list[Finding]:
+def _scc_findings(shape: ShapeInput) -> list[Finding]:
     """One finding per chain of more than max_chain single-caller functions."""
-    candidates = {function.identity: function for function in data.candidates}
-    successors, heads = _chain_edges(data, candidates)
+    candidates = {function.identity: function for function in shape.candidates}
+    successors, heads = _chain_edges(shape, candidates)
     findings = []
     for head in heads:
         depth, chain = _chain_path(head, successors, frozenset())
-        if depth > data.spec.max_chain:
-            limit = data.spec.max_chain
+        if depth > shape.spec.max_chain:
+            limit = shape.spec.max_chain
             subject = (
                 f"SCC chain depth {len(chain)}: {' -> '.join(chain)} "
                 f"(limit {limit}; expected at most {limit} consecutive "
@@ -1106,7 +1106,7 @@ def _longest_common_run(
 
 
 def _clone_finding(
-    data: ShapeInput, first: ShapeFunction, second: ShapeFunction,
+    shape: ShapeInput, first: ShapeFunction, second: ShapeFunction,
     tokens: dict[str, tuple[str, ...]],
 ) -> Finding | None:
     """The finding for two candidates whose bodies duplicate a run.
@@ -1126,15 +1126,15 @@ def _clone_finding(
     run = _longest_common_run(first_tokens, second_tokens)
     ratio = run / max(shorter, 1)
     if (
-        not data.spec.clone_min_tokens <= run <= CLONE_MAX_TOKENS
-        or ratio < data.spec.clone_similarity
+        not shape.spec.clone_min_tokens <= run <= CLONE_MAX_TOKENS
+        or ratio < shape.spec.clone_similarity
     ):
         return None
     subject = (
         f"LTC {first.identity} <-> {second.identity} ({run} normalised "
-        f"tokens, similarity {ratio:.2f}; limit {data.spec.clone_min_tokens}"
+        f"tokens, similarity {ratio:.2f}; limit {shape.spec.clone_min_tokens}"
         f"-{CLONE_MAX_TOKENS} tokens at similarity "
-        f"{_number_text(data.spec.clone_similarity)}; expected no duplicated "
+        f"{_number_text(shape.spec.clone_similarity)}; expected no duplicated "
         "run below the clone detector's 50-token minimum)"
     )
     measurement = {
@@ -1145,9 +1145,9 @@ def _clone_finding(
         "ratio": ratio,
         "tokens": [len(first_tokens), len(second_tokens)],
         "limit": {
-            "min_tokens": data.spec.clone_min_tokens,
+            "min_tokens": shape.spec.clone_min_tokens,
             "max_tokens": CLONE_MAX_TOKENS,
-            "similarity": data.spec.clone_similarity,
+            "similarity": shape.spec.clone_similarity,
         },
     }
     return Finding(
@@ -1156,20 +1156,20 @@ def _clone_finding(
     )
 
 
-def _ltc_findings(data: ShapeInput) -> list[Finding]:
+def _ltc_findings(shape: ShapeInput) -> list[Finding]:
     tokens = {
         function.identity: _normalised_tokens(function.node)
-        for function in data.candidates
+        for function in shape.candidates
     }
     by_identity = {
-        function.identity: function for function in data.candidates
+        function.identity: function for function in shape.candidates
     }
     findings = []
     for first, second in _clone_pairs(
-        data.candidates, tokens, data.spec.clone_min_tokens
+        shape.candidates, tokens, shape.spec.clone_min_tokens
     ):
         finding = _clone_finding(
-            data, by_identity[first], by_identity[second], tokens
+            shape, by_identity[first], by_identity[second], tokens
         )
         if finding is not None:
             findings.append(finding)
@@ -1182,12 +1182,12 @@ RULES: tuple[Callable[[ShapeInput], list[Finding]], ...] = (
 )
 
 
-def _findings(data: ShapeInput) -> list[Finding]:
+def _findings(shape: ShapeInput) -> list[Finding]:
     """One finding per violation of any rule, in subject order."""
     findings = [
         finding
         for rule in RULES
-        for finding in rule(data)
+        for finding in rule(shape)
     ]
     findings.sort(key=lambda item: item.subject)
     return findings
@@ -1205,27 +1205,27 @@ def _run_python_shape(context: Any) -> Any:
                 "no change from HEAD to judge on a clean tree; pass --diff-base or QG_DIFF_BASE",
             )
         mark_step("python-shape analysis")
-        data = _shape_input(context, check.spec, limit, base)
+        shape = _shape_input(context, check.spec, limit, base)
     except GateError as error:
         return _configuration_error(check, start, context.prefix, error)
-    return _finish_shape(context, start, data, base)
+    return _finish_shape(context, start, shape, base)
 
 
-def _finish_shape(context: Any, start: float, data: ShapeInput, base: DiffBase) -> Any:
+def _finish_shape(context: Any, start: float, shape: ShapeInput, base: DiffBase) -> Any:
     mark_step("python-shape rules")
-    functions = set(data.functions).union(data.orphans)
+    functions = set(shape.functions).union(shape.orphans)
     measured = Domain.of_files(
         sorted({function.path for function in functions}),
         "the measured production files",
     )
     message = f"{len(functions)} functions measured"
-    if data.spec.scope == "changed" and base.source != "base" and not functions:
+    if shape.spec.scope == "changed" and base.source != "base" and not functions:
         message = f"judged {base.commit}: no changed definitions"
     return _finish_ratchet(
-        context.check, _findings(data), [], context.prefix, start, measured, message,
+        context.check, _findings(shape), [], context.prefix, start, measured, message,
         measurement={
             "functions": len(functions),
-            "added": len(data.added),
+            "added": len(shape.added),
             "base": base.measurement(),
         },
     )

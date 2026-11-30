@@ -191,11 +191,11 @@ def _read_baseline(path: Path) -> dict[str, Any]:
 
 
 def _check_header(
-    path: Path, data: dict[str, Any], check_id: str, metric_version: str
+    path: Path, baseline: dict[str, Any], check_id: str, metric_version: str
 ) -> None:
     expected = {"check": check_id, "metric_version": metric_version}
     for key, want in expected.items():
-        value = data.get(key)
+        value = baseline.get(key)
         where = f"{want!r} (the configured check)"
         if not isinstance(value, str) or not value.strip():
             raise _baseline_error(
@@ -338,15 +338,15 @@ def load_baseline(
     descriptor: Any = None,
     direction: str = "max",
 ) -> list[BaselineEntry]:
-    data = _read_baseline(path)
-    for key in data:
+    baseline = _read_baseline(path)
+    for key in baseline:
         if key not in _BASELINE_KEYS:
             allowed = ", ".join(_BASELINE_KEYS)
             raise GateError(
                 f"{path}: {key}: unknown key; allowed keys: {allowed}"
             )
-    _check_header(path, data, check_id, metric_version)
-    raw_entries = data.get("entry", [])
+    _check_header(path, baseline, check_id, metric_version)
+    raw_entries = baseline.get("entry", [])
     if not isinstance(raw_entries, list):
         raise _baseline_error(
             path, "entry", "an array of tables", _describe(raw_entries)

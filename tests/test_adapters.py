@@ -666,8 +666,8 @@ requires = "python-suite"
             b'enforcement = "enforced"\ncount = 4\nbaseline = 42\n'
         )
         self.config_path.write_bytes(raw)
-        data = policy.decode_policy(raw, str(self.config_path))
-        self.assert_declarations(policy.raw_baselines(data), names)
+        document = policy.decode_policy(raw, str(self.config_path))
+        self.assert_declarations(policy.raw_baselines(document), names)
         with self.assertRaisesRegex(policy.ConfigError, r"checks\.scalar"):
             load_config(self.repo)
         self.config_path.write_bytes(raw.replace(b"scalar = false\n", b""))

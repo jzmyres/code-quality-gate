@@ -59,11 +59,11 @@ def parse(
 ) -> dict[str, Any]:
     """Parse bytes and validate the caller's required dotted fields for each object."""
 
-    def invoke(data: bytes, *flags: str, failure: str = "shfmt parse failed") -> bytes:
+    def invoke(input_bytes: bytes, *flags: str, failure: str = "shfmt parse failed") -> bytes:
         _require_time(filename, remaining_budget(budget))
         result = run(
             [str(binary), *flags, "-ln=bash", "--filename", filename],
-            stdin=data, budget_seconds=budget, capture_limit=None,
+            stdin=input_bytes, budget_seconds=budget, capture_limit=None,
         )
         _require_time(filename, remaining_budget(budget))
         return _output(result, filename, execution_outcome, failure)
