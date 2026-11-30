@@ -507,6 +507,20 @@ Use `public_entry_points` for externally callable definitions and
 the check. A reasoned baseline can cover existing findings up to their
 stored counts. See the [policy schema](docs/SCHEMA.md#speculative-generality-policy).
 
+### Missing domain types
+
+Add the advisory `domain_model` check to the classes whose source it should measure.
+
+| Kind | Finding |
+| --- | --- |
+| `data_clump` | At least three Python or Emacs Lisp functions declare the same complete set of at least three parameter names, regardless of order. One finding lists every matching function and its location. |
+| `primitive_heavy_signature` | A Python function declares at least four parameters, each annotated as `str`, `int`, `float`, or `bool`, or left unannotated. |
+
+Emacs Lisp contributes parameter names to the data-clump measurement.
+Bash files are listed as `bash: domain model not measured`. The check reports
+counts for both kinds and contributes each finding to advisory debt in the
+`shape` layer. See the [policy schema](docs/SCHEMA.md#domain-model-policy).
+
 ### Module graph
 
 The `module_graph` adapter measures Python, Emacs Lisp, and shell files in the named inventory
@@ -1794,7 +1808,7 @@ The gate uses the same order for every repository.
 1. **Elimination** (`dead_code`). Deleting unused code shrinks everything the later layers measure.
 2. **Architecture** (`module_contracts`, `module_graph`, `module_tree`). Module boundaries decide where code lives.
 3. **Interface** (`variant_dispatch`, `env_surface`, `clones`). Unifying variants, inputs and duplicated behavior changes signatures and callers.
-4. **Shape** (`python_shape`). Function boundaries determine the units measured by detail checks.
+4. **Shape** (`python_shape`, `speculative_generality`, `domain_model`). Function boundaries and signatures determine the units measured by detail checks.
 5. **Detail** (CRAP, verification, comments, source characters, Emacs lint and the other debt-capable adapters). These checks measure the code left after the earlier fixes.
 
 Run `worklist`, fix the active layer, run `check --prune all`, land the improvement, and repeat.

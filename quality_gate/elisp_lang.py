@@ -11,7 +11,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
 
-from . import compat_shims, elisp_batch, swallowed_errors
+from . import compat_shims, domain_model, elisp_batch, swallowed_errors
 from . import speculative_generality as generality
 from .comments import CommentSource, Finding, ReadError, _allowed, _shebang_words, read_files
 from .json_input import load_json
@@ -424,6 +424,29 @@ def _generality_elisp_file(reports: dict[str, tuple], _source: Path, path: str) 
     return [(path, *row) for row in rows]
 
 
+def _generality_elisp_reports(context: CommentSource, files: list[str]) -> dict[str, tuple]:
+    try:
+        data = _form_batch(context, files, "qg-elisp-generality.el", "(qg-generality-main)")
+        return _swallowed_reports(data, files)
+    except (OSError, ValueError, TypeError) as error:
+        return dict.fromkeys(files, ((), str(error)))
+
+
+def measure_domain_model(
+    context: CommentSource, files: list[str],
+) -> tuple[list[domain_model.Signature], list[ReadError]]:
+    reports = _generality_elisp_reports(context, files)
+    events, errors = read_files(context.root, files, partial(_generality_elisp_file, reports))
+    functions = _elisp_group(events)["function"]
+    return [
+        domain_model.Signature(
+            domain_model.Function(path, line, name),
+            tuple(param[0] for param in parameters if param and param[1] != "&aux"),
+        )
+        for path, line, name, parameters in functions
+    ], errors
+
+
 def _elisp_key_arguments(names: dict, values: list, keywords: list) -> dict | None:
     if len(values) % 2 or None in keywords[::2]:
         return None
@@ -569,13 +592,7 @@ def measure_speculative_generality(
     context: generality.Source, files: list[str], result: generality.Measurement,
 ) -> None:
     settings = sorted(set(context.policy.settings_files) - set(files))
-    batch = [*files, *settings]
-    try:
-        data = _form_batch(context, batch, "qg-elisp-generality.el", "(qg-generality-main)")
-        reports = _swallowed_reports(data, batch)
-    except (OSError, ValueError, TypeError) as error:
-        result.errors.extend(ReadError(path, f"cannot read {path}: {error}") for path in batch)
-        return
+    reports = _generality_elisp_reports(context, [*files, *settings])
     reader = partial(_generality_elisp_file, reports)
     events, errors = read_files(context.root, files, reader)
     extra, settings_errors = read_files(context.root, settings, reader)

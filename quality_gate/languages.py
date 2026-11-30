@@ -24,6 +24,7 @@ class Language:
     compat_shims: Callable | None = None
     speculative_generality: Callable | None = None
     env_surface: Callable | None = None
+    domain_model: Callable | None = None
 
 _MEASUREMENT_LABELS = {
     "crap": "CRAP",

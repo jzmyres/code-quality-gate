@@ -585,6 +585,35 @@ when applicable. Line movement preserves the identity. Unmeasured
 subjects do not contribute to the threshold. Pruning retains baseline entries
 for definitions whose arguments could not be measured.
 
+### Domain model policy
+
+The `domain_model` adapter belongs to the `shape` layer. It measures files
+in classes that list the check and reports metric version `domain-model/1`.
+The advisory check collects findings for the first measurement without a
+configured threshold or baseline.
+
+```toml
+[checks.domain_model]
+adapter = "domain_model"
+tier = 1
+enforcement = "advisory"
+```
+
+The check reports `data_clump` and `primitive_heavy_signature` rows in
+`findings`. Each row has a `subject`, `kind`, `message`, `parameters`,
+`functions` (objects with `path`, `line`, and `name`), and `locations`.
+A clump lists the sorted names and all functions with that complete parameter
+set across the selected files. A primitive-heavy row lists the Python
+function and its parameter names in signature order. Python names include
+enclosing classes and functions. Python recognizes primitive annotations as
+bare names, `builtins`-qualified names, or quoted versions of those spellings.
+
+`measurement.counts` gives the number of findings for each kind, including
+zero. `measurement.not_measured` lists the path and reason for each selected
+file whose language has no driver. Emacs Lisp measures parameter names using
+the positioned batch reader. Reader errors identify the affected files.
+For the finding rules, see the [source guide](../README.md#missing-domain-types).
+
 ### Evidence and obligations
 
 Each adapter's parser declares the evidence for the configured check.
@@ -609,6 +638,7 @@ The same `tests` evidence identifies producers for verification and its
 | `swallowed_errors` | `static` |
 | `compat_shims` | `static` |
 | `speculative_generality` | `static` |
+| `domain_model` | `static` |
 | `python_mutation` | `static` |
 | `elisp_crap` | `crap` |
 | `verification` | none |

@@ -23,6 +23,7 @@ from pathlib import Path
 from runpy import run_path
 
 from . import comments, compat_shims, module_graph, speculative_generality as generality, swallowed_errors
+from . import domain_model
 from .comments import Finding, _allowed
 from .module_graph import (
     Edge, GraphSource, PythonImports, _callee_parts, _measured_path, _unresolved,
@@ -99,6 +100,64 @@ def measure_swallowed_errors(
 ) -> tuple[list[swallowed_errors.Finding], list[comments.ReadError]]:
     return comments.read_files(
         context.root, files, _python_swallowed, (OSError, SyntaxError, ValueError, RecursionError),
+    )
+
+
+_PRIMITIVE_ANNOTATIONS = {"str", "int", "float", "bool"}
+
+
+def _primitive_annotation(annotation: ast.expr | None) -> bool:
+    match annotation:
+        case None:
+            return True
+        case ast.Name(id=name) | ast.Attribute(value=ast.Name(id="builtins"), attr=name):
+            return name in _PRIMITIVE_ANNOTATIONS
+        case ast.Constant(value=str() as name):
+            return name.removeprefix("builtins.") in _PRIMITIVE_ANNOTATIONS
+    return False
+
+
+def _domain_signature(
+    node: ast.FunctionDef | ast.AsyncFunctionDef, path: str, name: str,
+) -> domain_model.Signature:
+    args = node.args
+    parameters = [*args.posonlyargs, *args.args]
+    if args.vararg is not None:
+        parameters.append(args.vararg)
+    parameters.extend(args.kwonlyargs)
+    if args.kwarg is not None:
+        parameters.append(args.kwarg)
+    primitive_heavy = len(parameters) >= 4 and all(
+        _primitive_annotation(parameter.annotation) for parameter in parameters
+    )
+    return domain_model.Signature(
+        domain_model.Function(path, node.lineno, name),
+        tuple(parameter.arg for parameter in parameters), primitive_heavy,
+    )
+
+
+def _domain_definitions(
+    node: ast.AST, path: str, prefix: str = "",
+) -> Iterator[domain_model.Signature]:
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        yield _domain_signature(node, path, f"{prefix}{node.name}")
+    if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+        prefix = f"{prefix}{node.name}."
+    for child in ast.iter_child_nodes(node):
+        yield from _domain_definitions(child, path, prefix)
+
+
+def _python_domain_file(source: Path, path: str) -> list[domain_model.Signature]:
+    with tokenize.open(source) as stream:
+        tree = ast.parse(stream.read(), filename=path)
+    return list(_domain_definitions(tree, path))
+
+
+def measure_domain_model(
+    context: comments.CommentSource, files: list[str],
+) -> tuple[list[domain_model.Signature], list[comments.ReadError]]:
+    return comments.read_files(
+        context.root, files, _python_domain_file, (OSError, SyntaxError, ValueError, RecursionError),
     )
 
 

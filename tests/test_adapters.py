@@ -289,6 +289,27 @@ class PolicyAdapterBoundaryTests(FixtureCase):
         self.assertEqual(result.outcome, "fail")
         self.assertEqual(result.reason, "a.py:3: python: bare except: pass")
 
+    def test_domain_model_runner_counts_findings_for_selected_files(self):
+        self.write_config(STUB_CONFIG.replace('adapter = "stub"', 'adapter = "domain_model"')
+                          .replace('enforcement = "enforced"', 'enforcement = "advisory"')
+                          .replace("count = 4", ""))
+        path = "a.py"
+        self.add_file(path, "def render(text: str, size: int, zoom: float, visible: bool): pass\n")
+        self.add_file("b.py", "def ignored(first, second, third, fourth): pass\n")
+        config = load_config(self.repo)
+        classes = {path: "python", "b.py": "python"}
+        context = adapters.AdapterContext(
+            self.repo, config, config.checks["stub"], [path], classes, "stub", {}, self.repo,
+            inventory_files=list(classes),
+        )
+        with contextlib.redirect_stderr(io.StringIO()) as diagnostics:
+            result = adapters._run_domain_model(context)
+        self.assertTrue(result.is_satisfied())
+        self.assertEqual(result.outcome, "fail")
+        self.assertEqual(result.measurement["counts"], {"data_clump": 0, "primitive_heavy_signature": 1})
+        self.assertEqual([row["subject"] for row in result.findings], ["a.py:render"])
+        self.assertIn("a.py:1 render", diagnostics.getvalue())
+
     def test_generality_runner_reports_a_baseline_read_error(self):
         config_text = STUB_CONFIG.replace('adapter = "stub"', 'adapter = "speculative_generality"')
         self.write_config(config_text.replace("count = 4", 'baseline = "baseline.toml"'))
@@ -735,6 +756,16 @@ requires = "python-suite"
 
 
 class AdapterRegistrationTests(unittest.TestCase):
+    def test_domain_model_registration(self) -> None:
+        descriptor = adapters.ADAPTERS["domain_model"]
+        self.assertIs(descriptor.parse, adapters._domain_model_spec)
+        parsed = adapters._domain_model_spec({}, GATE, GATE / "quality-gate.toml", "checks.domain_model")
+        self.assertEqual(descriptor.layer, "shape")
+        self.assertEqual(parsed.metric_version, "domain-model/1")
+        self.assertEqual(parsed.evidence, ("static",))
+        self.assertIsNone(parsed.threshold)
+        self.assertFalse(descriptor.runs_suite)
+
     def test_source_finding_registration(self) -> None:
         for name, parser, layer in (
             ("compat_shims", adapters._compat_shims_spec, "interface"),

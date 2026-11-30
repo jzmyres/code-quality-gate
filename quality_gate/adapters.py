@@ -28,6 +28,7 @@ from . import (
     crap,
     dead_code,
     digest_fields,
+    domain_model,
     elisp_crap,
     elisp_lang,
     elisp_lint,
@@ -150,6 +151,7 @@ LANGUAGE_DRIVERS = {
         elisp_lang.measure_comments, elisp_lang.measure_edges,
         elisp_crap._measure, elisp_tests._ert_records, elisp_lang.measure_swallowed_errors,
         elisp_lang.measure_compat_shims, elisp_lang.measure_speculative_generality,
+        domain_model=elisp_lang.measure_domain_model,
     ),
     languages.BASH: languages.Language(
         shell_lang.measure_comments, shell_lang.measure_edges, None, None,
@@ -161,6 +163,7 @@ LANGUAGE_DRIVERS = {
         python_lang.measure_comments, python_lang.measure_edges,
         python_crap._measure_records, python_tests._result_report, python_lang.measure_swallowed_errors,
         python_lang.measure_compat_shims, python_lang.measure_speculative_generality,
+        domain_model=python_lang.measure_domain_model,
     ),
 }
 
@@ -174,6 +177,7 @@ _comment_driver = partial(_language_driver, "comments")
 _swallowed_driver = partial(_language_driver, "swallowed_errors")
 _shim_driver = partial(_language_driver, "compat_shims")
 _generality_driver = partial(_language_driver, "speculative_generality")
+_domain_model_driver = partial(_language_driver, "domain_model")
 
 
 def _measure_language(kind: str, language: str, *args: Any) -> Any:
@@ -703,6 +707,31 @@ def _run_speculative_generality(context: AdapterContext) -> Any:
     return _source_occurrences(
         context, start, [], measurement, map(_generality_occurrence, result.findings),
         _GENERALITY_FAMILY, unmeasured=_generality_unmeasured(result.unmeasured),
+    )
+
+
+def _domain_model_spec(_raw: dict[str, Any], _root: Path, _path: Path, _key: str) -> ParsedSpec:
+    return ParsedSpec(None, "domain-model/1", ("static",))
+
+
+def _run_domain_model(context: AdapterContext) -> Any:
+    _spec, start, selected, _classes = _adapter_selection(context)
+    source = comments.CommentSource(context.root, _parse_shell, remaining_budget, "emacs", 30)
+    languages = source_languages(context.root, selected, context.config, context.classes)
+    findings, unavailable, errors = domain_model.measure(source, languages, driver_for=_domain_model_driver)
+    if errors:
+        return _ratchet_error(context.check, start, context.prefix, GateError("\n".join(
+            error.text for error in errors
+        )))
+    rows = list(map(domain_model.Finding.to_json, findings))
+    counts = dict.fromkeys((domain_model.DATA_CLUMP, domain_model.PRIMITIVE_HEAVY_SIGNATURE), 0)
+    for row in rows:
+        counts[row["kind"]] += 1
+        print(f"{context.prefix}: {row['message']}", file=sys.stderr)
+    measurement = {"counts": counts, "not_measured": unavailable}
+    outcome, reason = ("fail", f"{len(rows)} domain model findings") if rows else ("pass", None)
+    return _check_result(
+        context.check, start, outcome, findings=rows, measurement=measurement, reason=reason,
     )
 
 
@@ -1324,6 +1353,15 @@ register_adapter(AdapterDescriptor(
     _run_speculative_generality,
     runs_suite=False,
     default_direction="max",
+    layer="shape",
+))
+register_adapter(AdapterDescriptor(
+    "domain_model",
+    (),
+    _domain_model_spec,
+    _run_domain_model,
+    location_coverage="complete",
+    runs_suite=False,
     layer="shape",
 ))
 register_adapter(AdapterDescriptor(
