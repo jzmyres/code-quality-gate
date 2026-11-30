@@ -117,7 +117,8 @@ the configuration, `adapters.py` declares every adapter once in its descriptor a
 supported-adapter registry, `files.py` resolves the repository and runs inventory and hygiene,
 `tools.py` owns the pinned tool lock and extraction, `ratchet.py` owns baseline decisions and pruning,
 `clones.py` measures jscpd clones, `python_tests.py` and `covrun.py` run tests under coverage,
-`python_crap.py` joins coverage with `ast` complexity, `python_mutation.py` mutates changed
+`python_crap.py` joins coverage with `ast` complexity, `crap.py` scores both languages’ measurements,
+`python_mutation.py` mutates changed
 functions and refuses a change whose tests survive, `variant_dispatch.py` refuses a
 vocabulary listed in two places and a format guessed by trial, `elisp_tests.py` and
 `elisp/qg-elisp-child.el` run an ERT suite with Edebug coverage, `elisp_crap.py` and
@@ -944,8 +945,16 @@ with every statement missing. A function's statements are those whose line falls
 statement and its `end_lineno`: the `def` and decorator lines run when the module is imported, so
 counting them would credit a function no test calls. A function whose first body statement shares the
 `def` line is therefore `unmeasured` and fails with `body shares the def line; put the body on its own
-line`; it is never scored as covered. A function with no statements is also `unmeasured`. `cov` is
-executed divided by statements. CRAP is `CC^2 * (1 - cov)^3 + CC`. Findings go through the generic
+line`; it is never scored as covered. A function with zero measurable statements is `unmeasured`
+with the reason `no coverage statements in the measured span`.
+
+Python and Emacs Lisp supply per-subject identities, source spans, complexity, measurable
+points, points hit and reporting data. `quality_gate/crap.py` defines the score and builds findings
+for both languages. Coverage is points hit divided by measurable points, and CRAP is
+`CC^2 * (1 - cov)^3 + CC`. A zero-point measurement produces no finding and reports its supplied
+reason. The adapter registry supplies the generic finding and location constructors, and
+module contracts disallow direct ratchet imports by either measuring adapter.
+Findings go through the generic
 ratchet with the identity as `subject` and the unrounded CRAP as `value`; the human report rounds to one
 decimal, comparisons do not. An untested CC-3 function has value `3^2 * 1^3 + 3 = 12`.
 
@@ -1383,8 +1392,9 @@ Edebug entries are attributed to the first subject in the same physical file who
 contains the entry's position, including the start and excluding the end; symlinks and hard links
 to the same file match, and entries outside every subject are ignored.
 This includes lambda points in the enclosing subject. `points` is the sum of its entries' stop points,
-and `hits` the sum reached. With `cov = hits / points`, CRAP is `CC^2 * (1 - cov)^3 + CC`. A subject
-with no stop points is `unmeasured` and fails with `no Edebug stop point in this definition`.
+and `hits` the sum reached. The adapter passes these counts to the
+[shared CRAP scorer](#python-crap). A subject with no stop points is `unmeasured` and fails with
+`no Edebug stop point in this definition`.
 
 Findings use `PATH:NAME` as `subject` and unrounded CRAP as `value` in the generic ratchet; the human
 report rounds to one decimal. Each finding's `measurement` contains `cc`, `points` and `hits`, and the

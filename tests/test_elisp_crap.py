@@ -308,9 +308,12 @@ reason = "another path to the instrumented file"
         self.assertEqual(result.returncode, 1, output(result))
         self.assertEqual(check["outcome"], "fail")
         self.assertEqual(check["findings"], [])
-        for name in ("empty", "documented"):
-            self.assertIn(f"src/core.el:{name}: unmeasured", result.stderr)
-        self.assertIn("no Edebug stop point in this definition", result.stderr)
+        for line, name in enumerate(("empty", "documented"), start=1):
+            self.assertIn(
+                f"src/core.el:{name}: unmeasured (no Edebug stop point in this definition "
+                f"at src/core.el:{line})",
+                result.stderr,
+            )
 
     def set_debt_fixture(self) -> None:
         self.add_file("src/core.el", "(defun never (x) (if x (if x 1 2) 3))\n"

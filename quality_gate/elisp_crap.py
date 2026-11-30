@@ -7,10 +7,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from . import crap
 from .elisp_tests import _lisp_string, _temporary, probe_version
 from .json_input import load_json
 from .policy import GateError
-from .ratchet import Domain, Finding, Location
 from .runner import mark_step, run
 
 
@@ -164,32 +164,30 @@ def _counts(
     return counts
 
 
-def _finding(definition: dict[str, Any], points: int, hits: int) -> Finding | None:
-    if points == 0:
-        return None
-    cc = definition["cc"]
-    value = cc * cc * (1 - hits / max(points, 1)) ** 3 + cc
-    path, line = definition["file"], definition["line"]
-    return Finding(_identity(definition), value, f"{path}:{line}",
-                   {"cc": cc, "points": points, "hits": hits},
-                   (Location(path, line, definition["end_line"]),))
+_REPORTING = crap.Reporting("points", "hits", "no Edebug stop point in this definition", line_only=True)
+
+
+def _measure(
+    root: Path, definitions: list[dict[str, Any]], evidence: list[dict[str, Any]],
+) -> list[crap.Measurement]:
+    return [
+        crap.Measurement(
+            _identity(definition), definition["file"], definition["line"], definition["end_line"],
+            definition["cc"], points, hits, _REPORTING,
+        )
+        for definition, (points, hits) in zip(definitions, _counts(root, definitions, evidence), strict=True)
+    ]
 
 
 def _analyse(
-    root: Path, definitions: list[dict[str, Any]], evidence: list[dict[str, Any]]
-) -> tuple[list[Finding], list[str]]:
+    root: Path, definitions: list[dict[str, Any]], evidence: list[dict[str, Any]],
+) -> crap.Scores:
+    from .adapters import _score_crap
+
     failures = _duplicates(definitions)
     if failures:
-        return [], failures
-    findings = []
-    for definition, (points, hits) in zip(definitions, _counts(root, definitions, evidence), strict=True):
-        finding = _finding(definition, points, hits)
-        if finding is None:
-            failures.append(f"{_identity(definition)}: unmeasured (no Edebug stop point in this definition "
-                            f"at {definition['file']}:{definition['line']})")
-        else:
-            findings.append(finding)
-    return sorted(findings, key=lambda item: item.subject), failures
+        return crap.Scores([], failures)
+    return _score_crap(_measure(root, definitions, evidence))
 
 
 def _failed_measurement(context: Any, start: float, messages: list[str]) -> Any:
@@ -262,32 +260,25 @@ def _required(context: Any, start: float) -> tuple[Any, Any]:
     return None, _ratchet_result(context.check, start, "unsupported", reason=reason)
 
 
-def _domain(context: Any, selected: list[str], entries: list[Any]) -> Domain:
-    """Determine the domain of a finding from the file inventory.
+def _domain(context: Any, selected: list[str], entries: list[Any]) -> Any:
+    """Use the longest inventory path when paths and subject names can contain colons."""
+    from .adapters import _crap_domain
 
-    Both paths and symbol names can contain colons. Match the longest
-    actual inventory path to keep an unselected file from masquerading
-    as a symbol.
-    """
     mark_step("Elisp measured domain")
     subjects = []
     for entry in entries:
-        candidates = [
-            name
-            for name in context.inventory_files
-            if entry.subject.startswith(f"{name}:")
-        ]
+        candidates = [name for name in context.inventory_files if entry.subject.startswith(f"{name}:")]
         if candidates and max(candidates, key=len) in selected:
             subjects.append(entry.subject)
-    return Domain.of_subjects(subjects, "the selected files")
+    return _crap_domain(subjects, by_subject=True)
 
 
-def _ratchet(context: Any, start: float, selected: list[str], findings: list[Finding]) -> Any:
+def _ratchet(context: Any, start: float, selected: list[str], scores: crap.Scores) -> Any:
     from .checks import _finish_crap_ratchet
 
     return _finish_crap_ratchet(
         context.check,
-        findings,
+        scores.findings,
         context.prefix,
         start,
         lambda entries: _domain(context, selected, entries),
@@ -322,7 +313,7 @@ def _run_crap(context: Any) -> Any:
     if failure is not None:
         return failure
     mark_step("Elisp attribution")
-    findings, failures = _analyse(context.root, definitions, evidence)
-    if failures:
-        return _failed_measurement(context, start, failures)
-    return _ratchet(context, start, selected, findings)
+    scores = _analyse(context.root, definitions, evidence)
+    if scores.failures:
+        return _failed_measurement(context, start, scores.failures)
+    return _ratchet(context, start, selected, scores)

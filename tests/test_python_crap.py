@@ -503,7 +503,12 @@ class PythonCrapTests(FixtureCase):
         result, _document, check = self.run_crap()
         self.assertEqual(result.returncode, 1, output(result))
         self.assertEqual(check["outcome"], "fail")
-        self.assertIn("pkg/excluded.py:empty: unmeasured", result.stderr)
+        self.assertEqual(check["findings"], [])
+        self.assertIn(
+            "pkg/excluded.py:empty: unmeasured (no coverage statements in the measured span "
+            "at pkg/excluded.py:1-2)",
+            result.stderr,
+        )
 
     def test_one_line_body_is_unmeasured(self) -> None:
         self.add_default_test()

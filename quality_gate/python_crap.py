@@ -10,13 +10,13 @@ from __future__ import annotations
 
 import ast
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable
 
+from . import crap
 from .coverage_tool import coverage_config_data, import_coverage
 from .policy import CheckDef, GateError, UnsupportedError
-from .ratchet import Domain, Finding, Location
 from .runner import Diagnostics, mark_step
 
 
@@ -71,18 +71,12 @@ class MeasuredFunction:
 
 @dataclass
 class CrapMeasurement:
-    findings: list[Finding]
+    findings: list[Any]
     failures: list[str]
     excluded_lines: dict[str, tuple[int, ...]] | None
 
 
-@dataclass(frozen=True)
-class _SubjectMeasurement:
-    value: float
-    cc: int
-    statements: int
-    executed: int
-    excluded_lines: tuple[int, ...]
+_REPORTING = crap.Reporting("statements", "executed", "no coverage statements in the measured span")
 
 
 def _bool_operands(node: ast.BoolOp) -> int:
@@ -821,35 +815,36 @@ def _executed_count(lines: list[int], missing: list[int]) -> int:
     return sum(1 for line in lines if line not in missing_set)
 
 
-def _crap_result(
+def _coverage_measurement(
     function: MeasuredFunction,
-    lines: list[int],
+    points: int,
     excluded_lines: list[int],
-    executed: int,
-) -> tuple[_SubjectMeasurement | None, str | None]:
-    if not lines:
-        return None, "no coverage statements in the measured span"
-    coverage = executed / len(lines)
-    crap = function.cc**2 * (1 - coverage) ** 3 + function.cc
-    return _SubjectMeasurement(crap, function.cc, len(lines), executed, tuple(sorted(excluded_lines))), None
+    hits: int,
+    reporting: crap.Reporting = _REPORTING,
+) -> crap.Measurement:
+    return crap.Measurement(
+        function.identity, function.path, function.start_line, function.end_line,
+        function.cc, points, hits, reporting, {"excluded_lines": sorted(excluded_lines)},
+    )
 
 
 def _measure_lambda(
     function: MeasuredFunction,
     excluded: list[int],
     executed_lines: list[int],
-) -> tuple[_SubjectMeasurement | None, str | None]:
+) -> crap.Measurement:
     lines = list(function.lines or ())
     if not lines:
-        return (
-            None,
-            "lambda body shares the declaration line; put the body on its own "
-            "line",
+        return _coverage_measurement(
+            function, 0, [], 0, replace(
+                _REPORTING,
+                zero_points_reason="lambda body shares the declaration line; put the body on its own line",
+            ),
         )
     excluded_lines = _lines_in(excluded, set(lines))
     missing = [line for line in lines if line not in executed_lines]
     executed = _executed_count(lines, missing)
-    return _crap_result(function, lines, excluded_lines, executed)
+    return _coverage_measurement(function, len(lines), excluded_lines, executed)
 
 
 def _measure_one(
@@ -858,7 +853,7 @@ def _measure_one(
     excluded: list[int],
     missing: list[int],
     executed_lines: list[int],
-) -> tuple[_SubjectMeasurement | None, str | None]:
+) -> crap.Measurement:
     """Measure whether the tests exercised the function body.
 
     The definition and decorator lines run during import. Only the body's
@@ -875,9 +870,10 @@ def _measure_one(
             function.node, (ast.FunctionDef, ast.AsyncFunctionDef)
         )
         if function.node.body[0].lineno == function.node.lineno:
-            return (
-                None,
-                "body shares the def line; put the body on its own line",
+            return _coverage_measurement(
+                function, 0, [], 0, replace(
+                    _REPORTING, zero_points_reason="body shares the def line; put the body on its own line",
+                ),
             )
         body_start = function.node.body[0].lineno
         lines = _lines_between(statements, body_start, function.end_line)
@@ -885,7 +881,7 @@ def _measure_one(
             excluded, body_start, function.end_line
         )
     executed = _executed_count(lines, missing)
-    return _crap_result(function, lines, excluded_lines, executed)
+    return _coverage_measurement(function, len(lines), excluded_lines, executed)
 
 
 def _executed_lines(cover: Any, filename: str) -> list[int]:
@@ -915,73 +911,38 @@ def _parse_selected(
     return parsed, failures
 
 
-def _analyse_functions(
-    functions: list[MeasuredFunction], statements: list[int], excluded: list[int],
-    missing: list[int], executed_lines: list[int], findings: list[Finding], failures: list[str],
-    excluded_by_file: dict[str, set[int]],
-) -> None:
-    for function in functions:
-        measurement, problem = _measure_one(
-            function, statements, excluded, missing, executed_lines
-        )
-        if problem is not None:
-            failures.append(
-                f"{function.identity}: unmeasured ({problem} at "
-                f"{function.path}:{function.start_line}-{function.end_line})"
-            )
-            continue
-        assert measurement is not None
-        excluded_by_file.setdefault(function.path, set()).update(measurement.excluded_lines)
-        findings.append(Finding(
-            function.identity, measurement.value,
-            f"{function.path}:{function.start_line}-{function.end_line}",
-            {
-                "cc": measurement.cc,
-                "statements": measurement.statements,
-                "executed": measurement.executed,
-                "excluded_lines": list(measurement.excluded_lines),
-            },
-            (Location(function.path, function.start_line, function.end_line),),
-        ))
-
-
 def _analyse_file(
     cover: Any, root: Path, relative: str, functions: list[MeasuredFunction],
-    findings: list[Finding], failures: list[str],
-    excluded_by_file: dict[str, set[int]],
-) -> None:
+) -> list[crap.Measurement]:
     if not functions:
-        return
+        return []
     filename = str(root / relative)
     _filename, statements, excluded, missing, _formatted = cover.analysis2(filename)
-    _analyse_functions(
-        functions, statements, excluded, missing, _executed_lines(cover, filename), findings, failures,
-        excluded_by_file,
-    )
+    executed_lines = _executed_lines(cover, filename)
+    return [_measure_one(function, statements, excluded, missing, executed_lines) for function in functions]
 
 
 def _analyse_coverage(
     root: Path, selected: list[str], evidence: Path, settings: str,
-    parsed: dict[str, tuple[str, list[MeasuredFunction]]], failures: list[str],
-) -> tuple[list[Finding], dict[str, set[int]]]:
+    parsed: dict[str, tuple[str, list[MeasuredFunction]]],
+) -> list[crap.Measurement]:
     if not evidence.is_file():
         raise GateError(f"combined coverage data is missing at {evidence}")
     coverage = import_coverage()
     cover = coverage.Coverage(
         config_file=coverage_config_data(settings, evidence)
     )
-    findings: list[Finding] = []
-    excluded_by_file: dict[str, set[int]] = {}
+    records: list[crap.Measurement] = []
     try:
         cover.load()
         for relative in selected:
             _source, functions = parsed[relative]
-            _analyse_file(cover, root, relative, functions, findings, failures, excluded_by_file)
+            records.extend(_analyse_file(cover, root, relative, functions))
     except (coverage.CoverageException, OSError) as error:
         raise GateError(
             f"cannot analyse coverage data at {evidence}: {error}"
         ) from error
-    return findings, excluded_by_file
+    return records
 
 
 def measure_crap(
@@ -991,15 +952,20 @@ def measure_crap(
     settings: str,
 ) -> CrapMeasurement:
     """Measure every function and outside-function subject in SELECTED."""
+    from .adapters import _score_crap
+
     parsed, failures = _parse_selected(root, selected)
     if failures:
         return CrapMeasurement([], failures, None)
-    findings, excluded_by_file = _analyse_coverage(root, selected, evidence, settings, parsed, failures)
-    if failures:
-        return CrapMeasurement([], failures, None)
-    findings.sort(key=lambda item: item.subject)
+    records = _analyse_coverage(root, selected, evidence, settings, parsed)
+    scores = _score_crap(records)
+    if scores.failures:
+        return CrapMeasurement([], scores.failures, None)
+    excluded_by_file: dict[str, set[int]] = {}
+    for record in records:
+        excluded_by_file.setdefault(record.path, set()).update(record.extra_fields["excluded_lines"])
     return CrapMeasurement(
-        findings, [], {path: tuple(sorted(lines)) for path, lines in excluded_by_file.items()},
+        scores.findings, [], {path: tuple(sorted(lines)) for path, lines in excluded_by_file.items()},
     )
 
 
@@ -1086,6 +1052,7 @@ def _crap_measure(
 
 
 def _run_python_crap(context: Any) -> CheckResult:
+    from .adapters import _crap_domain
     from .checks import (
         _adapter_selection,
         _class_text,
@@ -1134,7 +1101,7 @@ def _run_python_crap(context: Any) -> CheckResult:
         measurement.findings,
         prefix,
         start,
-        lambda _entries: Domain.of_files(selected),
+        lambda _entries: _crap_domain(selected),
         ("functions", "function"),
     )
     if result.ratchet is not None:

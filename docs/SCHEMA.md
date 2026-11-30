@@ -1280,6 +1280,12 @@ A `comments` check reports `measurement.findings` sorted by repository-relative
 contains the first 60 characters of the forbidden comment. Findings from
 successfully parsed files remain in the result when another file fails to parse.
 
+Both CRAP adapters supply measurements to `quality_gate/crap.py`, which defines the score and
+builds findings from the subject identity, source span, cyclomatic complexity and coverage counts.
+When a subject has zero measurable points, the shared scorer emits no finding and uses the
+measurement's reason in the diagnostic. Python supplies `no coverage statements in the measured span`
+and Emacs Lisp supplies `no Edebug stop point in this definition`.
+
 Python CRAP findings carry `measurement` with `cc`, `statements`, `executed` and `excluded_lines`.
 Emacs Lisp CRAP findings carry `measurement` with `cc` (cyclomatic complexity), `points` (Edebug
 stop points) and `hits` (reached stop points); their metric version is `elisp-edebug/1`.

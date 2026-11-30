@@ -51,12 +51,12 @@ DECISIONS = (
         "A checkdoc issue fails the documentation check.",
     ),
     Decision(
-        "elisp_unmeasured",
-        "quality_gate/elisp_crap.py",
-        "_finding",
+        "crap_unmeasured",
+        "quality_gate/crap.py",
+        "score",
         "comparison",
-        "points == 0",
-        "A definition without Edebug stop points is unmeasured.",
+        "record.points == 0",
+        "A CRAP subject without measurable points is unmeasured.",
     ),
     Decision(
         "elisp_attribution_end",

@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import tempfile
 import time
+import tomllib
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -104,6 +105,47 @@ class ShippedCapabilityTests(unittest.TestCase):
             self.assertEqual(violations, [])
             _, findings = adapters.module_ownership(config, paths, classes)
             self.assertEqual(findings, [])
+
+
+class CrapModuleContractTests(FixtureCase):
+    def test_crap_measurement_modules_cannot_import_finding(self) -> None:
+        (self.repo / "a.py").unlink()
+        languages = ("quality_gate/python_crap.py", "quality_gate/elisp_crap.py")
+        ratchet = "quality_gate/ratchet.py"
+        shared = "quality_gate/crap.py"
+        paths = (*languages, ratchet, shared)
+        shipped = tomllib.loads((GATE / "quality-gate.toml").read_text(encoding="utf-8"))["modules"]
+        modules = {name: module for name, module in shipped.items() if set(paths) & set(module["files"])}
+        config = BASE_CONFIG + CONTRACT_CHECK
+        for name, module in modules.items():
+            owned = [path for path in paths if path in module["files"]]
+            entry_points = [path for path in owned if path in module["entry_points"]]
+            dependencies = [name for name in module["allowed_dependencies"] if name in modules]
+            config += (
+                f"[modules.{name}]\n"
+                f"files = {json.dumps(owned)}\n"
+                f"entry_points = {json.dumps(entry_points)}\n"
+                f"allowed_dependencies = {json.dumps(dependencies)}\n"
+            )
+        self.write_config(config)
+        self.add_file(ratchet, "class Finding: pass\n")
+        shared_import = ""
+        if any(shared in module["files"] for module in modules.values()):
+            self.add_file(shared, "score = None\n")
+            shared_import = "from .crap import score\n"
+        for path in languages:
+            self.add_file(path, shared_import + "from .ratchet import Finding\n")
+        self.git("add", "-A")
+
+        result, document = self.run_json("--only", "module-contracts")
+        self.assertEqual(result.returncode, 1, output(result))
+        contract = self.check_by_id(document, "module-contracts")
+        refusals = {
+            finding["edge"]["source"]: finding["failed_conditions"]
+            for finding in contract["findings"]
+        }
+        self.assertEqual(refusals, {path: ["dependency-not-allowed"] for path in languages})
+        self.assertTrue(all(finding["edge"]["target"] == ratchet for finding in contract["findings"]))
 
 
 class ModuleContractTests(FixtureCase):

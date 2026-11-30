@@ -20,7 +20,7 @@ from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING, Any, Callable
 
 from . import (
-    clones, command, comments, dead_code, digest_fields, elisp_batch, elisp_crap, elisp_lint,
+    clones, command, comments, crap, dead_code, digest_fields, elisp_batch, elisp_crap, elisp_lint,
     elisp_tests, env_surface,
     module_graph, python_crap, python_mutation,
     secrets, shell_syntax, stages, static_findings,
@@ -178,6 +178,15 @@ def _crap_spec(
         baseline=baseline,
         requires=requires,
     )
+
+
+_score_crap = partial(crap.score, finding_type=ratchet.Finding, location_type=ratchet.Location)
+
+
+def _crap_domain(selected: list[str], *, by_subject: bool = False) -> ratchet.Domain:
+    if by_subject:
+        return ratchet.Domain.of_subjects(selected, "the selected files")
+    return ratchet.Domain.of_files(selected)
 
 
 def _module_graph_spec(raw: dict[str, Any], _root: Path, path: Path, key: str) -> ParsedSpec:
@@ -1106,7 +1115,7 @@ register_adapter(AdapterDescriptor(
     python_crap._python_crap_spec,
     python_crap._run_python_crap,
     location_coverage="complete",
-    display=lambda value: f"{value:.1f}",
+    display=crap.display,
     requires_adapter="python_tests",
     runs_suite=True,
 ))
@@ -1153,7 +1162,7 @@ register_adapter(AdapterDescriptor(
     elisp_crap._elisp_crap_spec,
     elisp_crap.run_crap,
     location_coverage="complete",
-    display=lambda value: f"{value:.1f}",
+    display=crap.display,
     requires_adapter="elisp_tests",
     runs_suite=True,
 ))
