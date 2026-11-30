@@ -605,12 +605,6 @@ def _summary(reports, elapsed):
     return int(failed)
 
 
-def failed_subjects(records, fixtures):
-    tests = {row[1] for row in records if row[2] in FAILED_OUTCOMES}
-    fixtures = {name for name, outcome, _ in fixtures if outcome in FAILED_OUTCOMES}
-    return sorted(tests | fixtures)
-
-
 def _write_result_report(path, ids, reports, status):
     if path is None:
         return status

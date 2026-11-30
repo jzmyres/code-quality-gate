@@ -309,10 +309,14 @@ class ShardsTests(unittest.TestCase):
                 result = self._run_fixture("test*.py", workers, "--result-report", str(path))
                 self.assertEqual(result.returncode, 1, result.stderr)
                 report = json.loads(path.read_text(encoding="utf-8"))
-                self.assertEqual(shards.failed_subjects(report["records"], report["fixtures"]), [
-                    "setUpClass (test_report.Blocked)", "test_output.OutputCase.test_failure",
-                    "test_report.Cases.test_subtests", "test_report.Cases.test_unexpected_success",
-                    "unittest.loader._FailedTest.test_broken",
+                self.assertEqual({row[1]: row[2] for row in report["records"]}, {
+                    **EXPECTED,
+                    "test_report.Blocked.test_blocked": "blocked",
+                    "test_report.Cases.test_subtests": "failure",
+                    "test_report.Cases.test_unexpected_success": "unexpected success",
+                })
+                self.assertEqual([(name, outcome) for name, outcome, _ in report["fixtures"]], [
+                    ("setUpClass (test_report.Blocked)", "error"),
                 ])
                 self.assertEqual([row[1] for row in report["records"]], report["ids"])
                 self.assertIn("failures=3, errors=2, skipped=2, unexpected successes=1", result.stdout)
