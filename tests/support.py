@@ -84,6 +84,20 @@ class = "config"
 reason = "Ignore rules"
 """
 
+SECRETS_CHECK = """
+[checks.secrets]
+adapter = "secrets"
+tier = 1
+enforcement = "enforced"
+"""
+
+DEAD_CODE_CHECK = """
+[checks.dead]
+adapter = "dead_code"
+tier = 1
+enforcement = "enforced"
+"""
+
 BASE_FILES = {
     "a.py": "print('a')\n",
     "README.md": "# fixture\n",

@@ -70,7 +70,7 @@ in how each one invokes the gate.
 
 | Consumer | Language | `[code]` | Classes, then checks | How it runs the gate |
 | --- | --- | --- | --- | --- |
-| This repository | Python, with Emacs Lisp helpers and a Git hook | `*.py`, `*.sh`, `*.el`; shebangs `sh`, `bash`, `python*` | `entry`, `python`, `test`, `hooks`, `elisp`, `elisp-suite`, `config`, `build`, `doc`; `lint`, `clones`, `tests` (`python_tests`), `crap` (`python_crap`), `shape` (`python_shape`), `variant-dispatch` (`variant_dispatch`), `verification`, `elisp-tests`, `elisp-crap` | `make check` runs `python3 -I qg.py check --full`. CI judges pushes and pull requests with the base commit's gate and policy. |
+| This repository | Python, with Emacs Lisp helpers and a Git hook | `*.py`, `*.sh`, `*.el`; shebangs `sh`, `bash`, `python*` | `entry`, `python`, `test`, `hooks`, `elisp`, `elisp-suite`, `config`, `build`, `doc`; `lint`, `clones`, `tests` (`python_tests`), `crap` (`python_crap`), `shape` (`python_shape`), `variant-dispatch` (`variant_dispatch`), `verification`, `elisp-tests`, `elisp-crap`, `secrets`, `dead-code` (`dead_code`) | `make check` runs `python3 -I qg.py check --full`. CI judges pushes and pull requests with the base commit's gate and policy. |
 | A shell and Python agent harness | Shell and Python | `*.py`, `*.sh`; shebangs `sh`, `bash`, `python*` | `python`, `test`, `shell-tested`, `shell-sourced`, `shell-probe`, `config`, `build`, `doc`, `gate`; command checks for Ruff, ShellCheck and JSON, `clones`, `tests` (`python_tests`), `crap` (`python_crap`), `verification` | A runner gates each candidate with `--policy-from` the last landed commit |
 | An Emacs Lisp editor configuration | Emacs Lisp, with shell helpers | Emacs Lisp sources and their shell helpers | `modules`, `tools`, `suites`, `startup`, `shell`, `config`, `data`, `docs`, `fixture`, `gate`; `emacs-tests`, `tooling-tests` (`elisp_tests`), `emacs-crap`, `tooling-crap` (`elisp_crap`), byte compilation, Checkdoc, `shellcheck` (`command`) | Ran beside its own older gate, recording parity first |
 
@@ -88,7 +88,10 @@ debt. Bash requires the available shell checks, and lint is required for Python 
 With `--policy-from` the trusted policy must cover the candidate tree. The profile applies only
 to the policy judging the current tree. A layer-order comparison can load a policy that predates
 the profile and reports `not_measured` if its configuration or historical inputs fail to load.
-The editor repository's next pin bump must satisfy the profile. The gate never relaxes it.
+When upgrading the gate pin, add an enforced `secrets` check to every consumer policy and install
+the pinned Betterleaks scanner. Consumers with Python also need an enforced `dead_code` check
+assigned to their production Python classes. The editor repository's next pin bump must satisfy
+these requirements and the rest of the profile. The gate never relaxes it.
 
 A class-scoped check selecting zero files reports `not_applicable` and `0 files`. The JSON
 result records the outcome and the summary counts it separately, as in
@@ -374,7 +377,7 @@ The `measurement.findings` array includes allowed accesses. See the
 
 ### Secrets
 
-Declare a `secrets` adapter check in a consumer policy, for example:
+Every consumer policy requires an enforced `secrets` check. A minimal declaration is
 
 ```toml
 [checks.secrets]

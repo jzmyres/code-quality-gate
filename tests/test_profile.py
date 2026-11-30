@@ -4,7 +4,7 @@ from __future__ import annotations
 import shutil
 import unittest
 
-from support import BASE_CONFIG, GATE, TOOLS_LOCK, FixtureCase, output
+from support import BASE_CONFIG, DEAD_CODE_CHECK, GATE, SECRETS_CHECK, TOOLS_LOCK, FixtureCase, output
 
 from quality_gate import adapters, gate_result, languages
 from quality_gate.adapters import load_config
@@ -16,7 +16,7 @@ from quality_gate.profile import PROFILE
 PROFILE_POLICY = BASE_CONFIG.replace(
     'checks = ["smoke"]',
     'checks = ["smoke", "lint", "comments", "swallowed", "shims", "generality", '
-    '"env", "variants", "tests", "crap", "shape", "verification", "clones", "chars"]',
+    '"env", "variants", "tests", "crap", "shape", "verification", "clones", "chars", "dead"]',
 ) + r'''
 [classes.shell]
 code = true
@@ -130,7 +130,7 @@ requires = "tests"
 adapter = "domain_model"
 tier = 1
 enforcement = "advisory"
-'''
+''' + SECRETS_CHECK + DEAD_CODE_CHECK
 
 
 class ProfileTests(FixtureCase):
@@ -237,11 +237,30 @@ run = ["missing-command", "{files}"]
         with self.assertRaisesRegex(ConfigError, r"enforced source_chars.*repository.*files detected"):
             load_config(self.repo)
 
+    def test_secrets_is_required_even_without_a_known_language(self):
+        (self.repo / "a.py").unlink()
+        (self.repo / "entry.sh").unlink()
+        self.write_config(PROFILE_POLICY.replace(SECRETS_CHECK, ""))
+        with self.assertRaisesRegex(ConfigError, r"enforced secrets.*repository.*files detected"):
+            load_config(self.repo)
+
+    def test_dead_code_must_be_enforced_and_select_python(self):
+        for name, text in (
+            ("advisory", PROFILE_POLICY.replace(
+                DEAD_CODE_CHECK, DEAD_CODE_CHECK.replace('"enforced"', '"advisory"'),
+            )),
+            ("unassigned", PROFILE_POLICY.replace(', "dead"', "")),
+        ):
+            with self.subTest(policy=name):
+                self.write_config(text)
+                with self.assertRaisesRegex(ConfigError, r"enforced dead_code.*python.*1 file"):
+                    load_config(self.repo)
+
     def test_empty_lint_is_not_applicable_when_shell_is_the_only_code(self):
         (self.repo / "a.py").unlink()
         policy = PROFILE_POLICY.replace(
             '[[rule]]\npattern = "*.py"\nclass = "python"\nreason = "Python source"\n', "",
-        )
+        ).replace(', "dead"', "").replace(DEAD_CODE_CHECK, "")
         self.write_config(policy.replace('files = ["*.py", "*.sh"]', 'files = ["*.sh"]'))
         result, document = self.run_json("--only", "lint")
         self.assertEqual(result.returncode, 0, output(result))
@@ -316,8 +335,8 @@ enforcement = "enforced"
 
     def test_shipped_policy_matches_profile(self):
         from quality_gate.adapters import ADAPTERS
+        self.assertEqual(set(PROFILE), set(ADAPTERS))
         config = load_config(GATE)
-        self.assertEqual(set(PROFILE), {*ADAPTERS, "history"})
         for check in config.checks.values():
             for setting, standard in PROFILE[check.adapter].limits:
                 self.assertEqual(getattr(check.spec, setting), standard, setting)

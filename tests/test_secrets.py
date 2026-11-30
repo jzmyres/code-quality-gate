@@ -21,18 +21,11 @@ from functools import partial
 from pathlib import Path
 from unittest import mock
 
-from support import BASE_CONFIG, GATE, FixtureCase
+from support import BASE_CONFIG, GATE, SECRETS_CHECK as DECLARATION, FixtureCase
 
 from quality_gate import adapters, checks, digest_fields, files, runner, secrets, tools
 from quality_gate.adapters import load_config
 from quality_gate.policy import ConfigError
-
-DECLARATION = """
-[checks.secrets]
-adapter = "secrets"
-tier = 1
-enforcement = "enforced"
-"""
 
 DIGEST_FIELDS = """
 [[rule]]

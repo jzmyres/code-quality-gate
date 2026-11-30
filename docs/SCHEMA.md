@@ -283,12 +283,11 @@ without a language condition apply to every consumer.
 | `command` | No | Consumer-defined | — |
 | `comments` | Yes | Python, Emacs Lisp, Bash | 0 |
 | `compat_shims` | Yes | Python, Emacs Lisp, Bash | 0 |
-| `dead_code` | No | Python | 0 |
+| `dead_code` | Yes | Python | 0 |
 | `domain_model` | No | Python, Emacs Lisp | — |
 | `elisp_crap` | Yes | Emacs Lisp | 6 |
 | `elisp_tests` | Yes | Emacs Lisp | — |
 | `env_surface` | Yes | Python, Emacs Lisp, Bash | 0 |
-| `history` | No | Repository | — |
 | `lint` | Yes | Python, Emacs Lisp | 0 |
 | `module_contracts` | Yes | Repository | — |
 | `module_graph` | Yes | Python, Emacs Lisp, Bash | 0 |
@@ -297,7 +296,7 @@ without a language condition apply to every consumer.
 | `python_mutation` | No | Python | — |
 | `python_shape` | Yes | Python | 0 findings, `max_chain` at most 6, `clone_min_tokens` at most 30, `clone_similarity` at most 0.95 |
 | `python_tests` | Yes | Python | — |
-| `secrets` | No | Repository | — |
+| `secrets` | Yes | Repository | — |
 | `source_chars` | Yes | All | 0 |
 | `speculative_generality` | Yes | Python, Emacs Lisp, Bash | 0 |
 | `swallowed_errors` | Yes | Python, Emacs Lisp, Bash | 0 |
@@ -309,6 +308,11 @@ covers none of a detected language's files causes a load error naming the adapte
 file count. A threshold looser than the standard causes a load error naming the check, its value
 and the standard. Use a baseline for existing debt. The shell has no registered lint driver.
 The comments adapter also reads selected Make and TOML files.
+
+When upgrading the gate pin, every consumer must declare an enforced `secrets` check and install
+the pinned Betterleaks scanner. Consumers with detected Python files must also declare an enforced
+`dead_code` check and assign it to classes that select their tracked production Python files. These
+requirements apply to the editor repository on its next pin bump.
 
 With `--policy-from`, the gate applies the profile to the trusted policy against the candidate
 inventory. The profile applies only to the policy judging the current tree. Layer-order comparisons

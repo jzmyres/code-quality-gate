@@ -16,12 +16,12 @@ paths = ["ruff.toml"]
 [classes.python]
 code = true
 description = "Python programs: the gate command itself"
-checks = ["lint", "clones", "tests", "crap", "shape", "variant-dispatch", "verification", "source-chars", "comments", "swallowed_errors", "compat_shims", "speculative_generality", "domain_model", "module-graph"]
+checks = ["lint", "clones", "tests", "crap", "shape", "variant-dispatch", "verification", "source-chars", "comments", "swallowed_errors", "compat_shims", "speculative_generality", "domain_model", "module-graph", "dead-code"]
 
 [classes.entry]
 code = true
 description = "Python entry point and its environment surface"
-checks = ["lint", "clones", "tests", "crap", "shape", "variant-dispatch", "verification", "source-chars", "comments", "swallowed_errors", "compat_shims", "speculative_generality", "domain_model", "env_surface", "module-graph"]
+checks = ["lint", "clones", "tests", "crap", "shape", "variant-dispatch", "verification", "source-chars", "comments", "swallowed_errors", "compat_shims", "speculative_generality", "domain_model", "env_surface", "module-graph", "dead-code"]
 
 [classes.test]
 code = true
@@ -319,6 +319,16 @@ entry_points = ["quality_gate/covrun.py"]
 
 [checks.module-contracts]
 adapter = "module_contracts"
+tier = 1
+enforcement = "enforced"
+
+[checks.secrets]
+adapter = "secrets"
+tier = 1
+enforcement = "enforced"
+
+[checks.dead-code]
+adapter = "dead_code"
 tier = 1
 enforcement = "enforced"
 

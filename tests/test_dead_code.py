@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import ast
 
-from support import BASE_CONFIG, FixtureCase, _add_check_to_class, output
+from support import BASE_CONFIG, DEAD_CODE_CHECK, FixtureCase, _add_check_to_class, output
 
 from quality_gate import dead_code, files, policy
 from quality_gate.adapters import AdapterContext
@@ -11,12 +11,7 @@ from quality_gate.adapters import load_config
 
 
 CHECK = "dead"
-CONFIG = _add_check_to_class(BASE_CONFIG, "python", CHECK) + '''
-[checks.dead]
-adapter = "dead_code"
-tier = 1
-enforcement = "enforced"
-'''
+CONFIG = _add_check_to_class(BASE_CONFIG, "python", CHECK) + DEAD_CODE_CHECK
 BASELINE = '''
 check = "dead"
 metric_version = "dead-code/1"
