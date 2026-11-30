@@ -1,6 +1,7 @@
 """Score CRAP from language-specific complexity and coverage measurements."""
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -69,6 +70,11 @@ class Scores:
 def _location(record: Measurement) -> str:
     start = f"{record.path}:{record.start_line}"
     return start if record.reporting.line_only else f"{start}-{record.end_line}"
+
+
+def measure(driver: Callable, *args: Any) -> Any:
+    """Get a language's raw complexity and coverage measurements."""
+    return driver(*args)
 
 
 def score(records: list[Measurement]) -> Scores:

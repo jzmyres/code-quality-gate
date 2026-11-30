@@ -16,7 +16,7 @@ from typing import Any, Callable
 
 from . import crap
 from .coverage_tool import coverage_config_data, import_coverage
-from .files import _class_text
+from .files import MeasurementUnavailable, _class_text
 from .gate_result import (
     CheckResult,
     _adapter_selection,
@@ -947,17 +947,29 @@ def _analyse_coverage(
     return records
 
 
+def _measure_records(
+    root: Path, selected: list[str], evidence: Path, settings: str,
+) -> tuple[list[crap.Measurement], list[str]]:
+    parsed, failures = _parse_selected(root, selected)
+    if failures:
+        return [], failures
+    return _analyse_coverage(root, selected, evidence, settings, parsed), []
+
+
 def measure_crap(
     root: Path,
     selected: list[str],
     evidence: Path,
     settings: str,
+    *, measure: Callable = _measure_records,
 ) -> CrapMeasurement:
     """Measure every function and outside-function subject in SELECTED."""
-    parsed, failures = _parse_selected(root, selected)
+    try:
+        records, failures = crap.measure(measure, root, selected, evidence, settings)
+    except MeasurementUnavailable as error:
+        return CrapMeasurement([], [str(error)], None)
     if failures:
         return CrapMeasurement([], failures, None)
-    records = _analyse_coverage(root, selected, evidence, settings, parsed)
     scores = crap.score(records)
     if scores.failures:
         return CrapMeasurement([], scores.failures, None)
@@ -1009,6 +1021,7 @@ def _crap_measure(
     check: CheckDef,
     start: float,
     prefix: str,
+    measure: Callable = _measure_records,
 ) -> tuple[CrapMeasurement | None, CheckResult | None]:
     mark_step("CRAP analysis")
     try:
@@ -1017,6 +1030,7 @@ def _crap_measure(
             selected,
             evidence_path,
             settings,
+            measure=measure,
         )
     except UnsupportedError as error:
         print(f"{prefix}: {error}", file=sys.stderr)
@@ -1045,7 +1059,7 @@ def _crap_measure(
     )
 
 
-def _run_python_crap(context: Any) -> CheckResult:
+def _run_python_crap(context: Any, *, measure: Callable = _measure_records) -> CheckResult:
     root, check = context.root, context.check
     prefix, prior = context.prefix, context.prior
     spec, start, selected, names = _adapter_selection(context)
@@ -1078,6 +1092,7 @@ def _run_python_crap(context: Any) -> CheckResult:
         check,
         start,
         prefix,
+        measure,
     )
     if failure is not None:
         return failure

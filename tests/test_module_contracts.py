@@ -14,7 +14,7 @@ from unittest import mock
 
 from support import BASE_CONFIG, GATE, FixtureCase, baseline_text, output, with_clones
 
-from quality_gate import adapters, checks, files, module_graph, runner
+from quality_gate import adapters, checks, elisp_lang, files, module_graph, runner
 from quality_gate.files import DiffBaseOverride, validate_inventory
 from quality_gate.adapters import load_config
 from quality_gate.policy import CapabilityDef, GateError
@@ -113,6 +113,57 @@ class ShippedCapabilityTests(unittest.TestCase):
 
 
 class GateModuleContractTests(FixtureCase):
+    def configure_driver_boundary(self) -> None:
+        self.write_config(BASE_CONFIG + CONTRACT_CHECK + """
+[modules.core]
+files = ["quality_gate/module_graph.py"]
+entry_points = []
+allowed_dependencies = []
+
+[modules.driver]
+files = ["quality_gate/python_lang.py"]
+entry_points = ["quality_gate/python_lang.py"]
+allowed_dependencies = []
+""")
+        self.add_file("quality_gate/python_lang.py", "measure = None\n")
+        (self.repo / "a.py").unlink()
+        self.git("add", "-A")
+
+    def assert_core_driver_import_refused(self, statement: str, line: int) -> None:
+        source = "quality_gate/module_graph.py"
+        self.add_file(source, statement)
+        result, document = self.run_json("--only", "module-contracts")
+        self.assertEqual(result.returncode, 1, output(result))
+        finding, = self.check_by_id(document, "module-contracts")["findings"]
+        self.assertEqual(finding["failed_conditions"], ["dependency-not-allowed"])
+        expected = module_graph.Edge(source, "quality_gate/python_lang.py", line)
+        self.assertEqual(finding["edge"], expected.to_json())
+
+    def test_core_cannot_import_language_driver(self) -> None:
+        self.configure_driver_boundary()
+        self.assert_core_driver_import_refused("from .python_lang import measure\n", 1)
+
+    def test_core_cannot_dynamically_import_language_driver(self) -> None:
+        self.configure_driver_boundary()
+        for statement in (
+            'from importlib import import_module\nimport_module(".python_lang", __package__)\n',
+            'import importlib\nimportlib.import_module(name="quality_gate.python_lang")\n',
+        ):
+            with self.subTest(statement=statement):
+                self.assert_core_driver_import_refused(statement, 2)
+
+    def test_computed_dynamic_import_is_reported(self) -> None:
+        self.configure_driver_boundary()
+        source = "quality_gate/module_graph.py"
+        self.add_file(source, 'from importlib import import_module\nname = "python_lang"\n'
+                              'import_module(f".{name}", __package__)\n')
+        result, document = self.run_json("--only", "module-contracts")
+        self.assertEqual(result.returncode, 1, output(result))
+        finding, = self.check_by_id(document, "module-contracts")["findings"]
+        self.assertEqual((finding["rule"], finding["file"], finding["line"]),
+                         ("module-extraction", source, 3))
+        self.assertIn("dynamic import not measured", finding["message"])
+
     def test_crap_measurement_modules_cannot_import_finding(self) -> None:
         languages = ("quality_gate/python_crap.py", "quality_gate/elisp_crap.py")
         self.assert_finding_import_refused(languages, "quality_gate/crap.py", "score", "Finding")
@@ -902,7 +953,7 @@ reason = "Lisp source"
     def test_emacs_launch_failure_blocks(self) -> None:
         self.configure_elisp("(provide 'use)\n")
         offline = runner.RunResult((), "error", None, error="offline")
-        with mock.patch.object(adapters, "run", return_value=offline):
+        with mock.patch.object(elisp_lang, "run", return_value=offline):
             _, _, check = self.contract(1)
         finding, = check["findings"]
         self.assertEqual(finding["rule"], "module-extraction")
@@ -919,7 +970,7 @@ reason = "Lisp source"
             }), encoding="utf-8")
             return runner.RunResult((), "completed", 0)
 
-        with mock.patch.object(adapters, "run", side_effect=invalid_report):
+        with mock.patch.object(elisp_lang, "run", side_effect=invalid_report):
             _, _, check = self.contract(1)
         self.assertIn("app/use.el: invalid Emacs reader record", check["findings"][0]["message"])
 
@@ -1016,8 +1067,9 @@ reason = "Lisp source"
         self.assertEqual(extract.call_count, 3, result.stderr)
         refusal, = contract["measurement"]["reader_refusals"]
         for call in extract.call_args_list:
-            self.assertEqual(list(call.kwargs["elisp"]), ["app/use.el", "library/fixture.el"])
-            self.assertEqual(call.kwargs["elisp"]["app/use.el"][0]["kind"], "reader-error")
+            self.assertEqual([path for path, language in call.args[1].items() if language == "lisp"],
+                             ["app/use.el", "library/fixture.el"])
+            self.assertEqual(call.kwargs["partial"].reader_refusals, [refusal])
         for identifier in ("graph", "tree"):
             check = self.check_by_id(document, identifier)
             self.assertTrue(check["satisfied"])

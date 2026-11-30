@@ -18,7 +18,17 @@ from unittest import mock
 
 from support import BASE_CONFIG, GATE, FixtureCase, output
 
-from quality_gate import adapters, clones, module_graph, policy, runner
+from quality_gate import (
+    adapters,
+    clones,
+    elisp_batch,
+    elisp_lang,
+    module_graph,
+    policy,
+    python_lang,
+    runner,
+    shell_lang,
+)
 from quality_gate import files as inventory
 from quality_gate.files import CheckSelection
 from quality_gate.adapters import load_config
@@ -150,7 +160,7 @@ class ModuleGraphTests(FixtureCase):
                 shadowed = state != "initial"
                 report = module_graph.dependencies(
                     self.repo, [caller, parent, child, target, namespace_child],
-                    python_import_roots=("high", "low", "."),
+                    python_import_roots=("high", "low", "."), driver_for=adapters._edge_driver,
                 ).report()
                 expected = [
                     edge(caller, dependency, line, "path-load" if dependency == target else "import")
@@ -161,6 +171,31 @@ class ModuleGraphTests(FixtureCase):
                 self.assert_unresolved_path_loads(
                     report, (len(declarations),) if shadowed else (), "high/runpy.py", source=caller,
                 )
+
+    def test_graph_keeps_literal_import_edges_when_a_dynamic_import_is_unmeasured(self) -> None:
+        source, target = "src/pkg/caller.py", "src/pkg/target.py"
+        self.add_file(source, 'import importlib\n'
+                              'importlib.import_module(".target", package=__package__)\n'
+                              'importlib.import_module(".target", "pkg")\n'
+                              'importlib.import_module("pkg.target")\n'
+                              'importlib.import_module("math")\n'
+                              'importlib.import_module(f"pkg.{runtime_name}")\n'
+                              'importlib.import_module(42)\n'
+                              'importlib.import_module(".target")\n')
+        self.add_file(target, "")
+        graph = module_graph.dependencies(
+            self.repo, [source, target], python_import_roots=("src",), driver_for=adapters._edge_driver,
+        ).report()
+        self.assertEqual(graph["edges"], [edge(source, target, line) for line in (2, 3, 4)])
+        self.assertEqual(
+            [(row["file"], row["line"], row["message"]) for row in graph["reader_refusals"]],
+            [
+                (source, 6, "dynamic import not measured: module name must be a string literal"),
+                (source, 7, "dynamic import not measured: module name must be a string literal"),
+                (source, 8, "dynamic import not measured: relative import requires "
+                            "__package__ or a literal package name"),
+            ],
+        )
 
     def test_graph_rejects_unusable_import_root(self) -> None:
         self.configure_graph()
@@ -747,6 +782,7 @@ sh
         with mock.patch.dict(os.environ, self.default_tool_env()):
             return module_graph.dependencies(
                 self.repo, [], shell_modules=[source, *targets], parse_shell=parse,
+                driver_for=adapters._edge_driver,
             ).report()
 
     def assert_shell_fixture(self, report, declarations, *, nested_heads=()) -> None:
@@ -1139,7 +1175,7 @@ reason = "Shell option lookalike measured by the graph"
         self.assertNotIn("outside_extractor", measurement)
 
     def test_module_graph_shell_uses_required_field_accessor(self) -> None:
-        source = getsource(module_graph).split("_SHELL_SCHEMA =", 1)[1].split("def _elisp_records(", 1)[0]
+        source = getsource(shell_lang).split("_SHELL_SCHEMA =", 1)[1].split("def measure_edges(", 1)[0]
         self.assertNotIn(".get(", source)
 
     def test_module_graph_measurement(self) -> None:
@@ -1928,11 +1964,11 @@ enforcement = "enforced"
             "caller.el": [{"kind": "feature-lookup", "line": 4, "feature-key": [112], "operand": "p",
                            "description": "require feature 'p'"}],
         }
-        missing = module_graph.bind_elisp(requests, set(requests))
+        missing = elisp_lang.bind_elisp(requests, set(requests))
         self.assertEqual(missing["caller.el"][0]["reason"], "require feature 'p' has no measured provider")
         provider = {"kind": "provider", "line": 1, "feature-key": [112], "feature": "p"}
         current = {**requests, "provider.el": [provider]}
-        bound = module_graph.bind_elisp(current, set(current))
+        bound = elisp_lang.bind_elisp(current, set(current))
         self.assertEqual(bound["caller.el"], [{"kind": "require", "line": 4, "target": "provider.el"}])
         self.assertEqual(bound["provider.el"], [{"kind": "provider", "line": 1, "feature": "p"}])
 
@@ -1969,7 +2005,9 @@ enforcement = "enforced"
         )
         result = adapters._run_module_graph(context)
         self.assertEqual(result.outcome, "pass")
-        measurement, cycles, suite_edges, program_edges = module_graph.measure(self.repo, [], check.spec)
+        measurement, cycles, suite_edges, program_edges = module_graph.measure(
+            self.repo, [], check.spec, driver_for=adapters._edge_driver,
+        )
         self.assertEqual(result.measurement, measurement)
         self.assertEqual((measurement["modules"], cycles, suite_edges), ([], [], []))
         self.assertEqual(program_edges, [])
@@ -2016,7 +2054,9 @@ enforcement = "enforced"
             for directory in ("quality_gate", "tests")
             for path in (GATE / directory).glob("*.py")
         ]
-        measurement, cycles, suite_edges, program_edges = module_graph.measure(GATE, modules, spec)
+        measurement, cycles, suite_edges, program_edges = module_graph.measure(
+            GATE, modules, spec, driver_for=adapters._edge_driver,
+        )
         self.assertEqual(cycles, [])
         self.assertEqual(len(suite_edges), 18)
         self.assertEqual(program_edges, [])
@@ -2065,6 +2105,7 @@ enforcement = "enforced"
         direct, *_ = module_graph.measure(
             self.repo, ["a.py", "caller.py", "pkg/__init__.py", "pkg/program.py"],
             module_graph.GraphSpec(("python",), ("caller.py", "pkg/program.py"), ("pkg/program.py",)),
+            driver_for=adapters._edge_driver,
         )
         self.assertEqual(direct["edges"], occurrences)
         tree = self.check_by_id(document, "module-tree")
@@ -2236,7 +2277,8 @@ enforcement = "enforced"
         with mock.patch.object(module_graph, "dependencies", wraps=module_graph.dependencies) as extract:
             result, document = self.run_json("--only", "module-tree", "module-graph")
         self.assertEqual(result.returncode, 0, output(result))
-        self.assertCountEqual([call.args[1] for call in extract.call_args_list], [["a.py"], ["a.py", "b.py"]])
+        self.assertCountEqual([list(call.args[1]) for call in extract.call_args_list],
+                              [["a.py", "provider.el"], ["a.py", "b.py", "provider.el"]])
         return result, document
 
     def tree(self, code: int, *args: str, env: dict[str, str] | None = None) -> dict:
@@ -2535,9 +2577,7 @@ enforcement = "enforced"
             result, document = self.run_json("--only", "module-tree", "module-graph")
         self.assertEqual(result.returncode, 0, output(result))
         extract.assert_called_once()
-        self.assertEqual(extract.call_args.args[1], ["a.py"])
-        self.assertEqual(list(extract.call_args.kwargs["elisp"]), ["provider.el"])
-        self.assertEqual(extract.call_args.kwargs["shell_modules"], [])
+        self.assertEqual(extract.call_args.args[1], {"a.py": "python", "provider.el": "lisp"})
         graph, tree = [
             self.check_by_id(document, check)["measurement"] for check in ("module-graph", "module-tree")
         ]
@@ -3253,8 +3293,8 @@ sh ./caller.sh
             return runner.RunResult((), "completed", 0)
 
         for payload in malformed:
-            with self.subTest(payload=payload), mock.patch.object(adapters, "run", side_effect=helper):
-                with mock.patch.object(module_graph, "dependencies") as extract:
+            with self.subTest(payload=payload), mock.patch.object(elisp_lang, "run", side_effect=helper):
+                with mock.patch.object(python_lang, "_python_edges") as extract:
                     check = self.tree(1)
                 self.assertEqual(check["outcome"], "error")
                 self.assertIn("Emacs reader", check["reason"])
@@ -3264,11 +3304,11 @@ sh ./caller.sh
     def test_module_tree_elisp_walker_exception_is_hard(self) -> None:
         self.configure_tree(elisp=True)
         self.add_file("a.el", "(load-file \"a.py\")\n")
-        reader = adapters.elisp_batch.MODULE_GRAPH_READER.replace(
+        reader = elisp_batch.MODULE_GRAPH_READER.replace(
             "(defun qg-graph-walk (forms path)",
             '(defun qg-graph-walk (forms path) (error "forced walker failure")',
         )
-        with mock.patch.object(adapters.elisp_batch, "MODULE_GRAPH_READER", reader):
+        with mock.patch.object(elisp_batch, "MODULE_GRAPH_READER", reader):
             check = self.tree(1)
         self.assertEqual(check["outcome"], "error")
         self.assertIn("forced walker failure", check["reason"])

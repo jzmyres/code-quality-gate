@@ -1,0 +1,528 @@
+"""Measure shell comments and module dependencies."""
+from __future__ import annotations
+
+import re
+from collections.abc import Callable, Iterator, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from . import comments
+from .comments import Finding, _allowed
+from .module_graph import Edge, GraphSource, _measured_path, _unresolved
+
+
+def _shell_comment_fields(node: dict[str, Any]) -> dict[str, type]:
+    if "Hash" not in node:
+        return {}
+    fields = {"Hash.Line": int}
+    if "Text" in node:
+        fields["Text"] = str
+    return fields
+
+
+def _shell_comment_nodes(tree: dict[str, Any]) -> Iterator[dict[str, Any]]:
+    pending = [tree]
+    while pending:
+        node = pending.pop()
+        if isinstance(node, list):
+            pending.extend(reversed(node))
+        if isinstance(node, dict):
+            if "Hash" in node:
+                yield node
+            pending.extend(reversed(node.values()))
+
+
+def _shell_findings(
+    source: Path, path: str, parse_shell: Callable[..., dict[str, Any]],
+) -> list[Finding]:
+    content = source.read_bytes()
+    tree = parse_shell(content, path, _shell_comment_fields)
+    findings = []
+    for node in _shell_comment_nodes(tree):
+        line = node["Hash"]["Line"]
+        text = "#" + node.get("Text", "")
+        if not (line == 1 and content.startswith(b"#!") and _allowed("shebang", text)):
+            findings.append(Finding.from_text(path, line, text))
+    return findings
+
+
+def _read_comments(context: comments.CommentSource, source: Path, path: str) -> list[Finding]:
+    findings = _shell_findings(source, path, context.parse_shell)
+    if context.remaining_budget(float("inf")) <= 0:
+        raise ValueError("shfmt deadline exceeded")
+    return findings
+
+
+def measure_comments(
+    context: comments.CommentSource, files: list[str],
+) -> tuple[list[Finding], list[comments.ReadError]]:
+    return comments.read_files(
+        context.root, files, lambda source, path: _read_comments(context, source, path),
+    )
+
+
+_SHELL_LITERAL = "Lit"
+_SHELL_SINGLE_QUOTE = "SglQuoted"
+_SHELL_DOUBLE_QUOTE = "DblQuoted"
+
+
+_SHELL_SCHEMA = {
+    "File": {"Stmts": ["Stmt"]},
+    "Stmt": {"Cmd": "", "Redirs": ["Redirect"]},
+    "CallExpr": {"Assigns": ["Assign"], "Args": ["Word"]},
+    "Assign": {"Index": "", "Value": "Word", "Array": "ArrayExpr"},
+    "Redirect": {"Word": "Word", "Hdoc": "Word"},
+    "Block": {"Stmts": ["Stmt"]},
+    "Subshell": {"Stmts": ["Stmt"]},
+    "IfClause": {"Cond": ["Stmt"], "Then": ["Stmt"], "Else": "ElseClause"},
+    "ElseClause": {"Cond": ["Stmt"], "Then": ["Stmt"], "Else": "ElseClause"},
+    "WhileClause": {"Cond": ["Stmt"], "Do": ["Stmt"]},
+    "ForClause": {"Loop": "", "Do": ["Stmt"]},
+    "WordIter": {"Items": ["Word"]},
+    "CStyleLoop": {"Init": "", "Cond": "", "Post": ""},
+    "BinaryCmd": {"X": "Stmt", "Y": "Stmt"},
+    "FuncDecl": {"Body": "Stmt"},
+    "Word": {"Parts": [""]},
+    _SHELL_DOUBLE_QUOTE: {"Parts": [""]},
+    "CmdSubst": {"Stmts": ["Stmt"]},
+    "ProcSubst": {"Stmts": ["Stmt"]},
+    "ParamExp": {"Index": "", "Slice": "Slice", "Repl": "Replace", "Exp": "Expansion"},
+    "Slice": {"Offset": "", "Length": ""},
+    "Replace": {"Orig": "Word", "With": "Word"},
+    "Expansion": {"Op": str, "Word": "Word"},
+    "ArithmExp": {"X": ""},
+    "ArithmCmd": {"X": ""},
+    "BinaryArithm": {"X": "", "Y": ""},
+    "UnaryArithm": {"X": ""},
+    "ParenArithm": {"X": ""},
+    "TestClause": {"X": ""},
+    "BinaryTest": {"X": "", "Y": ""},
+    "UnaryTest": {"X": ""},
+    "ParenTest": {"X": ""},
+    "CaseClause": {"Word": "Word", "Items": ["CaseItem"]},
+    "CaseItem": {"Patterns": ["Word"], "Stmts": ["Stmt"]},
+    "DeclClause": {"Args": ["Assign"]},
+    "ArrayExpr": {"Elems": ["ArrayElem"]},
+    "ArrayElem": {"Index": "", "Value": "Word"},
+    "TimeClause": {"Stmt": "Stmt"},
+    "CoprocClause": {"Name": "Word", "Stmt": "Stmt"},
+    "LetClause": {"Exprs": [""]},
+    "TestDecl": {"Description": "Word", "Body": "Stmt"},
+    _SHELL_LITERAL: {"Value": str},
+    _SHELL_SINGLE_QUOTE: {},
+    "ExtGlob": {},
+}
+
+_SHELL_OPTIONAL_FIELDS = {
+    ("File", "Stmts"): [],
+    ("Stmt", "Cmd"): None,
+    ("Stmt", "Redirs"): [],
+    ("CallExpr", "Assigns"): [],
+    ("CallExpr", "Args"): [],
+    ("Assign", "Index"): None,
+    ("Assign", "Value"): None,
+    ("Assign", "Array"): None,
+    ("Redirect", "Hdoc"): None,
+    ("Block", "Stmts"): [],
+    ("Subshell", "Stmts"): [],
+    ("IfClause", "Else"): None,
+    ("ElseClause", "Cond"): [],
+    ("ElseClause", "Else"): None,
+    ("WordIter", "Items"): [],
+    ("CStyleLoop", "Init"): None,
+    ("CStyleLoop", "Cond"): None,
+    ("CStyleLoop", "Post"): None,
+    (_SHELL_DOUBLE_QUOTE, "Parts"): [],
+    (_SHELL_DOUBLE_QUOTE, "Dollar"): False,
+    (_SHELL_SINGLE_QUOTE, "Dollar"): False,
+    (_SHELL_SINGLE_QUOTE, "Value"): "",
+    ("CmdSubst", "Stmts"): [],
+    ("ProcSubst", "Stmts"): [],
+    ("ParamExp", "Index"): None,
+    ("ParamExp", "Slice"): None,
+    ("ParamExp", "Repl"): None,
+    ("ParamExp", "Exp"): None,
+    ("Slice", "Offset"): None,
+    ("Slice", "Length"): None,
+    ("Replace", "Orig"): None,
+    ("Replace", "With"): None,
+    ("Expansion", "Word"): None,
+    ("CaseClause", "Items"): [],
+    ("CaseItem", "Stmts"): [],
+    ("DeclClause", "Args"): [],
+    ("ArrayExpr", "Elems"): [],
+    ("ArrayElem", "Index"): None,
+    ("ArrayElem", "Value"): None,
+    ("TimeClause", "Stmt"): None,
+    ("CoprocClause", "Name"): None,
+}
+
+
+@dataclass(frozen=True)
+class _ShellFields:
+    source: str
+    content: bytes
+
+    def error(self, detail: str) -> ValueError:
+        return ValueError(f"{self.source}: shfmt JSON {detail}")
+
+    def missing(self, field: str, kind: str) -> Any:
+        key = kind, field
+        if key in _SHELL_OPTIONAL_FIELDS:
+            return _SHELL_OPTIONAL_FIELDS[key]
+        raise self.error(f"missing field {field}")
+
+    def read(self, node: dict, field: str, expected: type, kind: str = "") -> Any:
+        parent, _, key = field.rpartition(".")
+        if parent:
+            node = self.read(node, parent, dict)
+        try:
+            value = node[key]
+        except KeyError:
+            return self.missing(field, kind)
+        return self.checked(value, field, expected)
+
+    def checked(self, value: Any, field: str, expected: type) -> Any:
+        if type(value) is not expected:
+            raise self.error(f"field {field} must be {expected.__name__}")
+        if expected is list and any(type(child) is not dict for child in value):
+            raise self.error(f"field {field} must contain objects")
+        return value
+
+
+_SHELL_PATH_CHARS = rb"[A-Za-z0-9._/+-]+"
+_SHELL_PATH = re.compile(_SHELL_PATH_CHARS)
+_SHELL_POSSIBLE_RUN = re.compile(rb"[/{}*?\[]|^~|=~")
+_SHELL_DIRECTORY_PARTS = {
+    b'"$(dirname "$0")"': {
+        "Type": "CmdSubst",
+        "Stmts": [{"Cmd": {"Type": "CallExpr", "Args": [
+            {"Parts": [{"Type": _SHELL_LITERAL, "Value": "dirname"}]},
+            {"Parts": [{"Type": _SHELL_DOUBLE_QUOTE, "Parts": [
+                {"Type": "ParamExp", "Short": True, "Param": {"Value": "0"}},
+            ]}]},
+        ]}}],
+    },
+    b'"${BASH_SOURCE%/*}"': {
+        "Type": "ParamExp",
+        "Param": {"Value": "BASH_SOURCE"},
+        "Exp": {"Op": "%", "Word": {"Parts": [{"Type": _SHELL_LITERAL, "Value": "/*"}]}},
+    },
+}
+_SHELL_DIRECTORY_PATH = re.compile(
+    rb"(" + rb"|".join(map(re.escape, _SHELL_DIRECTORY_PARTS)) + rb")(/" + _SHELL_PATH_CHARS + rb")"
+)
+_SHELL_LITERAL_LOCATIONS = {"Pos", "End", "ValuePos", "ValueEnd"}
+_SHELL_SUBTREE_LOCATIONS = _SHELL_LITERAL_LOCATIONS | {"Position", "Left", "Right", "Rbrace"}
+_SHELL_INTERPRETERS = {b"bash", b"sh"}
+_ShellWord = tuple[list[dict], bytes]
+
+
+def _read_shell(
+    root: Path, sources: Sequence[str], parse_shell: Callable[[bytes, str], dict] | None,
+) -> dict[str, tuple[_ShellFields, dict]]:
+    scripts = {}
+    for source in sources:
+        if parse_shell is None:
+            raise ValueError(f"{source}: shell parser is required")
+        try:
+            content = (root / source).read_bytes()
+        except OSError as error:
+            raise ValueError(f"cannot read {source}: {error}") from error
+        scripts[source] = _ShellFields(source, content), parse_shell(content, source)
+    return scripts
+
+
+def _shell_word(word: dict, fields: _ShellFields) -> _ShellWord:
+    parts = fields.read(word, "Parts", list)
+    start = fields.read(word, "Pos.Offset", int)
+    end = fields.read(word, "End.Offset", int)
+    spelling = fields.content[start:end] if 0 <= start < end <= len(fields.content) else b""
+    return parts, spelling
+
+
+def _shell_literal(part: dict, spelling: bytes, fields: _ShellFields) -> bool:
+    return (
+        fields.read(part, "Type", str) == _SHELL_LITERAL
+        and not part.keys() - _SHELL_LITERAL_LOCATIONS - {"Type", "Value"}
+        and spelling == fields.read(part, "Value", str).encode()
+    )
+
+
+def _shell_plain_word(word: _ShellWord, fields: _ShellFields) -> bool:
+    parts, spelling = word
+    return len(parts) == 1 and _shell_literal(parts[0], spelling, fields)
+
+
+def _shell_subtree_value(actual: Any, expected: Any, fields: _ShellFields) -> bool:
+    if isinstance(expected, dict):
+        return _shell_subtree(actual, expected, fields)
+    if isinstance(expected, list):
+        return len(actual) == len(expected) and all(
+            _shell_subtree(node, shape, fields) for node, shape in zip(actual, expected, strict=True)
+        )
+    return actual == expected
+
+
+def _shell_subtree(actual: dict, expected: dict, fields: _ShellFields) -> bool:
+    """Match syntax fields, treating Dollar as a location only on ParamExp."""
+    locations = _SHELL_SUBTREE_LOCATIONS | ({"Dollar"} if "Param" in expected else set())
+    return actual.keys() - locations == expected.keys() and all(
+        _shell_subtree_value(fields.read(actual, key, type(value)), value, fields)
+        for key, value in expected.items()
+    )
+
+
+def _shell_directory_target(
+    parts: list[dict], prefix: bytes, tail: bytes, fields: _ShellFields,
+) -> str | None:
+    if len(parts) != 2:
+        return None
+    quote, literal = parts
+    expected = {"Type": _SHELL_DOUBLE_QUOTE, "Parts": [_SHELL_DIRECTORY_PARTS[prefix]]}
+    if _shell_subtree(quote, expected, fields) and _shell_literal(literal, tail, fields):
+        return "." + tail.decode("ascii")
+    return None
+
+
+def _shell_target(word: _ShellWord, fields: _ShellFields) -> str | None:
+    parts, spelling = word
+    if _SHELL_PATH.fullmatch(spelling) and _shell_plain_word(word, fields):
+        return spelling.decode("ascii")
+    if directory := _SHELL_DIRECTORY_PATH.fullmatch(spelling):
+        prefix, tail = directory.groups()
+        return _shell_directory_target(parts, prefix, tail, fields)
+    return None
+
+
+def _shell_argument_target(word: _ShellWord, fields: _ShellFields) -> str | None:
+    if word[1].startswith((b"-", b"+")):
+        return None
+    return _shell_target(word, fields)
+
+
+_SHELL_ASSIGNMENT_PREFIX = re.compile(rb"[A-Za-z_][A-Za-z_0-9]*\+?=")
+_SHELL_ACTIVE_LITERAL = b" \t\r\n\\'\x22`$*?[]{};|&<>()"
+
+
+@dataclass
+class _SourceWordProof:
+    spelling: bytes
+    allow_continuation: bool
+    assignment_prefix: bool
+    offset: int = 0
+
+    def take(self, value: bytes, *, continuations: bool = False) -> bool:
+        if not self.spelling.startswith(value, self.offset):
+            return False
+        self.offset += len(value)
+        if continuations:
+            self.skip_continuations()
+        return True
+
+    def skip_continuations(self) -> None:
+        if self.allow_continuation:
+            while self.take(b"\\\n"):
+                pass
+
+    def literal(self, value: bytes, *, quoted: bool) -> bool:
+        for index, byte in enumerate(value):
+            active = _unproved_quoted_byte(value, index, byte) if quoted else self.active(byte)
+            if active or not self.take(bytes((byte,)), continuations=True):
+                return False
+        return True
+
+    def active(self, byte: int) -> bool:
+        if byte in _SHELL_ACTIVE_LITERAL:
+            return True
+        if byte != ord("~"):
+            return False
+        if self.offset == 0:
+            return True
+        return self.assignment_prefix and self.spelling[self.offset - 1] in b"=:"
+
+
+def _unproved_quoted_byte(value: bytes, index: int, byte: int) -> bool:
+    if byte == ord("\\"):
+        return index + 1 == len(value) or value[index + 1] in b'\\`"$\n'
+    return byte in b'`"$'
+
+
+def _source_literal(part: dict, proof: _SourceWordProof, fields: _ShellFields) -> bytes | None:
+    value = fields.read(part, "Value", str).encode()
+    return value if proof.literal(value, quoted=False) else None
+
+
+def _source_single_quote(part: dict, proof: _SourceWordProof, fields: _ShellFields) -> bytes | None:
+    if fields.read(part, "Dollar", bool, _SHELL_SINGLE_QUOTE):
+        return None
+    value = fields.read(part, "Value", str, _SHELL_SINGLE_QUOTE).encode()
+    if b"'" not in value and proof.take(b"'" + value + b"'", continuations=True):
+        return value
+    return None
+
+
+def _source_quoted_literals(parts: list[dict], proof: _SourceWordProof, fields: _ShellFields) -> bytes | None:
+    values = []
+    for part in parts:
+        if fields.read(part, "Type", str) != _SHELL_LITERAL:
+            return None
+        value = fields.read(part, "Value", str).encode()
+        if not proof.literal(value, quoted=True):
+            return None
+        values.append(value)
+    return b"".join(values)
+
+
+def _source_double_quote(part: dict, proof: _SourceWordProof, fields: _ShellFields) -> bytes | None:
+    if fields.read(part, "Dollar", bool, _SHELL_DOUBLE_QUOTE) or not proof.take(b'"', continuations=True):
+        return None
+    value = _source_quoted_literals(fields.read(part, "Parts", list, _SHELL_DOUBLE_QUOTE), proof, fields)
+    if value is not None and proof.take(b'"', continuations=True):
+        return value
+    return None
+
+
+def _source_word_part(part: dict, proof: _SourceWordProof, fields: _ShellFields) -> bytes | None:
+    kind = fields.read(part, "Type", str)
+    if kind == _SHELL_LITERAL:
+        return _source_literal(part, proof, fields)
+    if kind == _SHELL_SINGLE_QUOTE:
+        return _source_single_quote(part, proof, fields)
+    if kind == _SHELL_DOUBLE_QUOTE:
+        return _source_double_quote(part, proof, fields)
+    return None
+
+
+def _source_word_bytes(parts: list[dict], proof: _SourceWordProof, fields: _ShellFields) -> bytes | None:
+    values = []
+    for part in parts:
+        value = _source_word_part(part, proof, fields)
+        if value is None:
+            return None
+        values.append(value)
+    if values and proof.offset == len(proof.spelling):
+        return b"".join(values)
+    return None
+
+
+def _source_word(word: _ShellWord, fields: _ShellFields, *, head: bool = False) -> bytes | None:
+    parts, spelling = word
+    if not head and b"\\\n" in spelling:
+        return None
+    proof = _SourceWordProof(spelling, head, _SHELL_ASSIGNMENT_PREFIX.match(spelling) is not None)
+    proof.skip_continuations()
+    return _source_word_bytes(parts, proof, fields)
+
+
+_UNVERIFIED_SOURCE_WORD = "path word is computed or cannot be verified"
+
+
+def _decoded_source_operand(decoded: bytes | None) -> tuple[str | None, str | None]:
+    if decoded is None:
+        return None, _UNVERIFIED_SOURCE_WORD
+    if decoded.startswith((b"-", b"+")):
+        return None, "path operand is an option"
+    if not decoded or b"\0" in decoded:
+        return None, _UNVERIFIED_SOURCE_WORD
+    return decoded.decode("utf-8"), None
+
+
+def _source_operand(word: _ShellWord, fields: _ShellFields) -> tuple[str | None, str | None]:
+    if _SHELL_DIRECTORY_PATH.fullmatch(word[1]):
+        target = _shell_target(word, fields)
+        return target, None if target is not None else _UNVERIFIED_SOURCE_WORD
+    return _decoded_source_operand(_source_word(word, fields))
+
+
+@dataclass(frozen=True)
+class _ShellDependency:
+    kind: str
+    path: str | None
+    operand: str | None
+    reason: str | None = None
+
+
+def _shell_source_call(words: list[_ShellWord], fields: _ShellFields) -> _ShellDependency:
+    if len(words) == 1:
+        return _ShellDependency("source", None, None, "path operand is missing")
+    target, reason = _source_operand(words[1], fields)
+    return _ShellDependency("source", target, words[1][1].decode(errors="replace"), reason)
+
+
+def _shell_execute_call(words: list[_ShellWord], fields: _ShellFields) -> _ShellDependency | None:
+    command = words[0]
+    _, head = command
+    if b"/" in head:
+        return _ShellDependency("execute", _shell_target(command, fields), head.decode(errors="replace"))
+    if not _shell_plain_word(command, fields) or _SHELL_POSSIBLE_RUN.search(head):
+        return _ShellDependency("execute", None, head.decode(errors="replace"))
+    if head in _SHELL_INTERPRETERS and len(words) > 1:
+        return _ShellDependency(
+            "execute", _shell_argument_target(words[1], fields), words[1][1].decode(errors="replace"),
+        )
+    return None
+
+
+def _shell_dependency(words: list[_ShellWord], fields: _ShellFields) -> _ShellDependency | None:
+    if not words:
+        return None
+    if _source_word(words[0], fields, head=True) in {b"source", b"."}:
+        return _shell_source_call(words, fields)
+    return _shell_execute_call(words, fields)
+
+
+def _shell_children(
+    node: dict, kind: str, schema: dict[str, list[str] | str | type], fields: _ShellFields,
+) -> Iterator[tuple[dict, str]]:
+    for name, role in schema.items():
+        if isinstance(role, list):
+            yield from ((child, role[0]) for child in fields.read(node, name, list, kind))
+        elif isinstance(role, type):
+            fields.read(node, name, role, kind)
+        elif (child := fields.read(node, name, dict, kind)) is not None:
+            yield child, role
+
+
+def _shell_nodes(tree: dict, fields: _ShellFields) -> Iterator[tuple[dict, str]]:
+    pending = [(tree, "")]
+    while pending:
+        node, kind = pending.pop()
+        kind = kind or fields.read(node, "Type", str)
+        if kind not in _SHELL_SCHEMA:
+            raise fields.error(f"unsupported field Type value {kind!r}")
+        yield node, kind
+        pending.extend(reversed(list(_shell_children(node, kind, _SHELL_SCHEMA[kind], fields))))
+
+
+def _shell_dependencies(
+    shell: dict[str, tuple[_ShellFields, dict]],
+) -> Iterator[tuple[str, int, _ShellDependency]]:
+    for fields, tree in shell.values():
+        for node, kind in _shell_nodes(tree, fields):
+            if kind != "CallExpr":
+                continue
+            line = fields.read(node, "Pos.Line", int)
+            args = fields.read(node, "Args", list, "CallExpr")
+            if dependency := _shell_dependency([_shell_word(word, fields) for word in args], fields):
+                yield fields.source, line, dependency
+
+
+def measure_edges(graph: GraphSource, sources: list[str], _prepared: dict | None) -> Iterator[Edge]:
+    scripts = _read_shell(graph.root, sources, graph.parse_shell)
+    for source, line, call in _shell_dependencies(scripts):
+        path = call.path
+        target = _measured_path(graph.root, source, graph.paths, path) if path else None
+        if target is not None:
+            yield Edge(source, target, line, call.kind)
+            continue
+        if path is None:
+            detail = "target is outside the parser"
+            reason = call.reason or _UNVERIFIED_SOURCE_WORD
+        else:
+            detail = f"unresolved path {path!r}"
+            reason = "path has no measured target"
+        graph.evidence.unresolved.append(_unresolved(
+            source, line, call.kind, call.operand, reason, f"shell {call.kind}: {detail}",
+        ))

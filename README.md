@@ -386,6 +386,21 @@ To recover a removed project-specific prover from the archive tag, for example
 the published vocabulary prover, run
 `git show archive/public-provers-2026-11-29:quality_gate/public_vocab.py`.
 
+### Source language registry
+
+[The language registry](quality_gate/languages.py) defines how checks resolve comments,
+module-edge, CRAP, and native test-suite translation functions. [Composition](quality_gate/adapters.py)
+binds one record each for Python (`python`), Emacs Lisp (`lisp`), and shell (`bash`). Shell
+has no CRAP or native suite translator. A check that requests an unavailable
+measurement reports the language and measurement as unmeasured.
+
+To add a language, bind one record in the adapter registry. Put its measurement
+functions in a language-owned module and declare that module in the gate's module
+map. Add any new suffixes or interpreter names to inventory's classification
+tables in `quality_gate/files.py`. Use `None` for unavailable measurements. The adapter
+registry supplies the functions to the existing checks. The gate's module map allows
+the composition module to import the drivers and forbids those imports from the checks.
+
 ### Source comments
 
 Use the `comments` check to reject comments in all files of the classes that
@@ -423,6 +438,10 @@ check configuration and result.
 The `module_graph` adapter measures Python, Emacs Lisp, and shell files in the named inventory
 classes, using the inventory's language classification.
 Python imports anywhere in a file count, including function bodies and `TYPE_CHECKING` blocks.
+The extractor also resolves `import_module` and `importlib.import_module` calls with
+literal names. Relative names can use `__package__` or a literal package name. A
+call with a computed module name produces a `dynamic import not measured` diagnostic
+with its file and line and fails module contracts.
 Files with a Python shebang are read as Python even when their names end in `.el`.
 
 For a project with packages under `src/`, add `python_import_roots = ["src"]` at the top level of

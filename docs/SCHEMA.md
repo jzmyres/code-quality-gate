@@ -389,7 +389,8 @@ outside the measured inventory are outside static resolution.
 
 A valid Emacs preparation or reader refusal replaces a file's outgoing evidence and
 providers with one located refusal. Incoming literal path edges may still resolve.
-Refusals block module contracts and limit the tree's measured baseline domain. Inventory
+A computed Python dynamic import produces a refusal at the call site. Other imports
+in that file remain measurable. Refusals block module contracts and limit the tree's measured baseline domain. Inventory
 or policy failure can prevent extraction. Binding runs over all current files and includes unresolved
 lookup operands. Graph,
 tree, and module contracts evaluate their existing rules over the reconstructed graph.
@@ -438,6 +439,19 @@ adapter = "comments"
 tier = 1
 enforcement = "enforced"
 ```
+
+`quality_gate/languages.py` resolves measurement functions for comments, module
+edges, CRAP, and native suite translation. The driver table in
+`quality_gate/adapters.py` binds one record per supported language. A `None` entry
+marks an unavailable measurement.
+A check that requests it reports the language and measurement as unmeasured.
+
+To add a source language, bind one record and add its measurement module.
+Update the inventory classification tables in `quality_gate/files.py` for any new
+suffixes or interpreters. Declare the new module and the composition module's
+allowed dependency on it in the gate's module map. The adapter passes the registered
+functions to the existing checks. Direct imports from checks into the driver
+modules fail the gate's module dependency rules.
 
 The comments, module graph, and clone adapters use the language recorded by
 inventory. For regular files, inventory takes the first-line shebang interpreter

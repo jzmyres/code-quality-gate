@@ -14,6 +14,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
+from .files import MeasurementUnavailable
 from .gate_result import (
     _check_result,
     _combined_reason,
@@ -397,9 +398,14 @@ def _with_coverage(
     return result
 
 
+def translate(driver: Callable, evidence: Any) -> Any:
+    """Translate native suite evidence through its registered driver."""
+    return driver(evidence)
+
+
 def finish_python(
     context: Any, start: float, child: Any, report: Path | None, temporary_reason: str | None,
-    *, read_report: Callable, read_summary: Callable, collect_coverage: Callable,
+    *, translator: Callable, read_summary: Callable, collect_coverage: Callable,
     sampler: Sampler | None = None,
 ) -> Any:
     combined = child.combined_text
@@ -408,7 +414,14 @@ def finish_python(
     )
     if failure is not None:
         return _finish_test_result(failure, temporary_reason, context.prefix, combined)
-    records, error = read_report(report)
+    try:
+        records, error = translate(translator, report)
+    except MeasurementUnavailable as unavailable:
+        result = _tests_result(
+            context.check, context.check.spec, start, context.prefix, str(unavailable),
+            outcome="unsupported", report=False,
+        )
+        return _finish_test_result(result, temporary_reason, context.prefix, combined)
     findings = _findings(_failures(records or []), "unittest")
     error = _unittest_report_error(report, child, findings, error)
     result = _python_summary_result(context, child, start, read_summary())

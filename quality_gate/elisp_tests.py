@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections.abc import Callable
 from dataclasses import asdict, dataclass, replace
 from itertools import zip_longest
 from pathlib import Path
@@ -17,7 +18,7 @@ if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from quality_gate import resources, test_results
-from quality_gate.files import _select_files
+from quality_gate.files import MeasurementUnavailable, _select_files
 from quality_gate.gate_result import _check_result, _finish_test_result, _tests_result
 from quality_gate.json_input import load_json
 from quality_gate.policy import (
@@ -183,6 +184,10 @@ def _stage(directory: Path, index: int, workers: int, ready: Path) -> None:
     stage.write_text(text, encoding="utf-8")
 
 
+def _ert_records(rows: list[dict]) -> list[test_results.TestRecord]:
+    return [_ert_record(row) for row in rows]
+
+
 @dataclass(frozen=True)
 class _Shards:
     spec: ElispTestsSpec
@@ -190,6 +195,7 @@ class _Shards:
     selected: list[str]
     directory: Path
     temporary: Path
+    translate: Callable = _ert_records
 
     @property
     def ready(self) -> Path:
@@ -405,8 +411,8 @@ def _compare_selection(expected: list, actual: list) -> None:
                              f"expected {first!r} from child 0, got {current!r}")
 
 
-def _validate_result_totals(document: dict[str, Any], selected: int, rows: list) -> None:
-    counts = test_results.ert_native_counts([_ert_record(row) for row in rows])
+def _validate_result_totals(document: dict[str, Any], selected: int, rows: list, translate: Callable) -> None:
+    counts = test_results.ert_native_counts(test_results.translate(translate, rows))
     native_counts = {key: document[key] for key in counts}
     if (selected, counts) != (document["selected"], native_counts):
         raise ValueError("ERT result counts disagree with native totals: "
@@ -414,7 +420,9 @@ def _validate_result_totals(document: dict[str, Any], selected: int, rows: list)
                          f"got selected={document['selected']}, {native_counts}")
 
 
-def _validate_results(document: dict[str, Any], index: int, workers: int, expected: list | None) -> None:
+def _validate_results(
+    document: dict[str, Any], index: int, workers: int, expected: list | None, translate: Callable,
+) -> None:
     ids, rows = document["selected_ids"], document["test_results"]
     if not isinstance(ids, list) or not isinstance(rows, list):
         raise ValueError("expected selected_ids and test_results arrays")
@@ -423,7 +431,7 @@ def _validate_results(document: dict[str, Any], index: int, workers: int, expect
         _compare_selection(expected, ids)
     positions = range(index, len(ids), workers)
     _validate_rows(ids, rows, positions)
-    _validate_result_totals(document, len(positions), rows)
+    _validate_result_totals(document, len(positions), rows, translate)
 
 
 def _reached(visits: list[int]) -> int:
@@ -455,12 +463,12 @@ def _validate_definitions(document: dict[str, Any], selected: list[str], workers
 
 def validate_document(
     document: Any, selected: list[str], index: int = 0, workers: int = 1,
-    expected: list | None = None,
+    expected: list | None = None, *, translate: Callable = _ert_records,
 ) -> dict[str, Any]:
     """Validate a child measurement, raising ValueError on malformed evidence."""
     _validate_shape(document)
     _validate_counts(document)
-    _validate_results(document, index, workers, expected)
+    _validate_results(document, index, workers, expected, translate)
     _validate_definitions(document, selected, workers)
     return document
 
@@ -594,7 +602,10 @@ def _child_document(
         raise _ChildFailure(f"child exit {child.returncode}: {document['error']}", "fail")
     if child.returncode:
         raise _ChildFailure(f"expected child exit 0 with a result, got exit {child.returncode}", "fail")
-    validate_document(document, shards.selected, index, workers, first["selected_ids"] if first else None)
+    validate_document(
+        document, shards.selected, index, workers, first["selected_ids"] if first else None,
+        translate=shards.translate,
+    )
     if first is not None:
         _sum_definitions(first["definitions"], document["definitions"])
     return document
@@ -606,6 +617,8 @@ def _inspect_child(shards: _Shards, index: int, workers: int, version: str,
     try:
         child = _child_status(shards, index, group)
         return _child_document(shards, index, workers, version, child, first), None
+    except MeasurementUnavailable as error:
+        return None, (index, str(error), "unsupported", child)
     except _ChildFailure as error:
         return None, (index, str(error), error.outcome, child)
     except ValueError as error:
@@ -670,7 +683,7 @@ def _finish_shards(context: Any, start: float, shards: _Shards, group: RunResult
                         encoding="utf-8")
     return test_results.finish_ert(
         context, start, _child_status(shards, 0, group),
-        [_ert_record(row) for row in document["test_results"]],
+        test_results.translate(shards.translate, document["test_results"]),
         evidence, document["definitions"], document["emacs_version"], temporary_reason,
         sampler=sampler,
     )
@@ -691,16 +704,16 @@ def _finish_shard_temporary(directory: Path) -> str | None:
     return "; ".join(reasons) or None
 
 
-def run_tests(context: Any) -> Any:
+def run_tests(context: Any, *, translate: Callable = _ert_records) -> Any:
     """Run the configured suite and return its check result and evidence."""
     sampler = resources.Sampler()
-    result = _run_suite(context, sampler)
+    result = _run_suite(context, sampler, translate)
     return test_results.report_resources(
         context, result, sampler, sharded=True,
     )
 
 
-def _run_suite(context: Any, sampler: resources.Sampler) -> Any:
+def _run_suite(context: Any, sampler: resources.Sampler, translate: Callable) -> Any:
     start = time.monotonic()
     version, failure = probe_version(context)
     if failure is not None:
@@ -718,7 +731,7 @@ def _run_suite(context: Any, sampler: resources.Sampler) -> Any:
             execution="error", diagnostics=Diagnostics(error=reason), configuration_error=True,
         )
     temporary = _temporary_test_directory()
-    shards = _Shards(context.check.spec, context.root, selected, context.evidence_dir, temporary)
+    shards = _Shards(context.check.spec, context.root, selected, context.evidence_dir, temporary, translate)
     mark_step("Emacs test command")
     try:
         with sampler:

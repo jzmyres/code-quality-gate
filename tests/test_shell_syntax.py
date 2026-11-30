@@ -105,7 +105,7 @@ class ShellSyntaxTests(TestCase):
 
 class ShellCommentSchemaTests(TestCase):
     def test_declares_position_for_comments_and_text_only_when_present(self):
-        from quality_gate.comments import _shell_comment_fields
+        from quality_gate.shell_lang import _shell_comment_fields
 
         self.assertEqual(_shell_comment_fields({"Text": "# in a string"}), {})
         self.assertEqual(_shell_comment_fields({"Hash": {}}), {"Hash.Line": int})

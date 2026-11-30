@@ -26,19 +26,22 @@ from . import (
     crap,
     dead_code,
     digest_fields,
-    elisp_batch,
     elisp_crap,
+    elisp_lang,
     elisp_lint,
     elisp_tests,
     env_surface,
+    languages,
     module_graph,
     policy,
     python_crap,
+    python_lang,
     python_mutation,
     python_shape,
     python_tests,
     ratchet,
     secrets,
+    shell_lang,
     shell_syntax,
     source_chars,
     static_findings,
@@ -46,7 +49,6 @@ from . import (
     verification,
 )
 from .files import (
-    SOURCE_LANGUAGE_BY_SUFFIX,
     CheckSelection,
     InventoryClasses,
     _parent_fd,
@@ -64,7 +66,6 @@ from .gate_result import (
     _finish_ratchet,
     _ratchet_error,
 )
-from .json_input import load_json
 from .module_graph import DependencyEvidence, GraphCache
 from .policy import (
     _STRING,
@@ -140,6 +141,29 @@ class AdapterDescriptor:
         )
 
 
+LANGUAGE_DRIVERS = {
+    languages.LISP: languages.Language(
+        elisp_lang.measure_comments, elisp_lang.measure_edges,
+        elisp_crap._measure, elisp_tests._ert_records,
+    ),
+    languages.BASH: languages.Language(
+        shell_lang.measure_comments, shell_lang.measure_edges, None, None,
+    ),
+    languages.PYTHON: languages.Language(
+        python_lang.measure_comments, python_lang.measure_edges,
+        python_crap._measure_records, python_tests._result_report,
+    ),
+}
+
+_language_driver = partial(languages.measurement, LANGUAGE_DRIVERS)
+_edge_driver = partial(_language_driver, "module_edges")
+_comment_driver = partial(_language_driver, "comments")
+
+
+def _measure_language(kind: str, language: str, *args: Any) -> Any:
+    return _language_driver(kind, language)(*args)
+
+
 def _parse_suite(parse: Callable, raw: dict[str, Any], root: Path, path: Path, key: str) -> ParsedSpec:
     return ParsedSpec(parse(raw, root, path, key), "test-count/1", ("tests",))
 
@@ -209,101 +233,14 @@ def _graph_candidates(context: AdapterContext, spec: module_graph.GraphSpec) -> 
 
 bounded_graph_report = module_graph.bounded_report
 
-GraphInputs = tuple[list[str], list[str], list[str]]
-_GRAPH_LANGUAGES = tuple(SOURCE_LANGUAGE_BY_SUFFIX[suffix] for suffix in (".py", ".el", ".sh"))
-
-
-def _graph_languages(context: AdapterContext, candidates: list[str]) -> dict[str, str | None]:
+def _graph_languages(context: AdapterContext, candidates: list[str]) -> dict[str, str]:
     if context.graph_cache is not None:
         errors = context.graph_cache.classification_errors
         blocked = errors.keys() & candidates
         if blocked:
             raise errors[min(blocked)]
-    languages = source_languages(context.root, candidates, context.config, context.classes)
-    return {path: kind for path, kind in languages.items() if kind in _GRAPH_LANGUAGES}
-
-
-def _graph_modules(languages: dict[str, str | None]) -> GraphInputs:
-    partitions: dict[str | None, list[str]] = {kind: [] for kind in _GRAPH_LANGUAGES}
-    for path, kind in languages.items():
-        partitions[kind].append(path)
-    python, lisp, bash = _GRAPH_LANGUAGES
-    return partitions[python], partitions[lisp], partitions[bash]
-
-
-def _elisp_feature_key(record: dict) -> bool:
-    key = record.get("feature-key")
-    return isinstance(key, list) and all(type(code) is int and 0 <= code < 2**22 for code in key)
-
-
-def _valid_elisp_payload(record: dict, modules: set[str], *, single: bool) -> bool:
-    match record:
-        case {"kind": "require" | "path-load", "target": str() as target}:
-            return target in modules
-        case {"kind": "outside", "form": "require" | "provide" | "load" | "load-file",
-              "operand": str(), "reason": str(), "message": str()}:
-            return True
-        case {"kind": "reader-error", "message": str(), "stage": "preparation" | "reader"}:
-            return single
-    return _valid_elisp_lookup(record)
-
-
-def _valid_elisp_lookup(record: dict) -> bool:
-    match record:
-        case {"kind": "provider", "feature": str()} | {"kind": "binding"}:
-            return _elisp_feature_key(record)
-        case {"kind": "feature-lookup", "operand": str(), "description": str()}:
-            return _elisp_feature_key(record)
-        case {"kind": "filename-lookup", "form": "require" | "load" | "load-file", "name": str(),
-              "operand": str(), "description": str(), "exact": bool(), "append": bool()}:
-            return True
-    return False
-
-
-def _valid_elisp_record(record: Any, modules: set[str], *, single: bool) -> bool:
-    match record:
-        case {"line": int() as line}:
-            return type(line) is int and line > 0 and _valid_elisp_payload(record, modules, single=single)
-    return False
-
-
-def _graph_elisp_records(records: Any, path: str, modules: set[str]) -> list[dict]:
-    if not isinstance(records, list):
-        raise ValueError(f"{path}: expected a list of Emacs reader records")
-    single = len(records) == 1
-    for index, record in enumerate(records):
-        if not _valid_elisp_record(record, modules, single=single):
-            raise ValueError(f"{path}: invalid Emacs reader record at index {index}")
-    return records
-
-
-def _graph_elisp_report(report: Path, files: list[str], modules: set[str]) -> dict[str, list[dict]]:
-    document = load_json(report.read_text(encoding="utf-8"))
-    if not isinstance(document, dict) or document.keys() != set(files):
-        raise ValueError("expected an Emacs reader report for each selected file")
-    return {path: _graph_elisp_records(document[path], path, modules) for path in files}
-
-
-def _read_graph_elisp(
-    context: AdapterContext, files: list[str], modules: list[str],
-) -> dict[str, list[dict]]:
-    try:
-        with TemporaryDirectory(prefix="qg-module-graph-", dir=context.evidence_dir) as directory:
-            manifest = Path(directory) / "files.json"
-            report = Path(directory) / "result.json"
-            inputs = {"sources": files}
-            manifest.write_text(json.dumps(inputs, ensure_ascii=False), encoding="utf-8")
-            mark_step("Emacs module graph")
-            command = elisp_batch.batch_command("emacs", None, elisp_batch.MODULE_GRAPH_READER)
-            child = run([*command, str(manifest), str(report)], cwd=context.root,
-                        budget_seconds=_default_budget(None))
-            if not execution_outcome(child.execution).completed or child.returncode != 0:
-                status = f"Emacs execution {child.execution}, exit code {child.returncode}"
-                raise ValueError(child.error or child.stderr_text.strip() or status)
-            extracted = _graph_elisp_report(report, files, set(modules))
-            return module_graph.bind_elisp(extracted, set(modules))
-    except (OSError, ValueError, RecursionError) as error:
-        raise ValueError(f"cannot read Emacs Lisp module graph for {', '.join(files)}: {error}") from error
+    classified = source_languages(context.root, candidates, context.config, context.classes)
+    return {path: kind for path, kind in classified.items() if kind in LANGUAGE_DRIVERS}
 
 
 def _require_graph_budget() -> None:
@@ -312,22 +249,19 @@ def _require_graph_budget() -> None:
 
 
 def _extract_graph(
-    context: AdapterContext, inputs: GraphInputs, partial: DependencyEvidence,
+    context: AdapterContext, sources: dict[str, str], partial: DependencyEvidence,
 ) -> module_graph.Extraction:
-    python, lisp, shell = inputs
     roots = context.config.python_import_roots
-    key = tuple(python), tuple(lisp), tuple(shell), roots
+    key = tuple(sorted(sources.items())), roots
     _require_graph_budget()
     cache = context.graph_cache
     if cache is not None and key in cache.completed:
         return cache.completed[key]
-    elisp = _read_graph_elisp(context, lisp, [*python, *lisp, *shell]) if lisp else {}
-    partial.reader_refusals.extend(module_graph.elisp_reader_errors(elisp))
     mark_step("module graph dependencies")
-    _require_graph_budget()
     extraction = module_graph.dependencies(
-        context.root, python, elisp=elisp, shell_modules=shell, parse_shell=GRAPH_SHELL_PARSER,
-        python_import_roots=roots,
+        context.root, sources, parse_shell=GRAPH_SHELL_PARSER, python_import_roots=roots,
+        partial=partial, evidence_dir=context.evidence_dir, budget=_default_budget(None),
+        driver_for=_edge_driver,
     )
     _require_graph_budget()
     if cache is not None and not extraction.evidence.reader_refusals:
@@ -351,7 +285,7 @@ def extract_contract_graph(
         root, config, None, sorted(owners), classes, "module-contracts", {}, evidence_dir,
         inventory_files=inventory_files, graph_cache=graph_cache,
     )
-    return _extract_graph(context, _graph_modules(_graph_languages(context, context.files)), partial)
+    return _extract_graph(context, _graph_languages(context, context.files), partial)
 
 
 def module_contract_findings(
@@ -396,7 +330,7 @@ def _run_module_graph(context: AdapterContext) -> Any:
     partial = DependencyEvidence(python_import_roots=context.config.python_import_roots)
     try:
         languages = _graph_languages(context, _graph_candidates(context, check.spec))
-        graph = _extract_graph(context, _graph_modules(languages), partial)
+        graph = _extract_graph(context, languages, partial)
         test_sources = frozenset(path for path in graph.modules if python_shape._is_test_path(path))
         measurement, cycles, suite_edges, program_edges = module_graph.measure_graph(
             graph, check.spec, test_sources=test_sources,
@@ -419,7 +353,7 @@ def _run_module_tree(context: AdapterContext) -> Any:
         languages = _graph_languages(context, sorted(context.inventory_files))
         mark_step("baseline loading")
         entries = _baseline_entries(context.check)
-        graph = _extract_graph(context, _graph_modules(languages), partial)
+        graph = _extract_graph(context, languages, partial)
         measurement, cycles = module_graph.measure_tree(graph, languages)
     except (GateError, ValueError, RecursionError) as error:
         result = _graph_error(context, start, error, partial)
@@ -605,7 +539,7 @@ def _run_comments(context: AdapterContext) -> Any:
     _spec, start, selected, _classes = _adapter_selection(context)
     languages = source_languages(context.root, selected, context.config, context.classes)
     findings, errors = comments.measure(
-        context.root, selected, languages, _parse_shell, remaining_budget,
+        context.root, selected, languages, _parse_shell, remaining_budget, driver_for=_comment_driver,
     )
     measurement = {"findings": [row.report() for row in findings]}
     if context.check.baseline is None:
@@ -1058,8 +992,9 @@ register_adapter(AdapterDescriptor(
 register_adapter(AdapterDescriptor(
     "python_tests",
     ("run", "tests_pattern", "skipped_pattern", "budget_seconds"),
-    lambda raw, root, path, key: _parse_suite(python_tests._python_tests_spec, raw, root, path, key),
-    python_tests._run_python_tests,
+    partial(_parse_suite, python_tests._python_tests_spec),
+    partial(python_tests._run_python_tests,
+            translate=partial(_measure_language, "suite_translation", languages.PYTHON)),
     budget=_spec_budget,
     runs_suite=True,
     layer="no_debt",
@@ -1067,8 +1002,9 @@ register_adapter(AdapterDescriptor(
 register_adapter(AdapterDescriptor(
     "elisp_tests",
     ("suite", "load_path", "emacs", "budget_seconds"),
-    lambda raw, root, path, key: _parse_suite(elisp_tests.parse_spec, raw, root, path, key),
-    elisp_tests.run_tests,
+    partial(_parse_suite, elisp_tests.parse_spec),
+    partial(elisp_tests.run_tests,
+            translate=partial(_measure_language, "suite_translation", languages.LISP)),
     budget=_spec_budget,
     parse_candidate_inputs=True,
     runs_suite=True,
@@ -1098,7 +1034,8 @@ register_adapter(AdapterDescriptor(
     "python_crap",
     ("requires", "threshold", "baseline"),
     python_crap._python_crap_spec,
-    python_crap._run_python_crap,
+    partial(python_crap._run_python_crap,
+            measure=partial(_measure_language, "crap", languages.PYTHON)),
     location_coverage="complete",
     display=crap.display,
     requires_adapter="python_tests",
@@ -1150,7 +1087,8 @@ register_adapter(AdapterDescriptor(
     "elisp_crap",
     ("requires", "threshold", "baseline", "decision_rules"),
     elisp_crap._elisp_crap_spec,
-    elisp_crap.run_crap,
+    partial(elisp_crap.run_crap,
+            measure=partial(_measure_language, "crap", languages.LISP)),
     location_coverage="complete",
     display=crap.display,
     requires_adapter="elisp_tests",

@@ -13,13 +13,15 @@ import shlex
 import stat
 import sys
 from collections import deque
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from itertools import product
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from .policy import STANDALONE_BUILTINS, CheckDef, Config, ConfigError, GateError, Rule, UsageError
+from .policy import (
+    STANDALONE_BUILTINS, CheckDef, Config, ConfigError, GateError, Rule, UnsupportedError, UsageError,
+)
 from .runner import RunResult, execution_outcome, run
 
 SHEBANG_LIMIT = 4096
@@ -810,6 +812,17 @@ def _selected_language(root: Path, path: str, config: Config) -> str | None:
         return source_language(root / path, path, config).language
     except OSError as error:
         raise GateError(f"cannot read shebang of {path}: {error}") from error
+
+
+class MeasurementUnavailable(UnsupportedError):
+    """The selected language has no driver for a requested measurement."""
+
+
+def partition_languages(sources: Mapping[str, str | None]) -> dict[str | None, list[str]]:
+    groups: dict[str | None, list[str]] = {}
+    for path, language in sources.items():
+        groups.setdefault(language, []).append(path)
+    return groups
 
 
 def source_languages(

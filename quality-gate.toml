@@ -117,12 +117,13 @@ reason = "AGPL-3.0 licence text"
 files = [
     "qg.py",
     "quality_gate/__init__.py",
-    "quality_gate/adapters.py",
     "quality_gate/checks.py",
     "quality_gate/cli.py",
+    "quality_gate/comments.py",
     "quality_gate/files.py",
     "quality_gate/gate_result.py",
     "quality_gate/json_input.py",
+    "quality_gate/languages.py",
     "quality_gate/module_graph.py",
     "quality_gate/output_patterns.py",
     "quality_gate/payload.py",
@@ -135,31 +136,39 @@ files = [
     "quality_gate/worklist.py",
 ]
 entry_points = [
-    "quality_gate/adapters.py",
     "quality_gate/checks.py",
     "quality_gate/cli.py",
+    "quality_gate/comments.py",
     "quality_gate/files.py",
     "quality_gate/gate_result.py",
     "quality_gate/json_input.py",
+    "quality_gate/languages.py",
     "quality_gate/module_graph.py",
     "quality_gate/output_patterns.py",
     "quality_gate/payload.py",
     "quality_gate/policy.py",
+    "quality_gate/regexrun.py",
     "quality_gate/runner.py",
     "quality_gate/static_findings.py",
     "quality_gate/tools.py",
     "quality_gate/trust.py",
     "quality_gate/worklist.py",
 ]
+allowed_dependencies = ["composition", "other-adapters", "ratchet"]
+
+[modules.composition]
+files = ["quality_gate/adapters.py"]
+entry_points = ["quality_gate/adapters.py"]
 allowed_dependencies = [
-    "python", "elisp", "other-adapters", "ratchet", "crap", "python-crap", "elisp-crap",
-    "python-tests", "elisp-tests", "test-results",
+    "core", "python", "elisp", "shell", "other-adapters", "ratchet", "crap", "python-crap",
+    "elisp-crap", "python-tests", "elisp-tests",
 ]
 
 [modules.python]
 files = [
     "quality_gate/dead_code.py",
     "quality_gate/covrun.py",
+    "quality_gate/python_lang.py",
     "quality_gate/python_mutation.py",
     "quality_gate/python_shape.py",
     "quality_gate/pytest_mutation_run.py",
@@ -167,36 +176,44 @@ files = [
     "quality_gate/variant_dispatch.py",
 ]
 entry_points = [
+    "quality_gate/covrun.py",
     "quality_gate/dead_code.py",
+    "quality_gate/python_lang.py",
     "quality_gate/python_mutation.py",
     "quality_gate/python_shape.py",
     "quality_gate/pytest_mutation_run.py",
     "quality_gate/test_shards.py",
     "quality_gate/variant_dispatch.py",
 ]
-allowed_dependencies = ["core", "ratchet", "python-crap", "python-tests"]
+allowed_dependencies = ["core", "other-adapters", "ratchet", "python-crap", "python-tests"]
 
 [modules.elisp]
 files = [
     "quality_gate/elisp_batch.py",
+    "quality_gate/elisp_lang.py",
     "quality_gate/elisp_lint.py",
     "quality_gate/elisp/*.el",
 ]
 entry_points = [
     "quality_gate/elisp_batch.py",
+    "quality_gate/elisp_lang.py",
     "quality_gate/elisp_lint.py",
     "quality_gate/elisp/qg-elisp-child.el",
     "quality_gate/elisp/qg-elisp-complexity.el",
     "quality_gate/elisp/qg-elisp-lint.el",
     "quality_gate/elisp/qg-env-surface.el",
 ]
-allowed_dependencies = ["core", "ratchet", "elisp-tests"]
+allowed_dependencies = ["core", "other-adapters", "ratchet", "elisp-tests"]
+
+[modules.shell]
+files = ["quality_gate/shell_lang.py"]
+entry_points = ["quality_gate/shell_lang.py"]
+allowed_dependencies = ["core", "other-adapters"]
 
 [modules.other-adapters]
 files = [
     "quality_gate/clones.py",
     "quality_gate/command.py",
-    "quality_gate/comments.py",
     "quality_gate/digest_fields.py",
     "quality_gate/env_surface.py",
     "quality_gate/secrets.py",
@@ -207,7 +224,6 @@ files = [
 entry_points = [
     "quality_gate/clones.py",
     "quality_gate/command.py",
-    "quality_gate/comments.py",
     "quality_gate/digest_fields.py",
     "quality_gate/env_surface.py",
     "quality_gate/secrets.py",
@@ -256,7 +272,7 @@ allowed_dependencies = ["core", "ratchet"]
 files = ["tests/*.py", "tests/elisp/*.el"]
 entry_points = []
 allowed_dependencies = [
-    "core", "python", "elisp", "other-adapters", "ratchet", "crap", "python-crap", "elisp-crap",
+    "core", "composition", "python", "elisp", "shell", "other-adapters", "ratchet", "crap", "python-crap", "elisp-crap",
     "python-tests", "elisp-tests", "test-results",
 ]
 

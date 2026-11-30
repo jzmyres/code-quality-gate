@@ -6,6 +6,7 @@ import os
 import re
 import sys
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
@@ -422,13 +423,13 @@ def _tests_evidence(
     return test_results.CoverageEvidence(combined_file, config_file, settings)
 
 
-def _run_python_tests(context: Any) -> Any:
+def _run_python_tests(context: Any, *, translate: Callable = _result_report) -> Any:
     sampler = resources.Sampler()
-    result = _run_suite(context, sampler)
+    result = _run_suite(context, sampler, translate)
     return test_results.report_resources(context, result, sampler)
 
 
-def _run_suite(context: Any, sampler: resources.Sampler) -> Any:
+def _run_suite(context: Any, sampler: resources.Sampler, translate: Callable) -> Any:
     root, check, prefix = context.root, context.check, context.prefix
     spec = check.spec
     start = time.monotonic()
@@ -469,18 +470,20 @@ def _run_suite(context: Any, sampler: resources.Sampler) -> Any:
 
     return _finish_python_tests(
         context, run_result, start, deadline, data_dir, result_report, temporary_reason, sampler,
+        translate=translate,
     )
 
 
 def _finish_python_tests(context: Any, child: RunResult, start: float, deadline: float,
                          data_dir: Path, report: Path | None, temporary_reason: str | None,
-                         sampler: resources.Sampler | None = None) -> Any:
+                         sampler: resources.Sampler | None = None, *,
+                         translate: Callable = _result_report) -> Any:
     check, prefix = context.check, context.prefix
     diagnostics = child.diagnostics()
     return test_results.finish_python(
         context, start, child, report, temporary_reason,
         sampler=sampler,
-        read_report=_result_report,
+        translator=translate,
         read_summary=partial(
             _tests_summary, check, check.spec, start, prefix, child.combined_text, diagnostics, deadline,
         ),

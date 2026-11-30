@@ -3,13 +3,14 @@ from __future__ import annotations
 
 import os
 import sys
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from . import crap
 from .elisp_tests import _lisp_string, _temporary, probe_version
-from .files import _class_text, _select_files
+from .files import MeasurementUnavailable, _class_text, _select_files
 from .gate_result import (
     _adapter_selection,
     _check_result,
@@ -183,11 +184,16 @@ def _measure(
 
 def _analyse(
     root: Path, definitions: list[dict[str, Any]], evidence: list[dict[str, Any]],
+    *, measure: Callable = _measure,
 ) -> crap.Scores:
     failures = _duplicates(definitions)
     if failures:
         return crap.Scores([], failures)
-    return crap.score(_measure(root, definitions, evidence))
+    try:
+        records = crap.measure(measure, root, definitions, evidence)
+    except MeasurementUnavailable as error:
+        return crap.Scores([], [str(error)])
+    return crap.score(records)
 
 
 def _failed_measurement(context: Any, start: float, messages: list[str]) -> Any:
@@ -272,15 +278,15 @@ def _ratchet(context: Any, start: float, selected: list[str], scores: crap.Score
     )
 
 
-def run_crap(context: Any) -> Any:
+def run_crap(context: Any, *, measure: Callable = _measure) -> Any:
     """Read complexity once and score it against an earlier Edebug run."""
     _version, failure = probe_version(context)
     if failure is not None:
         return failure
-    return _run_crap(context)
+    return _run_crap(context, measure=measure)
 
 
-def _run_crap(context: Any) -> Any:
+def _run_crap(context: Any, *, measure: Callable) -> Any:
     _spec, start, selected, names = _adapter_selection(context)
     mark_step("Elisp coverage selection")
     failure = selection_failure(context, start)
@@ -297,7 +303,7 @@ def _run_crap(context: Any) -> Any:
     if failure is not None:
         return failure
     mark_step("Elisp attribution")
-    scores = _analyse(context.root, definitions, evidence)
+    scores = _analyse(context.root, definitions, evidence, measure=measure)
     if scores.failures:
         return _failed_measurement(context, start, scores.failures)
     return _ratchet(context, start, selected, scores)

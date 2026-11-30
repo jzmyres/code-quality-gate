@@ -9,7 +9,7 @@ from unittest import mock
 
 from support import BASE_CONFIG, GATE, FixtureCase, output
 
-from quality_gate import adapters, comments, runner
+from quality_gate import adapters, comments, runner, shell_lang
 from quality_gate import files as inventory
 from quality_gate.adapters import load_config
 
@@ -72,6 +72,7 @@ enforcement = "enforced"
         rows, errors = comments.measure(
             self.repo, ["sample.el"], {"sample.el": "lisp"}, adapters._parse_shell,
             runner.remaining_budget, emacs=str(self.repo / "missing-emacs"),
+            driver_for=adapters._comment_driver,
         )
         self.assertEqual(rows, [])
         self.assertEqual(len(errors), 1)
@@ -185,6 +186,11 @@ enforcement = "enforced"
             "{path}:{line}: {text}".format(**row) for row in check["measurement"]["findings"]
         ])
 
+    def test_comments_names_language_without_a_measurement(self):
+        self.add_file("sample.js", "let value = 1;\n")
+        reason = self.check_comments_none(1)["reason"]
+        self.assertIn("javascript: comments not measured", reason)
+
     def shell_check(self, path, source, tree, *, elapsed=0, decode_budget=30, scan_expires=False):
         self.add_file(path, source)
         config = load_config(self.repo)
@@ -204,7 +210,7 @@ enforcement = "enforced"
             return adapters._run_comments(context)
         result = runner.RunResult((), "completed", 0, stdout=json.dumps(tree).encode())
         decode_tree = shell_syntax._decode_tree
-        comment_nodes = comments._shell_comment_nodes
+        comment_nodes = shell_lang._shell_comment_nodes
 
         def decode(*args):
             parsed = decode_tree(*args)
@@ -220,7 +226,7 @@ enforcement = "enforced"
             mock.patch.object(adapters, "tool_binary", return_value=self.base / "shfmt"),
             mock.patch.object(adapters, "run", return_value=result) as run,
             mock.patch.object(shell_syntax, "_decode_tree", side_effect=decode),
-            mock.patch.object(comments, "_shell_comment_nodes", side_effect=scan),
+            mock.patch.object(shell_lang, "_shell_comment_nodes", side_effect=scan),
             runner.check_deadline("comments", time.monotonic() - elapsed, 30) as deadline,
         ):
             checked = adapters._run_comments(context)
@@ -404,6 +410,7 @@ reason = "Reference outside the repository"
         }
         findings, errors = comments.measure(
             GATE, files, languages, adapters._parse_shell, runner.remaining_budget,
+            driver_for=adapters._comment_driver,
         )
         self.assertEqual(errors, [])
         self.assertEqual(findings, [])

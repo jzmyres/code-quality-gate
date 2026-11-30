@@ -51,6 +51,14 @@ DECISIONS = (
         "A checkdoc issue fails the documentation check.",
     ),
     Decision(
+        "language_measurement_missing",
+        "quality_gate/languages.py",
+        "measurement",
+        "comparison",
+        "driver is None",
+        "A missing language measurement must be reported as unmeasured.",
+    ),
+    Decision(
         "crap_unmeasured",
         "quality_gate/crap.py",
         "score",

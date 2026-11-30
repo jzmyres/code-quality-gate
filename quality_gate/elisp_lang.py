@@ -1,0 +1,338 @@
+"""Measure Emacs Lisp comments and module dependencies."""
+from __future__ import annotations
+
+import json
+import subprocess
+from collections import defaultdict
+from collections.abc import Iterator
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from typing import Any
+
+from . import elisp_batch
+from .comments import CommentSource, Finding, ReadError, _allowed, _shebang_words
+from .json_input import load_json
+from .module_graph import Edge, GraphSource, _unresolved
+from .runner import execution_outcome, mark_step, run
+
+
+_ELISP_SCAN = r"""
+(progn
+  (require 'json)
+
+  (defun qg-comments-mask (start end)
+    "Blank START through END while preserving positions and line breaks."
+    (let ((text (buffer-substring-no-properties start end)))
+      (goto-char start)
+      (delete-region start end)
+      (insert (replace-regexp-in-string "[^\n]" " " text))))
+
+  (defun qg-comments-character-p (start)
+    "Return whether the question mark at START can start a character literal."
+    (or (= start (point-min))
+        (and (not (nth 5 (save-excursion (syntax-ppss (1- start)))))
+             (or (memq (char-syntax (char-before start)) '(?\  ?\( ?\) ?\' ?\" ?>))
+                 (and (eq (char-before start) ?@)
+                      (eq (char-before (1- start)) ?,))))))
+
+  (defun qg-comments-scan ()
+    "Record comments and mask them for the reader.
+Temporarily mask character literals during the syntax scan."
+    (let (rows characters)
+      (while (re-search-forward "[;?]" nil t)
+        (let* ((start (match-beginning 0))
+               (end (point))
+               (state (syntax-ppss start)))
+          (goto-char end)
+          (unless (or (nth 3 state) (nth 4 state) (nth 5 state))
+            (cond
+             ((and (eq (char-after start) ??) (qg-comments-character-p start))
+              (goto-char start)
+              (read (current-buffer))
+              (push (cons start (buffer-substring-no-properties start (point))) characters)
+              (qg-comments-mask start (point)))
+             ((let ((after (syntax-ppss end)))
+                (and (nth 4 after) (eq (nth 8 after) start)))
+              (end-of-line)
+              (push (vector (line-number-at-pos start)
+                            (buffer-substring-no-properties start (point))
+                            (save-excursion
+                              (goto-char start)
+                              (buffer-substring-no-properties
+                               (line-beginning-position) (line-end-position))))
+                    rows)
+              (qg-comments-mask start (point)))))))
+      (dolist (character characters)
+        (goto-char (car character))
+        (delete-char (length (cdr character)))
+        (insert (cdr character)))
+      (vconcat (nreverse rows))))
+
+  (defun qg-comments-file (path)
+    (with-temp-buffer
+      (insert-file-contents path)
+      (delay-mode-hooks (emacs-lisp-mode))
+      (goto-char (point-max))
+      (skip-chars-backward " \t\r\n\f")
+      (let ((last (line-number-at-pos))
+            (commentary (lm-commentary-start))
+            (code (lm-code-start)))
+        (goto-char (point-min))
+        (let* ((shebang (when (looking-at "#!")
+                          (prog1 (concat (when (coding-system-get buffer-file-coding-system :bom)
+                                           "\uFEFF")
+                                         (buffer-substring-no-properties (point) (line-end-position)))
+                            (qg-comments-mask (point) (line-end-position))
+                            (goto-char (point-min)))))
+               (rows (qg-comments-scan)))
+          (goto-char (point-min))
+          (skip-chars-forward " \t\r\n\f")
+          (let ((first-code (+ (line-number-at-pos) (if (eobp) 1 0))))
+            (while (not (eobp))
+              (read (current-buffer))
+              (skip-chars-forward " \t\r\n\f"))
+            (vector rows last first-code
+                    (and commentary (line-number-at-pos commentary))
+                    (and code (line-number-at-pos code)) shebang))))))
+
+  (let* ((manifest (pop command-line-args-left))
+         (paths (with-temp-buffer
+                  (insert-file-contents manifest)
+                  (json-parse-buffer :array-type 'list)))
+         (results (mapcar
+                   (lambda (path)
+                     (condition-case failure
+                         (vector path (qg-comments-file path) nil)
+                       (error (vector path nil (error-message-string failure)))))
+                   paths)))
+    (princ (json-encode (vconcat results)))))
+"""
+
+
+def _elisp_sections(
+    physical_lines: dict[int, str], first_code: int, commentary: int | None, code: int | None,
+) -> dict[str, int]:
+    if commentary is None or commentary >= first_code:
+        return {}
+    if not _allowed("commentary", physical_lines.get(commentary, "")):
+        return {}
+    sections = {"commentary": commentary}
+    if code is not None and commentary < code:
+        sections["code"] = code
+    return sections
+
+
+def _elisp_exempt_lines(rows: list, name: str, positions: list, emacs_script: bool) -> set[int]:
+    last, first_code, commentary, code = positions
+    physical_lines = {line: physical for line, _, physical in rows}
+    eligible = {"header": 2 if emacs_script else 1, "footer": last}
+    eligible.update(_elisp_sections(physical_lines, first_code, commentary, code))
+    return {
+        line for kind, line in eligible.items()
+        if _allowed(kind, physical_lines.get(line, ""), name)
+    }
+
+
+def _elisp_reports(root: Path, files: list[str], emacs: str, budget: int) -> list:
+    with TemporaryDirectory(prefix="qg-comments-") as temporary:
+        manifest = Path(temporary) / "files.json"
+        manifest.write_text(json.dumps(files, ensure_ascii=False), encoding="utf-8")
+        command = [*elisp_batch.batch_command(emacs, Path("lisp-mnt"), _ELISP_SCAN), str(manifest)]
+        result = subprocess.run(command, cwd=root, timeout=budget, capture_output=True, check=True)
+    return json.loads(result.stdout)
+
+
+def _emacs_script(shebang: str) -> bool:
+    words = _shebang_words(shebang)
+    if not words:
+        return False
+    interpreter, *arguments = words
+    name = Path(interpreter).name
+    if name == "env":
+        return bool(arguments) and Path(arguments[0]).name == "emacs"
+    return name == "emacs"
+
+
+def _elisp_rows(path: str, report: list) -> list[Finding]:
+    rows, *positions, shebang = report
+    emacs_script = _emacs_script(shebang or "")
+    exempt = _elisp_exempt_lines(rows, Path(path).name, positions, emacs_script)
+    findings = [Finding.from_text(path, line, text) for line, text, _ in rows if line not in exempt]
+    if shebang and not emacs_script:
+        findings.insert(0, Finding.from_text(path, 1, shebang.removeprefix("\ufeff")))
+    return findings
+
+
+def _elisp_findings(
+    root: Path, files: list[str], emacs: str, budget: int,
+) -> tuple[list[Finding], list[ReadError]]:
+    try:
+        reports = _elisp_reports(root, files, emacs, budget)
+    except (OSError, subprocess.SubprocessError, ValueError) as error:
+        return [], [ReadError(path, f"cannot read {path}: {error}") for path in files]
+
+    findings, errors = [], []
+    for path, report, error in reports:
+        if error is None:
+            findings.extend(_elisp_rows(path, report))
+        else:
+            errors.append(ReadError(path, f"cannot read {path}: {error}"))
+    return findings, errors
+
+
+def measure_comments(context: CommentSource, files: list[str]) -> tuple[list[Finding], list[ReadError]]:
+    return _elisp_findings(context.root, files, context.emacs, context.budget)
+
+
+def _elisp_feature_key(record: dict) -> bool:
+    key = record.get("feature-key")
+    return isinstance(key, list) and all(type(code) is int and 0 <= code < 2**22 for code in key)
+
+
+def _valid_elisp_payload(record: dict, modules: set[str], *, single: bool) -> bool:
+    match record:
+        case {"kind": "require" | "path-load", "target": str() as target}:
+            return target in modules
+        case (
+            {"kind": "outside", "form": "require" | "provide" | "load" | "load-file",
+             "operand": str(), "reason": str(), "message": str()}
+            | {"kind": "filename-lookup", "form": "require" | "load" | "load-file", "name": str(),
+               "operand": str(), "description": str(), "exact": bool(), "append": bool()}
+        ):
+            return True
+        case {"kind": "reader-error", "message": str(), "stage": "preparation" | "reader"}:
+            return single
+        case (
+            {"kind": "provider", "feature": str()} | {"kind": "binding"}
+            | {"kind": "feature-lookup", "operand": str(), "description": str()}
+        ):
+            return _elisp_feature_key(record)
+    return False
+
+
+def _graph_elisp_records(records: Any, path: str, modules: set[str]) -> list[dict]:
+    if not isinstance(records, list):
+        raise ValueError(f"{path}: expected a list of Emacs reader records")
+    single = len(records) == 1
+    for index, record in enumerate(records):
+        match record:
+            case {"line": int() as line} if (
+                type(line) is int and line > 0 and _valid_elisp_payload(record, modules, single=single)
+            ):
+                continue
+        raise ValueError(f"{path}: invalid Emacs reader record at index {index}")
+    return records
+
+
+def _graph_elisp_report(report: Path, files: list[str], modules: set[str]) -> dict[str, list[dict]]:
+    document = load_json(report.read_text(encoding="utf-8"))
+    if not isinstance(document, dict) or document.keys() != set(files):
+        raise ValueError("expected an Emacs reader report for each selected file")
+    return {path: _graph_elisp_records(document[path], path, modules) for path in files}
+
+
+def _read_graph_elisp(
+    graph: GraphSource, files: list[str],
+) -> dict[str, list[dict]]:
+    try:
+        with TemporaryDirectory(prefix="qg-module-graph-", dir=graph.evidence_dir) as directory:
+            manifest = Path(directory) / "files.json"
+            report = Path(directory) / "result.json"
+            inputs = {"sources": files}
+            manifest.write_text(json.dumps(inputs, ensure_ascii=False), encoding="utf-8")
+            mark_step("Emacs module graph")
+            command = elisp_batch.batch_command("emacs", None, elisp_batch.MODULE_GRAPH_READER)
+            child = run([*command, str(manifest), str(report)], cwd=graph.root,
+                        budget_seconds=graph.budget)
+            if not execution_outcome(child.execution).completed or child.returncode != 0:
+                status = f"Emacs execution {child.execution}, exit code {child.returncode}"
+                raise ValueError(child.error or child.stderr_text.strip() or status)
+            extracted = _graph_elisp_report(report, files, set(graph.modules))
+            return bind_elisp(extracted, set(graph.modules))
+    except (OSError, ValueError, RecursionError) as error:
+        raise ValueError(f"cannot read Emacs Lisp module graph for {', '.join(files)}: {error}") from error
+
+
+def _elisp_records(elisp: dict[str, list[dict]], *kinds: str) -> Iterator[tuple[str, dict]]:
+    sources = sorted(elisp)
+    return (
+        (source, row) for kind in kinds for source in sources for row in elisp[source] if row["kind"] == kind
+    )
+
+
+def _elisp_filename_candidates(row: dict, modules: set[str]) -> set[str]:
+    names = ((row["name"], row["exact"]), (row["name"] + ".el", row["append"]))
+    return {name for name, allowed in names if allowed and name in modules}
+
+
+def _elisp_binding(row: dict, head: str, candidates: set[str], missing: str, ambiguous: str) -> dict:
+    if len(candidates) == 1:
+        kind = "path-load"
+        if head == "require":
+            kind = "deferred-require" if row.get("deferred") is True else "require"
+        return {"kind": kind, "line": row["line"], "target": next(iter(candidates))}
+    reason = f'{row["description"]} {ambiguous if candidates else missing}'
+    return {
+        "kind": "outside", "line": row["line"], "form": head, "operand": row["operand"],
+        "reason": reason, "message": f"{reason} and is outside the extractor",
+    }
+
+
+def _elisp_lookup(row: dict, modules: set[str], providers: dict[tuple[int, ...], set[str]]) -> dict:
+    if row["kind"] == "feature-lookup":
+        return _elisp_binding(
+            row, "require", providers.get(tuple(row["feature-key"]), set()),
+            "has no measured provider", "has multiple measured providers",
+        )
+    if row["kind"] == "filename-lookup":
+        return _elisp_binding(
+            row, row["form"], _elisp_filename_candidates(row, modules),
+            "has no measured target", "matches multiple measured files",
+        )
+    return _elisp_display_row(row)
+
+
+def _elisp_providers(sources: dict[str, list[dict]]) -> dict[tuple[int, ...], set[str]]:
+    providers: dict[tuple[int, ...], set[str]] = defaultdict(set)
+    for path, rows in sources.items():
+        for row in rows:
+            if row["kind"] in {"provider", "binding"}:
+                providers[tuple(row["feature-key"])].add(path)
+    return providers
+
+
+def bind_elisp(sources: dict[str, list[dict]], modules: set[str]) -> dict[str, list[dict]]:
+    providers = _elisp_providers(sources)
+    return {
+        path: [_elisp_lookup(row, modules, providers) for row in rows if row["kind"] != "binding"]
+        for path, rows in sources.items()
+    }
+
+
+def _elisp_display_row(row: dict) -> dict:
+    return {name: value for name, value in row.items() if name != "feature-key"}
+
+
+def elisp_reader_errors(elisp: dict[str, list[dict]]) -> list[dict]:
+    return [
+        {"file": source, **{key: row[key] for key in ("line", "kind", "stage", "message")}}
+        for source, row in _elisp_records(elisp, "reader-error")
+    ]
+
+
+def measure_edges(graph: GraphSource, sources: list[str], prepared: dict | None) -> Iterator[Edge]:
+    if not sources:
+        return
+    elisp = _read_graph_elisp(graph, sources) if prepared is None else prepared
+    evidence = graph.evidence
+    evidence.reader_refusals.extend(elisp_reader_errors(elisp))
+    for source, row in _elisp_records(elisp, "outside"):
+        evidence.unresolved.append(
+            _unresolved(source, row["line"], row["form"], row["operand"], row["reason"], row["message"]),
+        )
+    evidence.providers.extend(
+        {"file": source, "line": row["line"], "feature": row["feature"]}
+        for source, row in _elisp_records(elisp, "provider")
+    )
+    for source, row in _elisp_records(elisp, "require", "deferred-require", "path-load"):
+        yield Edge(source, row["target"], row["line"], row["kind"])
