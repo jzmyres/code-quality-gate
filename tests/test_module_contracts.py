@@ -756,6 +756,16 @@ class ModuleContractTests(FixtureCase):
         limit.assert_called_once_with(900)
         self.assertIsNone(check["budget_seconds"])
 
+    def test_result_records_ownership_with_and_without_extraction(self) -> None:
+        paths = ("app/helper.py", "app/main.py", "library/api.py", "library/private.py", "library/z.py")
+        for config in (CONTRACT_CONFIG, BASE_CONFIG + CONTRACT_CHECK + FIXTURE_MAP):
+            with self.subTest(extracts=config == CONTRACT_CONFIG):
+                self.write_config(config)
+                _, _, check = self.contract(0)
+                expected = {path: path.split("/")[0] if config == CONTRACT_CONFIG else "fixture"
+                            for path in paths}
+                self.assertEqual(check.get("measurement", {}).get("owners"), expected)
+
     def test_base_rejects_a_map_only_change_and_a_committed_violation_without_a_diff(self) -> None:
         self.commit_all()
         self.write_config(NO_ALLOWANCE)
@@ -805,6 +815,7 @@ class ModuleContractTests(FixtureCase):
         self.assertIn("inventory", check["reason"])
         self.assertEqual(check["findings"], [])
         self.assertIsNone(check["budget_seconds"])
+        self.assertNotIn("owners", check.get("measurement", {}))
 
     def test_worklist_runs_its_configured_check_without_contracts(self) -> None:
         self.write_config(with_clones() + CONTRACT_CHECK + CONTRACT_MAP)
@@ -1095,7 +1106,9 @@ reason = "Lisp source"
         self.assertEqual(extract.call_count, 2, result.stderr)
         self.assertEqual(contract["execution"], "error")
         self.assertIn("injected extraction failure", contract["findings"][-1]["message"])
-        self.assertNotIn("measurement", contract)
+        self.assertEqual(contract["measurement"], {
+            "owners": {path: path.split("/")[0] for path in eligible},
+        })
         scan = self.check_by_id(document, "scan")
         self.assertEqual(scan["diagnostics"]["argv"][1:], eligible)
         reports = []
@@ -1126,8 +1139,10 @@ reason = "Lisp source"
         ])
         for identifier in ("graph", "tree"):
             report = self.check_by_id(document, identifier)["measurement"]
+            self.assertNotIn("owners", report)
             for key, value in contract["measurement"].items():
-                self.assertEqual(report[key], value, f"{identifier}.{key}")
+                if key != "owners":
+                    self.assertEqual(report[key], value, f"{identifier}.{key}")
 
     def test_validated_refusal_survives_failure_and_next_consumer_retries(self) -> None:
         self.configure_elisp("(\n")
@@ -1253,6 +1268,8 @@ class SharedSurfaceTests(FixtureCase):
                 inventory = self.check_by_id(document, "inventory")
                 self.assertFalse(inventory["satisfied"])
                 self.assertIn("pattern '*.md'): matches no file", inventory["diagnostics"]["output_tail"])
+                contracts = self.check_by_id(document, "module-contracts")
+                self.assertEqual(contracts["measurement"]["owners"]["app/main.py"], "app")
 
     def test_inventory_enumeration_error_skips_graph_checks_and_reports_no_pairs(self) -> None:
         self.change_feature()

@@ -299,6 +299,14 @@ DECISIONS = (
         "Change cost is present exactly when a diff base is available.",
     ),
     Decision(
+        "repository_map_scope",
+        "quality_gate/gate_result.py",
+        "_map_validate_header",
+        "comparison",
+        'document.get("scope") in MAP_SCOPES',
+        "A repository map requires a recognized check-result scope.",
+    ),
+    Decision(
         "gate_builtin_failure",
         "quality_gate/gate_result.py",
         "_builtins_pass",

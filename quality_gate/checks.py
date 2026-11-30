@@ -420,13 +420,23 @@ def _shared_entry_point_findings(
 
 def _inventory_blocked_contracts(
     config: Config, files: list[str], classes: dict[str, str], changed: set[str] | frozenset[str],
-) -> tuple[str, dict[str, str]]:
+) -> tuple[str, dict[str, str] | None]:
     skipped = "skipped" if config.shared_base is None else "graph checks skipped"
     message = f"module-contracts: {skipped} because inventory failed"
-    owners = {}
+    owners = None
     if changed and isinstance(classes, InventoryClasses):
         owners, _ = module_ownership(config, files, classes)
     return message, owners
+
+
+def _record_contract_ownership(
+    config: Config, owners: dict[str, str] | None, changed: set[str] | frozenset[str],
+    measurement: dict | None, findings: list[dict],
+) -> dict | None:
+    if owners is None:
+        return measurement
+    findings.extend(_shared_entry_point_findings(config, owners, changed))
+    return {**(measurement or {}), "owners": owners}
 
 
 def _run_module_contracts(
@@ -454,7 +464,7 @@ def _run_module_contracts(
                 root, config, owners, classes, evidence_dir, findings, inventory_files=files,
                 graph_cache=graph_cache,
             )
-    findings.extend(_shared_entry_point_findings(config, owners, changed))
+    measurement = _record_contract_ownership(config, owners, changed, measurement, findings)
     messages.extend(f"module-contracts: {_contract_message(row)}" for row in findings)
     for message in messages:
         print(message, file=sys.stderr)

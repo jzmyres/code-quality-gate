@@ -37,11 +37,13 @@ from .policy import (
     _required,
 )
 from .ratchet import Domain, FindingResult, RatchetResult, evaluate, load_baseline, tighter_bound
-from .runner import Diagnostics, mark_step
+from .runner import EXECUTION_OUTCOMES, Diagnostics, execution_outcome, mark_step
 
 
 PASS = "pass"
 FAIL = "fail"
+REJECTED = "rejected"
+ERROR = "error"
 
 
 def change_cost_base(scope: CheckScope) -> str | None:
@@ -550,14 +552,17 @@ def _finish_crap_ratchet(
     start: float,
     domain_for: Any,
     nouns: tuple[str, str],
+    measurement: dict[str, Any],
 ) -> CheckResult:
     try:
         mark_step("baseline loading")
         entries = _baseline_entries(check)
     except GateError as error:
-        return _ratchet_error(check, start, prefix, error)
+        result = _ratchet_error(check, start, prefix, error)
+        result.measurement = measurement
+        return result
     noun = nouns[1] if len(findings) == 1 else nouns[0]
-    return _finish_ratchet(
+    result = _finish_ratchet(
         check,
         findings,
         entries,
@@ -565,8 +570,9 @@ def _finish_crap_ratchet(
         start,
         domain_for(entries),
         f"{len(findings)} {noun} within threshold",
-        measurement={"functions": len(findings)},
     )
+    result.measurement = measurement
+    return result
 
 
 def _ratchet_error(
@@ -980,7 +986,7 @@ def decision(
 ) -> str:
     results = list(results)
     if not _run_passes(results, [] if partial else obligations):
-        return "rejected"
+        return REJECTED
     if partial:
         return "partial"
     return "accepted_with_exceptions" if _has_exceptions(results) else "accepted"
@@ -1000,7 +1006,7 @@ def error_document(
         "policy_sha256": loaded_digest if loaded_digest is not None else (
             policy_sha256(policy) if policy is not None else None
         ),
-        "decision": "error",
+        "decision": ERROR,
         "checks": [],
         "obligations": [],
         "prune": prune
@@ -1261,3 +1267,369 @@ def ledger_record(
         "checks": rows,
         "exemptions": _exemptions(document),
     }
+
+
+CRAP_ADAPTERS = {"python_crap", "elisp_crap"}
+MAP_SCOPES = {"full": "full", "prune": "full", "partial": "targeted", "targeted": "targeted"}
+
+
+def _require(condition: bool, field: str) -> None:
+    if not condition:
+        raise ValueError(f"invalid or missing {field}")
+
+
+def _map_list(value: Any, item_type: type, field: str) -> list:
+    _require(isinstance(value, list), field)
+    _require(all(isinstance(item, item_type) for item in value), field)
+    return value
+
+
+def _map_validate_check(row: dict) -> None:
+    for key in ("id", "adapter", "execution", "outcome"):
+        _require(isinstance(row.get(key), str), f"checks.{key}")
+    _require(type(row.get("satisfied")) is bool, "checks.satisfied")
+    _require(row["execution"] == "not_run" or row["execution"] in EXECUTION_OUTCOMES, "checks.execution")
+    _require(row["outcome"] in (PASS, FAIL, "unsupported", "error"), "checks.outcome")
+    _map_list(row.get("findings"), dict, "checks.findings")
+    _require(isinstance(row.get("measurement", {}), dict), "checks.measurement")
+    _require(row.get("reason") is None or isinstance(row["reason"], str), "checks.reason")
+
+
+def _map_validate_header(document: Any) -> None:
+    _require(isinstance(document, dict), "result object")
+    _require(document.get("schema") in (3, 4), "check result schema")
+    _require(document.get("scope") in MAP_SCOPES, "scope")
+    _require(isinstance(document.get("decision"), str), "decision")
+    for key in ("revision", "policy_sha256"):
+        value = document[key]
+        _require(value is None or isinstance(value, str), key)
+    _map_list(document.get("obligations"), dict, "obligations")
+
+
+def _map_validate(document: Any) -> list[dict]:
+    _map_validate_header(document)
+    checks = _map_list(document.get("checks"), dict, "checks")
+    for row in checks:
+        _map_validate_check(row)
+    _require(len({row["id"] for row in checks}) == len(checks), "unique check IDs")
+    if document["decision"] != ERROR:
+        _require({"inventory", "hygiene"} <= {row["id"] for row in checks}, "built-in checks")
+    return checks
+
+
+def _map_missing(reason: str) -> dict[str, str]:
+    return {"status": "not measured", "reason": reason}
+
+
+def _check_reason(check: dict) -> str:
+    return check["reason"] or f"check execution: {check['execution']}; outcome: {check['outcome']}"
+
+
+def _measurement_failed(check: dict) -> bool:
+    if not execution_outcome(check["execution"]).completed or check["outcome"] not in (PASS, FAIL):
+        return True
+    return check["outcome"] == FAIL and check["adapter"] in CRAP_ADAPTERS and not check["findings"]
+
+def _not_selected(checks: list[dict], layers: list[dict]) -> list[dict]:
+    seen = {check["id"] for check in checks}
+    configured = dict.fromkeys(
+        name for row in layers for name in _map_list(row["checks"], str, "layers.checks")
+    )
+    return [{"check": name, "reason": "not selected"} for name in configured if name not in seen]
+
+
+def _check_omission(check: dict) -> dict:
+    return {"check": check["id"], "reason": _check_reason(check)}
+
+
+def _omissions(checks: list[dict], layers: list[dict]) -> dict:
+    return {
+        "not_run": [_check_omission(check) for check in checks if check["execution"] == "not_run"]
+        + _not_selected(checks, layers),
+        "not_measured": [_check_omission(check) for check in checks if _measurement_failed(check)],
+    }
+
+
+def _map_locations(finding: dict) -> list[dict]:
+    return _finding_locations(finding, finding.get("edge") or {}) or []
+
+
+def _located_row(location: dict, finding: dict) -> dict:
+    for key in ("start_line", "end_line"):
+        line = location.get(key)
+        _require(line is None or type(line) is int, f"findings.locations.{key}")
+    return {"location": location, "finding": finding}
+
+
+def _file_node(files: dict, path: str) -> dict:
+    _require(isinstance(path, str), "evidence path")
+    return files.setdefault(path, {"path": path, "functions": {}, "crap": {}, "findings": {}})
+
+
+def _map_findings(check: dict) -> list[dict]:
+    measured = check.get("measurement", {}).get("findings", [])
+    return [*check["findings"], *_map_list(measured, dict, "measurement.findings")]
+
+
+def _attach_findings(files: dict, check: dict) -> None:
+    key = check["id"]
+    for finding in _map_findings(check):
+        for location in _map_locations(finding):
+            file = _file_node(files, location["path"])
+            _finding_rows(file, key).append(_located_row(location, finding))
+
+
+def _finding_rows(node: dict, check: str) -> list[dict]:
+    return node["findings"].setdefault(check, {"status": "measured", "items": []})["items"]
+
+
+def _legacy_crap_row(finding: dict) -> dict:
+    counts = finding["measurement"]
+    hits, points = (counts["executed"], counts["statements"]) if "executed" in counts else (
+        counts["hits"], counts["points"]
+    )
+    _require(points > 0, "CRAP coverage points")
+    location, = _map_locations(finding)
+    return {"subject": finding["subject"], "value": finding["value"], **location,
+            "measurement": {**counts, "coverage": hits / points}}
+
+
+def _crap_rows(check: dict) -> list[dict]:
+    measurement = check.get("measurement", {})
+    if "function_measurements" in measurement:
+        return _map_list(measurement["function_measurements"], dict, "measurement.function_measurements")
+    return [_legacy_crap_row(row) for row in check["findings"] if "measurement" in row]
+
+
+def _validate_crap_row(row: dict) -> None:
+    counts = row["measurement"]
+    _require(type(row["value"]) in (int, float), "function CRAP value")
+    _require(type(counts["cc"]) is int, "function complexity")
+    coverage = counts["coverage"]
+    _require(type(coverage) in (float, int) and 0 <= coverage <= 1, "function coverage")
+
+
+def _attach_crap(files: dict, check: dict) -> None:
+    if check["adapter"] not in CRAP_ADAPTERS:
+        return
+    for row in _crap_rows(check):
+        _validate_crap_row(row)
+        file = _file_node(files, row["path"])
+        node = _function_node(file, row)
+        key = check["id"]
+        node["crap"][key] = {"status": "measured", **row}
+        file["crap"][key] = {"status": "measured"}
+
+
+def _function_node(file: dict, row: dict) -> dict:
+    subject, start, end = row["subject"], row["start_line"], row["end_line"]
+    _require(isinstance(subject, str), "function subject")
+    _require(type(start) is int and type(end) is int and 0 < start <= end, "function location")
+    span = {"subject": subject, "start_line": start, "end_line": end}
+    return file["functions"].setdefault((start, end, subject), {**span, "crap": {}, "findings": {}})
+
+
+def _unresolved(checks: list[dict]) -> list[dict]:
+    return [
+        {"check": check["id"], "edge": edge}
+        for check in checks
+        for edge in _map_list(
+            check.get("measurement", {}).get("unresolved", []), dict, "measurement.unresolved"
+        )
+    ]
+
+
+def _add_measured_paths(files: dict, check: dict) -> None:
+    paths = check.get("measurement", {}).get("modules", [])
+    for path in _map_list(paths, str, "measurement.modules"):
+        _finding_rows(_file_node(files, path), check["id"])
+    selected = check.get("selection", {}).get("selected", {})
+    _require(isinstance(selected, dict), "selection.selected")
+    for path in selected:
+        _file_node(files, path)
+
+
+def _unknown_crap(checks: list[dict]) -> dict:
+    missing = {}
+    for check in checks:
+        if check["adapter"] not in CRAP_ADAPTERS:
+            continue
+        reason = check["reason"] if _measurement_failed(check) else None
+        missing[check["id"]] = _map_missing(reason or "no function measurement in result for this node")
+    return missing
+
+
+def _node_overlays(node: dict, adapters: dict[str, str]) -> None:
+    clones = [
+        {"check": check, **item}
+        for check, overlay in node["findings"].items() if adapters[check] == "clones"
+        for item in overlay["items"]
+    ]
+    node["clone_groups"] = _located_overlay(clones)
+    node["baseline_entries"] = _located_overlay(_located_baselines(node))
+
+
+def _located_overlay(rows: list[dict]) -> dict:
+    if not rows:
+        return _map_missing("no located evidence in result for this node")
+    return {"status": "measured", "items": rows}
+
+
+def _located_baselines(node: dict) -> list[dict]:
+    return [
+        {"check": check, **item}
+        for check, overlay in node["findings"].items()
+        for item in overlay["items"] if item["finding"].get("baseline_reason") is not None
+    ]
+
+
+def _overlaps(location: dict, function: dict) -> bool:
+    start, end = location.get("start_line"), location.get("end_line")
+    if start is None or end is None:
+        return False
+    return start <= function["end_line"] and end >= function["start_line"]
+
+
+def _function_findings(file: dict, function: dict) -> None:
+    for check, overlay in file["findings"].items():
+        for row in overlay["items"]:
+            if _overlaps(row["location"], function):
+                _finding_rows(function, check).append(row)
+
+
+def _finish_files(files: dict, missing: dict, adapters: dict[str, str]) -> None:
+    for file in files.values():
+        file["crap"] = {**missing, **file["crap"]}
+        _node_overlays(file, adapters)
+        functions = file["functions"]
+        file["functions"] = [functions[span] for span in sorted(functions)]
+        for function in file["functions"]:
+            function["crap"] = {**missing, **function["crap"]}
+            _function_findings(file, function)
+            _node_overlays(function, adapters)
+
+
+def _map_owners(checks: list[dict]) -> dict[str, str] | None:
+    for check in checks:
+        measurement = check.get("measurement", {})
+        if check["id"] == MODULE_CONTRACTS_ID and "owners" in measurement:
+            owners = measurement["owners"]
+            _require(isinstance(owners, dict), "measurement.owners")
+            _require(all(isinstance(owner, str) for owner in owners.values()), "measurement.owners")
+            return owners
+    return None
+
+
+def _finding_owners(check: dict, owners: dict[str, str]) -> Iterable[str]:
+    for finding in _map_findings(check):
+        paths = (location["path"] for location in _map_locations(finding))
+        yield from {owners[path] for path in paths if path in owners}
+
+
+def _module_layer_debt(
+    owners: dict[str, str], checks: list[dict], layers: list[dict],
+) -> dict[str, dict[str, int]]:
+    by_check = {check: layer["name"] for layer in layers for check in layer["checks"]}
+    debt: dict[str, dict[str, int]] = {}
+    for check in checks:
+        layer = by_check.get(check["id"])
+        if layer is None:
+            continue
+        _require(isinstance(layer, str), "layers.name")
+        for owner in _finding_owners(check, owners):
+            counts = debt.setdefault(owner, {})
+            counts[layer] = counts.get(layer, 0) + 1
+    return debt
+
+
+def _map_modules(
+    files: dict, owners: dict[str, str] | None, checks: list[dict], layers: list[dict],
+) -> list[dict]:
+    if owners is None:
+        missing = _map_missing("module-contracts did not record ownership")
+        return [{"name": "unassigned", "ownership": missing, "layer_debt": missing,
+                 "files": [files[path] for path in sorted(files)]}]
+    by_module: dict[str | None, list[dict]] = {}
+    for path in sorted(files):
+        by_module.setdefault(owners.get(path), []).append(files[path])
+    unassigned = by_module.pop(None, [])
+    debt = _module_layer_debt(owners, checks, layers)
+    nodes = [_module_node(name, by_module[name], debt.get(name, {})) for name in sorted(by_module)]
+    if unassigned:
+        nodes.append(_module_node("unassigned", unassigned, {}))
+    return nodes
+
+
+def _module_node(name: str, files: list[dict], counts: dict[str, int]) -> dict:
+    return {"name": name, "ownership": {"status": "measured"},
+            "layer_debt": {"status": "measured", "counts": counts}, "files": files}
+
+
+def _map_tree(document: dict, checks: list[dict], layers: list[dict]) -> list[dict]:
+    files: dict[str, dict] = {}
+    owners = _map_owners(checks)
+    changed = _map_list(document.get("changed_paths") or [], str, "changed_paths")
+    for path in [*changed, *(owners or {})]:
+        _file_node(files, path)
+    for check in checks:
+        _attach_findings(files, check)
+        _add_measured_paths(files, check)
+        _attach_crap(files, check)
+    _finish_files(files, _unknown_crap(checks), {check["id"]: check["adapter"] for check in checks})
+    return _map_modules(files, owners, checks, layers)
+
+
+def _map_baselines(check: dict) -> list[dict]:
+    rows = [
+        {"check": check["id"], "status": "reported", "finding": finding}
+        for finding in check["findings"] if finding.get("baseline_reason") is not None
+    ]
+    statuses = (("resolved_baseline_entries", "resolved"), ("unmeasured_baseline_entries", "not measured"))
+    for key, status in statuses:
+        rows.extend({"check": check["id"], "status": status, "subject": subject}
+                    for subject in _map_list(check.get(key, []), str, key))
+    return rows
+
+
+def _clone_groups(checks: list[dict]) -> list[dict]:
+    return [
+        {"check": check["id"], "finding": row}
+        for check in checks if check["adapter"] == "clones" for row in check["findings"]
+    ]
+
+
+def _map_run_fields(document: dict) -> dict:
+    scope = document["scope"]
+    fields = ("revision", "dirty", "policy_sha256", "decision", "base", "resolved_base",
+              "diff_base", "policy_diff_bases", "widening_reasons")
+    return {
+        **{field: document.get(field) for field in fields},
+        "result_scope": scope,
+        "scope": MAP_SCOPES[scope],
+    }
+
+
+def repository_map(document: Any) -> dict:
+    """Project a decoded check result into the repository map schema."""
+    checks = _map_validate(document)
+    layers = _map_list(document.get("layers", []), dict, "layers")
+    return {
+        "schema": "repo-map/1",
+        **_map_run_fields(document),
+        **_omissions(checks, layers),
+        "failed_checks": [check["id"] for check in checks if not check["satisfied"]],
+        "checks": [_check_summary(check) for check in checks],
+        "unresolved_edges": _unresolved(checks),
+        "active_layer": document.get("active_layer"),
+        "layers": layers,
+        "clone_groups": _clone_groups(checks),
+        "baseline_entries": [row for check in checks for row in _map_baselines(check)],
+        "inventory": _map_missing("check result does not record the complete file inventory"),
+        "unreported_findings": _map_missing("check result does not establish measurement for this node"),
+        "modules": _map_tree(document, checks, layers),
+    }
+
+
+def _check_summary(check: dict) -> dict:
+    fields = ("id", "adapter", "execution", "outcome", "satisfied", "reason")
+    return {key: check[key] for key in fields}

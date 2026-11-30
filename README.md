@@ -1981,6 +1981,29 @@ Install the local pre-push hook with `make install-hooks`. It sets this reposito
 it checks a temporary detached worktree with the program and policy extracted from
 that base. A missing base or a failed gate refuses the push.
 
+### Repository map
+
+```sh
+python3 -I qg.py map RESULT.json --output repo-map.json
+```
+
+Save a `check --json` result to supply `RESULT.json`. The map command also works outside a
+checkout and writes to stdout by default. An unreadable or invalid result exits 2 and names the
+input file.
+
+The `repo-map/1` snapshot records the revision, dirty state, policy digest, decision, run scope,
+diff base, failed checks, and checks whose evidence is missing. It preserves unresolved edges,
+global layer debt, clone groups, and the baseline entries reported by the result. Its
+module → file → function tree carries findings with source spans and measured CRAP, cyclomatic
+complexity and coverage. Paths and messages are literal JSON strings.
+
+The snapshot groups files using the result's `module-contracts` ownership record and counts each
+located finding under its check's layer for the module that owns the path. Files with no owner go
+under `unassigned`. When the ownership record is absent, all evidenced files go under `unassigned`
+and both module overlays read `not measured`. The saved result provides file evidence from ownership,
+graph paths, selections, changed paths, and finding and function locations. See the
+[repository map field reference](docs/SCHEMA.md#repository-map).
+
 ### Exit codes
 
 * `0` - the command passed, possibly with exceptions;

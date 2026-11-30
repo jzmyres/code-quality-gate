@@ -76,6 +76,7 @@ class CrapMeasurement:
     findings: list[Any]
     failures: list[str]
     excluded_lines: dict[str, tuple[int, ...]] | None
+    partial_report: dict[str, Any] | None = None
 
 
 _REPORTING = crap.Reporting("statements", "executed", "no coverage statements in the measured span")
@@ -966,6 +967,13 @@ def _measure_records(
     return _analyse_coverage(root, selected, evidence, settings, parsed), []
 
 
+def _excluded_lines_by_file(records: list[crap.Measurement]) -> dict[str, tuple[int, ...]]:
+    excluded_by_file: dict[str, set[int]] = {}
+    for record in records:
+        excluded_by_file.setdefault(record.path, set()).update(record.extra_fields["excluded_lines"])
+    return {path: tuple(sorted(lines)) for path, lines in excluded_by_file.items()}
+
+
 def measure_crap(
     root: Path,
     selected: list[str],
@@ -982,13 +990,8 @@ def measure_crap(
         return CrapMeasurement([], failures, None)
     scores = crap.score(records)
     if scores.failures:
-        return CrapMeasurement([], scores.failures, None)
-    excluded_by_file: dict[str, set[int]] = {}
-    for record in records:
-        excluded_by_file.setdefault(record.path, set()).update(record.extra_fields["excluded_lines"])
-    return CrapMeasurement(
-        scores.findings, [], {path: tuple(sorted(lines)) for path, lines in excluded_by_file.items()},
-    )
+        return CrapMeasurement([], scores.failures, None, crap.partial_report(scores.findings))
+    return CrapMeasurement(scores.findings, [], _excluded_lines_by_file(records))
 
 
 def _file_present(path: Path | None) -> bool:
@@ -1066,6 +1069,7 @@ def _crap_measure(
         "fail",
         diagnostics=diagnostics,
         reason=diagnostics.output_tail,
+        measurement=measurement.partial_report,
     )
 
 
@@ -1114,6 +1118,7 @@ def _run_python_crap(context: Any, *, measure: Callable = _measure_records) -> C
         start,
         lambda _entries: crap._crap_domain(selected),
         ("functions", "function"),
+        crap.report(measurement.findings),
     )
     if result.ratchet is not None:
         result.excluded_lines = measurement.excluded_lines

@@ -196,12 +196,14 @@ def _analyse(
     return crap.score(records)
 
 
-def _failed_measurement(context: Any, start: float, messages: list[str]) -> Any:
+def _failed_measurement(
+    context: Any, start: float, messages: list[str], *, measurement: dict[str, Any] | None = None,
+) -> Any:
     for message in messages:
         print(f"{context.prefix}: {message}", file=sys.stderr)
     diagnostics = _tail_diagnostics(messages, argv=None, exit_code=1)
     return _ratchet_result(context.check, start, "fail", diagnostics=diagnostics,
-                           reason=diagnostics.output_tail)
+                           reason=diagnostics.output_tail, measurement=measurement)
 
 
 def _child_failure(context: Any, start: float, child: Any) -> Any:
@@ -284,7 +286,10 @@ def _domain(context: Any, selected: list[str], entries: list[Any]) -> Any:
     return crap._crap_domain(subjects, by_subject=True)
 
 
-def _ratchet(context: Any, start: float, selected: list[str], scores: crap.Scores) -> Any:
+def _finish_scores(context: Any, start: float, selected: list[str], scores: crap.Scores) -> Any:
+    if scores.failures:
+        return _failed_measurement(context, start, scores.failures,
+                                   measurement=crap.partial_report(scores.findings))
     return _finish_crap_ratchet(
         context.check,
         scores.findings,
@@ -292,6 +297,7 @@ def _ratchet(context: Any, start: float, selected: list[str], scores: crap.Score
         start,
         lambda entries: _domain(context, selected, entries),
         ("functions", "functions"),
+        crap.report(scores.findings),
     )
 
 
@@ -321,6 +327,4 @@ def _run_crap(context: Any, *, measure: Callable) -> Any:
         return failure
     mark_step("Elisp attribution")
     scores = _analyse(context.root, definitions, evidence, measure=measure)
-    if scores.failures:
-        return _failed_measurement(context, start, scores.failures)
-    return _ratchet(context, start, selected, scores)
+    return _finish_scores(context, start, selected, scores)

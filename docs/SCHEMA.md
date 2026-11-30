@@ -1392,6 +1392,9 @@ and `metric_version = "module-contracts/1"`. Failed inventory makes the contract
 with `caused_by = ["inventory"]`. Its `findings` array retains ownership, extraction,
 interface, capability and shared entry point diagnostics. Reader errors include `file`, `stage`,
 `line` and `message`.
+`measurement.owners` maps file paths to their resolved module names. It is present whenever
+ownership resolution ran, including when dependency extraction was skipped or failed. An empty
+object records that no files received owners.
 Each distinct violating edge produces a `module-interface` finding ordered by source path, line,
 target path and edge kind. It has `rule`, `edge` (`source`, `line`, `target`, `kind`),
 `source_module`, `target_module`, `failed_conditions` and `permitted_entry_points`.
@@ -1500,6 +1503,12 @@ and Emacs Lisp supplies `no Edebug stop point in this definition`.
 Python CRAP findings carry `measurement` with `cc`, `statements`, `executed` and `excluded_lines`.
 Emacs Lisp CRAP findings carry `measurement` with `cc` (cyclomatic complexity), `points` (Edebug
 stop points) and `hits` (reached stop points); their metric version is `elisp-edebug/1`.
+Both checks retain the numeric `measurement.functions` count and add
+`measurement.function_measurements`, an array with one row per scored subject, including
+subjects within threshold. Each row includes `subject`, `path`, one-based inclusive
+`start_line` and `end_line`, the unrounded CRAP `value` and the language's `measurement` counts
+with `coverage` as the fraction of points executed. Python includes scored module and lambda
+subjects. A partially completed check can report scored rows alongside its failure reason.
 
 Obligation status is `satisfied`, `exempted` (with `reason`) or
 `unsatisfied`. `required` names the evidence the tier needs; `checks` names
@@ -1810,6 +1819,52 @@ An unreadable revision, a policy or baseline that cannot be read or parsed, or a
 names that is missing at that revision exits 2 with a message naming the revision and path. A baseline
 path with an embedded NUL is rejected the same way in either mode. It never reports zero for an error.
 
+## Repository map
+
+`map RESULT.json [--output PATH]` projects a saved schema-3 or schema-4 check result.
+It writes one JSON document to stdout or to `PATH`. Invalid and missing inputs are usage
+errors that name the input. The projection uses the saved evidence and reads no checkout.
+
+| Field | Contents |
+| --- | --- |
+| `schema` | The string `repo-map/1`. |
+| `revision`, `dirty`, `policy_sha256`, `decision` | The corresponding gate result fields. |
+| `scope` | `full` for full or prune runs, and `targeted` for targeted or partial runs. |
+| `result_scope` | The original scope spelling from the gate. |
+| `base`, `resolved_base`, `diff_base`, `policy_diff_bases`, `widening_reasons` | Original base and widening fields, with null for missing values. |
+| `failed_checks` | Ordered IDs of checks whose `satisfied` field is false. |
+| `checks` | Rows with the result's `id`, `adapter`, `execution`, `outcome`, `satisfied` and `reason`. |
+| `not_run` | Rows with `check` and `reason` for checks whose execution was `not_run` and checks named in the layer ledger but absent from the result. |
+| `not_measured` | Rows with `check` and `reason` for checks whose execution or outcome indicates unavailable measurement. A partial measurement can still have measured nodes. |
+| `unresolved_edges` | Rows with `check` and the unchanged unresolved `edge` record from that check. |
+| `active_layer`, `layers` | The active layer and repository-wide layer ledger from the result. |
+| `clone_groups` | Reported clone groups, each with `check` and the original `finding`. |
+| `baseline_entries` | Reported baseline evidence. Each row has `check` and `status`. A `reported` entry has its original `finding`. A `resolved` or `not measured` entry has its `subject`. |
+| `inventory` | An unavailable-overlay object because the check result omits the full inventory. |
+| `unreported_findings` | The unavailable-overlay object that applies to a check missing from a node's `findings` object. |
+| `modules` | Module nodes sorted by name, followed by an `unassigned` node if needed. Module names and members come from `module-contracts` ownership evidence. Files without an owner go under `unassigned`. |
+
+Every unavailable-overlay object has `status: "not measured"` and a string `reason`.
+Omitted check IDs can only be recovered from the recorded layer ledger, and only baseline
+evidence serialized by the check is available to the projection. An empty evidence array
+reports zero recorded rows, with availability indicated by the corresponding check and overlay.
+
+| Node | Field | Contents |
+| --- | --- | --- |
+| Module | `name` | Module name or the fallback bucket `unassigned`. |
+| Module | `ownership` | An object with `status: "measured"` when the result carries an ownership record. Without that record, all files go under `unassigned` and both module overlays have `status: "not measured"` and reason `module-contracts did not record ownership`. |
+| Module | `layer_debt` | An object with `status: "measured"` and `counts` keyed by layer when ownership is available. Each finding contributes once to its check's layer for each module owning one of its recorded paths. Counts cover the saved findings, and layers without attributed findings are omitted. |
+| Module | `files` | File nodes sorted by path. Includes paths evidenced by ownership, graph measurements and selections, the change scope, findings or CRAP measurements. |
+| File | `path` | Literal path from the result. |
+| File | `functions` | Scored subject nodes sorted by start line, end line and subject. |
+| Function | `subject`, `start_line`, `end_line` | Literal subject identifier and its inclusive source span. |
+| File or function | `crap` | Object keyed by measured or attempted CRAP check ID. A file with a scored subject has `status: "measured"`. A scored subject has that status and the original measurement row. Missing evidence has `status: "not measured"` and a reason. Older results supply the row from their CRAP finding and coverage counts when available. |
+| File or function | `findings` | Object keyed by check ID. Each entry contains `status: "measured"` and `items`, an array of objects with the original `finding` and a `location` (`path`, `start_line`, `end_line`). Function nodes receive findings with overlapping spans. A missing key means `not measured` for this overlay. |
+| File or function | `clone_groups`, `baseline_entries` | An object containing `status: "measured"` and `items` when located evidence exists for that node, or the unavailable-overlay object. Items contain `check`, `location` and the original `finding`. |
+
+Paths, subjects and diagnostic text are literal strings. Locations use structured path and line
+fields from the result.
+
 ## Versions and superseded proposals
 
 * Policy: `schema = 2`.
@@ -1818,6 +1873,7 @@ path with an embedded NUL is rejected the same way in either mode. It never repo
   schema number.
 * Worklist result: `schema = 1`.
 * Debt result: `schema = 1`.
+* Repository map: `schema = "repo-map/1"`.
 * Metric versions: `command-exit/1`, `test-count/1`,
   `jscpd-clone-occurrences/1`, `python-lines/1`, `elisp-edebug/1`, `elisp-lint/1`, `verification/1`,
   `inventory/1`, `hygiene/1`, `module-contracts/1`.

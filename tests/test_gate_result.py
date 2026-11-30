@@ -15,6 +15,7 @@ from support import GATE
 
 sys.path.insert(0, str(GATE))
 gate_result = importlib.import_module("quality_gate.gate_result")
+crap = importlib.import_module("quality_gate.crap")
 runner = importlib.import_module("quality_gate.runner")
 files = importlib.import_module("quality_gate.files")
 policy = importlib.import_module("quality_gate.policy")
@@ -41,6 +42,25 @@ class ChangeCostReportingTests(unittest.TestCase):
         self.assertEqual(gate_result.change_cost_line({"lines_added": 0}), "check: change cost:")
 
 
+class RepoMapProjectionTests(unittest.TestCase):
+    def test_projection_preserves_error_result_without_completed_checks(self) -> None:
+        document = {
+            **gate_result.error_document(None, "fixture failed"),
+            **files.CheckScope("targeted", "main").report(),
+        }
+        snapshot = gate_result.repository_map(document)
+        self.assertEqual(snapshot["decision"], "error")
+        self.assertEqual(snapshot["scope"], "targeted")
+        self.assertEqual(snapshot["base"], "main")
+        self.assertEqual(snapshot["checks"], [])
+        self.assertEqual(snapshot["modules"][0]["files"], [])
+
+    def test_projection_rejects_unknown_scope(self) -> None:
+        document = {**gate_result.error_document(None, "fixture failed"), "scope": "unknown"}
+        with self.assertRaisesRegex(ValueError, "invalid or missing scope"):
+            gate_result.repository_map(document)
+
+
 class NotMeasuredTests(unittest.TestCase):
     def test_not_measured_is_unsatisfied_even_for_an_advisory_check(self) -> None:
         check = policy.CheckDef(
@@ -59,6 +79,28 @@ class NotMeasuredTests(unittest.TestCase):
         self.assertEqual(result.reason, reason)
         self.assertIsNone(result.measurement)
         self.assertEqual(stderr.getvalue(), f"check: shape: not measured ({reason})\n")
+
+
+class CrapMeasurementTests(unittest.TestCase):
+    def test_function_report_keeps_passing_and_failing_scores_for_both_languages(self) -> None:
+        rows = []
+        for path, points, hits in (
+            ("pkg/a.py", "statements", "executed"),
+            ("lib/b.el", "points", "hits"),
+        ):
+            rows.append(crap.Measurement(f"{path}:passes", path, 1, 3, 2, 2, 2,
+                                         crap.Reporting(points, hits, "no coverage")))
+            rows.append(crap.Measurement(f"{path}:fails", path, 4, 6, 3, 2, 0,
+                                         crap.Reporting(points, hits, "no coverage")))
+        report = crap.report(crap.score(rows).findings)
+        self.assertEqual(report["functions"], 4)
+        by_subject = {row["subject"]: row for row in report["function_measurements"]}
+        self.assertEqual(by_subject["pkg/a.py:passes"]["measurement"],
+                         {"cc": 2, "statements": 2, "executed": 2, "coverage": 1})
+        self.assertEqual(by_subject["lib/b.el:fails"], {
+            "subject": "lib/b.el:fails", "path": "lib/b.el", "start_line": 4, "end_line": 6, "value": 12,
+            "measurement": {"cc": 3, "points": 2, "hits": 0, "coverage": 0},
+        })
 
 
 class LayerDebtTests(unittest.TestCase):

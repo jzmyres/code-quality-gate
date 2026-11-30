@@ -21,7 +21,8 @@ from .files import (
     resolve_repo,
     resolve_scope,
 )
-from .gate_result import error_document
+from .gate_result import ERROR, REJECTED, error_document, repository_map
+from .json_input import load_json
 from .policy import CheckDef, Config, GateError, UsageError
 from .tools import (
     _default_lock_path,
@@ -196,6 +197,9 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="write one JSON debt document to stdout",
     )
+    mapping = commands.add_parser("map", help="project a saved check result into a repository map")
+    mapping.add_argument("result", metavar="RESULT.json")
+    mapping.add_argument("--output", metavar="PATH", help="write the snapshot to PATH instead of stdout")
     return parser
 
 
@@ -211,14 +215,15 @@ def _repo_hint(raw: list[str]) -> Path | None:
 def _print_error_document(
     root: Path | None,
     message: str,
-    *,
     raw: list[str],
-    scope: CheckScope | None = None,
-    loaded_digest: str | None = None,
+    options: dict[str, Any],
 ) -> None:
+    if options.get("command") == "map":
+        return
     root = root if root is not None else _repo_hint(raw)
     policy = root / "quality-gate.toml" if root is not None else None
-    document = error_document(policy, message, loaded_digest=loaded_digest)
+    document = error_document(policy, message, loaded_digest=options.get("loaded_digest"))
+    scope = _error_check_scope(options)
     if scope is not None:
         document.update(scope.report())
     print(
@@ -272,6 +277,26 @@ def _run_tools(args: Any) -> int:
     if args.tools_command == "fetch":
         return command_tools_fetch(lock, check=args.check)
     return command_tools_path(lock, args.name)
+
+
+def _run_map(args: argparse.Namespace) -> int:
+    source = Path(args.result)
+    try:
+        document = load_json(source.read_text(encoding="utf-8"))
+        decision = document["decision"]
+        if decision not in checks.DECISION_MESSAGES and decision not in ("blocked", ERROR, REJECTED):
+            raise ValueError("invalid decision")
+        snapshot = json.dumps(repository_map(document), indent=2, allow_nan=False) + "\n"
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError) as error:
+        raise UsageError(f"map: invalid check result {args.result}: {error}") from error
+    if args.output is None:
+        print(snapshot, end="")
+    else:
+        try:
+            Path(args.output).write_text(snapshot, encoding="utf-8")
+        except OSError as error:
+            raise UsageError(f"map: cannot write {args.output}: {error}") from error
+    return 0
 
 
 def _run_trusted_check(root: Path, args: Any) -> int:
@@ -378,10 +403,7 @@ def _report_cli_error(
     if not isinstance(error, UsageError) and options.get("command") != "check":
         raise error
     if "--json" in raw:
-        _print_error_document(
-            root, str(error), raw=raw, scope=_error_check_scope(options),
-            loaded_digest=options.get("loaded_digest"),
-        )
+        _print_error_document(root, str(error), raw, options)
     print(error, *getattr(error, "__notes__", ()), sep="\n", file=sys.stderr)
     return error.exit_code
 
@@ -394,6 +416,8 @@ def _main(raw: list[str]) -> int:
         build_parser().parse_args(raw, namespace=args)
         if args.command == "tools":
             return _run_tools(args)
+        if args.command == "map":
+            return _run_map(args)
         _requested_check_scope(args)
         root = resolve_repo(args.repo)
         if args.command == "check":

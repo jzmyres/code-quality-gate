@@ -67,6 +67,26 @@ class Scores:
     failures: list[str]
 
 
+def report(findings: list[Finding]) -> dict[str, Any]:
+    return {"functions": len(findings), "function_measurements": [_function_row(item) for item in findings]}
+
+
+def partial_report(findings: list[Finding]) -> dict[str, Any] | None:
+    return report(findings) if findings else None
+
+
+def _function_row(finding: Finding) -> dict[str, Any]:
+    assert finding.locations is not None and finding.measurement is not None
+    counts = finding.measurement
+    hits, points = (counts["executed"], counts["statements"]) if "executed" in counts else (
+        counts["hits"], counts["points"]
+    )
+    return {
+        "subject": finding.subject, "value": finding.value, **finding.locations[0].to_json(),
+        "measurement": {**counts, "coverage": hits / points},
+    }
+
+
 def _location(record: Measurement) -> str:
     start = f"{record.path}:{record.start_line}"
     return start if record.reporting.line_only else f"{start}-{record.end_line}"
