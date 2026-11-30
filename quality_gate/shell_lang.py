@@ -2,13 +2,14 @@
 from __future__ import annotations
 
 import re
+import shutil
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
 from typing import Any
 
-from . import comments, swallowed_errors
+from . import comments, compat_shims, swallowed_errors
 from .comments import Finding, _allowed
 from .module_graph import Edge, GraphSource, _measured_path, _unresolved
 
@@ -571,3 +572,106 @@ def measure_swallowed_errors(
     context: comments.CommentSource, files: list[str],
 ) -> tuple[list[swallowed_errors.Finding], list[comments.ReadError]]:
     return comments.read_files(context.root, files, partial(_read_swallowed, context))
+
+
+_BASH_BUILTINS = frozenset("""
+    . : [ alias bg bind break builtin caller cd command compgen complete compopt
+    continue declare dirs disown echo enable eval exec exit export false fc fg
+    getopts hash help history jobs kill let local logout mapfile popd printf pushd
+    pwd read readarray readonly return set shift shopt source test times trap true
+    type typeset ulimit umask unalias unset wait
+""".split())
+
+
+def _simple_shell_command(statement: dict, fields: _ShellFields) -> dict | None:
+    if fields.read(statement, "Redirs", list, "Stmt") or any(
+        statement.get(flag) for flag in ("Negated", "Background", "Coprocess")
+    ):
+        return None
+    return fields.read(statement, "Cmd", dict, "Stmt")
+
+
+def _shell_forward_call(body: dict, fields: _ShellFields) -> dict | None:
+    group = _simple_shell_command(body, fields)
+    if group is None:
+        return None
+    kind = fields.read(group, "Type", str)
+    if "Stmts" not in _SHELL_SCHEMA[kind]:
+        return None
+    statements = fields.read(group, "Stmts", list, kind)
+    if len(statements) == 1:
+        return _simple_shell_command(statements[0], fields)
+    return None
+
+
+def _shell_call_args(call: dict | None, fields: _ShellFields) -> list[dict]:
+    if call is None or call.get("Type") != "CallExpr" or fields.read(call, "Assigns", list, "CallExpr"):
+        return []
+    return fields.read(call, "Args", list, "CallExpr")
+
+
+def _shell_forward_target(body: dict, fields: _ShellFields) -> tuple[str, bool] | None:
+    args = _shell_call_args(_shell_forward_call(body, fields), fields)
+    if len(args) != 2 or _shell_word(args[1], fields)[1] != b'"$@"':
+        return None
+    word = _shell_word(args[0], fields)
+    target = _source_word(word, fields, head=True)
+    return (target or word[1]).decode(errors="replace"), bool(target)
+
+
+def _shell_shim_rows(
+    context: compat_shims.Source, source: Path, path: str,
+) -> list[tuple[str, compat_shims.Finding | None, bool]]:
+    content = source.read_bytes()
+    tree = context.parse_shell(content, path, lambda _node: {})
+    fields = _ShellFields(path, content)
+    rows = []
+    for node, kind in _shell_nodes(tree, fields):
+        if kind == "FuncDecl":
+            alias = fields.read(node, "Name.Value", str)
+            forward = _shell_forward_target(fields.read(node, "Body", dict), fields)
+            if forward is None:
+                rows.append((alias, None, False))
+                continue
+            target, literal = forward
+            line = fields.read(node, "Pos.Line", int)
+            rows.append((alias, compat_shims.Finding(path, line, alias, target), literal))
+    if context.remaining_budget(float("inf")) <= 0:
+        raise ValueError("shfmt deadline exceeded")
+    return rows
+
+
+def measure_compat_shims(
+    context: compat_shims.Source, files: list[str],
+) -> tuple[list[compat_shims.Finding], list[comments.ReadError]]:
+    rows, errors = comments.read_files(context.root, files, partial(_shell_shim_rows, context))
+    names = {name for name, _, _ in rows}
+    findings = []
+    for _, row, literal in rows:
+        if row is None:
+            continue
+        match _shell_target_status(context.root, row, names, literal):
+            case True:
+                findings.append(row)
+            case None:
+                errors.append(row.unmeasured())
+    return findings, errors
+
+
+def _shell_target_status(
+    root: Path, row: compat_shims.Finding, names: set[str], literal: bool,
+) -> bool | None:
+    if not literal:
+        return None
+    if row.target == row.alias:
+        return False
+    if row.target in names:
+        return True
+    return False if _external_shell_target(root, row.target) else None
+
+
+def _external_shell_target(root: Path, name: str) -> bool:
+    if name in _BASH_BUILTINS:
+        return True
+    command = shutil.which(str(root / name) if "/" in name else name)
+    return command is not None and not Path(command).resolve().is_relative_to(root)

@@ -453,8 +453,8 @@ allowed dependency on it in the gate's module map. The adapter passes the regist
 functions to the existing checks. Direct imports from checks into the driver
 modules fail the gate's module dependency rules.
 
-The comments, swallowed errors, module graph, and clone adapters use the language recorded by
-inventory. For regular files, inventory takes the first-line shebang interpreter
+The comments, swallowed errors, compatibility shims, module graph, and clone
+adapters use the language recorded by inventory. For regular files, inventory takes the first-line shebang interpreter
 after any `env` launcher and options, uses its basename, and strips trailing
 version digits, including dotted versions. If that name matches a configured
 `[code].shebangs` pattern, inventory uses its interpreter family when the
@@ -505,6 +505,33 @@ fail and name the path. For a whole-file exception, use a reasoned rule
 whose pattern is the exact path, and assign it to a class that omits this
 check. The adapter has no inline suppression syntax.
 
+### Compatibility shims policy
+
+The `compat_shims` adapter belongs to the `interface` layer and measures files
+in the classes that list the check. It accepts the common check keys and an
+optional `baseline`. Its metric version is `compat-shims/1` and its fixed
+maximum threshold is zero.
+
+```toml
+[checks.compat_shims]
+adapter = "compat_shims"
+tier = 1
+enforcement = "enforced"
+```
+
+The [source guide](../README.md#compatibility-shims) lists the constructs.
+Python reads module-body bindings and static `__all__` entries, resolving
+imports using [Python import roots](#python-import-roots). Emacs Lisp matches
+function and variable names in their respective namespaces and recognizes
+external bindings visible in clean batch Emacs. The shell driver uses the
+shared shfmt parser and recognizes external Bash builtins and executables.
+An unresolved target yields a `not measured` diagnostic with its path, line,
+alias and target. Reader errors and missing language drivers also fail.
+
+For an intentional public name, use a reasoned rule with an exact
+repository-relative path and a class that omits the check. The adapter has
+no inline suppression syntax.
+
 ### Evidence and obligations
 
 Each adapter's parser declares the evidence for the configured check.
@@ -527,6 +554,7 @@ The same `tests` evidence identifies producers for verification and its
 | `env_surface` | `static` |
 | `comments` | `static` |
 | `swallowed_errors` | `static` |
+| `compat_shims` | `static` |
 | `python_mutation` | `static` |
 | `elisp_crap` | `crap` |
 | `verification` | none |
@@ -865,7 +893,8 @@ and layer, and lists the earlier layer's checks and their debt counts. A bound c
 in the active layer, and a bound increase is refused, including when a protected
 baseline replacement has been authorized. Prune applies only to the active layer and reports any eligible improvements in later layers that must wait.
 
-For `comments`, `swallowed_errors`, `env_surface` and tree-scoped `variant_dispatch`, an optional baseline
+For `comments`, `swallowed_errors`, `compat_shims`, `env_surface` and tree-scoped
+`variant_dispatch`, an optional baseline
 uses the ordinary reasoned format with a fixed threshold of zero. Subjects bind a path
 and a fingerprint of stable finding data. The bound is the count of matching occurrences.
 Moving an occurrence within its file leaves its identity intact.
@@ -1340,6 +1369,13 @@ inventory `language`, and `construct`. Baseline subjects include the path and
 a fingerprint of the language, construct, and measured code. A bound covers
 the number of matching occurrences, so additional occurrences can fail the
 check even when their subject is already present in the baseline.
+
+A `compat_shims` check reports `measurement.findings` in path and line
+order. Each entry has a repository-relative `path`, one-based `line`,
+`alias`, and `target`. Baseline subjects bind the path and a fingerprint of
+the two names. A bound covers the count of matching pairs. Moving an alias
+within its file preserves its identity. An unresolved target fails even when
+the file has a baseline entry.
 
 Both CRAP adapters supply measurements to `quality_gate/crap.py`, which defines the score and
 builds findings from the subject identity, source span, cyclomatic complexity and coverage counts.

@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import ast
+import builtins
 import io
 import os.path
+import sys
 import symtable
 import tokenize
 from collections import Counter
@@ -12,13 +14,15 @@ from dataclasses import dataclass
 from functools import cache, partial
 from importlib import import_module
 from importlib._bootstrap_external import _get_supported_file_loaders
-from importlib.machinery import FileFinder, ModuleSpec, PathFinder, all_suffixes
+from importlib.machinery import (
+    BuiltinImporter, FileFinder, FrozenImporter, ModuleSpec, PathFinder, all_suffixes,
+)
 from importlib.util import resolve_name, spec_from_file_location
 from inspect import Signature, signature
 from pathlib import Path
 from runpy import run_path
 
-from . import comments, module_graph, swallowed_errors
+from . import comments, compat_shims, module_graph, swallowed_errors
 from .comments import Finding, _allowed
 from .module_graph import (
     Edge, GraphSource, PythonImports, _callee_parts, _measured_path, _unresolved,
@@ -489,3 +493,241 @@ def measure_edges(graph: GraphSource, sources: list[str], _prepared: dict | None
     imports = PythonImports.from_repository(graph.root, graph.evidence.python_import_roots)
     return _python_edges(imports, sources, graph.paths, _measured_loader_shadows(graph.modules),
                          graph.evidence.unresolved, graph.evidence.reader_refusals)
+
+
+@dataclass(frozen=True)
+class _ImportedSymbol:
+    source: str
+    statement: ast.ImportFrom
+    name: str
+
+
+_ShimBinding = bool | _ImportedSymbol | None
+_PYTHON_BUILTINS = dict.fromkeys(vars(builtins), False)
+
+
+def _shim_python_tree(source: Path, path: str) -> list[tuple[str, ast.Module]]:
+    with tokenize.open(source) as stream:
+        return [(path, ast.parse(stream.read(), filename=path))]
+
+
+def _exported_shim_names(tree: ast.Module) -> set[str]:
+    names: set[str] = set()
+    for statement in tree.body:
+        match statement:
+            case (
+                ast.Assign(targets=[ast.Name(id="__all__")], value=value)
+                | ast.AnnAssign(target=ast.Name(id="__all__"), value=value)
+            ):
+                names = _shim_string_items(value)
+            case (
+                ast.AugAssign(target=ast.Name(id="__all__"), op=ast.Add(), value=value)
+                | ast.Expr(value=ast.Call(
+                    func=ast.Attribute(value=ast.Name(id="__all__"), attr="extend"),
+                    args=[value], keywords=[],
+                ))
+            ):
+                names.update(_shim_string_items(value))
+            case ast.Expr(value=ast.Call(
+                func=ast.Attribute(value=ast.Name(id="__all__"), attr="append"),
+                args=[ast.Constant(value=str() as name)], keywords=[],
+            )):
+                names.add(name)
+    return names
+
+
+def _shim_string_items(value: ast.expr | None) -> set[str]:
+    match value:
+        case ast.List(elts=items) | ast.Tuple(elts=items):
+            return {name for item in items if (name := _string_literal(item)) is not None}
+        case ast.BinOp(left=left, op=ast.Add(), right=right):
+            return _shim_string_items(left) | _shim_string_items(right)
+    return set()
+
+
+def _shim_name_targets(target: ast.expr) -> Iterator[str]:
+    match target:
+        case ast.Name(id=name):
+            yield name
+        case ast.Tuple(elts=items) | ast.List(elts=items):
+            for item in items:
+                yield from _shim_name_targets(item)
+        case ast.Starred(value=value):
+            yield from _shim_name_targets(value)
+
+
+def _shim_assignment(
+    statement: ast.stmt,
+) -> tuple[list[ast.expr], ast.expr | None]:
+    match statement:
+        case ast.Assign(targets=targets, value=value):
+            return targets, value
+        case ast.AnnAssign(target=target, value=ast.expr() as value):
+            return [target], value
+        case ast.AugAssign(target=target):
+            return [target], None
+    return [], None
+
+
+def _shim_assigned_value(value: ast.expr | None) -> bool | str | None:
+    match value:
+        case ast.Name(id=name):
+            return name
+        case ast.Lambda():
+            return True
+        case ast.Constant() | ast.Tuple() | ast.List() | ast.Dict() | ast.Set():
+            return False
+    return None
+
+
+def _shim_assignments(statement: ast.stmt) -> Iterator[tuple[str, bool | str | None]]:
+    targets, value = _shim_assignment(statement)
+    binding = _shim_assigned_value(value)
+    for target in targets:
+        for name in _shim_name_targets(target):
+            yield name, binding if isinstance(target, ast.Name) or binding is False else None
+
+
+def _shim_ordinary_bindings(statement: ast.stmt) -> Iterator[tuple[str, bool | str | None]]:
+    match statement:
+        case ast.FunctionDef(name=name) | ast.AsyncFunctionDef(name=name) | ast.ClassDef(name=name):
+            yield name, True
+        case ast.Import(names=imports):
+            for item in imports:
+                yield item.asname or item.name.split(".")[0], False
+        case _:
+            yield from _shim_assignments(statement)
+
+
+def _shim_import_bindings(
+    path: str, statement: ast.ImportFrom, exported: set[str], names: dict[str, _ShimBinding],
+) -> Iterator[tuple[compat_shims.Finding, _ShimBinding]]:
+    for item in statement.names:
+        name = item.asname or item.name
+        binding = _ImportedSymbol(path, statement, item.name)
+        names[name] = binding
+        if name != item.name and name in exported:
+            yield compat_shims.Finding(path, statement.lineno, name, item.name), binding
+
+
+def _shim_deleted_names(statement: ast.Delete) -> Iterator[str]:
+    for target in statement.targets:
+        yield from _shim_name_targets(target)
+
+
+def _shim_python_bindings(
+    path: str, tree: ast.Module,
+) -> tuple[dict[str, _ShimBinding], list[tuple[compat_shims.Finding, _ShimBinding]]]:
+    names: dict[str, _ShimBinding] = {}
+    candidates = []
+    exported = _exported_shim_names(tree)
+    for statement in tree.body:
+        if isinstance(statement, ast.ImportFrom):
+            candidates.extend(_shim_import_bindings(path, statement, exported, names))
+        elif isinstance(statement, ast.Delete):
+            for name in _shim_deleted_names(statement):
+                names.pop(name, None)
+        else:
+            candidates.extend(_record_shim_bindings(path, statement, names))
+    return names, candidates
+
+
+def _record_shim_bindings(
+    path: str, statement: ast.stmt, names: dict[str, _ShimBinding],
+) -> Iterator[tuple[compat_shims.Finding, _ShimBinding]]:
+    for name, original in _shim_ordinary_bindings(statement):
+        if isinstance(original, str):
+            binding = names.get(original, _PYTHON_BUILTINS.get(original))
+            if name != original:
+                yield compat_shims.Finding(path, statement.lineno, name, original), binding
+        else:
+            binding = original
+        names[name] = binding
+
+
+def _shim_import_search(discovery: _PythonDiscovery, name: str, directories: list[str]) -> ModuleSpec | None:
+    spec = BuiltinImporter.find_spec(name) or FrozenImporter.find_spec(name)
+    external = [directory for directory in sys.path if Path(directory).is_absolute()]
+    return spec or discovery.spec(name, [*directories, *external])
+
+
+def _shim_module_spec(
+    discovery: _PythonDiscovery, reference: _ImportedSymbol,
+) -> tuple[str, ModuleSpec | None]:
+    base = _from_base(discovery.imports, Path(reference.source), reference.statement)
+    if base is None:
+        return "", None
+    name, directories = base
+    if reference.statement.level:
+        return name, discovery.spec(name, directories)
+    return name, _shim_import_search(discovery, name, directories)
+
+
+def _external_shim_binding(spec: ModuleSpec, target: str) -> bool | None:
+    if spec.origin is None or not spec.origin.endswith(".py"):
+        return None
+    try:
+        (_, tree), = _shim_python_tree(Path(spec.origin), spec.origin)
+    except (OSError, SyntaxError, ValueError, RecursionError):
+        return None
+    bindings, _ = _shim_python_bindings(spec.origin, tree)
+    return False if isinstance(bindings.get(target), bool) else None
+
+
+def _repository_shim_module(spec: ModuleSpec, root: Path) -> bool:
+    locations = spec.submodule_search_locations or ()
+    return any(Path(directory).is_relative_to(root) for directory in locations) or bool(
+        spec.origin and Path(spec.origin).resolve().is_relative_to(root)
+    )
+
+
+def _unmeasured_shim_import(
+    module: str, spec: ModuleSpec, target: str, root: Path,
+) -> bool | None:
+    if _repository_shim_module(spec, root):
+        return None
+    loaded = sys.modules.get(module)
+    if loaded is not None and target in vars(loaded):
+        return False
+    return _external_shim_binding(spec, target)
+
+
+def _shim_python_target(
+    binding: _ShimBinding, discovery: _PythonDiscovery, modules: dict[str, dict[str, _ShimBinding]],
+) -> bool | None:
+    seen = set()
+    while isinstance(binding, _ImportedSymbol):
+        module, spec = _shim_module_spec(discovery, binding)
+        if spec is None:
+            return None
+        if spec.origin not in modules:
+            return _unmeasured_shim_import(module, spec, binding.name, discovery.imports.root)
+        key = (spec.origin, binding.name)
+        if key in seen:
+            return None
+        seen.add(key)
+        binding = modules[spec.origin].get(binding.name)
+    return binding
+
+
+def measure_compat_shims(
+    context: compat_shims.Source, files: list[str],
+) -> tuple[list[compat_shims.Finding], list[comments.ReadError]]:
+    imports = PythonImports(context.root, context.python_import_roots)
+    discovery = _PythonDiscovery(imports, _repository_finder())
+    trees, errors = comments.read_files(
+        context.root, files, _shim_python_tree, (OSError, SyntaxError, ValueError, RecursionError),
+    )
+    modules, candidates = {}, []
+    for path, tree in trees:
+        bindings, rows = _shim_python_bindings(path, tree)
+        modules[str(context.root / path)] = bindings
+        candidates.extend(rows)
+    findings = []
+    for row, binding in candidates:
+        match _shim_python_target(binding, discovery, modules):
+            case True:
+                findings.append(row)
+            case None:
+                errors.append(row.unmeasured())
+    return findings, errors

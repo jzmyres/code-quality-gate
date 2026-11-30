@@ -716,16 +716,28 @@ requires = "python-suite"
 
 
 class AdapterRegistrationTests(unittest.TestCase):
-    def test_swallowed_errors_registration(self) -> None:
-        descriptor = adapters.ADAPTERS["swallowed_errors"]
-        self.assertIs(descriptor.parse, adapters._swallowed_errors_spec)
-        parsed = adapters._swallowed_errors_spec(
-            {}, GATE, GATE / "quality-gate.toml", "checks.swallowed_errors",
-        )
-        self.assertEqual(descriptor.layer, "detail")
-        self.assertEqual((parsed.threshold, parsed.evidence), (0, ("static",)))
-        self.assertIn("baseline", descriptor.allowed_keys())
-        self.assertEqual(descriptor.direction_for_subject("sample.py", "min"), "max")
+    def test_source_finding_registration(self) -> None:
+        for name, parser, layer in (
+            ("compat_shims", adapters._compat_shims_spec, "interface"),
+            ("swallowed_errors", adapters._swallowed_errors_spec, "detail"),
+        ):
+            with self.subTest(adapter=name):
+                descriptor = adapters.ADAPTERS[name]
+                self.assertIs(descriptor.parse, parser)
+                parsed = parser({}, GATE, GATE / "quality-gate.toml", f"checks.{name}")
+                self.assertEqual(descriptor.layer, layer)
+                self.assertEqual((parsed.threshold, parsed.evidence), (0, ("static",)))
+                self.assertIn("baseline", descriptor.allowed_keys())
+                self.assertEqual(descriptor.direction_for_subject("sample.py", "min"), "max")
+
+    def test_shim_occurrence_uses_names_and_preserves_location(self) -> None:
+        row = adapters.compat_shims.Finding("source.py", 3, "new", "old")
+        occurrence = adapters._shim_occurrence(row)
+        moved = adapters._shim_occurrence(dataclasses.replace(row, line=8))
+        self.assertEqual(occurrence.identity, ("new", "old"))
+        self.assertEqual(occurrence.identity, moved.identity)
+        self.assertEqual(occurrence.locations, (ratchet.Location("source.py", 3, 3),))
+        self.assertEqual(row.diagnostic(), "source.py:3: new aliases old")
 
     def test_swallowed_occurrence_carries_location_and_stable_identity(self) -> None:
         row = adapters.swallowed_errors.Finding("a.py", 3, "python", "bare except: pass", "handler")

@@ -10,7 +10,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
 
-from . import elisp_batch, swallowed_errors
+from . import compat_shims, elisp_batch, swallowed_errors
 from .comments import CommentSource, Finding, ReadError, _allowed, _shebang_words, read_files
 from .json_input import load_json
 from .module_graph import Edge, GraphSource, _unresolved
@@ -185,18 +185,22 @@ def measure_comments(context: CommentSource, files: list[str]) -> tuple[list[Fin
     return _elisp_findings(context.root, files, context.emacs, context.budget)
 
 
-def _swallowed_batch(context: CommentSource, files: list[str]) -> bytes:
-    with TemporaryDirectory(prefix="qg-swallowed-") as directory:
+def _form_batch(context: CommentSource, files: list[str], helper_name: str, form: str) -> bytes:
+    with TemporaryDirectory(prefix="qg-elisp-reader-") as directory:
         manifest = Path(directory) / "files.json"
         manifest.write_text(json.dumps(files, ensure_ascii=False), encoding="utf-8")
-        helper = Path(__file__).with_name("elisp") / "qg-elisp-swallowed.el"
-        command = elisp_batch.batch_command(context.emacs, helper, "(qg-swallowed-main)")
+        helper = Path(__file__).with_name("elisp") / helper_name
+        command = elisp_batch.batch_command(context.emacs, helper, form, (str(helper.parent),))
         result = run([*command, str(manifest)], cwd=context.root,
                      budget_seconds=context.budget, capture_limit=None)
     if not execution_outcome(result.execution).completed or result.returncode != 0:
         status = f"Emacs execution {result.execution}, exit code {result.returncode}"
         raise ValueError(result.error or result.stderr_text.strip() or status)
     return result.stdout
+
+
+def _swallowed_batch(context: CommentSource, files: list[str]) -> bytes:
+    return _form_batch(context, files, "qg-elisp-swallowed.el", "(qg-swallowed-main)")
 
 
 def _swallowed_reports(data: bytes, files: list[str]) -> dict[str, tuple]:
@@ -224,6 +228,37 @@ def measure_swallowed_errors(
     except (OSError, ValueError, TypeError) as error:
         return [], [ReadError(path, f"cannot read {path}: {error}") for path in files]
     return read_files(context.root, files, partial(_swallowed_file, reports))
+
+
+def _elisp_shim_file(
+    reports: dict[str, tuple], _source: Path, path: str,
+) -> list[tuple[compat_shims.Finding, str]]:
+    rows, error = reports[path]
+    if error is not None:
+        raise ValueError(error)
+    return [(compat_shims.Finding(path, line, alias, target), status)
+            for line, alias, target, status in rows]
+
+
+def measure_compat_shims(
+    context: compat_shims.Source, files: list[str],
+) -> tuple[list[compat_shims.Finding], list[ReadError]]:
+    try:
+        data = _form_batch(context, files, "qg-elisp-shims.el", "(qg-shim-main)")
+        reports = _swallowed_reports(data, files)
+    except (OSError, ValueError, TypeError) as error:
+        return [], [ReadError(path, f"cannot read {path}: {error}") for path in files]
+    rows, errors = read_files(context.root, files, partial(_elisp_shim_file, reports))
+    findings = []
+    for row, status in rows:
+        match status:
+            case "internal":
+                findings.append(row)
+            case "external":
+                continue
+            case _:
+                errors.append(row.unmeasured())
+    return findings, errors
 
 
 def _elisp_feature_key(record: dict) -> bool:

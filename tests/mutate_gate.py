@@ -75,6 +75,22 @@ DECISIONS = (
         "A shell fallback swallows an error through the OR operator.",
     ),
     Decision(
+        "compat_python_reexport",
+        "quality_gate/python_lang.py",
+        "_shim_import_bindings",
+        "comparison",
+        "name in exported",
+        "A renamed import counts when its new name is re-exported.",
+    ),
+    Decision(
+        "compat_shell_forward_arity",
+        "quality_gate/shell_lang.py",
+        "_shell_forward_target",
+        "comparison",
+        "len(args) != 2",
+        "A shell shim calls its target with exactly one forwarding argument.",
+    ),
+    Decision(
         "crap_unmeasured",
         "quality_gate/crap.py",
         "score",

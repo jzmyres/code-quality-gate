@@ -1,0 +1,236 @@
+"""Exercise compatibility-shim findings through the gate command."""
+
+import ast
+import unittest
+from unittest import mock
+
+from support import BASE_CONFIG, FixtureCase, baseline_text, output
+
+from quality_gate import adapters, elisp_lang, python_lang, shell_lang
+
+CHECK = "compat_shims"
+CONFIG = BASE_CONFIG.replace('checks = ["smoke"]', f'checks = ["{CHECK}"]').replace(
+    'pattern = "*.py"', 'pattern = "[as]*"',
+) + f"""
+[checks.{CHECK}]
+adapter = "{CHECK}"
+tier = 1
+enforcement = "enforced"
+"""
+
+
+class CompatShimsTests(FixtureCase):
+    def setUp(self):
+        super().setUp()
+        self.write_config(CONFIG)
+
+    def check_shims(self, code):
+        self.git("add", "-A")
+        result, report = self.run_json("--only", CHECK, env=self.default_tool_env())
+        self.assertEqual(result.returncode, code, output(result))
+        return self.check_by_id(report, CHECK)
+
+    def assert_shim(self, path, line, alias, target):
+        check = self.check_shims(1)
+        self.assertEqual(check["outcome"], "fail")
+        self.assertEqual(check["measurement"]["findings"], [
+            {"path": path, "line": line, "alias": alias, "target": target},
+        ])
+        for item in (f"{path}:{line}", alias, target):
+            self.assertIn(item, check["reason"])
+
+    def test_python_function_assignment(self):
+        self.add_file("sample.py", "def old(): pass\nnew = old\n")
+        self.assert_shim("sample.py", 2, "new", "old")
+
+    def test_python_class_assignment(self):
+        self.add_file("sample.py", "class Old: pass\nNew: type = Old\n")
+        self.assert_shim("sample.py", 2, "New", "Old")
+
+    def test_python_import_reexport(self):
+        self.add_file("sample_target.py", "class Old: pass\n")
+        self.add_file("sample.py", 'from sample_target import Old as New\n__all__ = ["New"]\n')
+        self.assert_shim("sample.py", 1, "New", "Old")
+
+    def test_python_imported_assignment(self):
+        self.add_file("sample_target.py", "def old(): pass\n")
+        self.add_file("sample.py", "from sample_target import old\nnew = old\n")
+        self.assert_shim("sample.py", 2, "new", "old")
+
+    def test_elisp_aliases(self):
+        constructs = {
+            "defalias": "defun", "defvaralias": "defvar",
+            "define-obsolete-function-alias": "defun", "define-obsolete-variable-alias": "defvar",
+            "make-obsolete": "defun", "make-obsolete-variable": "defvar",
+        }
+        self.add_file("sample-target.el", "(defun qg-fn () nil)\n(defvar qg-var nil)\n")
+        for construct, definition in constructs.items():
+            target = "qg-fn" if definition == "defun" else "qg-var"
+            suffix = "" if construct in {"defalias", "defvaralias"} else ' "1.0"'
+            with self.subTest(construct=construct):
+                self.add_file("sample.el", f"\n({construct} 'qg-new '{target}{suffix})\n")
+                self.assert_shim("sample.el", 2, "qg-new", target)
+
+    def test_shell_forwarding_function(self):
+        self.add_file("sample-target.sh", "old() { :; }\n")
+        self.add_file("sample.sh", 'new() { old "$@"; }\n')
+        self.assert_shim("sample.sh", 1, "new", "old")
+
+    def test_external_symbols_pass(self):
+        self.add_file("sample.py", 'from pathlib import Path as New\n'
+                      'from pyclbr import Class as Other\n__all__ = ["New", "Other"]\nother = len\n')
+        self.add_file("sample.el", "(defalias 'qg-new #'message)\n(defvaralias 'qg-dir 'default-directory)")
+        self.add_file("sample.sh", 'new() { printf "$@"; }\n')
+        self.assertEqual(self.check_shims(0)["measurement"]["findings"], [])
+
+    def test_unresolvable_targets_fail(self):
+        fixtures = {
+            "sample.py": "new = qg_missing\n",
+            "sample.el": "(defalias 'qg-new 'qg-missing)\n",
+            "sample.sh": 'new() { qg_missing "$@"; }\n',
+        }
+        for path, source in fixtures.items():
+            self.add_file(path, source)
+        reason = self.check_shims(1)["reason"]
+        for path in fixtures:
+            self.assertRegex(reason, rf"{path}:1: .*not measured")
+
+    def test_missing_external_symbol_and_computed_targets_fail(self):
+        self.add_file("sample.py", 'from pathlib import qg_missing as new\n__all__ = ["new"]\n'
+                      'dynamic = generated()\nother = dynamic\n'
+                      'from math import qg_missing as new_math\n__all__.append("new_math")\n')
+        self.add_file("sample.el", "(defalias 'qg-new (choose-target))\n")
+        self.add_file("sample.sh", 'new() { "$target" "$@"; }\n')
+        check = self.check_shims(1)
+        self.assertFalse(check["satisfied"])
+        for path in ("sample.py", "sample.el", "sample.sh"):
+            self.assertRegex(check["reason"], rf"{path}:1: .*not measured")
+        self.assertIn("sample.py:4: other aliases dynamic: target not measured", check["reason"])
+        self.assertIn("sample.py:5: new_math aliases qg_missing: target not measured", check["reason"])
+
+    def test_relative_import_uses_configured_import_root(self):
+        config = CONFIG.replace("schema = 2", 'schema = 2\npython_import_roots = ["sample_src"]')
+        self.write_config(config)
+        self.add_file("sample_src/pkg/__init__.py", "from .definition import Old as New\n"
+                      '__all__ = ["New"]\n')
+        self.add_file("sample_src/pkg/definition.py", "class Old: pass\n")
+        self.assert_shim("sample_src/pkg/__init__.py", 1, "New", "Old")
+
+    def test_read_errors_and_missing_drivers_fail(self):
+        for path, source in (("sample.py", "def incomplete("), ("sample.el", "(incomplete"),
+                             ("sample.sh", "incomplete() {"), ("sample.js", "let a = 1;")):
+            self.add_file(path, source)
+        reason = self.check_shims(1)["reason"]
+        for path in ("sample.py", "sample.el", "sample.sh"):
+            self.assertIn(f"cannot read {path}", reason)
+        self.assertIn("sample.js: javascript: compatibility shims not measured", reason)
+
+    def test_near_misses_pass(self):
+        self.add_file("sample_target.py", "def old(): pass\n")
+        self.add_file("sample.py", "from sample_target import old as helper\nnumber = 1\ncopy = number\n"
+                      "def local():\n    new = helper\n    return new\n")
+        self.add_file("sample.el", "'(defalias 'qg-new 'qg-missing)\n"
+                      "(defalias 'qg-new (lambda () nil))\n"
+                      '(make-obsolete \'qg-old "Use something else" "1.0")\n')
+        self.add_file("sample.sh", 'new() { old "$@" >out; }\nsecond() { old "$@" extra; }\n'
+                      'third() { old "$@"; :; }\nfourth() { old $@; }\n'
+                      'fifth() { VALUE=1 old "$@"; }\nsixth() { ! old "$@"; }\n'
+                      'seventh() { old "$@" & }\n')
+        self.assertEqual(self.check_shims(0)["measurement"]["findings"], [])
+
+    def test_adapter_runner_measures_selected_files(self):
+        path = "sample.py"
+        self.add_file(path, "def old(): pass\nnew = old\n")
+        config = adapters.load_config(self.repo)
+        context = adapters.AdapterContext(
+            self.repo, config, config.checks[CHECK], [path], {path: "python"}, CHECK,
+            {}, self.repo, inventory_files=[path],
+        )
+        result = adapters._run_compat_shims(context)
+        self.assertEqual(result.outcome, "fail")
+        self.assertEqual(result.reason, "sample.py:2: new aliases old")
+
+    def test_policy_exception_and_baseline(self):
+        self.write_config(CONFIG + '''baseline = "gate-baseline.toml"
+
+[classes.public]
+code = true
+description = "Public entry point"
+checks = ["smoke"]
+
+[[rule]]
+pattern = "public.py"
+class = "public"
+reason = "A supported public name"
+''')
+        source = "def old(): pass\nnew = old  # compat_shims: ignore\n"
+        self.add_file("public.py", source)
+        self.add_file("sample.py", source)
+        options = {"check": CHECK, "metric_version": "compat-shims/1"}
+        self.add_file("gate-baseline.toml", baseline_text([], **options))
+        finding, = self.check_shims(1)["findings"]
+        self.assertIn("sample.py", finding["subject"])
+        self.add_file("gate-baseline.toml", baseline_text([
+            {"subject": finding["subject"], "bound": 1, "reason": "Existing public alias"},
+        ], **options))
+        self.add_file("sample.py", "\n" + source)
+        self.assertTrue(self.check_shims(0)["satisfied"])
+        self.add_file("sample.py", source + "new = old\n")
+        self.assertFalse(self.check_shims(1)["satisfied"])
+        path = "sample.py"
+        self.add_file(path, source + "unknown = missing\n")
+        check = self.check_shims(1)
+        self.assertFalse(check["satisfied"])
+        self.assertIn(f"{path}:3: unknown aliases missing: target not measured", check["reason"])
+
+
+
+class CompatShimReadersTests(unittest.TestCase):
+    def test_python_bindings_respect_reassignment_and_exports(self):
+        tree = ast.parse(
+            'from internal import target as renamed\n'
+            '__all__: list[str] = []\n'
+            '__all__ += ["unused"]\n'
+            '__all__.append("renamed")\n'
+            '__all__.extend(["also_unused"])\n'
+            'async def old(): pass\n'
+            'one = two = old\n'
+            'a, *b = (1, 2)\n'
+            'import pathlib as path\n'
+            'one += 1\n'
+            'del two\n'
+            'unavailable = two\n'
+        )
+        bindings, rows = python_lang._shim_python_bindings("sample.py", tree)
+        self.assertEqual(python_lang._exported_shim_names(tree), {"unused", "renamed", "also_unused"})
+        self.assertEqual([row.alias for row, _ in rows], ["renamed", "one", "two", "unavailable"])
+        self.assertEqual([binding for _, binding in rows[1:]], [True, True, None])
+        self.assertNotIn("two", bindings)
+        self.assertEqual([bindings[name] for name in ("a", "b", "one", "path")], [False, False, None, False])
+
+    def test_python_static_exports_in_concatenated_sequences(self):
+        tree = ast.parse(
+            '__all__ = ("first",) + (computed_name, "second")\n'
+            '__all__ += plugin_exports()\n'
+        )
+        self.assertEqual(python_lang._exported_shim_names(tree), {"first", "second"})
+
+    def test_shell_reader_preserves_the_deadline(self):
+        from quality_gate import compat_shims
+
+        context = compat_shims.Source(None, mock.Mock(return_value={}), lambda _: 0, "emacs", 30, (".",))
+        source = mock.Mock()
+        with mock.patch.object(shell_lang, "_shell_nodes", return_value=()):
+            with self.assertRaisesRegex(ValueError, "shfmt deadline exceeded"):
+                shell_lang._shell_shim_rows(context, source, "sample.sh")
+
+    def test_elisp_reader_preserves_manifest_errors(self):
+        from quality_gate import compat_shims
+
+        context = compat_shims.Source(None, mock.Mock(), lambda budget: budget, "emacs", 30, (".",))
+        with mock.patch.object(elisp_lang, "_form_batch", return_value=b"[]"):
+            rows, errors = elisp_lang.measure_compat_shims(context, ["sample.el"])
+        self.assertEqual(rows, [])
+        self.assertIn("report for each selected file", errors[0].text)
+        with self.assertRaisesRegex(ValueError, "invalid reader form"):
+            elisp_lang._elisp_shim_file({"sample.el": (None, "invalid reader form")}, None, "sample.el")

@@ -23,6 +23,7 @@ from . import (
     clones,
     command,
     comments,
+    compat_shims,
     crap,
     dead_code,
     digest_fields,
@@ -146,14 +147,17 @@ LANGUAGE_DRIVERS = {
     languages.LISP: languages.Language(
         elisp_lang.measure_comments, elisp_lang.measure_edges,
         elisp_crap._measure, elisp_tests._ert_records, elisp_lang.measure_swallowed_errors,
+        elisp_lang.measure_compat_shims,
     ),
     languages.BASH: languages.Language(
         shell_lang.measure_comments, shell_lang.measure_edges, None, None,
         shell_lang.measure_swallowed_errors,
+        shell_lang.measure_compat_shims,
     ),
     languages.PYTHON: languages.Language(
         python_lang.measure_comments, python_lang.measure_edges,
         python_crap._measure_records, python_tests._result_report, python_lang.measure_swallowed_errors,
+        python_lang.measure_compat_shims,
     ),
 }
 
@@ -161,6 +165,7 @@ _language_driver = partial(languages.measurement, LANGUAGE_DRIVERS)
 _edge_driver = partial(_language_driver, "module_edges")
 _comment_driver = partial(_language_driver, "comments")
 _swallowed_driver = partial(_language_driver, "swallowed_errors")
+_shim_driver = partial(_language_driver, "compat_shims")
 
 
 def _measure_language(kind: str, language: str, *args: Any) -> Any:
@@ -578,6 +583,44 @@ def _run_swallowed_errors(context: AdapterContext) -> Any:
         context, start, problems, measurement,
         map(_swallowed_occurrence, findings), "swallowed-error",
     )
+
+
+def _compat_shims_spec(raw: dict[str, Any], root: Path, path: Path, key: str) -> ParsedSpec:
+    return ParsedSpec(None, "compat-shims/1", ("static",), threshold=0,
+                      baseline=_baseline(raw, root, path, key))
+
+
+def _shim_occurrence(row: compat_shims.Finding) -> static_findings.Occurrence:
+    location = ratchet.Location(row.path, row.line, row.line)
+    return static_findings.Occurrence(row.path, (row.alias, row.target), (location,), row.report())
+
+
+def _run_compat_shims(context: AdapterContext) -> Any:
+    _spec, start, selected, _classes = _adapter_selection(context)
+    languages = source_languages(context.root, selected, context.config, context.classes)
+    source = compat_shims.Source(
+        context.root, _parse_shell, remaining_budget, "emacs", 30, context.config.python_import_roots,
+    )
+    findings, errors = compat_shims.measure(source, languages, driver_for=_shim_driver)
+    return _shim_result(context, start, findings, errors)
+
+
+def _shim_result(
+    context: AdapterContext, start: float, findings: list[compat_shims.Finding],
+    errors: list[comments.ReadError],
+) -> Any:
+    measurement = {"findings": [row.report() for row in findings]}
+    if errors or context.check.baseline is None:
+        return _comment_diagnostics(context, start, measurement, _shim_problems(findings, errors))
+    return _source_occurrences(
+        context, start, [], measurement, map(_shim_occurrence, findings), "compat-shim",
+    )
+
+
+def _shim_problems(
+    findings: list[compat_shims.Finding], errors: list[comments.ReadError],
+) -> list[str]:
+    return [error.text for error in errors] + [row.diagnostic() for row in findings]
 
 
 _PROVENANCE_RECORD_FIELDS = ("record", "pointer")
@@ -1181,6 +1224,15 @@ register_adapter(AdapterDescriptor(
     runs_suite=False,
     default_direction="max",
     layer="detail",
+))
+register_adapter(AdapterDescriptor(
+    "compat_shims",
+    ("baseline",),
+    _compat_shims_spec,
+    _run_compat_shims,
+    runs_suite=False,
+    default_direction="max",
+    layer="interface",
 ))
 register_adapter(AdapterDescriptor(
     "secrets",
