@@ -364,6 +364,9 @@ SHA-256 digest of a whole payload. The gate recomputes the digest from the
 payload bytes and verifies that the entire reported value matches. Use
 `digest_fields` when a named writer owns a field that holds a public digest.
 The gate verifies the field location and the whole digest's format.
+Only `digest_fields` declarations from the trusted directory take effect.
+Whole-value `sha256_provenance` declarations also take effect from an
+authorized replacement policy.
 
 ```toml
 [[checks.secrets.digest_fields]]

@@ -551,8 +551,9 @@ the file-wide subject is covered.
 ### SHA-256 provenance policy
 
 A publisher can declare public content identities by record and field in a
-trusted policy. The declaration makes the writer responsible for that field
-and is covered by the normal `--policy-from` protected-policy comparison.
+trusted policy. The declaration makes the writer responsible for that field.
+`digest_fields` declarations take effect only when the effective policy
+comes from the `--policy-from` directory.
 
 ```toml
 [[checks.secrets.digest_fields]]
@@ -598,9 +599,11 @@ payload_sha256 = "edeaaff3f1774ad2888673770c6d64097e391bc362d7d6fb34982ddf0efd18
 ```
 
 Choose the payload and independently verify its digest before adding the
-declaration to the policy used by `--policy-from`. Use exact repository-relative
-paths to separate regular files. With a string `payload`, the gate hashes the
-captured working-tree bytes of a Git-tracked file.
+declaration to the policy used by `--policy-from`. Whole-value
+`sha256_provenance` declarations also take effect from an authorized
+replacement policy. Use exact repository-relative paths to separate regular
+files. With a string `payload`, the gate hashes the captured working-tree bytes
+of a Git-tracked file.
 
 A compressed payload uses an inline table for the same `payload` field.
 

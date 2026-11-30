@@ -165,6 +165,10 @@ still run with the trusted version, so the report shows the trusted checks,
 thresholds, classes, exemptions and pinned tool set, not the candidate's, and
 the protected entry is reported as `blocked`.
 
+The secrets check applies `digest_fields` only when the effective policy comes
+from the trusted directory. When an authorized replacement policy takes effect,
+the check uses its whole-value `sha256_provenance` declarations.
+
 An authorized lock is the effective lock for the whole run. The coverage
 adapter passes that lock's coverage version and payload digest to each coverage
 invocation, and the invocations verify the install against them with the same

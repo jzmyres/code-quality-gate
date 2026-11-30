@@ -192,6 +192,7 @@ class StageCase(FixtureCase):
     def test_invalid_stage_declarations_are_configuration_errors(self):
         examples = (
             ("documentation", "Documentation", "lowercase stage name"),
+            ('name = "configuration"', 'name = "documentation"', "expected a unique stage name"),
             ('checks = ["comments"]', "checks = []", "at least one check"),
             ('checks = ["environment"]', 'checks = ["comments"]', "unique staged check"),
             ('baseline = "comments.toml"', "", "threshold and baseline"),
@@ -216,6 +217,17 @@ class StageCase(FixtureCase):
         revision = self.git("rev-parse", "HEAD").stdout.strip()
         self.replace_source(SOURCE, target="configuration")
         self.assertEqual(stages.target_from_commit(self.repo, revision), "documentation")
+
+    def test_two_stage_trailers_are_refused(self):
+        self.add_file("a.py", EMPTY_SOURCE)
+        self.commit_all(
+            "Change fixture source\n\n"
+            "Quality-Gate-Stage: documentation\n"
+            "Quality-Gate-Stage: configuration"
+        )
+        report = self.check_trusted(2)
+        self.assertEqual(report["decision"], "error")
+        self.assertIn("expected at most one Quality-Gate-Stage trailer", report["error"])
 
     def test_earlier_target_when_no_stage_is_active_is_blocked(self):
         self.add_file("a.py", EMPTY_SOURCE)

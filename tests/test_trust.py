@@ -32,7 +32,7 @@ from test_elisp_tests import MODULE, SUITE, config as elisp_tests_config
 from test_python_crap import crap_config
 
 from quality_gate import adapters, ratchet, trust
-from quality_gate.policy import load_config
+from quality_gate.policy import UsageError, load_config
 from quality_gate.trust import prepare_trust
 
 CLONE_FILES = ("a.py", "b.py")
@@ -1506,6 +1506,37 @@ class PreparationCleanupTests(TrustCase):
             else:
                 self.fail("preparation did not fail")
         self.assertEqual(remaining, [])
+
+
+class PreparationRaceTests(TrustCase):
+    def assert_preparation_refuses_changed_bytes(
+        self, directory: str, path: str, allowed: list[str],
+    ) -> None:
+        target = self.repo / path
+        original = target.read_bytes()
+        read_candidate = trust._candidate_bytes
+
+        def change_after_read(root: Path, relative: str) -> bytes | None:
+            raw = read_candidate(root, relative)
+            if relative == path and raw == original:
+                target.write_bytes(original + b"\n# Changed after the protected read\n")
+            return raw
+
+        with mock.patch.object(trust, "_candidate_bytes", side_effect=change_after_read):
+            with self.assertRaises(UsageError) as caught:
+                prepare_trust(self.repo, directory, allowed)
+        self.assertEqual(str(caught.exception), f"{path}: protected input changed during preparation")
+
+    def test_authorized_policy_changed_during_preparation_is_refused(self) -> None:
+        directory = self.directory_revision()
+        self.write_config(BASE_CONFIG + "\n# Reviewed replacement\n")
+        self.assert_preparation_refuses_changed_bytes(directory, "quality-gate.toml", ["quality-gate.toml"])
+
+    def test_baseline_changed_during_preparation_is_refused(self) -> None:
+        self.write_config(with_clones())
+        self.write_clones_baseline()
+        directory = self.directory_revision()
+        self.assert_preparation_refuses_changed_bytes(directory, "quality-gate-clones.toml", [])
 
 
 class IdentityTrustTests(TrustCase):

@@ -943,6 +943,8 @@ def _trusted_proof_spec(context: AdapterContext) -> _SecretsSpec | None:
     if not context.config.trusted_policy:
         return None
     spec = context.check.spec
+    if not context.config.policy_from_trusted_directory:
+        spec = _SecretsSpec(spec.digests, ())
     return spec if spec.digests or spec.digest_fields else None
 
 

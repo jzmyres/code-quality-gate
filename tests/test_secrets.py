@@ -148,6 +148,40 @@ class SecretsTests(FixtureCase):
         self.commit_all()
         return self.trusted_directory(self.git("rev-parse", "HEAD").stdout.strip())
 
+    def _add_digest_field_record(self) -> None:
+        digest = hashlib.sha256(b"synthetic digest-field trust fixture").hexdigest()
+        self.add_file("records/digest.json", json.dumps({"record": {"tokens_sha256": digest}}))
+        self.add_file("records/control.yaml", "record: {}\n")
+
+    def test_authorized_candidate_digest_fields_do_not_exempt_a_finding(self) -> None:
+        binary = self._require_scanner()
+        trusted = self._digest_field_trust()
+        self.write_config(self._digest_field_config())
+        self._add_digest_field_record()
+        self.commit_all()
+        result = self.run_qg_process(
+            "check", "--full", "--json", "--policy-from", str(trusted),
+            "--allow-protected", "quality-gate.toml",
+            env={"QG_TOOLS_DIR": str(binary.parent.parent)},
+        )
+        report = self.parse_json(result)
+        policy = next(row for row in report["trust"]["protected"] if row["path"] == "quality-gate.toml")
+        self.assertEqual(policy["status"], "authorized")
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(report["decision"], "rejected")
+        self.assertEqual(self.check_by_id(report, "secrets")["outcome"], "fail")
+        self.assertIn("records/digest.json", result.stderr)
+        self.assertRegex(result.stderr, r"RuleID: +generic-api-key\b")
+
+    def test_trusted_directory_digest_fields_exempt_the_finding(self) -> None:
+        binary = self._require_scanner()
+        self.write_config(self._digest_field_config())
+        self._add_digest_field_record()
+        trusted = self._digest_field_trust()
+        result, check = self._run_provenance(binary, trusted, 0, 0)
+        self.assertEqual(check["measurement"]["verified_digest_fields"], 1)
+        self.assertNotRegex(result.stderr, r"RuleID: +generic-api-key\b")
+
     def test_digest_fields_verify_only_a_whole_canonical_scalar(self) -> None:
         binary = self._require_scanner()
         digest = hashlib.sha256(b"synthetic source bytes").hexdigest()
@@ -319,6 +353,38 @@ class SecretsTests(FixtureCase):
         result = self.run_qg_process("check", "--json", "--policy-from", str(trusted))
         self.assertEqual(self.parse_json(result)["decision"], "blocked")
         self.assertIn("quality-gate.toml", result.stdout)
+
+    def test_digest_fields_refuse_invalid_declaration_values(self) -> None:
+        config = self._digest_field_config()
+        for key, original, invalid, message in (
+            ("paths", '["records/*.json", "records/*.json.gz", "records/*.yaml", "records/*.toml"]',
+             "[]", "expected one or more relative record patterns, got empty list"),
+            ("pointer", '["record", "tokens_sha256"]', '["**"]',
+             "expected a named field selector with an optional leading '**', got invalid selector"),
+            ("pointer", '["record", "tokens_sha256"]', '["record", "**", "tokens_sha256"]',
+             "expected a named field selector with an optional leading '**', got invalid selector"),
+            ("pointer", '["record", "tokens_sha256"]', '["record", "*"]',
+             "expected a named field selector with an optional leading '**', got invalid selector"),
+            ("algorithm", '"sha256"', '"sha1"', "expected sha256, sha384 or sha512, got 'sha1'"),
+            ("reason", '"The fixture publisher hashes the source bytes."', '"Another owner publishes it."',
+             "expected a reason naming the declared writer, got writer missing"),
+        ):
+            with self.subTest(key=key, invalid=invalid):
+                self.write_config(config.replace(f"{key} = {original}", f"{key} = {invalid}", 1))
+                with self.assertRaises(ConfigError) as caught:
+                    load_config(self.repo)
+                self.assertIn(f"checks.secrets.digest_fields[0].{key}: {message}", str(caught.exception))
+
+    def test_digest_fields_require_an_array_of_tables(self) -> None:
+        for value, message in (
+            ("[1]", "digest_fields[0]: expected a table, got int"),
+            ("{}", "digest_fields: expected an array of tables, got dict"),
+        ):
+            with self.subTest(value=value):
+                self.write_config(BASE_CONFIG + DECLARATION + f"digest_fields = {value}\n")
+                with self.assertRaises(ConfigError) as caught:
+                    load_config(self.repo)
+                self.assertIn(f"checks.secrets.{message}", str(caught.exception))
 
     def _check(self, root: Path | None = None):
         result, stdout, stderr = self._check_bytes(root)

@@ -799,6 +799,13 @@ class SpecTests(VariantCase):
         self.assertIn("checks.variant-dispatch.scope", output(result))
         self.assertIn("changed, tree", output(result))
 
+    def test_changed_scope_refuses_a_baseline(self):
+        self.add_file("variants.toml", 'check = "variant-dispatch"\nmetric_version = "variant-dispatch/1"\n')
+        self.write_config(variant_config(scope="changed", extra='baseline = "variants.toml"\n'))
+        result = self.run_qg("check", "--only", VARIANT_CHECK)
+        self.assertEqual(result.returncode, 2, output(result))
+        self.assertIn("checks.variant-dispatch.baseline: expected scope = 'tree'", result.stderr)
+
     def test_an_unknown_key_is_a_configuration_error(self):
         self.write_config(variant_config(extra="min_places = 2\n"))
         result = self.run_qg("check", "--only", VARIANT_CHECK)

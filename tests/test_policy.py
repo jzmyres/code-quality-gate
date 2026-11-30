@@ -134,6 +134,37 @@ allowed_dependencies = []
             self.assertIn(needle, message)
         return message
 
+    def test_invalid_stage_exceptions_are_configuration_errors(self) -> None:
+        config = BASE_CONFIG + """
+[[stages]]
+name = "documentation"
+checks = ["comments"]
+
+[checks.comments]
+adapter = "comments"
+tier = 1
+enforcement = "advisory"
+baseline = "comments.toml"
+"""
+        self.add_file("comments.toml", 'check = "comments"\nmetric_version = "comments/1"\n')
+        exception = """
+[[stage_exceptions]]
+check = "comments"
+subject = "fixture subject"
+reason = "Pending fixture update"
+expires = 2099-12-31
+"""
+        for declaration, message in (
+            (exception.replace('check = "comments"', 'check = "smoke"'),
+             "stage_exceptions[0].check: expected a staged check with a baseline"),
+            (exception.replace("2099-12-31", '"2099-12-31"'),
+             "stage_exceptions[0].expires: expected a TOML date"),
+            (exception + exception.replace("2099-12-31", "2099-12-30"),
+             "stage_exceptions[1]: expected a unique check and subject"),
+        ):
+            with self.subTest(message=message):
+                self.config_error(config + declaration, message)
+
     def inventory_failure(self, text: str, *needles: str) -> str:
         self.write_config(text)
         result = self.run_qg("inventory")
