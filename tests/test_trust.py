@@ -32,8 +32,10 @@ from test_elisp_tests import MODULE, SUITE, config as elisp_tests_config
 from test_python_crap import crap_config
 
 from quality_gate import adapters, ratchet, trust
-from quality_gate.policy import UsageError, load_config
+from quality_gate.adapters import load_config
+from quality_gate.policy import UsageError
 from quality_gate.trust import prepare_trust
+from quality_gate.adapters import evaluate
 
 CLONE_FILES = ("a.py", "b.py")
 CLONES_HEADER = (
@@ -740,7 +742,7 @@ class StubFloorTrustTests(TrustCase):
         entries = check.effective_baseline
         for value, satisfied in ((3, False), (4, True), (5, True)):
             with self.subTest(value=value):
-                result = ratchet.evaluate(
+                result = evaluate(
                     [ratchet.Finding("floor-subject", value, "file:1", kind="floor")],
                     entries,
                     threshold=0,

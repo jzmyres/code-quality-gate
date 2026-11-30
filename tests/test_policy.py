@@ -8,6 +8,7 @@ import unittest
 from pathlib import Path
 
 from support import BASE_CONFIG, GATE, FixtureCase, output, with_clones
+from quality_gate.adapters import load_config
 
 sys.path.insert(0, str(GATE))
 policy = importlib.import_module("quality_gate.policy")
@@ -70,12 +71,12 @@ class PolicyTests(FixtureCase):
         for declaration in ("residual = true", "residual = true\nfiles = []"):
             with self.subTest(declaration=declaration):
                 self.write_config(MODULE_POLICY.replace('files = ["*"]', declaration))
-                module = policy.load_config(self.repo).modules["fixture"]
+                module = load_config(self.repo).modules["fixture"]
                 self.assertTrue(module.residual)
                 self.assertEqual(module.files, ())
 
         self.write_config(MODULE_POLICY.replace('files = ["*"]', 'residual = false\nfiles = ["*"]'))
-        module = policy.load_config(self.repo).modules["fixture"]
+        module = load_config(self.repo).modules["fixture"]
         self.assertFalse(module.residual)
         self.assertEqual(module.files, ("*",))
 
@@ -213,10 +214,10 @@ expires = 2099-12-31
         self.assertIn("checks", message)
 
     def test_module_dirs_are_optional(self) -> None:
-        self.assertIsNone(policy.load_config(self.repo).module_dirs)
+        self.assertIsNone(load_config(self.repo).module_dirs)
         self.write_config('module_dirs = ["src", "tools/scripts"]\n' + BASE_CONFIG)
         self.assertEqual(
-            policy.load_config(self.repo).module_dirs, ("src", "tools/scripts")
+            load_config(self.repo).module_dirs, ("src", "tools/scripts")
         )
 
     def test_module_dirs_require_a_list_of_relative_directory_paths(self) -> None:
@@ -249,9 +250,9 @@ expires = 2099-12-31
         )
 
     def test_python_import_roots_default_to_the_repository_root(self) -> None:
-        self.assertEqual(policy.load_config(self.repo).python_import_roots, (".",))
+        self.assertEqual(load_config(self.repo).python_import_roots, (".",))
         self.write_config('python_import_roots = ["src", ".", "vendor/lib"]\n' + BASE_CONFIG)
-        self.assertEqual(policy.load_config(self.repo).python_import_roots, ("src", ".", "vendor/lib"))
+        self.assertEqual(load_config(self.repo).python_import_roots, ("src", ".", "vendor/lib"))
 
     def test_python_import_roots_are_unique_canonical_paths(self) -> None:
         for value, key in (
@@ -384,7 +385,7 @@ expires = 2099-12-31
             )
         )
         with self.assertRaises(policy.ConfigError) as raised:
-            policy.load_config(self.repo)
+            load_config(self.repo)
         self.assertEqual(
             str(raised.exception),
             f"{self.config_path}: not_applicable[0].class: expected a "
@@ -806,7 +807,7 @@ expires = 2099-12-31
         self.assertEqual(result.returncode, 0, output(result))
 
     def test_this_repository_policy_loads(self) -> None:
-        config = policy.load_config(GATE)
+        config = load_config(GATE)
         for identifier in ("clones", "source-chars", "elisp-crap"):
             with self.subTest(check=identifier):
                 self.assertIsNone(config.checks[identifier].baseline)
@@ -822,7 +823,7 @@ expires = 2099-12-31
                     break
 
     def test_this_repository_policy_uses_default_shard_workers(self) -> None:
-        self.assert_default_shard_workers(policy.load_config(GATE))
+        self.assert_default_shard_workers(load_config(GATE))
 
     def test_shard_worker_policy_rejects_fixed_counts(self) -> None:
         config = BASE_CONFIG.replace('"smoke"', '"tests"').replace(
@@ -831,11 +832,11 @@ expires = 2099-12-31
         run = ["{python}", "-I", "quality_gate/test_shards.py", "-s", "tests"]
         original_run = '["python3", "-c", "print(1)"]'
         self.write_config(config.replace(original_run, json.dumps(run)))
-        self.assert_default_shard_workers(policy.load_config(self.repo))
+        self.assert_default_shard_workers(load_config(self.repo))
         for args in (("-j", "4"), ("-j4",), ("--workers", "4"), ("--workers=4",)):
             with self.subTest(args=args):
                 self.write_config(config.replace(original_run, json.dumps([*run, *args])))
-                fixture = policy.load_config(self.repo)
+                fixture = load_config(self.repo)
                 with self.assertRaises(AssertionError):
                     self.assert_default_shard_workers(fixture)
 
@@ -887,7 +888,7 @@ expires = 2099-12-31
             with self.subTest(actual=actual):
                 self.write_config(config)
                 with self.assertRaises(policy.ConfigError) as raised:
-                    policy.load_config(self.repo)
+                    load_config(self.repo)
                 self.assertEqual(
                     str(raised.exception),
                     f"{self.config_path}: checks.verification.requires: "

@@ -8,17 +8,19 @@ import time
 import tokenize
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
-from .files import source_languages
-from .policy import CheckDef, Config, GateError, _string
+from .files import _select_files, source_languages
+from .gate_result import (
+    CheckResult,
+    _baseline_entries,
+    _evaluate_ratchet,
+    _ratchet_error,
+    _ratchet_result,
+)
+from .policy import CheckDef, Config, GateError, ParsedSpec, _baseline, _string, _test_check_dependencies
 from .ratchet import Domain, Finding, Location
 from .runner import Diagnostics, mark_step
-
-
-if TYPE_CHECKING:
-    from .adapters import ParsedSpec
-    from .checks import CheckResult
 
 
 @dataclass(frozen=True)
@@ -29,8 +31,6 @@ class VerificationSpec:
 def _verification_spec(
     raw: dict[str, Any], root: Path, path: Path, full_key: str
 ) -> ParsedSpec:
-    from .adapters import ParsedSpec, _baseline
-
     requires: str | None = None
     if "requires" in raw:
         requires = _string(raw, "requires", path, f"{full_key}.requires")
@@ -274,8 +274,6 @@ def _count_problem(
 def _verification_counts(
     check: CheckDef, prior: dict[str, Any]
 ) -> tuple[list[tuple[str, int, int]] | None, str | None]:
-    from .checks import _test_check_dependencies
-
     identifiers = _test_check_dependencies(check.spec.requires, prior.values())
     if not identifiers:
         return None, "no test adapter check to measure"
@@ -308,8 +306,6 @@ def _verification_findings(
     start: float,
     prefix: str,
 ) -> Any:
-    from .checks import _ratchet_error, _ratchet_result
-
     mark_step("verification test counts")
     counts, problem = _verification_counts(check, prior)
     if problem is not None:
@@ -339,8 +335,6 @@ def _verification_measurement(
     start: float,
     prefix: str,
 ) -> Any:
-    from .checks import _ratchet_error, _select_files
-
     mark_step("file selection")
     selected, _names = _select_files(config, check, files, classes)
     mark_step("Python file selection")
@@ -358,8 +352,6 @@ def _verification_measurement(
 def _verification_entries(
     check: CheckDef, start: float, prefix: str
 ) -> tuple[list[Any] | None, Any | None]:
-    from .checks import _baseline_entries, _ratchet_error
-
     try:
         mark_step("baseline loading")
         return (_baseline_entries(check), None)
@@ -373,8 +365,6 @@ def _verification_ratchet(
     prefix: str,
     start: float,
 ) -> Any:
-    from .checks import _evaluate_ratchet, _ratchet_result
-
     entries, failure = _verification_entries(check, start, prefix)
     if failure is not None:
         return failure
@@ -400,8 +390,6 @@ def _verification_ratchet(
 
 
 def _run_verification(context: Any) -> Any:
-    from .checks import CheckResult
-
     root, config, check = context.root, context.config, context.check
     selected_files, file_classes = context.files, context.classes
     prefix, prior = context.prefix, context.prior

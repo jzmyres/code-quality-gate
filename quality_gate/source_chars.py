@@ -13,14 +13,22 @@ import re
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from .files import (
-    DiffBase, _untracked_files, diff_base, live_diff_paths, read_regular,
+    DiffBase,
+    _select_files,
+    _untracked_files,
+    diff_base,
+    live_diff_paths,
+    read_regular,
 )
+from .gate_result import _baseline_entries, _configuration_error, _finish_ratchet, _ratchet_error
 from .policy import (
     ConfigError,
     GateError,
+    ParsedSpec,
+    _baseline,
     _names,
     _optional_boolean,
     _optional_string,
@@ -28,11 +36,6 @@ from .policy import (
 )
 from .ratchet import Domain, Finding, Location
 from .runner import mark_step
-
-
-if TYPE_CHECKING:
-    from .adapters import ParsedSpec
-
 
 METRIC_VERSION = "source-chars/1"
 ALLOW_NAMES = ("tab", "lf", "crlf", "form-feed-at-line-start")
@@ -64,8 +67,6 @@ class SourceCharsSpec:
 def _source_chars_spec(
     raw: dict[str, Any], root: Path, path: Path, full_key: str
 ) -> ParsedSpec:
-    from .adapters import ParsedSpec, _baseline
-
     _names(raw, "allow", ALLOW_NAMES, path, full_key)
     _names(raw, "deny", DENY_NAMES, path, full_key)
     baseline = _baseline(raw, root, path, full_key)
@@ -232,8 +233,6 @@ def _changed_files(root: Path, spec: SourceCharsSpec, base: DiffBase) -> list[st
 def _source_chars_measurement(
     context: Any,
 ) -> tuple[list[str], list[Finding], DiffBase | None]:
-    from .checks import _select_files
-
     spec = context.check.spec
     mark_step("file selection")
     selected = _select_files(
@@ -252,13 +251,6 @@ def _source_chars_measurement(
 
 
 def _run_source_chars(context: Any) -> Any:
-    from .checks import (
-        _baseline_entries,
-        _configuration_error,
-        _finish_ratchet,
-        _ratchet_error,
-    )
-
     check = context.check
     start = time.monotonic()
     try:

@@ -5,17 +5,22 @@ import os
 import sys
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from . import crap
 from .elisp_tests import _lisp_string, _temporary, probe_version
+from .files import _class_text, _select_files
+from .gate_result import (
+    _adapter_selection,
+    _check_result,
+    _finish_crap_ratchet,
+    _ratchet_error,
+    _ratchet_result,
+    _tail_diagnostics,
+)
 from .json_input import load_json
-from .policy import GateError
+from .policy import RATCHET_BUDGET_SECONDS, GateError, ParsedSpec
 from .runner import mark_step, run
-
-
-if TYPE_CHECKING:
-    from .adapters import ParsedSpec
 
 
 @dataclass(frozen=True)
@@ -27,18 +32,15 @@ class ElispCrapSpec:
 def _elisp_crap_spec(
     raw: dict[str, Any], root: Path, path: Path, full_key: str
 ) -> ParsedSpec:
-    from .adapters import _crap_spec
     from .elisp_rules import parse_rules
 
     rules = parse_rules(raw, path, f"{full_key}.decision_rules")
-    return _crap_spec(raw, root, path, full_key,
+    return crap._crap_spec(raw, root, path, full_key,
                       lambda requires: ElispCrapSpec(requires, rules), "elisp-edebug/1")
 
 
 def selection_failure(context: Any, start: float) -> Any:
     """Refuse files whose classes do not also request the test check."""
-    from .checks import _check_result, _select_files
-
     selected, _names = _select_files(context.config, context.check, context.files, context.classes)
     required = context.check.spec.requires
     for name in selected:
@@ -182,17 +184,13 @@ def _measure(
 def _analyse(
     root: Path, definitions: list[dict[str, Any]], evidence: list[dict[str, Any]],
 ) -> crap.Scores:
-    from .adapters import _score_crap
-
     failures = _duplicates(definitions)
     if failures:
         return crap.Scores([], failures)
-    return _score_crap(_measure(root, definitions, evidence))
+    return crap.score(_measure(root, definitions, evidence))
 
 
 def _failed_measurement(context: Any, start: float, messages: list[str]) -> Any:
-    from .checks import _ratchet_result, _tail_diagnostics
-
     for message in messages:
         print(f"{context.prefix}: {message}", file=sys.stderr)
     diagnostics = _tail_diagnostics(messages, argv=None, exit_code=1)
@@ -201,8 +199,6 @@ def _failed_measurement(context: Any, start: float, messages: list[str]) -> Any:
 
 
 def _child_failure(context: Any, start: float, child: Any) -> Any:
-    from .checks import _ratchet_result
-
     if child.execution == "budget":
         reason, outcome = "Emacs complexity command exceeded its budget", "fail"
     else:
@@ -214,8 +210,6 @@ def _child_failure(context: Any, start: float, child: Any) -> Any:
 
 
 def _complexity_document(context: Any, selected: list[str], start: float, child: Any, result: Path) -> Any:
-    from .checks import _ratchet_error
-
     try:
         mark_step("Emacs complexity result")
         document = _read_result(result, selected)
@@ -231,8 +225,6 @@ def _complexity_document(context: Any, selected: list[str], start: float, child:
 
 
 def _complexity(context: Any, selected: list[str], start: float) -> tuple[Any, Any]:
-    from .checks import RATCHET_BUDGET_SECONDS
-
     required = context.config.checks[context.check.spec.requires]
     with _temporary() as temporary:
         result = Path(temporary) / "result.json"
@@ -246,8 +238,6 @@ def _complexity(context: Any, selected: list[str], start: float) -> tuple[Any, A
 
 
 def _required(context: Any, start: float) -> tuple[Any, Any]:
-    from .checks import _ratchet_result
-
     name = context.check.spec.requires
     required = context.prior.get(name)
     if required is None or required.outcome != "pass":
@@ -262,20 +252,16 @@ def _required(context: Any, start: float) -> tuple[Any, Any]:
 
 def _domain(context: Any, selected: list[str], entries: list[Any]) -> Any:
     """Use the longest inventory path when paths and subject names can contain colons."""
-    from .adapters import _crap_domain
-
     mark_step("Elisp measured domain")
     subjects = []
     for entry in entries:
         candidates = [name for name in context.inventory_files if entry.subject.startswith(f"{name}:")]
         if candidates and max(candidates, key=len) in selected:
             subjects.append(entry.subject)
-    return _crap_domain(subjects, by_subject=True)
+    return crap._crap_domain(subjects, by_subject=True)
 
 
 def _ratchet(context: Any, start: float, selected: list[str], scores: crap.Scores) -> Any:
-    from .checks import _finish_crap_ratchet
-
     return _finish_crap_ratchet(
         context.check,
         scores.findings,
@@ -295,8 +281,6 @@ def run_crap(context: Any) -> Any:
 
 
 def _run_crap(context: Any) -> Any:
-    from .checks import _adapter_selection, _class_text
-
     _spec, start, selected, names = _adapter_selection(context)
     mark_step("Elisp coverage selection")
     failure = selection_failure(context, start)

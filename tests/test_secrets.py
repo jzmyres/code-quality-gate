@@ -24,7 +24,8 @@ from unittest import mock
 from support import BASE_CONFIG, GATE, FixtureCase
 
 from quality_gate import adapters, checks, digest_fields, files, runner, secrets, tools
-from quality_gate.policy import ConfigError, load_config
+from quality_gate.adapters import load_config
+from quality_gate.policy import ConfigError
 
 DECLARATION = """
 [checks.secrets]
@@ -551,7 +552,7 @@ class SecretsTests(FixtureCase):
         )
         binary.chmod(0o755)
         with mock.patch.object(adapters, "tool_binary", return_value=binary), mock.patch.object(
-            checks, "RATCHET_BUDGET_SECONDS", 1,
+            adapters, "RATCHET_BUDGET_SECONDS", 1,
         ):
             result, _, stderr = self._check()
         self.assertEqual(result.execution, "budget", stderr)

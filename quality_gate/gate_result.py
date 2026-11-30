@@ -1,4 +1,4 @@
-"""Gate identity, consumer revision, policy digest and the decision rule."""
+"""Check results, gate identity, consumer revision, and the decision rule."""
 from __future__ import annotations
 
 import errno
@@ -7,16 +7,491 @@ import hashlib
 import json
 import os
 import stat
+import sys
 import tempfile
+import time
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Iterable
+from typing import Any, Iterable
 
-from .files import BUILTIN_RESULT_KINDS, CheckScope, _verified_commit, run_git
-from .policy import UsageError
-from .ratchet import FindingResult
+from .files import (
+    BUILTIN_RESULT_KINDS,
+    CheckScope,
+    CheckSelection,
+    DiffBaseOverride,
+    _select_files,
+    _verified_commit,
+    run_git,
+)
+from .policy import (
+    RATCHET_BUDGET_SECONDS,
+    BaselineEntry,
+    CheckDef,
+    Config,
+    GateError,
+    UnsupportedError,
+    UsageError,
+    _policy_order,
+    _required,
+)
+from .ratchet import Domain, FindingResult, RatchetResult, evaluate, load_baseline
+from .runner import Diagnostics, mark_step
 
-if TYPE_CHECKING:
-    from .checks import CheckResult
+
+@dataclass(frozen=True)
+class AdapterContext:
+    """One check's inputs, passed unchanged to its descriptor's runner."""
+
+    root: Path
+    config: Config
+    check: CheckDef
+    files: list[str]
+    classes: dict[str, str]
+    prefix: str
+    prior: dict[str, CheckResult]
+    evidence_dir: Path
+    base_override: DiffBaseOverride | None = None
+    selection: CheckSelection | None = None
+    inventory_files: list[str] = field(kw_only=True)
+    graph_cache: Any = field(default=None, kw_only=True)
+
+
+def _adapter_selection(
+    context: AdapterContext,
+) -> tuple[Any, float, list[str], list[str]]:
+    check = context.check
+    spec = check.spec
+    start = time.monotonic()
+    mark_step("file selection")
+    selected, names = _select_files(
+        context.config, check, context.files, context.classes
+    )
+    return spec, start, selected, names
+
+
+def _budget_detail(
+    reason: str,
+    start: float,
+    budget: float,
+    *,
+    already_detailed: bool = False,
+) -> str:
+    if already_detailed and "deadline:" in reason:
+        return reason
+    elapsed = time.monotonic() - start
+    return f"{reason} (timeout; deadline: {budget:g} seconds; elapsed: {elapsed:.3f} seconds)"
+
+
+@dataclass
+class CheckResult:
+    id: str
+    kind: str
+    tier: int | None
+    enforcement: str
+    adapter: str
+    evidence: tuple[str, ...]
+    metric_version: str
+    outcome: str
+    execution: str
+    duration_seconds: float
+    budget_seconds: int | None
+    findings: list[Any] = field(default_factory=list)
+    resolved_baseline_entries: list[str] = field(default_factory=list)
+    unmeasured_baseline_entries: list[str] = field(default_factory=list)
+    threshold: float | None = None
+    baseline_path: Path | None = None
+    ratchet: RatchetResult | None = None
+    measurement: dict[str, Any] | None = None
+    tests_ran: int | None = None
+    tests_skipped: int | None = None
+    satisfied: bool | None = None
+    caused_by: list[str] | None = None
+    reason: str | None = None
+    diagnostics: Diagnostics = field(default_factory=Diagnostics)
+    evidence_path: Path | None = None
+    adapter_data: Any = None
+    configuration_error: bool = False
+    tool: dict[str, str] | None = None
+    report_fields: dict[str, Any] = field(default_factory=dict)
+    excluded_lines: dict[str, tuple[int, ...]] | None = None
+    stage_enforced: bool = False
+    resolved_base: str | None = None
+    declared_location_coverage: str = "none"
+
+    def is_satisfied(self) -> bool:
+        if self.satisfied is not None:
+            return self.satisfied
+        if self.outcome == "pass":
+            return True
+        return self.kind == "check" and self.enforcement == "advisory" and not self.stage_enforced
+
+    def to_json(self) -> dict[str, Any]:
+        document: dict[str, Any] = {
+            "id": self.id,
+            "kind": self.kind,
+            "tier": self.tier,
+            "enforcement": self.enforcement,
+            "adapter": self.adapter,
+            "evidence": list(self.evidence),
+            "metric_version": self.metric_version,
+            "execution": self.execution,
+            "outcome": self.outcome,
+            "satisfied": self.is_satisfied(),
+            "caused_by": self.caused_by,
+            "duration_seconds": round(self.duration_seconds, 6),
+            "budget_seconds": self.budget_seconds,
+            "diagnostics": self.diagnostics.to_json(),
+            "findings": [
+                item.to_json() if hasattr(item, "to_json") else item
+                for item in self.findings
+            ],
+            "resolved_baseline_entries": list(self.resolved_baseline_entries),
+            "unmeasured_baseline_entries": list(self.unmeasured_baseline_entries),
+            "reason": self.reason,
+            "location_coverage": self._location_coverage(),
+        }
+        if self.tool is not None:
+            document["tool"] = self.tool
+        if self.stage_enforced:
+            document["stage_enforced"] = True
+        document.update(self.report_fields)
+        if self.measurement is not None:
+            document["measurement"] = self.measurement
+        return document
+
+    def _location_coverage(self) -> str:
+        coverage = self.declared_location_coverage
+        if coverage == "complete" and _incomplete_locations(self):
+            return "partial"
+        return coverage
+
+
+def location_coverage(descriptor: Any) -> str:
+    return descriptor.location_coverage if descriptor is not None else "none"
+
+
+def _incomplete_locations(result: CheckResult) -> bool:
+    return result.ratchet is not None and any(
+        item.locations is None for item in result.ratchet.findings
+    )
+
+
+def _baseline_entries(check: CheckDef) -> list[BaselineEntry]:
+    if check.effective_baseline is not None:
+        return list(check.effective_baseline)
+    if check.baseline is None:
+        return []
+    descriptor = check.descriptor
+    extras = descriptor.extras if descriptor is not None else ()
+    return load_baseline(
+        check.baseline,
+        check_id=check.id,
+        metric_version=check.metric_version,
+        allowed_extras=extras,
+        descriptor=descriptor,
+        direction=check.direction,
+    )
+
+
+def _check_result(
+    check: CheckDef,
+    start: float | None,
+    outcome: str,
+    *,
+    execution: str = "completed",
+    budget_seconds: int | None = None,
+    **fields: Any,
+) -> CheckResult:
+    return CheckResult(
+        id=check.id,
+        kind="check",
+        tier=check.tier,
+        enforcement=check.enforcement,
+        adapter=check.adapter,
+        evidence=check.evidence,
+        metric_version=check.metric_version,
+        outcome=outcome,
+        execution=execution,
+        duration_seconds=time.monotonic() - start if start is not None else 0.0,
+        budget_seconds=budget_seconds,
+        threshold=check.threshold,
+        baseline_path=check.baseline,
+        declared_location_coverage=location_coverage(check.descriptor),
+        **fields,
+    )
+
+
+def _evaluate_ratchet(
+    findings: list[Any],
+    entries: list[Any],
+    check: CheckDef,
+    prefix: str,
+    domain: Domain,
+) -> tuple[RatchetResult | None, str | None]:
+    assert check.threshold is not None
+    mark_step("ratchet evaluation")
+    try:
+        return (
+            evaluate(
+                findings,
+                entries,
+                threshold=check.threshold,
+                enforcement=check.enforcement,
+                prefix=prefix,
+                adapter=check.adapter,
+                descriptor=check.descriptor,
+                domain=domain,
+                direction=check.direction,
+            ),
+            None,
+        )
+    except UnsupportedError as error:
+        print(f"{prefix}: {error}", file=sys.stderr)
+        return None, "unsupported"
+    except GateError as error:
+        print(f"{prefix}: {error}", file=sys.stderr)
+        return None, "error"
+
+
+def _ratchet_reason(
+    ratchet: RatchetResult | None,
+    reason: str | None,
+    execution: str,
+    start: float,
+) -> str | None:
+    if reason is None:
+        outcome = ratchet.outcome if ratchet is not None else None
+        if outcome not in (None, "pass"):
+            return "ratchet findings did not satisfy the threshold or baseline"
+        return reason
+    if execution == "budget":
+        return _budget_detail(
+            reason,
+            start,
+            RATCHET_BUDGET_SECONDS,
+            already_detailed=True,
+        )
+    return reason
+
+
+def _ratchet_result(
+    check: CheckDef,
+    start: float,
+    outcome: str,
+    *,
+    execution: str = "completed",
+    ratchet: RatchetResult | None = None,
+    measurement: dict[str, Any] | None = None,
+    diagnostics: Diagnostics | None = None,
+    reason: str | None = None,
+) -> CheckResult:
+    return _check_result(
+        check,
+        start,
+        outcome,
+        execution=execution,
+        budget_seconds=RATCHET_BUDGET_SECONDS,
+        findings=ratchet.findings if ratchet is not None else [],
+        resolved_baseline_entries=ratchet.resolved if ratchet is not None else [],
+        unmeasured_baseline_entries=(
+            ratchet.unmeasured if ratchet is not None else []
+        ),
+        satisfied=ratchet.satisfied if ratchet is not None else None,
+        ratchet=ratchet,
+        measurement=measurement,
+        diagnostics=diagnostics or Diagnostics(),
+        reason=_ratchet_reason(ratchet, reason, execution, start),
+    )
+
+
+def _finish_ratchet(
+    check: CheckDef,
+    findings: list[Any],
+    entries: list[Any],
+    prefix: str,
+    start: float,
+    domain: Domain,
+    message: str,
+    measurement: dict[str, Any] | None = None,
+) -> CheckResult:
+    ratchet, failure = _evaluate_ratchet(
+        findings, entries, check, prefix, domain
+    )
+    if ratchet is None:
+        outcome = failure or "error"
+        measurement = None
+    else:
+        outcome = ratchet.outcome
+    result = _ratchet_result(
+        check,
+        start,
+        outcome,
+        ratchet=ratchet,
+        measurement=measurement,
+        reason=failure,
+    )
+    if ratchet is not None and ratchet.satisfied:
+        print(f"{prefix}: {message}", flush=True)
+    return result
+
+
+def _finish_crap_ratchet(
+    check: CheckDef,
+    findings: list[Any],
+    prefix: str,
+    start: float,
+    domain_for: Any,
+    nouns: tuple[str, str],
+) -> CheckResult:
+    try:
+        mark_step("baseline loading")
+        entries = _baseline_entries(check)
+    except GateError as error:
+        return _ratchet_error(check, start, prefix, error)
+    noun = nouns[1] if len(findings) == 1 else nouns[0]
+    return _finish_ratchet(
+        check,
+        findings,
+        entries,
+        prefix,
+        start,
+        domain_for(entries),
+        f"{len(findings)} {noun} within threshold",
+        measurement={"functions": len(findings)},
+    )
+
+
+def _ratchet_error(
+    check: CheckDef,
+    start: float,
+    prefix: str,
+    error: Exception,
+) -> CheckResult:
+    message = str(error)
+    print(f"{prefix}: {message}", file=sys.stderr)
+    return _ratchet_result(
+        check,
+        start,
+        "error",
+        execution="error",
+        diagnostics=Diagnostics(error=message),
+        reason=message,
+    )
+
+
+def _configuration_error(
+    check: CheckDef, start: float, prefix: str, error: Exception
+) -> CheckResult:
+    """The check could not measure because its configuration or input is unusable."""
+    result = _ratchet_error(check, start, prefix, error)
+    result.configuration_error = True
+    return result
+
+
+def _not_measured(check: CheckDef, start: float, prefix: str, reason: str) -> CheckResult:
+    print(f"{prefix}: not measured ({reason})", file=sys.stderr)
+    return _check_result(
+        check, start, "unsupported", execution="not_run", satisfied=False, reason=reason,
+    )
+
+
+def _print_output(prefix: str, combined: str) -> None:
+    if combined.strip():
+        print(combined.rstrip(), file=sys.stderr)
+
+
+def _tests_result(
+    check: CheckDef,
+    spec: Any,
+    start: float,
+    prefix: str,
+    reason: str,
+    *,
+    outcome: str = "fail",
+    execution: str = "completed",
+    diagnostics: Diagnostics | None = None,
+    measurement: dict[str, Any] | None = None,
+    combined: str | None = None,
+    report: bool = True,
+    **fields: Any,
+) -> CheckResult:
+    if execution == "budget":
+        reason = _budget_detail(reason, start, spec.budget_seconds)
+    if report:
+        print(f"{prefix}: {reason}", file=sys.stderr)
+        if combined is not None:
+            _print_output(prefix, combined)
+    return _check_result(
+        check,
+        start,
+        outcome,
+        execution=execution,
+        budget_seconds=spec.budget_seconds,
+        diagnostics=diagnostics or Diagnostics(),
+        measurement=measurement,
+        reason=reason,
+        **fields,
+    )
+
+
+def _tail_text(messages: list[str]) -> tuple[str, int, bool]:
+    encoded = "\n".join(messages).encode("utf-8", errors="backslashreplace")
+    return (
+        encoded[-4096:].decode("utf-8", "replace"),
+        len(encoded),
+        len(encoded) > 4096,
+    )
+
+
+def _tail_diagnostics(
+    messages: list[str],
+    *,
+    argv: list[str] | None,
+    exit_code: int,
+) -> Diagnostics:
+    tail, size, truncated = _tail_text(messages)
+    return Diagnostics(
+        argv=argv,
+        exit_code=exit_code,
+        output_bytes=size,
+        output_tail=tail,
+        output_truncated=truncated,
+    )
+
+
+def _combined_reason(first: str | None, second: str | None) -> str | None:
+    if second is None:
+        return first
+    if first is None:
+        return second
+    return f"{first}; {second}"
+
+
+def _merge_temporary_reason(
+    result: CheckResult, temporary_reason: str | None
+) -> CheckResult:
+    """Fold a leftover-path reason into a finished check result."""
+    if temporary_reason is None:
+        return result
+    result.reason = _combined_reason(result.reason or None, temporary_reason)
+    if result.outcome == "pass":
+        result.outcome = "fail"
+    return result
+
+
+def _finish_test_result(
+    result: CheckResult,
+    temporary_reason: str | None,
+    prefix: str,
+    combined: str | None = None,
+) -> CheckResult:
+    """Report a finished test result, including any temporary-path reason."""
+    result = _merge_temporary_reason(result, temporary_reason)
+    if result.reason is not None:
+        print(f"{prefix}: {result.reason}", file=sys.stderr)
+    if combined is not None:
+        _print_output(prefix, combined)
+    return result
 
 
 def gate_version() -> str:
@@ -130,8 +605,6 @@ def _root_causes(
     config: Any, identifier: str, by_id: dict[str, Any]
 ) -> list[str]:
     """The root check ids an unsatisfied check's failure comes from."""
-    from .checks import _policy_order, _required
-
     roots: set[str] = set()
     for required in _required(config, config.checks[identifier]):
         if _unsatisfied(by_id.get(required)):
@@ -175,8 +648,6 @@ def _obligation_causes(
     required: tuple[str, ...],
 ) -> list[str] | None:
     """An unsatisfied obligation's root causes, or null when it is a policy gap."""
-    from .checks import _policy_order
-
     roots: set[str] = set()
     for candidate in _candidate_checks(class_def, by_id, required):
         if by_id[candidate].is_satisfied():

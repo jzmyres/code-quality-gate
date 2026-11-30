@@ -20,7 +20,8 @@ from support import BASE_CONFIG, GATE, FixtureCase, output
 
 from quality_gate import adapters, clones, module_graph, policy, runner
 from quality_gate import files as inventory
-from quality_gate.checks import CheckSelection
+from quality_gate.files import CheckSelection
+from quality_gate.adapters import load_config
 
 
 def edge(source: str, target: str, line: int, kind: str = "import") -> dict[str, str | int]:
@@ -1821,7 +1822,7 @@ enforcement = "enforced"
                 self.write_config(config.replace('checks = ["smoke"]', f"checks = {checks}"))
                 graph = self.shell_graph(0, {"polyglot.py": shell_tree(shell_call(2, ":", script=script))})
                 self.assertEqual(graph["measurement"]["modules"], ["polyglot.py"])
-                loaded = policy.load_config(self.repo)
+                loaded = load_config(self.repo)
                 _, classes, violations = inventory.validate_inventory(self.repo, loaded)
                 self.assertEqual(violations, [])
                 self.assertEqual(classes.languages["polyglot.py"], "bash")
@@ -1852,7 +1853,7 @@ enforcement = "enforced"
         )
 
     def graph_context(self, files: list[str], programs: tuple[str, ...] = ()) -> adapters.AdapterContext:
-        config = policy.load_config(self.repo)
+        config = load_config(self.repo)
         check = config.checks["module-graph"]
         if programs:
             spec = SimpleNamespace(classes=check.spec.classes, suites=check.spec.suites, programs=programs)
@@ -1902,11 +1903,11 @@ enforcement = "enforced"
 
     def test_module_graph_programs_policy(self) -> None:
         self.configure_graph('programs = ["tools/*.py", "cli.py"]\n')
-        spec = policy.load_config(self.repo).checks["module-graph"].spec
+        spec = load_config(self.repo).checks["module-graph"].spec
         self.assertEqual(spec.programs, ("tools/*.py", "cli.py"))
         self.configure_graph('programs = ["cli.py", 1]\n')
         with self.assertRaisesRegex(policy.ConfigError, r"checks\.module-graph\.programs.*expected"):
-            policy.load_config(self.repo)
+            load_config(self.repo)
 
     def test_module_graph_duplicate_require_to_program(self) -> None:
         self.configure_graph(elisp=True)
@@ -1961,7 +1962,7 @@ enforcement = "enforced"
 
     def test_module_graph_empty_scope(self) -> None:
         self.configure_graph()
-        config = policy.load_config(self.repo)
+        config = load_config(self.repo)
         check = config.checks["module-graph"]
         context = adapters.AdapterContext(
             self.repo, config, check, [], {}, "check", {}, self.base, inventory_files=[],
@@ -1986,6 +1987,28 @@ enforcement = "enforced"
         self.assertIn("checks.module-graph.classes", check["reason"])
         self.assertIn("other", check["reason"])
 
+    def test_repository_module_checks_reject_an_import_cycle(self) -> None:
+        with (GATE / "quality-gate.toml").open("rb") as stream:
+            checks = tomllib.load(stream)["checks"]
+        for name in ("module-graph", "module-tree"):
+            with self.subTest(check=name):
+                self.write_config(BASE_CONFIG)
+                configured = checks[name]
+                self.declare_check(
+                    name, configured["adapter"], tier=configured["tier"],
+                    enforcement=configured["enforcement"],
+                    classes=["python"] if name == "module-graph" else None,
+                )
+                self.add_file("first.py", "import second\n")
+                self.add_file("second.py", "import first\n")
+                result, document = self.run_json("--only", name)
+                check = self.check_by_id(document, name)
+                self.assertEqual(check["outcome"], "fail", output(result))
+                self.assertIn("first.py", result.stderr)
+                self.assertIn("second.py", result.stderr)
+                self.assertEqual(result.returncode, 1, output(result))
+                self.assertFalse(check["satisfied"])
+
     def test_module_graph_measures_this_repository_directly(self) -> None:
         spec = module_graph.GraphSpec(("python", "test"), ("tests/test_*.py",))
         modules = [
@@ -1994,9 +2017,7 @@ enforcement = "enforced"
             for path in (GATE / directory).glob("*.py")
         ]
         measurement, cycles, suite_edges, program_edges = module_graph.measure(GATE, modules, spec)
-        (component, _), = cycles
-        self.assertEqual(len(component), 26)
-        self.assertTrue(all(path.startswith("quality_gate/") for path in component))
+        self.assertEqual(cycles, [])
         self.assertEqual(len(suite_edges), 18)
         self.assertEqual(program_edges, [])
         self.assertIn(
@@ -2008,7 +2029,7 @@ enforcement = "enforced"
             suite_edges,
         )
         self.assertEqual(measurement["modules"], sorted(modules))
-        self.assertEqual(measurement["value"], 19)
+        self.assertEqual(measurement["value"], 18)
 
     def declare_check(
         self, name: str, adapter: str, *, tier: int, enforcement: str,
@@ -2145,7 +2166,7 @@ enforcement = "enforced"
                 )
 
     def assert_tree_leaves(self, tree: dict) -> list[str]:
-        config = policy.load_config(self.repo)
+        config = load_config(self.repo)
         files, classes, violations = inventory.validate_inventory(self.repo, config)
         self.assertEqual(violations, [])
         languages = inventory.source_languages(self.repo, files, config, classes)
@@ -2651,7 +2672,7 @@ reason = "Extensionless executable link"
     def test_run_module_tree_measures_inventory_with_empty_class_selection(self) -> None:
         self.configure_tree()
         self.add_file("isolated.py", "")
-        config = policy.load_config(self.repo)
+        config = load_config(self.repo)
         selection = CheckSelection({}, {}, "full run")
         context = adapters.AdapterContext(
             self.repo, config, config.checks["module-tree"], [], {"isolated.py": "python"},

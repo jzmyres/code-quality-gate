@@ -11,6 +11,7 @@ from unittest import mock
 from support import BASE_CONFIG, GATE, FixtureCase, output
 
 from quality_gate import adapters, env_surface, policy
+from quality_gate.adapters import load_config
 
 
 FIXTURES = GATE / "tests" / "fixtures" / "env_surface"
@@ -228,7 +229,7 @@ class Example:
     def test_env_surface_adapter_applies_parsed_policy_to_selected_classes(self):
         self.configure('[{name = "HOME", owner = "POSIX"}]')
         self.add_file("a.py", 'import os\nos.getenv("HOME")\n')
-        config = policy.load_config(self.repo)
+        config = load_config(self.repo)
         check = config.checks["env_surface"]
         parsed = adapters._env_surface_spec(
             {"allow": [{"name": "HOME", "owner": "POSIX"}]},
@@ -310,7 +311,7 @@ class Example:
             with self.subTest(entry=entry):
                 self.configure(f"[{entry}]")
                 with self.assertRaisesRegex(policy.GateError, error):
-                    policy.load_config(self.repo)
+                    load_config(self.repo)
 
     def test_env_surface_measures_gate_package_without_policy(self):
         files = [path.relative_to(GATE).as_posix() for path in (GATE / "quality_gate").rglob("*")

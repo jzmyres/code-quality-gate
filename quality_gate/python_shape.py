@@ -22,15 +22,26 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from .files import (
-    DiffBase, _git, _split_nul, _untracked_files, compare_hidden_paths, diff_base,
-    is_python_blob, is_python_program, live_diff_paths, matching_rules,
+    DiffBase,
+    _git,
+    _select_files,
+    _split_nul,
+    _untracked_files,
+    compare_hidden_paths,
+    diff_base,
+    is_python_blob,
+    is_python_program,
+    live_diff_paths,
+    matching_rules,
 )
+from .gate_result import _configuration_error, _finish_ratchet, _not_measured
 from .policy import (
     ConfigError,
     GateError,
+    ParsedSpec,
     Rule,
     _integer,
     _number,
@@ -45,11 +56,6 @@ from .python_crap import (
 )
 from .ratchet import Domain, Finding, Location
 from .runner import mark_step
-
-
-if TYPE_CHECKING:
-    from .adapters import ParsedSpec
-
 
 METRIC_VERSION = "python-shape/1"
 SCOPES = ("changed", "tree")
@@ -82,8 +88,6 @@ class ShapeSpec:
 def _python_shape_spec(
     raw: dict[str, Any], root: Path, path: Path, full_key: str
 ) -> ParsedSpec:
-    from .adapters import ParsedSpec
-
     scope = _optional_string(raw, "scope", "changed", path, full_key)
     if scope not in SCOPES:
         raise ConfigError(
@@ -624,8 +628,6 @@ def _measured_paths(
     context: Any, spec: ShapeSpec, diff: Diff,
 ) -> list[str]:
     """A tree run measures every selected file; a changed run the changed ones."""
-    from .checks import _select_files
-
     selected, _class_names = _select_files(
         context.config, context.check, context.files, context.classes
     )
@@ -681,8 +683,6 @@ def _shape_input(
     context: Any, spec: ShapeSpec, limit: float, base: DiffBase,
 ) -> ShapeInput:
     """Build the current and historical indexes shared by the rules."""
-    from .checks import _select_files
-
     diff = _diff_lines(context.root, base.commit)
     selected, classes = _select_files(
         context.config, context.check, context.inventory_files, context.classes,
@@ -1194,8 +1194,6 @@ def _findings(data: ShapeInput) -> list[Finding]:
 
 
 def _run_python_shape(context: Any) -> Any:
-    from .checks import _configuration_error, _not_measured
-
     check = context.check
     start = time.monotonic()
     try:
@@ -1214,8 +1212,6 @@ def _run_python_shape(context: Any) -> Any:
 
 
 def _finish_shape(context: Any, start: float, data: ShapeInput, base: DiffBase) -> Any:
-    from .checks import _finish_ratchet
-
     mark_step("python-shape rules")
     functions = set(data.functions).union(data.orphans)
     measured = Domain.of_files(

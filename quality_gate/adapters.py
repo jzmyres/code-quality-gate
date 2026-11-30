@@ -17,37 +17,74 @@ from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import TYPE_CHECKING, Any, Callable
+from typing import Any, Callable
 
 from . import (
-    clones, command, comments, crap, dead_code, digest_fields, elisp_batch, elisp_crap, elisp_lint,
-    elisp_tests, env_surface,
-    module_graph, python_crap, python_mutation,
-    secrets, shell_syntax, stages, static_findings,
-    python_shape, python_tests, ratchet, source_chars, test_results, variant_dispatch, verification,
+    clones,
+    command,
+    comments,
+    crap,
+    dead_code,
+    digest_fields,
+    elisp_batch,
+    elisp_crap,
+    elisp_lint,
+    elisp_tests,
+    env_surface,
+    module_graph,
+    policy,
+    python_crap,
+    python_mutation,
+    python_shape,
+    python_tests,
+    ratchet,
+    secrets,
+    shell_syntax,
+    source_chars,
+    stages,
+    static_findings,
+    variant_dispatch,
+    verification,
 )
 from .files import (
-    SOURCE_LANGUAGE_BY_SUFFIX, DiffBaseOverride, InventoryClasses, _parent_fd, enumerate_entries,
-    run_git, source_languages,
+    SOURCE_LANGUAGE_BY_SUFFIX,
+    CheckSelection,
+    InventoryClasses,
+    _parent_fd,
+    enumerate_entries,
+    run_git,
+    source_languages,
+)
+from .gate_result import (
+    AdapterContext,
+    _adapter_selection,
+    _baseline_entries,
+    _check_result,
+    _finish_ratchet,
+    _ratchet_error,
+    _ratchet_result,
 )
 from .json_input import load_json
-from .module_graph import DependencyEvidence
+from .module_graph import DependencyEvidence, GraphCache
 from .policy import (
+    _STRING,
     COMMON_CHECK_KEYS,
-    DEFAULT_CRAP_THRESHOLD,
+    RATCHET_BUDGET_SECONDS,
+    Config,
     ConfigError,
     GateError,
+    ParsedSpec,
     UnsupportedError,
-    _STRING,
+    _baseline,
     _check_keys,
     _config_error,
     _describe,
     _integer,
-    _number,
     _optional_string_list,
     _read_scalar,
     _string,
     _string_list,
+    _test_check_dependencies,
     _unique,
     _validate_exact_path,
     _validate_module_path,
@@ -56,44 +93,8 @@ from .runner import Diagnostics, RunResult, RunTimeout, execution_outcome, mark_
 from .tools import tool_binary
 
 
-if TYPE_CHECKING:
-    from .checks import CheckSelection
-
-
 def _default_budget(_spec: Any) -> int:
-    from .checks import RATCHET_BUDGET_SECONDS
-
     return RATCHET_BUDGET_SECONDS
-
-
-@dataclass(frozen=True)
-class AdapterContext:
-    """One check's inputs, passed unchanged to its descriptor's runner."""
-
-    root: Path
-    config: Any
-    check: Any
-    files: list[str]
-    classes: dict[str, str]
-    prefix: str
-    prior: dict[str, Any]
-    evidence_dir: Path
-    base_override: DiffBaseOverride | None = None
-    selection: CheckSelection | None = None
-    inventory_files: list[str] = field(kw_only=True)
-    graph_cache: GraphCache | None = field(default=None, kw_only=True)
-
-
-@dataclass(frozen=True)
-class ParsedSpec:
-    """One check's parsed adapter specification and its shared properties."""
-
-    spec: Any
-    metric_version: str
-    evidence: tuple[str, ...]
-    threshold: float | None = None
-    baseline: Path | None = None
-    requires: str | None = None
 
 
 @dataclass(frozen=True)
@@ -130,8 +131,6 @@ class AdapterDescriptor:
         self, requires: str | None, earlier: list[Any]
     ) -> tuple[str, ...]:
         """The earlier check ids a check of this adapter depends on."""
-        from .checks import _test_check_dependencies
-
         if not self.requires_tests:
             return () if requires is None else (requires,)
         return (
@@ -142,71 +141,6 @@ class AdapterDescriptor:
 
 def _parse_suite(parse: Callable, raw: dict[str, Any], root: Path, path: Path, key: str) -> ParsedSpec:
     return ParsedSpec(parse(raw, root, path, key), "test-count/1", ("tests",))
-
-
-def test_result_services() -> test_results.ResultServices:
-    from .checks import (
-        _check_result, _combined_reason, _finish_test_result, _merge_temporary_reason, _tests_result,
-    )
-
-    return test_results.ResultServices(
-        check_result=_check_result,
-        tests_result=_tests_result,
-        finding_type=ratchet.FindingResult,
-        execution_outcome=execution_outcome,
-        combined_reason=_combined_reason,
-        merge_temporary_reason=_merge_temporary_reason,
-        finish_test_result=_finish_test_result,
-    )
-
-
-def _baseline(
-    raw: dict[str, Any], root: Path, path: Path, full_key: str
-) -> Path | None:
-    if "baseline" not in raw:
-        return None
-    name = _string(raw, "baseline", path, f"{full_key}.baseline")
-    if "\x00" in name:
-        raise _config_error(
-            path, f"{full_key}.baseline", "a path without NUL", repr(name)
-        )
-    baseline = Path(name)
-    if not baseline.is_absolute():
-        baseline = root / baseline
-    return baseline
-
-
-def _crap_spec(
-    raw: dict[str, Any], root: Path, path: Path, full_key: str,
-    spec_type: Any, version: str,
-) -> ParsedSpec:
-    requires = _string(raw, "requires", path, f"{full_key}.requires")
-    baseline = _baseline(raw, root, path, full_key)
-    threshold = _number(
-        raw,
-        "threshold",
-        path,
-        f"{full_key}.threshold",
-        default=DEFAULT_CRAP_THRESHOLD,
-        minimum=0,
-    )
-    return ParsedSpec(
-        spec_type(requires),
-        version,
-        ("crap",),
-        threshold=threshold,
-        baseline=baseline,
-        requires=requires,
-    )
-
-
-_score_crap = partial(crap.score, finding_type=ratchet.Finding, location_type=ratchet.Location)
-
-
-def _crap_domain(selected: list[str], *, by_subject: bool = False) -> ratchet.Domain:
-    if by_subject:
-        return ratchet.Domain.of_subjects(selected, "the selected files")
-    return ratchet.Domain.of_files(selected)
 
 
 def _module_graph_spec(raw: dict[str, Any], _root: Path, path: Path, key: str) -> ParsedSpec:
@@ -371,20 +305,6 @@ def _read_graph_elisp(
         raise ValueError(f"cannot read Emacs Lisp module graph for {', '.join(files)}: {error}") from error
 
 
-GraphKey = tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...], tuple[str, ...]]
-
-
-@dataclass
-class GraphCache:
-    completed: dict[GraphKey, module_graph.Extraction] = field(default_factory=dict)
-    diagnosed: set[int] = field(default_factory=set)
-    classification_errors: dict[str, GateError] = field(default_factory=dict)
-
-    def clear(self) -> None:
-        self.completed.clear()
-        self.diagnosed.clear()
-
-
 def _require_graph_budget() -> None:
     if remaining_budget(_default_budget(None)) <= 0:
         raise ValueError("module graph dependency extraction deadline exceeded")
@@ -462,8 +382,6 @@ def _report_graph_diagnostics(
 def _graph_error(
     context: AdapterContext, start: float, error: Exception, partial: DependencyEvidence,
 ) -> Any:
-    from .checks import _ratchet_error
-
     result = _ratchet_error(context.check, start, context.prefix, error)
     if partial.reader_refusals:
         result.measurement = partial.report()
@@ -472,8 +390,6 @@ def _graph_error(
 
 
 def _run_module_graph(context: AdapterContext) -> Any:
-    from .checks import _finish_ratchet
-
     start = time.monotonic()
     check = context.check
     partial = DependencyEvidence(python_import_roots=context.config.python_import_roots)
@@ -495,8 +411,6 @@ def _run_module_graph(context: AdapterContext) -> Any:
 
 
 def _run_module_tree(context: AdapterContext) -> Any:
-    from .checks import CheckSelection, _baseline_entries
-
     start = time.monotonic()
     partial = DependencyEvidence(python_import_roots=context.config.python_import_roots)
     languages = {}
@@ -528,8 +442,6 @@ def _finish_module_tree(
     context: AdapterContext, start: float, graph: module_graph.Extraction, measurement: dict,
     cycles: list[tuple[module_graph.Edge, ...]], entries: list[ratchet.BaselineEntry],
 ) -> Any:
-    from .checks import _finish_ratchet, _ratchet_result
-
     refusals = graph.evidence.reader_refusals
     if refusals and stages.staged(context.config, context.check.id):
         reason = f"module tree incomplete: {len(refusals)} source reader refusal(s)"
@@ -605,8 +517,6 @@ def _source_occurrences(
     context: AdapterContext, start: float, errors: list[str],
     measurement: dict[str, Any], rows: Iterable[static_findings.Occurrence], family: str,
 ) -> Any:
-    from .checks import _baseline_entries, _finish_ratchet, _ratchet_error
-
     if errors:
         return _ratchet_error(context.check, start, context.prefix, GateError("\n".join(errors)))
     try:
@@ -635,8 +545,6 @@ def _env_failure_reason(errors: list[str], violations: int) -> str | None:
 
 def _run_env_surface(context: AdapterContext) -> Any:
     """Report the complete inventory and fail on unapproved access or unread files."""
-    from .checks import _adapter_selection, _check_result
-
     allow, start, selected, _classes = _adapter_selection(context)
     findings, errors = env_surface.measure(context.root, selected)
     measurement = {"findings": [row.report() for row in findings]}
@@ -691,8 +599,6 @@ GRAPH_SHELL_PARSER = partial(_parse_shell, required_fields=lambda _node: {}, ver
 def _comment_diagnostics(
     context: AdapterContext, start: float, measurement: dict[str, Any], problems: list[str],
 ) -> Any:
-    from .checks import _check_result
-
     for problem in problems:
         print(f"{context.prefix}: {problem}", file=sys.stderr)
     reason = "\n".join(problems) or None
@@ -701,8 +607,6 @@ def _comment_diagnostics(
 
 
 def _run_comments(context: AdapterContext) -> Any:
-    from .checks import _adapter_selection
-
     _spec, start, selected, _classes = _adapter_selection(context)
     languages = source_languages(context.root, selected, context.config, context.classes)
     findings, errors = comments.measure(
@@ -905,8 +809,6 @@ def _secrets_spec(raw: dict[str, Any], _root: Path, path: Path, key: str) -> Par
 
 
 def _secrets_result(context: AdapterContext, start: float, child: RunResult, budget: int) -> Any:
-    from .checks import _check_result
-
     passed = child.execution == "completed" and child.returncode == 0
     reason = None if passed else child.error or f"Betterleaks exited {child.returncode}"
     return _check_result(
@@ -931,8 +833,6 @@ def _scanner_measurement(scan: secrets.VerifiedScan, spec: _SecretsSpec) -> dict
 def _verified_secrets_result(
     context: AdapterContext, start: float, scan: secrets.VerifiedScan, budget: int, spec: _SecretsSpec,
 ) -> Any:
-    from .checks import _check_result
-
     child = scan.child
     reason = child.error
     if child.execution == "completed" and scan.unresolved:
@@ -993,8 +893,6 @@ def _scan_secrets(context: AdapterContext, binary: Path, directory: Path, start:
 
 
 def _run_secrets(context: AdapterContext) -> Any:
-    from .checks import RATCHET_BUDGET_SECONDS, _check_result
-
     start = time.monotonic()
     try:
         mark_step("verifying Betterleaks")
@@ -1054,10 +952,38 @@ def remove_adapter(name: str) -> None:
     ADAPTERS.pop(name, None)
 
 
-def adapter_for(name: str | AdapterDescriptor) -> AdapterDescriptor | None:
+def adapter_for(name: str | AdapterDescriptor | None) -> AdapterDescriptor | None:
     if isinstance(name, AdapterDescriptor):
         return name
     return ADAPTERS.get(name)
+
+
+def load_config(root: Path, *, validate_headers: bool = True,
+                candidate_root: Path | None = None, parse_candidate_inputs: bool = True) -> Config:
+    return policy.load_config(
+        root, adapters=ADAPTERS, validate_headers=validate_headers,
+        candidate_root=candidate_root, parse_candidate_inputs=parse_candidate_inputs,
+    )
+
+
+def _config_from_data(
+    root: Path, path: Path, decoded: policy.DecodedPolicy, *, validate_headers: bool = True,
+    candidate_root: Path | None = None, parse_candidate_inputs: bool = True,
+) -> Config:
+    return policy._config_from_data(
+        root, path, decoded, adapters=ADAPTERS, validate_headers=validate_headers,
+        candidate_root=candidate_root, parse_candidate_inputs=parse_candidate_inputs,
+    )
+
+
+def evaluate(findings: list[ratchet.Finding], entries: list[ratchet.BaselineEntry], *,
+             adapter: str | AdapterDescriptor, **options: Any) -> ratchet.RatchetResult:
+    return ratchet.evaluate(findings, entries, adapter=adapter, descriptor=adapter_for(adapter), **options)
+
+
+def load_baseline(path: Path, *, adapter: str | AdapterDescriptor | None = None,
+                  **options: Any) -> list[ratchet.BaselineEntry]:
+    return ratchet.load_baseline(path, descriptor=adapter_for(adapter), **options)
 
 
 def adapter_names() -> tuple[str, ...]:

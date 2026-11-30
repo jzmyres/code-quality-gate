@@ -21,9 +21,10 @@ from typing import Any
 
 from . import policy, stages
 from . import tools as tools_module
+from .adapters import _config_from_data, load_config
 from .files import GitInspectionError, _git, _split_nul, _type_name, run_git
 from .payload import PayloadError
-from .policy import Config, GateError, UsageError, _config_from_data, load_config
+from .policy import Config, GateError, UsageError
 from .ratchet import BaselineEntry, load_baseline, tighter_bound
 from .tools import Tool, _default_lock_path, _tool_payload_digest, _tools_dir, load_tools
 
@@ -498,16 +499,14 @@ def _entries_from_bytes(
     name = hashlib.sha256(f"{tag}\0{check.id}".encode()).hexdigest()[:16]
     path = temporary / f"{name}.toml"
     path.write_bytes(raw)
-    from .adapters import adapter_for
-
-    descriptor = adapter_for(check.adapter)
+    descriptor = check.descriptor
     extras = descriptor.extras if descriptor is not None else ()
     return load_baseline(
         path,
         check_id=check.id,
         metric_version=check.metric_version,
         allowed_extras=extras,
-        adapter=check.adapter,
+        descriptor=descriptor,
         direction=check.direction,
     )
 

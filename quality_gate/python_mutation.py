@@ -21,15 +21,17 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field, replace
 from fnmatch import fnmatchcase
 from pathlib import Path, PurePosixPath
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from . import module_graph, python_shape
-from .files import DiffBase, diff_base
+from .files import DiffBase, _select_files, diff_base
+from .gate_result import CheckResult, _evaluate_ratchet, _ratchet_error, _ratchet_result
 from .json_input import load_json
 from .policy import (
     DEFAULT_PYTHON_IMPORT_ROOTS,
     ConfigError,
     GateError,
+    ParsedSpec,
     _integer,
     _optional_string,
     _string,
@@ -37,12 +39,6 @@ from .policy import (
 from .ratchet import Domain, Finding, Location
 from .runner import RunResult, execution_outcome, mark_step, run
 from .tools import _tools_dir
-
-
-if TYPE_CHECKING:
-    from .adapters import ParsedSpec
-    from .checks import CheckResult
-
 
 METRIC_VERSION = "python-mutation/1"
 DEFAULT_MUTANT_SECONDS = 10
@@ -71,8 +67,6 @@ def _python_mutation_spec(
     raw: dict[str, Any], root: Path, path: Path, full_key: str
 ) -> ParsedSpec:
     """Parse the changed-scope base and the three mutation budgets."""
-    from .adapters import ParsedSpec
-
     scope = _optional_string(raw, "scope", "changed", path, full_key)
     if scope not in SCOPES:
         raise ConfigError(
@@ -572,8 +566,6 @@ def _changed_functions(
 
 
 def _selected_test_files(context: Any) -> list[str]:
-    from .checks import _select_files
-
     selected: list[str] = []
     for check in context.config.checks.values():
         if check.adapter == "python_tests":
@@ -1423,8 +1415,6 @@ def _mutation_result(
     records: list[dict[str, Any]], test_files: list[str], base: DiffBase,
     measured: Domain, findings: list[Finding],
 ) -> CheckResult:
-    from .checks import _evaluate_ratchet, _ratchet_result
-
     ratchet, failure = _evaluate_ratchet(
         findings, [], check, context.prefix, measured
     )
@@ -1451,8 +1441,6 @@ def _mutation_result(
 
 
 def _run_python_mutation(context: Any) -> CheckResult:
-    from .checks import _ratchet_error
-
     check = context.check
     start = time.monotonic()
     try:

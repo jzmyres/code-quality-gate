@@ -17,10 +17,10 @@ from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from itertools import product
 from pathlib import Path, PurePosixPath
+from typing import Any
 
-from .policy import Config, ConfigError, GateError, Rule, UsageError
+from .policy import STANDALONE_BUILTINS, CheckDef, Config, ConfigError, GateError, Rule, UsageError
 from .runner import RunResult, execution_outcome, run
-
 
 SHEBANG_LIMIT = 4096
 SOURCE_LANGUAGE_BY_SUFFIX = {
@@ -71,7 +71,6 @@ _INTERPRETER_LANGUAGE = dict.fromkeys(
 _PYTHON_INTERPRETER = re.compile(r"python(?:3(?:\.[0-9]+)?)?")
 _INTERPRETER_VERSION = re.compile(r"[0-9]+(?:\.[0-9]+)*$")
 DIFF_BASE_ENV = "QG_DIFF_BASE"
-STANDALONE_BUILTINS = ("inventory", "hygiene")
 BUILTIN_RESULT_KINDS = (*STANDALONE_BUILTINS, "module-contracts")
 _SHEBANG_ENV = "env"
 _TYPE_NAMES = {
@@ -434,6 +433,36 @@ class CheckScope:
             "changed_paths": sorted(self.changed) if self.changed is not None else None,
             "widening_reasons": ([self.reason] if self.reason else []) + self.reasons,
         }
+
+
+def _select_files(
+    config: Config,
+    check: CheckDef,
+    files: list[str],
+    classes: dict[str, str],
+) -> tuple[list[str], list[str]]:
+    names = sorted(
+        name
+        for name, class_def in config.classes.items()
+        if check.id in class_def.checks
+    )
+    selected = sorted(
+        relative for relative in files if classes.get(relative) in names
+    )
+    return selected, names
+
+
+def _class_text(names: list[str]) -> str:
+    return ", ".join(names) or "none"
+
+
+@dataclass
+class CheckSelection:
+    selected: dict[str, str]
+    left_out: dict[str, str]
+    reason: str
+    def report(self) -> dict[str, Any]:
+        return {"selected": self.selected.copy(), "left_out": self.left_out.copy(), "reason": self.reason}
 
 
 def requested_scope(

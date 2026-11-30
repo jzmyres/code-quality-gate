@@ -16,7 +16,8 @@ from support import BASE_CONFIG, GATE, FixtureCase, baseline_text, output, with_
 
 from quality_gate import adapters, checks, files, module_graph, runner
 from quality_gate.files import DiffBaseOverride, validate_inventory
-from quality_gate.policy import CapabilityDef, GateError, load_config
+from quality_gate.adapters import load_config
+from quality_gate.policy import CapabilityDef, GateError
 
 CONTRACT_CHECK = """\
 [checks.module-contracts]

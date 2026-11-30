@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
-from quality_gate import adapters, test_results
+from quality_gate import test_results
 from quality_gate.policy import CheckDef
 from quality_gate.runner import RunResult
 from quality_gate.test_results import Outcome, TestRecord
@@ -24,7 +24,6 @@ class SuiteResultsTests(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             return test_results.finish_ert(
                 context, time.monotonic(), run, records, Path("result.json"), [], "30.1", None,
-                services=adapters.test_result_services(),
             )
 
     def test_counts_every_outcome(self):

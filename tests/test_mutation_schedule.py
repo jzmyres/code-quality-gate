@@ -6,12 +6,12 @@ import unittest
 
 from support import GATE
 
-from quality_gate import policy
+from quality_gate.adapters import load_config
 
 
 class MutationScheduleTests(unittest.TestCase):
     def test_mutation_on_demand_policy_has_no_mutation_adapter(self) -> None:
-        config = policy.load_config(GATE)
+        config = load_config(GATE)
         self.assertEqual(
             [check.id for check in config.checks.values() if check.adapter == "python_mutation"],
             [],

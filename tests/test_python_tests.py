@@ -35,7 +35,6 @@ from support import (
 )
 
 sys.path.insert(0, str(GATE))
-adapters = importlib.import_module("quality_gate.adapters")
 checks = importlib.import_module("quality_gate.checks")
 coverage_tool = importlib.import_module("quality_gate.coverage_tool")
 covrun = importlib.import_module("quality_gate.covrun")
@@ -1363,13 +1362,13 @@ class PythonTestsCheckHelperTests(unittest.TestCase):
                         sorted(files, reverse=True),
                     )
 
-            with mock.patch.object(checks.os, "walk", side_effect=reversed_walk):
-                paths = checks._temporary_paths(directory)
+            with mock.patch.object(test_results.os, "walk", side_effect=reversed_walk):
+                paths = test_results._temporary_paths(directory)
         self.assertEqual(paths, sorted(names))
         self.assertEqual(
-            checks._temporary_reason(paths),
+            test_results._temporary_reason(paths),
             "11 entries (11 paths) left in the suite's TMPDIR: "
-            + ", ".join(sorted(names)[: checks.TEMPORARY_PATH_LIMIT])
+            + ", ".join(sorted(names)[: test_results.TEMPORARY_PATH_LIMIT])
             + ", and 1 more",
         )
 
@@ -1381,10 +1380,10 @@ class PythonTestsCheckHelperTests(unittest.TestCase):
                 f"cannot remove the temporary directory {directory}: denied"
             )
             with mock.patch.object(
-                checks, "_remove_temporary_directory", return_value=message
+                test_results, "_remove_temporary_directory", return_value=message
             ):
                 with self.assertRaises(policy.UsageError) as raised:
-                    checks._finish_temporary(directory)
+                    test_results._finish_temporary(directory)
         self.assertIn(str(directory), str(raised.exception))
 
     def test_setup_returns_the_data_directory_and_prefix(self) -> None:
@@ -1502,7 +1501,6 @@ class PythonTestsCheckHelperTests(unittest.TestCase):
                 runner.Diagnostics(),
                 "check: tests",
                 0.0,
-                services=adapters.test_result_services(),
             )
         )
 

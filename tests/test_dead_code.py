@@ -7,6 +7,7 @@ from support import BASE_CONFIG, FixtureCase, _add_check_to_class, output
 
 from quality_gate import dead_code, files, policy
 from quality_gate.adapters import AdapterContext
+from quality_gate.adapters import load_config
 
 
 CHECK = "dead"
@@ -267,7 +268,7 @@ def run(name):
 
     def test_runner_refuses_empty_selected_production_scope(self) -> None:
         self.write_config(CONFIG)
-        config = policy.load_config(self.repo)
+        config = load_config(self.repo)
         context = AdapterContext(
             self.repo, config, config.checks[CHECK], [], {}, "check: dead", {}, self.base, inventory_files=[],
         )

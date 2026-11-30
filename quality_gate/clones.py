@@ -9,25 +9,30 @@ from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
-from .files import SOURCE_LANGUAGE_BY_SUFFIX, read_regular, source_languages
+from .files import SOURCE_LANGUAGE_BY_SUFFIX, _class_text, read_regular, source_languages
+from .gate_result import (
+    _adapter_selection,
+    _baseline_entries,
+    _budget_detail,
+    _evaluate_ratchet,
+    _ratchet_result,
+)
 from .json_input import load_json
 from .policy import (
     DEFAULT_MAX_BYTES,
+    RATCHET_BUDGET_SECONDS,
     CheckDef,
     GateError,
+    ParsedSpec,
     UnsupportedError,
+    _baseline,
     _integer,
 )
 from .ratchet import Domain, Finding, Location, RatchetResult
 from .runner import Diagnostics, RunResult, execution_outcome, mark_step, run
 from .tools import tool_binary
-
-
-if TYPE_CHECKING:
-    from .adapters import ParsedSpec
-
 
 DEFAULT_MIN_TOKENS = 50
 MIN_LINES = 5
@@ -46,8 +51,6 @@ class CloneSpec:
 def _clones_spec(
     raw: dict[str, Any], root: Path, path: Path, full_key: str
 ) -> ParsedSpec:
-    from .adapters import ParsedSpec, _baseline
-
     min_tokens = _integer(
         raw,
         "min_tokens",
@@ -769,8 +772,6 @@ def _clone_result(
     diagnostics: Diagnostics | None = None,
     reason: str | None = None,
 ) -> Any:
-    from .checks import _ratchet_result
-
     return _ratchet_result(
         check,
         start,
@@ -818,8 +819,6 @@ def _clone_domain(
 
 
 def _run_clones(context: Any) -> Any:
-    from .checks import _adapter_selection, _class_text
-
     root, config = context.root, context.config
     check, prefix = context.check, context.prefix
     spec, start, selected, names = _adapter_selection(context)
@@ -854,8 +853,6 @@ def _finish_clones(
     selected: list[str],
     files: list[str],
 ) -> Any:
-    from .checks import _baseline_entries
-
     diagnostics = measurement.diagnostics
     if measurement.error is not None:
         return _clone_failure(check, start, prefix, measurement)
@@ -884,8 +881,6 @@ def _clone_ratchet(
     selected: list[str],
     files: list[str],
 ) -> Any:
-    from .checks import _evaluate_ratchet
-
     diagnostics = measurement.diagnostics
     mark_step("clone domain analysis")
     domain = _clone_domain(entries, selected, files)
@@ -918,8 +913,6 @@ def _clone_ratchet(
 
 
 def _clone_failure(check: CheckDef, start: float, prefix: str, measurement: Any) -> Any:
-    from .checks import RATCHET_BUDGET_SECONDS, _budget_detail
-
     reason = measurement.error
     if measurement.execution == "budget":
         reason = _budget_detail(reason, start, RATCHET_BUDGET_SECONDS)

@@ -3,17 +3,15 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal
+from typing import Any, Literal
 
 from .elisp_batch import batch_command
 from .elisp_tests import _common_spec, _lisp_string, _temporary, _validate_report_version, probe_version
+from .files import _class_text
+from .gate_result import _adapter_selection, _check_result, _tests_result
 from .json_input import load_json
+from .policy import ParsedSpec
 from .runner import execution_outcome, mark_step, run
-
-
-if TYPE_CHECKING:
-    from .adapters import ParsedSpec
-
 
 LINT_KEYS = ("load_path", "emacs", "budget_seconds")
 LintMode = Literal["compile", "checkdoc"]
@@ -29,8 +27,6 @@ class ElispLintSpec:
 def _elisp_lint_spec(
     raw: dict[str, Any], root: Path | None, path: Path, full_key: str
 ) -> ParsedSpec:
-    from .adapters import ParsedSpec
-
     return ParsedSpec(parse_spec(raw, root, path, full_key), "elisp-lint/1", ("static",))
 
 
@@ -124,8 +120,6 @@ def _problem(mode: LintMode, document: dict[str, Any], child: Any) -> str | None
 
 def _failure(context: Any, start: float, reason: str, *, version: str | None = None,
              outcome: str = "fail", execution: str = "completed", diagnostics: Any = None) -> Any:
-    from .checks import _tests_result
-
     if version is not None:
         reason += f" (Emacs {version})"
     return _tests_result(context.check, context.check.spec, start, context.prefix, reason,
@@ -176,8 +170,6 @@ def _batches(mode: LintMode, files: list[str]) -> list[list[str]]:
 
 
 def _finish(context: Any, start: float, version: str, problems: list[str], diagnostics: Any) -> Any:
-    from .checks import _check_result
-
     if problems:
         return _failure(context, start, "\n".join(problems), version=version, diagnostics=diagnostics)
     result = _check_result(context.check, start, "pass", budget_seconds=context.check.spec.budget_seconds,
@@ -214,8 +206,6 @@ def _collect_batch(context: Any, start: float, batch: list[str], directory: Path
 
 def run_lint(context: Any, *, mode: LintMode) -> Any:
     """Run each selected source through the configured lint check."""
-    from .checks import _adapter_selection, _class_text
-
     version, failure = probe_version(context)
     if failure is not None:
         return failure

@@ -5,18 +5,23 @@ import re
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from . import output_patterns, policy
+from .files import _class_text
+from .gate_result import _adapter_selection, _check_result, _tests_result
 from .policy import (
-    DEFAULT_BUDGET_SECONDS, CheckDef, UnsupportedError, UsageError, _config_error, _integer, _string,
+    DEFAULT_BUDGET_SECONDS,
+    CheckDef,
+    ParsedSpec,
+    UnsupportedError,
+    UsageError,
+    _config_error,
+    _integer,
+    _string,
 )
 from .runner import Diagnostics, RunResult, execution_outcome, mark_step, run
 from .tools import tool_binary
-
-
-if TYPE_CHECKING:
-    from .adapters import ParsedSpec
 
 
 @dataclass(frozen=True)
@@ -34,8 +39,6 @@ class CommandSpec:
 def _command_spec(
     raw: dict[str, Any], root: Path, path: Path, full_key: str
 ) -> ParsedSpec:
-    from .adapters import ParsedSpec
-
     spec = _parse_command(raw, path, full_key)
     evidence = ("tests",) if spec.tests_pattern is not None else ("static",)
     return ParsedSpec(spec, "command-exit/1", evidence)
@@ -123,8 +126,6 @@ def _command_failure(
     reason: str,
     **fields: Any,
 ) -> Any:
-    from .checks import _tests_result
-
     return _tests_result(check, spec, start, prefix, reason, **fields)
 
 
@@ -305,8 +306,6 @@ def _command_evidence(
     diagnostics: Diagnostics,
     deadline: float,
 ) -> Any:
-    from .checks import _check_result
-
     combined = result.combined_text
     patterns = output_patterns._command_patterns(spec)
     matches: dict[str, Any] = {}
@@ -352,8 +351,6 @@ def _command_evidence(
 
 
 def _run_command(context: Any) -> Any:
-    from .checks import _adapter_selection, _class_text
-
     root, check, prefix = context.root, context.check, context.prefix
     spec, start, selected, names = _adapter_selection(context)
     if any(map(is_files_argument, spec.run)) and not selected:

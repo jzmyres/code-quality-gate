@@ -2414,7 +2414,7 @@ class ContractTests(unittest.TestCase):
             python_mutation, "diff_base",
             side_effect=python_mutation.GateError("no such revision"),
         ), mock.patch(
-            "quality_gate.checks._ratchet_error", return_value=stub
+            "quality_gate.python_mutation._ratchet_error", return_value=stub
         ):
             result = python_mutation._run_python_mutation(context)
         self.assertIs(result, stub)
@@ -2430,10 +2430,10 @@ class ContractTests(unittest.TestCase):
         )
         stub = SimpleNamespace(budget_seconds=None)
         with mock.patch(
-            "quality_gate.checks._evaluate_ratchet",
+            "quality_gate.python_mutation._evaluate_ratchet",
             return_value=(None, "failure"),
         ), mock.patch(
-            "quality_gate.checks._ratchet_result", return_value=stub
+            "quality_gate.python_mutation._ratchet_result", return_value=stub
         ):
             result = python_mutation._mutation_result(
                 context, check, time.monotonic(), [], [], [],

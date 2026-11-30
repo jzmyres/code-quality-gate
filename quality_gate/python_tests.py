@@ -19,10 +19,11 @@ from .coverage_tool import (
     registry_dir,
     write_coverage_config,
 )
+from .gate_result import CheckResult, _tests_result
 from .json_input import load_json
 from .policy import (
-    CheckDef,
     DEFAULT_TESTS_BUDGET_SECONDS,
+    CheckDef,
     GateError,
     UnsupportedError,
     UsageError,
@@ -30,6 +31,7 @@ from .policy import (
     _integer,
 )
 from .runner import Diagnostics, RunResult, default_workers, mark_step, run
+from .test_results import _finish_temporary, _temporary_reason, _temporary_test_directory
 from .tools import installed_tool
 
 
@@ -245,8 +247,6 @@ def _tests_summary(
 ) -> tuple[
     int | None, int | None, str | None, Any | None
 ]:
-    from .checks import _tests_result
-
     matches, evaluation = output_patterns._pattern_matches(
         output_patterns._command_patterns(spec),
         combined,
@@ -314,8 +314,6 @@ def _combine_tests_evidence(
     combined_file: Path,
     diagnostics: Diagnostics,
 ) -> Any | None:
-    from .checks import _tests_result
-
     try:
         mark_step("coverage combination")
         combine_coverage(data_dir, combined_file, settings)
@@ -341,8 +339,6 @@ def _tests_setup(
     prefix: str,
     evidence_dir: Path,
 ) -> tuple[Path, list[str]] | Any:
-    from .checks import _tests_result
-
     data_dir = evidence_dir / "data"
     try:
         data_dir.mkdir()
@@ -391,8 +387,6 @@ def _tests_evidence(
     data_dir: Path,
     diagnostics: Diagnostics,
 ) -> test_results.CoverageEvidence | Any:
-    from .checks import _tests_result
-
     from .coverage_tool import _coverage_config_problem
 
     settings = coverage_config_text(root)
@@ -429,22 +423,12 @@ def _tests_evidence(
 
 
 def _run_python_tests(context: Any) -> Any:
-    from .adapters import test_result_services
-
     sampler = resources.Sampler()
     result = _run_suite(context, sampler)
-    return test_results.report_resources(context, result, sampler, services=test_result_services())
+    return test_results.report_resources(context, result, sampler)
 
 
 def _run_suite(context: Any, sampler: resources.Sampler) -> Any:
-    from .checks import (
-        CheckResult,
-        _finish_temporary,
-        _temporary_reason,
-        _temporary_test_directory,
-        _tests_result,
-    )
-
     root, check, prefix = context.root, context.check, context.prefix
     spec = check.spec
     start = time.monotonic()
@@ -491,13 +475,11 @@ def _run_suite(context: Any, sampler: resources.Sampler) -> Any:
 def _finish_python_tests(context: Any, child: RunResult, start: float, deadline: float,
                          data_dir: Path, report: Path | None, temporary_reason: str | None,
                          sampler: resources.Sampler | None = None) -> Any:
-    from .adapters import test_result_services
-
     check, prefix = context.check, context.prefix
     diagnostics = child.diagnostics()
     return test_results.finish_python(
         context, start, child, report, temporary_reason,
-        services=test_result_services(), sampler=sampler,
+        sampler=sampler,
         read_report=_result_report,
         read_summary=partial(
             _tests_summary, check, check.spec, start, prefix, child.combined_text, diagnostics, deadline,

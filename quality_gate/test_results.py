@@ -2,7 +2,10 @@
 from __future__ import annotations
 
 import json
+import os
+import shutil
 import sys
+import tempfile
 import time
 from collections import Counter
 from collections.abc import Callable, Sequence
@@ -11,20 +14,110 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
+from .gate_result import (
+    _check_result,
+    _combined_reason,
+    _finish_test_result,
+    _merge_temporary_reason,
+    _tests_result,
+)
+from .policy import UsageError
+from .ratchet import FindingResult
 from .resources import Boundary, Sampler
+from .runner import execution_outcome
+from .tools import _make_directories_writable
+
+TEMPORARY_PATH_LIMIT = 10
 
 
-@dataclass(frozen=True)
-class ResultServices:
-    """Gate operations supplied by the adapter registry."""
+def _temporary_test_directory() -> Path:
+    """Create the fresh directory a test suite receives as TMPDIR."""
+    try:
+        return Path(tempfile.mkdtemp(prefix="qg-t-"))
+    except OSError as error:
+        raise UsageError(
+            f"cannot create the temporary directory: {error}"
+        ) from error
 
-    check_result: Callable
-    tests_result: Callable
-    finding_type: Callable
-    execution_outcome: Callable
-    combined_reason: Callable
-    merge_temporary_reason: Callable
-    finish_test_result: Callable
+
+def _temporary_paths(directory: Path) -> list[str]:
+    """Every path left under DIRECTORY, relative to it and sorted."""
+    paths: list[str] = []
+
+    def fail(error: OSError) -> None:
+        raise error
+
+    for current, directories, files in os.walk(directory, onerror=fail):
+        base = Path(current)
+        paths.extend(
+            str((base / name).relative_to(directory))
+            for name in (*directories, *files)
+        )
+    return sorted(paths)
+
+
+def _temporary_count(count: int, singular: str, plural: str) -> str:
+    return f"{count} {singular if count == 1 else plural}"
+
+
+def _temporary_entries(paths: list[str]) -> list[tuple[str, int]]:
+    """The entries PATHS left in the suite's TMPDIR, with their path counts."""
+    counts: dict[str, int] = {}
+    for relative in paths:
+        entry = relative.split(os.sep, 1)[0]
+        counts[entry] = counts.get(entry, 0) + 1
+    return sorted(counts.items())
+
+
+def _temporary_entry_text(name: str, count: int) -> str:
+    if count == 1:
+        return name
+    return f"{name} ({_temporary_count(count, 'path', 'paths')})"
+
+
+def _temporary_reason(paths: list[str]) -> str | None:
+    if len(paths) > 0:
+        entries = _temporary_entries(paths)
+        shown = ", ".join(
+            _temporary_entry_text(name, count)
+            for name, count in entries[:TEMPORARY_PATH_LIMIT]
+        )
+        more = len(entries) - TEMPORARY_PATH_LIMIT
+        if more > 0:
+            shown = f"{shown}, and {more} more"
+        return (
+            f"{_temporary_count(len(entries), 'entry', 'entries')} "
+            f"({_temporary_count(len(paths), 'path', 'paths')}) "
+            f"left in the suite's TMPDIR: {shown}"
+        )
+    return None
+
+
+def _remove_temporary_directory(directory: Path) -> str | None:
+    if not os.path.lexists(directory):
+        return None
+    try:
+        _make_directories_writable(directory)
+        shutil.rmtree(directory)
+    except OSError as error:
+        return f"cannot remove the temporary directory {directory}: {error}"
+    return None
+
+
+def _finish_temporary(directory: Path) -> list[str]:
+    """List the paths left in DIRECTORY, then remove it."""
+    paths: list[str] = []
+    listing_error: str | None = None
+    try:
+        paths = _temporary_paths(directory)
+    except OSError as error:
+        listing_error = f"cannot list the temporary directory {directory}: {error}"
+    removal_error = _remove_temporary_directory(directory)
+    if removal_error is not None:
+        raise UsageError(removal_error)
+    if listing_error is not None:
+        raise UsageError(listing_error)
+    return paths
 
 
 class Outcome(StrEnum):
@@ -78,10 +171,10 @@ def _failures(records: Sequence[TestRecord]) -> list[TestRecord]:
 
 
 def _findings(
-    failures: Sequence[TestRecord], location: str, finding_type: Callable,
-) -> list[Any]:
+    failures: Sequence[TestRecord], location: str,
+) -> list[FindingResult]:
     return [
-        finding_type(
+        FindingResult(
             subject=name, value=1, bound=None, threshold=0, baseline_reason=None,
             blocking=True, location=location,
         )
@@ -160,7 +253,7 @@ def _run_resources(rows: list[dict], sampler: Sampler, sharded: bool) -> dict:
 
 
 def report_resources(
-    context: Any, result: Any, sampler: Sampler, *, services: ResultServices, sharded: bool = False,
+    context: Any, result: Any, sampler: Sampler, *, sharded: bool = False,
 ) -> Any:
     rows = result.report_fields.get("test_results", [])
     summary = _run_resources(rows, sampler, sharded)
@@ -171,7 +264,7 @@ def report_resources(
     try:
         path.write_text(json.dumps(rows, allow_nan=False) + "\n", encoding="utf-8")
     except OSError as error:
-        result = services.finish_test_result(result, f"cannot write {path}: {error}", context.prefix)
+        result = _finish_test_result(result, f"cannot write {path}: {error}", context.prefix)
     _print_resources(context.prefix, result, summary)
     return result
 
@@ -203,21 +296,21 @@ def _ert_reason(counts: Counts, outcomes: Counter[Outcome], failures: list[TestR
 def finish_ert(
     context: Any, start: float, child: Any, records: list[TestRecord],
     evidence: Path, definitions: list, version: str, temporary_reason: str | None,
-    *, services: ResultServices, sampler: Sampler | None = None,
+    *, sampler: Sampler | None = None,
 ) -> Any:
     outcomes = count_outcomes(records)
     counts = Counts(len(records), outcomes[Outcome.SKIPPED])
     failures = _failures(records)
     reason = _ert_reason(counts, outcomes, failures)
     spec = context.check.spec
-    result = services.check_result(
+    result = _check_result(
         context.check, start, "fail" if reason else "pass", reason=reason,
         diagnostics=child.diagnostics(), budget_seconds=spec.budget_seconds, evidence_path=evidence,
         tool={"name": "Emacs", "version": version}, adapter_data=definitions,
         report_fields={"definitions": definitions, "test_results": _native_rows(records, sampler)},
-        findings=_findings(failures, spec.suite, services.finding_type), **counts.fields(),
+        findings=_findings(failures, spec.suite), **counts.fields(),
     )
-    services.merge_temporary_reason(result, temporary_reason)
+    _merge_temporary_reason(result, temporary_reason)
     if result.reason is not None:
         print(f"{context.prefix}: {result.reason} (Emacs {version})", file=sys.stderr)
     return result
@@ -247,7 +340,7 @@ def _python_exit_reason(returncode: int | None, counts: Counts | None) -> str | 
 
 
 def _python_summary_result(
-    context: Any, child: Any, start: float, summary: tuple, services: ResultServices,
+    context: Any, child: Any, start: float, summary: tuple,
 ) -> Any:
     ran, skipped, count_error, failure = summary
     if failure is not None:
@@ -257,10 +350,14 @@ def _python_summary_result(
     fields = counts.fields() if counts is not None else {}
     check = context.check
     if reason is not None:
-        return services.tests_result(check, check.spec, start, context.prefix, reason, outcome=outcome,
-                             diagnostics=child.diagnostics(), report=False, **fields)
-    return services.check_result(check, start, "pass", budget_seconds=check.spec.budget_seconds,
-                         diagnostics=child.diagnostics(), **fields)
+        return _tests_result(
+            check, check.spec, start, context.prefix, reason, outcome=outcome,
+            diagnostics=child.diagnostics(), report=False, **fields,
+        )
+    return _check_result(
+        check, start, "pass", budget_seconds=check.spec.budget_seconds,
+        diagnostics=child.diagnostics(), **fields,
+    )
 
 
 def _unittest_report_error(
@@ -275,14 +372,14 @@ def _unittest_report_error(
 def _attach_unittest_report(
     result: Any, child: Any, report: Path | None,
     records: list[TestRecord] | None, findings: list[Any], error: str | None,
-    services: ResultServices, sampler: Sampler | None,
+    sampler: Sampler | None,
 ) -> None:
     if records is not None:
         result.report_fields["test_results"] = _native_rows(records, sampler)
     result.findings = findings
     if report is not None and child.returncode and not (result.reason or "").startswith("command exited"):
-        result.reason = services.combined_reason(f"command exited {child.returncode}", result.reason)
-    services.merge_temporary_reason(result, error)
+        result.reason = _combined_reason(f"command exited {child.returncode}", result.reason)
+    _merge_temporary_reason(result, error)
 
 
 def _with_coverage(
@@ -302,24 +399,23 @@ def _with_coverage(
 
 def finish_python(
     context: Any, start: float, child: Any, report: Path | None, temporary_reason: str | None,
-    *, services: ResultServices, read_report: Callable, read_summary: Callable, collect_coverage: Callable,
+    *, read_report: Callable, read_summary: Callable, collect_coverage: Callable,
     sampler: Sampler | None = None,
 ) -> Any:
     combined = child.combined_text
     failure = python_execution_failure(
         context.check, context.check.spec, child, child.diagnostics(), context.prefix, start,
-        services=services,
     )
     if failure is not None:
-        return services.finish_test_result(failure, temporary_reason, context.prefix, combined)
+        return _finish_test_result(failure, temporary_reason, context.prefix, combined)
     records, error = read_report(report)
-    findings = _findings(_failures(records or []), "unittest", services.finding_type)
+    findings = _findings(_failures(records or []), "unittest")
     error = _unittest_report_error(report, child, findings, error)
-    result = _python_summary_result(context, child, start, read_summary(), services)
+    result = _python_summary_result(context, child, start, read_summary())
     result = _with_coverage(result, start, temporary_reason, error, collect_coverage)
-    _attach_unittest_report(result, child, report, records, findings, error, services, sampler)
+    _attach_unittest_report(result, child, report, records, findings, error, sampler)
     if result.outcome != "pass" or temporary_reason is not None:
-        return services.finish_test_result(result, temporary_reason, context.prefix, combined)
+        return _finish_test_result(result, temporary_reason, context.prefix, combined)
     return result
 
 
@@ -330,12 +426,11 @@ def python_execution_failure(
     diagnostics: Any,
     prefix: str,
     start: float,
-    *, services: ResultServices,
 ) -> Any:
-    outcome = services.execution_outcome(run_result.execution)
+    outcome = execution_outcome(run_result.execution)
     if outcome.error:
         reason = run_result.error or "cannot run command"
-        return services.tests_result(
+        return _tests_result(
             check,
             spec,
             start,
@@ -347,7 +442,7 @@ def python_execution_failure(
             report=False,
         )
     if outcome.budget:
-        return services.tests_result(
+        return _tests_result(
             check,
             spec,
             start,
@@ -358,7 +453,7 @@ def python_execution_failure(
             report=False,
         )
     if outcome.signal:
-        return services.tests_result(
+        return _tests_result(
             check,
             spec,
             start,

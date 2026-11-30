@@ -1,16 +1,15 @@
 """Evaluate protected burn-down order independently of candidate improvements."""
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
-from collections.abc import Callable
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from pathlib import Path
 
-    from .policy import CheckDef, Config, Stage
-    from .ratchet import BaselineEntry
+    from .policy import BaselineEntry, CheckDef, Config, Stage
 
 
 TARGET_TRAILER = "Quality-Gate-Stage"

@@ -11,24 +11,17 @@ from pathlib import Path, PurePosixPath
 from typing import Any, cast
 
 from . import policy, stages
-from .checks import (
-    CheckResult,
-    _baseline_entries,
-    _inventory_check,
-    _needed_order,
-    _require_distinct,
-    _run_policy_checks,
-)
+from .adapters import _config_from_data
+from .checks import _inventory_check, _needed_order, _require_distinct, _run_policy_checks
 from .files import GitInspectionError, run_git
+from .gate_result import CheckResult, _baseline_entries
 from .policy import (
     CheckDef,
     Config,
     GateError,
     UsageError,
-    _config_from_data,
 )
 from .ratchet import BaselineEntry, FindingResult, RatchetResult
-
 
 GIT_BUDGET_SECONDS = 60.0
 

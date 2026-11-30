@@ -9,8 +9,9 @@ from unittest import mock
 
 from support import BASE_CONFIG, GATE, FixtureCase, output
 
-from quality_gate import adapters, comments, policy, runner
+from quality_gate import adapters, comments, runner
 from quality_gate import files as inventory
+from quality_gate.adapters import load_config
 
 
 FIXTURES = GATE / "tests" / "fixtures" / "comments"
@@ -22,7 +23,7 @@ def fixture_source(language: str) -> str:
 
 class CommentsTests(FixtureCase):
     def test_comment_diagnostics_preserve_the_raw_reason_and_measurement(self):
-        check = policy.load_config(self.repo).checks["comments"]
+        check = load_config(self.repo).checks["comments"]
         context = SimpleNamespace(check=check, prefix="comments diagnostic")
         measurement = {"findings": [{"path": "a.py", "line": 2, "text": "# note"}]}
         result = adapters._comment_diagnostics(context, time.monotonic(), measurement, ["one", "two"])
@@ -49,7 +50,7 @@ enforcement = "enforced"
         return check
 
     def test_comments_none_adapter_spec_and_selected_files(self):
-        config = policy.load_config(self.repo)
+        config = load_config(self.repo)
         check = config.checks["comments"]
         parsed = adapters._comments_spec({}, self.repo, self.repo / "quality-gate.toml", "checks.comments")
         self.assertEqual(check.metric_version, parsed.metric_version)
@@ -186,7 +187,7 @@ enforcement = "enforced"
 
     def shell_check(self, path, source, tree, *, elapsed=0, decode_budget=30, scan_expires=False):
         self.add_file(path, source)
-        config = policy.load_config(self.repo)
+        config = load_config(self.repo)
         check = config.checks["comments"]
         paths, classes, violations = inventory.validate_inventory(self.repo, config)
         self.assertEqual(violations, [])
@@ -329,7 +330,7 @@ enforcement = "enforced"
         self.add_file("source.py", fixture_source("python"))
         link = self.repo / "sample"
         link.symlink_to("source.py")
-        config = policy.load_config(self.repo)
+        config = load_config(self.repo)
         with mock.patch.object(inventory, "_shebang_line", wraps=inventory._shebang_line) as reads:
             _, classes, violations = inventory.validate_inventory(self.repo, config)
             self.assertEqual(violations, [])
@@ -357,7 +358,7 @@ reason = "Reference outside the repository"
 
         with mock.patch.object(inventory, "_shebang_line", wraps=inventory._shebang_line) as reads:
             paths, classes, violations = inventory.validate_inventory(
-                self.repo, policy.load_config(self.repo),
+                self.repo, load_config(self.repo),
             )
         self.assertEqual(violations, [])
         self.assertIn("linked", paths)
@@ -396,7 +397,7 @@ reason = "Reference outside the repository"
             path.relative_to(GATE).as_posix()
             for path in (GATE / "quality_gate").rglob("*") if path.suffix in {".py", ".el"}
         ]
-        config = policy.load_config(GATE)
+        config = load_config(GATE)
         languages = {
             path: inventory.source_language(GATE / path, path, config).language
             for path in files

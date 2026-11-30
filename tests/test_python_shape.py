@@ -102,6 +102,7 @@ from quality_gate.python_shape import (
     _wrapper,
     _wrapper_call,
 )
+from quality_gate.adapters import load_config
 
 
 SHAPE_TABLE = (
@@ -1665,7 +1666,7 @@ class KeyTests(ShapeCase):
         self.assertIn("allowed keys", output(result))
 
     def test_the_policy_keys_are_parsed_with_their_defaults(self) -> None:
-        spec = policy.load_config(self.repo).checks["shape"].spec
+        spec = load_config(self.repo).checks["shape"].spec
         self.assertEqual(
             (spec.scope, spec.base, spec.max_chain, spec.clone_min_tokens,
              spec.clone_similarity, spec.crap_check),
@@ -1926,7 +1927,7 @@ class HelperTests(unittest.TestCase):
         diff = Diff(frozenset({"pkg/app.py"}), {}, frozenset())
         context = SimpleNamespace(config=None, check=None, files=[], classes={})
         selected = (["pkg/app.py", "tests/test_app.py", "pkg/other.py"], {})
-        with mock.patch("quality_gate.checks._select_files", return_value=selected):
+        with mock.patch("quality_gate.python_shape._select_files", return_value=selected):
             self.assertEqual(
                 _measured_paths(context, SHAPE_SPEC, diff),
                 ["pkg/app.py"],
@@ -2163,7 +2164,7 @@ class HelperInputTests(ShapeCase):
         self.assertEqual(set(indexes), {"pkg/helper", "pkg/command"})
 
     def shape_context(self, paths: list[str]) -> SimpleNamespace:
-        config = policy.load_config(self.repo)
+        config = load_config(self.repo)
         return SimpleNamespace(
             root=self.repo, config=config, check=config.checks["shape"],
             files=paths, inventory_files=paths, classes=dict.fromkeys(paths, "python"),
@@ -2243,7 +2244,7 @@ class HelperInputTests(ShapeCase):
             "pkg/shell": '#!/bin/sh\ncase "$1" in\nesac\n',
         })
         sources = python_shape._BaseSources(self.repo, "HEAD")
-        rules = policy.load_config(self.repo).rules
+        rules = load_config(self.repo).rules
         for path, name in (("pkg/policy", "policy_call"), ("pkg/legacy", "legacy_call")):
             with self.subTest(path=path):
                 index = sources.python_index(path, rules, {"python"})

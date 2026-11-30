@@ -1,4 +1,4 @@
-"""Unit tests for gate identity failure reporting."""
+"""Unit tests for gate identity and check result reporting."""
 from __future__ import annotations
 
 import contextlib
@@ -14,7 +14,6 @@ from unittest import mock
 from support import GATE
 
 sys.path.insert(0, str(GATE))
-checks = importlib.import_module("quality_gate.checks")
 gate_result = importlib.import_module("quality_gate.gate_result")
 runner = importlib.import_module("quality_gate.runner")
 files = importlib.import_module("quality_gate.files")
@@ -32,7 +31,7 @@ class NotMeasuredTests(unittest.TestCase):
         stderr = io.StringIO()
         reason = "fixture has no change to judge"
         with contextlib.redirect_stderr(stderr):
-            result = checks._not_measured(check, time.monotonic(), "check: shape", reason)
+            result = gate_result._not_measured(check, time.monotonic(), "check: shape", reason)
 
         self.assertEqual(result.execution, "not_run")
         self.assertEqual(result.outcome, "unsupported")
@@ -40,6 +39,26 @@ class NotMeasuredTests(unittest.TestCase):
         self.assertEqual(result.reason, reason)
         self.assertIsNone(result.measurement)
         self.assertEqual(stderr.getvalue(), f"check: shape: not measured ({reason})\n")
+
+
+class TestResultReportingTests(unittest.TestCase):
+    def test_temporary_failure_preserves_the_suite_reason_and_output(self) -> None:
+        check = policy.CheckDef(
+            id="suite", adapter="elisp_tests", tier=1, enforcement="enforced",
+            metric_version="fixture/1", evidence=("tests",), spec=None,
+            threshold=0, baseline=None,
+        )
+        result = gate_result._check_result(check, time.monotonic(), "pass", reason="suite summary")
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            finished = gate_result._finish_test_result(
+                result, "temporary files left behind", "check: suite", "child output\n",
+            )
+
+        self.assertIs(finished, result)
+        self.assertEqual(finished.outcome, "fail")
+        self.assertEqual(finished.reason, "suite summary; temporary files left behind")
+        self.assertEqual(stderr.getvalue(), f"check: suite: {finished.reason}\nchild output\n")
 
 
 class GateVersionTests(unittest.TestCase):

@@ -11,18 +11,18 @@ from pathlib import Path
 from typing import Any
 
 from . import checks
-from .adapters import ADAPTERS
+from .adapters import ADAPTERS, load_config
 from .files import (
     STANDALONE_BUILTINS,
+    CheckScope,
     command_hygiene,
     command_inventory,
-    CheckScope,
     requested_scope,
     resolve_repo,
     resolve_scope,
 )
 from .gate_result import error_document
-from .policy import CheckDef, Config, GateError, UsageError, load_config
+from .policy import CheckDef, Config, GateError, UsageError
 from .tools import (
     _default_lock_path,
     command_tools_fetch,

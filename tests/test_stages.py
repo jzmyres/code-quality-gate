@@ -4,6 +4,7 @@ from unittest import mock
 from quality_gate import stages
 
 from support import BASE_CONFIG, FixtureCase, output
+from quality_gate.adapters import load_config
 
 
 COMMENTS = "comments.toml"
@@ -285,7 +286,7 @@ class StageCase(FixtureCase):
             self.config_path, "stages[0]",
         )
         self.assertEqual(parsed.checks, ("environment", "comments"))
-        check = policy.load_config(self.repo).checks["environment"]
+        check = load_config(self.repo).checks["environment"]
         changed = replace(check, spec=SimpleNamespace(scope="changed"))
         with self.assertRaisesRegex(policy.ConfigError, "tree-scoped ratchet"):
             policy._stage_check(self.config_path, "stages[0].checks", changed)

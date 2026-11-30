@@ -6,6 +6,8 @@ import unittest
 from dataclasses import replace
 
 from quality_gate import checks, policy, ratchet, trust
+from quality_gate.adapters import evaluate
+from quality_gate import gate_result
 
 
 WITHDRAWN = ratchet.BaselineEntry("source.py:retired", 1, "Previous debt")
@@ -32,17 +34,19 @@ class StageBaselineProofTest(unittest.TestCase):
         self.assertEqual(effective.enforcement, "enforced")
         self.assertEqual(effective.effective_baseline, (EFFECTIVE, replace(WITHDRAWN, bound=0)))
         finding = ratchet.Finding(REDUCED.subject, 1, "source.py:8")
-        measured = ratchet.evaluate(
+        measured = evaluate(
             [finding], list(effective.effective_baseline), threshold=0, enforcement="enforced",
             prefix="cleanup", adapter=effective.adapter,
             domain=ratchet.Domain.of_subjects([WITHDRAWN.subject]),
         )
-        result = checks._ratchet_result(effective, time.monotonic(), measured.outcome, ratchet=measured)
+        result = gate_result._ratchet_result(effective, time.monotonic(), measured.outcome, ratchet=measured)
         self.assertEqual(checks._unproved_reductions(STAGED, result), [])
         self.assertIs(result.is_satisfied(), True)
 
     def test_missing_reader_preserves_the_original_error_and_reports_unproved_debt(self) -> None:
-        result = checks._ratchet_result(STAGED, time.monotonic(), "error", reason="source reader refused")
+        result = gate_result._ratchet_result(
+            STAGED, time.monotonic(), "error", reason="source reader refused",
+        )
         checks._require_measured_reductions(STAGED, result, "cleanup")
         self.assertFalse(result.is_satisfied())
         self.assertEqual(result.outcome, "error")

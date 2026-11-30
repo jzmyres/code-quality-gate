@@ -17,6 +17,7 @@ from support import GATE, PYTHON_TEST_HEADER, FixtureCase, UncheckedGitLaunch, b
 from quality_gate import (
     checks, comments, env_surface, files, module_graph, runner, source_chars, tools, variant_dispatch,
 )
+from quality_gate import gate_result
 
 
 def shard_command(gate):
@@ -454,10 +455,10 @@ class GateDeltaTests(FixtureCase):
         entry = {"subject": "pkg/b.py:U+001B", "bound": 1, "reason": "fixture", "expires": "2030-01-02"}
         baseline = baseline_text([entry], check="chars", metric_version="source-chars/1")
         self.add_file("character-baseline.toml", baseline)
-        evaluate = checks.evaluate
+        evaluate = gate_result.evaluate
 
         def at(day):
-            return mock.patch.object(checks, "evaluate", side_effect=lambda *args, **kwargs: evaluate(
+            return mock.patch.object(gate_result, "evaluate", side_effect=lambda *args, **kwargs: evaluate(
                 *args, **kwargs, today=datetime.date(2030, 1, day),
             ))
 

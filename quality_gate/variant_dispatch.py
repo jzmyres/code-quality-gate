@@ -19,11 +19,12 @@ import time
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from . import static_findings
-from .files import DiffBase, diff_base, is_python_program
-from .policy import ConfigError, GateError, _optional_string
+from .files import DiffBase, _select_files, diff_base, is_python_program
+from .gate_result import _baseline_entries, _evaluate_ratchet, _ratchet_error, _ratchet_result
+from .policy import ConfigError, GateError, ParsedSpec, _baseline, _optional_string
 from .python_crap import (
     _called_name,
     _function_identity,
@@ -33,11 +34,6 @@ from .python_crap import (
 from .python_shape import SCOPES, _diff_lines, _parse_tree, _read_source, _touched
 from .ratchet import Domain, Finding, Location
 from .runner import mark_step
-
-
-if TYPE_CHECKING:
-    from .adapters import ParsedSpec
-
 
 METRIC_VERSION = "variant-dispatch/1"
 KIND_FUNCTION = "function"
@@ -76,8 +72,6 @@ class Candidate:
 def _variant_dispatch_spec(
     raw: dict[str, Any], root: Path, path: Path, full_key: str
 ) -> ParsedSpec:
-    from .adapters import ParsedSpec, _baseline
-
     scope = _optional_string(raw, "scope", "tree", path, full_key)
     if scope not in SCOPES:
         raise ConfigError(
@@ -840,8 +834,6 @@ def _measure(
             context.root, spec.base, resolved=context.base_override
         )
         diff = _diff_lines(context.root, base.commit)
-    from .checks import _select_files
-
     selected, _names = _select_files(
         context.config, context.check, context.files, context.classes
     )
@@ -886,8 +878,6 @@ def _finding_domain(candidates: list[Candidate], *, tree_baseline: bool) -> tupl
 def _finish(
     context: Any, check: Any, start: float, measured: tuple[Any, int, Any]
 ) -> Any:
-    from .checks import _baseline_entries, _evaluate_ratchet, _ratchet_result
-
     candidates, count, base = measured
     findings, domain = _finding_domain(candidates, tree_baseline=check.baseline is not None)
     ratchet, failure = _evaluate_ratchet(
@@ -912,8 +902,6 @@ def _finish(
 
 
 def _run_variant_dispatch(context: Any) -> Any:
-    from .checks import _ratchet_error
-
     check = context.check
     start = time.monotonic()
     try:

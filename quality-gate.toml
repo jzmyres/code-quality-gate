@@ -140,6 +140,7 @@ entry_points = [
     "quality_gate/checks.py",
     "quality_gate/cli.py",
     "quality_gate/files.py",
+    "quality_gate/gate_result.py",
     "quality_gate/json_input.py",
     "quality_gate/module_graph.py",
     "quality_gate/output_patterns.py",
@@ -226,7 +227,7 @@ allowed_dependencies = ["core"]
 [modules.crap]
 files = ["quality_gate/crap.py"]
 entry_points = ["quality_gate/crap.py"]
-allowed_dependencies = []
+allowed_dependencies = ["core", "ratchet"]
 
 [modules.python-crap]
 files = ["quality_gate/coverage_tool.py", "quality_gate/python_crap.py"]
@@ -251,7 +252,7 @@ allowed_dependencies = ["core", "test-results"]
 [modules.test-results]
 files = ["quality_gate/test_results.py", "quality_gate/resources.py"]
 entry_points = ["quality_gate/test_results.py", "quality_gate/resources.py"]
-allowed_dependencies = []
+allowed_dependencies = ["core", "ratchet"]
 
 [modules.tests]
 files = ["tests/*.py", "tests/elisp/*.el"]
@@ -282,13 +283,13 @@ enforcement = "enforced"
 [checks.module-graph]
 adapter = "module_graph"
 tier = 1
-enforcement = "advisory"
+enforcement = "enforced"
 classes = ["python", "test", "elisp", "elisp-suite"]
 
 [checks.module-tree]
 adapter = "module_tree"
 tier = 1
-enforcement = "advisory"
+enforcement = "enforced"
 
 [checks.ruff]
 adapter = "command"

@@ -32,6 +32,7 @@ from test_python_crap import crap_config
 sys.path.insert(0, str(GATE))
 adapters = importlib.import_module("quality_gate.adapters")
 checks = importlib.import_module("quality_gate.checks")
+gate_result = importlib.import_module("quality_gate.gate_result")
 cli = importlib.import_module("quality_gate.cli")
 policy = importlib.import_module("quality_gate.policy")
 tools = importlib.import_module("quality_gate.tools")
@@ -397,7 +398,7 @@ class CheckTests(FixtureCase):
 
     def test_in_process_diagnostics_keep_the_last_four_kib(self) -> None:
         messages = [f"{index:04d} " + "x" * 100 for index in range(100)]
-        diagnostics = checks._tail_diagnostics(
+        diagnostics = gate_result._tail_diagnostics(
             messages, argv=None, exit_code=1
         )
         self.assertTrue(diagnostics.output_truncated)

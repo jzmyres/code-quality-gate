@@ -14,7 +14,8 @@ from support import (
     output,
 )
 
-from quality_gate import policy, ratchet, variant_dispatch
+from quality_gate import ratchet, variant_dispatch
+from quality_gate.adapters import load_config
 
 
 VARIANT_CHECK = "variant-dispatch"
@@ -762,12 +763,12 @@ class SpecTests(VariantCase):
         self.assertEqual(
             changed.spec, variant_dispatch.VariantSpec("changed", "main")
         )
-        spec = policy.load_config(self.repo).checks[VARIANT_CHECK].spec
+        spec = load_config(self.repo).checks[VARIANT_CHECK].spec
         self.assertEqual((spec.scope, spec.base), ("tree", "HEAD"))
 
     def test_the_run_hook_reports_a_one_finding_fixture(self):
         self.add_file("pkg/app.py", PY_COMPARE)
-        config = policy.load_config(self.repo)
+        config = load_config(self.repo)
         context = SimpleNamespace(
             root=self.repo,
             config=config,
@@ -778,7 +779,7 @@ class SpecTests(VariantCase):
             prefix="pkg",
         )
         with mock.patch(
-            "quality_gate.checks._select_files",
+            "quality_gate.variant_dispatch._select_files",
             return_value=(["pkg/app.py"], []),
         ):
             result = variant_dispatch._run_variant_dispatch(context)
@@ -830,10 +831,10 @@ class FinishTests(unittest.TestCase):
         candidates, count, base = self.measured()
         result = SimpleNamespace(outcome="sentinel")
         with mock.patch(
-            "quality_gate.checks._evaluate_ratchet",
+            "quality_gate.variant_dispatch._evaluate_ratchet",
             return_value=evaluated,
         ) as evaluate, mock.patch(
-            "quality_gate.checks._ratchet_result", return_value=result
+            "quality_gate.variant_dispatch._ratchet_result", return_value=result
         ) as finish:
             returned = variant_dispatch._finish(
                 SimpleNamespace(prefix="pkg"), SimpleNamespace(baseline=None, effective_baseline=None), 1.0,
@@ -1297,7 +1298,7 @@ class ReaderHelperTests(VariantCase):
             base_override=None,
         )
         with mock.patch(
-            "quality_gate.checks._select_files",
+            "quality_gate.variant_dispatch._select_files",
             return_value=(["pkg/app.py"], []),
         ):
             candidates, count, base = variant_dispatch._measure(context)

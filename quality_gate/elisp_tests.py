@@ -17,6 +17,8 @@ if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from quality_gate import resources, test_results
+from quality_gate.files import _select_files
+from quality_gate.gate_result import _check_result, _finish_test_result, _tests_result
 from quality_gate.json_input import load_json
 from quality_gate.policy import (
     DEFAULT_TESTS_BUDGET_SECONDS,
@@ -27,7 +29,12 @@ from quality_gate.policy import (
     _string,
 )
 from quality_gate.runner import Diagnostics, RunResult, default_workers, execution_outcome, mark_step, run
-
+from quality_gate.test_results import (
+    _finish_temporary,
+    _remove_temporary_directory,
+    _temporary_reason,
+    _temporary_test_directory,
+)
 
 ELISP_MINIMUM_VERSION = "30.1"
 _VERSION_TEXT_LIMIT = 128
@@ -85,14 +92,11 @@ def _version_reason(child: Any, emacs: str, minimum: str) -> str | None:
 
 def probe_version(context: Any) -> tuple[str | None, Any]:
     """Return the accepted Emacs version or a preflight failure before loading measured code."""
-    from .adapters import adapter_for
-    from .checks import _check_result
-
     start = time.monotonic()
     spec = context.check.spec
     if not hasattr(spec, "emacs"):
         spec = context.config.checks[spec.requires].spec
-    budget = adapter_for(context.check.adapter).budget(context.check.spec)
+    budget = context.check.descriptor.budget(context.check.spec)
     mark_step("Emacs version check")
     child = run([spec.emacs, "-Q", "--batch", "--eval", "(princ emacs-version)"],
                 cwd=context.root, budget_seconds=budget)
@@ -521,8 +525,6 @@ def _same_file(first: Path, second: Path) -> bool:
 
 
 def _suite_collision(context: Any, selected: list[str], start: float) -> Any:
-    from .checks import _tests_result
-
     spec = context.check.spec
     suite = context.root / spec.suite
     for name in selected:
@@ -647,9 +649,6 @@ def _shard_reports(shards: _Shards, limit: int, version: str, group: RunResult) 
 
 def _finish_shards(context: Any, start: float, shards: _Shards, group: RunResult,
                    limit: int, version: str, temporary_reason: str | None, sampler: resources.Sampler) -> Any:
-    from .adapters import test_result_services
-    from .checks import _finish_test_result, _tests_result
-
     mark_step("Emacs result validation")
     try:
         documents, failures = _shard_reports(shards, limit, version, group)
@@ -673,17 +672,11 @@ def _finish_shards(context: Any, start: float, shards: _Shards, group: RunResult
         context, start, _child_status(shards, 0, group),
         [_ert_record(row) for row in document["test_results"]],
         evidence, document["definitions"], document["emacs_version"], temporary_reason,
-        services=test_result_services(), sampler=sampler,
+        sampler=sampler,
     )
 
 
 def _finish_shard_temporary(directory: Path) -> str | None:
-    from .checks import (
-        _finish_temporary,
-        _remove_temporary_directory,
-        _temporary_reason,
-    )
-
     reasons = []
     try:
         for temporary in sorted(directory.iterdir()):
@@ -700,18 +693,14 @@ def _finish_shard_temporary(directory: Path) -> str | None:
 
 def run_tests(context: Any) -> Any:
     """Run the configured suite and return its check result and evidence."""
-    from .adapters import test_result_services
-
     sampler = resources.Sampler()
     result = _run_suite(context, sampler)
     return test_results.report_resources(
-        context, result, sampler, services=test_result_services(), sharded=True,
+        context, result, sampler, sharded=True,
     )
 
 
 def _run_suite(context: Any, sampler: resources.Sampler) -> Any:
-    from .checks import _select_files, _temporary_test_directory, _tests_result
-
     start = time.monotonic()
     version, failure = probe_version(context)
     if failure is not None:

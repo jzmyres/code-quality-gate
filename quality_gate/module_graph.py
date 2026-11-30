@@ -19,6 +19,8 @@ from pathlib import Path
 from runpy import run_path
 from typing import Any
 
+from .policy import GateError
+
 
 @dataclass(frozen=True)
 class GraphSpec:
@@ -1315,6 +1317,20 @@ class Extraction:
             "edges": [edge.to_json() for edge in sorted(self.edges)],
             **self.evidence.report(),
         }
+
+
+GraphKey = tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...], tuple[str, ...]]
+
+
+@dataclass
+class GraphCache:
+    completed: dict[GraphKey, Extraction] = field(default_factory=dict)
+    diagnosed: set[int] = field(default_factory=set)
+    classification_errors: dict[str, GateError] = field(default_factory=dict)
+
+    def clear(self) -> None:
+        self.completed.clear()
+        self.diagnosed.clear()
 
 
 def _graph_report(extraction: Extraction, outgoing: Outgoing, incoming: Incoming, findings: int) -> dict:

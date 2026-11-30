@@ -29,7 +29,7 @@ from support import (
 
 sys.path.insert(0, str(GATE))
 python_crap = importlib.import_module("quality_gate.python_crap")
-checks = importlib.import_module("quality_gate.checks")
+gate_result = importlib.import_module("quality_gate.gate_result")
 
 
 def crap_config(
@@ -1307,7 +1307,7 @@ class CrapRunTests(unittest.TestCase):
         )
         stderr = io.StringIO()
         with mock.patch.object(
-            checks,
+            python_crap,
             "_adapter_selection",
             return_value=selection,
         ), mock.patch("sys.stderr", new=stderr):
@@ -1319,12 +1319,12 @@ class CrapRunTests(unittest.TestCase):
 
     def test_run_returns_a_measurement_failure(self) -> None:
         context = self.context()
-        failure = checks._ratchet_result(
+        failure = gate_result._ratchet_result(
             context.check, 0.0, "fail", reason="first"
         )
         selection = (None, 0.0, ["pkg/example.py"], ["python"])
         with mock.patch.object(
-            checks, "_adapter_selection", return_value=selection
+            python_crap, "_adapter_selection", return_value=selection
         ), mock.patch.object(
             python_crap,
             "_crap_required",

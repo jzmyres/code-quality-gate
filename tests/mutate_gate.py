@@ -84,7 +84,7 @@ DECISIONS = (
     ),
     Decision(
         "tests_temporary_paths",
-        "quality_gate/checks.py",
+        "quality_gate/test_results.py",
         "_temporary_reason",
         "negate",
         "len(paths) > 0",

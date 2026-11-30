@@ -5,6 +5,7 @@ import importlib
 import unittest
 
 from support import BASE_CONFIG, FixtureCase, output
+from quality_gate.adapters import load_config
 
 files = importlib.import_module("quality_gate.files")
 policy = importlib.import_module("quality_gate.policy")
@@ -59,7 +60,7 @@ class ShebangParserTests(unittest.TestCase):
 class ShebangInventoryTests(FixtureCase):
     def test_env_shebang_overrides_python_suffix(self) -> None:
         self.add_file("a.py", "#!/usr/bin/env -S -u NAME bash\ntrue\n")
-        config = policy.load_config(self.repo)
+        config = load_config(self.repo)
         _, classes, violations = files.validate_inventory(self.repo, config)
         self.assertEqual(violations, [])
         self.assertEqual(classes.languages["a.py"], "bash")
@@ -124,7 +125,7 @@ class ModuleDirectoryInventoryTests(FixtureCase):
     def test_unclassified_shebang_code_outside_module_also_fails_placement(self) -> None:
         self.write_config('module_dirs = ["src"]\n' + BASE_CONFIG)
         self.add_file("scripts/run", "#!/bin/sh\ntrue\n")
-        config = policy.load_config(self.repo)
+        config = load_config(self.repo)
         entries = [files.GitFile("scripts/run", None)]
         validator = files._InventoryValidator(
             self.repo, config, entries, [], [0] * len(config.rules), {}, set()

@@ -8,8 +8,6 @@ from __future__ import annotations
 import contextlib
 import datetime
 import json
-import os
-import shutil
 import signal
 import sys
 import tempfile
@@ -23,7 +21,6 @@ from typing import Any
 
 from . import gate_result, stages
 from .adapters import (
-    AdapterContext,
     AdapterDescriptor,
     DependencyEvidence,
     GraphCache,
@@ -35,6 +32,8 @@ from .adapters import (
 )
 from .files import (
     BUILTIN_RESULT_KINDS,
+    CheckScope,
+    CheckSelection,
     DiffBase,
     DiffBaseOverride,
     GitInspectionError,
@@ -42,7 +41,6 @@ from .files import (
     _git,
     _split_nul,
     _untracked_files,
-    CheckScope,
     changed_paths,
     hygiene_result,
     read_regular,
@@ -52,28 +50,33 @@ from .files import (
     source_languages,
     validate_inventory,
 )
+from .gate_result import (
+    AdapterContext,
+    CheckResult,
+    _baseline_entries,
+    _budget_detail,
+    _check_result,
+    _tail_diagnostics,
+)
 from .policy import (
     MODULE_CONTRACTS_ID,
+    RATCHET_BUDGET_SECONDS,
     CheckDef,
     Config,
     ConfigError,
     GateError,
-    UnsupportedError,
     UsageError,
+    _policy_order,
+    _required,
 )
 from .ratchet import (
-    BaselineEntry,
-    Domain,
-    RatchetResult,
     RUN_DATE,
-    evaluate,
-    load_baseline,
+    BaselineEntry,
     pruned_entries,
     write_baseline,
 )
 from .runner import (
     CheckDeadline,
-    Diagnostics,
     RunTimeout,
     check_deadline,
     execution_outcome,
@@ -81,425 +84,11 @@ from .runner import (
     remaining_budget,
 )
 
-
-RATCHET_BUDGET_SECONDS = 600
 RUN_ALLOWANCE_SECONDS = 300
 
 
 class RunCleanupError(UsageError):
     """The run directory could not be removed after the checks ran."""
-
-
-def _budget_detail(
-    reason: str,
-    start: float,
-    budget: float,
-    *,
-    already_detailed: bool = False,
-) -> str:
-    if already_detailed and "deadline:" in reason:
-        return reason
-    elapsed = time.monotonic() - start
-    return f"{reason} (timeout; deadline: {budget:g} seconds; elapsed: {elapsed:.3f} seconds)"
-
-
-@dataclass
-class CheckResult:
-    id: str
-    kind: str
-    tier: int | None
-    enforcement: str
-    adapter: str
-    evidence: tuple[str, ...]
-    metric_version: str
-    outcome: str
-    execution: str
-    duration_seconds: float
-    budget_seconds: int | None
-    findings: list[Any] = field(default_factory=list)
-    resolved_baseline_entries: list[str] = field(default_factory=list)
-    unmeasured_baseline_entries: list[str] = field(default_factory=list)
-    threshold: float | None = None
-    baseline_path: Path | None = None
-    ratchet: RatchetResult | None = None
-    measurement: dict[str, Any] | None = None
-    tests_ran: int | None = None
-    tests_skipped: int | None = None
-    satisfied: bool | None = None
-    caused_by: list[str] | None = None
-    reason: str | None = None
-    diagnostics: Diagnostics = field(default_factory=Diagnostics)
-    evidence_path: Path | None = None
-    adapter_data: Any = None
-    configuration_error: bool = False
-    tool: dict[str, str] | None = None
-    report_fields: dict[str, Any] = field(default_factory=dict)
-    excluded_lines: dict[str, tuple[int, ...]] | None = None
-    stage_enforced: bool = False
-    resolved_base: str | None = None
-
-    def is_satisfied(self) -> bool:
-        if self.satisfied is not None:
-            return self.satisfied
-        if self.outcome == "pass":
-            return True
-        return self.kind == "check" and self.enforcement == "advisory" and not self.stage_enforced
-
-    def to_json(self) -> dict[str, Any]:
-        document: dict[str, Any] = {
-            "id": self.id,
-            "kind": self.kind,
-            "tier": self.tier,
-            "enforcement": self.enforcement,
-            "adapter": self.adapter,
-            "evidence": list(self.evidence),
-            "metric_version": self.metric_version,
-            "execution": self.execution,
-            "outcome": self.outcome,
-            "satisfied": self.is_satisfied(),
-            "caused_by": self.caused_by,
-            "duration_seconds": round(self.duration_seconds, 6),
-            "budget_seconds": self.budget_seconds,
-            "diagnostics": self.diagnostics.to_json(),
-            "findings": [
-                item.to_json() if hasattr(item, "to_json") else item
-                for item in self.findings
-            ],
-            "resolved_baseline_entries": list(self.resolved_baseline_entries),
-            "unmeasured_baseline_entries": list(self.unmeasured_baseline_entries),
-            "reason": self.reason,
-            "location_coverage": self._location_coverage(),
-        }
-        if self.tool is not None:
-            document["tool"] = self.tool
-        if self.stage_enforced:
-            document["stage_enforced"] = True
-        document.update(self.report_fields)
-        if self.measurement is not None:
-            document["measurement"] = self.measurement
-        return document
-
-    def _location_coverage(self) -> str:
-        coverage = location_coverage(self.adapter)
-        if coverage == "complete" and _incomplete_locations(self):
-            return "partial"
-        return coverage
-
-
-def location_coverage(adapter: str) -> str:
-    from .adapters import adapter_for
-
-    descriptor = adapter_for(adapter)
-    return descriptor.location_coverage if descriptor is not None else "none"
-
-
-def _incomplete_locations(result: CheckResult) -> bool:
-    return result.ratchet is not None and any(
-        item.locations is None for item in result.ratchet.findings
-    )
-
-
-def _select_files(
-    config: Config,
-    check: CheckDef,
-    files: list[str],
-    classes: dict[str, str],
-) -> tuple[list[str], list[str]]:
-    names = sorted(
-        name
-        for name, class_def in config.classes.items()
-        if check.id in class_def.checks
-    )
-    selected = sorted(
-        relative for relative in files if classes.get(relative) in names
-    )
-    return selected, names
-
-
-def _class_text(names: list[str]) -> str:
-    return ", ".join(names) or "none"
-
-
-def _baseline_entries(check: CheckDef) -> list[BaselineEntry]:
-    if check.effective_baseline is not None:
-        return list(check.effective_baseline)
-    if check.baseline is None:
-        return []
-    descriptor = adapter_for(check.adapter)
-    extras = descriptor.extras if descriptor is not None else ()
-    return load_baseline(
-        check.baseline,
-        check_id=check.id,
-        metric_version=check.metric_version,
-        allowed_extras=extras,
-        adapter=check.adapter,
-        direction=check.direction,
-    )
-
-
-def _check_result(
-    check: CheckDef,
-    start: float | None,
-    outcome: str,
-    *,
-    execution: str = "completed",
-    budget_seconds: int | None = None,
-    **fields: Any,
-) -> CheckResult:
-    return CheckResult(
-        id=check.id,
-        kind="check",
-        tier=check.tier,
-        enforcement=check.enforcement,
-        adapter=check.adapter,
-        evidence=check.evidence,
-        metric_version=check.metric_version,
-        outcome=outcome,
-        execution=execution,
-        duration_seconds=time.monotonic() - start if start is not None else 0.0,
-        budget_seconds=budget_seconds,
-        threshold=check.threshold,
-        baseline_path=check.baseline,
-        **fields,
-    )
-
-
-def _evaluate_ratchet(
-    findings: list[Any],
-    entries: list[Any],
-    check: CheckDef,
-    prefix: str,
-    domain: Domain,
-) -> tuple[RatchetResult | None, str | None]:
-    assert check.threshold is not None
-    mark_step("ratchet evaluation")
-    try:
-        return (
-            evaluate(
-                findings,
-                entries,
-                threshold=check.threshold,
-                enforcement=check.enforcement,
-                prefix=prefix,
-                adapter=check.adapter,
-                domain=domain,
-                direction=check.direction,
-            ),
-            None,
-        )
-    except UnsupportedError as error:
-        print(f"{prefix}: {error}", file=sys.stderr)
-        return None, "unsupported"
-    except GateError as error:
-        print(f"{prefix}: {error}", file=sys.stderr)
-        return None, "error"
-
-
-def _adapter_selection(
-    context: AdapterContext,
-) -> tuple[Any, float, list[str], list[str]]:
-    check = context.check
-    spec = check.spec
-    start = time.monotonic()
-    mark_step("file selection")
-    selected, names = _select_files(
-        context.config, check, context.files, context.classes
-    )
-    return spec, start, selected, names
-
-
-def _ratchet_reason(
-    ratchet: RatchetResult | None,
-    reason: str | None,
-    execution: str,
-    start: float,
-) -> str | None:
-    if reason is None:
-        outcome = ratchet.outcome if ratchet is not None else None
-        if outcome not in (None, "pass"):
-            return "ratchet findings did not satisfy the threshold or baseline"
-        return reason
-    if execution == "budget":
-        return _budget_detail(
-            reason,
-            start,
-            RATCHET_BUDGET_SECONDS,
-            already_detailed=True,
-        )
-    return reason
-
-
-def _ratchet_result(
-    check: CheckDef,
-    start: float,
-    outcome: str,
-    *,
-    execution: str = "completed",
-    ratchet: RatchetResult | None = None,
-    measurement: dict[str, Any] | None = None,
-    diagnostics: Diagnostics | None = None,
-    reason: str | None = None,
-) -> CheckResult:
-    return _check_result(
-        check,
-        start,
-        outcome,
-        execution=execution,
-        budget_seconds=RATCHET_BUDGET_SECONDS,
-        findings=ratchet.findings if ratchet is not None else [],
-        resolved_baseline_entries=ratchet.resolved if ratchet is not None else [],
-        unmeasured_baseline_entries=(
-            ratchet.unmeasured if ratchet is not None else []
-        ),
-        satisfied=ratchet.satisfied if ratchet is not None else None,
-        ratchet=ratchet,
-        measurement=measurement,
-        diagnostics=diagnostics or Diagnostics(),
-        reason=_ratchet_reason(ratchet, reason, execution, start),
-    )
-
-
-def _finish_ratchet(
-    check: CheckDef,
-    findings: list[Any],
-    entries: list[Any],
-    prefix: str,
-    start: float,
-    domain: Domain,
-    message: str,
-    measurement: dict[str, Any] | None = None,
-) -> CheckResult:
-    ratchet, failure = _evaluate_ratchet(
-        findings, entries, check, prefix, domain
-    )
-    if ratchet is None:
-        outcome = failure or "error"
-        measurement = None
-    else:
-        outcome = ratchet.outcome
-    result = _ratchet_result(
-        check,
-        start,
-        outcome,
-        ratchet=ratchet,
-        measurement=measurement,
-        reason=failure,
-    )
-    if ratchet is not None and ratchet.satisfied:
-        print(f"{prefix}: {message}", flush=True)
-    return result
-
-
-def _finish_crap_ratchet(
-    check: CheckDef,
-    findings: list[Any],
-    prefix: str,
-    start: float,
-    domain_for: Any,
-    nouns: tuple[str, str],
-) -> CheckResult:
-    try:
-        mark_step("baseline loading")
-        entries = _baseline_entries(check)
-    except GateError as error:
-        return _ratchet_error(check, start, prefix, error)
-    noun = nouns[1] if len(findings) == 1 else nouns[0]
-    return _finish_ratchet(
-        check,
-        findings,
-        entries,
-        prefix,
-        start,
-        domain_for(entries),
-        f"{len(findings)} {noun} within threshold",
-        measurement={"functions": len(findings)},
-    )
-
-
-def _ratchet_error(
-    check: CheckDef,
-    start: float,
-    prefix: str,
-    error: Exception,
-) -> CheckResult:
-    message = str(error)
-    print(f"{prefix}: {message}", file=sys.stderr)
-    return _ratchet_result(
-        check,
-        start,
-        "error",
-        execution="error",
-        diagnostics=Diagnostics(error=message),
-        reason=message,
-    )
-
-
-def _configuration_error(
-    check: CheckDef, start: float, prefix: str, error: Exception
-) -> CheckResult:
-    """The check could not measure because its configuration or input is unusable."""
-    result = _ratchet_error(check, start, prefix, error)
-    result.configuration_error = True
-    return result
-
-
-def _not_measured(check: CheckDef, start: float, prefix: str, reason: str) -> CheckResult:
-    print(f"{prefix}: not measured ({reason})", file=sys.stderr)
-    return _check_result(
-        check, start, "unsupported", execution="not_run", satisfied=False, reason=reason,
-    )
-
-
-def _print_output(prefix: str, combined: str) -> None:
-    if combined.strip():
-        print(combined.rstrip(), file=sys.stderr)
-
-
-def _tests_result(
-    check: CheckDef,
-    spec: Any,
-    start: float,
-    prefix: str,
-    reason: str,
-    *,
-    outcome: str = "fail",
-    execution: str = "completed",
-    diagnostics: Diagnostics | None = None,
-    measurement: dict[str, Any] | None = None,
-    combined: str | None = None,
-    report: bool = True,
-    **fields: Any,
-) -> CheckResult:
-    if execution == "budget":
-        reason = _budget_detail(reason, start, spec.budget_seconds)
-    if report:
-        print(f"{prefix}: {reason}", file=sys.stderr)
-        if combined is not None:
-            _print_output(prefix, combined)
-    return _check_result(
-        check,
-        start,
-        outcome,
-        execution=execution,
-        budget_seconds=spec.budget_seconds,
-        diagnostics=diagnostics or Diagnostics(),
-        measurement=measurement,
-        reason=reason,
-        **fields,
-    )
-
-
-def _test_check_dependencies(
-    requires: str | None,
-    earlier: Iterable[CheckDef | CheckResult],
-) -> list[str]:
-    """The configured test check, or every earlier check producing tests."""
-    if requires is not None:
-        return [requires]
-    return [
-        check.id for check in earlier
-        if "tests" in check.evidence
-    ]
 
 
 def _require_distinct(command: str, identifiers: list[str]) -> None:
@@ -510,20 +99,12 @@ def _require_distinct(command: str, identifiers: list[str]) -> None:
         seen.add(identifier)
 
 
-def _required(config: Config, check: CheckDef) -> list[str]:
-    return list(check.required)
-
-
 def _needed_order(config: Config, selected: list[CheckDef]) -> list[str]:
     needed = {check.id for check in selected}
     for check in reversed(list(config.checks.values())):
         if check.id in needed:
             needed.update(_required(config, check))
     return _policy_order(config, needed)
-
-
-def _policy_order(config: Config, needed: set[str]) -> list[str]:
-    return [identifier for identifier in config.checks if identifier in needed]
 
 
 def _check_descriptor(check: CheckDef) -> AdapterDescriptor:
@@ -546,15 +127,20 @@ def _adapter_runner(
     selection: CheckSelection | None = None,
     graph_cache: GraphCache | None = None,
 ) -> CheckResult:
-    effective = _staged_check(check) if stages.staged(config, check.id) else check
+    descriptor = _check_descriptor(check)
+    staged = stages.staged(config, check.id)
+    effective = _staged_check(check) if staged else check
+    if effective.descriptor is not descriptor:
+        effective = replace(effective, descriptor=descriptor)
     context = AdapterContext(
         root, config, effective, files,
         classes, prefix, prior, evidence_dir, base_override, selection, inventory_files=files,
         graph_cache=graph_cache,
     )
-    result = _check_descriptor(check).run(context)
+    result = descriptor.run(context)
     result.enforcement = check.enforcement
-    result.stage_enforced = effective is not check
+    result.declared_location_coverage = descriptor.location_coverage
+    result.stage_enforced = staged
     if check.staged_baseline_reductions:
         _require_measured_reductions(check, result, prefix)
     return result
@@ -627,46 +213,9 @@ def _check_budget(check: CheckDef) -> float:
 
 def _skipped(check: CheckDef) -> CheckResult:
     budget = _check_budget(check)
-    return CheckResult(
-        id=check.id,
-        kind="check",
-        tier=check.tier,
-        enforcement=check.enforcement,
-        adapter=check.adapter,
-        evidence=check.evidence,
-        metric_version=check.metric_version,
-        outcome="unsupported",
-        execution="error",
-        duration_seconds=0.0,
-        budget_seconds=budget,
-        threshold=check.threshold,
-        baseline_path=check.baseline,
+    return _check_result(
+        check, None, "unsupported", execution="error", budget_seconds=budget,
         reason="skipped because inventory failed",
-    )
-
-
-def _tail_text(messages: list[str]) -> tuple[str, int, bool]:
-    encoded = "\n".join(messages).encode("utf-8", errors="backslashreplace")
-    return (
-        encoded[-4096:].decode("utf-8", "replace"),
-        len(encoded),
-        len(encoded) > 4096,
-    )
-
-
-def _tail_diagnostics(
-    messages: list[str],
-    *,
-    argv: list[str] | None,
-    exit_code: int,
-) -> Diagnostics:
-    tail, size, truncated = _tail_text(messages)
-    return Diagnostics(
-        argv=argv,
-        exit_code=exit_code,
-        output_bytes=size,
-        output_tail=tail,
-        output_truncated=truncated,
     )
 
 
@@ -776,145 +325,6 @@ def _remove_run_directory(directory: Any, *, report: bool = False) -> None:
             print(message, file=sys.stderr)
         else:
             raise RunCleanupError(message) from error
-
-
-TEMPORARY_PATH_LIMIT = 10
-
-
-def _temporary_test_directory() -> Path:
-    """Create the fresh directory a test suite receives as TMPDIR."""
-    try:
-        return Path(tempfile.mkdtemp(prefix="qg-t-"))
-    except OSError as error:
-        raise UsageError(
-            f"cannot create the temporary directory: {error}"
-        ) from error
-
-
-def _temporary_paths(directory: Path) -> list[str]:
-    """Every path left under DIRECTORY, relative to it and sorted."""
-    paths: list[str] = []
-
-    def fail(error: OSError) -> None:
-        raise error
-
-    for current, directories, files in os.walk(directory, onerror=fail):
-        base = Path(current)
-        paths.extend(
-            str((base / name).relative_to(directory))
-            for name in (*directories, *files)
-        )
-    return sorted(paths)
-
-
-def _temporary_count(count: int, singular: str, plural: str) -> str:
-    return f"{count} {singular if count == 1 else plural}"
-
-
-def _temporary_entries(paths: list[str]) -> list[tuple[str, int]]:
-    """The entries PATHS left in the suite's TMPDIR, with their path counts."""
-    counts: dict[str, int] = {}
-    for relative in paths:
-        entry = relative.split(os.sep, 1)[0]
-        counts[entry] = counts.get(entry, 0) + 1
-    return sorted(counts.items())
-
-
-def _temporary_entry_text(name: str, count: int) -> str:
-    if count == 1:
-        return name
-    return f"{name} ({_temporary_count(count, 'path', 'paths')})"
-
-
-def _temporary_reason(paths: list[str]) -> str | None:
-    if len(paths) > 0:
-        entries = _temporary_entries(paths)
-        shown = ", ".join(
-            _temporary_entry_text(name, count)
-            for name, count in entries[:TEMPORARY_PATH_LIMIT]
-        )
-        more = len(entries) - TEMPORARY_PATH_LIMIT
-        if more > 0:
-            shown = f"{shown}, and {more} more"
-        return (
-            f"{_temporary_count(len(entries), 'entry', 'entries')} "
-            f"({_temporary_count(len(paths), 'path', 'paths')}) "
-            f"left in the suite's TMPDIR: {shown}"
-        )
-    return None
-
-
-def _remove_temporary_directory(directory: Path) -> str | None:
-    from .tools import _make_directories_writable
-
-    if not os.path.lexists(directory):
-        return None
-    try:
-        _make_directories_writable(directory)
-        shutil.rmtree(directory)
-    except OSError as error:
-        return f"cannot remove the temporary directory {directory}: {error}"
-    return None
-
-
-def _finish_temporary(directory: Path) -> list[str]:
-    """List the paths left in DIRECTORY, then remove it."""
-    paths: list[str] = []
-    listing_error: str | None = None
-    try:
-        paths = _temporary_paths(directory)
-    except OSError as error:
-        listing_error = f"cannot list the temporary directory {directory}: {error}"
-    removal_error = _remove_temporary_directory(directory)
-    if removal_error is not None:
-        raise UsageError(removal_error)
-    if listing_error is not None:
-        raise UsageError(listing_error)
-    return paths
-
-
-def _combined_reason(first: str | None, second: str | None) -> str | None:
-    if second is None:
-        return first
-    if first is None:
-        return second
-    return f"{first}; {second}"
-
-
-def _merge_temporary_reason(
-    result: CheckResult, temporary_reason: str | None
-) -> CheckResult:
-    """Fold a leftover-path reason into a finished check result."""
-    if temporary_reason is None:
-        return result
-    result.reason = _combined_reason(result.reason or None, temporary_reason)
-    if result.outcome == "pass":
-        result.outcome = "fail"
-    return result
-
-
-def _finish_test_result(
-    result: CheckResult,
-    temporary_reason: str | None,
-    prefix: str,
-    combined: str | None = None,
-) -> CheckResult:
-    """Report a finished test result, including any temporary-path reason."""
-    result = _merge_temporary_reason(result, temporary_reason)
-    if result.reason is not None:
-        print(f"{prefix}: {result.reason}", file=sys.stderr)
-    if combined is not None:
-        _print_output(prefix, combined)
-    return result
-
-
-@dataclass
-class CheckSelection:
-    selected: dict[str, str]
-    left_out: dict[str, str]
-    reason: str
-    def report(self) -> dict[str, Any]:
-        return {"selected": self.selected.copy(), "left_out": self.left_out.copy(), "reason": self.reason}
 
 
 def _contract_message(finding: dict) -> str:

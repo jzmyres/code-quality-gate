@@ -11,6 +11,7 @@ import unittest
 from unittest import mock
 
 from support import BASE_CONFIG, GATE, FixtureCase, output
+from quality_gate.adapters import load_config
 
 sys.path.insert(0, str(GATE))
 files = importlib.import_module("quality_gate.files")
@@ -271,7 +272,7 @@ class InventoryTests(FixtureCase):
         self.write_config(
             BASE_CONFIG.replace('class = "python"', 'class = "mystery"')
         )
-        config = policy.load_config(self.repo)
+        config = load_config(self.repo)
         entries, violations = files._reject_special_files(
             self.repo, files.enumerate_entries(self.repo)
         )
@@ -313,7 +314,7 @@ class InventoryTests(FixtureCase):
         self.write_config(
             BASE_CONFIG.replace('checks = ["smoke"]', 'checks = ["missing"]')
         )
-        validator = self.inventory_validator(policy.load_config(self.repo))
+        validator = self.inventory_validator(load_config(self.repo))
         validator._check_classes()
         self.assertEqual(
             validator.violations,
@@ -327,7 +328,7 @@ class InventoryTests(FixtureCase):
         self.write_config(
             BASE_CONFIG.replace('class = "python"', 'class = "mystery"', 1)
         )
-        validator = self.inventory_validator(policy.load_config(self.repo))
+        validator = self.inventory_validator(load_config(self.repo))
         validator._check_rules()
         self.assertEqual(
             validator.violations,
@@ -341,7 +342,7 @@ class InventoryTests(FixtureCase):
         self,
     ) -> None:
         validator = self.inventory_validator(
-            policy.load_config(self.repo),
+            load_config(self.repo),
             [
                 files.GitFile("a.py", "100644"),
                 files.GitFile("mystery.zzz", None),
@@ -362,7 +363,7 @@ class InventoryTests(FixtureCase):
             'reason = "an unmerged shell script"\n'
         )
         self.add_file("script", "#!/bin/sh\necho hi\n")
-        config = policy.load_config(self.repo)
+        config = load_config(self.repo)
         entries = [
             files.GitFile("script", "100644"),
             files.GitFile("script", "160000"),
@@ -374,7 +375,7 @@ class InventoryTests(FixtureCase):
 
     def test_inventory_outcome_is_the_one_output_chooser(self) -> None:
         self.write_config(BASE_CONFIG)
-        config = policy.load_config(self.repo)
+        config = load_config(self.repo)
         status, stream, lines = files._inventory_outcome(
             ["a.py"], {"a.py": "python"}, [], config, "python"
         )

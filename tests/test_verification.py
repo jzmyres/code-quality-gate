@@ -17,7 +17,7 @@ from support import (
 )
 from test_trust import TrustCase
 
-from quality_gate.policy import load_config
+from quality_gate.adapters import load_config
 from quality_gate.verification import measure_exclusions
 
 BASELINE = "quality-gate-verification.toml"

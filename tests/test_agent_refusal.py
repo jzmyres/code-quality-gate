@@ -14,6 +14,8 @@ from test_python_crap import crap_config
 
 from quality_gate import adapters, checks, cli, policy
 from quality_gate.trust import Trust
+from quality_gate.adapters import load_config
+from quality_gate import gate_result
 
 AGENT = {"QG_AGENT": "1"}
 
@@ -35,7 +37,7 @@ def agent_config() -> str:
 
 def passing_suite(context: adapters.AdapterContext) -> checks.CheckResult:
     """Supply a passing suite result without a tools cache."""
-    return checks._check_result(
+    return gate_result._check_result(
         context.check, time.monotonic(), "pass", measurement={"tests": 1}
     )
 
@@ -190,7 +192,7 @@ class AgentHelperTests(unittest.TestCase):
             'check = "crap"\nmetric_version = "python-lines/1"\n',
             encoding="utf-8",
         )
-        self.config = policy.load_config(self.root)
+        self.config = load_config(self.root)
 
     def test_selected_checks_are_the_whole_policy_without_only(self) -> None:
         selected = cli._agent_selected_checks(self.config, None)

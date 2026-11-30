@@ -13,6 +13,7 @@ import unittest
 from pathlib import Path
 
 from support import GATE
+from quality_gate.adapters import evaluate, load_baseline
 
 sys.path.insert(0, str(GATE))
 ratchet = importlib.import_module("quality_gate.ratchet")
@@ -35,7 +36,7 @@ class RatchetTests(unittest.TestCase):
         output = io.StringIO()
         errors = io.StringIO()
         with contextlib.redirect_stdout(output), contextlib.redirect_stderr(errors):
-            result = ratchet.evaluate(
+            result = evaluate(
                 [ratchet.Finding(*item, "file:1") for item in findings],
                 [
                     ratchet.BaselineEntry(
@@ -308,7 +309,7 @@ class RatchetTests(unittest.TestCase):
                 'bound = 2\nreason = "ceiling"\n',
                 encoding="utf-8",
             )
-            entries = ratchet.load_baseline(
+            entries = load_baseline(
                 path,
                 check_id="verification",
                 metric_version="verification/1",
@@ -319,7 +320,7 @@ class RatchetTests(unittest.TestCase):
             {entry.subject: entry.direction for entry in entries},
             {"tests:tests:executed": "min", "exclusions:a.py:noqa": "max"},
         )
-        result = ratchet.evaluate(
+        result = evaluate(
             [
                 ratchet.Finding(
                     "tests:tests:executed", 7, "test summary", kind="executed"
@@ -436,7 +437,7 @@ class BaselineFileTests(unittest.TestCase):
                 check_id="metric",
                 metric_version="metric/1",
             )
-            entries = ratchet.load_baseline(
+            entries = load_baseline(
                 path,
                 check_id="metric",
                 metric_version="metric/1",
@@ -451,7 +452,7 @@ class BaselineFileTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "missing.toml"
             with self.assertRaises(policy.GateError) as raised:
-                ratchet.load_baseline(
+                load_baseline(
                     path, check_id="metric", metric_version="metric/1"
                 )
         self.assertIn(str(path), str(raised.exception))
@@ -465,7 +466,7 @@ class BaselineFileTests(unittest.TestCase):
             )
             self.assertTrue(path.is_file())
             self.assertEqual(path.read_text(encoding="utf-8"), text.decode())
-            entries = ratchet.load_baseline(
+            entries = load_baseline(
                 path, check_id="metric", metric_version="metric/1"
             )
         self.assertEqual(entries, [])
@@ -485,7 +486,7 @@ class BaselineFileTests(unittest.TestCase):
                 encoding="utf-8",
             )
             with self.assertRaises(policy.GateError) as raised:
-                ratchet.load_baseline(
+                load_baseline(
                     path, check_id="metric", metric_version="metric/1"
                 )
         self.assertIn("check", str(raised.exception))
@@ -495,7 +496,7 @@ class BaselineFileTests(unittest.TestCase):
             path = Path(directory) / "baseline.toml"
             path.write_text("[[entry]]\n", encoding="utf-8")
             with self.assertRaises(policy.GateError) as raised:
-                ratchet.load_baseline(
+                load_baseline(
                     path, check_id="metric", metric_version="metric/1"
                 )
         self.assertIn("check", str(raised.exception))
@@ -510,7 +511,7 @@ class BaselineFileTests(unittest.TestCase):
                 encoding="utf-8",
             )
             with self.assertRaises(policy.GateError) as raised:
-                ratchet.load_baseline(
+                load_baseline(
                     path,
                     check_id="metric",
                     metric_version="metric/1",
@@ -532,7 +533,7 @@ class BaselineExtrasTests(unittest.TestCase):
                 + extra_lines,
                 encoding="utf-8",
             )
-            return ratchet.load_baseline(
+            return load_baseline(
                 path,
                 check_id="metric",
                 metric_version="metric/1",
@@ -544,7 +545,7 @@ class BaselineExtrasTests(unittest.TestCase):
         entries = self.load_extras(extra_lines)
         errors = io.StringIO()
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(errors):
-            result = ratchet.evaluate(
+            result = evaluate(
                 [], entries, threshold=0, enforcement="enforced",
                 prefix="check: metric", adapter="metric", domain=ratchet.Domain.all(),
             )

@@ -11,12 +11,12 @@ import tempfile
 import tomllib
 from contextlib import suppress
 from contextvars import ContextVar
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Callable
 
+from .policy import BaselineEntry as BaselineEntry
 from .policy import GateError, UnsupportedError, _describe, _unique
-
 
 RUN_DATE: ContextVar[datetime.date | None] = ContextVar("qg_ratchet_date", default=None)
 
@@ -85,16 +85,6 @@ class Domain:
         if self.files is None:
             return True
         return subject.rpartition(":")[0] in self.files
-
-
-@dataclass(frozen=True)
-class BaselineEntry:
-    subject: str
-    bound: float
-    reason: str
-    expires: datetime.date | None = None
-    extras: dict[str, Any] = field(default_factory=dict)
-    direction: str = "max"
 
 
 @dataclass
@@ -345,7 +335,7 @@ def load_baseline(
     check_id: str,
     metric_version: str,
     allowed_extras: tuple[str, ...] = (),
-    adapter: Any = None,
+    descriptor: Any = None,
     direction: str = "max",
 ) -> list[BaselineEntry]:
     data = _read_baseline(path)
@@ -369,7 +359,7 @@ def load_baseline(
         )
         entry = replace(
             entry,
-            direction=subject_direction(adapter, direction, entry.subject),
+            direction=subject_direction(descriptor, direction, entry.subject),
         )
         _unique(
             seen,
@@ -477,29 +467,20 @@ def write_baseline(
     return text.encode("utf-8")
 
 
-def _descriptor(adapter: Any) -> Any:
-    from .adapters import adapter_for
-
-    return adapter_for(adapter)
-
-
-def _subject_label(subject: str, adapter: Any, has_entry: bool) -> str:
-    descriptor = _descriptor(adapter)
+def _subject_label(subject: str, descriptor: Any, has_entry: bool) -> str:
     if descriptor is None or not descriptor.subject_noun:
         return subject
     label = f"{descriptor.subject_noun} {subject}"
     return label if has_entry else f"new {label}"
 
 
-def _display_number(value: float, adapter: Any) -> str:
-    descriptor = _descriptor(adapter)
+def _display_number(value: float, descriptor: Any) -> str:
     if descriptor is not None:
         return descriptor.display(value)
     return _number(value)
 
 
-def subject_direction(adapter: Any, direction: str, subject: str) -> str:
-    descriptor = _descriptor(adapter)
+def subject_direction(descriptor: Any, direction: str, subject: str) -> str:
     if descriptor is None:
         return direction
     return descriptor.direction_for_subject(subject, direction)
@@ -550,14 +531,14 @@ def _min_detail(
     entry: BaselineEntry | None,
     expired: bool,
     threshold: float,
-    adapter: str,
+    descriptor: Any,
 ) -> str:
-    value = _display_number(finding.value, adapter)
+    value = _display_number(finding.value, descriptor)
     if entry is None:
         return f"value {value} has no baseline floor"
     detail = (
         f"value {value} falls below baseline bound "
-        f"{_display_number(entry.bound, adapter)}"
+        f"{_display_number(entry.bound, descriptor)}"
     )
     return detail + _expiry_detail(entry, expired)
 
@@ -567,19 +548,19 @@ def _metric_detail(
     entry: BaselineEntry | None,
     expired: bool,
     threshold: float,
-    adapter: str,
+    descriptor: Any,
     direction: str,
 ) -> str:
     if direction == "min":
-        return _min_detail(finding, entry, expired, threshold, adapter)
+        return _min_detail(finding, entry, expired, threshold, descriptor)
     detail = (
-        f"value {_display_number(finding.value, adapter)} exceeds "
-        f"threshold {_display_number(threshold, adapter)}"
+        f"value {_display_number(finding.value, descriptor)} exceeds "
+        f"threshold {_display_number(threshold, descriptor)}"
     )
     if entry is not None and not expired:
         detail += (
             " and baseline bound "
-            f"{_display_number(entry.bound, adapter)}"
+            f"{_display_number(entry.bound, descriptor)}"
         )
     return detail + _expiry_detail(entry, expired)
 
@@ -590,16 +571,15 @@ def _format_failure(
     entry: BaselineEntry | None,
     expired: bool,
     threshold: float,
-    adapter: str,
+    descriptor: Any,
     direction: str = "max",
 ) -> str:
-    label = _subject_label(finding.subject, adapter, entry is not None)
-    descriptor = _descriptor(adapter)
+    label = _subject_label(finding.subject, descriptor, entry is not None)
     if descriptor is not None and descriptor.failure_wording == "occurrences":
         detail = _occurrence_detail(finding, entry, expired, threshold)
     else:
         detail = _metric_detail(
-            finding, entry, expired, threshold, adapter, direction
+            finding, entry, expired, threshold, descriptor, direction
         )
     return f"{prefix}: {label}: {detail} at {finding.location}"
 
@@ -794,7 +774,7 @@ def _verdict_failure(
     passes: bool,
     empty_reason_subjects: set[str],
     threshold: float,
-    adapter: str,
+    descriptor: Any,
     direction: str,
     prefix: str,
 ) -> str | None:
@@ -806,7 +786,7 @@ def _verdict_failure(
     if passes:
         return None
     return _format_failure(
-        prefix, finding, entry, expired, threshold, adapter, direction
+        prefix, finding, entry, expired, threshold, descriptor, direction
     )
 
 
@@ -818,7 +798,7 @@ def _max_verdict(
     threshold: float,
     enforcement: str,
     prefix: str,
-    adapter: str,
+    descriptor: Any,
 ) -> _Verdict:
     outside = _outside(finding.value, threshold, "max")
     valid = _valid_entry(entry, finding.value, "max", expired)
@@ -842,7 +822,7 @@ def _max_verdict(
         passes,
         empty_reason_subjects,
         threshold,
-        adapter,
+        descriptor,
         "max",
         prefix,
     )
@@ -864,7 +844,7 @@ def _min_verdict(
     threshold: float,
     enforcement: str,
     prefix: str,
-    adapter: str,
+    descriptor: Any,
 ) -> _Verdict:
     valid = _valid_entry(entry, finding.value, "min", expired)
     blocking = (not valid) and enforcement == "enforced"
@@ -886,7 +866,7 @@ def _min_verdict(
         valid,
         empty_reason_subjects,
         threshold,
-        adapter,
+        descriptor,
         "min",
         prefix,
     )
@@ -906,10 +886,10 @@ def _evaluate_finding(
     threshold: float,
     enforcement: str,
     prefix: str,
-    adapter: str,
+    descriptor: Any,
     direction: str,
 ) -> _Verdict:
-    direction = subject_direction(adapter, direction, finding.subject)
+    direction = subject_direction(descriptor, direction, finding.subject)
     entry = by_subject.get(finding.subject)
     if direction == "min":
         if entry is None:
@@ -924,7 +904,7 @@ def _evaluate_finding(
             threshold,
             enforcement,
             prefix,
-            adapter,
+            descriptor,
         )
     return _max_verdict(
         finding,
@@ -934,7 +914,7 @@ def _evaluate_finding(
         threshold,
         enforcement,
         prefix,
-        adapter,
+        descriptor,
     )
 
 
@@ -982,7 +962,7 @@ def _evaluate_all(
     threshold: float,
     enforcement: str,
     prefix: str,
-    adapter: str,
+    descriptor: Any,
     direction: str,
     failures: list[str],
     raw_failure: bool,
@@ -1007,7 +987,7 @@ def _evaluate_all(
             threshold,
             enforcement,
             prefix,
-            adapter,
+            descriptor,
             direction,
         )
         _accumulate_verdict(
@@ -1039,13 +1019,14 @@ def evaluate(
     domain: Domain,
     today: datetime.date | None = None,
     direction: str = "max",
+    descriptor: Any = None,
 ) -> RatchetResult:
     today = today or RUN_DATE.get() or datetime.date.today()
     _finite_inputs(findings, entries, threshold, prefix)
     entries = [
         replace(
             entry,
-            direction=subject_direction(adapter, direction, entry.subject),
+            direction=subject_direction(descriptor, direction, entry.subject),
         )
         for entry in entries
     ]
@@ -1065,7 +1046,7 @@ def evaluate(
         threshold,
         enforcement,
         prefix,
-        adapter,
+        descriptor,
         direction,
         failures,
         raw_failure,

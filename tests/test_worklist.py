@@ -23,6 +23,7 @@ from test_verification import (
 
 from quality_gate import adapters, checks, policy, worklist
 from test_check import SLEEP_STUB
+from quality_gate.adapters import load_config
 
 
 ALPHA = """def alpha(value):
@@ -210,7 +211,7 @@ def _bridge_parse(raw, root, path, full_key):
 
 def _bridge_run(context):
     check, prior = context.check, context.prior
-    from quality_gate.checks import _check_result
+    from quality_gate.gate_result import _check_result
     required = prior[check.spec.requires]
     return _check_result(check, time.monotonic(), required.outcome,
                          tests_ran=required.tests_ran, tests_skipped=required.tests_skipped)
@@ -873,7 +874,7 @@ class WorklistCheckErrorTests(FixtureCase):
         write_debt_fixture(self)
 
     def test_an_error_running_the_selected_checks_ranks_nothing(self) -> None:
-        config = policy.load_config(self.repo)
+        config = load_config(self.repo)
         for error in (
             policy.GateError("cannot run the selected checks"),
             OSError("cannot create the run directory"),

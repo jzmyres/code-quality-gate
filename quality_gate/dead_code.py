@@ -10,19 +10,21 @@ from dataclasses import dataclass, field
 from fnmatch import fnmatchcase
 from itertools import chain
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from . import stages
-from .files import GitFile, enumerate_entries, is_python_program, read_regular
-from .policy import GateError, PublicationTree, _config_error, _reasoned_path_patterns
+from .files import GitFile, _select_files, enumerate_entries, is_python_program, read_regular
+from .gate_result import (
+    AdapterContext,
+    CheckResult,
+    _baseline_entries,
+    _configuration_error,
+    _finish_ratchet,
+)
+from .policy import GateError, ParsedSpec, PublicationTree, _baseline, _config_error, _reasoned_path_patterns
 from .python_shape import _dotted, _is_test_path, _parse_tree
 from .ratchet import BaselineEntry, Domain, Finding, Location
 from .runner import mark_step
-
-if TYPE_CHECKING:
-    from .adapters import AdapterContext, ParsedSpec
-    from .checks import CheckResult
-
 
 METRIC_VERSION = "dead-code/1"
 _FUNCTION = (ast.FunctionDef, ast.AsyncFunctionDef)
@@ -46,8 +48,6 @@ _MANIFEST_SUFFIXES = frozenset({".cfg", ".ini", ".json", ".toml", ".yaml", ".yml
 
 
 def _dead_code_spec(raw: dict[str, Any], root: Path, path: Path, key: str) -> ParsedSpec:
-    from .adapters import ParsedSpec, _baseline
-
     if raw.get("direction") == "min":
         raise _config_error(path, f"{key}.direction", "'max'", "'min'")
     native = _reasoned_path_patterns(raw, path, "native_only", f"{key}.native_only")
@@ -292,8 +292,6 @@ def _gate_inputs(context: AdapterContext) -> set[str]:
 
 
 def _inventory(context: AdapterContext) -> Inventory:
-    from .checks import _select_files
-
     selected, _classes = _select_files(
         context.config, context.check, context.inventory_files, context.classes,
     )
@@ -482,8 +480,6 @@ def _analyze(inventory: Inventory, root: Path) -> tuple[Analysis, dict[str, Any]
 
 
 def _run_dead_code(context: AdapterContext) -> CheckResult:
-    from .checks import _baseline_entries, _configuration_error, _finish_ratchet
-
     start = time.monotonic()
     try:
         mark_step("dead-code inventory")

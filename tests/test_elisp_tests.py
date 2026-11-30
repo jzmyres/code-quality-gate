@@ -120,7 +120,7 @@ def _evidence_consumer_parse(raw, root, path, full_key):
 
 def _evidence_consumer_run(context):
     import time
-    from quality_gate.checks import _check_result
+    from quality_gate.gate_result import _check_result
     check, prior = context.check, context.prior
     evidence = prior[check.spec.requires].evidence_path
     document = json.loads(evidence.read_text(encoding="utf-8"))

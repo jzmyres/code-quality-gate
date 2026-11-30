@@ -6,16 +6,16 @@ import math
 import operator
 import re
 import tomllib
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, replace
+from dataclasses import field as dataclass_field
 from datetime import date
 from itertools import chain
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Callable, TypeVar
+from typing import Any, Callable, TypeVar
 
-if TYPE_CHECKING:
-    from .ratchet import BaselineEntry
-
-
+STANDALONE_BUILTINS = ("inventory", "hygiene")
+RATCHET_BUDGET_SECONDS = 600
 DEFAULT_MAX_BYTES = 10 * 1024 * 1024
 DEFAULT_BUDGET_SECONDS = 600
 DEFAULT_TESTS_BUDGET_SECONDS = 900
@@ -80,6 +80,16 @@ class ClassDef:
 
 
 @dataclass(frozen=True)
+class BaselineEntry:
+    subject: str
+    bound: float
+    reason: str
+    expires: date | None = None
+    extras: dict[str, Any] = dataclass_field(default_factory=dict)
+    direction: str = "max"
+
+
+@dataclass(frozen=True)
 class CheckDef:
     id: str
     adapter: str
@@ -94,6 +104,7 @@ class CheckDef:
     effective_baseline: tuple[BaselineEntry, ...] | None = None
     required: tuple[str, ...] = ()
     staged_baseline_reductions: tuple[BaselineEntry, ...] = ()
+    descriptor: Any = dataclass_field(default=None, repr=False, compare=False)
 
 
 @dataclass(frozen=True)
@@ -165,6 +176,34 @@ class Config:
     forbidden_paths: tuple[str, ...] = ()
     stages: tuple[Stage, ...] = ()
     stage_exceptions: tuple[ExitException, ...] = ()
+
+
+@dataclass(frozen=True)
+class ParsedSpec:
+    """One check's parsed adapter specification and its shared properties."""
+
+    spec: Any
+    metric_version: str
+    evidence: tuple[str, ...]
+    threshold: float | None = None
+    baseline: Path | None = None
+    requires: str | None = None
+
+
+def _baseline(
+    raw: dict[str, Any], root: Path, path: Path, full_key: str
+) -> Path | None:
+    if "baseline" not in raw:
+        return None
+    name = _string(raw, "baseline", path, f"{full_key}.baseline")
+    if "\x00" in name:
+        raise _config_error(
+            path, f"{full_key}.baseline", "a path without NUL", repr(name)
+        )
+    baseline = Path(name)
+    if not baseline.is_absolute():
+        baseline = root / baseline
+    return baseline
 
 
 def _config_error(path: Path | str, key: str, expected: str, actual: str) -> ConfigError:
@@ -639,6 +678,27 @@ def _argv_list(
     return values
 
 
+def _test_check_dependencies(
+    requires: str | None,
+    earlier: Iterable[Any],
+) -> list[str]:
+    """The configured test check, or every earlier check producing tests."""
+    if requires is not None:
+        return [requires]
+    return [
+        check.id for check in earlier
+        if "tests" in check.evidence
+    ]
+
+
+def _required(config: Config, check: CheckDef) -> list[str]:
+    return list(check.required)
+
+
+def _policy_order(config: Config, needed: set[str]) -> list[str]:
+    return [identifier for identifier in config.checks if identifier in needed]
+
+
 def _parse_direction(
     raw: dict[str, Any], path: Path, full_key: str
 ) -> str:
@@ -674,8 +734,6 @@ def _validate_requires(
     path: Path,
     descriptor: Any,
 ) -> None:
-    from .adapters import adapter_for
-
     if requires is None:
         return
     required = checks.get(requires)
@@ -690,10 +748,9 @@ def _validate_requires(
     if descriptor.requires_tests:
         expected = "the id of an earlier check that produces tests"
         if required is not None:
-            required_descriptor = adapter_for(required.adapter)
             actual += (
                 " that produces no tests"
-                f"{required_descriptor.no_tests_hint}"
+                f"{required.descriptor.no_tests_hint}"
             )
     raise _config_error(
         path,
@@ -704,14 +761,12 @@ def _validate_requires(
 
 
 def _check_header(
-    raw: dict[str, Any], path: Path, full_key: str
+    raw: dict[str, Any], path: Path, full_key: str, adapters: Mapping[str, Any],
 ) -> tuple[Any, int, str]:
-    from .adapters import adapter_for, adapter_names
-
     adapter = _string(raw, "adapter", path, f"{full_key}.adapter")
-    descriptor = adapter_for(adapter)
+    descriptor = adapters.get(adapter)
     if descriptor is None:
-        names = ", ".join(adapter_names())
+        names = ", ".join(adapters)
         raise _config_error(
             path,
             f"{full_key}.adapter",
@@ -740,14 +795,15 @@ def _parse_check(
     path: Path,
     checks: dict[str, CheckDef],
     candidate_root: Path,
-    parse_candidate_inputs: bool = True,
+    parse_candidate_inputs: bool,
+    adapters: Mapping[str, Any],
 ) -> CheckDef:
     full_key = f"checks.{name}"
     if not name.strip():
         raise _config_error(path, full_key, "a non-empty check id", "an empty key")
     if not isinstance(raw, dict):
         raise _config_error(path, full_key, "a table", _describe(raw))
-    descriptor, tier, enforcement = _check_header(raw, path, full_key)
+    descriptor, tier, enforcement = _check_header(raw, path, full_key, adapters)
     candidate = candidate_root if parse_candidate_inputs else None
     parse_root: Path | None = candidate if descriptor.parse_candidate_inputs else root
     parts = descriptor.parse(raw, parse_root, path, full_key)
@@ -765,6 +821,7 @@ def _parse_check(
         baseline=parts.baseline,
         direction=direction,
         required=required,
+        descriptor=descriptor,
     )
     _validate_requires(checks, name, parts.requires, path, descriptor)
     return check
@@ -790,8 +847,6 @@ def _validate_crap_before_verification(
 
 
 def _reject_builtin_check(name: str, raw: Any, path: Path) -> None:
-    from .files import STANDALONE_BUILTINS
-
     configured = f"configured check {name!r} conflicts with built-in check {name!r}"
     if name in STANDALONE_BUILTINS:
         raise ConfigError(f"{path}: checks.{name}: {configured}")
@@ -804,7 +859,8 @@ def _reject_builtin_check(name: str, raw: Any, path: Path) -> None:
 
 
 def _parse_checks(
-    data: dict[str, Any], root: Path, path: Path, *, validate_headers: bool = True,
+    data: dict[str, Any], root: Path, path: Path, *,
+    adapters: Mapping[str, Any], validate_headers: bool = True,
     candidate_root: Path | None = None, parse_candidate_inputs: bool = True,
 ) -> tuple[dict[str, CheckDef], str | None]:
     raw_checks = _optional_table(data, "checks", path, "checks")
@@ -818,7 +874,7 @@ def _parse_checks(
             shared_base = _validate_module_contract_check(raw_checks, path)
             continue
         checks[name] = _parse_check(name, raw, root, path, checks,
-                                    candidate_root or root, parse_candidate_inputs)
+                                    candidate_root or root, parse_candidate_inputs, adapters)
     _validate_crap_before_verification(checks, path)
     _validate_baselines(checks, path, validate_headers=validate_headers)
     return checks, shared_base
@@ -1211,7 +1267,8 @@ def _parse_stage_exceptions(
 
 
 def _config_from_data(
-    root: Path, path: Path, decoded: DecodedPolicy, *, validate_headers: bool = True,
+    root: Path, path: Path, decoded: DecodedPolicy, *,
+    adapters: Mapping[str, Any], validate_headers: bool = True,
     candidate_root: Path | None = None, parse_candidate_inputs: bool = True,
 ) -> Config:
     data = decoded.data
@@ -1227,7 +1284,7 @@ def _config_from_data(
     rules = _parse_rules(data, path)
     max_bytes, publication_trees, forbidden_paths = _parse_hygiene(data, path)
     checks, shared_base = _parse_checks(
-        data, root, path, validate_headers=validate_headers, candidate_root=candidate_root,
+        data, root, path, adapters=adapters, validate_headers=validate_headers, candidate_root=candidate_root,
         parse_candidate_inputs=parse_candidate_inputs,
     )
     required_tiers = _parse_levels(data, path)
@@ -1307,7 +1364,7 @@ def read_policy(path: Path) -> DecodedPolicy:
     return decode_policy(raw, str(path))
 
 
-def load_config(root: Path, *, validate_headers: bool = True,
+def load_config(root: Path, *, adapters: Mapping[str, Any], validate_headers: bool = True,
                 candidate_root: Path | None = None,
                 parse_candidate_inputs: bool = True) -> Config:
     path = root / "quality-gate.toml"
@@ -1317,6 +1374,6 @@ def load_config(root: Path, *, validate_headers: bool = True,
         raise ConfigError(
             f"{path}: expected a configuration file, got missing"
         ) from None
-    return _config_from_data(root, path, data, validate_headers=validate_headers,
+    return _config_from_data(root, path, data, adapters=adapters, validate_headers=validate_headers,
                              candidate_root=candidate_root,
                              parse_candidate_inputs=parse_candidate_inputs)

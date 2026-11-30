@@ -28,6 +28,7 @@ from support import (
 )
 from support import PYTHON_TEST_HEADER, stub_check_result
 from test_python_crap import crap_config
+from quality_gate.adapters import load_config
 
 sys.path.insert(0, str(GATE))
 adapters = importlib.import_module("quality_gate.adapters")
@@ -995,7 +996,7 @@ enforcement = "enforced"
             with self.subTest(identifier=identifier):
                 self.write_config(_policy_with(("smoke", identifier), [_command_block(identifier, "pass")]))
                 with self.assertRaises(policy.ConfigError) as raised:
-                    policy.load_config(self.repo)
+                    load_config(self.repo)
                 self.assertIn(f"configured check {identifier!r}", str(raised.exception))
                 self.assertIn(f"built-in check {identifier!r}", str(raised.exception))
         self.write_config(BASE_CONFIG + self.module_policy)
@@ -1438,7 +1439,7 @@ class LedgerBoundaryTests(FixtureCase):
 
     def test_unhandled_unwind_keeps_a_null_status(self):
         path = self.base / "evidence.jsonl"
-        config = policy.load_config(self.repo)
+        config = load_config(self.repo)
         error = RuntimeError("unhandled dispatch")
         with (
             mock.patch.object(checks, "run_check", side_effect=error),

@@ -14,7 +14,7 @@ class CrapTests(unittest.TestCase):
                     crap.Reporting("statements", "executed", "no coverage statements in the measured span"),
                     {"excluded_lines": [5]},
                 )
-                scored = crap.score([record], finding_type=Finding, location_type=Location)
+                scored = crap.score([record])
                 self.assertEqual(scored.failures, [])
                 self.assertEqual(scored.findings, [
                     Finding("example.py:f", value, "example.py:2-7",
@@ -33,7 +33,7 @@ class CrapTests(unittest.TestCase):
                 crap.Reporting("points", "hits", "no Edebug stop point in this definition", line_only=True),
             ),
         ]
-        scored = crap.score(records, finding_type=Finding, location_type=Location)
+        scored = crap.score(records)
         self.assertEqual(scored.findings, [])
         self.assertEqual(scored.failures, [
             "example.py:f: unmeasured (no coverage statements in the measured span at example.py:2-7)",

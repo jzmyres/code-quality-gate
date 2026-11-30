@@ -2,7 +2,41 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Callable
+from pathlib import Path
+from typing import Any
+
+from .policy import DEFAULT_CRAP_THRESHOLD, ParsedSpec, _baseline, _number, _string
+from .ratchet import Domain, Finding, Location
+
+
+def _crap_spec(
+    raw: dict[str, Any], root: Path, path: Path, full_key: str,
+    spec_type: Any, version: str,
+) -> ParsedSpec:
+    requires = _string(raw, "requires", path, f"{full_key}.requires")
+    baseline = _baseline(raw, root, path, full_key)
+    threshold = _number(
+        raw,
+        "threshold",
+        path,
+        f"{full_key}.threshold",
+        default=DEFAULT_CRAP_THRESHOLD,
+        minimum=0,
+    )
+    return ParsedSpec(
+        spec_type(requires),
+        version,
+        ("crap",),
+        threshold=threshold,
+        baseline=baseline,
+        requires=requires,
+    )
+
+
+def _crap_domain(selected: list[str], *, by_subject: bool = False) -> Domain:
+    if by_subject:
+        return Domain.of_subjects(selected, "the selected files")
+    return Domain.of_files(selected)
 
 
 @dataclass(frozen=True)
@@ -28,7 +62,7 @@ class Measurement:
 
 @dataclass
 class Scores:
-    findings: list[Any]
+    findings: list[Finding]
     failures: list[str]
 
 
@@ -37,9 +71,7 @@ def _location(record: Measurement) -> str:
     return start if record.reporting.line_only else f"{start}-{record.end_line}"
 
 
-def score(
-    records: list[Measurement], *, finding_type: Callable, location_type: Callable,
-) -> Scores:
+def score(records: list[Measurement]) -> Scores:
     """Convert measurements to findings and report subjects with zero points."""
     findings = []
     failures = []
@@ -49,13 +81,11 @@ def score(
             reason = record.reporting.zero_points_reason
             failures.append(f"{record.identity}: unmeasured ({reason} at {location})")
         else:
-            findings.append(_finding(record, location, finding_type, location_type))
+            findings.append(_finding(record, location))
     return Scores(sorted(findings, key=lambda finding: finding.subject), failures)
 
 
-def _finding(
-    record: Measurement, location: str, finding_type: Callable, location_type: Callable,
-) -> Any:
+def _finding(record: Measurement, location: str) -> Finding:
     coverage = record.hits / record.points
     value = record.cc**2 * (1 - coverage)**3 + record.cc
     measurement = {
@@ -64,8 +94,8 @@ def _finding(
         record.reporting.hits_key: record.hits,
         **record.extra_fields,
     }
-    return finding_type(record.identity, value, location, measurement,
-                        (location_type(record.path, record.start_line, record.end_line),))
+    return Finding(record.identity, value, location, measurement,
+                   (Location(record.path, record.start_line, record.end_line),))
 
 
 def display(value: float) -> str:

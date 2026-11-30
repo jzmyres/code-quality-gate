@@ -12,17 +12,21 @@ import ast
 import sys
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Callable
+from typing import Any, Callable
 
 from . import crap
 from .coverage_tool import coverage_config_data, import_coverage
-from .policy import CheckDef, GateError, UnsupportedError
+from .files import _class_text
+from .gate_result import (
+    CheckResult,
+    _adapter_selection,
+    _finish_crap_ratchet,
+    _ratchet_error,
+    _ratchet_result,
+    _tail_diagnostics,
+)
+from .policy import CheckDef, GateError, ParsedSpec, UnsupportedError
 from .runner import Diagnostics, mark_step
-
-
-if TYPE_CHECKING:
-    from .adapters import ParsedSpec
-    from .checks import CheckResult
 
 
 @dataclass(frozen=True)
@@ -33,9 +37,7 @@ class PythonCrapSpec:
 def _python_crap_spec(
     raw: dict[str, Any], root: Path, path: Path, full_key: str
 ) -> ParsedSpec:
-    from .adapters import _crap_spec
-
-    return _crap_spec(raw, root, path, full_key, PythonCrapSpec, "python-lines/1")
+    return crap._crap_spec(raw, root, path, full_key, PythonCrapSpec, "python-lines/1")
 
 
 @dataclass(frozen=True)
@@ -952,13 +954,11 @@ def measure_crap(
     settings: str,
 ) -> CrapMeasurement:
     """Measure every function and outside-function subject in SELECTED."""
-    from .adapters import _score_crap
-
     parsed, failures = _parse_selected(root, selected)
     if failures:
         return CrapMeasurement([], failures, None)
     records = _analyse_coverage(root, selected, evidence, settings, parsed)
-    scores = _score_crap(records)
+    scores = crap.score(records)
     if scores.failures:
         return CrapMeasurement([], scores.failures, None)
     excluded_by_file: dict[str, set[int]] = {}
@@ -1010,12 +1010,6 @@ def _crap_measure(
     start: float,
     prefix: str,
 ) -> tuple[CrapMeasurement | None, CheckResult | None]:
-    from .checks import (
-        _ratchet_error,
-        _ratchet_result,
-        _tail_diagnostics,
-    )
-
     mark_step("CRAP analysis")
     try:
         measurement = measure_crap(
@@ -1052,14 +1046,6 @@ def _crap_measure(
 
 
 def _run_python_crap(context: Any) -> CheckResult:
-    from .adapters import _crap_domain
-    from .checks import (
-        _adapter_selection,
-        _class_text,
-        _finish_crap_ratchet,
-        _ratchet_result,
-    )
-
     root, check = context.root, context.check
     prefix, prior = context.prefix, context.prior
     spec, start, selected, names = _adapter_selection(context)
@@ -1101,7 +1087,7 @@ def _run_python_crap(context: Any) -> CheckResult:
         measurement.findings,
         prefix,
         start,
-        lambda _entries: _crap_domain(selected),
+        lambda _entries: crap._crap_domain(selected),
         ("functions", "function"),
     )
     if result.ratchet is not None:
