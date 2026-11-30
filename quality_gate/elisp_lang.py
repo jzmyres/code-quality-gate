@@ -199,10 +199,6 @@ def _form_batch(context: CommentSource, files: list[str], helper_name: str, form
     return result.stdout
 
 
-def _swallowed_batch(context: CommentSource, files: list[str]) -> bytes:
-    return _form_batch(context, files, "qg-elisp-swallowed.el", "(qg-swallowed-main)")
-
-
 def _swallowed_reports(data: bytes, files: list[str]) -> dict[str, tuple]:
     reports = {path: (rows, error) for path, rows, error in json.loads(data)}
     if reports.keys() != set(files):
@@ -224,7 +220,8 @@ def measure_swallowed_errors(
     context: CommentSource, files: list[str],
 ) -> tuple[list[swallowed_errors.Finding], list[ReadError]]:
     try:
-        reports = _swallowed_reports(_swallowed_batch(context, files), files)
+        data = _form_batch(context, files, "qg-elisp-swallowed.el", "(qg-swallowed-main)")
+        reports = _swallowed_reports(data, files)
     except (OSError, ValueError, TypeError) as error:
         return [], [ReadError(path, f"cannot read {path}: {error}") for path in files]
     return read_files(context.root, files, partial(_swallowed_file, reports))

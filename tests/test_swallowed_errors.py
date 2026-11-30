@@ -147,7 +147,7 @@ reason = "The legacy file intentionally ignores errors"
     def test_elisp_reader_preserves_batch_errors(self):
         paths = ["sample.el", "second.el"]
         context = comments.CommentSource(self.repo, mock.Mock(), lambda budget: budget, "emacs", 30)
-        with mock.patch.object(elisp_lang, "_swallowed_batch", return_value=b"[]"):
+        with mock.patch.object(elisp_lang, "_form_batch", return_value=b"[]"):
             findings, errors = elisp_lang.measure_swallowed_errors(context, paths)
         self.assertEqual(findings, [])
         self.assertEqual([error.path for error in errors], paths)
