@@ -23,7 +23,7 @@ from .files import (
 )
 from .gate_result import ERROR, REJECTED, error_document, repository_map
 from .json_input import load_json
-from .policy import CheckDef, Config, GateError, UsageError
+from .policy import LAYER_ORDER, CheckDef, Config, GateError, UsageError
 from .tools import (
     _default_lock_path,
     command_tools_fetch,
@@ -168,6 +168,8 @@ def build_parser() -> argparse.ArgumentParser:
         default=[],
         help="tighten a check's baseline after it passes (repeatable; all selects every baseline)",
     )
+    check.add_argument("--record", metavar="LAYER", help="record new exceptions for one debt layer")
+    check.add_argument("--reason", metavar="TEXT", help="reason for each exception added by --record")
     _add_policy_from_argument(check)
     _add_allow_protected_argument(check)
     worklist = commands.add_parser(
@@ -265,6 +267,7 @@ def _dispatch(root: Path, config: Any, args: Any) -> int:
         only_ids=args.only,
         scope=args.scope,
         ledger_path=args.ledger,
+        record=(args.record, args.reason) if args.record is not None else None,
     )
 
 
@@ -355,9 +358,38 @@ def _requested_check_scope(args: Any) -> None:
     if args.command != "check":
         return
     args.scope = requested_scope(full=args.full, only=args.only, base=args.base, prune=bool(args.prune))
+    _validate_record_options(args)
     if args.full and (args.only is not None or args.base is not None):
         raise UsageError("qg.py: --full: cannot be combined with --only or --base")
     _reject_partial_options(args)
+
+
+def _validate_record_options(args: Any) -> None:
+    if args.record is None:
+        if args.reason is not None:
+            raise UsageError("qg.py: --reason: requires --record")
+        return
+    _reject_record_conflicts(args)
+    if not args.full:
+        raise UsageError("qg.py: --record: requires --full")
+    if not (args.reason or "").strip():
+        raise UsageError("qg.py: --record: requires a non-empty --reason")
+
+
+def _reject_record_conflicts(args: Any) -> None:
+    if args.record not in LAYER_ORDER:
+        raise UsageError(
+            f"qg.py: --record: unknown layer {args.record!r}; expected {', '.join(LAYER_ORDER)}"
+        )
+    conflicts = {
+        "--base": args.base is not None,
+        "--only": args.only is not None,
+        "--policy-from": args.policy_from is not None,
+        "--prune": bool(args.prune),
+    }
+    for flag, present in conflicts.items():
+        if present:
+            raise UsageError(f"qg.py: --record: cannot be combined with {flag}")
 
 
 def _reject_partial_options(args: Any) -> None:

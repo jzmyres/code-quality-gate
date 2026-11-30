@@ -31,3 +31,27 @@ class RepoMapCliTests(FixtureCase):
         self.assertEqual(result.returncode, 2, output(result))
         self.assertIn(str(self.base), result.stderr)
         self.assertEqual(result.stdout, "")
+
+
+class RecordCliTests(FixtureCase):
+    def test_record_usage_errors(self) -> None:
+        request = ("--record", "detail", "--reason", "seed debt")
+        cases = (
+            (request, "--full"),
+            (("--full", "--record", "detail"), "--reason"),
+            (("--full", "--record", "detail", "--reason", "  "), "non-empty --reason"),
+            (("--full", "--reason", "seed"), "requires --record"),
+            (
+                ("--full", "--record", "no_debt", "--reason", "seed"),
+                "elimination, architecture, interface, shape, detail",
+            ),
+            (("--full", *request, "--base", "HEAD"), "cannot be combined with --base"),
+            (("--full", *request, "--only", "smoke"), "cannot be combined with --only"),
+            (("--full", *request, "--policy-from", "/unused"), "cannot be combined with --policy-from"),
+            (("--full", *request, "--prune", "all"), "cannot be combined with --prune"),
+        )
+        for args, diagnostic in cases:
+            with self.subTest(args=args):
+                result = self.run_qg("check", *args)
+                self.assertEqual(result.returncode, 2, output(result))
+                self.assertIn(diagnostic, result.stderr)

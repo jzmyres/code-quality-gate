@@ -1270,7 +1270,10 @@ def ledger_record(
 
 
 CRAP_ADAPTERS = {"python_crap", "elisp_crap"}
-MAP_SCOPES = {"full": "full", "prune": "full", "partial": "targeted", "targeted": "targeted"}
+MAP_SCOPES = {
+    "full": "full", "prune": "full", "record": "full",
+    "partial": "targeted", "targeted": "targeted",
+}
 
 
 def _require(condition: bool, field: str) -> None:

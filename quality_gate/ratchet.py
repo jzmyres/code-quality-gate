@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import datetime
-import functools
 import json
 import math
 import os
@@ -104,6 +103,7 @@ class FindingResult:
     direction: str = "max"
 
     baseline_expires: datetime.date | None = None
+    kind: str = "metric"
 
     def to_json(self) -> dict[str, Any]:
         result: dict[str, Any] = {
@@ -387,7 +387,11 @@ def _toml_list(value: list[Any]) -> str:
         raise GateError(
             f"cannot write baseline value of type {type(value).__name__}"
         )
-    return json.dumps(value, ensure_ascii=False)
+    return _toml_json(value)
+
+
+def _toml_json(value: str | list[str]) -> str:
+    return json.dumps(value, ensure_ascii=False).replace("\x7f", "\\u007f")
 
 
 _TOML_FORMATS: tuple[
@@ -406,7 +410,7 @@ _TOML_FORMATS: tuple[
     ),
     (datetime.datetime, datetime.datetime.isoformat),
     (datetime.date, datetime.date.isoformat),
-    (str, functools.partial(json.dumps, ensure_ascii=False)),
+    (str, _toml_json),
 )
 
 
@@ -447,9 +451,8 @@ def write_baseline(
         f"metric_version = {_toml_value(metric_version)}",
         "",
         "# Reasoned ratchet baseline: each entry accepts a measured subject up to",
-        "# its bound, for the stated reason. Add entries by hand; --prune only",
-        "# tightens bounds (lowers a max bound, raises a min bound) and removes",
-        "# resolved entries.",
+        "# its bound, for the stated reason. Add entries with --record or by hand.",
+        "# --prune tightens bounds and removes resolved entries.",
         "",
     ]
     for entry in entries:
@@ -605,6 +608,8 @@ def _finite_inputs(
             f"bound {entry.bound!r}",
         )
     for finding in findings:
+        if isinstance(finding.value, bool) or not isinstance(finding.value, (int, float)):
+            raise UnsupportedError(f"{prefix}: {finding.subject}: expected a measured number for bound")
         _require_finite(
             finding.value,
             f"{prefix}: {finding.subject}: non-finite measured value "
@@ -712,6 +717,7 @@ def _missing_min(
         measurement=finding.measurement,
         locations=finding.locations,
         direction="min",
+        kind=finding.kind,
     )
     return _Verdict(
         result=result,
@@ -760,6 +766,7 @@ def _finding_result(
         measurement=finding.measurement,
         locations=finding.locations,
         direction=direction,
+        kind=finding.kind,
     )
     if finding.subject in empty_reason_subjects:
         result.blocking = enforcement == "enforced"
@@ -1111,3 +1118,53 @@ def pruned_entries(result: RatchetResult) -> list[BaselineEntry]:
             continue
         pruned.append(_prune_entry(entry, value, result))
     return pruned
+
+
+def _needs_recording(finding: FindingResult) -> bool:
+    return not finding.covered_by_baseline and (
+        finding.error is not None
+        or finding.direction == "min"
+        or _outside(finding.value, finding.threshold, finding.direction)
+    )
+
+
+def _recorded_extras(finding: FindingResult, extras: tuple[str, ...]) -> dict[str, Any]:
+    fields = {}
+    for name in extras:
+        if name == "files" and finding.locations:
+            fields[name] = sorted({location.path for location in finding.locations})
+        else:
+            raise GateError(f"{finding.subject}: missing required field {name}")
+    return fields
+
+
+def _recorded_bound(result: RatchetResult, finding: FindingResult) -> float:
+    subject = finding.subject
+    if not isinstance(subject, str) or not subject.strip():
+        raise GateError("finding missing required field subject")
+    if subject not in result.measured or finding.kind == "not-scanned":
+        raise GateError(f"{subject}: unmeasured subject")
+    return result.measured[subject]
+
+
+def recorded_entries(
+    result: RatchetResult, reason: str, *, extras: tuple[str, ...] = (),
+) -> list[BaselineEntry]:
+    """Build entries from uncovered measurements while preserving existing subjects."""
+    existing = {entry.subject for entry in result.entries}
+    additions = []
+    for finding in result.findings:
+        if not _needs_recording(finding):
+            continue
+        subject = finding.subject
+        bound = _recorded_bound(result, finding)
+        if subject in existing:
+            raise GateError(
+                f"{subject}: existing baseline entry does not cover this finding "
+                "(check bound, reason or expiry)"
+            )
+        additions.append(BaselineEntry(
+            subject, bound, reason,
+            extras=_recorded_extras(finding, extras), direction=finding.direction,
+        ))
+    return additions

@@ -207,6 +207,26 @@ class RatchetTests(unittest.TestCase):
         self.assertTrue(result.satisfied)
         self.assertTrue(result.exceptions)
 
+    def test_record_refuses_to_change_an_existing_bound(self) -> None:
+        result, _out, _errors = self.decide([("existing", 2)], [("existing", 1, "original", None)])
+        with self.assertRaisesRegex(policy.GateError, "existing.*bound"):
+            ratchet.recorded_entries(result, "new reason")
+
+    def test_record_refuses_clone_without_files(self) -> None:
+        result, _out, _errors = self.decide([("clone", 1)], [], adapter="clones")
+        with self.assertRaisesRegex(policy.GateError, "clone.*files"):
+            ratchet.recorded_entries(result, "new reason", extras=("files",))
+
+    def test_record_uses_clone_locations_and_measured_value(self) -> None:
+        result, _out, _errors = self.decide([("clone", 3)], [], adapter="clones")
+        result.findings[0].locations = (
+            ratchet.Location("b.py", 1, 2), ratchet.Location("a.py", 1, 2), ratchet.Location("b.py", 5, 6),
+        )
+        additions = ratchet.recorded_entries(result, "new reason", extras=("files",))
+        self.assertEqual(additions, [
+            ratchet.BaselineEntry("clone", 3, "new reason", extras={"files": ["a.py", "b.py"]}),
+        ])
+
     def test_prune_lowers_but_never_raises(self) -> None:
         result, _out, _errors = self.decide(
             [("lower", 1), ("same", 3)],
@@ -341,6 +361,14 @@ class RatchetTests(unittest.TestCase):
             {entry.subject: entry.bound for entry in ratchet.pruned_entries(result)},
             {"tests:tests:executed": 7, "exclusions:a.py:noqa": 1},
         )
+
+    def test_non_numeric_measured_value_is_unsupported(self) -> None:
+        for value in (True, "1"):
+            with self.subTest(value=value):
+                with self.assertRaisesRegex(
+                    policy.UnsupportedError, "metric: subject: expected a measured number for bound"
+                ):
+                    self.decide([("subject", value)], [])
 
     def test_non_finite_measured_value_is_unsupported(self) -> None:
         for value in (float("inf"), float("-inf"), float("nan")):

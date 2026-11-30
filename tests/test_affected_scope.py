@@ -7,17 +7,20 @@ import os
 import shlex
 import subprocess
 import sys
+import tomllib
 import tarfile
 import unittest
 from pathlib import Path
 from unittest import mock
 
-from support import GATE, PYTHON_TEST_HEADER, FixtureCase, UncheckedGitLaunch, baseline_text, output
+from support import (
+    BASE_CONFIG, GATE, PYTHON_TEST_HEADER, FixtureCase, UncheckedGitLaunch, baseline_text, output,
+)
 
 from quality_gate import (
     checks, comments, env_surface, files, module_graph, runner, source_chars, tools, variant_dispatch,
 )
-from quality_gate import gate_result
+from quality_gate import gate_result, ratchet
 
 
 def shard_command(gate):
@@ -242,6 +245,197 @@ def _check_git_launch(event, args):
 
 
 sys.addaudithook(_check_git_launch)
+
+
+class RecordLayerTests(FixtureCase):
+    def record_fixture(self, *, chars_baseline=True):
+        policy = BASE_CONFIG.replace('checks = ["smoke"]', 'checks = ["smoke", "detail", "chars", "shape"]')
+        for name, layer, enforcement in (
+            ("detail", "detail", "enforced"),
+            ("shape", "shape", "advisory"),
+        ):
+            policy += f"""
+[checks.{name}]
+adapter = "command"
+tier = 1
+enforcement = "{enforcement}"
+layer = "{layer}"
+baseline = "{name}.toml"
+run = ["python3", "-c", "raise SystemExit(1)"]
+"""
+        chars = CHARACTERS if chars_baseline else CHARACTERS.split("baseline =")[0]
+        self.write_config(policy + chars)
+        self.paths = {}
+        for name in ("detail", "shape"):
+            self.paths[name] = self.add_file(
+                f"{name}.toml", baseline_text([], check=name, metric_version="command-exit/1"),
+            )
+        if chars_baseline:
+            entry = {"subject": "a.py:U+001B", "bound": 4, "reason": "older reason", "expires": "2099-01-01"}
+            self.paths["chars"] = self.add_file(
+                "character-baseline.toml",
+                baseline_text([entry], check="chars", metric_version="source-chars/1"),
+            )
+        self.add_file("a.py", "# \x1b\x07\x07\n")
+        self.commit_all()
+
+    def record_detail(self, reason="seed detail debt"):
+        return self.run_json("--full", "--record", "detail", "--reason", reason)
+
+    def test_record_writes_only_detail_and_full_check_passes(self):
+        self.record_fixture()
+        policy = self.config_path.read_bytes()
+        shape = self.paths["shape"].read_bytes()
+        original = tomllib.loads(self.paths["chars"].read_text())["entry"]
+
+        result, report = self.record_detail()
+
+        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(report["scope"], "record")
+        self.assertEqual(list(report["record"]["entries"].items()), [("detail", 1), ("chars", 1)])
+        self.assertIn("detail: recorded 1 entry", result.stderr)
+        self.assertIn("chars: recorded 1 entry", result.stderr)
+        self.assertEqual(self.check_by_id(report, "shape")["outcome"], "fail")
+        self.assertEqual(self.config_path.read_bytes(), policy)
+        self.assertEqual(self.paths["shape"].read_bytes(), shape)
+        expected = {"subject": "a.py:U+0007", "bound": 2, "reason": "seed detail debt"}
+        self.assertEqual(tomllib.loads(self.paths["chars"].read_text())["entry"], [*original, expected])
+
+        result, report = self.run_json("--full")
+
+        self.assertEqual(result.returncode, 0, output(result))
+        for name in ("detail", "chars"):
+            self.assertTrue(self.check_by_id(report, name)["satisfied"])
+        recorded = self.paths["chars"].read_bytes()
+        result, report = self.record_detail()
+        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(report["record"]["entries"], {})
+        self.assertEqual(self.paths["chars"].read_bytes(), recorded)
+
+    def test_record_reason_with_delete_character_round_trips(self):
+        self.record_fixture()
+        reason = "seed debt for \u007f in source"
+
+        result, _ = self.record_detail(reason)
+
+        self.assertEqual(result.returncode, 0, output(result))
+        for name in ("detail", "chars"):
+            entries = tomllib.loads(self.paths[name].read_text(encoding="utf-8"))["entry"]
+            self.assertEqual(entries[-1]["reason"], reason)
+
+    def assert_record_refused(self, diagnostic, *, expected_edits=None):
+        before = {name: path.read_bytes() for name, path in self.paths.items()}
+        policy = self.config_path.read_bytes()
+        paths = set(self.repo.iterdir())
+
+        result, report = self.record_detail()
+
+        self.assertEqual(result.returncode, 1, output(result))
+        reason = report["record"]["reason"]
+        self.assertRegex(reason, r"^(chars|.*/character-baseline\.toml): ")
+        self.assertIn(diagnostic, result.stderr)
+        self.assertIn(reason, result.stderr)
+        self.assertEqual(report["record"]["entries"], {})
+        self.assertEqual(
+            {name: path.read_bytes() for name, path in self.paths.items()},
+            before | (expected_edits or {}),
+        )
+        self.assertEqual(self.config_path.read_bytes(), policy)
+        self.assertEqual(set(self.repo.iterdir()), paths)
+
+    def test_record_refuses_a_check_without_baseline_key(self):
+        self.record_fixture(chars_baseline=False)
+        self.assert_record_refused("no baseline")
+        self.assertFalse((self.repo / "character-baseline.toml").exists())
+
+    def test_record_refuses_an_unmeasured_subject(self):
+        self.record_fixture()
+        finding = source_chars._not_scanned_finding("a.py")
+        with mock.patch.object(source_chars, "_scan_file", return_value=[finding]):
+            self.assert_record_refused("unmeasured")
+
+    def test_record_refuses_a_finding_missing_a_field(self):
+        self.record_fixture()
+        for field, finding in (
+            ("subject", ratchet.Finding("", 1, "a.py:1")),
+            ("bound", ratchet.Finding("a.py:U+0007", None, "a.py:1")),
+        ):
+            with self.subTest(field=field), mock.patch.object(
+                source_chars, "_scan_file", return_value=[finding],
+            ):
+                self.assert_record_refused(field)
+
+    def test_record_refuses_a_completed_check_without_ratchet_measurement(self):
+        self.record_fixture()
+        run_check = checks.run_check
+
+        def omit_ratchet(*args, **kwargs):
+            result = run_check(*args, **kwargs)
+            if result.id == "chars":
+                result.ratchet = None
+            return result
+
+        with mock.patch.object(checks, "run_check", side_effect=omit_ratchet):
+            self.assert_record_refused("missing ratchet measurement")
+
+    def test_record_refuses_an_incomplete_measurement(self):
+        self.record_fixture()
+        with mock.patch.object(source_chars, "_scan_file", side_effect=ratchet.GateError("scan failed")):
+            self.assert_record_refused("incomplete measurement (error)")
+
+    def test_record_refuses_a_baseline_changed_after_measurement(self):
+        self.record_fixture()
+        destination = self.paths["chars"]
+        updated = destination.read_bytes().replace(b"older reason", b"concurrent edit")
+        write_recorded = checks._write_recorded
+
+        def edit_then_stage(*args):
+            destination.write_bytes(updated)
+            write_recorded(*args)
+
+        with mock.patch.object(checks, "_write_recorded", side_effect=edit_then_stage):
+            self.assert_record_refused(
+                "baseline changed after measurement", expected_edits={"chars": updated},
+            )
+
+    def assert_record_refuses_publication_after_edit(self, *, replace_file):
+        self.record_fixture()
+        destination = self.paths["chars"]
+        publish_recorded = checks._publish_recorded
+        original = destination.read_bytes()
+        updated = original if replace_file else original + b"\n# concurrent edit\n"
+
+        def edit_then_publish(plan):
+            if replace_file:
+                replacement = self.base / "external.toml"
+                replacement.write_bytes(updated)
+                replacement.replace(destination)
+            else:
+                destination.write_bytes(updated)
+            publish_recorded(plan)
+
+        with mock.patch.object(checks, "_publish_recorded", side_effect=edit_then_publish):
+            self.assert_record_refused(
+                "baseline changed before publication", expected_edits={"chars": updated},
+            )
+
+    def test_record_refuses_a_baseline_edited_before_publication(self):
+        self.assert_record_refuses_publication_after_edit(replace_file=False)
+
+    def test_record_refuses_a_baseline_replaced_before_publication(self):
+        self.assert_record_refuses_publication_after_edit(replace_file=True)
+
+    def test_record_rolls_back_if_a_baseline_replacement_fails(self):
+        self.record_fixture()
+        original_replace = os.replace
+
+        def fail_second_replacement(source, destination):
+            if Path(source).name == "recorded" and destination == self.paths["chars"]:
+                raise OSError("chars: fixture publication failure")
+            return original_replace(source, destination)
+
+        with mock.patch.object(os, "replace", side_effect=fail_second_replacement):
+            self.assert_record_refused("fixture publication failure")
 
 
 class GateDeltaTests(FixtureCase):

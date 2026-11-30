@@ -2333,13 +2333,28 @@ domain is reported as `unmeasured` in `unmeasured_baseline_entries` and kept; pr
 clone entry naming a file deleted from the repository resolves; one naming a file that still exists but
 was not selected stays unmeasured.
 
+Because the clone fingerprint covers the clone's token sequence, changing the duplicated code makes
+the old entry resolve and the new clone fail until a human accepts it.
+
 `--prune` tightens each bound to the measured value (lowers a `max` ceiling, raises a `min` floor)
 and drops resolved entries. It never weakens a bound or adds an entry, and it refuses (exit 1, writing
 nothing) while that check is not satisfied. A baseline whose entries all resolve keeps its header and
-no entries, and prune says the baseline is now empty. A new exception enters a baseline only by hand,
-with a reason. Because the clone fingerprint covers the clone's
-token sequence, changing the duplicated code makes the old entry resolve and the new clone fail until a
-human accepts it.
+no entries, and prune says the baseline is now empty.
+
+To seed the detail layer, configure an existing baseline file for each check with findings in
+that layer. A file with just the matching `check` and `metric_version` headers is enough.
+
+```sh
+python3 -I qg.py check --full --record detail --reason "Seed existing detail debt"
+python3 -I qg.py check --full
+```
+
+`--record` runs the full gate and adds an entry at the measured bound for each new finding
+in the selected layer. Each entry gets the given reason. Existing entries keep their bounds
+and reasons. If an existing entry no longer covers a finding, a check with findings lacks a
+baseline, or a finding lacks a measured subject or required field, the whole recording is
+refused. The command reports the number of entries added to each check. Hand edits are also
+supported. See the [baseline format and recording rules](docs/SCHEMA.md#recording-a-debt-layer).
 
 ## Pinned tools and this repository
 

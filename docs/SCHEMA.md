@@ -936,6 +936,33 @@ deleted from the repository resolves. A baseline whose entries all resolve
 keeps its header and no entries, and prune reports that it is now empty; the
 policy's `baseline` key and the file are then deleted by hand.
 
+### Recording a debt layer
+
+With the gate and policy available in the consumer repository, run:
+
+```sh
+python3 -I qg.py check --full --record detail --reason "Seed existing detail debt"
+python3 -I qg.py check --full
+```
+
+Supply `--full` and a non-empty `--reason`. Use one of `elimination`, `architecture`,
+`interface`, `shape` or `detail`. Combining `--record` with `--base`, `--only`,
+`--policy-from` or `--prune` is a usage error.
+
+The full gate measures every check. Recording appends each uncovered finding in the named
+layer to its configured baseline file, with the measured value as the bound and the supplied
+text as the reason. Clone entries include the measured file paths. A conflicting existing
+entry, an unmeasured subject, a missing required field, or a check with findings and no
+`baseline` key refuses the entire recording. Every baseline file must already exist.
+The command validates the layer before replacing files and rolls back earlier replacements if
+publication fails. Existing entries and policy are preserved.
+
+Successful recording exits 0 and prints each updated check and its entry count in layer
+order, with checks within the layer in policy order. JSON uses `scope: "record"` and includes a
+`record` object with `layer`, `entries` (check IDs mapped to new-entry counts), and
+`reason` (the refusal message or null). Checks and the gate decision describe the
+pre-write measurement. Run the second command to verify the resulting baselines.
+
 ### Fixed debt burn-down order
 
 The five layers are `elimination`, `architecture`, `interface`, `shape`, then `detail`.
@@ -1184,7 +1211,8 @@ Top-level keys:
 * `selected` - present only on a `check --only` result. Lists the requested check IDs and
   prerequisites in policy order, with `module-contracts` first when requested by ID.
 * `scope` - `targeted` for bare `check` or `--base`, `full` for explicit full
-  verification, `prune` for pruning (including with `--full`), and `partial` for `--only`.
+  verification, `prune` for pruning (including with `--full`), `record` for baseline recording,
+  and `partial` for `--only`.
   The requested scope survives widening and errors.
 * `base`, `resolved_base`, `changed_paths` - the selected scope reference spelling,
   its resolved merge base with HEAD, and the sorted path union against that merge base.
@@ -1842,7 +1870,7 @@ errors that name the input. The projection uses the saved evidence and reads no 
 | --- | --- |
 | `schema` | The string `repo-map/1`. |
 | `revision`, `dirty`, `policy_sha256`, `decision` | The corresponding gate result fields. |
-| `scope` | `full` for full or prune runs, and `targeted` for targeted or partial runs. |
+| `scope` | `full` for full, prune or record runs, and `targeted` for targeted or partial runs. |
 | `result_scope` | The original scope spelling from the gate. |
 | `base`, `resolved_base`, `diff_base`, `policy_diff_bases`, `widening_reasons` | Original base and widening fields, with null for missing values. |
 | `failed_checks` | Ordered IDs of checks whose `satisfied` field is false. |

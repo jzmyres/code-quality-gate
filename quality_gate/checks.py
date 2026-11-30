@@ -74,6 +74,7 @@ from .ratchet import (
     RUN_DATE,
     BaselineEntry,
     pruned_entries,
+    recorded_entries,
     write_baseline,
 )
 from .trust import (
@@ -1440,16 +1441,26 @@ def _publish_check(
                 reasons = ", ".join(document["widening_reasons"])
                 print(f"check: targeted widening ({reasons})", flush=True)
             _print_check_report(document, results, notices)
+            _print_record_report(document.get("record"))
+
+
+def _print_record_report(record: dict[str, Any] | None) -> None:
+    if record is None:
+        return
+    for identifier, count in record["entries"].items():
+        noun = "entry" if count == 1 else "entries"
+        print(f"check: {identifier}: recorded {count} {noun}", flush=True)
 
 
 def _check_scope(
-    root: Path, scope: CheckScope | None, only: list[str] | None, prune: list[str],
+    root: Path, scope: CheckScope | None, only: list[str] | None, prune: list[str], *, recording: bool,
 ) -> CheckScope:
-    if scope is not None:
-        return replace(scope, name="prune") if prune else scope
-    choice = requested_scope(only=only, prune=bool(prune))
-    resolve_scope(root, choice, None, None)
-    return choice
+    if scope is None:
+        scope = requested_scope(only=only, prune=bool(prune), full=recording)
+        resolve_scope(root, scope, None, None)
+    if recording:
+        return replace(scope, name="record")
+    return replace(scope, name="prune") if prune else scope
 
 
 def _execute_check_run(
@@ -1493,8 +1504,7 @@ def _finish_prune(
 ) -> int:
     if not requested or not results:
         return code
-    if ledger is not None:
-        gate_result.prepare_ledger(ledger.destination, ledger.supplied)
+    _prepare_baseline_ledger(ledger)
     if code == 2:
         document["prune"]["reason"] = document.get("error", "check failed")
         return code
@@ -1522,6 +1532,113 @@ def _pruned_result(
     return _decision_exit_code(document["decision"], requested, prune)
 
 
+def _prepare_baseline_ledger(ledger: LedgerRun | None) -> None:
+    if ledger is not None:
+        gate_result.prepare_ledger(ledger.destination, ledger.supplied)
+
+
+def _record_ratchet(check: CheckDef, result: CheckResult, reason: str) -> list[BaselineEntry]:
+    if result.ratchet is None:
+        raise GateError(f"{check.id}: missing ratchet measurement")
+    try:
+        return recorded_entries(result.ratchet, reason, extras=check.descriptor.extras)
+    except GateError as error:
+        raise GateError(f"{check.id}: {error}") from error
+
+
+def _record_check(check: CheckDef | None, result: CheckResult, reason: str) -> list[BaselineEntry]:
+    if not result.completed_with_verdict():
+        raise GateError(f"{result.id}: incomplete measurement ({result.outcome})")
+    if check is not None and check.baseline is not None:
+        return _record_ratchet(check, result, reason)
+    if gate_result.advisory_findings(result):
+        raise GateError(f"{result.id}: has findings but no baseline key in the policy")
+    return []
+
+
+def _record_candidates(
+    config: Config, layer: str, reason: str, results: list[CheckResult],
+) -> gate_result.Baselines:
+    by_id = {result.id: result for result in results}
+    candidates = {}
+    for identifier, assigned in gate_result._configured_layers(config).items():
+        if assigned == layer:
+            additions = _record_check(config.checks.get(identifier), by_id[identifier], reason)
+            if additions:
+                candidates[identifier] = additions
+    return candidates
+
+
+def _stage_record(
+    check: CheckDef, measured: list[BaselineEntry], additions: list[BaselineEntry],
+    staging: contextlib.ExitStack,
+) -> tuple[Path, Path, Path, bytes]:
+    destination = check.baseline
+    assert destination is not None
+    original = read_regular(destination.parent, destination.name)
+    if original is None:
+        raise GateError(f"{check.id}: expected an existing regular baseline at {destination}")
+    directory = Path(staging.enter_context(tempfile.TemporaryDirectory(
+        prefix=f".{destination.name}.", dir=destination.parent,
+    )))
+    backup, replacement = directory / "original", directory / "recorded"
+    os.link(destination, backup, follow_symlinks=False)
+    if gate_result._baseline_entries(check) != measured:
+        raise GateError(f"{check.id}: baseline changed after measurement")
+    write_baseline(
+        replacement, [*measured, *additions], check_id=check.id, metric_version=check.metric_version,
+    )
+    return destination, backup, replacement, original
+
+
+def _write_recorded(
+    config: Config, results: list[CheckResult], candidates: gate_result.Baselines,
+) -> None:
+    with contextlib.ExitStack() as staging:
+        plan = []
+        for result in results:
+            if result.id in candidates:
+                assert result.ratchet is not None
+                plan.append(_stage_record(config.checks[result.id], result.ratchet.entries,
+                                          candidates[result.id], staging))
+        _publish_recorded(plan)
+
+
+def _publish_recorded(plan: list[tuple[Path, Path, Path, bytes]]) -> None:
+    with contextlib.ExitStack() as rollback:
+        for destination, backup, replacement, original in plan:
+            if (not os.path.samestat(destination.lstat(), backup.lstat())
+                    or read_regular(destination.parent, destination.name) != original):
+                raise GateError(f"{destination}: baseline changed before publication")
+            os.replace(replacement, destination)
+            rollback.callback(os.replace, backup, destination)
+        rollback.pop_all()
+
+
+def _finish_record(
+    config: Config, request: tuple[str, str], results: list[CheckResult],
+    document: dict[str, Any], code: int, ledger: LedgerRun | None, writes: list[bool],
+) -> int:
+    layer, reason = request
+    record: dict[str, Any] = {"layer": layer, "entries": {}, "reason": None}
+    document["record"] = record
+    _prepare_baseline_ledger(ledger)
+    if code == 2:
+        record["reason"] = document["error"]
+        return code
+    try:
+        candidates = _record_candidates(config, layer, reason, results)
+        _write_recorded(config, results, candidates)
+    except (GateError, OSError, UnicodeError) as error:
+        record["reason"] = str(error)
+        print(f"check: record {layer}: {error}", file=sys.stderr)
+        return 1
+    record["entries"] = {identifier: len(entries) for identifier, entries in candidates.items()}
+    if candidates:
+        writes.append(True)
+    return 0
+
+
 def _finish_ledger(
     config: Config, ledger: LedgerRun, results: list[CheckResult], document: dict[str, Any],
     end: dict[str, Any], code: int, writes: list[bool],
@@ -1533,7 +1650,8 @@ def _finish_ledger(
     except UsageError as error:
         if not writes:
             raise
-        document["prune"]["performed"] = True
+        if "record" not in document:
+            document["prune"]["performed"] = True
         document.update(decision="error", error=str(error))
         return error.exit_code
     return code
@@ -1549,9 +1667,10 @@ def command_check(
     trust: Any = None,
     scope: CheckScope | None = None,
     ledger_path: str | None = None,
+    record: tuple[str, str] | None = None,
 ) -> int:
     requested = prune_ids or []
-    scope = _check_scope(root, scope, only_ids, requested)
+    scope = _check_scope(root, scope, only_ids, requested, recording=record is not None)
     ledger = LedgerRun(Path.cwd() / ledger_path, ledger_path) if ledger_path is not None else None
     results: list[CheckResult] = []
     notices: list[str] = []
@@ -1561,8 +1680,12 @@ def command_check(
     )
     end = _sample_ledger_end(root, config, ledger, results, document)
     writes: list[bool] = []
-    code = _finish_prune(config, requested, results, document, code, json_output, ledger, writes)
-    if ledger is not None and end is not None:
+    if record is None:
+        code = _finish_prune(config, requested, results, document, code, json_output, ledger, writes)
+    else:
+        code = _finish_record(config, record, results, document, code, ledger, writes)
+    if end is not None:
+        assert ledger is not None
         code = _finish_ledger(config, ledger, results, document, end, code, writes)
     _publish_check(document, results, notices, json_output)
     return code

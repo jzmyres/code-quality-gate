@@ -275,6 +275,22 @@ DECISIONS = (
         "Pruning raises floors and lowers ceilings.",
     ),
     Decision(
+        "record_preserves_existing_bound",
+        "quality_gate/ratchet.py",
+        "recorded_entries",
+        "comparison",
+        "subject in existing",
+        "Recording refuses an uncovered subject that already has an entry.",
+    ),
+    Decision(
+        "record_requires_measured_subject",
+        "quality_gate/ratchet.py",
+        "_recorded_bound",
+        "comparison",
+        'finding.kind == "not-scanned"',
+        "Recording cannot turn an unread source file into a measured exception.",
+    ),
+    Decision(
         "prune_check_satisfaction",
         "quality_gate/checks.py",
         "_prune_allowed",
