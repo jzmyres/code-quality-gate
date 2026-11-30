@@ -42,6 +42,12 @@ class LanguageRegistryTests(unittest.TestCase):
             comments.ReadError("sample.sh", "sample.sh: bash: comments not measured"),
         ])
 
+    def test_swallowed_errors_refuse_a_registered_language_without_a_driver(self) -> None:
+        shell = replace(adapters.LANGUAGE_DRIVERS["bash"], swallowed_errors=None)
+        with mock.patch.dict(adapters.LANGUAGE_DRIVERS, {"bash": shell}):
+            with self.assertRaisesRegex(MeasurementUnavailable, "bash: swallowed errors not measured"):
+                adapters._language_driver("swallowed_errors", "bash")
+
     def test_module_graph_refuses_a_registered_language_without_a_driver(self) -> None:
         shell = replace(adapters.LANGUAGE_DRIVERS["bash"], module_edges=None)
         with mock.patch.dict(adapters.LANGUAGE_DRIVERS, {"bash": shell}), TemporaryDirectory() as root:

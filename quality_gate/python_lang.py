@@ -1,4 +1,4 @@
-"""Measure Python comments and module dependencies."""
+"""Measure Python comments, swallowed errors, and module dependencies."""
 from __future__ import annotations
 
 import ast
@@ -18,7 +18,7 @@ from inspect import Signature, signature
 from pathlib import Path
 from runpy import run_path
 
-from . import comments, module_graph
+from . import comments, module_graph, swallowed_errors
 from .comments import Finding, _allowed
 from .module_graph import (
     Edge, GraphSource, PythonImports, _callee_parts, _measured_path, _unresolved,
@@ -44,6 +44,58 @@ def measure_comments(
     errors = (OSError, SyntaxError, tokenize.TokenError, ValueError)
     read = partial(comments._python_findings, read=_python_findings)
     return comments.read_files(context.root, files, read, errors)
+
+
+_BROAD_EXCEPTIONS = {"Exception", "BaseException"}
+
+
+def _broad_exception(node: ast.expr) -> bool:
+    match node:
+        case ast.Name(id=name) | ast.Attribute(value=ast.Name(id="builtins"), attr=name):
+            return name in _BROAD_EXCEPTIONS
+        case ast.Tuple(elts=items):
+            return any(_broad_exception(item) for item in items)
+    return False
+
+
+def _discard_statement(statement: ast.stmt) -> str | None:
+    match statement:
+        case ast.Pass():
+            return "pass"
+        case ast.Continue():
+            return "continue"
+        case ast.Expr(value=ast.Constant(value=value)) if value is Ellipsis:
+            return "..."
+    return None
+
+
+def _swallowed_handler(path: str, handler: ast.ExceptHandler) -> swallowed_errors.Finding | None:
+    exception = handler.type
+    if exception is not None and not _broad_exception(exception):
+        return None
+    body = [_discard_statement(statement) for statement in handler.body]
+    if None in body:
+        return None
+    clause = "bare except" if exception is None else f"except {ast.unparse(exception)}"
+    construct = f"{clause}: {'; '.join(body)}"
+    return swallowed_errors.Finding(path, handler.lineno, "python", construct, ast.dump(handler))
+
+
+def _python_swallowed(source: Path, path: str) -> list[swallowed_errors.Finding]:
+    with tokenize.open(source) as stream:
+        tree = ast.parse(stream.read(), filename=path)
+    return [
+        row for node in ast.walk(tree)
+        if isinstance(node, ast.ExceptHandler) and (row := _swallowed_handler(path, node)) is not None
+    ]
+
+
+def measure_swallowed_errors(
+    context: comments.CommentSource, files: list[str],
+) -> tuple[list[swallowed_errors.Finding], list[comments.ReadError]]:
+    return comments.read_files(
+        context.root, files, _python_swallowed, (OSError, SyntaxError, ValueError, RecursionError),
+    )
 
 
 def _repository_finder() -> Callable[[str, Sequence[str]], ModuleSpec]:

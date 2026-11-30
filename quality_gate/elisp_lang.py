@@ -1,16 +1,17 @@
-"""Measure Emacs Lisp comments and module dependencies."""
+"""Measure Emacs Lisp comments, swallowed errors, and module dependencies."""
 from __future__ import annotations
 
 import json
 import subprocess
 from collections import defaultdict
 from collections.abc import Iterator
+from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
 
-from . import elisp_batch
-from .comments import CommentSource, Finding, ReadError, _allowed, _shebang_words
+from . import elisp_batch, swallowed_errors
+from .comments import CommentSource, Finding, ReadError, _allowed, _shebang_words, read_files
 from .json_input import load_json
 from .module_graph import Edge, GraphSource, _unresolved
 from .runner import execution_outcome, mark_step, run
@@ -182,6 +183,47 @@ def _elisp_findings(
 
 def measure_comments(context: CommentSource, files: list[str]) -> tuple[list[Finding], list[ReadError]]:
     return _elisp_findings(context.root, files, context.emacs, context.budget)
+
+
+def _swallowed_batch(context: CommentSource, files: list[str]) -> bytes:
+    with TemporaryDirectory(prefix="qg-swallowed-") as directory:
+        manifest = Path(directory) / "files.json"
+        manifest.write_text(json.dumps(files, ensure_ascii=False), encoding="utf-8")
+        helper = Path(__file__).with_name("elisp") / "qg-elisp-swallowed.el"
+        command = elisp_batch.batch_command(context.emacs, helper, "(qg-swallowed-main)")
+        result = run([*command, str(manifest)], cwd=context.root,
+                     budget_seconds=context.budget, capture_limit=None)
+    if not execution_outcome(result.execution).completed or result.returncode != 0:
+        status = f"Emacs execution {result.execution}, exit code {result.returncode}"
+        raise ValueError(result.error or result.stderr_text.strip() or status)
+    return result.stdout
+
+
+def _swallowed_reports(data: bytes, files: list[str]) -> dict[str, tuple]:
+    reports = {path: (rows, error) for path, rows, error in json.loads(data)}
+    if reports.keys() != set(files):
+        raise ValueError("expected an Emacs reader report for each selected file")
+    return reports
+
+
+def _swallowed_file(reports: dict[str, tuple], _source: Path, path: str) -> list[swallowed_errors.Finding]:
+    rows, error = reports[path]
+    if error is not None:
+        raise ValueError(error)
+    return [
+        swallowed_errors.Finding(path, line, "lisp", construct, signature)
+        for line, construct, signature in rows
+    ]
+
+
+def measure_swallowed_errors(
+    context: CommentSource, files: list[str],
+) -> tuple[list[swallowed_errors.Finding], list[ReadError]]:
+    try:
+        reports = _swallowed_reports(_swallowed_batch(context, files), files)
+    except (OSError, ValueError, TypeError) as error:
+        return [], [ReadError(path, f"cannot read {path}: {error}") for path in files]
+    return read_files(context.root, files, partial(_swallowed_file, reports))
 
 
 def _elisp_feature_key(record: dict) -> bool:

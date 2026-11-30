@@ -440,8 +440,8 @@ tier = 1
 enforcement = "enforced"
 ```
 
-`quality_gate/languages.py` resolves measurement functions for comments, module
-edges, CRAP, and native suite translation. The driver table in
+`quality_gate/languages.py` resolves measurement functions for comments, swallowed
+errors, module edges, CRAP, and native suite translation. The driver table in
 `quality_gate/adapters.py` binds one record per supported language. A `None` entry
 marks an unavailable measurement.
 A check that requests it reports the language and measurement as unmeasured.
@@ -453,7 +453,7 @@ allowed dependency on it in the gate's module map. The adapter passes the regist
 functions to the existing checks. Direct imports from checks into the driver
 modules fail the gate's module dependency rules.
 
-The comments, module graph, and clone adapters use the language recorded by
+The comments, swallowed errors, module graph, and clone adapters use the language recorded by
 inventory. For regular files, inventory takes the first-line shebang interpreter
 after any `env` launcher and options, uses its basename, and strips trailing
 version digits, including dotted versions. If that name matches a configured
@@ -483,6 +483,28 @@ an outcome of `fail`. The reason includes each finding and each file error,
 sorted by repository-relative path and line. File errors sort at line 0.
 A complete scan with zero findings passes.
 
+### Swallowed errors policy
+
+The `swallowed_errors` adapter belongs to the `detail` layer and measures every
+file in the classes that list its check. It accepts the common check keys and
+an optional `baseline`. Its metric version is `swallowed-errors/1` and it
+applies a fixed maximum threshold of zero.
+
+```toml
+[checks.swallowed_errors]
+adapter = "swallowed_errors"
+tier = 1
+enforcement = "enforced"
+```
+
+Python uses its AST, shell uses the shared shfmt JSON parser, and Emacs Lisp
+uses the batch reader. The [source guide](../README.md#swallowed-errors)
+lists the measured constructs. Files with no driver fail with
+`<language>: swallowed errors not measured` and the path. Parser errors also
+fail and name the path. For a whole-file exception, use a reasoned rule
+whose pattern is the exact path, and assign it to a class that omits this
+check. The adapter has no inline suppression syntax.
+
 ### Evidence and obligations
 
 Each adapter's parser declares the evidence for the configured check.
@@ -504,6 +526,7 @@ The same `tests` evidence identifies producers for verification and its
 | `module_tree` | `static` |
 | `env_surface` | `static` |
 | `comments` | `static` |
+| `swallowed_errors` | `static` |
 | `python_mutation` | `static` |
 | `elisp_crap` | `crap` |
 | `verification` | none |
@@ -842,7 +865,7 @@ and layer, and lists the earlier layer's checks and their debt counts. A bound c
 in the active layer, and a bound increase is refused, including when a protected
 baseline replacement has been authorized. Prune applies only to the active layer and reports any eligible improvements in later layers that must wait.
 
-For `comments`, `env_surface` and tree-scoped `variant_dispatch`, an optional baseline
+For `comments`, `swallowed_errors`, `env_surface` and tree-scoped `variant_dispatch`, an optional baseline
 uses the ordinary reasoned format with a fixed threshold of zero. Subjects bind a path
 and a fingerprint of stable finding data. The bound is the count of matching occurrences.
 Moving an occurrence within its file leaves its identity intact.
@@ -1310,6 +1333,13 @@ A `comments` check reports `measurement.findings` sorted by repository-relative
 `path` and one-based `line`. Each row has `path`, `line`, and `text`. The text
 contains the first 60 characters of the forbidden comment. Findings from
 successfully parsed files remain in the result when another file fails to parse.
+
+A `swallowed_errors` check reports `measurement.findings` in path and line
+order. Each row gives the repository-relative `path`, one-based `line`,
+inventory `language`, and `construct`. Baseline subjects include the path and
+a fingerprint of the language, construct, and measured code. A bound covers
+the number of matching occurrences, so additional occurrences can fail the
+check even when their subject is already present in the baseline.
 
 Both CRAP adapters supply measurements to `quality_gate/crap.py`, which defines the score and
 builds findings from the subject identity, source span, cyclomatic complexity and coverage counts.

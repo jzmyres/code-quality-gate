@@ -59,6 +59,22 @@ DECISIONS = (
         "A missing language measurement must be reported as unmeasured.",
     ),
     Decision(
+        "swallowed_python_noop_body",
+        "quality_gate/python_lang.py",
+        "_swallowed_handler",
+        "comparison",
+        "None in body",
+        "A broad handler made up of no-op statements swallows the error.",
+    ),
+    Decision(
+        "swallowed_shell_or",
+        "quality_gate/shell_lang.py",
+        "_shell_swallowed_rows",
+        "comparison",
+        'fields.read(node, "Op", str) != "||"',
+        "A shell fallback swallows an error through the OR operator.",
+    ),
+    Decision(
         "crap_unmeasured",
         "quality_gate/crap.py",
         "score",

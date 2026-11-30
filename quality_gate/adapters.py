@@ -45,6 +45,7 @@ from . import (
     shell_syntax,
     source_chars,
     static_findings,
+    swallowed_errors,
     variant_dispatch,
     verification,
 )
@@ -144,20 +145,22 @@ class AdapterDescriptor:
 LANGUAGE_DRIVERS = {
     languages.LISP: languages.Language(
         elisp_lang.measure_comments, elisp_lang.measure_edges,
-        elisp_crap._measure, elisp_tests._ert_records,
+        elisp_crap._measure, elisp_tests._ert_records, elisp_lang.measure_swallowed_errors,
     ),
     languages.BASH: languages.Language(
         shell_lang.measure_comments, shell_lang.measure_edges, None, None,
+        shell_lang.measure_swallowed_errors,
     ),
     languages.PYTHON: languages.Language(
         python_lang.measure_comments, python_lang.measure_edges,
-        python_crap._measure_records, python_tests._result_report,
+        python_crap._measure_records, python_tests._result_report, python_lang.measure_swallowed_errors,
     ),
 }
 
 _language_driver = partial(languages.measurement, LANGUAGE_DRIVERS)
 _edge_driver = partial(_language_driver, "module_edges")
 _comment_driver = partial(_language_driver, "comments")
+_swallowed_driver = partial(_language_driver, "swallowed_errors")
 
 
 def _measure_language(kind: str, language: str, *args: Any) -> Any:
@@ -547,6 +550,33 @@ def _run_comments(context: AdapterContext) -> Any:
     return _source_occurrences(
         context, start, [error.text for error in errors], measurement,
         (_comment_occurrence(row) for row in findings), "comment",
+    )
+
+
+def _swallowed_errors_spec(raw: dict[str, Any], root: Path, path: Path, key: str) -> ParsedSpec:
+    return ParsedSpec(None, "swallowed-errors/1", ("static",), threshold=0,
+                      baseline=_baseline(raw, root, path, key))
+
+
+def _swallowed_occurrence(row: swallowed_errors.Finding) -> static_findings.Occurrence:
+    location = ratchet.Location(row.path, row.line, row.line)
+    identity = (row.language, row.construct, row.signature)
+    return static_findings.Occurrence(row.path, identity, (location,), row.report())
+
+
+def _run_swallowed_errors(context: AdapterContext) -> Any:
+    _spec, start, selected, _classes = _adapter_selection(context)
+    languages = source_languages(context.root, selected, context.config, context.classes)
+    source = comments.CommentSource(context.root, _parse_shell, remaining_budget, "emacs", 30)
+    findings, errors = swallowed_errors.measure(source, languages, driver_for=_swallowed_driver)
+    measurement = {"findings": [row.report() for row in findings]}
+    problems = [error.text for error in errors]
+    if context.check.baseline is None:
+        problems.extend(map(swallowed_errors.Finding.diagnostic, findings))
+        return _comment_diagnostics(context, start, measurement, problems)
+    return _source_occurrences(
+        context, start, problems, measurement,
+        map(_swallowed_occurrence, findings), "swallowed-error",
     )
 
 
@@ -1141,6 +1171,15 @@ register_adapter(AdapterDescriptor(
     _comments_spec,
     _run_comments,
     runs_suite=False,
+    layer="detail",
+))
+register_adapter(AdapterDescriptor(
+    "swallowed_errors",
+    ("baseline",),
+    _swallowed_errors_spec,
+    _run_swallowed_errors,
+    runs_suite=False,
+    default_direction="max",
     layer="detail",
 ))
 register_adapter(AdapterDescriptor(

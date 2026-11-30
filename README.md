@@ -389,8 +389,8 @@ the published vocabulary prover, run
 ### Source language registry
 
 [The language registry](quality_gate/languages.py) defines how checks resolve comments,
-module-edge, CRAP, and native test-suite translation functions. [Composition](quality_gate/adapters.py)
-binds one record each for Python (`python`), Emacs Lisp (`lisp`), and shell (`bash`). Shell
+swallowed errors, module edges, CRAP, and native test-suite translation functions.
+[Composition](quality_gate/adapters.py) binds one record each for Python (`python`), Emacs Lisp (`lisp`), and shell (`bash`). Shell
 has no CRAP or native suite translator. A check that requests an unavailable
 measurement reports the language and measurement as unmeasured.
 
@@ -432,6 +432,24 @@ must be the file's own base name, and `SUMMARY` is the library summary.
 Use a docstring for usage and the README or commit message for rationale and
 history. See the [policy schema](docs/SCHEMA.md#source-comments-policy) for the
 check configuration and result.
+
+### Swallowed errors
+
+Add the `swallowed_errors` check to the classes whose source it should measure.
+The check allows zero findings and reports the path, line, language, and construct.
+It uses the inventory language and the same registry as source comments.
+
+| Language | Finding |
+| --- | --- |
+| Python | A bare `except` or one that catches `Exception` or `BaseException` with a body containing only `pass`, `continue`, or `...` |
+| Shell | An OR list ending in the fallback command `true` or `:` |
+| Emacs Lisp | `ignore-errors`, `ignore-error`, or a `condition-case` handler for `error` or `t` with an empty body or a body of `nil` |
+
+A parse error or an unavailable driver fails the check and names the file.
+For a deliberate file exception, give the exact repository-relative path a
+reasoned rule in a class that omits the check. Source comments and directives
+have no effect on findings. An optional reasoned baseline can cover existing
+occurrences up to their stored counts. See the [policy schema](docs/SCHEMA.md#swallowed-errors-policy).
 
 ### Module graph
 

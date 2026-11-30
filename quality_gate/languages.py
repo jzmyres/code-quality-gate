@@ -17,10 +17,11 @@ class Language:
     module_edges: Callable | None
     crap: Callable | None
     suite_translation: Callable | None
+    swallowed_errors: Callable | None
 
 _MEASUREMENT_NAMES = {
     "comments": "comments", "module_edges": "module edges", "crap": "CRAP",
-    "suite_translation": "suite translation",
+    "suite_translation": "suite translation", "swallowed_errors": "swallowed errors",
 }
 
 

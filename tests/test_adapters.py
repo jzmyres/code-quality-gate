@@ -273,6 +273,22 @@ class PolicyAdapterBoundaryTests(FixtureCase):
             prefix=identifier, evidence_dir=self.repo, prior=prior,
         )
 
+    def test_swallowed_error_runner_reports_the_selected_file(self):
+        name = "swallowed_errors"
+        self.write_config(STUB_CONFIG.replace('adapter = "stub"', f'adapter = "{name}"')
+                          .replace("count = 4", ""))
+        path = "a.py"
+        self.add_file(path, "try:\n    work()\nexcept:\n    pass\n")
+        config = load_config(self.repo)
+        classes = {path: "python"}
+        context = adapters.AdapterContext(
+            self.repo, config, config.checks["stub"], [path], classes, name, {}, self.repo,
+            inventory_files=[path],
+        )
+        result = adapters._run_swallowed_errors(context)
+        self.assertEqual(result.outcome, "fail")
+        self.assertEqual(result.reason, "a.py:3: python: bare except: pass")
+
     def crap_policy(self):
         text = COVERAGE_CONFIG.split("[checks.elisp-suite]")[0].replace(
             'checks = ["python-measure", "elisp-measure"]',
@@ -700,6 +716,27 @@ requires = "python-suite"
 
 
 class AdapterRegistrationTests(unittest.TestCase):
+    def test_swallowed_errors_registration(self) -> None:
+        descriptor = adapters.ADAPTERS["swallowed_errors"]
+        self.assertIs(descriptor.parse, adapters._swallowed_errors_spec)
+        parsed = adapters._swallowed_errors_spec(
+            {}, GATE, GATE / "quality-gate.toml", "checks.swallowed_errors",
+        )
+        self.assertEqual(descriptor.layer, "detail")
+        self.assertEqual((parsed.threshold, parsed.evidence), (0, ("static",)))
+        self.assertIn("baseline", descriptor.allowed_keys())
+        self.assertEqual(descriptor.direction_for_subject("sample.py", "min"), "max")
+
+    def test_swallowed_occurrence_carries_location_and_stable_identity(self) -> None:
+        row = adapters.swallowed_errors.Finding("a.py", 3, "python", "bare except: pass", "handler")
+        occurrence = adapters._swallowed_occurrence(row)
+        moved = adapters._swallowed_occurrence(dataclasses.replace(row, line=8))
+        self.assertEqual(occurrence, adapters.static_findings.Occurrence(
+            "a.py", ("python", "bare except: pass", "handler"), (ratchet.Location("a.py", 3, 3),),
+            row.report(),
+        ))
+        self.assertEqual(occurrence.identity, moved.identity)
+
     def test_descriptor_has_no_language_version_fields(self) -> None:
         fields = {field.name for field in dataclasses.fields(adapters.AdapterDescriptor)}
         self.assertFalse({"minimum_emacs_version", "emacs_version", "minimum_python_version"} & fields)

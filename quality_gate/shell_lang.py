@@ -1,13 +1,14 @@
-"""Measure shell comments and module dependencies."""
+"""Measure shell comments, swallowed errors, and module dependencies."""
 from __future__ import annotations
 
 import re
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from typing import Any
 
-from . import comments
+from . import comments, swallowed_errors
 from .comments import Finding, _allowed
 from .module_graph import Edge, GraphSource, _measured_path, _unresolved
 
@@ -117,6 +118,7 @@ _SHELL_SCHEMA = {
 _SHELL_OPTIONAL_FIELDS = {
     ("File", "Stmts"): [],
     ("Stmt", "Cmd"): None,
+    ("Stmt", "Negated"): False,
     ("Stmt", "Redirs"): [],
     ("CallExpr", "Assigns"): [],
     ("CallExpr", "Args"): [],
@@ -526,3 +528,46 @@ def measure_edges(graph: GraphSource, sources: list[str], _prepared: dict | None
         graph.evidence.unresolved.append(_unresolved(
             source, line, call.kind, call.operand, reason, f"shell {call.kind}: {detail}",
         ))
+
+
+def _shell_fallback(node: dict, fields: _ShellFields) -> bytes | None:
+    right = fields.read(node, "Y", dict)
+    if fields.read(right, "Negated", bool, "Stmt"):
+        return None
+    command = fields.read(right, "Cmd", dict, "Stmt")
+    if command is None or fields.read(command, "Type", str) != "CallExpr":
+        return None
+    args = fields.read(command, "Args", list, "CallExpr")
+    if len(args) == 1:
+        return _source_word(_shell_word(args[0], fields), fields, head=True)
+    return None
+
+
+def _shell_swallowed_rows(fields: _ShellFields, tree: dict) -> Iterator[swallowed_errors.Finding]:
+    for node, kind in _shell_nodes(tree, fields):
+        if kind != "BinaryCmd" or fields.read(node, "Op", str) != "||":
+            continue
+        target = _shell_fallback(node, fields)
+        if target in {b"true", b":"}:
+            line = fields.read(node, "OpPos.Line", int)
+            start = fields.read(node, "Pos.Offset", int)
+            end = fields.read(node, "End.Offset", int)
+            signature = fields.content[start:end].decode(errors="replace")
+            yield swallowed_errors.Finding(fields.source, line, "bash", f"|| {target.decode()}", signature)
+
+
+def _read_swallowed(
+    context: comments.CommentSource, source: Path, path: str,
+) -> list[swallowed_errors.Finding]:
+    content = source.read_bytes()
+    tree = context.parse_shell(content, path, lambda _node: {})
+    rows = list(_shell_swallowed_rows(_ShellFields(path, content), tree))
+    if context.remaining_budget(float("inf")) <= 0:
+        raise ValueError("shfmt deadline exceeded")
+    return rows
+
+
+def measure_swallowed_errors(
+    context: comments.CommentSource, files: list[str],
+) -> tuple[list[swallowed_errors.Finding], list[comments.ReadError]]:
+    return comments.read_files(context.root, files, partial(_read_swallowed, context))
