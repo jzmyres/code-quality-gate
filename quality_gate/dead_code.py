@@ -19,6 +19,7 @@ from .gate_result import (
     _baseline_entries,
     _configuration_error,
     _finish_ratchet,
+    _not_measured,
 )
 from .policy import GateError, ParsedSpec, PublicationTree, _baseline, _config_error, _reasoned_path_patterns
 from .python_shape import _dotted, _is_test_path, _parse_tree
@@ -217,11 +218,21 @@ class Group:
     def subject(self, name: str) -> str:
         return f"{self.path}:{self.owner}{name}"
 
-    def function_finding(
-        self, node: ast.FunctionDef | ast.AsyncFunctionDef, rule: str, **detail: Any,
-    ) -> Finding:
+    def reachable(
+        self, candidates: dict[str, ast.FunctionDef | ast.AsyncFunctionDef], module_names: set[str],
+    ) -> set[str]:
+        if not self.owner:
+            return module_names
+        roots = _references(self.body, frozenset(candidates.values())).names
+        dependencies = {name: _references(node.body).names for name, node in candidates.items()}
+        return _reachable(dependencies, roots)
+
+    def function_finding(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> Finding:
         location = Location(self.path, node.lineno, node.end_lineno or node.lineno)
-        return Finding(self.subject(node.name), 1, str(location), {"rule": rule, **detail}, (location,))
+        return Finding(
+            self.subject(node.name), 1, str(location),
+            {"rule": "no-tracked-production-consumer"}, (location,),
+        )
 
 
 def _groups(path: str, tree: ast.Module) -> Iterator[Group]:
@@ -321,30 +332,18 @@ class Analysis:
     findings: list[Finding] = field(default_factory=list)
     measured: set[str] = field(default_factory=set)
     present: set[str] = field(default_factory=set)
-    ambiguous: dict[str, Finding] = field(default_factory=dict)
+    ambiguous: dict[str, list[str]] = field(default_factory=dict)
 
-    def measure(
-        self, group: Group, candidates: dict[str, ast.FunctionDef | ast.AsyncFunctionDef],
-        reachable: set[str],
-    ) -> None:
-        self.measured.update(group.subject(name) for name in candidates)
-        for name in sorted(candidates.keys() - reachable):
-            self.findings.append(group.function_finding(candidates[name], "no-tracked-production-consumer"))
-
-    def measure_scope(self, group: Group, names: set[str], uncertainty: set[str]) -> None:
+    def measure_scope(self, group: Group, module_names: set[str], uncertainty: set[str]) -> None:
         candidates = group.candidates()
+        reachable = group.reachable(candidates, module_names)
+        unresolved = sorted(candidates.keys() - reachable)
         if uncertainty:
-            reasons = sorted(uncertainty)
-            for name, node in candidates.items():
-                self.ambiguous[group.subject(name)] = group.function_finding(
-                    node, "production-consumer-unresolved", reasons=reasons,
-                )
-        elif group.owner:
-            roots = _references(group.body, frozenset(candidates.values())).names
-            dependencies = {name: _references(node.body).names for name, node in candidates.items()}
-            self.measure(group, candidates, _reachable(dependencies, roots))
+            self.measured.update(map(group.subject, candidates.keys() & reachable))
+            self.ambiguous.update(dict.fromkeys(map(group.subject, unresolved), sorted(uncertainty)))
         else:
-            self.measure(group, candidates, names)
+            self.measured.update(map(group.subject, candidates))
+            self.findings.extend(group.function_finding(candidates[name]) for name in unresolved)
 
     def domain(self, inventory: Inventory, entries: list[BaselineEntry]) -> Domain:
         resolved = set(self.measured)
@@ -423,14 +422,6 @@ class ConsumerEvidence:
             _local_hazards(facts, "namespace"), external, opaque,
         )
 
-    def module_names(self, inventory: Inventory, scopes: dict[str, list[Group]]) -> set[str] | None:
-        if self.frames or self.namespaces or self.opaque:
-            return None
-        candidates = {
-            path: groups[0].candidates() for path, groups in scopes.items() if path not in self.local
-        }
-        return _module_reachable(inventory, candidates, self.external_names)
-
     def measurement(self, inventory: Inventory) -> dict[str, Any]:
         return {
             "namespace_access": self.namespaces, "frame_access": self.frames,
@@ -445,14 +436,25 @@ class ConsumerEvidence:
 def _measure_scopes(
     inventory: Inventory, evidence: ConsumerEvidence, scopes: dict[str, list[Group]],
 ) -> Analysis:
-    names = evidence.module_names(inventory, scopes)
-    known_names = names if names is not None else set()
+    module_candidates = {
+        path: scopes[path][0].candidates() for path in scopes.keys() - evidence.local.keys()
+    }
+    known_names = _module_reachable(inventory, module_candidates, evidence.external_names)
+    uncertainty_rules = (
+        (
+            "possible indirect module namespace access",
+            (evidence.namespaces, evidence.frames, evidence.opaque),
+        ),
+        ("possible indirect frame access", (evidence.frames,)),
+    )
+    module_uncertainty, frame_uncertainty = (
+        {reason} if any(sources) else set() for reason, sources in uncertainty_rules
+    )
     output = Analysis()
     for path, (module, *nested) in scopes.items():
         local = set(evidence.local.get(path, ()))
-        module_uncertainty = {"possible indirect module namespace access"} if names is None else set()
-        frame_uncertainty = {"possible indirect frame access"} if evidence.frames else set()
-        output.measure_scope(module, known_names, local | module_uncertainty)
+        module_names = known_names & module_candidates.get(path, {}).keys()
+        output.measure_scope(module, module_names, local | module_uncertainty)
         for group in nested:
             output.measure_scope(group, known_names, local | frame_uncertainty)
     return output
@@ -470,9 +472,7 @@ def _analyze(inventory: Inventory, root: Path) -> tuple[Analysis, dict[str, Any]
     total = sum(len(definitions[path]) for path in scopes)
     measurement = evidence.measurement(inventory) | {
         "measured_definitions": len(output.measured),
-        "ambiguous_definitions": {
-            subject: finding.measurement["reasons"] for subject, finding in output.ambiguous.items()
-        },
+        "ambiguous_definitions": output.ambiguous,
         "outside_supported_definition_syntax": total - len(output.measured) - len(output.ambiguous),
     }
     return output, measurement
@@ -488,9 +488,17 @@ def _run_dead_code(context: AdapterContext) -> CheckResult:
         analysis, measurement = _analyze(inventory, context.root)
     except (GateError, RecursionError) as error:
         return _configuration_error(context.check, start, context.prefix, error)
-    findings = list(analysis.findings)
+    if not analysis.measured:
+        reason = (
+            "consumer evidence is unresolved for every supported private Python definition"
+            if analysis.ambiguous else "no supported private Python definitions in scope after exclusions"
+        )
+        result = _not_measured(context.check, start, context.prefix, reason)
+        result.measurement = measurement
+        result.unmeasured_baseline_entries = sorted(entry.subject for entry in entries)
+        return result
     summary = f"{len(analysis.measured)} private Python definitions measured"
     return _finish_ratchet(
-        context.check, findings, entries, context.prefix, start, analysis.domain(inventory, entries),
+        context.check, analysis.findings, entries, context.prefix, start, analysis.domain(inventory, entries),
         summary, measurement=measurement,
     )

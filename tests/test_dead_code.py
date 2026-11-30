@@ -1,7 +1,9 @@
-"""End-to-end fixtures for private Python definition reachability."""
+"""Tests for private Python definition reachability."""
 from __future__ import annotations
 
 import ast
+import unittest
+from dataclasses import replace
 
 from support import BASE_CONFIG, DEAD_CODE_CHECK, FixtureCase, _add_check_to_class, output
 
@@ -30,6 +32,61 @@ class DeadCodeTest(FixtureCase):
         result, report = self.run_json(*args)
         self.assertEqual(result.returncode, status, output(result))
         return self.check_by_id(report, CHECK)
+
+    def test_zero_measured_definitions_rejects_selected_python(self) -> None:
+        self.write_config(CONFIG)
+        self.add_file("a.py", "def public():\n    return 1\n")
+        self.commit_all()
+
+        result, report = self.run_json()
+        self.assertEqual(result.returncode, 1, output(result))
+        self.assertIn("not measured (no supported private Python definitions", result.stderr)
+        check = self.check_by_id(report, CHECK)
+        self.assertEqual(check["outcome"], "unsupported")
+        self.assertFalse(check["satisfied"])
+        self.assertEqual(check["measurement"]["measured_definitions"], 0)
+
+    def test_reports_unused_function_without_reporting_used_function(self) -> None:
+        self.write_config(CONFIG)
+        self.add_file("a.py", '''\
+def _unused():
+    return 1
+
+def _used():
+    return 2
+
+print(_used())
+''')
+        self.commit_all()
+
+        check = self.check(1)
+        self.assertEqual(check["measurement"]["measured_definitions"], 2)
+        self.assertEqual([row["subject"] for row in check["findings"]], ["a.py:_unused"])
+
+    def test_static_consumers_are_measured_alongside_module_reflection(self) -> None:
+        self.write_config(CONFIG)
+        self.add_file("runtime.py", REFLECTIVE_CONSUMER)
+        self.add_file("a.py", '''\
+def _used():
+    return _leaf()
+
+def _leaf():
+    return 1
+
+def _hidden():
+    return _hidden()
+
+print(_used())
+''')
+        self.commit_all()
+
+        check = self.check(0)
+        measurement = check["measurement"]
+        self.assertEqual(measurement["measured_definitions"], 2)
+        self.assertEqual(measurement["ambiguous_definitions"], {
+            "a.py:_hidden": ["possible indirect module namespace access"],
+        })
+        self.assertEqual(check["findings"], [])
 
     def test_own_tests_and_untracked_consumer_do_not_root_dead_cycle(self) -> None:
         self.write_config(CONFIG)
@@ -75,7 +132,8 @@ def dispatch(name):
 ''')
         self.commit_all()
 
-        check = self.check(0)
+        check = self.check(1)
+        self.assertIn("consumer evidence is unresolved", check["reason"])
         self.assertEqual(check["findings"], [])
         self.assertEqual(check["unmeasured_baseline_entries"], ["a.py:_hidden"])
         self.assertEqual(check["resolved_baseline_entries"], [])
@@ -109,7 +167,7 @@ register(importlib.import_module("a"))
 ''')
         self.commit_all()
 
-        check = self.check(0)
+        check = self.check(1)
         self.assertEqual(check["findings"], [])
         self.assertIn("a.py:_hidden", check["measurement"]["ambiguous_definitions"])
         self.assertEqual(check["measurement"]["namespace_access"], {
@@ -146,14 +204,14 @@ def run(name):
 ''')
         self.commit_all()
 
-        check = self.check(0)
+        check = self.check(1)
         self.assertEqual(check["measurement"]["ambiguous_definitions"], {"a.py:run._service": ["locals"]})
 
     def test_removed_definition_resolves_baseline_debt(self) -> None:
         self.write_config(CONFIG + 'baseline = "dead.toml"\n')
         self.add_file("dead.toml", BASELINE)
         self.add_file("a.py", 'def _hidden():\n    return 1\n')
-        self.add_file("b.py", 'print("another source")\n')
+        self.add_file("b.py", 'def _used():\n    return "another source"\n\nprint(_used())\n')
         self.commit_all()
         check = self.check(0)
         self.assertEqual(check["findings"][0]["subject"], "a.py:_hidden")
@@ -196,7 +254,7 @@ def run(name):
         self.commit_all()
 
         result, report = self.run_json()
-        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(result.returncode, 1, output(result))
         self.assertEqual(report["active_layer"], "elimination")
         check = self.check_by_id(report, CHECK)
         self.assertEqual(check["unmeasured_baseline_entries"], ["a.py:_hidden"])
@@ -237,3 +295,88 @@ class ReferenceSymbolTests(FixtureCase):
         self.assertEqual(references.local, {"globals"})
         self.assertEqual(references.frame, {"f_locals"})
         self.assertEqual(references.names, {"_private"})
+
+
+class MeasureScopesTests(unittest.TestCase):
+    def setUp(self) -> None:
+        tree = ast.parse('''\
+def _used():
+    return 1
+
+def _unused():
+    return 2
+
+def run():
+    def _used_nested():
+        return 3
+
+    def _unused_nested():
+        return 4
+
+    return _used_nested()
+
+_used()
+''')
+        self.inventory = dead_code.Inventory({"a.py"}, {}, set(), trees={"a.py": tree})
+        self.scopes = dead_code._source_groups(self.inventory)
+        self.evidence = dead_code.ConsumerEvidence(
+            local={}, frames={}, namespaces={}, external_names=set(), opaque=[],
+        )
+
+    def test_without_uncertainty_measures_every_candidate(self) -> None:
+        result = dead_code._measure_scopes(self.inventory, self.evidence, self.scopes)
+
+        self.assertEqual(result.measured, {
+            "a.py:_used", "a.py:_unused", "a.py:run._used_nested", "a.py:run._unused_nested",
+        })
+        self.assertEqual(result.ambiguous, {})
+        self.assertEqual(
+            [finding.subject for finding in result.findings], ["a.py:_unused", "a.py:run._unused_nested"],
+        )
+
+    def assert_only_unused_module_definition_is_ambiguous(self, result: dead_code.Analysis) -> None:
+        self.assertEqual(result.measured, {"a.py:_used", "a.py:run._used_nested", "a.py:run._unused_nested"})
+        self.assertEqual(result.ambiguous, {"a.py:_unused": ["possible indirect module namespace access"]})
+        self.assertEqual([finding.subject for finding in result.findings], ["a.py:run._unused_nested"])
+
+    def test_namespace_access_leaves_unused_module_definition_ambiguous(self) -> None:
+        evidence = replace(self.evidence, namespaces={"consumer.py": ["getattr"]})
+
+        result = dead_code._measure_scopes(self.inventory, evidence, self.scopes)
+
+        self.assert_only_unused_module_definition_is_ambiguous(result)
+
+    def test_opaque_consumer_leaves_unused_module_definition_ambiguous(self) -> None:
+        evidence = replace(self.evidence, opaque=["consumer.toml"])
+
+        result = dead_code._measure_scopes(self.inventory, evidence, self.scopes)
+
+        self.assert_only_unused_module_definition_is_ambiguous(result)
+
+    def test_frame_access_leaves_unused_definitions_ambiguous_in_both_scopes(self) -> None:
+        evidence = replace(self.evidence, frames={"consumer.py": ["currentframe"]})
+
+        result = dead_code._measure_scopes(self.inventory, evidence, self.scopes)
+
+        self.assertEqual(result.measured, {"a.py:_used", "a.py:run._used_nested"})
+        self.assertEqual(result.ambiguous, {
+            "a.py:_unused": ["possible indirect module namespace access"],
+            "a.py:run._unused_nested": ["possible indirect frame access"],
+        })
+        self.assertEqual(result.findings, [])
+
+    def test_local_access_leaves_module_and_unused_nested_definitions_ambiguous(self) -> None:
+        self.inventory.selected.add("b.py")
+        self.inventory.trees["b.py"] = ast.parse("def _independent():\n    return 1\n")
+        scopes = dead_code._source_groups(self.inventory)
+        evidence = replace(self.evidence, local={"a.py": ["locals"]})
+
+        result = dead_code._measure_scopes(self.inventory, evidence, scopes)
+
+        self.assertEqual(result.measured, {"a.py:run._used_nested", "b.py:_independent"})
+        self.assertEqual(result.ambiguous, {
+            "a.py:_used": ["locals"],
+            "a.py:_unused": ["locals"],
+            "a.py:run._unused_nested": ["locals"],
+        })
+        self.assertEqual([finding.subject for finding in result.findings], ["b.py:_independent"])

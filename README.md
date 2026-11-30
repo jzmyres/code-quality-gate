@@ -1845,6 +1845,9 @@ The gate uses the same order for every repository.
 4. **Shape** (`python_shape`, `speculative_generality`, `domain_model`). Function boundaries and signatures determine the units measured by detail checks.
 5. **Detail** (CRAP, verification, comments, source characters, Emacs lint and the other debt-capable adapters). These checks measure the code left after the earlier fixes.
 
+When `dead_code` selects Python source files and measures zero definitions, it reports
+`not measured` with the reason and rejects the gate run.
+
 Run `worklist`, fix the active layer, run `check --prune all`, land the improvement, and repeat.
 The active layer is the first with stored baseline entries or advisory findings. Test runners and
 secrets are correctness checks. A command check with a baseline or advisory enforcement declares

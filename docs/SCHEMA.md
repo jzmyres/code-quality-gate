@@ -352,10 +352,12 @@ by spelling it explicitly.
 
 The JSON measurement lists recognized namespace and frame access, ambiguous
 definitions, exclusions and the number of definitions outside supported syntax.
-Recognized indirect module or frame access can make an entire domain ambiguous.
-Passing a module object to an unknown caller is one example.
-Ambiguous definitions appear in the measurement and leave their existing
-baseline subjects unmeasured. Invalid production Python input is a check error.
+Recognized indirect module or frame access, such as passing a module object to
+an unknown caller, can leave definitions without a visible production consumer
+ambiguous. Ambiguous definitions appear in the measurement and leave their
+existing baseline subjects unmeasured. When the check selects Python source
+files and measures zero definitions, it reports `not measured` with the reason
+and rejects the gate run. Invalid production Python input is a check error.
 
 Declare native-only paths with a repository-relative pattern and a nonblank
 reason. Both fields are required. Patterns use the same case-sensitive matching
