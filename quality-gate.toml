@@ -16,17 +16,17 @@ paths = ["ruff.toml"]
 [classes.python]
 code = true
 description = "Python programs: the gate command itself"
-checks = ["lint", "clones", "tests", "crap", "shape", "variant-dispatch", "verification", "source-chars", "comments", "swallowed_errors", "compat_shims", "speculative_generality", "domain_model", "module-graph", "dead-code"]
+checks = ["lint", "clones", "tests", "crap", "shape", "variant-dispatch", "verification", "source-chars", "comments", "swallowed_errors", "compat_shims", "speculative_generality", "domain_model", "module-graph", "dead-code", "fails-first"]
 
 [classes.entry]
 code = true
 description = "Python entry point and its environment surface"
-checks = ["lint", "clones", "tests", "crap", "shape", "variant-dispatch", "verification", "source-chars", "comments", "swallowed_errors", "compat_shims", "speculative_generality", "domain_model", "env_surface", "module-graph", "dead-code"]
+checks = ["lint", "clones", "tests", "crap", "shape", "variant-dispatch", "verification", "source-chars", "comments", "swallowed_errors", "compat_shims", "speculative_generality", "domain_model", "env_surface", "module-graph", "dead-code", "fails-first"]
 
 [classes.test]
 code = true
 description = "Python tests that execute the gate on fixture repositories"
-checks = ["lint", "clones", "tests", "verification", "source-chars", "comments", "swallowed_errors", "compat_shims", "speculative_generality", "domain_model", "module-graph"]
+checks = ["lint", "clones", "tests", "verification", "source-chars", "comments", "swallowed_errors", "compat_shims", "speculative_generality", "domain_model", "module-graph", "fails-first"]
 
 [classes.hooks]
 code = true
@@ -36,12 +36,12 @@ checks = ["tests", "source-chars", "comments", "swallowed_errors", "compat_shims
 [classes.elisp]
 code = true
 description = "Emacs Lisp measurement helpers, measured by the gate's own Elisp checks"
-checks = ["variant-dispatch", "elisp-tests", "elisp-crap", "lint", "source-chars", "comments", "swallowed_errors", "compat_shims", "speculative_generality", "domain_model", "env_surface", "module-graph"]
+checks = ["variant-dispatch", "elisp-tests", "elisp-crap", "lint", "source-chars", "comments", "swallowed_errors", "compat_shims", "speculative_generality", "domain_model", "env_surface", "module-graph", "fails-first"]
 
 [classes.elisp-suite]
 code = true
 description = "The ERT suite that exercises the Emacs Lisp helpers"
-checks = ["lint", "source-chars", "comments", "swallowed_errors", "compat_shims", "speculative_generality", "domain_model", "env_surface", "module-graph"]
+checks = ["lint", "source-chars", "comments", "swallowed_errors", "compat_shims", "speculative_generality", "domain_model", "env_surface", "module-graph", "fails-first"]
 
 [classes.config]
 code = false
@@ -185,7 +185,7 @@ files = ["quality_gate/adapters.py", "quality_gate/change_cost.py", "quality_gat
 entry_points = ["quality_gate/adapters.py", "quality_gate/change_cost.py", "quality_gate/history.py"]
 allowed_dependencies = [
     "core", "python", "elisp", "shell", "other-adapters", "ratchet", "crap", "python-crap",
-    "elisp-crap", "python-tests", "elisp-tests",
+    "elisp-crap", "python-tests", "elisp-tests", "fails-first",
 ]
 
 [modules.python]
@@ -282,8 +282,8 @@ entry_points = ["quality_gate/elisp_crap.py", "quality_gate/elisp_rules.py"]
 allowed_dependencies = ["core", "crap", "elisp-tests"]
 
 [modules.python-tests]
-files = ["quality_gate/python_tests.py"]
-entry_points = ["quality_gate/python_tests.py"]
+files = ["quality_gate/python_tests.py", "quality_gate/suite_probe.py"]
+entry_points = ["quality_gate/python_tests.py", "quality_gate/suite_probe.py"]
 allowed_dependencies = ["core", "python", "python-crap", "test-results"]
 
 [modules.elisp-tests]
@@ -296,12 +296,17 @@ files = ["quality_gate/test_results.py", "quality_gate/resources.py"]
 entry_points = ["quality_gate/test_results.py", "quality_gate/resources.py"]
 allowed_dependencies = ["core", "ratchet"]
 
+[modules.fails-first]
+files = ["quality_gate/fails_first.py"]
+entry_points = ["quality_gate/fails_first.py"]
+allowed_dependencies = ["core", "test-results"]
+
 [modules.tests]
 files = ["tests/*.py", "tests/elisp/*.el"]
 entry_points = []
 allowed_dependencies = [
     "core", "composition", "python", "elisp", "shell", "other-adapters", "ratchet", "crap", "python-crap", "elisp-crap",
-    "python-tests", "elisp-tests", "test-results",
+    "python-tests", "elisp-tests", "test-results", "fails-first",
 ]
 
 [modules.hooks]
@@ -450,6 +455,11 @@ tier = 1
 enforcement = "enforced"
 requires = "elisp-tests"
 threshold = 6
+
+[checks.fails-first]
+adapter = "fails_first"
+tier = 1
+enforcement = "enforced"
 
 [history]
 commits = 500

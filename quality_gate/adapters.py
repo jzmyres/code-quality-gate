@@ -37,6 +37,7 @@ from . import (
     elisp_lint,
     elisp_tests,
     env_surface,
+    fails_first,
     history,
     languages,
     lint,
@@ -282,6 +283,7 @@ LANGUAGE_DRIVERS = {
         definitions=_elisp_definitions, outgoing_edges=_elisp_outgoing_edges,
         environment_reads=_elisp_environment_reads, variant_shapes=elisp_lang.measure_variant_shapes,
         lint=elisp_lint.measure,
+        suite=languages.SuiteDriver("elisp_tests", elisp_tests.probe_suite),
     ),
     languages.BASH: languages.Language(
         shell_lang.measure_comments, shell_lang.measure_edges, None, None,
@@ -299,6 +301,7 @@ LANGUAGE_DRIVERS = {
         definitions=_python_definitions, outgoing_edges=_python_outgoing_edges,
         environment_reads=_python_environment_reads, variant_shapes=_python_variant_shapes,
         lint=lambda root, files, spec: python_lang.measure_lint(root, files, spec),
+        suite=languages.SuiteDriver("python_tests", python_tests.probe_suite),
     ),
 }
 
@@ -1203,7 +1206,7 @@ def adapter_for(name: str | AdapterDescriptor | None) -> AdapterDescriptor | Non
 
 def _selection_can_skip_adapter(context: AdapterContext, rule: profile.ProfileRule) -> bool:
     check = context.check
-    if rule.repository_wide or rule.driver == "suite_translation":
+    if rule.repository_wide or rule.driver in ("suite_translation", "suite"):
         return False
     if check.adapter == policy.AdapterName.COMMAND:
         return any(map(command.is_files_argument, check.spec.run))
@@ -1338,7 +1341,7 @@ register_adapter(AdapterDescriptor(
 register_adapter(AdapterDescriptor(
     policy.AdapterName.PYTHON_TESTS,
     ("run", "tests_pattern", "skipped_pattern", "budget_seconds"),
-    partial(_parse_suite, python_tests._python_tests_spec),
+    partial(_parse_suite, lambda raw, *location: python_tests._parse_python_tests(raw, *location[1:])),
     partial(python_tests._run_python_tests,
             translate=partial(_measure_language, "suite_translation", languages.PYTHON)),
     budget=_spec_budget,
@@ -1354,6 +1357,15 @@ register_adapter(AdapterDescriptor(
     budget=_spec_budget,
     parse_candidate_inputs=True,
     runs_suite=True,
+    layer="no_debt",
+))
+register_adapter(AdapterDescriptor(
+    "fails_first",
+    (),
+    lambda *_: ParsedSpec(None, "fails-first/1", ("static",), threshold=0),
+    partial(fails_first.run, registry=LANGUAGE_DRIVERS, adapters=ADAPTERS),
+    runs_suite=True,
+    location_coverage="partial",
     layer="no_debt",
 ))
 register_adapter(AdapterDescriptor(

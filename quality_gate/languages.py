@@ -16,6 +16,12 @@ TOML = "toml"
 
 
 @dataclass(frozen=True)
+class SuiteDriver:
+    adapter: str
+    probe: Callable
+
+
+@dataclass(frozen=True)
 class Language:
     comments: Callable | None
     module_edges: Callable | None
@@ -31,6 +37,7 @@ class Language:
     environment_reads: Callable | None = None
     variant_shapes: Callable | None = None
     lint: Callable | None = None
+    suite: SuiteDriver | None = None
 
 _MEASUREMENT_LABELS = {
     "crap": "CRAP",

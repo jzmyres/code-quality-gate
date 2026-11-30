@@ -16,7 +16,7 @@ from quality_gate.profile import PROFILE
 PROFILE_POLICY = BASE_CONFIG.replace(
     'checks = ["smoke"]',
     'checks = ["smoke", "lint", "comments", "swallowed", "shims", "generality", '
-    '"env", "variants", "tests", "crap", "shape", "verification", "clones", "chars", "dead"]',
+    '"env", "variants", "tests", "crap", "shape", "verification", "clones", "chars", "dead", "fails-first"]',
 ) + r'''
 [classes.shell]
 code = true
@@ -105,6 +105,11 @@ tier = 1
 enforcement = "enforced"
 run = ["python3", "-c", "print(1)"]
 tests_pattern = '(\d+)'
+
+[checks.fails-first]
+adapter = "fails_first"
+tier = 1
+enforcement = "enforced"
 
 [checks.crap]
 adapter = "python_crap"
@@ -225,6 +230,15 @@ run = ["missing-command", "{files}"]
         self.assertTrue(PROFILE["lint"].supports(languages.PYTHON, drivers))
         self.assertFalse(PROFILE["lint"].supports(languages.BASH, drivers))
         self.assertFalse(PROFILE["python_crap"].supports(languages.LISP, drivers))
+        fails_first = PROFILE["fails_first"]
+        self.assertTrue(fails_first.supports(languages.PYTHON, drivers))
+        self.assertTrue(fails_first.supports(languages.LISP, drivers))
+        self.assertFalse(fails_first.supports(languages.BASH, drivers))
+
+    def test_fails_first_must_select_python(self):
+        self.write_config(PROFILE_POLICY.replace(', "fails-first"', ""))
+        with self.assertRaisesRegex(ConfigError, r"enforced fails_first.*python.*1 file"):
+            load_config(self.repo)
 
     def test_language_independent_check_is_required_even_without_a_known_language(self):
         (self.repo / "a.py").unlink()

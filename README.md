@@ -423,7 +423,8 @@ the published vocabulary prover, run
 ### Source language registry
 
 [The language registry](quality_gate/languages.py) defines how checks resolve comments,
-shell environment access, swallowed errors, module edges, CRAP, and native test-suite translation functions.
+shell environment access, swallowed errors, module edges, CRAP, and native suite discovery,
+selection, and result translation.
 [Composition](quality_gate/adapters.py) binds records for Python (`python`),
 Emacs Lisp (`lisp`), shell (`bash`), Makefiles (`make`), and TOML (`toml`).
 The Makefile and TOML records supply only comments. A check that requests an unavailable
@@ -920,6 +921,34 @@ its `tests:ID:executed` and `tests:ID:skipped` findings. It does not reconstruct
 outcomes. A failing run has `outcome = "fail"`; its reason is `command exited N`, extended with the
 zero-test detail when no test executed. Unittest's own failure details, when the command printed any,
 are in `diagnostics.output_tail`.
+
+### Tests that fail on the base
+
+    [checks.fails-first]
+    adapter = "fails_first"
+    tier = 1
+    enforcement = "enforced"
+
+The standard profile requires this check for Python and Emacs Lisp, with a
+threshold of zero tests passing on the base. List it in the relevant code
+classes and give the run a judged base using `--diff-base REV` or
+`QG_DIFF_BASE`. The check compares native IDs discovered by the configured
+unittest, pytest, and ERT suites. Shell summary counts are unmeasured.
+
+The check overlays the candidate files that define the new tests onto a
+temporary checkout of the base. It replays just those tests. A failure or
+error, including an import or collection error in the defining test file,
+proves the test is red on the base. A test that passes on the base is a
+blocking finding. A change with no new tests passes. A missing or unusable
+base, unrelated suite startup failure, or a test whose result is unavailable
+leaves the check unmeasured.
+
+For a test that deliberately documents existing behavior, add the Git trailer
+`Characterization-Test: <test id>` to a commit in the judged change. Use its
+exact native ID, for example `test_parser.ParserTests.test_empty` for unittest
+or `tests/test_parser.py::test_empty` for pytest. Use one trailer per exempt
+test. The report names the test and the exempting commit. The check is
+enforced and has no debt layer or baseline.
 
 ### Emacs Lisp tests
 

@@ -22,10 +22,11 @@ from .gate_result import (
     _merge_temporary_reason,
     _tests_result,
 )
+from .json_input import load_json
 from .policy import UsageError
 from .ratchet import FindingResult
 from .resources import Boundary, Sampler
-from .runner import execution_outcome
+from .runner import RunResult, execution_outcome
 from .tools import _make_directories_writable
 
 TEMPORARY_PATH_LIMIT = 10
@@ -127,6 +128,31 @@ class Outcome(StrEnum):
     SKIPPED = "skipped"
     ERRORED = "errored"
     NOT_RUN = "not run"
+
+
+@dataclass(frozen=True)
+class SuiteEvidence:
+    tests: dict[str, str]
+    outcomes: dict[str, Outcome]
+    collection_errors: dict[str, str]
+
+
+def _suite_probe_error(child: RunResult) -> str:
+    return (child.error or child.diagnostics().output_tail.strip()
+            or f"{child.execution}, exit {child.returncode}")
+
+
+def read_suite_evidence(report: Path, child: RunResult) -> SuiteEvidence:
+    if (child.execution, child.returncode) != ("completed", 0):
+        raise MeasurementUnavailable(f"suite could not start or complete: {_suite_probe_error(child)}")
+    try:
+        data = load_json(report.read_text(encoding="utf-8"))
+        return SuiteEvidence(
+            data["tests"], {name: Outcome(status) for name, status in data["outcomes"].items()},
+            data["collection_errors"],
+        )
+    except (KeyError, TypeError, AttributeError, OSError, ValueError) as error:
+        raise MeasurementUnavailable(f"invalid suite evidence: {error}") from error
 
 
 @dataclass(frozen=True)

@@ -1,0 +1,334 @@
+"""Exercise failing-first through the configured adapter in a real Git repository."""
+
+import contextlib
+import json
+import sys
+import tomllib
+import unittest
+from types import SimpleNamespace
+from unittest import mock
+
+from support import BASE_CONFIG, GATE, PYTHON_TEST_HEADER, FixtureCase
+
+CHECK = """
+[checks.fails-first]
+adapter = "fails_first"
+tier = 1
+enforcement = "enforced"
+"""
+SHARDS = GATE / "quality_gate" / "test_shards.py"
+SUITE = r"""
+[checks.unit]
+adapter = "python_tests"
+tier = 1
+enforcement = "enforced"
+run = @RUN@
+tests_pattern = '^Ran (\d+) tests? in'
+""".replace("@RUN@", json.dumps(["{python}", str(SHARDS), "-s", "tests"]))
+TEST_FILE = "tests/test_feature.py"
+TEST_ID = "test_feature.Feature.test_new"
+OLD_TEST = """
+import a
+
+class Feature(unittest.TestCase):
+    def test_old(self):
+        a.answer = 2
+"""
+NEW_TEST = """
+    def test_new(self):
+        self.assertEqual(a.answer, 2)
+"""
+GREEN_TEST = NEW_TEST.replace("a.answer, 2", "a.answer, 1")
+ERT_SUITE = """
+[checks.ert]
+adapter = "elisp_tests"
+tier = 1
+enforcement = "enforced"
+suite = "tests/suite.el"
+
+[[rule]]
+pattern = "*.el"
+class = "python"
+reason = "ERT fixture sources"
+"""
+ERT_LAUNCHER = """\
+(require 'ert)
+(load (expand-file-name "a.el") nil t)
+(load (expand-file-name "tests/cases.el") nil t)
+(ert-run-tests-batch-and-exit t)
+"""
+
+
+class FailsFirstTests(FixtureCase):
+    def setUp(self):
+        super().setUp()
+        self.write_config(BASE_CONFIG.replace('["smoke"]', '["unit", "fails-first"]') + SUITE + CHECK)
+        self.add_file("a.py", "answer = 1\n")
+        self.add_file(TEST_FILE, PYTHON_TEST_HEADER + OLD_TEST)
+        self.commit_all()
+        self.base_sha = self.git("rev-parse", "HEAD").stdout.strip()
+
+    def check(self, *, diff=True):
+        arguments = ["--diff-base", self.base_sha] if diff else []
+        process, document = self.run_json("--only", "fails-first", *arguments)
+        self.assertIn("checks", document, process.stderr)
+        return self.check_by_id(document, "fails-first")
+
+    def assert_passes(self, count):
+        result = self.check()
+        self.assertEqual(result["outcome"], "pass", result)
+        self.assertEqual(result["measurement"]["new_tests"], count)
+        self.assertGreater(result["duration_seconds"], 0)
+        return result
+
+    def test_new_test_fails_on_the_base(self):
+        self.add_file(TEST_FILE, PYTHON_TEST_HEADER + OLD_TEST + NEW_TEST)
+        self.add_file("a.py", "answer = 2\n")
+        result = self.assert_passes(1)
+        self.assertEqual(result["measurement"]["proved_red"], 1)
+
+    def test_unittest_module_command_replays_native_ids(self):
+        run = json.dumps(["{python}", "-I", "-m", "unittest", "discover", "-s", "tests"])
+        self.write_config(self.config_path.read_text(encoding="utf-8").replace(
+            json.dumps(["{python}", str(SHARDS), "-s", "tests"]), run,
+        ))
+        self.add_file(TEST_FILE, PYTHON_TEST_HEADER + OLD_TEST + NEW_TEST)
+        self.add_file("a.py", "answer = 2\n")
+        result = self.assert_passes(1)
+        self.assertEqual(result["measurement"]["red_tests"], [TEST_ID])
+
+    def test_python_suite_probe_collects_then_replays_selected_ids(self):
+        from quality_gate import python_tests
+
+        old = OLD_TEST.replace("a.answer = 2", 'pathlib.Path("old-test-ran").touch()')
+        new = NEW_TEST.replace(
+            "        self.assertEqual",
+            '        pathlib.Path("new-test-ran").touch()\n        self.assertEqual',
+        )
+        self.add_file(TEST_FILE, PYTHON_TEST_HEADER + old + new)
+        raw = tomllib.loads(SUITE)["checks"]["unit"]
+        spec = python_tests._parse_python_tests(raw, self.config_path, "checks.unit")
+        directory = self.base / "probe"
+        directory.mkdir()
+
+        discovery = python_tests.probe_suite(self.repo, spec, directory, None)
+        self.assertEqual(discovery.tests, {TEST_ID: TEST_FILE, "test_feature.Feature.test_old": TEST_FILE})
+        self.assertEqual(discovery.outcomes, {})
+        self.assertFalse(any(self.repo.glob("*-test-ran")))
+
+        replay = python_tests.probe_suite(self.repo, spec, directory, {TEST_ID: TEST_FILE})
+        self.assertEqual(replay.outcomes, {TEST_ID: "failed"})
+        self.assertTrue((self.repo / "new-test-ran").is_file())
+        self.assertFalse((self.repo / "old-test-ran").exists())
+
+    def test_new_test_passes_on_the_base(self):
+        self.add_file(TEST_FILE, PYTHON_TEST_HEADER + OLD_TEST + GREEN_TEST)
+        result = self.check()
+        self.assertEqual(result["outcome"], "fail", result)
+        self.assertEqual([row["subject"] for row in result["findings"]], [TEST_ID])
+        self.assertTrue(result["findings"][0]["blocking"])
+
+    def test_characterization_trailer_exempts_one_test(self):
+        self.add_file(TEST_FILE, PYTHON_TEST_HEADER + OLD_TEST + GREEN_TEST)
+        self.commit_all(f"Document current behavior\n\nCharacterization-Test: {TEST_ID}")
+        commit = self.git("rev-parse", "HEAD").stdout.strip()
+        result = self.assert_passes(1)
+        finding, = result["findings"]
+        self.assertEqual((finding["subject"], finding["commit"]), (TEST_ID, commit))
+        self.assertEqual(finding["status"], "exempted")
+        self.assertFalse(finding["blocking"])
+        self.add_file(TEST_FILE, self.read_file(TEST_FILE) + GREEN_TEST.replace("test_new", "test_other"))
+        result = self.check()
+        self.assertEqual(result["outcome"], "fail")
+        self.assertEqual([row["subject"] for row in result["findings"] if row["blocking"]],
+                         ["test_feature.Feature.test_other"])
+
+    def test_import_of_new_module_is_red(self):
+        self.add_file("new_module.py", "answer = 2\n")
+        test = "\nimport new_module\n" + OLD_TEST + NEW_TEST.replace("a.answer", "new_module.answer")
+        self.add_file(TEST_FILE, PYTHON_TEST_HEADER + test)
+        result = self.assert_passes(1)
+        self.assertEqual(result["measurement"]["proved_red"], 1)
+
+    def test_no_diff_base_is_not_measured(self):
+        result = self.check(diff=False)
+        self.assertEqual((result["execution"], result["outcome"]), ("not_run", "unsupported"))
+        self.assertIn("--diff-base", result["reason"])
+
+    def test_base_checkout_failure_is_not_measured(self):
+        from quality_gate import fails_first
+
+        real_git = fails_first.run_git
+
+        def git(root, args, *positional, **options):
+            if "checkout" in args:
+                raise fails_first.GateError("base checkout failed")
+            return real_git(root, args, *positional, **options)
+
+        with mock.patch.object(fails_first, "run_git", side_effect=git):
+            result = self.check()
+        self.assertEqual((result["execution"], result["outcome"]), ("not_run", "unsupported"))
+        self.assertIn("base checkout failed", result["reason"])
+
+    def test_no_new_tests_passes_without_replaying_old_tests(self):
+        result = self.assert_passes(0)
+        self.assertEqual(result["measurement"]["proved_red"], 0)
+
+    def test_unrelated_collection_error_is_not_measured(self):
+        self.add_file("tests/test_unrelated.py", "import absent_module\n")
+        self.commit_all()
+        self.base_sha = self.git("rev-parse", "HEAD").stdout.strip()
+        self.add_file("tests/test_unrelated.py", "import unittest\n")
+        self.add_file(TEST_FILE, PYTHON_TEST_HEADER + OLD_TEST + NEW_TEST)
+        result = self.check()
+        self.assertEqual(result["outcome"], "unsupported", result)
+        self.assertIn("test_unrelated", result["reason"])
+
+    def test_shell_summary_is_reported_as_not_measured(self):
+        self.write_config(BASE_CONFIG + CHECK)
+        result = self.check()
+        self.assertEqual(result["outcome"], "unsupported", result)
+        self.assertEqual(result["measurement"]["unmeasured_suites"], ["smoke"])
+
+    def use_ert(self):
+        self.write_config(self.config_path.read_text(encoding="utf-8") + ERT_SUITE)
+        self.add_file("a.el", "(setq gpw-answer 1)\n")
+        self.add_file("tests/suite.el", ERT_LAUNCHER)
+        self.add_file("tests/cases.el", "(ert-deftest gpw-old () (should gpw-answer))\n")
+        self.commit_all()
+        self.base_sha = self.git("rev-parse", "HEAD").stdout.strip()
+
+    def test_ert_suite_probe_collects_then_replays_selected_ids(self):
+        from quality_gate import elisp_tests
+
+        self.use_ert()
+        source = "tests/cases.el"
+        self.add_file(source, """\
+(ert-deftest gpw-old () (with-temp-file "old-test-ran"))
+(ert-deftest gpw-new ()
+  (with-temp-file "new-test-ran")
+  (should (= gpw-answer 2)))
+""")
+        raw = tomllib.loads(ERT_SUITE)["checks"]["ert"]
+        spec = elisp_tests.parse_spec(raw, self.repo, self.config_path, "checks.ert")
+        directory = self.base / "probe"
+        directory.mkdir()
+
+        discovery = elisp_tests.probe_suite(self.repo, spec, directory, None)
+        self.assertEqual(discovery.tests, {"gpw-old": source, "gpw-new": source})
+        self.assertEqual(discovery.outcomes, {})
+        self.assertFalse(any(self.repo.glob("*-test-ran")))
+
+        replay = elisp_tests.probe_suite(self.repo, spec, directory, {"gpw-new": source})
+        self.assertEqual(replay.outcomes, {"gpw-new": "failed"})
+        self.assertTrue((self.repo / "new-test-ran").is_file())
+        self.assertFalse((self.repo / "old-test-ran").exists())
+
+    def test_ert_replays_a_new_defining_file_even_if_the_base_launcher_did_not_load_it(self):
+        self.use_ert()
+        self.add_file("a.el", "(setq gpw-answer 2)\n")
+        load_new = '(load (expand-file-name "tests/new.el") nil t)\n'
+        self.add_file("tests/suite.el", ERT_LAUNCHER.replace("(ert-run-tests", load_new + "(ert-run-tests"))
+        self.add_file("tests/new.el", "(ert-deftest gpw-new () (should (= gpw-answer 2)))\n")
+        result = self.assert_passes(1)
+        self.assertEqual(result["measurement"]["red_tests"], ["gpw-new"])
+
+    def test_ert_load_error_in_a_defining_file_is_red(self):
+        self.use_ert()
+        self.add_file("new.el", "(setq gpw-new-answer 2)\n")
+        old = self.read_file("tests/cases.el")
+        self.add_file("tests/cases.el", old + '(load (expand-file-name "new.el") nil t)\n'
+                      "(ert-deftest gpw-new () (should (= gpw-new-answer 2)))\n")
+        result = self.assert_passes(1)
+        self.assertEqual(result["measurement"]["red_tests"], ["gpw-new"])
+
+    def test_native_probe_discovers_and_runs_only_requested_unittest(self):
+        from quality_gate import suite_probe
+
+        self.add_file(TEST_FILE, PYTHON_TEST_HEADER + OLD_TEST + NEW_TEST)
+        args = ["discover", "-s", "tests"]
+        with (contextlib.chdir(self.repo), mock.patch.object(sys, "path", sys.path.copy()),
+              mock.patch.dict(sys.modules)):
+            program = suite_probe._UnittestProgram(module=None, argv=["unittest", *args], exit=False)
+            self.assertIsNone(program.runTests())
+            replay = suite_probe._unittest_probe("unittest", args, {TEST_ID: TEST_FILE})
+            self.add_file("tests/test_broken.py", "import absent_module\n")
+            discovery = suite_probe._unittest_probe("shards", ["-s", "tests"], None)
+        self.assertEqual(replay["outcomes"], {TEST_ID: "failed"})
+        self.assertIn("tests/test_broken.py", discovery["collection_errors"])
+        duplicate = [(0, TEST_ID, "failure"), (1, TEST_ID, "passed"), (2, TEST_ID, "error")]
+        self.assertEqual(suite_probe._unittest_replay_outcomes(duplicate), {TEST_ID: "passed"})
+
+    def test_python_probe_launch_failure_is_not_a_test_failure(self):
+        missing_python = str(self.repo / "not-installed" / "python")
+        run = json.dumps([missing_python, str(SHARDS), "-s", "tests"])
+        self.write_config(self.config_path.read_text(encoding="utf-8").replace(
+            json.dumps(["{python}", str(SHARDS), "-s", "tests"]), run,
+        ))
+        result = self.check()
+        self.assertEqual((result["execution"], result["outcome"]), ("not_run", "unsupported"))
+        self.assertIn("could not start", result["reason"])
+
+    def test_pytest_launcher_must_exist_and_uses_its_python(self):
+        from quality_gate import python_tests
+        from quality_gate.files import MeasurementUnavailable
+
+        with self.assertRaisesRegex(MeasurementUnavailable, "pytest command is missing"):
+            python_tests._probe_command(self.repo, ("bin/pytest",))
+        launcher = self.add_file("bin/pytest", "#!/bin/sh\n")
+        launcher.chmod(0o755)
+        self.assertEqual(python_tests._probe_command(self.repo, ("bin/pytest",)),
+                         (sys.executable, "pytest", ()))
+        python = self.add_file("bin/python", "")
+        self.assertEqual(python_tests._probe_command(self.repo, ("bin/pytest",)),
+                         (str(python), "pytest", ()))
+        with self.assertRaisesRegex(MeasurementUnavailable, "expected unittest"):
+            python_tests._probe_command(self.repo, ("{python}", "-c", "print(1)"))
+
+    def test_fails_first_policy_requires_enforcement(self):
+        from quality_gate.adapters import ConfigError, load_config
+
+        config = self.config_path.read_text(encoding="utf-8")
+        check = load_config(self.repo).checks["fails-first"]
+        self.assertIsNone(check.layer)
+        self.assertIsNone(check.baseline)
+        invalid = CHECK.replace('"enforced"', '"advisory"')
+        self.write_config(config.replace(CHECK, invalid))
+        with self.assertRaisesRegex(ConfigError, r"checks\.fails-first\.enforcement:.*without debt"):
+            load_config(self.repo)
+
+    def test_pytest_probe_preserves_parametrized_ids_and_collection_errors(self):
+        from quality_gate import suite_probe
+
+        name = "tests/test_feature.py::test_answer[2]"
+        other = "tests/test_feature.py::test_answer[3]"
+        source = self.repo / TEST_FILE
+
+        def pytest_main(argv, *, plugins):
+            self.assertIn("--continue-on-collection-errors", argv)
+            probe, = plugins
+            items = [SimpleNamespace(nodeid=item, path=source) for item in (name, other)]
+            session = SimpleNamespace(items=items, config=SimpleNamespace(option=SimpleNamespace()))
+            probe.pytest_sessionstart(session)
+            with self.assertRaisesRegex(ValueError, "duplicate pytest"):
+                probe.pytest_collection_finish(SimpleNamespace(items=[items[0], items[0]]))
+            probe.pytest_collection_finish(session)
+            self.assertEqual([item.nodeid for item in session.items], [name])
+            probe.pytest_collectreport(SimpleNamespace(failed=True, nodeid=TEST_FILE, longreprtext="import"))
+            probe.pytest_runtest_logreport(SimpleNamespace(
+                nodeid=name, when="setup", failed=False, skipped=False, outcome="passed",
+            ))
+            probe.pytest_runtest_logreport(SimpleNamespace(
+                nodeid=name, when="call", failed=True, skipped=False, outcome="failed",
+            ))
+            return 1
+
+        pytest_module = SimpleNamespace(main=pytest_main)
+        with contextlib.chdir(self.repo), mock.patch.dict(sys.modules, {"pytest": pytest_module}):
+            evidence = suite_probe._pytest_probe([], {name: TEST_FILE})
+        self.assertEqual(evidence["outcomes"], {name: "failed"})
+        self.assertEqual(evidence["collection_errors"], {TEST_FILE: "import"})
+
+
+if __name__ == "__main__":
+    unittest.main()

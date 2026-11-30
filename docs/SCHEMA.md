@@ -288,6 +288,7 @@ without a language condition apply to every consumer.
 | `elisp_crap` | Yes | Emacs Lisp | 6 |
 | `elisp_tests` | Yes | Emacs Lisp | — |
 | `env_surface` | Yes | Python, Emacs Lisp, Bash | 0 |
+| `fails_first` | Yes | Python, Emacs Lisp | 0 |
 | `lint` | Yes | Python, Emacs Lisp | 0 |
 | `module_contracts` | Yes | Repository | — |
 | `module_graph` | Yes | Python, Emacs Lisp, Bash | 0 |
@@ -512,7 +513,8 @@ enforcement = "enforced"
 ```
 
 `quality_gate/languages.py` resolves measurement functions for comments, shell
-environment access, swallowed errors, module edges, CRAP, and native suite translation. The driver table in
+environment access, swallowed errors, module edges, CRAP, and native suite discovery,
+selection, and result translation. The driver table in
 `quality_gate/adapters.py` binds one record per supported language. A `None` entry
 marks an unavailable measurement.
 A check that requests it reports the language and measurement as unmeasured.
@@ -700,6 +702,7 @@ The same `tests` evidence identifies producers for verification and its
 | `speculative_generality` | `static` |
 | `domain_model` | `static` |
 | `python_mutation` | `static` |
+| `fails_first` | `static` |
 | `elisp_crap` | `crap` |
 | `verification` | none |
 
@@ -1486,11 +1489,40 @@ included when applicable. The executed count is in `measurement`. Verification r
 and skipped counts as `tests:ID:executed` and `tests:ID:skipped`.
 Configured summary patterns supply the aggregate counts for Python and command suites.
 
-A finding has `subject`, its raw `value`, `bound` (or null), `threshold`,
+A ratchet finding has `subject`, its raw `value`, `bound` (or null), `threshold`,
 `baseline_reason` (or null), `covered_by_baseline`, `blocking`, `location`,
 `locations` and `expired`. `locations` is an array of objects with `path`,
 `start_line` and `end_line`, or null when the source locations are incomplete.
 Baseline errors carry `error`.
+
+#### Failing-first test evidence
+
+`fails_first` is an enforced adapter with no layer or baseline and no
+adapter-specific configuration keys. Its metric version is `fails-first/1`.
+It uses the run's resolved `--diff-base` or `QG_DIFF_BASE`. For each language
+the registry discovers native test IDs from the candidate and base suite
+declarations. Python supports the bundled sharder, `python -m unittest`,
+`python -m pytest`, and the pytest executable. Emacs Lisp uses ERT symbol
+names. Aggregate command and shell reports have no native IDs for this check.
+
+IDs present only in the candidate are replayed once, grouped by suite, with
+only their defining test files overlaid onto a temporary base checkout. A
+failure or error in a selected test, or an attributable import or collection
+error in its defining file, is red evidence. Skips, missing results, and
+unrelated collection or startup errors leave the check unmeasured. An absent
+or unusable base also gives `execution = "not_run"` and `outcome = "unsupported"`.
+A measured change with zero new IDs passes.
+
+A Git commit in `BASE..HEAD` can exempt an exact ID with the trailer
+`Characterization-Test: <test id>`. The finding has `subject`, `file`,
+`status = "exempted"`, `blocking = false` and the commit SHA in `commit`.
+An ID passing on the base has `status = "passed_on_base"` and
+`blocking = true`. The result's `measurement` records `new_tests`,
+`proved_red`, the IDs in `red_tests`, and the check IDs in
+`unmeasured_suites` that have no native driver. `duration_seconds` includes
+checkout, discovery and replay.
+
+#### Module contract evidence
 
 `module-contracts` uses matching `id`, `kind` and `adapter`, `enforcement = "enforced"`,
 and `metric_version = "module-contracts/1"`. Failed inventory makes the contract unsatisfied

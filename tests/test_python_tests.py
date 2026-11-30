@@ -476,6 +476,35 @@ class PythonTestsTests(FixtureCase):
             "{python}", str(script), "-s", start,
         ])))
 
+    def test_suite_probe_imports_the_measured_repository_package(self) -> None:
+        from quality_gate.adapters import load_config
+        from quality_gate.python_tests import probe_suite
+
+        self.use_shard_runner()
+        self.add_file("quality_gate/__init__.py", 'ORIGIN = "measured repository"\n')
+        source = "tests/test_origin.py"
+        self.add_file(source, """\
+import sys
+import unittest
+
+from quality_gate import ORIGIN
+
+class PackageOrigin(unittest.TestCase):
+    def test_origin(self):
+        self.assertEqual(ORIGIN, "measured repository")
+        self.assertTrue(sys.flags.isolated)
+""")
+        spec = load_config(self.repo).checks["tests"].spec
+        directory = self.base / "probe"
+        directory.mkdir()
+        selected = {"test_origin.PackageOrigin.test_origin": source}
+
+        replay = probe_suite(self.repo, spec, directory, selected)
+
+        self.assertEqual(replay.tests, selected)
+        self.assertEqual(replay.collection_errors, {})
+        self.assertEqual(replay.outcomes, dict.fromkeys(selected, "passed"))
+
     def assert_failed_ids(self, check: dict[str, object], *ids: str) -> None:
         self.assertEqual(check["findings"], [{
             "subject": test_id, "value": 1, "threshold": 0, "blocking": True,

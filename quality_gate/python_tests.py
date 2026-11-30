@@ -4,8 +4,10 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import sys
 import time
+import unittest
 from collections.abc import Callable
 from dataclasses import dataclass
 from functools import partial
@@ -20,6 +22,7 @@ from .coverage_tool import (
     registry_dir,
     write_coverage_config,
 )
+from .files import MeasurementUnavailable
 from .gate_result import CheckResult, _tests_result
 from .json_input import load_json
 from .policy import (
@@ -44,12 +47,6 @@ class PythonTestsSpec:
     skipped_pattern: str | None
     skipped_pattern_re: re.Pattern[str] | None
     budget_seconds: int
-
-
-def _python_tests_spec(
-    raw: dict[str, Any], _root: Path, path: Path, full_key: str,
-) -> PythonTestsSpec:
-    return _parse_python_tests(raw, path, full_key)
 
 
 def _parse_python_tests(
@@ -177,23 +174,24 @@ def _validate_result_document(document: Any) -> None:
     test_shards._validate_records(ids, range(len(ids)), document["records"], document["fixtures"])
 
 
-def _unittest_outcome(native: str) -> test_results.Outcome:
+def _unittest_outcome(native: str) -> str:
     if native == "blocked":
-        return test_results.Outcome.NOT_RUN
+        return "not run"
     if native == "error":
-        return test_results.Outcome.ERRORED
+        return "errored"
     if native in test_shards.FAILED_OUTCOMES:
-        return test_results.Outcome.FAILED
+        return "failed"
     if test_shards.FIXTURE_OUTCOMES.get(native, native) == "skipped":
-        return test_results.Outcome.SKIPPED
-    return test_results.Outcome.PASSED
+        return "skipped"
+    return "passed"
 
 
 def _unittest_record(
     name: str, native: str, duration: float | None, text: str | None, position: int | None = None,
     boundary: resources.Boundary | None = None, *, worker_pid: int | None = None,
 ) -> test_results.TestRecord:
-    return test_results.TestRecord(name, _unittest_outcome(native), duration, text, native,
+    outcome = test_results.Outcome(_unittest_outcome(native))
+    return test_results.TestRecord(name, outcome, duration, text, native,
                                    position, boundary=boundary, worker_pid=worker_pid)
 
 
@@ -492,3 +490,61 @@ def _finish_python_tests(context: Any, child: RunResult, start: float, deadline:
             context.root, data_dir, diagnostics,
         ),
     )
+
+
+def _python_executable(launcher: str) -> str:
+    if launcher == "{python}":
+        return sys.executable
+    if re.fullmatch(r"python(?:3(?:\.\d+)?)?", Path(launcher).name):
+        return launcher
+    raise MeasurementUnavailable(f"unsupported Python suite launcher: {launcher!r}")
+
+
+def _pytest_executable(root: Path, launcher: str) -> str:
+    command = root / launcher if "/" in launcher else launcher
+    selected = shutil.which(command)
+    if selected is None:
+        raise MeasurementUnavailable(f"pytest command is missing: {launcher!r}")
+    executable = Path(selected).with_name("python")
+    return str(executable) if executable.is_file() else sys.executable
+
+
+def _known_sharder(root: Path, script: str) -> bool:
+    return (script == "quality_gate/test_shards.py"
+            or (root / script).resolve() == Path(test_shards.__file__).resolve())
+
+
+def _probe_command(root: Path, argv: tuple[str, ...]) -> tuple[str, str, tuple[str, ...]]:
+    launcher, *arguments = argv
+    if Path(launcher).name in {"pytest", "py.test"}:
+        return _pytest_executable(root, launcher), "pytest", tuple(arguments)
+    executable = _python_executable(launcher)
+    while arguments[:1] in (["-I"], ["-B"], ["-u"]):
+        arguments.pop(0)
+    if arguments[:2] in (["-m", unittest.__name__], ["-m", "pytest"]):
+        return executable, arguments[1], tuple(arguments[2:])
+    if arguments and _known_sharder(root, arguments[0]):
+        return executable, "shards", tuple(arguments[1:])
+    raise MeasurementUnavailable(f"expected unittest, test_shards.py or pytest: {argv!r}")
+
+
+def probe_suite(
+    root: Path, spec: PythonTestsSpec, directory: Path, selection: dict[str, str] | None,
+) -> test_results.SuiteEvidence:
+    executable, kind, arguments = _probe_command(root, spec.run)
+    script = Path(__file__).resolve().with_name("suite_probe.py")
+    report = directory / "result.json"
+    request = directory / "request.json"
+    request.write_text(json.dumps(selection), encoding="utf-8")
+    python = [executable, "-I", "-B"]
+    environment = _test_environment(python)
+    temporary = _temporary_test_directory()
+    environment["TMPDIR"] = str(temporary)
+    try:
+        child = run(
+            [*python, str(script), kind, str(request), str(report), *arguments],
+            cwd=root, env=environment, budget_seconds=spec.budget_seconds,
+        )
+    finally:
+        _finish_temporary(temporary)
+    return test_results.read_suite_evidence(report, child)

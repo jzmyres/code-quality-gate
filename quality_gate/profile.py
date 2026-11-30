@@ -60,6 +60,7 @@ PROFILE = {
     AdapterName.ELISP_CRAP: ProfileRule(True, 6, "crap", languages.LISP),
     AdapterName.ELISP_TESTS: ProfileRule(True, driver="suite_translation", language=languages.LISP),
     AdapterName.ENV_SURFACE: ProfileRule(True, 0, "environment_reads"),
+    "fails_first": ProfileRule(True, 0, "suite"),
     AdapterName.LINT: ProfileRule(True, 0, "lint"),
     "module_contracts": ProfileRule(True, repository_wide=True),
     AdapterName.MODULE_GRAPH: ProfileRule(True, 0, "module_edges"),
