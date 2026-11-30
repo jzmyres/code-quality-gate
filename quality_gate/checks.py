@@ -27,6 +27,7 @@ from .adapters import (
     adapter_for,
     bounded_graph_report,
     extract_contract_graph,
+    measure_change_cost,
     module_contract_findings,
     module_ownership,
 )
@@ -1321,7 +1322,11 @@ def _run_check_engine(
     token = RUN_DATE.set(day)
     try:
         with _check_output(json_output):
-            return _check_with_layers(root, config, requested, selected, scope, results, ledger)
+            code, document = _check_with_layers(root, config, requested, selected, scope, results, ledger)
+            base = gate_result.change_cost_base(scope)
+            if base is not None:
+                document["change_cost"] = measure_change_cost(root, base, document["revision"])
+            return code, document
     finally:
         RUN_DATE.reset(token)
 
@@ -1397,6 +1402,8 @@ def _publish_check(
         print(json.dumps(document, indent=2, allow_nan=False), flush=True)
     if results:
         with _check_output(json_output):
+            if cost := document.get("change_cost"):
+                print(gate_result.change_cost_line(cost), flush=True)
             if document["scope"] == "targeted" and document["widening_reasons"]:
                 reasons = ", ".join(document["widening_reasons"])
                 print(f"check: targeted widening ({reasons})", flush=True)

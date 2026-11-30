@@ -21,6 +21,26 @@ policy = importlib.import_module("quality_gate.policy")
 ratchet = importlib.import_module("quality_gate.ratchet")
 
 
+class ChangeCostReportingTests(unittest.TestCase):
+    def test_change_cost_base_prefers_explicit_then_single_policy_then_scope(self) -> None:
+        for override, policy_bases, error, expected in (
+            (files.DiffBase("explicit", "cli"), {"main": ("policy", "")}, None, "explicit"),
+            (None, {"main": ("policy", ""), "tag": ("policy", "")}, None, "policy"),
+            (None, {"main": ("policy", ""), "tag": ("other", "")}, None, "scope"),
+            (None, {"main": ("policy", "")}, policy.ConfigError("invalid override"), "scope"),
+        ):
+            with self.subTest(expected=expected):
+                judged = files.DiffBaseOverride(base=override, policy_bases=policy_bases, error=error)
+                scope = files.CheckScope("targeted", commit="scope", judged=judged)
+                self.assertEqual(gate_result.change_cost_base(scope), expected)
+
+    def test_summary_uses_one_line_with_only_nonzero_measured_fields(self) -> None:
+        cost = {"lines_added": 2, "lines_removed": 0,
+                "definitions_added": {"status": "not measured", "reason": "reader failed"}}
+        self.assertEqual(gate_result.change_cost_line(cost), "check: change cost: lines_added=2")
+        self.assertEqual(gate_result.change_cost_line({"lines_added": 0}), "check: change cost:")
+
+
 class NotMeasuredTests(unittest.TestCase):
     def test_not_measured_is_unsatisfied_even_for_an_advisory_check(self) -> None:
         check = policy.CheckDef(

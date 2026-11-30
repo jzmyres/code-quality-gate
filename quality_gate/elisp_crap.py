@@ -243,6 +243,23 @@ def _complexity(context: Any, selected: list[str], start: float) -> tuple[Any, A
         return _complexity_document(context, selected, start, child, result)
 
 
+def definition_identities(root: Path, selected: list[str]) -> list[str]:
+    with _temporary() as temporary:
+        result = Path(temporary) / "result.json"
+        child = run(_command("emacs", root, selected, result, {}),
+                    cwd=root, budget_seconds=RATCHET_BUDGET_SECONDS)
+        if (child.execution, child.returncode) != ("completed", 0):
+            reason = f"{child.execution} (exit {child.returncode}) {child.stderr_text.strip()}".rstrip()
+            raise GateError(f"Emacs definitions for {', '.join(selected)}: {reason}")
+        document = _read_result(result, selected)
+    if "error" in document:
+        raise GateError(document["error"])
+    definitions = document["definitions"]
+    if failures := _duplicates(definitions):
+        raise GateError("\n".join(failures))
+    return [_identity(definition) for definition in definitions]
+
+
 def _required(context: Any, start: float) -> tuple[Any, Any]:
     name = context.check.spec.requires
     required = context.prior.get(name)

@@ -1681,6 +1681,15 @@ decision as full verification with the same current inputs, judged change, and r
 evaluation date. Trusted full verification requires an explicit `--full` run in the trusted
 runner with `scope: full` and a decision of `accepted` or `accepted_with_exceptions`.
 
+When a finalized check has a resolved base, `change_cost` reports additions and removals
+from that commit to the candidate revision. It counts lines, definitions, files, modules,
+outgoing import edges, policy keys, environment reads, and tool pins.
+The check prints a single `check: change cost:` line with the nonzero counts. The JSON
+result includes zeros and a reason for each unavailable measurement. Cost is review
+information and has no effect on check outcomes, the decision, or the exit code.
+See [change cost in the result schema](docs/SCHEMA.md#change-cost) for base selection
+and counting rules.
+
 A rejected run's stderr summary lists only its **root** failures. A failure is a consequence when the
 gate itself can name its cause: an unsatisfied check whose dependency is unsatisfied, or an
 unsatisfied obligation for which at least one of the class's checks declares the tier's required

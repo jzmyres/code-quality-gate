@@ -7,13 +7,14 @@ extras it trusts, its baseline and budget handling, and its per-process setup.
 """
 from __future__ import annotations
 
+import ast
 import json
 import keyword
 import re
 import sys
 import time
 from collections import ChainMap
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field, replace
 from functools import partial
 from pathlib import Path
@@ -21,6 +22,7 @@ from tempfile import TemporaryDirectory
 from typing import Any, Callable
 
 from . import (
+    change_cost,
     clones,
     command,
     comments,
@@ -29,6 +31,7 @@ from . import (
     dead_code,
     digest_fields,
     domain_model,
+    elisp_batch,
     elisp_crap,
     elisp_lang,
     elisp_lint,
@@ -146,24 +149,125 @@ class AdapterDescriptor:
         )
 
 
+def _python_definitions(root: Path, path: str) -> list[str]:
+    return python_crap.definition_identities(root, [path])
+
+
+def _elisp_definitions(root: Path, path: str) -> list[str]:
+    return elisp_crap.definition_identities(root, [path])
+
+
+def _python_outgoing_edges(root: Path, path: str) -> Iterator[tuple[str, str, str]]:
+    facts = python_lang._extract_python(root, path)
+    for node in facts.imports:
+        prefix = ""
+        if isinstance(node, ast.ImportFrom):
+            module = f"{node.module}." if node.module else ""
+            prefix = "." * node.level + module
+        for alias in node.names:
+            yield path, "import", prefix + alias.name
+    yield from _python_declared_dynamic_imports(root, path, facts.dynamic_imports)
+    yield from _python_declared_path_loads(path, facts.references)
+
+
+def _python_declared_dynamic_imports(
+    root: Path, path: str, calls: Iterable[ast.Call],
+) -> Iterator[tuple[str, str, str]]:
+    imports = module_graph.PythonImports(root, (".",))
+    for call in calls:
+        base = python_lang._dynamic_import_base(imports, Path(path), call)
+        if base is None:
+            raise ValueError(f"line {call.lineno}: relative dynamic import has no package")
+        yield path, "import", base[0]
+
+
+def _python_declared_path_loads(
+    path: str, references: Iterable[python_lang._LoaderReference],
+) -> Iterator[tuple[str, str, str]]:
+    for reference in references:
+        if reference.call is not None and reference.target in python_lang._PATH_LOADERS:
+            target = python_lang._string_literal(python_lang._path_operand(reference.call, reference.target))
+            if target is None:
+                raise ValueError(f"line {reference.node.lineno}: path-load target is computed")
+            yield path, "path-load", target
+
+
+def _elisp_edge_rows(root: Path, path: str) -> list[dict]:
+    with TemporaryDirectory(prefix="qg-change-elisp-") as directory:
+        manifest = Path(directory) / "files.json"
+        report = Path(directory) / "result.json"
+        manifest.write_text(json.dumps({"sources": [path]}), encoding="utf-8")
+        command = elisp_batch.batch_command("emacs", None, elisp_batch.MODULE_GRAPH_READER)
+        child = run([*command, str(manifest), str(report)], cwd=root, budget_seconds=RATCHET_BUDGET_SECONDS)
+        if (child.execution, child.returncode) != ("completed", 0):
+            raise GateError(child.error or child.stderr_text.strip() or f"Emacs reader: {child.execution}")
+        return elisp_lang._graph_elisp_report(report, [path], set())[path]
+
+
+def _elisp_outgoing_edges(root: Path, path: str) -> Iterator[tuple]:
+    for row in _elisp_edge_rows(root, path):
+        match row:
+            case {"kind": "feature-lookup", "feature-key": key}:
+                yield path, "require", tuple(key), row.get("deferred", False)
+            case {"kind": "filename-lookup", "form": form, "name": name, "exact": exact, "append": append}:
+                yield path, form, name, exact, append, row.get("deferred", False)
+            case {"kind": "reader-error" | "outside", "message": reason} if row.get("form") != "provide":
+                raise ValueError(reason)
+
+
+def _shell_outgoing_edges(root: Path, path: str) -> Iterator[tuple[str, str, str]]:
+    scripts = shell_lang._read_shell(root, [path], GRAPH_SHELL_PARSER)
+    for _, _, call in shell_lang._shell_dependencies(scripts):
+        if call.path is None:
+            raise ValueError(call.reason or f"computed {call.kind} target {call.operand!r}")
+        yield path, call.kind, call.path
+
+
+def _environment_occurrences(result: tuple[list[env_surface.Finding], list[str]]) -> Iterator[tuple]:
+    rows, errors = result
+    if errors:
+        raise GateError(errors[0])
+    for row in rows:
+        if row.access in {"read", "computed"}:
+            yield row.access, row.path, row.name if row.access == "read" else row.signature
+
+
+def _python_environment_reads(root: Path, path: str) -> Iterator[tuple]:
+    return _environment_occurrences((env_surface._python_findings(root, path), []))
+
+
+def _elisp_environment_reads(root: Path, path: str) -> Iterator[tuple]:
+    result = env_surface._elisp_findings(root, [path], "emacs", RATCHET_BUDGET_SECONDS)
+    return _environment_occurrences(result)
+
+
+def _shell_environment_reads(root: Path, path: str) -> Iterator[tuple]:
+    return _environment_occurrences(shell_lang.measure_env_surface(root, [path], parse_shell=_parse_shell))
+
+
 LANGUAGE_DRIVERS = {
     languages.LISP: languages.Language(
         elisp_lang.measure_comments, elisp_lang.measure_edges,
         elisp_crap._measure, elisp_tests._ert_records, elisp_lang.measure_swallowed_errors,
         elisp_lang.measure_compat_shims, elisp_lang.measure_speculative_generality,
         domain_model=elisp_lang.measure_domain_model,
+        definitions=_elisp_definitions, outgoing_edges=_elisp_outgoing_edges,
+        environment_reads=_elisp_environment_reads,
     ),
     languages.BASH: languages.Language(
         shell_lang.measure_comments, shell_lang.measure_edges, None, None,
         shell_lang.measure_swallowed_errors,
         shell_lang.measure_compat_shims, shell_lang.measure_speculative_generality,
         env_surface=shell_lang.measure_env_surface,
+        outgoing_edges=_shell_outgoing_edges, environment_reads=_shell_environment_reads,
     ),
     languages.PYTHON: languages.Language(
         python_lang.measure_comments, python_lang.measure_edges,
         python_crap._measure_records, python_tests._result_report, python_lang.measure_swallowed_errors,
         python_lang.measure_compat_shims, python_lang.measure_speculative_generality,
         domain_model=python_lang.measure_domain_model,
+        definitions=_python_definitions, outgoing_edges=_python_outgoing_edges,
+        environment_reads=_python_environment_reads,
     ),
 }
 
@@ -178,6 +282,10 @@ _swallowed_driver = partial(_language_driver, "swallowed_errors")
 _shim_driver = partial(_language_driver, "compat_shims")
 _generality_driver = partial(_language_driver, "speculative_generality")
 _domain_model_driver = partial(_language_driver, "domain_model")
+
+
+def measure_change_cost(root: Path, base: str, head: str | None) -> change_cost.Cost:
+    return change_cost.measure(root, base, head, driver_for=_language_driver)
 
 
 def _measure_language(kind: str, language: str, *args: Any) -> Any:

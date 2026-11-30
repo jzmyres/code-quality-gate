@@ -1,0 +1,257 @@
+"""Exercise review-only change cost through committed Git fixtures."""
+from unittest import mock
+
+from support import BASE_CONFIG, TOOLS_LOCK, FixtureCase
+
+from quality_gate import adapters, change_cost, checks, module_graph, python_lang
+
+
+class ChangeCostTests(FixtureCase):
+    def test_reports_the_added_definition_import_key_and_environment_read(self):
+        config = BASE_CONFIG + "\n[hygiene]\nmax_bytes = 100000\n"
+        self.write_config(config)
+        self.add_file("a.py", "import os\n")
+        self.add_file("b.py", "")
+        self.commit_all()
+        self.add_file("a.py", "import os\nimport b\n\ndef added():\n    return os.getenv('FIXTURE')\n")
+        self.write_config(config + 'forbidden_paths = ["*.unwanted"]\n')
+        self.commit_all()
+        self.add_file("a.py", "this working copy is not Python\n")
+
+        run, result = self.run_json("--full", "--diff-base", "HEAD^")
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual(result["decision"], "accepted")
+        unavailable = {"status": "not measured", "reason": "no language-neutral CLI option driver"}
+        self.assertEqual(result["change_cost"], {
+            "lines_added": 5, "lines_removed": 0,
+            "definitions_added": 1, "definitions_removed": 0,
+            "files_added": 0, "files_removed": 0,
+            "modules_added": 0, "modules_removed": 0,
+            "import_edges_added": 1, "import_edges_removed": 0,
+            "policy_keys_added": 1, "policy_keys_removed": 0,
+            "cli_options_added": unavailable, "cli_options_removed": unavailable,
+            "environment_reads_added": 1, "environment_reads_removed": 0,
+            "tool_pins_added": 0, "tool_pins_removed": 0,
+        })
+        self.assertEqual(
+            [line for line in run.stderr.splitlines() if line.startswith("check: change cost:")],
+            ["check: change cost: lines_added=5, definitions_added=1, import_edges_added=1, "
+             "policy_keys_added=1, environment_reads_added=1"],
+        )
+
+    def test_omits_change_cost_without_a_base(self):
+        self.commit_all()
+        run, result = self.run_json("--full")
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertNotIn("change_cost", result)
+        self.assertNotIn("check: change cost:", run.stderr)
+        _, with_base = self.run_json("--full", "--diff-base", "HEAD")
+        self.assertIn("change_cost", with_base)
+
+    def test_missing_language_driver_marks_source_counts_unavailable(self):
+        self.write_config(BASE_CONFIG.replace('"*.py"', '"*.py", "*.js"', 1)
+                          + '[[rule]]\npattern = "*.js"\nclass = "python"\nreason = "fixture"\n')
+        self.commit_all()
+        self.add_file("unsupported.js", "const example = 1;\n")
+        self.commit_all()
+
+        run, result = self.run_json("--full", "--diff-base", "HEAD^")
+        self.assertEqual(run.returncode, 0, run.stderr)
+        cost = result["change_cost"]
+        self.assertEqual(cost["lines_added"], 1)
+        self.assertEqual(cost["files_added"], 1)
+        for field in ("definitions", "import_edges", "environment_reads"):
+            added = cost[f"{field}_added"]
+            self.assertEqual(added["status"], "not measured")
+            self.assertIn("unsupported.js", added["reason"])
+            self.assertEqual(cost[f"{field}_removed"], added)
+
+    def test_change_cost_never_extracts_a_repository_graph_or_reads_untouched_source(self):
+        self.add_file("untouched.py", "not valid Python !\n")
+        self.add_file("changed.py", "pass\n")
+        self.commit_all()
+        self.add_file("changed.py", "import untouched\n")
+        self.commit_all()
+        config = adapters.load_config(self.repo)
+        scope = checks.requested_scope(full=True)
+        checks.resolve_scope(self.repo, scope, None, "HEAD^")
+        with (
+            mock.patch.object(adapters, "_extract_graph") as extract,
+            mock.patch.object(module_graph, "dependencies") as dependencies,
+            mock.patch.object(change_cost, "run_git", wraps=change_cost.run_git) as git,
+            mock.patch("sys.stdout"),
+        ):
+            code, document = checks._run_check_engine(
+                self.repo, config, [], None, scope, False, None, [],
+            )
+        extract.assert_not_called()
+        dependencies.assert_not_called()
+        blobs = [call.args[1][1].partition(":")[2] for call in git.call_args_list
+                 if call.args[1][0] == "show"]
+        self.assertCountEqual(blobs, ["quality-gate.toml", "changed.py"] * 2)
+        self.assertEqual(code, 0)
+        self.assertEqual(document["change_cost"]["import_edges_added"], 1)
+
+    def test_first_and_last_owned_file_and_repin_count_in_both_directions(self):
+        config = BASE_CONFIG + """
+[modules.old]
+files = ["old*.py"]
+entry_points = []
+allowed_dependencies = []
+
+[modules.new]
+files = ["new*.py"]
+entry_points = []
+allowed_dependencies = []
+
+[modules.retained]
+files = ["a.py", "retained.py"]
+entry_points = []
+allowed_dependencies = []
+"""
+        self.write_config(config)
+        lock = TOOLS_LOCK.read_text(encoding="utf-8")
+        self.add_file("tools.lock.toml", lock)
+        self.add_file("old.py", "import os\n")
+        self.commit_all()
+        (self.repo / "old.py").unlink()
+        self.add_file("new.py", "import sys\n")
+        self.add_file("retained.py", "")
+        self.add_file("tools.lock.toml", lock.replace('version = "5.4.1"', 'version = "5.4.2"'))
+        self.commit_all()
+
+        run, result = self.run_json("--full", "--diff-base", "HEAD^")
+        self.assertEqual(run.returncode, 0, run.stderr)
+        cost = result["change_cost"]
+        self.assertEqual((cost["files_added"], cost["files_removed"]), (2, 1))
+        for field in ("modules", "tool_pins", "import_edges"):
+            self.assertEqual((cost[f"{field}_added"], cost[f"{field}_removed"]), (1, 1))
+
+    def test_elisp_reads_declared_targets_without_a_provider_snapshot(self):
+        config = BASE_CONFIG + '[[rule]]\npattern = "*.el"\nclass = "python"\nreason = "fixture"\n'
+        self.write_config(config)
+        self.add_file("program.el", "(provide 'program)\n")
+        self.add_file("provider.el", "(provide 'provider)\n")
+        self.commit_all()
+        self.add_file("program.el", "(require 'provider)\n(defun added () (getenv \"FIXTURE\"))\n"
+                                   "(provide 'program)\n")
+        self.commit_all()
+
+        run, result = self.run_json("--full", "--diff-base", "HEAD^")
+        self.assertEqual(run.returncode, 0, run.stderr)
+        cost = result["change_cost"]
+        for field in ("definitions", "import_edges", "environment_reads"):
+            self.assertEqual((cost[f"{field}_added"], cost[f"{field}_removed"]), (1, 0))
+
+    def test_python_drivers_report_qualified_definitions_and_declared_targets(self):
+        path = "pkg/reader.py"
+        self.add_file(path, "import importlib\nimport os\nfrom . import local\n"
+                            "class Reader:\n"
+                            "    async def read(self):\n"
+                            "        importlib.import_module('.peer', 'pkg')\n"
+                            "        return os.environ['KEY']\n")
+        self.assertEqual(adapters._python_definitions(self.repo, path), [f"{path}:Reader.read"])
+        self.assertCountEqual(adapters._python_outgoing_edges(self.repo, path), [
+            (path, "import", "importlib"), (path, "import", "os"),
+            (path, "import", ".local"), (path, "import", "pkg.peer"),
+        ])
+        self.assertEqual(list(adapters._python_environment_reads(self.repo, path)), [
+            ("read", path, "KEY"),
+        ])
+
+    def test_python_dynamic_import_requires_a_package_for_relative_names(self):
+        path = "reader.py"
+        self.add_file(path, "import importlib\nimportlib.import_module('.peer', __package__)\n")
+        facts = python_lang._extract_python(self.repo, path)
+        with self.assertRaisesRegex(ValueError, "relative dynamic import has no package"):
+            list(adapters._python_declared_dynamic_imports(self.repo, path, facts.dynamic_imports))
+
+    def test_python_path_load_counts_literal_targets_and_rejects_computed_ones(self):
+        path = "reader.py"
+        self.add_file(path, 'import runpy\nrunpy.run_path("settings.py")\n')
+        facts = python_lang._extract_python(self.repo, path)
+        self.assertEqual(list(adapters._python_declared_path_loads(path, facts.references)), [
+            (path, "path-load", "settings.py"),
+        ])
+        self.add_file(path, "import runpy\nrunpy.run_path(settings)\n")
+        facts = python_lang._extract_python(self.repo, path)
+        with self.assertRaisesRegex(ValueError, "path-load target is computed"):
+            list(adapters._python_declared_path_loads(path, facts.references))
+
+    def test_elisp_drivers_distinguish_filename_loads_and_environment_writes(self):
+        path = "reader.el"
+        self.add_file(path, '(load "settings")\n'
+                            '(defun read-key () (getenv "KEY"))\n'
+                            '(setenv "KEY" "value")\n')
+        self.assertEqual(adapters._elisp_definitions(self.repo, path), [f"{path}:read-key"])
+        self.assertEqual(list(adapters._elisp_outgoing_edges(self.repo, path)), [
+            (path, "load", "settings", True, True, False),
+        ])
+        self.assertEqual(list(adapters._elisp_environment_reads(self.repo, path)), [
+            ("read", path, "KEY"),
+        ])
+
+    def test_shell_drivers_report_literal_loads_and_reject_computed_targets(self):
+        path = "reader.sh"
+        self.add_file(path, '#!/bin/sh\n. ./settings.sh\nprintf "%s" "$KEY"\n')
+        self.assertEqual(list(adapters._shell_outgoing_edges(self.repo, path)), [
+            (path, "source", "./settings.sh"),
+        ])
+        self.assertEqual(list(adapters._shell_environment_reads(self.repo, path)), [
+            ("read", path, "KEY"),
+        ])
+        self.add_file(path, '#!/bin/sh\n. "$SETTINGS"\n')
+        with self.assertRaisesRegex(ValueError, "computed|dynamic|literal|expansion"):
+            list(adapters._shell_outgoing_edges(self.repo, path))
+
+    def test_binary_lines_do_not_prevent_other_counts_and_missing_head_has_reasons(self):
+        self.commit_all()
+        self.add_file("data.bin", b"\x00\x01")
+        self.commit_all()
+
+        with self.assertRaisesRegex(change_cost.MeasurementUnavailable, "data.bin.*binary"):
+            change_cost._lines(self.repo, "HEAD^", "HEAD")
+        cost = adapters.measure_change_cost(self.repo, "HEAD^", "HEAD")
+        self.assertEqual(cost["files_added"], 1)
+        self.assertEqual(cost["lines_added"], cost["lines_removed"])
+        self.assertEqual(cost["lines_added"]["status"], "not measured")
+        missing = adapters.measure_change_cost(self.repo, "HEAD^", None)
+        self.assertEqual(set(missing), set(cost))
+        self.assertEqual(set(row["reason"] for row in missing.values()), {
+            "the candidate revision is unavailable",
+        })
+
+    def test_policy_and_tool_deltas_when_files_are_removed(self):
+        self.add_file("tools.lock.toml", TOOLS_LOCK.read_bytes())
+        self.commit_all()
+        for path in ("quality-gate.toml", "tools.lock.toml"):
+            (self.repo / path).unlink()
+        self.commit_all()
+        paths = change_cost._changed_paths(self.repo, "HEAD^", "HEAD")
+        before = change_cost.Endpoint(self.repo, "HEAD^", self.base / "before",
+                                      {row.path: row.old_mode for row in paths})
+        after = change_cost.Endpoint(self.repo, "HEAD", self.base / "after",
+                                     {row.path: row.new_mode for row in paths})
+
+        self.assertIn("schema", before.policy_data)
+        self.assertEqual(after.policy_data, {})
+        self.assertIn("quality-gate.toml", before.tree_paths)
+        self.assertNotIn("quality-gate.toml", after.tree_paths)
+        self.assertEqual(before.module_map, {})
+        self.assertEqual(change_cost._modules(before, after, paths), (0, 0))
+        self.assertEqual(change_cost._policy_change(before, after),
+                         (0, len(set(change_cost._policy_keys(before.policy_data)))))
+        self.assertEqual(change_cost._tool_change(before, after), (0, len(before.tool_pins())))
+
+    def test_source_deltas_preserve_known_counts_when_environment_access_is_computed(self):
+        self.add_file("reader.py", "import os\n")
+        self.commit_all()
+        self.add_file("reader.py", "import os\nfrom sys import argv\nos.getenv(argv[1])\n")
+        self.commit_all()
+        before = change_cost.Endpoint(self.repo, "HEAD^", self.base / "before", {"reader.py": "100644"})
+        after = change_cost.Endpoint(self.repo, "HEAD", self.base / "after", {"reader.py": "100644"})
+
+        edges = change_cost._source_change(before, after, "outgoing_edges", adapters._language_driver)
+        self.assertEqual(edges, (1, 0))
+        with self.assertRaisesRegex(change_cost.MeasurementUnavailable, "reader.py.*computed environment"):
+            change_cost._environment_change(before, after, adapters._language_driver)

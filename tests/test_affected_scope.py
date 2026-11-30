@@ -151,7 +151,7 @@ EXPECTED_CASES = {
 _DOCUMENT_FIELDS = {
     "schema", "gate_version", "revision", "dirty", "policy_sha256", "decision", "obligations", "prune",
     "error", "trust", "diff_base", "policy_diff_bases", "evaluation_date",
-    "active_layer", "layers", "layer_order",
+    "active_layer", "layers", "layer_order", "change_cost",
 }
 _SCOPE_FIELDS = {"scope", "base", "resolved_base", "changed_paths", "widening_reasons"}
 _CHECK_FIELDS = {

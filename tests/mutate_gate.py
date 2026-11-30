@@ -291,6 +291,14 @@ DECISIONS = (
         "A refused prune must exit unsuccessfully.",
     ),
     Decision(
+        "change_cost_requires_base",
+        "quality_gate/checks.py",
+        "_run_check_engine",
+        "comparison",
+        "base is not None",
+        "Change cost is present exactly when a diff base is available.",
+    ),
+    Decision(
         "gate_builtin_failure",
         "quality_gate/gate_result.py",
         "_builtins_pass",

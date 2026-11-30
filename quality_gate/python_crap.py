@@ -913,6 +913,16 @@ def _parse_selected(
     return parsed, failures
 
 
+def definition_identities(root: Path, selected: list[str]) -> list[str]:
+    parsed, failures = _parse_selected(root, selected)
+    if failures:
+        raise GateError("\n".join(failures))
+    return [
+        function.identity for _, functions in parsed.values() for function in functions
+        if isinstance(function.node, (ast.FunctionDef, ast.AsyncFunctionDef))
+    ]
+
+
 def _analyse_file(
     cover: Any, root: Path, relative: str, functions: list[MeasuredFunction],
 ) -> list[crap.Measurement]:

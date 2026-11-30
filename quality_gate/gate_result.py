@@ -44,6 +44,21 @@ PASS = "pass"
 FAIL = "fail"
 
 
+def change_cost_base(scope: CheckScope) -> str | None:
+    if scope.judged.base is not None:
+        return scope.judged.base.commit
+    policy_commits = {commit for commit, _ in scope.judged.policy_bases.values() if commit}
+    if len(policy_commits) == 1 and scope.judged.error is None:
+        return next(iter(policy_commits))
+    return scope.commit
+
+
+def change_cost_line(cost: dict[str, int | dict[str, str]]) -> str:
+    """Render the measured nonzero counts on a single check output line."""
+    fields = ", ".join(f"{name}={value}" for name, value in cost.items() if isinstance(value, int) and value)
+    return f"check: change cost: {fields}".rstrip()
+
+
 @dataclass(frozen=True)
 class AdapterContext:
     """One check's inputs, passed unchanged to its descriptor's runner."""

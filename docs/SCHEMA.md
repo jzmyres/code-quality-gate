@@ -1182,6 +1182,7 @@ Top-level keys:
 * `diff_base`, `policy_diff_bases` - the caller's resolved judged-diff override with
   `commit` and `source`, or null. Policy base spellings and their resolved commits are
   reported separately. `--diff-base` takes precedence over `QG_DIFF_BASE`.
+* `change_cost` - additions and removals against a resolved base. See [change cost](#change-cost).
 * `layers`, `active_layer`, `layer_order` - the [fixed burn-down ledger and current order result](#fixed-debt-burn-down-order).
   They appear on finalized checks.
 * `evaluation_date` - the local date used to evaluate ratchets for this invocation.
@@ -1192,6 +1193,34 @@ Top-level keys:
   reason.
 * `trust` - present only on a `--policy-from` result; see below.
 * `error` - present only on a `decision = "error"` document.
+
+### Change cost
+
+A finalized check compares the candidate revision with the resolved `diff_base` override,
+the single resolved policy diff commit if the policy bases agree, or the scope's resolved
+merge base, in that order. The field is absent when none is available. Git supplies the
+changed paths and both versions of each changed blob. Staged, unstaged, and untracked
+worktree changes are outside this commit-to-commit measurement.
+
+`change_cost` has an `_added` and a `_removed` count for each of these measures.
+
+| Measure | Counted items |
+| --- | --- |
+| `lines` | Git numstat additions and deletions. Replacements count in both directions. Binary content makes the line counts unavailable. |
+| `definitions` | Changed named Python and Emacs Lisp definitions identified by the language registry's CRAP readers. Identity includes the file and qualified name. |
+| `files` | Paths in the two commit trees, including gitlinks. A move removes the old path and adds the new path. |
+| `modules` | Module names that gain their first owned file or lose their last owned file under the policy map. Ownership uses Git path metadata and policy rules. |
+| `import_edges` | Distinct outgoing dependency references from changed source files. The registry reads declared targets locally, including external targets, with no target-file measurements. |
+| `policy_keys` | Declared TOML key paths in `quality-gate.toml`, including tables and keys within indexed table arrays. |
+| `cli_options` | Unavailable because there is no language-neutral driver. |
+| `environment_reads` | Named read occurrences per file and name from the Python, Emacs Lisp, and shell `env_surface` readers. A changed computed access with uncertain direction makes the count unavailable. |
+| `tool_pins` | Complete pin records in `tools.lock.toml`. A repin removes the previous record and adds its replacement. |
+
+Each count is a nonnegative integer or an object such as
+`{"status": "not measured", "reason": "a.py: expected a regular source file"}`.
+Measurement failure leaves the other available counts intact. The single
+`check: change cost:` line shows only nonzero measured counts and uses stderr
+with `--json`. The field is informational, including for rejected checks.
 
 ### Trust object
 

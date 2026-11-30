@@ -1,0 +1,257 @@
+"""Measure the cost of a Git diff from its changed blobs and path metadata."""
+from __future__ import annotations
+
+import tomllib
+from collections import Counter
+from collections.abc import Callable, Iterable, Iterator
+from dataclasses import dataclass
+from functools import cached_property, partial
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from typing import Hashable
+
+from . import languages, module_graph, policy
+from .files import MeasurementUnavailable, _split_nul, matching_rules, run_git, source_language
+from .tools import load_tools
+
+Cost = dict[str, int | dict[str, str]]
+Counts = tuple[int, int]
+DriverLookup = Callable[[str, str | None], Callable]
+
+_POLICY = "quality-gate.toml"
+_LOCK = "tools.lock.toml"
+_DIFF = ["diff", "--no-renames", "--no-ext-diff", "--no-textconv", "--ignore-submodules=none", "-z"]
+
+
+@dataclass(frozen=True)
+class ChangedPath:
+    path: str
+    old_mode: str
+    new_mode: str
+
+
+@dataclass(frozen=True)
+class SourcePolicy:
+    code_patterns: tuple[str, ...]
+    code_shebangs: tuple[str, ...]
+
+
+def _changed_paths(root: Path, base: str, head: str) -> list[ChangedPath]:
+    raw = run_git(root, [*_DIFF, "--raw", base, head, "--"], "change-cost paths").stdout
+    records = iter(_split_nul(raw))
+    return [ChangedPath(path, *header[1:].split()[:2])
+            for header, path in zip(records, records, strict=True)]
+
+
+class Endpoint:
+    def __init__(self, repo: Path, revision: str, stage: Path, modes: dict[str, str]) -> None:
+        self.repo = repo
+        self.revision = revision
+        self.stage = stage
+        self.modes = modes
+
+    def blob(self, path: str) -> bytes:
+        return run_git(self.repo, ["show", f"{self.revision}:{path}"], f"change cost of {path}").stdout
+
+    @cached_property
+    def policy_data(self) -> dict:
+        mode = self.modes.get(_POLICY)
+        if mode is None:
+            raw = run_git(self.repo, ["ls-tree", self.revision, "--", _POLICY], "change-cost policy").stdout
+            mode = raw.decode("ascii").partition(" ")[0] if raw else "000000"
+        if mode == "000000":
+            return {}
+        if not mode.startswith("100"):
+            raise MeasurementUnavailable(f"{_POLICY}: expected a regular file")
+        return tomllib.loads(self.blob(_POLICY).decode("utf-8"))
+
+    @cached_property
+    def tree_paths(self) -> set[str]:
+        raw = run_git(self.repo, ["ls-tree", "-r", "-z", self.revision], "change-cost module paths").stdout
+        return {record.partition("\t")[2] for record in _split_nul(raw) if record.startswith("100")}
+
+    @cached_property
+    def source_policy(self) -> SourcePolicy:
+        code = self.policy_data.get("code", {})
+        path = Path(_POLICY)
+        policy._read_scalar(path, "code", code, policy._TABLE)
+        return SourcePolicy(
+            policy._optional_string_list(code, "patterns", path, "code.patterns"),
+            policy._optional_string_list(code, "shebangs", path, "code.shebangs"),
+        )
+
+    def stage_blob(self, path: str) -> Path:
+        target = self.stage / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(self.blob(path))
+        return target
+
+    @cached_property
+    def sources(self) -> dict[str, str | None]:
+        sources = {}
+        for path, mode in self.modes.items():
+            if not mode.startswith("100") or path in {_POLICY, _LOCK}:
+                continue
+            target = self.stage_blob(path)
+            source = source_language(target, path, self.source_policy)
+            language = languages.comment_language(path, source.language)
+            if source.code or language in {languages.PYTHON, languages.LISP, languages.BASH}:
+                sources[path] = language
+        return sources
+
+    def source_items(self, kind: str, driver_for: DriverLookup) -> Iterator[Hashable]:
+        for path, language in self.sources.items():
+            try:
+                driver = driver_for(kind, language)
+                yield from driver(self.stage, path)
+            except Exception as error:
+                reason = str(error).strip() or type(error).__name__
+                raise MeasurementUnavailable(f"{path}: {reason}") from error
+
+    @cached_property
+    def module_map(self) -> dict:
+        if "modules" in self.policy_data:
+            return policy._parse_modules(self.policy_data, Path(_POLICY))
+        return {}
+
+    def occupied_modules(self) -> set[str]:
+        if not self.module_map:
+            return set()
+        rules = policy._parse_rules(self.policy_data, Path(_POLICY))
+        classes = self.policy_data.get("classes", {})
+        code_rules = tuple(rule for rule in rules if classes.get(rule.class_name, {}).get("code") is True)
+        paths = frozenset(path for path in self.tree_paths if matching_rules(path, code_rules))
+        owners, _ = module_graph.resolve_ownership(self.module_map, paths, paths)
+        return set(owners.values())
+
+    def tool_pins(self) -> Iterable[Hashable]:
+        if self.modes[_LOCK] == "000000":
+            return ()
+        if not self.modes[_LOCK].startswith("100"):
+            raise MeasurementUnavailable(f"{_LOCK}: expected a regular file")
+        return load_tools(self.stage_blob(_LOCK)).values()
+
+
+def _policy_keys(table: dict, prefix: tuple[str | int, ...] = ()) -> Iterator[Hashable]:
+    for key, value in table.items():
+        path = (*prefix, key)
+        yield path
+        if isinstance(value, dict):
+            yield from _policy_keys(value, path)
+        elif isinstance(value, list):
+            for index, item in enumerate(value):
+                if isinstance(item, dict):
+                    yield from _policy_keys(item, (*path, index))
+
+
+def _compare(before: Iterable[Hashable], after: Iterable[Hashable]) -> Counts:
+    old, new = Counter(before), Counter(after)
+    return (new - old).total(), (old - new).total()
+
+
+def _lines(root: Path, base: str, head: str) -> Counts:
+    raw = run_git(root, [*_DIFF, "--numstat", base, head, "--"], "change-cost lines").stdout
+    added, removed = 0, 0
+    for row in _split_nul(raw):
+        plus, minus, path = row.split("\t", 2)
+        if plus == "-":
+            raise MeasurementUnavailable(f"{path}: Git numstat reports binary content")
+        added += int(plus)
+        removed += int(minus)
+    return added, removed
+
+
+def _files(paths: list[ChangedPath]) -> Counts:
+    return sum(row.old_mode == "000000" for row in paths), sum(row.new_mode == "000000" for row in paths)
+
+
+def _modules(before: Endpoint, after: Endpoint, paths: list[ChangedPath]) -> Counts:
+    changed_membership = any(
+        row.old_mode.startswith("100") != row.new_mode.startswith("100") for row in paths
+    )
+    if not changed_membership and _POLICY not in before.modes:
+        return 0, 0
+    return _compare(before.occupied_modules(), after.occupied_modules())
+
+
+def _policy_change(before: Endpoint, after: Endpoint) -> Counts:
+    if _POLICY not in before.modes:
+        return 0, 0
+    return _compare(_policy_keys(before.policy_data), _policy_keys(after.policy_data))
+
+
+def _tool_change(before: Endpoint, after: Endpoint) -> Counts:
+    if _LOCK not in before.modes:
+        return 0, 0
+    return _compare(before.tool_pins(), after.tool_pins())
+
+
+_FIELDS = (
+    "lines", "definitions", "files", "modules", "import_edges", "policy_keys",
+    "cli_options", "environment_reads", "tool_pins",
+)
+
+
+def _record(report: Cost, name: str, measure: Callable[[], Counts]) -> None:
+    try:
+        added, removed = measure()
+    except Exception as error:
+        added = removed = _unavailable(error)
+    report[f"{name}_added"] = added
+    report[f"{name}_removed"] = removed
+
+
+def _source_change(before: Endpoint, after: Endpoint, kind: str, driver_for: DriverLookup) -> Counts:
+    old = before.source_items(kind, driver_for)
+    new = after.source_items(kind, driver_for)
+    return _compare(old, new)
+
+
+def _environment_change(before: Endpoint, after: Endpoint, driver_for: DriverLookup) -> Counts:
+    old = Counter(before.source_items("environment_reads", driver_for))
+    new = Counter(after.source_items("environment_reads", driver_for))
+    added, removed = new - old, old - new
+    computed = min((path for access, path, _ in added.keys() | removed.keys() if access == "computed"),
+                   default=None)
+    if computed is not None:
+        raise MeasurementUnavailable(f"{computed}: a changed computed environment access may be a read")
+    return added.total(), removed.total()
+
+
+def _measure_diff(
+    root: Path, base: str, head: str, stage: Path, driver_for: DriverLookup,
+) -> Cost:
+    paths = _changed_paths(root, base, head)
+    before = Endpoint(root, base, stage / "before", {row.path: row.old_mode for row in paths})
+    after = Endpoint(root, head, stage / "after", {row.path: row.new_mode for row in paths})
+    files = _files(paths)
+    measures = {
+        "lines": lambda: _lines(root, base, head),
+        "definitions": lambda: _source_change(before, after, "definitions", driver_for),
+        "files": lambda: files,
+        "modules": partial(_modules, before, after, paths),
+        "import_edges": lambda: _source_change(before, after, "outgoing_edges", driver_for),
+        "policy_keys": partial(_policy_change, before, after),
+        "environment_reads": partial(_environment_change, before, after, driver_for),
+        "tool_pins": partial(_tool_change, before, after),
+    }
+    unavailable = {"status": "not measured", "reason": "no language-neutral CLI option driver"}
+    report: Cost = {"cli_options_added": unavailable, "cli_options_removed": unavailable}
+    for name, measure in measures.items():
+        _record(report, name, measure)
+    return report
+
+
+def _unavailable(error: Exception) -> dict[str, str]:
+    return {"status": "not measured", "reason": str(error).strip() or type(error).__name__}
+
+
+def measure(root: Path, base: str, head: str | None, *, driver_for: DriverLookup) -> Cost:
+    try:
+        if head is None:
+            raise MeasurementUnavailable("the candidate revision is unavailable")
+        with TemporaryDirectory(prefix="qg-change-cost-") as directory:
+            return _measure_diff(root, base, head, Path(directory), driver_for)
+    except Exception as error:
+        missing = _unavailable(error)
+        return {f"{field}_{direction}": missing for field in _FIELDS for direction in ("added", "removed")}

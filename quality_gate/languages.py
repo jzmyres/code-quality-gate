@@ -25,6 +25,9 @@ class Language:
     speculative_generality: Callable | None = None
     env_surface: Callable | None = None
     domain_model: Callable | None = None
+    definitions: Callable | None = None
+    outgoing_edges: Callable | None = None
+    environment_reads: Callable | None = None
 
 _MEASUREMENT_LABELS = {
     "crap": "CRAP",
