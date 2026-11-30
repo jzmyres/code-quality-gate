@@ -10,6 +10,7 @@ import stat
 import sys
 import tempfile
 import time
+from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterable
@@ -1591,6 +1592,30 @@ def _finish_history(file: dict, history: dict) -> None:
     file["hotspot"] = _hotspot(file["churn"], sum(complexities) if complexities else None)
 
 
+GRAPH_ADAPTERS = {AdapterName.MODULE_GRAPH, AdapterName.MODULE_TREE, MODULE_CONTRACTS_ID}
+
+
+def _graph_occurrence(edge: dict) -> tuple[str, str, int, str]:
+    source, target, line, kind = (edge[key] for key in ("source", "target", "line", "kind"))
+    _require(all(isinstance(value, str) for value in (source, target, kind)), "module graph edge")
+    _require(type(line) is int, "module graph edge line")
+    return source, target, line, kind
+
+
+def _graph_edges(checks: list[dict]) -> list[dict]:
+    """Use the greatest count per occurrence across overlapping graph reports."""
+    occurrences: Counter[tuple[str, str, int, str]] = Counter()
+    for check in checks:
+        if check["adapter"] in GRAPH_ADAPTERS:
+            rows = _map_list(check.get("measurement", {}).get("edges", []), dict, "measurement.edges")
+            occurrences |= Counter(_graph_occurrence(row) for row in rows)
+    counts: Counter[tuple[str, str]] = Counter()
+    for (left, right, _, _), count in occurrences.items():
+        counts[left, right] += count
+    return [{"source": AdapterName.MODULE_GRAPH, "from": left, "to": right, "count": count}
+            for (left, right), count in sorted(counts.items())]
+
+
 def _history_edges(measurement: dict) -> list[dict]:
     if measurement["status"] == "not measured":
         return []
@@ -1725,7 +1750,7 @@ def repository_map(document: Any) -> dict:
         "baseline_entries": [row for check in checks for row in _map_baselines(check)],
         "inventory": _map_missing("check result does not record the complete file inventory"),
         "unreported_findings": _map_missing("check result does not establish measurement for this node"),
-        "edges": _history_edges(history),
+        "edges": [*_history_edges(history), *_graph_edges(checks)],
         "hotspot_formula": dict(HOTSPOT_FORMULA),
         "modules": _map_tree(document, checks, layers, history),
     }

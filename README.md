@@ -2080,10 +2080,25 @@ File and function nodes have a `churn` overlay with `revisions`, `added` and `de
 churn also exposes `stopped`, which names the commit and reason if mapping ended early. The
 `hotspot` overlay has a raw `score`, calculated as function revisions × cyclomatic complexity
 or file revisions × the sum of its measured function complexities. The snapshot records both
-formulas in `hotspot_formula`. Each coupling edge in `edges` has `source: "history"`, the
-`left` and `right` file paths, `shared_revisions` and `degree`. Without a history measurement,
+formulas in `hotspot_formula`. In `edges`, history coupling pairs carry `source: "history"`,
+`left`, `right`, `shared_revisions` and `degree`. Module graph pairs carry `source: "module_graph"`,
+`from`, `to` and `count`. Without a history measurement,
 both overlays have `status: "not measured"` and give the reason. A hotspot also requires measured
 complexity. See the [repository map field reference](docs/SCHEMA.md#repository-map).
+
+#### CodeCharta export
+
+```sh
+python3 -I qg.py map RESULT.json --codecharta --output repo-map.cc.json
+```
+
+The command writes CodeCharta 2.1 JSON from the same `repo-map/1` snapshot. It requires
+`--output` and runs no measurements. The file tree follows the snapshot paths. Per-file
+metrics include `crap`, `complexity`, `coverage`, `function_count`, `findings.<check-id>`,
+`churn.revisions`, `churn.added`, `churn.deleted` and `hotspot` where the snapshot has
+evidence. Dependency edges carry `module_graph` and `history` weights. The command reports
+omitted edge counts and path errors on stderr. See the
+[CodeCharta export schema](docs/SCHEMA.md#codecharta-export).
 
 ### Exit codes
 

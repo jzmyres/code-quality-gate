@@ -1,7 +1,11 @@
 """CLI tests for the offline repository map command."""
 from __future__ import annotations
 
+import json
+
 from support import FixtureCase, output
+
+from quality_gate import gate_result
 
 
 class RepoMapCliTests(FixtureCase):
@@ -31,6 +35,48 @@ class RepoMapCliTests(FixtureCase):
         self.assertEqual(result.returncode, 2, output(result))
         self.assertIn(str(self.base), result.stderr)
         self.assertEqual(result.stdout, "")
+
+
+    def test_codecharta_requires_output_before_reading_input(self) -> None:
+        result = self.run_qg("map", "missing.json", "--codecharta", include_repo=False, cwd=self.base)
+        self.assertEqual(result.returncode, 2, output(result))
+        self.assertIn("--codecharta requires --output", result.stderr)
+        self.assertEqual(result.stdout, "")
+
+    def test_codecharta_writes_only_json_and_reports_omitted_edges(self) -> None:
+        document = {**gate_result.error_document(None, "fixture"), "scope": "full",
+                    "changed_paths": ["src/hello.ts"]}
+        document["history"] = {
+            "status": "measured", "files": {}, "functions": [],
+            "coupling": [{"left": "src/hello.ts", "right": "old.ts", "shared_revisions": 1, "degree": 50}],
+        }
+        source = self.add_file("example.json", json.dumps(document))
+        destination = self.base / "example.cc.json"
+        result = self.run_qg("map", str(source), "--codecharta", "--output", str(destination),
+                             include_repo=False, cwd=self.base)
+        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(result.stdout, "")
+        self.assertIn("omitted edges (total=1", result.stderr)
+        self.assertIn("absent files=1", result.stderr)
+        exported = json.loads(destination.read_text(encoding="utf-8"))
+        self.assertEqual(set(exported), {"meta", "files", "lenses"})
+        self.assertEqual(exported["meta"]["projectName"], "example")
+        self.assertEqual(exported["meta"]["apiVersion"], "2.1")
+        self.assertEqual(exported["lenses"]["dependency"]["edges"], [])
+        self.assertEqual(exported["files"][0]["children"][0]["children"][0]["name"], "hello.ts")
+
+    def test_codecharta_invalid_path_leaves_destination_untouched(self) -> None:
+        document = {**gate_result.error_document(None, "fixture"), "scope": "full",
+                    "changed_paths": ["src/invalid\udcff.ts"]}
+        source = self.add_file("example.json", json.dumps(document))
+        destination = self.base / "example.cc.json"
+        destination.write_text("previous export", encoding="utf-8")
+        result = self.run_qg("map", str(source), "--codecharta", "--output", str(destination),
+                             include_repo=False, cwd=self.base)
+        self.assertEqual(result.returncode, 2, output(result))
+        self.assertEqual(result.stdout, "")
+        self.assertIn(repr(document["changed_paths"][0]), result.stderr)
+        self.assertEqual(destination.read_text(encoding="utf-8"), "previous export")
 
 
 class RecordCliTests(FixtureCase):

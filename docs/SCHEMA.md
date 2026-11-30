@@ -1971,7 +1971,7 @@ errors that name the input. The projection uses the saved evidence and reads no 
 | `not_run` | Rows with `check` and `reason` for checks whose execution was `not_run` and checks named in the layer ledger but absent from the result. |
 | `not_measured` | Rows with `check` and `reason` for checks whose execution or outcome indicates unavailable measurement. A partial measurement can still have measured nodes. |
 | `unresolved_edges` | Rows with `check` and the unchanged unresolved `edge` record from that check. |
-| `edges` | Coupling pairs from the top-level `history` report, with `source: "history"`, `left`, `right`, `shared_revisions` and `degree`. An absent history measurement gives an empty array. |
+| `edges` | History coupling pairs carry `source: "history"`, `left`, `right`, `shared_revisions` and `degree`. Module graph pairs carry `source: "module_graph"`, `from`, `to` and `count` from saved contracts, graph or tree evidence. Each graph occurrence is identified by endpoints, line and kind. Across reports, the greatest count for each occurrence contributes to its pair's total. |
 | `hotspot_formula` | The formulas by node kind. `file` is `revisions * sum(function complexity)` and `function` is `revisions * complexity`. |
 | `active_layer`, `layers` | The active layer and repository-wide layer ledger from the result. |
 | `clone_groups` | Reported clone groups, each with `check` and the original `finding`. |
@@ -2004,6 +2004,43 @@ reports zero recorded rows, with availability indicated by the corresponding che
 
 Paths, subjects and diagnostic text are literal strings. Locations use structured path and line
 fields from the result.
+
+### CodeCharta export
+
+```sh
+python3 -I qg.py map RESULT.json --codecharta --output repo-map.cc.json
+```
+
+This offline projection writes one [CodeCharta 2.1 document](https://codecharta.com/docs/integrations/file-format/).
+It requires `--output` and uses the `repo-map/1` snapshot built from the saved result.
+`meta.projectName` is the result filename stem. `meta.apiVersion` is `"2.1"`.
+`meta.checksum` is the lowercase MD5 of compact UTF-8 JSON with `files` first and `lenses`
+second. The `files` array contains one Folder named `root`. The tree uses literal path
+segments for display. Each node ID is the first 16 lowercase hex characters of SHA-256 over
+its type (`Folder` or `File`) followed by its NFC-normalized path with a leading slash
+and without the synthetic `root` segment. File nodes have no children. Invalid UTF-8,
+empty path segments and node ID collisions cause a usage error naming the path.
+
+The metrics lens maps file IDs to numeric attributes. It omits unavailable measurements
+and preserves measured zeros. Its `attributeTypes` marks `coverage` as `relative` and all
+other metrics as `absolute`.
+
+| Metric | Value |
+| --- | --- |
+| `crap` | Maximum measured CRAP across the file's function subjects. |
+| `complexity` | Sum of measured cyclomatic complexity, using the first measured CRAP overlay for each distinct subject and span, as the snapshot does for file hotspots. |
+| `coverage` | Minimum measured function coverage, as a fraction from 0 to 1. |
+| `function_count` | Count of evidenced function subjects. Scored module-level subjects are included when present. |
+| `findings.<check-id>` | Count of distinct recorded findings for that check on the file. Multiple locations of the same finding on one file contribute once. |
+| `churn.revisions`, `churn.added`, `churn.deleted` | The file churn overlay's revision count and added and deleted line counts. |
+| `hotspot` | The file hotspot overlay's score. |
+
+The dependency lens maps each ordered pair of file IDs to one edge with `fromId`, `toId` and
+`attributes`. The absolute `module_graph` attribute gives the count of references. The
+absolute `history` attribute gives the shared revision count in the snapshot's left-to-right
+order. When both sources contribute to a pair, the edge carries both attributes. The command
+reports omitted edge rows on stderr by reason: module endpoints, unresolved targets, and history
+paths absent from the file tree.
 
 ## Versions and superseded proposals
 

@@ -10,7 +10,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from . import checks
+from . import checks, codecharta
 from .adapters import ADAPTERS, load_config
 from .files import (
     STANDALONE_BUILTINS,
@@ -203,7 +203,8 @@ def build_parser() -> argparse.ArgumentParser:
         "map", help="project a saved check result into a repository map with available churn and hotspots",
     )
     mapping.add_argument("result", metavar="RESULT.json")
-    mapping.add_argument("--output", metavar="PATH", help="write the snapshot to PATH instead of stdout")
+    mapping.add_argument("--output", metavar="PATH", help="write the map to PATH instead of stdout")
+    mapping.add_argument("--codecharta", action="store_true", help="export cc.json 2.1 to --output PATH")
     return parser
 
 
@@ -284,23 +285,41 @@ def _run_tools(args: Any) -> int:
     return command_tools_path(lock, args.name)
 
 
-def _run_map(args: argparse.Namespace) -> int:
+def _map_json(args: argparse.Namespace) -> tuple[str, dict[str, int]]:
     source = Path(args.result)
+    omitted = {}
     try:
         document = load_json(source.read_text(encoding="utf-8"))
         decision = document["decision"]
         if decision not in checks.DECISION_MESSAGES and decision not in ("blocked", ERROR, REJECTED):
             raise ValueError("invalid decision")
-        snapshot = json.dumps(repository_map(document), indent=2, allow_nan=False) + "\n"
+        projection = repository_map(document)
+        if args.codecharta:
+            projection, omitted = codecharta.export(projection, source.stem)
+        snapshot = json.dumps(projection, indent=2, allow_nan=False, ensure_ascii=not args.codecharta)
     except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError) as error:
         raise UsageError(f"map: invalid check result {args.result}: {error}") from error
+    return snapshot + "\n", omitted
+
+
+def _write_map(path: str, snapshot: str) -> None:
+    try:
+        Path(path).write_text(snapshot, encoding="utf-8")
+    except OSError as error:
+        raise UsageError(f"map: cannot write {path}: {error}") from error
+
+
+def _run_map(args: argparse.Namespace) -> int:
+    if args.codecharta and args.output is None:
+        raise UsageError("map: --codecharta requires --output")
+    snapshot, omitted = _map_json(args)
     if args.output is None:
         print(snapshot, end="")
     else:
-        try:
-            Path(args.output).write_text(snapshot, encoding="utf-8")
-        except OSError as error:
-            raise UsageError(f"map: cannot write {args.output}: {error}") from error
+        _write_map(args.output, snapshot)
+    if args.codecharta:
+        reasons = ", ".join(f"{reason}={count}" for reason, count in omitted.items())
+        print(f"map: CodeCharta omitted edges (total={sum(omitted.values())}, {reasons})", file=sys.stderr)
     return 0
 
 

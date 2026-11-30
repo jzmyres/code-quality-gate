@@ -129,6 +129,7 @@ files = [
     "quality_gate/__init__.py",
     "quality_gate/checks.py",
     "quality_gate/cli.py",
+    "quality_gate/codecharta.py",
     "quality_gate/comments.py",
     "quality_gate/compat_shims.py",
     "quality_gate/domain_model.py",
@@ -154,6 +155,7 @@ files = [
 entry_points = [
     "quality_gate/checks.py",
     "quality_gate/cli.py",
+    "quality_gate/codecharta.py",
     "quality_gate/comments.py",
     "quality_gate/compat_shims.py",
     "quality_gate/domain_model.py",

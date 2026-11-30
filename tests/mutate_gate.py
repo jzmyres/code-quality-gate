@@ -323,6 +323,14 @@ DECISIONS = (
         "Changesets at the configured limit contribute to change coupling.",
     ),
     Decision(
+        "codecharta_empty_path_segment",
+        "quality_gate/codecharta.py",
+        "_path_segments",
+        "comparison",
+        '"" in segments',
+        "CodeCharta refuses paths with empty segments.",
+    ),
+    Decision(
         "repository_map_scope",
         "quality_gate/gate_result.py",
         "_map_validate_header",
