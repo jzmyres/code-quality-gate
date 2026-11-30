@@ -5,14 +5,7 @@
 (require 'json)
 (declare-function qg-swallowed-children "qg-elisp-swallowed")
 
-(defconst qg-shim-definitions
-  '((defun . function) (defmacro . function) (defsubst . function)
-    (cl-defun . function) (cl-defmacro . function) (cl-defsubst . function)
-    (cl-defgeneric . function) (cl-defmethod . function)
-    (define-derived-mode . function) (define-minor-mode . function)
-    (define-globalized-minor-mode . function)
-    (defvar . variable) (defvar-local . variable) (defconst . variable) (defcustom . variable))
-  "Definition forms and their namespaces.")
+(defvar qg-elisp-definition-forms)
 
 (defconst qg-shim-aliases
   '((defalias . function) (define-obsolete-function-alias . function)
@@ -56,7 +49,7 @@
     (while pending
       (let* ((current (pop pending))
              (head (car-safe current))
-             (definition (alist-get head qg-shim-definitions))
+             (definition (car (alist-get head qg-elisp-definition-forms)))
              (kind (alist-get head qg-shim-aliases)))
         (cond
          (definition

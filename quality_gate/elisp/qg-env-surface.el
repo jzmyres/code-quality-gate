@@ -5,6 +5,7 @@
 ;;; Code:
 
 (require 'json)
+(require 'qg-elisp-list)
 
 (defun qg-env-surface--row (name path position access)
   "Build a row for NAME in PATH at POSITION with ACCESS."
@@ -59,8 +60,8 @@
     (nreverse values)))
 
 (defun qg-env-surface--list-mutation (form)
-  "Return the value written by a list mutation in FORM."
-  (pcase (car form)
+  "Return the environment list value added by FORM."
+  (pcase (car-safe form)
     ('add-to-list
      (when (equal (nth 1 form) '(quote process-environment))
        (list (nth 2 form))))
@@ -71,18 +72,26 @@
 (defun qg-env-surface--mutation (form context)
   "Return the values FORM writes to the environment in CONTEXT."
   (pcase (car-safe form)
-    ((or 'add-to-list 'push) (qg-env-surface--list-mutation form))
     ('setq (qg-env-surface--setq-values (cdr form)))
     ('process-environment
      (when (eq context 'binding)
-       (list (nth 1 form))))))
+       (list (nth 1 form))))
+    (_ (qg-env-surface--list-mutation form))))
 
 (defun qg-env-surface--value-names (value)
   "Return literal names and unknown parts of an environment VALUE."
-  (pcase (car-safe value)
-    ('quote (qg-env-surface--assignments (nth 1 value)))
-    ((or 'cons 'list 'append) (apply #'append (mapcar #'qg-env-surface--value-names (cdr value))))
-    (_ (qg-env-surface--unexpanded-names value))))
+  (qg-elisp-list-read value #'qg-env-surface--assignments
+                      #'qg-env-surface--list-names #'qg-env-surface--other-value-names))
+
+(defun qg-env-surface--list-names (elements)
+  "Return environment assignment names from the evaluated ELEMENTS."
+  (apply #'append (mapcar #'qg-env-surface--value-names elements)))
+
+(defun qg-env-surface--other-value-names (value)
+  "Return environment assignment names outside a literal list VALUE."
+  (if (memq (car-safe value) '(cons append))
+      (qg-env-surface--list-names (cdr value))
+    (qg-env-surface--unexpanded-names value)))
 
 (defun qg-env-surface--unexpanded-names (value)
   "Return names for a VALUE outside a recognized list constructor."

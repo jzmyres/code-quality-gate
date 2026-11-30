@@ -59,21 +59,44 @@
       (push (pop form) items))
     items))
 
+(defconst qg-elisp-definition-forms
+  '((defun function qg-generality-function nil cdddr)
+    (defmacro function qg-generality-function nil cdddr)
+    (defsubst function qg-generality-function nil cdddr)
+    (cl-defun function qg-generality-function nil cdddr)
+    (cl-defmacro function qg-generality-function nil cdddr)
+    (cl-defsubst function qg-generality-function cdddr)
+    (cl-defgeneric function qg-generality-generic ignore)
+    (cl-defmethod function qg-generality-method qg-generality-method-body)
+    (define-derived-mode function)
+    (define-minor-mode function)
+    (define-globalized-minor-mode function)
+    (defclass function qg-generality-class ignore)
+    (defvar variable qg-generality-variable qg-generality-initializer)
+    (defvar-local variable qg-generality-variable qg-generality-initializer)
+    (defconst variable qg-generality-variable qg-generality-initializer)
+    (defcustom variable qg-generality-custom qg-generality-initializer))
+  "Definition heads with their namespace, event reader and two body readers.
+The body readers serve the generality and swallowed-error checks respectively.")
+
 (defconst qg-swallowed-body-readers
-  '((quote . ignore)
-    (defun . cdddr) (defmacro . cdddr) (defsubst . cdddr)
-    (cl-defun . cdddr) (cl-defmacro . cdddr) (lambda . cddr)
+  '((quote . ignore) (lambda . cddr)
     (let . qg-swallowed-body) (let* . qg-swallowed-body)
     (condition-case . qg-swallowed-case-body)
     (ignore-errors . cdr) (ignore-error . cdr))
-  "Readers for the evaluated parts of forms with special syntax.")
+  "Readers for evaluated parts of other forms with special syntax.")
+
+(defun qg-swallowed-body-reader (head)
+  "Return the reader for the evaluated parts of a form headed by HEAD."
+  (or (nth 3 (alist-get head qg-elisp-definition-forms))
+      (alist-get head qg-swallowed-body-readers)))
 
 (defun qg-swallowed-children (form head)
   "Read the parts of FORM evaluated by HEAD."
-  (cond ((eq head '\`) (qg-swallowed-unquotes (cadr form) 1))
-        ((alist-get head qg-swallowed-body-readers)
-         (copy-sequence (funcall (alist-get head qg-swallowed-body-readers) form)))
-        (t (qg-swallowed-list-body form))))
+  (let ((reader (qg-swallowed-body-reader head)))
+    (cond ((eq head '\`) (qg-swallowed-unquotes (cadr form) 1))
+          (reader (copy-sequence (funcall reader form)))
+          (t (qg-swallowed-list-body form)))))
 
 (defun qg-swallowed-findings (form head)
   "Find swallowed errors introduced by HEAD in FORM."

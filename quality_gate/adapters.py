@@ -245,6 +245,30 @@ def _shell_environment_reads(root: Path, path: str) -> Iterator[tuple]:
     return _environment_occurrences(shell_lang.measure_env_surface(root, [path], parse_shell=_parse_shell))
 
 
+def _parse_shell(
+    content: bytes, filename: str, required_fields: Callable, *, verify_reproduction: bool = False,
+) -> dict[str, Any]:
+    mark_step(f"shfmt parsing {filename}")
+    try:
+        return shell_syntax.parse(
+            content, filename, required_fields,
+            tool_binary=tool_binary, run=run, execution_outcome=execution_outcome,
+            remaining_budget=remaining_budget, verify_reproduction=verify_reproduction,
+        )
+    except RunTimeout:
+        raise
+    except (GateError, OSError) as error:
+        raise ValueError(f"{filename}: cannot run shfmt: {error}") from error
+
+
+GRAPH_SHELL_PARSER = partial(_parse_shell, required_fields=lambda _node: {}, verify_reproduction=True)
+
+
+def _python_variant_shapes(root: Path, paths: list[str]) -> languages.VariantShapes:
+    sources = ((path, variant_dispatch._read_source(root, path)) for path in paths)
+    return python_lang.measure_variant_shapes(sources)
+
+
 LANGUAGE_DRIVERS = {
     languages.LISP: languages.Language(
         elisp_lang.measure_comments, elisp_lang.measure_edges,
@@ -252,7 +276,7 @@ LANGUAGE_DRIVERS = {
         elisp_lang.measure_compat_shims, elisp_lang.measure_speculative_generality,
         domain_model=elisp_lang.measure_domain_model,
         definitions=_elisp_definitions, outgoing_edges=_elisp_outgoing_edges,
-        environment_reads=_elisp_environment_reads,
+        environment_reads=_elisp_environment_reads, variant_shapes=elisp_lang.measure_variant_shapes,
     ),
     languages.BASH: languages.Language(
         shell_lang.measure_comments, shell_lang.measure_edges, None, None,
@@ -260,6 +284,7 @@ LANGUAGE_DRIVERS = {
         shell_lang.measure_compat_shims, shell_lang.measure_speculative_generality,
         env_surface=shell_lang.measure_env_surface,
         outgoing_edges=_shell_outgoing_edges, environment_reads=_shell_environment_reads,
+        variant_shapes=partial(shell_lang.measure_variant_shapes, parse_shell=GRAPH_SHELL_PARSER),
     ),
     languages.PYTHON: languages.Language(
         python_lang.measure_comments, python_lang.measure_edges,
@@ -267,7 +292,7 @@ LANGUAGE_DRIVERS = {
         python_lang.measure_compat_shims, python_lang.measure_speculative_generality,
         domain_model=python_lang.measure_domain_model,
         definitions=_python_definitions, outgoing_edges=_python_outgoing_edges,
-        environment_reads=_python_environment_reads,
+        environment_reads=_python_environment_reads, variant_shapes=_python_variant_shapes,
     ),
 }
 
@@ -286,6 +311,10 @@ _domain_model_driver = partial(_language_driver, "domain_model")
 
 def measure_change_cost(root: Path, base: str, head: str | None) -> change_cost.Cost:
     return change_cost.measure(root, base, head, driver_for=_language_driver)
+
+
+def _variant_driver(language: str | None) -> Callable | None:
+    return _language_driver("variant_shapes", language) if language in LANGUAGE_DRIVERS else None
 
 
 def _measure_language(kind: str, language: str, *args: Any) -> Any:
@@ -651,25 +680,6 @@ def _comments_problems(findings: list[comments.Finding], errors: list[comments.R
     ordered.extend((row.path, row.line, f"{row.path}:{row.line}: {row.text}") for row in findings)
     ordered.sort(key=lambda item: item[:2])
     return [text for _, _, text in ordered]
-
-
-def _parse_shell(
-    content: bytes, filename: str, required_fields: Callable, *, verify_reproduction: bool = False,
-) -> dict[str, Any]:
-    mark_step(f"shfmt parsing {filename}")
-    try:
-        return shell_syntax.parse(
-            content, filename, required_fields,
-            tool_binary=tool_binary, run=run, execution_outcome=execution_outcome,
-            remaining_budget=remaining_budget, verify_reproduction=verify_reproduction,
-        )
-    except RunTimeout:
-        raise
-    except (GateError, OSError) as error:
-        raise ValueError(f"{filename}: cannot run shfmt: {error}") from error
-
-
-GRAPH_SHELL_PARSER = partial(_parse_shell, required_fields=lambda _node: {}, verify_reproduction=True)
 
 
 def _comment_diagnostics(
@@ -1361,7 +1371,7 @@ register_adapter(AdapterDescriptor(
     "variant_dispatch",
     ("scope", "base", "baseline"),
     variant_dispatch._variant_dispatch_spec,
-    variant_dispatch._run_variant_dispatch,
+    partial(variant_dispatch._run_variant_dispatch, driver_for=_variant_driver),
     location_coverage="complete",
     runs_suite=False,
     layer="interface",

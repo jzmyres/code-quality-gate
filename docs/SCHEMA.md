@@ -984,6 +984,16 @@ uses the ordinary reasoned format with a fixed threshold of zero. Subjects bind 
 and a fingerprint of stable finding data. The bound is the count of matching occurrences.
 Moving an occurrence within its file leaves its identity intact.
 
+### Variant dispatch
+
+The `variant_dispatch` adapter reports `variant-dispatch/1` with `static` evidence and a
+threshold of zero. Its registered readers cover Python via `ast`, Emacs Lisp via batch Emacs,
+and shell via the pinned shfmt Bash parser. `VSD` can group function and table owners across
+any of these languages. Its `measurement.literals` lists the shared literals and
+`measurement.owners` gives each owner's `path`, `line`, `name`, `kind` (`function` or `table`)
+and sorted `literals`. `locations` contains each owner's span. `TRIAL` remains Python-only and
+gives the `caller`, `first` and `second` reader, and `argument` in its measurement.
+
 ### Module tree baselines
 
 A module-tree baseline identifies each cyclic file edge with the compact ASCII-escaped JSON

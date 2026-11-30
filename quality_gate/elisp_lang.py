@@ -15,6 +15,7 @@ from . import compat_shims, domain_model, elisp_batch, swallowed_errors
 from . import speculative_generality as generality
 from .comments import CommentSource, Finding, ReadError, _allowed, _shebang_words, read_files
 from .json_input import load_json
+from .languages import Owner, VariantShapes, has_letter
 from .module_graph import Edge, GraphSource, _unresolved
 from .runner import execution_outcome, mark_step, run
 
@@ -22,6 +23,7 @@ from .runner import execution_outcome, mark_step, run
 _ELISP_SCAN = r"""
 (progn
   (require 'json)
+""" + elisp_batch.READ_MANIFEST + r"""
 
   (defun qg-comments-mask (start end)
     "Blank START through END while preserving positions and line breaks."
@@ -98,16 +100,12 @@ Temporarily mask character literals during the syntax scan."
                     (and commentary (line-number-at-pos commentary))
                     (and code (line-number-at-pos code)) shebang))))))
 
-  (let* ((manifest (pop command-line-args-left))
-         (paths (with-temp-buffer
-                  (insert-file-contents manifest)
-                  (json-parse-buffer :array-type 'list)))
-         (results (mapcar
-                   (lambda (path)
-                     (condition-case failure
-                         (vector path (qg-comments-file path) nil)
-                       (error (vector path nil (error-message-string failure)))))
-                   paths)))
+  (let ((results (mapcar
+                  (lambda (path)
+                    (condition-case failure
+                        (vector path (qg-comments-file path) nil)
+                      (error (vector path nil (error-message-string failure)))))
+                  (qg-reader-manifest))))
     (princ (json-encode (vconcat results)))))
 """
 
@@ -602,3 +600,32 @@ def measure_speculative_generality(
     _generality_elisp_calls(grouped, context.policy, result)
     for row in (*_generality_elisp_data(grouped, data), *_generality_elisp_tables(grouped, data)):
         result.record(context.policy, row)
+
+
+def _elisp_variant_literals(sets: list[list[str]]) -> frozenset[str]:
+    vocabularies = (set(filter(has_letter, values)) for values in sets)
+    return frozenset().union(*(words for words in vocabularies if len(words) > 1))
+
+
+def _elisp_variant_owners(path: str, rows: list) -> Iterator[Owner]:
+    for name, kind, start, end, sets in rows:
+        literals = _elisp_variant_literals(sets)
+        if literals:
+            yield Owner(path, name, kind, start, end, literals)
+
+
+def measure_variant_shapes(root: Path, paths: list[str]) -> VariantShapes:
+    with TemporaryDirectory(prefix="qg-elisp-variants-") as directory:
+        manifest = Path(directory) / "files.json"
+        manifest.write_text(json.dumps(paths), encoding="utf-8")
+        mark_step("Emacs Lisp variant shapes")
+        command = elisp_batch.batch_command("emacs", None, elisp_batch.VARIANT_READER)
+        child = run([*command, str(manifest)], cwd=root, budget_seconds=30, capture_limit=None)
+    if (child.execution, child.returncode) != ("completed", 0):
+        raise ValueError(child.error or child.stderr_text.strip() or f"Emacs reader: {child.execution}")
+    owners = []
+    for path, rows, error in json.loads(child.stdout):
+        if error:
+            raise ValueError(f"{path}: {error}")
+        owners.extend(_elisp_variant_owners(path, rows))
+    return VariantShapes(owners)

@@ -9,7 +9,7 @@ import sys
 import symtable
 import tokenize
 from collections import Counter, defaultdict
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
 from functools import cache, partial
 from importlib import import_module
@@ -21,10 +21,14 @@ from importlib.util import resolve_name, spec_from_file_location
 from inspect import Parameter, Signature, signature
 from pathlib import Path
 from runpy import run_path
+from typing import Any
 
 from . import comments, compat_shims, module_graph, speculative_generality as generality, swallowed_errors
 from . import domain_model
 from .comments import Finding, _allowed
+from .languages import KIND_FUNCTION, KIND_TABLE, Owner, Trial, VariantShapes, has_letter
+from .python_crap import _called_name, _function_identity, _literal_flags, _start_line
+from .python_shape import _parse_tree
 from .module_graph import (
     Edge, GraphSource, PythonImports, _callee_parts, _measured_path, _unresolved,
 )
@@ -1237,3 +1241,622 @@ def measure_speculative_generality(
     for path, tree in trees:
         index.register_module(path, tree)
     index.collect(context.policy, result)
+
+
+def _letter_literals(words: list[str]) -> frozenset[str]:
+    return frozenset(word for word in words if has_letter(word))
+
+
+def _text_literal(node: ast.AST) -> str | None:
+    if (
+        isinstance(node, ast.Constant)
+        and isinstance(node.value, str)
+        and has_letter(node.value)
+    ):
+        return node.value
+    return None
+
+
+def _subject(node: ast.AST) -> str | None:
+    if isinstance(node, (ast.Name, ast.Attribute, ast.Subscript)):
+        return ast.dump(node)
+    return None
+
+
+def _string_keys(display: ast.Dict) -> list[str]:
+    return [
+        key.value for key in display.keys
+        if isinstance(key, ast.Constant) and isinstance(key.value, str)
+    ]
+
+
+def _display_words(node: ast.AST) -> list[str]:
+    words: list[str] = []
+    for element in node.elts:
+        if isinstance(element, (ast.Tuple, ast.List, ast.Set)):
+            words.extend(_display_words(element))
+        elif (
+            isinstance(element, ast.Constant)
+            and isinstance(element.value, str)
+        ):
+            words.append(element.value)
+    return words
+
+
+def _word_display(node: ast.AST, minimum: int) -> frozenset[str] | None:
+    if not isinstance(node, (ast.Tuple, ast.List, ast.Set)):
+        return None
+    words = _display_words(node)
+    if len(words) < minimum:
+        return None
+    return _letter_literals(words)
+
+
+def _declared_dict_literals(node: ast.Dict) -> frozenset[str] | None:
+    keys = _string_keys(node)
+    return _letter_literals(keys) if len(keys) == len(node.keys) >= 2 else None
+
+
+def _declared_literals(node: ast.AST) -> frozenset[str] | None:
+    if isinstance(node, ast.Dict):
+        return _declared_dict_literals(node)
+    if (
+        isinstance(node, ast.Call)
+        and _called_name(node) == "frozenset"
+        and len(node.args) == 1
+        and not node.keywords
+    ):
+        return _word_display(node.args[0], 2)
+    return _word_display(node, 2)
+
+
+def _table_names(statement: ast.AST) -> list[str]:
+    targets = (
+        statement.targets
+        if isinstance(statement, ast.Assign)
+        else [statement.target]
+        if isinstance(statement, ast.AnnAssign)
+        else []
+    )
+    return [
+        target.id for target in targets if isinstance(target, ast.Name)
+    ]
+
+
+def _declared_tables(
+    tree: ast.Module,
+) -> list[tuple[str, ast.AST, frozenset[str]]]:
+    tables: dict[str, tuple[str, ast.AST, frozenset[str]]] = {}
+    for statement in tree.body:
+        for name in _table_names(statement):
+            literals = _declared_literals(
+                statement.value
+                if isinstance(statement, (ast.Assign, ast.AnnAssign))
+                else statement
+            )
+            if literals is not None:
+                tables[name] = (name, statement, literals)
+    return list(tables.values())
+
+
+def _selection_parts(
+    node: ast.AST,
+) -> tuple[ast.AST | None, ast.AST | None]:
+    if isinstance(node, ast.Subscript):
+        return node.value, node.slice
+    if (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "get"
+        and node.args
+    ):
+        return node.func.value, node.args[0]
+    return None, None
+
+
+def _add_literal(
+    subjects: dict[str, set[str]],
+    literal_node: ast.AST,
+    subject_node: ast.AST,
+) -> None:
+    subject = _subject(subject_node)
+    value = _text_literal(literal_node)
+    if subject is not None and value is not None:
+        subjects.setdefault(subject, set()).add(value)
+
+
+def _display_sets(
+    left: ast.AST,
+    right: ast.AST,
+    subjects: dict[str, set[str]],
+    displays: list[frozenset[str]],
+) -> bool:
+    for display_side, other in ((right, left), (left, right)):
+        literals = _word_display(display_side, 1)
+        if literals is None:
+            continue
+        subject = _subject(other)
+        if subject is not None:
+            subjects.setdefault(subject, set()).update(literals)
+        elif not _literal_flags(other)[0]:
+            displays.append(literals)
+        return True
+    return False
+
+
+def _compare_literals(
+    node: ast.Compare,
+    subjects: dict[str, set[str]],
+    displays: list[frozenset[str]],
+) -> None:
+    operands = [node.left, *node.comparators]
+    for index, operation in enumerate(node.ops):
+        left, right = operands[index], operands[index + 1]
+        if isinstance(operation, (ast.In, ast.NotIn)) and _display_sets(
+            left, right, subjects, displays
+        ):
+            continue
+        if isinstance(operation, (ast.Eq, ast.NotEq, ast.In, ast.NotIn)):
+            _add_literal(subjects, right, left)
+            _add_literal(subjects, left, right)
+
+
+def _or_pattern_literals(pattern: ast.AST) -> set[str]:
+    if not isinstance(pattern, ast.MatchOr):
+        return set()
+    found: set[str] = set()
+    for item in pattern.patterns:
+        found.update(_pattern_literals(item))
+    return found
+
+
+def _pattern_literals(pattern: ast.AST) -> set[str]:
+    if isinstance(pattern, ast.MatchValue):
+        value = _text_literal(pattern.value)
+        return set() if value is None else {value}
+    if isinstance(pattern, ast.MatchAs):
+        if pattern.pattern is None:
+            return set()
+        return _pattern_literals(pattern.pattern)
+    return _or_pattern_literals(pattern)
+
+
+def _match_into(
+    node: ast.Match,
+    _subjects: dict[str, set[str]],
+    displays: list[frozenset[str]],
+) -> None:
+    literals: set[str] = set()
+    for case in node.cases:
+        literals.update(_pattern_literals(case.pattern))
+    displays.append(frozenset(literals))
+
+
+def _selection_into(
+    node: ast.AST,
+    _subjects: dict[str, set[str]],
+    displays: list[frozenset[str]],
+) -> None:
+    display, key = _selection_parts(node)
+    if display is None or key is None:
+        return
+    if isinstance(display, ast.Dict) and not _literal_flags(key)[0]:
+        keys = _string_keys(display)
+        if len(keys) >= 2:
+            displays.append(_letter_literals(keys))
+
+
+_FUNCTION_SET_HANDLERS = {
+    ast.Compare: _compare_literals,
+    ast.Match: _match_into,
+    ast.Subscript: _selection_into,
+    ast.Call: _selection_into,
+}
+
+
+def _scope_walk(nodes: list[ast.AST], in_exception_context: bool = False):
+    """Walk one function scope and mark nodes inside try or with blocks."""
+    for node in nodes:
+        if isinstance(
+            node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
+        ):
+            continue
+        yield node, in_exception_context
+        child_context = in_exception_context or isinstance(
+            node, (ast.Try, ast.TryStar, ast.With, ast.AsyncWith)
+        )
+        yield from _scope_walk(list(ast.iter_child_nodes(node)), child_context)
+
+
+def _assertion_observations(scope: list[tuple[ast.AST, bool]]) -> set[ast.Compare]:
+    """Find the assertion predicates eligible to be omitted as result observations."""
+    observations: set[ast.Compare] = set()
+    for node, in_exception_context in scope:
+        match node:
+            case ast.Assert() if in_exception_context:
+                return set()
+            case ast.Assert(test=ast.Compare(ops=[ast.Eq() | ast.NotEq()]) as test):
+                observations.add(test)
+    return observations
+
+
+def _vocabulary_literals(
+    subjects: dict[str, set[str]], displays: list[frozenset[str]]
+) -> frozenset[str]:
+    literals: set[str] = set()
+    for values in [*subjects.values(), *displays]:
+        if len(values) >= 2:
+            literals.update(values)
+    return frozenset(literals)
+
+
+def _function_literals(
+    node: ast.FunctionDef | ast.AsyncFunctionDef,
+) -> frozenset[str]:
+    subjects: dict[str, set[str]] = {}
+    displays: list[frozenset[str]] = []
+    scope = list(_scope_walk(node.body))
+    observations = _assertion_observations(scope)
+    for child, _ in scope:
+        if child in observations:
+            continue
+        handler = _FUNCTION_SET_HANDLERS.get(type(child))
+        if handler is not None:
+            handler(child, subjects, displays)
+    return _vocabulary_literals(subjects, displays)
+
+
+def _collect_owners(
+    nodes: list[ast.AST], prefix: str, relative: str, owners: list[Owner]
+) -> None:
+    for node in nodes:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            name = _function_identity(node, prefix)
+            owners.append(Owner(
+                relative,
+                name,
+                KIND_FUNCTION,
+                _start_line(node),
+                node.end_lineno or node.lineno,
+                _function_literals(node),
+            ))
+            _collect_owners(node.body, f"{name}.", relative, owners)
+            continue
+        if isinstance(node, ast.ClassDef):
+            _collect_owners(
+                node.body, f"{prefix}{node.name}.", relative, owners
+            )
+            continue
+        _collect_owners(
+            list(ast.iter_child_nodes(node)), prefix, relative, owners
+        )
+
+
+def _python_owners(relative: str, source: str) -> list[Owner]:
+    tree = _parse_tree(relative, source)
+    owners = [
+        Owner(
+            relative,
+            name,
+            KIND_TABLE,
+            statement.lineno,
+            statement.end_lineno or statement.lineno,
+            literals,
+        )
+        for name, statement, literals in _declared_tables(tree)
+    ]
+    _collect_owners(tree.body, "", relative, owners)
+    return owners
+
+
+def _module_functions(
+    tree: ast.Module,
+) -> dict[str, ast.FunctionDef | ast.AsyncFunctionDef]:
+    return {
+        node.name: node
+        for node in tree.body
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+    }
+
+
+def _format_literals(tree: ast.Module) -> frozenset[str]:
+    literals: set[str] = set()
+    for _name, _statement, values in _declared_tables(tree):
+        literals.update(values)
+    return frozenset(literals)
+
+
+def _all_functions(tree: ast.Module):
+    return (
+        node for node in ast.walk(tree)
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+    )
+
+
+def _module_call(
+    node: ast.AST,
+    functions: dict[str, ast.FunctionDef | ast.AsyncFunctionDef],
+) -> tuple[ast.FunctionDef | ast.AsyncFunctionDef, ast.AST] | None:
+    if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Name):
+        return None
+    callee = functions.get(node.func.id)
+    if callee is None or not node.args:
+        return None
+    return callee, node.args[0]
+
+
+def _same_call(
+    callee: ast.AST, argument: ast.AST, other: ast.AST, other_argument: ast.AST
+) -> bool:
+    return callee is not other and ast.dump(other_argument) == ast.dump(argument)
+
+
+def _matching_calls(
+    first: tuple[ast.AST, ast.AST] | None,
+    second: tuple[ast.AST, ast.AST] | None,
+) -> tuple[ast.AST, ast.AST, ast.AST] | None:
+    if first is None or second is None:
+        return None
+    (callee, argument), (other, other_argument) = first, second
+    if not _same_call(callee, argument, other, other_argument):
+        return None
+    return callee, other, argument
+
+
+def _or_chain(
+    node: ast.BoolOp,
+    functions: dict[str, ast.FunctionDef | ast.AsyncFunctionDef],
+) -> list[tuple[ast.AST, ast.AST, ast.AST]]:
+    if (
+        not isinstance(node, ast.BoolOp)
+        or not isinstance(node.op, ast.Or)
+        or len(node.values) != 2
+    ):
+        return []
+    pair = _matching_calls(
+        _module_call(node.values[0], functions),
+        _module_call(node.values[1], functions),
+    )
+    return [] if pair is None else [pair]
+
+
+_SCOPE_NODES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
+
+
+def _statement_list(value: Any) -> list[ast.stmt] | None:
+    if isinstance(value, list) and value and isinstance(value[0], ast.stmt):
+        return value
+    return None
+
+
+def _child_blocks(value: Any):
+    for item in value if isinstance(value, list) else [value]:
+        if isinstance(item, ast.AST):
+            yield from _blocks(item)
+
+
+def _blocks(node: ast.AST):
+    """The statement lists of one function scope, without nested functions."""
+    for _field, value in ast.iter_fields(node):
+        statements = _statement_list(value)
+        if statements is None:
+            yield from _child_blocks(value)
+            continue
+        yield statements
+        for statement in statements:
+            if not isinstance(statement, _SCOPE_NODES):
+                yield from _blocks(statement)
+
+
+def _assigned_call(
+    statement: ast.AST,
+    functions: dict[str, ast.FunctionDef | ast.AsyncFunctionDef],
+) -> tuple[str, tuple[ast.AST, ast.AST]] | None:
+    if (
+        isinstance(statement, ast.Assign)
+        and len(statement.targets) == 1
+        and isinstance(statement.targets[0], ast.Name)
+    ):
+        call = _module_call(statement.value, functions)
+        if call is not None:
+            return statement.targets[0].id, call
+    return None
+
+
+def _guard_name(test: ast.AST) -> str | None:
+    match test:
+        case ast.UnaryOp(op=ast.Not(), operand=ast.Name(id=name)):
+            return name
+        case ast.Compare(
+            ops=[ast.Is()],
+            left=ast.Name(id=name),
+            comparators=[ast.Constant(value=None)],
+        ):
+            return name
+    return None
+
+
+def _guard_body(guard: ast.AST) -> ast.stmt | None:
+    if not isinstance(guard, ast.If) or guard.orelse or len(guard.body) != 1:
+        return None
+    return guard.body[0]
+
+
+def _returns_name(statement: ast.AST, name: str) -> bool:
+    return (
+        isinstance(statement, ast.Return)
+        and isinstance(statement.value, ast.Name)
+        and statement.value.id == name
+    )
+
+
+def _guard_assignment(
+    block: list[ast.stmt],
+    index: int,
+    functions: dict[str, ast.FunctionDef | ast.AsyncFunctionDef],
+) -> tuple[str, tuple[ast.AST, ast.AST]] | None:
+    found = _assigned_call(block[index], functions)
+    if found is None or index + 2 >= len(block):
+        return None
+    return found
+
+
+def _guard_fallback(
+    statement: ast.stmt,
+    name: str,
+    functions: dict[str, ast.FunctionDef | ast.AsyncFunctionDef],
+) -> tuple[ast.AST, ast.AST] | None:
+    found = _assigned_call(statement, functions)
+    if found is None or found[0] != name:
+        return None
+    return found[1]
+
+
+def _guard_chain(
+    block: list[ast.stmt],
+    index: int,
+    functions: dict[str, ast.FunctionDef | ast.AsyncFunctionDef],
+) -> list[tuple[ast.AST, ast.AST, ast.AST]]:
+    found = _guard_assignment(block, index, functions)
+    if found is None:
+        return []
+    name, first = found
+    guard, final = block[index + 1], block[index + 2]
+    statement = _guard_body(guard)
+    if statement is None or _guard_name(guard.test) != name:
+        return []
+    if not _returns_name(final, name):
+        return []
+    pair = _matching_calls(
+        first, _guard_fallback(statement, name, functions)
+    )
+    return [] if pair is None else [pair]
+
+
+def _single_return(
+    body: list[ast.stmt],
+    functions: dict[str, ast.FunctionDef | ast.AsyncFunctionDef],
+) -> tuple[ast.AST, ast.AST] | None:
+    if len(body) != 1:
+        return None
+    statement = body[0]
+    if not isinstance(statement, ast.Return) or statement.value is None:
+        return None
+    return _module_call(statement.value, functions)
+
+
+def _single_handler(statement: ast.AST) -> ast.ExceptHandler | None:
+    if not isinstance(statement, (ast.Try, ast.TryStar)):
+        return None
+    if (
+        len(statement.handlers) != 1
+        or statement.orelse
+        or statement.finalbody
+    ):
+        return None
+    return statement.handlers[0]
+
+
+def _try_chain(
+    statement: ast.AST,
+    functions: dict[str, ast.FunctionDef | ast.AsyncFunctionDef],
+) -> list[tuple[ast.AST, ast.AST, ast.AST]]:
+    handler = _single_handler(statement)
+    if handler is None:
+        return []
+    pair = _matching_calls(
+        _single_return(statement.body, functions),
+        _single_return(handler.body, functions),
+    )
+    return [] if pair is None else [pair]
+
+
+def _chains(
+    block: list[ast.stmt],
+    functions: dict[str, ast.FunctionDef | ast.AsyncFunctionDef],
+) -> list[tuple[ast.AST, ast.AST, ast.AST]]:
+    chains: list[tuple[ast.AST, ast.AST, ast.AST]] = []
+    for index, statement in enumerate(block):
+        if isinstance(statement, ast.Return) and statement.value is not None:
+            chains.extend(_or_chain(statement.value, functions))
+        chains.extend(_guard_chain(block, index, functions))
+        if isinstance(statement, (ast.Try, ast.TryStar)):
+            chains.extend(_try_chain(statement, functions))
+    return chains
+
+
+def _caller_span(relative: str, node: ast.AST) -> Owner:
+    return Owner(
+        relative,
+        node.name,
+        KIND_FUNCTION,
+        _start_line(node),
+        node.end_lineno or node.lineno,
+        frozenset(),
+    )
+
+
+def _trial_shape(
+    span: Owner,
+    first: ast.AST,
+    second: ast.AST,
+    argument: ast.AST,
+    formats: frozenset[str],
+) -> Trial | None:
+    if (
+        first.returns is None
+        or second.returns is None
+        or ast.dump(first.returns) != ast.dump(second.returns)
+        or not (
+            (set(first.name.split("_")) ^ set(second.name.split("_")))
+            & formats
+        )
+    ):
+        return None
+    return Trial(span, first.name, second.name, ast.unparse(argument))
+
+
+def _new_trial(
+    seen: set[tuple[tuple[str, str], str]],
+    span: Owner,
+    chain: tuple[ast.AST, ast.AST, ast.AST],
+    formats: frozenset[str],
+) -> Trial | None:
+    first, second, argument = chain
+    key = (
+        tuple(sorted((first.name, second.name))),
+        ast.dump(argument),
+    )
+    if key in seen:
+        return None
+    seen.add(key)
+    return _trial_shape(span, first, second, argument, formats)
+
+
+def _python_trials(
+    relative: str, source: str
+) -> list[Trial]:
+    tree = _parse_tree(relative, source)
+    formats = _format_literals(tree)
+    if not formats:
+        return []
+    functions = _module_functions(tree)
+    trials: list[Trial] = []
+    for node in _all_functions(tree):
+        span = _caller_span(relative, node)
+        seen: set[tuple[tuple[str, str], str]] = set()
+        for block in _blocks(node):
+            for chain in _chains(block, functions):
+                finding = _new_trial(seen, span, chain, formats)
+                if finding is not None:
+                    trials.append(finding)
+    return trials
+
+
+def measure_variant_shapes(sources: Iterable[tuple[str, str]]) -> VariantShapes:
+    owners: list[Owner] = []
+    trials: list[Trial] = []
+    for path, source in sources:
+        owners.extend(_python_owners(path, source))
+        trials.extend(_python_trials(path, source))
+    return VariantShapes(owners, tuple(trials))

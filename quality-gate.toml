@@ -31,7 +31,7 @@ checks = ["tests", "source-chars", "comments", "swallowed_errors", "compat_shims
 [classes.elisp]
 code = true
 description = "Emacs Lisp measurement helpers, measured by the gate's own Elisp checks"
-checks = ["elisp-tests", "elisp-crap", "elisp-compile", "elisp-checkdoc", "source-chars", "comments", "swallowed_errors", "compat_shims", "speculative_generality", "domain_model", "env_surface", "module-graph"]
+checks = ["variant-dispatch", "elisp-tests", "elisp-crap", "elisp-compile", "elisp-checkdoc", "source-chars", "comments", "swallowed_errors", "compat_shims", "speculative_generality", "domain_model", "env_surface", "module-graph"]
 
 [classes.elisp-suite]
 code = true
@@ -215,6 +215,7 @@ entry_points = [
     "quality_gate/elisp/qg-elisp-complexity.el",
     "quality_gate/elisp/qg-elisp-generality.el",
     "quality_gate/elisp/qg-elisp-lint.el",
+    "quality_gate/elisp/qg-elisp-list.el",
     "quality_gate/elisp/qg-elisp-shims.el",
     "quality_gate/elisp/qg-elisp-swallowed.el",
     "quality_gate/elisp/qg-env-surface.el",

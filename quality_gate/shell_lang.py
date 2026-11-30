@@ -11,6 +11,7 @@ from typing import Any
 
 from . import comments, compat_shims, env_surface, speculative_generality, swallowed_errors
 from .comments import Finding, _allowed
+from .languages import KIND_FUNCTION, KIND_TABLE, Owner, VariantShapes, has_letter
 from .module_graph import Edge, GraphSource, _measured_path, _unresolved
 
 
@@ -892,3 +893,166 @@ def measure_speculative_generality(
     result.unmeasured.extend(
         speculative_generality.Unmeasured(path, "bash: speculative generality not measured") for path in files
     )
+
+
+def _variant_shell_literal(word: dict, fields: _ShellFields) -> str | None:
+    value = _source_word(_shell_word(word, fields), fields)
+    return None if value is None else value.decode()
+
+
+def _variant_shell_subject(word: dict, fields: _ShellFields) -> str | None:
+    parts = fields.read(word, "Parts", list)
+    match parts:
+        case [{"Type": "DblQuoted", "Parts": inner}]:
+            parts = inner
+    match parts:
+        case [{"Type": "ParamExp", "Param": {"Value": name}, **syntax}]:
+            if syntax.keys() <= _VARIANT_PARAMETER_FIELDS:
+                return name
+    return None
+
+
+_VARIANT_PARAMETER_FIELDS = _SHELL_LITERAL_LOCATIONS | {"Dollar", "Rbrace", "Short"}
+_VARIANT_TEST_OPS = {"=", "==", "!="}
+
+
+def _variant_shell_test(command: dict, fields: _ShellFields) -> tuple[dict, dict] | None:
+    match command:
+        case {"Type": "TestClause", "X": {"Type": "BinaryTest", "Op": op, "X": left, "Y": right}}:
+            return (left, right) if op in _VARIANT_TEST_OPS else None
+        case {"Type": "CallExpr", "Args": args}:
+            return _variant_shell_test_args(args, fields)
+    return None
+
+
+def _variant_shell_test_args(args: list[dict], fields: _ShellFields) -> tuple[dict, dict] | None:
+    words = [_shell_word(arg, fields)[1] for arg in args]
+    match words:
+        case [b"[", _, op, _, b"]"] | [b"test", _, op, _]:
+            if op.decode() in _VARIANT_TEST_OPS:
+                return args[1], args[3]
+    return None
+
+
+def _variant_shell_comparison(clause: dict, fields: _ShellFields) -> tuple[str, str] | None:
+    match clause.get("Cond"):
+        case [{"Cmd": command}]:
+            operands = _variant_shell_test(command, fields)
+            if operands:
+                left, right = operands
+                for subject, literal in ((left, right), (right, left)):
+                    name = _variant_shell_subject(subject, fields)
+                    value = _variant_shell_literal(literal, fields)
+                    if name is not None and value is not None:
+                        return name, value
+    return None
+
+
+def _variant_shell_if(clause: dict, fields: _ShellFields) -> set[str]:
+    subjects: dict[str, set[str]] = {}
+    while clause.get("Cond"):
+        comparison = _variant_shell_comparison(clause, fields)
+        if comparison:
+            subject, value = comparison
+            if has_letter(value):
+                subjects.setdefault(subject, set()).add(value)
+        clause = clause.get("Else", {})
+    return set().union(*(values for values in subjects.values() if len(values) > 1))
+
+
+def _variant_shell_case(clause: dict, fields: _ShellFields) -> set[str]:
+    subject = fields.read(clause, "Word", dict)
+    if _variant_shell_subject(subject, fields) is None:
+        return set()
+    literals: set[str] = set()
+    for item in fields.read(clause, "Items", list, "CaseClause"):
+        for word in fields.read(item, "Patterns", list):
+            value = _variant_shell_literal(word, fields)
+            if value is not None and has_letter(value):
+                literals.add(value)
+    return literals
+
+
+def _variant_shell_keys(array: dict, fields: _ShellFields) -> frozenset[str]:
+    keys = set()
+    for element in fields.read(array, "Elems", list, "ArrayExpr"):
+        index = fields.read(element, "Index", dict, "ArrayElem")
+        if index is None or index.get("Type") != "Word":
+            return frozenset()
+        key = _variant_shell_literal(index, fields)
+        if key is None:
+            return frozenset()
+        if has_letter(key):
+            keys.add(key)
+    return frozenset(keys)
+
+
+def _variant_shell_declarations(tree: dict, fields: _ShellFields) -> Iterator[dict]:
+    for statement in fields.read(tree, "Stmts", list, "File"):
+        command = fields.read(statement, "Cmd", dict, "Stmt")
+        match command:
+            case {
+                "Type": "DeclClause", "Variant": {"Value": "declare" | "typeset" | "readonly"}, "Args": args,
+            }:
+                if any(_variant_shell_array_option(arg, fields) for arg in args):
+                    yield from args
+
+
+def _variant_shell_array_option(arg: dict, fields: _ShellFields) -> bool:
+    return bool(arg.get("Naked")) and _variant_shell_literal(arg["Value"], fields) == "-A"
+
+
+def _variant_shell_tables(tree: dict, fields: _ShellFields) -> Iterator[Owner]:
+    for arg in _variant_shell_declarations(tree, fields):
+        if "Array" in arg and len(keys := _variant_shell_keys(arg["Array"], fields)) > 1:
+            yield _variant_shell_owner(fields, arg, arg["Name"]["Value"], KIND_TABLE, keys)
+
+
+def _variant_shell_owner(
+    fields: _ShellFields, node: dict, name: str, kind: str, literals: frozenset[str],
+) -> Owner:
+    return Owner(fields.source, name, kind, fields.read(node, "Pos.Line", int),
+                 fields.read(node, "End.Line", int), literals)
+
+
+def _variant_shell_scope(
+    node: dict, kind: str, fields: _ShellFields, owners: list[Owner], literals: set[str],
+) -> None:
+    if kind == "FuncDecl":
+        _variant_shell_function(node, fields, owners)
+        return
+    literals.update(_variant_shell_branch_literals(node, kind, fields))
+    if kind not in _SHELL_SCHEMA:
+        raise fields.error(f"unsupported field Type value {kind!r}")
+    for child, role in _shell_children(node, kind, _SHELL_SCHEMA[kind], fields):
+        _variant_shell_scope(child, role or fields.read(child, "Type", str), fields, owners, literals)
+
+
+def _variant_shell_function(node: dict, fields: _ShellFields, owners: list[Owner]) -> None:
+    local: set[str] = set()
+    _variant_shell_scope(node["Body"], "Stmt", fields, owners, local)
+    if local:
+        owners.append(_variant_shell_owner(
+            fields, node, node["Name"]["Value"], KIND_FUNCTION, frozenset(local),
+        ))
+
+
+_VARIANT_SHELL_BRANCHES = {"CaseClause": _variant_shell_case, "IfClause": _variant_shell_if}
+
+
+def _variant_shell_branch_literals(node: dict, kind: str, fields: _ShellFields) -> set[str]:
+    reader = _VARIANT_SHELL_BRANCHES.get(kind)
+    if reader is not None and len(values := reader(node, fields)) > 1:
+        return values
+    return set()
+
+
+def measure_variant_shapes(root: Path, paths: list[str], *, parse_shell: Callable) -> VariantShapes:
+    owners: list[Owner] = []
+    for fields, tree in _read_shell(root, paths, parse_shell).values():
+        owners.extend(_variant_shell_tables(tree, fields))
+        literals: set[str] = set()
+        _variant_shell_scope(tree, "File", fields, owners, literals)
+        if literals:
+            owners.append(_variant_shell_owner(fields, tree, "<module>", KIND_FUNCTION, frozenset(literals)))
+    return VariantShapes(owners)

@@ -10,16 +10,6 @@
 (defvar qg-elisp-complexity--rules nil
   "Effective decision families, loop clauses and catch-all symbols.")
 
-(defconst qg-elisp-complexity--counters
-  '((branch . qg-elisp-complexity--branch)
-    (operands . qg-elisp-complexity--operands)
-    (cond . qg-elisp-complexity--cond)
-    (bindings . qg-elisp-complexity--bindings)
-    (handlers . qg-elisp-complexity--handlers)
-    (case . qg-elisp-complexity--case)
-    (loop . qg-elisp-complexity--loop))
-  "Decision family counting algorithms.")
-
 (defun qg-elisp-complexity--clauses (clauses)
   "Count CLAUSES except a final catch-all."
   (- (length clauses)
@@ -71,9 +61,10 @@
      (qg-elisp-complexity--in args)))
 
 (defun qg-elisp-complexity--rule (head)
-  "Return the counter for HEAD, or nil."
-  (cl-loop for (family . counter) in qg-elisp-complexity--counters
-           when (memq head (alist-get family qg-elisp-complexity--rules))
+  "Return the counter for HEAD from the effective decision families."
+  (cl-loop for (family . forms) in qg-elisp-complexity--rules
+           for counter = (intern-soft (format "qg-elisp-complexity--%s" family))
+           when (and (fboundp counter) (memq head forms))
            return counter))
 
 (defun qg-elisp-complexity--decisions (form)

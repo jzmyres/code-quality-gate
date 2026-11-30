@@ -4,9 +4,11 @@
 
 (require 'cl-lib)
 (require 'json)
+(require 'qg-elisp-list)
 (declare-function qg-swallowed-children "qg-elisp-swallowed")
 (declare-function qg-swallowed-list-body "qg-elisp-swallowed")
-(defvar qg-swallowed-body-readers)
+(declare-function qg-swallowed-body-reader "qg-elisp-swallowed")
+(defvar qg-elisp-definition-forms)
 
 (defvar qg-generality-locals nil
   "Bindings visible to the reader in the current Lisp body.")
@@ -107,13 +109,14 @@
   "Return OPERANDS with their final literal list spliced, or `:dynamic'."
   (let* ((tail (car (last operands)))
          (fixed (butlast operands)))
-    (pcase (car-safe tail)
-      ('quote
-       (if (proper-list-p (cadr tail))
-           (append fixed (mapcar (lambda (value) (list 'quote value)) (cadr tail)))
+    (qg-elisp-list-read
+     tail
+     (lambda (values)
+       (if (proper-list-p values)
+           (append fixed (mapcar (lambda (value) (list 'quote value)) values))
          :dynamic))
-      ('list (append fixed (cdr tail)))
-      (_ (if (null tail) fixed :dynamic)))))
+     (lambda (values) (append fixed values))
+     (lambda (value) (if (null value) fixed :dynamic)))))
 
 (defun qg-generality-invoke (head form)
   "Describe a higher-order call in FORM at HEAD."
@@ -215,23 +218,15 @@
   (list (qg-generality-method-row head (symbol-name (cadr form)) (cddr form))))
 
 (defconst qg-generality-readers
-  '((defun . qg-generality-function) (cl-defun . qg-generality-function)
-    (defmacro . qg-generality-function) (cl-defmacro . qg-generality-function)
-    (defsubst . qg-generality-function) (cl-defsubst . qg-generality-function)
-    (defcustom . qg-generality-custom)
-    (defvar . qg-generality-variable) (defvar-local . qg-generality-variable)
-    (defconst . qg-generality-variable)
-    (setq . qg-generality-assign) (setq-default . qg-generality-assign)
+  '((setq . qg-generality-assign) (setq-default . qg-generality-assign)
     (setq-local . qg-generality-assign)
     (setopt . qg-generality-assign)
     (set . qg-generality-set) (set-default . qg-generality-set)
     (set-default-toplevel-value . qg-generality-set) (set-variable . qg-generality-set)
     (customize-set-variable . qg-generality-set) (customize-save-variable . qg-generality-set)
     (custom-set-variables . qg-generality-settings)
-    (cl-defgeneric . qg-generality-generic) (cl-defmethod . qg-generality-method)
-    (defclass . qg-generality-class)
     (funcall . qg-generality-invoke) (apply . qg-generality-invoke))
-  "Reader functions for definitions, assignments and higher-order calls.")
+  "Reader functions for assignments and higher-order calls.")
 
 (defun qg-generality-use (head form)
   "Record an ordinary call FORM and any table lookup at HEAD."
@@ -243,7 +238,8 @@
 (defun qg-generality-events (form head)
   "Return definition and use events in FORM headed by HEAD."
   (unless (memq head '(quote function \`))
-    (let ((reader (alist-get head qg-generality-readers)))
+    (let ((reader (or (nth 1 (alist-get head qg-elisp-definition-forms))
+                      (alist-get head qg-generality-readers))))
       (if reader
           (funcall reader head form)
         (qg-generality-use head form)))))
@@ -264,11 +260,7 @@
   (cons (cadr form) (apply #'append (mapcar #'cdr-safe (cddr form)))))
 
 (defconst qg-generality-body-readers
-  '((function . ignore) (defclass . ignore) (cl-defgeneric . ignore)
-    (defvar . qg-generality-initializer) (defvar-local . qg-generality-initializer)
-    (defconst . qg-generality-initializer) (defcustom . qg-generality-initializer)
-    (cl-defmethod . qg-generality-method-body)
-    (cl-defsubst . cdddr) (cl-defmacro . cdddr)
+  '((function . ignore)
     (cond . qg-generality-cond-body)
     (pcase . qg-generality-pattern-body) (cl-case . qg-generality-pattern-body))
   "Readers for evaluated expressions in forms with special syntax.")
@@ -279,13 +271,14 @@
 
 (defun qg-generality-children (form head)
   "Return evaluated children of FORM headed by HEAD."
-  (cond
-   ((alist-get head qg-generality-body-readers)
-    (copy-sequence (funcall (alist-get head qg-generality-body-readers) form)))
-   ((or (eq head '\`) (alist-get head qg-swallowed-body-readers))
-    (qg-swallowed-children form head))
-   ((symbolp head) (qg-swallowed-list-body (cdr form)))
-   (t (qg-swallowed-list-body form))))
+  (let ((reader (or (nth 2 (alist-get head qg-elisp-definition-forms))
+                    (alist-get head qg-generality-body-readers))))
+    (cond
+     (reader (copy-sequence (funcall reader form)))
+     ((or (eq head '\`) (qg-swallowed-body-reader head))
+      (qg-swallowed-children form head))
+     ((symbolp head) (qg-swallowed-list-body (cdr form)))
+     (t (qg-swallowed-list-body form)))))
 
 (defun qg-generality-let-binding (binding)
   "Describe BINDING with its initializer and positioned name."

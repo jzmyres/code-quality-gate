@@ -1223,21 +1223,27 @@ dispatching on it, a function and a table, or two tables, so every vocabulary li
 table read through one path. Its threshold is `0`, its metric version is `variant-dispatch/1`
 and its evidence is `static`. Tree scope can use a reasoned baseline to ratchet existing findings.
 
-Every selected Python file is parsed with `ast`. Shell files are not read yet: a line reader
-cannot read bash exactly, and a shell front end needs an exact parser. An owner is a function
-(qualified `FILE:Class.method` or `FILE:function`) or a module-level table. An owner's set is the
-union of its literal sets, and a literal set is the string literals of one of these:
+The language registry selects the reader for each source. An owner is a named function or a
+module-level table. Shell dispatch at file scope has a single synthetic owner named `<module>`.
+An owner's vocabulary is the union of the literal sets found by its reader.
 
-* Python: the literals one function compares with `==`, `!=`, `in` or `not in` against the same
-  subject (the same name, attribute chain or subscript, compared by `ast.dump`), when the other
+* Python uses `ast` to read the literals one function compares with `==`, `!=`, `in` or `not in`
+  against the same subject (a name, attribute chain or subscript, compared by `ast.dump`), when the other
   operand is not a constant; a literal tuple, list or set display used with `in` or `not in`
   against a non-constant; a `match` statement's literal case patterns; a dict display with at
   least two string-literal keys, other keys ignored, that is subscripted, or read with `.get`,
   by a non-constant.
-* A declared table: a module-level assignment (or annotated assignment) to a name whose value is a
+* A Python table is a module-level assignment (or annotated assignment) to a name whose value is a
   dict display with all string keys, or a tuple, list, set or `frozenset(...)` display of string
   elements, with at least two literals; its set is its keys or elements, and a nested tuple, list or
   set element contributes its string literals.
+* Emacs Lisp uses the batch Emacs reader to read `cond` predicates and `if` and `when` tests.
+  It groups equality comparisons on the same subject and reads literal `pcase` and `cl-case`
+  patterns. Top-level `defconst`, `defvar` and `defcustom` forms can declare quoted literal
+  lists and association lists.
+* Shell uses the pinned shfmt Bash parser to read literal `case` patterns and `if` and `elif`
+  chains testing one parameter with `[`, `test` or `[[`. It reads literal keys from top-level
+  associative array declarations with `-A`.
 
 A single `==` or `!=` used as the entire predicate of a Python `assert` is treated as a result
 check. Its operands and assertion message are still scanned for dispatch expressions, such as a
@@ -1264,9 +1270,8 @@ one of its owners is a function or table the diff from `base` adds or changes; t
 still read to find the other owners. `base` defaults to `HEAD`. An invalid base is a check error,
 never a pass.
 
-This repository's own `quality-gate.toml` enables `variant_dispatch` in the `python` class with
-`scope = "tree"`; the gate's own code has no VSD or TRIAL finding. The check landed before the policy
-that judges this repository enabled it, which is why the enabling change is separate.
+This repository's own `quality-gate.toml` enables `variant_dispatch` in the `python` and `elisp`
+classes with `scope = "tree"`.
 
 The same adapter reports `TRIAL`, Python only: a function whose body contains one of three exact
 statement shapes, with `f` and `g` different module-level functions of the same module called on

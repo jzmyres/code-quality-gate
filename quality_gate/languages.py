@@ -28,6 +28,7 @@ class Language:
     definitions: Callable | None = None
     outgoing_edges: Callable | None = None
     environment_reads: Callable | None = None
+    variant_shapes: Callable | None = None
 
 _MEASUREMENT_LABELS = {
     "crap": "CRAP",
@@ -54,3 +55,35 @@ def measurement(registry: Mapping[str, Language], kind: str, language: str | Non
         label = _MEASUREMENT_LABELS.get(kind, kind.replace("_", " "))
         raise MeasurementUnavailable(f"{name}: {label} not measured")
     return driver
+
+
+KIND_FUNCTION = "function"
+KIND_TABLE = "table"
+
+
+@dataclass(frozen=True)
+class Owner:
+    path: str
+    name: str
+    kind: str
+    start_line: int
+    end_line: int
+    literals: frozenset[str]
+
+
+@dataclass(frozen=True)
+class Trial:
+    owner: Owner
+    first: str
+    second: str
+    argument: str
+
+
+@dataclass(frozen=True)
+class VariantShapes:
+    owners: list[Owner]
+    trials: tuple[Trial, ...] = ()
+
+
+def has_letter(value: str) -> bool:
+    return any(char.isalpha() for char in value)

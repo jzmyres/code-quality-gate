@@ -14,17 +14,18 @@ from support import (
     output,
 )
 
-from quality_gate import ratchet, variant_dispatch
-from quality_gate.adapters import load_config
+from quality_gate import elisp_lang, python_lang, ratchet, shell_lang, variant_dispatch
+from quality_gate.adapters import GRAPH_SHELL_PARSER, _variant_driver, load_config
+from quality_gate.runner import RunResult
 
 
 VARIANT_CHECK = "variant-dispatch"
 
-SHELL_RULE = (
+LANGUAGE_RULE = (
     "\n[[rule]]\n"
-    'pattern = "*.sh"\n'
+    'pattern = "*.{suffix}"\n'
     'class = "python"\n'
-    'reason = "shell scripts measured with Python source"\n'
+    'reason = "additional variant dispatch fixture source"\n'
 )
 
 
@@ -648,25 +649,141 @@ class DeclaredTableTests(VariantCase):
         self.assertEqual(kinds, ["table", "function"])
 
 
-class ShellNotReadTests(VariantCase):
-    def test_a_shell_file_is_not_read(self):
-        self.write_config(variant_config(extra=SHELL_RULE))
+class LispDispatchTests(VariantCase):
+    def setUp(self):
+        super().setUp()
+        self.write_config(variant_config(extra=LANGUAGE_RULE.format(suffix="el")))
+
+    def test_repeated_branches(self):
+        self.add_file(
+            "dispatch.el",
+            "(defun first (kind) (cond ((eq kind 'alpha) 1) ((eq kind 'beta) 2)))\n"
+            "(defun second (kind) (pcase kind ('alpha 3) ('beta 4)))\n",
+        )
+        finding = self.rejected()[0]
+        self.assertEqual(finding["measurement"]["literals"], ["alpha", "beta"])
+
+    def test_shared_table(self):
+        self.add_file(
+            "dispatch.el",
+            "(defconst variants '((alpha 1 3) (beta 2 4)))\n"
+            "(defun first (kind) (cadr (assq kind variants)))\n"
+            "(defun second (kind) (caddr (assq kind variants)))\n",
+        )
+        self.assertEqual(self.accepted()["measurement"]["owners"], 1)
+
+
+    def test_cl_case_and_if_when_chain(self):
+        self.add_file(
+            "dispatch.el",
+            "(defun first (kind)\n"
+            "  (cl-case kind (alpha 1) ((beta gamma) 2) (otherwise 0)))\n"
+            "(defun second (kind)\n"
+            "  (if (equal \"alpha\" kind) 3 (when (eq kind 'beta) 4)))\n",
+        )
+        finding = self.rejected()[0]
+        self.assertEqual(finding["measurement"]["literals"], ["alpha", "beta"])
+
+    def test_changed_lisp_owner_links_to_python(self):
+        self.write_config(variant_config(
+            scope="changed", base="HEAD^", extra=LANGUAGE_RULE.format(suffix="el"),
+        ))
+        self.base_commit({
+            "pkg/app.py": PY_COMPARE_ONE,
+            "dispatch.el": "(defun second (kind) kind)\n",
+        })
+        self.change({
+            "dispatch.el": "(defun second (kind)\n  (pcase kind ('alpha 3) ('beta 4)))\n",
+        })
+        finding = self.rejected()[0]
+        self.assertEqual(
+            [owner["path"] for owner in finding["measurement"]["owners"]],
+            ["dispatch.el", "pkg/app.py"],
+        )
+
+    def test_constant_lisp_subjects_are_ignored(self):
+        self.add_file(
+            "dispatch.el",
+            "(defun first (kind) (pcase kind ('alpha 1) ('beta 2)))\n"
+            "(defun second () (cl-case 'alpha (alpha 3) (beta 4)))\n"
+            "(defun third () (cond ((eq '(kind) 'alpha) 5) ((eq '(kind) 'beta) 6)))\n",
+        )
+        self.assertEqual(self.accepted()["measurement"]["owners"], 1)
+
+    def test_lisp_reader_failure_is_a_check_error(self):
+        self.add_file("dispatch.el", "(defun broken (kind)")
+        self.assert_check_error("dispatch.el")
+
+    def test_lisp_batch_process_failure_is_a_check_error(self):
+        self.add_file("dispatch.el", "(defun first (kind) kind)\n")
+        failure = RunResult((), "error", None, error="Emacs could not start")
+        with mock.patch.object(elisp_lang, "run", return_value=failure):
+            self.assert_check_error("Emacs could not start")
+
+
+class ShellDispatchTests(VariantCase):
+    def setUp(self):
+        super().setUp()
+        self.write_config(variant_config(extra=LANGUAGE_RULE.format(suffix="sh")))
+
+    def run_variant(self, env=None):
+        return super().run_variant(self.default_tool_env() if env is None else env)
+
+    def test_shell_branch_readers_group_literals_by_subject(self):
+        source = (
+            b'case "$kind" in north|south|west*) :;; esac\n'
+            b'case fixed in north|south) :;; esac\n'
+            b'if [ "$kind" = east ]; then :; elif test west = "$kind"; then :; '
+            b'elif [[ "$other" == north ]]; then :; elif [[ "$other" == "$kind" ]]; then :; fi\n'
+        )
+        path = "dispatch.sh"
+        tree = GRAPH_SHELL_PARSER(source, path)
+        variable_case, literal_case, chain = [statement["Cmd"] for statement in tree["Stmts"]]
+        fields = shell_lang._ShellFields(path, source)
+        self.assertEqual(shell_lang._variant_shell_case(variable_case, fields), {"north", "south"})
+        self.assertEqual(shell_lang._variant_shell_case(literal_case, fields), set())
+        self.assertEqual(shell_lang._variant_shell_if(chain, fields), {"east", "west"})
+
+    def test_repeated_branches(self):
         self.add_file(
             "run.sh",
-            "first() {\n"
-            "    case \"$1\" in\n"
-            "        alpha|beta) echo one ;;\n"
-            "    esac\n"
-            "}\n"
-            "\n"
-            "second() {\n"
-            "    case \"$1\" in\n"
-            "        alpha|beta) echo two ;;\n"
-            "    esac\n"
-            "}\n",
+            'first() { case "$1" in alpha) echo 1;; beta) echo 2;; esac; }\n'
+            'second() { if [ "$1" = alpha ]; then echo 3; '
+            'elif [[ "$1" == beta ]]; then echo 4; fi; }\n',
         )
-        self.accepted()
+        finding = self.rejected()[0]
+        self.assertEqual(finding["measurement"]["literals"], ["alpha", "beta"])
 
+    def test_shared_table(self):
+        self.add_file(
+            "run.sh",
+            'declare -A variants=([alpha]="1 3" [beta]="2 4")\n'
+            'first() { echo "${variants[$1]%% *}"; }\n'
+            'second() { echo "${variants[$1]##* }"; }\n',
+        )
+        self.assertEqual(self.accepted()["measurement"]["owners"], 1)
+
+    def test_shell_tables_with_unkeyed_or_computed_elements_are_ignored(self):
+        self.add_file(
+            "run.sh",
+            'declare -A unkeyed=([alpha]=1 [beta]=2 value)\n'
+            'declare -A computed=([alpha]=1 [beta]=2 ["$key"]=3)\n',
+        )
+        self.assertEqual(self.accepted()["measurement"]["owners"], 0)
+
+    def test_shell_patterns_and_unrelated_tests_do_not_form_a_vocabulary(self):
+        self.add_file(
+            "run.sh",
+            'first() { case "$kind" in alpha|beta) :;; esac; }\n'
+            'second() { case "$kind" in alpha*|beta?) :;; esac; }\n'
+            'third() { if test "$kind" = alpha; then :; '
+            'elif test "$other" = beta; then :; fi; }\n',
+        )
+        self.assertEqual(self.accepted()["measurement"]["owners"], 1)
+
+    def test_shell_reader_failure_is_a_check_error(self):
+        self.add_file("run.sh", 'case "$kind" in alpha) :;;')
+        self.assert_check_error("run.sh: shfmt parse failed")
 
 
 class GroupTests(VariantCase):
@@ -782,7 +899,7 @@ class SpecTests(VariantCase):
             "quality_gate.variant_dispatch._select_files",
             return_value=(["pkg/app.py"], []),
         ):
-            result = variant_dispatch._run_variant_dispatch(context)
+            result = variant_dispatch._run_variant_dispatch(context, driver_for=_variant_driver)
         document = result.to_json()
         self.assertEqual(document["id"], VARIANT_CHECK)
         self.assertEqual(document["adapter"], "variant_dispatch")
@@ -878,14 +995,14 @@ class HelperTests(VariantCase):
             "VALUE = 1\n"
         )
         self.assertEqual(
-            variant_dispatch._table_names(tree.body[0]), ["TABLE"]
+            python_lang._table_names(tree.body[0]), ["TABLE"]
         )
         self.assertEqual(
-            variant_dispatch._table_names(tree.body[1]), ["OTHER"]
+            python_lang._table_names(tree.body[1]), ["OTHER"]
         )
-        self.assertEqual(variant_dispatch._table_names(tree.body[2]), ["VALUE"])
+        self.assertEqual(python_lang._table_names(tree.body[2]), ["VALUE"])
         self.assertEqual(
-            variant_dispatch._declared_literals(tree.body[1].value),
+            python_lang._declared_literals(tree.body[1].value),
             frozenset({"alpha", "gamma"}),
         )
 
@@ -893,7 +1010,7 @@ class HelperTests(VariantCase):
         for source in ('{1: "a", "b": 2}', '{"a": 1}', '{"a": 1, **other}'):
             with self.subTest(source=source):
                 self.assertIsNone(
-                    variant_dispatch._declared_literals(
+                    python_lang._declared_literals(
                         ast.parse(source).body[0].value
                     )
                 )
@@ -903,7 +1020,7 @@ class HelperTests(VariantCase):
             '(("alpha", lambda member: member), ("beta", 1))'
         ).body[0].value
         self.assertEqual(
-            variant_dispatch._word_display(display, 2),
+            python_lang._word_display(display, 2),
             frozenset({"alpha", "beta"}),
         )
 
@@ -912,7 +1029,7 @@ class HelperTests(VariantCase):
             "('alpha', ('beta', [1, {'gamma'}]), b'delta')"
         ).body[0].value
         self.assertEqual(
-            variant_dispatch._display_words(display),
+            python_lang._display_words(display),
             ["alpha", "beta", "gamma"],
         )
 
@@ -920,11 +1037,11 @@ class HelperTests(VariantCase):
         subjects: dict[str, set[str]] = {}
         displays: list[frozenset[str]] = []
         compare = ast.parse('load() in ("alpha", "beta")').body[0].value
-        variant_dispatch._compare_literals(compare, subjects, displays)
+        python_lang._compare_literals(compare, subjects, displays)
         self.assertEqual(subjects, {})
         self.assertEqual(displays, [frozenset({"alpha", "beta"})])
         self.assertEqual(
-            variant_dispatch._vocabulary_literals(subjects, displays),
+            python_lang._vocabulary_literals(subjects, displays),
             frozenset({"alpha", "beta"}),
         )
 
@@ -932,7 +1049,7 @@ class HelperTests(VariantCase):
         tree = ast.parse("match kind:\n    case \"alpha\" as name:\n        pass\n")
         pattern = tree.body[0].cases[0].pattern
         self.assertEqual(
-            variant_dispatch._pattern_literals(pattern), {"alpha"}
+            python_lang._pattern_literals(pattern), {"alpha"}
         )
 
     def test_the_literal_handlers_read_their_node_kinds(self):
@@ -943,9 +1060,9 @@ class HelperTests(VariantCase):
             'match kind:\n    case "beta":\n        pass\n'
         ).body[0]
         selection = ast.parse('{"gamma": 1, "delta": 2}[kind]').body[0].value
-        variant_dispatch._compare_literals(compare, subjects, displays)
-        variant_dispatch._match_into(match, subjects, displays)
-        variant_dispatch._selection_into(selection, subjects, displays)
+        python_lang._compare_literals(compare, subjects, displays)
+        python_lang._match_into(match, subjects, displays)
+        python_lang._selection_into(selection, subjects, displays)
         self.assertEqual(displays[-2:], [frozenset({"beta"}), frozenset({"gamma", "delta"})])
 
 
@@ -965,23 +1082,23 @@ class ReaderHelperTests(VariantCase):
         tree = ast.parse(source)
         first = tree.body[1]
         self.assertEqual(
-            variant_dispatch._function_literals(first),
+            python_lang._function_literals(first),
             frozenset({"alpha", "beta"}),
         )
         selection = ast.parse('{"alpha": 1, "beta": 2}[kind]').body[0].value
-        display, key = variant_dispatch._selection_parts(selection)
+        display, key = python_lang._selection_parts(selection)
         self.assertEqual(ast.unparse(display), '{\'alpha\': 1, \'beta\': 2}')
         self.assertEqual(ast.unparse(key), "kind")
         call = ast.parse('{"alpha": 1}.get(kind)').body[0].value
-        display, key = variant_dispatch._selection_parts(call)
+        display, key = python_lang._selection_parts(call)
         self.assertEqual(ast.unparse(display), "{'alpha': 1}")
         self.assertEqual(ast.unparse(key), "kind")
-        self.assertEqual(variant_dispatch._selection_parts(ast.Name(id="x")),
+        self.assertEqual(python_lang._selection_parts(ast.Name(id="x")),
                          (None, None))
         compare = ast.parse('kind in ("alpha", "beta")').body[0].value
         subjects: dict[str, set[str]] = {}
         displays: list[frozenset[str]] = []
-        self.assertTrue(variant_dispatch._display_sets(
+        self.assertTrue(python_lang._display_sets(
             compare.left, compare.comparators[0], subjects, displays
         ))
         self.assertEqual(subjects[ast.dump(compare.left)], {"alpha", "beta"})
@@ -989,10 +1106,10 @@ class ReaderHelperTests(VariantCase):
             'match kind:\n    case "alpha" | "beta":\n        pass\n'
         ).body[0].cases[0].pattern
         self.assertEqual(
-            variant_dispatch._or_pattern_literals(pattern),
+            python_lang._or_pattern_literals(pattern),
             {"alpha", "beta"},
         )
-        owners = variant_dispatch._python_owners("pkg/app.py", source)
+        owners = python_lang._python_owners("pkg/app.py", source)
         self.assertEqual(
             [(owner.name, owner.kind) for owner in owners],
             [("TABLE", "table"), ("first", "function")],
@@ -1014,7 +1131,7 @@ class ReaderHelperTests(VariantCase):
             "            return 2\n"
         )
         owners: list[variant_dispatch.Owner] = []
-        variant_dispatch._collect_owners(
+        python_lang._collect_owners(
             ast.parse(source).body, "", "pkg/app.py", owners
         )
         self.assertEqual(
@@ -1080,75 +1197,75 @@ class ReaderHelperTests(VariantCase):
 
     def test_trial_reader_pieces(self):
         tree = ast.parse(TRIAL_OR)
-        functions = variant_dispatch._module_functions(tree)
+        functions = python_lang._module_functions(tree)
         self.assertEqual(
             set(functions), {"read_json", "read_csv", "load"}
         )
         self.assertEqual(
-            {node.name for node in variant_dispatch._all_functions(tree)},
+            {node.name for node in python_lang._all_functions(tree)},
             {"read_json", "read_csv", "load"},
         )
         self.assertEqual(
-            variant_dispatch._format_literals(tree), {"json", "csv"}
+            python_lang._format_literals(tree), {"json", "csv"}
         )
         load = functions["load"]
         self.assertEqual(
-            len(variant_dispatch._or_chain(
+            len(python_lang._or_chain(
                 load.body[0].value, functions
             )),
             1,
         )
         self.assertEqual(
-            len(variant_dispatch._chains(load.body, functions)), 1
+            len(python_lang._chains(load.body, functions)), 1
         )
         self.assertEqual(
-            [block[0].lineno for block in variant_dispatch._blocks(load)],
+            [block[0].lineno for block in python_lang._blocks(load)],
             [13],
         )
         guard_tree = ast.parse(TRIAL_GUARD)
-        guard_functions = variant_dispatch._module_functions(guard_tree)
+        guard_functions = python_lang._module_functions(guard_tree)
         guard_load = guard_functions["load"]
         guard = guard_load.body[1]
         self.assertEqual(
-            variant_dispatch._guard_name(guard.test), "result"
+            python_lang._guard_name(guard.test), "result"
         )
         self.assertEqual(
-            variant_dispatch._assigned_call(
+            python_lang._assigned_call(
                 guard_load.body[0], guard_functions
             )[0],
             "result",
         )
         self.assertEqual(
-            len(variant_dispatch._chains(
+            len(python_lang._chains(
                 guard_load.body, guard_functions
             )),
             1,
         )
         try_tree = ast.parse(TRIAL_TRY)
-        try_functions = variant_dispatch._module_functions(try_tree)
+        try_functions = python_lang._module_functions(try_tree)
         try_load = try_functions["load"]
         self.assertEqual(
-            len(variant_dispatch._chains(
+            len(python_lang._chains(
                 try_load.body, try_functions
             )),
             1,
         )
-        span = variant_dispatch._caller_span("pkg/app.py", load)
+        span = python_lang._caller_span("pkg/app.py", load)
         self.assertEqual((span.name, span.start_line), ("load", 12))
         first = functions["read_json"]
         second = functions["read_csv"]
         argument = ast.parse("read_json(value)").body[0].value.args[0]
-        self.assertIsNotNone(variant_dispatch._trial_finding(
+        self.assertIsNotNone(python_lang._trial_shape(
             span, first, second, argument, frozenset({"json", "csv"})
         ))
-        self.assertIsNone(variant_dispatch._trial_finding(
+        self.assertIsNone(python_lang._trial_shape(
             span, first, second, argument, frozenset({"alpha", "beta"})
         ))
         self.assertEqual(
-            len(variant_dispatch._python_trials("pkg/app.py", TRIAL_OR)), 1
+            len(python_lang._python_trials("pkg/app.py", TRIAL_OR)), 1
         )
         self.assertEqual(
-            variant_dispatch._python_trials("pkg/app.py", PY_COMPARE_ONE),
+            python_lang._python_trials("pkg/app.py", PY_COMPARE_ONE),
             [],
         )
 
@@ -1158,129 +1275,129 @@ class ReaderHelperTests(VariantCase):
         )
         function = tree.body[0]
         self.assertEqual(
-            [block[0].lineno for block in variant_dispatch._blocks(function)],
+            [block[0].lineno for block in python_lang._blocks(function)],
             [2, 3],
         )
         body = function.body[0].body
-        self.assertIs(variant_dispatch._statement_list(body), body)
-        self.assertIsNone(variant_dispatch._statement_list([]))
+        self.assertIs(python_lang._statement_list(body), body)
+        self.assertIsNone(python_lang._statement_list([]))
         self.assertIsNone(
-            variant_dispatch._statement_list([ast.Name(id="x")])
+            python_lang._statement_list([ast.Name(id="x")])
         )
         self.assertEqual(
             [
                 block[0].lineno
-                for block in variant_dispatch._child_blocks(
+                for block in python_lang._child_blocks(
                     function.body[0]
                 )
             ],
             [3],
         )
         self.assertEqual(
-            list(variant_dispatch._child_blocks([1, ast.Name(id="x")])),
+            list(python_lang._child_blocks([1, ast.Name(id="x")])),
             [],
         )
         guard_tree = ast.parse(TRIAL_GUARD)
-        guard_functions = variant_dispatch._module_functions(guard_tree)
+        guard_functions = python_lang._module_functions(guard_tree)
         guard_load = guard_functions["load"]
         self.assertEqual(
-            len(variant_dispatch._guard_chain(
+            len(python_lang._guard_chain(
                 guard_load.body, 0, guard_functions
             )),
             1,
         )
         try_tree = ast.parse(TRIAL_TRY)
-        try_functions = variant_dispatch._module_functions(try_tree)
+        try_functions = python_lang._module_functions(try_tree)
         try_load = try_functions["load"]
         self.assertEqual(
-            len(variant_dispatch._try_chain(
+            len(python_lang._try_chain(
                 try_load.body[0], try_functions
             )),
             1,
         )
         or_tree = ast.parse(TRIAL_OR)
-        or_functions = variant_dispatch._module_functions(or_tree)
+        or_functions = python_lang._module_functions(or_tree)
         or_load = or_functions["load"]
-        chain = variant_dispatch._chains(
+        chain = python_lang._chains(
             or_load.body, or_functions
         )[0]
-        span = variant_dispatch._caller_span("pkg/app.py", or_load)
+        span = python_lang._caller_span("pkg/app.py", or_load)
         seen: set[tuple[tuple[str, str], str]] = set()
-        self.assertIsNotNone(variant_dispatch._new_trial(
+        self.assertIsNotNone(python_lang._new_trial(
             seen, span, chain, frozenset({"json", "csv"})
         ))
-        self.assertIsNone(variant_dispatch._new_trial(
+        self.assertIsNone(python_lang._new_trial(
             seen, span, chain, frozenset({"json", "csv"})
         ))
         first, second, argument = chain
-        self.assertTrue(variant_dispatch._same_call(
+        self.assertTrue(python_lang._same_call(
             first, argument, second, argument
         ))
-        self.assertFalse(variant_dispatch._same_call(
+        self.assertFalse(python_lang._same_call(
             first, argument, first, argument
         ))
-        guard_body = variant_dispatch._guard_body(guard_load.body[1])
+        guard_body = python_lang._guard_body(guard_load.body[1])
         self.assertIs(guard_body, guard_load.body[1].body[0])
-        self.assertIsNone(variant_dispatch._guard_body(
+        self.assertIsNone(python_lang._guard_body(
             ast.parse("if flag:\n    pass\nelse:\n    pass\n").body[0]
         ))
         self.assertEqual(
-            variant_dispatch._guard_assignment(
+            python_lang._guard_assignment(
                 guard_load.body, 0, guard_functions
             ),
-            variant_dispatch._assigned_call(
+            python_lang._assigned_call(
                 guard_load.body[0], guard_functions
             ),
         )
-        self.assertIsNone(variant_dispatch._guard_assignment(
+        self.assertIsNone(python_lang._guard_assignment(
             guard_load.body, 1, guard_functions
         ))
-        fallback = variant_dispatch._guard_fallback(
+        fallback = python_lang._guard_fallback(
             guard_load.body[1].body[0], "result", guard_functions
         )
         self.assertEqual(
             fallback,
-            variant_dispatch._assigned_call(
+            python_lang._assigned_call(
                 guard_load.body[1].body[0], guard_functions
             )[1],
         )
-        self.assertIsNone(variant_dispatch._guard_fallback(
+        self.assertIsNone(python_lang._guard_fallback(
             guard_load.body[1].body[0], "other", guard_functions
         ))
-        self.assertTrue(variant_dispatch._returns_name(
+        self.assertTrue(python_lang._returns_name(
             guard_load.body[2], "result"
         ))
-        self.assertFalse(variant_dispatch._returns_name(
+        self.assertFalse(python_lang._returns_name(
             guard_load.body[2], "other"
         ))
-        self.assertIsNone(variant_dispatch._single_return([], try_functions))
+        self.assertIsNone(python_lang._single_return([], try_functions))
         self.assertEqual(
-            variant_dispatch._single_return(
+            python_lang._single_return(
                 try_load.body[0].body, try_functions
             ),
-            variant_dispatch._module_call(
+            python_lang._module_call(
                 try_load.body[0].body[0].value, try_functions
             ),
         )
         bare_return = ast.parse("def load():\n    return\n").body[0]
         other_statement = ast.parse("def load():\n    pass\n").body[0]
         self.assertIsNone(
-            variant_dispatch._single_return(bare_return.body, try_functions)
+            python_lang._single_return(bare_return.body, try_functions)
         )
         self.assertIsNone(
-            variant_dispatch._single_return(
+            python_lang._single_return(
                 other_statement.body, try_functions
             )
         )
         self.assertEqual(
-            variant_dispatch._matching_calls(
+            python_lang._matching_calls(
                 (first, argument), (second, argument)
             ),
             chain,
         )
-        handler = variant_dispatch._single_handler(try_load.body[0])
+        handler = python_lang._single_handler(try_load.body[0])
         self.assertIs(handler, try_load.body[0].handlers[0])
-        self.assertIsNone(variant_dispatch._single_handler(
+        self.assertIsNone(python_lang._single_handler(
             ast.parse("if flag:\n    pass\n").body[0]
         ))
 
@@ -1292,7 +1409,7 @@ class ReaderHelperTests(VariantCase):
             check=SimpleNamespace(
                 spec=variant_dispatch.VariantSpec("tree", "HEAD")
             ),
-            config=None,
+            config=load_config(self.repo),
             files=None,
             classes=None,
             base_override=None,
@@ -1301,7 +1418,7 @@ class ReaderHelperTests(VariantCase):
             "quality_gate.variant_dispatch._select_files",
             return_value=(["pkg/app.py"], []),
         ):
-            candidates, count, base = variant_dispatch._measure(context)
+            candidates, count, base = variant_dispatch._measure(context, _variant_driver)
         self.assertEqual((candidates, count, base), ([], 1, None))
 
 

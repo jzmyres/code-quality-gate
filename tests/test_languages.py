@@ -56,6 +56,12 @@ class LanguageRegistryTests(unittest.TestCase):
             graph = module_graph.dependencies(Path(root), {}, driver_for=adapters._edge_driver)
         self.assertEqual(graph.modules, [])
 
+    def test_registered_language_without_variant_shapes_is_unmeasured(self) -> None:
+        shell = replace(adapters.LANGUAGE_DRIVERS[languages.BASH], variant_shapes=None)
+        with mock.patch.dict(adapters.LANGUAGE_DRIVERS, {languages.BASH: shell}):
+            with self.assertRaisesRegex(MeasurementUnavailable, "bash: variant shapes not measured"):
+                adapters._variant_driver(languages.BASH)
+
     def test_crap_refuses_an_unavailable_measurement(self) -> None:
         with self.assertRaisesRegex(MeasurementUnavailable, "bash: CRAP not measured"):
             adapters._language_driver("crap", "bash")
@@ -105,6 +111,15 @@ class LanguageRegistryTests(unittest.TestCase):
             with self.subTest(language=language):
                 self.assertIs(adapters._comment_driver(language), implementation.measure_comments)
                 self.assertIs(adapters._edge_driver(language), implementation.measure_edges)
+                variants = adapters._variant_driver(language)
+                if isinstance(variants, partial):
+                    self.assertIs(variants.keywords["parse_shell"], adapters.GRAPH_SHELL_PARSER)
+                    variants = variants.func
+                expected = (
+                    adapters._python_variant_shapes
+                    if language == languages.PYTHON else implementation.measure_variant_shapes
+                )
+                self.assertIs(variants, expected)
         self.assertIs(adapters._language_driver("crap", "python"), python_crap._measure_records)
         self.assertIs(adapters._language_driver("suite_translation", "lisp"), elisp_tests._ert_records)
 

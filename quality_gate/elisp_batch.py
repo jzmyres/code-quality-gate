@@ -6,18 +6,90 @@ def batch_command(
     emacs: str, helper: Path | None, form: str, load_path: tuple[str, ...] = (),
 ) -> list[str]:
     """Invoke a trusted Lisp helper in a clean batch Emacs."""
-    directories = [item for directory in load_path for item in ("-L", directory)]
-    load = [] if helper is None else ["-l", str(helper)]
-    return [emacs, "-Q", "--batch", *directories, *load, "--eval", form]
+    if not load_path and helper is not None and helper.is_absolute():
+        load_path = (str(helper.parent),)
+    command = [emacs, "-Q", "--batch"]
+    for directory in load_path:
+        command.extend(("-L", directory))
+    if helper is not None:
+        command.extend(("-l", str(helper)))
+    return [*command, "--eval", form]
 
 
-MODULE_GRAPH_READER = r"""
+READ_MANIFEST = r"""
+  (defun qg-reader-manifest (&rest options)
+    (with-temp-buffer
+      (insert-file-contents (pop command-line-args-left))
+      (apply #'json-parse-buffer :array-type 'list options)))
+"""
+
+
+_POSITIONED_READER = r"""
 (progn
   (require 'cl-lib)
   (require 'json)
   (require 'seq)
   (require 'subr-x)
 
+  (defun qg-reader-file (path)
+    (let ((read-circle nil)
+          (caller-buffer (current-buffer))
+          (error-line 1)
+          (error-stage "preparation")
+          (read-shorthands hack-read-symbol-shorthands-function)
+          shorthand-source-buffer
+          content forms)
+      (condition-case failure
+          (handler-bind
+              ((error
+                (lambda (_failure)
+                  (setq error-line
+                        (cond
+                         ((eq (current-buffer) caller-buffer) 1)
+                         ((and shorthand-source-buffer
+                               (not (eq (current-buffer) shorthand-source-buffer)))
+                          (+ (line-number-at-pos)
+                             (with-current-buffer shorthand-source-buffer
+                               (1- (line-number-at-pos)))))
+                         (t (line-number-at-pos)))))))
+            (let ((hack-read-symbol-shorthands-function
+                   (when read-shorthands
+                     (lambda ()
+                       (setq shorthand-source-buffer (current-buffer))
+                       (unwind-protect
+                           (funcall read-shorthands)
+                         (setq shorthand-source-buffer nil))))))
+              (load-with-code-conversion
+               (expand-file-name path) path nil t
+               (lambda (buffer _filename)
+                 (setq error-stage "reader")
+                 (with-current-buffer buffer
+                   (setq content (buffer-string))
+                   (goto-char (point-min))
+                   (let ((load-read-function
+                          (lambda (stream)
+                            (let ((load-read-function nil)
+                                  (symbols-with-pos-enabled t))
+                              (push (read-positioning-symbols stream) forms))
+                            nil)))
+                     (eval-buffer buffer)))))
+              (list content (nreverse forms))))
+        (error
+         (list (list 'reader-error error-line error-stage
+                     (format "Emacs Lisp source with a %s error (%s)"
+                             error-stage (error-message-string failure))))))))
+
+  (defun qg-reader-at-source (content function)
+    ;; Use the decoded text for positioned heads after the reader handler has exited.
+    (with-temp-buffer
+      (insert content)
+      (let ((symbols-with-pos-enabled t))
+        (funcall function))))
+
+"""
+
+
+MODULE_GRAPH_READER = _POSITIONED_READER + READ_MANIFEST + r"""
   (defun qg-graph-quoted-symbol-p (form)
     (and (eq (proper-list-p form) 2)
          (eq (car form) 'quote)
@@ -207,61 +279,6 @@ MODULE_GRAPH_READER = r"""
         (body forms 'top))
       (nreverse rows)))
 
-  (defun qg-graph-file (path)
-    (let ((read-circle nil)
-          (caller-buffer (current-buffer))
-          (error-line 1)
-          (error-stage "preparation")
-          (read-shorthands hack-read-symbol-shorthands-function)
-          shorthand-source-buffer
-          content forms)
-      (condition-case failure
-          (handler-bind
-              ((error
-                (lambda (_failure)
-                  (setq error-line
-                        (cond
-                         ((eq (current-buffer) caller-buffer) 1)
-                         ((and shorthand-source-buffer
-                               (not (eq (current-buffer) shorthand-source-buffer)))
-                          (+ (line-number-at-pos)
-                             (with-current-buffer shorthand-source-buffer
-                               (1- (line-number-at-pos)))))
-                         (t (line-number-at-pos)))))))
-            (let ((hack-read-symbol-shorthands-function
-                   (when read-shorthands
-                     (lambda ()
-                       (setq shorthand-source-buffer (current-buffer))
-                       (unwind-protect
-                           (funcall read-shorthands)
-                         (setq shorthand-source-buffer nil))))))
-              (load-with-code-conversion
-               (expand-file-name path) path nil t
-               (lambda (buffer _filename)
-                 (setq error-stage "reader")
-                 (with-current-buffer buffer
-                   (setq content (buffer-string))
-                   (goto-char (point-min))
-                   (let ((load-read-function
-                          (lambda (stream)
-                            (let ((load-read-function nil)
-                                  (symbols-with-pos-enabled t))
-                              (push (read-positioning-symbols stream) forms))
-                            nil)))
-                     (eval-buffer buffer)))))
-              (list content (nreverse forms))))
-        (error
-         (list (list 'reader-error error-line error-stage
-                     (format "Emacs Lisp source with a %s error (%s)"
-                             error-stage (error-message-string failure))))))))
-
-  (defun qg-graph-at-source (content function)
-    ;; Use the decoded text for positioned heads after the reader handler has exited.
-    (with-temp-buffer
-      (insert content)
-      (let ((symbols-with-pos-enabled t))
-        (funcall function))))
-
   (defun qg-graph-protocol (row)
     (pcase row
       (`(reader-error ,line ,stage ,description)
@@ -275,19 +292,16 @@ MODULE_GRAPH_READER = r"""
              (cons 'feature-key (qg-graph-feature-key feature))))
       (_ row)))
 
-  (let* ((manifest (pop command-line-args-left))
+  (let* ((inputs (qg-reader-manifest :object-type 'alist))
          (report (pop command-line-args-left))
-         (inputs (with-temp-buffer
-                   (insert-file-contents manifest)
-                   (json-parse-buffer :object-type 'alist :array-type 'list)))
          (paths (alist-get 'sources inputs))
          (results (make-hash-table :test 'equal)))
     (dolist (path paths)
-      (puthash path (qg-graph-file path) results))
+      (puthash path (qg-reader-file path) results))
     (dolist (path paths)
       (let* ((input (gethash path results))
              (rows (if (stringp (car input))
-                       (qg-graph-at-source
+                       (qg-reader-at-source
                         (car input)
                         (lambda () (qg-graph-walk (cadr input) path)))
                      input)))
@@ -295,4 +309,131 @@ MODULE_GRAPH_READER = r"""
     (let ((coding-system-for-write 'utf-8-unix))
       (with-temp-file report
         (insert (json-encode results))))))
+"""
+
+
+VARIANT_READER = _POSITIONED_READER + READ_MANIFEST + r"""
+  (defun qg-variant-form (form head length)
+    (and (eq (car-safe form) head) (eq (proper-list-p form) length)))
+
+  (defun qg-variant-atom (form)
+    (cond ((stringp form) form)
+          ((and (symbolp form) form) (symbol-name form))))
+
+  (defun qg-variant-literal (form)
+    (cond ((stringp form) form)
+          ((keywordp form) (symbol-name form))
+          ((qg-variant-form form 'quote 2) (qg-variant-atom (cadr form)))))
+
+  (defun qg-variant-subject-p (form)
+    (cond ((symbolp form) (not (or (memq form '(nil t)) (keywordp form))))
+          ((consp form) (not (memq (car form) '(quote function \`))))))
+
+  (defun qg-variant-comparison (form)
+    (when (and (memq (car-safe form) '(eq eql equal string= string-equal))
+               (eq (proper-list-p form) 3))
+      (let* ((left (cadr form))
+             (right (caddr form))
+             (left-value (qg-variant-literal left))
+             (right-value (qg-variant-literal right))
+             (subject (if left-value right left))
+             (value (or left-value right-value))
+             (print-symbols-bare t))
+        (when (and value (qg-variant-subject-p subject))
+          (cons (prin1-to-string subject) value)))))
+
+  (defun qg-variant-add-test (form subjects)
+    (when-let ((pair (qg-variant-comparison form)))
+      (push (cdr pair) (gethash (car pair) subjects))))
+
+  (defun qg-variant-subject-sets (subjects)
+    (let (sets)
+      (maphash (lambda (_subject values) (push (vconcat values) sets)) subjects)
+      sets))
+
+  (defun qg-variant-cond (clauses)
+    (let ((subjects (make-hash-table :test 'equal)))
+      (dolist (clause clauses)
+        (qg-variant-add-test (car-safe clause) subjects))
+      (qg-variant-subject-sets subjects)))
+
+  (defun qg-variant-pcase (pattern)
+    (if (eq (car-safe pattern) 'or)
+        (mapcan #'qg-variant-pcase (cdr pattern))
+      (when-let ((value (qg-variant-literal pattern))) (list value))))
+
+  (defun qg-variant-cl-case (pattern)
+    (unless (memq pattern '(t otherwise))
+      (delq nil (mapcar #'qg-variant-atom (if (listp pattern) pattern (list pattern))))))
+
+  (defun qg-variant-branch-set (clauses reader)
+    (vconcat (mapcan (lambda (clause) (funcall reader (car-safe clause))) clauses)))
+
+  (defun qg-variant-walk (body)
+    (let ((subjects (make-hash-table :test 'equal))
+          sets)
+      (cl-labels
+          ((walk-body (parts)
+             (while (consp parts) (walk (pop parts))))
+           (walk (form)
+             (when (consp form)
+               (pcase (car form)
+                 ((or 'quote '\` 'defun 'defmacro 'cl-defun 'cl-defmacro))
+                 ('cond
+                  (push (qg-variant-cond (cdr form)) sets)
+                  (mapc #'walk-body (cdr form)))
+                 ((or 'pcase 'cl-case)
+                  (when (qg-variant-subject-p (cadr form))
+                    (let ((reader (if (eq (car form) 'pcase) #'qg-variant-pcase #'qg-variant-cl-case)))
+                      (push (list (qg-variant-branch-set (cddr form) reader)) sets)))
+                  (walk (cadr form))
+                  (mapc (lambda (clause) (walk-body (cdr-safe clause))) (cddr form)))
+                 ((or 'if 'when)
+                  (qg-variant-add-test (cadr form) subjects)
+                  (walk-body (cdr form)))
+                 (_ (walk-body form))))))
+        (walk-body body))
+      (vconcat (append (qg-variant-subject-sets subjects) (apply #'append sets)))))
+
+  (defun qg-variant-table (value)
+    (when (qg-variant-form value 'quote 2)
+      (let ((rows (cadr value)))
+        (when (proper-list-p rows)
+          (let ((keys (mapcar
+                       (lambda (row) (qg-variant-atom (if (consp row) (car row) row)))
+                       rows)))
+            (unless (memq nil keys) (vconcat keys)))))))
+
+  (defun qg-variant-row (form name kind sets)
+    (save-excursion
+      (goto-char (symbol-with-pos-pos (car form)))
+      (backward-up-list)
+      (let ((start (line-number-at-pos))
+            (end (scan-sexps (point) 1)))
+        (vector (symbol-name name) kind start (line-number-at-pos (1- end)) sets))))
+
+  (defun qg-variant-rows (forms)
+    (let (rows)
+      (dolist (form forms)
+        (when (and (proper-list-p form) (symbolp (cadr form)))
+          (pcase (car form)
+            ((or 'defun 'defmacro 'cl-defun 'cl-defmacro)
+             (push (qg-variant-row form (cadr form) "function" (qg-variant-walk (cdddr form))) rows))
+            ((or 'defvar 'defconst 'defcustom)
+             (when-let ((keys (qg-variant-table (caddr form))))
+               (push (qg-variant-row form (cadr form) "table" (vector keys)) rows))))))
+      (vconcat (nreverse rows))))
+
+  (defun qg-variant-file (path)
+    (let ((input (qg-reader-file path)))
+      (if (stringp (car input))
+          (qg-reader-at-source
+           (car input)
+           (lambda ()
+             (delay-mode-hooks (emacs-lisp-mode))
+             (vector path (qg-variant-rows (cadr input)) nil)))
+        (vector path nil (nth 3 (car input))))))
+
+  (let ((rows (mapcar #'qg-variant-file (qg-reader-manifest))))
+    (princ (json-encode (vconcat rows)))))
 """
