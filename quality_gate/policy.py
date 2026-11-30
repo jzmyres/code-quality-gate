@@ -32,6 +32,7 @@ TOP_LEVEL_KEYS = (
     "rule",
     "hygiene",
     "checks",
+    "history",
     "levels",
     "not_applicable",
     "protect",
@@ -133,6 +134,15 @@ class PublicationTree:
 
 
 @dataclass(frozen=True)
+class HistorySpec:
+    commits: int
+    min_revs: int
+    min_shared_revs: int
+    min_coupling: int
+    max_changeset_size: int
+
+
+@dataclass(frozen=True)
 class Config:
     path: Path
     root: Path
@@ -158,6 +168,7 @@ class Config:
     policy_from_trusted_directory: bool = False
     publication_trees: tuple[PublicationTree, ...] = ()
     forbidden_paths: tuple[str, ...] = ()
+    history: HistorySpec | None = None
 
 
 @dataclass(frozen=True)
@@ -1208,6 +1219,29 @@ def _table_rows(data: dict[str, Any], path: Path, name: str, label: str):
         yield key, _read_scalar(path, key, row, _TABLE)
 
 
+def _parse_history(data: dict[str, Any], path: Path) -> HistorySpec | None:
+    if "history" not in data:
+        return None
+    raw = _read_value(data, "history", path, "history", _TABLE)
+    _check_keys(
+        raw, ("commits", "min_revs", "min_shared_revs", "min_coupling", "max_changeset_size"),
+        path, "history",
+    )
+    return HistorySpec(
+        commits=_integer(raw, "commits", path, "history.commits", minimum=1),
+        min_revs=_integer(raw, "min_revs", path, "history.min_revs", default=5, minimum=1),
+        min_shared_revs=_integer(
+            raw, "min_shared_revs", path, "history.min_shared_revs", default=5, minimum=1,
+        ),
+        min_coupling=_integer(
+            raw, "min_coupling", path, "history.min_coupling", default=30, minimum=0, maximum=100,
+        ),
+        max_changeset_size=_integer(
+            raw, "max_changeset_size", path, "history.max_changeset_size", default=30, minimum=1,
+        ),
+    )
+
+
 def _config_from_data(
     root: Path, path: Path, decoded: DecodedPolicy, *,
     adapters: Mapping[str, Any], validate_headers: bool = True,
@@ -1251,6 +1285,7 @@ def _config_from_data(
         publication_trees=publication_trees,
         forbidden_paths=forbidden_paths,
         checks=checks,
+        history=_parse_history(data, path),
         required_tiers=required_tiers,
         not_applicable=not_applicable,
         protect_paths=protect_paths,

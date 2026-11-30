@@ -20,7 +20,9 @@ DriverLookup = Callable[[str, str | None], Callable]
 
 _POLICY = "quality-gate.toml"
 _LOCK = "tools.lock.toml"
-_DIFF = ["diff", "--no-renames", "--no-ext-diff", "--no-textconv", "--ignore-submodules=none", "-z"]
+GIT_DIFF_OPTIONS = ("--no-renames", "--no-ext-diff", "--no-textconv", "--ignore-submodules=none")
+NUL_OUTPUT = "-z"
+_DIFF = ["diff", *GIT_DIFF_OPTIONS, NUL_OUTPUT]
 
 
 @dataclass(frozen=True)

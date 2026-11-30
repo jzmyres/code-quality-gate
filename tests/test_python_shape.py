@@ -2349,6 +2349,8 @@ class ShippedPolicyTests(FixtureCase):
         contract = self.check_by_id(document, "module-contracts")
         self.assertEqual(contract["outcome"], "pass", output(result))
         self.assertIsNotNone(contract["budget_seconds"])
+        self.assertNotIn("history", {check["id"] for check in document["checks"]})
+        self.assertEqual(document["history"]["status"], "measured")
         return result, document, self.check_by_id(document, "shape")
 
     def add_wrapper(self) -> str:

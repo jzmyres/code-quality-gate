@@ -1,0 +1,270 @@
+"""History report tests on disposable Git repositories."""
+from __future__ import annotations
+
+from types import SimpleNamespace
+from unittest import mock
+
+from support import BASE_CONFIG, PYTHON_TEST_HEADER, FixtureCase, output
+
+from quality_gate import history
+
+HISTORY = """
+[history]
+commits = 5
+"""
+
+
+class HistoryReportTests(FixtureCase):
+    def test_scripted_history_measures_churn_coupling_and_function_offsets(self) -> None:
+        (self.repo / "a.py").unlink()
+        policy = BASE_CONFIG.replace('checks = ["smoke"]', 'checks = ["tests", "crap"]')
+        policy = policy.replace('[[rule]]\npattern = "*.py"', """
+[classes.test]
+code = true
+description = "Python tests"
+checks = ["tests"]
+
+[[rule]]
+pattern = "tests/*.py"
+class = "test"
+reason = "tests"
+
+[[rule]]
+pattern = "pkg/*.py"
+""".rstrip())
+        self.write_config(policy + HISTORY + r"""
+min_revs = 2
+min_shared_revs = 2
+min_coupling = 66
+max_changeset_size = 2
+
+[checks.tests]
+adapter = "python_tests"
+tier = 1
+enforcement = "enforced"
+run = ["{python}", "-m", "unittest", "discover", "-s", "tests"]
+tests_pattern = '^Ran (\d+) tests? in'
+
+[checks.crap]
+adapter = "python_crap"
+tier = 1
+enforcement = "enforced"
+requires = "tests"
+threshold = 2
+""")
+        self.add_file("tests/test_sample.py", PYTHON_TEST_HEADER + """
+from pkg.sample import choose, stable
+
+class Sample(unittest.TestCase):
+    def test_calls(self):
+        self.assertEqual((choose(), stable()), (3, 9))
+""")
+        self.add_file("pkg/other.py", "VALUE = 0\n")
+        self.add_file("pkg/sample.py", "")
+        self.commit_all("root")
+        stable = "\n\ndef stable():\n    return 9\n"
+        self.add_file("pkg/sample.py", "def choose():\n    return 1\n" + stable)
+        self.add_file("pkg/other.py", "VALUE = 1\n")
+        self.commit_all("add functions")
+        oldest = self.git("rev-parse", "HEAD").stdout.strip()
+        prefix = "# shifts both functions without editing them\n\n"
+        self.add_file("pkg/sample.py", prefix + "def choose():\n    return 1\n" + stable)
+        self.add_file("pkg/other.py", "VALUE = 2\n")
+        self.commit_all("shift function lines")
+        updated = prefix + "def choose():\n    return 3\n" + stable
+        self.add_file("pkg/sample.py", updated)
+        self.commit_all("edit one function")
+        self.add_file("pkg/other.py", "VALUE = 3\n")
+        self.commit_all("edit only the other file")
+        self.add_file("pkg/sample.py", updated + "\n# outside both functions\n")
+        self.add_file("pkg/other.py", "VALUE = 4\n")
+        self.add_file("README.md", "# bulk edit\n")
+        self.commit_all("large changeset")
+        self.add_file(
+            "pkg/sample.py", "# Uncommitted line shifts.\n" + updated + "\n# outside both functions\n",
+        )
+
+        result, document = self.run_json("--only", "crap", env=self.default_tool_env())
+
+        self.assertEqual(result.returncode, 0, output(result))
+        measured = document["history"]
+        self.assertEqual(measured["status"], "measured")
+        self.assertNotIn("history", {check["id"] for check in document["checks"]})
+        self.assertEqual(measured["range"], {
+            "newest": document["revision"], "oldest": oldest, "commits": 5,
+        })
+        self.assertFalse(measured["follow_renames"])
+        self.assertEqual(measured["files"]["pkg/sample.py"], {"revisions": 4, "added": 11, "deleted": 1})
+        self.assertEqual(measured["files"]["pkg/other.py"], {"revisions": 4, "added": 4, "deleted": 4})
+        functions = {row["subject"]: row for row in measured["functions"]}
+        choose = functions["pkg/sample.py:choose"]
+        stable_row = functions["pkg/sample.py:stable"]
+        self.assertEqual((choose["revisions"], choose["added"], choose["deleted"]), (2, 3, 1))
+        self.assertEqual((stable_row["revisions"], stable_row["added"], stable_row["deleted"]), (1, 2, 0))
+        self.assertEqual(stable_row["stopped"], {"commit": oldest, "reason": "range replaced whole"})
+        self.assertEqual(measured["skipped_large_changesets"], 1)
+        expected_degree = 200 * 2 // (3 + 3)
+        self.assertEqual(measured["coupling"], [{
+            "left": "pkg/other.py", "right": "pkg/sample.py",
+            "shared_revisions": 2, "degree": expected_degree,
+        }])
+
+    def test_first_parent_window_uses_the_merge_diff_and_counts_empty_commits(self) -> None:
+        self.write_config(BASE_CONFIG + HISTORY)
+        self.add_file("binary.md", b"\x00initial")
+        self.commit_all("root")
+        root = self.git("rev-parse", "HEAD").stdout.strip()
+        self.git("switch", "-c", "side")
+        self.add_file("README.md", "# side change\n")
+        self.commit_all("side README")
+        self.add_file("binary.md", b"\x00changed")
+        self.commit_all("side binary")
+        self.git("switch", "main")
+        self.git("merge", "--no-ff", "--no-edit", "side")
+        self.git("commit", "--allow-empty", "-m", "empty")
+
+        result, document = self.run_json("--only", "smoke")
+
+        self.assertEqual(result.returncode, 0, output(result))
+        measurement = document["history"]
+        self.assertEqual(measurement["range"], {"newest": document["revision"], "oldest": root, "commits": 3})
+        self.assertEqual(measurement["files"]["README.md"], {"revisions": 2, "added": 2, "deleted": 1})
+        self.assertEqual(measurement["files"]["binary.md"], {"revisions": 2, "added": 0, "deleted": 0})
+
+    def test_shallow_checkout_reports_only_the_available_commits(self) -> None:
+        self.write_config(BASE_CONFIG + HISTORY)
+        for value in range(3):
+            self.add_file("a.py", f"VALUE = {value}\n")
+            self.commit_all(f"version {value}")
+        oldest = self.git("rev-parse", "HEAD^").stdout.strip()
+        shallow = self.base / "shallow"
+        self.git("clone", "--depth=2", self.repo.as_uri(), str(shallow))
+
+        result = self.run_qg("check", "--json", "--only", "smoke", repo=shallow)
+        document = self.parse_json(result)
+
+        self.assertEqual(result.returncode, 0, output(result))
+        report = document["history"]
+        self.assertEqual(report["range"], {"newest": document["revision"], "oldest": oldest, "commits": 2})
+        self.assertEqual(report["files"]["a.py"], {"revisions": 2, "added": 2, "deleted": 1})
+
+    def test_cut_and_pasted_function_keeps_its_original_lineage(self) -> None:
+        path = "moved source.py"
+        block = "".join(f"# line {number}\n" for number in range(10))
+        function = "def visit():\n    return 2\n"
+        self.add_file(path, function.replace("2", "1") + block)
+        self.commit_all("introduce function")
+        self.add_file(path, function + block)
+        self.commit_all("edit function")
+        self.git("switch", "-c", "move")
+        self.add_file(path, block + function)
+        self.commit_all("move function")
+        self.git("switch", "main")
+        self.git("merge", "--no-ff", "--no-edit", "move")
+        row = {"path": path, "subject": f"{path}:visit", "start_line": 11, "end_line": 12}
+        results = [SimpleNamespace(
+            adapter="python_crap", measurement={"function_measurements": [row]},
+        )]
+        data = history.run_git(self.repo, [*history.LOG, "-3", "HEAD", "--"], "fixture log").stdout
+        commits = history._parse_log(data, 3)
+
+        measured, = history._function_churn(self.repo, commits, results)
+
+        self.assertEqual(measured["revisions"], 2)
+        self.assertEqual(measured["added"], 3)
+        self.assertEqual(measured["deleted"], 1)
+        self.assertEqual(measured["stopped"]["commit"], commits[-1].sha)
+
+    def test_hunks_preserve_literal_paths_and_reject_corrupt_line_counts(self) -> None:
+        patch = (
+            b'\ndiff --git "a/a\\t.py" "b/a\\t.py"\n'
+            b'--- "a/a\\t.py"\n+++ "b/a\\t.py"\n@@ -2 +2 @@\n-old\n+new\n'
+        )
+        parsed = history._parse_patches(patch)
+        self.assertEqual(parsed["a\t.py"].hunks[0].added, (b"new",))
+        with self.assertRaisesRegex(ValueError, "invalid unified diff hunk counts"):
+            history._parse_patches(patch.replace(b"+2 @@", b"+2,2 @@"))
+
+    def test_patch_with_a_file_type_change_has_both_sides(self) -> None:
+        self.add_file("a.py", "target.py\n")
+        self.commit_all()
+        file = self.repo / "a.py"
+        file.unlink()
+        file.symlink_to("target.py")
+
+        patch = history._working_patches(self.repo, "HEAD", {"a.py"})["a.py"]
+
+        self.assertFalse(patch.deleted)
+        self.assertEqual(patch.hunks[0].removed, (b"target.py",))
+        self.assertEqual(patch.hunks[0].added, (b"target.py",))
+        row = history.FunctionHistory("a.py", "a.py:<module>", 1, 1, 1, 1)
+        history._walk_patch(row, patch, "type-change")
+        self.assertEqual(row.stopped, {"commit": "type-change", "reason": "range replaced whole"})
+
+    def test_mapping_handles_deletions_at_boundaries_and_under_a_definition(self) -> None:
+        deletion = history.Hunk(3, (b"x", b"y"), 2, ())
+        self.assertFalse(history._touches(deletion, 3, 5))
+        self.assertTrue(history._touches(deletion, 2, 5))
+        self.assertEqual(history._map_line(3, [deletion], start=True), 5)
+        insertion = history.Hunk(4, (), 5, (b"x", b"y"))
+        self.assertEqual(history._map_line(6, [insertion], start=False), 4)
+        row = history.FunctionHistory("a.py", "a.py:f", 2, 5, 2, 5)
+        history._walk_patch(row, history.Patch([deletion], False), "commit")
+        self.assertEqual((row.start, row.end, row.churn.revisions, row.churn.deleted), (2, 7, 1, 2))
+        history._walk_patch(row, history.Patch([deletion], True), "deleted")
+        self.assertEqual(row.stopped, {"commit": "deleted", "reason": "file deleted"})
+
+    def assert_failed_history_log(self):
+        result, document = self.run_json("--only", "smoke")
+
+        self.assertEqual(result.returncode, 0, output(result))
+        report = document["history"]
+        self.assertEqual(report["status"], "not measured")
+        self.assertIn("git log --numstat --no-renames", report["reason"])
+        self.assertNotIn("files", report)
+        return report
+
+    def test_malformed_log_reports_failed_measurement_with_command(self) -> None:
+        self.write_config(BASE_CONFIG + HISTORY)
+        self.commit_all()
+        sha = b"0" * 40
+        invalid = (b"", b"\0not-a-commit\0", b"\0" + sha + b"\0\n?\t1\ta.py\0",
+                   b"\0" + sha + b"\0\0" + sha + b"\0")
+        for malformed in invalid:
+            with self.subTest(malformed=malformed), mock.patch.object(
+                history, "run_git", return_value=SimpleNamespace(stdout=malformed),
+            ):
+                report = self.assert_failed_history_log()
+                self.assertIn("invalid output", report["reason"])
+                self.assertIn("--numstat", report["command"])
+
+    def test_absent_history_is_reported(self) -> None:
+        self.commit_all()
+
+        result, document = self.run_json("--only", "smoke")
+
+        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(document["history"], {
+            "status": "not measured", "reason": "the policy declares no [history]",
+        })
+
+    def test_history_does_not_enable_advisory_secrets(self) -> None:
+        self.write_config(BASE_CONFIG + HISTORY + """
+[checks.secrets]
+adapter = "secrets"
+tier = 1
+enforcement = "advisory"
+""")
+        self.commit_all()
+
+        result, document = self.run_json("--only", "secrets")
+
+        self.assertEqual(result.returncode, 2, output(result))
+        self.assertIn("checks.secrets.enforcement", document["error"])
+
+    def test_unborn_head_reports_the_failed_git_log_command(self) -> None:
+        self.write_config(BASE_CONFIG + HISTORY)
+
+        report = self.assert_failed_history_log()
+
+        self.assertIn("HEAD", report["command"])

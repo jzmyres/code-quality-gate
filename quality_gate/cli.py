@@ -199,7 +199,9 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="write one JSON debt document to stdout",
     )
-    mapping = commands.add_parser("map", help="project a saved check result into a repository map")
+    mapping = commands.add_parser(
+        "map", help="project a saved check result into a repository map with available churn and hotspots",
+    )
     mapping.add_argument("result", metavar="RESULT.json")
     mapping.add_argument("--output", metavar="PATH", help="write the snapshot to PATH instead of stdout")
     return parser

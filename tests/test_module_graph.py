@@ -2058,7 +2058,8 @@ enforcement = "enforced"
             GATE, modules, spec, driver_for=adapters._edge_driver,
         )
         self.assertEqual(cycles, [])
-        self.assertEqual(len(suite_edges), 17)
+        self.assertEqual(len(suite_edges), measurement["value"])
+        self.assertIn("quality_gate/history.py", measurement["modules"])
         self.assertEqual(program_edges, [])
         self.assertIn(
             module_graph.Edge("tests/test_adapters.py", "tests/test_python_tests.py", 18),

@@ -154,7 +154,7 @@ EXPECTED_CASES = {
 _DOCUMENT_FIELDS = {
     "schema", "gate_version", "revision", "dirty", "policy_sha256", "decision", "obligations", "prune",
     "error", "trust", "diff_base", "policy_diff_bases", "evaluation_date",
-    "active_layer", "layers", "layer_order", "change_cost",
+    "active_layer", "layers", "layer_order", "change_cost", "history",
 }
 _SCOPE_FIELDS = {"scope", "base", "resolved_base", "changed_paths", "widening_reasons"}
 _CHECK_FIELDS = {
@@ -811,6 +811,24 @@ class GateDeltaTests(FixtureCase):
         self.assertIn(fragment, " ".join(document["widening_reasons"]))
         self.assertIn("pkg/a.py", [call.args[1] for call in scan.call_args_list])
         return document
+
+    def test_partial_history_measures_head_instead_of_the_judged_base(self):
+        self.write_config(self.config_for_gate() + """
+[history]
+commits = 5
+""")
+        self.commit_all("base")
+        base = self.git("rev-parse", "HEAD").stdout.strip()
+        self.add_file("pkg/a.py", "value = 2\n")
+        self.commit_all("candidate")
+
+        result, document = self.run_gate("--only", "chars", "--diff-base", base)
+
+        self.assertEqual(result.returncode, 0, output(result))
+        measurement = document["history"]
+        self.assertEqual(measurement["range"], {"newest": document["revision"], "oldest": base, "commits": 2})
+        self.assertEqual(measurement["files"]["pkg/a.py"], {"revisions": 2, "added": 2, "deleted": 1})
+        self.assertEqual(measurement["functions"], [])
 
     def test_empty_diff_measures_current_sources_on_every_run(self):
         self.source_policy()

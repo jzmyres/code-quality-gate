@@ -28,6 +28,7 @@ from .adapters import (
     bounded_graph_report,
     extract_contract_graph,
     measure_change_cost,
+    measure_history,
     module_contract_findings,
     module_ownership,
 )
@@ -1359,6 +1360,7 @@ def _run_check_engine(
             base = gate_result.change_cost_base(scope)
             if base is not None:
                 document["change_cost"] = measure_change_cost(root, base, document["revision"])
+            document["history"] = measure_history(root, config.history, document["revision"], results)
             return code, document
     finally:
         RUN_DATE.reset(token)

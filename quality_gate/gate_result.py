@@ -1009,6 +1009,7 @@ def error_document(
         "decision": ERROR,
         "checks": [],
         "obligations": [],
+        "history": _map_missing(message),
         "prune": prune
         or {"requested": [], "performed": False, "reason": None},
         "error": message,
@@ -1095,10 +1096,12 @@ _FINDING_FIELDS = (
     "protected_path", "stage", "kind", "access",
 )
 _EDGE_FIELDS = ("source", "target", "line", "kind")
+_FILE_FIELD = "file"
+_FUNCTION_FIELD = "function"
 _MEASUREMENT_FIELDS = (
-    "path", "file", "line", "column", "codepoint", "byte_offset", "cc", "statements", "executed",
+    "path", _FILE_FIELD, "line", "column", "codepoint", "byte_offset", "cc", "statements", "executed",
     "excluded_lines", "points", "hits", *_FINDING_IDENTITY_FIELDS, "component", "call_sites", "direct_test",
-    "caller", "helper", "helper_file", "helper_name", "cc_before", "cc_after", "function", "operator",
+    "caller", "helper", "helper_file", "helper_name", "cc_before", "cc_after", _FUNCTION_FIELD, "operator",
     "outcome", "tests", "literals", "first", "second", "similarity", "min_tokens", "max_tokens",
     "callee", "forwarded", "constants", "chain_depth", "chain", "longest", "ratio", "tokens",
 )
@@ -1175,7 +1178,7 @@ def _finding_locations(
     locations = finding.get("locations")
     if locations is not None:
         return [_range(loc["path"], loc.get("start_line"), loc.get("end_line")) for loc in locations]
-    path = finding.get("file") or finding.get("path") or edge.get("source")
+    path = finding.get(_FILE_FIELD) or finding.get("path") or edge.get("source")
     if path is None:
         return None
     line = finding.get("line", edge.get("line"))
@@ -1500,7 +1503,9 @@ def _function_findings(file: dict, function: dict) -> None:
                 _finding_rows(function, check).append(row)
 
 
-def _finish_files(files: dict, missing: dict, adapters: dict[str, str]) -> None:
+def _finish_files(files: dict, checks: list[dict], history: dict) -> None:
+    missing = _unknown_crap(checks)
+    adapters = {check["id"]: check["adapter"] for check in checks}
     for file in files.values():
         file["crap"] = {**missing, **file["crap"]}
         _node_overlays(file, adapters)
@@ -1510,6 +1515,90 @@ def _finish_files(files: dict, missing: dict, adapters: dict[str, str]) -> None:
             function["crap"] = {**missing, **function["crap"]}
             _function_findings(file, function)
             _node_overlays(function, adapters)
+        _finish_history(file, history)
+
+
+HOTSPOT_FORMULA = {
+    _FILE_FIELD: "revisions * sum(function complexity)",
+    _FUNCTION_FIELD: "revisions * complexity",
+}
+CHURN_FIELDS = ("revisions", "added", "deleted")
+
+
+def _churn_overlay(row: dict) -> dict:
+    counts = {key: row[key] for key in CHURN_FIELDS}
+    _require(all(type(value) is int and value >= 0 for value in counts.values()), "history churn counts")
+    return {"status": "measured", **counts}
+
+
+def _history_measurement(document: dict) -> dict:
+    if "history" not in document:
+        return _map_missing("no history measurement in result")
+    report = document["history"]
+    _require(isinstance(report, dict), "history report")
+    _require(report.get("status") in ("measured", "not measured"), "history status")
+    if report["status"] == "not measured":
+        _require(isinstance(report.get("reason"), str), "history reason")
+    return report
+
+
+def _attach_history(files: dict, measurement: dict) -> None:
+    if measurement["status"] == "not measured":
+        return
+    churn = measurement["files"]
+    _require(isinstance(churn, dict), "history files")
+    for path, row in churn.items():
+        if path in files:
+            files[path]["churn"] = _churn_overlay(row)
+    for row in _map_list(measurement["functions"], dict, "history functions"):
+        path = row["path"]
+        if path not in files:
+            continue
+        node = _function_node(files[path], row)
+        node["churn"] = {**_churn_overlay(row), "stopped": row["stopped"]}
+
+
+def _function_complexity(node: dict) -> int | None:
+    return next((row["measurement"]["cc"] for row in node["crap"].values()
+                 if row["status"] == "measured"), None)
+
+
+def _hotspot(churn: dict, complexity: int | None) -> dict:
+    if churn["status"] == "not measured":
+        return dict(churn)
+    if complexity is None:
+        return _map_missing("no function complexity in result for this node")
+    return {"status": "measured", "score": churn["revisions"] * complexity}
+
+
+def _finish_history(file: dict, history: dict) -> None:
+    if history["status"] == "measured":
+        file.setdefault("churn", _churn_overlay(dict.fromkeys(CHURN_FIELDS, 0)))
+        missing = _map_missing("no function history in result for this node")
+    else:
+        missing = _map_missing(history["reason"])
+        file["churn"] = missing
+    complexities = []
+    for node in file["functions"]:
+        node.setdefault("churn", missing)
+        complexity = _function_complexity(node)
+        node["hotspot"] = _hotspot(node["churn"], complexity)
+        if complexity is not None:
+            complexities.append(complexity)
+    file["hotspot"] = _hotspot(file["churn"], sum(complexities) if complexities else None)
+
+
+def _history_edges(measurement: dict) -> list[dict]:
+    if measurement["status"] == "not measured":
+        return []
+    edges = []
+    for row in _map_list(measurement["coupling"], dict, "history coupling"):
+        _require(all(isinstance(row[key], str) for key in ("left", "right")), "history edge paths")
+        _require(type(row["degree"]) is int and 0 <= row["degree"] <= 100, "history degree")
+        shared = row["shared_revisions"]
+        _require(type(shared) is int and shared > 0, "history shared revisions")
+        edges.append({**row, "source": "history"})
+    return edges
 
 
 def _map_owners(checks: list[dict]) -> dict[str, str] | None:
@@ -1568,7 +1657,9 @@ def _module_node(name: str, files: list[dict], counts: dict[str, int]) -> dict:
             "layer_debt": {"status": "measured", "counts": counts}, "files": files}
 
 
-def _map_tree(document: dict, checks: list[dict], layers: list[dict]) -> list[dict]:
+def _map_tree(
+    document: dict, checks: list[dict], layers: list[dict], history: dict,
+) -> list[dict]:
     files: dict[str, dict] = {}
     owners = _map_owners(checks)
     changed = _map_list(document.get("changed_paths") or [], str, "changed_paths")
@@ -1578,7 +1669,8 @@ def _map_tree(document: dict, checks: list[dict], layers: list[dict]) -> list[di
         _attach_findings(files, check)
         _add_measured_paths(files, check)
         _attach_crap(files, check)
-    _finish_files(files, _unknown_crap(checks), {check["id"]: check["adapter"] for check in checks})
+    _attach_history(files, history)
+    _finish_files(files, checks, history)
     return _map_modules(files, owners, checks, layers)
 
 
@@ -1616,6 +1708,7 @@ def repository_map(document: Any) -> dict:
     """Project a decoded check result into the repository map schema."""
     checks = _map_validate(document)
     layers = _map_list(document.get("layers", []), dict, "layers")
+    history = _history_measurement(document)
     return {
         "schema": "repo-map/1",
         **_map_run_fields(document),
@@ -1629,7 +1722,9 @@ def repository_map(document: Any) -> dict:
         "baseline_entries": [row for check in checks for row in _map_baselines(check)],
         "inventory": _map_missing("check result does not record the complete file inventory"),
         "unreported_findings": _map_missing("check result does not establish measurement for this node"),
-        "modules": _map_tree(document, checks, layers),
+        "edges": _history_edges(history),
+        "hotspot_formula": dict(HOTSPOT_FORMULA),
+        "modules": _map_tree(document, checks, layers, history),
     }
 
 

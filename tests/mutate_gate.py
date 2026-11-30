@@ -315,6 +315,14 @@ DECISIONS = (
         "Change cost is present exactly when a diff base is available.",
     ),
     Decision(
+        "history_changeset_limit",
+        "quality_gate/history.py",
+        "_eligible_commits",
+        "comparison",
+        "len(commit.files) <= maximum",
+        "Changesets at the configured limit contribute to change coupling.",
+    ),
+    Decision(
         "repository_map_scope",
         "quality_gate/gate_result.py",
         "_map_validate_header",

@@ -497,6 +497,7 @@ reason = "Reference outside the repository"
             path.relative_to(GATE).as_posix()
             for path in (GATE / "quality_gate").rglob("*") if path.suffix in {".py", ".el"}
         ]
+        self.assertIn("quality_gate/history.py", files)
         config = load_config(GATE)
         languages = {
             path: inventory.source_language(GATE / path, path, config).language

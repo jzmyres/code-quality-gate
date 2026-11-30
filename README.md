@@ -1987,6 +1987,51 @@ Install the local pre-push hook with `make install-hooks`. It sets this reposito
 it checks a temporary detached worktree with the program and policy extracted from
 that base. A missing base or a failed gate refuses the push.
 
+### History
+
+```toml
+[history]
+commits = 500
+```
+
+The top-level `[history]` policy table adds a report to the `history` field in the gate result.
+The report reads the measured revision's first-parent history with one `git log --numstat --no-renames`.
+The required positive integer `commits` sets the window. A measured report has `status: "measured"`,
+a `range` with the inclusive `newest` and `oldest` commit IDs and the actual `commits` count,
+and `follow_renames: false`. History stays with literal paths across renames.
+Short and shallow checkouts use the commits available locally. Git presents the shallow boundary
+as a root diff. Merge commits use the diff against their first parent.
+
+An omitted `[history]` table gives `status: "not measured"` with `reason: "the policy declares no [history]"`.
+Git and parsing errors also give `status: "not measured"` and record the `reason` and Git `command`
+(argument array). History is independent of the gate decision.
+
+The `files` object is keyed by path. Each value has `revisions`, `added` and `deleted`.
+Binary paths count toward revisions and contribute zero lines. Each `functions` row carries
+the CRAP subject's `path`, `subject`, inclusive `start_line` and `end_line`, and its churn counts.
+History walks the span backward through zero-context diff hunks. Insertions and deletions outside a span
+can shift it without increasing its revision count. An intact span Git reports as removed and reinserted
+keeps its old location when the removed match is unique. A change inside a span counts once per commit.
+The row counts overlapping added lines and deleted lines from the overlapping hunks. Its `stopped` field
+is null while mapping can continue, or gives the `commit` and `reason` when mapping ends.
+Uncommitted edits can shift or end mapping and contribute no committed churn. A null stopping commit
+identifies such an edit. Select CRAP checks to include function churn in a partial run.
+
+Coupling uses four optional integer keys.
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `min_revs` | 5 | Minimum eligible revisions per file. |
+| `min_shared_revs` | 5 | Minimum eligible revisions shared by the pair. |
+| `min_coupling` | 30 | Minimum coupling degree, from 0 to 100. |
+| `max_changeset_size` | 30 | Maximum file count for an eligible commit. |
+
+The degree is `floor(100 × shared revisions / mean(file revisions))`. Changesets over the size
+limit are excluded from both parts of the coupling calculation. The report records the number skipped
+in `skipped_large_changesets` and includes those changesets in churn. Each `coupling` row gives
+the `left` and `right` paths, `shared_revisions` and `degree`. See the
+[history measurement fields](docs/SCHEMA.md#history-measurement).
+
 ### Repository map
 
 ```sh
@@ -2007,8 +2052,17 @@ The snapshot groups files using the result's `module-contracts` ownership record
 located finding under its check's layer for the module that owns the path. Files with no owner go
 under `unassigned`. When the ownership record is absent, all evidenced files go under `unassigned`
 and both module overlays read `not measured`. The saved result provides file evidence from ownership,
-graph paths, selections, changed paths, and finding and function locations. See the
-[repository map field reference](docs/SCHEMA.md#repository-map).
+graph paths, selections, changed paths, and finding and function locations.
+
+History overlays apply to file paths already evidenced in the snapshot.
+File and function nodes have a `churn` overlay with `revisions`, `added` and `deleted`. Function
+churn also exposes `stopped`, which names the commit and reason if mapping ended early. The
+`hotspot` overlay has a raw `score`, calculated as function revisions × cyclomatic complexity
+or file revisions × the sum of its measured function complexities. The snapshot records both
+formulas in `hotspot_formula`. Each coupling edge in `edges` has `source: "history"`, the
+`left` and `right` file paths, `shared_revisions` and `degree`. Without a history measurement,
+both overlays have `status: "not measured"` and give the reason. A hotspot also requires measured
+complexity. See the [repository map field reference](docs/SCHEMA.md#repository-map).
 
 ### Exit codes
 

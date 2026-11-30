@@ -61,6 +61,96 @@ class RepoMapProjectionTests(unittest.TestCase):
             gate_result.repository_map(document)
 
 
+class RepoMapHistoryTests(unittest.TestCase):
+    def result(self) -> dict:
+        document = {**gate_result.error_document(None, "fixture"), "scope": "full"}
+        check = {"execution": "completed", "outcome": "pass", "satisfied": True,
+                 "reason": None, "findings": []}
+        document["checks"] = [{
+            **check, "id": "complexity", "adapter": "python_crap",
+            "measurement": {"function_measurements": [{
+                "path": "a.py", "subject": "a.py:f", "start_line": 1, "end_line": 3,
+                "value": 2, "measurement": {"cc": 2, "coverage": 1},
+            }]},
+        }]
+        return document
+
+    def test_map_projects_history_and_calculates_hotspots(self) -> None:
+        document = self.result()
+        document["changed_paths"] = ["b.py"]
+        churn = {"revisions": 5, "added": 20, "deleted": 7}
+        function = {"revisions": 2, "added": 4, "deleted": 1}
+        pair = {"left": "a.py", "right": "b.py", "shared_revisions": 5, "degree": 100}
+        document["history"] = {
+            "status": "measured", "files": {"a.py": churn, "b.py": churn},
+            "functions": [{
+                "path": "a.py", "subject": "a.py:f", "start_line": 1, "end_line": 3,
+                "stopped": None, **function,
+            }], "coupling": [pair],
+        }
+
+        snapshot = gate_result.repository_map(document)
+
+        a, b = snapshot["modules"][0]["files"]
+        self.assertEqual(a["churn"], {"status": "measured", **churn})
+        self.assertEqual(a["hotspot"], {"status": "measured", "score": 10})
+        self.assertEqual(a["functions"][0]["churn"], {"status": "measured", **function, "stopped": None})
+        self.assertEqual(a["functions"][0]["hotspot"], {"status": "measured", "score": 4})
+        self.assertEqual(b["hotspot"]["status"], "not measured")
+        self.assertEqual(snapshot["edges"], [{"source": "history", **pair}])
+        self.assertEqual(snapshot["hotspot_formula"], {
+            "file": "revisions * sum(function complexity)", "function": "revisions * complexity",
+        })
+
+    def test_map_skips_history_for_files_absent_from_snapshot(self) -> None:
+        churn = {"revisions": 3, "added": 8, "deleted": 2}
+        for file_churn, function_rows in (
+            ({"deleted.py": churn}, []),
+            ({}, [{
+                "path": "deleted.py", "subject": "deleted.py:f", "start_line": 1, "end_line": 3,
+                "stopped": None, **churn,
+            }]),
+        ):
+            with self.subTest(file_churn=bool(file_churn)):
+                document = self.result()
+                document["history"] = {
+                    "status": "measured", "files": {"a.py": churn, **file_churn},
+                    "functions": function_rows, "coupling": [],
+                }
+
+                snapshot = gate_result.repository_map(document)
+
+                nodes = {node["path"]: node for module in snapshot["modules"] for node in module["files"]}
+                self.assertEqual(set(nodes), {"a.py"})
+                self.assertEqual(nodes["a.py"]["churn"], {"status": "measured", **churn})
+
+    def test_map_rejects_an_invalid_history_status_or_reason(self) -> None:
+        for report, field in (([], "report"), ({}, "status"), ({"status": "not measured"}, "reason")):
+            with self.subTest(field=field):
+                document = self.result()
+                document["history"] = report
+                with self.assertRaisesRegex(ValueError, f"history {field}"):
+                    gate_result.repository_map(document)
+
+    def test_unavailable_history_is_explicit_on_files_and_functions(self) -> None:
+        for reason in (None, "the policy declares no [history]", "git log: failed"):
+            with self.subTest(reason=reason):
+                document = self.result()
+                unavailable = {
+                    "status": "not measured", "reason": reason or "no history measurement in result",
+                }
+                if reason is None:
+                    document.pop("history", None)
+                else:
+                    document["history"] = {**unavailable, "command": ["git", "log"]}
+                snapshot = gate_result.repository_map(document)
+                file, = snapshot["modules"][0]["files"]
+                for node in (file, *file["functions"]):
+                    self.assertEqual(node["churn"], unavailable)
+                    self.assertEqual(node["hotspot"], unavailable)
+                self.assertEqual(snapshot["edges"], [])
+
+
 class NotMeasuredTests(unittest.TestCase):
     def test_not_measured_is_unsatisfied_even_for_an_advisory_check(self) -> None:
         check = policy.CheckDef(

@@ -29,6 +29,27 @@ allowed_dependencies = []
 
 
 class PolicyTests(FixtureCase):
+    def test_parse_history_requires_commits_and_supplies_coupling_defaults(self) -> None:
+        path = self.config_path
+        with self.assertRaisesRegex(policy.ConfigError, r"history\.commits"):
+            policy._parse_history({"history": {}}, path)
+        self.write_config(BASE_CONFIG + "\n[history]\ncommits = 17\n")
+        history = load_config(self.repo).history
+        self.assertEqual(history, policy.HistorySpec(17, 5, 5, 30, 30))
+
+    def test_history_policy_rejects_invalid_fields(self) -> None:
+        for table, key in (
+            ('history = true\n' + BASE_CONFIG, "history"),
+            (BASE_CONFIG + '\n[history]\ncommits = 0\n', "history.commits"),
+            (BASE_CONFIG + '\n[history]\ncommits = true\n', "history.commits"),
+            (BASE_CONFIG + '\n[history]\ncommits = 5\nmin_coupling = 101\n', "history.min_coupling"),
+            (BASE_CONFIG + '\n[history]\ncommits = 5\nenforcement = "advisory"\n', "history.enforcement"),
+        ):
+            with self.subTest(key=key):
+                self.write_config(table)
+                with self.assertRaisesRegex(policy.ConfigError, rf": {key.replace('.', '[.]')}:"):
+                    load_config(self.repo)
+
     def test_check_requires_modules_and_resolves_dependency_names(self) -> None:
         for text, key, detail in (
             (BASE_CONFIG + MODULE_CHECK, "[modules]", "missing"),

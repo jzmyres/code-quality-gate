@@ -1224,6 +1224,7 @@ Top-level keys:
   `commit` and `source`, or null. Policy base spellings and their resolved commits are
   reported separately. `--diff-base` takes precedence over `QG_DIFF_BASE`.
 * `change_cost` - additions and removals against a resolved base. See [change cost](#change-cost).
+* `history` - Git churn and change coupling for the measured revision. See [history measurement](#history-measurement).
 * `layers`, `active_layer`, `layer_order` - the [fixed burn-down ledger and current order result](#fixed-debt-burn-down-order).
   They appear on finalized checks.
 * `evaluation_date` - the local date used to evaluate ratchets for this invocation.
@@ -1860,6 +1861,41 @@ An unreadable revision, a policy or baseline that cannot be read or parsed, or a
 names that is missing at that revision exits 2 with a message naming the revision and path. A baseline
 path with an embedded NUL is rejected the same way in either mode. It never reports zero for an error.
 
+## History measurement
+
+The optional top-level `[history]` policy table configures the `history` report in the gate result.
+The report is independent of enforcement and the debt layers.
+
+| Key | Type and default | Meaning |
+| --- | --- | --- |
+| `commits` | Positive integer, required | Maximum number of first-parent commits ending at the measured revision. |
+| `min_revs` | Positive integer, 5 | Minimum eligible revisions for each file in a coupling pair. |
+| `min_shared_revs` | Positive integer, 5 | Minimum eligible revisions shared by the pair. |
+| `min_coupling` | Integer from 0 to 100, 30 | Minimum coupling degree for a reported pair. |
+| `max_changeset_size` | Positive integer, 30 | Maximum number of files touched by an eligible commit. |
+
+The report uses one `git log --numstat --no-renames` over locally available first-parent commits.
+Git presents a shallow boundary as a root diff. The first-parent diff of a merge accounts
+for changes brought in by that merge. A separate zero-context diff walk maps the function spans
+provided by the selected CRAP checks.
+
+`history.status` is `"measured"` when the report contains the fields below. When it reads
+`"not measured"`, the report contains a string `reason` and, for a failed Git command or invalid
+output, `command` with the Git argument array. The reason for an omitted policy table is
+`the policy declares no [history]`. An error that prevents evaluation also supplies its reason.
+
+| Measurement field | Contents |
+| --- | --- |
+| `range` | `newest` and `oldest` are inclusive commit IDs. `commits` is the actual number read, including empty commits. |
+| `follow_renames` | Always `false`. Churn follows literal paths. |
+| `files` | Object keyed by Git path. Each row has `revisions` (commits touching the path), `added` and `deleted` (totals from numstat). A binary change increments revisions and contributes zero lines. |
+| `functions` | Array keyed by each CRAP row's `path`, `subject`, `start_line` and `end_line`, including module subjects if scored. The inclusive line span is in the same coordinates as CRAP. |
+| `functions[].revisions` | Number of commits with a zero-context diff hunk touching the mapped span. Multiple hunks in one commit count once. A whole span that was removed and reinserted with a unique exact match is mapped to its prior location. |
+| `functions[].added`, `functions[].deleted` | Number of added lines in the span and deleted lines in the touching hunks. For a deletion-only hunk, its boundary must be inside the span. |
+| `functions[].stopped` | Null when mapping can continue through the window. Otherwise an object with `commit` and `reason`. A deletion, whole-range replacement or binary change can end mapping. The stopping commit counts when a hunk touches the span. A null `commit` marks a stop in the uncommitted changes used to align CRAP to the measured revision. |
+| `coupling` | Array of pairs meeting all thresholds, sorted by the `left` and `right` paths. `shared_revisions` counts eligible commits touching both paths. `degree` is `floor(100 × shared revisions / mean(revisions of left, revisions of right))`. |
+| `skipped_large_changesets` | Number of commits touching more than `max_changeset_size` files, excluded from both the numerator and denominator of coupling. Churn includes them. |
+
 ## Repository map
 
 `map RESULT.json [--output PATH]` projects a saved schema-3 or schema-4 check result.
@@ -1878,6 +1914,8 @@ errors that name the input. The projection uses the saved evidence and reads no 
 | `not_run` | Rows with `check` and `reason` for checks whose execution was `not_run` and checks named in the layer ledger but absent from the result. |
 | `not_measured` | Rows with `check` and `reason` for checks whose execution or outcome indicates unavailable measurement. A partial measurement can still have measured nodes. |
 | `unresolved_edges` | Rows with `check` and the unchanged unresolved `edge` record from that check. |
+| `edges` | Coupling pairs from the top-level `history` report, with `source: "history"`, `left`, `right`, `shared_revisions` and `degree`. An absent history measurement gives an empty array. |
+| `hotspot_formula` | The formulas by node kind. `file` is `revisions * sum(function complexity)` and `function` is `revisions * complexity`. |
 | `active_layer`, `layers` | The active layer and repository-wide layer ledger from the result. |
 | `clone_groups` | Reported clone groups, each with `check` and the original `finding`. |
 | `baseline_entries` | Reported baseline evidence. Each row has `check` and `status`. A `reported` entry has its original `finding`. A `resolved` or `not measured` entry has its `subject`. |
@@ -1886,6 +1924,8 @@ errors that name the input. The projection uses the saved evidence and reads no 
 | `modules` | Module nodes sorted by name, followed by an `unassigned` node if needed. Module names and members come from `module-contracts` ownership evidence. Files without an owner go under `unassigned`. |
 
 Every unavailable-overlay object has `status: "not measured"` and a string `reason`.
+File and function churn and hotspot overlays use the unavailable `history` report's reason.
+An older result without the field gives the reason `no history measurement in result`.
 Omitted check IDs can only be recovered from the recorded layer ledger, and only baseline
 evidence serialized by the check is available to the projection. An empty evidence array
 reports zero recorded rows, with availability indicated by the corresponding check and overlay.
@@ -1895,11 +1935,13 @@ reports zero recorded rows, with availability indicated by the corresponding che
 | Module | `name` | Module name or the fallback bucket `unassigned`. |
 | Module | `ownership` | An object with `status: "measured"` when the result carries an ownership record. Without that record, all files go under `unassigned` and both module overlays have `status: "not measured"` and reason `module-contracts did not record ownership`. |
 | Module | `layer_debt` | An object with `status: "measured"` and `counts` keyed by layer when ownership is available. Each finding contributes once to its check's layer for each module owning one of its recorded paths. Counts cover the saved findings, and layers without attributed findings are omitted. |
-| Module | `files` | File nodes sorted by path. Includes paths evidenced by ownership, graph measurements and selections, the change scope, findings or CRAP measurements. |
+| Module | `files` | File nodes sorted by path. Includes paths evidenced by ownership, graph measurements and selections, the change scope, findings, or CRAP measurements. History overlays apply to those paths. |
 | File | `path` | Literal path from the result. |
 | File | `functions` | Scored subject nodes sorted by start line, end line and subject. |
 | Function | `subject`, `start_line`, `end_line` | Literal subject identifier and its inclusive source span. |
 | File or function | `crap` | Object keyed by measured or attempted CRAP check ID. A file with a scored subject has `status: "measured"`. A scored subject has that status and the original measurement row. Missing evidence has `status: "not measured"` and a reason. Older results supply the row from their CRAP finding and coverage counts when available. |
+| File or function | `churn` | `status: "measured"` with integer `revisions`, `added` and `deleted`. A function also has `stopped` from its history row. An evidenced file untouched during a measured history window has zero counts. A function with no matching history row has an unavailable overlay. |
+| File or function | `hotspot` | `status: "measured"` with the integer `score` from the formula when both churn and measured complexity are available. A file sums complexity once per distinct subject and span. An unavailable overlay explains missing churn or complexity. |
 | File or function | `findings` | Object keyed by check ID. Each entry contains `status: "measured"` and `items`, an array of objects with the original `finding` and a `location` (`path`, `start_line`, `end_line`). Function nodes receive findings with overlapping spans. A missing key means `not measured` for this overlay. |
 | File or function | `clone_groups`, `baseline_entries` | An object containing `status: "measured"` and `items` when located evidence exists for that node, or the unavailable-overlay object. Items contain `check`, `location` and the original `finding`. |
 

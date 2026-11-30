@@ -37,6 +37,7 @@ from . import (
     elisp_lint,
     elisp_tests,
     env_surface,
+    history,
     languages,
     lint,
     module_graph,
@@ -310,6 +311,7 @@ _swallowed_driver = partial(_language_driver, "swallowed_errors")
 _shim_driver = partial(_language_driver, "compat_shims")
 _generality_driver = partial(_language_driver, "speculative_generality")
 _domain_model_driver = partial(_language_driver, "domain_model")
+measure_history = history.measure
 
 
 def measure_change_cost(root: Path, base: str, head: str | None) -> change_cost.Cost:
