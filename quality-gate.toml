@@ -26,7 +26,7 @@ checks = ["ruff", "clones", "tests", "verification", "source-chars", "comments",
 [classes.hooks]
 code = true
 description = "Git hooks exercised by the Python integration tests"
-checks = ["tests", "source-chars", "comments", "swallowed_errors", "compat_shims", "speculative_generality"]
+checks = ["tests", "source-chars", "comments", "swallowed_errors", "compat_shims", "speculative_generality", "env_surface"]
 
 [classes.elisp]
 code = true
@@ -47,6 +47,11 @@ checks = ["source-chars"]
 code = false
 description = "Self-check orchestration"
 checks = ["source-chars"]
+
+[classes.make-toml]
+code = false
+description = "Makefile and TOML policy sources"
+checks = ["source-chars", "comments"]
 
 [classes.doc]
 code = false
@@ -80,7 +85,7 @@ reason = "the ERT suite for the Emacs Lisp helpers, never instrumented"
 
 [[rule]]
 pattern = "Makefile"
-class = "build"
+class = "make-toml"
 reason = "the one check entry point"
 
 [[rule]]
@@ -95,7 +100,7 @@ reason = "Git executes the pre-push hook"
 
 [[rule]]
 pattern = "*.toml"
-class = "config"
+class = "make-toml"
 reason = "gate configuration and pinned tool data"
 
 [[rule]]
@@ -335,6 +340,7 @@ enforcement = "enforced"
 adapter = "comments"
 tier = 1
 enforcement = "enforced"
+baseline = "quality-gate-comments.toml"
 
 [checks.swallowed_errors]
 adapter = "swallowed_errors"
@@ -356,6 +362,7 @@ baseline = "quality-gate-speculative-generality.toml"
 adapter = "env_surface"
 tier = 1
 enforcement = "enforced"
+baseline = "quality-gate-env-surface.toml"
 allow = [
     {name = "HOME", owner = "POSIX"},
     {name = "PATH", owner = "POSIX"},

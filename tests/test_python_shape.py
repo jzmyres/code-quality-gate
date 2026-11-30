@@ -2289,6 +2289,12 @@ SHIPPED_FILES = {
     "quality-gate-speculative-generality.toml": baseline_text(
         [], check="speculative_generality", metric_version="speculative-generality/1"
     ),
+    "quality-gate-comments.toml": baseline_text(
+        [], check="comments", metric_version="comments/1"
+    ),
+    "quality-gate-env-surface.toml": baseline_text(
+        [], check="env_surface", metric_version="env-surface/1"
+    ),
     "quality-gate-verification.toml": baseline_text(
         [], check="verification", metric_version="verification/1"
     ),

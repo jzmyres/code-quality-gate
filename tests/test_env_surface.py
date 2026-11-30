@@ -1,4 +1,4 @@
-"""Exercise the environment inventory through both readers and the gate."""
+"""Exercise the environment inventory through its readers and the gate."""
 from __future__ import annotations
 
 import ast
@@ -12,7 +12,7 @@ from unittest import mock
 
 from support import BASE_CONFIG, GATE, FixtureCase, baseline_text, output
 
-from quality_gate import adapters, env_surface, policy
+from quality_gate import adapters, env_surface, policy, runner, shell_lang
 from quality_gate.adapters import load_config
 
 
@@ -60,7 +60,7 @@ reason = "selected shell fixture"
 
     def inventory(self, expected: int):
         self.git("add", "-A")
-        result, report = self.run_json("--only", "env_surface")
+        result, report = self.run_json("--only", "env_surface", env=self.default_tool_env())
         self.assertEqual(result.returncode, expected, output(result))
         return self.check_by_id(report, "env_surface")
 
@@ -325,13 +325,111 @@ class Example:
             {"name": None, "path": "a.py", "line": 2, "access": "computed"},
         ])
 
-    def test_env_surface_missing_driver_fails(self):
-        self.configure('[{name = "HOME", owner = "POSIX"}]', shell=True)
-        self.add_file("a.py", 'import os\nos.getenv("HOME")\n')
-        self.add_file("script.sh", "#!/bin/sh\ntrue\n")
+    def test_env_surface_shell_constructs(self):
+        self.configure(shell=True)
+        cases = (
+            ("shell-export", [(1, "EXPORTED", "write"), (1, "DECLARED_ONLY", "write")]),
+            ("shell-declare", [(1, "DECLARED", "write"), (2, "QUOTED_DECLARED", "write")]),
+            ("shell-typeset", [(1, "TYPESET", "write")]),
+            ("shell-prefix", [(1, "PREFIXED", "write")]),
+            ("shell-env-write", [(1, "CHILD", "write")]),
+            ("shell-read", [(2, "EXTERNAL", "read")]),
+            ("shell-printenv", [(1, "EXPLICIT", "read"), (1, "ANOTHER", "read"), (1, "HOME", "read")]),
+            ("shell-bare-env", [(1, None, "computed")]),
+            ("shell-bare-printenv", [(1, None, "computed")]),
+        )
+        for name, expected in cases:
+            with self.subTest(name=name):
+                path = f"{name}.sh"
+                self.add_file(path, fixture_source(name))
+                check = self.inventory(1)
+                self.git("rm", "-f", path)
+                self.assertEqual(check["measurement"]["findings"], [
+                    {"name": variable, "path": path, "line": line, "access": access}
+                    for line, variable, access in expected
+                ])
+
+    def test_env_surface_shell_assignments_cover_the_measured_set(self):
+        self.configure(shell=True)
+        path = "read.sh"
+        self.add_file("assignment.sh", fixture_source("shell-assignment"))
+        self.add_file(path, fixture_source("shell-shared-read"))
+        self.assertEqual(self.inventory(1)["measurement"]["findings"], [
+            {"name": "REMOTE_VALUE", "path": path, "line": 1, "access": "read"},
+        ])
+
+    def test_shell_environment_command_operands(self):
+        path = "commands.sh"
+        content = (
+            b'read -p "prompt" -r INPUT "$dynamic_name"\n'
+            b'printenv "$dynamic_name" LITERAL\n'
+            b'env "CHILD=$value" command IGNORED=ok\n'
+        )
+        tree = adapters.GRAPH_SHELL_PARSER(content, path)
+        read, printenv, env = [statement["Cmd"] for statement in tree["Stmts"]]
+        environment = shell_lang._ShellEnvironment(shell_lang._ShellFields(path, content), set(), [], [])
+        environment.read_assignments(read["Args"][1:])
+        environment.environment_command(b"printenv", printenv["Args"][1:], printenv)
+        environment.environment_command(b"env", env["Args"][1:], env)
+        self.assertEqual(environment.assigned, {"INPUT", "CHILD"})
+        self.assertEqual(environment.accesses, [
+            env_surface.Finding(None, path, 2, "computed"),
+            env_surface.Finding("LITERAL", path, 2, "read"),
+            env_surface.Finding("CHILD", path, 3, "write"),
+        ])
+
+    def test_shell_driver_diagnoses_invalid_assignment_fields(self):
+        broken, valid = "broken.sh", "valid.sh"
+        content = b"export EXPORTED=value\n"
+        self.add_file(broken, content.decode())
+        self.add_file(valid, content.decode())
+        valid_tree = adapters.GRAPH_SHELL_PARSER(content, valid)
+        broken_tree = adapters.GRAPH_SHELL_PARSER(content, broken)
+        broken_tree["Stmts"][0]["Cmd"]["Args"][0]["Naked"] = "false"
+        rows, errors = shell_lang.measure_env_surface(
+            self.repo, [broken, valid], parse_shell=mock.Mock(side_effect=[broken_tree, valid_tree]),
+        )
+        self.assertEqual(rows, [env_surface.Finding("EXPORTED", valid, 1, "write")])
+        self.assertEqual(errors, ["cannot read broken.sh: shfmt JSON field Naked must be bool"])
+
+    def test_env_surface_shell_unparsable_names_the_file(self):
+        self.configure(shell=True)
+        self.add_file("broken.sh", fixture_source("shell-broken"))
         check = self.inventory(1)
-        self.assertEqual(check["outcome"], "fail")
-        self.assertIn("script.sh", check["reason"])
+        self.assertIn("broken.sh", check["reason"])
+        self.assertIn("shfmt parse failed", check["reason"])
+
+    def test_env_surface_shell_schema_error_names_the_field(self):
+        self.configure(shell=True)
+        self.add_file("sample.sh", "echo $EXTERNAL\n")
+        config = load_config(self.repo)
+        check = config.checks["env_surface"]
+        context = adapters.AdapterContext(
+            self.repo, config, check, ["sample.sh"], {"sample.sh": "python"},
+            "check: env_surface", {}, self.base, inventory_files=["sample.sh"],
+        )
+        tree = (
+            b'{"Type":"File","Stmts":[{"Cmd":{"Type":"CallExpr","Args":['
+            b'{"Pos":{"Offset":0},"End":{"Offset":4},"Parts":[{"Type":"Lit","Value":"echo"}]},'
+            b'{"Parts":[{"Type":"ParamExp","Pos":{"Line":1},"Param":{"Value":42}}]}]}}]}'
+        )
+        result = runner.RunResult((), "completed", 0, stdout=tree)
+        with (
+            mock.patch.object(adapters, "tool_binary", return_value=self.base / "shfmt"),
+            mock.patch.object(adapters, "run", return_value=result),
+        ):
+            checked = adapters._run_env_surface(context)
+        self.assertEqual(checked.outcome, "fail")
+        self.assertIn("sample.sh", checked.reason)
+        self.assertIn("field Param.Value", checked.reason)
+
+    def test_env_surface_missing_driver_fails(self):
+        self.configure('[{name = "HOME", owner = "POSIX"}]')
+        self.write_config(self.config_path.read_text().replace('pattern = "*.py"', 'pattern = "a.*"'))
+        self.add_file("a.py", 'import os\nos.getenv("HOME")\n')
+        self.add_file("a.unknown", "data\n")
+        check = self.inventory(1)
+        self.assertIn("a.unknown", check["reason"])
         self.assertEqual(check["measurement"]["findings"][0]["name"], "HOME")
 
     def test_env_surface_missing_emacs_fails_with_path(self):
@@ -373,7 +471,9 @@ class Example:
         self.assertIn("QG_PYTHON", {row.name for row in rows})
 
     def test_self_policy_enforces_elisp_environment_surface(self):
-        tracked = subprocess.check_output(["git", "ls-files", "-z"], cwd=GATE)
+        tracked = subprocess.check_output(
+            ["git", "ls-files", "--cached", "--others", "--exclude-standard", "-z"], cwd=GATE,
+        )
         paths = os.fsdecode(tracked).split("\0")[:-1]
         elisp_paths = sorted(path for path in paths if path.endswith(".el"))
         self.assertTrue(elisp_paths)
@@ -390,8 +490,8 @@ class Example:
         result = self.run_qg_process(*args, env=env)
         self.assertEqual(result.returncode, 0, output(result))
         check = self.check_by_id(self.parse_json(result), "env_surface")
-        self.assertEqual((check["tier"], check["enforcement"], check["outcome"]),
-                         (1, "enforced", "pass"))
+        self.assertEqual((check["tier"], check["enforcement"], check["satisfied"]),
+                         (1, "enforced", True))
 
         allowed_name = "XDG_QG_ENV_SURFACE_TEST"
         allowed = set()
@@ -414,9 +514,10 @@ class Example:
                 if row["name"] == name and row["access"] == "read"
             }
             self.assertSetEqual(expected, actual, f"findings for {name}")
-        for relative, line in sorted(forbidden):
-            with self.subTest(path=relative):
-                self.assertIn(f"{relative}:{line}: read 'OTHER'", result.stderr)
+        self.assertEqual(forbidden, {
+            (row["measurement"]["path"], row["measurement"]["line"])
+            for row in check["findings"] if row["blocking"]
+        })
 
 
 if __name__ == "__main__":

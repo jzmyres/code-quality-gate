@@ -1,0 +1,3 @@
+```sh
+PREFIXED=ok true
+```

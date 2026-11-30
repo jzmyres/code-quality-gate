@@ -3,12 +3,15 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from pathlib import PurePath
 
 from .files import MeasurementUnavailable
 
 PYTHON = "python"
 LISP = "lisp"
 BASH = "bash"
+MAKE = "make"
+TOML = "toml"
 
 
 @dataclass(frozen=True)
@@ -20,18 +23,30 @@ class Language:
     swallowed_errors: Callable | None
     compat_shims: Callable | None = None
     speculative_generality: Callable | None = None
+    env_surface: Callable | None = None
 
-_MEASUREMENT_NAMES = {
-    "comments": "comments", "module_edges": "module edges", "crap": "CRAP",
-    "suite_translation": "suite translation", "swallowed_errors": "swallowed errors",
+_MEASUREMENT_LABELS = {
+    "crap": "CRAP",
     "compat_shims": "compatibility shims",
-    "speculative_generality": "speculative generality",
+    "env_surface": "environment access",
 }
+
+
+def comment_language(path: str, language: str | None) -> str | None:
+    if language is not None:
+        return language
+    name = PurePath(path).name.lower()
+    if name in {"makefile", "gnumakefile"} or name.endswith(".mk"):
+        return MAKE
+    if name.endswith(".toml"):
+        return TOML
+    return None
 
 
 def measurement(registry: Mapping[str, Language], kind: str, language: str | None) -> Callable:
     driver = getattr(registry.get(language), kind, None)
     if driver is None:
         name = language or "unknown language"
-        raise MeasurementUnavailable(f"{name}: {_MEASUREMENT_NAMES[kind]} not measured")
+        label = _MEASUREMENT_LABELS.get(kind, kind.replace("_", " "))
+        raise MeasurementUnavailable(f"{name}: {label} not measured")
     return driver

@@ -9,7 +9,7 @@ from functools import partial
 from pathlib import Path
 from typing import Any
 
-from . import comments, compat_shims, speculative_generality, swallowed_errors
+from . import comments, compat_shims, env_surface, speculative_generality, swallowed_errors
 from .comments import Finding, _allowed
 from .module_graph import Edge, GraphSource, _measured_path, _unresolved
 
@@ -124,6 +124,7 @@ _SHELL_OPTIONAL_FIELDS = {
     ("CallExpr", "Assigns"): [],
     ("CallExpr", "Args"): [],
     ("Assign", "Index"): None,
+    ("Assign", "Naked"): False,
     ("Assign", "Value"): None,
     ("Assign", "Array"): None,
     ("Redirect", "Hdoc"): None,
@@ -497,6 +498,214 @@ def _shell_nodes(tree: dict, fields: _ShellFields) -> Iterator[tuple[dict, str]]
             raise fields.error(f"unsupported field Type value {kind!r}")
         yield node, kind
         pending.extend(reversed(list(_shell_children(node, kind, _SHELL_SCHEMA[kind], fields))))
+
+
+_SHELL_NAME = re.compile(r"[A-Za-z_][A-Za-z_0-9]*")
+_ENV_ASSIGNMENT = re.compile(rb"([A-Za-z_][A-Za-z_0-9]*)=")
+_BASH_VARIABLES = frozenset("""
+    _ BASH BASHOPTS BASHPID BASH_ALIASES BASH_ARGC BASH_ARGV BASH_ARGV0 BASH_CMDS
+    BASH_COMMAND BASH_COMPAT BASH_ENV BASH_EXECUTION_STRING BASH_LINENO
+    BASH_LOADABLES_PATH BASH_REMATCH BASH_SOURCE BASH_SUBSHELL BASH_TRAPSIG
+    BASH_MONOSECONDS BASH_VERSINFO BASH_VERSION BASH_XTRACEFD CDPATH CHILD_MAX
+    COLUMNS COMP_CWORD COMP_KEY COMP_LINE COMP_POINT COMP_TYPE COMP_WORDBREAKS
+    COMP_WORDS COMPREPLY COPROC DIRSTACK EPOCHREALTIME EPOCHSECONDS EMACS ENV
+    EUID EXECIGNORE FCEDIT FIGNORE FUNCNAME FUNCNEST GLOBSORT GLOBIGNORE GROUPS
+    HISTCMD HISTCONTROL HISTFILE HISTFILESIZE HISTIGNORE HISTSIZE HISTTIMEFORMAT
+    HOME HOSTFILE HOSTNAME HOSTTYPE IFS IGNOREEOF INPUTRC INSIDE_EMACS LANG
+    LC_ALL LC_COLLATE LC_CTYPE LC_MESSAGES LC_NUMERIC LC_TIME LINENO LINES
+    MACHTYPE MAIL MAILCHECK MAILPATH MAPFILE OLDPWD OPTARG OPTERR OPTIND OSTYPE
+    PATH PIPESTATUS POSIXLY_CORRECT PPID PROMPT_COMMAND PROMPT_DIRTRIM PS0 PS1
+    PS2 PS3 PS4 PWD RANDOM READLINE_ARGUMENT READLINE_LINE READLINE_MARK
+    READLINE_POINT REPLY SECONDS SHELL SHELLOPTS SHLVL SRANDOM TIMEFORMAT TMOUT
+    TMPDIR UID auto_resume histchars
+""".split())
+
+
+@dataclass
+class _ShellEnvironment:
+    fields: _ShellFields
+    assigned: set[str]
+    inferred: list[env_surface.Finding]
+    accesses: list[env_surface.Finding]
+
+    def record(self, name: str | None, node: dict, access: str, operation: str) -> None:
+        line = self.fields.read(node, "Pos.Line", int)
+        row = env_surface.Finding(name, self.fields.source, line, access, operation)
+        (self.inferred if operation == "expansion" else self.accesses).append(row)
+
+    def assignment(self, node: dict, operation: str | None) -> None:
+        name, assigned = _assignment_name(node, self.fields)
+        if _SHELL_NAME.fullmatch(name) is None:
+            return
+        if assigned:
+            self.assigned.add(name)
+        if operation:
+            self.record(name, node, "write", operation)
+
+    def declaration(self, node: dict) -> None:
+        fields = self.fields
+        variant = fields.read(node, "Variant.Value", str)
+        options, operands = _declaration_arguments(fields.read(node, "Args", list, "DeclClause"), fields)
+        if b"p" in options or (variant == "export" and b"f" in options):
+            return
+        operation = variant if _declaration_exports(variant, options) else None
+        for arg in operands:
+            self.assignment(arg, operation)
+
+    def call(self, node: dict) -> None:
+        fields = self.fields
+        args = fields.read(node, "Args", list, "CallExpr")
+        for assignment in fields.read(node, "Assigns", list, "CallExpr"):
+            self.assignment(assignment, "prefix assignment" if args else None)
+        if args:
+            self.command(args, node)
+
+    def command(self, args: list[dict], node: dict) -> None:
+        decoded = _source_word(_shell_word(args[0], self.fields), self.fields, head=True) or b""
+        command = decoded.rsplit(b"/", 1)[-1]
+        if decoded == b"read":
+            self.read_assignments(args[1:])
+        elif command in {b"env", b"printenv"}:
+            self.environment_command(command, args[1:], node)
+
+    def read_assignments(self, args: list[dict]) -> None:
+        fields = self.fields
+        for arg in _shell_operands(args, fields, b"read"):
+            name = _operand_literal(arg, fields).decode()
+            if _SHELL_NAME.fullmatch(name):
+                self.assigned.add(name)
+
+    def expansion(self, node: dict) -> None:
+        name = self.fields.read(node, "Param.Value", str)
+        if _SHELL_NAME.fullmatch(name) and name not in _BASH_VARIABLES:
+            self.record(name, node, "read", "expansion")
+
+    def environment_command(self, command: bytes, args: list[dict], node: dict) -> None:
+        operation = command.decode()
+        if not args:
+            self.record(None, node, "computed", operation)
+            return
+        for arg in _shell_operands(args, self.fields, command):
+            word = _shell_word(arg, self.fields)
+            literal = _source_word(word, self.fields)
+            if command == b"printenv":
+                if literal is None:
+                    self.record(None, arg, "computed", operation)
+                else:
+                    self.record(literal.decode(), arg, "read", operation)
+                continue
+            name = _literal_assignment(word, literal)
+            if name is None:
+                break
+            self.assigned.add(name)
+            self.record(name, arg, "write", operation)
+
+
+def _literal_assignment(word: _ShellWord, literal: bytes | None) -> str | None:
+    match = _ENV_ASSIGNMENT.match(literal or word[1].removeprefix(b'"'))
+    return match[1].decode() if match else None
+
+
+def _assignment_name(node: dict, fields: _ShellFields) -> tuple[str, bool]:
+    naked = fields.read(node, "Naked", bool, "Assign")
+    if "Name" in node or not naked:
+        return fields.read(node, "Name.Value", str), not naked
+    value = fields.read(node, "Value", dict)
+    word = _shell_word(value, fields)
+    literal = _source_word(word, fields)
+    if literal is None:
+        name = _literal_assignment(word, literal)
+        return name or "", name is not None
+    name, equals, _ = literal.decode().partition("=")
+    return name, bool(equals)
+
+
+def _declaration_option(arg: dict, fields: _ShellFields) -> bytes | None:
+    if "Name" in arg or "Value" not in arg:
+        return None
+    value = fields.read(arg, "Value", dict)
+    literal = _operand_literal(value, fields)
+    return literal if literal.startswith((b"-", b"+")) else None
+
+
+def _declaration_arguments(args: list[dict], fields: _ShellFields) -> tuple[bytes, list[dict]]:
+    options = []
+    for index, arg in enumerate(args):
+        option = _declaration_option(arg, fields)
+        if option is None:
+            return b"".join(options), args[index:]
+        if option == b"--":
+            return b"".join(options), args[index + 1:]
+        options.append(option)
+    return b"".join(options), []
+
+
+def _declaration_exports(variant: str, options: bytes) -> bool:
+    if variant == "export":
+        return True
+    if variant in {"declare", "typeset"}:
+        export_flags = re.findall(rb"[+-][^+-]*x[^+-]*", options)
+        return (export_flags or [b""])[-1].startswith(b"-")
+    return False
+
+
+_SHELL_OPERAND_OPTIONS = {
+    b"env": {b"-u", b"--unset", b"-C", b"--chdir", b"-S", b"--split-string", b"--argv0"},
+    b"read": {b"-d", b"-i", b"-n", b"-N", b"-p", b"-t", b"-u"},
+    b"printenv": set(),
+}
+
+
+def _operand_literal(arg: dict, fields: _ShellFields) -> bytes:
+    return _source_word(_shell_word(arg, fields), fields) or b""
+
+
+def _shell_operands(args: list[dict], fields: _ShellFields, command: bytes) -> Iterator[dict]:
+    remaining = iter(args)
+    for arg in remaining:
+        literal = _operand_literal(arg, fields)
+        if literal == b"--":
+            break
+        if not literal.startswith(b"-"):
+            yield arg
+            break
+        if literal in _SHELL_OPERAND_OPTIONS[command]:
+            next(remaining, None)
+    yield from remaining
+
+
+def _shell_environment(fields: _ShellFields, tree: dict) -> _ShellEnvironment:
+    environment = _ShellEnvironment(fields, set(), [], [])
+    for node, kind in _shell_nodes(tree, fields):
+        if kind == "CallExpr":
+            environment.call(node)
+        elif kind == "DeclClause":
+            environment.declaration(node)
+        elif kind == "WordIter":
+            environment.assigned.add(fields.read(node, "Name.Value", str))
+        elif kind == "ParamExp":
+            environment.expansion(node)
+    return environment
+
+
+def measure_env_surface(
+    root: Path, files: list[str], *, parse_shell: Callable,
+) -> tuple[list[env_surface.Finding], list[str]]:
+    findings, inferred, errors = [], [], []
+    assigned: set[str] = set()
+    for path in files:
+        try:
+            content = (root / path).read_bytes()
+            tree = parse_shell(content, path, lambda _node: {})
+            environment = _shell_environment(_ShellFields(path, content), tree)
+        except (OSError, ValueError) as error:
+            errors.append(f"cannot read {path}: {str(error).removeprefix(f'{path}: ')}")
+            continue
+        assigned.update(environment.assigned)
+        findings.extend(environment.accesses)
+        inferred.extend(environment.inferred)
+    findings.extend(row for row in inferred if row.name not in assigned)
+    return findings, errors
 
 
 def _shell_dependencies(

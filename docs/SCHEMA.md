@@ -414,8 +414,10 @@ allow = [
 ```
 
 The Python AST driver reads `.py` files and Python shebang scripts. The Emacs
-reader handles `.el` files in batch mode. A selected file without a driver or
-with a reader error fails the check and appears in its reason.
+reader handles `.el` files in batch mode. Shell sources use the inventory language
+and the shared pinned shfmt JSON parser. A selected file without a driver or
+with a reader error fails the check and appears in its reason. A shfmt JSON
+schema mismatch identifies the mismatched field.
 
 The Python reader follows direct local aliases such as `env = os.environ`.
 A wildcard import from `os` produces a computed finding at the import line.
@@ -426,6 +428,14 @@ write per binding in `with-environment-variables`. It reports writes to
 `let*` bindings. Other references to `process-environment` are reads. A
 literal `NAME=value` supplies the name. A reference to `initial-environment`
 produces a computed read of the entire environment.
+
+Shell writes include `export`, `declare -x`, `typeset -x`, command-prefix
+assignments, and named assignments passed to `env`. A named parameter expansion
+is a read if the name is unassigned across the measured shell files and absent
+from Bash's [Shell Variables table](https://www.gnu.org/software/bash/manual/html_node/Shell-Variables.html).
+`printenv NAME` is a read regardless of those exclusions. Bare `env` and
+`printenv` produce computed reads. The analysis is static and does not cover
+`eval`, computed `declare` operands, or writes from `printf -v`.
 
 ### Source comments policy
 
@@ -440,8 +450,8 @@ tier = 1
 enforcement = "enforced"
 ```
 
-`quality_gate/languages.py` resolves measurement functions for comments, swallowed
-errors, module edges, CRAP, and native suite translation. The driver table in
+`quality_gate/languages.py` resolves measurement functions for comments, shell
+environment access, swallowed errors, module edges, CRAP, and native suite translation. The driver table in
 `quality_gate/adapters.py` binds one record per supported language. A `None` entry
 marks an unavailable measurement.
 A check that requests it reports the language and measurement as unmeasured.
@@ -469,6 +479,14 @@ Inventory resolves such a symlink's language when a check selects it for
 language dispatch and caches the result for the rest of the run. Inventory
 leaves unselected symlink targets unopened. Language precedence is
 independent of which checks a class lists.
+
+The comments adapter recognizes `Makefile`, `GNUmakefile`, and `.mk` as Makefiles
+and `.toml` as TOML when inventory has no language for the path. Both formats
+have comment drivers in the registry. The Makefile driver inventories Make
+comments outside recipes and literal shell comments in recipes, including
+recipes following a target's semicolon. It reads source without expanding Make
+variables. The TOML driver reads `#` outside basic, literal, and multiline
+strings. Neither format has comment exceptions.
 
 The shared `quality_gate/shell_syntax.py` module feeds source bytes to the
 pinned shfmt from the tools directory on stdin with `--to-json` and

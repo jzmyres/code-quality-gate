@@ -317,10 +317,11 @@ key and file can then be deleted by hand.
 Use `env_surface` to enforce a policy for environment reads and writes. Give
 each allowed name or prefix an owner, such as
 `allow = [{ name = "HOME", owner = "POSIX" }]`, and list the check in the
-classes it should scan. A computed access has no literal name and always fails.
+classes it should scan. A computed access has no literal name and cannot be allowlisted.
 The Python AST and Emacs Lisp reader handle `.py`, Python shebang scripts, and
-`.el` files. Any selected file without a driver, including a shell script,
-fails with its path in the report.
+`.el` files. The shell driver uses the shared pinned shfmt JSON parser.
+Reader errors and selected files without a driver fail with the file path in
+the report. A shfmt schema mismatch also names the mismatched field.
 
 The Python reader follows direct local aliases such as `env = os.environ`.
 A wildcard import from `os` produces a computed finding at the import line.
@@ -331,6 +332,15 @@ write per binding in `with-environment-variables`. It reports writes to
 `let*` bindings. Other references to `process-environment` are reads. A
 literal `NAME=value` supplies the name. A reference to `initial-environment`
 produces a computed read of the entire environment.
+
+The shell driver records writes from `export`, `declare -x`, `typeset -x`,
+assignments before a command, and `env NAME=value` operands. It treats a named
+parameter expansion as an environment read when no measured shell file assigns
+that name and the name is absent from Bash's
+[Shell Variables table](https://www.gnu.org/software/bash/manual/html_node/Shell-Variables.html).
+`printenv NAME` explicitly reads that name. Bare `env` and `printenv` are
+computed reads of the whole environment. `eval`, computed `declare` operands,
+and `printf -v` assignments are outside the parser's scope.
 
 This command prints the inventory for a policy that declares the check.
 
@@ -389,9 +399,10 @@ the published vocabulary prover, run
 ### Source language registry
 
 [The language registry](quality_gate/languages.py) defines how checks resolve comments,
-swallowed errors, module edges, CRAP, and native test-suite translation functions.
-[Composition](quality_gate/adapters.py) binds one record each for Python (`python`), Emacs Lisp (`lisp`), and shell (`bash`). Shell
-has no CRAP or native suite translator. A check that requests an unavailable
+shell environment access, swallowed errors, module edges, CRAP, and native test-suite translation functions.
+[Composition](quality_gate/adapters.py) binds records for Python (`python`),
+Emacs Lisp (`lisp`), shell (`bash`), Makefiles (`make`), and TOML (`toml`).
+The Makefile and TOML records supply only comments. A check that requests an unavailable
 measurement reports the language and measurement as unmeasured.
 
 To add a language, bind one record in the adapter registry. Put its measurement
@@ -412,6 +423,10 @@ takes precedence over the suffix. The shell family includes `sh`, `bash`,
 reads Emacs Lisp files. The shared `quality_gate/shell_syntax.py` module
 sends source bytes to the pinned shfmt from the gate's tools directory
 and validates the caller's JSON fields within the remaining check deadline.
+The comments registry recognizes `Makefile`, `GNUmakefile`, `.mk`, and `.toml`
+when inventory supplies no language. In Makefiles it counts Make comments
+outside recipes and shell comments in recipes. In TOML it counts hashes outside
+basic, literal, and multiline strings.
 Parser errors, timeouts, and missing drivers fail the check and name the file.
 The failure reason lists findings and file errors in path and line order, with
 file errors at line 0.

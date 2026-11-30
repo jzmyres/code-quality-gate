@@ -9,7 +9,7 @@ from unittest import mock
 
 from support import BASE_CONFIG, GATE, FixtureCase, output
 
-from quality_gate import adapters, comments, runner, shell_lang
+from quality_gate import adapters, comments, languages, runner, shell_lang
 from quality_gate import files as inventory
 from quality_gate.adapters import load_config
 
@@ -33,7 +33,8 @@ class CommentsTests(FixtureCase):
     def setUp(self):
         super().setUp()
         config = BASE_CONFIG.replace('checks = ["smoke"]', 'checks = ["comments"]')
-        config = config.replace('pattern = "*.py"', 'pattern = "[apsz]*"')
+        config = config.replace('pattern = "*.py"', 'pattern = "[Mapsz]*"')
+        config = config.replace('pattern = "*.toml"', 'pattern = "quality-gate.toml"')
         self.write_config(config + '''
 [checks.comments]
 adapter = "comments"
@@ -397,6 +398,99 @@ reason = "Reference outside the repository"
         self.assertIn("cannot read sample.sh", result.reason)
         self.assertIn("missing field Hash.Line", result.reason)
         self.assertEqual(result.measurement["findings"], [])
+
+    def test_comments_makefile_finds_make_and_shell_comments(self):
+        self.add_file("Makefile", (
+            "VALUE := value # make\n"
+            "all:\n"
+            "\t@# shell\n"
+            "\t@echo word#suffix # inline\n"
+            ".RECIPEPREFIX := >\n"
+            "second: ; @# same line\n"
+            ">@echo '# quoted' \\\n"
+            ">  argument # custom prefix\n"
+        ))
+        self.assertEqual(self.check_comments_none(1)["measurement"]["findings"], [
+            {"path": "Makefile", "line": 1, "text": "# make"},
+            {"path": "Makefile", "line": 3, "text": "# shell"},
+            {"path": "Makefile", "line": 4, "text": "# inline"},
+            {"path": "Makefile", "line": 6, "text": "# same line"},
+            {"path": "Makefile", "line": 8, "text": "# custom prefix"},
+        ])
+
+    def test_comments_makefile_allows_literal_hashes(self):
+        self.add_file("sample.mk", (
+            "VALUE := \\#\n"
+            "HASH := $(strip $(subst #,x,y))\n"
+            "define MESSAGE\n"
+            "# part of the variable value\n"
+            "endef\n"
+            "all:\n"
+            '\t@echo "# quoted" word#suffix\n'
+            "\t@echo $(subst #,x,y)\n"
+            "\t@echo 'continued \\\n"
+            "\t# quoted in a continuation'\n"
+        ))
+        self.assertEqual(self.check_comments_none(0)["measurement"]["findings"], [])
+
+    def test_comments_toml_finds_hashes_outside_strings(self):
+        self.add_file("sample.toml", 'value = "quoted # hash" # real\n# full\n')
+        self.assertEqual(self.check_comments_none(1)["measurement"]["findings"], [
+            {"path": "sample.toml", "line": 1, "text": "# real"},
+            {"path": "sample.toml", "line": 2, "text": "# full"},
+        ])
+
+    def test_comments_toml_allows_literal_hashes(self):
+        source = (
+            'basic = "escaped \\" # hash"\n'
+            "literal = '# hash'\n"
+            'multiline = \"\"\"start\n# basic hash\nend\"\"\"\n'
+            "multiline_literal = '''start\n# literal hash\nend'''\n"
+        )
+        self.add_file("sample.toml", source)
+        self.assertEqual(self.check_comments_none(0)["measurement"]["findings"], [])
+
+    def test_comment_language_preserves_inventory_and_recognizes_config_paths(self):
+        self.assertEqual(languages.comment_language("sample.toml", "bash"), "bash")
+        self.assertEqual(languages.comment_language("nested/gnumakefile", None), "make")
+        self.assertEqual(languages.comment_language("nested/rules.MK", None), "make")
+        self.assertEqual(languages.comment_language("nested/settings.TOML", None), "toml")
+        self.assertIsNone(languages.comment_language("sample.txt", None))
+
+    def test_make_recipe_prefix_can_reset_to_tab(self):
+        scanner = comments._MakeComments(prefix=">")
+        scanner.update_rule(".RECIPEPREFIX :=", False)
+        self.assertEqual(scanner.prefix, "\t")
+        scanner.update_rule("all:", True)
+        self.assertEqual(scanner.scan("# between recipe lines"), 0)
+        self.assertEqual(scanner.scan("\t@# recipe"), 2)
+
+    def test_make_reader_tracks_a_comment_on_a_continued_recipe(self):
+        path = "rules.mk"
+        self.add_file(path, "all:\n\t@echo \\\n\t argument # real\n")
+        self.assertEqual(comments._make_comments(self.repo / path, path), [
+            comments.Finding(path, 3, "# real"),
+        ])
+
+    def test_toml_reader_tracks_a_comment_after_a_multiline_string(self):
+        path = "settings.toml"
+        self.add_file(path, 'value = """start\n# literal\nend""" # real\n')
+        self.assertEqual(comments._toml_comments(self.repo / path, path), [
+            comments.Finding(path, 3, "# real"),
+        ])
+
+    def test_config_comment_drivers_report_decode_errors_with_paths(self):
+        source = comments.CommentSource(
+            self.repo, adapters._parse_shell, runner.remaining_budget, "emacs", 30,
+        )
+        for path, measure in (("rules.mk", comments.measure_make), ("settings.toml", comments.measure_toml)):
+            with self.subTest(path=path):
+                (self.repo / path).write_bytes(b"\xff")
+                findings, errors = measure(source, [path])
+                self.assertEqual(findings, [])
+                error, = errors
+                self.assertEqual(error.path, path)
+                self.assertIn(f"cannot read {path}", error.text)
 
     def test_comments_none_measures_gate_package_directly(self):
         files = [

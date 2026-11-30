@@ -1,4 +1,4 @@
-"""Inventory environment accesses in Python and Emacs Lisp source."""
+"""Inventory environment accesses and provide the Python and Emacs Lisp readers."""
 from __future__ import annotations
 
 import ast
@@ -6,6 +6,7 @@ import hashlib
 import json
 import re
 import subprocess
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -291,10 +292,12 @@ def _python_source(path: Path) -> bool:
 
 
 def measure(
-    root: Path, files: list[str], emacs: str = "emacs", budget: int = 30,
+    root: Path, files: list[str], emacs: str = "emacs", budget: int = 30, *,
+    shell: tuple[Sequence[Finding], Sequence[str]] = ((), ()),
 ) -> tuple[list[Finding], list[str]]:
     """Read each selected file and return inventory rows and driver errors."""
-    findings, errors, elisp = [], [], []
+    findings, errors = list(shell[0]), list(shell[1])
+    elisp = []
     for path in sorted(set(files)):
         try:
             if path.endswith(".el"):

@@ -12,6 +12,7 @@ import keyword
 import re
 import sys
 import time
+from collections import ChainMap
 from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
 from functools import partial
@@ -154,6 +155,7 @@ LANGUAGE_DRIVERS = {
         shell_lang.measure_comments, shell_lang.measure_edges, None, None,
         shell_lang.measure_swallowed_errors,
         shell_lang.measure_compat_shims, shell_lang.measure_speculative_generality,
+        env_surface=shell_lang.measure_env_surface,
     ),
     languages.PYTHON: languages.Language(
         python_lang.measure_comments, python_lang.measure_edges,
@@ -162,7 +164,11 @@ LANGUAGE_DRIVERS = {
     ),
 }
 
-_language_driver = partial(languages.measurement, LANGUAGE_DRIVERS)
+_CONFIG_FORMAT_DRIVERS = {
+    languages.MAKE: languages.Language(comments.measure_make, None, None, None, None),
+    languages.TOML: languages.Language(comments.measure_toml, None, None, None, None),
+}
+_language_driver = partial(languages.measurement, ChainMap(LANGUAGE_DRIVERS, _CONFIG_FORMAT_DRIVERS))
 _edge_driver = partial(_language_driver, "module_edges")
 _comment_driver = partial(_language_driver, "comments")
 _swallowed_driver = partial(_language_driver, "swallowed_errors")
@@ -490,7 +496,7 @@ def _env_failure_reason(errors: list[str], violations: int) -> str | None:
 def _run_env_surface(context: AdapterContext) -> Any:
     """Report the complete inventory and fail on unapproved access or unread files."""
     allow, start, selected, _classes = _adapter_selection(context)
-    findings, errors = env_surface.measure(context.root, selected)
+    findings, errors = _measure_environment(context, selected)
     measurement = {"findings": [row.report() for row in findings]}
     if context.check.baseline is not None:
         occurrences = (_env_occurrence(row) for row in _env_violations(findings, allow))
@@ -503,6 +509,20 @@ def _run_env_surface(context: AdapterContext) -> Any:
         context.check, start, "fail" if reason else "pass", reason=reason,
         measurement=measurement,
     )
+
+
+def _measure_environment(
+    context: AdapterContext, selected: list[str],
+) -> tuple[list[env_surface.Finding], list[str]]:
+    try:
+        sources = source_languages(context.root, selected, context.config, context.classes)
+    except GateError as error:
+        return [], [str(error).replace("cannot read shebang of ", "cannot read ", 1)]
+    shell = [path for path, language in sources.items() if language == languages.BASH]
+    other = [path for path, language in sources.items() if language != languages.BASH]
+    shell_driver = _language_driver("env_surface", languages.BASH)
+    rows = shell_driver(context.root, shell, parse_shell=_parse_shell)
+    return env_surface.measure(context.root, other, shell=rows)
 
 
 def _comments_spec(raw: dict[str, Any], root: Path, path: Path, key: str) -> ParsedSpec:
