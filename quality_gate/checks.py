@@ -8,6 +8,7 @@ from __future__ import annotations
 import contextlib
 import datetime
 import json
+import os
 import signal
 import sys
 import tempfile
@@ -15,11 +16,10 @@ import time
 import uuid
 from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
-from datetime import date
 from pathlib import Path
 from typing import Any
 
-from . import gate_result, stages
+from . import gate_result
 from .adapters import (
     AdapterDescriptor,
     DependencyEvidence,
@@ -53,12 +53,12 @@ from .files import (
 from .gate_result import (
     AdapterContext,
     CheckResult,
-    _baseline_entries,
     _budget_detail,
     _check_result,
     _tail_diagnostics,
 )
 from .policy import (
+    LAYER_ORDER,
     MODULE_CONTRACTS_ID,
     RATCHET_BUDGET_SECONDS,
     CheckDef,
@@ -74,6 +74,14 @@ from .ratchet import (
     BaselineEntry,
     pruned_entries,
     write_baseline,
+)
+from .trust import (
+    first_parent,
+    layer_diff_base,
+    revision_config,
+    revision_has_policy,
+    revision_staging_area,
+    revision_tree,
 )
 from .runner import (
     CheckDeadline,
@@ -109,7 +117,7 @@ def _needed_order(config: Config, selected: list[CheckDef]) -> list[str]:
 
 def _check_descriptor(check: CheckDef) -> AdapterDescriptor:
     descriptor = adapter_for(check.adapter)
-    if descriptor is None:
+    if descriptor is None or descriptor.run is None:
         raise GateError(f"unsupported adapter {check.adapter!r}")
     return descriptor
 
@@ -128,58 +136,17 @@ def _adapter_runner(
     graph_cache: GraphCache | None = None,
 ) -> CheckResult:
     descriptor = _check_descriptor(check)
-    staged = stages.staged(config, check.id)
-    effective = _staged_check(check) if staged else check
-    if effective.descriptor is not descriptor:
-        effective = replace(effective, descriptor=descriptor)
+    effective = check if check.descriptor is descriptor else replace(check, descriptor=descriptor)
     context = AdapterContext(
         root, config, effective, files,
         classes, prefix, prior, evidence_dir, base_override, selection, inventory_files=files,
         graph_cache=graph_cache,
     )
+    assert descriptor.run is not None
     result = descriptor.run(context)
     result.enforcement = check.enforcement
     result.declared_location_coverage = descriptor.location_coverage
-    result.stage_enforced = staged
-    if check.staged_baseline_reductions:
-        _require_measured_reductions(check, result, prefix)
     return result
-
-
-def _staged_check(check: CheckDef) -> CheckDef:
-    entries = check.effective_baseline
-    if not check.staged_baseline_reductions:
-        return replace(check, enforcement="enforced")
-    assert entries is not None and check.threshold is not None
-    subjects = {entry.subject for entry in entries}
-    withdrawn = tuple(
-        replace(entry, bound=check.threshold)
-        for entry in check.staged_baseline_reductions if entry.subject not in subjects
-    )
-    return replace(check, enforcement="enforced", effective_baseline=entries + withdrawn)
-
-
-def _unproved_reductions(check: CheckDef, result: CheckResult) -> list[str]:
-    remaining = {entry.subject for entry in (check.effective_baseline or ())}
-    resolved = set(result.resolved_baseline_entries)
-    if result.ratchet is not None:
-        resolved.update(remaining & result.ratchet.measured.keys())
-    return sorted(
-        entry.subject for entry in check.staged_baseline_reductions if entry.subject not in resolved
-    )
-
-
-def _require_measured_reductions(check: CheckDef, result: CheckResult, prefix: str) -> None:
-    missing = _unproved_reductions(check, result)
-    if not missing:
-        return
-    message = f"baseline reductions require measured evidence: {', '.join(missing)}"
-    print(f"{prefix}: {message}", file=sys.stderr)
-    result.report_fields["unvalidated_baseline_reductions"] = missing
-    result.satisfied = False
-    if result.outcome == "pass":
-        result.outcome = "fail"
-    result.reason = f"{result.reason}\n{message}" if result.reason else message
 
 
 def run_check(
@@ -733,20 +700,65 @@ def _prune_allowed(results: list[CheckResult], target: CheckResult) -> bool:
     )
 
 
+def _prune_active_layer(document: dict[str, Any]) -> str | None:
+    active = {document["active_layer"], document["layer_order"]["active_layer"]}
+    return next((name for name in LAYER_ORDER if name in active), None)
+
+
+def _later_layer(layer: str | None, active: str | None) -> bool:
+    if layer is None or active is None:
+        return False
+    return LAYER_ORDER.index(layer) > LAYER_ORDER.index(active)
+
+
+def _prune_would_tighten(result: CheckResult) -> bool:
+    ratchet = result.ratchet
+    return ratchet is not None and ratchet.satisfied and pruned_entries(ratchet) != ratchet.entries
+
+
+def _prune_layer(config: Config, identifier: str, previous_layers: dict[str, str]) -> str | None:
+    current = config.checks[identifier].layer
+    previous = previous_layers.get(identifier)
+    return previous if _later_layer(previous, current) else current
+
+
+def _waiting_prunes(
+    results: list[CheckResult], assigned: dict[str, str | None], active: str | None,
+) -> list[str]:
+    return [
+        f"{identifier} ({layer})"
+        for identifier, layer in assigned.items() if _later_layer(layer, active)
+        and _prune_would_tighten(_prune_check_result(results, identifier))
+    ]
+
+
+def _write_active_prunes(
+    config: Config, results: list[CheckResult], requested: list[str],
+    targets: list[str], waiting: list[str], active: str | None, writes: list[bool],
+) -> dict[str, Any]:
+    if waiting:
+        message = f"{', '.join(waiting)} wait for active layer {active}"
+        print(f"check: prune: {message}")
+        if not targets and "all" not in requested:
+            return {"requested": requested, "performed": False, "reason": message}
+    return _write_prune_set(requested, _prune_plan(config, results, targets), writes)
+
+
 def _perform_prune(
-    config: Config,
-    requested: list[str],
-    results: list[CheckResult],
-    writes: list[bool],
+    config: Config, requested: list[str], results: list[CheckResult], writes: list[bool],
+    active: str | None, previous_layers: dict[str, str],
 ) -> dict[str, Any]:
     failure = _first_measurement_failure(results)
     if failure is not None:
         return _prune_refusal(failure.id, requested)
-    ids = _expand_prune_ids(config, requested)
-    refusal = _prune_targets_refusal(results, ids, requested)
+    assigned = {identifier: _prune_layer(config, identifier, previous_layers)
+                for identifier in _expand_prune_ids(config, requested)}
+    targets = [identifier for identifier, layer in assigned.items() if layer == active]
+    refusal = _prune_targets_refusal(results, targets, requested)
     if refusal is not None:
         return refusal
-    return _write_prune_set(requested, _prune_plan(config, results, ids), writes)
+    waiting = _waiting_prunes(results, assigned, active)
+    return _write_active_prunes(config, results, requested, targets, waiting, active, writes)
 
 
 def _write_prune_set(
@@ -846,7 +858,7 @@ def _failure_entries(
 
 
 def _rejection_lines(
-    results: list[CheckResult], obligations: list[dict[str, Any]]
+    results: list[CheckResult], obligations: list[dict[str, Any]], *, layer_failed: bool = False,
 ) -> list[str]:
     """A consequences line when there is one, then the rejection summary."""
     entries = _failure_entries(results, obligations)
@@ -858,6 +870,8 @@ def _rejection_lines(
         else:
             consequences.append(f"{name} because {', '.join(caused_by)}")
     lines = []
+    if layer_failed:
+        roots.append("layer order")
     if consequences:
         lines.append(f"check: consequences ({'; '.join(consequences)})")
     lines.append(f"check: failed ({', '.join(roots)})")
@@ -984,18 +998,38 @@ def _print_unevaluated_obligations(obligations: list[dict[str, Any]]) -> None:
         print(f"check: obligations not evaluated ({', '.join(unevaluated)})", flush=True)
 
 
+def _print_layer_order(document: dict[str, Any]) -> bool:
+    order = document["layer_order"]
+    for refusal in order["refusals"]:
+        print(f"check: layer order refused: {refusal}", file=sys.stderr)
+    if order["status"] == "not_measured":
+        print(f"check: layer order not measured ({order['reason']})", file=sys.stderr)
+    return _order_refused(order)
+
+
+def _print_failing_layers(document: dict[str, Any]) -> None:
+    failing = [row["name"] for row in document["layers"] if row["failing"]]
+    if len(failing) > 1:
+        first, *later = failing
+        print(f"check: first failing layer {first}; findings in {', '.join(later)} wait for {first}",
+              file=sys.stderr)
+
+
 def _print_check_report(
     document: dict[str, Any], results: list[CheckResult], notices: list[str],
 ) -> None:
     decision = document["decision"]
     obligations = document["obligations"]
     _print_unevaluated_obligations(obligations)
+    layer_failed = _print_layer_order(document)
+    if decision == "rejected":
+        _print_failing_layers(document)
     if notices:
         print(*notices, sep="\n", file=sys.stderr)
     elif decision == "error":
         print(f"check: error: {document.get('error')}", file=sys.stderr)
     elif decision == "rejected":
-        print(*_rejection_lines(results, obligations), sep="\n", file=sys.stderr)
+        print(*_rejection_lines(results, obligations, layer_failed=layer_failed), sep="\n", file=sys.stderr)
     else:
         print(f"{DECISION_MESSAGES[decision]} ({len(results)} checks)", flush=True)
 
@@ -1019,14 +1053,6 @@ def _check_decision(
     if any(result.execution == "not_run" for result in results):
         return "rejected", None
     return gate_result.decision(results, obligations, partial=partial), None
-
-
-def _stage_summary(config: Config, results: list[CheckResult], day: date) -> dict[str, Any]:
-    if not config.stages:
-        return {}
-    counts = stages.baseline_counts(config, day, _baseline_entries)
-    failing = {result.id for result in results if not result.is_satisfied()}
-    return {**stages.report(stages.statuses(config.stages, counts, failing)), "stage_date": day.isoformat()}
 
 
 _FULL_MEASUREMENT_REASONS = {
@@ -1065,8 +1091,6 @@ def _finalize_check(
     prune_ids: list[str], selected: list[str] | None, scope: CheckScope,
 ) -> tuple[int, dict[str, Any]]:
     partial = selected is not None
-    for result in results:
-        result.stage_enforced = stages.staged(config, result.id)
     _assign_causes(config, results)
     obligations = gate_result.obligations(config, results, partial=partial)
     prune_document = {"requested": prune_ids, "performed": False, "reason": None}
@@ -1150,65 +1174,6 @@ def _check_output(json_output: bool):
     return contextlib.redirect_stdout(sys.stderr) if json_output else contextlib.nullcontext()
 
 
-@dataclass(frozen=True)
-class StageAdmission:
-    """Keep the UTC date, trusted order and exact candidate together for one check run."""
-
-    day: date
-    target: str | None = None
-    revision: str | None = None
-    rows: tuple[stages.StageStatus, ...] = ()
-    refusal: str | None = None
-
-    @classmethod
-    def begin(cls, root: Path, trust: Any, requested_base: str | None) -> StageAdmission:
-        day = stages.today()
-        if trust is None or not (trust.config.stages or trust.rev_config.stages):
-            return cls(day)
-        identity = gate_result.consumer_identity(root, strict=True)
-        revision = identity["revision"]
-        if revision is None:
-            raise UsageError("a trusted stage check needs a Git commit")
-        target = stages.target_from_commit(root, revision)
-        if target is None:
-            return cls(day)
-        return cls.for_target(trust, day, target, identity, requested_base)
-
-    @classmethod
-    def for_target(
-        cls, trust: Any, day: date, target: str, identity: dict[str, Any], requested_base: str | None,
-    ) -> StageAdmission:
-        if requested_base is not None or identity["dirty"] is not False:
-            raise UsageError("a targeted burn-down needs a full trusted check of a clean commit")
-        revision = identity["revision"]
-        counts = stages.baseline_counts(trust.rev_config, day, _baseline_entries)
-        rows = stages.statuses(trust.rev_config.stages, counts, set())
-        refusal = trust.stage_parent_refusal(revision) or stages.target_refusal(rows, target)
-        return cls(day, target, revision, rows, refusal)
-
-    def blocked_document(self, root: Path, config: Config) -> dict[str, Any] | None:
-        if self.refusal is None:
-            return None
-        document = _result_document(
-            root, config, "blocked", [], [],
-            {"requested": [], "performed": False, "reason": None},
-        )
-        document.update(
-            stages.report(self.rows), target_stage=self.target,
-            blocked_reason=self.refusal, stage_date=self.day.isoformat(),
-        )
-        print(f"check: blocked: {self.refusal}", file=sys.stderr)
-        return document
-
-    def bind_result(self, root: Path, document: dict[str, Any]) -> None:
-        if self.target is None:
-            return
-        identity = gate_result.consumer_identity(root, strict=True)
-        if identity != {"revision": self.revision, "dirty": False}:
-            raise UsageError("the targeted candidate changed while its checks ran")
-        document["target_stage"] = self.target
-
-
 def _check_diff_reference(check: CheckDef | None) -> str | None:
     if check is None:
         return None
@@ -1226,22 +1191,128 @@ def _policy_diff_references(config: Config, selected: list[str] | None) -> Itera
             yield base
 
 
+def _advisory_selection(config: Config, layer: str | None) -> list[CheckDef]:
+    return [check for check in config.checks.values() if check.enforcement == "advisory"
+            and (layer is None or check.layer == layer)]
+
+
+def _ensure_advisory_suites_allowed(config: Config, order: list[str]) -> None:
+    if os.environ.get("QG_AGENT") == "1":
+        refused = [name for name in order if _check_descriptor(config.checks[name]).runs_suite]
+        if refused:
+            raise UsageError(f"advisory debt: suite checks unavailable with QG_AGENT=1: {', '.join(refused)}")
+
+
+def advisory_results(
+    root: Path, config: Config, *, base_override: DiffBaseOverride | None = None, layer: str | None = None,
+) -> list[CheckResult]:
+    selected = _advisory_selection(config, layer)
+    if not selected:
+        return []
+    order = _needed_order(config, selected)
+    _ensure_advisory_suites_allowed(config, order)
+    if base_override is None:
+        base_override = resolve_diff_base(root)
+    base_override.pin(root, _policy_diff_references(config, order))
+    _, files, classes, code = _inventory_check(root, config)
+    if code:
+        raise GateError(f"advisory debt: cannot measure {root}: inventory failed")
+    return _run_policy_checks(root, config, files, classes, code, order, base_override=base_override)
+
+
+def revision_advisories(root: Path, sha: str, config: Config) -> list[CheckResult]:
+    if not any(check.enforcement == "advisory" for check in config.checks.values()):
+        return []
+    with revision_tree(root, sha) as checkout, revision_staging_area() as temporary:
+        _, historical, _ = revision_config(root, sha, temporary, sha=sha, candidate_root=checkout)
+        parent = first_parent(checkout, sha)
+        choice = DiffBaseOverride(base=DiffBase(parent, "parent") if parent is not None else None)
+        return advisory_results(checkout, replace(historical, root=checkout), base_override=choice)
+
+
+def _order_result(
+    status: str, *, base: DiffBase | None = None, active: gate_result.LayerDebt | None = None,
+    reason: str | None = None, refusals: list[str] | None = None,
+) -> dict[str, Any]:
+    return {
+        "status": status, "base": base.measurement() if base is not None else None,
+        "active_layer": active.name if active is not None else None,
+        "reason": reason, "refusals": refusals or [],
+    }
+
+
+def _order_refused(order: dict[str, Any]) -> bool:
+    return order["status"] == "fail" or (order["status"] == "not_measured" and order["base"] is not None)
+
+
+def _compare_layer_order(
+    root: Path, base: DiffBase, config: Config, baselines: gate_result.Baselines, *, prune: bool,
+) -> dict[str, Any]:
+    if not revision_has_policy(root, base.commit):
+        return _order_result("pass", base=base)
+    with revision_staging_area() as temporary:
+        _, previous, _ = revision_config(root, base.commit, temporary, sha=base.commit)
+        stored = gate_result.baseline_entries(previous)
+    reductions, growth = gate_result.compare_layer_bounds(previous, stored, config, baselines)
+    if not reductions and not prune:
+        return _order_result("fail" if growth else "pass", base=base, refusals=growth)
+    findings = revision_advisories(root, base.commit, previous)
+    rows = gate_result.layer_ledger(previous, stored, findings)
+    order = _judge_layer_changes(base, reductions, growth, rows, prune=prune)
+    if prune:
+        order["base_layers"] = _base_baseline_layers(rows)
+    return order
+
+
+def _base_baseline_layers(rows: tuple[gate_result.LayerDebt, ...]) -> dict[str, str]:
+    return {identifier: row.name for row in rows
+            for identifier, count in row.baseline_entries.items() if count}
+
+
+def _judge_layer_changes(
+    base: DiffBase, reductions: list[gate_result.Reduction], growth: list[str],
+    rows: tuple[gate_result.LayerDebt, ...], *, prune: bool,
+) -> dict[str, Any]:
+    active = gate_result.active_layer(rows)
+    blocked = growth + gate_result.layer_refusals(reductions, rows)
+    if blocked:
+        return _order_result("fail", base=base, active=active, refusals=blocked)
+    missing = gate_result.unmeasured_before(rows, reductions, include_active=prune)
+    if missing:
+        reason = f"advisory findings at {base.commit} unavailable for {', '.join(missing)}"
+        return _order_result("not_measured", base=base, active=active, reason=reason)
+    return _order_result("pass", base=base, active=active)
+
+
+def _has_debt_checks(config: Config) -> bool:
+    return any(check.baseline is not None or check.enforcement == "advisory"
+               for check in config.checks.values())
+
+
+def _layer_order(
+    root: Path, config: Config, baselines: gate_result.Baselines | None, choice: DiffBaseOverride,
+    *, prune: bool,
+) -> dict[str, Any]:
+    base, unavailable = layer_diff_base(root, choice)
+    if base is None:
+        if _has_debt_checks(config):
+            return _order_result("not_measured", reason=unavailable)
+        return _order_result("pass")
+    if baselines is None:
+        return _order_result("not_measured", base=base, reason="candidate baselines are invalid")
+    return _compare_layer_order(root, base, config, baselines, prune=prune)
+
+
 def _run_check_engine(
     root: Path, config: Config, requested: list[str], only_ids: list[str] | None,
-    scope: CheckScope, json_output: bool,
-    ledger: LedgerRun | None, results: list[CheckResult], trust: Any,
-) -> tuple[int, dict[str, Any], date | None]:
+    scope: CheckScope, json_output: bool, ledger: LedgerRun | None, results: list[CheckResult],
+) -> tuple[int, dict[str, Any]]:
     problem = _prune_request_problem(config, requested)
     if problem is not None:
         code, document = _prune_option_error(config, requested, problem)
         document.update(scope.report())
-        return code, document, None
+        return code, document
     selected = _selected_check_ids(config, only_ids)
-    admission = StageAdmission.begin(root, trust, scope.reference)
-    blocked = admission.blocked_document(root, config)
-    if blocked is not None:
-        blocked.update(scope.report())
-        return 1, blocked, admission.day
     scope.judged.pin(root, _policy_diff_references(config, selected))
     day = datetime.date.today()
     scope.evaluation_date = day.isoformat()
@@ -1250,13 +1321,31 @@ def _run_check_engine(
     token = RUN_DATE.set(day)
     try:
         with _check_output(json_output):
-            code, document = _check_command(root, config, requested, selected, scope, results, ledger)
-            if not requested:
-                document.update(_stage_summary(config, results, admission.day))
+            return _check_with_layers(root, config, requested, selected, scope, results, ledger)
     finally:
         RUN_DATE.reset(token)
-    admission.bind_result(root, document)
-    return code, document, admission.day
+
+
+def _check_with_layers(
+    root: Path, config: Config, requested: list[str], selected: list[str] | None, scope: CheckScope,
+    results: list[CheckResult], ledger: LedgerRun | None,
+) -> tuple[int, dict[str, Any]]:
+    baselines = None
+    with contextlib.suppress(GateError):
+        baselines = gate_result.baseline_entries(config)
+    order = _layer_order(root, config, baselines, scope.judged, prune=bool(requested))
+    code, document = _check_command(root, config, requested, selected, scope, results, ledger)
+    rows = gate_result.layer_ledger(config, baselines or {}, results)
+    document.update(gate_result.layer_report(rows), layer_order=order)
+    if code == 2:
+        return code, document
+    if scope.judged.error is not None and order["status"] == "not_measured":
+        document.update(decision="error", error=order["reason"])
+        return 2, document
+    if _order_refused(order):
+        document["decision"] = "rejected"
+        return 1, document
+    return code, document
 
 
 def _append_check_evidence(
@@ -1328,21 +1417,21 @@ def _execute_check_run(
     root: Path, config: Config, requested: list[str], only_ids: list[str] | None,
     scope: CheckScope, json_output: bool, ledger: LedgerRun | None, results: list[CheckResult],
     trust: Any, notices: list[str],
-) -> tuple[int, dict[str, Any], date | None]:
+) -> tuple[int, dict[str, Any]]:
     document: dict[str, Any] = {}
     try:
         with _check_trust(trust):
             active = trust.activate() if trust is not None else contextlib.nullcontext()
             with active:
-                code, document, stage_day = _run_check_engine(
-                    root, config, requested, only_ids, scope, json_output, ledger, results, trust,
+                code, document = _run_check_engine(
+                    root, config, requested, only_ids, scope, json_output, ledger, results,
                 )
             if trust is not None:
                 code, document = trust.finish(code, document, notices=notices)
     except BaseException as error:
         _append_during_unwind(root, config, ledger, results, document, error)
         raise
-    return code, document, stage_day
+    return code, document
 
 
 def _sample_ledger_end(
@@ -1361,17 +1450,34 @@ def _sample_ledger_end(
 def _finish_prune(
     config: Config, requested: list[str], results: list[CheckResult],
     document: dict[str, Any], code: int, json_output: bool,
-    ledger: LedgerRun | None, writes: list[bool], stage_day: date | None,
+    ledger: LedgerRun | None, writes: list[bool],
 ) -> int:
     if not requested or not results:
         return code
     if ledger is not None:
         gate_result.prepare_ledger(ledger.destination, ledger.supplied)
+    if code == 2:
+        document["prune"]["reason"] = document.get("error", "check failed")
+        return code
+    order = document["layer_order"]
     with _check_output(json_output):
-        prune = _perform_prune(config, requested, results, writes)
+        if _order_refused(order):
+            document["prune"]["reason"] = "layer order unavailable or refused"
+            return code
+        active = _prune_active_layer(document)
+        previous_layers = order.get("base_layers", {})
+        prune = _perform_prune(config, requested, results, writes, active, previous_layers)
     document["prune"] = prune
-    assert stage_day is not None
-    document.update(_stage_summary(config, results, stage_day))
+    return _pruned_result(config, requested, results, document, prune, writes)
+
+
+def _pruned_result(
+    config: Config, requested: list[str], results: list[CheckResult], document: dict[str, Any],
+    prune: dict[str, Any], writes: list[bool],
+) -> int:
+    if any(writes):
+        rows = gate_result.layer_ledger(config, gate_result.baseline_entries(config), results)
+        document.update(gate_result.layer_report(rows))
     if prune["performed"] and prune["reason"] is not None:
         return 2
     return _decision_exit_code(document["decision"], requested, prune)
@@ -1410,13 +1516,13 @@ def command_check(
     ledger = LedgerRun(Path.cwd() / ledger_path, ledger_path) if ledger_path is not None else None
     results: list[CheckResult] = []
     notices: list[str] = []
-    code, document, stage_day = _execute_check_run(
+    code, document = _execute_check_run(
         root, config, requested, only_ids, scope, json_output, ledger, results,
         trust, notices,
     )
     end = _sample_ledger_end(root, config, ledger, results, document)
     writes: list[bool] = []
-    code = _finish_prune(config, requested, results, document, code, json_output, ledger, writes, stage_day)
+    code = _finish_prune(config, requested, results, document, code, json_output, ledger, writes)
     if ledger is not None and end is not None:
         code = _finish_ledger(config, ledger, results, document, end, code, writes)
     _publish_check(document, results, notices, json_output)

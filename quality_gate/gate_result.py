@@ -24,6 +24,8 @@ from .files import (
     run_git,
 )
 from .policy import (
+    LAYER_ORDER,
+    MODULE_CONTRACTS_ID,
     RATCHET_BUDGET_SECONDS,
     BaselineEntry,
     CheckDef,
@@ -34,8 +36,12 @@ from .policy import (
     _policy_order,
     _required,
 )
-from .ratchet import Domain, FindingResult, RatchetResult, evaluate, load_baseline
+from .ratchet import Domain, FindingResult, RatchetResult, evaluate, load_baseline, tighter_bound
 from .runner import Diagnostics, mark_step
+
+
+PASS = "pass"
+FAIL = "fail"
 
 
 @dataclass(frozen=True)
@@ -82,6 +88,10 @@ def _budget_detail(
     return f"{reason} (timeout; deadline: {budget:g} seconds; elapsed: {elapsed:.3f} seconds)"
 
 
+def _finding_json(finding: Any) -> dict[str, Any]:
+    return finding.to_json() if hasattr(finding, "to_json") else finding
+
+
 @dataclass
 class CheckResult:
     id: str
@@ -114,16 +124,18 @@ class CheckResult:
     tool: dict[str, str] | None = None
     report_fields: dict[str, Any] = field(default_factory=dict)
     excluded_lines: dict[str, tuple[int, ...]] | None = None
-    stage_enforced: bool = False
     resolved_base: str | None = None
     declared_location_coverage: str = "none"
 
     def is_satisfied(self) -> bool:
         if self.satisfied is not None:
             return self.satisfied
-        if self.outcome == "pass":
+        if self.outcome == PASS:
             return True
-        return self.kind == "check" and self.enforcement == "advisory" and not self.stage_enforced
+        return self.kind == "check" and self.enforcement == "advisory"
+
+    def completed_with_verdict(self) -> bool:
+        return self.execution == "completed" and self.outcome in (PASS, FAIL)
 
     def to_json(self) -> dict[str, Any]:
         document: dict[str, Any] = {
@@ -141,10 +153,7 @@ class CheckResult:
             "duration_seconds": round(self.duration_seconds, 6),
             "budget_seconds": self.budget_seconds,
             "diagnostics": self.diagnostics.to_json(),
-            "findings": [
-                item.to_json() if hasattr(item, "to_json") else item
-                for item in self.findings
-            ],
+            "findings": [_finding_json(item) for item in self.findings],
             "resolved_baseline_entries": list(self.resolved_baseline_entries),
             "unmeasured_baseline_entries": list(self.unmeasured_baseline_entries),
             "reason": self.reason,
@@ -152,8 +161,6 @@ class CheckResult:
         }
         if self.tool is not None:
             document["tool"] = self.tool
-        if self.stage_enforced:
-            document["stage_enforced"] = True
         document.update(self.report_fields)
         if self.measurement is not None:
             document["measurement"] = self.measurement
@@ -191,6 +198,192 @@ def _baseline_entries(check: CheckDef) -> list[BaselineEntry]:
         descriptor=descriptor,
         direction=check.direction,
     )
+
+
+Baselines = dict[str, list[BaselineEntry]]
+
+
+def _configured_layers(config: Config) -> dict[str, str]:
+    by_check = {check.id: check.layer for check in config.checks.values() if check.layer is not None}
+    if config.module_contracts_layer is not None:
+        by_check[MODULE_CONTRACTS_ID] = config.module_contracts_layer
+    return by_check
+
+
+def baseline_entries(config: Config) -> Baselines:
+    return {check.id: _baseline_entries(check)
+            for check in config.checks.values() if check.baseline is not None}
+
+
+def _is_advisory_finding(finding: Any) -> bool:
+    if not isinstance(finding, FindingResult) or finding.error is not None:
+        return True
+    if finding.direction == "min":
+        floor = finding.bound if finding.bound is not None else finding.threshold
+        return finding.value < floor
+    return finding.value > finding.threshold
+
+
+def advisory_findings(result: CheckResult) -> list[dict[str, Any]]:
+    findings = [_finding_json(item) for item in result.findings if _is_advisory_finding(item)]
+    if not findings and (result.execution, result.outcome) == ("completed", FAIL):
+        return [{"subject": "check", "message": result.reason}]
+    return findings
+
+
+@dataclass(frozen=True)
+class LayerDebt:
+    name: str
+    checks: tuple[str, ...]
+    baseline_entries: dict[str, int]
+    advisory_findings: dict[str, int]
+    unmeasured_advisory: tuple[str, ...]
+    failing: tuple[str, ...]
+
+    @property
+    def debt(self) -> int:
+        return sum(self.baseline_entries.values()) + sum(self.advisory_findings.values())
+
+    def to_json(self) -> dict[str, Any]:
+        return {
+            "name": self.name, "checks": list(self.checks), "debt": self.debt,
+            "baseline_entries": self.baseline_entries, "advisory_findings": self.advisory_findings,
+            "unmeasured_advisory": list(self.unmeasured_advisory), "failing": list(self.failing),
+        }
+
+    def description(self) -> str:
+        counts = {name: self.baseline_entries.get(name, 0) + self.advisory_findings.get(name, 0)
+                  for name in self.checks}
+        return f"{self.name} ({', '.join(f'{name}: {count}' for name, count in counts.items())})"
+
+
+def _advisory_counts(results: list[CheckResult]) -> dict[str, int]:
+    return {
+        result.id: len(advisory_findings(result)) for result in results
+        if result.enforcement == "advisory" and result.completed_with_verdict()
+    }
+
+
+def _layer_counts(checks: tuple[str, ...], counts: dict[str, int]) -> dict[str, int]:
+    return {identifier: counts[identifier] for identifier in checks if identifier in counts}
+
+
+def _layer_members(checks: tuple[str, ...], members: set[str]) -> tuple[str, ...]:
+    return tuple(identifier for identifier in checks if identifier in members)
+
+
+def _layer_row(
+    name: str, assigned: dict[str, str], baselines: dict[str, int], advisory: dict[str, int],
+    unmeasured: set[str], failing: set[str],
+) -> LayerDebt:
+    checks = tuple(identifier for identifier, layer in assigned.items() if layer == name)
+    return LayerDebt(
+        name, checks, _layer_counts(checks, baselines), _layer_counts(checks, advisory),
+        _layer_members(checks, unmeasured), _layer_members(checks, failing),
+    )
+
+
+def _unmeasured_advisories(config: Config, advisory: dict[str, int]) -> set[str]:
+    return {check.id for check in config.checks.values() if check.enforcement == "advisory"} - advisory.keys()
+
+
+def layer_ledger(config: Config, baselines: Baselines, results: list[CheckResult]) -> tuple[LayerDebt, ...]:
+    assigned = _configured_layers(config)
+    stored = {identifier: len(entries) for identifier, entries in baselines.items()}
+    advisory = _advisory_counts(results)
+    missing = _unmeasured_advisories(config, advisory)
+    failing = _failed_with_findings(results)
+    return tuple(_layer_row(name, assigned, stored, advisory, missing, failing) for name in LAYER_ORDER)
+
+
+def _failed_with_findings(results: list[CheckResult]) -> set[str]:
+    return {result.id for result in results if result.findings and not result.is_satisfied()}
+
+
+def active_layer(rows: tuple[LayerDebt, ...]) -> LayerDebt | None:
+    return next((row for row in rows if row.debt), None)
+
+
+def layer_report(rows: tuple[LayerDebt, ...]) -> dict[str, Any]:
+    active = active_layer(rows)
+    return {"active_layer": active.name if active is not None else None,
+            "layers": [row.to_json() for row in rows]}
+
+
+@dataclass(frozen=True)
+class Reduction:
+    check: str
+    subject: str
+    layer: str
+    description: str
+
+    def label(self) -> str:
+        return f"{self.check}: {self.subject} ({self.layer}): {self.description}"
+
+
+def _bound_change(
+    check: str, layer: str, entry: BaselineEntry, new: BaselineEntry | None,
+) -> Reduction | str | None:
+    if new is None:
+        return Reduction(check, entry.subject, layer, "baseline bound removed")
+    if new.direction != entry.direction:
+        return f"{check}: {entry.subject} ({layer}): baseline direction changed"
+    if new.bound == entry.bound:
+        return None
+    label = f"baseline bound {entry.bound:g} to {new.bound:g}"
+    change = Reduction(check, entry.subject, layer, label)
+    if tighter_bound(entry.bound, new.bound, entry.direction) == new.bound:
+        return change
+    return f"{change.label()}; a baseline bound cannot grow"
+
+
+def _bound_changes(
+    prior: CheckDef, candidate: list[BaselineEntry], previous: list[BaselineEntry],
+) -> tuple[list[Reduction], list[str]]:
+    current = {entry.subject: entry for entry in candidate}
+    reductions, growth = [], []
+    assert prior.layer is not None
+    for entry in previous:
+        change = _bound_change(prior.id, prior.layer, entry, current.get(entry.subject))
+        if isinstance(change, Reduction):
+            reductions.append(change)
+        elif change is not None:
+            growth.append(change)
+    return reductions, growth
+
+
+def compare_layer_bounds(
+    base: Config, previous: Baselines, config: Config, current: Baselines,
+) -> tuple[list[Reduction], list[str]]:
+    reductions, growth = [], []
+    for prior in base.checks.values():
+        if prior.layer is None:
+            continue
+        check = config.checks.get(prior.id)
+        if check is not None and (prior.enforcement, check.enforcement) == ("advisory", "enforced"):
+            reductions.append(Reduction(prior.id, "enforcement", prior.layer, "advisory check made enforced"))
+        tightened, widened = _bound_changes(prior, current.get(prior.id, []), previous.get(prior.id, []))
+        reductions.extend(tightened)
+        growth.extend(widened)
+    return reductions, growth
+
+
+def layer_refusals(reductions: list[Reduction], rows: tuple[LayerDebt, ...]) -> list[str]:
+    active = active_layer(rows)
+    if active is None:
+        return []
+    return [f"{change.label()}; waits for base layer {active.description()}"
+            for change in reductions if LAYER_ORDER.index(change.layer) > LAYER_ORDER.index(active.name)]
+
+
+def unmeasured_before(
+    rows: tuple[LayerDebt, ...], reductions: list[Reduction], *, include_active: bool,
+) -> list[str]:
+    active = active_layer(rows)
+    end = len(rows) if active is None else LAYER_ORDER.index(active.name) + int(include_active)
+    if not include_active:
+        end = min(end, max((LAYER_ORDER.index(change.layer) for change in reductions), default=0))
+    return [check for row in rows[:end] for check in row.unmeasured_advisory]
 
 
 def _check_result(
@@ -733,7 +926,7 @@ def _enforced_checks_pass(results: list[Any]) -> bool:
         result.is_satisfied()
         for result in results
         if result.kind == "check"
-        and (result.enforcement == "enforced" or getattr(result, "stage_enforced", False))
+        and result.enforcement == "enforced"
     )
 
 

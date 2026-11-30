@@ -273,7 +273,7 @@ class ResultTests(FixtureCase):
     def test_advisory_failure_is_accepted_with_exceptions(self) -> None:
         self.write_config(
             BASE_CONFIG.replace(
-                'enforcement = "enforced"', 'enforcement = "advisory"'
+                'enforcement = "enforced"', 'enforcement = "advisory"\nlayer = "detail"'
             ).replace(
                 'run = ["python3", "-c", "print(1)"]',
                 'run = ["python3", "-c", "import sys; sys.exit(1)"]',
@@ -1680,7 +1680,7 @@ class FailureCauseTests(FixtureCase):
             [
                 _tests_command_block(
                     "zero", "print('Ran 0 tests in 0.1s')", "advisory"
-                ),
+                ) + '\nlayer = "detail"',
                 _tests_command_block(
                     "failed", "raise SystemExit(1)"
                 ),

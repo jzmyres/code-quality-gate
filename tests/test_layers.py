@@ -1,0 +1,339 @@
+"""Fixed burn-down order is evaluated against the judged Git revision."""
+from dataclasses import replace
+from unittest import mock
+
+from quality_gate import adapters, gate_result
+from quality_gate.policy import BaselineEntry
+from support import BASE_CONFIG, FixtureCase, output
+
+ORDER = ("elimination", "architecture", "interface", "shape", "detail")
+CHECKS = r"""
+[checks.tree]
+adapter = "module_tree"
+tier = 1
+enforcement = "enforced"
+baseline = "tree.toml"
+
+[checks.tests]
+adapter = "python_tests"
+tier = 1
+enforcement = "enforced"
+run = ["{python}", "-m", "unittest", "discover", "-s", "."]
+tests_pattern = 'Ran (\d+) tests?'
+
+[checks.crap]
+adapter = "python_crap"
+tier = 1
+enforcement = "enforced"
+requires = "tests"
+threshold = 6
+baseline = "crap.toml"
+"""
+ADVISORY = '''
+[checks.detail]
+adapter = "command"
+tier = 1
+enforcement = "advisory"
+layer = "detail"
+run = ["python3", "-c", """
+from pathlib import Path
+raise SystemExit(Path('README.md').read_text().startswith('Existing'))
+"""]
+'''
+
+
+def baseline(check, metric, subject, bound):
+    header = f'check = "{check}"\nmetric_version = "{metric}"\n'
+    if bound is None:
+        return header
+    return header + f"\n[[entry]]\nsubject = '{subject}'\nbound = {bound}\nreason = 'Existing debt'\n"
+
+
+class LayerOrderTests(FixtureCase):
+    def setUp(self):
+        super().setUp()
+        self.config = BASE_CONFIG.replace('checks = ["smoke"]', 'checks = ["smoke", "tree", "tests", "crap"]')
+        self.config += CHECKS
+        self.write_config(self.config)
+        self.add_file("app.py", "def choose(flag):\n    return 1 if flag else 2\n")
+        self.add_file(
+            "test_app.py",
+            "import unittest\nfrom app import choose\n\nclass AppTest(unittest.TestCase):\n"
+            "    def test_choose(self):\n        self.assertEqual(choose(True), 1)\n",
+        )
+        self.tree(2)
+        self.crap(10)
+        self.commit_all("Store architecture and detail debt")
+
+    def tree(self, bound):
+        self.add_file("tree.toml", baseline("tree", "module-tree/1", "tree-subject", bound))
+
+    def crap(self, bound):
+        self.add_file("crap.toml", baseline("crap", "python-lines/1", "app.py:choose", bound))
+
+    def check(self, code, *args, env=None):
+        environment = self.default_tool_env() | (env or {})
+        result = self.run_qg("check", "--json", "--full", *args, env=environment)
+        self.assertEqual(result.returncode, code, output(result))
+        return result, self.parse_json(result)
+
+    def test_detail_reduction_waits_for_base_architecture_even_if_candidate_clears_it(self):
+        self.tree(None)
+        self.crap(9)
+        result, report = self.check(1)
+        self.assertEqual(report["layer_order"]["status"], "fail")
+        for phrase in ("crap", "app.py:choose", "detail", "architecture", "tree", "1"):
+            self.assertIn(phrase, result.stderr)
+
+    def test_architecture_reduction_is_accepted(self):
+        self.tree(1)
+        _, report = self.check(0)
+        self.assertEqual(report.get("layer_order", {}).get("status"), "pass")
+        self.assertEqual(report["active_layer"], "architecture")
+        self.assertEqual(tuple(row["name"] for row in report["layers"]), ORDER)
+
+    def test_detail_reduction_is_accepted_when_architecture_was_cleared_at_base(self):
+        self.tree(None)
+        self.commit_all("Land the architecture improvement")
+        self.crap(None)
+        _, report = self.check(0)
+        self.assertEqual(report.get("layer_order", {}).get("status"), "pass")
+        self.assertIsNone(report["active_layer"])
+
+    def test_enforcing_detail_waits_for_architecture(self):
+        self.write_config(self.config + ADVISORY)
+        self.add_file("README.md", "Existing detail finding\n")
+        self.commit_all("Record the advisory check at the base")
+        self.write_config(self.config + ADVISORY.replace('"advisory"', '"enforced"'))
+        self.add_file("README.md", "# fixed\n")
+        result, report = self.check(1)
+        self.assertEqual(report["layer_order"]["status"], "fail")
+        self.assertIn("detail: enforcement", result.stderr)
+        self.assertIn("architecture", result.stderr)
+
+    def test_explicit_base_overrides_environment_for_a_committed_candidate(self):
+        initial = self.git("rev-parse", "HEAD").stdout.strip()
+        self.tree(None)
+        self.commit_all("Land architecture cleanup")
+        self.crap(9)
+        self.commit_all("Tighten detail")
+        self.check(1, env={"QG_DIFF_BASE": initial})
+        _, report = self.check(0, "--diff-base", "HEAD^", env={"QG_DIFF_BASE": initial})
+        self.assertEqual(report["layer_order"]["base"]["source"], "--diff-base")
+
+    def test_clean_head_reports_order_not_measured(self):
+        result, report = self.check(0)
+        self.assertEqual(report["layer_order"]["status"], "not_measured")
+        self.assertIn("no change from HEAD", result.stderr)
+
+    def test_invalid_base_keeps_check_results_and_refuses_prune(self):
+        original = self.read_file("tree.toml")
+        result, report = self.check(2, "--prune", "all", env={"QG_DIFF_BASE": "unknown"})
+        self.assertIn("QG_DIFF_BASE 'unknown'", report["error"])
+        self.assertIn("QG_DIFF_BASE", result.stderr)
+        self.assertEqual(report["layer_order"]["status"], "not_measured")
+        self.check_by_id(report, "tree")
+        self.assertFalse(report["prune"]["performed"])
+        self.assertEqual(self.read_file("tree.toml"), original)
+
+    def test_reductions_are_allowed_when_the_base_has_no_policy(self):
+        self.config_path.unlink()
+        self.commit_all("Remove the policy")
+        self.write_config(self.config)
+        self.tree(1)
+        _, report = self.check(0)
+        self.assertEqual(report["layer_order"]["status"], "pass")
+
+    def test_unavailable_earlier_advisory_findings_prevent_a_later_prune(self):
+        self.tree(None)
+        command = ADVISORY.replace('"detail"', '"architecture"')
+        self.write_config(self.config + command.replace('"python3"', '"./missing-command"'))
+        self.commit_all("Add an architecture check that cannot run")
+        self.write_config(self.config + command)
+        result, report = self.check(1, "--prune", "all")
+        self.assertEqual(report["layer_order"]["status"], "not_measured")
+        self.assertIn("unavailable for detail", result.stderr)
+        self.assertFalse(report["prune"]["performed"])
+
+    def test_base_advisory_finding_remains_active_after_the_candidate_fixes_it(self):
+        self.tree(None)
+        self.write_config(self.config + ADVISORY.replace('"detail"', '"architecture"'))
+        self.add_file("README.md", "Existing finding at base\n")
+        self.commit_all()
+        self.add_file("README.md", "# Fixed candidate\n")
+        self.crap(9)
+        rejected, report = self.check(1)
+        self.assertEqual(report["layer_order"]["active_layer"], "architecture")
+        self.assertEqual(report["active_layer"], "detail")
+        self.assertIn("detail: 1", rejected.stderr)
+
+        result = self.run_qg("debt", "--json", "--revision", "HEAD")
+        self.assertEqual(result.returncode, 0, output(result))
+        debt = self.parse_json(result)
+        self.assertEqual(debt["active_layer"], "architecture")
+        self.assertEqual(debt["layers"][1]["advisory_findings"], {"detail": 1})
+
+    def test_default_worklist_covers_only_the_active_layer(self):
+        result = self.run_qg("worklist", "--json", env=self.default_tool_env())
+        self.assertEqual(result.returncode, 0, output(result))
+        report = self.parse_json(result)
+        self.assertEqual(report["active_layer"], "architecture")
+        self.assertEqual({note["check"] for note in report["notes"]}, {"tree"})
+        self.assertNotIn("check: crap", result.stderr)
+        human = self.run_qg("worklist", env=self.default_tool_env())
+        self.assertEqual(human.returncode, 0, output(human))
+        self.assertIn("Not ranked:", human.stdout)
+        self.assertIn("tree: tree-subject: no longer exists", human.stdout)
+
+    def test_default_worklist_includes_advisory_findings_without_a_baseline(self):
+        self.tree(None)
+        self.write_config(self.config + ADVISORY.replace('"detail"', '"architecture"'))
+        self.add_file("README.md", "Existing finding\n")
+        result = self.run_qg("worklist", "--json", env=self.default_tool_env())
+        self.assertEqual(result.returncode, 0, output(result))
+        report = self.parse_json(result)
+        self.assertEqual(report["active_layer"], "architecture")
+        self.assertEqual([item["check"] for item in report["advisory_findings"]], ["detail"])
+
+    def test_worklist_prints_findings_for_an_explicit_advisory_command(self):
+        self.write_config(self.config + ADVISORY)
+        self.add_file("README.md", "Existing finding\n")
+        result = self.run_qg("worklist", "detail")
+        self.assertEqual(result.returncode, 0, output(result))
+        self.assertIn("detail: check: command exited 1", result.stdout)
+
+    def test_worklist_respects_agent_restrictions_for_advisory_dependencies(self):
+        self.tree(None)
+        self.write_config(self.config.replace(
+            'enforcement = "enforced"\nrequires', 'enforcement = "advisory"\nrequires',
+        ))
+        result = self.run_qg("worklist", "--json", env={"QG_AGENT": "1"})
+        self.assertEqual(result.returncode, 2, output(result))
+        self.assertIn("suite checks unavailable with QG_AGENT=1: tests", result.stderr)
+
+    def test_prune_limits_writes_until_the_earlier_improvement_lands(self):
+        before = self.read_file("crap.toml")
+        result, report = self.check(1, "--prune", "crap")
+        self.assertIn("crap (detail) wait for active layer architecture", result.stderr)
+        self.assertFalse(report["prune"]["performed"])
+        result, report = self.check(0, "--prune", "all")
+        self.assertTrue(report["prune"]["performed"])
+        self.assertEqual(report["active_layer"], "detail")
+        self.assertIn("crap (detail) wait for active layer architecture", result.stderr)
+        self.assertEqual(self.read_file("crap.toml"), before)
+        self.assertNotIn("[[entry]]", self.read_file("tree.toml"))
+        self.commit_all("Land the architecture prune")
+        self.check(0, "--prune", "crap")
+        self.assertNotIn("[[entry]]", self.read_file("crap.toml"))
+
+    def test_prune_respects_the_base_layer_of_a_reassigned_command(self):
+        command = ADVISORY.replace('"advisory"', '"enforced"') + 'baseline = "command.toml"\n'
+        original = baseline("detail", "command-exit/1", "command", 1)
+        self.write_config(self.config + command)
+        self.add_file("command.toml", original)
+        self.commit_all("Store a command baseline in detail")
+        self.write_config(self.config + command.replace('layer = "detail"', 'layer = "architecture"'))
+        result, report = self.check(1, "--prune", "detail")
+        self.assertFalse(report["prune"]["performed"])
+        self.assertIn("detail (detail) wait for active layer architecture", result.stderr)
+        self.assertEqual(self.read_file("command.toml"), original)
+
+    def test_growing_a_bound_is_refused_even_in_the_active_layer(self):
+        self.tree(3)
+        result, report = self.check(1)
+        self.assertEqual(report["layer_order"]["status"], "fail")
+        self.assertIn("a baseline bound cannot grow", result.stderr)
+
+    def test_compare_layer_bounds_uses_the_direction_of_a_floor(self):
+        config = adapters.load_config(self.repo)
+        floor = BaselineEntry("floor", 2, "fixture", direction="min")
+        stored = {"crap": [floor]}
+        changes, growth = gate_result.compare_layer_bounds(
+            config, stored, config, {"crap": [replace(floor, bound=3)]},
+        )
+        self.assertEqual(growth, [])
+        self.assertEqual([(change.subject, change.layer) for change in changes], [("floor", "detail")])
+        for loosened, expected in (
+            (replace(floor, bound=1), "a baseline bound cannot grow"),
+            (replace(floor, direction="max"), "baseline direction changed"),
+        ):
+            with self.subTest(expected=expected):
+                changes, growth = gate_result.compare_layer_bounds(
+                    config, stored, config, {"crap": [loosened]},
+                )
+                self.assertEqual(changes, [])
+                self.assertIn(expected, growth[0])
+
+    def test_layer_summary_names_later_findings_after_first_failure(self):
+        self.add_file("left.py", "import right\n")
+        self.add_file("right.py", "import left\n")
+        command = ADVISORY.replace('"advisory"', '"enforced"')
+        self.add_file("README.md", "Existing failure\n")
+        self.add_file("command.toml", baseline("detail", "command-exit/1", "command", None))
+        self.write_config(self.config + command + 'baseline = "command.toml"\n')
+        result, _ = self.check(1)
+        message = "first failing layer architecture; findings in detail wait for architecture"
+        self.assertIn(message, result.stderr)
+
+    def test_command_baseline_requires_a_layer(self):
+        command = ADVISORY.replace('layer = "detail"', 'baseline = "command.toml"')
+        self.write_config(self.config + command.replace('"advisory"', '"enforced"'))
+        self.add_file("command.toml", baseline("detail", "command-exit/1", "command", 1))
+        result, _ = self.check(2)
+        self.assertIn("checks.detail.layer", result.stderr)
+        self.assertIn("missing", result.stderr)
+        for name in ORDER:
+            self.assertIn(name, result.stderr)
+
+
+    def test_command_with_a_layer_can_ratchet_a_measured_failure(self):
+        self.add_file("README.md", "Existing failure\n")
+        command = ADVISORY.replace('"advisory"', '"enforced"')
+        self.write_config(self.config + command + 'baseline = "command.toml"\n')
+        self.add_file("command.toml", baseline("detail", "command-exit/1", "command", 1))
+        _, report = self.check(0)
+        finding, = self.check_by_id(report, "detail")["findings"]
+        self.assertTrue(finding["covered_by_baseline"])
+        self.assertEqual(report["layers"][-1]["baseline_entries"], {"crap": 1, "detail": 1})
+
+    def test_command_with_baseline_spec_requires_a_ceiling(self):
+        self.add_file("command.toml", baseline("detail", "command-exit/1", "command", 1))
+        raw = {"run": ["true"], "baseline": "command.toml"}
+        args = self.repo, self.config_path, "checks.detail"
+        parsed = adapters._command_with_baseline_spec(raw, *args)
+        self.assertEqual((parsed.threshold, parsed.baseline), (0, self.repo / "command.toml"))
+        with self.assertRaisesRegex(adapters.ConfigError, r"checks\.detail\.direction.*'max'"):
+            adapters._command_with_baseline_spec(raw | {"direction": "min"}, *args)
+
+    def test_run_command_with_baseline_preserves_launch_failure(self):
+        command = ADVISORY.replace('"advisory"', '"enforced"') + 'baseline = "command.toml"\n'
+        self.write_config(self.config + command)
+        self.add_file("command.toml", baseline("detail", "command-exit/1", "command", 1))
+        config = adapters.load_config(self.repo)
+        check = config.checks["detail"]
+        context = gate_result.AdapterContext(
+            self.repo, config, check, [], {}, "fixture", {}, self.base, inventory_files=[],
+        )
+        error = gate_result._check_result(check, None, "error", execution="error", reason="launch failed")
+        with mock.patch.object(adapters.command, "_run_command", return_value=error):
+            self.assertIs(adapters._run_command_with_baseline(context), error)
+        self.add_file("command.toml", "invalid TOML")
+        with mock.patch.object(adapters.command, "_run_command") as run:
+            result = adapters._run_command_with_baseline(context)
+            run.assert_not_called()
+        self.assertTrue(result.configuration_error)
+
+
+class LayerRegistryTests(FixtureCase):
+    def assert_complete(self):
+        self.assertEqual(
+            [name for name, descriptor in adapters.ADAPTERS.items() if getattr(descriptor, "layer", None)
+             not in (*ORDER, "no_debt", "configured")],
+            [],
+        )
+
+    def test_registry_assigns_every_adapter(self):
+        self.assert_complete()
+        with mock.patch.dict(adapters.ADAPTERS, clones=replace(adapters.ADAPTERS["clones"], layer=None)):
+            with self.assertRaises(AssertionError):
+                self.assert_complete()

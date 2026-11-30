@@ -179,6 +179,10 @@ Rules:
 * A command's `run` is an argument list; no element may contain NUL.
   `{files}` expands to the sorted selected files, with a leading `./` when a
   path begins with `-`. `{tool:NAME}` expands to a pinned tool binary.
+  A command with a baseline or advisory enforcement requires
+  `layer = "<name>"` from the [fixed order](#fixed-debt-burn-down-order).
+  A command baseline uses metric version `command-exit/1`, direction `max`, and
+  subject `command`. A completed command failure measures 1 against a threshold of 0.
 * `python_tests` requires a one-group `tests_pattern`; `skipped_pattern` is
   optional, has one group, and is only valid with `tests_pattern`. Both are
   searched with `re.MULTILINE` over combined stdout and stderr.
@@ -291,14 +295,8 @@ The JSON measurement lists recognized namespace and frame access, ambiguous
 definitions, exclusions and the number of definitions outside supported syntax.
 Recognized indirect module or frame access can make an entire domain ambiguous.
 Passing a module object to an unknown caller is one example.
-For a staged check, each ambiguous eligible definition contributes a finding of
-`1` with rule `production-consumer-unresolved`. This records uncertainty about
-reachability. It shares the subject identity and ratchet with a proved dead
-definition and keeps its stage active while the debt remains. A measured
-production consumer or removal of the definition can resolve either finding.
-In a standalone check, ambiguous definitions are reported in the measurement
-and their existing baseline subjects remain unmeasured. Invalid production
-Python input is a check error.
+Ambiguous definitions appear in the measurement and leave their existing
+baseline subjects unmeasured. Invalid production Python input is a check error.
 
 Declare native-only paths with a repository-relative pattern and a nonblank
 reason. Both fields are required. Patterns use the same case-sensitive matching
@@ -791,68 +789,49 @@ deleted from the repository resolves. A baseline whose entries all resolve
 keeps its header and no entries, and prune reports that it is now empty; the
 policy's `baseline` key and the file are then deleted by hand.
 
-### Ordered burn-down stages
+### Fixed debt burn-down order
 
-An optional array of `[[stages]]` tables declares the protected order for burn-down work.
-Each stage has a unique, lowercase `name` and a nonempty `checks` list. A configured check
-can belong to at most one stage. The built-in `module-contracts` is eligible when configured.
-An advisory check in a stage needs a threshold and a tree-wide baseline. An enforced check
-can participate without a baseline.
+The five layers are `elimination`, `architecture`, `interface`, `shape`, then `detail`.
+The adapter registry assigns each adapter its layer. The `python_tests`, `elisp_tests` and
+`secrets` adapters are correctness checks, and either a baseline or advisory enforcement on
+one of them is a configuration error. A `command` check with a baseline or advisory enforcement
+requires a `layer` key set to one of the five layer names.
 
-```toml
-[[stages]]
-name = "structure"
-checks = ["module-contracts", "cycles"]
+`check --json` and `debt --json` report `active_layer` and `layers`. Each layer has:
 
-[[stages]]
-name = "readability"
-checks = ["comments"]
-```
+| Field | Meaning |
+| --- | --- |
+| `name` | Fixed layer name. |
+| `checks` | Configured check IDs in this layer. |
+| `baseline_entries` | Count of stored entries by check ID, including minimum floors and entries at or below a check's threshold. |
+| `advisory_findings` | Count of measured findings by advisory check ID. A completed opaque check failure counts as one finding. |
+| `unmeasured_advisory` | Advisory check IDs whose findings were unavailable, including checks omitted by a partial run. |
+| `debt` | Sum of the counts in `baseline_entries` and `advisory_findings`. |
+| `failing` | Check IDs with findings that failed the gate in this run. |
 
-The normal check still runs all configured checks. Staged checks enforce their ratchets
-even when their policy says advisory and stored debt is nonzero. A new finding, higher bound
-or incomplete measurement cannot pass as advisory. Each staged check reports
-`stage_enforced: true`. Change the declared mode to enforced through trusted policy review
-when the check clears its debt. An enforced check can then remove its empty baseline using
-the same protected policy procedure as other checks.
+`active_layer` names the first layer whose `debt` is positive, or null when none is recorded.
+The ledger uses the current inputs, or the requested revision for `debt --revision`.
+By default, `worklist` reports the active layer and accepts explicit check IDs for diagnostics.
 
-Put a `Quality-Gate-Stage: structure` Git trailer on the exact burn-down candidate commit.
-An explicit `check --full --policy-from` authorizes the target against the **trusted** baseline before
-candidate changes. The commit must be clean and its first-parent policy and baselines
-must agree with the supplied trusted snapshot. A target after the trusted active stage is blocked, with
-`target_stage`, `active_stage` and `blocked_reason` in the JSON result. Ordinary commits
-omit the trailer and undergo the full ratchet. Run `check --prune all` on the draft before
-committing its trailer to capture improvements in all baselines, including side effects
-in later stages. Prune never seeds or increases a bound.
+`check --json` includes `layer_order` with `status` (`pass`, `fail`, or `not_measured`),
+`base` (the judged commit and source, or null), `active_layer` (the base's active layer when
+measured, or null), `reason` (the reason a measurement is unavailable, or null), and `refusals`
+(an array of messages). A prune that measures the base also reports `base_layers`, the base
+layer assignments of checks with stored entries. The base is selected by `--diff-base`, then `QG_DIFF_BASE`, then
+HEAD on a dirty tree. Its policy and baselines come from Git. Its advisory findings, when needed,
+are measured using the files at that commit. A clean tree with debt checks and no supplied base
+reports `not_measured`. A policy without debt checks passes when no base is available.
 
-The first stage with stored debt is active. `check --json` also reports newly discovered
-failed checks on an unadmitted tree. `debt --json` computes its stage from the stored
-policy and baselines without running checks. Each includes `active_stage` (null when
-complete) and its ordered `stages` ledger. Default `worklist` reports only the active
-stage and accepts explicit check IDs for diagnostics.
-
-A separate protected exception can let the stage advance while a specific subject remains
-ratcheted. An exception neither raises the bound nor suppresses its globally reported debt.
-New exceptions, changes to the stage list and initial debt seeding all require trusted
-policy authorization. An exception remains effective through its written UTC date.
-The stage reopens the next day when the exempted debt still exists. A check records the
-UTC date it used for both admission and the result as `stage_date`.
-
-```toml
-[[stage_exceptions]]
-check = "comments"
-subject = "pkg/example.py:comment/REVIEWED-FINGERPRINT"
-reason = "Generated text will change in the next generator release"
-expires = 2030-03-01
-```
+Reducing or removing a stored bound or switching an advisory check to enforced in a layer
+after the base's active layer rejects the candidate. The refusal names the check, subject,
+and layer, and lists the earlier layer's checks and their debt counts. A bound can tighten
+in the active layer, and a bound increase is refused, including when a protected
+baseline replacement has been authorized. Prune applies only to the active layer and reports any eligible improvements in later layers that must wait.
 
 For `comments`, `env_surface` and tree-scoped `variant_dispatch`, an optional baseline
 uses the ordinary reasoned format with a fixed threshold of zero. Subjects bind a path
 and a fingerprint of stable finding data. The bound is the count of matching occurrences.
 Moving an occurrence within its file leaves its identity intact.
-Before staged adoption, measure with empty baseline headers in a disposable checkout.
-Seed only the findings reviewed in that output and admit the new policy and baselines
-through the maintainer's trusted-policy path.
 
 ### Module tree baselines
 
@@ -1052,6 +1031,8 @@ Top-level keys:
 * `diff_base`, `policy_diff_bases` - the caller's resolved judged-diff override with
   `commit` and `source`, or null. Policy base spellings and their resolved commits are
   reported separately. `--diff-base` takes precedence over `QG_DIFF_BASE`.
+* `layers`, `active_layer`, `layer_order` - the [fixed burn-down ledger and current order result](#fixed-debt-burn-down-order).
+  They appear on finalized checks.
 * `evaluation_date` - the local date used to evaluate ratchets for this invocation.
   It is null before evaluation begins.
 * `widening_reasons` - reasons why targeted measurement uses wider work. Each
@@ -1482,6 +1463,15 @@ write what `check` writes. The worklist no longer runs its checks in a temporary
 ```json
 {
   "schema": 1,
+  "active_layer": "detail",
+  "layers": [
+    {"name": "elimination", "checks": [], "debt": 0, "baseline_entries": {}, "advisory_findings": {}, "unmeasured_advisory": [], "failing": []},
+    {"name": "architecture", "checks": [], "debt": 0, "baseline_entries": {}, "advisory_findings": {}, "unmeasured_advisory": [], "failing": []},
+    {"name": "interface", "checks": [], "debt": 0, "baseline_entries": {}, "advisory_findings": {}, "unmeasured_advisory": [], "failing": []},
+    {"name": "shape", "checks": [], "debt": 0, "baseline_entries": {}, "advisory_findings": {}, "unmeasured_advisory": [], "failing": []},
+    {"name": "detail", "checks": ["crap", "verification"], "debt": 7, "baseline_entries": {"crap": 5, "verification": 2}, "advisory_findings": {}, "unmeasured_advisory": [], "failing": []}
+  ],
+  "advisory_findings": [],
   "rows": [
     {
       "check": "crap",
@@ -1516,8 +1506,10 @@ write what `check` writes. The worklist no longer runs its checks in a temporary
 }
 ```
 
-All four top-level fields are required: `schema` is the integer version `1`; `rows`, `slack` and
-`notes` are arrays of objects, including empty arrays when there are no entries to report.
+`schema` is the integer version `1`. The required arrays `rows`, `slack`, `notes` and
+`advisory_findings` are empty when there are no entries to report. Each advisory finding includes
+its `check` ID. The default worklist also reports `active_layer` and the ordered `layers` ledger.
+The ledger marks any later advisory checks skipped after the active layer was found.
 
 `rows` holds only `max` baseline entries whose bound is strictly above the check's threshold, whose
 subject is measured and whose finding's file has Git history. Rows are ranked by `churn_x_value`
@@ -1566,8 +1558,8 @@ exit 1 and write no document.
 
 ## Result: `debt --json`
 
-`debt --json` reads the policy and every baseline it names without running any check and writes exactly
-one JSON document to stdout. Its schema is 1:
+`debt --json` reads the policy and its baselines and measures advisory checks and their
+prerequisites. It writes exactly one JSON document to stdout. Its schema is 1:
 
 ```json
 {
@@ -1589,7 +1581,15 @@ one JSON document to stdout. Its schema is 1:
       ]
     }
   ],
-  "debt": 1
+  "debt": 1,
+  "active_layer": "detail",
+  "layers": [
+    {"name": "elimination", "checks": [], "debt": 0, "baseline_entries": {}, "advisory_findings": {}, "unmeasured_advisory": [], "failing": []},
+    {"name": "architecture", "checks": [], "debt": 0, "baseline_entries": {}, "advisory_findings": {}, "unmeasured_advisory": [], "failing": []},
+    {"name": "interface", "checks": [], "debt": 0, "baseline_entries": {}, "advisory_findings": {}, "unmeasured_advisory": [], "failing": []},
+    {"name": "shape", "checks": [], "debt": 0, "baseline_entries": {}, "advisory_findings": {}, "unmeasured_advisory": [], "failing": []},
+    {"name": "detail", "checks": ["crap"], "debt": 2, "baseline_entries": {"crap": 2}, "advisory_findings": {}, "unmeasured_advisory": [], "failing": []}
+  ]
 }
 ```
 
@@ -1608,7 +1608,7 @@ object per check with a baseline, including a check with no debt. A policy with 
 | `rows` | array | One object per debt entry, in baseline order. |
 
 An entry is debt when its direction is `max` and either the check has no threshold or its bound is
-strictly above the threshold. A `min` entry is a floor and never appears. Every row has `subject`
+strictly above the threshold. The baseline summary lists the eligible `max` entries. The layer ledger counts all stored entries. Every row has `subject`
 (string), `bound` (number), `threshold` (number, or null when the check has no threshold) and `reason`
 (string).
 

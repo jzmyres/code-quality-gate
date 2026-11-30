@@ -4,13 +4,11 @@ from __future__ import annotations
 import hashlib
 import math
 import operator
-import re
 import tomllib
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, replace
 from dataclasses import field as dataclass_field
 from datetime import date
-from itertools import chain
 from pathlib import Path
 from typing import Any, Callable, TypeVar
 
@@ -23,6 +21,7 @@ DEFAULT_CRAP_THRESHOLD = 6.0
 DEFAULT_PYTHON_IMPORT_ROOTS = (".",)
 SUPPORTED_SCHEMA = 2
 MODULE_CONTRACTS_ID = "module-contracts"
+LAYER_ORDER = ("elimination", "architecture", "interface", "shape", "detail")
 COMMON_CHECK_KEYS = ("adapter", "tier", "enforcement", "direction")
 TOP_LEVEL_KEYS = (
     "schema",
@@ -38,8 +37,6 @@ TOP_LEVEL_KEYS = (
     "protect",
     "modules",
     "capabilities",
-    "stages",
-    "stage_exceptions",
 )
 
 
@@ -103,7 +100,7 @@ class CheckDef:
     direction: str = "max"
     effective_baseline: tuple[BaselineEntry, ...] | None = None
     required: tuple[str, ...] = ()
-    staged_baseline_reductions: tuple[BaselineEntry, ...] = ()
+    layer: str | None = None
     descriptor: Any = dataclass_field(default=None, repr=False, compare=False)
 
 
@@ -136,20 +133,6 @@ class PublicationTree:
 
 
 @dataclass(frozen=True)
-class Stage:
-    name: str
-    checks: tuple[str, ...]
-
-
-@dataclass(frozen=True)
-class ExitException:
-    check: str
-    subject: str
-    reason: str
-    expires: date
-
-
-@dataclass(frozen=True)
 class Config:
     path: Path
     root: Path
@@ -168,14 +151,13 @@ class Config:
     policy_sha256: str
     protect_paths: tuple[str, ...] = ()
     module_dirs: tuple[str, ...] | None = None
+    module_contracts_layer: str | None = None
     shared_base: str | None = None
     python_import_roots: tuple[str, ...] = DEFAULT_PYTHON_IMPORT_ROOTS
     trusted_policy: bool = False
     policy_from_trusted_directory: bool = False
     publication_trees: tuple[PublicationTree, ...] = ()
     forbidden_paths: tuple[str, ...] = ()
-    stages: tuple[Stage, ...] = ()
-    stage_exceptions: tuple[ExitException, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -765,15 +747,14 @@ def _check_header(
 ) -> tuple[Any, int, str]:
     adapter = _string(raw, "adapter", path, f"{full_key}.adapter")
     descriptor = adapters.get(adapter)
-    if descriptor is None:
-        names = ", ".join(adapters)
+    if descriptor is None or descriptor.parse is None:
+        names = ", ".join(item.name for item in adapters.values() if item.parse is not None)
         raise _config_error(
             path,
             f"{full_key}.adapter",
             f"one of {names}",
             _describe(adapter),
         )
-    _check_keys(raw, descriptor.allowed_keys(), path, full_key)
     tier = _integer(
         raw, "tier", path, f"{full_key}.tier", minimum=1, maximum=4
     )
@@ -786,6 +767,32 @@ def _check_header(
             _describe(enforcement),
         )
     return descriptor, tier, enforcement
+
+
+def _command_layer(raw: dict[str, Any], path: Path, key: str, enforcement: str) -> str | None:
+    if "baseline" not in raw and enforcement == "enforced" and "layer" not in raw:
+        return None
+    layer = raw.get("layer")
+    if layer not in LAYER_ORDER:
+        actual = repr(layer) if "layer" in raw else "missing"
+        raise _config_error(path, f"{key}.layer", f"one of {', '.join(LAYER_ORDER)}", actual)
+    return layer
+
+
+def _check_layer(
+    raw: dict[str, Any], path: Path, key: str, declared: str | None, enforcement: str,
+) -> str | None:
+    if declared == "configured":
+        return _command_layer(raw, path, key, enforcement)
+    if declared != "no_debt":
+        return declared
+    if "baseline" in raw:
+        raise _config_error(
+            path, f"{key}.baseline", "a correctness check without debt", repr(raw["baseline"]),
+        )
+    if enforcement == "advisory":
+        raise _config_error(path, f"{key}.enforcement", "a correctness check without debt", repr(enforcement))
+    return None
 
 
 def _parse_check(
@@ -804,6 +811,8 @@ def _parse_check(
     if not isinstance(raw, dict):
         raise _config_error(path, full_key, "a table", _describe(raw))
     descriptor, tier, enforcement = _check_header(raw, path, full_key, adapters)
+    layer = _check_layer(raw, path, full_key, descriptor.layer, enforcement)
+    _check_keys(raw, descriptor.allowed_keys(), path, full_key)
     candidate = candidate_root if parse_candidate_inputs else None
     parse_root: Path | None = candidate if descriptor.parse_candidate_inputs else root
     parts = descriptor.parse(raw, parse_root, path, full_key)
@@ -821,6 +830,7 @@ def _parse_check(
         baseline=parts.baseline,
         direction=direction,
         required=required,
+        layer=layer,
         descriptor=descriptor,
     )
     _validate_requires(checks, name, parts.requires, path, descriptor)
@@ -1190,82 +1200,6 @@ def _table_rows(data: dict[str, Any], path: Path, name: str, label: str):
         yield key, _read_scalar(path, key, row, _TABLE)
 
 
-def _stage_check(path: Path, key: str, check: CheckDef) -> None:
-    inputs = (check.baseline, check.threshold)
-    if check.enforcement == "advisory" and None in inputs:
-        raise _config_error(path, key, "an advisory check with a threshold and baseline", repr(check.id))
-    if check.baseline is not None and getattr(check.spec, "scope", None) == "changed":
-        raise _config_error(path, key, "a tree-scoped ratchet", repr(check.id))
-
-
-def _stage_row(row: dict[str, Any], path: Path, key: str) -> Stage:
-    _check_keys(row, ("name", "checks"), path, key)
-    name = _string(row, "name", path, f"{key}.name")
-    if re.fullmatch(r"[a-z][a-z0-9-]*", name) is None:
-        raise _config_error(path, f"{key}.name", "a lowercase stage name", repr(name))
-    members = _string_list(row, "checks", path, f"{key}.checks")
-    if not members:
-        raise _config_error(path, f"{key}.checks", "at least one check", "empty")
-    return Stage(name, members)
-
-
-def _parse_stages(
-    data: dict[str, Any], path: Path, checks: dict[str, CheckDef], module_contracts: bool
-) -> tuple[Stage, ...]:
-    available: dict[str, CheckDef | None] = {**checks}
-    if module_contracts:
-        available[MODULE_CONTRACTS_ID] = None
-    stages = []
-    names: set[str] = set()
-    staged_checks: set[str] = set()
-    for key, row in _table_rows(data, path, "stages", "stages"):
-        stage = _stage_row(row, path, key)
-        _unique(
-            names, stage.name, path, f"{key}.name", "a unique stage name", repr(stage.name), _config_error,
-        )
-        for identifier in stage.checks:
-            _unique(
-                staged_checks, identifier, path, f"{key}.checks",
-                "a unique staged check", repr(identifier), _config_error,
-            )
-            if identifier not in available:
-                raise _config_error(path, f"{key}.checks", "a configured check", repr(identifier))
-            if (check := available[identifier]) is not None:
-                _stage_check(path, f"{key}.checks", check)
-        stages.append(stage)
-    return tuple(stages)
-
-
-def _stage_exception(
-    row: dict[str, Any], path: Path, key: str, baselined: set[str]
-) -> ExitException:
-    _check_keys(row, ("check", "subject", "reason", "expires"), path, key)
-    identifier = _string(row, "check", path, f"{key}.check")
-    if identifier not in baselined:
-        raise _config_error(path, f"{key}.check", "a staged check with a baseline", repr(identifier))
-    subject = _string(row, "subject", path, f"{key}.subject")
-    reason = _string(row, "reason", path, f"{key}.reason")
-    expires = row.get("expires")
-    if type(expires) is not date:
-        raise _config_error(path, f"{key}.expires", "a TOML date", _describe(expires))
-    return ExitException(identifier, subject, reason, expires)
-
-
-def _parse_stage_exceptions(
-    data: dict[str, Any], path: Path, stages: tuple[Stage, ...], checks: dict[str, CheckDef]
-) -> tuple[ExitException, ...]:
-    staged = set(chain.from_iterable(stage.checks for stage in stages))
-    baselined = staged.intersection(check.id for check in checks.values() if check.baseline is not None)
-    exceptions = []
-    seen: set[tuple[str, str]] = set()
-    for key, row in _table_rows(data, path, "stage_exceptions", "stage_exceptions"):
-        item = _stage_exception(row, path, key, baselined)
-        identity = (item.check, item.subject)
-        _unique(seen, identity, path, key, "a unique check and subject", repr(identity), _config_error)
-        exceptions.append(item)
-    return tuple(exceptions)
-
-
 def _config_from_data(
     root: Path, path: Path, decoded: DecodedPolicy, *,
     adapters: Mapping[str, Any], validate_headers: bool = True,
@@ -1296,7 +1230,6 @@ def _config_from_data(
         _parse_modules(data, path) if module_contracts or "modules" in data else {}
     )
 
-    stages = _parse_stages(data, path, checks, module_contracts)
     return Config(
         path=path,
         root=root,
@@ -1309,8 +1242,6 @@ def _config_from_data(
         max_bytes=max_bytes,
         publication_trees=publication_trees,
         forbidden_paths=forbidden_paths,
-        stages=stages,
-        stage_exceptions=_parse_stage_exceptions(data, path, stages, checks),
         checks=checks,
         required_tiers=required_tiers,
         not_applicable=not_applicable,
@@ -1318,6 +1249,7 @@ def _config_from_data(
         module_dirs=module_dirs,
         modules=modules,
         module_contracts=module_contracts,
+        module_contracts_layer=adapters["module_contracts"].layer if module_contracts else None,
         capabilities=_parse_capabilities(data, path, modules, module_contracts),
         shared_base=shared_base,
         python_import_roots=_parse_python_import_roots(data, path),

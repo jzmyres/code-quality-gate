@@ -135,36 +135,28 @@ allowed_dependencies = []
             self.assertIn(needle, message)
         return message
 
-    def test_invalid_stage_exceptions_are_configuration_errors(self) -> None:
-        config = BASE_CONFIG + """
-[[stages]]
-name = "documentation"
-checks = ["comments"]
+    def test_removed_policy_tables_use_the_unknown_key_error(self) -> None:
+        for name in ("stages", "stage_exceptions"):
+            with self.subTest(name=name):
+                self.config_error(BASE_CONFIG + f"\n[[{name}]]\n", f"{name}: unknown key")
 
-[checks.comments]
-adapter = "comments"
-tier = 1
-enforcement = "advisory"
-baseline = "comments.toml"
-"""
-        self.add_file("comments.toml", 'check = "comments"\nmetric_version = "comments/1"\n')
-        exception = """
-[[stage_exceptions]]
-check = "comments"
-subject = "fixture subject"
-reason = "Pending fixture update"
-expires = 2099-12-31
-"""
-        for declaration, message in (
-            (exception.replace('check = "comments"', 'check = "smoke"'),
-             "stage_exceptions[0].check: expected a staged check with a baseline"),
-            (exception.replace("2099-12-31", '"2099-12-31"'),
-             "stage_exceptions[0].expires: expected a TOML date"),
-            (exception + exception.replace("2099-12-31", "2099-12-30"),
-             "stage_exceptions[1]: expected a unique check and subject"),
-        ):
-            with self.subTest(message=message):
-                self.config_error(config + declaration, message)
+    def test_correctness_adapters_cannot_declare_debt(self) -> None:
+        for adapter in ("python_tests", "elisp_tests", "secrets"):
+            for enforcement, baseline in (("advisory", ""), ("enforced", '\nbaseline = "debt.toml"')):
+                with self.subTest(adapter=adapter, enforcement=enforcement):
+                    check = (
+                        f'\n[checks.correct]\nadapter = "{adapter}"\ntier = 1\n'
+                        f'enforcement = "{enforcement}"{baseline}\n'
+                    )
+                    self.config_error(BASE_CONFIG + check, "checks.correct", "correctness check without debt")
+
+    def test_command_layer_validates_value_and_lists_allowed_layers(self) -> None:
+        config = BASE_CONFIG + (
+            '\n[checks.lint]\nadapter = "command"\ntier = 1\nenforcement = "advisory"\n'
+            'run = ["true"]\nlayer = "after"\n'
+        )
+        self.config_error(config, "checks.lint.layer", "elimination, architecture, interface, shape, detail",
+                          "got 'after'")
 
     def inventory_failure(self, text: str, *needles: str) -> str:
         self.write_config(text)

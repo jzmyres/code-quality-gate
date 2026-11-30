@@ -12,7 +12,6 @@ from itertools import chain
 from pathlib import Path
 from typing import Any
 
-from . import stages
 from .files import GitFile, _select_files, enumerate_entries, is_python_program, read_regular
 from .gate_result import (
     AdapterContext,
@@ -491,9 +490,6 @@ def _run_dead_code(context: AdapterContext) -> CheckResult:
         return _configuration_error(context.check, start, context.prefix, error)
     findings = list(analysis.findings)
     summary = f"{len(analysis.measured)} private Python definitions measured"
-    if stages.staged(context.config, context.check.id):
-        findings.extend(analysis.ambiguous.values())
-        summary += f", {len(analysis.ambiguous)} unresolved"
     return _finish_ratchet(
         context.check, findings, entries, context.prefix, start, analysis.domain(inventory, entries),
         summary, measurement=measurement,

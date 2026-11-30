@@ -6,6 +6,7 @@ a candidate's copy of an input another program reads or executes.
 """
 from __future__ import annotations
 
+import contextlib
 import errno
 import fnmatch
 import hashlib
@@ -17,12 +18,14 @@ import sys
 import tempfile
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path, PurePosixPath
-from typing import Any
+from typing import Any, cast
 
-from . import policy, stages
+from . import policy
 from . import tools as tools_module
 from .adapters import _config_from_data, load_config
-from .files import GitInspectionError, _git, _split_nul, _type_name, run_git
+from .files import (
+    DiffBase, DiffBaseOverride, GitInspectionError, _git, _split_nul, _type_name, run_git,
+)
 from .payload import PayloadError
 from .policy import Config, GateError, UsageError
 from .ratchet import BaselineEntry, load_baseline, tighter_bound
@@ -31,6 +34,7 @@ from .tools import Tool, _default_lock_path, _tool_payload_digest, _tools_dir, l
 POLICY_NAME = "quality-gate.toml"
 LOCK_NAME = "tools.lock.toml"
 RESULT_SCHEMA = 4
+REVISION_GIT_BUDGET_SECONDS = 60.0
 
 
 @dataclass(frozen=True)
@@ -44,24 +48,6 @@ class ProtectedInput:
 
     def identity(self) -> dict[str, str | None]:
         return {"rev_sha256": self.rev_sha256, "candidate_sha256": self.candidate_sha256}
-
-    def parent_blob_refusal(self, root: Path, candidate: str) -> str | None:
-        object_name = f"{candidate}^:{self.path}"
-        operation = f"verify {self.path!r} at the targeted candidate's first parent"
-        resolved = run_git(
-            root, ["rev-parse", "--verify", "--quiet", "--end-of-options", object_name],
-            operation, expected=(0, 1),
-        )
-        object_id = resolved.stdout_text.strip()
-        if (
-            resolved.returncode == 1
-            or _git(root, ["cat-file", "-t", object_id], operation).strip() != b"blob"
-        ):
-            return f"cannot {operation}"
-        blob = _git(root, ["cat-file", "blob", object_id], operation)
-        if _sha256(blob) != self.rev_sha256:
-            return f"trusted stage input {self.path!r} differs from the candidate's first parent"
-        return None
 
     def to_json(self) -> dict[str, Any]:
         document: dict[str, Any] = {
@@ -129,14 +115,6 @@ class Trust:
             "identity_before": self.identity_before,
             "identity_after": self.identity_after,
         }
-
-    def stage_parent_refusal(self, candidate: str) -> str | None:
-        for item in self.protected:
-            if item.kind not in ("policy", "baseline") or item.rev_sha256 is None:
-                continue
-            if refusal := item.parent_blob_refusal(self.root, candidate):
-                return refusal
-        return None
 
     def blocked_notices(self) -> list[str]:
         blocked = _blocked_paths(self.protected)
@@ -629,8 +607,7 @@ def _merged_baseline(
     check: Any,
     item: _Input,
     raw: bytes,
-    *, staged: bool = False,
-) -> tuple[list[BaselineEntry], str, tuple[str, ...], tuple[BaselineEntry, ...]]:
+) -> tuple[list[BaselineEntry], str, tuple[str, ...]]:
     revision_entries = _rev_entries(temporary, source, relative, check)
     candidate_entries, invalid = _candidate_entries(
         temporary, raw, relative, check
@@ -645,18 +622,6 @@ def _merged_baseline(
         merged,
         _baseline_status(item, tightened, ignored, invalid),
         ignored,
-        _staged_reductions(check, revision_entries, merged) if staged else (),
-    )
-
-
-def _staged_reductions(
-    check: Any, revision: list[BaselineEntry], effective: list[BaselineEntry],
-) -> tuple[BaselineEntry, ...]:
-    bounds = {entry.subject: entry.bound for entry in effective}
-    return tuple(
-        entry for entry in revision
-        if stages.entry_has_debt(entry, check.threshold)
-        and bounds.get(entry.subject, float("-inf")) < entry.bound
     )
 
 
@@ -705,7 +670,6 @@ def _apply_baselines(
             continue
         item = inputs[relative]
         raw = _candidate_baseline(root, name, item)
-        reductions = ()
         if relative not in rev_names or relative in allowed:
             status = _declared_status(item, allowed)
             entries = (
@@ -713,15 +677,13 @@ def _apply_baselines(
             )
             statuses[relative] = status
         else:
-            entries, status, ignored, reductions = _merged_baseline(
+            entries, status, ignored = _merged_baseline(
                 temporary, source, relative, check, item, raw,
-                staged=stages.staged(config, name),
             )
             statuses[relative] = status
             ignored_entries[relative] = ignored
         checks[name] = replace(
             check, baseline=root / relative, effective_baseline=tuple(entries),
-            staged_baseline_reductions=reductions,
         )
     return (
         replace(config, root=root, checks=checks),
@@ -1053,3 +1015,142 @@ def prepare_trust(root: Path, value: str, allowed: list[str]) -> Trust:
         for directory in reversed(temporary):
             directory.cleanup()
         raise
+
+
+def first_parent(root: Path, sha: str) -> str | None:
+    result = run_git(root, ["rev-parse", "--verify", "--quiet", f"{sha}^"], "base first parent",
+                     expected=(0, 1))
+    return result.stdout_text.strip() or None
+
+
+def layer_diff_base(root: Path, choice: DiffBaseOverride) -> tuple[DiffBase | None, str | None]:
+    if choice.error is not None:
+        return None, str(choice.error)
+    if choice.base is not None:
+        return choice.base, None
+    default = DiffBaseOverride(policy_bases=dict(choice.policy_bases))
+    default.pin(root, ["HEAD"])
+    revision, _ = default.policy_bases["HEAD"]
+    hint = "pass --diff-base or QG_DIFF_BASE"
+    if revision is None:
+        return None, f"HEAD does not name a Git commit; {hint}"
+    base = default.for_scope(root, "HEAD")
+    if base.is_implicit_clean_head(root):
+        return None, f"no change from HEAD to judge on a clean tree; {hint}"
+    return base, None
+
+
+def revision_has_policy(root: Path, sha: str) -> bool:
+    return bool(run_git(root, ["ls-tree", sha, "--", POLICY_NAME], "base policy lookup").stdout)
+
+
+def _revision_content(root: Path, revision: str, name: str, label: str) -> bytes:
+    try:
+        return run_git(
+            root, ["show", f"{revision}:{name}"], "git show", budget_seconds=REVISION_GIT_BUDGET_SECONDS,
+        ).stdout
+    except GitInspectionError as error:
+        raise UsageError(f"{label}: expected readable content, got {error}") from error
+
+
+def _revision_relative_name(root: Path, name: str, label: str) -> str:
+    if "\x00" in name:
+        raise UsageError(f"{label}: expected a path without NUL, got {name!r}")
+    path = Path(name)
+    try:
+        relative = path.relative_to(root) if path.is_absolute() else path
+        if ".." in relative.parts:
+            raise ValueError
+        return relative.as_posix()
+    except ValueError:
+        raise UsageError(
+            f"{label}: expected a path inside the repository, got {name}"
+        ) from None
+
+
+def _stage_baseline(
+    root: Path, sha: str, label: str, temporary: Path, baseline: str
+) -> str:
+    """Write BASELINE from SHA into TEMPORARY and return its relative path."""
+    label = f"{label}:{baseline}"
+    relative = _revision_relative_name(root, baseline, label)
+    content = _revision_content(root, sha, relative, label)
+    target = temporary.joinpath(*PurePosixPath(relative).parts)
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(content)
+    except OSError as error:
+        raise UsageError(
+            f"{label}: expected a stageable baseline, got {error}"
+        ) from error
+    return relative
+
+
+def revision_config(
+    root: Path, revision: str, temporary: Path, *, sha: str | None = None, candidate_root: Path | None = None,
+) -> tuple[str, Config, dict[str, str]]:
+    if sha is None:
+        sha = _resolve_revision(root, revision)
+    label = f"{revision} ({sha})"
+    raw = _revision_content(root, sha, POLICY_NAME, f"{label}:{POLICY_NAME}")
+    data = policy.decode_policy(raw, f"{label}:{POLICY_NAME}")
+    names = policy.raw_baselines(data)
+    checks = cast(dict[str, Any], data.data.get("checks", {}))
+    for name, baseline in names.items():
+        checks[name]["baseline"] = _stage_baseline(root, sha, label, temporary, baseline)
+    try:
+        config = _config_from_data(
+            temporary, root / POLICY_NAME, data, candidate_root=candidate_root,
+            parse_candidate_inputs=candidate_root is not None,
+        )
+    except UsageError as error:
+        raise UsageError(f"{label}: {error}") from error
+    return sha, config, names
+
+
+def _resolve_revision(root: Path, revision: str) -> str:
+    try:
+        resolved = run_git(
+            root, ["rev-parse", "--verify", "--end-of-options", f"{revision}^{{commit}}"], "git rev-parse",
+            budget_seconds=REVISION_GIT_BUDGET_SECONDS,
+        )
+    except GitInspectionError as error:
+        raise UsageError(
+            f"{revision}: expected a readable revision, got {error}"
+        ) from error
+    return resolved.stdout_text.strip()
+
+
+@contextlib.contextmanager
+def revision_staging_area():
+    """A temporary staging area whose creation and removal are usage errors."""
+    try:
+        directory = tempfile.TemporaryDirectory(prefix="qg-debt-")
+    except OSError as error:
+        raise UsageError(
+            f"staging area: expected a creatable temporary directory, got {error}"
+        ) from error
+    try:
+        yield Path(directory.name)
+    finally:
+        try:
+            directory.cleanup()
+        except OSError as error:
+            raise UsageError(
+                f"staging area {directory.name}: expected a removable directory, "
+                f"got {error}"
+            ) from error
+
+
+@contextlib.contextmanager
+def revision_tree(root: Path, sha: str):
+    """Materialize tracked inputs in an independent checkout for advisory measurement."""
+    with revision_staging_area() as temporary:
+        checkout = temporary / "repo"
+        env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+        env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+        run_git(root, ["clone", "--quiet", "--local", "--no-hardlinks", "--no-checkout", "--template=",
+                       "--", str(root), str(checkout)], "base advisory checkout", env=env)
+        run_git(checkout, ["-c", "core.hooksPath=/dev/null", "checkout", "--quiet", "--detach", sha],
+                "base advisory checkout", env=env)
+        yield checkout

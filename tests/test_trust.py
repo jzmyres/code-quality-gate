@@ -33,6 +33,7 @@ from test_python_crap import crap_config
 
 from quality_gate import adapters, ratchet, trust
 from quality_gate.adapters import load_config
+from quality_gate.files import DiffBase, DiffBaseOverride
 from quality_gate.policy import UsageError
 from quality_gate.trust import prepare_trust
 from quality_gate.adapters import evaluate
@@ -55,6 +56,39 @@ def without_protect(config: str) -> str:
     start = config.index("[protect]")
     end = config.index("[levels]")
     return config[:start] + config[end:]
+
+
+class LayerRevisionTests(FixtureCase):
+    def test_layer_diff_base_uses_explicit_commit_or_dirty_head(self) -> None:
+        base, reason = trust.layer_diff_base(self.repo, DiffBaseOverride())
+        self.assertIsNone(base)
+        self.assertIn("HEAD does not name a Git commit", reason)
+        self.commit_all()
+        sha = self.git("rev-parse", "HEAD").stdout.strip()
+        supplied = DiffBase(sha, "--diff-base")
+        self.assertEqual(trust.layer_diff_base(self.repo, DiffBaseOverride(base=supplied)), (supplied, None))
+        base, reason = trust.layer_diff_base(self.repo, DiffBaseOverride())
+        self.assertIsNone(base)
+        self.assertIn("clean tree", reason)
+        self.add_file("a.py", "changed = True\n")
+        self.assertEqual(trust.layer_diff_base(self.repo, DiffBaseOverride()), (DiffBase(sha, "base"), None))
+
+    def test_historical_checkout_reads_the_revisions_policy_and_first_parent(self) -> None:
+        self.git("add", "a.py")
+        self.git("commit", "-qm", "Source only")
+        initial = self.git("rev-parse", "HEAD").stdout.strip()
+        self.assertIsNone(trust.first_parent(self.repo, initial))
+        self.assertFalse(trust.revision_has_policy(self.repo, initial))
+        self.commit_all("Add the policy")
+        with_policy = self.git("rev-parse", "HEAD").stdout.strip()
+        self.config_path.unlink()
+        (self.repo / "a.py").unlink()
+        self.assertTrue(trust.revision_has_policy(self.repo, with_policy))
+        with trust.revision_tree(self.repo, with_policy) as checkout:
+            self.assertTrue((checkout / "quality-gate.toml").is_file())
+            self.assertTrue((checkout / "a.py").is_file())
+            self.assertEqual(trust.first_parent(checkout, with_policy), initial)
+        self.assertFalse(checkout.exists())
 
 
 class TrustCase(FixtureCase):
@@ -308,13 +342,6 @@ class BaselineTrustTests(TrustCase):
             result, document, "quality-gate-clones.toml", ["fp1"]
         )
         self.assertEqual(self.baseline_bound(document, "clones", "fp1"), 1)
-        self.assert_authorized_status(
-            revision,
-            "quality-gate-clones.toml",
-            self.clone_env(count=2),
-            "accepted_with_exceptions",
-        )
-
     def test_removed_baseline_entry_takes_effect(self) -> None:
         self.write_clones_baseline()
         revision = self.directory_revision()
@@ -406,16 +433,17 @@ class BaselineTrustTests(TrustCase):
         ]))
         return revision, env
 
-    def test_authorized_tighten_and_loosen_are_applied(self) -> None:
+    def test_authorized_baseline_can_be_read_but_a_growing_bound_is_refused(self) -> None:
         revision, env = self.tightened_and_loosened_baseline()
-        document = self.assert_authorized_status(
-            revision,
-            "quality-gate-clones.toml",
-            env,
-            "accepted_with_exceptions",
+        result, document = self.trust_json(
+            revision, "--allow-protected", "quality-gate-clones.toml", env=env,
         )
+        self.assertEqual(result.returncode, 1, output(result))
+        self.assertEqual(document["decision"], "rejected")
+        self.assertEqual(self.protected(document, "quality-gate-clones.toml")["status"], "authorized")
         self.assertEqual(self.baseline_bound(document, "clones", "fp1"), 1)
         self.assertEqual(self.baseline_bound(document, "clones", "fp2"), 30)
+        self.assertIn("clones: fp2 (interface): baseline bound 3 to 30", result.stderr)
 
     def test_tightened_baseline_with_a_loosened_entry_is_blocked(self) -> None:
         revision, env = self.tightened_and_loosened_baseline()
@@ -439,7 +467,7 @@ class BaselineTrustTests(TrustCase):
         )
         self.assertEqual(self.baseline_bound(document, "clones", "fp1"), 1)
 
-    def test_authorized_baseline_replacements_pass(self) -> None:
+    def test_authorized_baseline_growth_is_refused(self) -> None:
         self.write_clones_baseline()
         revision = self.directory_revision()
         self.write_clones_baseline(bound=5)
@@ -449,7 +477,9 @@ class BaselineTrustTests(TrustCase):
             "quality-gate-clones.toml",
             env=self.clone_env(count=2),
         )
-        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(result.returncode, 1, output(result))
+        self.assertEqual(document["decision"], "rejected")
+        self.assertIn("a baseline bound cannot grow", result.stderr)
         entry = self.protected(document, "quality-gate-clones.toml")
         self.assertEqual(entry["status"], "authorized")
         self.assertEqual(self.baseline_bound(document, "clones", "fp1"), 5)

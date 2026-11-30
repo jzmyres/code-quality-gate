@@ -26,13 +26,7 @@ subject = "a.py:_hidden"
 bound = 1
 reason = "Retire the old private entry point."
 '''
-STAGED_CONFIG = CONFIG + '''\
-baseline = "dead.toml"
-
-[[stages]]
-name = "reachability"
-checks = ["dead"]
-'''
+BASELINED_CONFIG = CONFIG + 'baseline = "dead.toml"\n'
 REFLECTIVE_CONSUMER = 'import a\n\ndef dispatch(name):\n    return getattr(a, name)()\n'
 
 
@@ -199,61 +193,24 @@ def run(name):
         self.assertEqual(check["findings"], [])
         self.assertEqual(check["measurement"]["other_consumer_files"], 1)
 
-    def test_debt_cannot_be_reduced_after_the_definition_becomes_ambiguous(self) -> None:
-        self.write_config(STAGED_CONFIG)
+    def test_unmeasured_baseline_keeps_elimination_active_until_resolved(self) -> None:
+        self.write_config(BASELINED_CONFIG)
         self.add_file("dead.toml", BASELINE)
         self.add_file("a.py", 'def _hidden():\n    return 1\n')
-        self.commit_all()
-        trusted = self.trusted_directory("HEAD")
-        self.add_file("runtime.py", REFLECTIVE_CONSUMER)
-        self.git("add", "runtime.py")
-
-        variants = (BASELINE.partition("[[entry]]")[0], BASELINE.replace("bound = 1", "bound = 0"))
-        for index, candidate in enumerate(variants):
-            with self.subTest(candidate=candidate):
-                self.add_file("dead.toml", candidate)
-                check = self.check(1, "--policy-from", str(trusted))
-                if index == 0:
-                    self.assertEqual(check["unvalidated_baseline_reductions"], ["a.py:_hidden"])
-                self.assertEqual(check["resolved_baseline_entries"], [])
-                self.assertTrue(check["findings"][0]["blocking"])
-                self.assertFalse(check["satisfied"])
-
-    def test_tracked_ambiguity_is_separate_stage_debt_until_a_consumer_is_measured(self) -> None:
-        self.write_config(STAGED_CONFIG)
-        baseline = BASELINE.replace("Retire the old private entry point.", "Resolve dispatch.")
-        self.add_file("dead.toml", baseline)
-        source = 'def _hidden():\n    return 1\n'
-        self.add_file("a.py", source)
         self.add_file("runtime.py", REFLECTIVE_CONSUMER)
         self.commit_all()
-        trusted = self.trusted_directory("HEAD")
 
-        result, report = self.run_json("--policy-from", str(trusted))
+        result, report = self.run_json()
         self.assertEqual(result.returncode, 0, output(result))
-        self.assertEqual(report["decision"], "accepted_with_exceptions")
-        self.assertEqual(report["active_stage"], "reachability")
-        self.assertIn("0 private Python definitions measured, 1 unresolved", output(result))
-        debt = self.parse_json(self.run_qg("debt", "--json", "--revision", "HEAD"))
-        self.assertEqual((debt["debt"], debt["active_stage"]), (1, "reachability"))
+        self.assertEqual(report["active_layer"], "elimination")
         check = self.check_by_id(report, CHECK)
-        self.assertEqual(check["measurement"]["measured_definitions"], 0)
-        finding, = check["findings"]
-        self.assertEqual(finding["subject"], "a.py:_hidden")
-        self.assertEqual(finding["measurement"]["rule"], "production-consumer-unresolved")
-        self.assertTrue(finding["covered_by_baseline"])
-        self.assertEqual(finding["locations"], [{"path": "a.py", "start_line": 1, "end_line": 2}])
+        self.assertEqual(check["unmeasured_baseline_entries"], ["a.py:_hidden"])
 
-        self.add_file("a.py", source + '\ndef _new():\n    return 2\n')
-        rejected = self.check(1, "--policy-from", str(trusted))
-        blocking = [row["subject"] for row in rejected["findings"] if row["blocking"]]
-        self.assertEqual(blocking, ["a.py:_new"])
-
-        self.add_file("a.py", source)
         self.add_file("runtime.py", 'import a\ncallback = a._hidden\n')
+        self.git("add", "runtime.py")
         resolved, report = self.run_json("--prune", "all")
         self.assertEqual(resolved.returncode, 0, output(resolved))
-        self.assertIsNone(report["active_stage"])
+        self.assertIsNone(report["active_layer"])
         self.assertEqual(self.check_by_id(report, CHECK)["resolved_baseline_entries"], ["a.py:_hidden"])
 
     def test_gitlink_is_outside_consumer_scope_even_with_python_name(self) -> None:

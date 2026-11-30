@@ -1566,7 +1566,10 @@ corpus membership, runtime inputs, dependency binding, and input identity change
 `--diff-base REV` identifies the change judged by diff-sensitive checks in either
 complete scope. It overrides `QG_DIFF_BASE`. When both are absent, the effective policy
 supplies each check's judged base. `--base` sets the scope reference independently.
-Both complete scopes evaluate every tier obligation. A targeted pass has the same
+The debt order uses the same override and defaults to HEAD on a dirty tree. With baseline or advisory
+checks and no judged base on a clean tree, the result says the rule was not measured. When findings
+fail in multiple layers, the check summary identifies the first failing layer and names the later
+layers whose findings wait for it. Both complete scopes evaluate every tier obligation. A targeted pass has the same
 decision as full verification with the same current inputs, judged change, and ratchet
 evaluation date. Trusted full verification requires an explicit `--full` run in the trusted
 runner with `scope: full` and a decision of `accepted` or `accepted_with_exceptions`.
@@ -1691,13 +1694,21 @@ Test failure findings use value `1` and threshold `0` and are blocking, with no 
 Their display location is `unittest` for Python or the configured suite path for ERT.
 Source spans are unavailable, so `locations` is null. Failure details stay in the check's log.
 
-### Ordered burn-down
+### Fixed debt burn-down order
 
-Policies can opt in to [ordered stages](docs/SCHEMA.md#ordered-burn-down-stages).
-The stage order limits the declared target of a burn-down commit. Every configured
-ratchet still runs, and unlabelled feature commits can improve any stage. A trusted full
-check judges a `Quality-Gate-Stage` commit trailer against the previous approved policy
-and baselines. By default, worklist ranks the first stage that still carries debt.
+The gate uses the same order for every repository.
+
+1. **Elimination** (`dead_code`). Deleting unused code shrinks everything the later layers measure.
+2. **Architecture** (`module_contracts`, `module_graph`, `module_tree`). Module boundaries decide where code lives.
+3. **Interface** (`variant_dispatch`, `env_surface`, `clones`). Unifying variants, inputs and duplicated behavior changes signatures and callers.
+4. **Shape** (`python_shape`). Function boundaries determine the units measured by detail checks.
+5. **Detail** (CRAP, verification, comments, source characters, Emacs lint and the other debt-capable adapters). These checks measure the code left after the earlier fixes.
+
+Run `worklist`, fix the active layer, run `check --prune all`, land the improvement, and repeat.
+The active layer is the first with stored baseline entries or advisory findings. Test runners and
+secrets are correctness checks. A command check with a baseline or advisory enforcement declares
+its layer in policy. The gate reads the base revision's policy and baselines to decide which
+reductions can land together. [Layer ledger and order rules](docs/SCHEMA.md#fixed-debt-burn-down-order)
 
 ### worklist
 
@@ -1706,8 +1717,8 @@ and baselines. By default, worklist ranks the first stage that still carries deb
     python3 -I qg.py worklist crap
     python3 -I qg.py --repo /path/to/repo worklist crap elisp-crap
 
-`worklist` ranks the debt a reasoned baseline still carries. With no `CHECK` and no staged policy it covers every
-configured check that has a baseline and a threshold; with ids it covers exactly those checks. For
+`worklist` ranks debt in the active layer by default. With check IDs it covers the specified checks.
+Each selected advisory check also reports its findings. For
 each selected check it runs the check and every check it requires, with each prerequisite before
 the check that needs it, using the same policy order and producer selection as `check`: every
 earlier test producer verification needs (all of them when `requires` is omitted), with every
@@ -1734,7 +1745,7 @@ subject is a note reading `no longer exists`. A floor outside the measured domai
 
 The command exits 0 after writing the report. It exits 1, ranking nothing, when a selected check or one
 it requires does not pass, or when Git fails or its output is truncated; the error names the problem. It exits 2 for an unknown or repeated check id, or a check with no baseline
-or threshold.
+or threshold, unless the check is advisory.
 
 ### debt
 
@@ -1742,25 +1753,16 @@ or threshold.
     python3 -I qg.py debt --json
     python3 -I qg.py --repo /path/to/repo debt --revision HEAD~5
 
-`debt` lists every baseline entry that still excuses a finding, without running a check, tool or test.
-Without `--revision` it reads `quality-gate.toml` once and takes both the configuration and the baseline
-names from those bytes, then reads each baseline from the working tree; with `--revision REV` it reads
-the policy and baselines from that commit through `git show REV:PATH` and stages the baselines in a
-temporary directory, never checking anything out. Neither mode reads source files, suites or load paths,
-so a result depends only on the policy and the baselines it reads. An entry is debt when its direction is
-`max` and either its check has no threshold or its bound is above the threshold; a `min` floor is not
-debt. Clones use a threshold of 0, so every clone entry with a positive bound counts.
+`debt` reports stored baselines and the findings of advisory checks. It reads the working tree by
+default. With `--revision REV`, it reads policy and baseline contents from Git and measures advisory
+checks in a temporary checkout of that commit. A policy with no advisory checks requires only policy
+and baseline reads. Advisory checks run their prerequisites to measure findings.
 
-The human report prints `CHECK: N debt entries of M` for every check with a baseline, in policy order,
-then `debt: N entries`. `--json` writes one document whose schema is in `docs/SCHEMA.md`; `revision` is
-the commit's SHA, or null for the working tree. A policy with no baseline reports `debt: 0` and no
-checks. An input that cannot be read or staged exits 2 with nothing on stdout: an unreadable revision, a
-policy or baseline that cannot be read or parsed, a baseline that cannot be staged, or a baseline named
-by the policy that is missing at that revision, and the message names the revision and path. A baseline
-path with an embedded NUL is rejected the same way in either mode. The staging area itself is covered
-too: a temporary directory that cannot be created or removed is the same usage error, naming the staging
-area and the error, so a full temporary filesystem exits 2 with nothing on stdout instead of exiting 1
-with a traceback.
+The human report names the active layer and gives a count for each baseline. The JSON result has
+an ordered `layers` ledger and `active_layer`, which is null when the ledger has no debt. Its baseline
+summary lists the maximum bounds that still excuse a finding. A read, parse or staging failure
+reports the affected input and exits 2 with no result on stdout.
+[Debt result schema](docs/SCHEMA.md#result-debt---json)
 
 ### Locations
 
@@ -1795,14 +1797,16 @@ null for a root and for a satisfied entry. A satisfied check has null there even
 `requires` check.
 
 `prune` reports `requested` (the supplied ids or `all`), `performed` and `reason`. Repeat
-`--prune ID` to tighten several baselines in one run, or use `--prune all` to select every configured
-baseline. Each selected check must be satisfied; `all` also requires every other check to be satisfied.
+`--prune ID` to select baselines by check ID, or use `--prune all` to select configured baselines
+in the active layer. Each selected bound tightens only in that layer. The gate reports improvements
+in later layers that must wait. Each selected check must be satisfied, and `all` also requires every
+other check to be satisfied.
 The gate validates the entire request before writing, so a failed check refuses all requested prunes.
 The gate requires successful check execution and candidate identity sampling before writing any baseline.
 An unknown id or a check without a baseline exits 2. A refused or failed prune makes the command exit 1
 and leaves `decision` reporting the gate evaluation. If a write itself fails, earlier writes in the
 same request may already have completed. `--prune` with `--policy-from` is a usage error (exit 2)
-naming both options, before any check runs; `--prune` without `--policy-from` is unchanged.
+naming both options before any check runs.
 
 The decision is `error` (exit 2) for invalid policy, usage or configuration, when the run exceeds
 its limit, when the run directory cannot be removed, or when a test check cannot remove its temporary
@@ -1811,8 +1815,8 @@ inventory, hygiene, module contracts, any enforced check or any obligation is no
 `partial` (exit 0) when a run scoped by `--only` satisfies its built-ins and enforced
 checks, and `accepted_with_exceptions` (exit 0) when every obligation and enforced check is
 satisfied but at least one finding passes only through a baseline entry or an advisory check does
-not pass, and `accepted` (exit 0) otherwise. A partial run evaluates no obligations, so its
-rejection depends only on the checks that ran. With `--json`,
+not pass, and `accepted` (exit 0) otherwise. A partial run evaluates no obligations. The checks
+that ran and the layer-order rule determine its rejection. With `--json`,
 usage errors (unknown options, bad arguments) still write one error document with `decision = "error"`
 and exit 2. An argument containing NUL is a configuration error.
 

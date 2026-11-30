@@ -2593,6 +2593,7 @@ reason = "Tree-only source"
 adapter = "command"
 tier = 1
 enforcement = "advisory"
+layer = "detail"
 run = {command}
 """)
 
@@ -2730,23 +2731,6 @@ reason = "Extensionless executable link"
         self.assertEqual((refusal["file"], refusal["line"], refusal["stage"]), ("broken.el", 2, "reader"))
         self.assertEqual(check["measurement"]["providers"], [])
         self.assertIn(f"check: module-tree: broken.el:2: {refusal['message']}", result.stderr)
-
-    def test_staged_module_tree_rejects_reader_refusal_with_no_observed_cycles(self) -> None:
-        self.configure_tree(elisp=True)
-        self.write_config(self.read_file("quality-gate.toml") + '''\
-
-[[stages]]
-name = "structure"
-checks = ["module-tree"]
-''')
-        self.add_file("broken.el", "(provide 'broken)\n(")
-        self.commit_all()
-
-        check = self.tree(1)
-        self.assertIn("module tree incomplete", check["reason"])
-        self.assertEqual(check["measurement"]["value"], 0)
-        refusal, = check["measurement"]["reader_refusals"]
-        self.assertEqual((refusal["file"], refusal["line"]), ("broken.el", 2))
 
     def test_module_tree_allows_acyclic_private_package_dependency(self) -> None:
         self.configure_tree(elisp=True)

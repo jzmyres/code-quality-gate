@@ -90,9 +90,11 @@ class ShippedCapabilityTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="qg-shipped-policy-") as directory:
             repo = Path(directory)
             for relative in os.fsdecode(present).split("\0")[:-1]:
-                destination = repo / relative
-                destination.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(GATE / relative, destination, follow_symlinks=False)
+                source = GATE / relative
+                if source.exists() or source.is_symlink():
+                    destination = repo / relative
+                    destination.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(source, destination, follow_symlinks=False)
 
             subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
             subprocess.run(["git", "add", "-A", "-f"], cwd=repo, check=True)

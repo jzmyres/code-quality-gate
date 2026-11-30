@@ -74,6 +74,7 @@ STUB = adapters.AdapterDescriptor(
     display=lambda value: f"{value:.2f}",
     budget=lambda spec: 3,
     entry_direction=floor_entry_direction,
+    layer="detail",
 )
 
 
@@ -227,7 +228,7 @@ class ArchitectureTests(unittest.TestCase):
         core = {
             "__init__", "adapters", "checks", "cli", "files", "gate_result",
             "json_input", "output_patterns", "payload", "policy", "ratchet", "regexrun",
-            "runner", "stages", "static_findings", "tools", "trust", "worklist",
+            "runner", "static_findings", "tools", "trust", "worklist",
         }
         for module in sorted(core | {"qg"}):
             path = GATE / "qg.py" if module == "qg" else GATE / "quality_gate" / f"{module}.py"

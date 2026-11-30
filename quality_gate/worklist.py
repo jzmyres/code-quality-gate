@@ -4,24 +4,32 @@ from __future__ import annotations
 import contextlib
 import json
 import sys
-import tempfile
 from dataclasses import dataclass
-from datetime import date
-from pathlib import Path, PurePosixPath
-from typing import Any, cast
+from pathlib import Path
+from typing import Any
 
-from . import policy, stages
+from . import gate_result, policy
 from .adapters import _config_from_data
-from .checks import _inventory_check, _needed_order, _require_distinct, _run_policy_checks
-from .files import GitInspectionError, run_git
+from .checks import (
+    _inventory_check,
+    _needed_order,
+    _require_distinct,
+    _run_policy_checks,
+    advisory_results,
+    revision_advisories,
+)
+from .files import run_git
 from .gate_result import CheckResult, _baseline_entries
 from .policy import (
     CheckDef,
     Config,
     GateError,
+    LAYER_ORDER,
     UsageError,
 )
 from .ratchet import BaselineEntry, FindingResult, RatchetResult
+from .tools import _default_lock_path, load_tools
+from .trust import POLICY_NAME, revision_config, revision_staging_area
 
 GIT_BUDGET_SECONDS = 60.0
 
@@ -94,7 +102,11 @@ def _qualifies(check: CheckDef) -> bool:
     return check.baseline is not None and check.threshold is not None
 
 
-def _metric_problem(check: CheckDef) -> str | None:
+def _worklist_check_problem(check: CheckDef) -> str | None:
+    if check.enforcement == "advisory":
+        return None
+    if check.baseline is None:
+        return "expected a baseline, got none"
     if check.threshold is None:
         return "expected a metric with a threshold, got none"
     return None
@@ -107,23 +119,10 @@ def _requested_check(config: Config, identifier: str) -> CheckDef:
         raise UsageError(
             f"qg.py worklist: unknown check {identifier!r}; known checks: {known}"
         )
-    if check.baseline is None:
-        raise UsageError(
-            f"qg.py worklist: check {identifier!r}: expected a baseline, got none"
-        )
-    problem = _metric_problem(check)
+    problem = _worklist_check_problem(check)
     if problem is not None:
         raise UsageError(f"qg.py worklist: check {identifier!r}: {problem}")
     return check
-
-
-def _select_checks(config: Config, identifiers: list[str]) -> list[CheckDef]:
-    _require_distinct("worklist", identifiers)
-    if identifiers:
-        return [
-            _requested_check(config, identifier) for identifier in identifiers
-        ]
-    return [check for check in config.checks.values() if _qualifies(check)]
 
 
 def _run_selected(
@@ -138,15 +137,13 @@ def _run_selected(
 
 
 def _passes(result: CheckResult) -> bool:
-    if result.satisfied is not None:
-        return bool(result.satisfied)
-    return result.outcome == "pass"
+    return result.execution == "completed" and result.is_satisfied()
 
 
 def _failure_message(result: CheckResult) -> str:
     reason = f": {result.reason}" if result.reason else ""
     return (
-        f"worklist: {result.id}: expected a passing check, "
+        f"{result.id}: expected a passing check, "
         f"got {result.outcome}{reason}"
     )
 
@@ -158,14 +155,6 @@ def _first_failure(
         if not _passes(results[identifier]):
             return results[identifier]
     return None
-
-
-def _selected_failure(
-    inventory: CheckResult, results: dict[str, CheckResult], order: list[str]
-) -> CheckResult | None:
-    if not _passes(inventory):
-        return inventory
-    return _first_failure(results, order)
 
 
 def _location_file(location: str) -> str:
@@ -340,31 +329,53 @@ def _collect_slack(
     return slack, notes
 
 
-def _worklist_report(
-    root: Path, config: Config, check_ids: list[str]
-) -> tuple[int, list[Row], list[Slack], list[Note]]:
-    selected = _select_checks(config, check_ids)
-    if not selected:
-        return 0, [], [], []
-    try:
+@dataclass
+class Worklist:
+    rows: list[Row]
+    slack: list[Slack]
+    notes: list[Note]
+    advisory: list[dict[str, Any]]
+
+    def to_json(self) -> dict[str, Any]:
+        return {**_document(self.rows, self.slack, self.notes), "advisory_findings": self.advisory}
+
+
+def _worklist_measurement(
+    root: Path, config: Config, selected: list[CheckDef], measured: list[CheckResult],
+) -> dict[str, CheckResult]:
+    results = {result.id: result for result in measured}
+    order = _needed_order(config, selected)
+    if not set(order).issubset(results):
         inventory, results, order = _run_selected(root, config, selected)
-    except UsageError:
-        raise
-    except (GateError, OSError) as error:
-        print(f"worklist: {error}", file=sys.stderr)
-        return 1, [], [], []
-    failure = _selected_failure(inventory, results, order)
+        if not _passes(inventory):
+            raise GateError(_failure_message(inventory))
+    failure = _first_failure(results, order)
     if failure is not None:
-        print(_failure_message(failure), file=sys.stderr)
-        return 1, [], [], []
-    try:
-        rows, notes = _collect(root, selected, results)
-        slack, slack_notes = _collect_slack(selected, results)
-    except GateError as error:
-        print(f"worklist: {error}", file=sys.stderr)
-        return 1, [], [], []
+        raise GateError(_failure_message(failure))
+    return results
+
+
+def _worklist_report(
+    root: Path, config: Config, selected: list[CheckDef], measured: list[CheckResult],
+) -> Worklist:
+    if not selected:
+        return Worklist([], [], [], [])
+    results = _worklist_measurement(root, config, selected, measured)
+    ranked = [check for check in selected if _qualifies(check)]
+    rows, notes = _collect(root, ranked, results)
+    slack, slack_notes = _collect_slack(ranked, results)
     rows.sort(key=lambda row: row.product, reverse=True)
-    return 0, rows, slack, notes + slack_notes
+    return Worklist(rows, slack, notes + slack_notes, _worklist_advisories(selected, results))
+
+
+def _worklist_advisories(
+    selected: list[CheckDef], measured: dict[str, CheckResult],
+) -> list[dict[str, Any]]:
+    return [
+        {"check": check.id, **finding}
+        for check in selected if check.enforcement == "advisory"
+        for finding in gate_result.advisory_findings(measured[check.id])
+    ]
 
 
 def _note_text(note: Note) -> str:
@@ -373,22 +384,24 @@ def _note_text(note: Note) -> str:
     return f"{note.reason} ({note.file})"
 
 
-def _print_report(rows: list[Row], slack: list[Slack], notes: list[Note]) -> None:
+def _print_report(report: Worklist) -> None:
     print("worklist: churn x current value")
     print(
         f"{'CHURN':>5} {'BOUND':>7} {'VALUE':>7} {'CHURNxVALUE':>12}  "
         "CHECK  SUBJECT  LOCATION"
     )
-    for row in rows:
+    for row in report.rows:
         print(
             f"{row.churn:>5} {row.bound:>7.1f} {row.value:>7.1f} "
             f"{row.product:>12.1f}  {row.check}  {row.subject}  "
             f"{row.location}"
         )
-    if slack:
-        _print_slack(slack)
-    if notes:
-        _print_notes(notes)
+    if report.slack:
+        _print_slack(report.slack)
+    if report.notes:
+        _print_notes(report.notes)
+    for finding in report.advisory:
+        print(f"{finding['check']}: {finding.get('subject', 'finding')}: {finding.get('message') or ''}")
 
 
 def _print_slack(slack: list[Slack]) -> None:
@@ -416,60 +429,69 @@ def _document(rows: list[Row], slack: list[Slack], notes: list[Note]) -> dict[st
     }
 
 
-def _active_worklist(config: Config, check_ids: list[str], day: date) -> tuple[list[str], dict]:
-    if not config.stages:
-        return check_ids, {}
-    counts = stages.baseline_counts(config, day, _baseline_entries)
-    rows = stages.statuses(config.stages, counts, set())
-    active = stages.active_stage(rows)
-    eligible = _select_checks(config, [])
-    members = () if active is None else active.checks
-    scope = [check.id for check in eligible if check.id in members]
-    return check_ids or scope, stages.report(rows)
+def _print_active_layer(status: dict[str, Any]) -> None:
+    print(f"active layer: {status['active_layer'] or 'none'}")
 
 
-def _worklist_unexcepted[T: (Row, Note)](
-    rows: list[T], excluded: set[tuple[str, str]],
-) -> list[T]:
-    return [row for row in rows if (row.check, row.subject) not in excluded]
+def _default_worklist(
+    root: Path, config: Config,
+) -> tuple[list[CheckDef], list[CheckResult], dict[str, Any]]:
+    baselines = gate_result.baseline_entries(config)
+    measured: dict[str, CheckResult] = {}
+    rows = gate_result.layer_ledger(config, baselines, [])
+    for index, layer in enumerate(LAYER_ORDER):
+        measured.update((result.id, result) for result in advisory_results(root, config, layer=layer))
+        rows = gate_result.layer_ledger(config, baselines, list(measured.values()))
+        row = rows[index]
+        if row.unmeasured_advisory:
+            missing = ", ".join(row.unmeasured_advisory)
+            raise GateError(f"advisory findings unavailable for {missing}")
+        if row.debt:
+            break
+    active = gate_result.active_layer(rows)
+    return _active_worklist_checks(config, active), list(measured.values()), gate_result.layer_report(rows)
 
 
-def _print_active_stage(status: dict) -> None:
-    if status:
-        print(f"active stage: {status['active_stage'] or 'none'}")
+def _active_worklist_checks(config: Config, active: gate_result.LayerDebt | None) -> list[CheckDef]:
+    if active is None:
+        return []
+    return [check for check in config.checks.values() if check.layer == active.name
+            and (_qualifies(check) or check.enforcement == "advisory")]
 
 
 def _worklist_output(
     root: Path, config: Config, check_ids: list[str],
-) -> tuple[int, list[Row], list[Slack], list[Note], dict]:
-    day = stages.today()
-    selected, status = _active_worklist(config, check_ids, day)
-    if not selected and status:
-        return 0, [], [], [], status
-    code, rows, slack, notes = _worklist_report(root, config, selected)
-    if check_ids or not status:
-        return code, rows, slack, notes, status
-    excluded = stages.excluded_entries(config, day)
-    return code, _worklist_unexcepted(rows, excluded), slack, _worklist_unexcepted(notes, excluded), status
+) -> tuple[int, Worklist | None, dict[str, Any]]:
+    _require_distinct("worklist", check_ids)
+    try:
+        if check_ids:
+            selected, measured, status = [_requested_check(config, name) for name in check_ids], [], {}
+        else:
+            selected, measured, status = _default_worklist(root, config)
+        return 0, _worklist_report(root, config, selected, measured), status
+    except UsageError:
+        raise
+    except (GateError, OSError) as error:
+        print(f"worklist: {error}", file=sys.stderr)
+        return 1, None, {}
 
 
 def command_worklist(
     root: Path, config: Config, check_ids: list[str], json_output: bool
 ) -> int:
-    if json_output:
-        with contextlib.redirect_stdout(sys.stderr):
-            code, rows, slack, notes, status = _worklist_output(root, config, check_ids)
-        if code == 0:
-            print(json.dumps({**_document(rows, slack, notes), **status}, indent=2, allow_nan=False))
+    output = contextlib.redirect_stdout(sys.stderr) if json_output else contextlib.nullcontext()
+    with output:
+        code, document, status = _worklist_output(root, config, check_ids)
+    if code:
         return code
-    code, rows, slack, notes, status = _worklist_output(root, config, check_ids)
-    if code == 0:
-        _print_active_stage(status)
-        _print_report(rows, slack, notes)
+    assert document is not None
+    if json_output:
+        print(json.dumps({**document.to_json(), **status}, indent=2, allow_nan=False))
+    else:
+        if status:
+            _print_active_layer(status)
+        _print_report(document)
     return code
-
-
-POLICY_NAME = "quality-gate.toml"
 
 
 @dataclass(frozen=True)
@@ -509,101 +531,31 @@ class CheckDebt:
         }
 
 
-def _content(root: Path, revision: str, name: str, label: str) -> bytes:
-    try:
-        return run_git(
-            root, ["show", f"{revision}:{name}"], "git show", budget_seconds=GIT_BUDGET_SECONDS,
-        ).stdout
-    except GitInspectionError as error:
-        raise UsageError(f"{label}: expected readable content, got {error}") from error
-
-
-def _relative_name(root: Path, name: str, label: str) -> str:
-    if "\x00" in name:
-        raise UsageError(f"{label}: expected a path without NUL, got {name!r}")
-    path = Path(name)
-    try:
-        relative = path.relative_to(root) if path.is_absolute() else path
-        if ".." in relative.parts:
-            raise ValueError
-        return relative.as_posix()
-    except ValueError:
-        raise UsageError(
-            f"{label}: expected a path inside the repository, got {name}"
-        ) from None
-
-
-def _stage_baseline(
-    root: Path, sha: str, label: str, temporary: Path, baseline: str
-) -> str:
-    """Write BASELINE from SHA into TEMPORARY and return its relative path."""
-    label = f"{label}:{baseline}"
-    relative = _relative_name(root, baseline, label)
-    content = _content(root, sha, relative, label)
-    target = temporary.joinpath(*PurePosixPath(relative).parts)
-    try:
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(content)
-    except OSError as error:
-        raise UsageError(
-            f"{label}: expected a stageable baseline, got {error}"
-        ) from error
-    return relative
-
-
-def _revision_config(
-    root: Path, revision: str, temporary: Path
-) -> tuple[str, Config, dict[str, str]]:
-    try:
-        resolved = run_git(
-            root, ["rev-parse", "--verify", "--end-of-options", f"{revision}^{{commit}}"], "git rev-parse",
-            budget_seconds=GIT_BUDGET_SECONDS,
-        )
-    except GitInspectionError as error:
-        raise UsageError(
-            f"{revision}: expected a readable revision, got {error}"
-        ) from error
-    sha = resolved.stdout_text.strip()
-    label = f"{revision} ({sha})"
-    raw = _content(root, sha, POLICY_NAME, f"{label}:{POLICY_NAME}")
-    data = policy.decode_policy(raw, f"{label}:{POLICY_NAME}")
-    names = policy.raw_baselines(data)
-    checks = cast(dict[str, Any], data.data.get("checks", {}))
-    for name, baseline in names.items():
-        checks[name]["baseline"] = _stage_baseline(
-            root, sha, label, temporary, baseline
-        )
-    try:
-        config = _config_from_data(
-            temporary,
-            root / POLICY_NAME,
-            data,
-            candidate_root=root,
-            parse_candidate_inputs=False,
-        )
-    except UsageError as error:
-        raise UsageError(f"{label}: {error}") from error
-    return sha, config, names
-
-
-def _check_debts(
-    config: Config, names: dict[str, str], revision: str | None
-) -> list[CheckDebt]:
-    reports: list[CheckDebt] = []
+def _read_debt_baselines(
+    config: Config, names: dict[str, str], revision: str | None,
+) -> gate_result.Baselines:
+    baselines = {}
     for check in config.checks.values():
         if check.baseline is None:
             continue
-        baseline = names[check.id]
         try:
-            entries = _baseline_entries(check)
+            baselines[check.id] = _baseline_entries(check)
         except GateError as error:
+            baseline = names[check.id]
             location = f"{revision}:{baseline}" if revision else baseline
             raise UsageError(f"{location}: {error}") from error
+    return baselines
+
+
+def _check_debts(config: Config, names: dict[str, str], baselines: gate_result.Baselines) -> list[CheckDebt]:
+    reports = []
+    for identifier, entries in baselines.items():
+        check = config.checks[identifier]
         rows = tuple(
             DebtRow(entry.subject, entry.bound, check.threshold, entry.reason)
             for entry in _debt_entries(entries, check.threshold)
         )
-        reports.append(CheckDebt(check.id, baseline, len(entries), rows))
+        reports.append(CheckDebt(identifier, names[identifier], len(entries), rows))
     return reports
 
 
@@ -630,66 +582,51 @@ def _debt_document(
     }
 
 
-def _debt_stage_status(config: Config, reports: list[CheckDebt]) -> dict:
-    if not config.stages:
-        return {}
-    excluded = stages.excluded_entries(config, stages.today())
-    counts = {
-        report.id: sum((report.id, row.subject) not in excluded for row in report.rows)
-        for report in reports
-    }
-    return stages.report(stages.statuses(config.stages, counts, set()))
-
-
-@contextlib.contextmanager
-def _staging_area():
-    """A temporary staging area whose creation and removal are usage errors."""
-    try:
-        directory = tempfile.TemporaryDirectory(prefix="qg-debt-")
-    except OSError as error:
-        raise UsageError(
-            f"staging area: expected a creatable temporary directory, got {error}"
-        ) from error
-    try:
-        yield Path(directory.name)
-    finally:
+def _read_debt(
+    root: Path, revision: str | None,
+) -> tuple[str | None, Config, dict[str, str], gate_result.Baselines]:
+    if revision is None:
+        path = root / POLICY_NAME
         try:
-            directory.cleanup()
-        except OSError as error:
-            raise UsageError(
-                f"staging area {directory.name}: expected a removable directory, "
-                f"got {error}"
-            ) from error
+            data = policy.read_policy(path)
+        except FileNotFoundError as error:
+            raise UsageError(f"{path}: expected a readable configuration file, got {error}") from error
+        config = _config_from_data(root, path, data, parse_candidate_inputs=False)
+        names = policy.raw_baselines(data)
+        if any(check.enforcement == "advisory" for check in config.checks.values()):
+            config = _config_from_data(root, path, data)
+        return None, config, names, _read_debt_baselines(config, names, None)
+    with revision_staging_area() as temporary:
+        sha, config, names = revision_config(root, revision, temporary)
+        return sha, config, names, _read_debt_baselines(config, names, f"{revision} ({sha})")
 
 
-def command_debt(
-    root: Path, revision: str | None, json_output: bool
-) -> int:
+def _debt_advisories(root: Path, sha: str | None, config: Config) -> list[CheckResult]:
+    if not any(check.enforcement == "advisory" for check in config.checks.values()):
+        return []
+    load_tools(_default_lock_path())
+    if sha is not None:
+        return revision_advisories(root, sha, config)
+    return advisory_results(root, config)
+
+
+def command_debt(root: Path, revision: str | None, json_output: bool) -> int:
     try:
-        if revision is None:
-            path = root / POLICY_NAME
-            try:
-                data = policy.read_policy(path)
-            except FileNotFoundError as error:
-                raise UsageError(
-                    f"{path}: expected a readable configuration file, got {error}"
-                ) from error
-            config = _config_from_data(
-                root, path, data, parse_candidate_inputs=False
-            )
-            reports = _check_debts(config, policy.raw_baselines(data), None)
-            sha = None
-        else:
-            with _staging_area() as temporary:
-                sha, config, names = _revision_config(root, revision, temporary)
-                reports = _check_debts(config, names, f"{revision} ({sha})")
-    except UsageError as error:
+        sha, config, names, baselines = _read_debt(root, revision)
+        with contextlib.redirect_stdout(sys.stderr):
+            measured = _debt_advisories(root, sha, config)
+        rows = gate_result.layer_ledger(config, baselines, measured)
+    except GateError as error:
         print(f"debt: {error}", file=sys.stderr)
-        return 2
-    status = _debt_stage_status(config, reports)
+        return error.exit_code
+    reports = _check_debts(config, names, baselines)
+    status = gate_result.layer_report(rows)
     if json_output:
         print(json.dumps({**_debt_document(sha, reports), **status}, indent=2, allow_nan=False))
     else:
-        _print_active_stage(status)
+        _print_active_layer(status)
+        for row in rows:
+            for identifier, findings in row.advisory_findings.items():
+                print(f"{identifier}: {findings} advisory findings")
         _print_debt_report(reports)
     return 0

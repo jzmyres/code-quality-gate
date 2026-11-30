@@ -233,7 +233,7 @@ def _no_threshold_run(_context):
 
 NO_THRESHOLD = adapters.AdapterDescriptor(
     "no-threshold", ("baseline",), _no_threshold_parse, _no_threshold_run,
-    runs_suite=False,
+    runs_suite=False, layer="detail",
 )
 
 
@@ -643,7 +643,11 @@ class WorklistArgumentTests(FixtureCase):
     def test_no_eligible_checks_produces_an_empty_report(self) -> None:
         result = run_worklist(self, "--json")
         self.assertEqual(result.returncode, 0, output(result))
-        self.assertEqual(self.parse_json(result), {"schema": 1, "rows": [], "slack": [], "notes": []})
+        report = self.parse_json(result)
+        self.assertIsNone(report["active_layer"])
+        self.assertEqual([row["debt"] for row in report["layers"]], [0] * 5)
+        for key in ("rows", "slack", "notes", "advisory_findings"):
+            self.assertEqual(report[key], [])
 
     def test_repeated_check_id_exits_two_and_names_the_id(self) -> None:
         write_debt_fixture(self)
@@ -1389,13 +1393,14 @@ class DebtEmptyTests(FixtureCase):
     def test_a_policy_without_a_baseline_has_no_debt(self) -> None:
         machine = run_debt(self, "--json")
         self.assertEqual(machine.returncode, 0, output(machine))
-        self.assertEqual(
-            self.parse_json(machine),
-            {"schema": 1, "revision": None, "checks": [], "debt": 0},
-        )
+        report = self.parse_json(machine)
+        self.assertIsNone(report["active_layer"])
+        self.assertEqual([row["debt"] for row in report["layers"]], [0] * 5)
+        self.assertEqual((report["schema"], report["revision"], report["checks"], report["debt"]),
+                         (1, None, [], 0))
         human = run_debt(self)
         self.assertEqual(human.returncode, 0, output(human))
-        self.assertEqual(human.stdout, "debt: 0 entries\n")
+        self.assertEqual(human.stdout, "active layer: none\ndebt: 0 entries\n")
 
 
 class DebtPolicyReadTests(FixtureCase):

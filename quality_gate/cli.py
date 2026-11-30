@@ -184,7 +184,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="check id (default: every check with a baseline)",
     )
     debt = commands.add_parser(
-        "debt", help="list baseline debt without running any check"
+        "debt", help="report stored baseline debt and advisory findings"
     )
     debt.add_argument(
         "--revision",

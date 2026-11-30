@@ -13,7 +13,7 @@ import re
 import sys
 import time
 from collections.abc import Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -41,7 +41,6 @@ from . import (
     secrets,
     shell_syntax,
     source_chars,
-    stages,
     static_findings,
     variant_dispatch,
     verification,
@@ -56,13 +55,14 @@ from .files import (
     source_languages,
 )
 from .gate_result import (
+    FAIL,
     AdapterContext,
     _adapter_selection,
     _baseline_entries,
     _check_result,
+    _configuration_error,
     _finish_ratchet,
     _ratchet_error,
-    _ratchet_result,
 )
 from .json_input import load_json
 from .module_graph import DependencyEvidence, GraphCache
@@ -103,8 +103,8 @@ class AdapterDescriptor:
 
     name: str
     keys: tuple[str, ...]
-    parse: Callable[[dict[str, Any], Path, Path, str], ParsedSpec]
-    run: Callable[[AdapterContext], Any]
+    parse: Callable[[dict[str, Any], Path, Path, str], ParsedSpec] | None
+    run: Callable[[AdapterContext], Any] | None
     location_coverage: str = "none"
     display: Callable[[float], str] = ratchet._number
     subject_noun: str = ""
@@ -118,6 +118,7 @@ class AdapterDescriptor:
     parse_candidate_inputs: bool = False
     no_tests_hint: str = ""
     runs_suite: bool = field(kw_only=True)
+    layer: str | None = None
 
     def allowed_keys(self) -> tuple[str, ...]:
         return (*COMMON_CHECK_KEYS, *self.keys)
@@ -443,12 +444,6 @@ def _finish_module_tree(
     cycles: list[tuple[module_graph.Edge, ...]], entries: list[ratchet.BaselineEntry],
 ) -> Any:
     refusals = graph.evidence.reader_refusals
-    if refusals and stages.staged(context.config, context.check.id):
-        reason = f"module tree incomplete: {len(refusals)} source reader refusal(s)"
-        return _ratchet_result(
-            context.check, start, "error", execution="error", reason=reason, measurement=measurement,
-        )
-
     findings = [_tree_cycle_finding(edges) for edges in cycles]
     domain = (ratchet.Domain.of_subjects([finding.subject for finding in findings])
               if refusals else ratchet.Domain.all())
@@ -990,14 +985,52 @@ def adapter_names() -> tuple[str, ...]:
     return tuple(ADAPTERS)
 
 
+def _command_with_baseline_spec(raw: dict[str, Any], root: Path, path: Path, key: str) -> ParsedSpec:
+    parsed = command._command_spec(raw, root, path, key)
+    baseline = _baseline(raw, root, path, key)
+    if baseline is None:
+        return parsed
+    if raw.get("direction") == "min":
+        raise _config_error(path, f"{key}.direction", "'max'", "'min'")
+    return replace(parsed, threshold=0, baseline=baseline)
+
+
+def _run_command_with_baseline(context: AdapterContext) -> Any:
+    check = context.check
+    if check.baseline is None:
+        return command._run_command(context)
+    start = time.monotonic()
+    try:
+        entries = _baseline_entries(check)
+    except GateError as error:
+        return _configuration_error(check, start, context.prefix, error)
+    result = command._run_command(context)
+    if not result.completed_with_verdict():
+        return result
+    findings = [ratchet.Finding("command", 1, "")] if result.outcome == FAIL else []
+    measured = _finish_ratchet(
+        check, findings, entries, context.prefix, start, ratchet.Domain.all(), "command measured",
+    )
+    result.ratchet = measured.ratchet
+    result.findings = measured.findings
+    result.resolved_baseline_entries = measured.resolved_baseline_entries
+    result.outcome = measured.outcome
+    result.satisfied = measured.is_satisfied()
+    return result
+
+
+register_adapter(AdapterDescriptor(
+    "module_contracts", (), None, None, runs_suite=False, layer="architecture",
+))
 register_adapter(AdapterDescriptor(
     "command",
-    ("run", "budget_seconds", "must_match", "tests_pattern", "skipped_pattern"),
-    command._command_spec,
-    command._run_command,
+    ("run", "budget_seconds", "must_match", "tests_pattern", "skipped_pattern", "layer", "baseline"),
+    _command_with_baseline_spec,
+    _run_command_with_baseline,
     no_tests_hint=" (no tests_pattern)",
     budget=_spec_budget,
     runs_suite=False,
+    layer="configured",
 ))
 register_adapter(AdapterDescriptor(
     "clones",
@@ -1009,6 +1042,7 @@ register_adapter(AdapterDescriptor(
     failure_wording="occurrences",
     extras=("files",),
     runs_suite=False,
+    layer="interface",
 ))
 register_adapter(AdapterDescriptor(
     "source_chars",
@@ -1019,6 +1053,7 @@ register_adapter(AdapterDescriptor(
     subject_noun="character",
     failure_wording="occurrences",
     runs_suite=False,
+    layer="detail",
 ))
 register_adapter(AdapterDescriptor(
     "python_tests",
@@ -1027,6 +1062,7 @@ register_adapter(AdapterDescriptor(
     python_tests._run_python_tests,
     budget=_spec_budget,
     runs_suite=True,
+    layer="no_debt",
 ))
 register_adapter(AdapterDescriptor(
     "elisp_tests",
@@ -1036,6 +1072,7 @@ register_adapter(AdapterDescriptor(
     budget=_spec_budget,
     parse_candidate_inputs=True,
     runs_suite=True,
+    layer="no_debt",
 ))
 register_adapter(AdapterDescriptor(
     "elisp_compile",
@@ -1045,6 +1082,7 @@ register_adapter(AdapterDescriptor(
     budget=_spec_budget,
     parse_candidate_inputs=True,
     runs_suite=False,
+    layer="detail",
 ))
 register_adapter(AdapterDescriptor(
     "elisp_checkdoc",
@@ -1054,6 +1092,7 @@ register_adapter(AdapterDescriptor(
     budget=_spec_budget,
     parse_candidate_inputs=True,
     runs_suite=False,
+    layer="detail",
 ))
 register_adapter(AdapterDescriptor(
     "python_crap",
@@ -1064,6 +1103,7 @@ register_adapter(AdapterDescriptor(
     display=crap.display,
     requires_adapter="python_tests",
     runs_suite=True,
+    layer="detail",
 ))
 register_adapter(AdapterDescriptor(
     "python_shape",
@@ -1075,6 +1115,7 @@ register_adapter(AdapterDescriptor(
     python_shape._run_python_shape,
     location_coverage="complete",
     runs_suite=False,
+    layer="shape",
 ))
 register_adapter(AdapterDescriptor(
     "python_mutation",
@@ -1084,6 +1125,7 @@ register_adapter(AdapterDescriptor(
     location_coverage="complete",
     budget=python_mutation._budget,
     runs_suite=True,
+    layer="detail",
 ))
 register_adapter(AdapterDescriptor(
     "variant_dispatch",
@@ -1092,6 +1134,7 @@ register_adapter(AdapterDescriptor(
     variant_dispatch._run_variant_dispatch,
     location_coverage="complete",
     runs_suite=False,
+    layer="interface",
 ))
 register_adapter(AdapterDescriptor(
     "dead_code",
@@ -1101,6 +1144,7 @@ register_adapter(AdapterDescriptor(
     location_coverage="complete",
     default_direction="max",
     runs_suite=False,
+    layer="elimination",
 ))
 register_adapter(AdapterDescriptor(
     "elisp_crap",
@@ -1111,6 +1155,7 @@ register_adapter(AdapterDescriptor(
     display=crap.display,
     requires_adapter="elisp_tests",
     runs_suite=True,
+    layer="detail",
 ))
 register_adapter(AdapterDescriptor(
     "verification",
@@ -1122,6 +1167,7 @@ register_adapter(AdapterDescriptor(
     requires_tests=True,
     entry_direction=verification._verification_entry_direction,
     runs_suite=False,
+    layer="detail",
 ))
 register_adapter(AdapterDescriptor(
     "module_graph",
@@ -1131,6 +1177,7 @@ register_adapter(AdapterDescriptor(
     location_coverage="complete",
     default_direction="max",
     runs_suite=False,
+    layer="architecture",
 ))
 register_adapter(AdapterDescriptor(
     "module_tree",
@@ -1140,6 +1187,7 @@ register_adapter(AdapterDescriptor(
     location_coverage="complete",
     default_direction="max",
     runs_suite=False,
+    layer="architecture",
 ))
 register_adapter(AdapterDescriptor(
     "env_surface",
@@ -1147,6 +1195,7 @@ register_adapter(AdapterDescriptor(
     _env_surface_spec,
     _run_env_surface,
     runs_suite=False,
+    layer="interface",
 ))
 register_adapter(AdapterDescriptor(
     "comments",
@@ -1154,6 +1203,7 @@ register_adapter(AdapterDescriptor(
     _comments_spec,
     _run_comments,
     runs_suite=False,
+    layer="detail",
 ))
 register_adapter(AdapterDescriptor(
     "secrets",
@@ -1161,4 +1211,5 @@ register_adapter(AdapterDescriptor(
     _secrets_spec,
     _run_secrets,
     runs_suite=False,
+    layer="no_debt",
 ))
