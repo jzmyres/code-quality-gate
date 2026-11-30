@@ -22,7 +22,7 @@ from typing import Any, cast
 
 from . import policy
 from . import tools as tools_module
-from .adapters import _config_from_data, load_config
+from .adapters import _config_from_data, adapter_for, load_config
 from .files import (
     DiffBase, DiffBaseOverride, GitInspectionError, _git, _split_nul, _type_name, run_git,
 )
@@ -1086,26 +1086,66 @@ def _stage_baseline(
     return relative
 
 
+def _drop_class_check_assignments(decoded: policy.DecodedPolicy, removed: tuple[str, ...]) -> None:
+    classes = decoded.data.get("classes")
+    if isinstance(classes, dict):
+        for raw in classes.values():
+            match raw:
+                case {"checks": list(names)}:
+                    raw["checks"] = [name for name in names if name not in removed]
+
+
+def _drop_unregistered_checks(decoded: policy.DecodedPolicy) -> dict[str, str]:
+    checks = decoded.data.get("checks")
+    if not isinstance(checks, dict):
+        return {}
+    removed = {}
+    for name, raw in tuple(checks.items()):
+        match raw:
+            case {"adapter": str(adapter)} if adapter_for(adapter) is None:
+                removed[name] = adapter
+                del checks[name]
+    if removed:
+        _drop_class_check_assignments(decoded, tuple(removed))
+    return removed
+
+
+class RevisionPolicyError(UsageError):
+    def __init__(self, reason: str, removed_checks: dict[str, str]):
+        super().__init__(reason)
+        self.removed_checks = removed_checks
+
+
 def revision_config(
-    root: Path, revision: str, temporary: Path, *, sha: str | None = None, candidate_root: Path | None = None,
+    root: Path, revision: str, temporary: Path,
 ) -> tuple[str, Config, dict[str, str]]:
+    sha, config, names, _ = read_revision_config(root, revision, temporary)
+    return sha, config, names
+
+
+def read_revision_config(
+    root: Path, revision: str, temporary: Path, *, sha: str | None = None,
+    candidate_root: Path | None = None, historical: bool = False,
+) -> tuple[str, Config, dict[str, str], dict[str, str]]:
+    """Stage a revision policy and return its baseline paths and removed checks by ID."""
     if sha is None:
         sha = _resolve_revision(root, revision)
     label = f"{revision} ({sha})"
     raw = _revision_content(root, sha, POLICY_NAME, f"{label}:{POLICY_NAME}")
     data = policy.decode_policy(raw, f"{label}:{POLICY_NAME}")
+    removed = _drop_unregistered_checks(data) if historical else {}
     names = policy.raw_baselines(data)
     checks = cast(dict[str, Any], data.data.get("checks", {}))
-    for name, baseline in names.items():
-        checks[name]["baseline"] = _stage_baseline(root, sha, label, temporary, baseline)
     try:
+        for name, baseline in names.items():
+            checks[name]["baseline"] = _stage_baseline(root, sha, label, temporary, baseline)
         config = _config_from_data(
             temporary, root / POLICY_NAME, data, candidate_root=candidate_root,
             parse_candidate_inputs=candidate_root is not None,
         )
     except UsageError as error:
-        raise UsageError(f"{label}: {error}") from error
-    return sha, config, names
+        raise RevisionPolicyError(f"{label}: {error}", removed) from error
+    return sha, config, names, removed
 
 
 def _resolve_revision(root: Path, revision: str) -> str:

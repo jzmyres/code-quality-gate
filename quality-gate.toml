@@ -16,12 +16,12 @@ paths = ["ruff.toml"]
 [classes.python]
 code = true
 description = "Python programs: the gate command itself"
-checks = ["ruff", "clones", "tests", "crap", "shape", "variant-dispatch", "verification", "source-chars", "comments", "swallowed_errors", "compat_shims", "speculative_generality", "domain_model", "module-graph"]
+checks = ["lint", "clones", "tests", "crap", "shape", "variant-dispatch", "verification", "source-chars", "comments", "swallowed_errors", "compat_shims", "speculative_generality", "domain_model", "module-graph"]
 
 [classes.test]
 code = true
 description = "Python tests that execute the gate on fixture repositories"
-checks = ["ruff", "clones", "tests", "verification", "source-chars", "comments", "swallowed_errors", "compat_shims", "speculative_generality", "domain_model", "module-graph"]
+checks = ["lint", "clones", "tests", "verification", "source-chars", "comments", "swallowed_errors", "compat_shims", "speculative_generality", "domain_model", "module-graph"]
 
 [classes.hooks]
 code = true
@@ -31,12 +31,12 @@ checks = ["tests", "source-chars", "comments", "swallowed_errors", "compat_shims
 [classes.elisp]
 code = true
 description = "Emacs Lisp measurement helpers, measured by the gate's own Elisp checks"
-checks = ["variant-dispatch", "elisp-tests", "elisp-crap", "elisp-compile", "elisp-checkdoc", "source-chars", "comments", "swallowed_errors", "compat_shims", "speculative_generality", "domain_model", "env_surface", "module-graph"]
+checks = ["variant-dispatch", "elisp-tests", "elisp-crap", "lint", "source-chars", "comments", "swallowed_errors", "compat_shims", "speculative_generality", "domain_model", "env_surface", "module-graph"]
 
 [classes.elisp-suite]
 code = true
 description = "The ERT suite that exercises the Emacs Lisp helpers"
-checks = ["elisp-compile", "elisp-checkdoc", "source-chars", "comments", "swallowed_errors", "compat_shims", "speculative_generality", "domain_model", "env_surface", "module-graph"]
+checks = ["lint", "source-chars", "comments", "swallowed_errors", "compat_shims", "speculative_generality", "domain_model", "env_surface", "module-graph"]
 
 [classes.config]
 code = false
@@ -131,6 +131,7 @@ files = [
     "quality_gate/gate_result.py",
     "quality_gate/json_input.py",
     "quality_gate/languages.py",
+    "quality_gate/lint.py",
     "quality_gate/module_graph.py",
     "quality_gate/output_patterns.py",
     "quality_gate/payload.py",
@@ -154,6 +155,7 @@ entry_points = [
     "quality_gate/gate_result.py",
     "quality_gate/json_input.py",
     "quality_gate/languages.py",
+    "quality_gate/lint.py",
     "quality_gate/module_graph.py",
     "quality_gate/output_patterns.py",
     "quality_gate/payload.py",
@@ -322,11 +324,11 @@ adapter = "module_tree"
 tier = 1
 enforcement = "enforced"
 
-[checks.ruff]
-adapter = "command"
+[checks.lint]
+adapter = "lint"
 tier = 1
 enforcement = "enforced"
-run = ["{tool:ruff}", "check", "--no-cache", "--config", "ruff.toml", "{files}"]
+load_path = ["quality_gate/elisp"]
 
 [checks.clones]
 adapter = "clones"
@@ -429,18 +431,6 @@ tier = 1
 enforcement = "enforced"
 requires = "elisp-tests"
 threshold = 6
-
-[checks.elisp-compile]
-adapter = "elisp_compile"
-tier = 1
-enforcement = "enforced"
-load_path = ["quality_gate/elisp"]
-
-[checks.elisp-checkdoc]
-adapter = "elisp_checkdoc"
-tier = 1
-enforcement = "enforced"
-load_path = ["quality_gate/elisp"]
 
 [[not_applicable]]
 class = "elisp-suite"

@@ -47,7 +47,7 @@ required_tiers = [1]          # optional; must contain 1
 [classes.python]
 code = true
 description = "Python programs"
-checks = ["ruff", "clones", "tests", "crap"]
+checks = ["lint", "clones", "tests", "crap"]
 
 [classes.config]
 code = false
@@ -58,13 +58,14 @@ adapter = "module_contracts"
 tier = 1
 enforcement = "enforced"
 
-[checks.ruff]
-adapter = "command"
+[checks.lint]
+adapter = "lint"
 tier = 1
 enforcement = "enforced"
-run = ["{tool:ruff}", "check", "--no-cache", "{files}"]
-budget_seconds = 600          # optional
-must_match = "Success"        # optional
+# baseline = "quality-gate-lint.toml"
+# load_path = ["lisp", "emacs/lisp"]  # optional repository-relative directories
+# emacs = "emacs"                     # optional command or path
+# budget_seconds = 900                # optional
 
 [checks.clones]
 adapter = "clones"
@@ -90,22 +91,6 @@ suite = "tests/config-tests.el"     # required repository-relative regular file
 load_path = ["lisp", "emacs/lisp"]  # optional repository-relative directories
 emacs = "emacs"                     # optional command or path
 budget_seconds = 900                # optional
-
-[checks.compile]
-adapter = "elisp_compile"
-tier = 1
-enforcement = "enforced"
-load_path = ["lisp", "emacs/lisp"]  # optional repository-relative directories
-emacs = "emacs"                     # optional command or path
-budget_seconds = 900                # optional
-
-[checks.checkdoc]
-adapter = "elisp_checkdoc"
-tier = 1
-enforcement = "enforced"
-load_path = ["lisp", "emacs/lisp"]
-emacs = "emacs"
-budget_seconds = 900
 
 [checks.crap]
 adapter = "python_crap"
@@ -236,11 +221,25 @@ Rules:
   `decision_rules = { branch = ["if", "my-branch"] }` replaces the entire
   branching list with those two forms, retaining every other default list.
   Without this key, scores are unchanged.
-* `elisp_compile` and `elisp_checkdoc` select files from the classes listing
-  them. Their optional `load_path` entries are repository-relative directories;
-  `emacs` is a command or path and `budget_seconds` is a positive integer.
-  The defaults are no load paths, `emacs`, and 900 seconds. An empty selection
-  fails.
+* `lint` is a `detail` check with threshold 0 and an optional `baseline`
+  using metric version `lint/1`. It selects files from the classes listing it
+  and uses the language registry. Python runs pinned Ruff with `ruff.toml`
+  and JSON output. Emacs Lisp runs batch byte compilation and Checkdoc.
+  The optional `load_path` lists repository-relative directories in lookup
+  order, `emacs` selects a command or path, and `budget_seconds` is a positive
+  integer. The defaults are an empty load path, `emacs` and 900 seconds.
+  With a trusted policy, baseline resolution uses the policy root and
+  `load_path` validation uses the candidate tree.
+  A tool that cannot run or produces malformed output fails with its name and
+  input paths. A tool that reports zero diagnostics passes. An empty file
+  selection fails.
+* Lint's `measurement.diagnostics` lists the `path`, `line`, `rule` and
+  `message` of each diagnostic. `measurement.not_measured` lists inputs
+  without a driver, including shell paths with reason `bash: lint not measured`.
+* The `elisp_compile` and `elisp_checkdoc` adapters were removed. Policies
+  that use them fail to load with the standard unknown-adapter error.
+  Check IDs are consumer-chosen. Use an entry with `adapter = "lint"`,
+  list its ID in the affected classes, and move the Elisp `load_path` there.
 * `verification.requires`, when present, names an earlier test-producing
   check: a check whose parsed evidence includes `tests` (`python_tests`,
   `elisp_tests`, or `command` with `tests_pattern`). Without it the adapter
@@ -626,8 +625,7 @@ The same `tests` evidence identifies producers for verification and its
 | `command` with `tests_pattern` | `tests` |
 | `python_tests` | `tests` |
 | `elisp_tests` | `tests` |
-| `elisp_compile` | `static` |
-| `elisp_checkdoc` | `static` |
+| `lint` | `static` |
 | `clones` | `duplication` |
 | `python_crap` | `crap` |
 | `python_shape` | `duplication` |
@@ -964,11 +962,16 @@ By default, `worklist` reports the active layer and accepts explicit check IDs f
 
 `check --json` includes `layer_order` with `status` (`pass`, `fail`, or `not_measured`),
 `base` (the judged commit and source, or null), `active_layer` (the base's active layer when
-measured, or null), `reason` (the reason a measurement is unavailable, or null), and `refusals`
-(an array of messages). A prune that measures the base also reports `base_layers`, the base
-layer assignments of checks with stored entries. The base is selected by `--diff-base`, then `QG_DIFF_BASE`, then
-HEAD on a dirty tree. Its policy and baselines come from Git. Its advisory findings, when needed,
-are measured using the files at that commit. A clean tree with debt checks and no supplied base
+measured, or null), `reason` (the reason a measurement is unavailable, or null), `refusals`
+(an array of messages), and `removed_checks` (an array of historical check removals). A prune
+that measures the base also reports `base_layers`, the base layer assignments of checks with
+stored entries. The base is selected by `--diff-base`, then `QG_DIFF_BASE`, then HEAD on a dirty
+tree. Its policy and baselines come from Git, and its advisory findings use files at that commit.
+The layer comparison drops any base check whose adapter is unregistered, along with its class
+assignments, before validating the remaining policy. Each removal appears as
+`ID (adapter NAME no longer registered)`. If the remaining base policy fails to load, the order
+result is `not_measured` and `reason` contains the load error. Normal policy loading, including
+`--policy-from`, still rejects unknown adapters. A clean tree with debt checks and no supplied base
 reports `not_measured`. A policy without debt checks passes when no base is available.
 
 Reducing or removing a stored bound or switching an advisory check to enforced in a layer

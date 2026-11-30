@@ -29,6 +29,7 @@ class Language:
     outgoing_edges: Callable | None = None
     environment_reads: Callable | None = None
     variant_shapes: Callable | None = None
+    lint: Callable | None = None
 
 _MEASUREMENT_LABELS = {
     "crap": "CRAP",

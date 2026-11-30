@@ -2331,6 +2331,14 @@ class ShippedPolicyTests(FixtureCase):
             self.add_file(relative, content)
         self.commit_all("base")
 
+    def test_shipped_lint_covers_python_and_elisp(self) -> None:
+        config = load_config(self.repo)
+        check = config.checks["lint"]
+        self.assertEqual((check.adapter, check.layer, check.threshold), ("lint", "detail", 0))
+        self.assertEqual(check.spec.load_path, ("quality_gate/elisp",))
+        self.assertEqual({name for name, cls in config.classes.items() if "lint" in cls.checks},
+                         {"python", "test", "elisp", "elisp-suite"})
+
     def run_shipped_shape(
         self, env: dict[str, str] | None = None
     ) -> tuple[Any, dict[str, Any], dict[str, Any]]:

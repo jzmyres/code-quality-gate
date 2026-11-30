@@ -59,6 +59,76 @@ def without_protect(config: str) -> str:
 
 
 class LayerRevisionTests(FixtureCase):
+    def test_layer_order_reads_debt_from_a_base_with_an_unavailable_adapter(self) -> None:
+        advisory = """
+[checks.existing-debt]
+adapter = "command"
+tier = 1
+enforcement = "advisory"
+layer = "architecture"
+run = ["python3", "-c", "raise SystemExit(1)"]
+"""
+        historical_check = """
+[checks.historical-check]
+adapter = "unavailable_adapter"
+tier = 1
+enforcement = "advisory"
+baseline = "absent-baseline.toml"
+"""
+        candidate = BASE_CONFIG + advisory
+        historical = candidate.replace('checks = ["smoke"]', 'checks = ["smoke", "historical-check"]')
+        self.write_config(historical + historical_check)
+        self.commit_all("Base policy records the unavailable adapter")
+        self.write_config(candidate.replace('"advisory"', '"enforced"').replace(
+            "raise SystemExit(1)", "print('fixed')",
+        ))
+        self.commit_all("Candidate policy enforces the remaining advisory")
+
+        result, document = self.run_json("--only", "smoke", "--diff-base", "HEAD^")
+        self.assertEqual(result.returncode, 0, output(result))
+        comparison = document["layer_order"]
+        self.assertEqual(comparison["status"], "pass")
+        self.assertEqual(comparison["active_layer"], "architecture")
+        self.assertEqual(comparison["removed_checks"], [
+            "historical-check (adapter unavailable_adapter no longer registered)",
+        ])
+
+    def test_layer_order_reports_invalid_remaining_base_policy_as_not_measured(self) -> None:
+        removed = """
+[checks.historical-check]
+adapter = "unavailable_adapter"
+tier = 1
+enforcement = "enforced"
+"""
+        self.write_config(BASE_CONFIG.replace("tier = 1", "tier = 0") + removed)
+        self.commit_all("Base policy also has an invalid remaining check")
+        self.write_config()
+        self.commit_all("Candidate policy fixes the remaining check")
+
+        result, document = self.run_json("--only", "smoke", "--diff-base", "HEAD^")
+        self.assertEqual(result.returncode, 1, output(result))
+        comparison = document["layer_order"]
+        self.assertEqual(comparison["status"], "not_measured")
+        self.assertIn("checks.smoke.tier", comparison["reason"])
+        self.assertEqual(comparison["removed_checks"], [
+            "historical-check (adapter unavailable_adapter no longer registered)",
+        ])
+        self.assertEqual(self.check_by_id(document, "smoke")["outcome"], "pass")
+
+    def test_unavailable_adapter_is_rejected_in_live_and_trusted_policies(self) -> None:
+        self.write_config(BASE_CONFIG.replace('adapter = "command"', 'adapter = "unavailable_adapter"'))
+        live = self.run_qg("check", "--only", "smoke")
+        self.assertEqual(live.returncode, 2, output(live))
+        self.assertRegex(live.stderr, "checks.smoke.adapter: expected one of .*unavailable_adapter")
+
+        trusted = self.base / "trusted"
+        trusted.mkdir()
+        shutil.copyfile(self.config_path, trusted / "quality-gate.toml")
+        self.write_config()
+        result = self.run_qg("check", "--policy-from", str(trusted))
+        self.assertEqual(result.returncode, 2, output(result))
+        self.assertRegex(result.stderr, "checks.smoke.adapter: expected one of .*unavailable_adapter")
+
     def test_layer_diff_base_uses_explicit_commit_or_dirty_head(self) -> None:
         base, reason = trust.layer_diff_base(self.repo, DiffBaseOverride())
         self.assertIsNone(base)
@@ -1892,33 +1962,10 @@ class GitInvocationTests(TrustCase):
 class RepositoryPolicyTests(TrustCase):
     def repository_config(self) -> str:
         real = load_config(GATE)
-        run = list(real.checks["ruff"].spec.run)
-        self.assertIn("--config", run)
-        self.assertEqual(run[run.index("--config") + 1], "ruff.toml")
-        lines = [
-            line
-            for line in BASE_CONFIG.splitlines()
-            if not line.startswith("tests_pattern = ")
-        ]
-        config = "\n".join(lines).replace(
-            'run = ["python3", "-c", "print(1)"]',
-            f"run = {json.dumps(run)}",
-        )
-        config = config.replace(
-            'checks = ["smoke"]', 'checks = ["smoke", "count"]'
-        )
-        count_run = json.dumps(
-            ["python3", "-c", "print('Ran 1 test in 0.01s')"]
-        )
-        count = (
-            "\n[checks.count]\n"
-            'adapter = "command"\n'
-            "tier = 1\n"
-            'enforcement = "enforced"\n'
-            f"run = {count_run}\n"
-            f"tests_pattern = {json.dumps('^Ran ([0-9]+) tests? in')}\n"
-        )
-        return with_protect(config, *real.protect_paths) + count
+        self.assertEqual(real.checks["lint"].adapter, "lint")
+        config = BASE_CONFIG.replace('checks = ["smoke"]', 'checks = ["smoke", "lint"]')
+        config += '\n[checks.lint]\nadapter = "lint"\ntier = 1\nenforcement = "enforced"\n'
+        return with_protect(config, *real.protect_paths)
 
     def test_candidate_ruff_configuration_is_refused(self) -> None:
         real = load_config(GATE)
@@ -1938,10 +1985,48 @@ class RepositoryPolicyTests(TrustCase):
             self.protected(document, "ruff.toml")["status"], "blocked"
         )
         self.assertEqual(
-            self.check_by_id(document, "smoke")["outcome"],
+            self.check_by_id(document, "lint")["outcome"],
             "pass",
-            json.dumps(self.check_by_id(document, "smoke"), indent=2),
+            json.dumps(self.check_by_id(document, "lint"), indent=2),
         )
+
+    def test_lint_uses_the_trusted_baseline(self) -> None:
+        baseline = "lint-baseline.toml"
+        config = self.repository_config().replace(
+            'adapter = "lint"\n',
+            f'adapter = "lint"\nbaseline = "{baseline}"\nload_path = ["candidate-lisp"]\n',
+        )
+        self.add_file("ruff.toml", '[lint]\nselect = ["F401"]\n')
+        self.add_file("a.py", "import os\n")
+        self.add_file(baseline, baseline_text([], check="lint", metric_version="lint/1"))
+        self.write_config(config)
+        revision = self.directory_revision()
+        (self.repo / "candidate-lisp").mkdir()
+
+        env = self.default_tool_env()
+        result, document = self.run_json(env=env)
+        self.assertEqual(result.returncode, 1, output(result))
+        finding, = self.check_by_id(document, "lint")["findings"]
+        self.add_file(baseline, baseline_text(
+            [{"subject": finding["subject"], "reason": "candidate allowance"}],
+            check="lint", metric_version="lint/1",
+        ))
+        trusted_root = Path(revision)
+        parsed = load_config(trusted_root, candidate_root=self.repo).checks["lint"]
+        self.assertEqual(parsed.spec.load_path, ("candidate-lisp",))
+        self.assertEqual(parsed.baseline, trusted_root / baseline)
+
+        result, document = self.trust_json(revision, env=env)
+        self.assertEqual(result.returncode, 1, output(result))
+        self.assertEqual(self.protected(document, baseline)["status"], "blocked")
+        lint = self.check_by_id(document, "lint")
+        self.assertEqual(lint["outcome"], "fail")
+        trusted_finding, = lint["findings"]
+        self.assertEqual(trusted_finding["subject"], finding["subject"])
+        self.assertFalse(trusted_finding["covered_by_baseline"])
+
+        candidate_result, _ = self.run_json(env=env)
+        self.assertEqual(candidate_result.returncode, 0, output(candidate_result))
 
 
 if __name__ == "__main__":

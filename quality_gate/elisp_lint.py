@@ -1,41 +1,22 @@
-"""Run isolated Emacs Lisp compilation and checkdoc checks."""
+"""Collect diagnostics from isolated batch Emacs lint runs."""
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+import re
 from pathlib import Path
 from typing import Any, Literal
 
 from .elisp_batch import batch_command
-from .elisp_tests import _common_spec, _lisp_string, _temporary, _validate_report_version, probe_version
-from .files import _class_text
-from .gate_result import _adapter_selection, _check_result, _tests_result
+from .elisp_tests import (
+    ELISP_MINIMUM_VERSION, _lisp_string, _temporary, _validate_report_version, _version_reason,
+)
 from .json_input import load_json
-from .policy import ParsedSpec
-from .runner import execution_outcome, mark_step, run
+from .lint import Diagnostic, LintSpec, LintToolError
+from .runner import RunResult, mark_step, run
 
-LINT_KEYS = ("load_path", "emacs", "budget_seconds")
 LintMode = Literal["compile", "checkdoc"]
 
 
-@dataclass(frozen=True)
-class ElispLintSpec:
-    load_path: tuple[str, ...]
-    emacs: str
-    budget_seconds: int
-
-
-def _elisp_lint_spec(
-    raw: dict[str, Any], root: Path | None, path: Path, full_key: str
-) -> ParsedSpec:
-    return ParsedSpec(parse_spec(raw, root, path, full_key), "elisp-lint/1", ("static",))
-
-
-def parse_spec(raw: dict[str, Any], root: Path | None, path: Path, key: str) -> ElispLintSpec:
-    """Parse and validate the shared compile and checkdoc configuration."""
-    return ElispLintSpec(*_common_spec(raw, root, path, key))
-
-
-def _command(spec: ElispLintSpec, mode: LintMode, files: list[str], output: Path, report: Path) -> list[str]:
+def _command(spec: LintSpec, mode: LintMode, files: list[str], output: Path, report: Path) -> list[str]:
     names = " ".join(_lisp_string(name) for name in files)
     extra = _lisp_string(str(output)) + " " if mode == "compile" else ""
     form = f"(qg-elisp-lint-{mode} '({names}) {extra}{_lisp_string(str(report))})"
@@ -86,137 +67,53 @@ def _read_document(path: Path, files: list[str], mode: LintMode, version: str) -
         raise ValueError(f"a JSON lint report, got {error}") from error
     _validate_report_version(document, version)
     if not _document_valid(document, files, mode):
-        raise ValueError(f"a valid elisp_{mode} report for {files!r}, got {document!r}")
+        raise ValueError(f"invalid {mode} report")
     return document
 
 
-def _compile_failed(document: dict[str, Any]) -> bool:
-    return len(document["failed"]) > 0
+def _compile_diagnostics(path: str, child: RunResult) -> list[Diagnostic]:
+    pattern = rf"^{re.escape(path)}:([1-9][0-9]*):(?:[0-9]+:)? (.+)"
+    matches = re.findall(pattern, child.combined_text, re.MULTILINE)
+    if child.output_truncated or not matches:
+        raise ValueError(f"could not read a location from compiler output: {child.combined_text.strip()}")
+    return [Diagnostic(path, int(line), "byte-compile", message) for line, message in matches]
 
 
-def _checkdoc_failed(document: dict[str, Any]) -> bool:
-    return len(document["issues"]) > 0
-
-
-def _compile_problem(document: dict[str, Any], child: Any) -> str | None:
-    if _compile_failed(document):
-        messages = child.combined_text.strip() or "byte compiler did not complete successfully"
-        names = ", ".join(document["failed"] or document["files"])
-        return f"{names}: {messages}"
-    return None
-
-
-def _checkdoc_problem(document: dict[str, Any]) -> str | None:
-    if _checkdoc_failed(document):
-        return "\n".join(f"{item['file']}:{item['line']}: {item['message']}" for item in document["issues"])
-    return None
-
-
-def _problem(mode: LintMode, document: dict[str, Any], child: Any) -> str | None:
-    if mode == "compile":
-        return _compile_problem(document, child)
-    return _checkdoc_problem(document)
-
-
-def _failure(context: Any, start: float, reason: str, *, version: str | None = None,
-             outcome: str = "fail", execution: str = "completed", diagnostics: Any = None) -> Any:
-    if version is not None:
-        reason += f" (Emacs {version})"
-    return _tests_result(context.check, context.check.spec, start, context.prefix, reason,
-                         outcome=outcome, execution=execution, diagnostics=diagnostics,
-                         tool={"name": "Emacs", "version": version} if version is not None else None)
-
-
-def _execution_failure(context: Any, start: float, child: Any, version: str | None) -> Any:
-    outcome = execution_outcome(child.execution)
-    if outcome.budget:
-        return _failure(context, start, "Emacs exceeded its budget", version=version,
-                        execution=outcome.name, diagnostics=child.diagnostics())
-    if outcome.error:
-        reason = f"expected Emacs command {context.check.spec.emacs!r}, got {child.error}"
-        return _failure(context, start, reason, version=version, outcome="unsupported",
-                        execution=outcome.name, diagnostics=child.diagnostics())
-    return None
-
-
-def _run_batch(context: Any, start: float, files: list[str], directory: Path,
-               version: str, mode: LintMode) -> tuple[Any, Any, Any]:
-    spec = context.check.spec
+def _batch_diagnostics(
+    spec: LintSpec, root: Path, files: list[str], directory: Path, version: str, mode: LintMode,
+) -> list[Diagnostic]:
     report = directory / "result.json"
     report.unlink(missing_ok=True)
-    mark_step("Emacs lint command")
-    child = run(_command(spec, mode, files, directory, report), cwd=context.root,
-                budget_seconds=spec.budget_seconds)
-    failure = _execution_failure(context, start, child, version)
-    if failure is not None:
-        return None, child, failure
+    mark_step(f"Emacs lint {mode}")
+    child = run(_command(spec, mode, files, directory, report), cwd=root, budget_seconds=spec.budget_seconds)
     try:
-        mark_step("Emacs lint report validation")
+        if (child.execution, child.returncode) != ("completed", 0):
+            status = f"{child.execution}, exit {child.returncode}"
+            details = child.error or child.stderr_text.strip()
+            raise ValueError(f"{status}: {details}")
         document = _read_document(report, files, mode, version)
+        if document["failed"]:
+            return _compile_diagnostics(files[0], child)
     except ValueError as error:
-        reason = f"expected {error} for {files!r}; child exit {child.returncode}, execution {child.execution}"
-        return None, child, _failure(context, start, reason, version=version, outcome="unsupported",
-                                     execution=child.execution, diagnostics=child.diagnostics())
-    if child.returncode != 0:
-        reason = f"expected child exit 0 with a lint report, got exit {child.returncode}"
-        return None, child, _failure(context, start, reason, version=version,
-                                     outcome="unsupported", execution=child.execution,
-                                     diagnostics=child.diagnostics())
-    return document, child, None
+        raise LintToolError(f"Emacs {mode} ({spec.emacs})", files, str(error)) from error
+    return [
+        Diagnostic(issue["file"], issue["line"], "checkdoc", issue["message"])
+        for issue in document["issues"]
+    ]
 
 
-def _batches(mode: LintMode, files: list[str]) -> list[list[str]]:
-    return [[name] for name in files] if mode == "compile" else [files]
-
-
-def _finish(context: Any, start: float, version: str, problems: list[str], diagnostics: Any) -> Any:
-    if problems:
-        return _failure(context, start, "\n".join(problems), version=version, diagnostics=diagnostics)
-    result = _check_result(context.check, start, "pass", budget_seconds=context.check.spec.budget_seconds,
-                           diagnostics=diagnostics, tool={"name": "Emacs", "version": version})
-    print(f"{context.prefix}: passed (Emacs {version}, {result.duration_seconds:.2f}s)", flush=True)
-    return result
-
-
-@dataclass
-class _State:
-    version: str
-    problems: list[str] = field(default_factory=list)
-    diagnostics: Any = None
-
-
-def _record_problem(mode: LintMode, state: _State, document: dict[str, Any], child: Any) -> None:
-    mark_step("Emacs lint findings")
-    problem = _problem(mode, document, child)
-    if problem is not None:
-        state.problems.append(problem)
-        state.diagnostics = child.diagnostics()
-    elif state.diagnostics is None:
-        state.diagnostics = child.diagnostics()
-
-
-def _collect_batch(context: Any, start: float, batch: list[str], directory: Path,
-                   state: _State, mode: LintMode) -> Any:
-    document, child, failure = _run_batch(context, start, batch, directory, state.version, mode)
-    if failure is not None:
-        return failure
-    _record_problem(mode, state, document, child)
-    return None
-
-
-def run_lint(context: Any, *, mode: LintMode) -> Any:
-    """Run each selected source through the configured lint check."""
-    version, failure = probe_version(context)
-    if failure is not None:
-        return failure
-    _spec, start, selected, names = _adapter_selection(context)
-    if not selected:
-        reason = f"no files selected (classes: {_class_text(names)}); zero inputs is not a pass"
-        return _failure(context, start, reason)
-    state = _State(version)
+def measure(root: Path, files: list[str], spec: LintSpec) -> list[Diagnostic]:
+    mark_step("Emacs lint version check")
+    child = run([spec.emacs, "-Q", "--batch", "--eval", "(princ emacs-version)"],
+                cwd=root, budget_seconds=spec.budget_seconds)
+    reason = _version_reason(child, spec.emacs, ELISP_MINIMUM_VERSION)
+    if reason is not None:
+        raise LintToolError("Emacs", files, reason)
+    version = child.combined_text.strip()
     with _temporary() as temporary:
-        for batch in _batches(mode, selected):
-            failure = _collect_batch(context, start, batch, Path(temporary), state, mode)
-            if failure is not None:
-                return failure
-    return _finish(context, start, state.version, state.problems, state.diagnostics)
+        directory = Path(temporary)
+        diagnostics = []
+        for path in files:
+            diagnostics.extend(_batch_diagnostics(spec, root, [path], directory, version, "compile"))
+        diagnostics.extend(_batch_diagnostics(spec, root, files, directory, version, "checkdoc"))
+    return diagnostics

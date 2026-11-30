@@ -530,21 +530,27 @@ class GateDeltaTests(FixtureCase):
         self.assertIn("matches no file", inventory["reason"])
 
     def case_lint(self, name):
-        from test_elisp_lint import config
+        from test_elisp_lint import CLEAN_MODULE, config
 
         for relative in ("pkg/__init__.py", "pkg/a.py", "pkg/b.py", "tests/test_cases.py"):
             (self.repo / relative).unlink()
-        self.write_config(config(("elisp_compile",), {"elisp_compile": 'load_path = ["src"]'}))
-        header = ";;; -*- lexical-binding: t; -*-\n"
-        self.add_file("src/dep.el", header + "(defvar fixture-variable 1)\n(provide 'dep)\n")
-        self.add_file("src/caller.el", header + "(require 'dep)\n(defun caller () fixture-variable)\n")
+        self.add_file("src/lint-sample.el", CLEAN_MODULE)
+        self.write_config(config('load_path = ["src"]\n'))
+        dependency = CLEAN_MODULE.replace("lint-sample", "dep")
+        self.add_file("src/dep.el", dependency.replace("(defun", "(defvar fixture-variable 1)\n\n(defun"))
+        caller = CLEAN_MODULE.replace("(defun", "(require 'dep)\n\n(defun")
+        self.add_file("src/lint-sample.el", caller.replace("42)", "fixture-variable)"))
         self.verify_base()
-        self.add_file("src/dep.el", header + "(provide 'dep)\n")
+        self.add_file("src/dep.el", dependency)
         report = self.compare_candidate(name)
         self.assertEqual(report["changed_paths"], ["src/dep.el"])
-        lint = self.check_by_id(report, "elisp_compile")
-        self.assertIn("src/caller.el", lint["reason"])
-        self.assertIn("fixture-variable", lint["reason"])
+        lint = self.check_by_id(report, "lint")
+        self.assertEqual(lint["outcome"], "fail")
+        diagnostics = lint["measurement"]["diagnostics"]
+        self.assertEqual([(row["path"], row["rule"]) for row in diagnostics],
+                         [("src/lint-sample.el", "byte-compile")])
+        self.assertIn("fixture-variable", diagnostics[0]["message"])
+        self.assertTrue(any(reason.startswith("lint:") for reason in report["widening_reasons"]))
 
     def test_owner_cases(self):
         registry = {
@@ -857,9 +863,13 @@ class GateDeltaTests(FixtureCase):
         self.assertEqual(path.read_bytes(), before)
 
     def graph_findings(self, root):
-        result = self.run_qg("check", "--only", "module-graph", "module-tree", "--json",
-                             repo=root, env=self.tool_env())
+        result = subprocess.run(
+            [*self.python_prefix(), str(root / "qg.py"), "check",
+             "--only", "module-graph", "module-tree", "--json"],
+            cwd=root, env=self.env(self.tool_env()), capture_output=True, text=True, timeout=120,
+        )
         document = self.parse_json(result)
+        self.assertTrue(document["checks"], output(result))
         graph = self.check_by_id(document, "module-graph")
         tree = self.check_by_id(document, "module-tree")
         for check in (graph, tree):

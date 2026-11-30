@@ -19,9 +19,8 @@ from test_python_tests import tests_config
 
 import hashlib
 import json
-import re
 
-from quality_gate import elisp_lint, elisp_tests, files, python_crap, trust, worklist
+from quality_gate import files, lint, python_crap, python_lang, trust, worklist
 from quality_gate.python_tests import _parse_python_tests
 from quality_gate.runner import Diagnostics, RunResult
 from quality_gate.adapters import load_config
@@ -697,65 +696,49 @@ requires = "python-suite"
                     self.assertEqual((code, stdout), (2, ""), stderr)
                     self.assertIn(f"{label}: expected valid TOML", stderr)
 
-    def lint_child(self, mode, expected_batches, report_mode, *, finding=False):
-        def child(argv, **_kwargs):
-            form = argv[-1]
-            self.assertEqual(form.split(" ", 1)[0], f"(qg-elisp-lint-{mode}", mode)
-            names = [json.loads(value) for value in re.findall(r'"[^"]*"', form)]
-            parts = 2 if mode == "compile" else 1
-            batch = names[:-parts]
-            self.assertEqual(batch, expected_batches.pop(0), mode)
-            report = {
-                "emacs_version": "30.1", "mode": report_mode, "files": batch, "failed": [], "issues": [],
-            }
-            if finding and mode == "compile":
-                report["failed"] = batch
-            if finding and mode == "checkdoc":
-                report["issues"] = [{"file": batch[-1], "line": 3, "message": "missing docstring"}]
-            Path(names[-1]).write_text(json.dumps(report), encoding="utf-8")
-            return RunResult(tuple(argv), "completed", 0, stderr=b"compiler warning")
+    def test_lint_uses_the_registered_driver(self):
+        self.write_config(STUB_CONFIG.replace('adapter = "stub"', 'adapter = "lint"')
+                          .replace("count = 4", ""))
+        config = load_config(self.repo)
+        with mock.patch.dict(adapters.LANGUAGE_DRIVERS):
+            driver = mock.Mock(return_value=[lint.Diagnostic("a.py", 3, "fixture", "a diagnostic")])
+            python = adapters.LANGUAGE_DRIVERS["python"]
+            adapters.LANGUAGE_DRIVERS["python"] = dataclasses.replace(python, lint=driver)
+            result = self.run_adapter(config, "stub", {"a.py": "python"})
+        driver.assert_called_once_with(self.repo, ["a.py"], config.checks["stub"].spec)
+        self.assertEqual(result.outcome, "fail")
+        self.assertEqual(result.measurement["diagnostics"], [
+            {"path": "a.py", "line": 3, "rule": "fixture", "message": "a diagnostic"},
+        ])
 
-        return child
-
-    def test_lint_registration_binds_mode_independently_of_descriptor_name(self):
-        compile_descriptor = adapters.ADAPTERS["elisp_compile"]
-        checkdoc_descriptor = adapters.ADAPTERS["elisp_checkdoc"]
-        self.assertIs(compile_descriptor.parse, checkdoc_descriptor.parse)
-        classes = {"first.el": "python", "second.el": "python"}
-        for descriptor, mode, other, batches, diagnostics in (
-            (compile_descriptor, "compile", "checkdoc", [["first.el"], ["second.el"]],
-             ("first.el: compiler warning", "second.el: compiler warning")),
-            (checkdoc_descriptor, "checkdoc", "compile", [list(classes)],
-             ("second.el:3: missing docstring",)),
+    def test_lint_refuses_invalid_ruff_json(self):
+        spec = lint.LintSpec((), "emacs", 20)
+        for payload, reason in (
+            (b"", "Expecting value"),
+            (b"{}", "expected complete Ruff JSON"),
+            (b"[{}]", "invalid Ruff diagnostic"),
+            (b"[]", "expected complete Ruff JSON"),
         ):
-            with self.subTest(descriptor=descriptor.name), mock.patch.dict(adapters.ADAPTERS):
-                self.assertIs(descriptor.keys, elisp_lint.LINT_KEYS, descriptor.name)
-                alias = adapters.register_adapter(dataclasses.replace(descriptor, name="renamed-lint"))
-                self.write_config(STUB_CONFIG.replace('adapter = "stub"', f'adapter = "{alias.name}"')
-                                  .replace("count = 4", ""))
-                config = load_config(self.repo)
-                probe = RunResult((), "completed", 0, stdout=b"30.1")
-                with mock.patch.object(elisp_tests, "run", return_value=probe) as version_run:
-                    for report_mode, finding, outcome in ((mode, True, "fail"), (mode, False, "pass"),
-                                                          (other, False, "unsupported")):
-                        remaining = list(batches)
-                        with mock.patch.object(elisp_lint, "run", side_effect=self.lint_child(
-                            mode, remaining, report_mode, finding=finding,
-                        )):
-                            result = self.run_adapter(config, "stub", classes)
-                        self.assertEqual(result.outcome, outcome, f"{descriptor.name}: {result.reason}")
-                        if outcome == "unsupported":
-                            self.assertIn(f"valid {descriptor.name} report", result.reason, descriptor.name)
-                            self.assertEqual(remaining, batches[1:], descriptor.name)
-                        else:
-                            self.assertEqual(remaining, [], descriptor.name)
-                        if finding:
-                            for detail in diagnostics:
-                                self.assertIn(detail, result.reason, descriptor.name)
-                    self.assertEqual(version_run.call_count, 3, descriptor.name)
+            child = RunResult((), "completed", 1, stdout=payload)
+            with (
+                self.subTest(payload=payload),
+                mock.patch.object(python_lang, "tool_binary", return_value=Path("/fake/ruff")),
+                mock.patch.object(python_lang, "run", return_value=child),
+                self.assertRaisesRegex(lint.LintToolError, rf"Ruff for a\.py: {reason}"),
+            ):
+                python_lang.measure_lint(self.repo, ["a.py"], spec)
 
 
 class AdapterRegistrationTests(unittest.TestCase):
+    def test_lint_registration(self) -> None:
+        descriptor = adapters.ADAPTERS["lint"]
+        parsed = descriptor.parse({}, GATE, GATE / "quality-gate.toml", "checks.lint")
+        self.assertEqual(descriptor.layer, "detail")
+        self.assertEqual(parsed.threshold, 0)
+        self.assertIn("baseline", descriptor.keys)
+        self.assertFalse(descriptor.runs_suite)
+        self.assertTrue({"elisp_compile", "elisp_checkdoc"}.isdisjoint(adapters.ADAPTERS))
+
     def test_domain_model_registration(self) -> None:
         descriptor = adapters.ADAPTERS["domain_model"]
         self.assertIs(descriptor.parse, adapters._domain_model_spec)

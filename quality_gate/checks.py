@@ -79,7 +79,7 @@ from .ratchet import (
 from .trust import (
     first_parent,
     layer_diff_base,
-    revision_config,
+    read_revision_config,
     revision_has_policy,
     revision_staging_area,
     revision_tree,
@@ -1011,6 +1011,8 @@ def _print_unevaluated_obligations(obligations: list[dict[str, Any]]) -> None:
 
 def _print_layer_order(document: dict[str, Any]) -> bool:
     order = document["layer_order"]
+    for removed in order["removed_checks"]:
+        print(f"check: layer order removed check: {removed}", file=sys.stderr)
     for refusal in order["refusals"]:
         print(f"check: layer order refused: {refusal}", file=sys.stderr)
     if order["status"] == "not_measured":
@@ -1070,8 +1072,7 @@ _FULL_MEASUREMENT_REASONS = {
     "command": "command runtime dependencies have no measurement contract",
     "python_tests": "Python suite runtime dependencies have no measurement contract",
     "elisp_tests": "ERT suite runtime dependencies have no measurement contract",
-    "elisp_compile": "Emacs load and compilation inputs require the full batch",
-    "elisp_checkdoc": "Emacs load and Checkdoc inputs require the full batch",
+    "lint": "lint configuration and Emacs load inputs require the full batch",
     "clones": "the pinned detector requires the complete clone corpus",
 }
 
@@ -1235,7 +1236,9 @@ def revision_advisories(root: Path, sha: str, config: Config) -> list[CheckResul
     if not any(check.enforcement == "advisory" for check in config.checks.values()):
         return []
     with revision_tree(root, sha) as checkout, revision_staging_area() as temporary:
-        _, historical, _ = revision_config(root, sha, temporary, sha=sha, candidate_root=checkout)
+        _, historical, _, _ = read_revision_config(
+            root, sha, temporary, sha=sha, candidate_root=checkout, historical=True,
+        )
         parent = first_parent(checkout, sha)
         choice = DiffBaseOverride(base=DiffBase(parent, "parent") if parent is not None else None)
         return advisory_results(checkout, replace(historical, root=checkout), base_override=choice)
@@ -1248,7 +1251,7 @@ def _order_result(
     return {
         "status": status, "base": base.measurement() if base is not None else None,
         "active_layer": active.name if active is not None else None,
-        "reason": reason, "refusals": refusals or [],
+        "reason": reason, "refusals": refusals or [], "removed_checks": [],
     }
 
 
@@ -1261,10 +1264,29 @@ def _compare_layer_order(
 ) -> dict[str, Any]:
     if not revision_has_policy(root, base.commit):
         return _order_result("pass", base=base)
-    with revision_staging_area() as temporary:
-        _, previous, _ = revision_config(root, base.commit, temporary, sha=base.commit)
-        stored = gate_result.baseline_entries(previous)
-    reductions, growth = gate_result.compare_layer_bounds(previous, stored, config, baselines)
+    removed: dict[str, str] = {}
+    try:
+        with revision_staging_area() as temporary:
+            _, previous, _, removed = read_revision_config(
+                root, base.commit, temporary, sha=base.commit, historical=True,
+            )
+            stored = gate_result.baseline_entries(previous)
+        bounds = gate_result.compare_layer_bounds(previous, stored, config, baselines)
+        order = _judge_base_bounds(root, base, previous, stored, bounds, prune=prune)
+    except GateError as error:
+        removed = getattr(error, "removed_checks", removed)
+        order = _order_result("not_measured", base=base, reason=str(error))
+    order["removed_checks"] = [
+        f"{name} (adapter {adapter} no longer registered)" for name, adapter in removed.items()
+    ]
+    return order
+
+
+def _judge_base_bounds(
+    root: Path, base: DiffBase, previous: Config, stored: gate_result.Baselines,
+    bounds: tuple[list[gate_result.Reduction], list[str]], *, prune: bool,
+) -> dict[str, Any]:
+    reductions, growth = bounds
     if not reductions and not prune:
         return _order_result("fail" if growth else "pass", base=base, refusals=growth)
     findings = revision_advisories(root, base.commit, previous)

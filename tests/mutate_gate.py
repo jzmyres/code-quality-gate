@@ -35,20 +35,20 @@ class Decision:
 
 DECISIONS = (
     Decision(
-        "elisp_compile_warning",
-        "quality_gate/elisp_lint.py",
-        "_compile_failed",
+        "lint_ruff_exit_status",
+        "quality_gate/python_lang.py",
+        "_run_ruff",
         "comparison",
-        'len(document["failed"]) > 0',
-        "A compiler warning or error fails the compile check.",
+        "child.returncode not in (0, 1)",
+        "Ruff exits successfully for a clean batch and with status 1 for diagnostics.",
     ),
     Decision(
-        "elisp_checkdoc_issue",
+        "lint_emacs_report_mode",
         "quality_gate/elisp_lint.py",
-        "_checkdoc_failed",
+        "_document_header",
         "comparison",
-        'len(document["issues"]) > 0',
-        "A checkdoc issue fails the documentation check.",
+        'document["mode"] == mode',
+        "The child report identifies the requested Emacs lint mode.",
     ),
     Decision(
         "language_measurement_missing",

@@ -70,9 +70,9 @@ in how each one invokes the gate.
 
 | Consumer | Language | `[code]` | Classes, then checks | How it runs the gate |
 | --- | --- | --- | --- | --- |
-| This repository | Python, with Emacs Lisp helpers and a Git hook | `*.py`, `*.sh`, `*.el`; shebangs `sh`, `bash`, `python*` | `python`, `test`, `hooks`, `elisp`, `elisp-suite`, `config`, `build`, `doc`; `ruff` (`command`), `clones`, `tests` (`python_tests`), `crap` (`python_crap`), `shape` (`python_shape`), `variant-dispatch` (`variant_dispatch`), `verification`, `elisp-tests`, `elisp-crap`, `elisp-compile`, `elisp-checkdoc` | `make check` runs `python3 -I qg.py check --full`. CI judges pushes and pull requests with the base commit's gate and policy. |
-| A shell and Python agent harness | Shell and Python | `*.py`, `*.sh`; shebangs `sh`, `bash`, `python*` | `python`, `test`, `shell-tested`, `shell-sourced`, `shell-probe`, `config`, `build`, `doc`, `gate`; `ruff`, `shellcheck`, `json` (`command`), `clones`, `tests` (`python_tests`), `crap` (`python_crap`), `verification` | A runner gates each candidate with `--policy-from` the last landed commit |
-| An Emacs Lisp editor configuration | Emacs Lisp, with shell helpers | Emacs Lisp sources and their shell helpers | `modules`, `tools`, `suites`, `startup`, `shell`, `config`, `data`, `docs`, `fixture`, `gate`; `emacs-tests`, `tooling-tests` (`elisp_tests`), `emacs-crap`, `tooling-crap` (`elisp_crap`), `elisp-compile`, `elisp-checkdoc`, `shellcheck` (`command`) | Ran beside its own older gate, recording parity first |
+| This repository | Python, with Emacs Lisp helpers and a Git hook | `*.py`, `*.sh`, `*.el`; shebangs `sh`, `bash`, `python*` | `python`, `test`, `hooks`, `elisp`, `elisp-suite`, `config`, `build`, `doc`; `lint`, `clones`, `tests` (`python_tests`), `crap` (`python_crap`), `shape` (`python_shape`), `variant-dispatch` (`variant_dispatch`), `verification`, `elisp-tests`, `elisp-crap` | `make check` runs `python3 -I qg.py check --full`. CI judges pushes and pull requests with the base commit's gate and policy. |
+| A shell and Python agent harness | Shell and Python | `*.py`, `*.sh`; shebangs `sh`, `bash`, `python*` | `python`, `test`, `shell-tested`, `shell-sourced`, `shell-probe`, `config`, `build`, `doc`, `gate`; command checks for Ruff, ShellCheck and JSON, `clones`, `tests` (`python_tests`), `crap` (`python_crap`), `verification` | A runner gates each candidate with `--policy-from` the last landed commit |
+| An Emacs Lisp editor configuration | Emacs Lisp, with shell helpers | Emacs Lisp sources and their shell helpers | `modules`, `tools`, `suites`, `startup`, `shell`, `config`, `data`, `docs`, `fixture`, `gate`; `emacs-tests`, `tooling-tests` (`elisp_tests`), `emacs-crap`, `tooling-crap` (`elisp_crap`), byte compilation, Checkdoc, `shellcheck` (`command`) | Ran beside its own older gate, recording parity first |
 
 ### Upgrading consumer pins for module contracts
 
@@ -106,7 +106,7 @@ that predate the opt-in still load.
 * Perl with its core `CPAN::Meta::YAML` and `JSON::PP` modules for this repository's workflow tests.
 * Emacs 30.1 or later for the Emacs Lisp checks.
 * The pinned jscpd binary in the tools cache for clone checks.
-* The pinned ruff binary in the tools cache for this repository's own command check.
+* The pinned ruff binary in the tools cache for Python lint.
 * The pinned coverage 7.16.2 wheel in the tools cache for the Python adapters.
 
 `tools fetch` downloads every pinned tool once; checks never download. The core is standard-library
@@ -968,38 +968,34 @@ definition entry, including generated lambda symbols, gives its repository-relat
 position, total stop points and reached stop points. This evidence is retained for a later check that
 requires it.
 
-### Emacs Lisp compile and checkdoc
+### Lint
 
-    [checks.compile]
-    adapter = "elisp_compile"
+    [checks.lint]
+    adapter = "lint"
     tier = 1
     enforcement = "enforced"
     load_path = ["lisp", "emacs/lisp"]    # optional repository-relative directories, in order
-    emacs = "emacs"                       # optional command on PATH or path; the default
-    budget_seconds = 900                  # optional; the default
+    emacs = "emacs"                      # optional command or path
+    budget_seconds = 900                 # optional
+    # baseline = "quality-gate-lint.toml"
 
-    [checks.checkdoc]
-    adapter = "elisp_checkdoc"
-    tier = 1
-    enforcement = "enforced"
-    load_path = ["lisp", "emacs/lisp"]
-    emacs = "emacs"
-    budget_seconds = 900
+The `lint` check belongs to the `detail` layer. It selects files from the classes that list it and
+uses the language registry to gather diagnostics. For Python it runs pinned Ruff with the
+repository's `ruff.toml` and reads JSON output. For Emacs Lisp it runs the batch byte compiler and
+Checkdoc with the configured `load_path`. Each file compiles in a fresh Emacs process, with warnings
+treated as errors and generated `.elc` files written to a temporary directory. Checkdoc runs once on
+the selected Elisp batch. Shell inputs are reported as `bash: lint not measured`.
 
-Each check selects the files of the classes that list it; no selected files fails. `load_path`
-entries must be directories within the repository. Each check independently chooses its Emacs binary,
-so a repository can use a no-X build for both. Unknown keys and invalid configuration are errors.
-Both checks produce static evidence; a class still needs test evidence to satisfy its tier 1 obligation.
+Lint uses a threshold of zero and supports an optional baseline with metric version `lint/1`.
+With a trusted policy, the gate resolves the baseline from the policy root and validates
+`load_path` against the candidate tree.
+The report lists each diagnostic's repository-relative path, line, rule and message. An empty
+selection fails. A tool that cannot run or returns invalid output fails the check with its name and
+input paths. A tool run with zero diagnostics passes. Lint supplies static evidence.
 
-Compilation runs each selected file, in path order, in its own fresh `emacs -Q --batch` process with
-warnings treated as errors. The generated `.elc` files go to a temporary directory that is removed
-after the check, so they cannot shadow source files in the repository. A warning or error fails and
-reports the file and compiler messages. Checkdoc runs once for all selected files; each issue fails
-and is reported with its file, line and message.
-
-An expired budget fails with `execution = "budget"`. A missing Emacs command or a process that does
-not produce a valid report is `unsupported`. Completed measurements report the measured Emacs
-version in the generic `tool` object in JSON and in the human output.
+The `elisp_compile` and `elisp_checkdoc` adapters were removed. A policy that uses either adapter
+fails to load with the standard unknown-adapter error. Choose a check ID for the `lint` adapter,
+list it in the affected classes, and move the Emacs `load_path` to that check's table.
 
 ### Python CRAP
 
@@ -1629,13 +1625,13 @@ The default tools directory is shared by every repository using the gate on this
     python3 -I qg.py check
     python3 -I qg.py check --json
     python3 -I qg.py check --base main --json
-    python3 -I qg.py check --only ruff clones
+    python3 -I qg.py check --only lint clones
     python3 -I qg.py check --prune clones
     python3 -I qg.py check --prune clones --prune verification
     python3 -I qg.py check --prune all
     python3 -I qg.py check --policy-from DIR
     python3 -I qg.py check --policy-from DIR --allow-protected ruff.toml
-    QG_AGENT=1 python3 -I qg.py check --only ruff
+    QG_AGENT=1 python3 -I qg.py check --only lint
 
 `check` runs `inventory` and `hygiene`, then `module-contracts` if enabled, followed by the
 remaining configured checks in policy order. It prints progress on stdout and failures on stderr.
@@ -1739,7 +1735,7 @@ helpers, partial-clone lazy fetching, and concurrent writers.
 the command exits 2 before running any checks and prints one message to stderr.
 For example, `--only crap` can produce this message:
 
-    qg.py: check: refused inside an agent sandbox (QG_AGENT=1): selected checks run a test suite: tests (python_tests), crap (python_crap). the runner's gate runs the test suites once per candidate and returns its log; run focused tests directly, or a static check with --only NAME; allowed here: ruff
+    qg.py: check: refused inside an agent sandbox (QG_AGENT=1): selected checks run a test suite: tests (python_tests), crap (python_crap). the runner's gate runs the test suites once per candidate and returns its log; run focused tests directly, or a static check with --only NAME; allowed here: lint
 
 The message names each refused check and its adapter. The `allowed here` list contains
 the policy's static check IDs. Select a static check with `--only` to run it inside the
@@ -1929,6 +1925,11 @@ and leaves `decision` reporting the gate evaluation. If a write itself fails, ea
 same request may already have completed. `--prune` with `--policy-from` is a usage error (exit 2)
 naming both options before any check runs.
 
+When comparing layer order against a Git revision, the gate drops base checks whose adapters
+are no longer registered and lists them in `layer_order.removed_checks`. If the remaining base
+policy fails to load, `layer_order.status` is `not_measured` and `layer_order.reason` gives the
+load error. The working tree and `--policy-from` policies require registered adapters.
+
 The decision is `error` (exit 2) for invalid policy, usage or configuration, when the run exceeds
 its limit, when the run directory cannot be removed, or when a test check cannot remove its temporary
 suite directory, `rejected` (exit 1) when
@@ -2050,12 +2051,12 @@ and the allowed keys. The complete shape is:
     [classes.python]
     code = true                           # may hold code files
     description = "Python programs and tests"
-    checks = ["ruff", "clones", "tests", "crap"]  # ids of [checks.ID] tables
+    checks = ["lint", "clones", "tests", "crap"]  # ids of [checks.ID] tables
 
     [classes.test]
     code = true
     description = "Python tests"
-    checks = ["ruff", "clones", "tests"]
+    checks = ["lint", "clones", "tests"]
 
     [classes.config]
     code = false
@@ -2066,15 +2067,10 @@ and the allowed keys. The complete shape is:
     tier = 1
     enforcement = "enforced"
 
-    [checks.ruff]
-    adapter = "command"                   # see adapter sections above for other choices
+    [checks.lint]
+    adapter = "lint"
     tier = 1                              # 1-4
     enforcement = "enforced"              # enforced or advisory
-    run = ["{tool:ruff}", "check", "--no-cache", "--config", "ruff.toml", "{files}"]
-    budget_seconds = 600                  # optional; this is the default
-    must_match = "Success"                # optional regular expression on combined output
-    # tests_pattern = "^Ran (\\d+) tests? in"  # optional; makes evidence tests
-    # skipped_pattern = "skipped=(\\d+)"       # optional; with tests_pattern
 
     [checks.clones]
     adapter = "clones"
@@ -2212,8 +2208,8 @@ Notes:
   list it.
 * An `elisp_tests` check needs a repository-relative `suite` file; `load_path`, `emacs` and
   `budget_seconds` are optional. Its measured files come from the classes that list it.
-* `elisp_compile` and `elisp_checkdoc` select files from the classes that list them. Their `load_path`,
-  `emacs` and `budget_seconds` settings are optional and independent for each check.
+* `lint` selects files from the classes that list it. It accepts `baseline`, `budget_seconds`,
+  and the Emacs settings `load_path` and `emacs`.
 * An `elisp_crap` check needs `requires`, naming an earlier `elisp_tests` check, and may name a
   `baseline` path, which must exist; without one it accepts no baseline entries. Its `threshold`
   defaults to 6 and must be finite. Every selected file's class must list both checks.
@@ -2267,7 +2263,7 @@ Notes:
   treats as protected inputs. The list always comes from the trusted directory, so a candidate cannot
   unprotect a path; without `--policy-from` it is parsed and ignored. The trusted directory compares
   protected files and globs only, so the caller checks a submodule pin. The example protects `ruff.toml`
-  and its Ruff check
+  and the lint check
   passes `--config ruff.toml`: a candidate cannot weaken lint policy, and Ruff cannot discover a
   different configuration file elsewhere.
 
@@ -2355,11 +2351,11 @@ installation without a network.
 
 This repository gates itself with `quality-gate.toml`:
 
-* the `python` class lists `ruff`, `clones`, `tests` and `crap`; the `test` class lists
-  `ruff`, `clones` and `tests`;
-* `ruff` runs the pinned binary through `{tool:ruff}` with `--no-cache` on the inventory's Python files;
-  its `ruff.toml` selects `E`, `F`, `W`, `B` and `RUF100`, which reports a `# noqa` directive that
-  suppresses no diagnostic, so an unused suppression is itself a lint finding;
+* the `python` class lists `lint`, `clones`, `tests` and `crap`; the `test` class lists
+  `lint`, `clones` and `tests`;
+* lint runs pinned Ruff with `--no-cache` on the inventory's Python files. Its `ruff.toml` selects
+  `E`, `F`, `W`, `B`, `RUF100` and `PLR0124`. `RUF100` reports a `# noqa` directive that
+  suppresses no diagnostic.
 * `clones` uses jscpd with `min_tokens = 50` and the generic baseline format;
 * `tests` runs the gate's own unittest suite under the pinned coverage wheel;
 * `crap` measures every function and each module/class body in `qg.py` and `quality_gate/*.py` and
@@ -2369,11 +2365,11 @@ This repository gates itself with `quality-gate.toml`:
   in its selected Python files; its `no-cover` subjects are the lines the `crap` check's coverage
   excluded in measured functions, one subject per file; `quality-gate-verification.toml` floors the
   executed tests and ceilings the skips and exclusions measured at adoption;
-* the `elisp` class lists `elisp-tests`, `elisp-crap`, `elisp-compile` and `elisp-checkdoc`, so this
+* the `elisp` class lists `elisp-tests`, `elisp-crap` and `lint`, so this
   repository gates its Emacs Lisp helpers with the gate's own Elisp checks; the ERT suite
   `tests/elisp/qg-elisp-tests.el` exercises the complexity, child and lint helpers, `elisp-crap` scores
   every helper function from that run at or below CRAP 6 with no baseline entries, and the suite's
-  `elisp-suite` class includes `elisp-compile` and `elisp-checkdoc`. The suite is never instrumented.
+  `elisp-suite` class includes `lint`. The suite is never instrumented.
 * `module-graph` and `module-tree` are enforced at tier 1 with no baseline.
   The graph rejects import cycles across the configured Python and Emacs Lisp classes.
   The tree rejects cyclic file edges across the full source inventory. The JSON reports

@@ -45,12 +45,12 @@ PASSING_RESULT = {
 }
 
 
-def assert_report_version_mismatch(case, check, version, limit=256):
+def assert_report_version_mismatch(case, check, version):
     reason = check["reason"]
     case.assertIn("expected Emacs version 30.1 from preflight", reason)
     shown = str(version)[:128] + ("..." if len(str(version)) > 128 else "")
     case.assertIn(repr(shown), reason)
-    case.assertLess(len(reason), limit)
+    case.assertLess(len(reason), 256)
 
 
 def config(extra: str = "", *, extra_rules: str = "", instrument_suite: bool = False) -> str:
@@ -573,7 +573,7 @@ requires = "legacy-tests"
         wrapper.chmod(0o755)
         option = f'emacs = {json.dumps(str(wrapper))}'
         text = config(option).replace('checks = ["legacy-tests"]',
-                                      'checks = ["legacy-tests", "crap", "compile", "checkdoc"]')
+                                      'checks = ["legacy-tests", "crap", "lint"]')
         text += '''
 [checks.crap]
 adapter = "elisp_crap"
@@ -582,26 +582,35 @@ enforcement = "enforced"
 requires = "legacy-tests"
 baseline = "crap.toml"
 '''
-        for name in ("compile", "checkdoc"):
-            text += (f'\n[checks.{name}]\nadapter = "elisp_{name}"\ntier = 1\n'
-                     f'enforcement = "enforced"\n{option}\n')
+        text += f"""
+[checks.lint]
+adapter = "lint"
+tier = 1
+enforcement = "enforced"
+{option}
+"""
         self.write_config(text)
         self.add_file("crap.toml", baseline_text([], check="crap", metric_version="elisp-edebug/1"))
         return wrapper, log
 
-    def test_old_emacs_is_unsupported_for_every_elisp_check_before_any_suite(self) -> None:
+    def test_old_emacs_is_refused_by_every_elisp_check_before_any_suite(self) -> None:
         _wrapper, log = self.version_probe("29.3")
         result, document = self.run_json()
         self.assertEqual(result.returncode, 1, output(result))
-        for name in ("legacy-tests", "crap", "compile", "checkdoc"):
+        reason = "found Emacs 29.3; minimum required is Emacs 30.1"
+        expected = {
+            "legacy-tests": ("unsupported", reason),
+            "crap": ("unsupported", reason),
+            "lint": ("fail", f"Emacs for src/core.el: {reason}"),
+        }
+        for name, refusal in expected.items():
             with self.subTest(check=name):
                 check = self.check_by_id(document, name)
-                self.assertEqual(check["outcome"], "unsupported", output(result))
-                self.assertEqual(check["reason"], "found Emacs 29.3; minimum required is Emacs 30.1")
+                self.assertEqual((check["outcome"], check["reason"]), refusal, output(result))
         self.assertEqual(log.read_text().splitlines(),
-                         ["-Q --batch --eval (princ emacs-version)"] * 4)
+                         ["-Q --batch --eval (princ emacs-version)"] * 3)
 
-    def test_oversized_emacs_versions_are_unsupported_for_every_elisp_check(self) -> None:
+    def test_oversized_emacs_versions_are_refused_by_every_elisp_check(self) -> None:
         """Exercise the integer limit, component bound and total text bound separately."""
         for version in ("999999999" * 5000 + ".1", "1234567890.1", "1." * 64 + "1", "garbage"):
             with self.subTest(version=version[:32]):
@@ -609,34 +618,39 @@ baseline = "crap.toml"
                 result, document = self.run_json()
                 self.assertEqual(result.returncode, 1, output(result))
                 self.assertNotIn("Traceback", result.stderr)
-                for name in ("legacy-tests", "crap", "compile", "checkdoc"):
+                for name in ("legacy-tests", "crap", "lint"):
                     with self.subTest(check=name):
                         check = self.check_by_id(document, name)
-                        self.assertEqual(check["outcome"], "unsupported", output(result))
+                        outcome = "fail" if name == "lint" else "unsupported"
+                        self.assertEqual(check["outcome"], outcome, output(result))
                         reason = check["reason"]
                         self.assertIn(str(wrapper), reason)
                         shown = version[:128] + ("..." if len(version) > 128 else "")
                         self.assertIn(repr(shown), reason)
-                        self.assertLess(len(reason), len(str(wrapper)) + 256)
+                        self.assertLess(len(reason), len(str(wrapper)) + 288)
                 self.assertEqual(log.read_text().splitlines(),
-                                 ["-Q --batch --eval (princ emacs-version)"] * 4)
+                                 ["-Q --batch --eval (princ emacs-version)"] * 3)
 
     def assert_probe_refused(self, wrapper: Path, log: Path, shown: str,
                             *, truncated: bool = False, exit_code: int = 0) -> None:
         result, document = self.run_json()
         self.assertEqual(log.read_text().splitlines(),
-                         ["-Q --batch --eval (princ emacs-version)"] * 4)
+                         ["-Q --batch --eval (princ emacs-version)"] * 3)
         self.assertEqual(result.returncode, 1, output(result))
-        for name in ("legacy-tests", "crap", "compile", "checkdoc"):
+        for name in ("legacy-tests", "crap", "lint"):
             check = self.check_by_id(document, name)
             reason = check["reason"]
             with self.subTest(check=name):
                 self.assertIn(shown, reason)
-                self.assertEqual(check["outcome"], "unsupported", output(result))
+                outcome = "fail" if name == "lint" else "unsupported"
+                self.assertEqual(check["outcome"], outcome, output(result))
                 self.assertIn(str(wrapper), reason)
-                self.assertLess(len(reason), len(str(wrapper)) + 256)
-                self.assertEqual(check["diagnostics"]["output_truncated"], truncated)
-                self.assertEqual(check["diagnostics"]["exit_code"], exit_code)
+                self.assertLess(len(reason), len(str(wrapper)) + 288)
+                if name == "lint":
+                    self.assertIn("Emacs for src/core.el", reason)
+                else:
+                    self.assertEqual(check["diagnostics"]["output_truncated"], truncated)
+                    self.assertEqual(check["diagnostics"]["exit_code"], exit_code)
 
     def test_truncated_emacs_version_is_unsupported_before_any_measurement(self) -> None:
         """Isolate the truncation flag with a captured prefix that fits the version bound."""

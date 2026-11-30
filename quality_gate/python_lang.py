@@ -23,15 +23,60 @@ from pathlib import Path
 from runpy import run_path
 from typing import Any
 
-from . import comments, compat_shims, module_graph, speculative_generality as generality, swallowed_errors
-from . import domain_model
+from . import comments, compat_shims, domain_model, module_graph, swallowed_errors
+from . import speculative_generality as generality
 from .comments import Finding, _allowed
+from .json_input import load_json
 from .languages import KIND_FUNCTION, KIND_TABLE, Owner, Trial, VariantShapes, has_letter
+from .lint import Diagnostic, LintSpec, LintToolError
 from .python_crap import _called_name, _function_identity, _literal_flags, _start_line
 from .python_shape import _parse_tree
 from .module_graph import (
     Edge, GraphSource, PythonImports, _callee_parts, _measured_path, _unresolved,
 )
+from .policy import GateError
+from .runner import RunResult, mark_step, run
+from .tools import tool_binary
+
+
+def _ruff_diagnostic(row: object, paths: dict[Path, str]) -> Diagnostic:
+    match row:
+        case {
+            "filename": str(filename), "location": {"row": line},
+            "code": str(rule), "message": str(message),
+        } if rule and message and type(line) is int and line > 0:
+            path = paths.get(Path(filename))
+            if path is not None:
+                return Diagnostic(path, line, rule, message)
+    raise ValueError("invalid Ruff diagnostic")
+
+
+def _run_ruff(root: Path, files: list[str], budget_seconds: int) -> RunResult:
+    binary = tool_binary("ruff")
+    child = run([str(binary), "check", "--no-cache", "--config", "ruff.toml",
+                 "--output-format", "json", "--", *files],
+                cwd=root, budget_seconds=budget_seconds)
+    if child.execution != "completed" or child.returncode not in (0, 1):
+        status = f"{child.execution}, exit {child.returncode}"
+        details = child.error or child.stderr_text.strip()
+        raise ValueError(f"{status}: {details}")
+    return child
+
+
+def _ruff_report(child: RunResult, paths: dict[Path, str]) -> list[Diagnostic]:
+    rows = load_json(child.stdout.decode("utf-8"))
+    if child.output_truncated or not isinstance(rows, list) or bool(rows) != (child.returncode == 1):
+        raise ValueError("expected complete Ruff JSON matching the exit status")
+    return [_ruff_diagnostic(row, paths) for row in rows]
+
+
+def measure_lint(root: Path, files: list[str], spec: LintSpec) -> list[Diagnostic]:
+    mark_step("Ruff lint command")
+    try:
+        child = _run_ruff(root, files, spec.budget_seconds)
+        return _ruff_report(child, {root / path: path for path in files})
+    except (GateError, ValueError) as error:
+        raise LintToolError("Ruff", files, str(error)) from error
 
 
 def _python_findings(source: Path, path: str) -> list[Finding]:

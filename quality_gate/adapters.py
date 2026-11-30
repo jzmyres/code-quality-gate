@@ -38,6 +38,7 @@ from . import (
     elisp_tests,
     env_surface,
     languages,
+    lint,
     module_graph,
     policy,
     python_crap,
@@ -277,6 +278,7 @@ LANGUAGE_DRIVERS = {
         domain_model=elisp_lang.measure_domain_model,
         definitions=_elisp_definitions, outgoing_edges=_elisp_outgoing_edges,
         environment_reads=_elisp_environment_reads, variant_shapes=elisp_lang.measure_variant_shapes,
+        lint=elisp_lint.measure,
     ),
     languages.BASH: languages.Language(
         shell_lang.measure_comments, shell_lang.measure_edges, None, None,
@@ -293,6 +295,7 @@ LANGUAGE_DRIVERS = {
         domain_model=python_lang.measure_domain_model,
         definitions=_python_definitions, outgoing_edges=_python_outgoing_edges,
         environment_reads=_python_environment_reads, variant_shapes=_python_variant_shapes,
+        lint=lambda root, files, spec: python_lang.measure_lint(root, files, spec),
     ),
 }
 
@@ -321,8 +324,11 @@ def _measure_language(kind: str, language: str, *args: Any) -> Any:
     return _language_driver(kind, language)(*args)
 
 
+_suite_spec = partial(ParsedSpec, metric_version="test-count/1", evidence=("tests",))
+
+
 def _parse_suite(parse: Callable, raw: dict[str, Any], root: Path, path: Path, key: str) -> ParsedSpec:
-    return ParsedSpec(parse(raw, root, path, key), "test-count/1", ("tests",))
+    return _suite_spec(parse(raw, root, path, key))
 
 
 def _module_graph_spec(raw: dict[str, Any], _root: Path, path: Path, key: str) -> ParsedSpec:
@@ -1305,7 +1311,7 @@ register_adapter(AdapterDescriptor(
 register_adapter(AdapterDescriptor(
     "elisp_tests",
     ("suite", "load_path", "emacs", "budget_seconds"),
-    partial(_parse_suite, elisp_tests.parse_spec),
+    lambda raw, root, path, key: _suite_spec(elisp_tests.parse_spec(raw, root, path, key)),
     partial(elisp_tests.run_tests,
             translate=partial(_measure_language, "suite_translation", languages.LISP)),
     budget=_spec_budget,
@@ -1314,20 +1320,14 @@ register_adapter(AdapterDescriptor(
     layer="no_debt",
 ))
 register_adapter(AdapterDescriptor(
-    "elisp_compile",
-    elisp_lint.LINT_KEYS,
-    elisp_lint._elisp_lint_spec,
-    partial(elisp_lint.run_lint, mode="compile"),
-    budget=_spec_budget,
-    parse_candidate_inputs=True,
-    runs_suite=False,
-    layer="detail",
-))
-register_adapter(AdapterDescriptor(
-    "elisp_checkdoc",
-    elisp_lint.LINT_KEYS,
-    elisp_lint._elisp_lint_spec,
-    partial(elisp_lint.run_lint, mode="checkdoc"),
+    "lint",
+    ("baseline", "load_path", "emacs", "budget_seconds"),
+    lambda raw, root, path, key: ParsedSpec(
+        lint.LintSpec(*elisp_tests._common_spec(raw, root, path, key)), "lint/1", ("static",), threshold=0,
+    ),
+    partial(lint.run, driver_for=partial(_language_driver, "lint")),
+    location_coverage="complete",
+    default_direction="max",
     budget=_spec_budget,
     parse_candidate_inputs=True,
     runs_suite=False,

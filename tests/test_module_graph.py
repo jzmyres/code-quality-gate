@@ -2058,7 +2058,7 @@ enforcement = "enforced"
             GATE, modules, spec, driver_for=adapters._edge_driver,
         )
         self.assertEqual(cycles, [])
-        self.assertEqual(len(suite_edges), 18)
+        self.assertEqual(len(suite_edges), 17)
         self.assertEqual(program_edges, [])
         self.assertIn(
             module_graph.Edge("tests/test_adapters.py", "tests/test_python_tests.py", 18),
@@ -2069,7 +2069,7 @@ enforcement = "enforced"
             suite_edges,
         )
         self.assertEqual(measurement["modules"], sorted(modules))
-        self.assertEqual(measurement["value"], 18)
+        self.assertEqual(measurement["value"], 17)
 
     def declare_check(
         self, name: str, adapter: str, *, tier: int, enforcement: str,

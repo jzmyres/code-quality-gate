@@ -795,6 +795,15 @@ def _check_layer(
     return None
 
 
+def _parse_check_inputs(
+    raw: dict[str, Any], root: Path, candidate: Path | None, path: Path, key: str, descriptor: Any,
+) -> ParsedSpec:
+    if descriptor.parse_candidate_inputs:
+        parts = descriptor.parse(raw, candidate, path, key)
+        return replace(parts, baseline=_baseline(raw, root, path, key))
+    return descriptor.parse(raw, root, path, key)
+
+
 def _parse_check(
     name: str,
     raw: Any,
@@ -814,8 +823,7 @@ def _parse_check(
     layer = _check_layer(raw, path, full_key, descriptor.layer, enforcement)
     _check_keys(raw, descriptor.allowed_keys(), path, full_key)
     candidate = candidate_root if parse_candidate_inputs else None
-    parse_root: Path | None = candidate if descriptor.parse_candidate_inputs else root
-    parts = descriptor.parse(raw, parse_root, path, full_key)
+    parts = _parse_check_inputs(raw, root, candidate, path, full_key, descriptor)
     direction = _parse_direction(raw, path, full_key)
     required = descriptor.required_checks(parts.requires, list(checks.values()))
     check = CheckDef(
