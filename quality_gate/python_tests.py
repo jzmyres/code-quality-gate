@@ -1,4 +1,4 @@
-"""Run Python tests under coverage and collect their counts and evidence."""
+"""Run Python tests under coverage and translate unittest evidence."""
 from __future__ import annotations
 
 import json
@@ -7,10 +7,11 @@ import re
 import sys
 import time
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
-from . import output_patterns, policy, test_shards
+from . import output_patterns, policy, test_results, test_shards
 from .coverage_tool import (
     combine_coverage,
     coverage_config_path,
@@ -28,14 +29,8 @@ from .policy import (
     _config_error,
     _integer,
 )
-from .ratchet import FindingResult
-from .runner import Diagnostics, RunResult, default_workers, execution_outcome, mark_step, run
-from .test_shards import FIXTURE_OUTCOMES as FIXTURE_OUTCOMES
+from .runner import Diagnostics, RunResult, default_workers, mark_step, run
 from .tools import installed_tool
-
-
-if TYPE_CHECKING:
-    from .adapters import ParsedSpec
 
 
 @dataclass(frozen=True)
@@ -49,12 +44,9 @@ class PythonTestsSpec:
 
 
 def _python_tests_spec(
-    raw: dict[str, Any], root: Path, path: Path, full_key: str
-) -> ParsedSpec:
-    from .adapters import ParsedSpec
-
-    spec = _parse_python_tests(raw, path, full_key)
-    return ParsedSpec(spec, "test-count/1", ("tests",))
+    raw: dict[str, Any], _root: Path, path: Path, full_key: str,
+) -> PythonTestsSpec:
+    return _parse_python_tests(raw, path, full_key)
 
 
 def _parse_python_tests(
@@ -182,43 +174,52 @@ def _validate_result_document(document: Any) -> None:
     test_shards._validate_records(ids, range(len(ids)), document["records"], document["fixtures"])
 
 
+def _unittest_outcome(native: str) -> test_results.Outcome:
+    if native == "blocked":
+        return test_results.Outcome.NOT_RUN
+    if native == "error":
+        return test_results.Outcome.ERRORED
+    if native in test_shards.FAILED_OUTCOMES:
+        return test_results.Outcome.FAILED
+    if test_shards.FIXTURE_OUTCOMES.get(native, native) == "skipped":
+        return test_results.Outcome.SKIPPED
+    return test_results.Outcome.PASSED
+
+
+def _unittest_record(
+    name: str, native: str, duration: float | None, text: str | None, position: int | None = None,
+) -> test_results.TestRecord:
+    return test_results.TestRecord(name, _unittest_outcome(native), duration, text, native, position)
+
+
 def _result_rows(records: list) -> list[dict]:
     return [
-        {"position": position, "id": name, "outcome": outcome, "duration_seconds": duration}
-        for position, name, outcome, _, duration, _ in records
+        test_results.native_row(position, name, native, duration)
+        for position, name, native, _, duration, _ in records
     ]
 
 
-def _unittest_findings(records: list, fixtures: list) -> list[FindingResult]:
-    return [
-        FindingResult(
-            subject=name, value=1, bound=None, threshold=0, baseline_reason=None,
-            blocking=True, location="unittest",
+def _unittest_records(document: dict) -> list[test_results.TestRecord]:
+    native_records = document["records"]
+    records = [
+        _unittest_record(
+            row["id"], row["outcome"], row["duration_seconds"],
+            "\n".join(event[2] for event in native[3]), row["position"],
         )
-        for name in test_shards.failed_subjects(records, fixtures)
+        for row, native in zip(_result_rows(native_records), native_records, strict=True)
     ]
+    records.extend(_unittest_record(name, native, None, text) for name, native, text in document["fixtures"])
+    return records
 
 
-def _result_report(path: Path | None) -> tuple[dict, list[FindingResult], str | None]:
+def _result_report(path: Path | None) -> tuple[list[test_results.TestRecord] | None, str | None]:
     if path is None:
-        return {}, [], None
+        return None, None
     try:
         report = _read_result_report(path)
     except ValueError as error:
-        return {}, [], str(error)
-    return (
-        {"test_results": _result_rows(report["records"])},
-        _unittest_findings(report["records"], report["fixtures"]),
-        None,
-    )
-
-
-def _executed_tests(
-    ran: int | None, skipped: int | None
-) -> int | None:
-    if ran is None or skipped is None:
-        return None
-    return ran - skipped
+        return None, str(error)
+    return _unittest_records(report), None
 
 
 def _tests_summary(
@@ -279,65 +280,6 @@ def _tests_summary(
         spec, matches.get("tests", []), matches.get("skipped", []),
     )
     return ran, skipped, error, None
-
-
-def _tests_failure_reason(
-    run_result: RunResult,
-    ran: int | None,
-    skipped: int | None,
-    executed: int | None,
-) -> str:
-    if executed == 0:
-        return (
-            f"command exited {run_result.returncode} and no test executed: "
-            f"{ran} ran, {skipped} skipped; zero tests is not a pass"
-        )
-    return f"command exited {run_result.returncode}"
-
-
-def _tests_failed(
-    check: CheckDef,
-    spec: Any,
-    run_result: RunResult,
-    diagnostics: Diagnostics,
-    combined: str,
-    prefix: str,
-    start: float,
-    deadline: float,
-) -> Any:
-    from .checks import _tests_result
-
-    ran, skipped, count_error, failure = _tests_summary(
-        check, spec, start, prefix, combined, diagnostics, deadline,
-    )
-    if failure is not None:
-        return failure
-    if count_error is not None and "ambiguous test summary" in count_error:
-        result = _tests_result(
-            check,
-            spec,
-            start,
-            prefix,
-            count_error,
-            outcome="unsupported",
-            diagnostics=diagnostics,
-            report=False,
-        )
-    else:
-        executed = _executed_tests(ran, skipped)
-        result = _tests_result(
-            check,
-            spec,
-            start,
-            prefix,
-            _tests_failure_reason(run_result, ran, skipped, executed),
-            diagnostics=diagnostics,
-            measurement={"tests": executed} if executed is not None else None,
-            tests_ran=ran,
-            tests_skipped=skipped,
-            report=False,
-        )
-    return result
 
 
 def _test_environment(python_prefix: list[str]) -> dict[str, str]:
@@ -427,102 +369,6 @@ def _tests_setup(
     return data_dir, python_prefix
 
 
-def _tests_execution_failure(
-    check: CheckDef,
-    spec: Any,
-    run_result: RunResult,
-    diagnostics: Diagnostics,
-    combined: str,
-    prefix: str,
-    start: float,
-) -> Any | None:
-    from .checks import _tests_result
-
-    outcome = execution_outcome(run_result.execution)
-    if outcome.error:
-        reason = run_result.error or "cannot run command"
-        return _tests_result(
-            check,
-            spec,
-            start,
-            prefix,
-            reason,
-            outcome="error",
-            execution=outcome.name,
-            diagnostics=diagnostics,
-            report=False,
-        )
-    if outcome.budget:
-        return _tests_result(
-            check,
-            spec,
-            start,
-            prefix,
-            f"command exceeded its {spec.budget_seconds} second budget",
-            execution=outcome.name,
-            diagnostics=diagnostics,
-            report=False,
-        )
-    if outcome.signal:
-        return _tests_result(
-            check,
-            spec,
-            start,
-            prefix,
-            f"command terminated by signal {-run_result.returncode}",
-            execution=outcome.name,
-            diagnostics=diagnostics,
-            report=False,
-        )
-    return None
-
-
-def _tests_counts(
-    check: CheckDef,
-    spec: Any,
-    start: float,
-    prefix: str,
-    combined: str,
-    diagnostics: Diagnostics,
-    deadline: float,
-) -> tuple[tuple[int, int, int] | None, Any | None]:
-    from .checks import _tests_result
-
-    ran, skipped, count_error, failure = _tests_summary(
-        check, spec, start, prefix, combined, diagnostics, deadline,
-    )
-    if failure is not None:
-        return None, failure
-    if count_error is not None:
-        return None, _tests_result(
-            check,
-            spec,
-            start,
-            prefix,
-            count_error,
-            outcome="unsupported",
-            diagnostics=diagnostics,
-            report=False,
-        )
-    assert ran is not None and skipped is not None
-    executed = ran - skipped
-    if executed == 0:
-        return None, _tests_result(
-            check,
-            spec,
-            start,
-            prefix,
-            f"no test executed: {ran} ran, {skipped} skipped; "
-            "zero tests is not a pass",
-            diagnostics=diagnostics,
-            measurement={"tests": 0},
-            tests_ran=ran,
-            tests_skipped=skipped,
-            report=False,
-        )
-    return (ran, skipped, executed), None
-
-
 def _tests_evidence(
     check: CheckDef,
     spec: Any,
@@ -531,12 +377,9 @@ def _tests_evidence(
     evidence_dir: Path,
     root: Path,
     data_dir: Path,
-    ran: int,
-    skipped: int,
-    executed: int,
     diagnostics: Diagnostics,
-) -> Any:
-    from .checks import _check_result, _tests_result
+) -> test_results.CoverageEvidence | Any:
+    from .checks import _tests_result
 
     from .coverage_tool import _coverage_config_problem
 
@@ -570,24 +413,7 @@ def _tests_evidence(
     )
     if failure is not None:
         return failure
-    outcome = _check_result(
-        check,
-        start,
-        "pass",
-        budget_seconds=spec.budget_seconds,
-        diagnostics=diagnostics,
-        measurement={"tests": executed},
-        tests_ran=ran,
-        tests_skipped=skipped,
-        evidence_path=combined_file,
-        adapter_data={"coverage_config": config_file, "coverage_settings": settings},
-    )
-    print(
-        f"{prefix}: passed ({executed} tests, "
-        f"{outcome.duration_seconds:.2f}s)",
-        flush=True,
-    )
-    return outcome
+    return test_results.CoverageEvidence(combined_file, config_file, settings)
 
 
 def _run_python_tests(context: Any) -> Any:
@@ -641,65 +467,19 @@ def _run_python_tests(context: Any) -> Any:
 
 def _finish_python_tests(context: Any, child: RunResult, start: float, deadline: float,
                          data_dir: Path, report: Path | None, temporary_reason: str | None) -> Any:
-    from .checks import _finish_test_result
+    from .adapters import test_result_services
 
     check, prefix = context.check, context.prefix
-    combined = child.combined_text
-    failure = _tests_execution_failure(check, check.spec, child, child.diagnostics(), combined, prefix, start)
-    if failure is not None:
-        return _finish_test_result(failure, temporary_reason, prefix, combined)
-    result = _python_result_with_evidence(context, child, start, deadline, data_dir, report, temporary_reason)
-    if result.outcome != "pass" or temporary_reason is not None:
-        return _finish_test_result(result, temporary_reason, prefix, combined)
-    return result
-
-
-def _python_result_with_evidence(context: Any, child: RunResult, start: float, deadline: float,
-                                 data_dir: Path, report: Path | None, temporary_reason: str | None) -> Any:
-    fields, findings, report_error = _result_report(report)
-    if child.returncode == 0 and findings:
-        subjects = ", ".join(finding.subject for finding in findings)
-        report_error = f"{report}: command exited 0 with failing unittest evidence: {subjects}"
-    reason = temporary_reason or report_error
-    result = _completed_python_tests(context, start, deadline, child, data_dir, reason)
-    result.report_fields.update(fields)
-    result.findings = findings
-    _attach_result_report_error(result, child, report, report_error)
-    return result
-
-
-def _attach_result_report_error(result: Any, child: RunResult, report: Path | None,
-                                error: str | None) -> None:
-    from .checks import _combined_reason, _merge_temporary_reason
-
-    if report is not None and child.returncode and not (result.reason or "").startswith("command exited"):
-        result.reason = _combined_reason(f"command exited {child.returncode}", result.reason)
-    _merge_temporary_reason(result, error)
-
-
-def _completed_python_tests(context: Any, start: float, deadline: float, child: RunResult,
-                            data_dir: Path, reason: str | None) -> Any:
-    from .checks import _check_result
-
-    check, prefix = context.check, context.prefix
-    spec = check.spec
     diagnostics = child.diagnostics()
-    combined = child.combined_text
-    if child.returncode != 0:
-        return _tests_failed(check, spec, child, diagnostics, combined, prefix, start, deadline)
-
-    counts, failure = _tests_counts(check, spec, start, prefix, combined, diagnostics, deadline)
-    if failure is not None:
-        return failure
-    assert counts is not None
-    ran, skipped, executed = counts
-    if reason is not None:
-        return _check_result(
-            check, start, "pass",
-            diagnostics=diagnostics, budget_seconds=spec.budget_seconds,
-            measurement={"tests": executed}, tests_ran=ran, tests_skipped=skipped,
-        )
-    return _tests_evidence(
-        check, spec, start, prefix, context.evidence_dir, context.root, data_dir,
-        ran, skipped, executed, diagnostics,
+    return test_results.finish_python(
+        context, start, child, report, temporary_reason,
+        services=test_result_services(),
+        read_report=_result_report,
+        read_summary=partial(
+            _tests_summary, check, check.spec, start, prefix, child.combined_text, diagnostics, deadline,
+        ),
+        collect_coverage=partial(
+            _tests_evidence, check, check.spec, start, prefix, context.evidence_dir,
+            context.root, data_dir, diagnostics,
+        ),
     )

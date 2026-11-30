@@ -11,11 +11,12 @@ import time
 from dataclasses import asdict, dataclass, replace
 from itertools import zip_longest
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from quality_gate import test_results
 from quality_gate.json_input import load_json
 from quality_gate.policy import (
     DEFAULT_TESTS_BUDGET_SECONDS,
@@ -25,24 +26,18 @@ from quality_gate.policy import (
     _optional_string_list,
     _string,
 )
-from quality_gate.ratchet import FindingResult
 from quality_gate.runner import Diagnostics, RunResult, default_workers, execution_outcome, mark_step, run
-
-
-if TYPE_CHECKING:
-    from .adapters import ParsedSpec
 
 
 ELISP_MINIMUM_VERSION = "30.1"
 _VERSION_TEXT_LIMIT = 128
-ERT_OUTCOMES = {
-    "ert-test-passed": "completed",
-    "ert-test-failed": "completed",
-    "ert-test-skipped": "skipped",
-    "ert-test-quit": None,
-    "ert-test-aborted-with-non-local-exit": None,
+_ERT_OUTCOMES = {
+    "ert-test-passed": (test_results.Outcome.PASSED, test_results.Outcome.FAILED),
+    "ert-test-failed": (test_results.Outcome.PASSED, test_results.Outcome.FAILED),
+    "ert-test-skipped": (test_results.Outcome.SKIPPED, test_results.Outcome.SKIPPED),
+    "ert-test-quit": (test_results.Outcome.NOT_RUN, test_results.Outcome.ERRORED),
+    "ert-test-aborted-with-non-local-exit": (test_results.Outcome.NOT_RUN, test_results.Outcome.ERRORED),
 }
-
 
 @dataclass(frozen=True)
 class ElispTestsSpec:
@@ -50,14 +45,6 @@ class ElispTestsSpec:
     load_path: tuple[str, ...]
     emacs: str
     budget_seconds: int
-
-
-def _elisp_tests_spec(
-    raw: dict[str, Any], root: Path | None, path: Path, full_key: str
-) -> ParsedSpec:
-    from .adapters import ParsedSpec
-
-    return ParsedSpec(parse_spec(raw, root, path, full_key), "test-count/1", ("tests",))
 
 
 def _numeric_version(version: str) -> bool:
@@ -362,7 +349,7 @@ def _validate_result(row: Any, position: int, name: str) -> None:
 
 def _validate_result_outcome(row: dict, label: str) -> None:
     outcome = row["outcome"]
-    if not isinstance(outcome, str) or outcome not in ERT_OUTCOMES:
+    if not isinstance(outcome, str) or outcome not in _ERT_OUTCOMES:
         raise ValueError(f"{label}: invalid native outcome {outcome!r}")
     if not _result_duration(row["duration_seconds"]):
         raise ValueError(f"{label}: invalid duration {row['duration_seconds']!r}")
@@ -370,11 +357,14 @@ def _validate_result_outcome(row: dict, label: str) -> None:
         _validate_unexpected_result(row, label)
 
 
-def _result_class(row: dict) -> str | None:
-    category = ERT_OUTCOMES[row["outcome"]]
-    if category == "completed":
-        return "passed" if row["expected"] else "failed"
-    return category
+def _ert_record(row: dict) -> test_results.TestRecord:
+    native, expected = row["outcome"], row["expected"]
+    expected_outcome, unexpected_outcome = _ERT_OUTCOMES[native]
+    outcome = expected_outcome if expected else unexpected_outcome
+    return test_results.TestRecord(
+        row["id"], outcome, row["duration_seconds"], row.get("condition"),
+        native, row["position"], expected,
+    )
 
 
 def _validate_selected_ids(ids: list) -> None:
@@ -385,21 +375,16 @@ def _validate_selected_ids(ids: list) -> None:
         seen.add(name)
 
 
-def _result_counts(ids: list, rows: list, positions: range) -> dict:
-    counts = dict.fromkeys(("passed", "failed", "skipped"), 0)
+def _validate_rows(ids: list, rows: list, positions: range) -> None:
     for offset, position in enumerate(positions):
         name = ids[position]
         if offset >= len(rows):
             raise ValueError(f"ERT selection position {position} ({name!r}): missing result")
         row = rows[offset]
         _validate_result(row, position, name)
-        category = _result_class(row)
-        if category is not None:
-            counts[category] += 1
     if len(rows) > len(positions):
         raise ValueError(f"unexpected ERT result beyond {len(positions)} assigned rows: "
                          f"{rows[len(positions)]!r}")
-    return counts
 
 
 def _compare_selection(expected: list, actual: list) -> None:
@@ -407,6 +392,15 @@ def _compare_selection(expected: list, actual: list) -> None:
         if first != current:
             raise ValueError(f"ERT selection differs at position {position}: "
                              f"expected {first!r} from child 0, got {current!r}")
+
+
+def _validate_result_totals(document: dict[str, Any], selected: int, rows: list) -> None:
+    counts = test_results.ert_native_counts([_ert_record(row) for row in rows])
+    native_counts = {key: document[key] for key in counts}
+    if (selected, counts) != (document["selected"], native_counts):
+        raise ValueError("ERT result counts disagree with native totals: "
+                         f"expected selected={selected}, {counts}, "
+                         f"got selected={document['selected']}, {native_counts}")
 
 
 def _validate_results(document: dict[str, Any], index: int, workers: int, expected: list | None) -> None:
@@ -417,12 +411,8 @@ def _validate_results(document: dict[str, Any], index: int, workers: int, expect
     if expected is not None:
         _compare_selection(expected, ids)
     positions = range(index, len(ids), workers)
-    counts = _result_counts(ids, rows, positions)
-    native_counts = {key: document[key] for key in counts}
-    if (len(positions), counts) != (document["selected"], native_counts):
-        raise ValueError("ERT result counts disagree with native totals: "
-                         f"expected selected={len(positions)}, {counts}, "
-                         f"got selected={document['selected']}, {native_counts}")
+    _validate_rows(ids, rows, positions)
+    _validate_result_totals(document, len(positions), rows)
 
 
 def _reached(visits: list[int]) -> int:
@@ -512,59 +502,8 @@ def _merge_documents(documents: list[dict]) -> dict:
     return merged
 
 
-def apply_document(result: Any, document: dict[str, Any]) -> None:
-    """Attach test counts and definition evidence to a check result."""
-    result.tests_ran = document["selected"]
-    result.tests_skipped = document["skipped"]
-    result.measurement = {"tests": document["selected"] - document["skipped"]}
-    result.tool = {"name": "Emacs", "version": document["emacs_version"]}
-    result.adapter_data = document["definitions"]
-    result.report_fields = {"definitions": document["definitions"], "test_results": document["test_results"]}
-
-
-def _unexpected_results(document: dict[str, Any]) -> list[dict]:
-    return [row for row in document["test_results"] if not row["expected"]]
-
-
-def _verdict(document: dict[str, Any]) -> str | None:
-    unexpected = _unexpected_results(document)
-    if unexpected:
-        conditions = "; ".join(f"{row['id']}: {row['condition']}" for row in unexpected)
-        return f"unexpected test results: {conditions}"
-    if document["selected"] == document["skipped"]:
-        return f"no test executed: {document['selected']} selected, {document['skipped']} skipped"
-    if document["selected"] != document["passed"] + document["failed"] + document["skipped"]:
-        return "ERT did not complete all selected tests"
-    return None
-
-
 def _temporary() -> tempfile.TemporaryDirectory[str]:
     return tempfile.TemporaryDirectory(prefix="qg-elisp-")
-
-
-def _failure_findings(document: dict[str, Any], suite: str) -> list[FindingResult]:
-    names = sorted(row["id"] for row in _unexpected_results(document))
-    return [
-        FindingResult(
-            subject=name, value=1, bound=None, threshold=0, baseline_reason=None,
-            blocking=True, location=suite,
-        )
-        for name in names
-    ]
-
-
-def _finish(context: Any, start: float, run_result: RunResult, document: dict[str, Any],
-            evidence: Path) -> Any:
-    from .checks import _check_result
-
-    check, spec = context.check, context.check.spec
-    reason = _verdict(document)
-    outcome = "fail" if reason else "pass"
-    result = _check_result(check, start, outcome, budget_seconds=spec.budget_seconds,
-                           diagnostics=run_result.diagnostics(), reason=reason, evidence_path=evidence)
-    result.findings = _failure_findings(document, spec.suite)
-    apply_document(result, document)
-    return result
 
 
 def _same_file(first: Path, second: Path) -> bool:
@@ -585,20 +524,6 @@ def _suite_collision(context: Any, selected: list[str], start: float) -> Any:
             return _tests_result(context.check, spec, start, context.prefix, reason, outcome="error",
                                  configuration_error=True)
     return None
-
-
-def _report_finish(context: Any, result: Any, document: dict[str, Any], temporary_reason: str | None) -> Any:
-    from .checks import _merge_temporary_reason
-
-    result = _merge_temporary_reason(result, temporary_reason)
-    if result.reason is not None:
-        print(f"{context.prefix}: {result.reason} (Emacs {document['emacs_version']})",
-              file=sys.stderr)
-    else:
-        print(f"{context.prefix}: passed ({result.measurement['tests']} tests, "
-              f"Emacs {document['emacs_version']}, {result.duration_seconds:.2f}s)",
-              flush=True)
-    return result
 
 
 def _missing_child_status(child: RunResult, path: Path) -> RunResult:
@@ -715,6 +640,7 @@ def _shard_reports(shards: _Shards, limit: int, version: str, group: RunResult) 
 
 def _finish_shards(context: Any, start: float, shards: _Shards, group: RunResult,
                    limit: int, version: str, temporary_reason: str | None) -> Any:
+    from .adapters import test_result_services
     from .checks import _finish_test_result, _tests_result
 
     mark_step("Emacs result validation")
@@ -736,8 +662,12 @@ def _finish_shards(context: Any, start: float, shards: _Shards, group: RunResult
     evidence = shards.directory / "result.json"
     evidence.write_text(json.dumps(document, sort_keys=True, separators=(",", ":"), allow_nan=False),
                         encoding="utf-8")
-    result = _finish(context, start, _child_status(shards, 0, group), document, evidence)
-    return _report_finish(context, result, document, temporary_reason)
+    return test_results.finish_ert(
+        context, start, _child_status(shards, 0, group),
+        [_ert_record(row) for row in document["test_results"]],
+        evidence, document["definitions"], document["emacs_version"], temporary_reason,
+        services=test_result_services(),
+    )
 
 
 def _finish_shard_temporary(directory: Path) -> str | None:

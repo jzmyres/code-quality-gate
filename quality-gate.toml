@@ -152,7 +152,10 @@ entry_points = [
     "quality_gate/trust.py",
     "quality_gate/worklist.py",
 ]
-allowed_dependencies = ["python", "elisp", "other-adapters", "ratchet", "crap", "python-crap", "elisp-crap"]
+allowed_dependencies = [
+    "python", "elisp", "other-adapters", "ratchet", "crap", "python-crap", "elisp-crap",
+    "python-tests", "elisp-tests", "test-results",
+]
 
 [modules.python]
 files = [
@@ -160,7 +163,6 @@ files = [
     "quality_gate/covrun.py",
     "quality_gate/python_mutation.py",
     "quality_gate/python_shape.py",
-    "quality_gate/python_tests.py",
     "quality_gate/pytest_mutation_run.py",
     "quality_gate/test_shards.py",
     "quality_gate/variant_dispatch.py",
@@ -169,29 +171,27 @@ entry_points = [
     "quality_gate/dead_code.py",
     "quality_gate/python_mutation.py",
     "quality_gate/python_shape.py",
-    "quality_gate/python_tests.py",
     "quality_gate/pytest_mutation_run.py",
+    "quality_gate/test_shards.py",
     "quality_gate/variant_dispatch.py",
 ]
-allowed_dependencies = ["core", "ratchet", "python-crap"]
+allowed_dependencies = ["core", "ratchet", "python-crap", "python-tests"]
 
 [modules.elisp]
 files = [
     "quality_gate/elisp_batch.py",
     "quality_gate/elisp_lint.py",
-    "quality_gate/elisp_tests.py",
     "quality_gate/elisp/*.el",
 ]
 entry_points = [
     "quality_gate/elisp_batch.py",
     "quality_gate/elisp_lint.py",
-    "quality_gate/elisp_tests.py",
     "quality_gate/elisp/qg-elisp-child.el",
     "quality_gate/elisp/qg-elisp-complexity.el",
     "quality_gate/elisp/qg-elisp-lint.el",
     "quality_gate/elisp/qg-env-surface.el",
 ]
-allowed_dependencies = ["core", "ratchet"]
+allowed_dependencies = ["core", "ratchet", "elisp-tests"]
 
 [modules.other-adapters]
 files = [
@@ -236,12 +236,30 @@ allowed_dependencies = ["core", "crap"]
 [modules.elisp-crap]
 files = ["quality_gate/elisp_crap.py", "quality_gate/elisp_rules.py"]
 entry_points = ["quality_gate/elisp_crap.py", "quality_gate/elisp_rules.py"]
-allowed_dependencies = ["core", "crap", "elisp"]
+allowed_dependencies = ["core", "crap", "elisp-tests"]
+
+[modules.python-tests]
+files = ["quality_gate/python_tests.py"]
+entry_points = ["quality_gate/python_tests.py"]
+allowed_dependencies = ["core", "python", "python-crap", "test-results"]
+
+[modules.elisp-tests]
+files = ["quality_gate/elisp_tests.py"]
+entry_points = ["quality_gate/elisp_tests.py"]
+allowed_dependencies = ["core", "test-results"]
+
+[modules.test-results]
+files = ["quality_gate/test_results.py"]
+entry_points = ["quality_gate/test_results.py"]
+allowed_dependencies = []
 
 [modules.tests]
 files = ["tests/*.py", "tests/elisp/*.el"]
 entry_points = []
-allowed_dependencies = ["core", "python", "elisp", "other-adapters", "ratchet", "crap", "python-crap", "elisp-crap"]
+allowed_dependencies = [
+    "core", "python", "elisp", "other-adapters", "ratchet", "crap", "python-crap", "elisp-crap",
+    "python-tests", "elisp-tests", "test-results",
+]
 
 [modules.hooks]
 files = ["scripts/pre-push"]

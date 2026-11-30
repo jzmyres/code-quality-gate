@@ -1180,9 +1180,14 @@ Check keys:
   absent if evidence is unavailable or the adapter cannot supply native per-test evidence.
 
 A test check reports its `outcome` and `reason` and keeps the command's output tail in
-`diagnostics`; the executed count is in `measurement`. It records the executed and skipped counts
-for verification, which reports them as `tests:ID:executed` and `tests:ID:skipped`.
-Configured summary patterns supply the aggregate counts for ordinary Python and command suites.
+`diagnostics`. The shared suite judge defines the outcome classes, counts, verdicts, findings and
+report fields for `python_tests` and `elisp_tests`. Both adapters translate native records into
+passed, failed, skipped, errored or not run and retain the native outcome for reporting. Zero
+executed tests, including an entirely skipped suite, fail with
+`no test executed: N ran, M skipped; zero tests is not a pass`. A nonzero Python command exit is
+included when applicable. The executed count is in `measurement`. Verification reports the executed
+and skipped counts as `tests:ID:executed` and `tests:ID:skipped`.
+Configured summary patterns supply the aggregate counts for Python and command suites.
 
 A finding has `subject`, its raw `value`, `bound` (or null), `threshold`,
 `baseline_reason` (or null), `covered_by_baseline`, `blocking`, `location`,

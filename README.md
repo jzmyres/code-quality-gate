@@ -707,6 +707,14 @@ the reason names the report and any identifiable occurrence. The configured
 summary patterns still supply aggregate counts for verification and other consumers.
 Custom Python and command suites use their configured summary patterns.
 
+Python and Emacs Lisp translate unittest and ERT records into the same per-test record type.
+`quality_gate/test_results.py` owns outcome classes, counts, verdicts, findings and report fields
+for both suite adapters. A suite with zero executed tests fails, including when every selected
+test is skipped. The report retains native outcomes and ERT expectedness and conditions.
+The gate's module contracts give each suite runner its own dependency boundary and prohibit
+direct imports of the ratchet finding type from either runner. The shared judge has no internal
+gate dependencies. The adapter registry supplies its gate result and finding operations.
+
 Every `python_tests` check runs its command with `TMPDIR` set to a fresh directory the gate creates
 directly in the caller's temporary directory with a short `qg-t-` prefix, so the caller's `TMPDIR`
 never reaches the suite and the added path stays short. After the command exits, the gate lists every

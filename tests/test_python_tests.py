@@ -34,11 +34,13 @@ from support import (
 )
 
 sys.path.insert(0, str(GATE))
+adapters = importlib.import_module("quality_gate.adapters")
 checks = importlib.import_module("quality_gate.checks")
 coverage_tool = importlib.import_module("quality_gate.coverage_tool")
 covrun = importlib.import_module("quality_gate.covrun")
 gate_tools = importlib.import_module("quality_gate.tools")
 policy = importlib.import_module("quality_gate.policy")
+test_results = importlib.import_module("quality_gate.test_results")
 python_tests = importlib.import_module("quality_gate.python_tests")
 output_patterns = importlib.import_module("quality_gate.output_patterns")
 regexrun = importlib.import_module("quality_gate.regexrun")
@@ -1174,16 +1176,17 @@ class PythonTestsCheckHelperTests(unittest.TestCase):
             baseline=None,
         )
 
-    def counts(self, combined: str) -> tuple[object, object]:
-        return python_tests._tests_counts(
-            self.check,
-            self.spec,
-            0.0,
-            "check: tests",
-            combined,
-            runner.Diagnostics(),
-            time.monotonic() + 60,
-        )
+    def finish_suite(self, combined: str, root: Path, data_dir: Path):
+        context = mock.Mock(root=root, check=self.check, prefix="check: tests", evidence_dir=data_dir.parent)
+        child = runner.RunResult(argv=(), execution="completed", returncode=0, stdout=combined.encode())
+        start = time.monotonic()
+        return python_tests._finish_python_tests(context, child, start, start + 60, data_dir, None, None)
+
+    def counts(self, combined: str):
+        data_dir = self.result_report_path().parent
+        evidence = test_results.CoverageEvidence(data_dir / ".coverage", data_dir / "coverage.ini", "")
+        with mock.patch.object(python_tests, "_tests_evidence", return_value=evidence):
+            return self.finish_suite(combined, data_dir, data_dir)
 
     def result_report_path(self) -> Path:
         return Path(self.enterContext(tempfile.TemporaryDirectory())) / "failed.json"
@@ -1404,14 +1407,14 @@ class PythonTestsCheckHelperTests(unittest.TestCase):
             argv=(), execution="completed", returncode=1
         )
         self.assertIsNone(
-            python_tests._tests_execution_failure(
+            test_results.python_execution_failure(
                 self.check,
                 self.spec,
                 run_result,
                 runner.Diagnostics(),
-                "",
                 "check: tests",
                 0.0,
+                services=adapters.test_result_services(),
             )
         )
 
@@ -1419,44 +1422,53 @@ class PythonTestsCheckHelperTests(unittest.TestCase):
         with mock.patch.object(
             output_patterns, "_pattern_matches", return_value=(None, None)
         ), contextlib.redirect_stderr(io.StringIO()):
-            counts, failure = self.counts("ignored")
-        self.assertIsNone(counts)
-        assert failure is not None
-        self.assertEqual(failure.outcome, "error")
-        self.assertEqual(failure.reason, "test summary matching failed")
+            result = self.counts("ignored")
+        self.assertEqual(result.outcome, "error")
+        self.assertEqual(result.reason, "test summary matching failed")
 
     def test_counts_marks_an_invalid_summary_unsupported(self) -> None:
         with contextlib.redirect_stderr(io.StringIO()):
-            counts, failure = self.counts(
+            result = self.counts(
                 "Ran 1 test in 0.1s\nskipped=2"
             )
-        self.assertIsNone(counts)
-        assert failure is not None
-        self.assertEqual(failure.outcome, "unsupported")
-        self.assertEqual(failure.reason, "skipped 2 tests but only 1 ran")
+        self.assertEqual(result.outcome, "unsupported")
+        self.assertEqual(result.reason, "skipped 2 tests but only 1 ran")
+
+    def test_native_report_preserves_exit_status_with_ambiguous_summary(self) -> None:
+        report = self.result_report_path()
+        report.write_text('{"ids":[],"records":[],"fixtures":[]}', encoding="utf-8")
+        context = mock.Mock(check=self.check, prefix="check: tests")
+        child = runner.RunResult(
+            argv=(), execution="completed", returncode=1,
+            stdout=b"Ran 1 test in 0.1s\nRan 2 tests in 0.2s\n",
+        )
+        start = time.monotonic()
+        with contextlib.redirect_stderr(io.StringIO()):
+            result = python_tests._finish_python_tests(
+                context, child, start, start + 60, report.parent, report, None,
+            )
+        self.assertEqual(result.outcome, "unsupported")
+        self.assertTrue(result.reason.startswith("command exited 1; ambiguous test summary"), result.reason)
+        self.assertEqual(result.report_fields["test_results"], [])
 
     def test_counts_rejects_zero_executed_tests(self) -> None:
         with contextlib.redirect_stderr(io.StringIO()):
-            counts, failure = self.counts(
+            result = self.counts(
                 "Ran 1 test in 0.1s\nskipped=1"
             )
-        self.assertIsNone(counts)
-        assert failure is not None
-        self.assertEqual(failure.outcome, "fail")
-        self.assertEqual(failure.measurement, {"tests": 0})
+        self.assertEqual(result.outcome, "fail")
+        self.assertEqual(result.measurement, {"tests": 0})
         self.assertEqual(
-            failure.reason,
+            result.reason,
             "no test executed: 1 ran, 1 skipped; "
             "zero tests is not a pass",
         )
 
     def test_counts_returns_the_executed_test_count(self) -> None:
-        with contextlib.redirect_stderr(io.StringIO()):
-            counts, failure = self.counts(
-                "Ran 3 tests in 0.1s\nskipped=1"
-            )
-        self.assertEqual(counts, (3, 1, 2))
-        self.assertIsNone(failure)
+        with contextlib.redirect_stdout(io.StringIO()):
+            result = self.counts("Ran 3 tests in 0.1s\nskipped=1")
+        self.assertEqual(result.outcome, "pass")
+        self.assertEqual((result.tests_ran, result.tests_skipped, result.measurement), (3, 1, {"tests": 2}))
 
     def test_evidence_builds_the_pass_result(self) -> None:
         temporary = tempfile.TemporaryDirectory()
@@ -1468,19 +1480,7 @@ class PythonTestsCheckHelperTests(unittest.TestCase):
         with mock.patch.object(
             python_tests, "_combine_tests_evidence", return_value=None
         ), contextlib.redirect_stdout(io.StringIO()) as stdout:
-            result = python_tests._tests_evidence(
-                self.check,
-                self.spec,
-                0.0,
-                "check: tests",
-                evidence_dir,
-                data_dir,
-                data_dir,
-                3,
-                1,
-                2,
-                runner.Diagnostics(),
-            )
+            result = self.finish_suite("Ran 3 tests in 0.1s\nskipped=1", data_dir, data_dir)
         self.assertEqual(result.outcome, "pass")
         self.assertEqual(result.measurement, {"tests": 2})
         self.assertEqual(result.tests_ran, 3)

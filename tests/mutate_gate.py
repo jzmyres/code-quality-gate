@@ -67,12 +67,12 @@ DECISIONS = (
         "A definition's end position is excluded from attribution.",
     ),
     Decision(
-        "elisp_no_executed_tests",
-        "quality_gate/elisp_tests.py",
-        "_verdict",
+        "no_executed_tests",
+        "quality_gate/test_results.py",
+        "_zero_tests_reason",
         "comparison",
-        'document["selected"] == document["skipped"]',
-        "An ERT run with no executed test fails.",
+        "counts.executed == 0",
+        "A suite run with no executed test fails.",
     ),
     Decision(
         "tests_temporary_paths",

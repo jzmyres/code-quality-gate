@@ -1,0 +1,77 @@
+"""Exercise the common suite judge with translated records."""
+import contextlib
+import io
+import time
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+
+from quality_gate import adapters, test_results
+from quality_gate.policy import CheckDef
+from quality_gate.runner import RunResult
+from quality_gate.test_results import Outcome, TestRecord
+
+
+class SuiteResultsTests(unittest.TestCase):
+    def judge(self, records):
+        check = CheckDef(
+            id="tests", adapter="elisp_tests", tier=1, enforcement="enforced",
+            metric_version="test-count/1", evidence=("tests",),
+            spec=SimpleNamespace(budget_seconds=60, suite="suite.el"), threshold=None, baseline=None,
+        )
+        context = SimpleNamespace(check=check, prefix="check: tests")
+        run = RunResult(argv=(), execution="completed", returncode=0)
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            return test_results.finish_ert(
+                context, time.monotonic(), run, records, Path("result.json"), [], "30.1", None,
+                services=adapters.test_result_services(),
+            )
+
+    def test_counts_every_outcome(self):
+        records = [TestRecord(outcome.value, outcome, 0.1, None, "native") for outcome in Outcome]
+        self.assertEqual(test_results.count_outcomes(records), dict.fromkeys(Outcome, 1))
+        self.assertEqual(test_results.ert_native_counts(records), {"passed": 1, "failed": 1, "skipped": 1})
+
+    def test_zero_and_all_skipped_use_the_same_rule(self):
+        skipped = TestRecord("skipped", Outcome.SKIPPED, 0.1, None, "native-skip", 0, True)
+        for records, total in (([], 0), ([skipped], 1)):
+            with self.subTest(total=total):
+                result = self.judge(records)
+                self.assertEqual(result.outcome, "fail")
+                self.assertEqual(
+                    result.reason,
+                    f"no test executed: {total} ran, {total} skipped; zero tests is not a pass",
+                )
+                self.assertEqual(result.measurement, {"tests": 0})
+                self.assertEqual((result.tests_ran, result.tests_skipped), (total, total))
+                self.assertEqual(result.findings, [])
+
+    def test_passed_and_not_run_have_distinct_verdicts(self):
+        passed = TestRecord("passing", Outcome.PASSED, 0.1, None, "native-pass", 0, True)
+        unfinished = TestRecord("unfinished", Outcome.NOT_RUN, 0.2, None, "native-quit", 1, True)
+        self.assertEqual(self.judge([passed]).outcome, "pass")
+        result = self.judge([passed, unfinished])
+        self.assertEqual(result.outcome, "fail")
+        self.assertEqual(result.reason, "ERT did not complete all selected tests")
+        self.assertEqual(result.findings, [])
+
+    def test_failure_and_error_have_findings_and_native_rows(self):
+        records = [
+            TestRecord("z-failure", Outcome.FAILED, 0.15, "assertion failed", "native-failure", 0, False),
+            TestRecord("a-error", Outcome.ERRORED, 0.2, "interrupted", "native-error", 1, False),
+        ]
+        result = self.judge(records)
+        self.assertEqual(result.outcome, "fail")
+        self.assertEqual(result.reason,
+                         "unexpected test results: z-failure: assertion failed; a-error: interrupted")
+        self.assertEqual(result.measurement, {"tests": 2})
+        self.assertEqual(
+            [(item.subject, item.value, item.location, item.blocking) for item in result.findings],
+            [("a-error", 1, "suite.el", True), ("z-failure", 1, "suite.el", True)],
+        )
+        self.assertEqual(result.report_fields["test_results"], [
+            {"position": 0, "id": "z-failure", "outcome": "native-failure", "duration_seconds": 0.15,
+             "expected": False, "condition": "assertion failed"},
+            {"position": 1, "id": "a-error", "outcome": "native-error", "duration_seconds": 0.2,
+             "expected": False, "condition": "interrupted"},
+        ])

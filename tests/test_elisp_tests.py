@@ -194,9 +194,9 @@ class ElispTests(FixtureCase):
         self.use_workers(3)
         names = ["case-z", "case-a", "case-y", "case-b", "case-x", "case-c", "case-w"]
         self.add_shard_suite(names, bodies={"case-x": '(ert-skip "fixture")'})
-        with mock.patch.object(collector, "apply_document", wraps=collector.apply_document) as apply:
+        with mock.patch.object(collector, "_merge_documents", wraps=collector._merge_documents) as merge:
             _result, check = self.assert_outcome("pass")
-        document = apply.call_args.args[1]
+        document = merge.call_args.args[0][0]
         self.assertEqual([document[key] for key in ("selected", "passed", "failed", "skipped")], [7, 6, 0, 1])
         self.assertEqual(check["measurement"], {"tests": 6})
         self.assertEqual([(row["position"], row["id"]) for row in check["test_results"]],
@@ -505,14 +505,16 @@ requires = "legacy-tests"
 
     def test_no_tests_and_all_skipped_fail(self) -> None:
         suites = [
-            ("(ert-run-tests-batch-and-exit \"no-such-test\")", "0 selected, 0 skipped"),
+            ("(ert-run-tests-batch-and-exit \"no-such-test\")", 0),
             ("(ert-deftest skip-one () (ert-skip \"fixture\"))\n"
-             "(ert-run-tests-batch-and-exit t)", "1 selected, 1 skipped"),
+             "(ert-run-tests-batch-and-exit t)", 1),
         ]
-        for suite, message in suites:
-            with self.subTest(message=message):
+        for suite, total in suites:
+            with self.subTest(total=total):
                 self.add_file("tests/suite.el", "(require 'ert)\n" + suite + "\n")
-                self.assert_outcome("fail", "no test executed", message)
+                _, check = self.assert_outcome("fail")
+                self.assertEqual(check["reason"],
+                                 f"no test executed: {total} ran, {total} skipped; zero tests is not a pass")
 
     def test_expected_failures_and_unexpected_passes_follow_ert(self) -> None:
         self.add_file("tests/suite.el", "(require 'ert)\n"

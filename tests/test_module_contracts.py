@@ -83,10 +83,12 @@ def capability(*paths: str, name: str = "run-library", owner: str = "library") -
 
 class ShippedCapabilityTests(unittest.TestCase):
     def test_shipped_capability_ownership(self) -> None:
-        tracked = subprocess.check_output(["git", "ls-files", "-z"], cwd=GATE)
+        present = subprocess.check_output(
+            ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"], cwd=GATE,
+        )
         with tempfile.TemporaryDirectory(prefix="qg-shipped-policy-") as directory:
             repo = Path(directory)
-            for relative in os.fsdecode(tracked).split("\0")[:-1]:
+            for relative in os.fsdecode(present).split("\0")[:-1]:
                 destination = repo / relative
                 destination.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(GATE / relative, destination, follow_symlinks=False)
@@ -107,12 +109,20 @@ class ShippedCapabilityTests(unittest.TestCase):
             self.assertEqual(findings, [])
 
 
-class CrapModuleContractTests(FixtureCase):
+class GateModuleContractTests(FixtureCase):
     def test_crap_measurement_modules_cannot_import_finding(self) -> None:
-        (self.repo / "a.py").unlink()
         languages = ("quality_gate/python_crap.py", "quality_gate/elisp_crap.py")
+        self.assert_finding_import_refused(languages, "quality_gate/crap.py", "score", "Finding")
+
+    def test_suite_runner_modules_cannot_import_finding(self) -> None:
+        languages = ("quality_gate/python_tests.py", "quality_gate/elisp_tests.py")
+        self.assert_finding_import_refused(
+            languages, "quality_gate/test_results.py", "TestRecord", "FindingResult",
+        )
+
+    def assert_finding_import_refused(self, languages, shared, protocol, finding) -> None:
+        (self.repo / "a.py").unlink()
         ratchet = "quality_gate/ratchet.py"
-        shared = "quality_gate/crap.py"
         paths = (*languages, ratchet, shared)
         shipped = tomllib.loads((GATE / "quality-gate.toml").read_text(encoding="utf-8"))["modules"]
         modules = {name: module for name, module in shipped.items() if set(paths) & set(module["files"])}
@@ -128,15 +138,21 @@ class CrapModuleContractTests(FixtureCase):
                 f"allowed_dependencies = {json.dumps(dependencies)}\n"
             )
         self.write_config(config)
-        self.add_file(ratchet, "class Finding: pass\n")
+        self.add_file(ratchet, f"class {finding}: pass\n")
         shared_import = ""
         if any(shared in module["files"] for module in modules.values()):
-            self.add_file(shared, "score = None\n")
-            shared_import = "from .crap import score\n"
+            self.add_file(shared, f"{protocol} = None\n")
+            shared_import = f"from .{Path(shared).stem} import {protocol}\n"
         for path in languages:
-            self.add_file(path, shared_import + "from .ratchet import Finding\n")
+            self.add_file(path, shared_import)
         self.git("add", "-A")
 
+        result, document = self.run_json("--only", "module-contracts")
+        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(self.check_by_id(document, "module-contracts")["findings"], [])
+
+        for path in languages:
+            self.add_file(path, shared_import + f"from .ratchet import {finding}\n")
         result, document = self.run_json("--only", "module-contracts")
         self.assertEqual(result.returncode, 1, output(result))
         contract = self.check_by_id(document, "module-contracts")

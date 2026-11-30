@@ -24,7 +24,7 @@ from . import (
     elisp_tests, env_surface,
     module_graph, python_crap, python_mutation,
     secrets, shell_syntax, stages, static_findings,
-    python_shape, python_tests, ratchet, source_chars, variant_dispatch, verification,
+    python_shape, python_tests, ratchet, source_chars, test_results, variant_dispatch, verification,
 )
 from .files import (
     SOURCE_LANGUAGE_BY_SUFFIX, DiffBaseOverride, InventoryClasses, _parent_fd, enumerate_entries,
@@ -138,6 +138,26 @@ class AdapterDescriptor:
             *_test_check_dependencies(requires, earlier),
             *(check.id for check in earlier if check.adapter == "python_crap"),
         )
+
+
+def _parse_suite(parse: Callable, raw: dict[str, Any], root: Path, path: Path, key: str) -> ParsedSpec:
+    return ParsedSpec(parse(raw, root, path, key), "test-count/1", ("tests",))
+
+
+def test_result_services() -> test_results.ResultServices:
+    from .checks import (
+        _check_result, _combined_reason, _finish_test_result, _merge_temporary_reason, _tests_result,
+    )
+
+    return test_results.ResultServices(
+        check_result=_check_result,
+        tests_result=_tests_result,
+        finding_type=ratchet.FindingResult,
+        execution_outcome=execution_outcome,
+        combined_reason=_combined_reason,
+        merge_temporary_reason=_merge_temporary_reason,
+        finish_test_result=_finish_test_result,
+    )
 
 
 def _baseline(
@@ -1077,7 +1097,7 @@ register_adapter(AdapterDescriptor(
 register_adapter(AdapterDescriptor(
     "python_tests",
     ("run", "tests_pattern", "skipped_pattern", "budget_seconds"),
-    python_tests._python_tests_spec,
+    partial(_parse_suite, python_tests._python_tests_spec),
     python_tests._run_python_tests,
     budget=_spec_budget,
     runs_suite=True,
@@ -1085,7 +1105,7 @@ register_adapter(AdapterDescriptor(
 register_adapter(AdapterDescriptor(
     "elisp_tests",
     ("suite", "load_path", "emacs", "budget_seconds"),
-    elisp_tests._elisp_tests_spec,
+    partial(_parse_suite, elisp_tests.parse_spec),
     elisp_tests.run_tests,
     budget=_spec_budget,
     parse_candidate_inputs=True,
