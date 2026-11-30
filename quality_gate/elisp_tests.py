@@ -16,7 +16,7 @@ from typing import Any
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from quality_gate import test_results
+from quality_gate import resources, test_results
 from quality_gate.json_input import load_json
 from quality_gate.policy import (
     DEFAULT_TESTS_BUDGET_SECONDS,
@@ -320,7 +320,10 @@ def _validate_counts(document: dict[str, Any]) -> None:
 
 
 def _result_keys(row: Any, label: str) -> None:
-    keys = {"position", "id", "outcome", "expected", "duration_seconds"}
+    keys = {
+        "position", "id", "outcome", "expected", "duration_seconds",
+        "worker_pid", "started_at", "ended_at",
+    }
     if not isinstance(row, dict) or type(row.get("expected")) is not bool:
         raise ValueError(f"{label}: expected a result row with boolean expectedness")
     if not row["expected"]:
@@ -358,12 +361,16 @@ def _validate_result_outcome(row: dict, label: str) -> None:
 
 
 def _ert_record(row: dict) -> test_results.TestRecord:
+    try:
+        interval = resources.boundary(row["worker_pid"], row["started_at"], row["ended_at"])
+    except ValueError as error:
+        raise ValueError(f"ERT selection position {row['position']} ({row['id']!r}): {error}") from error
     native, expected = row["outcome"], row["expected"]
     expected_outcome, unexpected_outcome = _ERT_OUTCOMES[native]
     outcome = expected_outcome if expected else unexpected_outcome
     return test_results.TestRecord(
         row["id"], outcome, row["duration_seconds"], row.get("condition"),
-        native, row["position"], expected,
+        native, row["position"], expected, interval,
     )
 
 
@@ -639,7 +646,7 @@ def _shard_reports(shards: _Shards, limit: int, version: str, group: RunResult) 
 
 
 def _finish_shards(context: Any, start: float, shards: _Shards, group: RunResult,
-                   limit: int, version: str, temporary_reason: str | None) -> Any:
+                   limit: int, version: str, temporary_reason: str | None, sampler: resources.Sampler) -> Any:
     from .adapters import test_result_services
     from .checks import _finish_test_result, _tests_result
 
@@ -666,7 +673,7 @@ def _finish_shards(context: Any, start: float, shards: _Shards, group: RunResult
         context, start, _child_status(shards, 0, group),
         [_ert_record(row) for row in document["test_results"]],
         evidence, document["definitions"], document["emacs_version"], temporary_reason,
-        services=test_result_services(),
+        services=test_result_services(), sampler=sampler,
     )
 
 
@@ -693,6 +700,16 @@ def _finish_shard_temporary(directory: Path) -> str | None:
 
 def run_tests(context: Any) -> Any:
     """Run the configured suite and return its check result and evidence."""
+    from .adapters import test_result_services
+
+    sampler = resources.Sampler()
+    result = _run_suite(context, sampler)
+    return test_results.report_resources(
+        context, result, sampler, services=test_result_services(), sharded=True,
+    )
+
+
+def _run_suite(context: Any, sampler: resources.Sampler) -> Any:
     from .checks import _select_files, _temporary_test_directory, _tests_result
 
     start = time.monotonic()
@@ -715,10 +732,11 @@ def run_tests(context: Any) -> Any:
     shards = _Shards(context.check.spec, context.root, selected, context.evidence_dir, temporary)
     mark_step("Emacs test command")
     try:
-        group = _run_shards(shards, limit)
+        with sampler:
+            group = _run_shards(shards, limit)
     finally:
         temporary_reason = _finish_shard_temporary(temporary)
-    return _finish_shards(context, start, shards, group, limit, version, temporary_reason)
+    return _finish_shards(context, start, shards, group, limit, version, temporary_reason, sampler)
 
 
 if __name__ == "__main__":

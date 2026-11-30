@@ -663,7 +663,9 @@ duration in seconds, and the blocking fixture's ID (null for an invoked case).
 Case and fixture events are triples of unittest ID, outcome, and detail text.
 The separate `fixtures` array holds setup and teardown events. A fixture-blocked or
 fixture-skipped case has a null duration. An invoked case, including a skip, measures
-elapsed time between unittest's start and stop callbacks, excluding shared fixtures.
+elapsed time between unittest's start and stop callbacks, excluding shared fixtures. The row
+ends with the worker PID and the start and end Unix timestamps. Fixture-blocked and
+fixture-skipped rows have null timestamps.
 Duplicate IDs have distinct discovery positions. The runner exits nonzero and names
 the path if it cannot produce the requested report.
 
@@ -712,8 +714,21 @@ Python and Emacs Lisp translate unittest and ERT records into the same per-test 
 for both suite adapters. A suite with zero executed tests fails, including when every selected
 test is skipped. The report retains native outcomes and ERT expectedness and conditions.
 The gate's module contracts give each suite runner its own dependency boundary and prohibit
-direct imports of the ratchet finding type from either runner. The shared judge has no internal
-gate dependencies. The adapter registry supplies its gate result and finding operations.
+direct imports of the ratchet finding type from either runner. The adapter registry supplies the
+shared judge's gate result and finding operations.
+
+The parent gate samples the Python or ERT suite's process tree every 100 ms, using Linux
+`/proc` to read PSS and RSS. Workers report their PID and wall-clock test boundaries.
+Run peaks include the suite subprocess and its descendants. Each worker and test peak uses
+the RSS of that worker and its descendants. Per-test memory is null with a reason when the
+worker has no sample during the test or when memory inputs are unreadable. Test durations
+are recorded independently of memory. Opaque Python commands still get run-level peaks.
+
+Each check writes `test-resources.json` in its temporary evidence directory. Check JSON and
+the ledger include the run peaks, live process counts at the peaks, worker RSS peaks, and
+the ten slowest and ten highest-memory tests. Both passing and failing console summaries
+show peak total PSS and its process count, followed by the top three tests in each ranking.
+See the [result schema](docs/SCHEMA.md#result-check---json).
 
 Every `python_tests` check runs its command with `TMPDIR` set to a fresh directory the gate creates
 directly in the caller's temporary directory with a short `qg-t-` prefix, so the caller's `TMPDIR`
@@ -815,7 +830,7 @@ separately. A passing check requires exit statuses of zero, valid results, at le
 test (`selected - skipped`), and a completed result or skip for every selected test. Unexpected
 results fail the check.
 The adapter reads the selected tests, native outcomes, expectedness, and durations from the
-children's ERT statistics. It reports `unsupported` and names the child and the difference if the
+children's ERT statistics, along with the worker PID and start and end Unix timestamps. It reports `unsupported` and names the child and the difference if the
 ordered selections or instrumented definitions disagree, a position is missing or duplicated, or
 a child's result count differs from its assigned share. The gate writes one `result.json` with the
 results in the suite's original selection order, summed test totals, and coverage computed by
@@ -1575,7 +1590,9 @@ including when combined with `--full`.
 Add `--ledger PATH` to a `check` invocation to append a single JSON Lines record
 of the checks reached, their evidence, and the final decision. A check's validated `test_results`
 array appears identically in check JSON and the ledger. Each row gives `position`, `id`,
-`outcome`, and `duration_seconds`. ERT also reports `expected` and includes `condition` for
+`outcome`, `duration_seconds`, worker and timing metadata, and sampled RSS.
+`test_resources` carries the run and worker peaks and the two test rankings. ERT also reports
+`expected` and includes `condition` for
 unexpected results. An empty array means zero validated terminal occurrences. Checks with
 unavailable evidence or opaque test commands omit the field. A relative path
 is resolved from the directory where you invoke the gate, independently of

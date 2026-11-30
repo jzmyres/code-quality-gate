@@ -179,10 +179,17 @@ class ShardsTests(unittest.TestCase):
 
     def test_shards_missing_duplicate_and_unexpected_records_name_ids(self):
         ids = ["case.a", "case.b"]
-        records = [[position, "case.a", "passed", [], 0.0, None] for position in (0, 0, 2)]
+        records = [[position, "case.a", "passed", [], 0.0, None, 123, 1.0, 1.0] for position in (0, 0, 2)]
         diagnostic = r"missing position 2.*case.b.*unexpected position 3.*duplicated position 1.*case.a"
         with self.assertRaisesRegex(shards.ShardError, diagnostic):
             shards.validate_reports(ids, [{"ids": ids, "records": records}])
+
+    def test_shards_refuse_terminal_records_without_boundaries(self):
+        ids = ["case.a"]
+        record = [0, "case.a", "passed", [["case.a", "passed", ""]], 0.0, None]
+        diagnostic = r"position 1 \('case\.a'\): invalid terminal record shape"
+        with self.assertRaisesRegex(shards.ShardError, diagnostic):
+            shards.validate_reports(ids, [{"ids": ids, "records": [record]}])
 
     def test_shards_reject_starts_inconsistent_with_terminal_records(self):
         case = unittest.FunctionTestCase(lambda: None)
@@ -279,6 +286,9 @@ class ShardsTests(unittest.TestCase):
         self.assertEqual(fixture[:5], [0, ids[0], "fixture skipped", [], None])
         self.assertEqual(invoked[:3], [1, ids[1], "passed"])
         self.assertEqual(invoked[4], 0.375)
+        self.assertEqual(fixture[6:], [os.getpid(), None, None])
+        self.assertEqual(invoked[6], os.getpid())
+        self.assertTrue(0 < invoked[7] <= invoked[8])
         self.assertEqual([(name.removeprefix(ids[1]), outcome) for name, outcome, _ in invoked[3]], [
             (" (number=1)", "passed"), (" (number=2)", "skipped"),
         ])

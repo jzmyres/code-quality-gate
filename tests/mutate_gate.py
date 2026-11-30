@@ -75,6 +75,14 @@ DECISIONS = (
         "A suite run with no executed test fails.",
     ),
     Decision(
+        "worker_descendant_rss",
+        "quality_gate/resources.py",
+        "_totals",
+        "comparison",
+        "pid in rss",
+        "A worker's RSS includes its descendants.",
+    ),
+    Decision(
         "tests_temporary_paths",
         "quality_gate/checks.py",
         "_temporary_reason",

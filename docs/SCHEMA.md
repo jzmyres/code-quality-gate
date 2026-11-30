@@ -1179,6 +1179,30 @@ Check keys:
   An empty array represents a validated report with zero terminal occurrences. The field is
   absent if evidence is unavailable or the adapter cannot supply native per-test evidence.
 
+  Python and ERT rows also carry `worker_pid` (a positive integer) and `started_at` and
+  `ended_at` (finite Unix seconds with `0 <= started_at <= ended_at` for an invoked test).
+  All three fields are required in native test records. A unittest occurrence
+  prevented from starting by a fixture has null start and end times. `peak_rss_mib` is the
+  highest sampled sum of RSS for the worker and its live descendants inside that test interval.
+  `samples` counts those observations. `memory_reason` is null for a measured peak and
+  a string when `peak_rss_mib` is null. A test shorter than 100 ms with no observation
+  reports that reason and has zero samples.
+* `test_resources` - run-level resource evidence for each attempted Python or ERT test check.
+  The parent samples the suite subprocess and its live descendants every 100 ms. It sums
+  `Pss` from `/proc/PID/smaps_rollup` and `VmRSS` from `/proc/PID/status` at each sample.
+  The object has numeric `peak_pss_mib` and `peak_rss_mib` and integer
+  `processes_at_peak_pss` and `processes_at_peak_rss`. Each process count comes from the
+  sample at the corresponding peak. `workers` is an array ordered by numeric `worker_pid`.
+  Each worker has `worker_pid`, `peak_rss_mib` including its descendants, and `memory_reason`.
+  `slowest_tests` and `highest_memory_tests` have up to ten `test_results` rows each, ordered
+  by descending duration or RSS respectively, with ties broken by position. A ranking
+  includes only rows with a measured value for its metric. When the sampler cannot read
+  its memory inputs, all memory peaks and associated process counts are null, and
+  `memory_reason` explains why. A suite without any live samples also has null peaks.
+  Check evidence contains `test-resources.json`, an array of the validated per-test rows,
+  empty when per-test evidence is unavailable. The measurements have no verdict thresholds.
+  A write failure is reported as a check failure with the evidence path and operating-system error.
+
 A test check reports its `outcome` and `reason` and keeps the command's output tail in
 `diagnostics`. The shared suite judge defines the outcome classes, counts, verdicts, findings and
 report fields for `python_tests` and `elisp_tests`. Both adapters translate native records into
@@ -1386,7 +1410,9 @@ Returned rows also retain the enforcement setting, the result's
 `resolved_base` when available.
 `selection` carries the `selected` and `left_out` input or test identifiers
 when the check reports them, and is null otherwise.
-When check JSON includes `test_results`, its ledger row includes the same array with the
+When check JSON includes `test_resources`, its ledger row includes the same run peaks,
+worker peaks and ranked test rows. When check JSON includes `test_results`, its ledger
+row includes the same array with the
 same ordering and duration precision.
 
 The `findings` array carries reported subjects and structured evidence,

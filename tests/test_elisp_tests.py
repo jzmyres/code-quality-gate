@@ -39,6 +39,10 @@ SUITE = """\
 (ert-run-tests-batch-and-exit t)
 """
 REPORT_VERSION_MISMATCHES = ("29.3", "garbage", "9" * 45000, "30.1 ", "30.01", None, 42, [], {})
+PASSING_RESULT = {
+    "position": 0, "id": "passing", "outcome": "ert-test-passed", "expected": True,
+    "duration_seconds": 0.125, "worker_pid": 123, "started_at": 1.0, "ended_at": 1.125,
+}
 
 
 def assert_report_version_mismatch(case, check, version, limit=256):
@@ -193,7 +197,7 @@ class ElispTests(FixtureCase):
     def test_seven_tests_run_once_in_selector_order_across_three_children(self) -> None:
         self.use_workers(3)
         names = ["case-z", "case-a", "case-y", "case-b", "case-x", "case-c", "case-w"]
-        self.add_shard_suite(names, bodies={"case-x": '(ert-skip "fixture")'})
+        self.add_shard_suite(names, bodies={"case-x": '(ert-skip "fixture")', "case-z": "(sleep-for 0.35)"})
         with mock.patch.object(collector, "_merge_documents", wraps=collector._merge_documents) as merge:
             _result, check = self.assert_outcome("pass")
         document = merge.call_args.args[0][0]
@@ -204,6 +208,15 @@ class ElispTests(FixtureCase):
         self.assertEqual([row["outcome"] for row in check["test_results"]].count("ert-test-skipped"), 1)
         runs = self.shard_runs()
         self.assertCountEqual([name for name, _, _ in runs], names)
+        self.assertEqual({row["id"]: row["worker_pid"] for row in check["test_results"]},
+                         {name: int(pid) for name, pid, _ in runs})
+        row = check["test_results"][0]
+        self.assertGreater(row["samples"], 0)
+        self.assertGreaterEqual(row["ended_at"] - row["started_at"], 0.35)
+        summary = check["test_resources"]
+        self.assertEqual(summary["slowest_tests"][0], row)
+        self.assertEqual({worker["worker_pid"] for worker in summary["workers"]},
+                         {int(pid) for _, pid, _ in runs})
         groups = {pid: [name for name, process, _ in runs if process == pid] for _, pid, _ in runs}
         self.assertCountEqual([tuple(group) for group in groups.values()],
                               [tuple(names[index::3]) for index in range(3)])
@@ -690,8 +703,7 @@ baseline = "crap.toml"
         self.write_config(config(f'emacs = {json.dumps(str(wrapper))}'))
         document = {"emacs_version": version, "selected": 1, "passed": 1, "failed": 0,
                     "skipped": 0, "selected_ids": ["passing"],
-                    "test_results": [{"position": 0, "id": "passing", "outcome": "ert-test-passed",
-                                      "duration_seconds": 0.125, "expected": True}], "definitions": []}
+                    "test_results": [PASSING_RESULT], "definitions": []}
         encoded = json.dumps(json.dumps(document))
         self.add_file("tests/suite.el", SUITE + f"(defun json-encode (_object) {encoded})\n")
 
@@ -712,6 +724,29 @@ baseline = "crap.toml"
         _result, check = self.assert_outcome("pass")
         self.assertEqual(check["tool"], {"name": "Emacs", "version": "30.1"})
 
+    def test_result_row_requires_each_boundary_key(self) -> None:
+        for key in ("worker_pid", "started_at", "ended_at"):
+            with self.subTest(key=key):
+                row = PASSING_RESULT.copy()
+                del row[key]
+                with self.assertRaisesRegex(ValueError, rf"ERT selection position 0 \('passing'\).*{key}"):
+                    collector._validate_result(row, 0, "passing")
+
+    def test_invalid_boundary_is_reported_as_a_malformed_ert_result(self) -> None:
+        self.use_workers(1)
+        document = {
+            "emacs_version": "30.1", "selected": 1, "passed": 1, "failed": 0,
+            "skipped": 0, "selected_ids": ["passing"],
+            "test_results": [dict(PASSING_RESULT, started_at=-1)], "definitions": [],
+        }
+        encoded = json.dumps(json.dumps(document))
+        self.report_version("30.1")
+        self.add_file("tests/suite.el", SUITE + f"(defun json-encode (_object) {encoded})\n")
+        self.assert_outcome(
+            "unsupported", "result.json: expected a valid result",
+            "ERT selection position 0 ('passing'): started_at: expected a finite time >= 0, got -1",
+        )
+
     def test_kill_emacs_and_malformed_result_are_unsupported(self) -> None:
         for suite in ("(require 'ert)\n(ert-deftest die () (kill-emacs 0))\n"
                       "(ert-run-tests-batch-and-exit t)\n",
@@ -723,8 +758,7 @@ baseline = "crap.toml"
     def test_invalid_json_measurements_are_unsupported(self) -> None:
         valid = {"emacs_version": "30.1", "selected": 1, "passed": 1, "failed": 0,
                  "skipped": 0, "selected_ids": ["passing"],
-                    "test_results": [{"position": 0, "id": "passing", "outcome": "ert-test-passed",
-                                      "duration_seconds": 0.125, "expected": True}], "definitions": []}
+                 "test_results": [PASSING_RESULT], "definitions": []}
         documents = [
             [],
             {"missing": "keys"},

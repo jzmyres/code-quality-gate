@@ -69,9 +69,11 @@ class SuiteResultsTests(unittest.TestCase):
             [(item.subject, item.value, item.location, item.blocking) for item in result.findings],
             [("a-error", 1, "suite.el", True), ("z-failure", 1, "suite.el", True)],
         )
+        unmeasured = dict(worker_pid=None, started_at=None, ended_at=None, peak_rss_mib=None,
+                          samples=0, memory_reason="test boundary unavailable")
         self.assertEqual(result.report_fields["test_results"], [
-            {"position": 0, "id": "z-failure", "outcome": "native-failure", "duration_seconds": 0.15,
-             "expected": False, "condition": "assertion failed"},
-            {"position": 1, "id": "a-error", "outcome": "native-error", "duration_seconds": 0.2,
+            {**unmeasured, "position": 0, "id": "z-failure", "outcome": "native-failure",
+             "duration_seconds": 0.15, "expected": False, "condition": "assertion failed"},
+            {**unmeasured, "position": 1, "id": "a-error", "outcome": "native-error", "duration_seconds": 0.2,
              "expected": False, "condition": "interrupted"},
         ])

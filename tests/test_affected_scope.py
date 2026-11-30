@@ -184,7 +184,10 @@ def _graph_aggregates(measurement):
 
 def _test_rows(check):
     return [
-        {name: value for name, value in row.items() if name != "duration_seconds"}
+        {name: value for name, value in row.items() if name not in {
+            "duration_seconds", "worker_pid", "started_at", "ended_at",
+            "peak_rss_mib", "samples", "memory_reason",
+        }}
         for row in check
     ]
 
@@ -303,7 +306,7 @@ class GateDeltaTests(FixtureCase):
         path = f"checks.{full['id']}"
         for key in sorted(targeted.keys() | full.keys()):
             where = f"{path}.{key}"
-            if key in {"selection", "duration_seconds"}:
+            if key in {"selection", "duration_seconds", "test_resources"}:
                 continue
             self.assertIn(key, targeted, f"{case} {where}: missing in targeted")
             self.assertIn(key, full, f"{case} {where}: missing in full")

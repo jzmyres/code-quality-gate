@@ -100,16 +100,22 @@
 When IDS is nil, derive it from TESTS."
   (or ids (vconcat (mapcar #'qg-elisp-child--test-id tests))))
 
-(defun qg-elisp-child--result-rows (tests results positions)
-  "Return a vector of ERT result rows.
-Use TESTS and RESULTS from the current run with its original POSITIONS."
-  (vconcat (cl-loop for test across tests
-                    for result across results
-                    for position from 0
-                    when (ert-test-result-p result)
-                    collect (qg-elisp-child--test-result
-                             test result (qg-elisp-child--result-position
-                                          test position positions)))))
+(defun qg-elisp-child--result-rows (stats positions)
+  "Return a vector of ERT result rows from STATS using original POSITIONS."
+  (let ((tests (ert--stats-tests stats))
+        (results (ert--stats-test-results stats))
+        (starts (ert--stats-test-start-times stats))
+        (ends (ert--stats-test-end-times stats)))
+    (vconcat (cl-loop for test across tests
+                      for result across results
+                      for start across starts
+                      for end across ends
+                      for position from 0
+                      when (ert-test-result-p result)
+                      collect (qg-elisp-child--test-result
+                               test result (qg-elisp-child--result-position
+                                            test position positions)
+                               start end)))))
 
 (defun qg-elisp-child--test-results (stats &optional ids positions)
   "Return full selection IDS and result rows from STATS using POSITIONS."
@@ -119,7 +125,7 @@ Use TESTS and RESULTS from the current run with its original POSITIONS."
                  (= (length tests) (length results) (ert-stats-total stats)))
       (error "ERT selected-test and result vectors disagree with the selection total"))
     `((selected_ids . ,(qg-elisp-child--result-ids tests ids))
-      (test_results . ,(qg-elisp-child--result-rows tests results positions)))))
+      (test_results . ,(qg-elisp-child--result-rows stats positions)))))
 
 (defun qg-elisp-child--test-id (test)
   "Return the selected TEST's symbol name."
@@ -128,8 +134,8 @@ Use TESTS and RESULTS from the current run with its original POSITIONS."
       (error "Invalid selected ERT test: %S" test))
     (symbol-name name)))
 
-(defun qg-elisp-child--test-result (test result position)
-  "Return TEST's native RESULT at selection POSITION as a JSON object."
+(defun qg-elisp-child--test-result (test result position start end)
+  "Return TEST's native RESULT, POSITION, START and END as a JSON object."
   (let ((id (qg-elisp-child--test-id test)))
     (let ((expected (ert-test-result-expected-p test result)))
       `((position . ,position)
@@ -137,6 +143,9 @@ Use TESTS and RESULTS from the current run with its original POSITIONS."
         (outcome . ,(symbol-name (type-of result)))
         (expected . ,(if expected t :json-false))
         (duration_seconds . ,(ert-test-result-duration result))
+        (worker_pid . ,(emacs-pid))
+        (started_at . ,(float-time start))
+        (ended_at . ,(float-time end))
         ,@(unless expected
             `((condition . ,(qg-elisp-child--condition result))))))))
 

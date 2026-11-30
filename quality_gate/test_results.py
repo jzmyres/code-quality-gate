@@ -1,14 +1,17 @@
 """Judge suites and report their results from runner measurements."""
 from __future__ import annotations
 
+import json
 import sys
 import time
 from collections import Counter
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import StrEnum
 from pathlib import Path
 from typing import Any
+
+from .resources import Boundary, Sampler
 
 
 @dataclass(frozen=True)
@@ -41,6 +44,11 @@ class TestRecord:
     native_outcome: str
     position: int | None = None
     expected: bool | None = None
+    boundary: Boundary | None = None
+    peak_rss_mib: float | None = None
+    samples: int = 0
+    memory_reason: str | None = "test boundary unavailable"
+    worker_pid: int | None = None
 
 
 @dataclass(frozen=True)
@@ -81,14 +89,18 @@ def _findings(
     ]
 
 
-def native_row(
-    position: int | None, name: str, outcome: str, duration: float | None,
-) -> dict[str, Any]:
-    return {"position": position, "id": name, "outcome": outcome, "duration_seconds": duration}
-
-
-def _native_row(record: TestRecord) -> dict[str, Any]:
-    row = native_row(record.position, record.name, record.native_outcome, record.duration)
+def _native_row(record: TestRecord, sampler: Sampler | None) -> dict[str, Any]:
+    worker_pid, started_at, ended_at = record.boundary or (record.worker_pid, None, None)
+    if sampler is not None:
+        record = replace(record, **sampler.test_memory(worker_pid, started_at, ended_at))
+    row = {
+        "position": record.position, "id": record.name,
+        "outcome": record.native_outcome, "duration_seconds": record.duration,
+        "worker_pid": worker_pid,
+        "started_at": started_at, "ended_at": ended_at,
+        "peak_rss_mib": record.peak_rss_mib, "samples": record.samples,
+        "memory_reason": record.memory_reason,
+    }
     if record.expected is not None:
         row["expected"] = record.expected
         if not record.expected:
@@ -96,8 +108,72 @@ def _native_row(record: TestRecord) -> dict[str, Any]:
     return row
 
 
-def _native_rows(records: Sequence[TestRecord]) -> list[dict[str, Any]]:
-    return [_native_row(record) for record in records if record.position is not None]
+def _native_rows(records: Sequence[TestRecord], sampler: Sampler | None) -> list[dict[str, Any]]:
+    return [_native_row(record, sampler) for record in records if record.position is not None]
+
+
+def _top_tests(rows: list[dict], field: str) -> list[dict]:
+    measured = (row for row in rows if row[field] is not None)
+    return sorted(measured, key=lambda row: (-row[field], row["position"]))[:10]
+
+
+def _resource_line(label: str, rows: list[dict], field: str, unit: str) -> str:
+    values = ", ".join(f"{json.dumps(row['id'])} ({row[field]:.3f}{unit})" for row in rows[:3])
+    return f"{label}: {values or 'not measured'}"
+
+
+def _peak_memory_text(summary: dict) -> str:
+    if summary["peak_pss_mib"] is None:
+        return f"peak memory not measured ({summary['memory_reason']})"
+    return f"peak {summary['peak_pss_mib']:.0f} MiB PSS, {summary['processes_at_peak_pss']} processes"
+
+
+def _suite_summary_text(result: Any) -> str:
+    count = (result.measurement or {}).get("tests")
+    tests = "test count unavailable" if count is None else f"{count} tests"
+    tool = result.tool or {}
+    version = f", Emacs {tool['version']}" if tool.get("name") == "Emacs" else ""
+    return f"{tests}{version}, {result.duration_seconds:.2f}s"
+
+
+def _print_resources(prefix: str, result: Any, summary: dict) -> None:
+    stream = sys.stdout if result.outcome == "pass" else sys.stderr
+    outcome = {"pass": "passed", "fail": "failed"}.get(result.outcome, result.outcome)
+    print(
+        f"{prefix}: {outcome} ({_suite_summary_text(result)}, {_peak_memory_text(summary)})",
+        file=stream, flush=True,
+    )
+    for label, key, field, unit in (
+        ("slowest tests", "slowest_tests", "duration_seconds", "s"),
+        ("highest-memory tests", "highest_memory_tests", "peak_rss_mib", " MiB RSS"),
+    ):
+        print(f"{prefix}: {_resource_line(label, summary[key], field, unit)}", file=stream, flush=True)
+
+
+def _run_resources(rows: list[dict], sampler: Sampler, sharded: bool) -> dict:
+    pids = {row["worker_pid"] for row in rows if row["worker_pid"] is not None}
+    if sharded:
+        return sampler.summary(pids | sampler.direct_workers)
+    if sampler.worker_argument is not None:
+        pids.update(sampler.direct_workers)
+    return sampler.summary(pids or None)
+
+
+def report_resources(
+    context: Any, result: Any, sampler: Sampler, *, services: ResultServices, sharded: bool = False,
+) -> Any:
+    rows = result.report_fields.get("test_results", [])
+    summary = _run_resources(rows, sampler, sharded)
+    summary["slowest_tests"] = _top_tests(rows, "duration_seconds")
+    summary["highest_memory_tests"] = _top_tests(rows, "peak_rss_mib")
+    result.report_fields["test_resources"] = summary
+    path = context.evidence_dir / "test-resources.json"
+    try:
+        path.write_text(json.dumps(rows, allow_nan=False) + "\n", encoding="utf-8")
+    except OSError as error:
+        result = services.finish_test_result(result, f"cannot write {path}: {error}", context.prefix)
+    _print_resources(context.prefix, result, summary)
+    return result
 
 
 def _zero_tests_reason(counts: Counts) -> str | None:
@@ -127,7 +203,7 @@ def _ert_reason(counts: Counts, outcomes: Counter[Outcome], failures: list[TestR
 def finish_ert(
     context: Any, start: float, child: Any, records: list[TestRecord],
     evidence: Path, definitions: list, version: str, temporary_reason: str | None,
-    *, services: ResultServices,
+    *, services: ResultServices, sampler: Sampler | None = None,
 ) -> Any:
     outcomes = count_outcomes(records)
     counts = Counts(len(records), outcomes[Outcome.SKIPPED])
@@ -138,15 +214,12 @@ def finish_ert(
         context.check, start, "fail" if reason else "pass", reason=reason,
         diagnostics=child.diagnostics(), budget_seconds=spec.budget_seconds, evidence_path=evidence,
         tool={"name": "Emacs", "version": version}, adapter_data=definitions,
-        report_fields={"definitions": definitions, "test_results": _native_rows(records)},
+        report_fields={"definitions": definitions, "test_results": _native_rows(records, sampler)},
         findings=_findings(failures, spec.suite, services.finding_type), **counts.fields(),
     )
     services.merge_temporary_reason(result, temporary_reason)
     if result.reason is not None:
         print(f"{context.prefix}: {result.reason} (Emacs {version})", file=sys.stderr)
-    else:
-        print(f"{context.prefix}: passed ({counts.executed} tests, "
-              f"Emacs {version}, {result.duration_seconds:.2f}s)", flush=True)
     return result
 
 
@@ -201,10 +274,11 @@ def _unittest_report_error(
 
 def _attach_unittest_report(
     result: Any, child: Any, report: Path | None,
-    records: list[TestRecord] | None, findings: list[Any], error: str | None, services: ResultServices,
+    records: list[TestRecord] | None, findings: list[Any], error: str | None,
+    services: ResultServices, sampler: Sampler | None,
 ) -> None:
     if records is not None:
-        result.report_fields["test_results"] = _native_rows(records)
+        result.report_fields["test_results"] = _native_rows(records, sampler)
     result.findings = findings
     if report is not None and child.returncode and not (result.reason or "").startswith("command exited"):
         result.reason = services.combined_reason(f"command exited {child.returncode}", result.reason)
@@ -212,7 +286,7 @@ def _attach_unittest_report(
 
 
 def _with_coverage(
-    result: Any, start: float, prefix: str, temporary_reason: str | None, report_error: str | None,
+    result: Any, start: float, temporary_reason: str | None, report_error: str | None,
     collect_coverage: Callable,
 ) -> Any:
     if result.outcome != "pass" or temporary_reason is not None or report_error is not None:
@@ -223,14 +297,13 @@ def _with_coverage(
     result.evidence_path = coverage.path
     result.adapter_data = {"coverage_config": coverage.configuration, "coverage_settings": coverage.settings}
     result.duration_seconds = time.monotonic() - start
-    print(f"{prefix}: passed ({result.measurement['tests']} tests, "
-          f"{result.duration_seconds:.2f}s)", flush=True)
     return result
 
 
 def finish_python(
     context: Any, start: float, child: Any, report: Path | None, temporary_reason: str | None,
     *, services: ResultServices, read_report: Callable, read_summary: Callable, collect_coverage: Callable,
+    sampler: Sampler | None = None,
 ) -> Any:
     combined = child.combined_text
     failure = python_execution_failure(
@@ -243,8 +316,8 @@ def finish_python(
     findings = _findings(_failures(records or []), "unittest", services.finding_type)
     error = _unittest_report_error(report, child, findings, error)
     result = _python_summary_result(context, child, start, read_summary(), services)
-    result = _with_coverage(result, start, context.prefix, temporary_reason, error, collect_coverage)
-    _attach_unittest_report(result, child, report, records, findings, error, services)
+    result = _with_coverage(result, start, temporary_reason, error, collect_coverage)
+    _attach_unittest_report(result, child, report, records, findings, error, services, sampler)
     if result.outcome != "pass" or temporary_reason is not None:
         return services.finish_test_result(result, temporary_reason, context.prefix, combined)
     return result

@@ -582,8 +582,11 @@ enforcement = "enforced"
 run = ["python3", "-c", "raise SystemExit(8)", "{{files}}"]
 """]))
         self.add_file("tests/test_discovery.py", PYTHON_TEST_HEADER + """
+import time
+
 class Discovery(unittest.TestCase):
     def test_runtime(self):
+        time.sleep(0.35)
         self.fail("runtime assertion")
 """)
         self.commit_all()
@@ -602,8 +605,22 @@ class Discovery(unittest.TestCase):
             self.assertEqual((row["execution"], row["outcome"]), ("completed", "fail"))
             self.assertGreater(row["duration_seconds"], 0)
         suite = self.check_by_id(document, "suite")
-        self.assertEqual(suite["test_results"][0]["id"], "test_discovery.Discovery.test_runtime")
-        self.assertEqual(self.check_by_id(record, "suite")["test_results"], suite["test_results"])
+        row, = suite["test_results"]
+        self.assertEqual(row["id"], "test_discovery.Discovery.test_runtime")
+        self.assertGreaterEqual(row["duration_seconds"], 0.35)
+        self.assertGreater(row["peak_rss_mib"], 0)
+        self.assertGreater(row["samples"], 0)
+        ledger_suite = self.check_by_id(record, "suite")
+        self.assertEqual(ledger_suite["test_results"], suite["test_results"])
+        summary = suite["test_resources"]
+        self.assertEqual(ledger_suite["test_resources"], summary)
+        self.assertEqual(summary["slowest_tests"], [row])
+        self.assertEqual(summary["highest_memory_tests"], [row])
+        self.assertRegex(
+            result.stderr, r"check: suite: failed \(1 tests, [\d.]+s, peak \d+ MiB PSS, \d+ processes\)",
+        )
+        self.assertIn(f'slowest tests: "{row["id"]}"', result.stderr)
+        self.assertIn(f'highest-memory tests: "{row["id"]}"', result.stderr)
         self.assertNotIn("test_results", self.check_by_id(record, "lint"))
 
     def test_git_visible_dirty_inputs_are_ineligible(self):

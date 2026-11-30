@@ -249,8 +249,8 @@ entry_points = ["quality_gate/elisp_tests.py"]
 allowed_dependencies = ["core", "test-results"]
 
 [modules.test-results]
-files = ["quality_gate/test_results.py"]
-entry_points = ["quality_gate/test_results.py"]
+files = ["quality_gate/test_results.py", "quality_gate/resources.py"]
+entry_points = ["quality_gate/test_results.py", "quality_gate/resources.py"]
 allowed_dependencies = []
 
 [modules.tests]

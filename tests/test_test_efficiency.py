@@ -427,6 +427,7 @@ class CallbackTimingTests(unittest.TestCase):
 
         with (
             mock.patch.object(shards, "time", SimpleNamespace(monotonic=lambda: current_time)),
+            mock.patch.object(shards, "wall_time", lambda: 100.0 + current_time),
             mock.patch.object(unittest.TextTestResult, "startTest", advance),
             mock.patch.object(shards.ShardResult, "events", harvest),
         ):
@@ -434,6 +435,7 @@ class CallbackTimingTests(unittest.TestCase):
             result.scheduled_test = test
             result.position = 0
             test(result)
-        self.assertEqual(python_tests._result_rows(result.records), [
-            {"position": 0, "id": test.id(), "outcome": "skipped", "duration_seconds": 0.125}
+        self.assertEqual(result.records, [
+            [0, test.id(), "skipped", [(test.id(), "skipped", "invoked")], 0.125, None,
+             os.getpid(), 130.0, 130.125],
         ])

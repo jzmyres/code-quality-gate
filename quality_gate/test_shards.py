@@ -16,6 +16,7 @@ import time
 import unittest
 from collections import Counter, deque
 from pathlib import Path
+from time import time as wall_time
 
 FAILED_OUTCOMES = ("unexpected success", "failure", "error")
 EVENT_OUTCOMES = ("passed", "skipped", "expected failure", *FAILED_OUTCOMES)
@@ -51,6 +52,7 @@ class ShardResult(unittest.TextTestResult):
     def __init__(self, stream, descriptions, verbosity, *, ids, observe):
         super().__init__(stream, descriptions, verbosity)
         self.ids = ids
+        self.worker_pid = os.getpid()
         self.observe = observe
         self.records = []
         self.started = []
@@ -71,6 +73,7 @@ class ShardResult(unittest.TextTestResult):
         self.emit("started", self.position)
         super().startTest(test)
         self.started_at = time.monotonic()
+        self.started_wall = wall_time()
 
     def addSuccess(self, test):
         super().addSuccess(test)
@@ -98,6 +101,7 @@ class ShardResult(unittest.TextTestResult):
             self.emit("fixture", event)
 
     def stopTest(self, test):
+        stopped_wall = wall_time()
         stopped_at = time.monotonic()
         if test is not self.active_test:
             raise ShardError(f"unittest occurrence {_test_ids([test])[0]!r} stopped without starting")
@@ -108,11 +112,15 @@ class ShardResult(unittest.TextTestResult):
             if outcome is None:
                 name = self.ids[self.position]
                 raise ShardError(f"unittest occurrence {name!r} stopped without an outcome")
-            self.record(outcome, events, stopped_at - self.started_at)
+            self.record(outcome, events, stopped_at - self.started_at,
+                        started_wall=self.started_wall, stopped_wall=stopped_wall)
         super().stopTest(test)
 
-    def record(self, outcome, events, duration, fixture=None):
-        record = [self.position, self.ids[self.position], outcome, events, duration, fixture]
+    def record(self, outcome, events, duration, fixture=None, *, started_wall=None, stopped_wall=None):
+        record = [
+            self.position, self.ids[self.position], outcome, events, duration, fixture,
+            self.worker_pid, started_wall, stopped_wall,
+        ]
         self.records.append(record)
         self.emit("terminal", record)
 
@@ -301,7 +309,7 @@ def _valid_events(events, outcomes):
 
 
 def _validate_fixture_record(label, record, fixture_events):
-    _, _, outcome, events, duration, fixture = record
+    _, _, outcome, events, duration, fixture, *_ = record
     if duration is not None or events != []:
         raise ShardError(f"{label}: invalid timing or case events for {outcome!r}")
     if (fixture, FIXTURE_OUTCOMES[outcome]) not in fixture_events:
@@ -309,7 +317,7 @@ def _validate_fixture_record(label, record, fixture_events):
 
 
 def _validate_case_record(label, record):
-    _, _, outcome, events, duration, fixture = record
+    _, _, outcome, events, duration, fixture, *_ = record
     if not _valid_events(events, EVENT_OUTCOMES):
         raise ShardError(f"{label}: invalid unittest outcome events")
     if outcome != _case_outcome(events) or fixture is not None or not _duration(duration):
@@ -317,7 +325,7 @@ def _validate_case_record(label, record):
 
 
 def _validate_terminal(ids, record, fixture_events):
-    position, name, outcome, _, _, fixture = record
+    position, name, outcome, _, _, fixture, *_ = record
     label = _position_label(ids, position)
     if name != ids[position]:
         raise ShardError(f"{label}: expected the discovery ID, got {name!r}")
@@ -375,7 +383,7 @@ def _validate_record_shapes(ids, records):
         raise ShardError("expected a list of terminal records")
     for record in records:
         position = _record_position(record)
-        if len(record) != 6:
+        if len(record) != 9:
             raise ShardError(f"{_position_label(ids, position)}: invalid terminal record shape")
 
 

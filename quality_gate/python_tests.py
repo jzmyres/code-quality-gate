@@ -11,7 +11,7 @@ from functools import partial
 from pathlib import Path
 from typing import Any
 
-from . import output_patterns, policy, test_results, test_shards
+from . import output_patterns, policy, resources, test_results, test_shards
 from .coverage_tool import (
     combine_coverage,
     coverage_config_path,
@@ -188,26 +188,35 @@ def _unittest_outcome(native: str) -> test_results.Outcome:
 
 def _unittest_record(
     name: str, native: str, duration: float | None, text: str | None, position: int | None = None,
+    boundary: resources.Boundary | None = None, *, worker_pid: int | None = None,
 ) -> test_results.TestRecord:
-    return test_results.TestRecord(name, _unittest_outcome(native), duration, text, native, position)
+    return test_results.TestRecord(name, _unittest_outcome(native), duration, text, native,
+                                   position, boundary=boundary, worker_pid=worker_pid)
 
 
-def _result_rows(records: list) -> list[dict]:
-    return [
-        test_results.native_row(position, name, native, duration)
-        for position, name, native, _, duration, _ in records
-    ]
+def _fixture_worker(worker_pid, started_at, ended_at) -> int:
+    resources.validate_worker_pid(worker_pid)
+    for field, value in (("started_at", started_at), ("ended_at", ended_at)):
+        if value is not None:
+            raise ValueError(f"{field}: expected null for a fixture-prevented test, got {value!r}")
+    return worker_pid
+
+
+def _unittest_terminal_record(native: list) -> test_results.TestRecord:
+    position, name, outcome, events, duration, fixture, worker_pid, started_at, ended_at = native
+    try:
+        if fixture is not None:
+            pid = _fixture_worker(worker_pid, started_at, ended_at)
+            return _unittest_record(name, outcome, duration, "", position, worker_pid=pid)
+        interval = resources.boundary(worker_pid, started_at, ended_at)
+    except ValueError as error:
+        raise ValueError(f"position {position + 1} ({name!r}): {error}") from error
+    return _unittest_record(name, outcome, duration, "\n".join(event[2] for event in events),
+                            position, interval)
 
 
 def _unittest_records(document: dict) -> list[test_results.TestRecord]:
-    native_records = document["records"]
-    records = [
-        _unittest_record(
-            row["id"], row["outcome"], row["duration_seconds"],
-            "\n".join(event[2] for event in native[3]), row["position"],
-        )
-        for row, native in zip(_result_rows(native_records), native_records, strict=True)
-    ]
+    records = [_unittest_terminal_record(native) for native in document["records"]]
     records.extend(_unittest_record(name, native, None, text) for name, native, text in document["fixtures"])
     return records
 
@@ -219,7 +228,10 @@ def _result_report(path: Path | None) -> tuple[list[test_results.TestRecord] | N
         report = _read_result_report(path)
     except ValueError as error:
         return None, str(error)
-    return _unittest_records(report), None
+    try:
+        return _unittest_records(report), None
+    except ValueError as error:
+        return None, f"{path}: invalid test result report: {error}"
 
 
 def _tests_summary(
@@ -417,6 +429,14 @@ def _tests_evidence(
 
 
 def _run_python_tests(context: Any) -> Any:
+    from .adapters import test_result_services
+
+    sampler = resources.Sampler()
+    result = _run_suite(context, sampler)
+    return test_results.report_resources(context, result, sampler, services=test_result_services())
+
+
+def _run_suite(context: Any, sampler: resources.Sampler) -> Any:
     from .checks import (
         CheckResult,
         _finish_temporary,
@@ -440,6 +460,8 @@ def _run_python_tests(context: Any) -> Any:
             check, spec, start, prefix, reason, outcome="error", execution="error",
             diagnostics=Diagnostics(error=reason), configuration_error=True,
         )
+    if result_report is not None:
+        sampler.worker_argument = b"--worker"
     setup = _tests_setup(root, check, spec, start, prefix, evidence_dir)
     if isinstance(setup, CheckResult):
         return setup
@@ -450,30 +472,32 @@ def _run_python_tests(context: Any) -> Any:
     environment["TMPDIR"] = str(temporary)
     mark_step("test command")
     try:
-        run_result = run(
-            command,
-            cwd=root,
-            env=environment,
-            budget_seconds=max(0.0, deadline - time.monotonic()),
-        )
+        with sampler:
+            run_result = run(
+                command,
+                cwd=root,
+                env=environment,
+                budget_seconds=max(0.0, deadline - time.monotonic()),
+            )
     finally:
         temporary_paths = _finish_temporary(temporary)
     temporary_reason = _temporary_reason(temporary_paths)
 
     return _finish_python_tests(
-        context, run_result, start, deadline, data_dir, result_report, temporary_reason,
+        context, run_result, start, deadline, data_dir, result_report, temporary_reason, sampler,
     )
 
 
 def _finish_python_tests(context: Any, child: RunResult, start: float, deadline: float,
-                         data_dir: Path, report: Path | None, temporary_reason: str | None) -> Any:
+                         data_dir: Path, report: Path | None, temporary_reason: str | None,
+                         sampler: resources.Sampler | None = None) -> Any:
     from .adapters import test_result_services
 
     check, prefix = context.check, context.prefix
     diagnostics = child.diagnostics()
     return test_results.finish_python(
         context, start, child, report, temporary_reason,
-        services=test_result_services(),
+        services=test_result_services(), sampler=sampler,
         read_report=_result_report,
         read_summary=partial(
             _tests_summary, check, check.spec, start, prefix, child.combined_text, diagnostics, deadline,

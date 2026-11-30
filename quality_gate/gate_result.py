@@ -544,8 +544,7 @@ def _ledger_check(result: CheckResult) -> dict[str, Any]:
         "findings": [_ledger_finding(item) for item in _reported_findings(result)],
     }
 
-    if "test_results" in result.report_fields:
-        row["test_results"] = result.report_fields["test_results"]
+    row.update(_fields(result.report_fields, ("test_results", "test_resources")))
     return row
 
 

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import ast
 import contextlib
+import errno
 import importlib
 import io
 import json
@@ -206,6 +207,54 @@ class PythonTestsTests(FixtureCase):
         self.assertEqual(check["metric_version"], "test-count/1")
         self.assertEqual(check["findings"], [])
         self.assertIn("passed (2 tests", result.stderr)
+
+    def test_shard_fixture_reports_resources_and_writes_evidence(self) -> None:
+        self.use_shard_runner()
+        self.add_test("test_sample", "    def test_slow(self):\n        __import__('time').sleep(0.35)\n")
+        reported_rows = []
+        publish = test_results.report_resources
+
+        def capture(context, result, sampler, **kwargs):
+            result = publish(context, result, sampler, **kwargs)
+            path = context.evidence_dir / "test-resources.json"
+            reported_rows.extend(json.loads(path.read_text(encoding="utf-8")))
+            return result
+
+        with mock.patch.object(test_results, "report_resources", side_effect=capture):
+            result, document = self.run_json("--full", env=self.default_tool_env())
+        check = assert_tests_pass(self, result, document, 1)
+        self.assertEqual(reported_rows, check["test_results"])
+        row, = reported_rows
+        self.assertGreater(row["samples"], 0)
+        self.assertGreaterEqual(row["ended_at"] - row["started_at"], 0.35)
+        summary = check["test_resources"]
+        self.assertEqual(summary["slowest_tests"], [row])
+        self.assertEqual(summary["highest_memory_tests"], [row])
+        self.assertIn(row["worker_pid"], {worker["worker_pid"] for worker in summary["workers"]})
+        self.assertRegex(result.stderr, r"passed \(1 tests, [\d.]+s, peak \d+ MiB PSS, \d+ processes\)")
+
+    def test_resource_evidence_write_failure_fails_the_check(self) -> None:
+        self.use_shard_runner()
+        self.add_test("test_sample", "    def test_pass(self):\n        pass\n")
+        publish = test_results.report_resources
+        paths = []
+
+        def block_write(context, *args, **kwargs):
+            path = context.evidence_dir / "test-resources.json"
+            path.mkdir()
+            paths.append(path)
+            return publish(context, *args, **kwargs)
+
+        with mock.patch.object(test_results, "report_resources", side_effect=block_write):
+            result, document = self.run_json("--full", env=self.default_tool_env())
+        self.assertEqual(result.returncode, 1, output(result))
+        check = self.check_by_id(document, "tests")
+        self.assertEqual(check["outcome"], "fail")
+        self.assertIn(str(paths[0]), check["reason"])
+        self.assertIn(os.strerror(errno.EISDIR), check["reason"])
+        self.assertEqual(check["measurement"], {"tests": 1})
+        self.assertIn("test_resources", check)
+        self.assertIn("check: tests: failed (1 tests", result.stderr)
 
     def test_full_run_passes_configured_unittest_discovery_arguments(self) -> None:
         self.add_test("selected", "    def test_selected(self):\n        pass\n")
@@ -1197,7 +1246,22 @@ class PythonTestsCheckHelperTests(unittest.TestCase):
         self.assertIn(str(path), str(raised.exception))
         self.assertIn(defect, str(raised.exception))
 
+    def result_report_document(self, *, ended_at: float = 1.25) -> dict:
+        return {
+            "ids": ["case.test"],
+            "records": [
+                [0, "case.test", "passed", [["case.test", "passed", ""]], 0.25, None, 123, 1.0, ended_at],
+            ],
+            "fixtures": [],
+        }
+
     def test_result_report_reads_test_ids(self) -> None:
+        path = self.result_report_path()
+        document = self.result_report_document()
+        path.write_text(json.dumps(document), encoding="utf-8")
+        self.assertEqual(python_tests._read_result_report(path), document)
+
+    def test_result_report_refuses_records_without_boundaries(self) -> None:
         path = self.result_report_path()
         document = {
             "ids": ["case.test"],
@@ -1205,7 +1269,31 @@ class PythonTestsCheckHelperTests(unittest.TestCase):
             "fixtures": [],
         }
         path.write_text(json.dumps(document), encoding="utf-8")
-        self.assertEqual(python_tests._read_result_report(path), document)
+        self.assert_report_refused(path, "position 1 ('case.test'): invalid terminal record shape")
+
+    def test_result_report_routes_invalid_boundary_to_the_evidence_error(self) -> None:
+        path = self.result_report_path()
+        document = self.result_report_document(ended_at=0.5)
+        path.write_text(json.dumps(document), encoding="utf-8")
+        records, reason = python_tests._result_report(path)
+        self.assertIsNone(records)
+        self.assertIn(f"{path}: invalid test result report: position 1 ('case.test')", reason)
+        self.assertIn("ended_at: expected a finite time >= started_at (1.0), got 0.5", reason)
+
+    def test_result_report_refuses_invalid_fixture_boundary_metadata(self) -> None:
+        path = self.result_report_path()
+        fixture = "setUpClass (case.Example)"
+        for metadata, field in (([0, None, None], "worker_pid"), ([123, None, 1.0], "ended_at")):
+            with self.subTest(field=field):
+                document = {
+                    "ids": ["case.Example.test"],
+                    "records": [[0, "case.Example.test", "blocked", [], None, fixture, *metadata]],
+                    "fixtures": [[fixture, "error", "setup failed"]],
+                }
+                path.write_text(json.dumps(document), encoding="utf-8")
+                records, reason = python_tests._result_report(path)
+                self.assertIsNone(records)
+                self.assertIn(f"position 1 ('case.Example.test'): {field}:", reason)
 
     def test_result_report_refuses_missing_file(self) -> None:
         self.assert_report_refused(self.result_report_path(), "missing")
@@ -1479,7 +1567,7 @@ class PythonTestsCheckHelperTests(unittest.TestCase):
         coverage_tool.write_coverage_config(data_dir, data_dir)
         with mock.patch.object(
             python_tests, "_combine_tests_evidence", return_value=None
-        ), contextlib.redirect_stdout(io.StringIO()) as stdout:
+        ):
             result = self.finish_suite("Ran 3 tests in 0.1s\nskipped=1", data_dir, data_dir)
         self.assertEqual(result.outcome, "pass")
         self.assertEqual(result.measurement, {"tests": 2})
@@ -1493,7 +1581,6 @@ class PythonTestsCheckHelperTests(unittest.TestCase):
         self.assertEqual(
             result.adapter_data["coverage_settings"], coverage_tool.coverage_config_text(data_dir)
         )
-        self.assertIn("passed (2 tests", stdout.getvalue())
 
 
 class TestSummaryTests(unittest.TestCase):
