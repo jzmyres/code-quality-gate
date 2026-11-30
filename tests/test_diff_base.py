@@ -63,6 +63,35 @@ def combined_config() -> str:
     return text + SOURCE_CHECK + SHAPE_CHECKS
 
 
+class ImplicitCleanHeadTests(FixtureCase):
+    def test_only_a_policy_base_at_clean_head_qualifies(self) -> None:
+        self.commit_all("base")
+        previous = self.git("rev-parse", "HEAD").stdout.strip()
+        self.add_file("a.py", "VALUE = 1\n")
+        self.commit_all("change")
+        head = self.git("rev-parse", "HEAD").stdout.strip()
+
+        self.assertTrue(files.DiffBase(head, "base").is_implicit_clean_head(self.repo))
+        for commit, source in ((previous, "base"), (head, "--diff-base"), (head, files.DIFF_BASE_ENV)):
+            with self.subTest(commit=commit, source=source):
+                base = files.DiffBase(commit, source)
+                self.assertFalse(base.is_implicit_clean_head(self.repo))
+
+    def test_a_policy_base_at_head_detects_untracked_and_hidden_changes(self) -> None:
+        self.commit_all("base")
+        head = self.git("rev-parse", "HEAD").stdout.strip()
+        base = files.DiffBase(head, "base")
+        untracked = self.add_file("notes.md", "# Untracked\n")
+        self.assertFalse(base.is_implicit_clean_head(self.repo))
+        untracked.unlink()
+
+        self.git("update-index", "--assume-unchanged", "a.py")
+        self.assertTrue(base.is_implicit_clean_head(self.repo))
+        self.add_file("a.py", "VALUE = 1\n")
+        self.assertEqual(self.git("status", "--porcelain").stdout, "")
+        self.assertFalse(base.is_implicit_clean_head(self.repo))
+
+
 class OneResolutionTests(FixtureCase):
     def setUp(self) -> None:
         super().setUp()

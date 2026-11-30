@@ -248,20 +248,20 @@ class FullVerificationEntryTests(FixtureCase):
             with self.assertRaisesRegex(files.GitInspectionError, diagnostic):
                 _tracked_full_entries()
 
-    def _capture_invocation(self, entry: str, recipe: str) -> list[dict]:
+    def _capture_invocation(self, entry: str, recipe: str, *make_args: str) -> list[dict]:
         gate = self.base / "python3"
         gate.write_text(
             f"#!{sys.executable}\n"
             "import json, os, sys\n"
             "print(json.dumps(dict(argv=sys.argv[1:], base=os.environ.get('QG_DIFF_BASE'), "
-            "user=os.environ.get('CAPTURE_USER'))))\n",
+            "user=os.environ.get('CAPTURE_USER'), "
+            "diff_base_exported='DIFF_BASE' in os.environ)))\n",
             encoding="utf-8",
         )
         gate.chmod(0o700)
         self.add_file("Makefile", (GATE / "Makefile").read_bytes())
         if entry.startswith("Makefile:"):
-            self.assertRegex(recipe, r"^\$\(PYTHON\) [^\n;&|$]+\n$")
-            command = ["make", "--no-print-directory", "check", f"PYTHON={gate}"]
+            command = ["make", "--no-print-directory", "check", f"PYTHON={gate}", *make_args]
         else:
             wrapper = (
                 'runuser() { test "$1" = -u && test "$3" = -- || return 91; '
@@ -274,12 +274,23 @@ class FullVerificationEntryTests(FixtureCase):
             "QG_BASE_DIR": str(self.base / "trusted checkout"),
             "GITHUB_WORKSPACE": str(self.repo),
         })
+        for name in ("DIFF_BASE", "MAKEFLAGS", "MFLAGS", "MAKEOVERRIDES"):
+            environment.pop(name, None)
         result = subprocess.run(
             command, cwd=self.repo, env=environment,
             capture_output=True, text=True, timeout=15,
         )
         self.assertEqual(result.returncode, 0, f"{entry}: {result.stdout}{result.stderr}")
         return [json.loads(line) for line in result.stdout.splitlines() if line.startswith("{")]
+
+    def test_make_check_passes_the_optional_diff_base(self):
+        argv = ["-I", "qg.py", "check", "--full"]
+        [default] = self._capture_invocation("Makefile:check", "")
+        [explicit] = self._capture_invocation("Makefile:check", "", "DIFF_BASE=HEAD^{commit}")
+        self.assertEqual(default["argv"], argv)
+        self.assertEqual(explicit["argv"], [*argv, "--diff-base", "HEAD^{commit}"])
+        self.assertFalse(default["diff_base_exported"])
+        self.assertFalse(explicit["diff_base_exported"])
 
     def test_pull_request_invokes_the_base_program_and_policy(self):
         workflow = load_workflow(WORKFLOW)

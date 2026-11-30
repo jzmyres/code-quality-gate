@@ -1,9 +1,12 @@
 """Unit tests for gate identity failure reporting."""
 from __future__ import annotations
 
+import contextlib
 import importlib
+import io
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -11,11 +14,32 @@ from unittest import mock
 from support import GATE
 
 sys.path.insert(0, str(GATE))
+checks = importlib.import_module("quality_gate.checks")
 gate_result = importlib.import_module("quality_gate.gate_result")
 runner = importlib.import_module("quality_gate.runner")
 files = importlib.import_module("quality_gate.files")
 policy = importlib.import_module("quality_gate.policy")
 ratchet = importlib.import_module("quality_gate.ratchet")
+
+
+class NotMeasuredTests(unittest.TestCase):
+    def test_not_measured_is_unsatisfied_even_for_an_advisory_check(self) -> None:
+        check = policy.CheckDef(
+            id="shape", adapter="python_shape", tier=1, enforcement="advisory",
+            metric_version="python-shape/1", evidence=("duplication",), spec=None,
+            threshold=0, baseline=None,
+        )
+        stderr = io.StringIO()
+        reason = "fixture has no change to judge"
+        with contextlib.redirect_stderr(stderr):
+            result = checks._not_measured(check, time.monotonic(), "check: shape", reason)
+
+        self.assertEqual(result.execution, "not_run")
+        self.assertEqual(result.outcome, "unsupported")
+        self.assertFalse(result.is_satisfied())
+        self.assertEqual(result.reason, reason)
+        self.assertIsNone(result.measurement)
+        self.assertEqual(stderr.getvalue(), f"check: shape: not measured ({reason})\n")
 
 
 class GateVersionTests(unittest.TestCase):

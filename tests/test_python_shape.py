@@ -1275,11 +1275,84 @@ class DiffBaseTests(ShapeCase):
         self.assertTrue(visible.added["pkg/app.py"])
         self.assertEqual(hidden, visible)
 
-    def test_the_clean_tree_passes_without_the_variable(self) -> None:
+    def test_an_explicit_head_judges_no_changed_definitions(self) -> None:
         self.base_commit({"pkg/app.py": COMPLEX_BASE})
         self.commit({"pkg/app.py": CPF_FRAGMENT})
+        head = self.override_base()
+        for args, env, source in (
+            (("--diff-base", "HEAD"), None, "--diff-base"),
+            ((), {"QG_DIFF_BASE": "HEAD"}, "QG_DIFF_BASE"),
+        ):
+            with self.subTest(source=source):
+                result, document = self.run_json("--only", "shape", *args, env=env)
+                check = self.check_by_id(document, "shape")
+                self.assertEqual(result.returncode, 0, output(result))
+                self.assertEqual(check["outcome"], "pass")
+                self.assertEqual(check["measurement"]["functions"], 0)
+                assert_base_measurement(self, check, head, source)
+                self.assertIn(f"check: shape: judged {head}: no changed definitions", result.stderr)
+
+    def test_a_dirty_head_judges_the_worktree(self) -> None:
+        self.base_commit({"pkg/app.py": COMPLEX_BASE})
+        self.git("update-index", "--assume-unchanged", "pkg/app.py")
+        self.add_file("pkg/app.py", CPF_FRAGMENT)
+        self.assertIn("CPF pkg/app.py:process CC 7 -> 3", self.rejected()["subject"])
+
+    def test_a_dirty_head_with_only_a_deleted_document_passes(self) -> None:
+        self.add_file("notes.md", "# delete this\n")
+        self.base_commit()
+        (self.repo / "notes.md").unlink()
         check = self.accepted()
-        assert_base_measurement(self, check, self.override_base(), "base")
+        self.assertEqual(check["measurement"]["functions"], 0)
+
+    def test_an_advisory_shape_check_with_a_policy_alias_for_clean_head_is_unmeasured(self):
+        self.write_config(shape_config(table=SHAPE_TABLE.replace(
+            'base = "HEAD^"', 'base = "judged"'
+        ).replace('enforcement = "enforced"', 'enforcement = "advisory"')))
+        self.base_commit()
+        self.git("branch", "judged")
+        result, document, check = self.run_shape()
+        self.assertEqual(result.returncode, 1, output(result))
+        self.assertEqual(document["decision"], "rejected")
+        self.assertEqual(check["execution"], "not_run")
+        self.assertFalse(check["satisfied"])
+        self.assertIn("check: failed (shape)", result.stderr)
+
+    def test_full_check_rejects_an_unmeasured_commit_and_judges_an_explicit_base(self):
+        config = _add_check_to_class(shape_config(table=SHAPE_TABLE.replace(
+            'base = "HEAD^"', 'base = "HEAD"'
+        )), "python", "crap")
+        self.write_config(config)
+        self.base_commit({"pkg/app.py": COMPLEX_BASE})
+        base = self.override_base()
+        self.commit({
+            "pkg/app.py": CPF_FRAGMENT,
+            "tests/test_app.py": self.names_test("process") + (
+                "\n    def test_process(self):\n"
+                "        self.assertEqual(process([1, -2, 0], True), 4)\n"
+                "        self.assertEqual(process([1, 0], False), 2)\n"
+            ),
+        })
+        self.assertEqual(self.git("status", "--porcelain").stdout, "")
+        environment = self.default_tool_env()
+        result, document = self.run_json("--full", env=environment)
+        check = self.check_by_id(document, "shape")
+        self.assertEqual(document["decision"], "rejected", output(result))
+        self.assertEqual(result.returncode, 1, output(result))
+        self.assertEqual(check["outcome"], "unsupported")
+        self.assertEqual(check["execution"], "not_run")
+        self.assertFalse(check["satisfied"])
+        self.assertEqual(check["reason"], (
+            "no change from HEAD to judge on a clean tree; pass --diff-base or QG_DIFF_BASE"
+        ))
+        self.assertNotIn("measurement", check)
+
+        result, document = self.run_json("--full", "--diff-base", base, env=environment)
+        check = self.check_by_id(document, "shape")
+        self.assertEqual(result.returncode, 1, output(result))
+        self.assertEqual(document["decision"], "rejected")
+        assert_base_measurement(self, check, base, "--diff-base")
+        self.assertIn("CPF pkg/app.py:process CC 7 -> 3", check["findings"][0]["subject"])
 
     def test_the_same_split_with_a_test_naming_the_helper_passes(self) -> None:
         self.base_commit({"pkg/app.py": COMPLEX_BASE})
@@ -2276,11 +2349,13 @@ class ShippedPolicyTests(FixtureCase):
         self.assertTrue(subjects[0].startswith("PTW-SU quality_gate/mod.py:render "), subjects)
         self.assertEqual(check["measurement"]["base"], {"commit": base, "source": "QG_DIFF_BASE"})
 
-    def test_a_clean_tree_passes_without_the_variable(self) -> None:
+    def test_the_shipped_policy_does_not_measure_a_clean_tree_without_the_variable(self) -> None:
         self.add_wrapper()
-        result, _document, check = self.run_shipped_shape()
-        self.assertEqual(result.returncode, 0, output(result))
-        self.assertEqual(check["outcome"], "pass")
+        result, document, check = self.run_shipped_shape()
+        self.assertEqual(result.returncode, 1, output(result))
+        self.assertEqual(document["decision"], "rejected")
+        self.assertEqual(check["outcome"], "unsupported")
+        self.assertIn("not measured (no change from HEAD to judge on a clean tree;", result.stderr)
         self.assertEqual(check["findings"], [])
 
 

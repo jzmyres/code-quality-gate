@@ -6,8 +6,10 @@ SHELL := /bin/bash
 
 .PHONY: check mutation install-hooks
 
+unexport DIFF_BASE
+
 check:
-	$(PYTHON) -I qg.py check --full
+	$(PYTHON) -I qg.py check --full $(if $(DIFF_BASE),--diff-base '$(subst ','"'"',$(DIFF_BASE))')
 
 mutation:
 	$(PYTHON) -I tests/mutate_gate.py

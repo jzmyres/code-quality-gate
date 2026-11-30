@@ -207,6 +207,13 @@ Rules:
   is CPF's limit; `max_chain` is an integer of at least 1; `clone_min_tokens` is 20-49;
   `clone_similarity` is a finite number in [0.5, 1.0]. An unknown or invalid value is a
   configuration error, never a skipped rule.
+  With `scope = "changed"`, a policy base that resolves to HEAD on a clean tree leaves
+  the check unmeasured when the caller supplies neither `--diff-base` nor `QG_DIFF_BASE`.
+  The result has `execution: "not_run"`, `outcome: "unsupported"`, `satisfied: false`,
+  no `measurement` field, and the reason
+  `no change from HEAD to judge on a clean tree; pass --diff-base or QG_DIFF_BASE`.
+  The gate rejects the run, including when shape is advisory. An explicit base with an
+  empty diff passes and records the commit and zero changed definitions in the measurement.
 * `elisp_crap.requires` names an earlier `elisp_tests` check. Every file selected
   for CRAP must belong to a class that also lists that test check.
 * `elisp_crap.decision_rules` is an optional table overriding the
@@ -1130,8 +1137,8 @@ Check keys:
   built-ins), `enforcement`, `adapter`, `evidence` (array),
   `metric_version`.
 * `execution` - `completed`, `budget` (a budget expired),
-  `signal` or `error`. It says how the attempt to produce evidence ended,
-  independently of its verdict. A run that exceeds its overall limit (the sum
+  `signal`, `error` or `not_run` (the check could not measure). It says how the
+  attempt to produce evidence ended, independently of its verdict. A run that exceeds its overall limit (the sum
   of selected check budgets plus a 300-second allowance) produces a
   decision error instead of a check result. The run limit adds 600 seconds
   when module contracts are enabled, inventory succeeds and the policy declares at least two modules.
@@ -1140,8 +1147,8 @@ Check keys:
   `unknown`.
 * `satisfied` - whether the policy obligation is met after baselines and
   enforcement. A baseline-covered violation keeps `outcome = "fail"` and sets
-  `satisfied = true`. An advisory check does not block the whole-tree
-  judgement.
+  `satisfied = true`. An advisory check that runs may report findings without
+  blocking the whole-tree judgement.
 * `caused_by` - the root check ids this failure follows from, or null for a
   root and for a satisfied entry; see [Roots and consequences](#roots-and-consequences).
 * `duration_seconds`, `budget_seconds`. The module contract reports 600 seconds when it attempts
@@ -1345,9 +1352,11 @@ is spelled as the summary spells it: a check id or `obligation CLASS tier
 TIER`. A consequence still rejects and still exits 1.
 
 The decision is `rejected` when inventory, hygiene or module contracts fail, when an enforced
-check is not satisfied, or when any evaluated obligation is `unsatisfied`. Full and targeted
+check is not satisfied, when a check reports `execution: "not_run"`, or when any evaluated
+obligation is `unsatisfied`. Full and targeted
 runs apply the same obligations. A run scoped by `--only` reports each obligation as unevaluated.
-Its result is `rejected` when a built-in or an enforced check that ran is unsatisfied and
+Its result is `rejected` when a built-in or an enforced check is unsatisfied or a check reports
+`execution: "not_run"`, and
 `partial` (exit 0) otherwise. The text summary
 lists the unevaluated class and tier pairs for both decisions. `accepted_with_exceptions` means
 every obligation and enforced check is satisfied, but a baseline exception or a non-passing
@@ -1363,8 +1372,8 @@ still ran and are reported. `error` (exit 2) is invalid policy, usage,
 configuration, a run that exceeds its limit, or a protected input, effective input, tool payload
 or gate file that changed during the run.
 
-`execution` does not change the decision: a budget or signal makes the raw
-outcome fail, and policy satisfaction then decides acceptance. A prune that is
+A budget or signal makes the raw outcome fail, and policy satisfaction then decides
+acceptance. A prune that is
 refused or fails makes the command exit 1 while `decision` still reports the
 gate evaluation.
 

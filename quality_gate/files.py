@@ -207,6 +207,19 @@ class DiffBase:
     def measurement(self) -> dict[str, str]:
         return {"commit": self.commit, "source": self.source}
 
+    def is_implicit_clean_head(self, root: Path) -> bool:
+        """Whether a policy base names HEAD in a checkout with no pending changes."""
+        if self.source != "base" or self.commit != _verified_commit(root, "HEAD")[0]:
+            return False
+        operation = "judged-diff clean-tree detection"
+        status = _git(
+            root, ["status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none"],
+            operation,
+        )
+        return not status and not any(
+            live.changed for live in compare_hidden_paths(root, self.commit, operation).values()
+        )
+
 
 def _verified_commit(root: Path, value: str) -> tuple[str | None, str]:
     """The commit VALUE names, and why it does not when it names none."""

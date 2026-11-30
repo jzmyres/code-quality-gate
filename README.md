@@ -1090,10 +1090,14 @@ function of it scores above CRAP 6 measured over its test module, and its own ch
 rule at `scope = "changed"`.
 
 This repository's own `quality-gate.toml` enables `python_shape` in the `python` class. Its
-`base = "HEAD"` judges a local check's uncommitted change; a caller that knows the change's base
-passes `--diff-base` or sets `QG_DIFF_BASE`. A runner gates one item from the item's base commit, a landing check
-gives the main commit it lands on, and CI gives the pushed commits. A gate run resolves
-`QG_DIFF_BASE` once before any adapter runs, and every check that diffs uses that commit, so a branch
+`base = "HEAD"` judges a local check's uncommitted change. A landing runs
+`make check DIFF_BASE=REV`, with `REV` set to the main commit it lands on, so shape judges the
+landed changes in a clean checkout. When the policy supplies the base and it resolves to HEAD
+on a clean tree, the shape check reports that it was not measured and the gate rejects the run.
+An empty diff from an explicit base passes and reports the judged commit with no changed definitions.
+A caller can also pass `--diff-base` directly or set `QG_DIFF_BASE`. A runner gates one item from
+the item's base commit, and CI supplies the pushed base. A gate run resolves the caller's base once
+before any adapter runs, and every check that diffs uses that commit, so a branch
 that moves during the run cannot make checks judge different changes. The variable must name a
 commit: an existing tree or blob is a configuration error that names the variable and its value,
 never a fallback to the policy `base`.
@@ -1548,6 +1552,7 @@ untracked files. A valid reference with no available merge base widens verificat
 An invalid explicit reference is a usage error.
 
 `check --full` requests full verification. The Makefile and CI use this flag.
+`make check DIFF_BASE=REV` also passes `--diff-base REV`.
 Targeted runs measure the current inputs on every invocation. Checks with a
 configured changed-file scope measure the judged selection. Inventory, hygiene,
 dependency checks, and other corpus-wide rules measure their current corpus.

@@ -1194,27 +1194,39 @@ def _findings(data: ShapeInput) -> list[Finding]:
 
 
 def _run_python_shape(context: Any) -> Any:
-    from .checks import _configuration_error, _finish_ratchet
+    from .checks import _configuration_error, _not_measured
 
     check = context.check
     start = time.monotonic()
-    override = context.base_override
     try:
         limit = _crap_limit(context.config, check.spec)
-        base = diff_base(context.root, check.spec.base, resolved=override)
+        base = diff_base(context.root, check.spec.base, resolved=context.base_override)
+        if check.spec.scope == "changed" and base.is_implicit_clean_head(context.root):
+            return _not_measured(
+                check, start, context.prefix,
+                "no change from HEAD to judge on a clean tree; pass --diff-base or QG_DIFF_BASE",
+            )
         mark_step("python-shape analysis")
         data = _shape_input(context, check.spec, limit, base)
     except GateError as error:
         return _configuration_error(check, start, context.prefix, error)
+    return _finish_shape(context, start, data, base)
+
+
+def _finish_shape(context: Any, start: float, data: ShapeInput, base: DiffBase) -> Any:
+    from .checks import _finish_ratchet
+
     mark_step("python-shape rules")
     functions = set(data.functions).union(data.orphans)
     measured = Domain.of_files(
         sorted({function.path for function in functions}),
         "the measured production files",
     )
+    message = f"{len(functions)} functions measured"
+    if data.spec.scope == "changed" and base.source != "base" and not functions:
+        message = f"judged {base.commit}: no changed definitions"
     return _finish_ratchet(
-        check, _findings(data), [], context.prefix, start, measured,
-        f"{len(functions)} functions measured",
+        context.check, _findings(data), [], context.prefix, start, measured, message,
         measurement={
             "functions": len(functions),
             "added": len(data.added),

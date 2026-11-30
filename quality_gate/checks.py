@@ -443,6 +443,13 @@ def _configuration_error(
     return result
 
 
+def _not_measured(check: CheckDef, start: float, prefix: str, reason: str) -> CheckResult:
+    print(f"{prefix}: not measured ({reason})", file=sys.stderr)
+    return _check_result(
+        check, start, "unsupported", execution="not_run", satisfied=False, reason=reason,
+    )
+
+
 def _print_output(prefix: str, combined: str) -> None:
     if combined.strip():
         print(combined.rstrip(), file=sys.stderr)
@@ -1402,7 +1409,7 @@ def _enforced_failures(results: list[CheckResult]) -> list[str]:
         result.id
         for result in results
         if result.kind == "check"
-        and result.enforcement == "enforced"
+        and (result.enforcement == "enforced" or result.execution == "not_run")
         and not result.is_satisfied()
     ]
 
@@ -1599,6 +1606,8 @@ def _check_decision(
     for result in results:
         if result.configuration_error:
             return "error", result.reason
+    if any(result.execution == "not_run" for result in results):
+        return "rejected", None
     return gate_result.decision(results, obligations, partial=partial), None
 
 
