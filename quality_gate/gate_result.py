@@ -1352,11 +1352,29 @@ def _check_omission(check: dict) -> dict:
     return {"check": check["id"], "reason": _check_reason(check)}
 
 
+def _graph_edges_missing(check: dict) -> bool:
+    return check["adapter"] in GRAPH_ADAPTERS and "edges" not in check.get("measurement", {})
+
+
+def _graph_omission_reason(check: dict) -> str:
+    reason = f"no edges measurement (execution {check['execution']}, outcome {check['outcome']})"
+    return f"{reason}. {check['reason']}" if check["reason"] else reason
+
+
+def _missing_measurement_reason(check: dict) -> str | None:
+    if _graph_edges_missing(check):
+        return _graph_omission_reason(check)
+    return _check_reason(check) if _measurement_failed(check) else None
+
+
 def _omissions(checks: list[dict], layers: list[dict]) -> dict:
     return {
         "not_run": [_check_omission(check) for check in checks if check["execution"] == "not_run"]
         + _not_selected(checks, layers),
-        "not_measured": [_check_omission(check) for check in checks if _measurement_failed(check)],
+        "not_measured": [
+            {"check": check["id"], "reason": reason}
+            for check in checks if (reason := _missing_measurement_reason(check)) is not None
+        ],
     }
 
 
@@ -1606,14 +1624,31 @@ def _graph_edges(checks: list[dict]) -> list[dict]:
     """Use the greatest count per occurrence across overlapping graph reports."""
     occurrences: Counter[tuple[str, str, int, str]] = Counter()
     for check in checks:
-        if check["adapter"] in GRAPH_ADAPTERS:
-            rows = _map_list(check.get("measurement", {}).get("edges", []), dict, "measurement.edges")
-            occurrences |= Counter(_graph_occurrence(row) for row in rows)
+        rows = _map_list(check["measurement"]["edges"], dict, "measurement.edges")
+        occurrences |= Counter(_graph_occurrence(row) for row in rows)
     counts: Counter[tuple[str, str]] = Counter()
     for (left, right, _, _), count in occurrences.items():
         counts[left, right] += count
     return [{"source": AdapterName.MODULE_GRAPH, "from": left, "to": right, "count": count}
             for (left, right), count in sorted(counts.items())]
+
+
+def _map_edges(checks: list[dict], history: dict) -> dict:
+    measured = []
+    missing = []
+    for check in checks:
+        if check["adapter"] not in GRAPH_ADAPTERS:
+            continue
+        if _graph_edges_missing(check):
+            missing.append(f"{check['id']}: {_graph_omission_reason(check)}")
+        else:
+            measured.append(check)
+    graph_edges = _graph_edges(measured)
+    reason = ", ".join(missing) or "no graph checks in the saved result"
+    return {
+        "edges": [*_history_edges(history), *graph_edges],
+        "module_graph_edges": graph_edges if measured else _map_missing(reason),
+    }
 
 
 def _history_edges(measurement: dict) -> list[dict]:
@@ -1750,7 +1785,7 @@ def repository_map(document: Any) -> dict:
         "baseline_entries": [row for check in checks for row in _map_baselines(check)],
         "inventory": _map_missing("check result does not record the complete file inventory"),
         "unreported_findings": _map_missing("check result does not establish measurement for this node"),
-        "edges": [*_history_edges(history), *_graph_edges(checks)],
+        **_map_edges(checks, history),
         "hotspot_formula": dict(HOTSPOT_FORMULA),
         "modules": _map_tree(document, checks, layers, history),
     }

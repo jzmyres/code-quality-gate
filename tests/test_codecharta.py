@@ -1,9 +1,11 @@
 """Repository snapshot projection and the fixture at https://codecharta.com/examples/minimal.cc.json."""
 from __future__ import annotations
 
+import json
 import unittest
 
 from quality_gate import codecharta, gate_result
+from support import FixtureCase, output
 
 MINIMAL = {
     "meta": {"projectName": "Hello", "apiVersion": "2.1", "checksum": "a27742273fea0f455807fa68b3462052"},
@@ -38,6 +40,23 @@ MISSING = {"status": "not measured", "reason": "fixture has no measurement"}
 
 def measured(**fields) -> dict:
     return {"status": "measured", **fields}
+
+
+class CodeChartaExportTests(FixtureCase):
+    def test_export_reports_unmeasured_graph_edges(self) -> None:
+        document = {**gate_result.error_document(None, "fixture"), "scope": "full", "checks": [{
+            "id": "graph", "adapter": "module_graph", "execution": "not_run", "outcome": "unsupported",
+            "satisfied": False, "reason": "driver unavailable", "findings": [],
+        }]}
+        self.add_file("result.json", json.dumps(document))
+        result = self.run_qg("map", "result.json", "--codecharta", "--output", "result.cc.json",
+                             include_repo=False)
+        self.assertEqual(result.returncode, 0, output(result))
+        self.assertIn("module graph edges not measured", result.stderr)
+        self.assertIn("graph: no edges measurement (execution not_run, outcome unsupported). "
+                      "driver unavailable", result.stderr)
+        exported = json.loads(self.read_file("result.cc.json"))
+        self.assertNotIn("dependency", exported["lenses"])
 
 
 class CodeChartaTests(unittest.TestCase):

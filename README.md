@@ -2085,7 +2085,12 @@ churn also exposes `stopped`, which names the commit and reason if mapping ended
 or file revisions × the sum of its measured function complexities. The snapshot records both
 formulas in `hotspot_formula`. In `edges`, history coupling pairs carry `source: "history"`,
 `left`, `right`, `shared_revisions` and `degree`. Module graph pairs carry `source: "module_graph"`,
-`from`, `to` and `count`. Without a history measurement,
+`from`, `to` and `count`. The `module_graph_edges` field is an array when at least one graph
+check recorded an edge measurement. An empty array means those measurements found zero edges.
+When no graph check recorded edges, the field has `status: "not measured"` and a `reason`
+naming any graph checks in the result and their outcomes. The snapshot lists graph checks
+missing edge measurements in `not_measured`, including when other checks contributed edges.
+Without a history measurement,
 both overlays have `status: "not measured"` and give the reason. A hotspot also requires measured
 complexity. See the [repository map field reference](docs/SCHEMA.md#repository-map).
 
@@ -2099,8 +2104,10 @@ The command writes CodeCharta 2.1 JSON from the same `repo-map/1` snapshot. It r
 `--output` and runs no measurements. The file tree follows the snapshot paths. Per-file
 metrics include `crap`, `complexity`, `coverage`, `function_count`, `findings.<check-id>`,
 `churn.revisions`, `churn.added`, `churn.deleted` and `hotspot` where the snapshot has
-evidence. Dependency edges carry `module_graph` and `history` weights. The command reports
-omitted edge counts and path errors on stderr. See the
+evidence. Dependency edges carry `module_graph` and `history` weights. When graph edges are
+unmeasured, the export prints the reason to stderr and includes a dependency lens only if
+the snapshot has history coupling rows. The command also reports omitted edge counts and
+path errors on stderr. See the
 [CodeCharta export schema](docs/SCHEMA.md#codecharta-export).
 
 ### Exit codes

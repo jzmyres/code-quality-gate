@@ -130,6 +130,8 @@ class RepoMapTests(FixtureCase):
         self.assertEqual(function["findings"]["crap"]["items"][0]["location"]["path"], "pkg/a:literal.py")
         self.assertEqual(snapshot["active_layer"], "detail")
         tree = self.check_by_id(document, "tree")
+        self.assertEqual(tree["measurement"]["edges"], [])
+        self.assertEqual(snapshot["module_graph_edges"], [])
         self.assertEqual(snapshot["unresolved_edges"], [
             {"check": "tree", "edge": tree["measurement"]["unresolved"][0]},
         ])
@@ -171,6 +173,9 @@ class RepoMapTests(FixtureCase):
         self.assertEqual(snapshot["diff_base"], document["diff_base"])
         self.assertIn({"check": "crap", "reason": "not selected"}, snapshot["not_run"])
         self.assertIn({"check": "tree", "reason": "not selected"}, snapshot["not_run"])
+        self.assertEqual(snapshot["module_graph_edges"], {
+            "status": "not measured", "reason": "no graph checks in the saved result",
+        })
 
     def test_failed_measurement_remains_unknown(self) -> None:
         self.add_file("tests/test_sample.py", "raise RuntimeError('coverage failed')\n")

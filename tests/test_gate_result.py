@@ -43,6 +43,42 @@ class ChangeCostReportingTests(unittest.TestCase):
 
 
 class RepoMapProjectionTests(unittest.TestCase):
+    def test_missing_graph_checks_report_outcomes_and_keep_measured_edges(self) -> None:
+        document = {**gate_result.error_document(None, "fixture"), "scope": "full"}
+        skipped = {
+            "id": "graph", "adapter": "module_graph", "execution": "not_run", "outcome": "unsupported",
+            "satisfied": False, "reason": "driver unavailable", "findings": [],
+        }
+        finished = {
+            "id": "tree", "adapter": "module_tree", "execution": "completed", "outcome": "pass",
+            "satisfied": True, "reason": None, "findings": [], "measurement": {"modules": ["a.py"]},
+        }
+        document["checks"] = [skipped, finished]
+        omissions = [
+            {"check": "graph", "reason": "no edges measurement (execution not_run, outcome unsupported). "
+                                        "driver unavailable"},
+            {"check": "tree", "reason": "no edges measurement (execution completed, outcome pass)"},
+        ]
+
+        snapshot = gate_result.repository_map(document)
+        self.assertEqual(snapshot["not_measured"], omissions)
+        self.assertEqual(snapshot["module_graph_edges"], {
+            "status": "not measured",
+            "reason": ", ".join(f"{row['check']}: {row['reason']}" for row in omissions),
+        })
+
+        edge = {"source": "a.py", "target": "b.py", "line": 1, "kind": "import"}
+        document["checks"].append({
+            **finished, "id": "module-contracts", "adapter": "module-contracts",
+            "outcome": "fail", "satisfied": False, "measurement": {"edges": [edge]},
+        })
+
+        snapshot = gate_result.repository_map(document)
+        self.assertEqual(snapshot["module_graph_edges"], [
+            {"source": "module_graph", "from": "a.py", "to": "b.py", "count": 1},
+        ])
+        self.assertEqual(snapshot["not_measured"], omissions)
+
     def test_projection_preserves_error_result_without_completed_checks(self) -> None:
         document = {
             **gate_result.error_document(None, "fixture failed"),

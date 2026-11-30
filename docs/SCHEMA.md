@@ -1973,9 +1973,10 @@ errors that name the input. The projection uses the saved evidence and reads no 
 | `failed_checks` | Ordered IDs of checks whose `satisfied` field is false. |
 | `checks` | Rows with the result's `id`, `adapter`, `execution`, `outcome`, `satisfied` and `reason`. |
 | `not_run` | Rows with `check` and `reason` for checks whose execution was `not_run` and checks named in the layer ledger but absent from the result. |
-| `not_measured` | Rows with `check` and `reason` for checks whose execution or outcome indicates unavailable measurement. A partial measurement can still have measured nodes. |
+| `not_measured` | Rows with `check` and `reason` for checks whose execution or outcome indicates unavailable measurement, and for graph checks that lack an `edges` measurement. A partial measurement can still have measured nodes and edges. |
 | `unresolved_edges` | Rows with `check` and the unchanged unresolved `edge` record from that check. |
-| `edges` | History coupling pairs carry `source: "history"`, `left`, `right`, `shared_revisions` and `degree`. Module graph pairs carry `source: "module_graph"`, `from`, `to` and `count` from saved contracts, graph or tree evidence. Each graph occurrence is identified by endpoints, line and kind. Across reports, the greatest count for each occurrence contributes to its pair's total. |
+| `edges` | Combined list of recorded edge rows. History coupling pairs carry `source: "history"`, `left`, `right`, `shared_revisions` and `degree`. Measured module graph pairs also appear in this list. |
+| `module_graph_edges` | An array of pairs with `source: "module_graph"`, `from`, `to` and `count` when at least one saved contracts, graph or tree check recorded `measurement.edges`. The array is empty when those measurements found zero edges. When no check recorded that field, an object has `status: "not measured"` and a `reason` naming any graph checks in the result and their execution and outcome. Each graph occurrence is identified by endpoints, line and kind. Across reports, the greatest count for each occurrence contributes to its pair's total. |
 | `hotspot_formula` | The formulas by node kind. `file` is `revisions * sum(function complexity)` and `function` is `revisions * complexity`. |
 | `active_layer`, `layers` | The active layer and repository-wide layer ledger from the result. |
 | `clone_groups` | Reported clone groups, each with `check` and the original `finding`. |
@@ -2042,7 +2043,10 @@ other metrics as `absolute`.
 The dependency lens maps each ordered pair of file IDs to one edge with `fromId`, `toId` and
 `attributes`. The absolute `module_graph` attribute gives the count of references. The
 absolute `history` attribute gives the shared revision count in the snapshot's left-to-right
-order. When both sources contribute to a pair, the edge carries both attributes. The command
+order. When both sources contribute to a pair, the edge carries both attributes. When
+`module_graph_edges` has status `not measured`, the command prints its reason on stderr and
+omits the dependency lens if there are no history coupling rows. If a graph measurement
+found zero edges, the empty edge array represents measured evidence. The command
 reports omitted edge rows on stderr by reason: module endpoints, unresolved targets, and history
 paths absent from the file tree.
 

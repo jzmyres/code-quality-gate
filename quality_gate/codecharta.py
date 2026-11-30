@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import sys
 import unicodedata
 from collections import Counter
 from collections.abc import Iterator
@@ -147,6 +148,14 @@ def _dependencies(snapshot: dict, files: dict[str, str]) -> tuple[dict, dict[str
     return {"edges": edges, "attributeTypes": types}, omitted
 
 
+def _dependency_lens(snapshot: dict, dependency: dict) -> dict:
+    graph_edges = snapshot.get("module_graph_edges")
+    if not isinstance(graph_edges, dict):
+        return {"dependency": dependency}
+    print(f"map: CodeCharta module graph edges not measured ({graph_edges['reason']})", file=sys.stderr)
+    return {"dependency": dependency} if snapshot["edges"] else {}
+
+
 def export(snapshot: dict, project_name: str) -> tuple[dict, dict[str, int]]:
     """Return the CodeCharta document and counts of omitted snapshot edge rows."""
     tree = FileTree()
@@ -161,7 +170,10 @@ def export(snapshot: dict, project_name: str) -> tuple[dict, dict[str, int]]:
     if "coverage" in types:
         types["coverage"] = "relative"
     dependency, omitted = _dependencies(snapshot, tree.files)
-    lenses = {"metrics": {"attributes": attributes, "attributeTypes": types}, "dependency": dependency}
+    lenses = {
+        "metrics": {"attributes": attributes, "attributeTypes": types},
+        **_dependency_lens(snapshot, dependency),
+    }
     roots = [tree.root]
     meta = {"projectName": project_name, "apiVersion": "2.1", "checksum": checksum(roots, lenses)}
     return {"meta": meta, "files": roots, "lenses": lenses}, omitted
