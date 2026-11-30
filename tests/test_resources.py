@@ -50,6 +50,51 @@ class ResourceTests(unittest.TestCase):
         self.assertIs(type(interval.started_at), float)
         self.assertIs(type(interval.ended_at), float)
 
+    def test_sample_attributes_one_snapshot_to_the_suite_and_its_worker(self):
+        launcher_pid = os.getpid()
+        root_pid, worker_pid, exited_pid = range(launcher_pid + 1, launcher_pid + 4)
+        with tempfile.TemporaryDirectory() as directory:
+            sampler = Sampler(Path(directory))
+            sampler.worker_argument = b"--worker"
+            sampler._previous = set()
+            worker = sampler.proc / str(worker_pid)
+            worker.mkdir()
+            (worker / "cmdline").write_bytes(b"python\0--worker\0")
+            processes = {
+                root_pid: resources._Process(launcher_pid, root_pid, 1),
+                worker_pid: resources._Process(root_pid, root_pid, 2),
+                exited_pid: resources._Process(root_pid, root_pid, 3),
+            }
+            memory = {root_pid: (512, 1024), worker_pid: (1024, 2048)}
+            with (
+                mock.patch.object(sampler, "_children", return_value={root_pid}),
+                mock.patch.object(resources, "_processes", return_value=processes),
+                mock.patch.object(sampler, "_read_memory", return_value=memory),
+                mock.patch.object(resources.time, "time", return_value=2.0),
+            ):
+                sampler._sample()
+
+        self.assertEqual(sampler.direct_workers, {worker_pid})
+        run = sampler.summary()
+        self.assertEqual((run["peak_pss_mib"], run["peak_rss_mib"]), (1.5, 3.0))
+        self.assertEqual(sampler.test_memory(worker_pid, 1.0, 2.0), {
+            "peak_rss_mib": 2.0, "samples": 1, "memory_reason": None,
+        })
+
+    def test_worker_reports_peak_rss_or_the_reason_memory_is_unavailable(self):
+        sampler = Sampler()
+        sampler._samples[101] = [(1.0, 3072), (2.0, 2048)]
+        self.assertEqual(sampler._worker(101), {
+            "worker_pid": 101, "peak_rss_mib": 3.0, "memory_reason": None,
+        })
+        self.assertEqual(sampler._worker(102), {
+            "worker_pid": 102, "peak_rss_mib": None, "memory_reason": "no worker sample",
+        })
+        sampler.error = "sampling failed"
+        self.assertEqual(sampler._worker(101), {
+            "worker_pid": 101, "peak_rss_mib": None, "memory_reason": sampler.error,
+        })
+
     def test_run_and_test_measure_a_real_allocation(self):
         with Sampler() as sampler:
             started = time.time()

@@ -130,6 +130,24 @@ def _missing_test_sample(start: float | None, end: float | None) -> str:
     return "no worker sample in the test interval"
 
 
+class _SamplingThread(threading.Thread):
+    def __init__(self, sampler: Sampler):
+        super().__init__(name="qg-resources", daemon=True)
+        self.sampler = sampler
+        self.stop_requested = threading.Event()
+
+    def run(self) -> None:
+        sampler = self.sampler
+        try:
+            while not self.stop_requested.is_set():
+                started = time.monotonic()
+                sampler._sample()
+                interval = INTERVAL_SECONDS if sampler._roots else 0.01
+                self.stop_requested.wait(max(0.0, interval - (time.monotonic() - started)))
+        except (OSError, ValueError, IndexError) as error:
+            sampler.error = str(error)
+
+
 class Sampler:
     """Record the session leader launched by this thread and its descendants."""
 
@@ -143,6 +161,7 @@ class Sampler:
         self._samples: dict[int, list[tuple[float, int]]] = defaultdict(list)
         self._peak_pss = (-1, 0)
         self._peak_rss = (-1, 0)
+        self._thread: _SamplingThread | None = None
 
     def __enter__(self) -> Sampler:
         self._children_path = (
@@ -153,8 +172,7 @@ class Sampler:
         except (OSError, ValueError) as error:
             self.error = str(error)
             return self
-        self._stop = threading.Event()
-        self._thread = threading.Thread(target=self._poll, name="qg-resources", daemon=True)
+        self._thread = _SamplingThread(self)
         try:
             self._thread.start()
         except RuntimeError as error:
@@ -162,23 +180,14 @@ class Sampler:
         return self
 
     def __exit__(self, *_):
-        if hasattr(self, "_stop"):
-            self._stop.set()
+        if self._thread is not None:
+            self._thread.stop_requested.set()
             if self._thread.ident is not None:
                 self._thread.join()
+            self._thread = None
 
     def _children(self) -> set[int]:
         return set(map(int, self._children_path.read_text().split()))
-
-    def _poll(self) -> None:
-        try:
-            while not self._stop.is_set():
-                started = time.monotonic()
-                self._sample()
-                interval = INTERVAL_SECONDS if self._roots else 0.01
-                self._stop.wait(max(0.0, interval - (time.monotonic() - started)))
-        except (OSError, ValueError, IndexError) as error:
-            self.error = str(error)
 
     def _sample(self) -> None:
         timestamp = time.time()
@@ -209,23 +218,23 @@ class Sampler:
         }
 
     def _identify_workers(self, processes: dict[int, _Process], order: list[int], roots: set[int]) -> None:
-        candidates = {pid for pid in order if processes[pid].parent in roots} - self.direct_workers
-        self.direct_workers.update(pid for pid in candidates if self._is_worker(pid))
+        for pid in set(order) - self.direct_workers:
+            if processes[pid].parent not in roots:
+                continue
+            if self.worker_argument is not None:
+                try:
+                    argv = (self.proc / str(pid) / "cmdline").read_bytes().split(b"\0")
+                except OSError:
+                    continue
+                if self.worker_argument not in argv:
+                    continue
+            self.direct_workers.add(pid)
 
     def _read_memory(self, processes: dict[int, _Process], order: list[int]) -> dict[int, tuple[int, int]]:
         return {
             pid: values for pid in order
             if (values := _memory(self.proc / str(pid), processes[pid])) is not None
         }
-
-    def _is_worker(self, pid: int) -> bool:
-        if self.worker_argument is None:
-            return True
-        try:
-            argv = (self.proc / str(pid) / "cmdline").read_bytes().split(b"\0")
-        except OSError:
-            return False
-        return self.worker_argument in argv
 
     def _record(self, timestamp: float, memory: dict[int, tuple[int, int]], rss: dict[int, int]) -> None:
         pss_total, rss_total = map(sum, zip(*memory.values(), strict=True))

@@ -1097,7 +1097,7 @@ register_adapter(AdapterDescriptor(
 register_adapter(AdapterDescriptor(
     "python_tests",
     ("run", "tests_pattern", "skipped_pattern", "budget_seconds"),
-    partial(_parse_suite, python_tests._python_tests_spec),
+    lambda raw, root, path, key: _parse_suite(python_tests._python_tests_spec, raw, root, path, key),
     python_tests._run_python_tests,
     budget=_spec_budget,
     runs_suite=True,
@@ -1105,7 +1105,7 @@ register_adapter(AdapterDescriptor(
 register_adapter(AdapterDescriptor(
     "elisp_tests",
     ("suite", "load_path", "emacs", "budget_seconds"),
-    partial(_parse_suite, elisp_tests.parse_spec),
+    lambda raw, root, path, key: _parse_suite(elisp_tests.parse_spec, raw, root, path, key),
     elisp_tests.run_tests,
     budget=_spec_budget,
     parse_candidate_inputs=True,

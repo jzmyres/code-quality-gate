@@ -502,8 +502,8 @@ def _finish_python_tests(context: Any, child: RunResult, start: float, deadline:
         read_summary=partial(
             _tests_summary, check, check.spec, start, prefix, child.combined_text, diagnostics, deadline,
         ),
-        collect_coverage=partial(
-            _tests_evidence, check, check.spec, start, prefix, context.evidence_dir,
+        collect_coverage=lambda: _tests_evidence(
+            check, check.spec, start, prefix, context.evidence_dir,
             context.root, data_dir, diagnostics,
         ),
     )
