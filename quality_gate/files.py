@@ -437,20 +437,24 @@ class CheckScope:
         }
 
 
+def _selection_classes(config: Config, check: CheckDef) -> list[str]:
+    if check.adapter == "module_graph":
+        return sorted(check.spec.classes)
+    return sorted(
+        name
+        for name, class_def in config.classes.items()
+        if check.id in class_def.checks
+    )
+
+
 def _select_files(
     config: Config,
     check: CheckDef,
     files: list[str],
     classes: dict[str, str],
 ) -> tuple[list[str], list[str]]:
-    names = sorted(
-        name
-        for name, class_def in config.classes.items()
-        if check.id in class_def.checks
-    )
-    selected = sorted(
-        relative for relative in files if classes.get(relative) in names
-    )
+    names = _selection_classes(config, check)
+    selected = sorted(relative for relative in files if classes.get(relative) in names)
     return selected, names
 
 

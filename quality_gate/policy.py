@@ -41,6 +41,26 @@ TOP_LEVEL_KEYS = (
 )
 
 
+class AdapterName:
+    """Adapter identifiers shared by policy and reporting."""
+
+    CLONES = "clones"
+    COMMAND = "command"
+    COMMENTS = "comments"
+    COMPAT_SHIMS = "compat_shims"
+    ELISP_CRAP = "elisp_crap"
+    ELISP_TESTS = "elisp_tests"
+    ENV_SURFACE = "env_surface"
+    LINT = "lint"
+    MODULE_GRAPH = "module_graph"
+    MODULE_TREE = "module_tree"
+    PYTHON_CRAP = "python_crap"
+    PYTHON_TESTS = "python_tests"
+    SOURCE_CHARS = "source_chars"
+    VARIANT_DISPATCH = "variant_dispatch"
+    VERIFICATION = "verification"
+
+
 class GateError(Exception):
     """A check could not pass."""
 
@@ -861,9 +881,9 @@ def _validate_crap_before_verification(
 ) -> None:
     verifications: list[str] = []
     for check in checks.values():
-        if check.adapter == "verification":
+        if check.adapter == AdapterName.VERIFICATION:
             verifications.append(check.id)
-        elif check.adapter == "python_crap" and verifications:
+        elif check.adapter == AdapterName.PYTHON_CRAP and verifications:
             raise _config_error(
                 path,
                 f"checks.{check.id}",

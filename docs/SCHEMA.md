@@ -268,6 +268,62 @@ Rules:
   `check --policy-from DIR`; without that option it is parsed and ignored. The
   list used by a trust run always comes from `DIR`.
 
+### Standard profile
+
+The gate validates the effective policy against the languages detected in the tree it measures.
+The profile is defined in [`quality_gate/profile.py`](../quality_gate/profile.py). For each detected
+language, an enforced check for each applicable adapter must select files of that language.
+Ordinary check selection comes from `[classes.NAME].checks`. The module graph uses
+`[checks.ID].classes`, and the module tree measures the whole tree. Repository-wide requirements
+without a language condition apply to every consumer.
+
+| Adapter | Required | Languages or scope | Standard threshold |
+| --- | --- | --- | --- |
+| `clones` | Yes | All | 0 findings, `min_tokens` at most 50 |
+| `command` | No | Consumer-defined | — |
+| `comments` | Yes | Python, Emacs Lisp, Bash | 0 |
+| `compat_shims` | Yes | Python, Emacs Lisp, Bash | 0 |
+| `dead_code` | No | Python | 0 |
+| `domain_model` | No | Python, Emacs Lisp | — |
+| `elisp_crap` | Yes | Emacs Lisp | 6 |
+| `elisp_tests` | Yes | Emacs Lisp | — |
+| `env_surface` | Yes | Python, Emacs Lisp, Bash | 0 |
+| `history` | No | Repository | — |
+| `lint` | Yes | Python, Emacs Lisp | 0 |
+| `module_contracts` | Yes | Repository | — |
+| `module_graph` | Yes | Python, Emacs Lisp, Bash | 0 |
+| `module_tree` | Yes | Python, Emacs Lisp, Bash, across the whole tree | 0 |
+| `python_crap` | Yes | Python | 6 |
+| `python_mutation` | No | Python | — |
+| `python_shape` | Yes | Python | 0 findings, `max_chain` at most 6, `clone_min_tokens` at most 30, `clone_similarity` at most 0.95 |
+| `python_tests` | Yes | Python | — |
+| `secrets` | No | Repository | — |
+| `source_chars` | Yes | All | 0 |
+| `speculative_generality` | Yes | Python, Emacs Lisp, Bash | 0 |
+| `swallowed_errors` | Yes | Python, Emacs Lisp, Bash | 0 |
+| `variant_dispatch` | Yes | Python, Emacs Lisp, Bash | 0 |
+| `verification` | Yes | Python | 0 |
+
+A missing check, an advisory check in place of an enforced check, or a class assignment that
+covers none of a detected language's files causes a load error naming the adapter, language and
+file count. A threshold looser than the standard causes a load error naming the check, its value
+and the standard. Use a baseline for existing debt. The shell has no registered lint driver.
+The comments adapter also reads selected Make and TOML files.
+
+With `--policy-from`, the gate applies the profile to the trusted policy against the candidate
+inventory. The profile applies only to the policy judging the current tree. Layer-order comparisons
+load the historical policy and its inputs from the base revision after removing adapters the current
+gate no longer registers. If that policy fails to load, the layer-order result is `not_measured`
+with the load error as its reason.
+
+A class-scoped check with zero selected files reports `not_applicable`, with `0 files` in its
+reason and `measurement.files = 0` in JSON. This outcome contributes no evidence and does not block
+the decision by itself. The success summary counts it separately, for example
+`check: passed with 1 not applicable`. A required check with an empty selection fails when its
+covered languages are present. The reason names the selected classes and the inventory file counts.
+Suite checks run their configured test commands or suite files. The profile still requires an
+enforced suite check assigned to each applicable suite language present in the inventory.
+
 ### Dead code
 
 A `dead_code` check measures the tracked production tree, even in an affected
@@ -1345,13 +1401,14 @@ Check keys:
   of selected check budgets plus a 300-second allowance) produces a
   decision error instead of a check result. The run limit adds 600 seconds
   when module contracts are enabled, inventory succeeds and the policy declares at least two modules.
-* `outcome` - the adapter's raw verdict: `pass`, `fail`, `unsupported` or
-  `error`. Tier 3 adapters later add `proved`, `no_counterexample` and
-  `unknown`.
+* `outcome` - the adapter's raw verdict: `pass`, `fail`, `not_applicable`,
+  `unsupported` or `error`. Tier 3 adapters later add `proved`, `no_counterexample`
+  and `unknown`.
 * `satisfied` - whether the policy obligation is met after baselines and
   enforcement. A baseline-covered violation keeps `outcome = "fail"` and sets
   `satisfied = true`. An advisory check that runs may report findings without
-  blocking the whole-tree judgement.
+  blocking the whole-tree judgement. A `not_applicable` check has
+  `satisfied = true` and contributes no evidence to tier obligations.
 * `caused_by` - the root check ids this failure follows from, or null for a
   root and for a satisfied entry; see [Roots and consequences](#roots-and-consequences).
 * `duration_seconds`, `budget_seconds`. The module contract reports 600 seconds when it attempts

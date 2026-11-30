@@ -42,6 +42,7 @@ from . import (
     lint,
     module_graph,
     policy,
+    profile,
     python_crap,
     python_lang,
     python_mutation,
@@ -62,6 +63,7 @@ from .files import (
     CheckSelection,
     InventoryClasses,
     _parent_fd,
+    _select_files,
     enumerate_entries,
     run_git,
     source_languages,
@@ -393,7 +395,8 @@ def _graph_candidates(context: AdapterContext, spec: module_graph.GraphSpec) -> 
         key = f"checks.{context.check.id}.classes"
         known = ", ".join(sorted(context.config.classes))
         raise GateError(f"{key}: expected inventory classes from [{known}], got unknown classes {unknown}")
-    return sorted(path for path in context.inventory_files if context.classes.get(path) in spec.classes)
+    selected, _ = _select_files(context.config, context.check, context.inventory_files, context.classes)
+    return selected
 
 
 bounded_graph_report = module_graph.bounded_report
@@ -1198,22 +1201,54 @@ def adapter_for(name: str | AdapterDescriptor | None) -> AdapterDescriptor | Non
     return ADAPTERS.get(name)
 
 
+def _selection_can_skip_adapter(context: AdapterContext, rule: profile.ProfileRule) -> bool:
+    check = context.check
+    if rule.repository_wide or rule.driver == "suite_translation":
+        return False
+    if check.adapter == policy.AdapterName.COMMAND:
+        return any(map(command.is_files_argument, check.spec.run))
+    if check.adapter == policy.AdapterName.ELISP_CRAP:
+        return _has_elisp_crap_evidence(context)
+    return True
+
+
+def _has_elisp_crap_evidence(context: AdapterContext) -> bool:
+    suite = context.prior.get(context.check.spec.requires)
+    return suite is not None and suite.outcome == "pass" and suite.adapter_data is not None
+
+
+def empty_class_selection(context: AdapterContext) -> tuple[list[str], str | None] | None:
+    check = context.check
+    rule = profile.PROFILE.get(check.adapter)
+    if rule is None or not _selection_can_skip_adapter(context, rule):
+        return None
+    selected, names = _select_files(context.config, check, context.inventory_files, context.classes)
+    if selected or set(names).difference(context.config.classes):
+        return None
+    return names, rule.empty_selection_reason(context.inventory_files, context.classes, LANGUAGE_DRIVERS)
+
+
 def load_config(root: Path, *, validate_headers: bool = True,
                 candidate_root: Path | None = None, parse_candidate_inputs: bool = True) -> Config:
-    return policy.load_config(
+    config = policy.load_config(
         root, adapters=ADAPTERS, validate_headers=validate_headers,
         candidate_root=candidate_root, parse_candidate_inputs=parse_candidate_inputs,
     )
+    return profile.validate(candidate_root or root, config, LANGUAGE_DRIVERS)
 
 
 def _config_from_data(
     root: Path, path: Path, decoded: policy.DecodedPolicy, *, validate_headers: bool = True,
     candidate_root: Path | None = None, parse_candidate_inputs: bool = True,
 ) -> Config:
-    return policy._config_from_data(
+    """Parse a policy, applying the profile when its file and inputs share a root."""
+    config = policy._config_from_data(
         root, path, decoded, adapters=ADAPTERS, validate_headers=validate_headers,
         candidate_root=candidate_root, parse_candidate_inputs=parse_candidate_inputs,
     )
+    if path.parent != root:
+        return config
+    return profile.validate(candidate_root, config, LANGUAGE_DRIVERS)
 
 
 def evaluate(findings: list[ratchet.Finding], entries: list[ratchet.BaselineEntry], *,
@@ -1268,7 +1303,7 @@ register_adapter(AdapterDescriptor(
     "module_contracts", (), None, None, runs_suite=False, layer="architecture",
 ))
 register_adapter(AdapterDescriptor(
-    "command",
+    policy.AdapterName.COMMAND,
     ("run", "budget_seconds", "must_match", "tests_pattern", "skipped_pattern", "layer", "baseline"),
     _command_with_baseline_spec,
     _run_command_with_baseline,
@@ -1278,7 +1313,7 @@ register_adapter(AdapterDescriptor(
     layer="configured",
 ))
 register_adapter(AdapterDescriptor(
-    "clones",
+    policy.AdapterName.CLONES,
     ("min_tokens", "baseline"),
     clones._clones_spec,
     clones._run_clones,
@@ -1290,7 +1325,7 @@ register_adapter(AdapterDescriptor(
     layer="interface",
 ))
 register_adapter(AdapterDescriptor(
-    "source_chars",
+    policy.AdapterName.SOURCE_CHARS,
     ("scope", "base", "include_untracked", "allow", "deny", "baseline"),
     source_chars._source_chars_spec,
     source_chars._run_source_chars,
@@ -1301,7 +1336,7 @@ register_adapter(AdapterDescriptor(
     layer="detail",
 ))
 register_adapter(AdapterDescriptor(
-    "python_tests",
+    policy.AdapterName.PYTHON_TESTS,
     ("run", "tests_pattern", "skipped_pattern", "budget_seconds"),
     partial(_parse_suite, python_tests._python_tests_spec),
     partial(python_tests._run_python_tests,
@@ -1311,7 +1346,7 @@ register_adapter(AdapterDescriptor(
     layer="no_debt",
 ))
 register_adapter(AdapterDescriptor(
-    "elisp_tests",
+    policy.AdapterName.ELISP_TESTS,
     ("suite", "load_path", "emacs", "budget_seconds"),
     lambda raw, root, path, key: _suite_spec(elisp_tests.parse_spec(raw, root, path, key)),
     partial(elisp_tests.run_tests,
@@ -1322,7 +1357,7 @@ register_adapter(AdapterDescriptor(
     layer="no_debt",
 ))
 register_adapter(AdapterDescriptor(
-    "lint",
+    policy.AdapterName.LINT,
     ("baseline", "load_path", "emacs", "budget_seconds"),
     lambda raw, root, path, key: ParsedSpec(
         lint.LintSpec(*elisp_tests._common_spec(raw, root, path, key)), "lint/1", ("static",), threshold=0,
@@ -1336,7 +1371,7 @@ register_adapter(AdapterDescriptor(
     layer="detail",
 ))
 register_adapter(AdapterDescriptor(
-    "python_crap",
+    policy.AdapterName.PYTHON_CRAP,
     ("requires", "threshold", "baseline"),
     python_crap._python_crap_spec,
     partial(python_crap._run_python_crap,
@@ -1370,7 +1405,7 @@ register_adapter(AdapterDescriptor(
     layer="detail",
 ))
 register_adapter(AdapterDescriptor(
-    "variant_dispatch",
+    policy.AdapterName.VARIANT_DISPATCH,
     ("scope", "base", "baseline"),
     variant_dispatch._variant_dispatch_spec,
     partial(variant_dispatch._run_variant_dispatch, driver_for=_variant_driver),
@@ -1389,7 +1424,7 @@ register_adapter(AdapterDescriptor(
     layer="elimination",
 ))
 register_adapter(AdapterDescriptor(
-    "elisp_crap",
+    policy.AdapterName.ELISP_CRAP,
     ("requires", "threshold", "baseline", "decision_rules"),
     elisp_crap._elisp_crap_spec,
     partial(elisp_crap.run_crap,
@@ -1401,7 +1436,7 @@ register_adapter(AdapterDescriptor(
     layer="detail",
 ))
 register_adapter(AdapterDescriptor(
-    "verification",
+    policy.AdapterName.VERIFICATION,
     ("requires", "baseline"),
     verification._verification_spec,
     verification._run_verification,
@@ -1413,7 +1448,7 @@ register_adapter(AdapterDescriptor(
     layer="detail",
 ))
 register_adapter(AdapterDescriptor(
-    "module_graph",
+    policy.AdapterName.MODULE_GRAPH,
     ("classes", "suites", "programs"),
     _module_graph_spec,
     _run_module_graph,
@@ -1423,7 +1458,7 @@ register_adapter(AdapterDescriptor(
     layer="architecture",
 ))
 register_adapter(AdapterDescriptor(
-    "module_tree",
+    policy.AdapterName.MODULE_TREE,
     ("baseline",),
     _module_tree_spec,
     _run_module_tree,
@@ -1433,7 +1468,7 @@ register_adapter(AdapterDescriptor(
     layer="architecture",
 ))
 register_adapter(AdapterDescriptor(
-    "env_surface",
+    policy.AdapterName.ENV_SURFACE,
     ("allow", "baseline"),
     _env_surface_spec,
     _run_env_surface,
@@ -1441,7 +1476,7 @@ register_adapter(AdapterDescriptor(
     layer="interface",
 ))
 register_adapter(AdapterDescriptor(
-    "comments",
+    policy.AdapterName.COMMENTS,
     ("baseline",),
     _comments_spec,
     _run_comments,
@@ -1458,7 +1493,7 @@ register_adapter(AdapterDescriptor(
     layer="detail",
 ))
 register_adapter(AdapterDescriptor(
-    "compat_shims",
+    policy.AdapterName.COMPAT_SHIMS,
     ("baseline",),
     _compat_shims_spec,
     _run_compat_shims,

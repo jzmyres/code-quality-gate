@@ -124,7 +124,7 @@ class LintTests(FixtureCase):
                 with self.assertRaisesRegex(ConfigError, error):
                     load_config(self.repo)
 
-    def test_no_selected_files_fails(self) -> None:
+    def test_missing_selection_names_detected_languages(self) -> None:
         self.write_config(config().replace('checks = ["smoke", "lint"]', 'checks = ["smoke"]'))
         result, document = self.run_json()
         self.assertEqual(result.returncode, 1, output(result))

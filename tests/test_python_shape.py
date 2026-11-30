@@ -2337,7 +2337,7 @@ class ShippedPolicyTests(FixtureCase):
         self.assertEqual((check.adapter, check.layer, check.threshold), ("lint", "detail", 0))
         self.assertEqual(check.spec.load_path, ("quality_gate/elisp",))
         self.assertEqual({name for name, cls in config.classes.items() if "lint" in cls.checks},
-                         {"python", "test", "elisp", "elisp-suite"})
+                         {"entry", "python", "test", "elisp", "elisp-suite"})
 
     def run_shipped_shape(
         self, env: dict[str, str] | None = None
@@ -2442,13 +2442,12 @@ class MutationTests(ShapeCase):
         return gate
 
     def run_copy(self, gate: Path) -> subprocess.CompletedProcess[str]:
-        argv = [
-            *self.python_prefix(), str(gate / "qg.py"),
-            "--repo", str(self.repo), "check", "--only", "shape",
-        ]
+        if gate == GATE:
+            return self.run_qg_process("check", "--only", "shape")
+        argv = [*self.python_prefix(), str(gate / "qg.py"), "--repo", str(self.repo)]
         return subprocess.run(
-            argv, cwd=str(self.repo), env=self.env(), capture_output=True,
-            text=True, encoding="utf-8", timeout=120,
+            [*argv, "check", "--only", "shape"],
+            cwd=self.repo, env=self.env(), capture_output=True, text=True, timeout=120,
         )
 
     def assert_rule_dies_without_its_condition(self, rule: str) -> None:

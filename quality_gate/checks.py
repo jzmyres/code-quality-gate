@@ -31,6 +31,7 @@ from .adapters import (
     measure_history,
     module_contract_findings,
     module_ownership,
+    empty_class_selection,
 )
 from .files import (
     BUILTIN_RESULT_KINDS,
@@ -40,6 +41,7 @@ from .files import (
     DiffBaseOverride,
     GitInspectionError,
     InventoryClasses,
+    _class_text,
     _git,
     _split_nul,
     _untracked_files,
@@ -53,6 +55,7 @@ from .files import (
     validate_inventory,
 )
 from .gate_result import (
+    NOT_APPLICABLE,
     AdapterContext,
     CheckResult,
     _budget_detail,
@@ -63,6 +66,7 @@ from .policy import (
     LAYER_ORDER,
     MODULE_CONTRACTS_ID,
     RATCHET_BUDGET_SECONDS,
+    AdapterName,
     CheckDef,
     Config,
     ConfigError,
@@ -125,6 +129,22 @@ def _check_descriptor(check: CheckDef) -> AdapterDescriptor:
     return descriptor
 
 
+def _empty_class_result(context: AdapterContext, budget: int) -> CheckResult | None:
+    check = context.check
+    empty = empty_class_selection(context)
+    if empty is None:
+        return None
+    names, detail = empty
+    reason = f"0 files (no files selected, classes: {_class_text(names)})"
+    if detail:
+        reason = f"{reason}. {detail}"
+        if check.adapter in gate_result.CRAP_ADAPTERS:
+            reason = f"{reason}; zero inputs is not a pass"
+    outcome = gate_result.FAIL if detail else NOT_APPLICABLE
+    print(f"{context.prefix}: {outcome}: {reason}", file=sys.stderr)
+    return _check_result(check, None, outcome, budget_seconds=budget, reason=reason, measurement={"files": 0})
+
+
 def _adapter_runner(
     root: Path,
     config: Config,
@@ -146,7 +166,9 @@ def _adapter_runner(
         graph_cache=graph_cache,
     )
     assert descriptor.run is not None
-    result = descriptor.run(context)
+    result = _empty_class_result(context, descriptor.budget(check.spec))
+    if result is None:
+        result = descriptor.run(context)
     result.enforcement = check.enforcement
     result.declared_location_coverage = descriptor.location_coverage
     return result
@@ -559,7 +581,7 @@ def _run_selected_check(
 
 
 def _read_only_graph_check(adapter: str) -> bool:
-    return adapter in {"module_graph", "module_tree"}
+    return adapter in {AdapterName.MODULE_GRAPH, AdapterName.MODULE_TREE}
 
 
 def _snapshot_graph_languages(root: Path, config: Config, classes: dict[str, str], cache: GraphCache) -> None:
@@ -1030,6 +1052,15 @@ def _print_failing_layers(document: dict[str, Any]) -> None:
               file=sys.stderr)
 
 
+def _print_pass_summary(decision: str, results: list[CheckResult]) -> None:
+    omitted = sum(result.outcome == NOT_APPLICABLE for result in results)
+    verdict = DECISION_MESSAGES[decision]
+    if omitted:
+        joiner = " and" if decision == "accepted_with_exceptions" else " with"
+        verdict = f"{verdict}{joiner} {omitted} not applicable"
+    print(f"{verdict} ({len(results) - omitted} checks)", flush=True)
+
+
 def _print_check_report(
     document: dict[str, Any], results: list[CheckResult], notices: list[str],
 ) -> None:
@@ -1046,7 +1077,7 @@ def _print_check_report(
     elif decision == "rejected":
         print(*_rejection_lines(results, obligations, layer_failed=layer_failed), sep="\n", file=sys.stderr)
     else:
-        print(f"{DECISION_MESSAGES[decision]} ({len(results)} checks)", flush=True)
+        _print_pass_summary(decision, results)
 
 
 def _decision_exit_code(decision: str, prune_ids: list[str], prune: dict[str, Any]) -> int:
@@ -1071,12 +1102,18 @@ def _check_decision(
 
 
 _FULL_MEASUREMENT_REASONS = {
-    "command": "command runtime dependencies have no measurement contract",
-    "python_tests": "Python suite runtime dependencies have no measurement contract",
-    "elisp_tests": "ERT suite runtime dependencies have no measurement contract",
-    "lint": "lint configuration and Emacs load inputs require the full batch",
-    "clones": "the pinned detector requires the complete clone corpus",
+    AdapterName.COMMAND: "command runtime dependencies have no measurement contract",
+    AdapterName.PYTHON_TESTS: "Python suite runtime dependencies have no measurement contract",
+    AdapterName.ELISP_TESTS: "ERT suite runtime dependencies have no measurement contract",
+    AdapterName.LINT: "lint configuration and Emacs load inputs require the full batch",
+    AdapterName.CLONES: "the pinned detector requires the complete clone corpus",
 }
+
+
+def _full_measurement_reason(result: CheckResult) -> str | None:
+    if result.execution == "not_run" or result.outcome == NOT_APPLICABLE:
+        return None
+    return _FULL_MEASUREMENT_REASONS.get(result.adapter)
 
 
 def _bounded_graph_result(result: CheckResult, scope: CheckScope) -> None:
@@ -1093,8 +1130,8 @@ def _bounded_graph_result(result: CheckResult, scope: CheckScope) -> None:
 
 def _bounded_results(results: list[CheckResult], scope: CheckScope) -> None:
     for result in results:
-        reason = _FULL_MEASUREMENT_REASONS.get(result.adapter)
-        if reason and result.execution != "not_run":
+        reason = _full_measurement_reason(result)
+        if reason:
             scope.reasons.append(f"{result.id}: {reason}")
         if result.adapter == "module-contracts" or _read_only_graph_check(result.adapter):
             _bounded_graph_result(result, scope)
@@ -1191,7 +1228,10 @@ def _check_output(json_output: bool):
 def _check_diff_reference(check: CheckDef | None) -> str | None:
     if check is None:
         return None
-    if check.adapter in {"source_chars", "variant_dispatch"} and check.spec.scope != "changed":
+    if (
+        check.adapter in {AdapterName.SOURCE_CHARS, AdapterName.VARIANT_DISPATCH}
+        and check.spec.scope != "changed"
+    ):
         return None
     return getattr(check.spec, "base", None)
 
@@ -1268,9 +1308,9 @@ def _compare_layer_order(
         return _order_result("pass", base=base)
     removed: dict[str, str] = {}
     try:
-        with revision_staging_area() as temporary:
+        with revision_tree(root, base.commit) as checkout, revision_staging_area() as temporary:
             _, previous, _, removed = read_revision_config(
-                root, base.commit, temporary, sha=base.commit, historical=True,
+                root, base.commit, temporary, sha=base.commit, candidate_root=checkout, historical=True,
             )
             stored = gate_result.baseline_entries(previous)
         bounds = gate_result.compare_layer_bounds(previous, stored, config, baselines)

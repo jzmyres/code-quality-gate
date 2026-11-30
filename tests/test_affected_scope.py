@@ -1185,14 +1185,16 @@ commits = 5
         self.assertEqual(document["base"], unrelated)
         self.assertIsNone(document["resolved_base"])
 
-    def test_empty_targeted_diff_does_not_hide_zero_file_command_failure(self):
+    def test_empty_targeted_diff_reports_zero_file_command_as_not_applicable(self):
         self.write_config(CONFIG.replace('"lint", "tests", "chars"', '"tests", "chars"'))
         self.commit_all()
         result, document = self.run_gate("--base", "HEAD")
-        self.assertEqual(result.returncode, 1, output(result))
+        self.assertEqual(result.returncode, 0, output(result))
         self.assertEqual(document["scope"], "targeted")
         self.assertEqual(document["changed_paths"], [])
-        self.assertIn("zero inputs is not a pass", self.check_by_id(document, "lint")["reason"])
+        check = self.check_by_id(document, "lint")
+        self.assertEqual(check["outcome"], "not_applicable")
+        self.assertEqual(check["measurement"], {"files": 0})
 
     def test_inventory_recounts_after_rename_and_unstaged_revert(self):
         self.source_policy()

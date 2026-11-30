@@ -18,6 +18,11 @@ code = true
 description = "Python programs: the gate command itself"
 checks = ["lint", "clones", "tests", "crap", "shape", "variant-dispatch", "verification", "source-chars", "comments", "swallowed_errors", "compat_shims", "speculative_generality", "domain_model", "module-graph"]
 
+[classes.entry]
+code = true
+description = "Python entry point and its environment surface"
+checks = ["lint", "clones", "tests", "crap", "shape", "variant-dispatch", "verification", "source-chars", "comments", "swallowed_errors", "compat_shims", "speculative_generality", "domain_model", "env_surface", "module-graph"]
+
 [classes.test]
 code = true
 description = "Python tests that execute the gate on fixture repositories"
@@ -26,7 +31,7 @@ checks = ["lint", "clones", "tests", "verification", "source-chars", "comments",
 [classes.hooks]
 code = true
 description = "Git hooks exercised by the Python integration tests"
-checks = ["tests", "source-chars", "comments", "swallowed_errors", "compat_shims", "speculative_generality", "domain_model", "env_surface"]
+checks = ["tests", "source-chars", "comments", "swallowed_errors", "compat_shims", "speculative_generality", "domain_model", "env_surface", "variant-dispatch"]
 
 [classes.elisp]
 code = true
@@ -60,7 +65,7 @@ checks = ["source-chars"]
 
 [[rule]]
 pattern = "qg.py"
-class = "python"
+class = "entry"
 reason = "the entry point"
 
 [[rule]]
@@ -136,6 +141,7 @@ files = [
     "quality_gate/output_patterns.py",
     "quality_gate/payload.py",
     "quality_gate/policy.py",
+    "quality_gate/profile.py",
     "quality_gate/regexrun.py",
     "quality_gate/runner.py",
     "quality_gate/speculative_generality.py",
@@ -160,6 +166,7 @@ entry_points = [
     "quality_gate/output_patterns.py",
     "quality_gate/payload.py",
     "quality_gate/policy.py",
+    "quality_gate/profile.py",
     "quality_gate/regexrun.py",
     "quality_gate/runner.py",
     "quality_gate/speculative_generality.py",
@@ -317,7 +324,7 @@ enforcement = "enforced"
 adapter = "module_graph"
 tier = 1
 enforcement = "enforced"
-classes = ["python", "test", "elisp", "elisp-suite"]
+classes = ["entry", "python", "test", "hooks", "elisp", "elisp-suite"]
 
 [checks.module-tree]
 adapter = "module_tree"

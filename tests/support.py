@@ -292,10 +292,22 @@ def copy_tree_writable(source: Path, destination: Path) -> Path:
     return destination
 
 
+_ISOLATE_ADAPTERS = (
+    "from quality_gate import profile\n"
+    "profile.validate = lambda root, config, drivers: config\n"
+)
+
+
 class FixtureCase(unittest.TestCase):
     """A disposable git repository, a disposable HOME, and the gate's command."""
 
+    enforce_profile = False
+
     def setUp(self) -> None:
+        from quality_gate import profile
+
+        if not self.enforce_profile:
+            self.enterContext(mock.patch.object(profile, "validate", side_effect=self.adapter_policy))
         self._temporary = tempfile.TemporaryDirectory(prefix="qg-test-")
         self.addCleanup(self._temporary.cleanup)
         self.base = Path(self._temporary.name)
@@ -308,6 +320,11 @@ class FixtureCase(unittest.TestCase):
         for name, content in BASE_FILES.items():
             self.add_file(name, content)
         self.write_config()
+
+    @staticmethod
+    def adapter_policy(_root, config, _drivers):
+        """Adapter tests declare only the checks they exercise."""
+        return config
 
     @property
     def config_path(self) -> Path:
@@ -399,7 +416,8 @@ class FixtureCase(unittest.TestCase):
             "import json, runpy, sys, tempfile\n"
             "from pathlib import Path\n"
             f"sys.path.insert(0, {str(GATE)!r})\n"
-            "original = tempfile.TemporaryDirectory\n"
+            + ("" if self.enforce_profile else _ISOLATE_ADAPTERS)
+            + "original = tempfile.TemporaryDirectory\n"
             "def record(*args, **options):\n"
             "    temporary = original(*args, **options)\n"
             "    if Path(temporary.name).name.startswith('qg-run-'):\n"
@@ -473,7 +491,13 @@ class FixtureCase(unittest.TestCase):
             destination / "quality_gate",
             ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
         )
-        shutil.copy2(QG, destination / "qg.py")
+        entry = destination / "qg.py"
+        shutil.copy2(QG, entry)
+        if not self.enforce_profile:
+            text = entry.read_text(encoding="utf-8")
+            entry.write_text(text.replace('if __name__ == "__main__":',
+                                         _ISOLATE_ADAPTERS + '\nif __name__ == "__main__":'),
+                             encoding="utf-8")
         shutil.copy2(TOOLS_LOCK, destination / "tools.lock.toml")
         self.gate = destination
         return destination
@@ -514,7 +538,8 @@ class FixtureCase(unittest.TestCase):
             "import runpy\n"
             "import sys\n"
             f"sys.path.insert(0, {str(GATE)!r})\n"
-            "tools = importlib.import_module('quality_gate.tools')\n"
+            + ("" if self.enforce_profile else _ISOLATE_ADAPTERS)
+            + "tools = importlib.import_module('quality_gate.tools')\n"
             f"tools._default_lock_path = lambda: __import__('pathlib').Path("
             f"{str(self.gate / 'tools.lock.toml')!r})\n"
             f"runpy.run_path({str(GATE / 'qg.py')!r}, "
@@ -578,7 +603,7 @@ class FixtureCase(unittest.TestCase):
     ) -> subprocess.CompletedProcess[str]:
         program = (
             str(self.gate / "qg.py")
-            if self.gate == GATE
+            if self.gate == GATE and self.enforce_profile
             else str(self.fixture_runner())
         )
         command = [

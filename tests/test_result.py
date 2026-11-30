@@ -1030,7 +1030,7 @@ enforcement = "enforced"
     def merged_check(self, *args, status=0):
         argv = self.gate_arguments(("check", *args), repo=None, include_repo=True)
         log = subprocess.run(
-            [sys.executable, "-I", "-B", str(GATE / "qg.py"), *argv],
+            [sys.executable, "-I", "-B", str(self.fixture_runner()), *argv],
             env=self.env(), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=30,
         )
         self.assertEqual(log.returncode, status, log.stdout)

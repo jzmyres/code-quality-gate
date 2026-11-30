@@ -1,0 +1,334 @@
+"""The standard profile at policy load and in gate results."""
+from __future__ import annotations
+
+import shutil
+import unittest
+
+from support import BASE_CONFIG, GATE, TOOLS_LOCK, FixtureCase, output
+
+from quality_gate import adapters, gate_result, languages
+from quality_gate.adapters import load_config
+from quality_gate.files import validate_inventory
+from quality_gate.policy import ConfigError
+from quality_gate.profile import PROFILE
+
+
+PROFILE_POLICY = BASE_CONFIG.replace(
+    'checks = ["smoke"]',
+    'checks = ["smoke", "lint", "comments", "swallowed", "shims", "generality", '
+    '"env", "variants", "tests", "crap", "shape", "verification", "clones", "chars"]',
+) + r'''
+[classes.shell]
+code = true
+description = "Shell source"
+checks = ["smoke", "comments", "swallowed", "shims", "generality", "env", "variants"]
+
+[classes.empty]
+code = true
+description = "A class without files"
+checks = ["unused"]
+
+[[rule]]
+pattern = "*.sh"
+class = "shell"
+reason = "Shell source"
+
+[modules.fixture]
+files = ["*.py", "*.sh"]
+entry_points = []
+allowed_dependencies = []
+
+[checks.module-contracts]
+adapter = "module_contracts"
+tier = 1
+enforcement = "enforced"
+
+[checks.graph]
+adapter = "module_graph"
+classes = ["python", "shell"]
+tier = 1
+enforcement = "enforced"
+
+[checks.tree]
+adapter = "module_tree"
+tier = 1
+enforcement = "enforced"
+
+[checks.lint]
+adapter = "lint"
+tier = 1
+enforcement = "enforced"
+
+[checks.clones]
+adapter = "clones"
+tier = 1
+enforcement = "enforced"
+
+[checks.chars]
+adapter = "source_chars"
+tier = 1
+enforcement = "enforced"
+
+[checks.comments]
+adapter = "comments"
+tier = 1
+enforcement = "enforced"
+
+[checks.swallowed]
+adapter = "swallowed_errors"
+tier = 1
+enforcement = "enforced"
+
+[checks.shims]
+adapter = "compat_shims"
+tier = 1
+enforcement = "enforced"
+
+[checks.generality]
+adapter = "speculative_generality"
+tier = 1
+enforcement = "enforced"
+
+[checks.env]
+adapter = "env_surface"
+tier = 1
+enforcement = "enforced"
+
+[checks.variants]
+adapter = "variant_dispatch"
+tier = 1
+enforcement = "enforced"
+
+[checks.tests]
+adapter = "python_tests"
+tier = 1
+enforcement = "enforced"
+run = ["python3", "-c", "print(1)"]
+tests_pattern = '(\d+)'
+
+[checks.crap]
+adapter = "python_crap"
+tier = 1
+enforcement = "enforced"
+requires = "tests"
+threshold = 6
+
+[checks.shape]
+adapter = "python_shape"
+tier = 1
+enforcement = "enforced"
+base = "HEAD"
+crap_check = "crap"
+
+[checks.verification]
+adapter = "verification"
+tier = 1
+enforcement = "enforced"
+requires = "tests"
+
+[checks.unused]
+adapter = "domain_model"
+tier = 1
+enforcement = "advisory"
+'''
+
+
+class ProfileTests(FixtureCase):
+    enforce_profile = True
+
+    def setUp(self):
+        super().setUp()
+        self.add_file("entry.sh", "#!/bin/bash\nexit 0\n")
+        self.write_config(PROFILE_POLICY)
+
+    def test_missing_python_lint_in_two_language_tree(self):
+        self.write_config(PROFILE_POLICY.replace('"lint", ', ""))
+        with self.assertRaisesRegex(ConfigError, r"lint.*python.*1 file"):
+            load_config(self.repo)
+
+    def test_advisory_crap_does_not_satisfy_profile(self):
+        self.write_config(PROFILE_POLICY.replace(
+            'enforcement = "enforced"\nrequires = "tests"\nthreshold',
+            'enforcement = "advisory"\nrequires = "tests"\nthreshold',
+        ))
+        with self.assertRaisesRegex(ConfigError, r"python_crap.*python.*1 file"):
+            load_config(self.repo)
+
+    def test_looser_crap_threshold_is_rejected(self):
+        self.write_config(PROFILE_POLICY.replace("threshold = 6", "threshold = 8"))
+        with self.assertRaisesRegex(ConfigError, r"checks.crap.*8.*standard.*6"):
+            load_config(self.repo)
+
+    def test_required_check_with_empty_class_names_detected_shell_files(self):
+        self.write_config(PROFILE_POLICY.replace(
+            'checks = ["unused"]', 'checks = ["unused", "empty-variants"]',
+        ) + '''
+[checks.empty-variants]
+adapter = "variant_dispatch"
+tier = 1
+enforcement = "enforced"
+''')
+        result, document = self.run_json("--only", "empty-variants")
+        self.assertEqual(result.returncode, 1, output(result))
+        check = self.check_by_id(document, "empty-variants")
+        self.assertEqual(check["outcome"], "fail")
+        self.assertRegex(check["reason"], r"empty.*bash.*1 file")
+
+    def test_empty_optional_check_is_not_applicable(self):
+        result, document = self.run_json("--only", "unused")
+        self.assertEqual(result.returncode, 0, output(result))
+        check = self.check_by_id(document, "unused")
+        self.assertEqual(check["outcome"], "not_applicable")
+        self.assertEqual(check["measurement"], {"files": 0})
+        self.assertIn("passed with 1 not applicable", result.stderr)
+        exported = gate_result.repository_map(document)
+        row = next(item for item in exported["checks"] if item["id"] == "unused")
+        self.assertEqual(row["outcome"], "not_applicable")
+
+    def test_empty_command_file_selection_does_not_launch_the_command(self):
+        text = PROFILE_POLICY.replace('checks = ["unused"]', 'checks = ["unused", "empty-command"]')
+        self.write_config(text + '''
+[checks.empty-command]
+adapter = "command"
+tier = 1
+enforcement = "enforced"
+run = ["missing-command", "{files}"]
+''')
+        result, document = self.run_json("--only", "empty-command")
+        self.assertEqual(result.returncode, 0, output(result))
+        check = self.check_by_id(document, "empty-command")
+        self.assertEqual(check["outcome"], "not_applicable")
+        self.assertEqual(check["measurement"], {"files": 0})
+
+    def test_empty_class_selection_distinguishes_populated_and_empty_classes(self):
+        config = load_config(self.repo)
+        files, classes, _ = validate_inventory(self.repo, config)
+        for name, empty in (("lint", None), ("unused", (["empty"], None))):
+            with self.subTest(check=name):
+                context = gate_result.AdapterContext(
+                    self.repo, config, config.checks[name], files, classes, name, {}, self.base,
+                    inventory_files=files,
+                )
+                self.assertEqual(adapters.empty_class_selection(context), empty)
+
+    def test_empty_selection_reason_counts_only_supported_languages(self):
+        config = load_config(self.repo)
+        files, classes, _ = validate_inventory(self.repo, config)
+        rule = PROFILE["lint"]
+        self.assertEqual(
+            rule.empty_selection_reason(files, classes, adapters.LANGUAGE_DRIVERS),
+            "python: 1 files detected",
+        )
+
+    def test_rule_supports_only_registered_drivers_for_its_languages(self):
+        drivers = adapters.LANGUAGE_DRIVERS
+        self.assertTrue(PROFILE["lint"].supports(languages.PYTHON, drivers))
+        self.assertFalse(PROFILE["lint"].supports(languages.BASH, drivers))
+        self.assertFalse(PROFILE["python_crap"].supports(languages.LISP, drivers))
+
+    def test_language_independent_check_is_required_even_without_a_known_language(self):
+        (self.repo / "a.py").unlink()
+        (self.repo / "entry.sh").unlink()
+        (self.repo / "README.md").unlink()
+        self.write_config(PROFILE_POLICY.replace(
+            '[checks.chars]\nadapter = "source_chars"\ntier = 1\nenforcement = "enforced"',
+            '[checks.chars]\nadapter = "source_chars"\ntier = 1\nenforcement = "advisory"',
+        ))
+        with self.assertRaisesRegex(ConfigError, r"enforced source_chars.*repository.*files detected"):
+            load_config(self.repo)
+
+    def test_empty_lint_is_not_applicable_when_shell_is_the_only_code(self):
+        (self.repo / "a.py").unlink()
+        policy = PROFILE_POLICY.replace(
+            '[[rule]]\npattern = "*.py"\nclass = "python"\nreason = "Python source"\n', "",
+        )
+        self.write_config(policy.replace('files = ["*.py", "*.sh"]', 'files = ["*.sh"]'))
+        result, document = self.run_json("--only", "lint")
+        self.assertEqual(result.returncode, 0, output(result))
+        check = self.check_by_id(document, "lint")
+        self.assertEqual(check["outcome"], "not_applicable")
+        self.assertEqual(check["measurement"], {"files": 0})
+
+    def test_profile_applies_to_trusted_policy_and_candidate_inventory(self):
+        trusted = self.base / "trusted"
+        trusted.mkdir()
+        shutil.copy2(TOOLS_LOCK, trusted / TOOLS_LOCK.name)
+        trusted_policy = trusted / self.config_path.name
+        trusted_policy.write_text(PROFILE_POLICY.replace('"lint", ', ""), encoding="utf-8")
+        self.add_file("second.py", "print(2)\n")
+        result, document = self.run_json("--policy-from", str(trusted))
+        self.assertEqual(result.returncode, 2, output(result))
+        self.assertEqual(document["decision"], "error")
+        self.assertRegex(document["error"], r"lint.*python.*2 files detected")
+
+    def test_layer_order_compares_a_policy_that_predates_the_profile(self):
+        advisory = '''
+[checks.existing-debt]
+adapter = "command"
+tier = 1
+enforcement = "advisory"
+layer = "architecture"
+run = ["python3", "-c", "raise SystemExit(1)"]
+'''
+        self.write_config(PROFILE_POLICY.replace('"lint", ', "").replace(
+            "threshold = 6", "threshold = 8",
+        ) + advisory + '''
+[checks.retired]
+adapter = "old_adapter"
+tier = 1
+enforcement = "enforced"
+''')
+        self.commit_all("Base policy predates the profile")
+        self.write_config(PROFILE_POLICY + advisory.replace('"advisory"', '"enforced"').replace(
+            "raise SystemExit(1)", "print('fixed')",
+        ))
+        self.commit_all("Candidate policy adopts the profile and enforces the advisory")
+
+        result, document = self.run_json("--only", "existing-debt", "--diff-base", "HEAD^")
+        order = document["layer_order"]
+        self.assertEqual(order["status"], "pass", output(result))
+        self.assertEqual(order["active_layer"], "architecture")
+        self.assertEqual(order["removed_checks"], ["retired (adapter old_adapter no longer registered)"])
+        self.assertEqual(result.returncode, 0, output(result))
+
+    def test_tighter_threshold_is_allowed_and_reversing_direction_is_rejected(self):
+        tighter = PROFILE_POLICY.replace("threshold = 6", "threshold = 5")
+        self.write_config(tighter)
+        self.assertEqual(load_config(self.repo).checks["crap"].threshold, 5)
+        self.write_config(tighter.replace("threshold = 5", 'threshold = 5\ndirection = "min"'))
+        with self.assertRaisesRegex(ConfigError, r"checks.crap.*5.*min.*standard.*6"):
+            load_config(self.repo)
+
+    def test_measurement_cutoffs_cannot_be_raised(self):
+        for table, setting, value, standard in (
+            ("clones", "min_tokens", 51, 50),
+            ("shape", "max_chain", 7, 6),
+            ("shape", "clone_min_tokens", 31, 30),
+            ("shape", "clone_similarity", 0.96, 0.95),
+        ):
+            with self.subTest(setting=setting):
+                self.write_config(PROFILE_POLICY.replace(
+                    f"[checks.{table}]\n", f"[checks.{table}]\n{setting} = {value}\n",
+                ))
+                error = rf"checks\.{table}\.{setting}.*{value}.*standard.*{standard}"
+                with self.assertRaisesRegex(ConfigError, error):
+                    load_config(self.repo)
+
+    def test_shipped_policy_matches_profile(self):
+        from quality_gate.adapters import ADAPTERS
+        config = load_config(GATE)
+        self.assertEqual(set(PROFILE), {*ADAPTERS, "history"})
+        for check in config.checks.values():
+            for setting, standard in PROFILE[check.adapter].limits:
+                self.assertEqual(getattr(check.spec, setting), standard, setting)
+        self.assertEqual(
+            {name: rule.threshold for name, rule in PROFILE.items() if rule.required},
+            {"module_contracts": None, **{
+                check.adapter: check.threshold for check in config.checks.values()
+                if check.enforcement == "enforced"
+            }},
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

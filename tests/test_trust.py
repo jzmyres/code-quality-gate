@@ -2001,7 +2001,8 @@ class RepositoryPolicyTests(TrustCase):
         self.add_file(baseline, baseline_text([], check="lint", metric_version="lint/1"))
         self.write_config(config)
         revision = self.directory_revision()
-        (self.repo / "candidate-lisp").mkdir()
+        self.add_file("candidate-lisp/README.md", "# Candidate load path\n")
+        self.commit_all("Track the load directory in the candidate's comparison base")
 
         env = self.default_tool_env()
         result, document = self.run_json(env=env)

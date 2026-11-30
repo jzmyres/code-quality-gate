@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from pathlib import PurePath
 
 from .files import MeasurementUnavailable
+from .policy import AdapterName
 
 PYTHON = "python"
 LISP = "lisp"
@@ -33,8 +34,8 @@ class Language:
 
 _MEASUREMENT_LABELS = {
     "crap": "CRAP",
-    "compat_shims": "compatibility shims",
-    "env_surface": "environment access",
+    AdapterName.COMPAT_SHIMS: "compatibility shims",
+    AdapterName.ENV_SURFACE: "environment access",
 }
 
 

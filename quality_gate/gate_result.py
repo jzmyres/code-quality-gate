@@ -27,6 +27,7 @@ from .policy import (
     LAYER_ORDER,
     MODULE_CONTRACTS_ID,
     RATCHET_BUDGET_SECONDS,
+    AdapterName,
     BaselineEntry,
     CheckDef,
     Config,
@@ -42,6 +43,7 @@ from .runner import EXECUTION_OUTCOMES, Diagnostics, execution_outcome, mark_ste
 
 PASS = "pass"
 FAIL = "fail"
+NOT_APPLICABLE = "not_applicable"
 REJECTED = "rejected"
 ERROR = "error"
 
@@ -147,7 +149,7 @@ class CheckResult:
     def is_satisfied(self) -> bool:
         if self.satisfied is not None:
             return self.satisfied
-        if self.outcome == PASS:
+        if self.outcome in (PASS, NOT_APPLICABLE):
             return True
         return self.kind == "check" and self.enforcement == "advisory"
 
@@ -277,7 +279,8 @@ class LayerDebt:
 def _advisory_counts(results: list[CheckResult]) -> dict[str, int]:
     return {
         result.id: len(advisory_findings(result)) for result in results
-        if result.enforcement == "advisory" and result.completed_with_verdict()
+        if result.enforcement == "advisory"
+        and (result.completed_with_verdict() or result.outcome == NOT_APPLICABLE)
     }
 
 
@@ -779,7 +782,7 @@ def _evidence_matches(result: Any, required: tuple[str, ...]) -> bool:
 def _counts_for(result: Any, required: tuple[str, ...]) -> bool:
     if result.kind != "check" or result.enforcement != "enforced":
         return False
-    if not result.is_satisfied():
+    if result.outcome == NOT_APPLICABLE or not result.is_satisfied():
         return False
     return _evidence_matches(result, required)
 
@@ -955,7 +958,7 @@ def _advisory_failed(result: Any) -> bool:
     return (
         result.kind == "check"
         and result.enforcement == "advisory"
-        and result.outcome != "pass"
+        and result.outcome not in (PASS, NOT_APPLICABLE)
     )
 
 
@@ -1199,8 +1202,8 @@ def _ledger_finding(finding: FindingResult | dict[str, Any]) -> dict[str, Any]:
 
 
 def _reported_findings(result: CheckResult) -> list[Any]:
-    if result.adapter in ("comments", "env_surface") and result.measurement is not None:
-        return [*result.findings, *result.measurement["findings"]]
+    if result.adapter in (AdapterName.COMMENTS, AdapterName.ENV_SURFACE) and result.measurement is not None:
+        return [*result.findings, *result.measurement.get("findings", [])]
     return result.findings
 
 
@@ -1272,7 +1275,7 @@ def ledger_record(
     }
 
 
-CRAP_ADAPTERS = {"python_crap", "elisp_crap"}
+CRAP_ADAPTERS = {AdapterName.PYTHON_CRAP, AdapterName.ELISP_CRAP}
 MAP_SCOPES = {
     "full": "full", "prune": "full", "record": "full",
     "partial": "targeted", "targeted": "targeted",
@@ -1295,7 +1298,7 @@ def _map_validate_check(row: dict) -> None:
         _require(isinstance(row.get(key), str), f"checks.{key}")
     _require(type(row.get("satisfied")) is bool, "checks.satisfied")
     _require(row["execution"] == "not_run" or row["execution"] in EXECUTION_OUTCOMES, "checks.execution")
-    _require(row["outcome"] in (PASS, FAIL, "unsupported", "error"), "checks.outcome")
+    _require(row["outcome"] in (PASS, FAIL, NOT_APPLICABLE, "unsupported", "error"), "checks.outcome")
     _map_list(row.get("findings"), dict, "checks.findings")
     _require(isinstance(row.get("measurement", {}), dict), "checks.measurement")
     _require(row.get("reason") is None or isinstance(row["reason"], str), "checks.reason")

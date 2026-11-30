@@ -7,7 +7,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from . import ratchet, static_findings
-from .files import MeasurementUnavailable, _class_text, partition_languages, source_languages
+from .files import MeasurementUnavailable, partition_languages, source_languages
 from .gate_result import AdapterContext, _adapter_selection, _baseline_entries, _finish_ratchet, _tests_result
 from .policy import BaselineEntry, GateError
 
@@ -74,10 +74,7 @@ def _baseline_domain(entries: list[BaselineEntry], unavailable: dict[str, str]) 
 
 
 def run(context: AdapterContext, *, driver_for: Callable) -> object:
-    spec, start, selected, classes = _adapter_selection(context)
-    if not selected:
-        return _tests_result(context.check, spec, start, context.prefix,
-                             f"no files selected (classes: {_class_text(classes)})")
+    spec, start, selected, _ = _adapter_selection(context)
     try:
         sources = source_languages(context.root, selected, context.config, context.classes)
         diagnostics, unavailable = _collect(context.root, spec, sources, driver_for)

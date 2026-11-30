@@ -70,9 +70,30 @@ in how each one invokes the gate.
 
 | Consumer | Language | `[code]` | Classes, then checks | How it runs the gate |
 | --- | --- | --- | --- | --- |
-| This repository | Python, with Emacs Lisp helpers and a Git hook | `*.py`, `*.sh`, `*.el`; shebangs `sh`, `bash`, `python*` | `python`, `test`, `hooks`, `elisp`, `elisp-suite`, `config`, `build`, `doc`; `lint`, `clones`, `tests` (`python_tests`), `crap` (`python_crap`), `shape` (`python_shape`), `variant-dispatch` (`variant_dispatch`), `verification`, `elisp-tests`, `elisp-crap` | `make check` runs `python3 -I qg.py check --full`. CI judges pushes and pull requests with the base commit's gate and policy. |
+| This repository | Python, with Emacs Lisp helpers and a Git hook | `*.py`, `*.sh`, `*.el`; shebangs `sh`, `bash`, `python*` | `entry`, `python`, `test`, `hooks`, `elisp`, `elisp-suite`, `config`, `build`, `doc`; `lint`, `clones`, `tests` (`python_tests`), `crap` (`python_crap`), `shape` (`python_shape`), `variant-dispatch` (`variant_dispatch`), `verification`, `elisp-tests`, `elisp-crap` | `make check` runs `python3 -I qg.py check --full`. CI judges pushes and pull requests with the base commit's gate and policy. |
 | A shell and Python agent harness | Shell and Python | `*.py`, `*.sh`; shebangs `sh`, `bash`, `python*` | `python`, `test`, `shell-tested`, `shell-sourced`, `shell-probe`, `config`, `build`, `doc`, `gate`; command checks for Ruff, ShellCheck and JSON, `clones`, `tests` (`python_tests`), `crap` (`python_crap`), `verification` | A runner gates each candidate with `--policy-from` the last landed commit |
 | An Emacs Lisp editor configuration | Emacs Lisp, with shell helpers | Emacs Lisp sources and their shell helpers | `modules`, `tools`, `suites`, `startup`, `shell`, `config`, `data`, `docs`, `fixture`, `gate`; `emacs-tests`, `tooling-tests` (`elisp_tests`), `emacs-crap`, `tooling-crap` (`elisp_crap`), byte compilation, Checkdoc, `shellcheck` (`command`) | Ran beside its own older gate, recording parity first |
+
+### Standard profile and consumer migration
+
+Every consuming repository runs the gate's standard profile for the languages detected in its
+inventory. The [profile table](docs/SCHEMA.md#standard-profile) lists the required adapters, the
+languages each can measure and the standard thresholds. The gate's own policy uses those thresholds.
+
+Policy loading fails if a required adapter lacks an enforced check selecting files of a detected
+language or if a check loosens a standard threshold. The error gives the adapter, language and
+file count, or the check, configured threshold and standard. A reasoned baseline can accept existing
+debt. Bash requires the available shell checks, and lint is required for Python and Emacs Lisp.
+
+With `--policy-from` the trusted policy must cover the candidate tree. The profile applies only
+to the policy judging the current tree. A layer-order comparison can load a policy that predates
+the profile and reports `not_measured` if its configuration or historical inputs fail to load.
+The editor repository's next pin bump must satisfy the profile. The gate never relaxes it.
+
+A class-scoped check selecting zero files reports `not_applicable` and `0 files`. The JSON
+result records the outcome and the summary counts it separately, as in
+`check: passed with 1 not applicable`. If a required check selects zero files while its inventory
+contains a language it covers, the check fails and names the classes and the detected file count.
 
 ### Upgrading consumer pins for module contracts
 
@@ -1763,8 +1784,8 @@ the failed conditions and the destination's sorted public entry points. If inven
 the contract has `caused_by = ["inventory"]`.
 
 `execution` is `completed`, `budget` (a budget expired), `signal` or `error`.
-`outcome` is the adapter's raw verdict: `pass`, `fail`, `unsupported` or `error`; later
-tier-3 adapters add `proved`, `no_counterexample` and `unknown`. `satisfied` is true when the
+The adapter's raw `outcome` is `pass`, `fail`, `not_applicable`, `unsupported` or `error`.
+Later tier-3 adapters add `proved`, `no_counterexample` and `unknown`. `satisfied` is true when the
 policy obligation is met after baselines and enforcement: a finding inside a valid baseline keeps
 `outcome = "fail"` and sets `satisfied = true`. Advisory checks do not block the whole-tree
 judgement. Missing evidence is `unsupported`, never `pass`. The policy checks have one wall-clock

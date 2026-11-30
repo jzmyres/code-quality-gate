@@ -17,6 +17,8 @@ from support import (
     output,
 )
 
+from quality_gate import adapters, gate_result
+
 sys.path.insert(0, str(GATE))
 regexrun = importlib.import_module("quality_gate.regexrun")
 output_patterns = importlib.import_module("quality_gate.output_patterns")
@@ -167,16 +169,33 @@ class CommandCheckTests(FixtureCase):
         self.assertIn("did not match must_match", text)
         self.assertIn("needle", text)
 
-    def test_command_with_no_files_selected_fails(self) -> None:
+    def test_command_with_no_files_selected_is_not_applicable(self) -> None:
         self.write_config(
             with_command(
                 '["python3", "-c", "print(\'x\')", "{files}"]',
                 classes=("empty",),
             )
         )
-        result, check = self.failed_lint()
-        self.assertEqual(check["outcome"], "fail")
-        self.assertIn("no files selected", result.stderr)
+        result, document = self.run_json()
+        self.assertEqual(result.returncode, 1, output(result))
+        check = self.check_by_id(document, "lint")
+        self.assertEqual(check["outcome"], "not_applicable")
+        self.assertEqual(check["measurement"], {"files": 0})
+        self.assertIn("0 files (no files selected", result.stderr)
+        self.assertIn("check: failed (obligation empty tier 1)", result.stderr)
+
+    def test_command_adapter_rejects_empty_file_input_on_direct_dispatch(self) -> None:
+        self.write_config(with_command('["missing-command", "{files}"]'))
+        config = adapters.load_config(self.repo)
+        check = config.checks["lint"]
+        context = gate_result.AdapterContext(
+            self.repo, config, check, [], {}, "check: lint", {}, self.base,
+            inventory_files=[],
+        )
+        result = check.descriptor.run(context)
+        self.assertEqual(result.outcome, "fail")
+        self.assertIn("no files selected (classes: python)", result.reason)
+        self.assertIsNone(result.diagnostics.argv)
 
     def test_unknown_tool_is_unsupported(self) -> None:
         self.write_config(with_command('["{tool:mystery}"]'))
