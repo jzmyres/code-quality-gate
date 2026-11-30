@@ -1,0 +1,45 @@
+#!/bin/bash
+set -euo pipefail
+export GIT_NO_REPLACE_OBJECTS=1
+
+remote_main="refs/remotes/$1/main"
+temporary=
+candidate=
+
+cleanup() {
+    local status=$?
+    if [[ -n "$candidate" ]]; then
+        git worktree remove --force "$candidate" || status=1
+    fi
+    if [[ -n "$temporary" ]]; then
+        if [[ -d "$temporary/base" ]]; then
+            chmod -R u+w "$temporary/base" || status=1
+        fi
+        rm -rf -- "$temporary" || status=1
+    fi
+    exit "$status"
+}
+trap cleanup EXIT
+
+while read -r local_ref local_oid _remote_ref _remote_oid; do
+    if [[ "$local_ref" == "(delete)" ]]; then
+        continue
+    fi
+    if [[ -z "$temporary" ]]; then
+        if ! base=$(git rev-parse --verify --quiet --end-of-options "${remote_main}^{commit}"); then
+            printf 'pre-push: missing base commit at %s\n' "$remote_main" >&2
+            exit 1
+        fi
+        temporary=$(mktemp -d /tmp/qg-pre-push.XXXXXXXX)
+        mkdir "$temporary/base"
+        git archive "$base" | tar -x -C "$temporary/base"
+        chmod -R a-w "$temporary/base"
+    fi
+    commit=$(git rev-parse --verify --end-of-options "${local_oid}^{commit}")
+    git -c core.hooksPath=/dev/null worktree add --quiet --detach "$temporary/candidate" "$commit"
+    candidate="$temporary/candidate"
+    QG_DIFF_BASE="$base" python3 -I -B "$temporary/base/qg.py" --repo "$candidate" \
+        check --full --policy-from "$temporary/base" </dev/null
+    git worktree remove --force "$candidate"
+    candidate=
+done

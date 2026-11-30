@@ -109,6 +109,8 @@ tests, the gate opens it without following symlinks or blocking, requires a
 regular file and compares its contents with the canonical settings. A difference or
 non-regular file is a configuration error. Coverage combination and CRAP analysis use the canonical
 settings passed as data, even if the file changes after that comparison.
+When the policy selects `{python} quality_gate/test_shards.py`, the trusted
+gate uses its bundled shard runner to discover and execute the candidate tests.
 
 For each protected input whose candidate content differs from the trusted
 directory:
@@ -291,9 +293,16 @@ schema 3 and has no `trust` key.
   The trusted directory compares files and globs only, so the caller checks the
   pin. An unprotected pin can change and become the trusted gate in a later run
   whose trusted directory contains that change.
-* **CI trust.** The workflow file is part of the candidate; branch protection
-  and review cover it. A `[protect]` glob can still block an unreviewed change
-  to it.
+* **CI trust.** On pull requests and pushes to `main`, CI runs the gate and policy
+  from the event base. A pull request that edits `.github/workflows/check.yml`
+  runs its edited workflow, so CI alone cannot stop a pull request that removes
+  the check. The maintainer owns the branch protection settings **Require status
+  checks to pass before merging** for the gate and **Require pull request reviews
+  before merging** for workflow changes. Since 2026-11-29, repository ruleset
+  `28362135` on `main` blocks deletion and force-pushes and requires linear
+  history. Required pull requests, required reviews and required status checks
+  are unset because the agents push with the owner's own account.
+  [GitHub branch protection settings](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/about-protected-branches)
 * **Verification loss inside test code.** Deleted tests, added skips and grown
   pragmas are measured by the `verification` adapter (M2c), not by this
   contract; its baseline is protected like every other baseline.

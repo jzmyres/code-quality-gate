@@ -23,6 +23,11 @@ code = true
 description = "Python tests that execute the gate on fixture repositories"
 checks = ["ruff", "clones", "tests", "verification", "source-chars", "comments", "module-graph"]
 
+[classes.hooks]
+code = true
+description = "Git hooks exercised by the Python integration tests"
+checks = ["tests", "source-chars", "comments"]
+
 [classes.elisp]
 code = true
 description = "Emacs Lisp measurement helpers, measured by the gate's own Elisp checks"
@@ -82,6 +87,11 @@ reason = "the one check entry point"
 pattern = ".github/workflows/check.yml"
 class = "build"
 reason = "CI runs the self-check"
+
+[[rule]]
+pattern = "scripts/pre-push"
+class = "hooks"
+reason = "Git executes the pre-push hook"
 
 [[rule]]
 pattern = "*.toml"
@@ -232,6 +242,11 @@ allowed_dependencies = ["core", "crap", "elisp"]
 files = ["tests/*.py", "tests/elisp/*.el"]
 entry_points = []
 allowed_dependencies = ["core", "python", "elisp", "other-adapters", "ratchet", "crap", "python-crap", "elisp-crap"]
+
+[modules.hooks]
+files = ["scripts/pre-push"]
+entry_points = ["scripts/pre-push"]
+allowed_dependencies = ["core"]
 
 [capabilities.run-quality-gate]
 owner = "core"

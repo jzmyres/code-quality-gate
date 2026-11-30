@@ -41,7 +41,7 @@ jobs:
       - name: Install check tools
         run: |
           apt-get update
-          apt-get install -y --no-install-recommends python3 make git ca-certificates curl xz-utils libncurses6
+          apt-get install -y --no-install-recommends python3 perl make git ca-certificates curl xz-utils libncurses6
       - name: Install Debian Emacs
         if: matrix.name == 'debian13'
         run: apt-get install -y --no-install-recommends emacs-nox
@@ -124,23 +124,15 @@ jobs:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           base=""
-          if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
-            if [ -n "$PR_BASE_SHA" ]; then
-              if ! base=$(runuser -u gate -- git rev-parse --verify --quiet "${PR_BASE_SHA}^{commit}"); then
-                base=""
-              fi
-            fi
-          else
-            if [ -n "$BEFORE" ]; then
-              if ! base=$(runuser -u gate -- git rev-parse --verify --quiet "${BEFORE}^{commit}"); then
-                base=""
-              fi
-            fi
-            if [ -z "$base" ]; then
-              if ! base=$(runuser -u gate -- git merge-base HEAD "origin/$DEFAULT_BRANCH"); then
-                base=""
-              fi
-            fi
+          case "$GITHUB_EVENT_NAME" in
+            pull_request) revision="$PR_BASE_SHA" ;;
+            push) revision="$BEFORE" ;;
+            workflow_dispatch) revision="" ;;
+          esac
+          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
+            base=$(runuser -u gate -- git merge-base HEAD "origin/$DEFAULT_BRANCH") || base=""
+          elif [ -n "$revision" ]; then
+            base=$(runuser -u gate -- git rev-parse --verify --quiet --end-of-options "${revision}^{commit}") || base=""
           fi
           if [ -z "$base" ]; then
             printf 'no base commit for %s; expected the pushed change\n' "$GITHUB_EVENT_NAME" >&2
@@ -148,11 +140,28 @@ jobs:
           fi
           printf 'QG_DIFF_BASE=%s\n' "$base" >> "$GITHUB_ENV"
           printf 'the run judges the change from %s\n' "$base"
+      - name: Extract the base checkout
+        if: github.event_name != 'workflow_dispatch'
+        shell: bash
+        run: |
+          base_dir=$(mktemp -d "${RUNNER_TEMP:-/tmp}/qg-base.XXXXXXXX")
+          runuser -u gate -- git archive "$QG_DIFF_BASE" | tar --no-same-owner -x -C "$base_dir"
+          chmod a+rx "$base_dir"
+          chmod -R a-w "$base_dir"
+          printf 'QG_BASE_DIR=%s\n' "$base_dir" >> "$GITHUB_ENV"
       - name: Fetch pinned tools
-        run: runuser -u gate -- python3 -I qg.py tools fetch
+        run: runuser -u gate -- python3 -I -B "${QG_BASE_DIR:-$GITHUB_WORKSPACE}/qg.py" tools fetch
       - name: Show the unprivileged user
         run: runuser -u gate -- id -un
       - name: Run the gate
+        if: github.event_name != 'workflow_dispatch'
+        # Fixed at about 5 x the longest observed run as of 2026-10-31; raise the bound if the program grows.
+        timeout-minutes: 60
+        run: |
+          runuser -u gate -- env QG_DIFF_BASE="$QG_DIFF_BASE" \
+            python3 -I -B "$QG_BASE_DIR/qg.py" --repo "$GITHUB_WORKSPACE" check --full --policy-from "$QG_BASE_DIR"
+      - name: Run the self-check
+        if: github.event_name == 'workflow_dispatch'
         # Fixed at about 5 x the longest observed run as of 2026-10-31; raise the bound if the program grows.
         timeout-minutes: 60
         run: |
@@ -171,7 +180,7 @@ jobs:
       - name: Install test tools
         run: |
           apt-get update
-          apt-get install -y --no-install-recommends python3 make git ca-certificates emacs-nox
+          apt-get install -y --no-install-recommends python3 perl make git ca-certificates emacs-nox
           emacs --version
           python3 --version
           emacs -Q --batch --eval '(unless (equal emacs-version (getenv "EMACS_VERSION")) (kill-emacs 1))'

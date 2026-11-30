@@ -2184,8 +2184,8 @@ class HelperInputTests(ShapeCase):
 SHIPPED_POLICY = (GATE / "quality-gate.toml").read_text(encoding="utf-8")
 SHIPPED_FIXTURE_MODULES = """\
 [modules.gate]
-files = ["qg.py", "quality_gate/mod.py", "quality_gate/elisp/helper.el"]
-entry_points = ["quality_gate/elisp/helper.el"]
+files = ["qg.py", "quality_gate/mod.py", "quality_gate/elisp/helper.el", "scripts/pre-push"]
+entry_points = ["quality_gate/elisp/helper.el", "scripts/pre-push"]
 allowed_dependencies = []
 
 [modules.tests]
@@ -2197,6 +2197,7 @@ allowed_dependencies = ["gate"]
 
 SHIPPED_FILES = {
     "qg.py": "VALUE = 1\n",
+    "scripts/pre-push": "#!/bin/bash\nexit 0\n",
     "quality_gate/mod.py": "def build(value):\n    return value\n",
     "quality_gate/elisp/helper.el": "(defun helper ()\n  nil)\n(provide 'helper)\n",
     "tests/test_mod.py": (
@@ -2251,7 +2252,7 @@ class ShippedPolicyTests(FixtureCase):
         self, env: dict[str, str] | None = None
     ) -> tuple[Any, dict[str, Any], dict[str, Any]]:
         result = self.run_qg_process(
-            "check", "--json", "--only", "shape", env=env
+            "check", "--json", "--only", "shape", env=self.default_tool_env() | (env or {}),
         )
         document = self.parse_json(result)
         contract = self.check_by_id(document, "module-contracts")

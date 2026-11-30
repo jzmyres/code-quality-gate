@@ -150,9 +150,12 @@ def _refuse_worker_options(arguments: tuple[str, ...]) -> None:
 
 
 def _test_command(
-    root: Path, argv: tuple[str, ...], data_dir: Path,
+    root: Path, argv: tuple[str, ...], data_dir: Path, *, trusted: bool = False,
 ) -> tuple[tuple[str, ...], Path | None]:
-    if not _uses_shard_runner(root, argv):
+    if trusted and argv[:2] == ("{python}", "quality_gate/test_shards.py"):
+        bundled_runner = Path(__file__).with_name("test_shards.py")
+        argv = (argv[0], str(bundled_runner), *argv[2:])
+    elif not _uses_shard_runner(root, argv):
         return argv, None
     _refuse_worker_options(argv[2:])
     report = data_dir / "test-results.json"
@@ -602,7 +605,9 @@ def _run_python_tests(context: Any) -> Any:
     deadline = start + spec.budget_seconds
     evidence_dir = context.evidence_dir
     try:
-        argv, result_report = _test_command(root, spec.run, evidence_dir / "data")
+        argv, result_report = _test_command(
+            root, spec.run, evidence_dir / "data", trusted=context.config.trusted_policy,
+        )
     except (OSError, UsageError) as error:
         reason = f"checks.{check.id}.run: {error}"
         return _tests_result(

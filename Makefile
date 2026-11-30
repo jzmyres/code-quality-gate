@@ -4,10 +4,13 @@ SHELL := /bin/bash
 .SHELLFLAGS := -eu -o pipefail -c
 .DEFAULT_GOAL := check
 
-.PHONY: check mutation
+.PHONY: check mutation install-hooks
 
 check:
 	$(PYTHON) -I qg.py check --full
 
 mutation:
 	$(PYTHON) -I tests/mutate_gate.py
+
+install-hooks:
+	git config --local core.hooksPath scripts

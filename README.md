@@ -70,7 +70,7 @@ in how each one invokes the gate.
 
 | Consumer | Language | `[code]` | Classes, then checks | How it runs the gate |
 | --- | --- | --- | --- | --- |
-| This repository | Python, with Emacs Lisp helpers | `*.py`, `*.sh`, `*.el`; shebangs `sh`, `bash`, `python*` | `python`, `test`, `elisp`, `elisp-suite`, `config`, `build`, `doc`; `ruff` (`command`), `clones`, `tests` (`python_tests`), `crap` (`python_crap`), `shape` (`python_shape`), `variant-dispatch` (`variant_dispatch`), `verification`, `elisp-tests`, `elisp-crap`, `elisp-compile`, `elisp-checkdoc` | `make check` runs `python3 -I qg.py check --full`; CI runs `make -k check` with `QG_DIFF_BASE` naming the pushed change |
+| This repository | Python, with Emacs Lisp helpers and a Git hook | `*.py`, `*.sh`, `*.el`; shebangs `sh`, `bash`, `python*` | `python`, `test`, `hooks`, `elisp`, `elisp-suite`, `config`, `build`, `doc`; `ruff` (`command`), `clones`, `tests` (`python_tests`), `crap` (`python_crap`), `shape` (`python_shape`), `variant-dispatch` (`variant_dispatch`), `verification`, `elisp-tests`, `elisp-crap`, `elisp-compile`, `elisp-checkdoc` | `make check` runs `python3 -I qg.py check --full`. CI judges pushes and pull requests with the base commit's gate and policy. |
 | A shell and Python agent harness | Shell and Python | `*.py`, `*.sh`; shebangs `sh`, `bash`, `python*` | `python`, `test`, `shell-tested`, `shell-sourced`, `shell-probe`, `config`, `build`, `doc`, `gate`; `ruff`, `shellcheck`, `json` (`command`), `clones`, `tests` (`python_tests`), `crap` (`python_crap`), `verification` | A runner gates each candidate with `--policy-from` the last landed commit |
 | An Emacs Lisp editor configuration | Emacs Lisp, with shell helpers | Emacs Lisp sources and their shell helpers | `modules`, `tools`, `suites`, `startup`, `shell`, `config`, `data`, `docs`, `fixture`, `gate`; `emacs-tests`, `tooling-tests` (`elisp_tests`), `emacs-crap`, `tooling-crap` (`elisp_crap`), `elisp-compile`, `elisp-checkdoc`, `shellcheck` (`command`) | Ran beside its own older gate, recording parity first |
 
@@ -103,6 +103,7 @@ that predate the opt-in still load.
 
 * Python 3.12 or later (the command uses `tomllib` and coverage uses `sys.monitoring`).
 * Git.
+* Perl with its core `CPAN::Meta::YAML` and `JSON::PP` modules for this repository's workflow tests.
 * Emacs 30.1 or later for the Emacs Lisp checks.
 * The pinned jscpd binary in the tools cache for clone checks.
 * The pinned ruff binary in the tools cache for this repository's own command check.
@@ -1824,6 +1825,12 @@ and `trust.digest`. The full contract is [`docs/TRUST.md`](docs/TRUST.md); the r
 commit is a candidate input until its submodule path is handled by the caller. See the
 [out-of-scope limits](docs/TRUST.md#out-of-scope) and their mitigations.
 
+Install the local pre-push hook with `make install-hooks`. It sets this repository's
+`core.hooksPath` to `scripts`. The hook uses the destination remote's local
+`refs/remotes/<remote>/main` as it stands, without fetching. For each pushed commit,
+it checks a temporary detached worktree with the program and policy extracted from
+that base. A missing base or a failed gate refuses the push.
+
 ### Exit codes
 
 * `0` - the command passed, possibly with exceptions;
@@ -2348,19 +2355,29 @@ after that handover, resolving the judged change, fetching pinned tools, the gat
 run as that user through `runuser`. A restored tools cache keeps its modes and changes only ownership,
 so read-only payloads stay read-only.
 
-The check matrix checks out the full history, restores the pinned tools cache keyed on the environment
-name, architecture and `tools.lock.toml`, fetches any missing tools (including the coverage wheel),
-and runs `make -k check`: Ruff, clones, the test suite under coverage, Python CRAP, Python function
-shape and the Emacs Lisp checks. A checkout of one commit has no base to diff against, so a step
-resolves `QG_DIFF_BASE` and prints it: on a push the event's `before` commit when it is present,
-non-empty and in the history, otherwise (a new branch or a force push whose old commit is not
-fetched) the merge base with the default branch, and on a pull request the event's own base commit,
-which must be present, non-empty and in the fetched history. A value is looked up only when it is set
-and not empty, so even a branch named `none` cannot stand in for a missing base. A failed push
-lookup stays inside a shell condition so the fallback is still reached; a pull request without a
-usable base fails, and a push fails only when the fallback also fails. The gate step passes the
-variable through `runuser`, so every check that diffs judges that one change. On manual dispatch
-only, the separate Debian 13 job restores the same Debian tools cache and runs `make mutation`.
+The check matrix checks out the full history and restores the pinned tools cache keyed on the
+environment name, architecture and `tools.lock.toml`. For a pull request it uses the event's base
+SHA. For a push to `main` it uses the event's `before` commit. The job fails if that commit is
+missing. CI extracts the base into a separate read-only directory, fetches missing tools using the
+base lock, and runs the base's `qg.py check --full --policy-from` with that directory as the trust
+root and the candidate checkout as the repository. Every check that diffs uses that same commit
+through `QG_DIFF_BASE`. Protected changes must satisfy the base's policy. On manual dispatch the
+matrix runs `make -k check` on the candidate with the merge base of the default branch as
+`QG_DIFF_BASE`. The separate Debian 13 mutation job runs only on manual dispatch and restores
+the same Debian tools cache before running `make mutation`.
+
+The first landing needs maintainer review because it adds the policy rule for `scripts/pre-push`
+and teaches the trusted Python adapter to use the bundled shard runner from outside the candidate
+checkout. The pre-change base lacks that adapter support and rejects the policy change. Once this
+revision is the base, the trusted CI invocation can run the full suite.
+
+A pull request that edits `.github/workflows/check.yml` runs its edited workflow. CI alone cannot
+stop a pull request that removes the check. The maintainer owns the branch protection settings
+**Require status checks to pass before merging** for the gate and **Require pull request reviews
+before merging** for workflow changes. Since 2026-11-29, repository ruleset `28362135` on `main`
+blocks deletion and force-pushes and requires linear history. Required pull requests, required
+reviews and required status checks are unset because the agents push with the owner's own account.
+[GitHub branch protection settings](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/about-protected-branches)
 
 Step timeouts are fixed at about five times the longest run observed as of 2026-10-31: 60 minutes
 for the gate, 15 for the cold Emacs build and 120 for the mutation step, and each job adds 10 minutes
@@ -2368,7 +2385,8 @@ of setup for packages, checkout, cache operations, Python installation and fetch
 minutes for Debian, 85 for Ubuntu and 130 for mutation. Raise these bounds if the program grows; a
 bound comfortably above the normal duration is enough to stop a hung job.
 
-Reproduce it locally with the same tools cache:
+Reproduce the manual self-check locally with the same tools cache. The workflow tests use
+`ruamel.yaml` in the Python that runs the suite (`python3-ruamel.yaml` on Debian and Ubuntu).
 
     export QG_TOOLS_DIR=/tmp/qg-tools
     python3 -I qg.py tools fetch

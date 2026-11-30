@@ -333,7 +333,8 @@ class Example:
         self.git("add", "-A", "-f")
 
         args = ("check", "--only", "env_surface", "--json")
-        result = self.run_qg_process(*args)
+        env = self.default_tool_env()
+        result = self.run_qg_process(*args, env=env)
         self.assertEqual(result.returncode, 0, output(result))
         check = self.check_by_id(self.parse_json(result), "env_surface")
         self.assertEqual((check["tier"], check["enforcement"], check["outcome"]),
@@ -350,7 +351,7 @@ class Example:
             allowed.add((relative, line))
             forbidden.add((relative, line + 1))
 
-        result = self.run_qg_process(*args)
+        result = self.run_qg_process(*args, env=env)
         self.assertEqual(result.returncode, 1, output(result))
         check = self.check_by_id(self.parse_json(result), "env_surface")
         self.assertEqual(check["outcome"], "fail")
