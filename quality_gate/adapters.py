@@ -22,7 +22,7 @@ from typing import TYPE_CHECKING, Any, Callable
 from . import (
     clones, command, comments, dead_code, digest_fields, elisp_batch, elisp_crap, elisp_lint,
     elisp_tests, env_surface,
-    module_graph, public_git_revision, public_hardware_model, public_vocab, python_crap, python_mutation,
+    module_graph, python_crap, python_mutation,
     secrets, shell_syntax, stages, static_findings,
     python_shape, python_tests, ratchet, source_chars, variant_dispatch, verification,
 )
@@ -39,7 +39,6 @@ from .policy import (
     GateError,
     UnsupportedError,
     _STRING,
-    _TABLE,
     _check_keys,
     _config_error,
     _describe,
@@ -47,7 +46,6 @@ from .policy import (
     _number,
     _optional_string_list,
     _read_scalar,
-    _read_value,
     _string,
     _string_list,
     _unique,
@@ -695,18 +693,7 @@ _PROVENANCE_FIELDS = (*_PROVENANCE_RECORD_FIELDS, "payload", "payload_sha256")
 _GZIP_DIGEST_FIELDS = ("compressed_sha256", "decoded_sha256")
 _GIT_PAYLOAD_FIELDS = ("path", "commit", "blob", "size")
 _GZIP_PAYLOAD_FIELDS = ("path", "compressed_sha256", "decoded_size")
-_PUBLIC_VOCABULARY_FIELDS = (
-    "path", "published_url", "published_revision", "published_sha256", "published_size", "pointers",
-)
-_PUBLIC_ARCHIVE_FIELDS = ("compressed_sha256", "compressed_size")
-_PUBLIC_MODEL_KEY = "public_hardware_model_v1"
-_POSITIONED_RECORD_FIELDS = (*_PROVENANCE_RECORD_FIELDS, "match_start", "match_end")
-_PUBLIC_MODEL_FIELDS = (*_POSITIONED_RECORD_FIELDS, "decoded_sha256", "catalogue")
-_MODEL_CATALOGUE_FIELDS = ("payload", "sha256", "literal_start", "literal_end")
-_PUBLIC_REVISION_KEY = "public_git_revision_v1"
-_PUBLIC_REVISION_FIELDS = (*_POSITIONED_RECORD_FIELDS, "record_sha256",
-                           "publication")
-_REVISION_PUBLICATION_FIELDS = ("repository_url", "revision", "commit", "tree")
+_REMOVED_SECRET_KEYS = ("public_vocabulary", "public_hardware_model_v1", "public_git_revision_v1")
 
 
 def _valid_python_pointer(parts: tuple[str, ...]) -> bool:
@@ -826,214 +813,6 @@ def _secrets_provenance(raw: dict[str, Any], path: Path, key: str) -> tuple[secr
     return tuple(declarations)
 
 
-def _published_release(row: dict[str, Any], path: Path, where: str) -> tuple[str, str]:
-    url = _string(row, "published_url", path, f"{where}.published_url")
-    revision = _string(row, "published_revision", path, f"{where}.published_revision")
-    if not secrets.FULL_GIT_OBJECT.fullmatch(revision):
-        raise _config_error(path, f"{where}.published_revision", "a full lowercase revision ID", "invalid ID")
-    parts = url.removeprefix("https://").split("/")[1:]
-    if not (
-        re.fullmatch(r"https://[A-Za-z0-9.-]+(/[A-Za-z0-9._@+-]+)+", url)
-        and revision in parts[:-1]
-        and parts[-1] == "tokenizer.json"
-        and not {".", ".."}.intersection(parts)
-    ):
-        raise _config_error(
-            path, where, "an HTTPS tokenizer.json URL containing the full revision", "invalid URL",
-        )
-    return url, revision
-
-
-def _published_keys(row: dict[str, Any], path: Path, where: str) -> frozenset[str]:
-    key = f"{where}.pointers"
-    pointers = _string_list(row, "pointers", path, key)
-    if not 1 <= len(pointers) <= public_vocab.MAX_POINTERS:
-        raise _config_error(path, key, f"1 to {public_vocab.MAX_POINTERS} pointers", "invalid count")
-    keys: set[str] = set()
-    for pointer in pointers:
-        parts = _read_pointer(pointer, path, key, python=False)
-        if len(parts) != 3 or parts[:2] != ("model", "vocab"):
-            raise _config_error(path, key, "a /model/vocab/<key> pointer", "invalid value")
-        _unique(keys, parts[2], path, key, "distinct vocabulary keys", "duplicate", _config_error)
-    return frozenset(keys)
-
-
-def _public_vocab_spec(row: Any, path: Path, where: str) -> public_vocab.PublishedVocabulary:
-    if not isinstance(row, dict):
-        raise _config_error(path, where, "a table", type(row).__name__)
-    name = _string(row, "path", path, f"{where}.path")
-    _validate_exact_path(path, f"{where}.path", name)
-    if not name.endswith((".json", ".json.gz")):
-        raise _config_error(path, where, "a .json or .json.gz path", "invalid suffix")
-    archive = name.endswith(".json.gz")
-    _check_keys(row, (*_PUBLIC_VOCABULARY_FIELDS, *(_PUBLIC_ARCHIVE_FIELDS if archive else ())), path, where)
-    url, revision = _published_release(row, path, where)
-    size = _integer(
-        row, "published_size", path, f"{where}.published_size", minimum=1,
-        maximum=public_vocab.MAX_PUBLISHED_BYTES,
-    )
-    sha256 = _provenance_digest(row, "published_sha256", path, where)
-    keys = _published_keys(row, path, where)
-    if not archive:
-        return public_vocab.PublishedVocabulary(name, url, revision, sha256, size, keys)
-    compressed = _provenance_digest(row, "compressed_sha256", path, where)
-    compressed_size = _integer(
-        row, "compressed_size", path, f"{where}.compressed_size", minimum=1,
-        maximum=secrets.MAX_PUBLIC_VOCABULARY_GZIP_BYTES,
-    )
-    return public_vocab.PublishedVocabulary(
-        name, url, revision, sha256, size, keys, compressed, compressed_size,
-    )
-
-
-def _public_vocabulary(
-    raw: dict[str, Any], path: Path, key: str,
-) -> tuple[public_vocab.PublishedVocabulary, ...]:
-    name = f"{key}.public_vocabulary"
-    rows = raw.get("public_vocabulary", [])
-    if not isinstance(rows, list) or len(rows) > public_vocab.MAX_ASSETS:
-        raise _config_error(path, name, f"up to {public_vocab.MAX_ASSETS} tables", "invalid value")
-    declarations = []
-    seen: set[str] = set()
-    for index, row in enumerate(rows):
-        where = f"{name}[{index}]"
-        declaration = _public_vocab_spec(row, path, where)
-        _unique(seen, declaration.path, path, where, "a unique asset path", "duplicate", _config_error)
-        declarations.append(declaration)
-    return tuple(declarations)
-
-
-def _byte_span(
-    row: dict[str, Any], prefix: str, path: Path, where: str, limit: int,
-) -> tuple[int, int]:
-    start_key, end_key = f"{prefix}_start", f"{prefix}_end"
-    start = _integer(row, start_key, path, f"{where}.{start_key}", minimum=0, maximum=limit)
-    end = _integer(row, end_key, path, f"{where}.{end_key}", minimum=1, maximum=limit)
-    if end <= start:
-        raise _config_error(path, where, "an increasing half-open byte interval", "invalid span")
-    return start, end
-
-
-def _model_catalogue(row: dict[str, Any], path: Path, where: str) -> public_hardware_model.Catalogue:
-    name = f"{where}.catalogue"
-    catalogue = _read_value(row, "catalogue", path, name, _TABLE)
-    _check_keys(catalogue, _MODEL_CATALOGUE_FIELDS, path, name)
-    payload = _read_value(catalogue, "payload", path, f"{name}.payload", _TABLE)
-    source = _git_payload(payload, path, f"{name}.payload")
-    digest = _provenance_digest(catalogue, "sha256", path, name)
-    literal_span = _byte_span(catalogue, "literal", path, name, source.size)
-    return public_hardware_model.Catalogue(source, digest, literal_span)
-
-
-def _public_model_spec(row: Any, path: Path, where: str) -> public_hardware_model.Declaration:
-    _read_scalar(path, where, row, _TABLE)
-    record = _string(row, "record", path, f"{where}.record")
-    _validate_exact_path(path, f"{where}.record", record)
-    if not record.endswith((".json", ".json.gz")):
-        raise _config_error(path, where, "a .json or .json.gz record path", "invalid suffix")
-    archive = record.endswith(".json.gz")
-    allowed = (*_PUBLIC_MODEL_FIELDS, "compressed_sha256") if archive else _PUBLIC_MODEL_FIELDS
-    _check_keys(row, allowed, path, where)
-    pointer_text = _string(row, "pointer", path, f"{where}.pointer")
-    pointer = _read_pointer(pointer_text, path, f"{where}.pointer", python=False)
-    span = _byte_span(row, "match", path, where, secrets._MAX_RECORD_BYTES)
-    catalogue = _model_catalogue(row, path, where)
-    if record == catalogue.payload.path:
-        raise _config_error(path, where, "a separate catalogue operand", "identical paths")
-    decoded = _provenance_digest(row, "decoded_sha256", path, where)
-    compressed = _provenance_digest(row, "compressed_sha256", path, where) if archive else None
-    return public_hardware_model.Declaration(record, pointer, span, decoded, catalogue, compressed)
-
-
-def _public_models(
-    raw: dict[str, Any], path: Path, key: str,
-) -> tuple[public_hardware_model.Declaration, ...]:
-    name = f"{key}.{_PUBLIC_MODEL_KEY}"
-    rows = raw.get(_PUBLIC_MODEL_KEY, [])
-    if not isinstance(rows, list):
-        raise _config_error(path, name, "an array of tables", "invalid value")
-    declarations = []
-    pointers: set[tuple[str, tuple[str, ...]]] = set()
-    matches: set[tuple[str, tuple[int, int]]] = set()
-    for index, row in enumerate(rows):
-        where = f"{name}[{index}]"
-        declaration = _public_model_spec(row, path, where)
-        _unique(pointers, (declaration.record, declaration.pointer), path, where,
-                "a unique record and pointer", "duplicate", _config_error)
-        _unique(matches, (declaration.record, declaration.match_span), path, where,
-                "a unique record and match interval", "duplicate", _config_error)
-        declarations.append(declaration)
-    return tuple(declarations)
-
-
-def _public_object(row: dict[str, Any], field: str, path: Path, where: str) -> public_git_revision.ObjectBody:
-    key = f"{where}.{field}"
-    body = _read_value(row, field, path, key, _TABLE)
-    _check_keys(body, ("payload", "sha256"), path, key)
-    payload_key = f"{key}.payload"
-    source = _git_payload(_read_value(body, "payload", path, payload_key, _TABLE), path, payload_key)
-    if not 0 < source.size <= public_git_revision.MAX_OBJECT_BYTES:
-        raise _config_error(path, key, "a historical Git payload of 1 to 65536 bytes", "invalid size")
-    return public_git_revision.ObjectBody(source, _provenance_digest(body, "sha256", path, key))
-
-
-def _revision_publication(row: dict[str, Any], path: Path, where: str) -> public_git_revision.Publication:
-    key = f"{where}.publication"
-    published = _read_value(row, "publication", path, key, _TABLE)
-    _check_keys(published, _REVISION_PUBLICATION_FIELDS, path, key)
-    repo = _string(published, "repository_url", path, f"{key}.repository_url")
-    repository = public_git_revision.REPOSITORY_URL.fullmatch(repo)
-    if repository is None:
-        raise _config_error(
-            path, f"{key}.repository_url", "an HTTPS Hugging Face model repository URL", "invalid URL",
-        )
-    revision = _string(published, "revision", path, f"{key}.revision")
-    if not public_git_revision.REVISION.fullmatch(revision):
-        raise _config_error(path, f"{key}.revision", "40 lowercase hex digits", "invalid ID")
-    commit = _public_object(published, "commit", path, key)
-    tree = _public_object(published, "tree", path, key)
-    return public_git_revision.Publication(repository[1], revision, commit, tree)
-
-
-def _public_revision_spec(row: Any, path: Path, where: str) -> public_git_revision.Declaration:
-    _read_scalar(path, where, row, _TABLE)
-    _check_keys(row, _PUBLIC_REVISION_FIELDS, path, where)
-    record = _string(row, "record", path, f"{where}.record")
-    _validate_exact_path(path, f"{where}.record", record)
-    if not record.endswith((".json", ".md")):
-        raise _config_error(path, where, "a .json or .md record path", "invalid suffix")
-    pointer_text = _string(row, "pointer", path, f"{where}.pointer")
-    pointer = _read_pointer(pointer_text, path, f"{where}.pointer", python=False)
-    if pointer[-1] != "tokenizer_revision":
-        raise _config_error(
-            path, f"{where}.pointer", "a JSON Pointer ending in tokenizer_revision", "invalid value",
-        )
-    span = _byte_span(row, "match", path, where, secrets._MAX_RECORD_BYTES)
-    published = _revision_publication(row, path, where)
-    if len({record, published.commit.payload.path, published.tree.payload.path}) != 3:
-        raise _config_error(path, where, "separate record, commit and tree paths", "identical paths")
-    digest = _provenance_digest(row, "record_sha256", path, where)
-    return public_git_revision.Declaration(record, pointer, span, digest, published)
-
-
-def _public_revisions(
-    raw: dict[str, Any], path: Path, key: str,
-) -> tuple[public_git_revision.Declaration, ...]:
-    name = f"{key}.{_PUBLIC_REVISION_KEY}"
-    rows = raw.get(_PUBLIC_REVISION_KEY, [])
-    if not isinstance(rows, list) or len(rows) > public_git_revision.MAX_RECORDS:
-        limit = public_git_revision.MAX_RECORDS
-        raise _config_error(path, name, f"up to {limit} tables", "invalid value")
-    declarations = []
-    seen: set[str] = set()
-    for index, row in enumerate(rows):
-        where = f"{name}[{index}]"
-        declaration = _public_revision_spec(row, path, where)
-        _unique(seen, declaration.record, path, where, "a unique record path", "duplicate", _config_error)
-        declarations.append(declaration)
-    return tuple(declarations)
-
-
 _DIGEST_FIELD_KEY = "digest_fields"
 
 
@@ -1085,19 +864,15 @@ def _digest_field_specs(raw: dict[str, Any], path: Path, key: str) -> tuple[dige
 @dataclass(frozen=True)
 class _SecretsSpec:
     digests: tuple[secrets.Provenance, ...]
-    vocabulary: tuple[public_vocab.PublishedVocabulary, ...]
-    models: tuple[public_hardware_model.Declaration, ...]
-    revisions: tuple[public_git_revision.Declaration, ...]
-    digest_fields: tuple[digest_fields.Declaration, ...] = ()
+    digest_fields: tuple[digest_fields.Declaration, ...]
 
 
 def _secrets_spec(raw: dict[str, Any], _root: Path, path: Path, key: str) -> ParsedSpec:
-    return ParsedSpec(
-        _SecretsSpec(_secrets_provenance(raw, path, key), _public_vocabulary(raw, path, key),
-                     _public_models(raw, path, key), _public_revisions(raw, path, key),
-                     _digest_field_specs(raw, path, key)),
-        "secrets/1", ("static",),
-    )
+    for removed in _REMOVED_SECRET_KEYS:
+        if removed in raw:
+            raise ConfigError(f"{path}: {key}.{removed}: removed from the gate")
+    spec = _SecretsSpec(_secrets_provenance(raw, path, key), _digest_field_specs(raw, path, key))
+    return ParsedSpec(spec, "secrets/1", ("static",))
 
 
 def _secrets_result(context: AdapterContext, start: float, child: RunResult, budget: int) -> Any:
@@ -1118,16 +893,6 @@ def _redacted_locations(coordinates: tuple[secrets._Coordinate, ...]) -> list[di
 
 def _scanner_measurement(scan: secrets.VerifiedScan, spec: _SecretsSpec) -> dict[str, Any]:
     measurement: dict[str, Any] = {"verified_sha256_provenance": scan.verified}
-    if spec.vocabulary:
-        measurement["verified_public_vocabulary"] = len(scan.vocabulary)
-        measurement["public_vocabulary_locations"] = [
-            _redacted_locations(row) for row in scan.vocabulary
-        ]
-    if spec.models:
-        measurement["verified_public_hardware_models"] = scan.public_models
-    if spec.revisions:
-        measurement["verified_public_git_revisions"] = len(scan.public_git_revisions)
-        measurement["public_git_revision_locations"] = _redacted_locations(scan.public_git_revisions)
     if spec.digest_fields:
         measurement["verified_digest_fields"] = len(scan.declared_digest_fields)
         measurement["digest_field_locations"] = _redacted_locations(scan.declared_digest_fields)
@@ -1178,10 +943,7 @@ def _trusted_proof_spec(context: AdapterContext) -> _SecretsSpec | None:
     if not context.config.trusted_policy:
         return None
     spec = context.check.spec
-    if not context.config.policy_from_trusted_directory:
-        spec = _SecretsSpec(spec.digests, (), (), (), spec.digest_fields)
-    proofs = (spec.digests, spec.vocabulary, spec.models, spec.revisions, spec.digest_fields)
-    return spec if sum(map(len, proofs)) else None
+    return spec if spec.digests or spec.digest_fields else None
 
 
 def _scan_secrets(context: AdapterContext, binary: Path, directory: Path, start: float, budget: int) -> Any:
@@ -1192,10 +954,7 @@ def _scan_secrets(context: AdapterContext, binary: Path, directory: Path, start:
         verified = secrets.scan_verified(
             binary, root, directory, selected, budget, spec.digests,
             tracked=tracked, open_parent=_parent_fd, run=run,
-            git_run=partial(_secrets_git_command, root, budget), public_vocabulary=spec.vocabulary,
-            prepare_models=partial(public_hardware_model.prepare_scan, spec.models),
-            prepare_git_revisions=partial(public_git_revision.prepare_scan, spec.revisions),
-            field_declarations=spec.digest_fields,
+            git_run=partial(_secrets_git_command, root, budget), field_declarations=spec.digest_fields,
         )
         return _verified_secrets_result(context, start, verified, budget, spec)
     child = secrets.scan(binary, root, directory, selected, budget, open_parent=_parent_fd, run=run)
@@ -1441,7 +1200,7 @@ register_adapter(AdapterDescriptor(
 ))
 register_adapter(AdapterDescriptor(
     "secrets",
-    ("sha256_provenance", "public_vocabulary", _PUBLIC_MODEL_KEY, _PUBLIC_REVISION_KEY, _DIGEST_FIELD_KEY),
+    ("sha256_provenance", _DIGEST_FIELD_KEY, *_REMOVED_SECRET_KEYS),
     _secrets_spec,
     _run_secrets,
     runs_suite=False,

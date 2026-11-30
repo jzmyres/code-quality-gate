@@ -357,13 +357,29 @@ the check unsupported.
 
 Betterleaks prints redacted findings to stderr with the repository-relative
 path, line, and rule. Gate checks print paths, so a credential in a filename
-is visible. A trusted policy may declare a digest field in JSON, a tracked
-single-member gzip JSON record, or a tracked Python dictionary literal.
-The gate hashes a captured tracked file, including a bounded gzip payload.
-JSON records also support pinned reachable Git blobs. The gate verifies that
-the finding identifies the exact value. A gzip
-record requires pins for the compressed and decoded bytes. See the
-[SHA-256 provenance policy](docs/SCHEMA.md#sha-256-provenance-policy).
+is visible.
+
+In a trusted policy, use `sha256_provenance` when the public value is the
+SHA-256 digest of a whole payload. The gate recomputes the digest from the
+payload bytes and verifies that the entire reported value matches. Use
+`digest_fields` when a named writer owns a field that holds a public digest.
+The gate verifies the field location and the whole digest's format.
+
+```toml
+[[checks.secrets.digest_fields]]
+paths = ["reports/*.json"]
+pointer = ["content_sha256"]
+algorithm = "sha256"
+writer = "report publisher"
+reason = "The report publisher hashes the public input bytes."
+```
+
+See the [SHA-256 provenance policy](docs/SCHEMA.md#sha-256-provenance-policy)
+for supported formats and proof requirements.
+
+To recover a removed project-specific prover from the archive tag, for example
+the published vocabulary prover, run
+`git show archive/public-provers-2026-11-29:quality_gate/public_vocab.py`.
 
 ### Source comments
 

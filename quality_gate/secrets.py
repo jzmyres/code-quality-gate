@@ -15,13 +15,12 @@ from array import array
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, replace
-from functools import cached_property, partial
+from functools import cached_property
 from itertools import batched, chain
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from typing import Any
 
-from . import digest_fields, public_vocab
+from . import digest_fields
 from .json_input import load_json
 
 _MAX_FILES_PER_INVOCATION = 24
@@ -30,7 +29,6 @@ _MAX_RECORD_BYTES = 16 << 20
 _MAX_COMPRESSED_BYTES = 16 << 20
 MAX_GIT_PAYLOAD_BYTES = 16 << 20
 MAX_GZIP_PAYLOAD_BYTES = 32 << 20
-MAX_PUBLIC_VOCABULARY_GZIP_BYTES = 16 << 20
 FULL_GIT_OBJECT = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
 _PROMISOR_CONFIG = r"^(extensions\.partialclone|remote\..+\.promisor)$"
 _DIGEST_WIDTH = 64
@@ -65,11 +63,6 @@ class GitPayload:
     commit: str
     blob: str
     size: int
-
-
-_ReadGitBlob = Callable[[GitPayload], tuple[bytes, str] | None]
-_VerifyRows = Callable[[list[dict[str, Any]], Path, _ReportRun], set[int]]
-_PrepareRows = Callable[[dict[str, bool], set[str], _ReadGitBlob], _VerifyRows]
 
 
 @dataclass(frozen=True)
@@ -626,47 +619,6 @@ def _raw_provenance_match(finding: dict[str, Any], path: str, *, python: bool) -
     )
 
 
-def _direct_assignment(row: dict[str, Any], path: str) -> bool:
-    return (
-        _raw_provenance_match(row, path, python=False)
-        and _direct_generic_match(row, path)
-        and row["Attributes"].get("confidence") in ("low", "medium", "high")
-    )
-
-
-def _direct_value_span(
-    row: dict[str, Any], record: _Record, match: tuple[int, int],
-) -> tuple[int, int] | None:
-    bounds = _finding_bounds(row, record)
-    prefix = _match_prefix(row, python=False)
-    if bounds is None or prefix is None:
-        return None
-    start, line_end, width = bounds
-    value_width = width - len(prefix) - 1
-    if match != (start, start + width) or value_width <= 0:
-        return None
-    line_start = record.starts[row["StartLine"] - 1]
-    value_start = start + len(prefix)
-    if _unique_value(record.data, prefix, line_start, line_end, value_width) != value_start:
-        return None
-    return value_start, start + width - 1
-
-
-def _bind_json_pointer(
-    data: bytes, original: Any, span: tuple[int, int], pointer: tuple[str, ...], value: str,
-) -> bool:
-    """Bind the JSON pointer to this literal occurrence using an in-memory marker."""
-    start, end = span
-    if data[start:end] != value.encode("utf-8") or _pointer_value(original, pointer) != value:
-        return False
-    marker = (b"!" if data[start:start + 1] == b"~" else b"~") * (end - start)
-    try:
-        marked = load_json((data[:start] + marker + data[end:]).decode("utf-8"))
-    except (ValueError, RecursionError):
-        return False
-    return _pointer_value(marked, pointer) == marker.decode("ascii")
-
-
 def _candidate_span(finding: dict[str, Any], records: dict[str, _Record]) -> _DigestSpan | None:
     path = finding["File"]
     record = records.get(path)
@@ -924,200 +876,13 @@ def _print_unresolved(findings: list[dict[str, Any]], verified: set[int]) -> int
 
 def _report_findings(
     child: Any, records: dict[str, _Record], run_report: _ReportRun, *,
-    findings: list[dict[str, Any]] | None = None, public_verified: Iterable[int] = (),
+    findings: list[dict[str, Any]] | None = None, field_rows: Iterable[int] = (),
 ) -> tuple[int, int]:
     if findings is None:
         findings = _report(child)
     candidates = _verified_finding_rows(findings, records)
     verified = _replayed_candidates(findings, records, candidates, run_report)
-    return _print_unresolved(findings, verified.union(public_verified)), len(verified)
-
-
-_VOCAB_COMPONENT_FIELDS = _MATCH_FIELDS | {"Optional"}
-
-
-def _exact_publication(data: bytes | None, size: int, digest: str) -> bytes | None:
-    if data is None or len(data) != size or hashlib.sha256(data).hexdigest() != digest:
-        return None
-    return data
-
-
-def _read_exact(path: Path, size: int, digest: str) -> bytes | None:
-    with path.open("rb") as stream:
-        return _exact_publication(stream.read(size + 1), size, digest)
-
-
-def _published_bytes(directory: Path, proof: public_vocab.PublishedVocabulary) -> bytes | None:
-    path = directory / proof.path
-    if proof.compressed_size is None or proof.compressed_sha256 is None:
-        return _read_exact(path, proof.published_size, proof.published_sha256)
-    archive = _read_exact(path, proof.compressed_size, proof.compressed_sha256)
-    if archive is None:
-        return None
-    raw = _single_gzip_member(archive, proof.published_size)
-    return _exact_publication(raw, proof.published_size, proof.published_sha256)
-
-
-def _vocabulary_report_metadata(row: dict[str, Any]) -> bool:
-    return (
-        row.keys() - {"ComponentSets"} == _RAW_FINDING_FIELDS
-        and row["Tags"] == [] and row["SymlinkFile"] == ""
-        and all(row[field] == "" for field in _GIT_FINDING_FIELDS)
-    )
-
-
-def _public_row(row: dict[str, Any], path: str) -> bool:
-    return (
-        (row["File"], row["RuleID"]) == (path, "generic-password") and "\ufffd" not in path
-        and _vocabulary_report_metadata(row)
-        and _raw_attachment_matches(row, path)
-        and row["Fingerprint"] == f"{path}:generic-password:{row['StartLine']}"
-    )
-
-
-def _only_report_object(items: Any, fields: set[str]) -> dict[str, Any] | None:
-    if not isinstance(items, list) or len(items) != 1:
-        return None
-    item, = items
-    if not isinstance(item, dict) or item.keys() != fields:
-        return None
-    return item
-
-
-def _vocabulary_components(row: dict[str, Any]) -> tuple[dict[str, Any], ...] | None:
-    if "ComponentSets" not in row:
-        return ()
-    group = _only_report_object(row["ComponentSets"], {"components"})
-    if group is None:
-        return None
-    component = _only_report_object(group["components"], _VOCAB_COMPONENT_FIELDS)
-    if component is None:
-        return None
-    if component["RuleID"] != "generic-username" or component["Optional"] is not True:
-        return None
-    return (component,)
-
-
-def _vocabulary_spans(
-    record: _Record, rows: tuple[dict[str, Any], ...], keys: frozenset[str],
-) -> set[public_vocab.MemberSpan]:
-    spans = set()
-    for row in rows:
-        span = public_vocab.member_span(record.data, record.starts, row, keys)
-        if span is None or span in spans:
-            return set()
-        spans.add(span)
-    return spans
-
-
-def _raw_comparable(row: dict[str, Any]) -> dict[str, Any]:
-    attributes = {key: value for key, value in row["Attributes"].items() if key != "path"}
-    return dict(row, File=None, Fingerprint=None, Attributes=attributes)
-
-
-def _inflated_rows(
-    directory: Path, path: str, data: bytes, run_report: _ReportRun,
-) -> dict[_Coordinate, list[dict[str, Any]]]:
-    """Replay verified bytes under the same relative name without the gzip suffix."""
-    relative = path.removesuffix(".gz")
-    with TemporaryDirectory(prefix="qg-public-vocabulary-", dir=directory) as work:
-        destination = Path(work) / relative
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        destination.write_bytes(data)
-        findings = _direct_report([relative], partial(run_report, cwd=Path(work)), archive_depth=0)
-    return _by_coordinate(findings)
-
-
-def _same_inflated_row(
-    row: dict[str, Any], inflated: dict[_Coordinate, list[dict[str, Any]]],
-) -> bool:
-    relative = row["File"].removesuffix(".gz")
-    replay = inflated.get((relative, *_coordinate(row)[1:]), [])
-    return (
-        len(replay) == 1 and _public_row(replay[0], relative)
-        and _raw_comparable(row) == _raw_comparable(replay[0])
-    )
-
-
-_VocabularyRows = dict[int, tuple[dict[str, Any], ...]]
-
-
-def _typed_vocabulary_rows(
-    data: bytes, candidates: _VocabularyRows, keys: frozenset[str],
-) -> _VocabularyRows:
-    record = _record(data)
-    spans = {index: _vocabulary_spans(record, rows, keys) for index, rows in candidates.items()}
-    proven = public_vocab.proven_spans(data, set().union(*spans.values()))
-    return {index: rows for index, rows in candidates.items() if spans[index] and spans[index] <= proven}
-
-
-def _direct_vocabulary_rows(
-    path: str, typed: _VocabularyRows, gzip: bool,
-    baseline: dict[_Coordinate, list[dict[str, Any]]], run_report: _ReportRun,
-) -> _VocabularyRows:
-    direct = _by_coordinate(_direct_report([path], run_report, archive_depth=int(gzip)))
-    return {index: rows for index, rows in typed.items() if _same_unique_row(rows[0], baseline, direct)}
-
-
-def _verify_vocabulary_replay(
-    directory: Path, proof: public_vocab.PublishedVocabulary, data: bytes, typed: _VocabularyRows,
-    baseline: dict[_Coordinate, list[dict[str, Any]]], run_report: _ReportRun,
-) -> _VocabularyRows:
-    gzip = proof.compressed_size is not None
-    identical = _direct_vocabulary_rows(proof.path, typed, gzip, baseline, run_report)
-    if not gzip or not identical:
-        return identical
-    inflated = _inflated_rows(directory, proof.path, data, run_report)
-    return {index: rows for index, rows in identical.items() if _same_inflated_row(rows[0], inflated)}
-
-
-def _asset_rows(
-    directory: Path, proof: public_vocab.PublishedVocabulary, candidates: _VocabularyRows,
-    baseline: dict[_Coordinate, list[dict[str, Any]]], run_report: _ReportRun,
-) -> _VocabularyRows:
-    if len(candidates) > public_vocab.MAX_POINTERS:
-        return {}
-    data = _published_bytes(directory, proof)
-    if data is None:
-        return {}
-    typed = _typed_vocabulary_rows(data, candidates, proof.keys)
-    if not typed:
-        return {}
-    return _verify_vocabulary_replay(directory, proof, data, typed, baseline, run_report)
-
-
-def _group_vocabulary_findings(
-    findings: list[dict[str, Any]], public_paths: dict[str, public_vocab.PublishedVocabulary],
-) -> dict[str, _VocabularyRows]:
-    grouped: dict[str, _VocabularyRows] = defaultdict(dict)
-    for index, row in enumerate(findings):
-        path = row["File"]
-        if path in public_paths and _public_row(row, path):
-            components = _vocabulary_components(row)
-            if components is not None:
-                grouped[path][index] = (row, *components)
-    return grouped
-
-
-def _verified_vocabulary_rows(
-    directory: Path, findings: list[dict[str, Any]],
-    public_vocabulary: dict[str, public_vocab.PublishedVocabulary], run_report: _ReportRun,
-) -> _VocabularyRows:
-    if not public_vocabulary:
-        return {}
-    verified = {}
-    baseline = _by_coordinate(findings)
-    for path, candidates in _group_vocabulary_findings(findings, public_vocabulary).items():
-        verified.update(_asset_rows(directory, public_vocabulary[path], candidates, baseline, run_report))
-    return verified
-
-
-def _vocabulary_location(rows: tuple[dict[str, Any], ...]) -> tuple[_Coordinate, ...]:
-    path = rows[0]["File"]
-    return tuple(
-        (path, row["RuleID"], row["StartLine"], row["EndLine"], row["StartColumn"], row["EndColumn"])
-        for row in rows
-    )
+    return _print_unresolved(findings, verified.union(field_rows)), len(verified)
 
 
 @dataclass(frozen=True)
@@ -1125,29 +890,7 @@ class VerifiedScan:
     child: Any
     unresolved: int
     verified: int
-    vocabulary: tuple[tuple[_Coordinate, ...], ...] = ()
-    public_models: int = 0
-    public_git_revisions: tuple[_Coordinate, ...] = ()
     declared_digest_fields: tuple[_Coordinate, ...] = ()
-
-
-def _selected_vocabulary(
-    proofs: tuple[public_vocab.PublishedVocabulary, ...], paths: dict[str, bool], tracked: set[str],
-) -> dict[str, public_vocab.PublishedVocabulary]:
-    return {proof.path: proof for proof in proofs if paths.get(proof.path) and proof.path in tracked}
-
-
-def _prepare_row_proof(
-    prepare: _PrepareRows | None, paths: dict[str, bool], tracked: set[str], git: _GitPayloadReader | None,
-) -> _VerifyRows | None:
-    return prepare(paths, tracked, git.read) if prepare is not None and git is not None else None
-
-
-def _verified_rows(
-    findings: list[dict[str, Any]], directory: Path, run_report: _ReportRun,
-    verify: _VerifyRows | None,
-) -> set[int]:
-    return verify(findings, directory, run_report) if verify is not None else set()
 
 
 def scan_verified(
@@ -1155,9 +898,6 @@ def scan_verified(
     declarations: tuple[Provenance, ...], *,
     tracked: set[str], open_parent: _OpenParent, run: Callable[..., Any],
     git_run: _ReportRun | None = None,
-    public_vocabulary: tuple[public_vocab.PublishedVocabulary, ...] = (),
-    prepare_models: _PrepareRows | None = None,
-    prepare_git_revisions: _PrepareRows | None = None,
     field_declarations: tuple[digest_fields.Declaration, ...] = (),
 ) -> VerifiedScan:
     paths = _snapshot(root, directory, selected, open_parent)
@@ -1171,61 +911,40 @@ def scan_verified(
         "--report-format=json", "--report-path=-",
     ]
 
-    def run_report(targets: Iterable[str], *flags: str, cwd: Path = directory) -> Any:
+    def run_report(targets: Iterable[str], *flags: str) -> Any:
         return run(
-            [*argv, *flags, "--", *targets], cwd=cwd, env={}, budget_seconds=budget,
+            [*argv, *flags, "--", *targets], cwd=directory, env={}, budget_seconds=budget,
             capture_limit=None,
         )
 
-    vocabulary = _selected_vocabulary(public_vocabulary, paths, tracked)
-    verify_models = _prepare_row_proof(prepare_models, paths, tracked, git)
-    verify_revisions = _prepare_row_proof(prepare_git_revisions, paths, tracked, git)
-    verify_fields = partial(_verified_digest_field_rows, declarations=_digest_field_declarations(
-        paths, tracked, field_declarations,
-    )) if field_declarations else None
-    return _scan_reports(
-        directory, sorted(paths) or ["."], pinned, vocabulary, run_report,
-        verify_models, verify_revisions, verify_fields,
-    )
+    fields = _digest_field_declarations(paths, tracked, field_declarations) if field_declarations else {}
+    return _scan_reports(directory, sorted(paths) or ["."], pinned, run_report, fields)
 
 
 def _scan_reports(
     directory: Path, paths: list[str], pinned: dict[str, list[Provenance]],
-    public_vocabulary: dict[str, public_vocab.PublishedVocabulary], run_report: _ReportRun,
-    verify_models: _VerifyRows | None = None, verify_revisions: _VerifyRows | None = None,
-    verify_fields: _VerifyRows | None = None,
+    run_report: _ReportRun, fields: dict[str, tuple[digest_fields.Declaration, ...]],
 ) -> VerifiedScan:
-    unresolved = verified = models = 0
+    unresolved = verified = 0
     reports_by_exit = {}
-    vocabulary = []
-    revisions = []
     digest_locations = []
     for targets in batched(paths, _MAX_FILES_PER_INVOCATION):
         child = run_report(targets)
         safe_child = replace(child, stdout=b"", stderr=b"", output_tail=b"", output_bytes=0)
         if child.execution != "completed":
-            return VerifiedScan(
-                safe_child, unresolved, verified, tuple(sorted(vocabulary)), models, tuple(sorted(revisions)),
-                tuple(sorted(digest_locations)),
-            )
+            return VerifiedScan(safe_child, unresolved, verified, tuple(sorted(digest_locations)))
         findings = _report(child)
         records = _verified_records(directory, targets, pinned)
-        public_rows = _verified_vocabulary_rows(directory, findings, public_vocabulary, run_report)
-        model_rows = _verified_rows(findings, directory, run_report, verify_models)
-        revision_rows = _verified_rows(findings, directory, run_report, verify_revisions)
-        field_rows = _verified_rows(findings, directory, run_report, verify_fields)
+        field_rows = _verified_digest_field_rows(findings, directory, run_report, fields) if fields else set()
         batch_unresolved, batch_verified = _report_findings(
             child, records, run_report, findings=findings,
-            public_verified=public_rows.keys() | model_rows | revision_rows | field_rows,
+            field_rows=field_rows,
         )
         unresolved += batch_unresolved
         verified += batch_verified
-        models += len(model_rows)
-        vocabulary.extend(_vocabulary_location(public_rows[index]) for index in sorted(public_rows))
-        revisions.extend(_coordinate(findings[index]) for index in revision_rows)
         digest_locations.extend(_coordinate(findings[index]) for index in field_rows)
         reports_by_exit[child.returncode] = safe_child
     return VerifiedScan(
         reports_by_exit.get(_FINDINGS_EXIT, safe_child), unresolved, verified,
-        tuple(sorted(vocabulary)), models, tuple(sorted(revisions)), tuple(sorted(digest_locations)),
+        tuple(sorted(digest_locations)),
     )

@@ -125,6 +125,16 @@ class SecretsTests(FixtureCase):
         self.evidence = self.base / "evidence"
         self.evidence.mkdir()
 
+    def test_removed_public_prover_keys_are_policy_usage_errors(self) -> None:
+        for key in ("public_vocabulary", "public_hardware_model_v1", "public_git_revision_v1"):
+            with self.subTest(key=key):
+                self.write_config(BASE_CONFIG + DECLARATION + f"{key} = []\n")
+                result = self.run_qg_process("check", "--only", "secrets", "--json")
+                self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+                report = self.parse_json(result)
+                self.assertEqual(report["decision"], "error")
+                self.assertRegex(report["error"], rf"checks\.secrets\.{key}:.*removed from the gate")
+
     def _require_scanner(self) -> Path:
         tool = tools.load_tools(GATE / "tools.lock.toml")["betterleaks"]
         if not tools._tool_binary(tool, tools._tools_dir()).exists():
@@ -1322,6 +1332,10 @@ decoded_sha256 = "{decoded_pin or hashlib.sha256(record).hexdigest()}"
             mock.patch.object(secrets, "_MAX_RECORD_BYTES", len(record)),
         ):
             self.assertEqual(secrets._read_gzip_record(path).data, record)
+
+        oversized = b'{"record":"' + b"x" * (16 << 20) + b'"}'
+        path.write_bytes(gzip.compress(oversized, mtime=0))
+        self.assertIsNone(secrets._read_gzip_record(path))
 
     def test_gzip_replay_requires_one_complete_identical_row(self) -> None:
         finding = {
