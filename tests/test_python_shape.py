@@ -2286,6 +2286,9 @@ SHIPPED_FILES = {
     "quality-gate-crap.toml": baseline_text(
         [], check="crap", metric_version="python-lines/1"
     ),
+    "quality-gate-speculative-generality.toml": baseline_text(
+        [], check="speculative_generality", metric_version="speculative-generality/1"
+    ),
     "quality-gate-verification.toml": baseline_text(
         [], check="verification", metric_version="verification/1"
     ),

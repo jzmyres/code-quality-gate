@@ -470,6 +470,28 @@ reasoned rule in a class that omits the check. Inline comments have no effect.
 A reasoned baseline can cover existing occurrences up to their stored counts.
 See the [policy schema](docs/SCHEMA.md#compatibility-shims-policy).
 
+### Speculative generality
+
+Add `speculative_generality` to the classes whose source it should measure.
+The check allows zero new findings and reports the path, line, definition,
+and kind. A parameter finding also names the parameter.
+
+| Kind | Finding |
+| --- | --- |
+| `constant_argument` | Every resolved Python or Emacs Lisp call explicitly passes the same literal for a parameter |
+| `unused_default` | Every resolved call omits an optional or keyword parameter with a default |
+| `unchanged_defcustom` | No measured Emacs Lisp source or listed settings file gives a `defcustom` a value different from its default |
+| `single_entry_dispatch` | A Python dict or Emacs Lisp alist or plist literal used for lookup has one entry |
+| `single_implementation` | A measured Python Protocol, ABC, or base class or an Emacs Lisp generic or base class has one measured implementation or subclass |
+
+Argument measurements need a resolved call. Unpacked Python calls and
+computed Emacs Lisp calls mark affected definitions as `not_measured`.
+Bash has its own `bash: speculative generality not measured` record.
+Use `public_entry_points` for externally callable definitions and
+`settings_files` for additional Emacs Lisp settings. Reader failures fail
+the check. A reasoned baseline can cover existing findings up to their
+stored counts. See the [policy schema](docs/SCHEMA.md#speculative-generality-policy).
+
 ### Module graph
 
 The `module_graph` adapter measures Python, Emacs Lisp, and shell files in the named inventory

@@ -289,6 +289,25 @@ class PolicyAdapterBoundaryTests(FixtureCase):
         self.assertEqual(result.outcome, "fail")
         self.assertEqual(result.reason, "a.py:3: python: bare except: pass")
 
+    def test_generality_runner_reports_a_baseline_read_error(self):
+        config_text = STUB_CONFIG.replace('adapter = "stub"', 'adapter = "speculative_generality"')
+        self.write_config(config_text.replace("count = 4", 'baseline = "baseline.toml"'))
+        path = "a.py"
+        self.add_file(path, "def render(width): pass\nrender(3)\n")
+        self.add_file("baseline.toml", baseline_text(
+            [], check="stub", metric_version="speculative-generality/1",
+        ))
+        config = load_config(self.repo)
+        context = adapters.AdapterContext(
+            self.repo, config, config.checks["stub"], [path], {path: "python"}, "stub", {}, self.repo,
+            inventory_files=[path],
+        )
+        (self.repo / "baseline.toml").unlink()
+        with contextlib.redirect_stderr(io.StringIO()):
+            result = adapters._run_speculative_generality(context)
+        self.assertFalse(result.satisfied)
+        self.assertIn("baseline.toml", result.reason)
+
     def crap_policy(self):
         text = COVERAGE_CONFIG.split("[checks.elisp-suite]")[0].replace(
             'checks = ["python-measure", "elisp-measure"]',
@@ -719,6 +738,7 @@ class AdapterRegistrationTests(unittest.TestCase):
     def test_source_finding_registration(self) -> None:
         for name, parser, layer in (
             ("compat_shims", adapters._compat_shims_spec, "interface"),
+            ("speculative_generality", adapters._speculative_generality_spec, "shape"),
             ("swallowed_errors", adapters._swallowed_errors_spec, "detail"),
         ):
             with self.subTest(adapter=name):

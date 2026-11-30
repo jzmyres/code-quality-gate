@@ -9,7 +9,7 @@ from functools import partial
 from pathlib import Path
 from typing import Any
 
-from . import comments, compat_shims, swallowed_errors
+from . import comments, compat_shims, speculative_generality, swallowed_errors
 from .comments import Finding, _allowed
 from .module_graph import Edge, GraphSource, _measured_path, _unresolved
 
@@ -675,3 +675,11 @@ def _external_shell_target(root: Path, name: str) -> bool:
         return True
     command = shutil.which(str(root / name) if "/" in name else name)
     return command is not None and not Path(command).resolve().is_relative_to(root)
+
+
+def measure_speculative_generality(
+    _context: speculative_generality.Source, files: list[str], result: speculative_generality.Measurement,
+) -> None:
+    result.unmeasured.extend(
+        speculative_generality.Unmeasured(path, "bash: speculative generality not measured") for path in files
+    )

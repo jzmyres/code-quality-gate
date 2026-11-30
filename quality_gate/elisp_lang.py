@@ -3,14 +3,16 @@ from __future__ import annotations
 
 import json
 import subprocess
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Iterator
+from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
 
 from . import compat_shims, elisp_batch, swallowed_errors
+from . import speculative_generality as generality
 from .comments import CommentSource, Finding, ReadError, _allowed, _shebang_words, read_files
 from .json_input import load_json
 from .module_graph import Edge, GraphSource, _unresolved
@@ -413,3 +415,173 @@ def measure_edges(graph: GraphSource, sources: list[str], prepared: dict | None)
     )
     for source, row in _elisp_records(elisp, "require", "deferred-require", "path-load"):
         yield Edge(source, row["target"], row["line"], row["kind"])
+
+
+def _generality_elisp_file(reports: dict[str, tuple], _source: Path, path: str) -> list[tuple]:
+    rows, error = reports[path]
+    if error is not None:
+        raise ValueError(error)
+    return [(path, *row) for row in rows]
+
+
+def _elisp_key_arguments(names: dict, values: list, keywords: list) -> dict | None:
+    if len(values) % 2 or None in keywords[::2]:
+        return None
+    bound = {}
+    for keyword, value in zip(keywords[::2], values[1::2], strict=True):
+        if keyword in names:
+            bound.setdefault(names[keyword], value)
+    return bound
+
+
+def _elisp_key_names(parameters: list) -> dict:
+    return {key: name for name, mode, *keys in parameters if mode == "&key"
+            for key in (keys or [f":{name}"])}
+
+
+_ELISP_REQUIRED_MODE = "required"
+_ELISP_PARAMETER_DEFAULTS = {_ELISP_REQUIRED_MODE: False, "&optional": True, "&key": True}
+_ELISP_POSITIONAL_MODES = frozenset(_ELISP_PARAMETER_DEFAULTS) - {"&key"}
+
+
+def _elisp_arguments(parameters: list, values: list, keywords: list) -> dict | None:
+    if None in parameters:
+        return None
+    positional = [name for name, mode, *_ in parameters if mode in _ELISP_POSITIONAL_MODES]
+    required = sum(param[1] == _ELISP_REQUIRED_MODE for param in parameters)
+    if len(values) < required:
+        return None
+    bound = dict(zip(positional, values, strict=False))
+    rest = len(positional)
+    return _elisp_bind_tail(parameters, values[rest:], keywords[rest:], bound)
+
+
+def _elisp_bind_tail(parameters: list, values: list, keywords: list, bound: dict) -> dict | None:
+    keys = _elisp_key_names(parameters)
+    if keys:
+        additional = _elisp_key_arguments(keys, values, keywords)
+        return None if additional is None else bound | additional
+    if values and not any(param[1] in ("&rest", "&body") for param in parameters):
+        return None
+    return bound
+
+
+def _generality_elisp_functions(events: list) -> dict:
+    functions = defaultdict(list)
+    for path, line, name, parameters in events:
+        defaults = {param[0]: _ELISP_PARAMETER_DEFAULTS[param[1]] for param in parameters
+                    if param and param[1] in _ELISP_PARAMETER_DEFAULTS}
+        info = generality.Calls(generality.Definition(path, line, name), defaults)
+        functions[name].append((info, parameters))
+    return functions
+
+
+def _generality_elisp_bind(events: list, functions: dict) -> None:
+    for _path, _line, name, values, keywords in events:
+        definitions = functions.get(name, ())
+        for info, parameters in definitions:
+            bound = _elisp_arguments(parameters, values, keywords) if len(definitions) == 1 else None
+            if bound is None:
+                info.unresolved = "unresolved argument binding"
+            else:
+                info.arguments.append(bound)
+
+
+def _generality_elisp_computed(events: list, functions: dict, result: generality.Measurement) -> None:
+    for path, line, names in events:
+        targets = functions.keys() & set(names)
+        if not targets:
+            result.unavailable(generality.Definition(path, line, "<call>"), "computed call target")
+        for target in targets:
+            for info, _ in functions[target]:
+                info.unresolved = "computed call target"
+
+
+def _generality_elisp_calls(events: dict, policy: generality.Policy, result: generality.Measurement) -> None:
+    functions = _generality_elisp_functions(events["function"])
+    _generality_elisp_bind(events["call"], functions)
+    for _path, _line, name in events["unpacked"]:
+        for info, _ in functions.get(name, ()):
+            info.unresolved = "unpacked arguments"
+    _generality_elisp_computed(events["computed"], functions, result)
+    for definitions in functions.values():
+        for info, _ in definitions:
+            info.collect(policy, result)
+
+
+def _elisp_group(rows: list) -> defaultdict[str, list]:
+    events = defaultdict(list)
+    for path, line, kind, *fields in rows:
+        events[kind].append((path, line, *fields))
+    return events
+
+
+@dataclass
+class _GeneralityElispData:
+    writes: dict
+    bindings: Counter
+    lookups: set
+    implementations: Counter
+
+    @classmethod
+    def from_events(cls, events: dict, settings: dict):
+        writes = defaultdict(set)
+        for _path, _line, name, value in (*events["write"], *settings["write"]):
+            writes[name].add(value)
+        bindings = Counter(name for _path, _line, name, _kind in events["binding"])
+        lookups = {(name, kind) for _path, _line, name, kind in events["lookup"]}
+        return cls(writes, bindings, lookups, _elisp_implementation_counts(events))
+
+    def unchanged(self, name: str, default: str | None) -> bool:
+        return self.writes[name] <= ({default} if default is not None else set())
+
+    def singleton(self, name: str, table: str) -> bool:
+        return (name, table) in self.lookups and self.bindings[name] == 1
+
+
+def _elisp_implementation_counts(events: dict) -> Counter:
+    methods = {(name, signature) for _path, _line, name, signature in events["method"]}
+    implementations = Counter(("generic", name) for name, _signature in methods)
+    for _path, _line, name, bases in events["subclass"]:
+        implementations.update(("class", base) for base in set(bases) - {name})
+    return implementations
+
+
+def _generality_elisp_data(events: dict, data: _GeneralityElispData) -> Iterator[generality.Finding]:
+    for path, line, name, default in events["custom"]:
+        if data.unchanged(name, default):
+            yield generality.Finding(generality.Definition(path, line, name), "unchanged_defcustom")
+    for path, line, family, name in events["abstraction"]:
+        if data.implementations[family, name] == 1:
+            yield generality.Finding(generality.Definition(path, line, name), "single_implementation")
+
+
+def _generality_elisp_tables(events: dict, data: _GeneralityElispData) -> Iterator[generality.Finding]:
+    tables = {generality.Definition(path, line, name) for path, line, name in events["literal_lookup"]}
+    for path, line, name, table in events["binding"]:
+        if data.singleton(name, table):
+            tables.add(generality.Definition(path, line, name))
+    for definition in tables:
+        yield generality.Finding(definition, "single_entry_dispatch")
+
+
+def measure_speculative_generality(
+    context: generality.Source, files: list[str], result: generality.Measurement,
+) -> None:
+    settings = sorted(set(context.policy.settings_files) - set(files))
+    batch = [*files, *settings]
+    try:
+        data = _form_batch(context, batch, "qg-elisp-generality.el", "(qg-generality-main)")
+        reports = _swallowed_reports(data, batch)
+    except (OSError, ValueError, TypeError) as error:
+        result.errors.extend(ReadError(path, f"cannot read {path}: {error}") for path in batch)
+        return
+    reader = partial(_generality_elisp_file, reports)
+    events, errors = read_files(context.root, files, reader)
+    extra, settings_errors = read_files(context.root, settings, reader)
+    result.errors.extend([*errors, *settings_errors])
+    grouped = _elisp_group(events)
+    data = _GeneralityElispData.from_events(grouped, _elisp_group(extra))
+    _generality_elisp_calls(grouped, context.policy, result)
+    for row in (*_generality_elisp_data(grouped, data), *_generality_elisp_tables(grouped, data)):
+        result.record(context.policy, row)

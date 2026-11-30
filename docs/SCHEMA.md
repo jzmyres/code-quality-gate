@@ -532,6 +532,41 @@ For an intentional public name, use a reasoned rule with an exact
 repository-relative path and a class that omits the check. The adapter has
 no inline suppression syntax.
 
+### Speculative generality policy
+
+The `speculative_generality` adapter belongs to the `shape` layer and
+measures files in the classes that list the check. Its metric version is
+`speculative-generality/1` and its fixed maximum threshold is zero.
+
+```toml
+[checks.speculative_generality]
+adapter = "speculative_generality"
+tier = 1
+enforcement = "enforced"
+baseline = "quality-gate-speculative-generality.toml"
+public_entry_points = ["pkg/cli.py:main", "lisp/tool.el:tool-run"]
+settings_files = ["lisp/site-settings.el"]
+```
+
+The three adapter-specific keys are optional. Each `public_entry_points`
+entry uses an exact repository-relative path and a definition name. Use
+dotted names for Python methods and nested definitions. Listed subjects
+appear in `measurement.not_measured` with their path, line, definition,
+and reason. Each `settings_files` entry is an exact repository-relative
+path to Emacs Lisp read as data. Files listed only there contribute
+customization writes. Python uses the AST and configured
+[import roots](#python-import-roots). Python implementation counts use
+declared bases and protocol implementations evidenced by annotated
+assignments. Emacs Lisp uses the positioned batch
+reader. Bash records the path and its measurement status.
+
+See the [source guide](../README.md#speculative-generality) for finding
+kinds. The report lists individual occurrences in `measurement.findings`.
+Baseline identities use the path, kind, definition, and parameter name
+when applicable. Line movement preserves the identity. Unmeasured
+subjects do not contribute to the threshold. Pruning retains baseline entries
+for definitions whose arguments could not be measured.
+
 ### Evidence and obligations
 
 Each adapter's parser declares the evidence for the configured check.
@@ -555,6 +590,7 @@ The same `tests` evidence identifies producers for verification and its
 | `comments` | `static` |
 | `swallowed_errors` | `static` |
 | `compat_shims` | `static` |
+| `speculative_generality` | `static` |
 | `python_mutation` | `static` |
 | `elisp_crap` | `crap` |
 | `verification` | none |
@@ -893,7 +929,8 @@ and layer, and lists the earlier layer's checks and their debt counts. A bound c
 in the active layer, and a bound increase is refused, including when a protected
 baseline replacement has been authorized. Prune applies only to the active layer and reports any eligible improvements in later layers that must wait.
 
-For `comments`, `swallowed_errors`, `compat_shims`, `env_surface` and tree-scoped
+For `comments`, `swallowed_errors`, `compat_shims`, `speculative_generality`,
+`env_surface` and tree-scoped
 `variant_dispatch`, an optional baseline
 uses the ordinary reasoned format with a fixed threshold of zero. Subjects bind a path
 and a fingerprint of stable finding data. The bound is the count of matching occurrences.

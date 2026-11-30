@@ -8,9 +8,9 @@ import os.path
 import sys
 import symtable
 import tokenize
-from collections import Counter
+from collections import Counter, defaultdict
 from collections.abc import Callable, Iterator, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import cache, partial
 from importlib import import_module
 from importlib._bootstrap_external import _get_supported_file_loaders
@@ -18,11 +18,11 @@ from importlib.machinery import (
     BuiltinImporter, FileFinder, FrozenImporter, ModuleSpec, PathFinder, all_suffixes,
 )
 from importlib.util import resolve_name, spec_from_file_location
-from inspect import Signature, signature
+from inspect import Parameter, Signature, signature
 from pathlib import Path
 from runpy import run_path
 
-from . import comments, compat_shims, module_graph, swallowed_errors
+from . import comments, compat_shims, module_graph, speculative_generality as generality, swallowed_errors
 from .comments import Finding, _allowed
 from .module_graph import (
     Edge, GraphSource, PythonImports, _callee_parts, _measured_path, _unresolved,
@@ -731,3 +731,450 @@ def measure_compat_shims(
             case None:
                 errors.append(row.unmeasured())
     return findings, errors
+
+
+@dataclass(eq=False)
+class _GeneralityScope:
+    path: str
+    parent: _GeneralityScope | None = None
+    owner: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef | None = None
+    bindings: dict[str, list[object]] = field(default_factory=lambda: defaultdict(list))
+    globals: set[str] = field(default_factory=set)
+    nonlocals: set[str] = field(default_factory=set)
+
+    def qualified(self, name: str) -> str:
+        if self.owner is None:
+            return name
+        return self.parent.qualified(f"{self.owner.name}.{name}")
+
+    def module(self) -> _GeneralityScope:
+        scope = self
+        while scope.parent is not None:
+            scope = scope.parent
+        return scope
+
+    def lexical_parent(self) -> _GeneralityScope | None:
+        scope = self.parent
+        while scope and isinstance(scope.owner, ast.ClassDef):
+            scope = scope.parent
+        return scope
+
+    def lookup(self, name: str) -> tuple[_GeneralityScope, object | None]:
+        if name in self.globals:
+            return self.module().lookup(name)
+        if name not in self.nonlocals and name in self.bindings:
+            items = self.bindings[name]
+            return self, items[0] if len(items) == 1 else None
+        scope = self.lexical_parent()
+        return scope.lookup(name) if scope else (self, None)
+
+
+@dataclass(frozen=True)
+class _GeneralityInstance:
+    cls: ast.ClassDef
+
+
+@dataclass(frozen=True)
+class _GeneralityImport:
+    module: str
+    directories: tuple[str, ...]
+    name: str = ""
+
+
+def _generality_positional(args: ast.arguments) -> list[Parameter]:
+    positional = [*args.posonlyargs, *args.args]
+    kinds = [Parameter.POSITIONAL_ONLY] * len(args.posonlyargs)
+    kinds += [Parameter.POSITIONAL_OR_KEYWORD] * len(args.args)
+    defaults = [Parameter.empty] * (len(positional) - len(args.defaults)) + args.defaults
+    return [
+        Parameter(arg.arg, kind, default=default)
+        for arg, kind, default in zip(positional, kinds, defaults, strict=True)
+    ]
+
+
+def _generality_signature(args: ast.arguments) -> Signature:
+    parameters = _generality_positional(args)
+    if args.vararg:
+        parameters.append(Parameter(args.vararg.arg, Parameter.VAR_POSITIONAL))
+    parameters.extend(
+        Parameter(arg.arg, Parameter.KEYWORD_ONLY, default=Parameter.empty if default is None else default)
+        for arg, default in zip(args.kwonlyargs, args.kw_defaults, strict=True)
+    )
+    if args.kwarg:
+        parameters.append(Parameter(args.kwarg.arg, Parameter.VAR_KEYWORD))
+    return Signature(parameters)
+
+
+def _generality_defaults(signature: Signature) -> dict[str, bool]:
+    return {
+        name: parameter.default is not Parameter.empty for name, parameter in signature.parameters.items()
+        if parameter.kind not in (Parameter.VAR_POSITIONAL, Parameter.VAR_KEYWORD)
+    }
+
+
+def _generality_literal(node: ast.expr) -> str | None:
+    try:
+        return repr(ast.literal_eval(node))
+    except (ValueError, TypeError):
+        return None
+
+
+class _GeneralityPython(ast.NodeVisitor):
+    def __init__(self, context: generality.Source):
+        self.imports = PythonImports(context.root, context.python_import_roots)
+        self.discovery = _PythonDiscovery(self.imports, _repository_finder())
+        self.modules = {}
+        self.scopes = {}
+        self.positions = {}
+        self.functions = {}
+        self.classes = {}
+        self.tables = {}
+        self.expressions = []
+        self.annotations = []
+
+    def register_module(self, path: str, tree: ast.Module) -> None:
+        self.scope = _GeneralityScope(path)
+        self.modules[str(self.imports.root / path)] = self.scope
+        self.visit(tree)
+
+    def _visit_scope(self, node, body, arguments=()) -> None:
+        previous = self.scope
+        self.scope = self.scopes[node] = _GeneralityScope(previous.path, previous, node)
+        for arg in arguments:
+            self.scope.bindings[arg.arg].append(arg)
+        for statement in body:
+            self.visit(statement)
+        self.scope = previous
+
+    def _visit_function(self, node) -> None:
+        self.scope.bindings[node.name].append(node)
+        self.positions[node] = self.scope
+        args = node.args
+        for expression in (*node.decorator_list, *args.defaults, *filter(None, args.kw_defaults)):
+            self.visit(expression)
+        self.functions[node] = _generality_signature(args)
+        arguments = [*args.posonlyargs, *args.args, *args.kwonlyargs]
+        arguments.extend(arg for arg in (args.vararg, args.kwarg) if arg)
+        self._visit_scope(node, node.body, arguments)
+
+    visit_FunctionDef = _visit_function
+    visit_AsyncFunctionDef = _visit_function
+
+    def visit_ClassDef(self, node: ast.ClassDef) -> None:
+        self.scope.bindings[node.name].append(node)
+        self.classes[node] = self.scope
+        self.positions[node] = self.scope
+        for expression in (*node.bases, *node.decorator_list, *(item.value for item in node.keywords)):
+            self.visit(expression)
+        self._visit_scope(node, node.body)
+
+    def visit_Global(self, node: ast.Global) -> None:
+        if self.scope.parent is not None:
+            self.scope.globals.update(node.names)
+
+    def visit_Nonlocal(self, node: ast.Nonlocal) -> None:
+        self.scope.nonlocals.update(node.names)
+
+    def visit_Lambda(self, node: ast.Lambda) -> None:
+        previous = self.scope
+        self.scope = _GeneralityScope(previous.path, previous)
+        for arg in (*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs,
+                    *filter(None, (node.args.vararg, node.args.kwarg))):
+            self.scope.bindings[arg.arg].append(None)
+        self.visit(node.body)
+        self.scope = previous
+
+    def _visit_comprehension(self, node) -> None:
+        previous = self.scope
+        self.visit(node.generators[0].iter)
+        self.scope = _GeneralityScope(previous.path, previous)
+        for index, generator in enumerate(node.generators):
+            if index:
+                self.visit(generator.iter)
+            self.visit(generator.target)
+            for condition in generator.ifs:
+                self.visit(condition)
+        values = (node.key, node.value) if isinstance(node, ast.DictComp) else (node.elt,)
+        for value in values:
+            self.visit(value)
+        self.scope = previous
+
+    visit_ListComp = _visit_comprehension
+    visit_SetComp = _visit_comprehension
+    visit_DictComp = _visit_comprehension
+    visit_GeneratorExp = _visit_comprehension
+
+    def visit_Name(self, node: ast.Name) -> None:
+        if isinstance(node.ctx, (ast.Store, ast.Del)):
+            self.scope.bindings[node.id].append(None)
+
+    def _visit_assignment(self, targets, value) -> None:
+        for target in targets:
+            if isinstance(target, ast.Name):
+                self.scope.bindings[target.id].append(value)
+                if isinstance(value, ast.Dict):
+                    self.tables[value] = self.definition(self.scope, target, target.id)
+            else:
+                self.visit(target)
+        if value is not None:
+            self.visit(value)
+
+    def visit_Assign(self, node: ast.Assign) -> None:
+        self._visit_assignment(node.targets, node.value)
+
+    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
+        self.annotations.append((self.scope, node))
+        self._visit_assignment([node.target], node.value)
+
+    def visit_Import(self, node: ast.Import) -> None:
+        directories = tuple(self.imports.directories(Path(self.scope.path)))
+        for item in node.names:
+            first = item.name.partition(".")[0]
+            self.scope.bindings[item.asname or first].append(
+                _GeneralityImport(item.name if item.asname else first, directories),
+            )
+
+    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
+        base = _from_base(self.imports, Path(self.scope.path), node)
+        if base is not None:
+            module, directories = base
+            for item in node.names:
+                self.scope.bindings[item.asname or item.name].append(
+                    _GeneralityImport(module, tuple(directories), item.name),
+                )
+
+    def _visit_use(self, node) -> None:
+        self.expressions.append((self.scope, node))
+        self.generic_visit(node)
+
+    visit_Call = _visit_use
+    visit_Subscript = _visit_use
+    visit_Compare = _visit_use
+
+    @staticmethod
+    def definition(scope: _GeneralityScope, node: ast.AST, name: str) -> generality.Definition:
+        return generality.Definition(scope.path, node.lineno, scope.qualified(name))
+
+    def _imported(self, binding: _GeneralityImport, seen: frozenset) -> object:
+        origin = self.discovery.origin(binding.module, binding.directories)
+        scope = self.modules.get(origin)
+        if scope is None or not binding.name:
+            return binding
+        _, value = scope.lookup(binding.name)
+        return self.resolve(scope, value, seen) if value is not None else binding
+
+    def _attribute(self, scope: _GeneralityScope, node: ast.Attribute, seen: frozenset) -> object:
+        owner = self.resolve(scope, node.value, seen)
+        if isinstance(owner, _GeneralityImport):
+            module = f"{owner.module}.{owner.name}" if owner.name else owner.module
+            return self._imported(_GeneralityImport(module, owner.directories, node.attr), seen)
+        if isinstance(owner, _GeneralityInstance):
+            owner = owner.cls
+        if isinstance(owner, ast.ClassDef):
+            bindings = self.scopes[owner].bindings.get(node.attr, [])
+            if len(bindings) == 1:
+                return self.resolve(self.scopes[owner], bindings[0], seen)
+        return None
+
+    def _parameter_type(self, scope: _GeneralityScope, arg: ast.arg, seen: frozenset) -> object:
+        function = scope.owner
+        owner = scope.parent.owner
+        args = [*function.args.posonlyargs, *function.args.args]
+        if isinstance(owner, ast.ClassDef) and args and arg is args[0] and not self._static(function):
+            return _GeneralityInstance(owner)
+        return self._instance(scope.parent, arg.annotation, seen)
+
+    def _instance(self, scope: _GeneralityScope, expression: object, seen: frozenset) -> object:
+        expression = expression.value if isinstance(expression, ast.Subscript) else expression
+        resolved = self.resolve(scope, expression, seen)
+        return _GeneralityInstance(resolved) if isinstance(resolved, ast.ClassDef) else None
+
+    @staticmethod
+    def _static(function) -> bool:
+        return any(
+            _callee_parts(decorator)[-1:] == ("staticmethod",) for decorator in function.decorator_list
+        )
+
+    def resolve(self, scope: _GeneralityScope, node: object, seen: frozenset = frozenset()) -> object:
+        key = (scope, id(node))
+        if key in seen:
+            return None
+        return self._resolve_node(scope, node, seen | {key})
+
+    def _resolve_node(self, scope: _GeneralityScope, node: object, seen: frozenset) -> object:
+        match node:
+            case ast.Name(id=name):
+                owner, value = scope.lookup(name)
+                return self.resolve(owner, value, seen)
+            case ast.Attribute():
+                return self._attribute(scope, node, seen)
+            case ast.arg():
+                return self._parameter_type(scope, node, seen)
+            case _GeneralityImport():
+                return self._imported(node, seen)
+            case ast.Call(func=target):
+                return self._instance(scope, target, seen)
+        return node
+
+    def _table_lookup(self, scope: _GeneralityScope, node) -> None:
+        match node:
+            case ast.Subscript(value=table, ctx=ast.Load()):
+                self._record_table(scope, table)
+            case ast.Call(func=ast.Attribute(value=table, attr="get" | "pop" | "setdefault")):
+                self._record_table(scope, table)
+            case ast.Compare(ops=ops, comparators=operands):
+                for operator, table in zip(ops, operands, strict=True):
+                    if isinstance(operator, (ast.In, ast.NotIn)):
+                        self._record_table(scope, table)
+
+    def _record_table(self, scope: _GeneralityScope, table: ast.expr) -> None:
+        literal = self.resolve(scope, table)
+        if isinstance(literal, ast.Dict) and len(literal.keys) == 1 and literal.keys[0] is not None:
+            self.lookups.add(self.tables.get(literal) or self.definition(scope, literal, "<dict literal>"))
+
+    def _call_signature(self, scope: _GeneralityScope, target, expression) -> Signature:
+        declared = self.functions[target]
+        if not isinstance(self.positions[target].owner, ast.ClassDef) or self._static(target):
+            return declared
+        if self._unbound_method(scope, target, expression):
+            return declared
+        return declared.replace(parameters=list(declared.parameters.values())[1:])
+
+    def _unbound_method(self, scope: _GeneralityScope, target, expression) -> bool:
+        if not isinstance(expression, ast.Attribute):
+            return False
+        receiver = self.resolve(scope, expression.value)
+        return isinstance(receiver, ast.ClassDef) and not any(
+            _callee_parts(decorator)[-1:] == ("classmethod",) for decorator in target.decorator_list
+        )
+
+    def _call_definition(self, target):
+        if not isinstance(target, ast.ClassDef):
+            return target
+        methods = self.scopes[target].bindings.get("__init__", [])
+        return methods[0] if len(methods) == 1 else None
+
+    def _record_call(self, scope: _GeneralityScope, call: ast.Call, result: generality.Measurement) -> None:
+        target = self.resolve(scope, call.func)
+        if isinstance(target, ast.IfExp):
+            self._computed_call(scope, target, result, call)
+        elif (definition := self._call_definition(target)) in self.calls:
+            self._record_arguments(scope, call, definition)
+        elif _generality_unpacked(call) and not _callee_parts(call.func):
+            result.unavailable(self.definition(scope, call, "<call>"), "computed call target")
+
+    def _record_arguments(self, scope, call, definition) -> None:
+        info = self.calls[definition]
+        if _generality_unpacked(call):
+            info.unresolved = "unpacked arguments"
+            return
+        signature = self._call_signature(scope, definition, call.func)
+        try:
+            bound = signature.bind(*call.args, **{kw.arg: kw.value for kw in call.keywords})
+        except TypeError:
+            info.unresolved = "unresolved argument binding"
+            return
+        info.arguments.append({
+            name: _generality_literal(value) for name, value in bound.arguments.items()
+            if name in info.defaults
+        })
+
+    def _possible_targets(self, scope, expression, seen: set):
+        target = self.resolve(scope, expression)
+        if target in seen:
+            return
+        seen.add(target)
+        if isinstance(target, ast.IfExp):
+            yield from self._possible_targets(scope, target.body, seen)
+            yield from self._possible_targets(scope, target.orelse, seen)
+        elif (definition := self._call_definition(target)) in self.calls:
+            yield definition
+
+    def _computed_call(self, scope, expression, result, call) -> None:
+        targets = tuple(self._possible_targets(scope, expression, set()))
+        for target in targets:
+            self.calls[target].unresolved = "computed call target"
+        if not targets:
+            result.unavailable(self.definition(scope, call, "<call>"), "computed call target")
+
+    def _base_class(self, scope, expression):
+        if isinstance(expression, ast.Subscript):
+            expression = expression.value
+        return self.resolve(scope, expression)
+
+    def _protocol(self, cls: ast.ClassDef) -> bool:
+        return any(
+            _generality_protocol(self._base_class(self.classes[cls], base)) for base in cls.bases
+        )
+
+    def _typed_implementations(self):
+        protocols = {cls for cls in self.classes if self._protocol(cls)}
+        for scope, annotation in self.annotations:
+            protocol = self._base_class(scope, annotation.annotation)
+            implementation = self.resolve(scope, annotation.value)
+            if protocol in protocols and isinstance(implementation, _GeneralityInstance):
+                yield protocol, implementation.cls
+
+    def _implementation_counts(self) -> Counter:
+        relationships = {
+            (self._base_class(scope, base), cls) for cls, scope in self.classes.items() for base in cls.bases
+        }
+        relationships.update(self._typed_implementations())
+        return Counter(parent for parent, child in relationships if parent is not child)
+
+    def _collect_implementations(self, policy: generality.Policy, result: generality.Measurement) -> None:
+        implementations = self._implementation_counts()
+        kind = "single_implementation"
+        for cls, scope in self.classes.items():
+            definition = self.definition(scope, cls, cls.name)
+            if result.definition_is_public(policy, definition, ((kind, ""),)):
+                continue
+            if implementations[cls] == 1:
+                result.findings.append(generality.Finding(definition, kind))
+
+    def _collect_uses(self, result: generality.Measurement) -> None:
+        for scope, node in self.expressions:
+            self._table_lookup(scope, node)
+            if isinstance(node, ast.Call):
+                self._record_call(scope, node, result)
+
+    def collect(self, policy: generality.Policy, result: generality.Measurement) -> None:
+        self.lookups = set()
+        self.calls = {
+            node: generality.Calls(self.definition(self.positions[node], node, node.name),
+                                   _generality_defaults(signature))
+            for node, signature in self.functions.items()
+        }
+        self._collect_uses(result)
+        for definition in self.lookups:
+            result.record(policy, generality.Finding(definition, "single_entry_dispatch"))
+        self._collect_implementations(policy, result)
+        for info in self.calls.values():
+            info.collect(policy, result)
+
+
+def _generality_protocol(binding: object) -> bool:
+    return (
+        isinstance(binding, _GeneralityImport)
+        and binding.module in ("typing", "typing_extensions")
+        and binding.name == "Protocol"
+    )
+
+
+def _generality_unpacked(call: ast.Call) -> bool:
+    return any(isinstance(arg, ast.Starred) for arg in call.args) or any(
+        kw.arg is None for kw in call.keywords
+    )
+
+
+def measure_speculative_generality(
+    context: generality.Source, files: list[str], result: generality.Measurement,
+) -> None:
+    trees, errors = comments.read_files(
+        context.root, files, _shim_python_tree, (OSError, SyntaxError, ValueError, RecursionError),
+    )
+    result.errors.extend(errors)
+    index = _GeneralityPython(context)
+    for path, tree in trees:
+        index.register_module(path, tree)
+    index.collect(context.policy, result)

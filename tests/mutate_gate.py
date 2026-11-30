@@ -91,6 +91,22 @@ DECISIONS = (
         "A shell shim calls its target with exactly one forwarding argument.",
     ),
     Decision(
+        "generality_constant_argument",
+        "quality_gate/speculative_generality.py",
+        "_parameter_kind",
+        "comparison",
+        "len(values) != 1",
+        "A constant argument has the same literal at all resolved calls.",
+    ),
+    Decision(
+        "generality_single_dispatch",
+        "quality_gate/python_lang.py",
+        "_GeneralityPython._record_table",
+        "comparison",
+        "len(literal.keys) == 1",
+        "A one-entry dict used for lookup is a finding.",
+    ),
+    Decision(
         "crap_unmeasured",
         "quality_gate/crap.py",
         "score",

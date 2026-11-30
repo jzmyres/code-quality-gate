@@ -45,6 +45,7 @@ from . import (
     shell_lang,
     shell_syntax,
     source_chars,
+    speculative_generality,
     static_findings,
     swallowed_errors,
     variant_dispatch,
@@ -147,17 +148,17 @@ LANGUAGE_DRIVERS = {
     languages.LISP: languages.Language(
         elisp_lang.measure_comments, elisp_lang.measure_edges,
         elisp_crap._measure, elisp_tests._ert_records, elisp_lang.measure_swallowed_errors,
-        elisp_lang.measure_compat_shims,
+        elisp_lang.measure_compat_shims, elisp_lang.measure_speculative_generality,
     ),
     languages.BASH: languages.Language(
         shell_lang.measure_comments, shell_lang.measure_edges, None, None,
         shell_lang.measure_swallowed_errors,
-        shell_lang.measure_compat_shims,
+        shell_lang.measure_compat_shims, shell_lang.measure_speculative_generality,
     ),
     languages.PYTHON: languages.Language(
         python_lang.measure_comments, python_lang.measure_edges,
         python_crap._measure_records, python_tests._result_report, python_lang.measure_swallowed_errors,
-        python_lang.measure_compat_shims,
+        python_lang.measure_compat_shims, python_lang.measure_speculative_generality,
     ),
 }
 
@@ -166,6 +167,7 @@ _edge_driver = partial(_language_driver, "module_edges")
 _comment_driver = partial(_language_driver, "comments")
 _swallowed_driver = partial(_language_driver, "swallowed_errors")
 _shim_driver = partial(_language_driver, "compat_shims")
+_generality_driver = partial(_language_driver, "speculative_generality")
 
 
 def _measure_language(kind: str, language: str, *args: Any) -> Any:
@@ -453,6 +455,7 @@ def _env_problems(findings: list[env_surface.Finding], allow: tuple[AllowEntry, 
 def _source_occurrences(
     context: AdapterContext, start: float, errors: list[str],
     measurement: dict[str, Any], rows: Iterable[static_findings.Occurrence], family: str,
+    *, unmeasured: frozenset[str] = frozenset(),
 ) -> Any:
     if errors:
         return _ratchet_error(context.check, start, context.prefix, GateError("\n".join(errors)))
@@ -461,8 +464,12 @@ def _source_occurrences(
     except GateError as error:
         return _ratchet_error(context.check, start, context.prefix, error)
     findings = static_findings.aggregate(family, rows)
+    domain = ratchet.Domain.all()
+    if unmeasured:
+        subjects = {entry.subject for entry in entries} - unmeasured
+        domain = ratchet.Domain.of_subjects(tuple(sorted(subjects)))
     return _finish_ratchet(
-        context.check, findings, entries, context.prefix, start, ratchet.Domain.all(),
+        context.check, findings, entries, context.prefix, start, domain,
         f"{len(findings)} distinct source findings measured", measurement=measurement,
     )
 
@@ -621,6 +628,62 @@ def _shim_problems(
     findings: list[compat_shims.Finding], errors: list[comments.ReadError],
 ) -> list[str]:
     return [error.text for error in errors] + [row.diagnostic() for row in findings]
+
+
+def _speculative_generality_spec(raw: dict[str, Any], root: Path, path: Path, key: str) -> ParsedSpec:
+    public = _optional_string_list(raw, "public_entry_points", path, f"{key}.public_entry_points")
+    settings = _optional_string_list(raw, "settings_files", path, f"{key}.settings_files")
+    for entry in public:
+        filename, separator, definition = entry.rpartition(":")
+        if not separator or not definition.strip():
+            raise _config_error(path, f"{key}.public_entry_points", "'path:definition'", repr(entry))
+        _validate_exact_path(path, f"{key}.public_entry_points", filename)
+    for filename in settings:
+        _validate_exact_path(path, f"{key}.settings_files", filename)
+    return ParsedSpec(
+        speculative_generality.Policy(public, settings), "speculative-generality/1", ("static",),
+        threshold=0, baseline=_baseline(raw, root, path, key),
+    )
+
+
+def _generality_occurrence(row: speculative_generality.Finding) -> static_findings.Occurrence:
+    definition = row.definition
+    location = ratchet.Location(definition.path, definition.line, definition.line)
+    return static_findings.Occurrence(
+        definition.path, (row.kind, definition.name, row.subject), (location,), row.report(),
+    )
+
+
+_GENERALITY_FAMILY = "speculative-generality"
+
+
+def _generality_unmeasured(rows: list[speculative_generality.Unmeasured]) -> frozenset[str]:
+    return frozenset(
+        _generality_occurrence(speculative_generality.Finding(row.definition, kind, subject)).subject(
+            _GENERALITY_FAMILY,
+        )
+        for row in rows if row.definition
+        for kind, subject in row.subjects
+    )
+
+
+def _run_speculative_generality(context: AdapterContext) -> Any:
+    policy, start, selected, _classes = _adapter_selection(context)
+    languages = source_languages(context.root, selected, context.config, context.classes)
+    source = speculative_generality.Source(
+        context.root, _parse_shell, remaining_budget, "emacs", 30, context.config.python_import_roots, policy,
+    )
+    result = speculative_generality.measure(source, languages, driver_for=_generality_driver)
+    measurement = result.report()
+    problems = [error.text for error in result.errors]
+    if problems or context.check.baseline is None:
+        return _comment_diagnostics(
+            context, start, measurement, problems + [row.diagnostic() for row in result.findings],
+        )
+    return _source_occurrences(
+        context, start, [], measurement, map(_generality_occurrence, result.findings),
+        _GENERALITY_FAMILY, unmeasured=_generality_unmeasured(result.unmeasured),
+    )
 
 
 _PROVENANCE_RECORD_FIELDS = ("record", "pointer")
@@ -1233,6 +1296,15 @@ register_adapter(AdapterDescriptor(
     runs_suite=False,
     default_direction="max",
     layer="interface",
+))
+register_adapter(AdapterDescriptor(
+    "speculative_generality",
+    ("baseline", "public_entry_points", "settings_files"),
+    _speculative_generality_spec,
+    _run_speculative_generality,
+    runs_suite=False,
+    default_direction="max",
+    layer="shape",
 ))
 register_adapter(AdapterDescriptor(
     "secrets",

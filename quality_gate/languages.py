@@ -19,11 +19,13 @@ class Language:
     suite_translation: Callable | None
     swallowed_errors: Callable | None
     compat_shims: Callable | None = None
+    speculative_generality: Callable | None = None
 
 _MEASUREMENT_NAMES = {
     "comments": "comments", "module_edges": "module edges", "crap": "CRAP",
     "suite_translation": "suite translation", "swallowed_errors": "swallowed errors",
     "compat_shims": "compatibility shims",
+    "speculative_generality": "speculative generality",
 }
 
 
