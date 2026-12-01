@@ -3,7 +3,7 @@ metric_version = "shared-files/1"
 
 [[entry]]
 subject = "qg.py:shared-file"
-bound = 9
+bound = 5
 reason = "GAR2: existing shared-file hotspots; cleared by debt row GCI"
 
 [[entry]]
@@ -13,77 +13,67 @@ reason = "GAR2: existing shared-file hotspots; cleared by debt row GCI"
 
 [[entry]]
 subject = "quality_gate/adapters.py:shared-file"
-bound = 17
-reason = "GAR2: existing shared-file hotspots; cleared by debt row GCI"
-
-[[entry]]
-subject = "quality_gate/api_shape.py:shared-file"
-bound = 14
+bound = 15
 reason = "GAR2: existing shared-file hotspots; cleared by debt row GCI"
 
 [[entry]]
 subject = "quality_gate/change_cost.py:shared-file"
-bound = 14
+bound = 4
 reason = "GAR2: existing shared-file hotspots; cleared by debt row GCI"
 
 [[entry]]
 subject = "quality_gate/checks.py:shared-file"
-bound = 14
+bound = 12
 reason = "GAR2: existing shared-file hotspots; cleared by debt row GCI"
 
 [[entry]]
 subject = "quality_gate/cli.py:shared-file"
-bound = 14
+bound = 11
 reason = "GAR2: existing shared-file hotspots; cleared by debt row GCI"
 
 [[entry]]
 subject = "quality_gate/clones.py:shared-file"
-bound = 14
+bound = 10
 reason = "GAR2: existing shared-file hotspots; cleared by debt row GCI"
 
 [[entry]]
 subject = "quality_gate/command.py:shared-file"
-bound = 14
+bound = 10
 reason = "GAR2: existing shared-file hotspots; cleared by debt row GCI"
 
 [[entry]]
 subject = "quality_gate/comments.py:shared-file"
-bound = 14
+bound = 6
 reason = "GAR2: existing shared-file hotspots; cleared by debt row GCI"
 
 [[entry]]
 subject = "quality_gate/compat_shims.py:shared-file"
-bound = 14
+bound = 5
 reason = "GAR2: existing shared-file hotspots; cleared by debt row GCI"
 
 [[entry]]
 subject = "quality_gate/coverage_tool.py:shared-file"
-bound = 14
+bound = 10
 reason = "GAR2: existing shared-file hotspots; cleared by debt row GCI"
 
 [[entry]]
 subject = "quality_gate/covrun.py:shared-file"
-bound = 14
+bound = 9
 reason = "GAR2: existing shared-file hotspots; cleared by debt row GCI"
 
 [[entry]]
 subject = "quality_gate/crap.py:shared-file"
-bound = 16
+bound = 5
 reason = "GAR2: existing shared-file hotspots; cleared by debt row GCI"
 
 [[entry]]
 subject = "quality_gate/dead_code.py:shared-file"
-bound = 14
-reason = "GAR2: existing shared-file hotspots; cleared by debt row GCI"
-
-[[entry]]
-subject = "quality_gate/digest_fields.py:shared-file"
-bound = 14
+bound = 5
 reason = "GAR2: existing shared-file hotspots; cleared by debt row GCI"
 
 [[entry]]
 subject = "quality_gate/domain_model.py:shared-file"
-bound = 14
+bound = 4
 reason = "GAR2: existing shared-file hotspots; cleared by debt row GCI"
 
 [[entry]]
@@ -98,7 +88,7 @@ reason = "GAR2: existing shared-file hotspots; cleared by debt row GCI"
 
 [[entry]]
 subject = "quality_gate/elisp/qg-elisp-generality.el:shared-file"
-bound = 15
+bound = 7
 reason = "GAR2: existing shared-file hotspots; cleared by debt row GCI"
 
 [[entry]]
@@ -118,7 +108,7 @@ reason = "GAR2: existing shared-file hotspots; cleared by debt row GCI"
 
 [[entry]]
 subject = "quality_gate/elisp/qg-elisp-shims.el:shared-file"
-bound = 13
+bound = 5
 reason = "GAR2: existing shared-file hotspots; cleared by debt row GCI"
 
 [[entry]]
@@ -128,7 +118,7 @@ reason = "GAR2: existing shared-file hotspots; cleared by debt row GCI"
 
 [[entry]]
 subject = "quality_gate/elisp/qg-elisp-swallowed.el:shared-file"
-bound = 15
+bound = 7
 reason = "GAR2: existing shared-file hotspots; cleared by debt row GCI"
 
 [[entry]]
@@ -143,82 +133,82 @@ reason = "GAR2: existing shared-file hotspots; cleared by debt row GCI"
 
 [[entry]]
 subject = "quality_gate/elisp_batch.py:shared-file"
-bound = 15
+bound = 9
 reason = "GAR2: existing shared-file hotspots; cleared by debt row GCI"
 
 [[entry]]
 subject = "quality_gate/elisp_crap.py:shared-file"
-bound = 16
+bound = 10
 reason = "GAR2: existing shared-file hotspots; cleared by debt row GCI"
 
 [[entry]]
 subject = "quality_gate/elisp_lang.py:shared-file"
-bound = 15
+bound = 7
 reason = "GAR2: existing shared-file hotspots; cleared by debt row GCI"
 
 [[entry]]
 subject = "quality_gate/elisp_lint.py:shared-file"
-bound = 14
+bound = 9
 reason = "GAR2: existing shared-file hotspots; cleared by debt row GCI"
 
 [[entry]]
 subject = "quality_gate/elisp_rules.py:shared-file"
-bound = 14
+bound = 8
 reason = "GAR2: existing shared-file hotspots; cleared by debt row GCI"
 
 [[entry]]
 subject = "quality_gate/elisp_tests.py:shared-file"
-bound = 14
+bound = 11
 reason = "GAR2: existing shared-file hotspots; cleared by debt row GCI"
 
 [[entry]]
 subject = "quality_gate/env_surface.py:shared-file"
-bound = 14
+bound = 6
 reason = "GAR2: existing shared-file hotspots; cleared by debt row GCI"
 
 [[entry]]
 subject = "quality_gate/fails_first.py:shared-file"
-bound = 14
+bound = 7
 reason = "GAR2: existing shared-file hotspots; cleared by debt row GCI"
 
 [[entry]]
 subject = "quality_gate/files.py:shared-file"
-bound = 14
+bound = 10
 reason = "GAR2: existing shared-file hotspots; cleared by debt row GCI"
 
 [[entry]]
 subject = "quality_gate/gate_result.py:shared-file"
-bound = 14
+bound = 12
 reason = "GAR2: existing shared-file hotspots; cleared by debt row GCI"
 
 [[entry]]
 subject = "quality_gate/graph_evidence.py:shared-file"
-bound = 14
+bound = 4
 reason = "GAR2: existing shared-file hotspots; cleared by debt row GCI"
 
 [[entry]]
 subject = "quality_gate/history.py:shared-file"
-bound = 14
+bound = 4
 reason = "GAR2: existing shared-file hotspots; cleared by debt row GCI"
 
 [[entry]]
 subject = "quality_gate/json_input.py:shared-file"
-bound = 14
+bound = 6
 reason = "GAR2: existing shared-file hotspots; cleared by debt row GCI"
 
 [[entry]]
 subject = "quality_gate/languages.py:shared-file"
-bound = 17
+bound = 13
 reason = "GAR2: existing shared-file hotspots; cleared by debt row GCI"
 
 [[entry]]
 subject = "quality_gate/lint.py:shared-file"
-bound = 14
+bound = 4
 reason = "GAR2: existing shared-file hotspots; cleared by debt row GCI"
 
 [[entry]]
 subject = "quality_gate/module_graph.py:shared-file"
-bound = 14
+bound = 8
 reason = "GAR2: existing shared-file hotspots; cleared by debt row GCI"
 
 [[entry]]
@@ -227,88 +217,63 @@ bound = 6
 reason = "GAR2: existing shared-file hotspots; cleared by debt row GCI"
 
 [[entry]]
-subject = "quality_gate/names.py:shared-file"
-bound = 14
-reason = "GAR2: existing shared-file hotspots; cleared by debt row GCI"
-
-[[entry]]
 subject = "quality_gate/output_patterns.py:shared-file"
-bound = 14
-reason = "GAR2: existing shared-file hotspots; cleared by debt row GCI"
-
-[[entry]]
-subject = "quality_gate/payload.py:shared-file"
-bound = 14
+bound = 6
 reason = "GAR2: existing shared-file hotspots; cleared by debt row GCI"
 
 [[entry]]
 subject = "quality_gate/policy.py:shared-file"
-bound = 17
+bound = 12
 reason = "GAR2: existing shared-file hotspots; cleared by debt row GCI"
 
 [[entry]]
 subject = "quality_gate/profile.py:shared-file"
-bound = 17
+bound = 11
 reason = "GAR2: existing shared-file hotspots; cleared by debt row GCI"
 
 [[entry]]
 subject = "quality_gate/pytest_mutation_run.py:shared-file"
-bound = 15
-reason = "GAR2: existing shared-file hotspots; cleared by debt row GCI"
-
-[[entry]]
-subject = "quality_gate/python_api.py:shared-file"
-bound = 14
+bound = 6
 reason = "GAR2: existing shared-file hotspots; cleared by debt row GCI"
 
 [[entry]]
 subject = "quality_gate/python_crap.py:shared-file"
-bound = 14
+bound = 11
 reason = "GAR2: existing shared-file hotspots; cleared by debt row GCI"
 
 [[entry]]
 subject = "quality_gate/python_lang.py:shared-file"
-bound = 15
+bound = 7
 reason = "GAR2: existing shared-file hotspots; cleared by debt row GCI"
 
 [[entry]]
 subject = "quality_gate/python_tests.py:shared-file"
-bound = 16
-reason = "GAR2: existing shared-file hotspots; cleared by debt row GCI"
-
-[[entry]]
-subject = "quality_gate/python_types.py:shared-file"
-bound = 14
+bound = 13
 reason = "GAR2: existing shared-file hotspots; cleared by debt row GCI"
 
 [[entry]]
 subject = "quality_gate/ratchet.py:shared-file"
-bound = 16
+bound = 8
 reason = "GAR2: existing shared-file hotspots; cleared by debt row GCI"
 
 [[entry]]
 subject = "quality_gate/regexrun.py:shared-file"
-bound = 14
+bound = 5
 reason = "GAR2: existing shared-file hotspots; cleared by debt row GCI"
 
 [[entry]]
 subject = "quality_gate/resources.py:shared-file"
-bound = 14
+bound = 7
 reason = "GAR2: existing shared-file hotspots; cleared by debt row GCI"
 
 [[entry]]
 subject = "quality_gate/runner.py:shared-file"
-bound = 14
-reason = "GAR2: existing shared-file hotspots; cleared by debt row GCI"
-
-[[entry]]
-subject = "quality_gate/secrets.py:shared-file"
-bound = 14
+bound = 10
 reason = "GAR2: existing shared-file hotspots; cleared by debt row GCI"
 
 [[entry]]
 subject = "quality_gate/shape.py:shared-file"
-bound = 14
+bound = 6
 reason = "GAR2: existing shared-file hotspots; cleared by debt row GCI"
 
 [[entry]]
@@ -317,43 +282,28 @@ bound = 4
 reason = "GAR2: existing shared-file hotspots; cleared by debt row GCI"
 
 [[entry]]
-subject = "quality_gate/shell_crap.py:shared-file"
-bound = 10
-reason = "GAR2: existing shared-file hotspots; cleared by debt row GCI"
-
-[[entry]]
 subject = "quality_gate/shell_lang.py:shared-file"
-bound = 17
-reason = "GAR2: existing shared-file hotspots; cleared by debt row GCI"
-
-[[entry]]
-subject = "quality_gate/shell_syntax.py:shared-file"
-bound = 16
-reason = "GAR2: existing shared-file hotspots; cleared by debt row GCI"
-
-[[entry]]
-subject = "quality_gate/shell_trace.sh:shared-file"
-bound = 10
+bound = 7
 reason = "GAR2: existing shared-file hotspots; cleared by debt row GCI"
 
 [[entry]]
 subject = "quality_gate/source_chars.py:shared-file"
-bound = 14
+bound = 10
 reason = "GAR2: existing shared-file hotspots; cleared by debt row GCI"
 
 [[entry]]
 subject = "quality_gate/speculative_generality.py:shared-file"
-bound = 14
+bound = 5
 reason = "GAR2: existing shared-file hotspots; cleared by debt row GCI"
 
 [[entry]]
 subject = "quality_gate/static_findings.py:shared-file"
-bound = 14
+bound = 5
 reason = "GAR2: existing shared-file hotspots; cleared by debt row GCI"
 
 [[entry]]
 subject = "quality_gate/suite_probe.py:shared-file"
-bound = 14
+bound = 7
 reason = "GAR2: existing shared-file hotspots; cleared by debt row GCI"
 
 [[entry]]
@@ -363,40 +313,30 @@ reason = "GAR2: existing shared-file hotspots; cleared by debt row GCI"
 
 [[entry]]
 subject = "quality_gate/swallowed_errors.py:shared-file"
-bound = 14
+bound = 5
 reason = "GAR2: existing shared-file hotspots; cleared by debt row GCI"
 
 [[entry]]
 subject = "quality_gate/tools.py:shared-file"
-bound = 14
+bound = 10
 reason = "GAR2: existing shared-file hotspots; cleared by debt row GCI"
 
 [[entry]]
 subject = "quality_gate/trust.py:shared-file"
-bound = 14
-reason = "GAR2: existing shared-file hotspots; cleared by debt row GCI"
-
-[[entry]]
-subject = "quality_gate/type_check.py:shared-file"
-bound = 14
+bound = 10
 reason = "GAR2: existing shared-file hotspots; cleared by debt row GCI"
 
 [[entry]]
 subject = "quality_gate/variant_dispatch.py:shared-file"
-bound = 14
+bound = 9
 reason = "GAR2: existing shared-file hotspots; cleared by debt row GCI"
 
 [[entry]]
 subject = "quality_gate/verification.py:shared-file"
-bound = 14
+bound = 10
 reason = "GAR2: existing shared-file hotspots; cleared by debt row GCI"
 
 [[entry]]
 subject = "quality_gate/worklist.py:shared-file"
-bound = 14
-reason = "GAR2: existing shared-file hotspots; cleared by debt row GCI"
-
-[[entry]]
-subject = "scripts/pre-push:shared-file"
-bound = 10
+bound = 9
 reason = "GAR2: existing shared-file hotspots; cleared by debt row GCI"

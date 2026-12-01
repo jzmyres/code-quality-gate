@@ -807,11 +807,12 @@ component. Use a baseline to accept existing findings by subject. See the
 ### Shared-file hotspots
 
 The `shared_files` adapter checks production code files across the repository. For each file,
-it looks at the latest `window` first-parent commits that touched that file and counts the
-distinct other modules with code changed in those commits. A unique `[modules.*]` owner defines
-the module when present. Otherwise the containing folder defines the module, with `.` for the
-repository root. A file qualifies at `modules` or more. Test and suite paths can contribute
-co-changes, while findings identify production files.
+it walks first-parent commits newest first and counts distinct other modules with code changed
+in the latest `window` qualifying commits that touched the file. A commit that changes code in
+more than `sweep` modules contributes neither a revision nor co-changing modules. A unique
+`[modules.*]` owner defines the module when present. Otherwise the containing folder defines
+the module, with `.` for the repository root. A file qualifies at `modules` or more. Test
+and suite paths can contribute co-changes, while findings identify production files.
 
 ```toml
 [checks.shared-files]
@@ -820,13 +821,16 @@ tier = 1
 enforcement = "enforced"
 window = 50
 modules = 4
+sweep = 8
 # baseline = "quality-gate-shared-files.toml"
 ```
 
-Both cutoffs are required. The check uses the same Git reader as the history report and
-works independently of `[history]`. Its findings name the file, count, threshold and
-co-changing modules, and recommend keeping registration beside each module. Use a baseline
-to cap existing hotspots at their measured counts. Run the check with
+The three cutoffs are required positive integers, and `sweep` must be greater than `modules`.
+The check uses the same Git reader as the history report and works independently of
+`[history]`. Its findings name the file, count, threshold and co-changing modules, report
+how many sweeps that touched the file were skipped within its window, and recommend keeping
+registration beside each module. Use a baseline to cap existing hotspots at their measured
+counts. Run the check with
 `python3 -I qg.py check --only shared-files --json`. See the
 [shared-file policy and measurement](docs/SCHEMA.md#shared-file-policy).
 

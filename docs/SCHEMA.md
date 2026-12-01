@@ -578,25 +578,29 @@ findings before applying the baseline.
 `shared_files` measures the entire current code inventory, including on targeted runs
 and when classes omit the check. It has metric version `shared-files/1`, provides
 static evidence and belongs to the `architecture` layer. The policy must provide
-two positive integers.
+three positive integers.
 
 | Key | Meaning |
 | --- | --- |
-| `window` | Maximum number of first-parent commits to consider per production file, counting backward from `HEAD` and counting only revisions that touched that path. |
+| `window` | Maximum number of non-sweep first-parent commits that touched each production file, counting backward from `HEAD`. |
 | `modules` | Minimum number of distinct other modules whose code paths co-changed in that file's window. |
+| `sweep` | Must be greater than `modules`. A commit touching code in more than this many distinct modules is a sweep. |
 
 Module identity is the unique `[modules.*]` owner when one applies, or the containing
 folder from the module tree, with `.` for root files. The candidate must be a
 production code path. Code files in test paths or configured native suites can
-contribute co-changes. History follows literal paths and uses the available local
-history. It is independent of `[history]` and its change-coupling cutoffs.
-Git and history parsing errors cause a check error.
+contribute co-changes and count toward the sweep cutoff. Sweeps contribute neither
+revisions to the window nor co-changing modules. For each file, only sweeps that
+touched its path before the window filled are counted as skipped. History follows
+literal paths and uses the available local history. It is independent of `[history]`
+and its change-coupling cutoffs. Git and history parsing errors cause a check error.
 
 The check-level `measurement` gives `value` (number of findings), `threshold` (0),
-`window`, and `modules` (the cutoff). Each finding has subject `PATH:shared-file`,
+`window`, `modules` (the co-change cutoff), and `sweep`. Each finding has subject `PATH:shared-file`,
 value equal to the co-changing module count, and `measurement` with `modules` (the
-sorted module names), `threshold` (the module cutoff), and `window`. The finding
-locates the file and recommends keeping registration beside each module. The optional
+sorted module names), `threshold` (the module cutoff), `window`, and `sweeps_skipped`.
+The finding locates the file, includes the skipped count in its message, and recommends
+keeping registration beside each module. The optional
 `baseline` caps each subject's count at its recorded `bound`. Use `direction = "max"`
 or omit it.
 

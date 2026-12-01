@@ -2207,7 +2207,7 @@ _register_adapter(AdapterDescriptor(
 ))
 _register_adapter(AdapterDescriptor(
     policy.AdapterName.SHARED_FILES,
-    ("window", policy.MODULES_KEY, "baseline"),
+    ("window", policy.MODULES_KEY, "sweep", "baseline"),
     policy.parse_shared_files,
     _run_shared_files,
     location_coverage="complete",

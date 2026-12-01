@@ -60,6 +60,7 @@ adapter = "shared_files"
 tier = 1
 enforcement = "enforced"
 modules = 2
+sweep = 3
 baseline = "shared.toml"
 """
     window = "window = 20\n"

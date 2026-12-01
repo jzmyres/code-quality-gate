@@ -2,8 +2,9 @@
 from __future__ import annotations
 
 import time
-from collections import Counter, defaultdict
+from collections import defaultdict
 from collections.abc import Iterable, Mapping
+from dataclasses import dataclass, field
 
 from . import history, module_graph, policy, ratchet
 from .files import InventoryClasses
@@ -13,40 +14,60 @@ from .gate_result import (
 from .languages import is_native_test_path
 
 
+@dataclass
+class _FileWindow:
+    revisions: int = 0
+    sweeps_skipped: int = 0
+    modules: set[str] = field(default_factory=set)
+
+    def record(self, modules: set[str], owner: str, spec: policy.SharedFilesSpec) -> bool:
+        """Record a revision or a skipped sweep, and report when the window is full."""
+        if len(modules) > spec.sweep:
+            self.sweeps_skipped += 1
+            return False
+        self.revisions += 1
+        self.modules.update(modules - {owner})
+        return self.revisions == spec.window
+
+
 def _coupled_modules(
-    changesets: Iterable[frozenset[str]], owners: Mapping[str, str], production: frozenset[str], window: int,
-) -> dict[str, set[str]]:
-    revisions: Counter[str] = Counter()
+    changesets: Iterable[frozenset[str]],
+    owners: Mapping[str, str],
+    production: frozenset[str],
+    spec: policy.SharedFilesSpec,
+) -> dict[str, _FileWindow]:
     remaining = set(production)
-    coupled: dict[str, set[str]] = defaultdict(set)
+    coupled: dict[str, _FileWindow] = defaultdict(_FileWindow)
     for changed in changesets:
         active = changed & remaining
         if not active:
             continue
         modules = {owners[path] for path in changed & owners.keys()}
         for path in active:
-            revisions[path] += 1
-            coupled[path].update(modules - {owners[path]})
-            if revisions[path] == window:
+            if coupled[path].record(modules, owners[path], spec):
                 remaining.remove(path)
     return coupled
 
 
-def _finding(path: str, modules: set[str], spec: policy.SharedFilesSpec) -> ratchet.Finding:
-    others = sorted(modules)
+def _finding(path: str, window: _FileWindow, spec: policy.SharedFilesSpec) -> ratchet.Finding:
+    others = sorted(window.modules)
     count = len(others)
+    sweeps = "sweep" if window.sweeps_skipped == 1 else "sweeps"
     message = (f"{path} co-changed with {count} other modules (threshold {spec.modules}): "
-               f"{', '.join(others)}. Keep registration beside each module.")
+               f"{', '.join(others)}. {window.sweeps_skipped} {sweeps} skipped in the window. "
+               "Keep registration beside each module.")
+    measurement = {
+        policy.MODULES_KEY: others, "threshold": spec.modules, "window": spec.window,
+        "sweeps_skipped": window.sweeps_skipped,
+    }
     return ratchet.Finding(
-        f"{path}:shared-file", count, message,
-        {policy.MODULES_KEY: others, "threshold": spec.modules, "window": spec.window},
-        (ratchet.Location(path, 1, 1),),
+        f"{path}:shared-file", count, message, measurement, (ratchet.Location(path, 1, 1),),
     )
 
 
-def _findings(coupled: dict[str, set[str]], spec: policy.SharedFilesSpec) -> list[ratchet.Finding]:
-    return [_finding(path, modules, spec) for path, modules in sorted(coupled.items())
-            if len(modules) >= spec.modules]
+def _findings(coupled: dict[str, _FileWindow], spec: policy.SharedFilesSpec) -> list[ratchet.Finding]:
+    return [_finding(path, window, spec) for path, window in sorted(coupled.items())
+            if len(window.modules) >= spec.modules]
 
 
 def run(context: AdapterContext, *, test_suites: frozenset[str]) -> CheckResult:
@@ -60,12 +81,13 @@ def run(context: AdapterContext, *, test_suites: frozenset[str]) -> CheckResult:
     production = frozenset(path for path in owners if not is_native_test_path(path, test_suites))
     try:
         entries = load_check_baseline(check)
-        coupled = _coupled_modules(history.changesets(context.root), owners, production, spec.window)
+        coupled = _coupled_modules(history.changesets(context.root), owners, production, spec)
     except policy.GateError as error:
         return ratchet_error(check, start, context.prefix, error)
     findings = _findings(coupled, spec)
     measurement = {
         "value": len(findings), "threshold": 0, "window": spec.window, policy.MODULES_KEY: spec.modules,
+        "sweep": spec.sweep,
     }
     return finish_ratchet(
         check, context.prefix, start, f"{len(production)} production files measured",

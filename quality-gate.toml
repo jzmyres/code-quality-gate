@@ -401,6 +401,7 @@ tier = 1
 enforcement = "enforced"
 window = 50
 modules = 4
+sweep = 8
 baseline = "quality-gate-shared-files.toml"
 
 [checks.api-shape]

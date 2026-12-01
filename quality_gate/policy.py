@@ -249,10 +249,11 @@ type PolicyParser = Callable[[RawTable, Path, Path, str], ParsedSpec]
 
 @dataclass(frozen=True)
 class SharedFilesSpec:
-    """Hold the required per-file history window and module count threshold."""
+    """Hold the per-file history window, module threshold, and sweep cutoff."""
 
     window: int
     modules: int
+    sweep: int
 
 
 class PolicyAdapter(Protocol):
@@ -1026,10 +1027,10 @@ def _parse_direction(
 def parse_shared_files(raw: RawTable, root: Path, path: Path, key: str) -> ParsedSpec:
     """Require explicit positive cutoffs and read the optional hotspot baseline."""
     positive = IntegerBounds(minimum=1)
-    spec = SharedFilesSpec(
-        window=integer(raw, "window", path, f"{key}.window", bounds=positive),
-        modules=integer(raw, MODULES_KEY, path, f"{key}.{MODULES_KEY}", bounds=positive),
-    )
+    window = integer(raw, "window", path, f"{key}.window", bounds=positive)
+    modules = integer(raw, MODULES_KEY, path, f"{key}.{MODULES_KEY}", bounds=positive)
+    sweep = integer(raw, "sweep", path, f"{key}.sweep", bounds=IntegerBounds(minimum=modules + 1))
+    spec = SharedFilesSpec(window=window, modules=modules, sweep=sweep)
     if raw.get(_DIRECTION_KEY) == "min":
         raise config_error(path, f"{key}.direction", "'max'", "'min'")
     return ParsedSpec(spec, "shared-files/1", ("static",), threshold=0,
