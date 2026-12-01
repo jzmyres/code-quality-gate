@@ -345,9 +345,9 @@ DECISIONS = (
     Decision(
         "gate_enforced_failure",
         "quality_gate/gate_result.py",
-        "_enforced_checks_pass",
+        "CheckResult.enforces_policy",
         "comparison",
-        'result.enforcement == "enforced"',
+        'self.enforcement == "enforced"',
         "Every enforced check must be satisfied.",
     ),
     Decision(

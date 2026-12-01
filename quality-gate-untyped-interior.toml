@@ -1177,21 +1177,6 @@ bound = 2
 reason = "Existing object-annotation debt at GCO adoption; tracked in GCOD"
 
 [[entry]]
-subject = "quality_gate/python_mutation.py:untyped-interior/079534560e1623ba5155c90503eda4a951d6bdd6c8f6af80d76adb56ae79ab1e"
-bound = 1
-reason = "Existing object-annotation debt at GCO adoption; tracked in GCOD"
-
-[[entry]]
-subject = "quality_gate/python_mutation.py:untyped-interior/b7ab2f44df8a06a55bd45e5690e11b094dfedb80726c60150133d0af90e88d61"
-bound = 1
-reason = "Existing object-annotation debt at GCO adoption; tracked in GCOD"
-
-[[entry]]
-subject = "quality_gate/python_mutation.py:untyped-interior/ecf0b5c5c57cd19b6fcb6a397acf62e40df296944f114b31e06cff9200b46f63"
-bound = 1
-reason = "Existing object-annotation debt at GCO adoption; tracked in GCOD"
-
-[[entry]]
 subject = "quality_gate/python_tests.py:untyped-interior/079534560e1623ba5155c90503eda4a951d6bdd6c8f6af80d76adb56ae79ab1e"
 bound = 1
 reason = "Existing object-annotation debt at GCO adoption; tracked in GCOD"

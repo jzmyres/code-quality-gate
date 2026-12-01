@@ -326,9 +326,7 @@ produced by jscpd with a `results` list; absent, malformed or foreign evidence i
 (`no completed jscpd run`), never zero clones. A clone fingerprint is a subject; its value is how many reported clones have that
 fingerprint; the threshold is `0`, so any occurrence needs a baseline entry.
 
-A clone baseline entry is bound to its measured scope through its `files` metadata: an entry whose
-files all lie outside the selected files, but still exist in the repository, is `unmeasured` and kept;
-an entry naming a file that no longer exists in the repository is resolved. An entry without `files`
+A clone baseline entry is bound to its measured scope through its `files` metadata. An entry without `files`
 cannot be scoped and is resolved by the completed scan. A budget or signal termination of jscpd is the
 raw outcome `fail` with its execution and diagnostics; `unsupported` remains for unavailable or
 invalid evidence such as a missing report or a source-count mismatch.
@@ -2148,8 +2146,8 @@ null for a root and for a satisfied entry. A satisfied check has null there even
 `requires` check.
 
 `prune` reports `requested` (the supplied ids or `all`), `performed` and `reason`. Repeat
-`--prune ID` to select baselines by check ID, or use `--prune all` to select configured baselines
-in the active layer. Each selected bound tightens only in that layer. The gate reports improvements
+`--prune ID` to select baselines by check ID, or use `--prune all` to select every configured baseline.
+Each selected bound tightens only in the active layer. The gate reports measured improvements
 in later layers that must wait. Each selected check must be satisfied, and `all` also requires every
 other check to be satisfied.
 The gate validates the entire request before writing, so a failed check refuses all requested prunes.
@@ -2623,9 +2621,11 @@ CRAP the selected files, and for clones the selected files each baseline entry n
 in that domain resolves when its subject was not found above the threshold; prune drops it. A measured
 `min` entry never resolves by itself; prune raises its floor to the measured value. Any subject absent
 from a completely measured domain resolves and is pruned, whatever its direction. An entry outside the
-domain is reported as `unmeasured` in `unmeasured_baseline_entries` and kept; prune never drops it. A
-clone entry naming a file deleted from the repository resolves; one naming a file that still exists but
-was not selected stays unmeasured.
+domain whose files still exist is reported as `unmeasured` in `unmeasured_baseline_entries` and kept.
+An entry naming a file that no longer exists blocks the check as a `stale baseline entry`.
+The diagnostic names the baseline file and subject. Run `python3 -I qg.py check --prune <check id>`
+or `python3 -I qg.py check --prune all` to remove stale entries when the check otherwise passes.
+Stale entries can be removed in any layer.
 
 Because the clone fingerprint covers the clone's token sequence, changing the duplicated code makes
 the old entry resolve and the new clone fail until a human accepts it.

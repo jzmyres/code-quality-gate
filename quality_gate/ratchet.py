@@ -15,10 +15,14 @@ from dataclasses import dataclass, replace, field
 from pathlib import Path
 from typing import Protocol
 
+from .json_input import load_json
 from .policy import BaselineEntry as BaselineEntry
-from .policy import GateError as GateError, PolicyAdapter, UnsupportedError, describe, unique
+from .policy import GateError as GateError
+from .policy import BASELINE_FILES, AdapterName, CheckDef, PolicyAdapter, UnsupportedError, describe, unique
 
 RUN_DATE: ContextVar[datetime.date | None] = ContextVar("qg_ratchet_date", default=None)
+UNSELECTED_SUBJECTS: ContextVar[frozenset[str]] = ContextVar("qg_unselected_subjects", default=frozenset())
+STALE_BASELINE_ENTRY = "stale baseline entry"
 
 
 class _RatchetDescriptor(Protocol):
@@ -103,6 +107,8 @@ class Domain:
 
     def contains(self, subject: str) -> bool:
         """Check whether the adapter measured enough evidence to resolve this subject."""
+        if subject in UNSELECTED_SUBJECTS.get():
+            return False
         if self.subjects is not None:
             return subject in self.subjects
         if self.files is None:
@@ -167,6 +173,111 @@ class RatchetResult:
     exceptions: bool = field(kw_only=True)
     direction: str = "max"
     adapter: str | PolicyAdapter = "metric"
+    stale: tuple[str, ...] = ()
+
+
+def _cycle_paths(subject: str) -> tuple[str, ...]:
+    try:
+        row = load_json(subject)
+    except (ValueError, RecursionError):
+        return ()
+    match row:
+        case ["file-cycle", None, str(source), str(target), str()]:
+            return source, target
+    return ()
+
+
+def _elisp_subject_path(root: Path, path: str) -> str:
+    """Look for the longest existing path when the Lisp name contains colons."""
+    candidate = path
+    while candidate and not _baseline_file_exists(root, candidate):
+        candidate = candidate.rpartition(":")[0]
+    return candidate or path
+
+
+def _file_subject_paths(subject: str, root: Path, adapter: str) -> tuple[str, ...]:
+    if adapter == AdapterName.VERIFICATION:
+        prefix, _, subject = subject.partition(":")
+        if prefix != "exclusions":
+            return ()
+    path = subject.rpartition(":")[0]
+    if adapter == AdapterName.ELISP_CRAP:
+        path = _elisp_subject_path(root, path)
+    return (path,) if path else ()
+
+
+def _subject_paths(entry: BaselineEntry, root: Path, adapter: str) -> tuple[str, ...]:
+    if adapter == AdapterName.CLONES:
+        return tuple(entry.extras.get(BASELINE_FILES, ()))
+    if adapter == AdapterName.MODULE_TREE:
+        return _cycle_paths(entry.subject)
+    if adapter == AdapterName.COMMAND:
+        return ()
+    return _file_subject_paths(entry.subject, root, adapter)
+
+
+def _baseline_file_exists(root: Path, name: str) -> bool:
+    path = Path(name)
+    return not path.is_absolute() and ".." not in path.parts and (root / path).is_file()
+
+
+def _missing_paths(root: Path, paths: tuple[str, ...]) -> bool:
+    return any(not _baseline_file_exists(root, path) for path in paths)
+
+
+def has_missing_file(root: Path, adapter: str, entry: BaselineEntry) -> bool:
+    """Check whether a stored subject still has all of its repository files."""
+    return _missing_paths(root, _subject_paths(entry, root, adapter))
+
+
+@dataclass(frozen=True)
+class BaselineScope:
+    """Keep file existence separate from the selection covered by a measurement."""
+
+    entries: list[BaselineEntry]
+    stale: list[BaselineEntry]
+    unselected: frozenset[str]
+
+
+def baseline_scope(
+    root: Path, adapter: str, entries: list[BaselineEntry], selected: set[str],
+) -> BaselineScope:
+    """Identify entries that reference missing files or lie outside this scan."""
+    present, stale, unselected = [], [], set()
+    for entry in entries:
+        paths = _subject_paths(entry, root, adapter)
+        if _missing_paths(root, paths):
+            stale.append(entry)
+            continue
+        present.append(entry)
+        if any(path not in selected for path in paths):
+            unselected.add(entry.subject)
+    return BaselineScope(present, stale, frozenset(unselected))
+
+
+def stale_findings(check: CheckDef, prefix: str, entries: list[BaselineEntry]) -> list[FindingResult]:
+    """Report missing source files as blocking baseline findings."""
+    findings = []
+    for entry in entries:
+        print(
+            f"{prefix}: {check.baseline}: {STALE_BASELINE_ENTRY} {entry.subject}; "
+            f"run python3 -I qg.py check --prune {check.id}",
+            file=sys.stderr,
+        )
+        findings.append(FindingResult(
+            subject=entry.subject, value=0, bound=entry.bound, threshold=check.threshold or 0,
+            baseline_reason=entry.reason, blocking=True, location=str(check.baseline),
+            error=STALE_BASELINE_ENTRY, direction=entry.direction, kind=STALE_BASELINE_ENTRY,
+        ))
+    return findings
+
+
+def resolve_stale(result: RatchetResult, entries: list[BaselineEntry], prefix: str) -> None:
+    """Mark stale entries removable during a requested prune."""
+    result.stale = tuple(entry.subject for entry in entries)
+    result.resolved.extend(result.stale)
+    for subject in result.stale:
+        print(f"{prefix}: resolved {subject} ({STALE_BASELINE_ENTRY})")
 
 
 @dataclass
@@ -1215,7 +1326,7 @@ def _needs_recording(finding: FindingResult) -> bool:
 def _recorded_extras(finding: FindingResult, extras: tuple[str, ...]) -> dict[str, list[str]]:
     fields: dict[str, list[str]] = {}
     for name in extras:
-        if name == "files" and finding.locations:
+        if name == BASELINE_FILES and finding.locations:
             fields[name] = sorted({location.path for location in finding.locations})
         else:
             raise GateError(f"{finding.subject}: missing required field {name}")

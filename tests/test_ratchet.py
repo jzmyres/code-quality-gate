@@ -408,6 +408,70 @@ class RatchetTests(unittest.TestCase):
 
 
 class BaselineFileTests(unittest.TestCase):
+    def test_scope_keeps_existing_unselected_entries(self) -> None:
+        selected = ratchet.BaselineEntry("selected.py:func", 4, "selected")
+        unselected = ratchet.BaselineEntry("unselected.py:func", 4, "unselected")
+        missing = ratchet.BaselineEntry("missing.py:func", 4, "missing")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "selected.py").touch()
+            (root / "unselected.py").touch()
+            scope = ratchet.baseline_scope(
+                root, policy.AdapterName.PYTHON_CRAP, [selected, unselected, missing], {"selected.py"},
+            )
+        self.assertEqual(scope.entries, [selected, unselected])
+        self.assertEqual(scope.stale, [missing])
+        self.assertEqual(scope.unselected, {unselected.subject})
+
+    def test_stale_finding_has_baseline_location_and_prune_command(self) -> None:
+        check = policy.CheckDef(
+            "crap", policy.AdapterName.PYTHON_CRAP, 1, "advisory", "python-lines/1",
+            (), None, 6, Path("baseline.toml"),
+        )
+        entry = ratchet.BaselineEntry("missing.py:func", 7, "existing exception")
+        errors = io.StringIO()
+        with contextlib.redirect_stderr(errors):
+            finding, = ratchet.stale_findings(check, "check: crap", [entry])
+        self.assertTrue(finding.blocking)
+        self.assertEqual(finding.subject, entry.subject)
+        self.assertEqual(finding.location, "baseline.toml")
+        self.assertEqual(finding.error, "stale baseline entry")
+        self.assertIn("baseline.toml: stale baseline entry missing.py:func", errors.getvalue())
+        self.assertIn("python3 -I qg.py check --prune crap", errors.getvalue())
+
+    def test_resolving_stale_entries_preserves_unmeasured_entries(self) -> None:
+        kept = ratchet.BaselineEntry("kept.py:func", 7, "unmeasured")
+        removed = ratchet.BaselineEntry("missing.py:func", 7, "missing")
+        result = ratchet.RatchetResult(
+            [], [], [kept.subject], [kept], {}, "pass", satisfied=True, exceptions=True,
+        )
+        with contextlib.redirect_stdout(io.StringIO()):
+            ratchet.resolve_stale(result, [removed], "check: crap")
+        self.assertEqual(result.stale, (removed.subject,))
+        self.assertEqual(result.resolved, [removed.subject])
+        self.assertEqual(ratchet.pruned_entries(result), [kept])
+
+    def test_file_bound_subject_formats_follow_the_same_existence_rule(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "part:name.el").touch()
+            cases: tuple[tuple[str, str, dict[str, list[str]], bool], ...] = (
+                ("verification", "exclusions:deleted.py:noqa", {}, True),
+                ("verification", "tests:unit:executed", {}, False),
+                ("command", "command", {}, False),
+                ("elisp_crap", "part:name.el:pkg:choose", {}, False),
+                ("elisp_crap", "deleted.el:pkg:choose", {}, True),
+                ("module_tree", '["file-cycle",null,"part:name.el","deleted.el","load"]', {}, True),
+                ("module_tree", "opaque-subject", {}, False),
+                ("module_tree", '["other",null,"deleted.el","missing.el","load"]', {}, False),
+                ("clones", "fingerprint", {"files": ["part:name.el", "deleted.el"]}, True),
+                ("clones", "fingerprint", {}, False),
+            )
+            for adapter, subject, extras, missing in cases:
+                with self.subTest(adapter=adapter, subject=subject):
+                    entry = ratchet.BaselineEntry(subject, 1, "existing exception", extras=extras)
+                    self.assertEqual(ratchet.has_missing_file(root, adapter, entry), missing)
+
     def test_toml_value_covers_scalar_types(self) -> None:
         self.assertEqual(ratchet._toml_value(value=True), "true")
         self.assertEqual(ratchet._toml_value(value=False), "false")

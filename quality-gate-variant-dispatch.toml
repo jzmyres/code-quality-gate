@@ -1562,66 +1562,6 @@ bound = 2
 reason = "GSO: existing vocabulary literals; cleared by debt row"
 
 [[entry]]
-subject = "quality_gate/python_mutation.py:variant/037a9c7d082a131cc3b94fb16d35605f24b5371175756b44e6b3fc04257e78b2"
-bound = 3
-reason = "GSO: existing vocabulary literals; cleared by debt row"
-
-[[entry]]
-subject = "quality_gate/python_mutation.py:variant/08ca1b56b8994f37c6646bb16ceb455b1ffecb6533726f927db5639debd611fb"
-bound = 1
-reason = "GSO: existing vocabulary literals; cleared by debt row"
-
-[[entry]]
-subject = "quality_gate/python_mutation.py:variant/15d5c610657e91e95ac3124e8257bff26fa4f633c5c9f533d52393fc58f591a2"
-bound = 1
-reason = "GSO: existing vocabulary literals; cleared by debt row"
-
-[[entry]]
-subject = "quality_gate/python_mutation.py:variant/3a9bbbac0f938dad047b2a28b500a415fb3e3b5b42108a9c153556dec6170e83"
-bound = 1
-reason = "GSO: existing vocabulary literals; cleared by debt row"
-
-[[entry]]
-subject = "quality_gate/python_mutation.py:variant/57789c8d97cd41d70e2228d2e6fd2c50fad91b708853a802680de3d0412f6e09"
-bound = 3
-reason = "GSO: existing vocabulary literals; cleared by debt row"
-
-[[entry]]
-subject = "quality_gate/python_mutation.py:variant/5cee6154dbbc1f35318621240bf3e6df139f8f0080a711474afc41cdf82f218d"
-bound = 1
-reason = "GSO: existing vocabulary literals; cleared by debt row"
-
-[[entry]]
-subject = "quality_gate/python_mutation.py:variant/8d4e8a16c6267582b0c1679581a533ef7d1834860ffd78b5287c2dc006ebc82a"
-bound = 3
-reason = "GSO: existing vocabulary literals; cleared by debt row"
-
-[[entry]]
-subject = "quality_gate/python_mutation.py:variant/8e80710c4a3e81f1d8ec6ed9f2160094b6293d750b2e1eb45335e0088dd042d2"
-bound = 1
-reason = "GSO: existing vocabulary literals; cleared by debt row"
-
-[[entry]]
-subject = "quality_gate/python_mutation.py:variant/b291a766de1714911fd0b1cf2754aedc1418ba6a0d5bf373bc4bc02ddbcc263f"
-bound = 3
-reason = "GSO: existing vocabulary literals; cleared by debt row"
-
-[[entry]]
-subject = "quality_gate/python_mutation.py:variant/ce0a207fc8bc820092d871f6fa19b054e5a7fad171b28cdd85c82668b4a010ef"
-bound = 1
-reason = "GSO: existing vocabulary literals; cleared by debt row"
-
-[[entry]]
-subject = "quality_gate/python_mutation.py:variant/d38ac697a9ec77a6caf95a2854f99920f80598470c00c058bbf5029cf8d74b94"
-bound = 3
-reason = "GSO: existing vocabulary literals; cleared by debt row"
-
-[[entry]]
-subject = "quality_gate/python_mutation.py:variant/d68160f7a4acb0101e47092bbaa034624dcb371ce0f2beeb4bdabdaae76257eb"
-bound = 1
-reason = "GSO: existing vocabulary literals; cleared by debt row"
-
-[[entry]]
 subject = "quality_gate/python_tests.py:variant/2990c2dee9194b49eceb5842a1d82415fa3792fd2dbfba48cd1ec10192483311"
 bound = 12
 reason = "GSO: existing vocabulary literals; cleared by debt row"

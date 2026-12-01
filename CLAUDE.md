@@ -5,7 +5,7 @@ quality and maintainable. Consuming repositories pin it as a git submodule and d
 configuration (`quality-gate.toml`); this repository gates itself with the same tool. The
 implementation is the `quality_gate/` package (`policy`, `adapters`, `command`, `files`, `tools`, `runner`,
 `ratchet`, `clones`, `source_chars`, `output_patterns`,
-`python_tests`, `python_crap`, `python_shape`, `python_mutation`, `variant_dispatch`, `elisp_tests`, `elisp_crap`, `elisp_lint`, `elisp/qg-elisp-child.el`,
+`python_tests`, `python_crap`, `shape`, `python_mutation`, `variant_dispatch`, `elisp_tests`, `elisp_crap`, `elisp_lint`, `elisp/qg-elisp-child.el`,
 `elisp/qg-elisp-complexity.el`, `elisp/qg-elisp-lint.el`, `verification`, `covrun`,
 `coverage_tool`, `checks`, `gate_result`,
 `trust`, `cli`);
@@ -22,7 +22,7 @@ sessions, run `make mutation` locally or manually dispatch the CI workflow to ru
 job. Record surviving mutants as backlog items.
 
 Policy declares `schema = 2`, code classes with their `checks`, and one `[checks.ID]` table per check
-(`command`, `clones`, `python_tests`, `elisp_tests`, `python_crap`, `python_shape`,
+(`command`, `clones`, `python_tests`, `elisp_tests`, `python_crap`, `shape`,
 `python_mutation`, `variant_dispatch`, `elisp_crap`, `elisp_compile`, `elisp_checkdoc` or `verification`). Adapters declare evidence
 (`tests`, `crap`, `duplication`, `static`) and the result reports one obligation per code class and
 required tier.

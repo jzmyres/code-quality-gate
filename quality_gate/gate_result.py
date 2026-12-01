@@ -56,7 +56,8 @@ from .policy import (
     required_text,
 )
 from .ratchet import (
-    Domain, Finding, FindingResult, RatchetResult, evaluate as evaluate, load_baseline, tighter_bound,
+    Domain, Finding, FindingResult, RatchetResult, STALE_BASELINE_ENTRY,
+    evaluate as evaluate, load_baseline, tighter_bound,
 )
 from .runner import EXECUTION_OUTCOMES, Diagnostics, execution_outcome, mark_step
 
@@ -192,6 +193,21 @@ class CheckResult:
     def completed_with_verdict(self) -> bool:
         """Indicate whether execution produced a usable pass or fail measurement."""
         return self.execution == "completed" and self.outcome in (PASS, FAIL)
+
+    def stale_baseline_subjects(self) -> list[str]:
+        """List the subjects of missing-file baseline findings."""
+        return [
+            row.subject for row in self.findings
+            if isinstance(row, FindingResult) and row.kind == STALE_BASELINE_ENTRY
+        ]
+
+    def has_stale_baseline(self) -> bool:
+        """Identify a file-bound baseline finding that must block publication."""
+        return bool(self.stale_baseline_subjects())
+
+    def enforces_policy(self) -> bool:
+        """Determine whether this check's verdict is binding on the gate."""
+        return self.enforcement == "enforced" or self.has_stale_baseline()
 
     def to_json(self) -> dict[str, object]:
         """Serialize one check with its diagnostics, policy status and applicable evidence."""
@@ -1179,8 +1195,7 @@ def _enforced_checks_pass(results: list[CheckResult]) -> bool:
     return all(
         result.is_satisfied()
         for result in results
-        if result.kind == "check"
-        and result.enforcement == "enforced"
+        if result.kind == "check" and result.enforces_policy()
     )
 
 

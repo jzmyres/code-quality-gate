@@ -2200,6 +2200,8 @@ enforcement = "enforced"
         self.assertEqual(program_edges, [])
         for source, target in (
             ("tests/test_adapters.py", "tests/test_python_tests.py"),
+            ("tests/test_cli.py", "tests/test_python_crap.py"),
+            ("tests/test_cli.py", "tests/test_speculative_generality.py"),
             ("tests/test_pytest_mutation.py", "tests/test_python_mutation.py"),
         ):
             lines = (GATE / source).read_text(encoding="utf-8").splitlines()
@@ -2208,7 +2210,7 @@ enforcement = "enforced"
             line, = (index for index, text in enumerate(lines, 1) if text.startswith(prefix))
             self.assertIn(module_graph.Edge(source, target, line), suite_edges)
         self.assertEqual(measurement["modules"], sorted(modules))
-        self.assertEqual(measurement["value"], 17)
+        self.assertEqual(measurement["value"], 19)
 
     def declare_check(
         self, name: str, adapter: str, *, tier: int, enforcement: str,
@@ -3311,7 +3313,7 @@ sh ./caller.sh
         self.add_file("solo.py", "import solo\n")
         unaffected = edge("solo.py", "solo.py", 1)
         observed = subject("file-cycle", None, "solo.py", "solo.py", "import")
-        stale = subject("file-cycle", None, "deleted.py", "deleted.py", "import")
+        unobserved = subject("file-cycle", None, "a.py", "a.py", "import")
         original = self.tree(1)
         dependent = {
             subject("file-cycle", None, "caller.el", "closed/target.el", "path-load"),
@@ -3321,7 +3323,7 @@ sh ./caller.sh
         self.assertEqual(
             {row["subject"] for row in report_rows(original, "findings")}, {observed, *dependent}
         )
-        absent = {stale, *dependent}
+        absent = {unobserved, *dependent}
         retained = {observed, *absent}
         self.tree_baseline(retained)
         self.configure_tree('baseline = "tree-baseline.toml"', elisp=True)

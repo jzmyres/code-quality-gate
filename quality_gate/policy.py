@@ -117,6 +117,9 @@ class BaselineEntry:
     direction: str = "max"
 
 
+BASELINE_FILES = "files"
+
+
 @dataclass(frozen=True)
 class CheckDef:
     """Represent a validated check entry with its adapter, dependencies and effective limits."""

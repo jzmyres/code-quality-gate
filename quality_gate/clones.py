@@ -24,6 +24,7 @@ from .gate_result import (
 )
 from .json_input import load_json
 from .policy import (
+    BASELINE_FILES,
     DEFAULT_MAX_BYTES,
     RATCHET_BUDGET_SECONDS,
     BaselineEntry,
@@ -392,12 +393,6 @@ class _CloneCompletion:
     ratchet: RatchetResult | None = None
     diagnostics: Diagnostics | None = None
     reason: str | None = None
-
-
-@dataclass(frozen=True, kw_only=True)
-class _CloneCoverage:
-    selected: list[str]
-    files: list[str]
 
 
 def _jscpd_command(
@@ -837,26 +832,12 @@ def _print_clone_summary(prefix: str, findings: list[Finding]) -> None:
         print(f"{prefix}: 0 clones", flush=True)
 
 
-def _scope_resolves(
-    entry: BaselineEntry, selected: set[str], present: set[str]
-) -> bool:
-    scope = entry.extras.get("files")
-    if not scope:
-        return True
-    return all(name in selected for name in scope) or any(
-        name not in present for name in scope
-    )
-
-
-def _clone_domain(
-    entries: list[BaselineEntry], selected: list[str], files: list[str]
-) -> Domain:
+def _clone_domain(entries: list[BaselineEntry], selected: list[str]) -> Domain:
     chosen = set(selected)
-    present = set(files)
     subjects = [
         entry.subject
         for entry in entries
-        if _scope_resolves(entry, chosen, present)
+        if chosen.issuperset(entry.extras.get(BASELINE_FILES, ()))
     ]
     return Domain.of_subjects(subjects, "the selected files")
 
@@ -891,7 +872,7 @@ def run_clones(context: AdapterContext) -> CheckResult:
                start,
                prefix,
                measurement,
-               coverage=_CloneCoverage(selected=selected, files=context.inventory_files))
+               selected=selected)
 
 
 def _finish_clones(
@@ -900,7 +881,7 @@ def _finish_clones(
     prefix: str,
     measurement: _CloneMeasurement,
     *,
-    coverage: _CloneCoverage,
+    selected: list[str],
 ) -> CheckResult:
     if measurement.error is not None:
         return _clone_failure(check, start, prefix, measurement)
@@ -920,7 +901,7 @@ def _finish_clones(
                check,
                measurement,
                entries,
-               coverage=coverage,
+               selected=selected,
                output=_CloneOutput(start=start, prefix=prefix))
 
 
@@ -935,11 +916,11 @@ def _clone_ratchet(
     measurement: _CloneMeasurement,
     entries: list[BaselineEntry],
     *,
-    coverage: _CloneCoverage,
+    selected: list[str],
     output: _CloneOutput,
 ) -> CheckResult:
     mark_step("clone domain analysis")
-    domain = _clone_domain(entries, coverage.selected, coverage.files)
+    domain = _clone_domain(entries, selected)
     ratchet, failure = evaluate_ratchet(
         measurement.findings,
         entries,

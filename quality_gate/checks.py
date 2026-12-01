@@ -18,6 +18,7 @@ from .adapters import ContractEvidence
 from .trust import RevisionPolicyView
 from .adapters import ContractInventory
 from collections.abc import Callable, Iterable, Iterator
+from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from types import FrameType
@@ -55,15 +56,18 @@ from .files import (
     resolve_diff_base,
     resolve_scope as resolve_scope,
     source_languages,
+    select_files,
     validate_inventory,
 )
 from .json_input import mapping
 from .gate_result import (
     NOT_APPLICABLE,
+    FAIL,
     AdapterContext,
     CheckResult as CheckResult,
     budget_detail,
     check_result,
+    load_check_baseline,
     tail_diagnostics,
 )
 from .policy import (
@@ -82,8 +86,15 @@ from .policy import (
 from .ratchet import (
     RUN_DATE,
     BaselineEntry,
+    BaselineScope,
+    RatchetResult,
+    UNSELECTED_SUBJECTS,
+    baseline_scope,
+    has_missing_file,
     pruned_entries,
     recorded_entries,
+    resolve_stale,
+    stale_findings,
     write_baseline as write_baseline,
 )
 from .trust import (
@@ -259,6 +270,7 @@ _DEFAULT_CHECK_SELECTION_PLAN = CheckSelectionPlan()
 class _PruneSelection:
     requested: list[str]
     targets: list[str]
+    stale_only: list[str]
     waiting: list[str]
     active: str | None
 
@@ -372,6 +384,68 @@ class CheckOptions:
 _DEFAULT_CHECK_OPTIONS = CheckOptions()
 
 
+_PRUNE_TARGETS: ContextVar[frozenset[str]] = ContextVar("qg_prune_targets", default=frozenset())
+
+
+def _resolve_stale_baseline(context: AdapterContext, result: CheckResult, scope: BaselineScope) -> bool:
+    if context.check.id not in _PRUNE_TARGETS.get():
+        return False
+    if result.outcome == NOT_APPLICABLE:
+        result.ratchet = RatchetResult(
+            [], [], result.unmeasured_baseline_entries, scope.entries, {}, "pass",
+            satisfied=True, exceptions=False,
+        )
+    if result.ratchet is None:
+        return False
+    resolve_stale(result.ratchet, scope.stale, context.prefix)
+    result.resolved_baseline_entries = result.ratchet.resolved
+    return True
+
+
+def _apply_stale_baseline(context: AdapterContext, result: CheckResult, scope: BaselineScope) -> None:
+    if not scope.stale or _resolve_stale_baseline(context, result, scope):
+        return
+    findings = stale_findings(context.check, context.prefix, scope.stale)
+    if result.ratchet is not None:
+        result.ratchet.findings.extend(findings)
+        result.ratchet.satisfied = False
+        result.ratchet.outcome = FAIL
+        result.findings = result.ratchet.findings
+    else:
+        result.findings = [*result.findings, *findings]
+    if result.outcome in (gate_result.PASS, NOT_APPLICABLE):
+        result.outcome = FAIL
+    result.satisfied = False
+
+
+def _measure_adapter(context: AdapterContext, descriptor: AdapterDescriptor) -> CheckResult:
+    assert descriptor.run is not None
+    result = _empty_class_result(context, descriptor.budget(context.check.spec))
+    return descriptor.run(context) if result is None else result
+
+
+def _measure_baseline(context: AdapterContext, descriptor: AdapterDescriptor) -> CheckResult:
+    check = context.check
+    try:
+        entries = load_check_baseline(check)
+    except GateError:
+        return _measure_adapter(context, descriptor)
+    selected = context.files
+    if check.adapter != AdapterName.MODULE_TREE:
+        selected, _ = select_files(context.config, check, context.files, context.classes)
+    scope = baseline_scope(context.root, check.adapter, entries, set(selected))
+    effective = replace(check, effective_baseline=tuple(scope.entries))
+    token = UNSELECTED_SUBJECTS.set(scope.unselected)
+    try:
+        result = _measure_adapter(replace(context, check=effective), descriptor)
+    finally:
+        UNSELECTED_SUBJECTS.reset(token)
+    if result.outcome == NOT_APPLICABLE:
+        result.unmeasured_baseline_entries = [entry.subject for entry in scope.entries]
+    _apply_stale_baseline(context, result, scope)
+    return result
+
+
 def _adapter_runner(
     check: CheckDef,
     *,
@@ -395,10 +469,8 @@ def _adapter_runner(
         inventory_files=workspace.files,
         graph_cache=execution.graph_cache,
     )
-    assert descriptor.run is not None
-    result = _empty_class_result(context, descriptor.budget(check.spec))
-    if result is None:
-        result = descriptor.run(context)
+    measure = _measure_adapter if check.baseline is None else _measure_baseline
+    result = measure(context, descriptor)
     result.enforcement = check.enforcement
     result.declared_location_coverage = descriptor.location_coverage
     return result
@@ -1069,6 +1141,17 @@ def _prune_would_tighten(result: CheckResult) -> bool:
     return ratchet is not None and ratchet.satisfied and pruned_entries(ratchet) != ratchet.entries
 
 
+def _has_stale_entries(result: CheckResult) -> bool:
+    return result.has_stale_baseline() or (result.ratchet is not None and bool(result.ratchet.stale))
+
+
+def _stale_prune_targets(results: list[CheckResult], ids: set[str]) -> list[str]:
+    return [
+        result.id for result in results
+        if result.id in ids and _has_stale_entries(result)
+    ]
+
+
 def _prune_layer(config: Config, identifier: str, previous_layers: dict[str, str]) -> str | None:
     current = config.checks[identifier].layer
     previous = previous_layers.get(identifier)
@@ -1096,9 +1179,11 @@ def _write_active_prunes(
     if selection.waiting:
         message = f"{', '.join(selection.waiting)} wait for active layer {selection.active}"
         print(f"check: prune: {message}")
-        if not selection.targets and "all" not in requested:
+        if not (selection.targets or selection.stale_only) and "all" not in requested:
             return {"requested": requested, "performed": False, "reason": message}
-    return _write_prune_set(requested, _prune_plan(config, results, selection.targets), writes)
+    plan = _prune_plan(config, results, selection.targets)
+    plan.extend(_prune_plan(config, results, selection.stale_only, stale_only=True))
+    return _write_prune_set(requested, plan, writes)
 
 
 def _perform_prune(
@@ -1116,7 +1201,8 @@ def _perform_prune(
     assigned = {identifier: _prune_layer(config, identifier, layer.previous_layers)
                 for identifier in _expand_prune_ids(config, requested)}
     targets = [identifier for identifier, layer in assigned.items() if layer == active]
-    refusal = _prune_targets_refusal(results, targets, requested)
+    stale_only = _stale_prune_targets(results, set(assigned).difference(targets))
+    refusal = _prune_targets_refusal(results, targets + stale_only, requested)
     if refusal is not None:
         return refusal
     waiting = _waiting_prunes(results, assigned, active)
@@ -1124,7 +1210,9 @@ def _perform_prune(
         config,
         results,
         writes,
-        selection=_PruneSelection(requested=requested, targets=targets, waiting=waiting, active=active),
+        selection=_PruneSelection(
+            requested=requested, targets=targets, stale_only=stale_only, waiting=waiting, active=active,
+        ),
     )
 
 
@@ -1173,14 +1261,15 @@ def _first_unsatisfied(results: list[CheckResult]) -> CheckResult | None:
 
 
 def _prune_plan(
-    config: Config, results: list[CheckResult], ids: list[str],
+    config: Config, results: list[CheckResult], ids: list[str], *, stale_only: bool = False,
 ) -> list[tuple[CheckDef, Path, list[BaselineEntry]]]:
     plan = []
     for identifier in ids:
         check = config.checks[identifier]
         ratchet = _prune_check_result(results, identifier).ratchet
         assert check.baseline is not None and ratchet is not None
-        plan.append((check, check.baseline, pruned_entries(ratchet)))
+        entries = ratchet.entries if stale_only else pruned_entries(ratchet)
+        plan.append((check, check.baseline, entries))
     return plan
 
 
@@ -1198,7 +1287,7 @@ def _enforced_failures(results: list[CheckResult]) -> list[str]:
         result.id
         for result in results
         if result.kind == "check"
-        and (result.enforcement == "enforced" or result.execution == "not_run")
+        and (result.enforces_policy() or result.execution == "not_run")
         and not result.is_satisfied()
     ]
 
@@ -1551,15 +1640,21 @@ def _check_command(
     configured = (
         None if selection.selected is None else [name for name in selection.selected if name in config.checks]
     )
-    run_policy_checks(
-        workspace=CheckInventory(root=root, config=config, files=files, classes=classes, inventory_code=code),
-        selection=CheckSelectionPlan(
-            selected_ids=configured,
-            base_override=selection.scope.judged,
-            module_contracts=config.module_contracts,
-        ),
-        recording=_PolicyRecords(results=results, ledger=ledger),
-    )
+    token = _PRUNE_TARGETS.set(frozenset(_expand_prune_ids(config, selection.prune_ids)))
+    try:
+        run_policy_checks(
+            workspace=CheckInventory(
+                root=root, config=config, files=files, classes=classes, inventory_code=code,
+            ),
+            selection=CheckSelectionPlan(
+                selected_ids=configured,
+                base_override=selection.scope.judged,
+                module_contracts=config.module_contracts,
+            ),
+            recording=_PolicyRecords(results=results, ledger=ledger),
+        )
+    finally:
+        _PRUNE_TARGETS.reset(token)
     return _finalize_check(
                root,
                config,
@@ -1665,6 +1760,20 @@ def _order_refused(order: gate_result.LayerOrderReport) -> bool:
     return order["status"] == "fail" or (order["status"] == "not_measured" and order["base"] is not None)
 
 
+def _live_removals(
+    root: Path, previous: Config, stored: gate_result.Baselines, current: gate_result.Baselines,
+) -> gate_result.Baselines:
+    compared = {}
+    for identifier, entries in stored.items():
+        remaining = {entry.subject for entry in current.get(identifier, [])}
+        adapter = previous.checks[identifier].adapter
+        compared[identifier] = [
+            entry for entry in entries
+            if entry.subject in remaining or not has_missing_file(root, adapter, entry)
+        ]
+    return compared
+
+
 def _compare_layer_order(
     root: Path, base: DiffBase, config: Config, baselines: gate_result.Baselines, *, prune: bool,
 ) -> gate_result.LayerOrderReport:
@@ -1680,7 +1789,8 @@ def _compare_layer_order(
                 view=RevisionPolicyView(sha=base.commit, candidate_root=checkout, historical=True),
             )
             stored = gate_result.baseline_entries(previous)
-        bounds = gate_result.compare_layer_bounds(previous, stored, config, baselines)
+        compared = _live_removals(root, previous, stored, baselines)
+        bounds = gate_result.compare_layer_bounds(previous, compared, config, baselines)
         order = _judge_base_bounds(
                     root,
                     base,
@@ -2101,6 +2211,16 @@ def _stage_record(
 def _write_recorded(
     config: Config, results: list[CheckResult], candidates: gate_result.Baselines,
 ) -> None:
+    stale_baselines = []
+    for result in results:
+        subjects = result.stale_baseline_subjects()
+        if subjects:
+            stale_baselines.append(
+                f"{result.id} ({result.baseline_path}): expected zero stale entries, "
+                f"found {len(subjects)}: {', '.join(subjects)}"
+            )
+    if stale_baselines:
+        raise GateError("prune stale baseline entries before recording: " + "\n".join(stale_baselines))
     with contextlib.ExitStack() as staging:
         plan = []
         for result in results:

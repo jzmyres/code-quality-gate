@@ -432,12 +432,13 @@ class PythonCrapTests(FixtureCase):
         self,
     ) -> None:
         self.add_default_test()
+        subject = "tests/test_sample.py:removed"
         self.add_file(
             "quality-gate-crap.toml",
             baseline_text(
                 [
                     {
-                        "subject": "gone.py:removed",
+                        "subject": subject,
                         "bound": 99,
                         "expires": "2999-01-01",
                         "reason": "the file is not selected any more",
@@ -452,9 +453,9 @@ class PythonCrapTests(FixtureCase):
         self.assertTrue(check["satisfied"])
         self.assertEqual(check["resolved_baseline_entries"], [])
         self.assertEqual(
-            check["unmeasured_baseline_entries"], ["gone.py:removed"]
+            check["unmeasured_baseline_entries"], [subject]
         )
-        self.assertIn("unmeasured gone.py:removed", result.stderr)
+        self.assertIn(f"unmeasured {subject}", result.stderr)
         result = self.run_qg(
             "check", "--prune", "crap", env=self.default_tool_env()
         )
@@ -463,7 +464,7 @@ class PythonCrapTests(FixtureCase):
         self.assertEqual(loaded["check"], "crap")
         self.assertEqual(loaded["metric_version"], "python-lines/1")
         entry = loaded["entry"][0]
-        self.assertEqual(entry["subject"], "gone.py:removed")
+        self.assertEqual(entry["subject"], subject)
         self.assertEqual(str(entry["expires"]), "2999-01-01")
         self.assertEqual(entry["bound"], 99)
 

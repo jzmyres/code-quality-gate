@@ -289,30 +289,6 @@ subject = "quality_gate/python_crap.py:speculative-generality/fe90f5e71fb6a91eee
 bound = 1
 reason = "pre-existing at 8ee0179bf40e465446db73fafabe0b7099c2716b; burned down in GFR"
 
-# _python_mutation_spec (full_key), constant_argument
-[[entry]]
-subject = "quality_gate/python_mutation.py:speculative-generality/0f363b29734146ed5b225fc0977a060b9c4b536b06221af676c70144cff8b339"
-bound = 1
-reason = "pre-existing at 8ee0179bf40e465446db73fafabe0b7099c2716b; burned down in GFR"
-
-# _python_mutation_spec (raw), constant_argument
-[[entry]]
-subject = "quality_gate/python_mutation.py:speculative-generality/a299cd8bfb3dfa7849d9ec3c2717574a31ff19474276f68197d8f37e33458605"
-bound = 1
-reason = "pre-existing at 8ee0179bf40e465446db73fafabe0b7099c2716b; burned down in GFR"
-
-# _before_complexities (paths), constant_argument
-[[entry]]
-subject = "quality_gate/python_shape.py:speculative-generality/0678ee8c4dc225a0a4da3cb2e8914ddf2845e47281952963af228fbbdc69981b"
-bound = 1
-reason = "pre-existing at 8ee0179bf40e465446db73fafabe0b7099c2716b; burned down in GFR"
-
-# _before_complexities (base), constant_argument
-[[entry]]
-subject = "quality_gate/python_shape.py:speculative-generality/88f2f1fedccb1957608c19570d07fbf3f7bee11f1ac9f250796f8f22a0d788f7"
-bound = 1
-reason = "pre-existing at 8ee0179bf40e465446db73fafabe0b7099c2716b; burned down in GFR"
-
 # _outside (direction), constant_argument
 [[entry]]
 subject = "quality_gate/ratchet.py:speculative-generality/7d1dfdeff7082f4194b0940f6970ccb2e7199906d3dce146f3c749b1df7480e5"

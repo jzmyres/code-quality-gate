@@ -2,13 +2,166 @@
 from __future__ import annotations
 
 import json
+import tomllib
 from hashlib import sha256
+from subprocess import CompletedProcess
 
-from support import FixtureCase, output
+from support import FixtureCase, baseline_text, output, report_rows
+from test_python_crap import crap_config
+from test_speculative_generality import CHECK, CONFIG
 
 from quality_gate import gate_result
 
 __all__ = ()
+
+
+class StaleBaselineCliTests(FixtureCase):
+    def generality_baseline(self, *paths: str) -> list[str]:
+        name = "quality-gate-speculative-generality.toml"
+        self.write_config(CONFIG.replace(
+            f'checks = ["{CHECK}"]', f'checks = ["smoke", "{CHECK}"]',
+        ) + f'baseline = "{name}"\n')
+        subjects = [f"{path}:speculative-generality/{'a' * 64}" for path in paths]
+        self.add_file(name, baseline_text(
+            [{"subject": subject, "reason": "existing exception"} for subject in subjects],
+            check=CHECK, metric_version="speculative-generality/1",
+        ))
+        self.commit_all()
+        return subjects
+
+    def crap_baseline(self) -> str:
+        (self.repo / "a.py").unlink()
+        self.add_file("pkg/__init__.py", "")
+        self.add_file("tests/test_sample.py", "import unittest\n\n"
+                      "class Sample(unittest.TestCase):\n"
+                      "    def test_ok(self):\n"
+                      "        self.assertEqual(1, 1)\n")
+        self.write_config(crap_config())
+        subject = "pkg/deleted.py:removed"
+        self.add_file("quality-gate-crap.toml", baseline_text(
+            [{"subject": subject, "reason": "removed function"}],
+            check="crap", metric_version="python-lines/1",
+        ))
+        self.commit_all()
+        return subject
+
+    def test_crap_blocks_on_a_deleted_file(self) -> None:
+        subject = self.crap_baseline()
+        result, document = self.run_json("--only", "crap", env=self.default_tool_env())
+        self.assert_stale(
+            result, document, "crap", ("quality-gate-crap.toml", subject),
+        )
+
+    def test_generality_blocks_on_a_deleted_file(self) -> None:
+        subject, = self.generality_baseline("deleted.py")
+        result, document = self.run_json("--only", CHECK)
+        self.assert_stale(
+            result, document, CHECK, ("quality-gate-speculative-generality.toml", subject),
+        )
+        subjects = self.generality_baseline("deleted.py", "also-deleted.py")
+        record, _ = self.run_json("--full", "--record", "detail", "--reason", "seed detail debt")
+        self.assertEqual(record.returncode, 1, output(record))
+        diagnostic = next(line for line in record.stderr.splitlines()
+                          if line.startswith("check: record detail:"))
+        self.assertIn("prune stale baseline entries before recording", diagnostic)
+        self.assertIn(f"{CHECK} (", diagnostic)
+        self.assertIn("quality-gate-speculative-generality.toml", diagnostic)
+        self.assertIn("expected zero stale entries, found 2", diagnostic)
+        for subject in subjects:
+            self.assertIn(subject, diagnostic)
+
+    def assert_stale(
+        self, result: CompletedProcess[str], document: dict[str, object], check_id: str,
+        baseline_entry: tuple[str, str],
+    ) -> None:
+        name, subject = baseline_entry
+        stderr = result.stderr
+        self.assertEqual(result.returncode, 1, stderr)
+        self.assertIn("stale baseline entry", stderr)
+        self.assertIn(name, stderr)
+        self.assertIn(subject, stderr)
+        self.assertIn(f"python3 -I qg.py check --prune {check_id}", stderr)
+        check = self.check_by_id(document, check_id)
+        self.assertFalse(check["satisfied"])
+        finding, = report_rows(check, "findings")
+        self.assertEqual(finding["subject"], subject)
+        self.assertTrue(finding["blocking"])
+
+    def test_prune_drops_stale_entries(self) -> None:
+        self.crap_baseline()
+        name = "quality-gate-crap.toml"
+        original = self.read_file(name)
+        for target in ("crap", "all"):
+            with self.subTest(target=target):
+                self.add_file(name, original)
+                result, document = self.run_json("--prune", target, env=self.default_tool_env())
+                self.assertEqual(result.returncode, 0, output(result))
+                self.assertNotIn("entry", tomllib.loads(self.read_file(name)))
+                self.assertEqual(self.check_by_id(document, "crap")["resolved_baseline_entries"],
+                                 ["pkg/deleted.py:removed"])
+
+    def test_existing_unselected_file_stays_unmeasured_after_prune(self) -> None:
+        subject, = self.generality_baseline("README.md")
+        name = "quality-gate-speculative-generality.toml"
+        result, document = self.run_json("--prune", CHECK)
+        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(self.check_by_id(document, CHECK)["unmeasured_baseline_entries"], [subject])
+        loaded = tomllib.loads(self.read_file(name))
+        self.assertEqual([entry["subject"] for entry in loaded["entry"]], [subject])
+
+    def test_prune_refuses_when_the_check_has_another_failure(self) -> None:
+        self.generality_baseline("deleted.py")
+        self.add_file("a.py", 'handlers = {"x": print}\nhandlers.get("x")\n')
+        name = "quality-gate-speculative-generality.toml"
+        original = self.read_file(name)
+        result, document = self.run_json("--prune", CHECK)
+        self.assertEqual(result.returncode, 1, output(result))
+        self.assertFalse(self.check_by_id(document, CHECK)["satisfied"])
+        self.assertIn("stale baseline entry", result.stderr)
+        self.assertIn("prune refused", result.stderr)
+        self.assertEqual(self.read_file(name), original)
+
+    def test_prune_can_remove_the_last_selected_file_entry(self) -> None:
+        removed, kept = self.generality_baseline("a.py", "README.md")
+        (self.repo / "a.py").unlink()
+        config = self.read_file("quality-gate.toml")
+        python_class = config[config.index("[classes.python]"):config.index("[classes.doc]")]
+        self.write_config(config.replace(python_class, "").replace(
+            '[[rule]]\npattern = "[as]*"\nclass = "python"\nreason = "Python source"\n\n', "",
+        ))
+        result, document = self.run_json("--prune", CHECK)
+        self.assertEqual(result.returncode, 0, output(result))
+        check = self.check_by_id(document, CHECK)
+        self.assertEqual(check["resolved_baseline_entries"], [removed])
+        self.assertEqual(check["unmeasured_baseline_entries"], [kept])
+        loaded = tomllib.loads(self.read_file("quality-gate-speculative-generality.toml"))
+        self.assertEqual([entry["subject"] for entry in loaded["entry"]], [kept])
+
+    def test_advisory_stale_entry_blocks_and_prunes_with_earlier_debt(self) -> None:
+        self.generality_baseline("deleted.py", "a.py")
+        self.write_config(self.read_file("quality-gate.toml").replace(
+            f'adapter = "{CHECK}"\ntier = 1\nenforcement = "enforced"',
+            f'adapter = "{CHECK}"\ntier = 1\nenforcement = "advisory"',
+        ).replace(
+            "tests_pattern = ", 'layer = "architecture"\nbaseline = "earlier.toml"\ntests_pattern = ',
+        ))
+        self.add_file("earlier.toml", baseline_text(
+            [{"subject": "command", "reason": "existing debt"}],
+            check="smoke", metric_version="command-exit/1",
+        ))
+        self.commit_all()
+
+        result, document = self.run_json("--only", CHECK)
+        self.assertEqual(result.returncode, 1, output(result))
+        self.assertEqual(self.check_by_id(document, CHECK)["enforcement"], "advisory")
+        result, document = self.run_json("--prune", CHECK)
+        self.assertEqual(result.returncode, 0, output(result))
+        self.assertIn("wait for active layer architecture", result.stderr)
+        loaded = tomllib.loads(self.read_file("quality-gate-speculative-generality.toml"))
+        self.assertEqual(len(loaded["entry"]), 1)
+        self.assertTrue(loaded["entry"][0]["subject"].startswith("a.py:"))
+        result, document = self.run_json("--only", CHECK)
+        self.assertEqual(result.returncode, 0, output(result))
 
 
 class RepoMapCliTests(FixtureCase):

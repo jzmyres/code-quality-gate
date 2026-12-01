@@ -1138,11 +1138,14 @@ files each entry's `files` metadata names). A `max` entry in that domain
 resolves when its subject was not found above the threshold; prune drops it. A
 measured `min` entry never resolves by itself; prune raises its floor to the
 measured value. Any subject absent from a completely measured domain resolves
-and is pruned, whatever its direction. An entry outside the domain is reported
-as `unmeasured` and kept; prune never drops it. A clone entry naming a file
-deleted from the repository resolves. A baseline whose entries all resolve
-keeps its header and no entries, and prune reports that it is now empty; the
-policy's `baseline` key and the file are then deleted by hand.
+and is pruned, whatever its direction. An entry outside the domain whose files
+still exist is reported as `unmeasured` and kept. An entry naming a file that
+no longer exists produces a blocking finding with `error: "stale baseline entry"`.
+The diagnostic names the baseline file, subject and `python3 -I qg.py check --prune <check id>`.
+That command and `--prune all` drop stale entries in any layer if the check otherwise passes.
+A baseline whose entries all resolve keeps its header and no entries, and
+prune reports that it is now empty. Delete the policy's `baseline` key and the
+file by hand.
 
 ### Recording a debt layer
 
@@ -1213,7 +1216,8 @@ Reducing or removing a stored bound or switching an advisory check to enforced i
 after the base's active layer rejects the candidate. The refusal names the check, subject,
 and layer, and lists the earlier layer's checks and their debt counts. A bound can tighten
 in the active layer, and a bound increase is refused, including when a protected
-baseline replacement has been authorized. Prune applies only to the active layer and reports any eligible improvements in later layers that must wait.
+baseline replacement has been authorized. Prune applies measured improvements
+in the active layer and reports eligible improvements in later layers that must wait.
 
 For `comments`, `swallowed_errors`, `compat_shims`, `speculative_generality`, `untyped_interior`,
 `env_surface` and tree-scoped

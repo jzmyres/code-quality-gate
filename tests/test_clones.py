@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import importlib
 import json
-import subprocess
 import sys
 import tempfile
 import tomllib
@@ -239,7 +238,7 @@ class CloneGateTests(FixtureCase):
     def test_resolved_entry_is_reported_but_passes(self) -> None:
         env = self.clone_env(
             [],
-            [{"fingerprint": "fp-old", "files": ["old.py"], "reason": "gone"}],
+            [{"fingerprint": "fp-old", "files": ["a.py"], "reason": "gone"}],
         )
         result = self.run_qg("check", env=env)
         self.assertEqual(result.returncode, 0, output(result))
@@ -248,10 +247,10 @@ class CloneGateTests(FixtureCase):
     def test_resolved_entry_with_empty_reason_fails(self) -> None:
         env = self.clone_env(
             [],
-            [{"fingerprint": "fp-old", "files": ["old.py"], "reason": "   "}],
+            [{"fingerprint": "fp-old", "files": ["a.py"], "reason": "   "}],
         )
         text = self.clone_failure(env, "empty reason", "resolved fp-old")
-        self.assertIn("files: old.py", text)
+        self.assertIn("files: a.py", text)
 
     def test_entry_outside_the_selected_files_is_unmeasured_and_kept(self) -> None:
         env = self.clone_env(
@@ -278,34 +277,38 @@ class CloneGateTests(FixtureCase):
         loaded = tomllib.loads(self.read_file("quality-gate-clones.toml"))
         self.assertEqual(loaded["entry"][0]["subject"], "fp-other")
 
-    def run_resolved(
-        self, entry: dict[str, object]
-    ) -> tuple[subprocess.CompletedProcess[str], dict[str, object]]:
-        env = self.clone_env([], [entry])
-        result, document = self.run_json(env=env)
-        self.assertEqual(result.returncode, 0, output(result))
-        return result, self.check_by_id(document, "clones")
-
-    def test_entry_whose_file_was_deleted_is_resolved(self) -> None:
-        result, check = self.run_resolved(
+    def test_entry_whose_file_was_deleted_blocks_until_pruned(self) -> None:
+        env = self.clone_env([], [
             {
                 "fingerprint": "fp-old",
-                "files": ["deleted.py"],
+                "files": ["a.py", "deleted.py"],
                 "reason": "the file was deleted",
             }
-        )
+        ])
+        result, document = self.run_json(env=env)
+        self.assertEqual(result.returncode, 1, output(result))
+        self.assertIn("stale baseline entry fp-old", result.stderr)
+        self.assertIn("python3 -I qg.py check --prune clones", result.stderr)
+        self.assertFalse(self.check_by_id(document, "clones")["satisfied"])
+        result, document = self.run_json("--prune", "clones", env=env)
+        self.assertEqual(result.returncode, 0, output(result))
+        check = self.check_by_id(document, "clones")
         self.assertEqual(check["resolved_baseline_entries"], ["fp-old"])
         self.assertEqual(check["unmeasured_baseline_entries"], [])
         self.assertIn("resolved fp-old", result.stderr)
+        self.assertNotIn("entry", tomllib.loads(self.read_file("quality-gate-clones.toml")))
 
     def test_entry_with_every_selected_file_resolves(self) -> None:
-        _result, check = self.run_resolved(
+        env = self.clone_env([], [
             {
                 "fingerprint": "fp-gone",
                 "files": ["a.py", "b.py"],
                 "reason": "the clone is gone",
             }
-        )
+        ])
+        result, document = self.run_json(env=env)
+        self.assertEqual(result.returncode, 0, output(result))
+        check = self.check_by_id(document, "clones")
         self.assertEqual(check["resolved_baseline_entries"], ["fp-gone"])
 
     def test_absent_baseline_with_no_clones_passes(self) -> None:
