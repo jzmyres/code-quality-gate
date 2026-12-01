@@ -17,7 +17,8 @@ from functools import partial
 from pathlib import Path
 from typing import TypedDict, TypeGuard
 
-from . import output_patterns, policy, resources, test_results, test_shards as test_shards
+from . import languages, output_patterns, policy, resources, shell_syntax, test_results
+from . import test_shards as test_shards
 from .coverage_tool import (
     combine_coverage,
     coverage_config_path,
@@ -393,16 +394,24 @@ def _tests_setup(
     evidence_dir: Path,
     *,
     status: _PythonTestStatus,
+    trace_shell: bool = False,
 ) -> tuple[Path, list[str]] | CheckResult:
     check = status.check
     spec = status.spec
     start = status.start
     prefix = status.prefix
     data_dir = evidence_dir / "data"
+    operation = "create coverage data directory"
     try:
         data_dir.mkdir()
         mark_step("coverage setup")
         python_prefix = _coverage_prefix(root, data_dir)
+        if trace_shell:
+            mark_step("Bash trace setup")
+            operation = "set up Bash trace evidence"
+            startup = Path(__file__).with_name(shell_syntax.TRACE_STARTUP)
+            shutil.copyfile(startup, evidence_dir / startup.name)
+            (evidence_dir / shell_syntax.TRACE_LOG).touch()
     except UnsupportedError as error:
         return tests_result(
             str(error),
@@ -421,7 +430,7 @@ def _tests_setup(
             source=TimedCheck(check=check, spec=spec, start=start, prefix=prefix),
         )
     except OSError as error:
-        message = f"cannot create coverage data directory: {error}"
+        message = f"cannot {operation}: {error}"
         return tests_result(
             message,
             evidence=TestEvidence(outcome="error", execution="error", diagnostics=Diagnostics(error=message)),
@@ -476,6 +485,13 @@ def run_python_tests(context: AdapterContext, *, translate: _Translator) -> Chec
     return test_results.report_resources(context, result, sampler)
 
 
+def _needs_shell_trace(context: AdapterContext) -> bool:
+    return any(
+        isinstance(check.spec, languages.ShellCrapSpec) and check.spec.requires == context.check.id
+        for check in context.config.checks.values()
+    )
+
+
 def _run_suite(context: AdapterContext, sampler: resources.Sampler, translate: _Translator) -> CheckResult:
     root, check, prefix = context.root, context.check, context.prefix
     spec = check.spec
@@ -497,15 +513,19 @@ def _run_suite(context: AdapterContext, sampler: resources.Sampler, translate: _
         )
     if result_report is not None:
         sampler.worker_argument = b"--worker"
+    trace_shell = _needs_shell_trace(context)
     setup = _tests_setup(
                 root,
                 evidence_dir,
-                status=_PythonTestStatus(check=check, spec=spec, start=start, prefix=prefix))
+                status=_PythonTestStatus(check=check, spec=spec, start=start, prefix=prefix),
+                trace_shell=trace_shell)
     if isinstance(setup, CheckResult):
         return setup
     data_dir, python_prefix = setup
     command = _expand_run(argv, python_prefix)
     environment = test_environment(python_prefix)
+    if trace_shell:
+        environment["BASH_ENV"] = str(evidence_dir / shell_syntax.TRACE_STARTUP)
     temporary = temporary_test_directory()
     environment["TMPDIR"] = str(temporary)
     mark_step("test command")

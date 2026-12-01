@@ -1534,6 +1534,7 @@ class PythonTestsCheckHelperTests(unittest.TestCase):
         report_path = self.result_report_path()
         context = mock.Mock(
             root=GATE, check=self.check, prefix="check: tests", evidence_dir=report_path.parent,
+            config=mock.Mock(checks={}),
         )
         for run_result, outcome, execution, reason in cases:
             with self.subTest(execution=run_result.execution):

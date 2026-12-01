@@ -81,6 +81,7 @@ PROFILE = {
         required=True, driver="suite_translation", language=languages.PYTHON
     ),
     "secrets": ProfileRule(required=True, repository_wide=True),
+    AdapterName.SHELL_CRAP: ProfileRule(6, "crap", languages.BASH, required=True),
     AdapterName.SOURCE_CHARS: ProfileRule(0, required=True),
     "speculative_generality": ProfileRule(0, "speculative_generality", required=True),
     "swallowed_errors": ProfileRule(0, "swallowed_errors", required=True),

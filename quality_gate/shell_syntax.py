@@ -12,6 +12,9 @@ from .runner import ExecutionOutcome, RunResult
 
 type ShellRunner = Callable[[list[str], bytes, int], RunResult]
 
+TRACE_LOG = "shell-xtrace.log"
+TRACE_STARTUP = "shell_trace.sh"
+
 
 def _check_fields(
     node: dict[str, object], fields: dict[str, type], filename: str,

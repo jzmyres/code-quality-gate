@@ -65,7 +65,10 @@ min_length = 2
 [classes.shell]
 code = true
 description = "Shell source"
-checks = ["smoke", "comments", "swallowed", "shims", "generality", "env", "variants", "shape"]
+checks = [
+    "smoke", "comments", "swallowed", "shims", "generality", "env", "variants", "shape",
+    "tests", "shell-crap",
+]
 
 [classes.empty]
 code = true
@@ -166,6 +169,12 @@ tier = 1
 enforcement = "enforced"
 requires = "tests"
 threshold = 6
+
+[checks.shell-crap]
+adapter = "shell_crap"
+tier = 1
+enforcement = "enforced"
+requires = "tests"
 
 [checks.shape]
 adapter = "shape"
@@ -299,6 +308,8 @@ run = ["missing-command", "{files}"]
         self.assertTrue(PROFILE["lint"].supports(languages.PYTHON, drivers))
         self.assertFalse(PROFILE["lint"].supports(languages.BASH, drivers))
         self.assertFalse(PROFILE["python_crap"].supports(languages.LISP, drivers))
+        self.assertTrue(PROFILE["shell_crap"].supports(languages.BASH, drivers))
+        self.assertFalse(PROFILE["shell_crap"].supports(languages.PYTHON, drivers))
         fails_first = PROFILE["fails_first"]
         self.assertTrue(fails_first.supports(languages.PYTHON, drivers))
         self.assertTrue(fails_first.supports(languages.LISP, drivers))

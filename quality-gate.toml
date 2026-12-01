@@ -37,8 +37,8 @@ checks = ["lint", "types", "names", "clones", "tests", "verification", "source-c
 
 [classes.hooks]
 code = true
-description = "Git hooks exercised by the Python integration tests"
-checks = ["native-shape", "tests", "source-chars", "comments", "swallowed_errors", "compat_shims", "speculative_generality", "domain_model", "env_surface", "variant-dispatch"]
+description = "Git hooks and Bash startup code for the Python integration tests"
+checks = ["native-shape", "tests", "shell-crap", "source-chars", "comments", "swallowed_errors", "compat_shims", "speculative_generality", "domain_model", "env_surface", "variant-dispatch"]
 
 [classes.elisp]
 code = true
@@ -106,9 +106,9 @@ class = "build"
 reason = "CI runs the self-check"
 
 [[rule]]
-pattern = "scripts/pre-push"
+pattern = "*/*sh"
 class = "hooks"
-reason = "Git executes the pre-push hook"
+reason = "Git executes pre-push and Bash sources shell_trace.sh"
 
 [[rule]]
 pattern = "*.toml"
@@ -200,7 +200,7 @@ files = ["quality_gate/adapters.py", "quality_gate/change_cost.py", "quality_gat
 entry_points = ["quality_gate/adapters.py", "quality_gate/change_cost.py", "quality_gate/history.py"]
 allowed_dependencies = [
     "core", "python", "elisp", "shell", "other-adapters", "ratchet", "crap", "python-crap",
-    "elisp-crap", "python-tests", "elisp-tests", "fails-first", "mutation",
+    "elisp-crap", "shell-crap", "python-tests", "elisp-tests", "fails-first", "mutation",
 ]
 
 [modules.python]
@@ -251,9 +251,9 @@ entry_points = [
 allowed_dependencies = ["core", "other-adapters", "ratchet", "elisp-tests", "elisp-crap"]
 
 [modules.shell]
-files = ["quality_gate/shell_lang.py"]
+files = ["quality_gate/shell_lang.py", "quality_gate/shell_trace.sh"]
 entry_points = ["quality_gate/shell_lang.py"]
-allowed_dependencies = ["core", "other-adapters"]
+allowed_dependencies = ["core", "crap", "other-adapters"]
 
 [modules.other-adapters]
 files = [
@@ -305,10 +305,15 @@ files = ["quality_gate/elisp_crap.py", "quality_gate/elisp_rules.py"]
 entry_points = ["quality_gate/elisp_crap.py", "quality_gate/elisp_rules.py"]
 allowed_dependencies = ["core", "crap", "elisp-tests"]
 
+[modules.shell-crap]
+files = ["quality_gate/shell_crap.py"]
+entry_points = ["quality_gate/shell_crap.py"]
+allowed_dependencies = ["core", "crap", "other-adapters"]
+
 [modules.python-tests]
 files = ["quality_gate/python_tests.py", "quality_gate/suite_probe.py"]
 entry_points = ["quality_gate/python_tests.py", "quality_gate/suite_probe.py"]
-allowed_dependencies = ["core", "python", "python-crap", "test-results"]
+allowed_dependencies = ["core", "python", "python-crap", "other-adapters", "test-results"]
 
 [modules.elisp-tests]
 files = ["quality_gate/elisp_tests.py"]
@@ -460,6 +465,9 @@ allow = [
     {prefix = "XDG_", owner = "XDG Base Directory"},
     {name = "COVERAGE_CORE", owner = "coverage.py"},
     {name = "PYTHONDONTWRITEBYTECODE", owner = "Python"},
+    {name = "BASH_ENV", owner = "Bash"},
+    {name = "BASH_XTRACEFD", owner = "Bash"},
+    {name = "PS4", owner = "Bash"},
 ]
 
 [checks.tests]
@@ -476,6 +484,12 @@ tier = 1
 enforcement = "enforced"
 requires = "tests"
 threshold = 6
+
+[checks.shell-crap]
+adapter = "shell_crap"
+tier = 1
+enforcement = "enforced"
+requires = "tests"
 
 [checks.shape]
 adapter = "shape"

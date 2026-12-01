@@ -2203,6 +2203,7 @@ enforcement = "enforced"
             ("tests/test_cli.py", "tests/test_python_crap.py"),
             ("tests/test_cli.py", "tests/test_speculative_generality.py"),
             ("tests/test_pytest_mutation.py", "tests/test_python_mutation.py"),
+            ("tests/test_shell_crap.py", "tests/test_python_tests.py"),
         ):
             lines = (GATE / source).read_text(encoding="utf-8").splitlines()
             module = PurePosixPath(target).stem
@@ -2210,7 +2211,7 @@ enforcement = "enforced"
             line, = (index for index, text in enumerate(lines, 1) if text.startswith(prefix))
             self.assertIn(module_graph.Edge(source, target, line), suite_edges)
         self.assertEqual(measurement["modules"], sorted(modules))
-        self.assertEqual(measurement["value"], 19)
+        self.assertEqual(measurement["value"], 20)
 
     def declare_check(
         self, name: str, adapter: str, *, tier: int, enforcement: str,

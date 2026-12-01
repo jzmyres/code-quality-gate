@@ -12,9 +12,7 @@ cleanup() {
         git worktree remove --force "$candidate" || status=1
     fi
     if [[ -n "$temporary" ]]; then
-        if [[ -d "$temporary/base" ]]; then
-            chmod -R u+w "$temporary/base" || status=1
-        fi
+        chmod -R u+w "$temporary" || status=1
         rm -rf -- "$temporary" || status=1
     fi
     exit "$status"

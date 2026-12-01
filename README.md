@@ -24,8 +24,13 @@ The gate is deliberately narrow. It owns the orchestration no maintained tool ow
   the adapter's raw outcome and policy satisfaction, and carries diagnostics, obligations and prune
   reporting; `--policy-from` adds a `trust` object and result schema 4.
 
-Tier 1 includes Python and Emacs Lisp tests and per-function CRAP scores. Emacs Lisp CRAP uses
-the Edebug coverage collected by the test adapter.
+Tier 1 includes test runs and per-function CRAP scores.
+
+| Language | CRAP adapter | Coverage evidence |
+| --- | --- | --- |
+| Python | `python_crap` | Measured with coverage.py during the Python suite |
+| Emacs Lisp | `elisp_crap` | Measured with Edebug during the ERT suite |
+| Shell | `shell_crap` | Measured with Bash xtrace during the required test suite |
 
 The archived implementation can be inspected with
 `git show archive/result-reuse-2026-10-30:PATH`, or by checking out that tag.
@@ -146,9 +151,10 @@ the configuration, `adapters.py` declares every adapter once in its descriptor a
 supported-adapter registry, `files.py` resolves the repository and runs inventory and hygiene,
 `tools.py` owns the pinned tool lock and extraction, `ratchet.py` owns baseline decisions and pruning,
 `clones.py` measures jscpd clones, `python_tests.py` and `covrun.py` run tests under coverage,
-`python_crap.py` joins coverage with `ast` complexity, `crap.py` scores both languages’ measurements,
-`mutation.py` mutates changed
-functions and refuses a change whose tests survive, `variant_dispatch.py` refuses a
+`python_crap.py` joins coverage with `ast` complexity, `shell_crap.py` scores Bash trace evidence
+with complexity from shfmt, `crap.py` defines the score for all three languages,
+`mutation.py` mutates changed functions and refuses a change whose tests survive,
+`variant_dispatch.py` refuses a
 vocabulary listed in two places and a format guessed by trial, `elisp_tests.py` and
 `elisp/qg-elisp-child.el` run an ERT suite with Edebug coverage, `elisp_crap.py` and
 `elisp/qg-elisp-complexity.el` join that coverage with the Emacs Lisp default or policy decision rules,
@@ -1236,9 +1242,9 @@ counting them would credit a function no test calls. A function whose first body
 line`; it is never scored as covered. A function with zero measurable statements is `unmeasured`
 with the reason `no coverage statements in the measured span`.
 
-Python and Emacs Lisp supply per-subject identities, source spans, complexity, measurable
-points, points hit and reporting data. `quality_gate/crap.py` defines the score and builds findings
-for both languages. Coverage is points hit divided by measurable points, and CRAP is
+Python, Emacs Lisp and shell supply per-subject identities, source spans, complexity, measurable
+points, points hit and reporting data. `quality_gate/crap.py` defines the score and builds findings.
+Coverage is points hit divided by measurable points, and CRAP is
 `CC^2 * (1 - cov)^3 + CC`. A zero-point measurement produces no finding and reports its supplied
 reason. The adapter registry supplies the generic finding and location constructors, and
 module contracts disallow direct ratchet imports by either measuring adapter.
@@ -1760,6 +1766,46 @@ Findings use `PATH:NAME` as `subject` and unrounded CRAP as `value` in the gener
 report rounds to one decimal. Each finding's `measurement` contains `cc`, `points` and `hits`, and the
 metric version is `elisp-edebug/1`. The measured domain is the selected files, so resolved baseline
 entries and `--prune` follow the same ratchet rules as Python CRAP.
+
+### Shell CRAP
+
+    [checks.shell-crap]
+    adapter = "shell_crap"
+    tier = 1
+    enforcement = "enforced"
+    requires = "tests"
+    threshold = 6
+
+`requires` names an earlier `python_tests` check, and every selected file's class must list
+both checks. The finite threshold defaults to 6. An optional `baseline` names an existing
+baseline file. If the test check did not pass, shell CRAP is `unsupported` with
+`coverage unreliable: CHECK did not pass`.
+
+The test check runs its suite once. Its child environment sets `BASH_ENV` to a private
+copy of the gate's `quality_gate/shell_trace.sh`. Each non-interactive Bash that reads
+the startup file sets `PS4` to include its source path and line, directs xtrace to a
+per-run evidence file through `BASH_XTRACEFD`, and enables `set -x`. The test's
+stdout and stderr keep their usual output. The gate uses the traced lines of the
+selected files as execution evidence.
+
+The pinned shfmt Bash parser identifies each function as `PATH:NAME` and top-level
+statements as `PATH:<module>`. Coverage is the fraction of traceable statement lines
+in the subject that appear in the trace. Function declarations, blank lines and
+comments are excluded. Cyclomatic complexity starts at 1.
+
+| Construct | Decisions added |
+| --- | --- |
+| `if`, `elif` | One per condition. |
+| `while`, `until`, `for` | One per loop. |
+| `case` | One per arm, including the catch-all. |
+| `&&`, `||` | One per operator. |
+
+A selected file with no Bash trace is reported as `not measured` with its shebang if
+present, including scripts run under `sh` or `dash`. Only files with trace evidence
+are scored. Within a traced file, a function whose statement lines never ran has
+zero coverage. A check with no measured subjects is `unsupported`.
+The [shared CRAP scorer](#python-crap) reports `cc`, `statements` and `executed`.
+The metric version is `shell-xtrace/1`.
 
 ### tools
 
@@ -2505,6 +2551,9 @@ Notes:
 * An `elisp_crap` check needs `requires`, naming an earlier `elisp_tests` check, and may name a
   `baseline` path, which must exist; without one it accepts no baseline entries. Its `threshold`
   defaults to 6 and must be finite. Every selected file's class must list both checks.
+* A `shell_crap` check needs `requires`, naming an earlier `python_tests` check. Every selected
+  file's class must list both checks. Its finite `threshold` defaults to 6, and an optional
+  `baseline` names an existing file.
 * A `shape` check takes no `baseline` key: every finding is enforced. It requires `base`
   and `crap_check`, and accepts `scope` (`changed` or `tree`, default `changed`), `max_chain`
   (default 6), `clone_min_tokens` (20-49, default 30) and `clone_similarity` (0.5-1.0, default
@@ -2674,6 +2723,7 @@ This repository gates itself with `quality-gate.toml`:
 * `crap` measures every function and each module/class body in `qg.py` and `quality_gate/*.py` and
   requires `tests`; the gate's own CRAP check has no baseline, because every measured subject is at
   or below CRAP 6;
+* `shell-crap` scores `scripts/pre-push` from the Bash trace recorded by `tests` without a baseline;
 * `verification` uses the `tests` counts and measures inline `# noqa` and file-wide lint suppressions
   in its selected Python files; its `no-cover` subjects are the lines the `crap` check's coverage
   excluded in measured functions, one subject per file; `quality-gate-verification.toml` floors the
@@ -2860,8 +2910,8 @@ For a debt-cleanup session, use the same cache and run:
 
 ## Planned later layers
 
-The core gate is deliberately language-agnostic; adapters measure and the core decides. Tier 1 now
-includes the Python and Emacs Lisp tests and CRAP adapters described above. The policy and baseline contract is fixed
+The core gate is deliberately language-agnostic; adapters measure and the core decides. Tier 1
+includes the test and CRAP adapters described above. The policy and baseline contract is fixed
 at policy schema 2 (result schema 3, or 4 with a trust object) so M4 (tier 2 properties/fuzzing) and
 M5 (tiers 3/4 bounded/proof) add adapters without reworking the core.
 

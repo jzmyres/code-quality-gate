@@ -20,7 +20,8 @@ DEFAULT_CRAP_THRESHOLD = 6.0
 DEFAULT_PYTHON_IMPORT_ROOTS = (".",)
 SUPPORTED_SCHEMA = 2
 MODULE_CONTRACTS_ID = "module-contracts"
-LAYER_ORDER = ("elimination", "architecture", "interface", "shape", "detail")
+DETAIL_LAYER = "detail"
+LAYER_ORDER = ("elimination", "architecture", "interface", "shape", DETAIL_LAYER)
 COMMON_CHECK_KEYS = ("adapter", "tier", "enforcement", "direction")
 TOP_LEVEL_KEYS = (
     "schema",
@@ -61,6 +62,7 @@ class AdapterName:
     PYTHON_CRAP = "python_crap"
     PYTHON_TESTS = "python_tests"
     SHAPE = "shape"
+    SHELL_CRAP = "shell_crap"
     SOURCE_CHARS = "source_chars"
     TYPES = "types"
     UNTYPED_INTERIOR = "untyped_interior"

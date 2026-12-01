@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
 
-from . import comments, compat_shims, env_surface, speculative_generality, swallowed_errors
+from . import comments, compat_shims, crap, env_surface, speculative_generality, swallowed_errors
 from .comments import Finding, shebang_words
 from .languages import (
     KIND_FUNCTION, KIND_TABLE, CallSite, FileIndex, FunctionShape, LiteralUse, Mutation, Mutants,
@@ -85,11 +85,20 @@ _SHELL_DOUBLE_QUOTE = "DblQuoted"
 _SHELL_BINARY_COMMAND = "BinaryCmd"
 _SHELL_CASE_CLAUSE = "CaseClause"
 _SHELL_IF_CLAUSE = "IfClause"
+_SHELL_FILE = "File"
+_SHELL_CALL = "CallExpr"
+_SHELL_ARITHMETIC_COMMAND = "ArithmCmd"
+_SHELL_BINARY_ARITHMETIC = "BinaryArithm"
+_SHELL_TEST = "TestClause"
+_SHELL_BINARY_TEST = "BinaryTest"
+_SHELL_DECLARATION = "DeclClause"
+_SHELL_FOR_CLAUSE = "ForClause"
+_SHELL_LET_CLAUSE = "LetClause"
 
 _SHELL_SCHEMA: dict[str, dict[str, list[str] | str | type]] = {
-    "File": {"Stmts": ["Stmt"]},
+    _SHELL_FILE: {"Stmts": ["Stmt"]},
     "Stmt": {"Cmd": "", "Redirs": ["Redirect"]},
-    "CallExpr": {"Assigns": ["Assign"], "Args": ["Word"]},
+    _SHELL_CALL: {"Assigns": ["Assign"], "Args": ["Word"]},
     "Assign": {"Index": "", "Value": "Word", "Array": "ArrayExpr"},
     "Redirect": {"Word": "Word", "Hdoc": "Word"},
     "Block": {"Stmts": ["Stmt"]},
@@ -97,7 +106,7 @@ _SHELL_SCHEMA: dict[str, dict[str, list[str] | str | type]] = {
     _SHELL_IF_CLAUSE: {"Cond": ["Stmt"], "Then": ["Stmt"], "Else": "ElseClause"},
     "ElseClause": {"Cond": ["Stmt"], "Then": ["Stmt"], "Else": "ElseClause"},
     "WhileClause": {"Cond": ["Stmt"], "Do": ["Stmt"]},
-    "ForClause": {"Loop": "", "Do": ["Stmt"]},
+    _SHELL_FOR_CLAUSE: {"Loop": "", "Do": ["Stmt"]},
     "WordIter": {"Items": ["Word"]},
     "CStyleLoop": {"Init": "", "Cond": "", "Post": ""},
     _SHELL_BINARY_COMMAND: {"X": "Stmt", "Y": "Stmt"},
@@ -111,22 +120,22 @@ _SHELL_SCHEMA: dict[str, dict[str, list[str] | str | type]] = {
     "Replace": {"Orig": "Word", "With": "Word"},
     "Expansion": {"Op": str, "Word": "Word"},
     "ArithmExp": {"X": ""},
-    "ArithmCmd": {"X": ""},
-    "BinaryArithm": {"X": "", "Y": ""},
+    _SHELL_ARITHMETIC_COMMAND: {"X": ""},
+    _SHELL_BINARY_ARITHMETIC: {"X": "", "Y": ""},
     "UnaryArithm": {"X": ""},
     "ParenArithm": {"X": ""},
-    "TestClause": {"X": ""},
-    "BinaryTest": {"X": "", "Y": ""},
+    _SHELL_TEST: {"X": ""},
+    _SHELL_BINARY_TEST: {"X": "", "Y": ""},
     "UnaryTest": {"X": ""},
     "ParenTest": {"X": ""},
     _SHELL_CASE_CLAUSE: {"Word": "Word", "Items": ["CaseItem"]},
     "CaseItem": {"Patterns": ["Word"], "Stmts": ["Stmt"]},
-    "DeclClause": {"Args": ["Assign"]},
+    _SHELL_DECLARATION: {"Args": ["Assign"]},
     "ArrayExpr": {"Elems": ["ArrayElem"]},
     "ArrayElem": {"Index": "", "Value": "Word"},
     "TimeClause": {"Stmt": "Stmt"},
     "CoprocClause": {"Name": "Word", "Stmt": "Stmt"},
-    "LetClause": {"Exprs": [""]},
+    _SHELL_LET_CLAUSE: {"Exprs": [""]},
     "TestDecl": {"Description": "Word", "Body": "Stmt"},
     _SHELL_LITERAL: {"Value": str},
     _SHELL_SINGLE_QUOTE: {},
@@ -134,12 +143,12 @@ _SHELL_SCHEMA: dict[str, dict[str, list[str] | str | type]] = {
 }
 
 _SHELL_OPTIONAL_FIELDS: dict[tuple[str, str], object] = {
-    ("File", "Stmts"): [],
+    (_SHELL_FILE, "Stmts"): [],
     ("Stmt", "Cmd"): None,
     ("Stmt", "Negated"): False,
     ("Stmt", "Redirs"): [],
-    ("CallExpr", "Assigns"): [],
-    ("CallExpr", "Args"): [],
+    (_SHELL_CALL, "Assigns"): [],
+    (_SHELL_CALL, "Args"): [],
     ("Assign", "Index"): None,
     ("Assign", "Naked"): False,
     ("Assign", "Value"): None,
@@ -171,7 +180,7 @@ _SHELL_OPTIONAL_FIELDS: dict[tuple[str, str], object] = {
     ("Expansion", "Word"): None,
     (_SHELL_CASE_CLAUSE, "Items"): [],
     ("CaseItem", "Stmts"): [],
-    ("DeclClause", "Args"): [],
+    (_SHELL_DECLARATION, "Args"): [],
     ("ArrayExpr", "Elems"): [],
     ("ArrayElem", "Index"): None,
     ("ArrayElem", "Value"): None,
@@ -233,7 +242,7 @@ _SHELL_POSSIBLE_RUN = re.compile(rb"[/{}*?\[]|^~|=~")
 _SHELL_DIRECTORY_PARTS = {
     b'"$(dirname "$0")"': {
         "Type": "CmdSubst",
-        "Stmts": [{"Cmd": {"Type": "CallExpr", "Args": [
+        "Stmts": [{"Cmd": {"Type": _SHELL_CALL, "Args": [
             {"Parts": [{"Type": _SHELL_LITERAL, "Value": "dirname"}]},
             {"Parts": [{"Type": _SHELL_DOUBLE_QUOTE, "Parts": [
                 {"Type": "ParamExp", "Short": True, "Param": {"Value": "0"}},
@@ -529,15 +538,21 @@ def _shell_children(
             yield child, role
 
 
+def _shell_schema(kind: str, fields: _ShellFields) -> dict[str, list[str] | str | type]:
+    try:
+        return _SHELL_SCHEMA[kind]
+    except KeyError:
+        raise fields.error(f"unsupported field Type value {kind!r}") from None
+
+
 def _shell_nodes(tree: ShellNode, fields: _ShellFields) -> Iterator[tuple[ShellNode, str]]:
     pending = [(tree, "")]
     while pending:
         node, kind = pending.pop()
         kind = kind or fields.read(node, "Type", str)
-        if kind not in _SHELL_SCHEMA:
-            raise fields.error(f"unsupported field Type value {kind!r}")
+        schema = _shell_schema(kind, fields)
         yield node, kind
-        pending.extend(reversed(list(_shell_children(node, kind, _SHELL_SCHEMA[kind], fields))))
+        pending.extend(reversed(list(_shell_children(node, kind, schema, fields))))
 
 
 _SHELL_NAME = re.compile(r"[A-Za-z_][A-Za-z_0-9]*")
@@ -585,7 +600,7 @@ class _ShellEnvironment:
     def declaration(self, node: ShellNode) -> None:
         fields = self.fields
         variant = fields.read(node, "Variant.Value", str)
-        options, operands = _declaration_arguments(fields.nodes(node, "Args", "DeclClause"), fields)
+        options, operands = _declaration_arguments(fields.nodes(node, "Args", _SHELL_DECLARATION), fields)
         if b"p" in options or (variant == "export" and b"f" in options):
             return
         operation = variant if _declaration_exports(variant, options) else None
@@ -594,8 +609,8 @@ class _ShellEnvironment:
 
     def call(self, node: ShellNode) -> None:
         fields = self.fields
-        args = fields.nodes(node, "Args", "CallExpr")
-        for assignment in fields.nodes(node, "Assigns", "CallExpr"):
+        args = fields.nodes(node, "Args", _SHELL_CALL)
+        for assignment in fields.nodes(node, "Assigns", _SHELL_CALL):
             self.assignment(assignment, "prefix assignment" if args else None)
         if args:
             self.command(args, node)
@@ -717,9 +732,9 @@ def _shell_operands(args: list[ShellNode], fields: _ShellFields, command: bytes)
 def _shell_environment(fields: _ShellFields, tree: ShellNode) -> _ShellEnvironment:
     environment = _ShellEnvironment(fields, set(), [], [])
     for node, kind in _shell_nodes(tree, fields):
-        if kind == "CallExpr":
+        if kind == _SHELL_CALL:
             environment.call(node)
-        elif kind == "DeclClause":
+        elif kind == _SHELL_DECLARATION:
             environment.declaration(node)
         elif kind == "WordIter":
             environment.assigned.add(fields.read(node, "Name.Value", str))
@@ -755,10 +770,10 @@ def shell_dependencies(
     """Enumerate shell sourcing or execution calls with their parsed source coordinates."""
     for fields, tree in shell.values():
         for node, kind in _shell_nodes(tree, fields):
-            if kind != "CallExpr":
+            if kind != _SHELL_CALL:
                 continue
             line = fields.read(node, "Pos.Line", int)
-            args = fields.nodes(node, "Args", "CallExpr")
+            args = fields.nodes(node, "Args", _SHELL_CALL)
             if dependency := _shell_dependency([_shell_word(word, fields) for word in args], fields):
                 yield fields.source, line, dependency
 
@@ -792,9 +807,9 @@ def _shell_fallback(node: ShellNode, fields: _ShellFields) -> bytes | None:
     if fields.read(right, "Negated", bool, "Stmt"):
         return None
     command = fields.optional_node(right, "Cmd", "Stmt")
-    if command is None or fields.read(command, "Type", str) != "CallExpr":
+    if command is None or fields.read(command, "Type", str) != _SHELL_CALL:
         return None
-    args = fields.nodes(command, "Args", "CallExpr")
+    args = fields.nodes(command, "Args", _SHELL_CALL)
     if len(args) == 1:
         return _source_word(_shell_word(args[0], fields), fields, head=True)
     return None
@@ -862,9 +877,9 @@ def _shell_forward_call(body: ShellNode, fields: _ShellFields) -> ShellNode | No
 
 
 def _shell_call_args(call: ShellNode | None, fields: _ShellFields) -> list[ShellNode]:
-    if call is None or call.get("Type") != "CallExpr" or fields.nodes(call, "Assigns", "CallExpr"):
+    if call is None or call.get("Type") != _SHELL_CALL or fields.nodes(call, "Assigns", _SHELL_CALL):
         return []
-    return fields.nodes(call, "Args", "CallExpr")
+    return fields.nodes(call, "Args", _SHELL_CALL)
 
 
 def _shell_forward_target(body: ShellNode, fields: _ShellFields) -> tuple[str, bool] | None:
@@ -971,11 +986,11 @@ _VARIANT_TEST_OPS = {"=", "==", "!="}
 def _variant_shell_test(command: ShellNode, fields: _ShellFields) -> tuple[ShellNode, ShellNode] | None:
     match command:
         case {
-            "Type": "TestClause",
-            "X": {"Type": "BinaryTest", "Op": op, "X": dict() as left, "Y": dict() as right},
-        }:
+            "Type": kind,
+            "X": {"Type": expression, "Op": op, "X": dict() as left, "Y": dict() as right},
+        } if kind == _SHELL_TEST and expression == _SHELL_BINARY_TEST:
             return (left, right) if op in _VARIANT_TEST_OPS else None
-        case {"Type": "CallExpr", "Args": _}:
+        case {"Type": kind, "Args": _} if kind == _SHELL_CALL:
             return _variant_shell_test_args(fields.nodes(command, "Args"), fields)
     return None
 
@@ -1044,12 +1059,12 @@ def _variant_shell_keys(array: ShellNode, fields: _ShellFields) -> frozenset[str
 
 
 def _variant_shell_declarations(tree: ShellNode, fields: _ShellFields) -> Iterator[ShellNode]:
-    for statement in fields.nodes(tree, "Stmts", "File"):
+    for statement in fields.nodes(tree, "Stmts", _SHELL_FILE):
         command = fields.optional_node(statement, "Cmd", "Stmt")
         match command:
             case {
-                "Type": "DeclClause", "Variant": {"Value": "declare" | "typeset" | "readonly"}, "Args": _,
-            }:
+                "Type": kind, "Variant": {"Value": "declare" | "typeset" | "readonly"}, "Args": _,
+            } if kind == _SHELL_DECLARATION:
                 assert command is not None
                 args = fields.nodes(command, "Args")
                 if any(_variant_shell_array_option(arg, fields) for arg in args):
@@ -1081,9 +1096,8 @@ def _variant_shell_scope(
         _variant_shell_function(node, fields, owners)
         return
     literals.update(_variant_shell_branch_literals(node, kind, fields))
-    if kind not in _SHELL_SCHEMA:
-        raise fields.error(f"unsupported field Type value {kind!r}")
-    for child, role in _shell_children(node, kind, _SHELL_SCHEMA[kind], fields):
+    schema = _shell_schema(kind, fields)
+    for child, role in _shell_children(node, kind, schema, fields):
         _variant_shell_scope(child, role or fields.read(child, "Type", str), fields, owners, literals)
 
 
@@ -1125,11 +1139,11 @@ def _shell_index_or_default(node: ShellNode, kind: str, fields: _ShellFields) ->
 
 def _shell_literal_words(node: ShellNode, kind: str, fields: _ShellFields) -> Iterator[ShellNode]:
     match kind:
-        case "CallExpr":
+        case _ if kind == _SHELL_CALL:
             yield from fields.nodes(node, "Args", kind)[1:]
         case "CaseItem":
             yield from fields.nodes(node, "Patterns", kind)
-        case "BinaryTest":
+        case _ if kind == _SHELL_BINARY_TEST:
             yield from _shell_comparison_words(node, fields)
         case _ if (word := _shell_index_or_default(node, kind, fields)) is not None:
             yield word
@@ -1168,17 +1182,17 @@ def measure_variant_shapes(root: Path, paths: list[str], *, parse_shell: ShellPa
         if tables:
             uses.extend(_shell_literal_uses(tree, fields, tables))
         literals: set[str] = set()
-        _variant_shell_scope(tree, "File", fields, owners, literals)
+        _variant_shell_scope(tree, _SHELL_FILE, fields, owners, literals)
         if literals:
             owners.append(_variant_shell_owner(fields, tree, "<module>", KIND_FUNCTION, frozenset(literals)))
     return VariantShapes(owners, uses=tuple(uses))
 
 
-_SHELL_BRANCHES = frozenset({_SHELL_IF_CLAUSE, "WhileClause", "ForClause"})
+_SHELL_BRANCHES = frozenset({_SHELL_IF_CLAUSE, "WhileClause", _SHELL_FOR_CLAUSE})
 _SHELL_TOKEN_MARKERS = {
     "Stmt": ((), (";",)),
     "Word": ((), ()),
-    "CallExpr": ((), ()),
+    _SHELL_CALL: ((), ()),
     _SHELL_SINGLE_QUOTE: (("S",), ()),
 }
 _SHELL_POSITIONAL = re.compile(rb'"\$(?:([1-9])|\{([1-9][0-9]*)\})"')
@@ -1243,16 +1257,14 @@ class _ShellShapeSyntax:
 
 def _shell_shape_syntax(node: ShellNode, kind: str, fields: _ShellFields) -> _ShellShapeSyntax:
     kind = kind or fields.read(node, "Type", str)
-    schema = _SHELL_SCHEMA.get(kind)
-    if schema is None:
-        raise fields.error(f"unsupported field Type value {kind!r}")
+    schema = _shell_schema(kind, fields)
     operator = fields.read(node, "Op", str) if "Op" in node else ""
     prefix, suffix = _SHELL_TOKEN_MARKERS.get(kind, ((kind,), ()))
     prefix = _shell_token_head(node, kind, operator, fields, prefix)
     return _ShellShapeSyntax(
         kind, tuple(_shell_children(node, kind, schema, fields)), prefix, suffix,
         _shell_decisions(node, kind, operator, fields),
-        _shell_shape_invocation(node, fields) if kind == "CallExpr" else None,
+        _shell_shape_invocation(node, fields) if kind == _SHELL_CALL else None,
     )
 
 
@@ -1310,12 +1322,12 @@ def _shell_shape_argument(node: ShellNode, fields: _ShellFields) -> _ShellArgume
 
 
 def _shell_shape_invocation(node: ShellNode, fields: _ShellFields) -> _ShellInvocation | None:
-    args = fields.nodes(node, "Args", "CallExpr")
+    args = fields.nodes(node, "Args", _SHELL_CALL)
     if not args or not (name := _source_word(_shell_word(args[0], fields), fields, head=True)):
         return None
     return _ShellInvocation(
         name, tuple(_shell_shape_argument(arg, fields) for arg in args[1:]),
-        fields.read(node, "Pos.Line", int), bool(fields.nodes(node, "Assigns", "CallExpr")),
+        fields.read(node, "Pos.Line", int), bool(fields.nodes(node, "Assigns", _SHELL_CALL)),
     )
 
 
@@ -1381,12 +1393,84 @@ def measure_shape_facts(
         is_suite = path in sources.suites
         callbacks = _SHELL_SUITE_CALLBACKS if is_suite else _SHELL_CALLBACKS
         shell = _ShellShape(_ShellFields(path, content), callbacks)
-        shell.walk(parse_shell(content, path), "File")
+        shell.walk(parse_shell(content, path), _SHELL_FILE)
         tests = frozenset(site.name for site in shell.calls) if is_suite else frozenset()
         indexes[path] = FileIndex(
             tuple(shell.functions), tuple(shell.calls), tests, is_native_test_path(path, sources.suites),
         )
     return indexes
+
+
+_SHELL_TRACE_COMMANDS = frozenset({
+    _SHELL_ARITHMETIC_COMMAND, _SHELL_CALL, _SHELL_CASE_CLAUSE, _SHELL_DECLARATION,
+    _SHELL_FOR_CLAUSE, _SHELL_LET_CLAUSE, _SHELL_TEST,
+})
+_SHELL_LOGIC_NODES = frozenset({_SHELL_BINARY_COMMAND, _SHELL_BINARY_TEST, _SHELL_BINARY_ARITHMETIC})
+_SHELL_REPORTING = crap.Reporting(crap.STATEMENTS, crap.EXECUTED, "no Bash traceable statements")
+
+
+def _shell_coverage_decisions(node: ShellNode, kind: str, fields: _ShellFields) -> int:
+    if kind == _SHELL_CASE_CLAUSE:
+        return len(fields.nodes(node, "Items", kind))
+    if kind in _SHELL_LOGIC_NODES:
+        return int(fields.read(node, "Op", str) in {"&&", "||"})
+    return _shell_decisions(node, kind, "", fields)
+
+
+@dataclass
+class _ShellCoverage:
+    name: str
+    start: int
+    end: int
+    lines: set[int] = field(default_factory=set)
+    cc: int = 1
+
+    def measurement(self, path: str, executed: set[int]) -> crap.Measurement:
+        return crap.Measurement(
+            f"{path}:{self.name}", path, self.start, self.end, self.cc,
+            len(self.lines), len(self.lines & executed), _SHELL_REPORTING,
+        )
+
+
+@dataclass
+class _ShellCoverageTree:
+    fields: _ShellFields
+    owners: dict[str, _ShellCoverage] = field(default_factory=dict)
+
+    def walk(self, node: ShellNode, kind: str, owner: _ShellCoverage) -> None:
+        kind = kind or self.fields.read(node, "Type", str)
+        schema = _shell_schema(kind, self.fields)
+        if kind == "FuncDecl":
+            self.function(node)
+            return
+        if kind in _SHELL_TRACE_COMMANDS:
+            owner.lines.add(self.fields.read(node, "Pos.Line", int))
+        owner.cc += _shell_coverage_decisions(node, kind, self.fields)
+        for child, role in _shell_children(node, kind, schema, self.fields):
+            self.walk(child, role, owner)
+
+    def function(self, node: ShellNode) -> None:
+        name = self.fields.read(node, "Name.Value", str)
+        start = self.fields.read(node, "Pos.Line", int)
+        if name in self.owners:
+            first = self.owners[name].start
+            raise self.fields.error(f"duplicate function {name!r} at lines {first} and {start}")
+        owner = _ShellCoverage(name, start, self.fields.read(node, "End.Line", int))
+        self.owners[name] = owner
+        self.walk(self.fields.node(node, "Body"), "Stmt", owner)
+
+
+def measure_coverage(
+    path: str, content: bytes, executed: set[int], *, parse_shell: ShellParser,
+) -> list[crap.Measurement]:
+    """Identify shfmt functions and module statements, then count Bash trace hits."""
+    tree = parse_shell(content, path)
+    coverage = _ShellCoverageTree(_ShellFields(path, content))
+    module = _ShellCoverage("<module>", 1, len(content.splitlines()))
+    coverage.walk(tree, _SHELL_FILE, module)
+    if module.lines:
+        coverage.owners[module.name] = module
+    return [owner.measurement(path, executed) for owner in coverage.owners.values()]
 
 
 _SHELL_TEST_SWAPS = {
@@ -1418,7 +1502,7 @@ def _shell_test_arguments(args: list[ShellNode], fields: _ShellFields) -> Iterat
 
 
 def _shell_call_mutants(node: ShellNode, fields: _ShellFields) -> Iterator[Mutation]:
-    args = fields.nodes(node, "Args", "CallExpr")
+    args = fields.nodes(node, "Args", _SHELL_CALL)
     if not args:
         return
     name = _source_word(_shell_word(args[0], fields), fields, head=True)
@@ -1438,7 +1522,7 @@ def _shell_operator_mutants(node: ShellNode, kind: str, fields: _ShellFields) ->
     if kind == "Stmt" and fields.read(node, "Negated", bool, kind):
         start = fields.read(node, "Pos.Offset", int)
         yield source_mutation(fields.content, start, start + 1, "drop !", "")
-    if kind in {_SHELL_BINARY_COMMAND, "BinaryTest", "UnaryTest"}:
+    if kind in {_SHELL_BINARY_COMMAND, _SHELL_BINARY_TEST, "UnaryTest"}:
         yield from _shell_token_mutant(node, fields)
 
 
@@ -1456,7 +1540,7 @@ def _shell_body_mutants(node: ShellNode, kind: str, fields: _ShellFields) -> Ite
     if kind == "FuncDecl":
         return
     yield from _shell_operator_mutants(node, kind, fields)
-    if kind == "CallExpr":
+    if kind == _SHELL_CALL:
         yield from _shell_call_mutants(node, fields)
     for child, role in _shell_children(node, kind, _SHELL_SCHEMA[kind], fields):
         yield from _shell_body_mutants(child, role, fields)

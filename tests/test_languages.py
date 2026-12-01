@@ -24,7 +24,7 @@ __all__ = ()
 class LanguageRegistryTests(unittest.TestCase):
     def test_missing_measurements_are_explicit(self) -> None:
         shell = adapters.LANGUAGE_DRIVERS["bash"]
-        self.assertIsNone(shell.crap)
+        self.assertIsNotNone(shell.crap)
         self.assertIsNone(shell.suite_translation)
         self.assertEqual(adapters.LANGUAGE_DRIVERS.keys(), {languages.PYTHON, languages.LISP, languages.BASH})
         for name, language in adapters.LANGUAGE_DRIVERS.items():
@@ -72,7 +72,9 @@ class LanguageRegistryTests(unittest.TestCase):
                 adapters._variant_driver(languages.BASH)
 
     def test_crap_refuses_an_unavailable_measurement(self) -> None:
-        with self.assertRaisesRegex(MeasurementUnavailableError, "bash: CRAP not measured"):
+        shell = replace(adapters.LANGUAGE_DRIVERS["bash"], crap=None)
+        with (mock.patch.dict(adapters.LANGUAGE_DRIVERS, {"bash": shell}),
+              self.assertRaisesRegex(MeasurementUnavailableError, "bash: CRAP not measured")):
             adapters._language_driver("crap", "bash")
 
     def test_crap_checks_report_missing_registered_drivers(self) -> None:
@@ -168,6 +170,11 @@ class LanguageRegistryTests(unittest.TestCase):
                     mutants = mutants.func
                 self.assertIs(mutants, implementation.measure_mutants)
         self.assertIs(adapters._language_driver("crap", "python"), python_crap.measure_records)
+        shell_crap = adapters._language_driver("crap", "bash")
+        self.assertIsInstance(shell_crap, partial)
+        assert isinstance(shell_crap, partial)
+        self.assertIs(shell_crap.func, shell_lang.measure_coverage)
+        self.assertIs(shell_crap.keywords["parse_shell"], adapters.GRAPH_SHELL_PARSER)
         self.assertIs(adapters._language_driver("suite_translation", "lisp"), elisp_tests.ert_records)
         rows: list[elisp_tests.ErtResult] = [{
             "position": 0, "id": "passing", "outcome": "ert-test-passed", "expected": True,

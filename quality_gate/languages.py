@@ -26,6 +26,13 @@ BASH = "bash"
 
 
 @dataclass(frozen=True)
+class ShellCrapSpec:
+    """Name the test check that records Bash coverage."""
+
+    requires: str
+
+
+@dataclass(frozen=True)
 class SuiteDriver:
     """Pair a test adapter with a probe that can discover or run selected cases."""
     adapter: str

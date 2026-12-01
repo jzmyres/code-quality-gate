@@ -10,12 +10,11 @@ from typing import TypedDict, TypeGuard
 
 from . import crap
 from .elisp_tests import ElispTestsSpec, lisp_string, ert_temporary_directory, probe_version
-from .files import MeasurementUnavailableError, format_class_names, select_files
+from .files import MeasurementUnavailableError, format_class_names
 from .gate_result import (
     AdapterContext,
     CheckResult,
     adapter_selection,
-    check_result,
     finish_crap_ratchet,
     ratchet_error,
     ratchet_result,
@@ -43,22 +42,6 @@ def parse_spec(
             spec_type=lambda requires: ElispCrapSpec(requires, rules), version="elisp-edebug/1"
         ),
     )
-
-
-def _selection_failure(context: AdapterContext, start: float) -> CheckResult | None:
-    """Refuse files whose classes do not also request the test check."""
-    selected, _names = select_files(context.config, context.check, context.files, context.classes)
-    spec = context.check.spec
-    assert isinstance(spec, ElispCrapSpec)
-    for name in selected:
-        class_def = context.config.classes[context.classes[name]]
-        if spec.requires not in class_def.checks:
-            message = (f"check {context.check.id}: {name} must also be instrumented by "
-                       f"required check {spec.requires}")
-            print(f"{context.prefix}: {message}", file=sys.stderr)
-            return check_result(context.check, start, "error", execution="error", reason=message,
-                                 configuration_error=True)
-    return None
 
 
 def _command(
@@ -357,12 +340,7 @@ def _required(
 def _domain(context: AdapterContext, selected: list[str], entries: list[BaselineEntry]) -> crap.Domain:
     """Use the longest inventory path when paths and subject names can contain colons."""
     mark_step("Elisp measured domain")
-    subjects = []
-    for entry in entries:
-        candidates = [name for name in context.inventory_files if entry.subject.startswith(f"{name}:")]
-        if candidates and max(candidates, key=len) in selected:
-            subjects.append(entry.subject)
-    return crap.crap_domain(subjects, by_subject=True)
+    return crap.named_subject_domain(context.inventory_files, selected, entries)
 
 
 def _finish_scores(
@@ -397,10 +375,10 @@ def run_crap(context: AdapterContext, *, measure: _ComplexityDriver = measure_re
 
 
 def _run_crap(context: AdapterContext, *, measure: _ComplexityDriver) -> CheckResult:
-    _spec, start, selected, names = adapter_selection(context)
+    spec, start, selected, names = adapter_selection(context)
+    assert isinstance(spec, ElispCrapSpec)
     mark_step("Elisp coverage selection")
-    failure = _selection_failure(context, start)
-    if failure is not None:
+    if failure := crap.instrumentation_failure(context, start, selected, spec.requires):
         return failure
     mark_step("Edebug evidence validation")
     evidence, failure = _required(context, start)

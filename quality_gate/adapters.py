@@ -70,6 +70,7 @@ from . import (
     secrets,
     shape,
     shell_lang,
+    shell_crap,
     shell_syntax,
     source_chars,
     speculative_generality,
@@ -356,7 +357,7 @@ LANGUAGE_DRIVERS = {
     languages.BASH: languages.Language(
         shell_lang.measure_comments,
         shell_lang.measure_edges,
-        None,
+        partial(shell_lang.measure_coverage, parse_shell=GRAPH_SHELL_PARSER),
         None,
         shell_lang.measure_swallowed_errors,
         shell_lang.measure_compat_shims,
@@ -582,6 +583,13 @@ def _measure_language(
 ) -> list[crap.Measurement]: ...
 
 
+@overload
+def _measure_language(
+    kind: Literal["crap"], language: Literal["bash"], path: str, content: bytes,
+    executed: set[int], /,
+) -> list[crap.Measurement]: ...
+
+
 def _measure_language(kind: str, language: str, *args: object) -> object:
     return _language_driver(kind, language)(*args)
 
@@ -604,6 +612,10 @@ def _elisp_complexity(
     root: Path, definitions: list[elisp_crap.Definition], evidence: list[elisp_crap.EdebugDefinition],
 ) -> list[crap.Measurement]:
     return _measure_language("crap", "lisp", root, definitions, evidence)
+
+
+def _shell_complexity(path: str, content: bytes, executed: set[int]) -> list[crap.Measurement]:
+    return _measure_language("crap", "bash", path, content, executed)
 
 
 _suite_spec = partial(ParsedSpec, metric_version="test-count/1", evidence=("tests",))
@@ -1821,7 +1833,7 @@ _register_adapter(AdapterDescriptor(
     subject_noun="character",
     failure_wording="occurrences",
     runs_suite=False,
-    layer="detail",
+    layer=policy.DETAIL_LAYER,
 ))
 _register_adapter(AdapterDescriptor(
     policy.AdapterName.PYTHON_TESTS,
@@ -1875,7 +1887,7 @@ _register_adapter(AdapterDescriptor(
     budget=_spec_budget,
     parse_candidate_inputs=True,
     runs_suite=False,
-    layer="detail",
+    layer=policy.DETAIL_LAYER,
 ))
 _register_adapter(AdapterDescriptor(
     policy.AdapterName.TYPES,
@@ -1907,7 +1919,7 @@ _register_adapter(AdapterDescriptor(
     display=crap.display,
     requires_adapter="python_tests",
     runs_suite=True,
-    layer="detail",
+    layer=policy.DETAIL_LAYER,
 ))
 _register_adapter(AdapterDescriptor(
     policy.AdapterName.SHAPE,
@@ -1930,7 +1942,7 @@ _register_adapter(AdapterDescriptor(
     budget=_mutation_budget,
     requires_tests=True,
     runs_suite=True,
-    layer="detail",
+    layer=policy.DETAIL_LAYER,
 ))
 _register_adapter(AdapterDescriptor(
     policy.AdapterName.VARIANT_DISPATCH,
@@ -1961,7 +1973,18 @@ _register_adapter(AdapterDescriptor(
     display=crap.display,
     requires_adapter="elisp_tests",
     runs_suite=True,
-    layer="detail",
+    layer=policy.DETAIL_LAYER,
+))
+_register_adapter(AdapterDescriptor(
+    policy.AdapterName.SHELL_CRAP,
+    ("requires", "threshold", "baseline"),
+    shell_crap.parse_spec,
+    partial(shell_crap.run_crap, measure=_shell_complexity),
+    location_coverage="complete",
+    display=crap.display,
+    requires_adapter="python_tests",
+    runs_suite=True,
+    layer=policy.DETAIL_LAYER,
 ))
 _register_adapter(AdapterDescriptor(
     policy.AdapterName.VERIFICATION,
@@ -1973,7 +1996,7 @@ _register_adapter(AdapterDescriptor(
     requires_tests=True,
     entry_direction=verification.verification_entry_direction,
     runs_suite=False,
-    layer="detail",
+    layer=policy.DETAIL_LAYER,
 ))
 _register_adapter(AdapterDescriptor(
     policy.AdapterName.MODULE_GRAPH,
@@ -2019,7 +2042,7 @@ _register_adapter(AdapterDescriptor(
     _comments_spec,
     _run_comments,
     runs_suite=False,
-    layer="detail",
+    layer=policy.DETAIL_LAYER,
 ))
 _register_adapter(AdapterDescriptor(
     "swallowed_errors",
@@ -2028,7 +2051,7 @@ _register_adapter(AdapterDescriptor(
     _run_swallowed_errors,
     runs_suite=False,
     default_direction="max",
-    layer="detail",
+    layer=policy.DETAIL_LAYER,
 ))
 _register_adapter(AdapterDescriptor(
     policy.AdapterName.COMPAT_SHIMS,

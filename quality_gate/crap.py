@@ -1,15 +1,22 @@
 """Score CRAP from language-specific complexity and coverage measurements."""
 from __future__ import annotations
 
+import sys
 from .policy import NumberBounds
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .policy import DEFAULT_CRAP_THRESHOLD, ParsedSpec, baseline_path, policy_number, string
+from .gate_result import AdapterContext, CheckResult, check_result
+from .policy import DEFAULT_CRAP_THRESHOLD, BaselineEntry, ParsedSpec, baseline_path, policy_number, string
 from .ratchet import Domain as Domain
 from .ratchet import Finding as Finding
 from .ratchet import Location
+
+
+_ERROR = "error"
+STATEMENTS = "statements"
+EXECUTED = "executed"
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -56,6 +63,34 @@ def crap_domain(selected: list[str], *, by_subject: bool = False) -> Domain:
     return Domain.of_files(selected)
 
 
+def named_subject_domain(
+    inventory: list[str], selected: list[str], entries: list[BaselineEntry],
+) -> Domain:
+    """Resolve baseline subjects when both a file path and a function name can contain colons."""
+    subjects = []
+    for entry in entries:
+        candidates = [name for name in inventory if entry.subject.startswith(f"{name}:")]
+        if candidates and max(candidates, key=len) in selected:
+            subjects.append(entry.subject)
+    return crap_domain(subjects, by_subject=True)
+
+
+def instrumentation_failure(
+    context: AdapterContext, start: float, selected: list[str], requires: str,
+) -> CheckResult | None:
+    """Reject the first selected file whose class did not request the prerequisite suite."""
+    for path in selected:
+        class_def = context.config.classes[context.classes[path]]
+        if requires not in class_def.checks:
+            message = (
+                f"check {context.check.id}: {path} must also be instrumented by required check {requires}"
+            )
+            print(f"{context.prefix}: {message}", file=sys.stderr)
+            return check_result(context.check, start, _ERROR, execution=_ERROR, reason=message,
+                                configuration_error=True)
+    return None
+
+
 @dataclass(frozen=True)
 class Reporting:
     """Choose the language-specific fields that expose coverage counts and empty measurements."""
@@ -99,7 +134,7 @@ def partial_report(findings: list[Finding]) -> dict[str, object] | None:
 def _function_row(finding: Finding) -> dict[str, object]:
     assert finding.locations is not None and finding.measurement is not None
     counts = finding.measurement
-    hits, points = (counts["executed"], counts["statements"]) if "executed" in counts else (
+    hits, points = (counts[EXECUTED], counts[STATEMENTS]) if EXECUTED in counts else (
         counts["hits"], counts["points"]
     )
     assert isinstance(hits, int) and isinstance(points, int)

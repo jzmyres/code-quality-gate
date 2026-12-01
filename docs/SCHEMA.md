@@ -122,6 +122,13 @@ requires = "legacy-tests"     # an earlier elisp_tests check
 threshold = 6                 # optional; finite
 baseline = "quality-gate-crap-legacy.toml"
 
+[checks.shell-crap]
+adapter = "shell_crap"
+tier = 1
+enforcement = "enforced"
+requires = "tests"            # an earlier python_tests check
+threshold = 6                 # optional; finite
+
 [checks.verification]
 adapter = "verification"
 tier = 1
@@ -281,6 +288,19 @@ Rules:
   `decision_rules = { branch = ["if", "my-branch"] }` replaces the entire
   branching list with those two forms, retaining every other default list.
   Without this key, scores are unchanged.
+* `shell_crap` measures Bash functions and top-level statements using the pinned shfmt
+  parser and Bash xtrace from an earlier `python_tests` check named by `requires`.
+  Every selected file's class must list both checks. The finite `threshold` defaults
+  to 6. An optional `baseline` must name an existing baseline file. If the test
+  check did not pass, the outcome is `unsupported` and the reason is
+  `coverage unreliable: CHECK did not pass`.
+  The test check runs its suite once with `BASH_ENV` set for its children to a private
+  copy of `quality_gate/shell_trace.sh`. Bash runs that file to set the source path
+  and line in `PS4`, redirect xtrace through `BASH_XTRACEFD` to a per-run evidence
+  file and enable tracing. Xtrace is kept out of suite stdout and stderr.
+  A selected file with no Bash trace is `not measured`, with its shebang in
+  the diagnostic if present. This includes scripts run under `sh` or `dash`.
+  A check with no measured subjects is `unsupported`.
 * `lint` is a `detail` check with threshold 0 and an optional `baseline`
   using metric version `lint/1`. It selects files from the classes listing it
   and uses the language registry. Python runs pinned Ruff with `ruff.toml`
@@ -369,6 +389,7 @@ without a language condition apply to every consumer.
 | `shape` | Yes | Python, Emacs Lisp, Bash | 0 findings, `max_chain` at most 6, `clone_min_tokens` at most 30, `clone_similarity` at most 0.95 |
 | `python_tests` | Yes | Python | — |
 | `secrets` | Yes | Repository | — |
+| `shell_crap` | Yes | Bash | 6 |
 | `source_chars` | Yes | All | 0 |
 | `speculative_generality` | Yes | Python, Emacs Lisp, Bash | 0 |
 | `swallowed_errors` | Yes | Python, Emacs Lisp, Bash | 0 |
@@ -847,6 +868,7 @@ The same `tests` evidence identifies producers for verification and its
 | `mutation` | `static` |
 | `fails_first` | `static` |
 | `elisp_crap` | `crap` |
+| `shell_crap` | `crap` |
 | `verification` | none |
 
 A code class has one obligation per required tier:
@@ -1806,21 +1828,27 @@ the two names. A bound covers the count of matching pairs. Moving an alias
 within its file preserves its identity. An unresolved target fails even when
 the file has a baseline entry.
 
-Both CRAP adapters supply measurements to `quality_gate/crap.py`, which defines the score and
+The CRAP adapters supply measurements to `quality_gate/crap.py`, which defines the score and
 builds findings from the subject identity, source span, cyclomatic complexity and coverage counts.
 When a subject has zero measurable points, the shared scorer emits no finding and uses the
-measurement's reason in the diagnostic. Python supplies `no coverage statements in the measured span`
-and Emacs Lisp supplies `no Edebug stop point in this definition`.
+measurement's reason in the diagnostic. Python supplies `no coverage statements in the measured span`,
+Emacs Lisp supplies `no Edebug stop point in this definition`, and Bash supplies
+`no Bash traceable statements`.
 
 Python CRAP findings carry `measurement` with `cc`, `statements`, `executed` and `excluded_lines`.
 Emacs Lisp CRAP findings carry `measurement` with `cc` (cyclomatic complexity), `points` (Edebug
 stop points) and `hits` (reached stop points); their metric version is `elisp-edebug/1`.
-Both checks retain the numeric `measurement.functions` count and add
+Shell CRAP findings carry `measurement` with `cc`, `statements` and `executed`.
+Their metric version is `shell-xtrace/1`. `measurement.unmeasured` records
+`path` and `reason` for each selected file with no Bash trace. These files
+are outside the measured baseline domain.
+All three checks retain the numeric `measurement.functions` count and add
 `measurement.function_measurements`, an array with one row per scored subject, including
 subjects within threshold. Each row includes `subject`, `path`, one-based inclusive
 `start_line` and `end_line`, the unrounded CRAP `value` and the language's `measurement` counts
-with `coverage` as the fraction of points executed. Python includes scored module and lambda
-subjects. A partially completed check can report scored rows alongside its failure reason.
+with `coverage` as the fraction of points executed. Python and shell include scored module
+subjects, and Python also includes scored lambda subjects. A partially completed check can
+report scored rows alongside its failure reason.
 
 Obligation status is `satisfied`, `exempted` (with `reason`) or
 `unsatisfied`. `required` names the evidence the tier needs; `checks` names
@@ -2229,7 +2257,8 @@ fields from the result.
 * Debt result: `schema = 1`.
 * Repository map: `schema = "repo-map/1"`.
 * Metric versions: `command-exit/1`, `test-count/1`,
-  `jscpd-clone-occurrences/1`, `python-lines/1`, `elisp-edebug/1`, `elisp-lint/1`, `verification/1`,
+  `jscpd-clone-occurrences/1`, `python-lines/1`, `elisp-edebug/1`, `shell-xtrace/1`,
+  `elisp-lint/1`, `verification/1`,
   `inventory/1`, `hygiene/1`, `module-contracts/1`.
 
 The following proposals in the historical plans are superseded and are not part

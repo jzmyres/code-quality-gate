@@ -17,6 +17,8 @@ class PrePushTests(FixtureCase):
             shutil.copy2(gate / name, self.repo / name)
         self.policy = BASE_CONFIG + (
             '\n[[rule]]\npattern = "*.el"\nclass = "python"\nreason = "fixture gate source"\n'
+            '\n[[rule]]\npattern = "quality_gate/shell_trace.sh"\nclass = "python"\n'
+            'reason = "fixture gate Bash startup helper"\n'
         )
         smoke = "print(int(__import__('pathlib').Path('a.py').read_text().startswith('# pass')))"
         self.write_config(self.policy.replace("print(1)", smoke))

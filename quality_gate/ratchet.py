@@ -187,8 +187,8 @@ def _cycle_paths(subject: str) -> tuple[str, ...]:
     return ()
 
 
-def _elisp_subject_path(root: Path, path: str) -> str:
-    """Look for the longest existing path when the Lisp name contains colons."""
+def _longest_subject_path(root: Path, path: str) -> str:
+    """Look for the longest existing path when the definition name contains colons."""
     candidate = path
     while candidate and not _baseline_file_exists(root, candidate):
         candidate = candidate.rpartition(":")[0]
@@ -201,8 +201,8 @@ def _file_subject_paths(subject: str, root: Path, adapter: str) -> tuple[str, ..
         if prefix != "exclusions":
             return ()
     path = subject.rpartition(":")[0]
-    if adapter == AdapterName.ELISP_CRAP:
-        path = _elisp_subject_path(root, path)
+    if adapter in {AdapterName.ELISP_CRAP, AdapterName.SHELL_CRAP}:
+        path = _longest_subject_path(root, path)
     return (path,) if path else ()
 
 
