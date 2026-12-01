@@ -102,6 +102,8 @@ class FailsFirstTests(FixtureCase):
         self.assertEqual(report_value(result, "measurement", "proved_red"), 1)
 
     def test_unittest_module_command_replays_native_ids(self) -> None:
+        from quality_gate import test_shards
+
         run = json.dumps(["{python}", "-I", "-m", "unittest", "discover", "-s", "tests"])
         self.write_config(self.config_path.read_text(encoding="utf-8").replace(
             json.dumps(["{python}", str(SHARDS), "-s", "tests"]), run,
@@ -110,6 +112,26 @@ class FailsFirstTests(FixtureCase):
         self.add_file("a.py", "answer = 2\n")
         result = self.assert_passes(1)
         self.assertEqual(report_value(result, "measurement", "red_tests"), [TEST_ID])
+
+        self.add_file("test_unrelated.py", "import absent_module\n")
+        self.add_file("test_selected.py", PYTHON_TEST_HEADER + OLD_TEST + NEW_TEST)
+        self.add_file("test_missing.py", "import missing_helper\n")
+        self.add_file("test_broken.py", 'raise RuntimeError("broken defining file")\n')
+        source, name = "test_selected.py", "test_selected.Feature.test_new"
+        args = ["test_unrelated", "test_selected.Feature", "test_missing.Feature", "test_broken.Feature"]
+        selection = {
+            name: source,
+            "test_missing.Feature.test_new": "test_missing.py",
+            "test_broken.Feature.test_new": "test_broken.py",
+        }
+        with (contextlib.chdir(self.repo), mock.patch.object(sys, "path", [str(self.repo), *sys.path]),
+              mock.patch.dict(sys.modules)):
+            replay = test_shards._unittest_probe("unittest", args, selection)
+        self.assertEqual(replay["outcomes"], {name: "passed"})
+        errors = replay["collection_errors"]
+        self.assertEqual(errors.keys(), {"test_missing.py", "test_broken.py"})
+        self.assertIn("missing_helper", errors["test_missing.py"])
+        self.assertEqual(errors["test_broken.py"], "broken defining file")
 
     def test_python_suite_probe_collects_then_replays_selected_ids(self) -> None:
         from quality_gate import python_tests
@@ -163,6 +185,34 @@ class FailsFirstTests(FixtureCase):
         self.add_file(TEST_FILE, PYTHON_TEST_HEADER + test)
         result = self.assert_passes(1)
         self.assertEqual(report_value(result, "measurement", "proved_red"), 1)
+
+    def add_replay_fixture(self) -> None:
+        self.add_file("tests/support.py", "def old_helper():\n    return 1\n")
+        self.add_file("tests/test_a.py", "import test_b\n")
+        self.add_file("tests/test_b.py", PYTHON_TEST_HEADER + "class Cases(unittest.TestCase):\n"
+                      "    def test_old(self):\n        pass\n")
+        self.commit_all()
+        self.base_sha = self.git("rev-parse", "HEAD").stdout.strip()
+        self.add_file("tests/support.py", "def new_helper():\n    return 2\n")
+
+    def test_replay_collects_only_the_new_tests_defining_file(self) -> None:
+        self.add_replay_fixture()
+        source = "tests/test_b.py"
+        self.add_file(source, self.read_file(source) + "\n    def test_new(self):\n"
+                      "        self.assertEqual(new_helper(), 2)\n\nfrom support import new_helper\n")
+        result = self.assert_passes(1)
+        self.assertEqual(report_value(result, "measurement", "red_tests"), ["test_b.Cases.test_new"])
+
+    def test_defining_file_import_error_marks_each_new_test_red(self) -> None:
+        self.add_replay_fixture()
+        source = "tests/test_b.py"
+        self.add_file(source, self.read_file(source) + "\n    def test_one(self):\n"
+                      "        self.assertEqual(new_helper(), 2)\n"
+                      "\n    def test_two(self):\n        self.assertEqual(new_helper(), 2)\n"
+                      "\nfrom support import new_helper\n")
+        result = self.assert_passes(2)
+        self.assertEqual(report_value(result, "measurement", "red_tests"),
+                         ["test_b.Cases.test_one", "test_b.Cases.test_two"])
 
     def test_no_diff_base_is_not_measured(self) -> None:
         result = self.check(diff=False)
@@ -256,6 +306,30 @@ class FailsFirstTests(FixtureCase):
         result = self.assert_passes(1)
         self.assertEqual(report_value(result, "measurement", "red_tests"), ["gpw-new"])
 
+    def test_ert_replay_startup_failure_keeps_its_reason(self) -> None:
+        self.use_ert()
+        self.add_file("tests/old.el", '(load (expand-file-name "tests/cases.el") nil t)\n'
+                      "(ert-deftest gpw-other () (should t))\n")
+        launcher = ERT_LAUNCHER.replace('(load (expand-file-name "tests/cases.el") nil t)',
+                                       '(load (expand-file-name "tests/old.el") nil t)\n'
+                                       '(unless (ert-test-boundp \'gpw-old)\n'
+                                       '  (load (expand-file-name "tests/cases.el") nil t))')
+        launcher = launcher.replace("(ert-run-tests", '(unless (file-exists-p "new.el")\n'
+                                    '  (when (boundp \'gpw-replay-started)\n'
+                                    '    (error "fixture suite failed to start")))\n(ert-run-tests')
+        launcher = launcher.replace("-batch-and-exit t)", "-batch-and-exit '(not (member gpw-other)))")
+        self.add_file("tests/suite.el", launcher)
+        self.commit_all()
+        self.base_sha = self.git("rev-parse", "HEAD").stdout.strip()
+        self.add_file("new.el", "(setq gpw-new-answer 2)\n")
+        source = "tests/cases.el"
+        self.add_file(source, self.read_file(source) + '(setq gpw-replay-started t)\n'
+                      '(load (expand-file-name "new.el") nil t)\n'
+                      "(ert-deftest gpw-new () (should (= gpw-new-answer 2)))\n")
+        result = self.check()
+        self.assertEqual((result["execution"], result["outcome"]), ("not_run", "unsupported"), result)
+        self.assertIn("fixture suite failed to start", report_text(result, "reason"))
+
     def test_native_probe_discovers_and_runs_only_requested_unittest(self) -> None:
         from quality_gate import test_shards
 
@@ -326,8 +400,10 @@ class FailsFirstTests(FixtureCase):
             self.assertIn("--continue-on-collection-errors", argv)
             probe, = plugins
             items = [SimpleNamespace(nodeid=item, path=source) for item in (name, other)]
-            session = SimpleNamespace(items=items, config=SimpleNamespace(option=SimpleNamespace()))
+            config = SimpleNamespace(option=SimpleNamespace(), args=["tests"], rootpath=self.repo)
+            session = SimpleNamespace(items=items, config=config)
             probe.pytest_sessionstart(session)
+            self.assertEqual(config.args, [TEST_FILE])
             with self.assertRaisesRegex(ValueError, "duplicate pytest"):
                 probe.pytest_collection_finish(SimpleNamespace(items=[items[0], items[0]]))
             probe.pytest_collection_finish(session)

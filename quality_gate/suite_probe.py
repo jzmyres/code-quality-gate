@@ -25,6 +25,8 @@ class _PytestItem(Protocol):
 
 class _PytestConfig(Protocol):
     option: object
+    args: list[str]
+    rootpath: Path
 
 
 class _PytestSession(Protocol):
@@ -52,6 +54,7 @@ class _PytestProbe:
         self.files: dict[str, str] = {}
         self.outcomes: dict[str, str] = {}
         self.errors: dict[str, str] = {}
+        self.root = Path.cwd()
 
     def pytest_collection_finish(self, session: _PytestSession) -> None:
         self.files = {item.nodeid: _relative_source(item.path) for item in session.items}
@@ -64,12 +67,20 @@ class _PytestProbe:
             ]
 
     def pytest_sessionstart(self, session: _PytestSession) -> None:
-        if vars(session.config.option).get("numprocesses"):
+        config = session.config
+        options = vars(config.option)
+        if options.get("numprocesses"):
             raise ValueError("pytest worker processes cannot share the fails-first selection")
+        self.root = config.rootpath
+        if self.selection is not None:
+            config.args[:] = sorted(set(self.selection.values()))
+            options["pyargs"] = False
 
     def pytest_collectreport(self, report: _PytestCollectionReport) -> None:
         if report.failed:
-            self.errors[report.nodeid] = report.longreprtext
+            path = (self.root / report.nodeid).resolve()
+            name = _relative_source(path) if path.is_relative_to(Path.cwd()) else report.nodeid
+            self.errors[name] = report.longreprtext
 
     def pytest_runtest_logreport(self, report: _PytestTestReport) -> None:
         if report.failed:

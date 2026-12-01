@@ -22,7 +22,7 @@ from quality_gate.files import MeasurementUnavailableError, select_files
 from quality_gate.gate_result import (
     AdapterContext, CheckResult, TestEvidence, TimedCheck, check_result, finish_test_result, tests_result,
 )
-from quality_gate.json_input import load_json
+from quality_gate.json_input import array, field as json_field, load_json
 from quality_gate.policy import (
     DEFAULT_TESTS_BUDGET_SECONDS,
     GateError,
@@ -941,22 +941,16 @@ def _run_suite(context: AdapterContext, sampler: resources.Sampler, translate: E
 
 
 _SUITE_PROBE = r"""
-(defun qg-elisp-probe--load (load-file file args root paths errors)
-  (condition-case failure
-      (apply load-file file args)
-    (error
-     (let* ((source (or (locate-file file load-path (get-load-suffixes))
-                        (expand-file-name file root)))
-            (relative (file-relative-name source root)))
-       (when (member relative paths)
-         (puthash relative (error-message-string failure) errors)))
-     (signal (car failure) (cdr failure)))))
+(defun qg-elisp-probe--source (file root)
+  (let ((source (or (locate-file file load-path (append (get-load-suffixes) '("")))
+                    (expand-file-name file root))))
+    (file-relative-name source root)))
 
 (defun qg-elisp-probe--load-more (root paths origins errors)
   (let ((registered (hash-table-values origins)))
     (dolist (file paths)
       (let ((source (expand-file-name file root)))
-        (unless (or (member file registered) (assoc source load-history))
+        (unless (or (member file registered) (assoc source load-history) (gethash file errors))
           (condition-case failure
               (load source nil t)
             (error (puthash file (error-message-string failure) errors))))))))
@@ -984,46 +978,70 @@ _SUITE_PROBE = r"""
        results))))
 
 (defun qg-elisp-probe (root suite report request)
-  (let* ((requested (with-temp-buffer
-                      (insert-file-contents request)
-                      (json-parse-buffer)))
+  (let* ((settings (with-temp-buffer
+                     (insert-file-contents request)
+                     (json-parse-buffer :array-type 'list)))
+         (requested (gethash "tests" settings))
+         (excluded (gethash "excluded" settings))
         (origins (make-hash-table :test 'equal))
         (errors (make-hash-table :test 'equal))
         (tests (make-hash-table :test 'equal))
         (outcomes (make-hash-table :test 'equal))
-        (paths (delete-dups (hash-table-values requested)))
+        (paths (and (hash-table-p requested) (delete-dups (hash-table-values requested))))
         (load-file (symbol-function 'load))
+        (require-feature (symbol-function 'require))
         (register (symbol-function 'ert-set-test))
         (running nil))
-    (cl-letf (((symbol-function 'ert-set-test)
+    (cl-labels ((load-source (relative action skipped)
+                  (if (and (not running) (member relative excluded) (not (equal relative suite)))
+                      skipped
+                    (condition-case failure
+                        (funcall action)
+                      (error
+                       (if (and (not running) (member relative paths))
+                           (progn
+                             (puthash relative (error-message-string failure) errors)
+                             (when (equal relative suite)
+                               (signal (car failure) (cdr failure)))
+                             skipped)
+                         (signal (car failure) (cdr failure))))))))
+      (cl-letf (((symbol-function 'ert-set-test)
                (lambda (name test)
-                 (when load-file-name
-                   (puthash (symbol-name name) (file-relative-name load-file-name root) origins))
-                 (funcall register name test)))
+                 (let ((file (and load-file-name (file-relative-name load-file-name root))))
+                   (unless (and paths (not (member file paths)))
+                     (when file (puthash (symbol-name name) file origins))
+                     (funcall register name test)))))
               ((symbol-function 'load)
                (lambda (file &rest args)
-                 (qg-elisp-probe--load load-file file args root
-                                      (unless running paths) errors))))
-      (condition-case failure
-          (qg-elisp-stage--run-tests
-           root suite
-           (lambda (selector)
-             (setq running t)
-             (if paths
-                 (progn
-                   (qg-elisp-probe--load-more root paths origins errors)
-                   (let ((selected (qg-elisp-probe--collect t origins tests)))
-                     (qg-elisp-probe--outcomes
-                      (cl-remove-if-not
-                       (lambda (test)
-                         (let ((id (qg-elisp-stage--test-id test)))
-                           (equal (gethash id requested) (gethash id tests))))
-                       selected)
-                      outcomes)))
-               (qg-elisp-probe--collect (or selector t) origins tests))))
-        (error
-         (when (or running (= (hash-table-count errors) 0))
-           (puthash "<suite startup>" (error-message-string failure) errors)))))
+                 (load-source (qg-elisp-probe--source file root)
+                              (lambda () (apply load-file file args)) t)))
+              ((symbol-function 'require)
+               (lambda (feature &optional file noerror)
+                 (load-source (qg-elisp-probe--source (or file (symbol-name feature)) root)
+                              (lambda () (funcall require-feature feature file noerror)) feature))))
+        (condition-case failure
+            (qg-elisp-stage--run-tests
+             root suite
+             (lambda (selector)
+               (if paths
+                   (progn
+                     (qg-elisp-probe--load-more root paths origins errors)
+                     (setq running t)
+                     (let ((selected (qg-elisp-probe--collect t origins tests)))
+                       (qg-elisp-probe--outcomes
+                        (cl-remove-if-not
+                         (lambda (test)
+                           (let ((id (qg-elisp-stage--test-id test)))
+                             (equal (gethash id requested) (gethash id tests))))
+                         selected)
+                        outcomes)))
+                 (qg-elisp-probe--collect (or selector t) origins tests))))
+          (error
+           (unless (and (not running) (gethash suite errors))
+             (puthash "<suite startup>" (error-message-string failure) errors))))))
+    (unless (hash-table-p requested)
+      (qg-elisp-stage--write (expand-file-name "test-files.json" (file-name-directory report))
+                             (vconcat (hash-table-values origins))))
     (qg-elisp-stage--write report
                            `((tests . ,tests) (outcomes . ,outcomes)
                              (collection_errors . ,errors)))))
@@ -1040,7 +1058,12 @@ def probe_suite(
     with stage.open("a", encoding="utf-8") as stream:
         stream.write(_SUITE_PROBE)
     request = directory / "request.json"
-    request.write_text(json.dumps(selection or {}), encoding="utf-8")
+    manifest = directory / "test-files.json"
+    excluded = set()
+    if selection is not None and manifest.exists():
+        files = array(load_json(manifest.read_text(encoding="utf-8")), manifest.name)
+        excluded = {json_field(path, str, manifest.name) for path in files}.difference(selection.values())
+    request.write_text(json.dumps({"tests": selection, "excluded": sorted(excluded)}), encoding="utf-8")
     minimum = lisp_string(ELISP_MINIMUM_VERSION)
     form = (f'(progn (when (version< emacs-version {minimum}) '
             f'(error "Minimum required is Emacs %s" {minimum})) '

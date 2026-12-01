@@ -1,6 +1,7 @@
 """Check that new native test IDs fail when replayed on the judged base."""
 from __future__ import annotations
 
+import json
 import os
 import sys
 import time
@@ -14,6 +15,7 @@ from .files import (
     DiffBaseOverride, MeasurementUnavailableError, path_stamp, run_git as run_git, worktree_blob,
 )
 from .gate_result import AdapterContext, CheckResult, check_result, not_measured
+from .json_input import array, field as json_field
 from .languages import Language, SuiteDriver
 from .policy import Config, GateError as GateError, PolicyAdapter, decode_policy
 from .runner import mark_step
@@ -26,16 +28,32 @@ class _Suite:
     driver: SuiteDriver
     spec: object
 
-    def probe(self, root: Path, selection: dict[str, str] | None = None) -> SuiteEvidence:
-        mark_step(f"fails-first {self.name}: {'discovery' if selection is None else 'replay'}")
+    def probe(self, root: Path, files: set[str], selection: dict[str, str] | None) -> SuiteEvidence:
         with TemporaryDirectory(prefix="qg-test-probe-") as work:
             try:
-                evidence = self.driver.probe(root, self.spec, Path(work), selection)
+                directory = Path(work)
+                manifest = directory / "test-files.json"
+                if selection is None:
+                    mark_step(f"fails-first {self.name}: discovery")
+                else:
+                    mark_step(f"fails-first {self.name}: replay")
+                    manifest.write_text(json.dumps(sorted(files)), encoding="utf-8")
+                evidence = self.driver.probe(root, self.spec, directory, selection)
                 if not isinstance(evidence, SuiteEvidence):
                     raise ValueError("expected native suite evidence")
+                if selection is None:
+                    files.update(evidence.tests.values())
+                    files.update(_reported_test_files(manifest))
                 return evidence
             except (OSError, GateError, ValueError) as error:
                 raise MeasurementUnavailableError(f"suite {self.name}: {error}") from error
+
+
+def _reported_test_files(manifest: Path) -> set[str]:
+    if not manifest.exists():
+        return set()
+    reported = array(json.loads(manifest.read_text(encoding="utf-8")), manifest.name)
+    return {json_field(path, str, manifest.name) for path in reported}
 
 
 def _checkout(root: Path, base: str, target: Path) -> None:
@@ -90,8 +108,8 @@ def _base_suites(
     return suites
 
 
-def _discover(suite: _Suite, root: Path) -> dict[str, str]:
-    evidence = suite.probe(root)
+def _discover(suite: _Suite, root: Path, files: set[str]) -> dict[str, str]:
+    evidence = suite.probe(root, files, selection=None)
     if evidence.collection_errors:
         file, detail = next(iter(evidence.collection_errors.items()))
         raise MeasurementUnavailableError(f"suite {suite.name} could not collect {file}: {detail}")
@@ -162,11 +180,11 @@ class _Evidence:
             detail = outcome.value if outcome is not None else "missing result from defining file"
             self.errors.append(f"{name}: {detail}")
 
-    def replay(self, suite: _Suite, root: Path, tests: dict[str, str]) -> None:
+    def replay(self, suite: _Suite, root: Path, tests: dict[str, str], files: set[str]) -> None:
         if not tests:
             return
         try:
-            evidence = suite.probe(root, tests)
+            evidence = suite.probe(root, files, tests)
         except MeasurementUnavailableError as error:
             self.errors.append(str(error))
             return
@@ -192,33 +210,47 @@ def _finding(name: str, file: str, commit: str | None = None) -> dict[str, objec
     }
 
 
+@dataclass(frozen=True)
+class _Replay:
+    suite: _Suite
+    tests: dict[str, str]
+    files: set[str]
+
+
 def _discover_new(
     root: Path, base: Path, candidate: list[_Suite], historic: list[_Suite],
-) -> list[tuple[_Suite, dict[str, str]]]:
+) -> list[_Replay]:
     seen: dict[str, set[str]] = {}
+    files: dict[str, set[str]] = {}
     for suite in historic:
-        seen.setdefault(suite.driver.adapter, set()).update(_discover(suite, base))
+        adapter = suite.driver.adapter
+        discovered = _discover(suite, base, files.setdefault(adapter, set()))
+        seen.setdefault(adapter, set()).update(discovered)
     groups = []
     for suite in candidate:
-        known = seen.setdefault(suite.driver.adapter, set())
-        discovered = _discover(suite, root)
-        groups.append((suite, {name: discovered[name] for name in sorted(discovered.keys() - known)}))
+        adapter = suite.driver.adapter
+        known = seen.setdefault(adapter, set())
+        paths = files.setdefault(adapter, set())
+        discovered = _discover(suite, root, paths)
+        tests = {name: discovered[name] for name in sorted(discovered.keys() - known)}
+        groups.append(_Replay(suite, tests, paths))
         known.update(discovered)
     return groups
 
 
 def _replay_new(
-    root: Path, base: Path, sha: str, groups: list[tuple[_Suite, dict[str, str]]], evidence: _Evidence,
+    root: Path, base: Path, sha: str, groups: list[_Replay], evidence: _Evidence,
 ) -> None:
     commits = _characterizations(root, sha)
-    for _, tests in groups:
+    for group in groups:
+        tests = group.tests
         for name in sorted(tests.keys() & commits.keys()):
             evidence.findings.append(_finding(name, tests.pop(name), commits[name]))
-    paths = set().union(*(tests.values() for _, tests in groups))
+    paths = set().union(*(group.tests.values() for group in groups))
     for file in sorted(paths):
         _overlay(root, base, file)
-    for suite, tests in groups:
-        evidence.replay(suite, base, tests)
+    for group in groups:
+        evidence.replay(group.suite, base, group.tests, group.files)
 
 
 @dataclass(frozen=True)
@@ -250,7 +282,7 @@ def _measure(root: Path, sha: str, suites: list[_Suite], policy: _SuitePolicy) -
             _checkout(root, sha, base)
             historic = _base_suites(base, policy.drivers, policy.adapters)
             groups = _discover_new(root, base, suites, historic)
-            evidence.count = sum(len(tests) for _, tests in groups)
+            evidence.count = sum(len(group.tests) for group in groups)
             if evidence.count:
                 _replay_new(root, base, sha, groups, evidence)
     except (OSError, GateError, ValueError, KeyError, TypeError) as error:

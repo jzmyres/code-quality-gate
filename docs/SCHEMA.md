@@ -1596,11 +1596,12 @@ declarations. Python supports the bundled sharder, `python -m unittest`,
 names. Aggregate command and shell reports have no native IDs for this check.
 
 IDs present only in the candidate are replayed once, grouped by suite, with
-only their defining test files overlaid onto a temporary base checkout. A
-failure or error in a selected test, or an attributable import or collection
-error in its defining file, is red evidence. Skips, missing results, and
-unrelated collection or startup errors leave the check unmeasured. An absent
-or unusable base also gives `execution = "not_run"` and `outcome = "unsupported"`.
+only their defining test files overlaid onto a temporary base checkout. Replay
+collects only those files and runs only the selected IDs. A failure or error in
+a selected test or an attributable import or collection error in its defining
+file is red evidence. Skips, missing results, and suite startup errors leave the
+check unmeasured. An absent or unusable base also gives `execution = "not_run"`
+and `outcome = "unsupported"`.
 A measured change with zero new IDs passes.
 
 A Git commit in `BASE..HEAD` can exempt an exact ID with the trailer

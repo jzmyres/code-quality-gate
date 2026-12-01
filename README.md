@@ -962,12 +962,12 @@ classes and give the run a judged base using `--diff-base REV` or
 unittest, pytest, and ERT suites. Shell summary counts are unmeasured.
 
 The check overlays the candidate files that define the new tests onto a
-temporary checkout of the base. It replays just those tests. A failure or
-error, including an import or collection error in the defining test file,
-proves the test is red on the base. A test that passes on the base is a
-blocking finding. A change with no new tests passes. A missing or unusable
-base, unrelated suite startup failure, or a test whose result is unavailable
-leaves the check unmeasured.
+temporary checkout of the base. Replay collects only those defining files
+and runs only the new tests. A failure or error in a new test or an import
+or collection error in its defining file proves the test is red on the base.
+A test that passes on the base is a blocking finding. A change with no new
+tests passes. A missing or unusable base, suite startup failure, or an
+unavailable test result leaves the check unmeasured.
 
 For a test that deliberately documents existing behavior, add the Git trailer
 `Characterization-Test: <test id>` to a commit in the judged change. Use its

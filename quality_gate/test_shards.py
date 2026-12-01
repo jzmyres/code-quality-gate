@@ -19,10 +19,11 @@ import unittest.util
 from collections import Counter, deque
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass
+from importlib.machinery import PathFinder
 from operator import attrgetter
 from pathlib import Path
 from time import time as wall_time
-from types import TracebackType
+from types import ModuleType, TracebackType
 from typing import (
     override,
     TYPE_CHECKING,
@@ -289,8 +290,10 @@ def _flatten(suite: unittest.TestSuite) -> Iterator[unittest.TestCase]:
             yield test
 
 
-def _discover(start: str, pattern: str) -> list[unittest.TestCase]:
-    loader = unittest.TestLoader()
+def _discover(
+    start: str, pattern: str, loader: unittest.TestLoader | None = None,
+) -> list[unittest.TestCase]:
+    loader = loader if loader is not None else unittest.TestLoader()
     try:
         suite = loader.discover(start, pattern)
     except ImportError as error:
@@ -910,11 +913,75 @@ class _UnittestProgram(unittest.TestProgram):
         return None
 
 
-def _unittest_discovery(kind: str, arguments: list[str]) -> list[unittest.TestCase]:
+def _named_test_source(name: str) -> Path | None:
+    search = sys.path
+    prefix = []
+    source = None
+    for part in name.split("."):
+        prefix.append(part)
+        spec = PathFinder.find_spec(".".join(prefix), search)
+        if spec is None:
+            break
+        source = spec.origin
+        if spec.submodule_search_locations is None:
+            break
+        search = list(spec.submodule_search_locations)
+    return Path(source).resolve() if source is not None else None
+
+
+_find_test_path = attrgetter("_find_test_path")
+
+
+class _ReplayLoader(unittest.TestLoader):
+    def __init__(self, files: Iterable[str]) -> None:
+        super().__init__()
+        self.files = {Path(name).resolve() for name in files}
+        self.directories = {parent for file in self.files for parent in file.parents}
+        self.failures: dict[str, str] = {}
+
+    def _find_test_path(
+        self, full_path: str, pattern: str, **options: bool,
+    ) -> tuple[unittest.TestSuite | None, bool]:
+        path = Path(full_path).resolve()
+        package = path / "__init__.py"
+        if path in self.files or package in self.files:
+            suite: tuple[unittest.TestSuite | None, bool] = _find_test_path(super())(
+                full_path, pattern, **options
+            )
+            return suite
+        return None, path in self.directories and (package.is_file() or options.get("namespace", False))
+
+    @override
+    def loadTestsFromNames(
+        self, names: Sequence[str], module: ModuleType | None = None,
+    ) -> unittest.TestSuite:
+        """Load explicit unittest targets only from the defining files."""
+        cases = []
+        for name in names:
+            path = _named_test_source(name)
+            if path is not None and path in self.files:
+                cases.extend(self._load_named(name, module, path))
+        return self.suiteClass(cases)
+
+    def _load_named(self, name: str, module: ModuleType | None, path: Path) -> list[unittest.TestCase]:
+        try:
+            cases = list(_flatten(self.loadTestsFromName(name, module)))
+        except Exception as error:
+            self.failures[_relative_source(path)] = str(error)
+            return []
+        if len(cases) == 1 and isinstance(cases[0], _failed_test(unittest.loader)):
+            self.failures[_relative_source(path)] = str(vars(cases[0]).get("_exception"))
+            return []
+        return cases
+
+
+def _unittest_discovery(
+    kind: str, arguments: list[str], loader: unittest.TestLoader,
+) -> list[unittest.TestCase]:
     if kind == "shards":
         options = _read_options(_build_parser(), arguments)
-        return _discover(options.start, options.pattern)
-    program = _UnittestProgram(module=None, argv=["unittest", *arguments], exit=False)
+        return _discover(options.start, options.pattern, loader)
+    program = _UnittestProgram(module=None, argv=["unittest", *arguments], testLoader=loader, exit=False)
     return list(_flatten(program.test))
 
 
@@ -996,14 +1063,17 @@ class _ProbeReport(TypedDict):
 
 
 def _unittest_probe(kind: str, arguments: list[str], selection: dict[str, str] | None) -> _ProbeReport:
-    cases = _unittest_discovery(kind, arguments)
+    loader = _ReplayLoader(selection.values()) if selection is not None else unittest.TestLoader()
+    cases = _unittest_discovery(kind, arguments, loader)
     ids = [case.id() for case in cases]
     files, errors = _unittest_collection(cases, ids)
     outcomes: dict[str, str] = {}
-    if selection:
-        selected = {name for name, path in selection.items() if files.get(name) == path}
+    if isinstance(loader, _ReplayLoader):
+        assert selection is not None
+        selected = {name for name, _ in selection.items() & files.items()}
         outcomes, fixture_errors = _unittest_replay(cases, ids, selected)
         errors.update(fixture_errors)
+        errors.update(loader.failures)
     return {"tests": files, "outcomes": outcomes, "collection_errors": errors}
 
 
