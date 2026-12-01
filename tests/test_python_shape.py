@@ -41,6 +41,7 @@ import ast
 import io
 import subprocess
 import tokenize
+import tomllib
 import unittest
 from support import _FixtureSources
 from quality_gate.shape import _ShapeDrivers
@@ -56,7 +57,6 @@ from support import (
     FixtureCase,
     _add_check_to_class,
     assert_base_measurement,
-    baseline_text,
     output,
 )
 
@@ -2338,21 +2338,6 @@ SHIPPED_FILES = {
         "        self.assertTrue(True)\n"
     ),
     "tests/elisp/qg-elisp-tests.el": "(require 'ert)\n(require 'helper)\n",
-    "quality-gate-crap.toml": baseline_text(
-        [], check="crap", metric_version="python-lines/1"
-    ),
-    "quality-gate-speculative-generality.toml": baseline_text(
-        [], check="speculative_generality", metric_version="speculative-generality/1"
-    ),
-    "quality-gate-comments.toml": baseline_text(
-        [], check="comments", metric_version="comments/1"
-    ),
-    "quality-gate-env-surface.toml": baseline_text(
-        [], check="env_surface", metric_version="env-surface/1"
-    ),
-    "quality-gate-verification.toml": baseline_text(
-        [], check="verification", metric_version="verification/1"
-    ),
     "Makefile": "check:\n\tpython3 -I qg.py check\n",
     ".github/workflows/check.yml": "name: check\n\non: push\n",
     "README.md": "# fixture\n",
@@ -2384,6 +2369,10 @@ class ShippedPolicyTests(FixtureCase):
         (self.repo / "a.py").unlink()
         for relative, content in SHIPPED_FILES.items():
             self.add_file(relative, content)
+        for check in tomllib.loads(SHIPPED_POLICY)["checks"].values():
+            if "baseline" in check:
+                relative = check["baseline"]
+                self.add_file(relative, (GATE / relative).read_bytes())
         self.commit_all("base")
 
     def test_shipped_lint_covers_python_and_elisp(self) -> None:

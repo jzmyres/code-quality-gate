@@ -24,8 +24,9 @@ from inspect import Parameter, Signature, signature
 from pathlib import Path
 from typing import Protocol, runtime_checkable
 
-from . import comments, compat_shims, domain_model, module_graph, names, swallowed_errors
+from . import comments, compat_shims, domain_model, module_graph, names, swallowed_errors, untyped_interior
 from . import speculative_generality as generality
+from .env_surface import PythonImports as ScopedImports
 from .files import read_utf8
 from .json_input import load_json
 from .languages import (
@@ -89,6 +90,138 @@ def measure_lint(root: Path, files: list[str], spec: LintSpec) -> list[Diagnosti
 _Function = ast.FunctionDef | ast.AsyncFunctionDef
 _GraphRow = dict[str, object]
 _SeenBinding = tuple["_GeneralityScope", int]
+
+
+def _annotations(tree: ast.Module) -> Iterator[tuple[str, ast.expr]]:
+    for node in ast.walk(tree):
+        match node:
+            case ast.arg(arg=name, annotation=ast.expr() as annotation):
+                yield name, annotation
+            case (ast.FunctionDef(name=name, returns=ast.expr() as annotation)
+                  | ast.AsyncFunctionDef(name=name, returns=ast.expr() as annotation)):
+                yield f"{name} return", annotation
+            case ast.AnnAssign(target=target, annotation=annotation):
+                yield ast.unparse(target), annotation
+
+
+def _annotation_expression(annotation: ast.expr) -> ast.expr:
+    if isinstance(annotation, ast.Constant) and isinstance(annotation.value, str):
+        try:
+            return ast.parse(annotation.value, mode="eval").body
+        except SyntaxError:
+            return annotation
+    return annotation
+
+
+class _UntypedCalls(ast.NodeVisitor):
+    def __init__(self, path: str, sources: frozenset[str]) -> None:
+        self.path = path
+        self.sources = sources
+        self.owners = {source.rpartition(".")[0] for source in sources}
+        self.names: dict[str, str] = {}
+        self.returns: dict[str, str] = {}
+        self.findings: list[untyped_interior.Finding] = []
+
+    def _qualified(self, node: ast.expr) -> str:
+        match node:
+            case ast.Name(id=name):
+                return self.names.get(name, name)
+            case ast.Attribute(value=owner, attr=name):
+                return f"{self._receiver(owner)}.{name}"
+            case _:
+                return ""
+
+    def _receiver(self, node: ast.expr) -> str:
+        if not isinstance(node, ast.Call):
+            return self._qualified(node)
+        target = self._qualified(node.func)
+        return self.returns.get(target, target if target in self.owners else "")
+
+    def scan(self, body: list[ast.stmt], parameters: dict[str, str]) -> None:
+        previous = self.names, self.returns
+        self.names = self.names | parameters | ScopedImports(body).names
+        self.returns = self.returns.copy()
+        for statement in body:
+            self.visit(statement)
+        self.names, self.returns = previous
+
+    def _visit_header(self, node: _Function | ast.ClassDef) -> None:
+        for child in ast.iter_child_nodes(node):
+            if child not in node.body:
+                self.visit(child)
+
+    def _type_target(self, annotation: ast.expr | None) -> str:
+        return "" if annotation is None else self._qualified(_annotation_expression(annotation))
+
+    def visit_FunctionDef(self, node: _Function) -> None:
+        self.returns[node.name] = self._type_target(node.returns)
+        self._visit_header(node)
+        args = node.args
+        parameters = {
+            arg.arg: self._type_target(arg.annotation)
+            for arg in (*args.posonlyargs, *args.args, *args.kwonlyargs, args.vararg, args.kwarg)
+            if arg is not None
+        }
+        self.scan(node.body, parameters)
+
+    visit_AsyncFunctionDef = visit_FunctionDef
+
+    def visit_ClassDef(self, node: ast.ClassDef) -> None:
+        self._visit_header(node)
+        self.scan(node.body, {})
+
+    def visit_Assign(self, node: ast.Assign | ast.AnnAssign) -> None:
+        self.generic_visit(node)
+        match node:
+            case ast.AnnAssign(target=target, annotation=annotation):
+                targets, spelling = [target], self._type_target(annotation)
+            case ast.Assign(targets=targets, value=value):
+                spelling = self._receiver(value)
+        for target in targets:
+            if isinstance(target, ast.Name):
+                self.names[target.id] = spelling
+
+    visit_AnnAssign = visit_Assign
+
+    def visit_Call(self, node: ast.Call) -> None:
+        target = self._qualified(node.func)
+        if target in self.sources:
+            self.findings.append(untyped_interior.Finding(
+                path=self.path, line=node.lineno, code="untyped-source",
+                expression=ast.unparse(node), identity=target,
+            ))
+        self.generic_visit(node)
+
+
+def _object_annotations(tree: ast.Module, path: str) -> Iterator[untyped_interior.Finding]:
+    for name, annotation in _annotations(tree):
+        expression = _annotation_expression(annotation)
+        if any(isinstance(node, ast.Name) and node.id == "object" for node in ast.walk(expression)):
+            yield untyped_interior.Finding(
+                path=path, line=annotation.lineno, code="object-annotation",
+                expression=ast.unparse(expression), identity=name,
+            )
+
+
+def _untyped_file(source: Path, path: str, sources: frozenset[str]) -> list[untyped_interior.Finding]:
+    with tokenize.open(source) as stream:
+        tree = ast.parse(stream.read(), filename=path)
+    calls = _UntypedCalls(path, sources)
+    calls.scan(tree.body, {})
+    return [*_object_annotations(tree, path), *calls.findings]
+
+
+def measure_untyped_interior(
+    root: Path, files: list[str], sources: frozenset[str],
+) -> list[untyped_interior.Finding]:
+    """Find Python annotations and configured calls that use untyped data."""
+    findings, errors = comments.read_files(
+        root, files, lambda source, path: _untyped_file(source, path, sources),
+        (OSError, SyntaxError, ValueError, RecursionError),
+    )
+    if errors:
+        raise GateError("\n".join(error.text for error in errors))
+    return findings
 
 
 def _bound_name(node: ast.AST) -> str | None:

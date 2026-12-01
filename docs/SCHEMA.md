@@ -358,6 +358,7 @@ without a language condition apply to every consumer.
 | `speculative_generality` | Yes | Python, Emacs Lisp, Bash | 0 |
 | `swallowed_errors` | Yes | Python, Emacs Lisp, Bash | 0 |
 | `types` | Yes | Python | 0 |
+| `untyped_interior` | Yes | Python | 0 |
 | `variant_dispatch` | Yes | Python, Emacs Lisp, Bash | 0 |
 | `verification` | Yes | Python | 0 |
 
@@ -515,6 +516,35 @@ in that file remain measurable. Refusals block module contracts and limit the tr
 or policy failure can prevent extraction. Binding runs over all current files and includes unresolved
 lookup operands. Graph,
 tree, and module contracts evaluate their existing rules over the reconstructed graph.
+
+### Untyped data boundaries
+
+The `untyped_interior` adapter selects files through the classes that list its
+check ID. It supplies `static` evidence and complete finding locations in the
+`interface` layer, with metric version `untyped-interior/1` and a fixed maximum
+threshold of zero.
+
+```toml
+[checks.untyped-interior]
+adapter = "untyped_interior"
+tier = 1
+enforcement = "enforced"
+boundary = ["src/input.py"]
+sources = ["json.loads", "tomllib.load", "argparse.ArgumentParser.parse_args"]
+baseline = "quality-gate-untyped-interior.toml"
+```
+
+* `boundary` is an array of exact repository-relative Python module paths. The
+  Python reader exempts those files from both rules.
+* `sources` is an array of dotted Python function or method names.
+* `baseline` is an optional path to a [reasoned baseline](#baseline-files).
+  Subjects bind a file, finding code and stable expression identity. Each bound
+  covers the count of matching occurrences in that file.
+
+Both lists are required and may be empty. Omitting either produces a configuration
+error identifying the missing key. `object-annotation` flags a parameter, return
+or variable annotation containing bare `object`. `untyped-source` flags a call
+to a configured source. Emacs Lisp and Bash report `not measured`.
 
 ### Environment access policy
 
@@ -786,6 +816,7 @@ The same `tests` evidence identifies producers for verification and its
 | `elisp_tests` | `tests` |
 | `lint` | `static` |
 | `types` | `static` |
+| `untyped_interior` | `static` |
 | `names` | `static` |
 | `clones` | `duplication` |
 | `python_crap` | `crap` |
@@ -1169,7 +1200,7 @@ and layer, and lists the earlier layer's checks and their debt counts. A bound c
 in the active layer, and a bound increase is refused, including when a protected
 baseline replacement has been authorized. Prune applies only to the active layer and reports any eligible improvements in later layers that must wait.
 
-For `comments`, `swallowed_errors`, `compat_shims`, `speculative_generality`,
+For `comments`, `swallowed_errors`, `compat_shims`, `speculative_generality`, `untyped_interior`,
 `env_surface` and tree-scoped
 `variant_dispatch`, an optional baseline
 uses the ordinary reasoned format with a fixed threshold of zero. Subjects bind a path
@@ -1716,6 +1747,12 @@ Rules are `banned`, `min_length`, `file_prefix`, and `private_prefix`.
 Prefix findings identify the expected prefix in `message`.
 `measurement.not_measured` lists the `path` and `reason` for each selected
 file without a driver.
+
+An `untyped_interior` check reports `measurement.findings` sorted by
+repository-relative `path` and one-based `line`, with a `code`, the annotation
+or call `expression`, and a `message` naming the applicable policy keys.
+`measurement.not_measured` lists the `path` and `reason` for each selected file
+without a driver.
 
 A `comments` check reports `measurement.findings` sorted by repository-relative
 `path` and one-based `line`. Each row has `path`, `line`, and `text`. The text

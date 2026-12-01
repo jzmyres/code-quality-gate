@@ -62,6 +62,7 @@ class AdapterName:
     SHAPE = "shape"
     SOURCE_CHARS = "source_chars"
     TYPES = "types"
+    UNTYPED_INTERIOR = "untyped_interior"
     VARIANT_DISPATCH = "variant_dispatch"
     VERIFICATION = "verification"
 

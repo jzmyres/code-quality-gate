@@ -17,6 +17,7 @@ from .type_check import TypesSpec
 if TYPE_CHECKING:
     from . import api_shape, compat_shims, domain_model, names, speculative_generality, swallowed_errors
     from .env_surface import Finding as EnvironmentFinding
+    from .untyped_interior import Driver as UntypedInteriorDriver
 
 
 PYTHON = "python"
@@ -61,6 +62,7 @@ class Language:
     names: _CommentDriver[names.Binding] | None = None
     types: DiagnosticDriver[TypesSpec] | None = None
     api_shape: api_shape.ApiDriver | None = None
+    untyped_interior: UntypedInteriorDriver | None = None
 
 
 type EnvironmentDriver = Callable[

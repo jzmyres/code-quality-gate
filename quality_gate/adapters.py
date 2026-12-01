@@ -76,6 +76,7 @@ from . import (
     static_findings,
     swallowed_errors,
     type_check,
+    untyped_interior,
     variant_dispatch,
     verification,
 )
@@ -381,6 +382,7 @@ LANGUAGE_DRIVERS = {
         shape_facts=python_lang.measure_shape_facts,
         types=python_types.measure,
         api_shape=python_api.measure,
+        untyped_interior=python_lang.measure_untyped_interior,
     ),
 }
 
@@ -407,6 +409,9 @@ _domain_model_driver = _driver_lookup("domain_model", lambda driver: driver.doma
 _api_driver = _driver_lookup("api_shape", lambda driver: driver.api_shape)
 _lint_driver = _driver_lookup("lint", lambda driver: driver.lint)
 _types_driver = _driver_lookup("types", lambda driver: driver.types)
+_untyped_interior_driver = _driver_lookup(
+    "untyped_interior", lambda driver: driver.untyped_interior,
+)
 _names_driver = _driver_lookup("names", lambda driver: driver.names)
 _environment_driver = _driver_lookup("env_surface", lambda driver: driver.env_surface)
 _variant_shapes_driver = _driver_lookup("variant_shapes", lambda driver: driver.variant_shapes)
@@ -1899,6 +1904,16 @@ _register_adapter(AdapterDescriptor(
     ("allow", "baseline"),
     _env_surface_spec,
     _run_env_surface,
+    runs_suite=False,
+    layer="interface",
+))
+_register_adapter(AdapterDescriptor(
+    policy.AdapterName.UNTYPED_INTERIOR,
+    ("boundary", "sources", "baseline"),
+    untyped_interior.parse_spec,
+    partial(untyped_interior.run, driver_for=_untyped_interior_driver),
+    location_coverage="complete",
+    default_direction="max",
     runs_suite=False,
     layer="interface",
 ))

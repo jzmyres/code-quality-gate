@@ -91,7 +91,8 @@ the profile and reports `not_measured` if its configuration or historical inputs
 When upgrading the gate pin, add an enforced `secrets` check to every consumer policy and install
 the pinned Betterleaks scanner. Consumers with Python also need an enforced `dead_code` check
 assigned to their production Python classes and an enforced `types` check assigned to their Python
-classes. Consumers with Python or Emacs Lisp must configure
+classes. They also need an enforced [`untyped_interior` check](#untyped-data-boundaries)
+selecting Python. Consumers with Python or Emacs Lisp must configure
 the [naming policy](#source-names), assign enforced `names` and `api_shape` checks
 to their source classes, and declare the package error root under `[api_shape]`.
 The editor repository's next pin bump must satisfy these requirements and the rest of the profile.
@@ -1129,6 +1130,36 @@ files. The driver reports calls to `typing.cast` with code `cast` and calls to `
 inputs into typed records where they enter the program. Emacs Lisp and shell report
 `types not measured`.
 
+### Untyped data boundaries
+
+List an enforced `untyped_interior` check in the Python classes it should measure.
+Use boundary modules to parse external data into typed records before passing it
+to the rest of the program.
+
+    [checks.untyped-interior]
+    adapter = "untyped_interior"
+    tier = 1
+    enforcement = "enforced"
+    boundary = ["src/input.py"]
+    sources = ["json.loads", "json.load", "tomllib.loads", "tomllib.load"]
+    baseline = "quality-gate-untyped-interior.toml"
+
+Both `boundary` and `sources` are required. They accept empty arrays and have no
+defaults. `boundary` lists exact repository-relative module paths. `sources` lists
+dotted function names and can include methods such as `argparse.ArgumentParser.parse_args`.
+
+Outside those modules, `object-annotation` flags bare `object` in a parameter, return
+or variable annotation, including `dict[str, object]`, `list[object]` and
+`Mapping[str, object]`. `untyped-source` flags calls to a listed source. The Python
+reader resolves direct dotted calls, import aliases and method receivers with
+visible constructors or type annotations. Each diagnostic names the file, line,
+expression and policy key. Emacs Lisp and shell report `not measured`.
+
+The check belongs to the `interface` layer and has a fixed threshold of zero. An
+optional [baseline](#the-generic-ratchet) can cover existing occurrences using
+`metric_version = "untyped-interior/1"`. Each entry bounds the count for one
+finding subject. Counts above the bound and new subjects fail the check.
+
 ### Python CRAP
 
     [checks.crap]
@@ -1971,7 +2002,7 @@ The gate uses the same order for every repository.
 
 1. **Elimination** (`dead_code`). Deleting unused code shrinks everything the later layers measure.
 2. **Architecture** (`module_contracts`, `module_graph`, `module_tree`). Module boundaries decide where code lives.
-3. **Interface** (`variant_dispatch`, `env_surface`, `clones`, `names`). This layer measures variants, inputs, duplication and names.
+3. **Interface** (`variant_dispatch`, `env_surface`, `untyped_interior`, `clones`, `names`). This layer measures variants, inputs, duplication and names.
 4. **Shape** (`shape`, `speculative_generality`, `domain_model`). Function boundaries and signatures determine the units measured by detail checks.
 5. **Detail** (CRAP, verification, comments, source characters, Emacs lint and the other debt-capable adapters). These checks measure the code left after the earlier fixes.
 
@@ -2590,6 +2621,8 @@ This repository gates itself with `quality-gate.toml`:
   `D100`–`D103`. `RUF100` reports a `# noqa` directive that suppresses no diagnostic.
 * `api_shape` checks the production Python and Emacs Lisp interfaces, with
   `quality_gate.policy.GateError` as the error root;
+* `untyped_interior` checks the `python` class and records existing findings in
+  `quality-gate-untyped-interior.toml`;
 * `clones` uses jscpd with `min_tokens = 50` and the generic baseline format;
 * `tests` runs the gate's own unittest suite under the pinned coverage wheel;
 * `crap` measures every function and each module/class body in `qg.py` and `quality_gate/*.py` and

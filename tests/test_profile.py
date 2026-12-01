@@ -42,11 +42,21 @@ enforcement = "enforced"
 """
 
 
+UNTYPED_INTERIOR_CHECK = """
+[checks.untyped-interior]
+adapter = "untyped_interior"
+tier = 1
+enforcement = "enforced"
+boundary = []
+sources = []
+"""
+
+
 PROFILE_POLICY = BASE_CONFIG.replace(
     'checks = ["smoke"]',
     'checks = ["smoke", "lint", "comments", "swallowed", "shims", "generality", '
     '"env", "variants", "tests", "crap", "shape", "verification", "clones", "chars", "dead", '
-    '"fails-first", "names", "types", "api-shape"]',
+    '"fails-first", "names", "types", "api-shape", "untyped-interior"]',
 ) + r'''
 [names]
 banned = ["data"]
@@ -174,7 +184,7 @@ requires = "tests"
 adapter = "domain_model"
 tier = 1
 enforcement = "advisory"
-''' + SECRETS_CHECK + DEAD_CODE_CHECK + TYPES_CHECK + API_SHAPE_CHECK
+''' + SECRETS_CHECK + DEAD_CODE_CHECK + TYPES_CHECK + API_SHAPE_CHECK + UNTYPED_INTERIOR_CHECK
 
 
 class ProfileTests(FixtureCase):
@@ -198,6 +208,12 @@ class ProfileTests(FixtureCase):
     def test_api_shape_must_select_python(self) -> None:
         self.write_config(PROFILE_POLICY.replace(', "api-shape"', "").replace(API_SHAPE_CHECK, ""))
         with self.assertRaisesRegex(ConfigError, r"enforced api_shape.*python.*1 file"):
+            load_config(self.repo)
+
+    def test_untyped_interior_must_select_python(self) -> None:
+        self.write_config(PROFILE_POLICY.replace(', "untyped-interior"', "")
+                          .replace(UNTYPED_INTERIOR_CHECK, ""))
+        with self.assertRaisesRegex(ConfigError, r"enforced untyped_interior.*python.*1 file"):
             load_config(self.repo)
 
     def test_advisory_crap_does_not_satisfy_profile(self) -> None:

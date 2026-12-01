@@ -85,6 +85,7 @@ PROFILE = {
     "speculative_generality": ProfileRule(0, "speculative_generality", required=True),
     "swallowed_errors": ProfileRule(0, "swallowed_errors", required=True),
     AdapterName.TYPES: ProfileRule(0, "types", languages.PYTHON, required=True),
+    AdapterName.UNTYPED_INTERIOR: ProfileRule(0, "untyped_interior", required=True),
     AdapterName.VARIANT_DISPATCH: ProfileRule(0, "variant_shapes", required=True),
     AdapterName.VERIFICATION: ProfileRule(0, required=True, language=languages.PYTHON),
 }

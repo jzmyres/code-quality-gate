@@ -23,7 +23,7 @@ paths = ["ruff.toml"]
 [classes.python]
 code = true
 description = "Python programs: the gate command itself"
-checks = ["api-shape", "lint", "types", "names", "clones", "tests", "crap", "shape", "variant-dispatch", "verification", "source-chars", "comments", "swallowed_errors", "compat_shims", "speculative_generality", "domain_model", "module-graph", "dead-code", "fails-first"]
+checks = ["api-shape", "lint", "types", "untyped-interior", "names", "clones", "tests", "crap", "shape", "variant-dispatch", "verification", "source-chars", "comments", "swallowed_errors", "compat_shims", "speculative_generality", "domain_model", "module-graph", "dead-code", "fails-first"]
 
 [classes.entry]
 code = true
@@ -159,6 +159,7 @@ files = [
     "quality_gate/swallowed_errors.py",
     "quality_gate/tools.py",
     "quality_gate/type_check.py",
+    "quality_gate/untyped_interior.py",
     "quality_gate/trust.py",
     "quality_gate/worklist.py",
 ]
@@ -188,6 +189,7 @@ entry_points = [
     "quality_gate/swallowed_errors.py",
     "quality_gate/tools.py",
     "quality_gate/type_check.py",
+    "quality_gate/untyped_interior.py",
     "quality_gate/trust.py",
     "quality_gate/worklist.py",
 ]
@@ -385,6 +387,23 @@ enforcement = "enforced"
 adapter = "types"
 tier = 1
 enforcement = "enforced"
+
+[checks.untyped-interior]
+adapter = "untyped_interior"
+tier = 1
+enforcement = "enforced"
+boundary = [
+    "quality_gate/cli.py",
+    "quality_gate/elisp_lang.py",
+    "quality_gate/env_surface.py",
+    "quality_gate/policy.py",
+    "quality_gate/ratchet.py",
+    "quality_gate/regexrun.py",
+    "quality_gate/test_shards.py",
+    "quality_gate/tools.py",
+]
+sources = ["json.loads", "json.load", "tomllib.loads", "tomllib.load", "argparse.ArgumentParser.parse_args"]
+baseline = "quality-gate-untyped-interior.toml"
 
 [checks.clones]
 adapter = "clones"
