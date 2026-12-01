@@ -191,6 +191,20 @@ class ModuleGraphTests(FixtureCase):
             edge("src/pkg/runtime/util.py", "src/pkg/runtime/sibling.py", 1),
         ])
 
+    def test_relative_import_cycle_outside_configured_roots(self) -> None:
+        self.configure_graph()
+        self.write_config('python_import_roots = ["src"]\n' + self.config_path.read_text())
+        first, second = "scripts/pkg/a.py", "scripts/pkg/b.py"
+        self.add_file("src/placeholder.py", "")
+        self.add_file(first, "from . import b\n")
+        self.add_file(second, 'from importlib import import_module\n'
+                              'import_module(".a", package=__package__)\n')
+        finding, = report_rows(self.graph(1), "findings")
+        self.assertEqual(finding["measurement"], {
+            "component": [first, second],
+            "cycle": [edge(first, second, 1), edge(second, first, 2)],
+        })
+
     def test_graph_rejects_duplicate_module_providers_across_import_roots(self) -> None:
         self.configure_graph()
         self.write_config('python_import_roots = ["src", "vendor"]\n' + self.config_path.read_text())

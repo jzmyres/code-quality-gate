@@ -12,7 +12,7 @@ from pathlib import Path
 from unittest import mock
 from typing import TypedDict
 
-from support import report_text, report_value
+from support import report_strings, report_text, report_value
 from support import report_object, report_rows
 from support import (
     _CloneProcess,
@@ -102,7 +102,12 @@ class _FakeJscpd(TypedDict, total=False):
     error: str
     args_file: Path | None
     json_report: Mapping[str, object] | None
+    eligibility_report: object
     signal_number: int | None
+    eligibility_signal_number: int | None
+
+
+SOURCE_COUNT_DEFICIT = {"statistics": {"formats": {}, "total": {"sources": 1}}}
 
 
 class CloneGateTests(FixtureCase):
@@ -119,8 +124,12 @@ class CloneGateTests(FixtureCase):
         fake = fake or {}
         return self.install_fake_jscpd(
             sarif_report(clones), args_file=fake.get("args_file"), json_report=fake.get("json_report"),
-            process=_CloneProcess(exit_code=fake.get("exit_code", 0), report=fake.get("report", True),
-                                  error=fake.get("error", ""), signal_number=fake.get("signal_number")),
+            eligibility_report=fake.get("eligibility_report"),
+            process=_CloneProcess(
+                exit_code=fake.get("exit_code", 0), report=fake.get("report", True),
+                error=fake.get("error", ""), signal_number=fake.get("signal_number"),
+                eligibility_signal_number=fake.get("eligibility_signal_number"),
+            ),
         )
 
     def mirror_entries(
@@ -407,6 +416,14 @@ class CloneGateTests(FixtureCase):
 
     def test_jscpd_signal_is_a_raw_fail(self) -> None:
         env = self.clone_env([], fake={"signal_number": 15})
+        self.assert_jscpd_signal_failure(env)
+
+    def test_jscpd_eligibility_signal_is_a_raw_fail(self) -> None:
+        env = self.clone_env([], fake={"json_report": SOURCE_COUNT_DEFICIT, "eligibility_signal_number": 15})
+        check = self.assert_jscpd_signal_failure(env)
+        self.assertIn("--complexity", report_strings(check, "diagnostics", "argv"))
+
+    def assert_jscpd_signal_failure(self, env: dict[str, str]) -> dict[str, object]:
         result, document = self.run_json(env=env)
         self.assertEqual(result.returncode, 1, output(result))
         check = self.check_by_id(document, "clones")
@@ -414,6 +431,7 @@ class CloneGateTests(FixtureCase):
         self.assertEqual(check["execution"], "signal")
         self.assertEqual(report_value(check, "diagnostics", "signal"), 15)
         self.assertIn("terminated by signal", report_text(check, "reason"))
+        return check
 
     def test_unsupported_clone_carries_the_structured_reason(self) -> None:
         env = self.clone_env([], fake={})
@@ -503,18 +521,34 @@ class CloneGateTests(FixtureCase):
         self.assertIn("inventory language 'xml'", result.error)
 
     def test_jscpd_source_count_mismatch_is_unsupported(self) -> None:
-        env = self.clone_env(
-            [],
-            fake={
-                "json_report": {
-                    "statistics": {
-                        "formats": {},
-                        "total": {"sources": 1},
-                    }
-                }
-            },
-        )
+        env = self.clone_env([], fake={"json_report": SOURCE_COUNT_DEFICIT})
         self.unsupported_clone(env, "not analysed", "b.py")
+
+    def test_jscpd_deficit_of_eligible_files_is_unsupported(self) -> None:
+        paths = ("a.py", "b.py")
+        eligibility = {"summary": {"totalFiles": len(paths), "files": [
+            {"path": str((self.repo / path).resolve()), "tokens": 100, "format": "python"}
+            for path in paths
+        ]}}
+        env = self.clone_env(
+            [], fake={"json_report": SOURCE_COUNT_DEFICIT, "eligibility_report": eligibility},
+        )
+        for path in paths:
+            self.add_file(path, "print(1)\n" * 5)
+        text = self.unsupported_clone(env, "analysed 1 of 2 selected files", "not analysed: a.py, b.py")
+        self.assertNotIn("eligibility scan failed", text)
+
+    def test_jscpd_eligibility_report_requires_objects(self) -> None:
+        cases: tuple[tuple[object, str], ...] = (
+            ([], "expected a JSON object"),
+            ({"summary": []}, "summary is not an object"),
+        )
+        for report, reason in cases:
+            with self.subTest(report=report):
+                env = self.clone_env(
+                    [], fake={"json_report": SOURCE_COUNT_DEFICIT, "eligibility_report": report},
+                )
+                self.unsupported_clone(env, "eligibility scan failed", "jscpd-complexity.json", reason)
 
     def test_malformed_jscpd_json_is_unsupported(self) -> None:
         cases = [

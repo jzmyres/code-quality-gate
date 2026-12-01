@@ -165,7 +165,8 @@ args_file = os.environ.get("QG_FAKE_ARGS")
 if args_file:
     pathlib.Path(args_file).write_text("\\n".join(args), encoding="utf-8")
 exit_code = int(os.environ.get("QG_FAKE_EXIT", "0"))
-signal_number = os.environ.get("QG_FAKE_SIGNAL")
+eligibility = "--complexity" in args
+signal_number = os.environ.get("QG_FAKE_ELIGIBILITY_SIGNAL" if eligibility else "QG_FAKE_SIGNAL")
 if signal_number:
     import signal
     os.kill(os.getpid(), int(signal_number))
@@ -176,6 +177,11 @@ if os.environ.get("QG_FAKE_NO_REPORT") == "1":
     sys.exit(0)
 output = pathlib.Path(args[args.index("--output") + 1])
 output.mkdir(parents=True, exist_ok=True)
+if eligibility:
+    report = os.environ.get("QG_FAKE_ELIGIBILITY_REPORT")
+    if report:
+        (output / "jscpd-complexity.json").write_bytes(pathlib.Path(report).read_bytes())
+    sys.exit(0)
 sarif = json.loads(
     pathlib.Path(os.environ["QG_FAKE_SARIF"]).read_text(encoding="utf-8")
 )
@@ -339,6 +345,7 @@ class _CloneProcess:
     report: bool = True
     error: str = ""
     signal_number: int | None = None
+    eligibility_signal_number: int | None = None
 
 
 _DEFAULT_CLONE_PROCESS = _CloneProcess()
@@ -510,6 +517,8 @@ class FixtureCase(unittest.TestCase):
             "QG_FAKE_NO_REPORT",
             "QG_FAKE_JSON",
             "QG_FAKE_SIGNAL",
+            "QG_FAKE_ELIGIBILITY_REPORT",
+            "QG_FAKE_ELIGIBILITY_SIGNAL",
         ):
             env.pop(key, None)
         env.update(
@@ -689,6 +698,7 @@ class FixtureCase(unittest.TestCase):
         *,
         args_file: Path | None = None,
         json_report: Mapping[str, object] | None = None,
+        eligibility_report: object = None,
         process: _CloneProcess = _DEFAULT_CLONE_PROCESS,
     ) -> dict[str, str]:
         exit_code = process.exit_code
@@ -729,6 +739,12 @@ class FixtureCase(unittest.TestCase):
             env["QG_FAKE_JSON"] = str(json_path)
         if signal_number is not None:
             env["QG_FAKE_SIGNAL"] = str(signal_number)
+        if eligibility_report is not None:
+            eligibility_path = self.base / "jscpd-eligibility.json"
+            eligibility_path.write_text(json.dumps(eligibility_report), encoding="utf-8")
+            env["QG_FAKE_ELIGIBILITY_REPORT"] = str(eligibility_path)
+        if process.eligibility_signal_number is not None:
+            env["QG_FAKE_ELIGIBILITY_SIGNAL"] = str(process.eligibility_signal_number)
         return env
 
     def default_tool_env(self) -> dict[str, str]:

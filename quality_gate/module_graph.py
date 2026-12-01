@@ -701,9 +701,9 @@ class PythonImports:
                 yield source.relative_to(directory)
 
     def package(self, source: Path) -> tuple[str, ...]:
-        """Infer the source's package from its most specific configured import root."""
-        relative = min(self._relative_paths(source), key=lambda path: len(path.parts), default=None)
-        return relative.parts[:-1] if relative is not None else ()
+        """Infer the source's package from its most specific import root or its repository path."""
+        relative = min(self._relative_paths(source), key=lambda path: len(path.parts), default=source)
+        return relative.parts[:-1]
 
     def _names(self, source: Path) -> Iterator[str]:
         if source.suffix == ".py":

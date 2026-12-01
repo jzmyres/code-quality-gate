@@ -334,9 +334,9 @@ produced by jscpd with a `results` list; absent, malformed or foreign evidence i
 fingerprint; the threshold is `0`, so any occurrence needs a baseline entry.
 
 A clone baseline entry is bound to its measured scope through its `files` metadata. An entry without `files`
-cannot be scoped and is resolved by the completed scan. A budget or signal termination of jscpd is the
-raw outcome `fail` with its execution and diagnostics; `unsupported` remains for unavailable or
-invalid evidence such as a missing report or a source-count mismatch.
+cannot be scoped and is resolved by the completed scan. If either jscpd scan times out or terminates
+by signal, the raw outcome is `fail` with that scan's execution and diagnostics. The raw outcome is
+`unsupported` for unavailable or invalid evidence such as a missing report or a source-count mismatch.
 
 `check --prune clones` lowers each surviving bound in the `clones` check to the measured occurrence count
 and drops resolved entries. It never adds an entry and never raises a bound, and it refuses (exit 1,

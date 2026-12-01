@@ -498,6 +498,7 @@ without symlink components when the analysis runs.
 The module graph, module tree, and module contracts search those directories
 in order for absolute imports and then search the importing file's directory. A relative import
 starts from the package containing the importing file under its most specific configured root.
+When no configured root contains the file, relative imports resolve from the file's own directory.
 Python mutation uses names relative to the same roots to associate test imports with changed
 production functions. This setting controls static analysis. Test imports at run time use the
 suite's own setup.

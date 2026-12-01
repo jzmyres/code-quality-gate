@@ -362,17 +362,6 @@ def _jscpd_sources(report: Path) -> tuple[int, dict[str, object]]:
     return sources, report_document
 
 
-def _parse_jscpd_json(report: Path, formats: dict[str, str]) -> None:
-    sources, report_document = _jscpd_sources(report)
-    if sources != len(formats):
-        skipped = _selected_skipped(formats, report_document)
-        raise _no_completed(
-            report,
-            f"analysed {sources} of {len(formats)} selected files; "
-            f"not analysed: {', '.join(skipped)}",
-        )
-
-
 @dataclass(frozen=True, kw_only=True)
 class _CloneLimits:
     min_tokens: int
@@ -545,6 +534,13 @@ def _empty_jscpd_run(result: RunResult, sarif: Path, json_report: Path) -> bool:
     )
 
 
+def _verify_empty_jscpd_run(
+    result: RunResult, diagnostics: Diagnostics, clones: list[_Clone], json_report: Path,
+) -> None:
+    if clones or _jscpd_sources(json_report)[0] != 0:
+        _raise_jscpd_failure(result, diagnostics)
+
+
 def _run_jscpd(
     root: Path,
     binary: Path,
@@ -586,8 +582,10 @@ def _run_jscpd(
                     eligible=lambda: _count_eligible(command, root, output, inputs, min_tokens),
                 ),
             )
-            if empty and (clones or _jscpd_sources(json_report)[0] != 0):
-                _raise_jscpd_failure(result, diagnostics)
+            if empty:
+                _verify_empty_jscpd_run(result, diagnostics, clones, json_report)
+        except _CloneEvidenceError:
+            raise
         except (OSError, UnsupportedError) as error:
             raise _CloneEvidenceError(
                 str(error),
@@ -674,19 +672,23 @@ def _parse_reports(
 def _prove_source_count(
     json_report: Path, formats: dict[str, str], eligible: Callable[[], int]
 ) -> None:
-    sources, _ = _jscpd_sources(json_report)
+    sources, report_document = _jscpd_sources(json_report)
     if sources == len(formats):
         return
+    skipped = _selected_skipped(formats, report_document)
+    mismatch = _no_completed(
+        json_report,
+        f"analysed {sources} of {len(formats)} selected files; "
+        f"not analysed: {', '.join(skipped)}",
+    )
     try:
         expected = eligible()
     except (OSError, UnsupportedError) as error:
-        try:
-            _parse_jscpd_json(json_report, formats)
-        except UnsupportedError as original:
-            raise UnsupportedError(f"{original}; eligibility scan failed: {error}") from error
-        raise
+        if isinstance(error, _CloneEvidenceError) and _jscpd_interrupted(error.execution):
+            raise
+        raise UnsupportedError(f"{mismatch}; eligibility scan failed: {error}") from error
     if sources != expected:
-        _parse_jscpd_json(json_report, formats)
+        raise mismatch
 
 
 def _clone_findings(clones: list[_Clone], files: list[str]) -> list[Finding]:
@@ -795,9 +797,13 @@ def _jscpd_binary() -> Path:
     return tool_binary("jscpd")
 
 
+def _jscpd_interrupted(execution: str) -> bool:
+    outcome = execution_outcome(execution)
+    return outcome.budget or outcome.signal
+
+
 def _clone_outcome(measurement: _CloneMeasurement) -> str:
-    outcome = execution_outcome(measurement.execution)
-    if outcome.budget or outcome.signal:
+    if _jscpd_interrupted(measurement.execution):
         return "fail"
     return "unsupported" if measurement.unsupported else "error"
 
@@ -954,7 +960,7 @@ def _clone_ratchet(
 def _clone_failure(check: CheckDef, start: float, prefix: str, measurement: _CloneMeasurement) -> CheckResult:
     reason = measurement.error
     assert reason is not None
-    if measurement.execution == "budget":
+    if execution_outcome(measurement.execution).budget:
         reason = budget_detail(reason, start, RATCHET_BUDGET_SECONDS)
     print(f"{prefix}: {reason}", file=sys.stderr)
     return _clone_result(
