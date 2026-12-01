@@ -5,8 +5,10 @@ from unittest import mock
 
 from quality_gate import adapters, gate_result
 from quality_gate.policy import BaselineEntry
-from support import report_array
-from support import BASE_CONFIG, FixtureCase, output, report_object, report_rows, report_text, report_value
+from quality_gate.trust import RevisionPolicyView, read_revision_config, revision_staging_area
+from support import (
+    BASE_CONFIG, FixtureCase, output, report_array, report_object, report_rows, report_text, report_value,
+)
 
 __all__ = ()
 
@@ -79,13 +81,6 @@ baseline = "shared.toml"
     def shared_bound(self, bound: int) -> None:
         self.add_file("shared.toml", baseline("shared", "shared-files/1", "a.py", bound))
 
-    def assert_layer_order_unmeasured(self, reason: str) -> None:
-        result, document = self.run_json("--only", "smoke", "--diff-base", "HEAD")
-        self.assertEqual(result.returncode, 1, output(result))
-        comparison = document["layer_order"]
-        self.assertEqual(report_value(comparison, "status"), "not_measured")
-        self.assertIn(reason, report_text(comparison, "reason"))
-
     def test_layer_order_compares_bounds_without_loading_the_enforced_base_spec(self) -> None:
         self.commit_base_and_write_head("Record a bound before the adapter required a window")
         for bound, status, code in ((1, "pass", 0), (3, "fail", 1)):
@@ -97,18 +92,95 @@ baseline = "shared.toml"
                 if bound == 3:
                     self.assertIn("shared: a.py (architecture): baseline bound 2 to 3", result.stderr)
 
-    def test_layer_order_reports_a_metric_version_change_with_equal_bounds(self) -> None:
+    def test_layer_order_reports_a_metric_version_change_with_raised_bounds(self) -> None:
+        for enforcement in ("enforced", "advisory"):
+            with self.subTest(enforcement=enforcement):
+                self.write_config(self.config.replace(
+                    'enforcement = "enforced"\nmodules', f'enforcement = "{enforcement}"\nmodules',
+                ) + self.window)
+                self.add_file("shared.toml", baseline("shared", "shared-files/0", "a.py", 2))
+                self.commit_all(f"Record an {enforcement} bound under an earlier metric version")
+                self.shared_bound(3)
+                result, document = self.run_json("--only", "smoke", "--diff-base", "HEAD")
+                order = report_object(document, "layer_order")
+                self.assertEqual(order["status"], "pass", output(result))
+                self.assertEqual(result.returncode, 0, output(result))
+                self.assertEqual(order["refusals"], [])
+                self.assertEqual(
+                    order["metric_changes"],
+                    [{"id": "shared", "base_version": "shared-files/0", "head_version": "shared-files/1"}],
+                )
+
+    def test_layer_order_reads_the_stored_version_of_a_base_advisory(self) -> None:
+        config = self.config.replace('enforcement = "enforced"\nmodules', 'enforcement = "advisory"\nmodules')
+        self.write_config(config + self.window)
         self.add_file("shared.toml", baseline("shared", "shared-files/0", "a.py", 2))
-        self.commit_base_and_write_head("Record the same bound under an earlier metric version")
-        self.assert_layer_order_unmeasured(
-            "baseline metric version: expected 'shared-files/1' "
-            "(from current checks.shared), got 'shared-files/0'",
+        self.commit_all("Record an advisory baseline under an earlier metric version")
+        self.shared_bound(2)
+
+        view = RevisionPolicyView(candidate_root=self.repo, mode="layer_order")
+        with revision_staging_area() as temporary:
+            _, historical, _, removed = read_revision_config(self.repo, "HEAD", temporary, view=view)
+        self.assertEqual(historical.checks["shared"].metric_version, "shared-files/0")
+        self.assertEqual(removed, {})
+
+        result, document = self.run_json("--only", "smoke", "--diff-base", "HEAD")
+        order = report_object(document, "layer_order")
+        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(order["status"], "pass", output(result))
+        self.assertEqual(report_array(order, "metric_changes"), [
+            {"id": "shared", "base_version": "shared-files/0", "head_version": "shared-files/1"},
+        ])
+
+    def test_layer_order_measures_base_debt_when_only_one_metric_changes(self) -> None:
+        config = self.config.replace('enforcement = "enforced"\nmodules', 'enforcement = "advisory"\nmodules')
+        command = ADVISORY.replace('"advisory"', '"enforced"') + 'baseline = "command.toml"\n'
+        retired = """
+[checks.retired]
+adapter = "unavailable_adapter"
+tier = 1
+enforcement = "advisory"
+"""
+        candidate = config + self.window + command
+        historical = candidate.replace('checks = ["smoke"]', 'checks = ["smoke", "retired"]')
+        self.write_config(historical + retired)
+        self.add_file("shared.toml", baseline("shared", "shared-files/0", "a.py", 2))
+        self.add_file("command.toml", baseline("detail", "command-exit/1", "command", 2))
+        self.commit_all("Record advisory architecture debt and an enforced detail bound")
+        self.write_config(candidate)
+        self.shared_bound(3)
+        self.add_file("command.toml", baseline("detail", "command-exit/1", "command", 1))
+
+        result, document = self.run_json("--only", "smoke", "--diff-base", "HEAD")
+        order = report_object(document, "layer_order")
+        self.assertEqual(result.returncode, 1, output(result))
+        self.assertEqual(order["status"], "fail", output(result))
+        self.assertEqual(order["active_layer"], "architecture")
+        self.assertIn("waits for base layer architecture", result.stderr)
+        self.assertEqual(
+            order["removed_checks"], ["retired (adapter unavailable_adapter no longer registered)"],
         )
+        self.assertEqual(report_array(order, "metric_changes"), [
+            {"id": "shared", "base_version": "shared-files/0", "head_version": "shared-files/1"},
+        ])
+
+    def test_layer_order_refuses_a_raised_bound_with_equal_metric_versions(self) -> None:
+        self.commit_base_and_write_head("Record a bound under the current metric version")
+        self.shared_bound(3)
+        result, document = self.run_json("--only", "smoke", "--diff-base", "HEAD")
+        order = report_object(document, "layer_order")
+        self.assertEqual(order["status"], "fail", output(result))
+        self.assertEqual(result.returncode, 1, output(result))
+        self.assertIn("shared: a.py (architecture): baseline bound 2 to 3", result.stderr)
+        self.assertEqual(order.get("metric_changes"), [])
 
     def test_layer_order_requires_a_readable_base_baseline_header(self) -> None:
         self.add_file("shared.toml", 'check = "shared"\nmetric_version = [')
         self.commit_base_and_write_head("Record a baseline with an unreadable header")
-        self.assert_layer_order_unmeasured("expected a readable baseline header")
+        result, document = self.run_json("--only", "smoke", "--diff-base", "HEAD")
+        self.assertIn("expected a readable baseline header", report_text(document, "layer_order", "reason"))
+        self.assertEqual(report_value(document, "layer_order", "status"), "not_measured")
+        self.assertEqual(result.returncode, 1, output(result))
 
     def test_working_tree_and_trusted_policies_still_require_the_missing_key(self) -> None:
         self.commit_base_and_write_head("Record a bound before the adapter required a window")
@@ -328,21 +400,23 @@ class LayerOrderTests(FixtureCase):
         config = adapters.load_config(self.repo)
         floor = BaselineEntry("floor", 2, "fixture", direction="min")
         stored = {"crap": [floor]}
-        changes, growth = gate_result.compare_layer_bounds(
+        changes = gate_result.compare_layer_bounds(
             config, stored, config, {"crap": [replace(floor, bound=3)]},
         )
-        self.assertEqual(growth, [])
-        self.assertEqual([(change.subject, change.layer) for change in changes], [("floor", "detail")])
+        self.assertEqual(changes.growth, [])
+        self.assertEqual(
+            [(change.subject, change.layer) for change in changes.reductions], [("floor", "detail")],
+        )
         for loosened, expected in (
             (replace(floor, bound=1), "a baseline bound cannot grow"),
             (replace(floor, direction="max"), "baseline direction changed"),
         ):
             with self.subTest(expected=expected):
-                changes, growth = gate_result.compare_layer_bounds(
+                changes = gate_result.compare_layer_bounds(
                     config, stored, config, {"crap": [loosened]},
                 )
-                self.assertEqual(changes, [])
-                self.assertIn(expected, growth[0])
+                self.assertEqual(changes.reductions, [])
+                self.assertIn(expected, changes.growth[0])
 
     def test_layer_summary_names_later_findings_after_first_failure(self) -> None:
         self.add_file("left.py", "import right\n")

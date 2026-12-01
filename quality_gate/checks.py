@@ -305,7 +305,7 @@ class _FinalizeSelection:
 @dataclass(frozen=True, kw_only=True)
 class _JudgementBaseline:
     stored: gate_result.Baselines
-    bounds: tuple[list[gate_result.Reduction], list[str]]
+    bounds: gate_result.BoundChanges
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -1761,6 +1761,7 @@ def _order_result(
         "status": status, "base": base.measurement() if base is not None else None,
         "active_layer": active.name if active is not None else None,
         "reason": reason, "refusals": refusals or [], "removed_checks": [],
+        "metric_changes": [],
     }
 
 
@@ -1788,17 +1789,17 @@ def _compare_layer_order(
     if not revision_has_policy(root, base.commit):
         return _order_result("pass", base=base)
     removed: dict[str, str] = {}
+    metric_changes: list[gate_result.MetricChange] = []
     try:
         with revision_tree(root, base.commit) as checkout, revision_staging_area() as temporary:
             _, previous, _, removed = read_revision_config(
-                root,
-                base.commit,
-                temporary,
+                root, base.commit, temporary,
                 view=RevisionPolicyView(sha=base.commit, candidate_root=checkout, mode="layer_order"),
             )
             stored = gate_result.baseline_entries(previous)
             compared = _live_removals(root, previous, stored, baselines)
             bounds = gate_result.compare_layer_bounds(previous, compared, config, baselines)
+            metric_changes = bounds.metric_changes
             order = _judge_base_bounds(
                 checkout, base, previous, prune=prune,
                 baseline=_JudgementBaseline(stored=stored, bounds=bounds),
@@ -1810,6 +1811,7 @@ def _compare_layer_order(
     order["removed_checks"] = [
         f"{name} ({reason})" for name, reason in removed.items()
     ]
+    order["metric_changes"] = metric_changes
     return order
 
 
@@ -1821,10 +1823,14 @@ def _judge_base_bounds(
     prune: bool,
     baseline: _JudgementBaseline,
 ) -> gate_result.LayerOrderReport:
-    reductions, growth = baseline.bounds
+    reductions, growth = baseline.bounds.reductions, baseline.bounds.growth
     if not reductions and not prune:
         return _order_result("fail" if growth else "pass", base=base, refusals=growth)
-    findings = _measure_revision_advisories(checkout, base.commit, previous)
+    checks = dict(previous.checks)
+    for change in baseline.bounds.metric_changes:
+        identifier = change["id"]
+        checks[identifier] = replace(checks[identifier], effective_baseline=())
+    findings = _measure_revision_advisories(checkout, base.commit, replace(previous, checks=checks))
     rows = gate_result.layer_ledger(previous, baseline.stored, findings)
     order = _judge_layer_changes(base, reductions, growth, rows, prune=prune)
     if prune:

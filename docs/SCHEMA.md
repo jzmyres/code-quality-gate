@@ -1353,19 +1353,23 @@ By default, `worklist` reports the active layer and accepts explicit check IDs f
 `check --json` includes `layer_order` with `status` (`pass`, `fail`, or `not_measured`),
 `base` (the judged commit and source, or null), `active_layer` (the base's active layer when
 measured, or null), `reason` (the reason a measurement is unavailable, or null), `refusals`
-(an array of messages), and `removed_checks` (an array of historical check removals). A prune
+(an array of messages), `removed_checks` (an array of historical check removals), and
+`metric_changes` (an array of objects with string fields `id`, `base_version`, and `head_version`).
+`metric_changes` is empty when the comparison detects no version changes. A prune
 that measures the base also reports `base_layers`, the base layer assignments of checks with
 stored entries. The base is selected by `--diff-base`, then `QG_DIFF_BASE`, then HEAD on a dirty
 tree. The gate compares an enforced base check using its layer and the bounds recorded in its
 baseline. The baseline header supplies the base metric version. When both checks have baselines,
-a version mismatch with the current check produces `not_measured`. The gate reads
-adapter-specific keys on enforced checks only when needed to measure an
-advisory check. Base advisory checks use their full specs and the files at that commit. The layer
+a version mismatch skips the check's entire bound comparison and adds an entry to `metric_changes`
+without affecting the layer-order status. Matching versions are compared bound by bound. The gate
+reads adapter-specific keys on enforced checks only when needed to measure an advisory check.
+Base advisory checks use their full specs and the files at that commit. The layer
 comparison drops checks whose adapters are unregistered and advisory checks whose specs fail to
 load, along with their class assignments. Removals appear as `ID (adapter NAME no longer registered)`
 or `ID (LOAD ERROR)`. Invalid common keys, including adapter, layer, enforcement and baseline,
-still make the order result `not_measured` and place the load error in `reason`. Normal policy
-loading, including `--policy-from`, validates the entire policy. A clean tree with debt checks
+and unreadable baseline headers still make the order result `not_measured` and place the load
+error in `reason`. Normal policy loading, including `--policy-from`, validates the entire policy.
+A clean tree with debt checks
 and no supplied base reports `not_measured`. A policy without debt checks passes when no base
 is available.
 

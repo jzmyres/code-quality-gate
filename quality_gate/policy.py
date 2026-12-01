@@ -1198,7 +1198,7 @@ def _complete_check(
     required = descriptor.required_checks(parts.requires, list(checks.values()))
     return replace(
         check,
-        metric_version=parts.metric_version,
+        metric_version=check.metric_version or parts.metric_version,
         evidence=parts.evidence,
         spec=parts.spec,
         threshold=parts.threshold,

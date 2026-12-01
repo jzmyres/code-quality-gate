@@ -51,7 +51,6 @@ from .policy import (
     PolicyAdapter,
     UnsupportedError,
     UsageError,
-    config_error,
     policy_order,
     required_text,
 )
@@ -511,6 +510,21 @@ class Reduction:
         return f"{self.check}: {self.subject} ({self.layer}): {self.description}"
 
 
+class MetricChange(TypedDict):
+    """Identify a check whose base and head baselines use different metrics."""
+    id: str
+    base_version: str
+    head_version: str
+
+
+@dataclass(frozen=True)
+class BoundChanges:
+    """Collect comparable bound changes and the metric changes that skipped comparison."""
+    reductions: list[Reduction]
+    growth: list[str]
+    metric_changes: list[MetricChange]
+
+
 def _bound_change(
     check: str, layer: str, entry: BaselineEntry, new: BaselineEntry | None,
 ) -> Reduction | str | None:
@@ -542,37 +556,34 @@ def _bound_changes(
     return reductions, growth
 
 
-def _check_bound_versions(prior: CheckDef, current: CheckDef) -> None:
-    if (
-        prior.baseline is not None
-        and current.baseline is not None
-        and prior.metric_version != current.metric_version
-    ):
-        raise config_error(
-            prior.baseline, "baseline metric version",
-            f"{current.metric_version!r} (from current checks.{current.id})", repr(prior.metric_version),
-        )
+def _metric_change(prior: CheckDef, current: CheckDef) -> MetricChange | None:
+    if prior.baseline is None or current.baseline is None or prior.metric_version == current.metric_version:
+        return None
+    return {"id": prior.id, "base_version": prior.metric_version, "head_version": current.metric_version}
 
 
 def compare_layer_bounds(
     base: Config, previous: Baselines, config: Config, current: Baselines,
-) -> tuple[list[Reduction], list[str]]:
-    """Find tightened or removed baseline limits between the base and current policies."""
-    reductions, growth = [], []
+) -> BoundChanges:
+    """Find changes to comparable baseline limits between the base and current policies."""
+    changes = BoundChanges(reductions=[], growth=[], metric_changes=[])
     for prior in base.checks.values():
         if prior.layer is None:
             continue
         check = config.checks.get(prior.id)
         if check is not None:
-            _check_bound_versions(prior, check)
             if (prior.enforcement, check.enforcement) == ("advisory", "enforced"):
-                reductions.append(
+                changes.reductions.append(
                     Reduction(prior.id, "enforcement", prior.layer, "advisory check made enforced")
                 )
+            metric_change = _metric_change(prior, check)
+            if metric_change is not None:
+                changes.metric_changes.append(metric_change)
+                continue
         tightened, widened = _bound_changes(prior, current.get(prior.id, []), previous.get(prior.id, []))
-        reductions.extend(tightened)
-        growth.extend(widened)
-    return reductions, growth
+        changes.reductions.extend(tightened)
+        changes.growth.extend(widened)
+    return changes
 
 
 def layer_refusals(reductions: list[Reduction], rows: tuple[LayerDebt, ...]) -> list[str]:
@@ -1272,13 +1283,14 @@ class RecordReport(TypedDict):
 
 
 class LayerOrderReport(TypedDict):
-    """Describe the compared revision, active layer and any refused policy transitions."""
+    """Describe the compared revision, active layer, refusals and metric changes."""
     status: str
     base: dict[str, str] | None
     active_layer: str | None
     reason: str | None
     refusals: list[str]
     removed_checks: list[str]
+    metric_changes: list[MetricChange]
     base_layers: NotRequired[dict[str, str]]
 
 

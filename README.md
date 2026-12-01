@@ -2340,15 +2340,17 @@ naming both options before any check runs.
 
 When comparing layer order against a Git revision, the gate compares enforced base checks by
 layer and by the bounds stored in their baseline files. It reads the metric version from the
-base baseline header. A version mismatch with the current check makes the comparison
-`not_measured` when both checks have baselines. Adapter-specific keys on enforced base checks
-are needed only when an advisory check uses them to run at the base. The gate fully parses base
+base baseline header. When both checks have baselines and their metric versions differ, the gate
+skips every bound for that check and lists its `id`, `base_version`, and `head_version` in
+`layer_order.metric_changes`. A metric change itself leaves the layer-order status unaffected.
+The gate compares bounds as usual when the versions match. Adapter-specific keys on enforced
+base checks are needed only when an advisory check uses them to run at the base. The gate fully parses base
 advisory specs and measures the checks that load using files at that revision. It drops advisory
 checks with spec load errors and checks whose adapters are no longer registered, listing each
 check and its reason in `layer_order.removed_checks`. A load error in the remaining base policy,
-including an invalid adapter, layer, enforcement or baseline key, sets `layer_order.status` to
-`not_measured` and appears in `layer_order.reason`. The working tree and `--policy-from` policies
-are validated in full.
+including an invalid adapter, layer, enforcement or baseline key or an unreadable baseline header,
+sets `layer_order.status` to `not_measured` and appears in `layer_order.reason`. The working tree
+and `--policy-from` policies are validated in full.
 
 The decision is `error` (exit 2) for invalid policy, usage or configuration, when the run exceeds
 its limit, when the run directory cannot be removed, or when a test check cannot remove its temporary
