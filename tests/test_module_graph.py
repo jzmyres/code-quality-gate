@@ -22,6 +22,7 @@ from support import (
     BASE_CONFIG,
     GATE,
     FixtureCase,
+    baseline_text,
     output,
     report_array,
     report_rows,
@@ -164,6 +165,20 @@ def subject(rule: str, boundary: str | None, source: str, target: str, kind: str
 
 
 class ModuleGraphTests(FixtureCase):
+    def test_folder_ownership_prefers_unique_declarations_to_containing_folders(self) -> None:
+        modules = {
+            "declared": policy.ModuleDef(("first/*.py", "second/*.py"), (), ()),
+            "overlapping": policy.ModuleDef(("second/*.py",), (), ()),
+        }
+        paths = frozenset({"first/api.py", "second/util.py", "third/nested/worker.py", "root.py"})
+
+        self.assertEqual(module_graph.folder_ownership(modules, paths), {
+            "first/api.py": "declared",
+            "second/util.py": "second",
+            "third/nested/worker.py": "third/nested",
+            "root.py": ".",
+        })
+
     def test_src_layout_absolute_and_relative_imports(self) -> None:
         self.configure_graph()
         self.write_config('python_import_roots = ["src"]\n' + self.config_path.read_text())
@@ -294,6 +309,61 @@ reason = "Shell measured by the graph"
         result, document = self.run_json("--only", "module-graph")
         self.assertEqual(result.returncode, exit_code, result.stderr)
         return self.check_by_id(document, "module-graph")
+
+    def test_shell_library_call_to_sourcer_is_a_cycle(self) -> None:
+        self.configure_graph(shell=True)
+        for loader in ("source", "."):
+            with self.subTest(loader=loader):
+                self.add_file("main.sh", f"main_answer() {{\n\t:\n}}\n{loader} ./library.sh\n")
+                self.add_file("library.sh", "\nmain_answer\n")
+
+                result, document = self.run_json("--only", "module-graph", env=self.default_tool_env())
+
+                self.assertEqual(result.returncode, 1, output(result))
+                check = self.check_by_id(document, "module-graph")
+                self.assert_sourcer_cycle(check, "library.sh", "main.sh", 2, 1)
+
+    def test_elisp_library_call_to_requirer_is_a_cycle(self) -> None:
+        self.configure_graph(elisp=True)
+        self.add_file("library.el", """\
+(defun library-run ()
+  (message (if (main-answer) "yes" "no")))
+(provide 'library)
+""")
+        for loader in ("(require 'library)", '(load "library")', '(load-file "library.el")'):
+            with self.subTest(loader=loader):
+                self.add_file("main.el", f"\n(defun main-answer () t)\n{loader}\n")
+                self.assert_sourcer_cycle(self.graph(1), "library.el", "main.el", 2, 2)
+
+        finding, = report_rows(self.graph(1), "findings")
+        self.configure_graph('baseline = "graph.toml"\n', elisp=True)
+        self.add_file("graph.toml", baseline_text(
+            [{"subject": finding["subject"], "bound": 1, "reason": "fixture debt"}],
+            check="module-graph", metric_version="module-graph/1",
+        ))
+        self.assertTrue(self.graph(0)["satisfied"])
+
+    def test_elisp_library_ignores_own_and_third_file_functions(self) -> None:
+        self.configure_graph(elisp=True)
+        self.add_file("main.el", "(defun own () t)\n(defun main-answer () t)\n(require 'library)\n")
+        self.add_file("third.el", "(defun third-answer () t)\n(defun ambiguous () t)\n")
+        self.add_file("library.el", "(defun own () nil)\n(own)\n(third-answer)\n(ambiguous)\n"
+                      "'(main-answer)\n(provide 'library)\n")
+        self.add_file("other.el", "(defun ambiguous () nil)\n")
+        self.assertEqual(report_rows(self.graph(0), "findings"), [])
+
+        self.add_file("library.el", self.read_file("library.el") + "(main-answer)\n")
+        self.assert_sourcer_cycle(self.graph(1), "library.el", "main.el", 7, 2)
+
+    def assert_sourcer_cycle(
+        self, check: _Row, library: str, sourcer: str, call_line: int, definition_line: int,
+    ) -> None:
+        finding, = report_rows(check, "findings")
+        self.assertEqual(report_value(finding, "measurement", "component"), sorted((library, sourcer)))
+        self.assertIn({**edge(library, sourcer, call_line, "sourcer-call"), "target_line": definition_line},
+                      report_rows(finding, "measurement", "cycle"))
+        coordinates = f"{library}:{call_line} -> {sourcer}:{definition_line}"
+        self.assertIn(coordinates, report_text(finding, "location"))
 
     @contextmanager
     def mock_shell_parser(

@@ -23,7 +23,9 @@ MODULE_CONTRACTS_ID = "module-contracts"
 DETAIL_LAYER = "detail"
 LAYER_ORDER = ("elimination", "architecture", "interface", "shape", DETAIL_LAYER)
 ARCHITECTURE_LAYER = LAYER_ORDER[1]
-COMMON_CHECK_KEYS = ("adapter", "tier", "enforcement", "direction")
+_DIRECTION_KEY = "direction"
+MODULES_KEY = "modules"
+COMMON_CHECK_KEYS = ("adapter", "tier", "enforcement", _DIRECTION_KEY)
 TOP_LEVEL_KEYS = (
     "schema",
     "code",
@@ -39,7 +41,7 @@ TOP_LEVEL_KEYS = (
     "levels",
     "not_applicable",
     "protect",
-    "modules",
+    MODULES_KEY,
     "capabilities",
 )
 
@@ -59,6 +61,7 @@ class AdapterName:
     MODULE_GRAPH = "module_graph"
     MODULE_TREE = "module_tree"
     TREE_EDGES = "tree_edges"
+    SHARED_FILES = "shared_files"
     MUTATION = "mutation"
     NAMES = "names"
     PYTHON_CRAP = "python_crap"
@@ -240,6 +243,14 @@ class ParsedSpec:
 
 type RawTable = dict[str, object]
 type PolicyParser = Callable[[RawTable, Path, Path, str], ParsedSpec]
+
+
+@dataclass(frozen=True)
+class SharedFilesSpec:
+    """Hold the required per-file history window and module count threshold."""
+
+    window: int
+    modules: int
 
 
 class PolicyAdapter(Protocol):
@@ -693,7 +704,7 @@ def parse_modules(document: dict[str, object], path: Path) -> dict[str, ModuleDe
     """Read module ownership, entry points and allowed dependencies from the policy document."""
     raw_modules = _read_value(
                       document,
-                      "modules",
+                      MODULES_KEY,
                       POLICY_TABLE,
                       location=_PolicyLocation(path=path, full_key="[modules]"))
     fields = ("files", "entry_points", "allowed_dependencies", "protected_paths", "residual")
@@ -991,9 +1002,9 @@ def policy_order(config: Config, needed: set[str]) -> list[str]:
 def _parse_direction(
     raw: dict[str, object], path: Path, full_key: str
 ) -> str:
-    if "direction" not in raw:
+    if _DIRECTION_KEY not in raw:
         return "max"
-    direction = string(raw, "direction", path, f"{full_key}.direction")
+    direction = string(raw, _DIRECTION_KEY, path, f"{full_key}.direction")
     if direction not in ("max", "min"):
         raise config_error(
             path,
@@ -1002,6 +1013,19 @@ def _parse_direction(
             describe(direction),
         )
     return direction
+
+
+def parse_shared_files(raw: RawTable, root: Path, path: Path, key: str) -> ParsedSpec:
+    """Require explicit positive cutoffs and read the optional hotspot baseline."""
+    positive = IntegerBounds(minimum=1)
+    spec = SharedFilesSpec(
+        window=integer(raw, "window", path, f"{key}.window", bounds=positive),
+        modules=integer(raw, MODULES_KEY, path, f"{key}.{MODULES_KEY}", bounds=positive),
+    )
+    if raw.get(_DIRECTION_KEY) == "min":
+        raise config_error(path, f"{key}.direction", "'max'", "'min'")
+    return ParsedSpec(spec, "shared-files/1", ("static",), threshold=0,
+                      baseline=baseline_path(raw, root, path, key))
 
 
 def _requires_match(
@@ -1670,7 +1694,7 @@ def config_from_data(
     module_dirs = _parse_module_dirs(document, path)
     module_contracts = MODULE_CONTRACTS_ID in (optional_table(document, "checks", path, "checks") or {})
     modules = (
-        parse_modules(document, path) if module_contracts or "modules" in document else {}
+        parse_modules(document, path) if module_contracts or MODULES_KEY in document else {}
     )
 
     return Config(

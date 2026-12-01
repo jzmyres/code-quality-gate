@@ -693,7 +693,14 @@ and Python syntax failures are hard errors.
 
 The graph reports one finding per strongly connected component with at least two modules
 and shows a shortest cycle with its edge locations. Deferred requires count in all graph
-checks, including cycle detection. The graph also reports dependencies between distinct test
+checks, including cycle detection. A shell library sourced with `source` or `.`, or a Lisp
+library read by `require`, `load` or `load-file`, forms a cycle when it calls a function
+defined only in the file that directly loads it. The graph uses static named calls and
+definitions in the measured files. It shows the call and definition as `path:line` and
+chooses a cycle that shows that pair. A function defined in the library or another measured
+file does not create this edge. Python has no sourcer-call edge.
+
+The graph also reports dependencies between distinct test
 suites. Suite patterns match repository-relative paths, so suites can share support modules
 outside those patterns.
 
@@ -721,10 +728,11 @@ Run the configured check with
 python3 -I qg.py check --only module-graph
 ```
 
-The check allows zero findings, so any finding fails the gate under this policy.
+The check allows zero findings. Use the optional `baseline` to accept existing findings by subject.
 The JSON result includes all sorted edge occurrences with kind
-(`import`, `path-load`, `require`, `source`, or `execute`) and fan-in and fan-out
-counts of distinct neighboring files. Legacy findings use one representative per source,
+(`import`, `path-load`, `require`, `deferred-require`, `source`, `execute`, or `sourcer-call`)
+and fan-in and fan-out counts of distinct neighboring files. A `sourcer-call` edge records
+the definition in `target_line`. Legacy findings use one representative per source,
 target, and line. Located unresolved rows are advisory.
 
 Subprocess dependency discovery is tracked in `GATE-MODULE-GRAPH-SUBPROCESS`.
@@ -793,6 +801,32 @@ the first bypassed interface. A `folder-cycle` finding identifies the cyclic fol
 shows the source lines, targets, and destination interfaces of the edges in the cycle
 component. Use a baseline to accept existing findings by subject. See the
 [folder interface policy and messages](docs/SCHEMA.md#folder-interface-policy).
+
+### Shared-file hotspots
+
+The `shared_files` adapter checks production code files across the repository. For each file,
+it looks at the latest `window` first-parent commits that touched that file and counts the
+distinct other modules with code changed in those commits. A unique `[modules.*]` owner defines
+the module when present. Otherwise the containing folder defines the module, with `.` for the
+repository root. A file qualifies at `modules` or more. Test and suite paths can contribute
+co-changes, while findings identify production files.
+
+```toml
+[checks.shared-files]
+adapter = "shared_files"
+tier = 1
+enforcement = "enforced"
+window = 50
+modules = 4
+# baseline = "quality-gate-shared-files.toml"
+```
+
+Both cutoffs are required. The check uses the same Git reader as the history report and
+works independently of `[history]`. Its findings name the file, count, threshold and
+co-changing modules, and recommend keeping registration beside each module. Use a baseline
+to cap existing hotspots at their measured counts. Run the check with
+`python3 -I qg.py check --only shared-files --json`. See the
+[shared-file policy and measurement](docs/SCHEMA.md#shared-file-policy).
 
 ### Source-character checks
 
@@ -2144,7 +2178,7 @@ Source spans are unavailable, so `locations` is null. Failure details stay in th
 The gate uses the same order for every repository.
 
 1. **Elimination** (`dead_code`). Deleting unused code shrinks everything the later layers measure.
-2. **Architecture** (`module_contracts`, `module_graph`, `module_tree`, `tree_edges`, `surface_owner`). Module boundaries decide where code lives and which module owns an external operation.
+2. **Architecture** (`module_contracts`, `module_graph`, `module_tree`, `tree_edges`, `surface_owner`, `shared_files`). Module boundaries decide where code lives and which module owns an external operation.
 3. **Interface** (`variant_dispatch`, `env_surface`, `untyped_interior`, `clones`, `names`). This layer measures variants, inputs, duplication and names.
 4. **Shape** (`shape`, `speculative_generality`, `domain_model`). Function boundaries and signatures determine the units measured by detail checks.
 5. **Detail** (CRAP, verification, comments, source characters, Emacs lint and the other debt-capable adapters). These checks measure the code left after the earlier fixes.
@@ -2786,10 +2820,12 @@ This repository gates itself with `quality-gate.toml`:
   `tests/elisp/qg-elisp-tests.el` exercises the complexity, child and lint helpers, `elisp-crap` scores
   every helper function from that run at or below CRAP 6 with no baseline entries, and the suite's
   `elisp-suite` class includes `lint`. The suite is never instrumented.
-* `module-graph`, `module-tree`, and `tree-edges` are enforced at tier 1 with no baseline.
-  The graph rejects import cycles across the configured Python and Emacs Lisp classes.
+* `module-graph`, `module-tree`, `tree-edges`, and `shared-files` are enforced at tier 1.
+  The graph rejects dependency cycles across the configured Python, Emacs Lisp, and shell classes.
   The tree rejects cyclic file edges across the full source inventory. `tree-edges` rejects
   bypassed folder interfaces and folder cycles. The JSON reports record the dependency locations.
+  `shared-files` checks each production file's last 50 touching commits and reports co-change
+  with four or more other modules. The shared-file baseline records existing hotspots.
 * `levels.required_tiers = [1]` makes tier 1 mandatory for every code class; the `tests` check
   provides the Python classes' required `tests` evidence, `elisp-tests` provides it for `elisp`, and the
   `elisp-suite` obligation is exempted because the suite is measured only by its own run.

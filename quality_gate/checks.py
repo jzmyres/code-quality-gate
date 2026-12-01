@@ -431,7 +431,7 @@ def _measure_baseline(context: AdapterContext, descriptor: AdapterDescriptor) ->
     except GateError:
         return _measure_adapter(context, descriptor)
     selected = context.files
-    if check.adapter != AdapterName.MODULE_TREE:
+    if check.adapter not in {AdapterName.MODULE_TREE, AdapterName.SHARED_FILES}:
         selected, _ = select_files(context.config, check, context.files, context.classes)
     scope = baseline_scope(context.root, check.adapter, entries, set(selected))
     effective = replace(check, effective_baseline=tuple(scope.entries))

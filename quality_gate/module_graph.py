@@ -17,7 +17,7 @@ from . import languages
 from .files import MeasurementUnavailableError, partition_languages
 from .graph_evidence import (
     DependencyEvidence as DependencyEvidence, Edge as Edge, EdgeDriver as EdgeDriver,
-    ElispGraphRows as ElispGraphRows, Extraction as Extraction, GraphCache as GraphCache,
+    ElispGraphRows as ElispGraphRows, Extraction as Extraction, FunctionEvidence, GraphCache as GraphCache,
     GraphSource as GraphSource,
 )
 from .policy import CapabilityDef, ModuleDef, RATCHET_BUDGET_SECONDS
@@ -156,6 +156,12 @@ def resolve_ownership(
     return ownership, findings
 
 
+def folder_ownership(modules: Mapping[str, ModuleDef], code_paths: frozenset[str]) -> dict[str, str]:
+    """Use declared ownership where unique and the containing tree folder otherwise."""
+    owners, _ = resolve_ownership(modules, code_paths, code_paths)
+    return {path: owners.get(path, Path(path).parent.as_posix()) for path in sorted(code_paths)}
+
+
 def _failed_interface_conditions(
     modules: Mapping[str, ModuleDef], source: str, target: str, path: str,
 ) -> list[str]:
@@ -193,6 +199,7 @@ def interface_findings(
 
 
 _CAPABILITY_CALL_KINDS = frozenset(("path-load", "require", "deferred-require", "source", "execute"))
+_SOURCER_LOAD_KINDS = _CAPABILITY_CALL_KINDS - {"execute"}
 
 
 def _capabilities_by_target(capabilities: Mapping[str, CapabilityDef]) -> dict[str, list[tuple[str, str]]]:
@@ -446,16 +453,57 @@ def measure_graph(
     """Summarize intermodule relationships, cycles and their source locations."""
     edges = _legacy_edges(extraction.edges)
     modules = extraction.modules
-    outgoing, incoming = _adjacency(modules, edges)
-    cycles = [
-        (component, _shortest_cycle(component, outgoing))
-        for component in _components(outgoing, incoming)
-    ]
+    sourcer_pairs = _sourcer_pairs(extraction)
+    reverse_edges = [reverse for _, reverse in sourcer_pairs]
+    outgoing, incoming = _adjacency(modules, [*edges, *reverse_edges])
+    cycles = _graph_cycles(outgoing, incoming, sourcer_pairs)
     suite_edges = _suite_imports(edges, _matched_paths(modules, spec.suites))
     programs = _matched_paths(modules, spec.programs)
     program_edges = _program_dependencies(edges, programs, test_sources)
     findings = len(cycles) + len(suite_edges) + len(program_edges)
-    return _graph_report(extraction, outgoing, incoming, findings), cycles, suite_edges, program_edges
+    graph = Extraction(modules, [*extraction.edges, *reverse_edges], extraction.evidence)
+    return _graph_report(graph, outgoing, incoming, findings), cycles, suite_edges, program_edges
+
+
+def _calls_to_loaders(
+    functions: FunctionEvidence, loads: Mapping[tuple[str, str], Edge],
+) -> Iterator[tuple[Edge, Edge]]:
+    definitions: dict[str, dict[str, int]] = defaultdict(dict)
+    for site in functions.definitions:
+        locations = definitions[site.name]
+        locations[site.path] = min(locations.get(site.path, site.line), site.line)
+    for site in functions.calls:
+        targets = definitions.get(site.name, {})
+        if len(targets) != 1:
+            continue
+        (target, line), = targets.items()
+        if loading := loads.get((target, site.path)):
+            yield loading, Edge(site.path, target, site.line, "sourcer-call", target_line=line)
+
+
+def _sourcer_pairs(extraction: Extraction) -> list[tuple[Edge, Edge]]:
+    loads = {
+        (edge.source, edge.target): edge for edge in reversed(sorted(extraction.edges))
+        if edge.kind in _SOURCER_LOAD_KINDS and edge.source != edge.target
+    }
+    return [
+        pair for evidence in extraction.evidence.functions.values()
+        for pair in _calls_to_loaders(evidence, loads)
+    ]
+
+
+def _graph_cycles(
+    outgoing: Outgoing, incoming: Incoming, sourcer_pairs: list[tuple[Edge, Edge]],
+) -> list[Cycle]:
+    components = _components(outgoing, incoming)
+    membership = _cycle_membership(components)
+    sourcer_cycles: dict[int, tuple[Edge, ...]] = {}
+    for pair in sorted(tuple(sorted(pair)) for pair in sourcer_pairs):
+        sourcer_cycles.setdefault(membership[pair[0].source], pair)
+    return [
+        (component, sourcer_cycles.get(index) or _shortest_cycle(component, outgoing))
+        for index, component in enumerate(components)
+    ]
 
 
 def _legacy_edges(edges: list[Edge]) -> list[Edge]:

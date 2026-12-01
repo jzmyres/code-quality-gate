@@ -13,8 +13,9 @@ from pathlib import Path
 
 from . import comments, compat_shims, crap, env_surface, speculative_generality, swallowed_errors
 from .comments import Finding, shebang_words
+from .graph_evidence import FunctionEvidence, FunctionSite
 from .languages import (
-    KIND_FUNCTION, KIND_TABLE, CallSite, FileIndex, FunctionShape, LiteralUse, Mutation, Mutants,
+    BASH, KIND_FUNCTION, KIND_TABLE, CallSite, FileIndex, FunctionShape, LiteralUse, Mutation, Mutants,
     NativeFunction, Owner,
     ShapeSources, VariantShapes, Wrapper, has_letter, is_native_test_path, source_mutation,
 )
@@ -518,14 +519,6 @@ def _shell_execute_call(words: list[_ShellWord], fields: _ShellFields) -> _Shell
     return None
 
 
-def _shell_dependency(words: list[_ShellWord], fields: _ShellFields) -> _ShellDependency | None:
-    if not words:
-        return None
-    if _source_word(words[0], fields, head=True) in {b"source", b"."}:
-        return _shell_source_call(words, fields)
-    return _shell_execute_call(words, fields)
-
-
 def _shell_children(
     node: ShellNode, kind: str, schema: dict[str, list[str] | str | type], fields: _ShellFields,
 ) -> Iterator[tuple[ShellNode, str]]:
@@ -765,23 +758,47 @@ def measure_env_surface(
 
 
 def shell_dependencies(
-    shell: dict[str, tuple[_ShellFields, ShellNode]],
+    shell: dict[str, tuple[_ShellFields, ShellNode]], *, functions: FunctionEvidence | None = None,
 ) -> Iterator[tuple[str, int, _ShellDependency]]:
     """Enumerate shell sourcing or execution calls with their parsed source coordinates."""
     for fields, tree in shell.values():
-        for node, kind in _shell_nodes(tree, fields):
-            if kind != _SHELL_CALL:
-                continue
+        yield from _shell_file_dependencies(tree, fields, functions)
+
+
+def _shell_file_dependencies(
+    tree: ShellNode, fields: _ShellFields, functions: FunctionEvidence | None,
+) -> Iterator[tuple[str, int, _ShellDependency]]:
+    for node, kind in _shell_nodes(tree, fields):
+        if kind == "FuncDecl" and functions is not None:
+            functions.definitions.append(FunctionSite(
+                fields.source, fields.read(node, "Pos.Line", int), fields.read(node, "Name.Value", str),
+            ))
+        elif kind == _SHELL_CALL:
             line = fields.read(node, "Pos.Line", int)
             args = fields.nodes(node, "Args", _SHELL_CALL)
-            if dependency := _shell_dependency([_shell_word(word, fields) for word in args], fields):
-                yield fields.source, line, dependency
+            if args:
+                yield from _shell_graph_call(line, fields, args, functions)
+
+
+def _shell_graph_call(
+    line: int, fields: _ShellFields, args: list[ShellNode], functions: FunctionEvidence | None,
+) -> Iterator[tuple[str, int, _ShellDependency]]:
+    words = [_shell_word(word, fields) for word in args]
+    head = _source_word(words[0], fields, head=True)
+    if head in {b"source", b"."}:
+        yield fields.source, line, _shell_source_call(words, fields)
+    else:
+        if head and functions is not None:
+            functions.calls.append(FunctionSite(fields.source, line, head.decode(errors="replace")))
+        if dependency := _shell_execute_call(words, fields):
+            yield fields.source, line, dependency
 
 
 def measure_edges(graph: GraphSource, sources: list[str], _prepared: ElispGraphRows | None) -> Iterator[Edge]:
     """Resolve shell file dependencies or return the evidence that prevented a static target."""
     scripts = read_shell(graph.root, sources, graph.parse_shell)
-    for source, line, call in shell_dependencies(scripts):
+    functions = graph.evidence.functions.setdefault(BASH, FunctionEvidence())
+    for source, line, call in shell_dependencies(scripts, functions=functions):
         path = call.path
         target = measured_path(graph.root, source, graph.paths, path) if path else None
         if target is not None:

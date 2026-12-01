@@ -29,6 +29,20 @@ commits = 5
 
 
 class HistoryReportTests(FixtureCase):
+    def test_changesets_keep_literal_paths_and_empty_commits_in_newest_first_order(self) -> None:
+        path = "dir with spaces/binary.dat"
+        self.add_file(path, b"\x00initial")
+        self.commit_all("root")
+        self.add_file(path, b"\x00changed")
+        self.commit_all("change binary file")
+        self.git("commit", "--allow-empty", "-m", "empty")
+
+        empty, binary_edit, initial = history.changesets(self.repo)
+
+        self.assertEqual(empty, frozenset())
+        self.assertEqual(binary_edit, frozenset({path}))
+        self.assertIn(path, initial)
+
     def test_scripted_history_measures_churn_coupling_and_function_offsets(self) -> None:
         (self.repo / "a.py").unlink()
         policy = BASE_CONFIG.replace('checks = ["smoke"]', 'checks = ["tests", "crap"]')

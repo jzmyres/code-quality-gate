@@ -363,7 +363,7 @@ The gate validates the effective policy against the languages detected in the tr
 The profile is defined in [`quality_gate/profile.py`](../quality_gate/profile.py). For each detected
 language, an enforced check for each applicable adapter must select files of that language.
 Ordinary check selection comes from `[classes.NAME].checks`. The module graph uses
-`[checks.ID].classes`. The module tree and folder interface checks measure the whole tree. Repository-wide requirements
+`[checks.ID].classes`. The module tree, folder interface and shared-file checks measure the whole tree. Repository-wide requirements
 without a language condition apply to every consumer.
 
 | Adapter | Required | Languages or scope | Standard threshold |
@@ -384,6 +384,7 @@ without a language condition apply to every consumer.
 | `module_graph` | Yes | Python, Emacs Lisp, Bash | 0 |
 | `module_tree` | Yes | Python, Emacs Lisp, Bash, across the whole tree | 0 |
 | `tree_edges` | Yes | Python, Emacs Lisp, Bash, across the whole tree | 0 |
+| `shared_files` | No | Repository code inventory | 0 findings |
 | `names` | Yes | Python, Emacs Lisp | 0 |
 | `python_crap` | Yes | Python | 6 |
 | `mutation` | No | Python, Emacs Lisp, Bash | 0 |
@@ -510,10 +511,19 @@ The `module_graph` adapter requires `classes`, a nonempty array of inventory cla
 It reads supported Python, Emacs Lisp, and Bash files in those classes. The optional
 `suites` and `programs` arrays contain case-sensitive `fnmatch` patterns for
 repository-relative paths and default to empty arrays. The fixed maximum threshold is zero.
+An optional `baseline` uses metric version `module-graph/1`.
 
 A Python `from P import N` edge points to `P.N` when that module is in scope and
 otherwise points to `P` when it is in scope. Each measured alias uses the import
 statement's start line. The graph measures only edges between measured files.
+
+The file graph adds a `sourcer-call` reverse edge when a shell or Emacs Lisp library
+calls a statically named function whose only measured definition file is its direct loader.
+Shell loaders use `source` or `.`, and Lisp loaders use `require`, deferred `require`,
+`load`, or `load-file`. Python has no reverse call edge. The row's `line` is the call
+line and `target_line` is the definition line. A cyclic component with such a pair
+shows that pair as its cycle witness, with both coordinates in the finding's
+`locations`. The reverse edge participates in the module graph's cycle and fan counts.
 
 ### Module tree policy
 
@@ -562,6 +572,33 @@ component once, at its first depth. Cycle `measurement` has `rule`, sorted `comp
 `interfaces` map from folder to sorted entry point paths, and every cross-folder edge
 occurrence within that component. The check-level `measurement.value` is the number of
 findings before applying the baseline.
+
+### Shared-file policy
+
+`shared_files` measures the entire current code inventory, including on targeted runs
+and when classes omit the check. It has metric version `shared-files/1`, provides
+static evidence and belongs to the `architecture` layer. The policy must provide
+two positive integers.
+
+| Key | Meaning |
+| --- | --- |
+| `window` | Maximum number of first-parent commits to consider per production file, counting backward from `HEAD` and counting only revisions that touched that path. |
+| `modules` | Minimum number of distinct other modules whose code paths co-changed in that file's window. |
+
+Module identity is the unique `[modules.*]` owner when one applies, or the containing
+folder from the module tree, with `.` for root files. The candidate must be a
+production code path. Code files in test paths or configured native suites can
+contribute co-changes. History follows literal paths and uses the available local
+history. It is independent of `[history]` and its change-coupling cutoffs.
+Git and history parsing errors cause a check error.
+
+The check-level `measurement` gives `value` (number of findings), `threshold` (0),
+`window`, and `modules` (the cutoff). Each finding has subject `PATH:shared-file`,
+value equal to the co-changing module count, and `measurement` with `modules` (the
+sorted module names), `threshold` (the module cutoff), and `window`. The finding
+locates the file and recommends keeping registration beside each module. The optional
+`baseline` caps each subject's count at its recorded `bound`. Use `direction = "max"`
+or omit it.
 
 ### Static dependency extraction
 
@@ -936,6 +973,7 @@ The same `tests` evidence identifies producers for verification and its
 | `module_tree` | `static` |
 | `tree_edges` | `static` |
 | `surface_owner` | `static` |
+| `shared_files` | `static` |
 | `env_surface` | `static` |
 | `comments` | `static` |
 | `swallowed_errors` | `static` |
@@ -1836,7 +1874,7 @@ is available.
 | Field | Contents |
 |---|---|
 | `modules` | Sorted repository-relative measured paths. |
-| `edges` | One row per resolved occurrence with `source`, `target`, one-based `line`, and `kind`. Sorted by those fields, with identical rows retained. |
+| `edges` | One row per resolved occurrence with `source`, `target`, one-based `line`, and `kind`. A `sourcer-call` also has one-based `target_line`. Sorted by source, target, line and kind, with identical rows retained. |
 | `unresolved` | Rows with `file`, one-based `line`, `kind`, `operand`, `reason`, and `message`; a missing shell operand is null. Sorted by file and line, in occurrence order within a line. |
 | `reader_refusals` | Located Emacs refusals with `file`, `line`, `message`, `kind = "reader-error"`, and `stage` (`preparation` or `reader`). |
 | `providers` | Accepted one-argument `provide` occurrences with `file`, `line`, and `feature`, in file and reader order. Accepted declarations with subfeatures still participate in lookup. |
@@ -1856,7 +1894,8 @@ target neighbors, along with `value` and `threshold`. Graph `value` counts legac
 findings. Those findings use one edge per source, target and line, preferring `import`
 or `require` over a coincident `path-load`. Cycle findings contain their sorted
 `component` and the shortest witness `cycle`, with lexicographically first edge
-sequence breaking ties. They apply to components with at least two files. Suite and
+sequence breaking ties. A component with a sourcer cycle chooses among cycles with
+a `sourcer-call` edge. Cycle findings apply to components with at least two files. Suite and
 program findings include their offending `edge`.
 
 #### Module tree measurement

@@ -16,10 +16,16 @@ class Edge:
     target: str
     line: int
     kind: str = "import"
+    target_line: int | None = field(default=None, kw_only=True, compare=False)
 
     def to_json(self) -> dict[str, str | int]:
         """Expose the resolved target, dependency kind and source location to graph consumers."""
-        return {"source": self.source, "target": self.target, "line": self.line, "kind": self.kind}
+        row: dict[str, str | int] = {
+            "source": self.source, "target": self.target, "line": self.line, "kind": self.kind,
+        }
+        if self.target_line is not None:
+            row["target_line"] = self.target_line
+        return row
 
 
 _LOCATED_ORDER = itemgetter("file", "line")
@@ -32,6 +38,21 @@ def _outside_diagnostics(rows: list[dict[str, object]]) -> list[dict[str, object
     ]
 
 
+@dataclass(frozen=True)
+class FunctionSite:
+    """Locate a named function call or definition in a measured file."""
+    path: str
+    line: int
+    name: str
+
+
+@dataclass
+class FunctionEvidence:
+    """Keep calls and definitions from one language's static reader."""
+    calls: list[FunctionSite] = field(default_factory=list)
+    definitions: list[FunctionSite] = field(default_factory=list)
+
+
 @dataclass
 class DependencyEvidence:
     """Accumulate providers and unresolved references while dependency extraction is in progress."""
@@ -39,6 +60,7 @@ class DependencyEvidence:
     reader_refusals: list[dict[str, object]] = field(default_factory=list)
     providers: list[dict[str, object]] = field(default_factory=list)
     python_import_roots: tuple[str, ...] = (".",)
+    functions: dict[str, FunctionEvidence] = field(default_factory=dict)
 
     def diagnostics(self) -> list[dict[str, object]]:
         """Render unresolved dependencies and reader refusals as human-readable messages."""

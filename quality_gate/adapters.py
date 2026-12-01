@@ -69,6 +69,7 @@ from . import (
     python_types,
     ratchet,
     secrets,
+    shared_files,
     shape,
     shell_lang,
     shell_crap,
@@ -634,14 +635,15 @@ def _parse_suite(
     return _suite_spec(parse(raw, root, path, key))
 
 
-def _module_graph_spec(raw: dict[str, object], _root: Path, path: Path, key: str) -> ParsedSpec:
+def _module_graph_spec(raw: dict[str, object], root: Path, path: Path, key: str) -> ParsedSpec:
     classes = string_list(raw, "classes", path, f"{key}.classes")
     if not classes:
         raise config_error(path, f"{key}.classes", "at least one inventory class", "an empty list")
     suites = optional_string_list(raw, "suites", path, f"{key}.suites")
     programs = optional_string_list(raw, "programs", path, f"{key}.programs")
     spec = module_graph.GraphSpec(classes, suites, programs)
-    return ParsedSpec(spec, "module-graph/1", ("static",), threshold=0)
+    return ParsedSpec(spec, "module-graph/1", ("static",), threshold=0,
+                      baseline=baseline_path(raw, root, path, key))
 
 
 def _tree_spec(
@@ -659,8 +661,18 @@ _module_tree_spec = partial(_tree_spec, metric_version="module-tree/1")
 def _graph_finding(
     subject: str, edges: tuple[module_graph.Edge, ...], **measurement: object
 ) -> ratchet.Finding:
-    locations = tuple(ratchet.Location(edge.source, edge.line, edge.line) for edge in edges)
-    return ratchet.Finding(subject, 1, ", ".join(map(str, locations)), measurement, locations)
+    locations = []
+    descriptions = []
+    for edge in edges:
+        source = ratchet.Location(edge.source, edge.line, edge.line)
+        locations.append(source)
+        if edge.target_line is None:
+            descriptions.append(str(source))
+        else:
+            target = ratchet.Location(edge.target, edge.target_line, edge.target_line)
+            locations.append(target)
+            descriptions.append(f"{source} -> {target}")
+    return ratchet.Finding(subject, 1, ", ".join(descriptions), measurement, tuple(locations))
 
 
 def _graph_cycle_finding(component: list[str], cycle: tuple[module_graph.Edge, ...]) -> ratchet.Finding:
@@ -856,6 +868,8 @@ def _run_module_graph(context: AdapterContext) -> CheckResult:
     assert isinstance(spec, module_graph.GraphSpec)
     partial = DependencyEvidence(python_import_roots=context.config.python_import_roots)
     try:
+        mark_step("baseline loading")
+        entries = load_check_baseline(check)
         source_kinds = _graph_languages(context, _graph_candidates(context, spec))
         graph = _extract_graph(context, source_kinds, partial)
         test_sources = frozenset(path for path in graph.modules if languages.is_test_path(path))
@@ -872,7 +886,8 @@ def _run_module_graph(context: AdapterContext) -> CheckResult:
         start,
         f"{len(graph.modules)} modules measured",
         record=RatchetRecord(
-            findings=findings, entries=[], domain=ratchet.Domain.all(), measurement=measurement
+            findings=findings, entries=entries, measurement=measurement,
+            domain=_tree_domain(graph.evidence, findings),
         ),
     )
 
@@ -936,6 +951,11 @@ def _tree_edge_findings(
         graph, initializers, context.config.modules,
         root_name=context.root.name, test_suites=suites,
     )
+
+
+def _run_shared_files(context: AdapterContext) -> CheckResult:
+    suites = _shape_suites(context, languages.LISP) | _shape_suites(context, languages.BASH)
+    return shared_files.run(context, test_suites=suites)
 
 
 @dataclass(frozen=True)
@@ -2011,7 +2031,7 @@ _register_adapter(AdapterDescriptor(
 ))
 _register_adapter(AdapterDescriptor(
     policy.AdapterName.MODULE_GRAPH,
-    ("classes", "suites", "programs"),
+    ("classes", "suites", "programs", "baseline"),
     _module_graph_spec,
     _run_module_graph,
     location_coverage="complete",
@@ -2044,6 +2064,16 @@ _register_adapter(AdapterDescriptor(
     ("baseline",),
     surface_owner.parse_spec,
     partial(surface_owner.run, driver_for=_surface_driver, suites_for=_shape_suites),
+    location_coverage="complete",
+    default_direction="max",
+    runs_suite=False,
+    layer=policy.ARCHITECTURE_LAYER,
+))
+_register_adapter(AdapterDescriptor(
+    policy.AdapterName.SHARED_FILES,
+    ("window", policy.MODULES_KEY, "baseline"),
+    policy.parse_shared_files,
+    _run_shared_files,
     location_coverage="complete",
     default_direction="max",
     runs_suite=False,

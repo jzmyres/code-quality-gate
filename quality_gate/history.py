@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import ast
 import re
+import sys
 from collections import Counter
 from collections.abc import Callable, Iterable
 from dataclasses import asdict, dataclass, field
@@ -77,7 +78,8 @@ def _parse_log(log_bytes: bytes, limit: int) -> list[_Commit]:
     if len(log_bytes) - len(records) != 2:
         raise ValueError("missing or malformed commit records")
     commits = [_parse_commit(row) for row in records.split(b"\0\0")]
-    if len(commits) > limit or len({commit.sha for commit in commits}) != len(commits):
+    count = len(commits)
+    if count > limit or len({commit.sha for commit in commits}) != count:
         raise ValueError("unexpected commit count or duplicate commit")
     return commits
 
@@ -234,6 +236,19 @@ def _git_output(root: Path, args: list[str], parse: Callable[[bytes], Evidence])
         return parse(result.stdout)
     except (ValueError, SyntaxError) as error:
         raise GitInspectionError(f"{command}: invalid output: {error}", git_argv(root, *args)) from error
+
+
+def _read_commits(root: Path, revision: str, limit: int | None = None) -> list[_Commit]:
+    window = [] if limit is None else [f"--max-count={limit}"]
+    maximum = sys.maxsize if limit is None else limit
+    return _git_output(
+        root, [*LOG, *window, revision, "--"], lambda output: _parse_log(output, maximum),
+    )
+
+
+def changesets(root: Path) -> Iterable[frozenset[str]]:
+    """Read literal changed paths for first-parent commits at HEAD, newest first."""
+    return (frozenset(commit.files) for commit in _read_commits(root, "HEAD"))
 
 
 @dataclass
@@ -426,8 +441,7 @@ def _function_churn(
 def _measure(
     root: Path, spec: HistorySpec, revision: str, results: Iterable[CheckResult],
 ) -> dict[str, object]:
-    args = [*LOG, f"--max-count={spec.commits}", revision, "--"]
-    commits = _git_output(root, args, lambda log_bytes: _parse_log(log_bytes, spec.commits))
+    commits = _read_commits(root, revision, spec.commits)
     coupling, skipped = _coupling(commits, spec)
     return {
         "status": "measured",

@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import json
 import subprocess
-from .module_graph import UnresolvedReference
 from collections import Counter, defaultdict
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -26,12 +25,14 @@ from .comments import (
     shebang_words,
 )
 from .elisp_rules import DEFAULT_RULES
+from .graph_evidence import FunctionEvidence, FunctionSite
 from .json_input import array, field as json_field, load_json, optional_field
 from .languages import (
-    CallSite, FileIndex, FunctionShape, LiteralUse, Mutation, Mutants, NativeFunction, Owner, ShapeSources,
-    Surface, SurfaceRole, VariantShapes, Wrapper, has_letter, is_native_test_path, source_mutation,
+    LISP, CallSite, FileIndex, FunctionShape, LiteralUse, Mutation, Mutants, NativeFunction, Owner,
+    ShapeSources, Surface, SurfaceRole, VariantShapes, Wrapper, has_letter, is_native_test_path,
+    source_mutation,
 )
-from .module_graph import Edge, ElispGraphRows, GraphSource, unresolved
+from .module_graph import Edge, ElispGraphRows, GraphSource, UnresolvedReference, unresolved
 from .policy import DEFAULT_TESTS_BUDGET_SECONDS
 from .runner import RunLimits, RunResult, execution_outcome, mark_step, run
 from .shape import ShapeIndexes
@@ -367,6 +368,13 @@ def measure_compat_shims(
     return findings, errors
 
 
+class _GraphField:
+    """Shared field names in the Emacs graph reader protocol."""
+
+    KIND = "kind"
+    NAME = "name"
+
+
 def _elisp_feature_key(record: Mapping[str, object]) -> bool:
     key = record.get("feature-key")
     return isinstance(key, list) and all(type(code) is int and 0 <= code < 2**22 for code in key)
@@ -374,20 +382,23 @@ def _elisp_feature_key(record: Mapping[str, object]) -> bool:
 
 def _valid_elisp_payload(record: Mapping[str, object], modules: set[str], *, single: bool) -> bool:
     match record:
-        case {"kind": "require" | "path-load", "target": str() as target}:
+        case {_GraphField.KIND: "call" | "definition", _GraphField.NAME: str()}:
+            return True
+        case {_GraphField.KIND: "require" | "path-load", "target": str() as target}:
             return target in modules
         case (
-            {"kind": "outside", "form": "require" | "provide" | "load" | "load-file",
+            {_GraphField.KIND: "outside", "form": "require" | "provide" | "load" | "load-file",
              "operand": str(), "reason": str(), "message": str()}
-            | {"kind": "filename-lookup", "form": "require" | "load" | "load-file", "name": str(),
-               "operand": str(), "description": str(), "exact": bool(), "append": bool()}
+            | {_GraphField.KIND: "filename-lookup", "form": "require" | "load" | "load-file",
+               _GraphField.NAME: str(), "operand": str(), "description": str(),
+               "exact": bool(), "append": bool()}
         ):
             return True
-        case {"kind": "reader-error", "message": str(), "stage": "preparation" | "reader"}:
+        case {_GraphField.KIND: "reader-error", "message": str(), "stage": "preparation" | "reader"}:
             return single
         case (
-            {"kind": "provider", "feature": str()} | {"kind": "binding"}
-            | {"kind": "feature-lookup", "operand": str(), "description": str()}
+            {_GraphField.KIND: "provider", "feature": str()} | {_GraphField.KIND: "binding"}
+            | {_GraphField.KIND: "feature-lookup", "operand": str(), "description": str()}
         ):
             return _elisp_feature_key(record)
     return False
@@ -443,7 +454,8 @@ def _read_graph_elisp(
 def _elisp_records(elisp: ElispGraphRows, *kinds: str) -> Iterator[tuple[str, dict[str, object]]]:
     sources = sorted(elisp)
     return (
-        (source, row) for kind in kinds for source in sources for row in elisp[source] if row["kind"] == kind
+        (source, row) for kind in kinds for source in sources for row in elisp[source]
+        if row[_GraphField.KIND] == kind
     )
 
 
@@ -461,7 +473,7 @@ def feature_key(row: Mapping[str, object]) -> tuple[int, ...]:
 
 
 def _elisp_filename_candidates(row: dict[str, object], modules: set[str]) -> set[str]:
-    name = _text(row, "name")
+    name = _text(row, _GraphField.NAME)
     names = ((name, row["exact"]), (name + ".el", row["append"]))
     return {name for name, allowed in names if allowed and name in modules}
 
@@ -473,10 +485,10 @@ def _elisp_binding(
         kind = "path-load"
         if head == "require":
             kind = "deferred-require" if row.get("deferred") is True else "require"
-        return {"kind": kind, "line": row["line"], "target": next(iter(candidates))}
+        return {_GraphField.KIND: kind, "line": row["line"], "target": next(iter(candidates))}
     reason = f'{row["description"]} {ambiguous if candidates else missing}'
     return {
-        "kind": "outside", "line": row["line"], "form": head, "operand": row["operand"],
+        _GraphField.KIND: "outside", "line": row["line"], "form": head, "operand": row["operand"],
         "reason": reason, "message": f"{reason} and is outside the extractor",
     }
 
@@ -484,12 +496,12 @@ def _elisp_binding(
 def _elisp_lookup(
     row: dict[str, object], modules: set[str], providers: dict[tuple[int, ...], set[str]]
 ) -> dict[str, object]:
-    if row["kind"] == "feature-lookup":
+    if row[_GraphField.KIND] == "feature-lookup":
         return _elisp_binding(
             row, "require", providers.get(feature_key(row), set()),
             "has no measured provider", "has multiple measured providers",
         )
-    if row["kind"] == "filename-lookup":
+    if row[_GraphField.KIND] == "filename-lookup":
         return _elisp_binding(
             row, _text(row, "form"), _elisp_filename_candidates(row, modules),
             "has no measured target", "matches multiple measured files",
@@ -501,7 +513,7 @@ def _elisp_providers(sources: ElispGraphRows) -> dict[tuple[int, ...], set[str]]
     providers: dict[tuple[int, ...], set[str]] = defaultdict(set)
     for path, rows in sources.items():
         for row in rows:
-            if row["kind"] in {"provider", "binding"}:
+            if row[_GraphField.KIND] in {"provider", "binding"}:
                 providers[feature_key(row)].add(path)
     return providers
 
@@ -509,7 +521,7 @@ def _elisp_providers(sources: ElispGraphRows) -> dict[tuple[int, ...], set[str]]
 def _bind_elisp(sources: ElispGraphRows, modules: set[str]) -> ElispGraphRows:
     providers = _elisp_providers(sources)
     return {
-        path: [_elisp_lookup(row, modules, providers) for row in rows if row["kind"] != "binding"]
+        path: [_elisp_lookup(row, modules, providers) for row in rows if row[_GraphField.KIND] != "binding"]
         for path, rows in sources.items()
     }
 
@@ -520,8 +532,15 @@ def _elisp_display_row(row: dict[str, object]) -> dict[str, object]:
 
 def _elisp_reader_errors(elisp: ElispGraphRows) -> list[dict[str, object]]:
     return [
-        {"file": source, **{key: row[key] for key in ("line", "kind", "stage", "message")}}
+        {"file": source, **{key: row[key] for key in ("line", _GraphField.KIND, "stage", "message")}}
         for source, row in _elisp_records(elisp, "reader-error")
+    ]
+
+
+def _elisp_function_sites(elisp: ElispGraphRows, kind: str) -> list[FunctionSite]:
+    return [
+        FunctionSite(path, _line(row), _text(row, _GraphField.NAME))
+        for path, row in _elisp_records(elisp, kind)
     ]
 
 
@@ -545,8 +564,11 @@ def measure_edges(graph: GraphSource, sources: list[str], prepared: ElispGraphRo
         {"file": source, "line": row["line"], "feature": row["feature"]}
         for source, row in _elisp_records(elisp, "provider")
     )
+    evidence.functions[LISP] = FunctionEvidence(
+        calls=_elisp_function_sites(elisp, "call"), definitions=_elisp_function_sites(elisp, "definition"),
+    )
     for source, row in _elisp_records(elisp, "require", "deferred-require", "path-load"):
-        yield Edge(source, _text(row, "target"), _line(row), _text(row, "kind"))
+        yield Edge(source, _text(row, "target"), _line(row), _text(row, _GraphField.KIND))
 
 
 type _GeneralityRow = tuple[str, int, str, tuple[object, ...]]
