@@ -717,6 +717,7 @@ type _SubclassEvent = tuple[str, int, str, list[str]]
 class _GeneralityEvents:
     functions: list[_FunctionEvent] = field(default_factory=list)
     calls: list[_CallEvent] = field(default_factory=list)
+    references: set[str] = field(default_factory=set)
     unpacked: list[_NameEvent] = field(default_factory=list)
     computed: list[_NamesEvent] = field(default_factory=list)
     custom: list[_OptionalTextEvent] = field(default_factory=list)
@@ -780,6 +781,8 @@ def _elisp_group(rows: list[_GeneralityRow]) -> _GeneralityEvents:
     for row in rows:
         path, line, kind, arguments = row
         match kind, arguments:
+            case "reference", [str() as name]:
+                events.references.add(name)
             case _, [str() as name] if kind in names:
                 names[kind].append((path, line, name))
             case _, [str() as name, value] if kind in optional_text:
@@ -835,8 +838,10 @@ def _generality_elisp_calls(
         for info, _ in functions.get(name, []):
             info.unresolved = "unpacked arguments"
     _generality_elisp_computed(events.computed, functions, result)
-    for definitions in functions.values():
+    for name, definitions in functions.items():
         for info, _ in definitions:
+            if name in events.references:
+                info.record_value_reference()
             info.collect(policy, result)
 
 
@@ -993,25 +998,6 @@ def _elisp_shape_call(path: str, row: object) -> CallSite:
     raise ValueError(f"{path}: invalid Emacs call site")
 
 
-_SHAPE_READER_WITH_REFERENCES = r"""
-(progn
-  (defvar qg-shape-value-sites nil)
-
-  (advice-add 'qg-shape-walk :before
-    (lambda (form enclosing)
-      (when-let* ((name (qg-elisp-complexity-function-value form))
-                  ((symbol-with-pos-p name)))
-        (push (vector (symbol-name name) (line-number-at-pos (symbol-with-pos-pos name)) (vconcat enclosing))
-              qg-shape-value-sites))))
-
-  (advice-add 'qg-shape-file :around
-    (lambda (read-file entry)
-      (let ((qg-shape-value-sites nil))
-        (vconcat (funcall read-file entry) (vector (vconcat (nreverse qg-shape-value-sites)))))))
-
-""" + elisp_batch.SHAPE_READER + ")"
-
-
 def _elisp_shape_index(
     report: object, suites: frozenset[str],
 ) -> tuple[str, FileIndex[FunctionShape], tuple[CallSite, ...]]:
@@ -1039,7 +1025,7 @@ def measure_shape_facts(sources: ShapeSources) -> ShapeIndexes[FunctionShape]:
         manifest.write_text(json.dumps({"sources": entries, "rules": list(rules.items())}), encoding="utf-8")
         mark_step("Emacs Lisp function shapes")
         helper = _ELISP_HELPERS / "qg-elisp-complexity.el"
-        command = elisp_batch.batch_command("emacs", helper, _SHAPE_READER_WITH_REFERENCES)
+        command = elisp_batch.batch_command("emacs", helper, elisp_batch.SHAPE_READER)
         child = run(
             [*command, str(manifest)], cwd=sources.root,
             limits=RunLimits(budget_seconds=30, capture_limit=None),

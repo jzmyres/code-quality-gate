@@ -609,11 +609,13 @@ VARIANT_READER = _POSITIONED_READER + READ_MANIFEST + r"""
 
 SHAPE_READER = _POSITIONED_READER + READ_MANIFEST + r"""
   (require 'qg-elisp-complexity)
+  (require 'qg-elisp-list)
   (require 'qg-elisp-swallowed)
 
   (defvar qg-shape-functions nil)
   (defvar qg-shape-calls nil)
   (defvar qg-shape-tests nil)
+  (defvar qg-shape-definitions nil)
 
   (defun qg-shape-constant-p (form)
     (or (numberp form) (stringp form) (vectorp form) (keywordp form)
@@ -667,6 +669,7 @@ SHAPE_READER = _POSITIONED_READER + READ_MANIFEST + r"""
              (body (cdddr form))
              (print-symbols-bare t)
              (statements (if (stringp (car body)) (cdr body) body)))
+        (puthash form name qg-shape-definitions)
         (push (vector name (alist-get 'line report) (alist-get 'end_line report) (alist-get 'cc report)
                       (prin1-to-string form) (vconcat (mapcan #'qg-shape-tokens statements))
                       (when (= (length statements) 1)
@@ -709,6 +712,20 @@ SHAPE_READER = _POSITIONED_READER + READ_MANIFEST + r"""
          (t (qg-shape-call form head enclosing)
             (mapc (lambda (item) (qg-shape-walk item enclosing)) (qg-shape-children form head)))))))
 
+  (defun qg-shape-symbol-sites (forms)
+    (let (sites)
+      (dolist (form forms)
+        (qg-elisp-list-map-symbols
+         form qg-shape-definitions
+         (lambda (symbol enclosing)
+           (push (vector (symbol-name symbol)
+                         (if (symbol-with-pos-p symbol)
+                             (line-number-at-pos (symbol-with-pos-pos symbol))
+                           1)
+                         (vconcat enclosing))
+                 sites))))
+      (vconcat (nreverse sites))))
+
   (defun qg-shape-file (entry)
     (condition-case failure
         (let* ((path (car entry))
@@ -721,13 +738,15 @@ SHAPE_READER = _POSITIONED_READER + READ_MANIFEST + r"""
                  (delay-mode-hooks (emacs-lisp-mode))
                  (let ((qg-shape-functions nil)
                        (qg-shape-calls nil)
-                       (qg-shape-tests (make-hash-table :test 'equal)))
+                       (qg-shape-tests (make-hash-table :test 'equal))
+                       (qg-shape-definitions (make-hash-table :test 'eq)))
                    (mapc (lambda (item) (qg-shape-walk item nil)) (cadr input))
                    (vector path (vconcat (nreverse qg-shape-functions))
                            (vconcat (nreverse qg-shape-calls))
-                           (vconcat (hash-table-keys qg-shape-tests)) nil))))
-            (vector path nil nil nil (nth 3 (car input)))))
-      (error (vector (car entry) nil nil nil (error-message-string failure)))))
+                           (vconcat (hash-table-keys qg-shape-tests)) nil
+                           (qg-shape-symbol-sites (cadr input))))))
+            (vector path nil nil nil (nth 3 (car input)) [])))
+      (error (vector (car entry) nil nil nil (error-message-string failure) []))))
 
   (let* ((manifest (qg-reader-manifest))
          (qg-elisp-complexity--rules

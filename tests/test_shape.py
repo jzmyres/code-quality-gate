@@ -41,7 +41,7 @@ ELISP_CASES = {
 (first 1)
 (second 2)
 """),
-    "UNCALLED": ("", "(defmacro forgotten () (list #'forgotten))\n(list 'forgotten)\n"),
+    "UNCALLED": ("", "(defmacro forgotten () (list #'forgotten))\n"),
     "clean": ("", "(defun export-value (item) (format \"%s\" item))\n"),
 }
 
@@ -184,6 +184,56 @@ max_chain = 2
 (defun finish () (message "finish"))
 (add-hook 'after-save-hook 'finish)
 """)})
+
+    def assert_elisp_references(self, source: str) -> None:
+        self.add_file("tests/shape-suite.el", "")
+        self.assert_rules("el", {"clean": ("", source)})
+
+    @unittest.skipUnless(shutil.which("emacs"), "requires batch Emacs")
+    def test_elisp_pcase_predicate_is_used(self) -> None:
+        self.assert_elisp_references("""\
+(defun sample-identity-p (value) (stringp value))
+(pcase record (`(:identity ,(pred sample-identity-p)) t))
+""")
+
+    @unittest.skipUnless(shutil.which("emacs"), "requires batch Emacs")
+    def test_elisp_quoted_table_predicate_is_used(self) -> None:
+        self.assert_elisp_references("""\
+(defun sample-port-p (value) (integerp value))
+(defconst sample-fields '(("Port" (sample-port-p "an optional integer"))))
+(funcall (caadr (assoc "Port" sample-fields)) port)
+""")
+
+    @unittest.skipUnless(shutil.which("emacs"), "requires batch Emacs")
+    def test_elisp_quoted_project_hook_is_used(self) -> None:
+        self.assert_elisp_references("""\
+(defun sample-project (directory) (cons 'transient directory))
+(let ((project-find-functions '(sample-project)))
+  (project-current))
+""")
+
+    @unittest.skipUnless(shutil.which("emacs"), "requires batch Emacs")
+    def test_elisp_menu_visibility_predicate_is_used(self) -> None:
+        self.assert_elisp_references("""\
+(defun sample-server-project-p () (file-remote-p default-directory))
+(define-key map [server] '(menu-item "Server Terminal" sample-server
+                                     :visible (sample-server-project-p)))
+""")
+
+    @unittest.skipUnless(shutil.which("emacs"), "requires batch Emacs")
+    def test_elisp_comments_strings_and_self_references_leave_function_uncalled(self) -> None:
+        source = """\
+(defun sample-forgotten ()
+  "Return sample-forgotten as a symbol."
+  'sample-forgotten)
+;; sample-forgotten
+(message "sample-forgotten")
+"""
+        self.add_file("tests/shape-suite.el", "")
+        self.assert_rules("el", {
+            "UNCALLED": ("", source),
+            "clean": ("", source + "'(sample-forgotten)\n"),
+        })
 
     def test_shell_rules(self) -> None:
         self.add_file("tests/shape-suite.sh", "#!/bin/bash\nforgotten\n")

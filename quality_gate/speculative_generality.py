@@ -127,18 +127,22 @@ def measure(
 
 @dataclass
 class Calls:
-    """Accumulate defaults, arguments and unresolved callers for a definition."""
+    """Accumulate defaults, arguments and function value uses for a definition."""
     definition: Definition
     defaults: dict[str, bool]
     arguments: list[dict[str, str | None]] = field(default_factory=list)
     unresolved: str = ""
+
+    def record_value_reference(self) -> None:
+        """Mark the signature as having callers beyond the resolved call sites."""
+        self.unresolved = self.unresolved or "function value reference"
 
     def collect(self, policy: Policy, result: Measurement) -> None:
         """Compare measured calls with declared options and record findings or missing evidence."""
         subjects = self.subjects()
         if result.definition_is_public(policy, self.definition, subjects):
             return
-        if reason := self.unresolved or self.missing_calls():
+        if reason := self.unmeasured_reason():
             result.unavailable(self.definition, reason, subjects)
             return
         for name, optional in self.defaults.items():
@@ -152,9 +156,9 @@ class Calls:
             (kind, name) for name in self.defaults for kind in ("constant_argument", "unused_default")
         )
 
-    def missing_calls(self) -> str:
-        """Distinguish undeclared call paths from parameters that have measured callers."""
-        return "" if self.arguments else "no resolved call sites"
+    def unmeasured_reason(self) -> str:
+        """Explain why the available callers cannot establish parameter behavior."""
+        return self.unresolved or ("" if self.arguments else "no resolved call sites")
 
 
 _OMITTED = object()

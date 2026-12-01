@@ -576,8 +576,13 @@ and kind. A parameter finding also names the parameter.
 | `single_entry_dispatch` | A Python dict or Emacs Lisp alist or plist literal used for lookup has one entry |
 | `single_implementation` | A measured Python Protocol, ABC, or base class or an Emacs Lisp generic or base class has one measured implementation or subclass |
 
-Argument measurements need a resolved call. Unpacked Python calls and
-computed Emacs Lisp calls mark affected definitions as `not_measured`.
+Argument measurements need a resolved call. A function referenced as a value is
+exempt from `constant_argument` and `unused_default` in Python and Emacs Lisp,
+even when other callers invoke it directly. In Emacs Lisp this includes `#'name`,
+`'name`, and other symbol occurrences outside the function's own definition,
+such as names in quoted data or a `pcase` pattern. Direct-call-only functions
+are measured as usual. Unpacked Python calls and computed Emacs Lisp calls
+mark affected definitions as `not_measured`.
 Bash has its own `bash: speculative generality not measured` record.
 Use `public_entry_points` for externally callable definitions and
 `settings_files` for additional Emacs Lisp settings. Reader failures fail
@@ -1391,10 +1396,11 @@ threshold of `0`. The adapter accepts no `baseline` key.
   strings to `S`, and keeps keywords and operators; an f-string's data is not structure. The upper
   bound keeps the rule in the gap the 50-token clone check does not cover.
 * **UNCALLED**, no outside use. An outside production call, a direct test, or a function value
-  reference in production or test code counts as a use. The definition and references within its
-  own body supply no evidence of use. A Python name or attribute used as an argument (including a
-  keyword argument), registry or mapping entry, assignment, or return value counts. The measured
-  call counts in the other rules still describe calls. In changed scope, UNCALLED checks added
+  reference in production or test code counts as a use. A Python name or attribute used as an
+  argument (including a keyword argument), registry or mapping entry, assignment, or return value
+  counts. In Emacs Lisp, any occurrence of the function's symbol outside its own definition
+  counts, including quoted data, `pcase` patterns, and property lists. Comments and strings supply
+  no use evidence. The other rules count calls separately. In changed scope, UNCALLED checks added
   definitions and surviving definitions that lost their last outside call or function value
   reference. A finding points to the current definition. Matching uses the callable's name, so an
   unrelated name with the same spelling can count as a use. A string such as `"handle"` in
@@ -1407,8 +1413,7 @@ Each language supplies function spans, complexity, calls, bodies and direct-test
   test reference is a name or attribute in a `test*` function or a method in a `Test*`, `*Test`
   or `*Tests` class.
 * Emacs Lisp uses the batch Emacs reader for `defun`, `cl-defun` and `defmacro` and the Elisp CRAP
-  decision counter. `#'name` is a function value, as is `'name` in a function position such as
-  the callable operand of `funcall`, `apply`, `add-hook`, `advice-add`, or `define-key`.
+  decision counter. The reader tracks symbol occurrences through data and evaluated forms.
   A symbol named by the body of an `ert-deftest` is a direct test reference.
   Configured ERT suites and conventional test paths supply test evidence, and calls inside
   `ert-deftest` are excluded from production call counts. A wrapper consists of one call after

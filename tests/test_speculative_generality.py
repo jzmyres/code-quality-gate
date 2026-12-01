@@ -56,6 +56,28 @@ class SpeculativeGeneralityTests(FixtureCase):
         self.assert_finding("sample.py", "\ndef render(*, width=3): pass\nrender()\n",
                             "unused_default", "render", "width")
 
+    def test_python_callback_signature_is_not_speculative(self) -> None:
+        self.add_file("sample_impl.py", """\
+def render(event, *, options=None): pass
+def refresh(event): pass
+class Renderer:
+    def draw(self, event): pass
+""")
+        self.add_file("sample.py", """\
+from sample_impl import Renderer, refresh, render
+renderer = Renderer()
+register(render, renderer.draw)
+(lambda *, refresh=refresh: register(refresh))()
+render("done")
+refresh("done")
+renderer.draw("done")
+""")
+        self.assert_unmeasured({
+            "refresh": "function value reference",
+            "render": "function value reference",
+            "Renderer.draw": "function value reference",
+        })
+
     def test_python_single_entry_lookup(self) -> None:
         self.assert_finding("sample.py", '\nhandlers = {"x": print}\nhandlers.get("x")\n',
                             "single_entry_dispatch", "handlers")
@@ -192,9 +214,60 @@ outer()
         self.assertEqual(report_value(self.measure(0), "measurement", "findings"), [])
 
     def test_elisp_constant_across_files(self) -> None:
-        self.add_file("sample-calls.el", "(funcall #'sample-render 3)\n")
+        self.add_file("sample-calls.el", "(sample-render 3)\n")
         self.assert_finding("sample.el", "\n(defun sample-render (width) width)\n(sample-render 3)\n",
                             "constant_argument", "sample-render", "width")
+
+    def test_elisp_direct_call_constant_survives_comments_and_strings(self) -> None:
+        source = """
+(defun sample-render (width) width)
+;; sample-render is called directly.
+(message "sample-render")
+(sample-render 3)
+"""
+        self.assert_finding("sample.el", source, "constant_argument", "sample-render", "width")
+        self.add_file("sample.el", source + "(register-callback 'sample-render)\n")
+        self.assert_unmeasured({"sample-render": "function value reference"})
+
+    def test_elisp_revert_callback_signature_is_not_speculative(self) -> None:
+        self.add_file("sample.el", """\
+(defun sample-refresh (&optional _ignore-auto _noconfirm) (revert-buffer))
+(setq-local revert-buffer-function #'sample-refresh)
+(sample-refresh)
+""")
+        self.assert_unmeasured({"sample-refresh": "function value reference"})
+
+    def test_elisp_process_sentinel_signature_is_not_speculative(self) -> None:
+        self.add_file("sample.el", """\
+(defun sample-sentinel (process _event) (process-status process))
+(make-process :name "sample" :command command :sentinel #'sample-sentinel)
+(sample-sentinel process "finished")
+""")
+        self.assert_unmeasured({"sample-sentinel": "function value reference"})
+
+    def test_elisp_display_buffer_action_signature_is_not_speculative(self) -> None:
+        self.add_file("sample.el", """\
+(defun sample-display (buffer _alist) (get-buffer-window buffer))
+(display-buffer buffer '(sample-display))
+(sample-display buffer nil)
+""")
+        self.assert_unmeasured({"sample-display": "function value reference"})
+
+    def test_elisp_button_action_signature_is_not_speculative(self) -> None:
+        self.add_file("sample.el", """\
+(defun sample-close (&optional button) (button-get button 'target))
+(insert-text-button "Close" 'action #'sample-close)
+(sample-close)
+""")
+        self.assert_unmeasured({"sample-close": "function value reference"})
+
+    def test_elisp_file_notify_callback_signature_is_not_speculative(self) -> None:
+        self.add_file("sample.el", """\
+(defun sample-file-watch (file flags callback) (list file flags callback))
+(advice-add 'file-notify-add-watch :around 'sample-file-watch)
+(sample-file-watch "sample.el" '(change) #'ignore)
+""")
+        self.assert_unmeasured({"sample-file-watch": "function value reference"})
 
     def test_elisp_optional_and_keyword_defaults(self) -> None:
         for declaration in ("defun sample-render (&optional width)",
@@ -278,10 +351,11 @@ reason = "Settings read explicitly by the check"
         )
 
     def test_elisp_literal_apply_and_lookup(self) -> None:
-        self.assert_finding("sample.el", """
+        self.add_file("sample.el", """
 (cl-defun sample-render (&key ((:size width) 3)) width)
 (apply #'sample-render (list :size 4))
-""", "constant_argument", "sample-render", "width")
+""")
+        self.assert_unmeasured({"sample-render": "function value reference"})
         self.assert_finding("sample.el", """
 (let ((table '((x . 1)))) (assq 'x table) (assq 'x table))
 """, "single_entry_dispatch", "table")
@@ -384,6 +458,8 @@ handlers = {"draw": render}
 
     def test_attribute_resolves_a_bound_method(self) -> None:
         attribute = syntax_node(ast.parse("canvas.draw", mode="eval").body, ast.Attribute)
+        self.index.visit_Attribute(attribute)
+        self.assertIn((self.scope, attribute), self.index.value_references)
         self.assertIs(self.index._attribute(self.scope, attribute, frozenset()), self.draw)
         self.assertIs(self.index._resolve_node(self.scope, attribute, frozenset()), self.draw)
         self.assertFalse(self.index._unbound_method(self.scope, self.draw, attribute))
@@ -431,11 +507,11 @@ def outer():
 
     def test_collects_bindings_and_lookup_sites(self) -> None:
         calls = self.index.calls[self.render]
-        self.assertEqual(calls.missing_calls(), "no resolved call sites")
+        self.assertEqual(calls.unmeasured_reason(), "function value reference")
         call = syntax_node(ast.parse("render(3)", mode="eval").body, ast.Call)
         self.index._record_arguments(self.scope, call, self.render)
         self.assertEqual(calls.arguments, [{"width": "3"}])
-        self.assertEqual(calls.missing_calls(), "")
+        self.assertEqual(calls.unmeasured_reason(), "function value reference")
         another = syntax_node(ast.parse("render(width=4)", mode="eval").body, ast.Call)
         result = generality.Measurement()
         self.index._record_call(self.scope, another, result)

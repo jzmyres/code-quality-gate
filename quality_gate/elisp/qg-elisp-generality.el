@@ -14,6 +14,12 @@
 (defvar qg-elisp-generality--locals nil
   "Bindings visible to the reader in the current Lisp body.")
 
+(defvar qg-elisp-generality--definitions nil
+  "Definition forms and their function names in the current file.")
+
+(defvar qg-elisp-generality--call-heads nil
+  "Positions of evaluated form heads in the current file.")
+
 (defun qg-elisp-generality--symbol (item)
   "Return the bare symbol for ITEM when it is a symbol."
   (and (symbolp item) (bare-symbol item)))
@@ -243,6 +249,10 @@
   (unless (memq head '(quote function \`))
     (let ((reader (or (nth 1 (alist-get head qg-elisp-swallowed-definition-forms))
                       (alist-get head qg-elisp-generality--readers))))
+      (puthash (symbol-with-pos-pos head) t qg-elisp-generality--call-heads)
+      (when (memq reader '(qg-elisp-generality-function qg-elisp-generality-generic
+                           qg-elisp-generality-method))
+        (puthash form (symbol-name (cadr form)) qg-elisp-generality--definitions))
       (if reader
           (funcall reader head form)
         (qg-elisp-generality--use head form)))))
@@ -323,10 +333,27 @@
             (setq pending (nconc (qg-elisp-generality--children current head) pending))))))
     rows))
 
+(defun qg-elisp-generality--value-sites (form references)
+  "Record symbol values from FORM in the REFERENCES table."
+  (qg-elisp-list-map-symbols
+   form qg-elisp-generality--definitions
+   (lambda (symbol enclosing)
+     (let ((name (symbol-name symbol)))
+       (unless (or (gethash name references) (member name enclosing)
+                   (and (symbol-with-pos-p symbol)
+                        (gethash (symbol-with-pos-pos symbol) qg-elisp-generality--call-heads)))
+         (puthash name (if (symbol-with-pos-p symbol)
+                           (qg-elisp-generality--row symbol "reference" name)
+                         (vector 1 "reference" name))
+                  references))))))
+
 (defun qg-elisp-generality--read (path)
   "Collect definition and use events from PATH with the positioned reader."
   (let ((read-circle nil)
         (symbols-with-pos-enabled t)
+        (qg-elisp-generality--definitions (make-hash-table :test 'eq))
+        (qg-elisp-generality--call-heads (make-hash-table :test 'eql))
+        (references (make-hash-table :test 'equal))
         rows)
     (load-with-code-conversion
      (expand-file-name path) path nil t
@@ -334,11 +361,13 @@
        (with-current-buffer buffer
          (let ((load-read-function
                 (lambda (stream)
-                  (let ((load-read-function nil))
-                    (setq rows (nconc (qg-elisp-generality--forms (read-positioning-symbols stream)) rows)))
+                  (let* ((load-read-function nil)
+                         (form (read-positioning-symbols stream)))
+                    (setq rows (nconc (qg-elisp-generality--forms form) rows))
+                    (qg-elisp-generality--value-sites form references))
                   nil)))
            (eval-buffer buffer nil filename)))))
-    (vconcat (nreverse rows))))
+    (vconcat (nreverse rows) (hash-table-values references))))
 
 (defun qg-elisp-generality-main ()
   "Write one reader report for every file in the batch manifest."
@@ -420,6 +449,7 @@
                       "(cond (flag (qg-example 3)))\n"
                       "(pcase flag ('ready (qg-example 3)))\n"
                       "`(list ,(qg-example 3))\n"
+                      "#s(fixture qg-record-callback)\n"
                       "((lambda () (qg-example 3)))\n"
                       "(setq qg-generality-fixture-evaluated t)\n"))
             (with-temp-file manifest
@@ -428,7 +458,7 @@
                    (report (json-parse-string (with-output-to-string (qg-elisp-generality-main))))
                    (rows (aref (aref report 0) 1))
                    (events (mapcar (lambda (row) (aref row 1)) (append rows nil))))
-              (dolist (kind '("function" "call" "unpacked" "computed" "custom" "write"
+              (dolist (kind '("function" "call" "reference" "unpacked" "computed" "custom" "write"
                               "binding" "lookup" "literal_lookup" "abstraction" "method" "subclass"))
                 (should (member kind events)))
               (should (stringp (aref (aref report 1) 2)))

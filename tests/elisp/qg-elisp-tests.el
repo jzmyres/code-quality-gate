@@ -9,6 +9,7 @@
 (require 'json)
 (require 'qg-elisp-child)
 (require 'qg-elisp-complexity)
+(require 'qg-elisp-list)
 (require 'qg-elisp-lint)
 (require 'qg-elisp-mutation)
 (require 'qg-elisp-swallowed)
@@ -493,14 +494,20 @@ gate's instrumentation."
                 ("KNOWN" 9 "write") (nil 9 "computed")
                 (nil 10 "computed") ("NESTED" 10 "read")))))))
 
-(ert-deftest qg-elisp-shape-recognizes-function-values ()
-  (dolist (form '((function callback) (add-hook 'after-save-hook 'callback)
-                  (advice-add 'target :before 'callback) (define-key map key 'callback)
-                  (funcall 'callback) (apply 'callback args)))
-    (should (eq (qg-elisp-complexity-function-value form) 'callback)))
-  (dolist (form '((quote callback) (list 'callback) (add-hook 'callback 'some-hook) (add-hook . callback)
-                  (function (lambda () callback))))
-    (should-not (eq (qg-elisp-complexity-function-value form) 'callback))))
+(ert-deftest qg-elisp-shape-visits-symbols-in-data ()
+  (let* ((symbols-with-pos-enabled t)
+         (form (read-positioning-symbols
+                (concat "[(defun owner () '(key . callback)) callback \"callback\" "
+                        "#s(fixture callback) #s(hash-table data (key callback))]")))
+         (definitions (make-hash-table :test 'eq))
+         sites)
+    (puthash (aref form 0) "owner" definitions)
+    (qg-elisp-list-map-symbols
+     form definitions
+     (lambda (symbol enclosing)
+       (when (eq symbol 'callback)
+         (push enclosing sites))))
+    (should (equal (nreverse sites) '(("owner") nil nil nil)))))
 
 (declare-function qg-elisp-variant-rows "qg-elisp-variant" (owner-reader forms))
 

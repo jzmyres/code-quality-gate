@@ -1182,6 +1182,7 @@ class _GeneralityPython(ast.NodeVisitor):
         self.classes: dict[ast.ClassDef, _GeneralityScope] = {}
         self.tables: dict[ast.Dict, generality.Definition] = {}
         self.expressions: list[tuple[_GeneralityScope, ast.expr]] = []
+        self.value_references: list[tuple[_GeneralityScope, ast.Name | ast.Attribute]] = []
         self.annotations: list[tuple[_GeneralityScope, ast.AnnAssign]] = []
 
     def register_module(self, path: str, tree: ast.Module) -> None:
@@ -1230,11 +1231,12 @@ class _GeneralityPython(ast.NodeVisitor):
         self.scope.nonlocals.update(node.names)
 
     def visit_Lambda(self, node: ast.Lambda) -> None:
+        self.visit(node.args)
         previous = self.scope
         self.scope = _GeneralityScope(previous.path, previous)
-        for arg in (*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs,
-                    *filter(None, (node.args.vararg, node.args.kwarg))):
-            self.scope.bindings[arg.arg].append(None)
+        for child in ast.iter_child_nodes(node.args):
+            if isinstance(child, ast.arg):
+                self.scope.bindings[child.arg].append(None)
         self.visit(node.body)
         self.scope = previous
 
@@ -1261,8 +1263,15 @@ class _GeneralityPython(ast.NodeVisitor):
     visit_GeneratorExp = _visit_comprehension
 
     def visit_Name(self, node: ast.Name) -> None:
-        if isinstance(node.ctx, (ast.Store, ast.Del)):
+        if isinstance(node.ctx, ast.Load):
+            self.value_references.append((self.scope, node))
+        else:
             self.scope.bindings[node.id].append(None)
+
+    def visit_Attribute(self, node: ast.Attribute) -> None:
+        if isinstance(node.ctx, ast.Load):
+            self.value_references.append((self.scope, node))
+        self.visit(node.value)
 
     def _visit_assignment(self, targets: list[ast.expr], value: ast.expr | None) -> None:
         for target in targets:
@@ -1303,9 +1312,20 @@ class _GeneralityPython(ast.NodeVisitor):
         self.expressions.append((self.scope, node))
         self.generic_visit(node)
 
-    visit_Call = _visit_use
     visit_Subscript = _visit_use
     visit_Compare = _visit_use
+
+    def visit_Call(self, node: ast.Call) -> None:
+        self.expressions.append((self.scope, node))
+        match node.func:
+            case ast.Attribute(value=receiver):
+                self.visit(receiver)
+            case ast.Name():
+                pass
+            case expression:
+                self.visit(expression)
+        for operand in (*node.args, *node.keywords):
+            self.visit(operand)
 
     @staticmethod
     def definition(scope: _GeneralityScope, node: ast.stmt | ast.expr, name: str) -> generality.Definition:
@@ -1507,6 +1527,10 @@ class _GeneralityPython(ast.NodeVisitor):
             self._table_lookup(scope, node)
             if isinstance(node, ast.Call):
                 self._record_call(scope, node, result)
+        for scope, node in self.value_references:
+            target = self.resolve(scope, node)
+            if isinstance(target, (ast.FunctionDef, ast.AsyncFunctionDef)) and target in self.calls:
+                self.calls[target].record_value_reference()
 
     def collect(self, policy: generality.Policy, result: generality.Measurement) -> None:
         self.lookups: set[generality.Definition] = set()
