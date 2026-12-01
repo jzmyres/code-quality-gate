@@ -234,6 +234,13 @@ Rules:
   `ert-deftest` bodies supply direct-test references. Shell uses the suites declared by the
   policy's shell test class. With no registered shell test-suite driver, shell functions have
   no direct test. The metric version is `python-shape/1`.
+  UNCALLED accepts an outside production call, a direct test, or a function value reference
+  in production or test code. A definition and references inside its own body supply no use
+  evidence. Python value references include non-callee names or attributes in arguments,
+  registry or mapping entries, assignments and return values. Emacs Lisp recognizes `#'name`
+  and quoted symbols in callable positions such as `funcall`, `apply`, `add-hook`, `advice-add`,
+  and `define-key`. Shell has no function values. The other rules' call counts include calls
+  only.
   With `scope = "changed"`, a policy base that resolves to HEAD on a clean tree leaves
   the check unmeasured when the caller supplies neither `--diff-base` nor `QG_DIFF_BASE`.
   The result has `execution: "not_run"`, `outcome: "unsupported"`, `satisfied: false`,

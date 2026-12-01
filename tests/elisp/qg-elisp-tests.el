@@ -489,6 +489,15 @@ gate's instrumentation."
                 ("KNOWN" 9 "write") (nil 9 "computed")
                 (nil 10 "computed") ("NESTED" 10 "read")))))))
 
+(ert-deftest qg-elisp-shape-recognizes-function-values ()
+  (dolist (form '((function callback) (add-hook 'after-save-hook 'callback)
+                  (advice-add 'target :before 'callback) (define-key map key 'callback)
+                  (funcall 'callback) (apply 'callback args)))
+    (should (eq (qg-elisp-complexity-function-value form) 'callback)))
+  (dolist (form '((quote callback) (list 'callback) (add-hook 'callback 'some-hook) (add-hook . callback)
+                  (function (lambda () callback))))
+    (should-not (eq (qg-elisp-complexity-function-value form) 'callback))))
+
 (provide 'qg-elisp-tests)
 (ert-run-tests-batch-and-exit t)
 ;;; qg-elisp-tests.el ends here

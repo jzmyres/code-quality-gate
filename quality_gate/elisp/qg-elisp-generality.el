@@ -4,6 +4,7 @@
 
 (require 'cl-lib)
 (require 'json)
+(require 'qg-elisp-complexity)
 (require 'qg-elisp-list)
 (declare-function qg-elisp-swallowed-children "qg-elisp-swallowed")
 (declare-function qg-elisp-swallowed-list-body "qg-elisp-swallowed")
@@ -218,14 +219,16 @@
   (list (qg-elisp-generality--method-row head (symbol-name (cadr form)) (cddr form))))
 
 (defconst qg-elisp-generality--readers
-  '((setq . qg-elisp-generality--assign) (setq-default . qg-elisp-generality--assign)
-    (setq-local . qg-elisp-generality--assign)
-    (setopt . qg-elisp-generality--assign)
-    (set . qg-elisp-generality--set) (set-default . qg-elisp-generality--set)
-    (set-default-toplevel-value . qg-elisp-generality--set) (set-variable . qg-elisp-generality--set)
-    (customize-set-variable . qg-elisp-generality--set) (customize-save-variable . qg-elisp-generality--set)
-    (custom-set-variables . qg-elisp-generality--settings)
-    (funcall . qg-elisp-generality--invoke) (apply . qg-elisp-generality--invoke))
+  (append
+   '((setq . qg-elisp-generality--assign) (setq-default . qg-elisp-generality--assign)
+     (setq-local . qg-elisp-generality--assign)
+     (setopt . qg-elisp-generality--assign)
+     (set . qg-elisp-generality--set) (set-default . qg-elisp-generality--set)
+     (set-default-toplevel-value . qg-elisp-generality--set) (set-variable . qg-elisp-generality--set)
+     (customize-set-variable . qg-elisp-generality--set) (customize-save-variable . qg-elisp-generality--set)
+     (custom-set-variables . qg-elisp-generality--settings))
+   (mapcar (lambda (head) (cons head #'qg-elisp-generality--invoke))
+           qg-elisp-complexity-indirect-call-forms))
   "Reader functions for assignments and higher-order calls.")
 
 (defun qg-elisp-generality--use (head form)

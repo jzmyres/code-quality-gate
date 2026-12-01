@@ -1310,7 +1310,7 @@ class _ShellShape:
 def measure_shape_facts(
     sources: ShapeSources, *, parse_shell: ShellParser,
 ) -> dict[str, FileIndex[FunctionShape]]:
-    """Index shell functions and call sites from the selected live or historical source."""
+    """Index shell functions and command invocations from live or historical source."""
     indexes: dict[str, FileIndex[FunctionShape]] = {}
     for path, content in sources.contents.items():
         if content is None:

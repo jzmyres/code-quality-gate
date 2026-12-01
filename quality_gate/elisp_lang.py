@@ -34,6 +34,7 @@ from .languages import (
 from .module_graph import Edge, ElispGraphRows, GraphSource, unresolved
 from .policy import DEFAULT_TESTS_BUDGET_SECONDS
 from .runner import RunLimits, RunResult, execution_outcome, mark_step, run
+from .shape import ShapeIndexes
 
 
 _ELISP_SCAN = r"""
@@ -929,22 +930,44 @@ def _elisp_shape_call(path: str, row: object) -> CallSite:
     raise ValueError(f"{path}: invalid Emacs call site")
 
 
-def _elisp_shape_index(report: object, suites: frozenset[str]) -> tuple[str, FileIndex[FunctionShape]]:
+_SHAPE_READER_WITH_REFERENCES = r"""
+(progn
+  (defvar qg-shape-value-sites nil)
+
+  (advice-add 'qg-shape-walk :before
+    (lambda (form enclosing)
+      (when-let* ((name (qg-elisp-complexity-function-value form))
+                  ((symbol-with-pos-p name)))
+        (push (vector (symbol-name name) (line-number-at-pos (symbol-with-pos-pos name)) (vconcat enclosing))
+              qg-shape-value-sites))))
+
+  (advice-add 'qg-shape-file :around
+    (lambda (read-file entry)
+      (let ((qg-shape-value-sites nil))
+        (vconcat (funcall read-file entry) (vector (vconcat (nreverse qg-shape-value-sites)))))))
+
+""" + elisp_batch.SHAPE_READER + ")"
+
+
+def _elisp_shape_index(
+    report: object, suites: frozenset[str],
+) -> tuple[str, FileIndex[FunctionShape], tuple[CallSite, ...]]:
     match report:
-        case [str(path), list(rows), list(calls), list(tests), None | ""]:
-            return path, FileIndex(
+        case [str(path), list(rows), list(calls), list(tests), None | "", list(references)]:
+            index = FileIndex(
                 tuple(_elisp_shape_function(path, row) for row in rows),
                 tuple(_elisp_shape_call(path, call) for call in calls),
                 frozenset(_elisp_text_list(tests, "test reference")),
                 is_native_test_path(path, suites),
             )
-        case [str(path), _, _, _, str(error)]:
+            return path, index, tuple(_elisp_shape_call(path, reference) for reference in references)
+        case [str(path), _, _, _, str(error), _]:
             raise ValueError(f"{path}: {error}")
     raise ValueError("invalid Emacs function shape file report")
 
 
-def measure_shape_facts(sources: ShapeSources) -> dict[str, FileIndex[FunctionShape]]:
-    """Index function bodies and calls for the chosen source revisions and test suites."""
+def measure_shape_facts(sources: ShapeSources) -> ShapeIndexes[FunctionShape]:
+    """Index function bodies, calls and values for the chosen revisions and test suites."""
     with TemporaryDirectory(prefix="qg-elisp-shape-") as temporary:
         directory = Path(temporary)
         manifest = directory / "files.json"
@@ -953,17 +976,22 @@ def measure_shape_facts(sources: ShapeSources) -> dict[str, FileIndex[FunctionSh
         manifest.write_text(json.dumps({"sources": entries, "rules": list(rules.items())}), encoding="utf-8")
         mark_step("Emacs Lisp function shapes")
         helper = _ELISP_HELPERS / "qg-elisp-complexity.el"
-        command = elisp_batch.batch_command("emacs", helper, elisp_batch.SHAPE_READER)
+        command = elisp_batch.batch_command("emacs", helper, _SHAPE_READER_WITH_REFERENCES)
         child = run(
             [*command, str(manifest)], cwd=sources.root,
             limits=RunLimits(budget_seconds=30, capture_limit=None),
         )
     rows = array(load_json(_elisp_shape_output(child).decode("utf-8")), "Emacs function shape reports")
-    indexes = dict(_elisp_shape_index(row, sources.suites) for row in rows)
+    indexes: dict[str, FileIndex[FunctionShape]] = {}
+    references: list[CallSite] = []
+    for row in rows:
+        path, index, sites = _elisp_shape_index(row, sources.suites)
+        indexes[path] = index
+        references.extend(sites)
     if len(indexes) != len(rows) or indexes.keys() != sources.contents.keys():
         files = ", ".join(sources.contents)
         raise ValueError(f"expected one Emacs function shape report per requested file: {files}")
-    return indexes
+    return ShapeIndexes(indexes, tuple(references))
 
 
 type _ApiRow = tuple[str, str, int, str, str | None]

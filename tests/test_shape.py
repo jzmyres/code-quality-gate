@@ -41,7 +41,7 @@ ELISP_CASES = {
 (first 1)
 (second 2)
 """),
-    "UNCALLED": ("", "(defmacro forgotten () 1)\n"),
+    "UNCALLED": ("", "(defmacro forgotten () (list #'forgotten))\n(list 'forgotten)\n"),
     "clean": ("", "(defun export-value (item) (format \"%s\" item))\n"),
 }
 
@@ -176,6 +176,15 @@ max_chain = 2
         self.add_file("tests/shape-suite.el", "(ert-deftest exports-value () (should (export-value 1)))\n")
         self.assert_rules("el", ELISP_CASES)
 
+    @unittest.skipUnless(shutil.which("emacs"), "requires batch Emacs")
+    def test_elisp_function_references_in_hooks(self) -> None:
+        self.add_file("tests/shape-suite.el", "")
+        self.assert_rules("el", {"clean": ("", """\
+(defun refresh () (message "refresh")) (add-hook 'after-save-hook #'refresh)
+(defun finish () (message "finish"))
+(add-hook 'after-save-hook 'finish)
+""")})
+
     def test_shell_rules(self) -> None:
         self.add_file("tests/shape-suite.sh", "#!/bin/bash\nforgotten\n")
         self.assert_rules("sh", SHELL_CASES)
@@ -220,8 +229,8 @@ max_chain = 2
         self.assertEqual(indexes[path].functions[0].cc, 2)
 
     def test_elisp_shape_reader_rejects_failed_and_malformed_reports(self) -> None:
-        cases = (
-            (["sample.el", None, None, None, "cannot read file"], "sample.el: cannot read file"),
+        cases: tuple[tuple[list[object], str], ...] = (
+            (["sample.el", None, None, None, "cannot read file", []], "sample.el: cannot read file"),
             (["sample.el", [], [], []], "invalid Emacs function shape file report"),
         )
         for report, message in cases:
@@ -231,8 +240,8 @@ max_chain = 2
     def test_elisp_shape_reader_requires_one_report_per_source(self) -> None:
         path = "sample.el"
         driver = adapters._shape_driver(languages.LISP)
-        row: list[object] = [path, [], [], [], None]
-        reports: tuple[list[list[object]], ...] = ([], [row, row], [["unrequested.el", [], [], [], None]])
+        row: list[object] = [path, [], [], [], None, []]
+        reports: tuple[list[list[object]], ...] = ([], [row, row], [["unrequested.el", *row[1:]]])
         for rows in reports:
             child = runner.RunResult(
                 argv=(), execution="completed", returncode=0, stdout=json.dumps(rows).encode(),

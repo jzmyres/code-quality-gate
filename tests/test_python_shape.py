@@ -827,7 +827,7 @@ class RuleTests(ShapeCase):
     def test_a_pass_through_wrapper_with_one_untested_call_site_fails(self) -> None:
         self.base_commit({"pkg/app.py": PTW_BASE})
         self.commit({
-            "pkg/app.py": PTW_WRAPPED,
+            "pkg/app.py": PTW_WRAPPED + "\nRENDERER = render_json\n",
             "tests/test_app.py": self.names_test("main"),
         })
         finding = self.rejected()
@@ -882,7 +882,7 @@ class RuleTests(ShapeCase):
 
     def test_a_chain_deeper_than_the_limit_fails(self) -> None:
         self.base_commit({"pkg/chain.py": "VALUE = 0\n"})
-        self.commit({"pkg/chain.py": chain_module(6)})
+        self.commit({"pkg/chain.py": chain_module(6) + "\nSTEP = _chain_1\n"})
         finding = self.rejected()
         subject = finding["subject"]
         self.assertTrue(report_text(subject).startswith("SCC chain depth 7: "), subject)
@@ -1137,7 +1137,10 @@ class UncalledTests(ShapeCase):
 
     def test_a_dispatch_table_of_uncalled_functions_is_refused(self) -> None:
         self.base_commit({"pkg/app.py": DISPATCH_BASE})
-        self.commit({"pkg/app.py": DISPATCH_TABLE})
+        source = DISPATCH_TABLE
+        for name in ("_run_files", "_run_tool", "_run_check"):
+            source = source.replace(f": {name}", f': globals()["{name}"]')
+        self.commit({"pkg/app.py": source})
         result, _document, check = self.run_shape()
         self.assertEqual(result.returncode, 1, output(result))
         subjects = self.uncalled_subjects(check)
@@ -1163,7 +1166,7 @@ class UncalledTests(ShapeCase):
             },
         )
         self.assertIn(
-            "expected a direct test, a call by name, or the decision kept as "
+            "expected a direct test, an outside call or value reference, or the decision kept as "
             "data in its one owner",
             report_text(finding, "subject"),
         )
@@ -1182,14 +1185,46 @@ class UncalledTests(ShapeCase):
         check = self.accepted()
         self.assertEqual(report_value(check, "measurement", "added"), 1)
 
-    def test_a_function_only_passed_as_a_keyword_is_uncalled(self) -> None:
+    def test_a_function_only_passed_as_a_keyword_is_used(self) -> None:
         self.base_commit({"pkg/app.py": KEY_BASE})
         self.commit({"pkg/app.py": KEY_PASSED})
-        self.assert_uncalled("by_length")
+        self.accepted()
 
-    def test_a_function_only_registered_in_a_table_is_uncalled(self) -> None:
+    def test_a_function_only_registered_in_a_table_is_used(self) -> None:
         self.base_commit({"pkg/app.py": "TABLE = {}\n"})
         self.commit({"pkg/app.py": TABLE_REGISTERED})
+        self.accepted()
+
+    def test_a_function_bound_in_a_registry_field_is_used(self) -> None:
+        self.base_commit({"pkg/registry.py": "from pkg import app\n"})
+        self.commit({
+            "pkg/app.py": "def callback(value):\n    return value + 1\n",
+            "pkg/registry.py": (
+                "from dataclasses import dataclass\nfrom typing import Callable\nfrom pkg import app\n"
+                "@dataclass\nclass Driver:\n    callback: Callable[[int], int]\n"
+                "DRIVER = Driver(callback=app.callback)\n"
+            ),
+        })
+        self.accepted()
+
+    def test_only_an_outside_value_reference_is_a_use(self) -> None:
+        self.base_commit()
+        self.commit({
+            "pkg/app.py": (
+                "def used():\n    return 1\n\n"
+                "def lonely():\n    return lonely\n"
+            ),
+            "tests/test_app.py": "from pkg.app import used\nTEST_CALLBACK = used\n",
+        })
+        self.assert_uncalled("lonely")
+
+    def test_removing_the_last_value_reference_orphans_a_function(self) -> None:
+        self.base_commit({
+            "pkg/app.py": "def _files(kind):\n    return kind\n",
+            "tests/test_app.py": "from pkg.app import _files\nCALLBACK = _files\n",
+        })
+        self.git("rm", "--", "tests/test_app.py")
+        self.commit_all("remove the last callback reference")
         self.assert_uncalled("_files")
 
     def test_a_dead_function_is_uncalled(self) -> None:
@@ -1745,22 +1780,15 @@ class ProductionCallerTests(unittest.TestCase):
         self, *, method: bool, production: int, test_kind: str
     ) -> list[Finding]:
         helper = self.helper(method=method)
-        indexes: list[FileIndex[FunctionShape]] = [
-            file_index(
-                "pkg/caller.py", self.caller_source(method=method, count=production)
-            )
-        ]
+        sources = {"pkg/caller.py": self.caller_source(method=method, count=production).encode()}
         if test_kind == "direct":
-            indexes.append(
-                file_index("tests/test_app.py", self.direct_test(method=method))
-            )
+            sources["tests/test_app.py"] = self.direct_test(method=method).encode()
         elif test_kind == "indirect":
-            indexes.append(
-                file_index("tests/test_app.py", self.indirect_test(method=method))
-            )
-        calls, tests = _uses(indexes, {helper.final_name})
+            sources["tests/test_app.py"] = self.indirect_test(method=method).encode()
+        indexes = python_lang.measure_shape_facts(ShapeSources(Path.cwd(), sources))
+        uses = _uses(indexes, {helper.final_name})
         shape = _ShapeInput(
-            (helper,), {}, (helper,), (helper,), (), calls, tests, SHAPE_SPEC, 6,
+            (helper,), {}, (helper,), (helper,), (), uses, SHAPE_SPEC, 6,
         )
         return _cpf_findings(shape)
 
@@ -1908,13 +1936,13 @@ class HelperTests(unittest.TestCase):
         other = CallSite(
             "other", "other", "pkg/helper.py", 4, "main"
         )
-        indexes: list[FileIndex[FunctionShape]] = [
-            FileIndex((), (site, other), frozenset({"render_json"})),
-            FileIndex((), (), frozenset({"helper"})),
-        ]
-        calls, tests = _uses(indexes, {"render_json"})
-        self.assertEqual(calls, {"render_json": (site,)})
-        self.assertEqual(tests, frozenset({"render_json", "helper"}))
+        indexes = shape.ShapeIndexes[FunctionShape]({
+            "pkg/helper.py": FileIndex((), (site, other), frozenset({"render_json"})),
+            "tests/test_helper.py": FileIndex((), (), frozenset({"helper"})),
+        }, ())
+        uses = _uses(indexes, {"render_json"})
+        self.assertEqual(uses.calls, {"render_json": (site,)})
+        self.assertEqual(uses.tests, frozenset({"render_json", "helper"}))
 
     def test_measured_paths_keep_production_files_in_scope(self) -> None:
         diff = Diff(frozenset({"pkg/app.py"}), {}, frozenset())
@@ -1949,21 +1977,21 @@ class HelperTests(unittest.TestCase):
         still_complex = shape_function(
             "def still_complex():\n    return 2\n", cc=7
         )
-        shape = _ShapeInput(
+        facts = _ShapeInput(
             (paid, still_complex),
             {"pkg/app.py": {paid.identity: 7, still_complex.identity: 7}},
-            (), (), (), {}, frozenset(), SHAPE_SPEC, 6,
+            (), (), (), shape._ShapeUses(), SHAPE_SPEC, 6,
         )
-        self.assertEqual(_cpf_targets(shape), {paid.identity: (7, paid)})
+        self.assertEqual(_cpf_targets(facts), {paid.identity: (7, paid)})
 
     def test_chain_edges_ignore_callers_outside_the_candidates(self) -> None:
         head = shape_function("def head():\n    return 1\n")
         tail = shape_function("def tail():\n    return 2\n")
         outside = shape_function("def outside():\n    return 3\n")
         candidates = (head, tail, outside)
-        shape = _ShapeInput(
+        facts = _ShapeInput(
             candidates, {}, (), candidates, (),
-            {
+            shape._ShapeUses(calls={
                 "tail": (
                     CallSite(
                         "tail", "head.tail", "pkg/other.py", 1, head.identity
@@ -1974,11 +2002,11 @@ class HelperTests(unittest.TestCase):
                         "outside", "x.outside", "pkg/other.py", 2, "elsewhere"
                     ),
                 ),
-            },
-            frozenset(), SHAPE_SPEC, 6,
+            }),
+            SHAPE_SPEC, 6,
         )
         successors, heads = _chain_edges(
-            shape, {item.identity: item for item in candidates}
+            facts, {item.identity: item for item in candidates}
         )
         self.assertEqual(successors, {head.identity: [tail.identity]})
         self.assertEqual(heads, [head.identity, outside.identity])
@@ -2015,7 +2043,8 @@ class HelperTests(unittest.TestCase):
     def test_rules_accept_a_directly_tested_small_function(self) -> None:
         function = shape_function("def call(value):\n    return handler(value)\n")
         facts = _ShapeInput(
-            (function,), {}, (function,), (function,), (), {}, frozenset({"call"}), SHAPE_SPEC, 6,
+            (function,), {}, (function,), (function,), (),
+            shape._ShapeUses(tests=frozenset({"call"})), SHAPE_SPEC, 6,
         )
         self.assertEqual(_ptw_findings(facts), [])
         self.assertEqual(_scc_findings(facts), [])
@@ -2045,12 +2074,11 @@ class HelperTests(unittest.TestCase):
     def test_clone_finding_skips_an_empty_shorter_body(self) -> None:
         first = shape_function("def first():\n    return 1\n")
         second = shape_function("def second():\n    return 2\n")
-        shape = _ShapeInput(
-            (first, second), {}, (), (first, second), (), {},
-            frozenset(), SHAPE_SPEC, 6,
+        facts = _ShapeInput(
+            (first, second), {}, (), (first, second), (), shape._ShapeUses(), SHAPE_SPEC, 6,
         )
         tokens = {first.identity: ("ID",), second.identity: ()}
-        self.assertIsNone(_clone_finding(shape, first, second, tokens))
+        self.assertIsNone(_clone_finding(facts, first, second, tokens))
 
     def test_uncalled_findings_need_no_call_or_test(self) -> None:
         recursive = shape_function(
@@ -2059,10 +2087,10 @@ class HelperTests(unittest.TestCase):
         named = shape_function("def named():\n    return 1\n")
         tested = shape_function("def tested():\n    return 2\n")
         lonely = shape_function("def lonely():\n    return 3\n")
-        shape = _ShapeInput(
+        facts = _ShapeInput(
             (recursive, named, tested, lonely), {}, (),
             (recursive, named, tested, lonely), (lonely,),
-            {
+            shape._ShapeUses(calls={
                 "recursive": (
                     CallSite(
                         "recursive", "recursive", "pkg/app.py", 2,
@@ -2072,10 +2100,10 @@ class HelperTests(unittest.TestCase):
                 "named": (
                     CallSite("named", "named", "pkg/other.py", 1, "entry"),
                 ),
-            },
-            frozenset({"tested"}), SHAPE_SPEC, 6,
+            }, tests=frozenset({"tested"})),
+            SHAPE_SPEC, 6,
         )
-        findings = _uncalled_findings(shape)
+        findings = _uncalled_findings(facts)
         self.assertEqual(
             [report_value(item.measurement, "name") for item in findings],
             ["recursive", "lonely"],
@@ -2206,8 +2234,8 @@ class HelperInputTests(ShapeCase):
         )
         self.assertEqual([function.name for function in measured.functions], ["second"])
         self.assertEqual([function.name for function in measured.orphans], ["first"])
-        self.assertEqual(set(measured.calls), {"second"})
-        self.assertEqual(measured.tests, frozenset())
+        self.assertEqual(set(measured.uses.calls), {"second"})
+        self.assertEqual(measured.uses.tests, frozenset())
 
     def test_orphan_invalid_deleted_base_source_names_the_path(self) -> None:
         path = "pkg/broken.py"

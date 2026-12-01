@@ -16,8 +16,8 @@ import itertools
 import time
 from .policy import IntegerBounds, NumberBounds
 from .gate_result import RatchetRecord
-from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass, field
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Protocol
@@ -44,7 +44,7 @@ from .files import (
 )
 from .gate_result import AdapterContext, CheckResult, configuration_error, finish_ratchet, not_measured
 from .languages import (
-    PYTHON, CallSite, ElispCrapSpec, FileIndex, FunctionShape, ShapeDriver, ShapeSources,
+    BASH, PYTHON, CallSite, ElispCrapSpec, FileIndex, FunctionShape, ShapeDriver, ShapeSources,
     is_native_test_path, is_test_path,
 )
 from .policy import (
@@ -135,6 +135,23 @@ class Diff:
     whole: frozenset[str]
 
 
+class ShapeIndexes[Function: FunctionShape](dict[str, FileIndex[Function]]):
+    """Carry function value references alongside a batch of file indexes."""
+
+    def __init__(
+        self, files: Mapping[str, FileIndex[Function]], references: tuple[CallSite, ...],
+    ) -> None:
+        super().__init__(files)
+        self.references = references
+
+
+@dataclass(frozen=True)
+class _ShapeUses:
+    calls: dict[str, tuple[CallSite, ...]] = field(default_factory=dict)
+    tests: frozenset[str] = frozenset()
+    references: dict[str, tuple[CallSite, ...]] = field(default_factory=dict)
+
+
 @dataclass(frozen=True)
 class _ShapeInput:
     functions: tuple[FunctionShape, ...]
@@ -142,8 +159,7 @@ class _ShapeInput:
     added: tuple[FunctionShape, ...]
     candidates: tuple[FunctionShape, ...]
     orphans: tuple[FunctionShape, ...]
-    calls: dict[str, tuple[CallSite, ...]]
-    tests: frozenset[str]
+    uses: _ShapeUses
     spec: _ShapeSpec
     limit: float
     paths: tuple[str, ...] = ()
@@ -411,22 +427,24 @@ def _added_functions(
     )
 
 
-def _uses(
-    indexes: list[FileIndex[FunctionShape]], names: set[str],
-) -> tuple[dict[str, tuple[CallSite, ...]], frozenset[str]]:
-    """Group matching production call sites and gather the names tests mention."""
-    calls: dict[str, list[CallSite]] = {}
-    tests: set[str] = set()
-    for index in indexes:
-        tests.update(index.tests)
-        if index.is_test:
-            continue
-        for site in index.calls:
-            if site.name in names:
-                calls.setdefault(site.name, []).append(site)
-    return (
-        {name: tuple(sites) for name, sites in calls.items()},
-        frozenset(tests),
+def _sites_by_name(
+    sites: Iterable[CallSite], names: set[str] | None,
+) -> dict[str, tuple[CallSite, ...]]:
+    grouped: dict[str, list[CallSite]] = {}
+    for site in sites:
+        if names is None or site.name in names:
+            grouped.setdefault(site.name, []).append(site)
+    return {name: tuple(matches) for name, matches in grouped.items()}
+
+
+def _uses[Function: FunctionShape](indexes: ShapeIndexes[Function], names: set[str] | None) -> _ShapeUses:
+    """Group production calls, direct-test names and function value references by name."""
+    files = indexes.values()
+    calls = (site for index in files if not index.is_test for site in index.calls)
+    return _ShapeUses(
+        _sites_by_name(calls, names),
+        frozenset().union(*(index.tests for index in files)),
+        _sites_by_name(indexes.references, names),
     )
 
 
@@ -448,25 +466,25 @@ def scoped_paths(production: list[str], spec: _Scoped, diff: Diff) -> list[str]:
 
 
 def _orphan_candidates(
-    index: FileIndex[FunctionShape], prior_calls: dict[str, tuple[CallSite, ...]],
-    calls: dict[str, tuple[CallSite, ...]], tests: frozenset[str],
+    index: FileIndex[FunctionShape], evidence: _ShapeReferences,
 ) -> list[FunctionShape]:
     return [
         function for function in index.functions
-        if function.final_name in prior_calls and _has_no_use(function, calls, tests)
+        if function.final_name in evidence.prior
+        and _has_no_use(function, evidence.current)
     ]
 
 
 def _orphaned_functions(
     candidates: dict[str, list[FunctionShape]], previous: dict[str, FileIndex[FunctionShape]],
-    prior_calls: dict[str, tuple[CallSite, ...]],
+    prior_uses: dict[str, tuple[CallSite, ...]],
 ) -> tuple[FunctionShape, ...]:
     orphans = []
     for path, functions in candidates.items():
         definitions = index_definitions(previous, [path])[path]
         for function in functions:
             before = definitions.get(function.identity)
-            if before is not None and _called_outside(prior_calls, before):
+            if before is not None and _called_outside(prior_uses, before):
                 orphans.append(function)
     return tuple(orphans)
 
@@ -489,9 +507,11 @@ class _ShapeReader:
     settings: ElispCrapSpec | None
     suites: frozenset[str]
 
-    def read(self, root: Path, sources: Mapping[str, bytes | None]) -> dict[str, FileIndex[FunctionShape]]:
+    def read(self, root: Path, sources: Mapping[str, bytes | None]) -> ShapeIndexes[FunctionShape]:
         request = ShapeSources(root, sources, suites=self.suites, complexity=self.settings)
-        return dict(self.driver(request)) if sources else {}
+        files = self.driver(request) if sources else {}
+        references = files.references if isinstance(files, ShapeIndexes) else ()
+        return ShapeIndexes(files, references)
 
 
 def _source_kinds(context: AdapterContext, selected: set[str]) -> dict[str, str]:
@@ -522,9 +542,8 @@ class _ShapeCorpus:
 
 @dataclass(frozen=True, kw_only=True)
 class _ShapeReferences:
-    prior_calls: dict[str, tuple[CallSite, ...]]
-    calls: dict[str, tuple[CallSite, ...]]
-    tests: frozenset[str]
+    prior: dict[str, tuple[CallSite, ...]]
+    current: _ShapeUses
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -559,38 +578,42 @@ def _shape_input(
     scoped = scoped_paths([path for path in corpus.production if path in corpus.inputs], spec, diff)
     indexes = sources.read(root, dict.fromkeys(scoped))
     previous = sources.read(root, corpus.historical)
-    prior_calls = _prior_call_sites(previous, spec)
+    prior = _prior_uses(previous, spec)
     base_functions = index_definitions(previous, sorted(diff.paths.intersection(scoped)))
     functions, added, candidates = _shape_functions(spec, diff, indexes, base_functions)
-    names = {function.final_name for function in candidates} | prior_calls.keys()
-    calls, tests = _current_call_sites(root, sources, indexes, corpus.current, names)
+    names = {function.final_name for function in candidates} | prior.keys()
+    current = _current_uses(root, sources, indexes, corpus.current, names)
     orphans = _shape_orphans(
                   baseline.base,
                   sources,
                   corpus.production,
-                  reference_evidence=_ShapeReferences(prior_calls=prior_calls, calls=calls, tests=tests),
+                  reference_evidence=_ShapeReferences(prior=prior, current=current),
                   indexes_by_tree=_ShapeTrees(indexes=indexes, previous=previous))
     return _ShapeInput(functions, _base_complexities(base_functions), added, candidates,
-                      orphans, calls, tests, spec, limit, tuple(scoped))
+                      orphans, current, spec, limit, tuple(scoped))
 
 
-def _current_call_sites(
-    root: Path, sources: _ShapeReader, indexes: dict[str, FileIndex[FunctionShape]],
+def _current_uses(
+    root: Path, sources: _ShapeReader, indexes: ShapeIndexes[FunctionShape],
     current: list[str], names: set[str],
-) -> tuple[dict[str, tuple[CallSite, ...]], frozenset[str]]:
+) -> _ShapeUses:
     if names:
-        indexes.update(sources.read(root, dict.fromkeys(path for path in current if path not in indexes)))
-    return _uses(list(indexes.values()), names)
+        remaining = sources.read(root, dict.fromkeys(path for path in current if path not in indexes))
+        indexes.update(remaining)
+        indexes.references += remaining.references
+    return _uses(indexes, names)
 
 
-def _prior_call_sites(
-    previous: dict[str, FileIndex[FunctionShape]], spec: _ShapeSpec,
+def _prior_uses(
+    previous: ShapeIndexes[FunctionShape], spec: _ShapeSpec,
 ) -> dict[str, tuple[CallSite, ...]]:
     if spec.scope != "changed":
         return {}
-    prior_names = {site.name for index in previous.values() for site in index.calls}
-    calls, _tests = _uses(list(previous.values()), prior_names)
-    return calls
+    prior = _uses(previous, None)
+    return {
+        name: prior.calls.get(name, ()) + prior.references.get(name, ())
+        for name in prior.calls.keys() | prior.references.keys()
+    }
 
 
 def _shape_orphans(
@@ -601,20 +624,18 @@ def _shape_orphans(
     reference_evidence: _ShapeReferences,
     indexes_by_tree: _ShapeTrees,
 ) -> tuple[FunctionShape, ...]:
-    prior_calls = reference_evidence.prior_calls
+    prior = reference_evidence.prior
     previous = indexes_by_tree.previous
-    if not prior_calls:
+    if not prior:
         return ()
     historical_paths = indexes_by_tree.indexes.keys() & production & (base.regular_paths | previous.keys())
     candidates = {}
     for path in sorted(historical_paths):
-        if matches := _orphan_candidates(
-            indexes_by_tree.indexes[path], prior_calls, reference_evidence.calls, reference_evidence.tests,
-        ):
+        if matches := _orphan_candidates(indexes_by_tree.indexes[path], reference_evidence):
             candidates[path] = matches
     missing = {path: base.blob(path) for path in sorted(candidates.keys() - previous.keys())}
     previous.update(sources.read(base.root, missing))
-    return _orphaned_functions(candidates, previous, prior_calls)
+    return _orphaned_functions(candidates, previous, prior)
 
 
 @dataclass(frozen=True)
@@ -632,7 +653,7 @@ def _language_paths(
     current = list(dict.fromkeys([*paths.current.get(language, ()), *sorted(suites)]))
     previous = {
         path: content for path, content in paths.historical.get(language, {}).items()
-        if not _test_file(path, language, suites)
+        if language != BASH or not _test_file(path, language, suites)
     }
     return production, current, previous
 
@@ -696,10 +717,10 @@ def _single_call_site(
     shape: _ShapeInput, function: FunctionShape, *, untested: bool = False
 ) -> CallSite | None:
     """The function's one call site outside its own body, if it has exactly one."""
-    if untested and function.final_name in shape.tests:
+    if untested and function.final_name in shape.uses.tests:
         return None
     sites = [
-        site for site in shape.calls.get(function.final_name, ())
+        site for site in shape.uses.calls.get(function.final_name, ())
         if _outside(site, function)
     ]
     return sites[0] if len(sites) == 1 else None
@@ -714,16 +735,18 @@ def _outside(site: CallSite, function: FunctionShape) -> bool:
 def _called_outside(
     calls: dict[str, tuple[CallSite, ...]], function: FunctionShape,
 ) -> bool:
-    """Whether a call outside the function's own body names it."""
+    """Whether a site outside the function's own body names it."""
     return any(
         _outside(site, function) for site in calls.get(function.final_name, ())
     )
 
 
-def _has_no_use(
-    function: FunctionShape, calls: dict[str, tuple[CallSite, ...]], tests: frozenset[str],
-) -> bool:
-    return function.final_name not in tests and not _called_outside(calls, function)
+def _has_no_use(function: FunctionShape, uses: _ShapeUses) -> bool:
+    return not (
+        function.final_name in uses.tests
+        or _called_outside(uses.calls, function)
+        or _called_outside(uses.references, function)
+    )
 
 
 def _span(function: FunctionShape) -> str:
@@ -751,15 +774,15 @@ def _cpf_targets(
 
 
 def _uncalled_findings(shape: _ShapeInput) -> list[Finding]:
-    """Each candidate or orphan that no outside call or direct test names."""
+    """Each candidate or orphan without an outside call, value reference or direct test."""
     findings: dict[str, Finding] = {}
     for function in (*shape.candidates, *shape.orphans):
-        if function.identity in findings or not _has_no_use(function, shape.calls, shape.tests):
+        if function.identity in findings or not _has_no_use(function, shape.uses):
             continue
         subject = (
-            f"UNCALLED {function.identity} (0 call sites, no direct test; "
-            "limit 0 call sites with no direct test; expected a direct test, "
-            "a call by name, or the decision kept as data in its one owner)"
+            f"UNCALLED {function.identity} (0 call sites, no value reference or direct test; "
+            "expected a direct test, an outside call or value reference, "
+            "or the decision kept as data in its one owner)"
         )
         measurement = {
             "rule": "UNCALLED",
@@ -843,7 +866,7 @@ def _ptw_findings(shape: _ShapeInput) -> list[Finding]:
         wrapper = function.wrapper
         if (
             _single_call_site(shape, function) is not None
-            and function.final_name not in shape.tests
+            and function.final_name not in shape.uses.tests
             and wrapper is not None
         ):
             subject = (

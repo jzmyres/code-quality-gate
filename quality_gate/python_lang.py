@@ -41,6 +41,7 @@ from .module_graph import (
 )
 from .policy import GateError
 from .runner import RunLimits, RunResult, mark_step, run
+from .shape import ShapeIndexes
 from .tools import tool_binary
 
 
@@ -2124,22 +2125,48 @@ def is_private_name(name: str) -> bool:
     return name.startswith("_") and not (name.startswith("__") and name.endswith("__"))
 
 
-def _walk_calls(
-    node: ast.AST, enclosing: str | None, relative: str,
-    identities: dict[int, str], found: list[CallSite],
-) -> None:
+def _shape_children(
+    node: ast.AST, caller: str | None, enclosing: tuple[str, ...], identities: dict[int, str],
+) -> Iterator[tuple[ast.AST, str | None, tuple[str, ...]]]:
+    body: set[ast.stmt] | tuple[()] = ()
+    inner = enclosing
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        caller = identities[id(node)]
+        body = set(node.body)
+        inner = (caller, *enclosing)
     for child in ast.iter_child_nodes(node):
-        if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            _walk_calls(child, identities[id(child)], relative, identities, found)
-            continue
-        if isinstance(child, ast.Call):
-            target = dotted(child.func)
-            if target is not None:
-                found.append(CallSite(
-                    target.rpartition(".")[2], target, relative, child.lineno,
-                    enclosing,
-                ))
-        _walk_calls(child, enclosing, relative, identities, found)
+        yield child, caller, inner if child in body else enclosing
+
+
+def _shape_value_location(node: ast.AST, parent: ast.AST) -> tuple[str, int] | None:
+    if isinstance(parent, ast.Call) and node is parent.func:
+        return None
+    match node:
+        case ast.Name(id=name, ctx=ast.Load()) | ast.Attribute(attr=name, ctx=ast.Load()):
+            return name, node.lineno
+    return None
+
+
+@dataclass
+class _PythonShapeSites:
+    """Collect calls and function value references with their lexical owners."""
+
+    path: str
+    identities: dict[int, str]
+    calls: list[CallSite] = field(default_factory=list)
+    references: list[CallSite] = field(default_factory=list)
+
+    def walk(
+        self, node: ast.AST, caller: str | None = None, enclosing: tuple[str, ...] = (),
+    ) -> None:
+        """Visit each expression and record calls and loaded names in their scopes."""
+        for child, owner, body_owners in _shape_children(node, caller, enclosing, self.identities):
+            if isinstance(child, ast.Call) and (target := dotted(child.func)) is not None:
+                self.calls.append(CallSite(target.rpartition(".")[2], target, self.path, child.lineno, owner))
+            if (value := _shape_value_location(child, node)) is not None:
+                name, line = value
+                self.references.append(CallSite(name, name, self.path, line, owner, body_owners))
+            self.walk(child, owner, body_owners)
 
 
 def _references(node: ast.AST) -> set[str]:
@@ -2189,20 +2216,25 @@ def parse_tree(relative: str, source: str | bytes) -> ast.Module:
 
 
 def file_index(relative: str, source: str) -> FileIndex[ShapeFunction]:
-    """Index definitions, call sites and direct test references in one Python source."""
+    """Index definitions, calls and direct tests in one Python source."""
+    index, _references = _index_shape_file(relative, source)
+    return index
+
+
+def _index_shape_file(relative: str, source: str) -> tuple[FileIndex[ShapeFunction], tuple[CallSite, ...]]:
     tree = parse_tree(relative, source)
     functions: list[ShapeFunction] = []
-    calls: list[CallSite] = []
     tests: set[str] = set()
     try:
         _collect_definitions(tree.body, "", relative, functions)
-        identities = {id(item.node): item.identity for item in functions}
-        _walk_calls(tree, None, relative, identities, calls)
+        sites = _PythonShapeSites(relative, {id(item.node): item.identity for item in functions})
+        sites.walk(tree)
         if is_test_path(relative):
             _test_functions(tree.body, in_test=False, found=tests)
     except RecursionError as error:
         raise GateError(f"cannot index {relative}: {error}") from error
-    return FileIndex(tuple(functions), tuple(calls), frozenset(tests), is_test_path(relative))
+    index = FileIndex(tuple(functions), tuple(sites.calls), frozenset(tests), is_test_path(relative))
+    return index, tuple(sites.references)
 
 
 def _read_source(root: Path, relative: str) -> str:
@@ -2321,9 +2353,12 @@ def _shape_source(root: Path, path: str, content: bytes | None) -> str:
         raise GateError(f"cannot decode {path}: {error}") from error
 
 
-def measure_shape_facts(sources: ShapeSources) -> dict[str, FileIndex[ShapeFunction]]:
+def measure_shape_facts(sources: ShapeSources) -> ShapeIndexes[ShapeFunction]:
     """Index each live or historical Python file using the supplied revision bytes."""
-    return {
-        path: file_index(path, _shape_source(sources.root, path, content))
-        for path, content in sources.contents.items()
-    }
+    indexes: dict[str, FileIndex[ShapeFunction]] = {}
+    references: list[CallSite] = []
+    for path, content in sources.contents.items():
+        index, sites = _index_shape_file(path, _shape_source(sources.root, path, content))
+        indexes[path] = index
+        references.extend(sites)
+    return ShapeIndexes(indexes, tuple(references))

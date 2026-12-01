@@ -1262,15 +1262,15 @@ threshold of `0`. The adapter accepts no `baseline` key.
   excludes the docstring and the signature, normalises identifiers to `ID`, numbers to `N` and
   strings to `S`, and keeps keywords and operators; an f-string's data is not structure. The upper
   bound keeps the rule in the gap the 50-token clone check does not cover.
-* **UNCALLED**, never called. A function with no outside production call and no direct test fails
-  in changed scope if it is an added definition or had an outside production call at the resolved base.
-  A finding points to the current definition, even if the change only deletes a caller.
-  Dead code, a handler registered by a decorator such as `singledispatch`, a
-  method reached only through `getattr(obj, "handle")`, a descriptor-table entry, a keyword argument
-  such as `sorted(key=f)` and a dispatch table called as `TABLE[kind](x)` are all refused unless a
-  test names them directly. The remedy is a direct test, a call by name, or the decision kept as data
-  in its one owner. Its known limit is the one the other rules share: a call by an unrelated name that
-  happens to be spelled the same counts as a call, as it does for the other rules.
+* **UNCALLED**, no outside use. An outside production call, a direct test, or a function value
+  reference in production or test code counts as a use. The definition and references within its
+  own body supply no evidence of use. A Python name or attribute used as an argument (including a
+  keyword argument), registry or mapping entry, assignment, or return value counts. The measured
+  call counts in the other rules still describe calls. In changed scope, UNCALLED checks added
+  definitions and surviving definitions that lost their last outside call or function value
+  reference. A finding points to the current definition. Matching uses the callable's name, so an
+  unrelated name with the same spelling can count as a use. A string such as `"handle"` in
+  `getattr(obj, "handle")` supplies no use evidence by itself.
 
 Each language supplies function spans, complexity, calls, bodies and direct-test references.
 
@@ -1279,14 +1279,17 @@ Each language supplies function spans, complexity, calls, bodies and direct-test
   test reference is a name or attribute in a `test*` function or a method in a `Test*`, `*Test`
   or `*Tests` class.
 * Emacs Lisp uses the batch Emacs reader for `defun`, `cl-defun` and `defmacro` and the Elisp CRAP
-  decision counter. A symbol named by the body of an `ert-deftest` is a direct test reference.
+  decision counter. `#'name` is a function value, as is `'name` in a function position such as
+  the callable operand of `funcall`, `apply`, `add-hook`, `advice-add`, or `define-key`.
+  A symbol named by the body of an `ert-deftest` is a direct test reference.
   Configured ERT suites and conventional test paths supply test evidence, and calls inside
   `ert-deftest` are excluded from production call counts. A wrapper consists of one call after
   an optional docstring, forwards each parameter once, and may pass constants as well.
 * Shell uses the pinned shfmt Bash parser for function declarations, calls, and token runs.
   Complexity counts branches, loops, conditional command operators and non-default case arms.
   A one-command wrapper can forward `"$@"` or consecutive quoted positional parameters.
-  Shell direct-test references come from suites declared by the policy's shell test class.
+  Shell has no function values. Shell direct-test references come from suites declared by the
+  policy's shell test class.
   With no registered shell test-suite driver, shell functions have no direct test.
 
 Test files contribute no candidate definitions or production calls. Calls and test references are
@@ -1298,9 +1301,8 @@ syntax, preserving control forms and operators.
 and their reader's structural representation. Python shares this selection with `python_mutation`
 and compares the `ast.dump` of the definition, with decorators included. This selects a deletion
 inside a function and skips a moved unchanged definition. PTW-SU, SCC and LTC judge added functions
-(a new qualified name). UNCALLED also checks surviving definitions whose last outside production
-call was removed and points to each current definition. A relocated or rewritten call still
-counts when the current reader matches the called name.
+(a new qualified name). A relocated or rewritten call or value reference still counts for
+UNCALLED when the current reader matches the function name.
 
 `scope = "tree"` evaluates every function of the selected production files. CPF compares against
 `base` in both scopes. Current call evidence includes inventoried files selected by policy and
@@ -1330,7 +1332,7 @@ limit. The human report adds the check id and the location:
     check: shape: PTW-SU pkg/app.py:render_json -> json.dumps (forwards data, 2 constants, 1 call site, no direct test; limit 1 call site with no direct test; expected a direct test, a second caller, or no wrapper): value 1 exceeds threshold 0 at pkg/app.py:8-9
     check: shape: SCC chain depth 7: pkg/chain.py:run -> pkg/chain.py:_chain_1 -> pkg/chain.py:_chain_2 -> pkg/chain.py:_chain_3 -> pkg/chain.py:_chain_4 -> pkg/chain.py:_chain_5 -> pkg/chain.py:_chain_6 (limit 6; expected at most 6 consecutive single-caller functions): value 1 exceeds threshold 0 at pkg/chain.py:1-3
     check: shape: LTC pkg/app.py:chip_class <-> pkg/app.py:lane_class (34 normalised tokens, similarity 1.00; limit 30-49 tokens at similarity 0.95; expected no duplicated run below the clone detector's 50-token minimum): value 1 exceeds threshold 0 at pkg/app.py:1-4
-    check: shape: UNCALLED pkg/app.py:_run_files (0 call sites, no direct test; limit 0 call sites with no direct test; expected a direct test, a call by name, or the decision kept as data in its one owner): value 1 exceeds threshold 0 at pkg/app.py:5-6
+    check: shape: UNCALLED pkg/app.py:_run_files (0 call sites, no value reference or direct test; expected a direct test, an outside call or value reference, or the decision kept as data in its one owner): value 1 exceeds threshold 0 at pkg/app.py:5-6
 
 The `measurement` carries the measured values per rule: `rule`, `file`, `name`, `caller`, `helper`,
 `call_sites`, `direct_test`, `callee`, `forwarded`, `constants`, `cc_before`, `cc_after`, `limit`,

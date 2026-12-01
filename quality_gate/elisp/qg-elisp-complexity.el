@@ -90,6 +90,29 @@
       (end . ,end)
       (cc . ,(1+ (qg-elisp-complexity--decisions (nthcdr 3 form)))))))
 
+(defconst qg-elisp-complexity-indirect-call-forms '(funcall apply)
+  "Forms that call the function supplied as their first operand.")
+
+(defconst qg-elisp-complexity--callback-positions
+  '((add-hook . 2) (remove-hook . 2) (advice-remove . 2) (remove-function . 2)
+    (advice-add . 3) (add-function . 3) (define-key . 3) (keymap-set . 3))
+  "Position of each callback argument within its Lisp form.")
+
+(defun qg-elisp-complexity--callback-position (head)
+  "Return the position of the callback argument in a form headed by HEAD."
+  (if (memq head qg-elisp-complexity-indirect-call-forms)
+      1
+    (alist-get head qg-elisp-complexity--callback-positions)))
+
+(defun qg-elisp-complexity-function-value (form)
+  "Return the function name used as a value by FORM, if any."
+  (when (proper-list-p form)
+    (let* ((position (qg-elisp-complexity--callback-position (car-safe form)))
+           (operand (if position (nth position form) form))
+           (name (car-safe (cdr-safe operand))))
+      (when (and (eq (car-safe operand) (if position 'quote 'function)) (symbolp name))
+        name))))
+
 (defun qg-elisp-complexity--read-file (root file)
   "Read FILE under ROOT and return its top-level definitions."
   (condition-case failure
