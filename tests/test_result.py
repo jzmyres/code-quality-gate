@@ -1480,9 +1480,12 @@ class LedgerBoundaryTests(FixtureCase):
         first = b'{"schema":1,"run_id":"another"}\n'
         link = os.link
 
-        def publish_after_another_writer(source: Path, destination: Path) -> None:
+        def publish_after_another_writer(
+            source: Path | str, destination: Path, *,
+            src_dir_fd: int | None = None, follow_symlinks: bool = True,
+        ) -> None:
             path.write_bytes(first)
-            link(source, destination)
+            link(source, destination, src_dir_fd=src_dir_fd, follow_symlinks=follow_symlinks)
 
         with mock.patch.object(os, "link", side_effect=publish_after_another_writer):
             result, document = self.run_json("--ledger", str(path))

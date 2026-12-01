@@ -1196,9 +1196,12 @@ class DebtStagedBaselineTests(FixtureCase):
 
 STAGING_FAILURES = {
     "create": (
-        "def fail(*args, **options):\n"
-        "    raise OSError(errno.ENOSPC, 'No space left on device')\n"
-        "tempfile.mkdtemp = fail\n"
+        "original = tempfile.mkdtemp\n"
+        "def mkdtemp(suffix=None, prefix=None, dir=None):\n"
+        "    if prefix == 'qg-debt-':\n"
+        "        raise OSError(errno.ENOSPC, 'No space left on device')\n"
+        "    return original(suffix, prefix, dir)\n"
+        "tempfile.mkdtemp = mkdtemp\n"
     ),
     "remove": (
         "original = tempfile.TemporaryDirectory.cleanup\n"

@@ -17,7 +17,6 @@ import shutil
 import stat
 import sys
 import tarfile
-import tempfile
 import tomllib
 import urllib.error
 import urllib.request
@@ -31,6 +30,7 @@ from typing import IO, TypeVar
 from .json_input import load_json
 from .payload import payload_digest
 from .policy import GateError, UnsupportedError, UsageError, describe, string
+from .runner import make_directories_writable, publication_directory, temporary_file
 
 TOOLS_FETCH = "python3 -I qg.py tools fetch"
 TOOL_COMPONENT = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]*\Z")
@@ -646,7 +646,7 @@ def _conda_tar(
     archive: zipfile.ZipFile, member: str, staging: Path
 ) -> Iterator[tarfile.TarFile]:
     try:
-        with archive.open(member) as source, tempfile.TemporaryFile(dir=staging) as tar:
+        with archive.open(member) as source, temporary_file(dir=staging) as tar:
             _decompress_zstd(source, tar)
             tar.seek(0)
             with tarfile.open(fileobj=tar, mode="r:", errorlevel=2) as parsed:
@@ -725,20 +725,6 @@ def _make_read_only(tool: Tool, directory: Path) -> None:
             f"tools: {tool.name} {tool.version}: cannot make payload at "
             f"{directory} read-only: {error}"
         ) from error
-
-
-def make_directories_writable(directory: Path) -> None:
-    """Restore the owner's read, write and search bits on a tree's directories."""
-    def unlock(path: Path) -> None:
-        mode = path.lstat().st_mode
-        if stat.S_ISDIR(mode):
-            os.chmod(path, stat.S_IMODE(mode) | 0o700)
-
-    unlock(directory)
-    for current, directories, _files in os.walk(directory):
-        base = Path(current)
-        for name in directories:
-            unlock(base / name)
 
 
 def _remove_install(destination: Path) -> None:
@@ -820,7 +806,7 @@ def _fetch_tool(tool: Tool, tools_root: Path) -> None:
                 f"{binary}; made the payload read-only"
             )
             return
-        with tempfile.TemporaryDirectory(
+        with publication_directory(
             prefix=f".{tool.name}-{tool.version}-", dir=tools_root
         ) as temporary:
             build = _build_install(tool, Path(temporary))

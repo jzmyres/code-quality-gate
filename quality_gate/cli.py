@@ -24,6 +24,7 @@ from .files import (
 )
 from .gate_result import add_scope, error_document, read_repository_map
 from .policy import LAYER_ORDER, CheckDef, Config, GateError, UsageError
+from .runner import ScratchCleanupError, scratch_run
 from .tools import (
     default_lock_path,
     command_tools_fetch,
@@ -499,6 +500,11 @@ def _run_standalone(args: _Options) -> int:
     return _run_map(args)
 
 
+def _resolve_check_scope(root: Path, args: _Options, invocation: _Invocation) -> None:
+    if invocation.scope is not None:
+        resolve_scope(root, invocation.scope, args.base, args.diff_base)
+
+
 def _main(raw: list[str]) -> int:
     root: Path | None = None
     args = _Options()
@@ -510,11 +516,14 @@ def _main(raw: list[str]) -> int:
             raise error
         if args.command in {"tools", "map"}:
             return _run_standalone(args)
-        _requested_check_scope(args, invocation)
-        root = resolve_repo(args.repo)
-        if invocation.scope is not None:
-            resolve_scope(root, invocation.scope, args.base, args.diff_base)
-        return _run_gate(root, args, invocation)
+        with scratch_run():
+            _requested_check_scope(args, invocation)
+            root = resolve_repo(args.repo)
+            _resolve_check_scope(root, args, invocation)
+            return _run_gate(root, args, invocation)
+    except ScratchCleanupError as error:
+        print(error, file=sys.stderr)
+        return error.exit_code
     except GateError as error:
         return _report_cli_error(error, root, args, raw, invocation)
 

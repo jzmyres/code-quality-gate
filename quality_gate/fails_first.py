@@ -8,7 +8,6 @@ import time
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
-from tempfile import TemporaryDirectory
 
 from .files import (
     GitExecution,
@@ -18,7 +17,7 @@ from .gate_result import AdapterContext, CheckResult, check_result, not_measured
 from .json_input import array, field as json_field
 from .languages import Language, SuiteDriver
 from .policy import Config, GateError as GateError, PolicyAdapter, decode_policy
-from .runner import mark_step
+from .runner import mark_step, temporary_directory
 from .test_results import Outcome, SuiteEvidence
 
 
@@ -29,7 +28,7 @@ class _Suite:
     spec: object
 
     def probe(self, root: Path, files: set[str], selection: dict[str, str] | None) -> SuiteEvidence:
-        with TemporaryDirectory(prefix="qg-test-probe-") as work:
+        with temporary_directory(prefix="qg-test-probe-") as work:
             try:
                 directory = Path(work)
                 manifest = directory / "test-files.json"
@@ -277,7 +276,7 @@ def _measure(root: Path, sha: str, suites: list[_Suite], policy: _SuitePolicy) -
         evidence.errors.append("no configured suites with native test IDs")
         return evidence
     try:
-        with TemporaryDirectory(prefix="qg-fails-first-") as directory:
+        with temporary_directory(prefix="qg-fails-first-") as directory:
             base = Path(directory) / "repo"
             _checkout(root, sha, base)
             historic = _base_suites(base, policy.drivers, policy.adapters)

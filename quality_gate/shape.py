@@ -19,7 +19,6 @@ from .gate_result import RatchetRecord
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from typing import Protocol
 
 from .files import (
@@ -59,7 +58,7 @@ from .policy import (
     string,
 )
 from .ratchet import Domain, Finding, Location
-from .runner import mark_step
+from .runner import mark_step, temporary_directory
 
 METRIC_VERSION = "python-shape/1"
 CHANGED_SCOPE = "changed"
@@ -203,7 +202,7 @@ def _hunks(raw: bytes) -> tuple[set[str], dict[str, set[int]]]:
 
 def _live_added_lines(root: Path, base: str, path: str, source_bytes: bytes) -> set[int]:
     previous = git(root, ["show", f"{base}:{path}"], "shape base content")
-    with TemporaryDirectory(prefix="qg-live-diff-") as directory:
+    with temporary_directory(prefix="qg-live-diff-") as directory:
         before, after = Path(directory) / "before", Path(directory) / "after"
         before.write_bytes(previous)
         after.write_bytes(source_bytes)

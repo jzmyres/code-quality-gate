@@ -12,13 +12,13 @@ import os
 import shlex
 import subprocess
 import sys
-import tempfile
 import time
 import unittest
 import unittest.util
 from collections import Counter, deque
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass
+from importlib import import_module
 from importlib.machinery import PathFinder
 from operator import attrgetter
 from pathlib import Path
@@ -736,11 +736,18 @@ def _spawn_worker(argv: list[str], log: Path) -> subprocess.Popen[bytes]:
 def _parallel(
     options: _ShardOptions, tests: list[unittest.TestCase], ids: list[str],
 ) -> list[_WorkerReport]:
+    if __package__:
+        from .runner import temporary_directory
+    else:
+        support = ModuleType("_qg_shard_support")
+        support.__path__ = [str(Path(__file__).resolve().parent)]
+        sys.modules[support.__name__] = support
+        temporary_directory = import_module("_qg_shard_support.runner").temporary_directory
     assert options.workers is not None
     shares = _assign_shares(tests, ids, options.workers)
     prefix = _worker_prefix()
     command = [*prefix, str(Path(__file__).resolve()), "-s", options.start, "-p", options.pattern]
-    with tempfile.TemporaryDirectory(prefix="qg-shards-") as directory, contextlib.ExitStack() as workers:
+    with temporary_directory(prefix="qg-shards-") as directory, contextlib.ExitStack() as workers:
         plan = Path(directory) / "plan.json"
         plan.write_text(json.dumps({"ids": ids, "shares": shares}), encoding="utf-8")
         processes = []

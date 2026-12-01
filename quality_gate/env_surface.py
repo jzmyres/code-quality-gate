@@ -5,14 +5,13 @@ import ast
 import hashlib
 import json
 import re
-import subprocess
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from typing import TypeGuard
 
 from .elisp_batch import batch_command
+from .runner import read_child, temporary_directory
 
 
 @dataclass(frozen=True)
@@ -277,14 +276,14 @@ def _elisp_findings(root: Path, files: list[str], emacs: str, budget: int) -> tu
     helper = Path(__file__).with_name("elisp") / "qg-env-surface.el"
     names = " ".join(json.dumps(path, ensure_ascii=False) for path in files)
     try:
-        with TemporaryDirectory(prefix="qg-env-surface-") as temporary:
+        with temporary_directory(prefix="qg-env-surface-") as temporary:
             report = Path(temporary) / "result.json"
             form = f"(qg-env-surface-run '({names}) {json.dumps(str(report), ensure_ascii=False)})"
             command = batch_command(emacs, helper, form)
-            subprocess.run(command, cwd=root, timeout=budget, capture_output=True, check=True)
+            read_child(command, cwd=root, budget=budget)
             document = json.loads(report.read_text(encoding="utf-8"))
         return [Finding(**row) for row in document["findings"]], document["errors"]
-    except (OSError, subprocess.SubprocessError, TypeError, ValueError, KeyError) as error:
+    except (OSError, TypeError, ValueError, KeyError) as error:
         return [], [f"cannot read Emacs Lisp files {', '.join(files)}: {error}"]
 
 

@@ -5,7 +5,6 @@ import json
 import os
 import shutil
 import sys
-import tempfile
 import time
 from .gate_result import TimedCheck
 from .gate_result import TestEvidence
@@ -32,8 +31,9 @@ from .json_input import load_json
 from .policy import CheckDef, UsageError
 from .ratchet import FindingResult
 from .resources import Boundary, MemorySummary, Sampler, TestMemory
-from .runner import Diagnostics, RunResult, execution_outcome
-from .tools import make_directories_writable
+from .runner import (
+    Diagnostics, RunResult, execution_outcome, make_directories_writable, new_test_directory,
+)
 
 TEMPORARY_PATH_LIMIT = 10
 
@@ -41,7 +41,7 @@ TEMPORARY_PATH_LIMIT = 10
 def temporary_test_directory() -> Path:
     """Create the fresh directory a test suite receives as TMPDIR."""
     try:
-        return Path(tempfile.mkdtemp(prefix="qg-t-"))
+        return new_test_directory()
     except OSError as error:
         raise UsageError(
             f"cannot create the temporary directory: {error}"

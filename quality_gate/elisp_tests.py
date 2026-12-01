@@ -34,7 +34,9 @@ from quality_gate.policy import (
     string,
 )
 from quality_gate.runner import (
-    RunLimits, Diagnostics, RunResult, default_workers, execution_outcome, mark_step, run as run,
+    RunLimits, Diagnostics, RunResult, default_workers, emacs_scratch_command,
+    execution_outcome, mark_step, run as run,
+    temporary_directory,
 )
 from quality_gate.test_results import (
     finish_temporary,
@@ -275,11 +277,13 @@ def _launch(shards: _Shards, index: int, workers: int) -> subprocess.Popen[bytes
     workdir = shards.workdir(index)
     workdir.mkdir()
     try:
-        shards.tmpdir(index).mkdir(mode=0o700)
+        temporary = shards.tmpdir(index)
+        temporary.mkdir(mode=0o700)
         _stage(workdir, index, workers, shards.ready)
         return subprocess.Popen(
-            shards.command(index), cwd=shards.root, stdin=subprocess.DEVNULL,
-            env=os.environ | {"TMPDIR": str(shards.tmpdir(index))},
+            emacs_scratch_command(tuple(shards.command(index)), workdir),
+            cwd=shards.root, stdin=subprocess.DEVNULL,
+            env=os.environ | {"TMPDIR": str(temporary)},
         )
     except OSError as error:
         _write_status(workdir, str(error))
@@ -663,7 +667,7 @@ def _merge_documents(documents: list[_ErtReport]) -> _ErtReport:
 
 def ert_temporary_directory() -> tempfile.TemporaryDirectory[str]:
     """Allocate temporary ERT evidence outside repository paths that can affect the Lisp reader."""
-    return tempfile.TemporaryDirectory(prefix="qg-elisp-")
+    return temporary_directory(prefix="qg-elisp-")
 
 
 def _same_file(first: Path, second: Path) -> bool:
@@ -1070,7 +1074,7 @@ def probe_suite(
             f"(qg-elisp-probe {lisp_string(str(root) + os.sep)} {lisp_string(spec.suite)} "
             f"{lisp_string(str(report))} {lisp_string(str(request))}))")
     command = _command(spec, root, [], stage, report)
-    with tempfile.TemporaryDirectory(prefix="qg-ert-probe-") as temporary:
+    with temporary_directory(prefix="qg-ert-probe-") as temporary:
         child = run([*command[:-1], form], cwd=root, env={**os.environ, "TMPDIR": temporary},
                     limits=RunLimits(budget_seconds=spec.budget_seconds))
     return test_results.read_suite_evidence(report, child)

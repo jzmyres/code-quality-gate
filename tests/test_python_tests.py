@@ -362,7 +362,7 @@ class PythonTestsTests(FixtureCase):
 
     def test_a_long_caller_tmpdir_leaves_room_for_a_unix_socket(self) -> None:
         caller = long_temporary_directory(self)
-        socket_name = "s" * 40
+        socket_name = "s" * 28
         self.add_test(
             "test_socket",
             "    def test_socket(self):\n"

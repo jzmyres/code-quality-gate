@@ -383,6 +383,8 @@
                                  (error (vector path nil (error-message-string failure)))))
                              paths))))))
 
+(declare-function qg-elisp-child-temporary-file "qg-elisp-child" (prefix))
+
 (when (bound-and-true-p edebug-all-defs)
   (require 'ert)
   (ert-deftest qg-generality-reader-coverage ()
@@ -418,8 +420,8 @@
                    '(value)))
     (should (equal (qg-elisp-generality--let-binding '(sample (init))) '(sample (init) sample)))
     (should (equal (qg-elisp-generality--let-binding 'sample) '(sample nil sample)))
-    (let ((source (make-temp-file "qg-generality-source-"))
-          (manifest (make-temp-file "qg-generality-manifest-")))
+    (let ((source (qg-elisp-child-temporary-file "qg-generality-source-"))
+          (manifest (qg-elisp-child-temporary-file "qg-generality-manifest-")))
       (unwind-protect
           (progn
             (with-temp-file source

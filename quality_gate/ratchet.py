@@ -6,10 +6,8 @@ import json
 import math
 import os
 import sys
-import tempfile
 import tomllib
 from .policy import DuplicateKey
-from contextlib import suppress
 from contextvars import ContextVar
 from dataclasses import dataclass, replace, field
 from pathlib import Path
@@ -19,6 +17,7 @@ from .json_input import load_json
 from .policy import BaselineEntry as BaselineEntry
 from .policy import GateError as GateError
 from .policy import BASELINE_FILES, AdapterName, CheckDef, PolicyAdapter, UnsupportedError, describe, unique
+from .runner import publication_directory
 
 RUN_DATE: ContextVar[datetime.date | None] = ContextVar("qg_ratchet_date", default=None)
 UNSELECTED_SUBJECTS: ContextVar[frozenset[str]] = ContextVar("qg_unselected_subjects", default=frozenset())
@@ -649,18 +648,13 @@ def _toml_value(value: object) -> str:
 def _write_atomic(path: Path, text: str) -> None:
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        handle, temporary = tempfile.mkstemp(
-            prefix=f".{path.name}.", dir=str(path.parent)
-        )
+        with publication_directory(prefix=".qg-baseline-", dir=path.parent) as directory:
+            temporary = Path(directory) / path.name
+            handle = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(handle, "w", encoding="utf-8") as stream:
+                stream.write(text)
+            os.replace(temporary, path)
     except OSError as error:
-        raise GateError(f"cannot write baseline {path}: {error}") from error
-    try:
-        with os.fdopen(handle, "w", encoding="utf-8") as stream:
-            stream.write(text)
-        os.replace(temporary, path)
-    except OSError as error:
-        with suppress(OSError):
-            os.unlink(temporary)
         raise GateError(f"cannot write baseline {path}: {error}") from error
 
 

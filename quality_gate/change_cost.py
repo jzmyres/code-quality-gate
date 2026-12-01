@@ -7,7 +7,6 @@ from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from functools import cached_property, partial
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from typing import Hashable
 
 from . import languages, module_graph, policy
@@ -18,6 +17,7 @@ from .files import (
     run_git as run_git,
     source_language,
 )
+from .runner import temporary_directory
 from .tools import load_tools
 
 Cost = dict[str, int | dict[str, str]]
@@ -279,7 +279,7 @@ def measure(root: Path, base: str, head: str | None, *, driver_for: DriverLookup
     try:
         if head is None:
             raise MeasurementUnavailableError("the candidate revision is unavailable")
-        with TemporaryDirectory(prefix="qg-change-cost-") as directory:
+        with temporary_directory(prefix="qg-change-cost-") as directory:
             return _measure_diff(root, base, head, Path(directory), driver_for)
     except Exception as error:
         missing = _unavailable(error)

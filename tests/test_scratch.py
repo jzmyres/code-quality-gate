@@ -1,0 +1,203 @@
+"""Exercise scratch ownership through the gate's command line."""
+from __future__ import annotations
+
+import ast
+import fcntl
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import time
+import unittest
+from pathlib import Path
+
+from support import BASE_CONFIG, GATE, FixtureCase, output
+
+__all__ = ()
+
+
+class ScratchTests(FixtureCase):
+    """Check where a gate leaves scratch after each kind of exit."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.scratch = self.base / "caller-tmp"
+        self.scratch.mkdir()
+        self.scratch_env = {"TMPDIR": str(self.scratch)}
+
+    def configure_command(self, *command: str) -> None:
+        """Commit a fixture with the given command as its only check."""
+        self.write_config(BASE_CONFIG.replace(
+            '["python3", "-c", "print(1)"]', json.dumps(command),
+        ))
+        self.commit_all()
+
+    def test_passing_and_failing_runs_remove_scratch(self) -> None:
+        """Clear child scratch after either command verdict."""
+        for code in (0, 3):
+            with self.subTest(code=code):
+                self.configure_command(
+                    "python3", "-c",
+                    "import tempfile; tempfile.mkdtemp(); print(1); "
+                    f"raise SystemExit({code})",
+                )
+                ledger = self.base / f"ledger-{code}.jsonl"
+                result = self.run_qg_process(
+                    "check", "--only", "smoke", "--ledger", str(ledger), env=self.scratch_env,
+                )
+                self.assertEqual(result.returncode, 1 if code else 0, output(result))
+                self.assertTrue(ledger.is_file())
+                self.assertEqual(list(self.scratch.iterdir()), [])
+
+    def test_sigterm_removes_scratch(self) -> None:
+        """Wait for child scratch before terminating the parent gate."""
+        ready = self.base / "child-ready"
+        self.configure_command(
+            "python3", "-c",
+            "import os, pathlib, tempfile, time; tempfile.mkdtemp(); "
+            f"pathlib.Path({str(ready)!r}).write_text(str(os.getpid())); time.sleep(30)",
+        )
+        command = [*self.python_prefix(), str(self.fixture_runner()),
+                   *self.gate_arguments(("check", "--only", "smoke"), None, include_repo=True)]
+        with subprocess.Popen(command, cwd=self.repo, env=self.env(self.scratch_env),
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              start_new_session=True) as gate:
+            try:
+                deadline = time.monotonic() + 10
+                while not ready.exists() and gate.poll() is None and time.monotonic() < deadline:
+                    time.sleep(0.02)
+                self.assertTrue(ready.is_file())
+                active_entries = list(self.scratch.iterdir())
+                gate.terminate()
+                gate.communicate(timeout=10)
+                self.assertIn(gate.returncode, (-signal.SIGTERM, 128 + signal.SIGTERM))
+                self.assertEqual(list(self.scratch.iterdir()), [])
+                root, = active_entries
+                self.assertTrue(root.name.startswith("qg-run-"))
+            finally:
+                if gate.poll() is None:
+                    gate.kill()
+                if ready.is_file():
+                    try:
+                        os.kill(int(ready.read_text()), signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+
+    def test_next_run_collects_only_unheld_stale_roots(self) -> None:
+        """Keep fresh and locked roots and collect old roots with no lock."""
+        stale, fresh, held = (self.scratch / f"qg-run-{name}" for name in ("stale", "fresh", "held"))
+        for directory in (stale, fresh, held):
+            directory.mkdir()
+        (stale / "payload").write_bytes(b"x" * 4096)
+        old = time.time() - 7 * 3600
+        for directory in (stale, held):
+            os.utime(directory, (old, old))
+        self.configure_command("python3", "-c", "print(1)")
+        fd = os.open(held, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            with (stale / "payload").open("rb") as payload:
+                result = self.run_qg_process("check", "--only", "smoke", env=self.scratch_env)
+                self.assertEqual(payload.read(), b"x" * 4096)
+        finally:
+            os.close(fd)
+        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(set(self.scratch.iterdir()), {fresh, held})
+        self.assertIn("removed 1 stale scratch root", result.stderr)
+        self.assertRegex(result.stderr, r"\b[1-9][0-9]* bytes\b")
+
+    def test_keyboard_interrupt_restores_temporary_directory(self) -> None:
+        """Remove Python scratch and restore its settings when the run is interrupted."""
+        import tempfile
+        from unittest.mock import patch
+
+        from quality_gate.runner import new_test_directory, scratch_run
+
+        with patch.dict(os.environ, self.scratch_env):
+            previous = tempfile.tempdir
+            with self.assertRaises(KeyboardInterrupt), scratch_run():
+                root = Path(os.environ["TMPDIR"])
+                self.assertEqual(root.parent, self.scratch)
+                self.assertEqual(Path(tempfile.gettempdir()), root)
+                self.assertEqual(new_test_directory().parent, root)
+                raise KeyboardInterrupt
+            self.assertEqual(list(self.scratch.iterdir()), [])
+            self.assertEqual(os.environ["TMPDIR"], str(self.scratch))
+            self.assertEqual(tempfile.tempdir, previous)
+
+    def test_emacs_native_compilation_writes_inside_run_root(self) -> None:
+        """Compile a real source file and verify its output path."""
+        emacs = shutil.which("emacs")
+        self.assertIsNotNone(emacs, "the gate requires Emacs")
+        source = self.base / "native-fixture.el"
+        source.write_text(";; -*- lexical-binding: t; -*-\n(defun qg-native-fixture () 42)\n")
+        evidence = self.base / "native-path"
+        self.configure_command(
+            str(emacs), "-Q", "--batch", "--eval",
+            f'(progn (require \'comp) (let ((eln (native-compile {json.dumps(str(source))}))) '
+            f'(unless (file-exists-p eln) (error "Missing compiled output")) '
+            f'(with-temp-file {json.dumps(str(evidence))} (insert eln))) (princ 1))',
+        )
+        result = self.run_qg_process("check", "--only", "smoke", env=self.scratch_env)
+        self.assertEqual(result.returncode, 0, output(result))
+        path = Path(evidence.read_text())
+        self.assertTrue(path.is_relative_to(self.scratch), str(path))
+        self.assertTrue(path.relative_to(self.scratch).parts[0].startswith("qg-run-"))
+        self.assertEqual(path.suffix, ".eln")
+        self.assertEqual(list(self.scratch.iterdir()), [])
+
+
+_TEMPFILE_CONSTRUCTORS = {
+    "TemporaryDirectory", "TemporaryFile", "NamedTemporaryFile", "SpooledTemporaryFile",
+    "mkdtemp", "mkstemp", "mktemp",
+}
+_TMP_PATH = re.compile(r"(?<![\w./-])/tmp(?=/|[^\w.-]|$)")
+_LISP_TEMP_CONSTRUCTOR = re.compile(r"(?:\(\s*|')make-(?:nearby-)?temp-file\b")
+_SHELL_TEMP_CONSTRUCTOR = re.compile(r"\bmktemp\b")
+_PYTHON_OWNER = GATE / "quality_gate" / "runner.py"
+
+
+def _python_violations(path: Path, source: str) -> list[str]:
+    tree = ast.parse(source, filename=str(path))
+    direct = set(_TEMPFILE_CONSTRUCTORS)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module == "tempfile":
+            direct.update(alias.asname or alias.name for alias in node.names
+                          if alias.name in _TEMPFILE_CONSTRUCTORS)
+    violations = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Constant) and isinstance(node.value, str) and _TMP_PATH.search(node.value):
+            violations.append(f"{node.lineno}: literal temporary path")
+        if not isinstance(node, ast.Call) or path == _PYTHON_OWNER:
+            continue
+        match node.func:
+            case ast.Name(id=name) | ast.Attribute(attr=name):
+                if name in direct:
+                    violations.append(f"{node.lineno}: {name} outside the scratch owner")
+    return violations
+
+
+class ScratchSourceTests(unittest.TestCase):
+    """Guard the production scratch boundary."""
+
+    def test_sources_use_the_scratch_owner_and_no_literal_tmp_paths(self) -> None:
+        """Require all scratch placement to pass through the owner."""
+        violations: list[str] = []
+        for path in sorted((GATE / "quality_gate").rglob("*")):
+            if path.suffix not in {".py", ".el", ".sh"} or not path.is_file():
+                continue
+            source = path.read_text(encoding="utf-8")
+            if path.suffix == ".py":
+                findings = _python_violations(path, source)
+            else:
+                constructor = _SHELL_TEMP_CONSTRUCTOR if path.suffix == ".sh" else _LISP_TEMP_CONSTRUCTOR
+                patterns = (_TMP_PATH,) if path.name == "qg-elisp-child.el" else (_TMP_PATH, constructor)
+                findings = []
+                for pattern in patterns:
+                    for match in pattern.finditer(source):
+                        line = source.count("\n", 0, match.start()) + 1
+                        findings.append(f"{line}: temporary path or constructor")
+            violations.extend(f"{path.relative_to(GATE)}:{finding}" for finding in findings)
+        self.assertEqual(violations, [])

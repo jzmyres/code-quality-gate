@@ -4,14 +4,13 @@ from __future__ import annotations
 import json
 import re
 import sys
-import tempfile
 import time
 from pathlib import Path
 from typing import Protocol
 
 from .json_input import array, load_json, mapping, optional_field
 from .policy import config_error, string
-from .runner import RunLimits, RunResult, mark_step, run
+from .runner import RunLimits, RunResult, mark_step, run, temporary_directory
 
 
 REGEX_RUNNER = Path(__file__).with_name("regexrun.py")
@@ -100,7 +99,7 @@ def pattern_matches(
 ) -> tuple[PatternMatches | None, RunResult | None]:
     """Match configured expressions within the time budget and return their captured values."""
     deadline = time.monotonic() + max(0.0, budget_seconds)
-    with tempfile.TemporaryDirectory(prefix="qg-regex-") as temporary:
+    with temporary_directory(prefix="qg-regex-") as temporary:
         job = Path(temporary) / "job.json"
         mark_step("output matching preparation")
         _write_pattern_job(job, patterns, text)

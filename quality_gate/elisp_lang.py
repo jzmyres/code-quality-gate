@@ -2,13 +2,11 @@
 from __future__ import annotations
 
 import json
-import subprocess
 from collections import Counter, defaultdict
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path, PurePosixPath
-from tempfile import TemporaryDirectory
 
 from . import compat_shims, domain_model, elisp_batch, swallowed_errors
 from . import names as naming
@@ -34,7 +32,7 @@ from .languages import (
 )
 from .module_graph import Edge, ElispGraphRows, GraphSource, UnresolvedReference, unresolved
 from .policy import DEFAULT_TESTS_BUDGET_SECONDS
-from .runner import RunLimits, RunResult, execution_outcome, mark_step, run
+from .runner import RunLimits, RunResult, execution_outcome, mark_step, read_child, run, temporary_directory
 from .shape import ShapeIndexes
 
 
@@ -137,12 +135,12 @@ class _CommentReport:
 
 
 def _elisp_reports(root: Path, files: list[str], emacs: str, budget: int) -> list[_CommentReport | ReadError]:
-    with TemporaryDirectory(prefix="qg-comments-") as temporary:
+    with temporary_directory(prefix="qg-comments-") as temporary:
         manifest = Path(temporary) / "files.json"
         manifest.write_text(json.dumps(files, ensure_ascii=False), encoding="utf-8")
         command = [*elisp_batch.batch_command(emacs, Path("lisp-mnt"), _ELISP_SCAN), str(manifest)]
-        result = subprocess.run(command, cwd=root, timeout=budget, capture_output=True, check=True)
-    document: object = json.loads(result.stdout)
+        stdout = read_child(command, cwd=root, budget=budget)
+    document: object = json.loads(stdout)
     return [_elisp_comment_report(row) for row in array(document, "Emacs comment report")]
 
 
@@ -196,7 +194,7 @@ def _elisp_findings(
 ) -> tuple[list[Finding], list[ReadError]]:
     try:
         reports = _elisp_reports(root, files, emacs, budget)
-    except (OSError, subprocess.SubprocessError, ValueError) as error:
+    except (OSError, ValueError) as error:
         return [], [ReadError(path, f"cannot read {path}: {error}") for path in files]
 
     findings, errors = [], []
@@ -222,7 +220,7 @@ def _form_batch(context: CommentSource, files: list[str], helper: Path | None, f
 
 
 def _run_reader(root: Path, files: list[str], command: list[str], budget: float) -> bytes:
-    with TemporaryDirectory(prefix="qg-elisp-reader-") as directory:
+    with temporary_directory(prefix="qg-elisp-reader-") as directory:
         manifest = Path(directory) / "files.json"
         manifest.write_text(json.dumps(files, ensure_ascii=False), encoding="utf-8")
         result = run(
@@ -451,7 +449,7 @@ def _read_graph_elisp(
     graph: GraphSource, files: list[str],
 ) -> ElispGraphRows:
     try:
-        with TemporaryDirectory(prefix="qg-module-graph-", dir=graph.evidence_dir) as directory:
+        with temporary_directory(prefix="qg-module-graph-", dir=graph.evidence_dir) as directory:
             manifest = Path(directory) / "files.json"
             report = Path(directory) / "result.json"
             inputs = {"sources": files}
@@ -1017,7 +1015,7 @@ def _elisp_shape_index(
 
 def measure_shape_facts(sources: ShapeSources) -> ShapeIndexes[FunctionShape]:
     """Index function bodies, calls and values for the chosen revisions and test suites."""
-    with TemporaryDirectory(prefix="qg-elisp-shape-") as temporary:
+    with temporary_directory(prefix="qg-elisp-shape-") as temporary:
         directory = Path(temporary)
         manifest = directory / "files.json"
         entries = _elisp_shape_manifest(sources.root, sources.contents, directory)
@@ -1108,7 +1106,7 @@ def _elisp_mutant(source: bytes, line_starts: list[int], row: object) -> Mutatio
 
 def measure_mutants(function: FunctionShape, source: bytes, limit: int) -> Mutants:
     """Exchange UTF-8 source locations and replacement text with the batch Emacs reader."""
-    with TemporaryDirectory(prefix="qg-elisp-mutation-") as temporary:
+    with temporary_directory(prefix="qg-elisp-mutation-") as temporary:
         directory = Path(temporary)
         entries = _elisp_shape_manifest(directory, {function.path: source}, directory)
         manifest = directory / "files.json"

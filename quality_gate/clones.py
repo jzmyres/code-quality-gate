@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import json
 import sys
-import tempfile
 import urllib.parse
 from .policy import IntegerBounds
 from .gate_result import RatchetEvidence
@@ -36,7 +35,10 @@ from .policy import (
     integer,
 )
 from .ratchet import Domain, Finding, Location, RatchetResult
-from .runner import RunLimits, Diagnostics, RunResult, execution_outcome, mark_step, run
+from .runner import (
+    RunLimits, Diagnostics, RunResult, execution_outcome, mark_step, run,
+    temporary_directory,
+)
 from .tools import tool_binary
 
 DEFAULT_MIN_TOKENS = 50
@@ -548,7 +550,7 @@ def _run_jscpd(
     min_tokens: int,
     max_bytes: int,
 ) -> tuple[list[_Clone], Diagnostics, str]:
-    with tempfile.TemporaryDirectory(prefix="qg-clones-") as temporary:
+    with temporary_directory(prefix="qg-clones-") as temporary:
         output = Path(temporary)
         config = output / "jscpd-config.json"
         mark_step("clone setup")

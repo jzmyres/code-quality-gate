@@ -240,5 +240,9 @@ Edebug stop-point counts."
        (qg-elisp-child--write result-file `((error . ,(error-message-string failure))))
        (kill-emacs 1)))))
 
+(defun qg-elisp-child-temporary-file (prefix)
+  "Create a temporary fixture with PREFIX in this child's scratch directory."
+  (make-temp-file prefix))
+
 (provide 'qg-elisp-child)
 ;;; qg-elisp-child.el ends here

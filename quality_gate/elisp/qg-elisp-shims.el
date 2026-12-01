@@ -118,12 +118,14 @@
                                          (qg-elisp-shims--report report definitions))
                                        reports))))))
 
+(declare-function qg-elisp-child-temporary-file "qg-elisp-child" (prefix))
+
 (when (bound-and-true-p edebug-all-defs)
   (require 'ert)
   (ert-deftest qg-shim-reader-coverage ()
     "Cover target classification in the instrumented reader."
-    (let ((source (make-temp-file "qg-shim-"))
-          (manifest (make-temp-file "qg-shim-manifest-")))
+    (let ((source (qg-elisp-child-temporary-file "qg-shim-"))
+          (manifest (qg-elisp-child-temporary-file "qg-shim-manifest-")))
       (unwind-protect
           (progn
             (with-temp-file source

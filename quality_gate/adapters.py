@@ -23,7 +23,6 @@ from datetime import date
 from functools import partial
 from hashlib import sha256
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from typing import (
     Callable,
     Literal,
@@ -144,6 +143,7 @@ from .runner import (
     mark_step,
     remaining_budget,
     run as run,
+    temporary_directory,
 )
 from .tools import tool_binary
 
@@ -242,7 +242,7 @@ def _python_declared_path_loads(
 
 
 def _elisp_edge_rows(root: Path, path: str) -> list[dict[str, object]]:
-    with TemporaryDirectory(prefix="qg-change-elisp-") as directory:
+    with temporary_directory(prefix="qg-change-elisp-") as directory:
         manifest = Path(directory) / "files.json"
         report = Path(directory) / "result.json"
         manifest.write_text(json.dumps({"sources": [path]}), encoding="utf-8")
@@ -1729,7 +1729,7 @@ def _run_secrets(context: AdapterContext) -> CheckResult:
         return check_result(context.check, start, "unsupported", execution="error", reason=str(error))
 
     try:
-        with TemporaryDirectory(prefix="qg-secrets-", dir=context.evidence_dir) as directory:
+        with temporary_directory(prefix="qg-secrets-", dir=context.evidence_dir) as directory:
             mark_step("snapshot and scan of Git-selected files")
             return _scan_secrets(context, binary, Path(directory), start, RATCHET_BUDGET_SECONDS)
     except (GateError, OSError, ValueError) as error:

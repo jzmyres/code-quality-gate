@@ -17,16 +17,23 @@ from __future__ import annotations
 import contextlib
 import contextvars
 import ctypes
+import errno
+import fcntl
+import json
 import os
 import selectors
+import shutil
 import signal
+import stat
 import subprocess
 import sys
+import tempfile
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
-from tempfile import TemporaryFile
+from types import FrameType
 from typing import IO
 
 from .policy import UsageError
@@ -46,6 +53,241 @@ DESCENDANT_ERROR = (
 )
 _PR_SET_CHILD_SUBREAPER = 36
 _PIPE_READ = 65536
+_RUN_PREFIX = "qg-run-"
+_STALE_AFTER_SECONDS = 6 * 60 * 60
+_DIRECTORY_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+
+
+@dataclass(frozen=True)
+class _Scratch:
+    directory: Path
+    fd: int
+
+
+_scratch: contextvars.ContextVar[_Scratch | None] = contextvars.ContextVar("scratch", default=None)
+
+
+def temporary_directory(
+    *, prefix: str, dir: Path | None = None,
+) -> tempfile.TemporaryDirectory[str]:
+    """Create scoped scratch with optional placement in an evidence directory."""
+    return tempfile.TemporaryDirectory(prefix=prefix, dir=dir)
+
+
+def new_test_directory() -> Path:
+    """Create a directory whose lifetime is managed by the test check."""
+    return Path(tempfile.mkdtemp(prefix="qg-t-"))
+
+
+def temporary_file(*, dir: Path | None = None) -> IO[bytes]:
+    """Open an unnamed binary scratch file."""
+    return tempfile.TemporaryFile(dir=dir)
+
+
+def _publication_parent(destination: Path) -> Path:
+    active = _scratch.get()
+    if active is not None and destination.stat().st_dev == active.directory.stat().st_dev:
+        return active.directory
+    return destination
+
+
+def publication_directory(*, prefix: str, dir: Path) -> tempfile.TemporaryDirectory[str]:
+    """Stage a publication on the filesystem that will perform the rename."""
+    return temporary_directory(prefix=prefix, dir=_publication_parent(dir))
+
+
+@contextlib.contextmanager
+def publication_file(*, dir: Path) -> Iterator[tuple[int, Callable[[Path], None]]]:
+    """Stage an unpublished ledger, using an unnamed inode wherever supported."""
+    try:
+        fd = os.open(dir, os.O_RDWR | os.O_TMPFILE, 0o600)
+    except OSError as error:
+        if error.errno not in (errno.EISDIR, errno.EINVAL, errno.EOPNOTSUPP):
+            raise
+        with tempfile.NamedTemporaryFile(dir=_publication_parent(dir), prefix=".qg-ledger-") as temporary:
+            yield temporary.fileno(), partial(os.link, temporary.name)
+    else:
+        try:
+            yield fd, partial(_link_anonymous, fd)
+        finally:
+            os.close(fd)
+
+
+def _link_anonymous(fd: int, path: Path) -> None:
+    directory = os.open("/proc/self/fd", os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.link(str(fd), path, src_dir_fd=directory, follow_symlinks=True)
+    finally:
+        os.close(directory)
+
+
+def make_directories_writable(directory: Path) -> None:
+    """Restore the owner's read, write and search bits on a tree's directories."""
+    def unlock(path: Path) -> None:
+        mode = path.lstat().st_mode
+        if stat.S_ISDIR(mode):
+            os.chmod(path, stat.S_IMODE(mode) | 0o700)
+
+    unlock(directory)
+    for current, directories, _files in os.walk(directory):
+        base = Path(current)
+        for name in directories:
+            unlock(base / name)
+
+
+def _scratch_size(directory: Path) -> int:
+    return sum(path.lstat().st_blocks * 512 for path in directory.rglob("*"))
+
+
+def _is_stale_root(directory: Path, cutoff: float) -> bool:
+    info = directory.lstat()
+    return stat.S_ISDIR(info.st_mode) and info.st_uid == os.geteuid() and info.st_mtime < cutoff
+
+
+def _collect_root(directory: Path, cutoff: float) -> int | None:
+    if not _is_stale_root(directory, cutoff):
+        return None
+    fd = os.open(directory, _DIRECTORY_FLAGS)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return None
+        if not os.path.samestat(os.fstat(fd), directory.lstat()):
+            return None
+        make_directories_writable(directory)
+        size = os.fstat(fd).st_blocks * 512 + _scratch_size(directory)
+        shutil.rmtree(directory)
+        return size
+    finally:
+        os.close(fd)
+
+
+def _collect_root_or_report(directory: Path, cutoff: float) -> int | None:
+    try:
+        with contextlib.suppress(FileNotFoundError):
+            return _collect_root(directory, cutoff)
+    except OSError as error:
+        print(f"check: cannot collect stale scratch root {directory}: {error}", file=sys.stderr)
+    return None
+
+
+def _collect_stale_roots(parent: Path) -> None:
+    cutoff = time.time() - _STALE_AFTER_SECONDS
+    count = size = 0
+    for directory in parent.glob(f"{_RUN_PREFIX}*"):
+        removed_bytes = _collect_root_or_report(directory, cutoff)
+        if removed_bytes is not None:
+            count += 1
+            size += removed_bytes
+    if count:
+        noun = "root" if count == 1 else "roots"
+        print(f"check: removed {count} stale scratch {noun} ({size} bytes)", file=sys.stderr)
+
+
+def _terminate_run(signum: int, _frame: FrameType | None) -> None:
+    raise SystemExit(128 + signum)
+
+
+class ScratchCleanupError(UsageError):
+    """Signal that the run completed and its scratch could not be removed."""
+
+
+@contextlib.contextmanager
+def _owned_scratch(parent: Path) -> Iterator[_Scratch]:
+    try:
+        temporary = temporary_directory(prefix=_RUN_PREFIX, dir=parent)
+    except OSError as error:
+        raise UsageError(f"check: cannot create a run directory in {parent}: {error}") from error
+    with contextlib.ExitStack() as lock:
+        try:
+            directory = Path(temporary.name)
+            fd = os.open(directory, _DIRECTORY_FLAGS)
+            lock.callback(os.close, fd)
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            yield _Scratch(directory, fd)
+        finally:
+            interrupted = sys.exc_info()[0] is not None
+            try:
+                temporary.cleanup()
+            except OSError as error:
+                message = f"check: cannot remove the run directory {temporary.name}: {error}"
+                if not interrupted:
+                    raise ScratchCleanupError(message) from error
+                print(message, file=sys.stderr)
+
+
+@contextlib.contextmanager
+def scratch_run() -> Iterator[None]:
+    """Own one scratch root for the CLI and the subprocesses it starts."""
+    parent = Path(os.environ.get("TMPDIR") or tempfile.gettempdir()).resolve()
+    interrupted = {signal.SIGINT, signal.SIGTERM}
+    previous_handler = signal.signal(signal.SIGTERM, _terminate_run)
+    previous_mask = signal.pthread_sigmask(signal.SIG_BLOCK, interrupted)
+    previous_tempdir = tempfile.tempdir
+    previous_tmpdir = os.environ.get("TMPDIR")
+    try:
+        with _owned_scratch(parent) as active:
+            token = _scratch.set(active)
+            name = str(active.directory)
+            tempfile.tempdir = name
+            os.environ["TMPDIR"] = name
+            try:
+                signal.pthread_sigmask(signal.SIG_SETMASK, previous_mask)
+                _collect_stale_roots(parent)
+                yield
+            finally:
+                signal.pthread_sigmask(signal.SIG_BLOCK, interrupted)
+                _scratch.reset(token)
+                tempfile.tempdir = previous_tempdir
+                if previous_tmpdir is None:
+                    os.environ.pop("TMPDIR", None)
+                else:
+                    os.environ["TMPDIR"] = previous_tmpdir
+    finally:
+        try:
+            signal.pthread_sigmask(signal.SIG_SETMASK, previous_mask)
+        finally:
+            signal.signal(signal.SIGTERM, previous_handler)
+
+
+def _child_environment(env: dict[str, str] | None) -> dict[str, str] | None:
+    """Supply the run's temporary directory, retaining suite-local directories."""
+    active = _scratch.get()
+    if active is None:
+        return env
+    environment = os.environ.copy() if env is None else env.copy()
+    candidate = Path(environment.get("TMPDIR", str(active.directory))).resolve()
+    temporary = candidate if candidate.is_relative_to(active.directory) else active.directory
+    environment["TMPDIR"] = str(temporary)
+    return environment
+
+
+def emacs_scratch_command(argv: tuple[str, ...], directory: Path) -> tuple[str, ...]:
+    """Put native compilation in a run directory before loading caller code."""
+    if argv[1:] == ("-Q", "--batch", "--eval", "(princ emacs-version)"):
+        return argv
+    batch = argv.index("--batch")
+    cache = json.dumps(str(directory / "eln"), ensure_ascii=False)
+    setup = f"(when (fboundp 'startup-redirect-eln-cache) (startup-redirect-eln-cache {cache}))"
+    return (*argv[:batch + 1], "--eval", setup, *argv[batch + 1:])
+
+
+def _scratch_command(command: tuple[str, ...], active: _Scratch) -> tuple[str, ...]:
+    if command[1:3] == ("-Q", "--batch"):
+        return emacs_scratch_command(command, active.directory)
+    if "--batch" in command and Path(command[0]).name.startswith("emacs"):
+        return emacs_scratch_command(command, active.directory)
+    return command
+
+
+def read_child(argv: list[str], *, cwd: Path, budget: float) -> bytes:
+    """Return complete output from a reader or report its execution failure."""
+    result = run(argv, cwd=cwd, limits=RunLimits(budget_seconds=budget, capture_limit=None))
+    if (result.execution, result.returncode) != ("completed", 0):
+        detail = result.error or result.stderr_text.strip()
+        raise OSError(f"{argv[0]}: {result.execution} (exit {result.returncode}): {detail}")
+    return result.stdout
 
 
 def _cpu_max_cores(content: bytes) -> int | None:
@@ -706,14 +948,16 @@ def _popen(
     env: dict[str, str] | None,
     stdin: int,
 ) -> subprocess.Popen[bytes]:
+    active = _scratch.get()
     return subprocess.Popen(
-        command,
+        command if active is None else _scratch_command(command, active),
         cwd=cwd,
-        env=env,
+        env=_child_environment(env),
         stdin=stdin,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         start_new_session=True,
+        pass_fds=() if active is None else (active.fd,),
     )
 
 
@@ -728,7 +972,7 @@ def _spawn(
     try:
         if stdin is None:
             return _popen(argv, cwd, env, subprocess.DEVNULL), None
-        with TemporaryFile() as stream:
+        with temporary_file() as stream:
             stream.write(stdin)
             stream.seek(0)
             if time.monotonic() >= deadline:

@@ -16,6 +16,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import textwrap
 import traceback
 import unittest
 from collections.abc import Iterator, Mapping, Sequence
@@ -563,9 +564,9 @@ class FixtureCase(unittest.TestCase):
         shutil.copy2(QG, entry)
         if not self.enforce_profile:
             text = entry.read_text(encoding="utf-8")
-            entry.write_text(text.replace('if __name__ == "__main__":',
-                                         _ISOLATE_ADAPTERS + '\nif __name__ == "__main__":'),
-                             encoding="utf-8")
+            exit_main = "    sys.exit(main())"
+            isolated = textwrap.indent(_ISOLATE_ADAPTERS, "    ") + exit_main
+            entry.write_text(text.replace(exit_main, isolated), encoding="utf-8")
         shutil.copy2(TOOLS_LOCK, destination / "tools.lock.toml")
         self.gate = destination
         return destination
@@ -965,11 +966,14 @@ def long_temporary_directory(case: unittest.TestCase) -> Path:
 def assert_gate_temporary_directory(
     case: unittest.TestCase, marker: Path, caller: Path
 ) -> None:
-    """The suite saw a short gate-owned child of CALLER, removed afterwards."""
+    """The suite saw a gate-owned directory inside the run root."""
     suite_tmpdir = Path(marker.read_text(encoding="utf-8"))
-    case.assertEqual(suite_tmpdir.parent, caller)
+    relative = suite_tmpdir.relative_to(caller)
+    root = caller / relative.parts[0]
+    case.assertNotEqual(suite_tmpdir, root)
+    case.assertTrue(root.name.startswith("qg-run-"))
     case.assertTrue(suite_tmpdir.name.startswith("qg-t-"))
-    case.assertFalse(suite_tmpdir.exists())
+    case.assertFalse(root.exists())
 
 
 def assert_temporary_listing_error(

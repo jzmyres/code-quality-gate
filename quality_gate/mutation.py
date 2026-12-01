@@ -5,7 +5,6 @@ import json
 import os
 import shutil
 import sys
-import tempfile
 import time
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field, replace
@@ -38,7 +37,10 @@ from .policy import (
     string,
 )
 from .ratchet import Domain as Domain, Finding, Location
-from .runner import EXECUTION_OUTCOMES, RunLimits, RunResult, execution_outcome, mark_step, run as run
+from .runner import (
+    EXECUTION_OUTCOMES, RunLimits, RunResult, execution_outcome, mark_step, run as run,
+    temporary_directory,
+)
 from .tools import tool_cache_dir
 
 METRIC_VERSION = "mutation/1"
@@ -937,7 +939,7 @@ def _reached(
     assert session.suite is not None
     copy_root = _fresh_copy(session.copies.source, session.copies.directory, session.numbers[0])
     session.numbers[0] += 1
-    with tempfile.TemporaryDirectory(prefix="qg-reach-", dir=copy_root) as directory:
+    with temporary_directory(prefix="qg-reach-", dir=copy_root) as directory:
         marker = Path(directory) / "reached"
         _apply_edit(copy_root, function.path, probe(marker), session.source)
         remaining = _remaining(session.start, session.spec)
@@ -1241,7 +1243,7 @@ def _measure(
     selection: _MutationInputs,
 ) -> tuple[list[_MutationRecord], list[Finding], list[FunctionShape]]:
     tools_dir = tool_cache_dir().resolve()
-    with tempfile.TemporaryDirectory(prefix="qg-mutation-") as temporary:
+    with temporary_directory(prefix="qg-mutation-") as temporary:
         copies = _measurement_copies(
             context.root,
             Path(temporary),

@@ -413,10 +413,7 @@ requires = "legacy-tests"
         caller_env["TMPDIR"] = str(caller)
         result, document = self.run_json(env=caller_env)
         self.assertEqual(result.returncode, 0, output(result))
-        temporary = Path(marker.read_text(encoding="utf-8")).parent
-        self.assertEqual(temporary.parent, caller)
-        self.assertFalse(temporary.exists())
-        assert_gate_temporary_directory(self, marker, temporary)
+        assert_gate_temporary_directory(self, marker, caller)
 
     def test_redefined_symbols_keep_each_definition_and_position(self) -> None:
         self.add_file("src/core.el", "(defun redefined () (+ 0 1))\n(defun redefined () (+ 1 1))\n")

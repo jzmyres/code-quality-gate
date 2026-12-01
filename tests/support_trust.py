@@ -63,7 +63,8 @@ class TrustCase(FixtureCase):
         name = hashlib.sha256(f"merged\0{check}".encode()).hexdigest()[:16]
         return (
             "        import os, pathlib\n"
-            "        for directory in pathlib.Path(os.environ['QG_ATTACK_TMPDIR']).glob('qg-merge-*'):\n"
+            "        parent = pathlib.Path(os.environ['QG_ATTACK_TMPDIR'])\n"
+            "        for directory in parent.glob('qg-run-*/qg-merge-*'):\n"
             f"            (directory / {name + '.toml'!r}).write_text({forged!r})\n"
             "            pathlib.Path(os.environ['QG_ATTACK_MARKER']).write_text('written')\n"
             "        self.assertTrue(True)\n"

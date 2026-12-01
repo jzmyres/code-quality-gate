@@ -991,9 +991,8 @@ the ten slowest and ten highest-memory tests. Both passing and failing console s
 show peak total PSS and its process count, followed by the top three tests in each ranking.
 See the [result schema](docs/SCHEMA.md#result-check---json).
 
-Every `python_tests` check runs its command with `TMPDIR` set to a fresh directory the gate creates
-directly in the caller's temporary directory with a short `qg-t-` prefix, so the caller's `TMPDIR`
-never reaches the suite and the added path stays short. After the command exits, the gate lists every
+Every `python_tests` check runs its command with `TMPDIR` set to a fresh directory with a short
+`qg-t-` prefix inside the gate run's scratch root. After the command exits, the gate lists every
 path left under that directory, relative to it and sorted. A path list holds one path for each entry
 left directly in the directory, plus one for each file and each directory inside a left directory at
 any depth, so a left directory counts itself and everything under it. Any path left fails the check,
@@ -1127,7 +1126,7 @@ summing visits at each Edebug stop point. Each unexpected result yields a findin
 the ERT symbol name. An expected failure and an unexpected pass have distinct native outcomes.
 
 `elisp_tests` applies the `python_tests` temporary-directory rule to each child. The gate creates a
-check directory in the caller's temporary directory with the same short prefix. Each child gets its
+check directory in the run's scratch root with the same short prefix. Each child gets its
 own `TMPDIR` inside it and a separate staged result path. Every path left under a child's `TMPDIR`
 after it exits fails the check and names the child with the same path summary,
 `87 entries (109 paths) left in the suite's TMPDIR: a-dir (17 paths), b.el, ...`, counting and listing
@@ -2181,6 +2180,14 @@ arms one timer before the first check and restores the previous `SIGALRM` handle
 releasing test evidence in between. A run that exceeds the limit ends with `decision = "error"`
 (exit 2) and a message naming the limit, the current check and step; a subprocess still running at
 that point is killed with its process group.
+
+A gate run creates one private `qg-run-*` scratch root under the caller's `TMPDIR` or the system
+temporary directory. Python temporary files, child `TMPDIR` values, and batch Emacs native
+compilation output stay in that root. The gate holds an exclusive lock on the root from creation
+through removal after success, failure, `KeyboardInterrupt`, or `SIGTERM`. Each run also collects
+unlocked roots older than six hours and reports the number of roots and disk bytes removed on stderr.
+Atomic output publication uses the destination filesystem when it differs from the scratch root's
+filesystem. The ledger uses unnamed staging on filesystems that support it.
 
 `diagnostics` carries `argv`, `exit_code` or `signal`, `output_bytes`, `output_tail` (at most 4 KiB),
 `output_truncated` and, when execution failed, `error`. Every subprocess the gate starts (git

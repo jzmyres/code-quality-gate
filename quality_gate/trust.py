@@ -28,7 +28,7 @@ from typing import Literal, TypedDict
 from . import policy
 from . import tools as tools_module
 from .adapters import config_from_document, adapter_for, load_config
-from .runner import RunLimits
+from .runner import RunLimits, temporary_directory
 from .files import (
     GitExecution,
     DiffBase, DiffBaseOverride, GitInspectionError, git, split_nul, type_name, run_git,
@@ -1046,8 +1046,8 @@ def prepare_trust(root: Path, value: str, allowed: list[str]) -> Trust:
     _refuse_inside(root)
     source = _directory_source(root, value)
     temporary = [
-        tempfile.TemporaryDirectory(prefix="qg-tree-"),
-        tempfile.TemporaryDirectory(prefix="qg-merge-"),
+        temporary_directory(prefix="qg-tree-"),
+        temporary_directory(prefix="qg-merge-"),
     ]
     try:
         return _prepare_source(root, source, temporary, allowed)
@@ -1240,7 +1240,7 @@ def _resolve_revision(root: Path, revision: str) -> str:
 def revision_staging_area() -> Iterator[Path]:
     """A temporary staging area whose creation and removal are usage errors."""
     try:
-        directory = tempfile.TemporaryDirectory(prefix="qg-debt-")
+        directory = temporary_directory(prefix="qg-debt-")
     except OSError as error:
         raise UsageError(
             f"staging area: expected a creatable temporary directory, got {error}"

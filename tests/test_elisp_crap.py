@@ -6,6 +6,7 @@ import os
 import shlex
 import subprocess
 import tomllib
+from pathlib import Path
 
 from support import (
     FixtureCase,
@@ -22,6 +23,25 @@ from support_elisp_tests import MODULE, SUITE, config
 from support_trust import TrustCase
 
 __all__ = ()
+
+
+def write_complexity_wrapper(wrapper: Path, command: str) -> None:
+    """Intercept the complexity helper while forwarding other Emacs invocations."""
+    wrapper.write_text(
+        '#!/bin/sh\n'
+        'intercept() {\n'
+        '    while [ "$#" -ge 4 ]; do\n'
+        '        case "$1:$2:$3" in\n'
+        f'            -l:*qg-elisp-complexity.el:--eval) {command};;\n'
+        '        esac\n'
+        '        shift\n'
+        '    done\n'
+        '}\n'
+        'intercept "$@"\n'
+        'exec emacs "$@"\n',
+        encoding="utf-8",
+    )
+    wrapper.chmod(0o755)
 
 
 COMPLEXITY_SOURCE = """\
@@ -467,15 +487,12 @@ checks = ["crap"]
         wrapper = self.base / "emacs-wrapper"
         cases = (
             ("exec emacs -Q --batch --eval '(kill-emacs 3)'", "unsupported", "exit 3"),
-            (f'exec emacs -Q --batch -l {shlex.quote(str(bad_helper))} --eval "$6"',
+            (f'exec emacs -Q --batch -l {shlex.quote(str(bad_helper))} --eval "$4"',
              "error", "expected valid complexity definitions"),
         )
         for command, outcome, reason in cases:
             with self.subTest(outcome=outcome):
-                wrapper.write_text('#!/bin/sh\ncase "$4" in\n'
-                                   f'*qg-elisp-complexity.el) {command};;\n'
-                                   'esac\nexec emacs "$@"\n', encoding="utf-8")
-                wrapper.chmod(0o755)
+                write_complexity_wrapper(wrapper, command)
                 text = crap_config().replace('suite = "tests/suite.el"',
                                              f'suite = "tests/suite.el"\nemacs = {json.dumps(str(wrapper))}')
                 self.write_config(text)
@@ -502,10 +519,9 @@ checks = ["crap"]
         helper.write_text('(defun qg-elisp-complexity-run (_root _files result) '
                           f'(with-temp-file result (insert {json.dumps(report)})))\n', encoding="utf-8")
         wrapper = self.base / "emacs-wrapper"
-        wrapper.write_text('#!/bin/sh\ncase "$4" in\n'
-                           f'*qg-elisp-complexity.el) exec emacs -Q --batch -l {shlex.quote(str(helper))} '
-                           '--eval "$6";;\nesac\nexec emacs "$@"\n', encoding="utf-8")
-        wrapper.chmod(0o755)
+        write_complexity_wrapper(
+            wrapper, f'exec emacs -Q --batch -l {shlex.quote(str(helper))} --eval "$4"',
+        )
         self.write_config(crap_config().replace('suite = "tests/suite.el"',
                           f'suite = "tests/suite.el"\nemacs = {json.dumps(str(wrapper))}'))
         result, _document, check = self.run_crap()

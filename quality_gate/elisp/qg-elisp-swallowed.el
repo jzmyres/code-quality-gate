@@ -219,6 +219,8 @@ Each row holds the result of READER or a reader error."
      (vconcat (seq-sort-by (lambda (row) (aref row 0)) #'<
                            (seq-mapcat #'qg-elisp-swallowed--shape-walk forms))))))
 
+(declare-function qg-elisp-child-temporary-file "qg-elisp-child" (prefix))
+
 (when (bound-and-true-p edebug-all-defs)
   (require 'ert)
   (ert-deftest qg-swallowed-reader-coverage ()
@@ -233,8 +235,8 @@ Each row holds the result of READER or a reader error."
     (should (equal (qg-elisp-swallowed--case-body
                     '(condition-case nil (work) (error) (quit (clean-up) (stop))))
                    '((work) (clean-up) (stop))))
-    (let ((source (make-temp-file "qg-swallowed-"))
-          (manifest (make-temp-file "qg-swallowed-manifest-")))
+    (let ((source (qg-elisp-child-temporary-file "qg-swallowed-"))
+          (manifest (qg-elisp-child-temporary-file "qg-swallowed-manifest-")))
       (unwind-protect
           (progn
             (with-temp-file source

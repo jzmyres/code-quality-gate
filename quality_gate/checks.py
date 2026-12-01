@@ -114,6 +114,7 @@ from .runner import (
     execution_outcome,
     mark_step,
     remaining_budget,
+    publication_directory, temporary_directory,
 )
 
 RUN_ALLOWANCE_SECONDS = 300
@@ -1047,7 +1048,7 @@ def run_policy_checks(
     results = recording.results
     selected = list(config.checks) if selection.selected_ids is None else selection.selected_ids
     selected_checks = [config.checks[identifier] for identifier in selected]
-    run_directory = tempfile.TemporaryDirectory(prefix="qg-run-")
+    run_directory = temporary_directory(prefix="qg-run-")
     contract_extraction = (
         selection.module_contracts and workspace.inventory_code == 0 and len(config.modules) >= 2
     )
@@ -2200,7 +2201,7 @@ def _stage_record(
     original = read_regular(destination.parent, destination.name)
     if original is None:
         raise GateError(f"{check.id}: expected an existing regular baseline at {destination}")
-    directory = Path(staging.enter_context(tempfile.TemporaryDirectory(
+    directory = Path(staging.enter_context(publication_directory(
         prefix=f".{destination.name}.", dir=destination.parent,
     )))
     backup, replacement = directory / "original", directory / "recorded"

@@ -8,7 +8,6 @@ import json
 import os
 import stat
 import sys
-import tempfile
 import time
 from .ratchet import BaselineMetric, RatchetCriteria
 from collections import Counter, defaultdict
@@ -60,7 +59,7 @@ from .ratchet import (
     Domain, Finding, FindingResult, RatchetResult, STALE_BASELINE_ENTRY,
     evaluate as evaluate, load_baseline, tighter_bound,
 )
-from .runner import EXECUTION_OUTCOMES, Diagnostics, execution_outcome, mark_step
+from .runner import EXECUTION_OUTCOMES, Diagnostics, execution_outcome, mark_step, publication_file
 
 
 PASS = "pass"
@@ -1376,10 +1375,10 @@ def _append_record(fd: int, line: bytes) -> None:
 
 
 def _publish_first_record(path: Path, line: bytes) -> None:
-    with tempfile.NamedTemporaryFile(dir=path.parent, prefix=".qg-ledger-") as temporary:
-        _write_record(temporary.fileno(), line)
+    with publication_file(dir=path.parent) as (fd, publish):
+        _write_record(fd, line)
         try:
-            os.link(temporary.name, path)
+            publish(path)
         except FileExistsError:
             _append_record(_open_ledger(path), line)
 
@@ -1399,7 +1398,7 @@ def _prepare_ledger(path: Path) -> None:
     except FileNotFoundError:
         if path.is_symlink():
             raise
-        with tempfile.NamedTemporaryFile(dir=path.parent, prefix=".qg-ledger-"):
+        with publication_file(dir=path.parent):
             return
     try:
         _lock_ledger(fd)
