@@ -18,8 +18,8 @@ from support import (
     report_text,
     report_value,
 )
-from test_elisp_tests import MODULE, SUITE, config
-from test_trust import TrustCase
+from support_elisp_tests import MODULE, SUITE, config
+from support_trust import TrustCase
 
 __all__ = ()
 

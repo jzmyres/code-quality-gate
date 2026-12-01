@@ -2271,7 +2271,9 @@ enforcement = "enforced"
                 self.assertFalse(check["satisfied"])
 
     def test_module_graph_measures_this_repository_directly(self) -> None:
-        spec = module_graph.GraphSpec(("python", "test"), ("tests/test_*.py",))
+        spec = load_config(GATE).checks["module-graph"].spec
+        assert isinstance(spec, module_graph.GraphSpec)
+        self.assertEqual(spec.suites, ("tests/test_*.py", "tests/elisp/*-tests.el"))
         modules = [
             path.relative_to(GATE).as_posix()
             for directory in ("quality_gate", "tests")
@@ -2279,23 +2281,26 @@ enforcement = "enforced"
         ]
         measurement, cycles, suite_edges, program_edges = _measure_python_graph(GATE, modules, spec)
         self.assertEqual(cycles, [])
-        self.assertEqual(len(suite_edges), measurement["value"])
+        self.assertEqual(suite_edges, [])
         self.assertIn("quality_gate/history.py", array(measurement["modules"], "modules"))
         self.assertEqual(program_edges, [])
+        measured_edges = {
+            (row["source"], row["target"], row["line"]) for row in report_rows(measurement, "edges")
+        }
         for source, target in (
-            ("tests/test_adapters.py", "tests/test_python_tests.py"),
-            ("tests/test_cli.py", "tests/test_python_crap.py"),
-            ("tests/test_cli.py", "tests/test_speculative_generality.py"),
-            ("tests/test_pytest_mutation.py", "tests/test_python_mutation.py"),
-            ("tests/test_shell_crap.py", "tests/test_python_tests.py"),
+            ("tests/test_adapters.py", "tests/support_python_tests.py"),
+            ("tests/test_cli.py", "tests/support_crap.py"),
+            ("tests/test_cli.py", "tests/support_speculative_generality.py"),
+            ("tests/test_pytest_mutation.py", "tests/support_mutation.py"),
+            ("tests/test_shell_crap.py", "tests/support_python_tests.py"),
         ):
             lines = (GATE / source).read_text(encoding="utf-8").splitlines()
             module = PurePosixPath(target).stem
             prefix = f"from {module} import "
             line, = (index for index, text in enumerate(lines, 1) if text.startswith(prefix))
-            self.assertIn(module_graph.Edge(source, target, line), suite_edges)
+            self.assertIn((source, target, line), measured_edges)
         self.assertEqual(measurement["modules"], sorted(modules))
-        self.assertEqual(measurement["value"], 20)
+        self.assertEqual(measurement["value"], 0)
 
     def declare_check(
         self, name: str, adapter: str, *, tier: int, enforcement: str,

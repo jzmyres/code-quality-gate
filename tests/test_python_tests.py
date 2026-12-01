@@ -27,7 +27,6 @@ from support import (
     assert_sampled_test,
     assert_unreadable_cgroup,
     unreadable_cgroup,
-    PYTHON_COMMON_RULE_LINES,
     PYTHON_TEST_HEADER,
     FixtureCase,
     assert_gate_temporary_directory,
@@ -42,6 +41,7 @@ from support import (
     report_text,
     report_rows,
 )
+from support_python_tests import tests_config
 
 from quality_gate import output_patterns, python_tests, regexrun, test_results
 from quality_gate.gate_result import AdapterContext, CheckResult, CoverageEvidence
@@ -69,60 +69,6 @@ def assert_tests_pass(
     case.assertEqual(check["outcome"], "pass")
     case.assertEqual(check["measurement"], {"tests": expected})
     return check
-
-
-def tests_config(
-    *,
-    run: str = '["{python}", "-m", "unittest", "discover", "-s", "tests"]',
-    tests_pattern: str = r"^Ran (\d+) tests? in",
-    skipped_pattern: str | None = None,
-    budget: int | None = None,
-) -> str:
-    lines = [
-        "schema = 2",
-        "",
-        "[code]",
-        'patterns = ["*.py"]',
-        'shebangs = ["python*"]',
-        "",
-        "[levels]",
-        "required_tiers = [1]",
-        "",
-        "[classes.test]",
-        "code = true",
-        'description = "Python tests"',
-        'checks = ["tests"]',
-        "",
-        "[classes.config]",
-        "code = false",
-        'description = "Configuration"',
-        "",
-        "[classes.doc]",
-        "code = false",
-        'description = "Documentation"',
-        "",
-        "[checks.tests]",
-        'adapter = "python_tests"',
-        "tier = 1",
-        'enforcement = "enforced"',
-        f"run = {run}",
-        f"tests_pattern = {json.dumps(tests_pattern)}",
-    ]
-    if skipped_pattern is not None:
-        lines.append(f"skipped_pattern = {json.dumps(skipped_pattern)}")
-    if budget is not None:
-        lines.append(f"budget_seconds = {budget}")
-    lines.extend(
-        [
-            "",
-            "[[rule]]",
-            'pattern = "tests/*.py"',
-            'class = "test"',
-            'reason = "tests"',
-        ]
-    )
-    lines.extend(PYTHON_COMMON_RULE_LINES)
-    return "\n".join(lines)
 
 
 class CopyTreeWritableTests(unittest.TestCase):

@@ -10,7 +10,7 @@ from pathlib import Path
 from unittest import mock
 
 from support import GATE
-from test_runner import _detached_child_program, _kill_and_reap, _run_detached
+from support_runner import _detached_child_program, _kill_and_reap, _run_detached
 
 sys.path.insert(0, str(GATE))
 from quality_gate import runner

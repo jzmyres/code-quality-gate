@@ -784,7 +784,7 @@ class GateDeltaTests(FixtureCase):
         self.assertIn("matches no file", report_text(inventory, "reason"))
 
     def case_lint(self, name: str) -> None:
-        from test_elisp_lint import CLEAN_MODULE, config
+        from support_lint import CLEAN_MODULE, config
 
         for relative in ("pkg/__init__.py", "pkg/a.py", "pkg/b.py", "tests/test_cases.py"):
             (self.repo / relative).unlink()

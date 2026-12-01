@@ -33,7 +33,7 @@ from support import (
     with_clones,
 )
 from support import PYTHON_TEST_HEADER, report_rows, report_text, report_value, stub_check_result
-from test_python_crap import crap_config
+from support_crap import crap_config
 from quality_gate.adapters import load_config
 from quality_gate.checks import (
     CheckInventory, _CheckDestination, _CheckExecution, _CheckWorkspace, _DispatchDependencies,

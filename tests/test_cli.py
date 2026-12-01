@@ -7,8 +7,8 @@ from hashlib import sha256
 from subprocess import CompletedProcess
 
 from support import FixtureCase, baseline_text, output, report_rows
-from test_python_crap import crap_config
-from test_speculative_generality import CHECK, CONFIG
+from support_crap import crap_config
+from support_speculative_generality import CHECK, CONFIG
 
 from quality_gate import gate_result
 

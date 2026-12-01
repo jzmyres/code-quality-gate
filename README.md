@@ -703,7 +703,8 @@ file does not create this edge. Python has no sourcer-call edge.
 
 The graph also reports dependencies between distinct test
 suites. Suite patterns match repository-relative paths, so suites can share support modules
-outside those patterns.
+outside those patterns. The gate's own policy declares `tests/test_*.py` and
+`tests/elisp/*-tests.el` as suites.
 
 Rule 3 reports each dependency from a non-program module to a policy-declared program.
 Each finding names both modules and gives the source file and line of the edge.

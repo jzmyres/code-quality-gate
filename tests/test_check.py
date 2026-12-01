@@ -31,7 +31,8 @@ from support import (
     stub_check_result,
     with_clones,
 )
-from test_python_crap import crap_config
+from support_adapters import SLEEP_STUB
+from support_crap import crap_config
 from quality_gate.gate_result import AdapterContext, CheckResult
 from quality_gate.policy import ParsedSpec
 
@@ -44,59 +45,6 @@ gate_result = importlib.import_module("quality_gate.gate_result")
 cli = importlib.import_module("quality_gate.cli")
 policy = importlib.import_module("quality_gate.policy")
 tools = importlib.import_module("quality_gate.tools")
-
-
-class _SleepSpec:
-    def __init__(self, sleep_seconds: int, budget_seconds: int) -> None:
-        self.sleep_seconds = sleep_seconds
-        self.budget_seconds = budget_seconds
-
-
-def _parse_sleep(raw: dict[str, object], root: Path, path: Path, full_key: str) -> ParsedSpec:
-    baseline = None
-    if "baseline" in raw:
-        baseline = root / policy.string(
-            raw, "baseline", path, f"{full_key}.baseline"
-        )
-    threshold = None
-    if "threshold" in raw:
-        threshold = policy.policy_number(
-            raw, "threshold", path, f"{full_key}.threshold"
-        )
-    return ParsedSpec(
-        _SleepSpec(
-            policy.integer(raw, "sleep_seconds", path, f"{full_key}.sleep_seconds"),
-            policy.integer(raw, "budget_seconds", path, f"{full_key}.budget_seconds"),
-        ),
-        "sleep/1",
-        ("tests",),
-        threshold=threshold,
-        baseline=baseline,
-    )
-
-
-def _run_sleep(context: AdapterContext) -> CheckResult:
-    check = context.check
-    spec = check.spec
-    assert isinstance(spec, _SleepSpec)
-    time.sleep(spec.sleep_seconds)
-    return stub_check_result(
-        check,
-        spec.budget_seconds,
-        measurement={"tests": 1},
-        tests_ran=1,
-        tests_skipped=0,
-    )
-
-
-SLEEP_STUB = adapters.AdapterDescriptor(
-    "sleep-stub",
-    ("sleep_seconds", "budget_seconds", "baseline", "threshold"),
-    _parse_sleep,
-    _run_sleep,
-    runs_suite=False,
-    budget=lambda spec: spec.budget_seconds,
-)
 
 
 def _parse_requires(raw: dict[str, object], root: Path, path: Path, full_key: str) -> ParsedSpec:

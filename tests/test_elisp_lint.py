@@ -5,19 +5,10 @@ import json
 import shlex
 import shutil
 
-from support import BASE_CONFIG, FixtureCase, output, report_rows, report_text
-from test_lint import LINT_CONFIG, LISP_SOURCE
+from support import FixtureCase, output, report_rows, report_text
+from support_lint import CLEAN_MODULE, config
 
 __all__ = ()
-
-
-CLEAN_MODULE = LISP_SOURCE.replace('value"', 'value."').replace("lint-sample-missing-value)", "42)")
-
-
-def config(options: str = "", extra_rules: str = "") -> str:
-    return BASE_CONFIG.replace('checks = ["smoke"]', 'checks = ["smoke", "lint"]').replace(
-        'pattern = "*.py"', 'pattern = "src/*.el"',
-    ) + LINT_CONFIG + options + extra_rules
 
 
 class ElispLintTests(FixtureCase):

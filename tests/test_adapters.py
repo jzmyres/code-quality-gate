@@ -19,7 +19,8 @@ from support import (
     GATE, FixtureCase, baseline_text, fixture_check, fixture_config, fixture_context,
     report_rows, report_value, stub_check_result, with_clones,
 )
-from test_python_tests import tests_config
+from support_adapters import FLOOR_CONFIG, FLOOR_STUB, StubSpec, floor_entry_direction, parse_stub, run_stub
+from support_python_tests import tests_config
 
 import hashlib
 import json
@@ -55,36 +56,6 @@ from quality_gate.adapters import _evaluate, _load_baseline
 __all__ = ()
 
 sys.path.insert(0, str(GATE))
-@dataclasses.dataclass(frozen=True)
-class StubSpec:
-    count: int
-
-
-def parse_stub(
-    raw: dict[str, object], root: Path, path: Path, full_key: str
-) -> adapters.ParsedSpec:
-    count = policy.integer(raw, "count", path, f"{full_key}.count")
-    baseline = (
-        policy.baseline_path(raw, root, path, full_key)
-        if "baseline" in raw
-        else None
-    )
-    return adapters.ParsedSpec(
-        StubSpec(count), "stub/1", ("tests",), threshold=0, baseline=baseline
-    )
-
-
-def run_stub(context: adapters.AdapterContext) -> gate_result.CheckResult:
-    check = context.check
-    spec = check.spec
-    assert isinstance(spec, StubSpec)
-    return stub_check_result(
-        check, 600, tests_ran=spec.count, tests_skipped=0
-    )
-
-
-def floor_entry_direction(subject: str, configured: str) -> str:
-    return "min" if subject == "floor-subject" else configured
 
 
 STUB = adapters.AdapterDescriptor(
@@ -99,17 +70,6 @@ STUB = adapters.AdapterDescriptor(
     layer="detail",
 )
 
-
-FLOOR_STUB = adapters.AdapterDescriptor(
-    "floor-stub",
-    ("count", "baseline"),
-    parse_stub,
-    run_stub,
-    runs_suite=False,
-    default_direction="max",
-    budget=lambda spec: 3,
-    entry_direction=floor_entry_direction,
-)
 
 STUB_CONFIG = """\
 schema = 2
@@ -130,25 +90,6 @@ enforcement = "enforced"
 count = 4
 """
 
-FLOOR_CONFIG = """\
-schema = 2
-
-[code]
-patterns = ["*.py"]
-shebangs = []
-
-[classes.python]
-code = true
-description = "Python source"
-checks = ["floor"]
-
-[checks.floor]
-adapter = "floor-stub"
-tier = 1
-enforcement = "enforced"
-count = 4
-baseline = "floor.toml"
-"""
 
 VERIFICATION_CONFIG = """\
 schema = 2

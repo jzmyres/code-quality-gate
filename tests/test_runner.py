@@ -19,7 +19,7 @@ from typing import IO
 from unittest import mock
 
 from support import GATE
-from quality_gate.runner import RunResult
+from support_runner import _detached_child_program, _kill_and_reap, _run_detached
 
 __all__ = ()
 
@@ -108,39 +108,6 @@ class _FakeProcess:
 
 def _timeout() -> subprocess.TimeoutExpired:
     return subprocess.TimeoutExpired(["child"], 1.0)
-
-
-def _kill_and_reap(process: subprocess.Popen[bytes]) -> None:
-    if process.poll() is None:
-        process.kill()
-    process.wait()
-
-
-def _detached_child_program(pid_file: Path) -> str:
-    return (
-        "import subprocess\n"
-        "import sys\n"
-        "child = subprocess.Popen(\n"
-        "    [sys.executable, '-c', 'import time; time.sleep(30)'],\n"
-        "    start_new_session=True,\n"
-        "    stdin=subprocess.DEVNULL,\n"
-        "    stdout=subprocess.DEVNULL,\n"
-        "    stderr=subprocess.DEVNULL,\n"
-        ")\n"
-        f"open({str(pid_file)!r}, 'w', encoding='utf-8').write("
-        "str(child.pid))\n"
-    )
-
-def _run_detached(
-    program: str, pid_file: Path, patch: AbstractContextManager[object],
-) -> tuple[RunResult, int]:
-    with patch:
-        result = runner.run(
-            [sys.executable, "-c", program], limits=runner.RunLimits(budget_seconds=5)
-        )
-    pid = int(pid_file.read_text(encoding="utf-8"))
-    runner._kill_adopted({pid})
-    return result, pid
 
 
 class WorkerCountTests(unittest.TestCase):

@@ -7,21 +7,12 @@ from unittest import mock
 
 from support import report_rows, report_text, report_value
 from support import syntax_node
-from support import BASE_CONFIG, GATE, FixtureCase, baseline_text, output
+from support import GATE, FixtureCase, baseline_text, output
+from support_speculative_generality import CHECK, CONFIG
 
 from quality_gate import elisp_lang, python_lang, speculative_generality as generality
 
 __all__ = ()
-
-CHECK = "speculative_generality"
-CONFIG = BASE_CONFIG.replace('checks = ["smoke"]', f'checks = ["{CHECK}"]').replace(
-    'pattern = "*.py"', 'pattern = "[as]*"',
-) + f"""
-[checks.{CHECK}]
-adapter = "{CHECK}"
-tier = 1
-enforcement = "enforced"
-"""
 
 
 class SpeculativeGeneralityTests(FixtureCase):

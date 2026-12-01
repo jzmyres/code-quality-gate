@@ -15,7 +15,7 @@ from unittest import mock
 
 from support import report_value
 from support import RunOptions, output, report_text, report_strings, shape_function
-from test_python_mutation import MutationCase, mutation_config
+from support_mutation import MutationCase, mutation_config
 
 from quality_gate import pytest_mutation_run, python_lang, mutation as engine
 from quality_gate.policy import GateError

@@ -19,16 +19,16 @@ from support import (
     baseline_text,
     output,
 )
-from test_trust import TrustCase
+from support_trust import TrustCase
+from support_verification import (
+    ADOPTION_REASON, BASELINE, METRIC_VERSION, executed_entry, exclusion_entry,
+    verification_baseline, verification_config,
+)
 
 from quality_gate.adapters import load_config
 from quality_gate.verification import _measure_exclusions
 
 __all__ = ()
-
-BASELINE = "quality-gate-verification.toml"
-METRIC_VERSION = "verification/1"
-ADOPTION_REASON = "measured at adoption (M2c, 2026-10-25)"
 
 
 def noqa_source(count: int) -> str:
@@ -56,73 +56,6 @@ class FindingMixin:
             if item["subject"] == subject:
                 return item
         raise AssertionError(f"no finding {subject!r} in {check['findings']!r}")
-
-
-def verification_config(
-    *,
-    baseline: str = BASELINE,
-    requires: str | None = "tests",
-) -> str:
-    lines = [
-        "schema = 2",
-        "",
-        "[code]",
-        'patterns = ["*.py"]',
-        'shebangs = ["python*"]',
-        "",
-        "[levels]",
-        "required_tiers = [1]",
-        "",
-        "[classes.python]",
-        "code = true",
-        'description = "Python source"',
-        'checks = ["tests", "verification"]',
-        "",
-        "[classes.test]",
-        "code = true",
-        'description = "Python tests"',
-        'checks = ["tests", "verification"]',
-        "",
-        "[classes.config]",
-        "code = false",
-        'description = "Configuration"',
-        "",
-        "[classes.doc]",
-        "code = false",
-        'description = "Documentation"',
-        "",
-        "[checks.tests]",
-        'adapter = "python_tests"',
-        "tier = 1",
-        'enforcement = "enforced"',
-        'run = ["{python}", "-m", "unittest", "discover", "-s", "tests"]',
-        f"tests_pattern = {json.dumps(r'^Ran (\d+) tests? in')}",
-        f"skipped_pattern = {json.dumps(r'skipped=(\d+)')}",
-        "",
-        "[checks.verification]",
-        'adapter = "verification"',
-        "tier = 1",
-        'enforcement = "enforced"',
-    ]
-    if requires is not None:
-        lines.append(f"requires = {json.dumps(requires)}")
-    lines.append(f'baseline = "{baseline}"')
-    lines.extend(
-        [
-            "",
-            "[[rule]]",
-            'pattern = "tests/*.py"',
-            'class = "test"',
-            'reason = "tests"',
-            "",
-            "[[rule]]",
-            'pattern = "pkg/*.py"',
-            'class = "python"',
-            'reason = "source"',
-        ]
-    )
-    lines.extend(PYTHON_COMMON_RULE_LINES)
-    return "\n".join(lines)
 
 
 def verification_with_crap_config() -> str:
@@ -264,12 +197,6 @@ def rewriting_config(rewrite: str) -> str:
     )
 
 
-def verification_baseline(entries: list[dict[str, object]]) -> str:
-    return baseline_text(
-        entries, check="verification", metric_version=METRIC_VERSION
-    )
-
-
 def multi_verification_config() -> str:
     extra = (
         '[checks.second]\nadapter = "verification"\ntier = 1\n'
@@ -288,27 +215,9 @@ def second_baseline(bound: int) -> str:
     )
 
 
-def executed_entry(bound: int) -> dict[str, object]:
-    return {
-        "subject": "tests:tests:executed",
-        "bound": bound,
-        "reason": ADOPTION_REASON,
-    }
-
-
 def skipped_entry(bound: int) -> dict[str, object]:
     return {
         "subject": "tests:tests:skipped",
-        "bound": bound,
-        "reason": ADOPTION_REASON,
-    }
-
-
-def exclusion_entry(
-    relative: str, metric: str, bound: int
-) -> dict[str, object]:
-    return {
-        "subject": f"exclusions:{relative}:{metric}",
         "bound": bound,
         "reason": ADOPTION_REASON,
     }
@@ -476,16 +385,16 @@ class VerificationTests(FindingMixin, FixtureCase):
 
     def test_verification_ceiling_accepts_the_bound_and_rejects_an_increase(self) -> None:
         self.add_tests(1)
-        self.add_file("pkg/mod.py", noqa_source(1))
-        self.write_verification_baseline([executed_entry(1), exclusion_entry("pkg/mod.py", "noqa", 1)])
+        self.add_file("pkg/ceiling.py", noqa_source(1))
+        self.write_verification_baseline([executed_entry(1), exclusion_entry("pkg/ceiling.py", "noqa", 1)])
         result, document, check = self.run_verification()
         self.assertEqual(result.returncode, 0, output(result))
         self.assertEqual(document["decision"], "accepted_with_exceptions")
-        self.assertTrue(self.finding(check, "exclusions:pkg/mod.py:noqa")["covered_by_baseline"])
+        self.assertTrue(self.finding(check, "exclusions:pkg/ceiling.py:noqa")["covered_by_baseline"])
 
-        self.add_file("pkg/mod.py", noqa_source(2))
+        self.add_file("pkg/ceiling.py", noqa_source(2))
         result, _document, check = self.failed_verification()
-        finding = self.finding(check, "exclusions:pkg/mod.py:noqa")
+        finding = self.finding(check, "exclusions:pkg/ceiling.py:noqa")
         self.assertEqual((finding["value"], finding["bound"]), (2, 1))
         self.assertIn("baseline bound 1", result.stderr)
 

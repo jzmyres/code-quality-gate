@@ -2,35 +2,12 @@
 from __future__ import annotations
 
 from support import BASE_CONFIG, GATE, FixtureCase, baseline_text, output
+from support_lint import LINT_CONFIG, LISP_SOURCE
 
 from quality_gate.adapters import load_config
 from quality_gate.policy import ConfigError
 
 __all__ = ()
-
-
-LISP_SOURCE = """\
-;;; lint-sample.el --- Lint fixture  -*- lexical-binding: t; -*-
-
-;;; Commentary:
-;; A module with a compiler warning and a documentation issue.
-
-;;; Code:
-
-(defun lint-sample-value ()
-  "Return the fixture value"
-  lint-sample-missing-value)
-
-(provide 'lint-sample)
-;;; lint-sample.el ends here
-"""
-
-LINT_CONFIG = """\
-[checks.lint]
-adapter = "lint"
-tier = 1
-enforcement = "enforced"
-"""
 
 
 def config(options: str = "") -> str:

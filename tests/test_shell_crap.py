@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 
 from support import GATE, FixtureCase, baseline_text, output, report_rows, report_value
-from test_python_tests import tests_config
+from support_python_tests import tests_config
 
 __all__ = ()
 

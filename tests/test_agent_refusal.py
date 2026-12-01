@@ -12,7 +12,7 @@ from unittest import mock
 
 from support import report_text
 from support import PYTHON_TEST_HEADER, FixtureCase, output
-from test_python_crap import crap_config
+from support_crap import crap_config
 
 from quality_gate import adapters, checks, cli, policy
 from quality_gate.trust import Trust

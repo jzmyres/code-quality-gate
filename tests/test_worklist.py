@@ -20,13 +20,13 @@ from support import (
     BASE_CONFIG, GATE, FixtureCase, PYTHON_TEST_HEADER, baseline_text, output,
     with_clones,
 )
-from test_python_crap import crap_config
-from test_verification import (
+from support_adapters import SLEEP_STUB
+from support_crap import crap_config
+from support_verification import (
     executed_entry, exclusion_entry, verification_baseline, verification_config,
 )
 
 from quality_gate import adapters, checks, policy, worklist
-from test_check import SLEEP_STUB
 from quality_gate.adapters import load_config
 from quality_gate.gate_result import AdapterContext, CheckResult, check_result
 from typing import Never

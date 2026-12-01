@@ -376,6 +376,7 @@ adapter = "module_graph"
 tier = 1
 enforcement = "enforced"
 classes = ["entry", "python", "test", "hooks", "elisp", "elisp-suite"]
+suites = ["tests/test_*.py", "tests/elisp/*-tests.el"]
 baseline = "quality-gate-module-graph.toml"
 
 [checks.module-tree]
