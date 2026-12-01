@@ -2,8 +2,9 @@
 from __future__ import annotations
 
 import json
+from hashlib import sha256
 
-from support import FixtureCase, output, report_array
+from support import FixtureCase, output
 
 from quality_gate import gate_result
 
@@ -19,7 +20,7 @@ class RepoMapCliTests(FixtureCase):
 
     def test_invalid_or_missing_document_names_input(self) -> None:
         source = self.base / "invalid result.json"
-        for contents in (None, "{", "{}", '{"schema": 3, "schema": 3}', '{"decision": "unknown"}'):
+        for contents in (None, "{", "{}", '{"decision": "unknown"}'):
             with self.subTest(contents=contents):
                 if contents is not None:
                     source.write_text(contents, encoding="utf-8")
@@ -27,6 +28,13 @@ class RepoMapCliTests(FixtureCase):
                 self.assertEqual(result.returncode, 2, output(result))
                 self.assertIn(str(source), result.stderr)
                 self.assertEqual(result.stdout, "")
+
+        source.write_text('{"schema": 3, "schema": 3}', encoding="utf-8")
+        result = self.run_qg("map", str(source), include_repo=False, cwd=self.base)
+        self.assertEqual(result.returncode, 2, output(result))
+        self.assertIn(str(source), result.stderr)
+        self.assertIn("duplicate name 'schema'", result.stderr)
+        self.assertEqual(result.stdout, "")
 
     def test_output_error_names_destination(self) -> None:
         self.commit_all()
@@ -38,47 +46,42 @@ class RepoMapCliTests(FixtureCase):
         self.assertIn(str(self.base), result.stderr)
         self.assertEqual(result.stdout, "")
 
-
-    def test_codecharta_requires_output_before_reading_input(self) -> None:
-        result = self.run_qg("map", "missing.json", "--codecharta", include_repo=False, cwd=self.base)
-        self.assertEqual(result.returncode, 2, output(result))
-        self.assertIn("--codecharta requires --output", result.stderr)
-        self.assertEqual(result.stdout, "")
-
-    def test_codecharta_writes_only_json_and_reports_omitted_edges(self) -> None:
-        document = {**gate_result.error_document(None, "fixture"), "scope": "full",
-                    "changed_paths": ["src/hello.ts"]}
-        document["history"] = {
-            "status": "measured", "files": {}, "functions": [],
-            "coupling": [{"left": "src/hello.ts", "right": "old.ts", "shared_revisions": 1, "degree": 50}],
+    def test_map_preserves_snapshot_and_rejects_codecharta_flag(self) -> None:
+        edge = {"source": "src/café.ts", "target": "helper.ts", "line": 1, "kind": "import"}
+        check = {
+            "execution": "completed", "outcome": "pass", "satisfied": True, "reason": None, "findings": [],
         }
-        source = self.add_file("example.json", json.dumps(document))
-        destination = self.base / "example.cc.json"
-        result = self.run_qg("map", str(source), "--codecharta", "--output", str(destination),
-                             include_repo=False, cwd=self.base)
-        self.assertEqual(result.returncode, 0, output(result))
-        self.assertEqual(result.stdout, "")
-        self.assertIn("omitted edges (total=1", result.stderr)
-        self.assertIn("absent files=1", result.stderr)
-        exported = json.loads(destination.read_text(encoding="utf-8"))
-        self.assertEqual(set(exported), {"meta", "files", "lenses"})
-        self.assertEqual(exported["meta"]["projectName"], "example")
-        self.assertEqual(exported["meta"]["apiVersion"], "2.1")
-        self.assertEqual(exported["lenses"]["dependency"]["edges"], [])
-        self.assertEqual(exported["files"][0]["children"][0]["children"][0]["name"], "hello.ts")
+        document = {
+            **gate_result.error_document(None, "fixture"),
+            "scope": "full",
+            "checks": [
+                {**check, "id": "module-contracts", "adapter": "module-contracts",
+                 "measurement": {"edges": [edge, edge], "modules": ["src/café.ts", "helper.ts"]}},
+                {**check, "id": "module-graph", "adapter": "module_graph",
+                 "measurement": {"edges": [edge, {**edge, "line": 3}]}},
+            ],
+        }
+        source = self.add_file("result.json", json.dumps(document))
+        destination = self.base / "map.json"
 
-    def test_codecharta_invalid_path_leaves_destination_untouched(self) -> None:
-        document = {**gate_result.error_document(None, "fixture"), "scope": "full",
-                    "changed_paths": ["src/invalid\udcff.ts"]}
-        source = self.add_file("example.json", json.dumps(document))
-        destination = self.base / "example.cc.json"
-        destination.write_text("previous export", encoding="utf-8")
-        result = self.run_qg("map", str(source), "--codecharta", "--output", str(destination),
-                             include_repo=False, cwd=self.base)
-        self.assertEqual(result.returncode, 2, output(result))
-        self.assertEqual(result.stdout, "")
-        self.assertIn(repr(report_array(document, "changed_paths")[0]), result.stderr)
-        self.assertEqual(destination.read_text(encoding="utf-8"), "previous export")
+        stdout = self.run_qg("map", str(source), include_repo=False, cwd=self.base)
+        written = self.run_qg(
+            "map", str(source), "--output", str(destination), include_repo=False, cwd=self.base,
+        )
+        self.assertEqual(stdout.returncode, 0, output(stdout))
+        self.assertEqual(written.returncode, 0, output(written))
+        self.assertEqual(stdout.stderr, "")
+        self.assertEqual(written.stderr, "")
+        self.assertEqual(written.stdout, "")
+        snapshot = destination.read_bytes()
+        self.assertEqual(stdout.stdout.encode("utf-8"), snapshot)
+        base_snapshot_sha256 = "522078c42ea739e6ba21378cbb2c00bb36b788a664634b4bd3432f8f3b7006e5"
+        self.assertEqual(sha256(snapshot).hexdigest(), base_snapshot_sha256)
+
+        rejected = self.run_qg("map", str(source), "--codecharta", include_repo=False, cwd=self.base)
+        self.assertEqual(rejected.returncode, 2, output(rejected))
+        self.assertIn("unrecognized arguments: --codecharta", rejected.stderr)
+        self.assertEqual(rejected.stdout, "")
 
 
 class RecordCliTests(FixtureCase):

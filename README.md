@@ -2227,22 +2227,6 @@ Without a history measurement,
 both overlays have `status: "not measured"` and give the reason. A hotspot also requires measured
 complexity. See the [repository map field reference](docs/SCHEMA.md#repository-map).
 
-#### CodeCharta export
-
-```sh
-python3 -I qg.py map RESULT.json --codecharta --output repo-map.cc.json
-```
-
-The command writes CodeCharta 2.1 JSON from the same `repo-map/1` snapshot. It requires
-`--output` and runs no measurements. The file tree follows the snapshot paths. Per-file
-metrics include `crap`, `complexity`, `coverage`, `function_count`, `findings.<check-id>`,
-`churn.revisions`, `churn.added`, `churn.deleted` and `hotspot` where the snapshot has
-evidence. Dependency edges carry `module_graph` and `history` weights. When graph edges are
-unmeasured, the export prints the reason to stderr and includes a dependency lens only if
-the snapshot has history coupling rows. The command also reports omitted edge counts and
-path errors on stderr. See the
-[CodeCharta export schema](docs/SCHEMA.md#codecharta-export).
-
 ### Exit codes
 
 * `0` - the command passed, possibly with exceptions;

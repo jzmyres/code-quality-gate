@@ -39,7 +39,6 @@ from __future__ import annotations
 
 import ast
 import io
-import json
 import subprocess
 import tokenize
 import unittest
@@ -2430,24 +2429,6 @@ class ShippedPolicyTests(FixtureCase):
         self.assertEqual(
             report_value(check, "measurement", "base"), {"commit": base, "source": "QG_DIFF_BASE"}
         )
-
-    def test_shipped_shape_findings_export_by_file(self) -> None:
-        base = self.add_wrapper()
-        checked, _document, _check = self.run_shipped_shape(env={"QG_DIFF_BASE": base})
-        source = self.add_file("shape-result.json", checked.stdout)
-        destination = self.base / "shape.cc.json"
-
-        mapped = self.run_qg("map", str(source), "--codecharta", "--output", str(destination),
-                             include_repo=False, cwd=self.base)
-
-        self.assertEqual(mapped.returncode, 0, output(mapped))
-        exported = json.loads(destination.read_text(encoding="utf-8"))
-        metrics = exported["lenses"]["metrics"]
-        attrs, = (attrs for attrs in metrics["attributes"].values() if "findings.shape" in attrs)
-        self.assertEqual(attrs["findings.shape"], 1)
-        self.assertEqual(metrics["attributeTypes"]["findings.shape"], "absolute")
-        self.assertNotIn("crap", attrs)
-        self.assertNotIn("hotspot", attrs)
 
     def test_the_shipped_policy_does_not_measure_a_clean_tree_without_the_variable(self) -> None:
         self.add_wrapper()

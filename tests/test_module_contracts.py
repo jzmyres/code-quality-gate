@@ -146,11 +146,8 @@ class ShippedCapabilityTests(unittest.TestCase):
             })
             paths, classes, violations = validate_inventory(repo, config)
             self.assertEqual(violations, [])
-            owners, findings = adapters.module_ownership(config, paths, classes)
+            _, findings = adapters.module_ownership(config, paths, classes)
             self.assertEqual(findings, [])
-            exporter = "quality_gate/codecharta.py"
-            self.assertEqual(owners[exporter], "core")
-            self.assertIn(exporter, config.modules["core"].entry_points)
 
 
 class GateModuleContractTests(FixtureCase):

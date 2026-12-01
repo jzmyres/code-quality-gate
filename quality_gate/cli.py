@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Never
 
-from . import checks, codecharta
+from . import checks
 from .adapters import ADAPTERS, load_config
 from .files import (
     STANDALONE_BUILTINS,
@@ -204,7 +204,6 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     mapping.add_argument("result", metavar="RESULT.json")
     mapping.add_argument("--output", metavar="PATH", help="write the map to PATH instead of stdout")
-    mapping.add_argument("--codecharta", action="store_true", help="export cc.json 2.1 to --output PATH")
     return parser
 
 
@@ -232,7 +231,6 @@ class _Options:
     revision: str | None = None
     result: str = ""
     output: str | None = None
-    codecharta: bool = False
 
     def check_scope(self) -> CheckScope | None:
         if self.command != "check":
@@ -337,17 +335,14 @@ def _run_tools(args: _Options) -> int:
     return command_tools_path(lock, args.name)
 
 
-def _map_json(args: _Options) -> tuple[str, dict[str, int]]:
+def _map_json(args: _Options) -> str:
     source = Path(args.result)
-    omitted: dict[str, int] = {}
     try:
         projection = read_repository_map(source, checks.DECISION_MESSAGES)
-        if args.codecharta:
-            projection, omitted = codecharta.export(projection, source.stem)
-        snapshot = json.dumps(projection, indent=2, allow_nan=False, ensure_ascii=not args.codecharta)
+        snapshot = json.dumps(projection, indent=2, allow_nan=False)
     except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError) as error:
         raise UsageError(f"map: invalid check result {args.result}: {error}") from error
-    return snapshot + "\n", omitted
+    return snapshot + "\n"
 
 
 def _write_map(path: str, snapshot: str) -> None:
@@ -358,16 +353,11 @@ def _write_map(path: str, snapshot: str) -> None:
 
 
 def _run_map(args: _Options) -> int:
-    if args.codecharta and args.output is None:
-        raise UsageError("map: --codecharta requires --output")
-    snapshot, omitted = _map_json(args)
+    snapshot = _map_json(args)
     if args.output is None:
         print(snapshot, end="")
     else:
         _write_map(args.output, snapshot)
-    if args.codecharta:
-        reasons = ", ".join(f"{reason}={count}" for reason, count in omitted.items())
-        print(f"map: CodeCharta omitted edges (total={sum(omitted.values())}, {reasons})", file=sys.stderr)
     return 0
 
 
