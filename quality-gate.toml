@@ -23,12 +23,12 @@ paths = ["ruff.toml"]
 [classes.python]
 code = true
 description = "Python programs: the gate command itself"
-checks = ["api-shape", "lint", "types", "untyped-interior", "names", "clones", "tests", "crap", "shape", "variant-dispatch", "verification", "source-chars", "comments", "swallowed_errors", "compat_shims", "speculative_generality", "domain_model", "module-graph", "dead-code", "fails-first"]
+checks = ["api-shape", "lint", "types", "untyped-interior", "names", "clones", "tests", "crap", "shape", "variant-dispatch", "verification", "source-chars", "comments", "swallowed_errors", "compat_shims", "speculative_generality", "domain_model", "module-graph", "surface-owner", "dead-code", "fails-first"]
 
 [classes.entry]
 code = true
 description = "Python entry point and its environment surface"
-checks = ["api-shape", "lint", "types", "names", "clones", "tests", "crap", "shape", "variant-dispatch", "verification", "source-chars", "comments", "swallowed_errors", "compat_shims", "speculative_generality", "domain_model", "env_surface", "module-graph", "dead-code", "fails-first"]
+checks = ["api-shape", "lint", "types", "names", "clones", "tests", "crap", "shape", "variant-dispatch", "verification", "source-chars", "comments", "swallowed_errors", "compat_shims", "speculative_generality", "domain_model", "env_surface", "module-graph", "surface-owner", "dead-code", "fails-first"]
 
 [classes.test]
 code = true
@@ -38,12 +38,12 @@ checks = ["lint", "types", "names", "clones", "tests", "verification", "source-c
 [classes.hooks]
 code = true
 description = "Git hooks and Bash startup code for the Python integration tests"
-checks = ["native-shape", "tests", "shell-crap", "source-chars", "comments", "swallowed_errors", "compat_shims", "speculative_generality", "domain_model", "env_surface", "variant-dispatch"]
+checks = ["native-shape", "tests", "shell-crap", "source-chars", "comments", "swallowed_errors", "compat_shims", "speculative_generality", "domain_model", "env_surface", "variant-dispatch", "surface-owner"]
 
 [classes.elisp]
 code = true
 description = "Emacs Lisp measurement helpers, measured by the gate's own Elisp checks"
-checks = ["api-shape", "native-shape", "variant-dispatch", "elisp-tests", "elisp-crap", "lint", "names", "source-chars", "comments", "swallowed_errors", "compat_shims", "speculative_generality", "domain_model", "env_surface", "module-graph", "fails-first"]
+checks = ["api-shape", "native-shape", "variant-dispatch", "elisp-tests", "elisp-crap", "lint", "names", "source-chars", "comments", "swallowed_errors", "compat_shims", "speculative_generality", "domain_model", "env_surface", "module-graph", "surface-owner", "fails-first"]
 
 [classes.elisp-suite]
 code = true
@@ -246,6 +246,7 @@ entry_points = [
     "quality_gate/elisp/qg-elisp-list.el",
     "quality_gate/elisp/qg-elisp-mutation.el",
     "quality_gate/elisp/qg-elisp-shims.el",
+    "quality_gate/elisp/qg-elisp-surface-owner.el",
     "quality_gate/elisp/qg-elisp-swallowed.el",
     "quality_gate/elisp/qg-elisp-variant.el",
     "quality_gate/elisp/qg-env-surface.el",
@@ -267,6 +268,7 @@ files = [
     "quality_gate/shape.py",
     "quality_gate/shell_syntax.py",
     "quality_gate/source_chars.py",
+    "quality_gate/surface_owner.py",
     "quality_gate/verification.py",
 ]
 entry_points = [
@@ -278,6 +280,7 @@ entry_points = [
     "quality_gate/shape.py",
     "quality_gate/shell_syntax.py",
     "quality_gate/source_chars.py",
+    "quality_gate/surface_owner.py",
     "quality_gate/verification.py",
 ]
 allowed_dependencies = ["core", "elisp", "ratchet"]
@@ -383,6 +386,12 @@ enforcement = "enforced"
 adapter = "tree_edges"
 tier = 1
 enforcement = "enforced"
+
+[checks.surface-owner]
+adapter = "surface_owner"
+tier = 1
+enforcement = "enforced"
+baseline = "quality-gate-surface-owner.toml"
 
 [checks.api-shape]
 adapter = "api_shape"

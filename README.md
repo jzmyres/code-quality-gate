@@ -383,6 +383,26 @@ python3 -I qg.py check --only env_surface --json
 The `measurement.findings` array includes allowed accesses. See the
 [policy schema](docs/SCHEMA.md#environment-access-policy) for the full table.
 
+### External surface ownership
+
+Assign `surface_owner` to the code classes you want it to scan. The check
+belongs to the architecture layer and groups literal external surfaces by
+role and spelling across Python and Emacs Lisp production files.
+
+| Role | What the check reads |
+| --- | --- |
+| Command | The program in a literal process launch, such as the first element of a `subprocess.run` argument list or the program passed to `call-process`. |
+| State path | The literal file or directory name used for a file operation. For a path joined from several segments, the check records the last literal segment. |
+| Data format | A string value for `schema` or `version` in a Python dict or Emacs Lisp alist literal. |
+
+When two or more production modules use the same role and literal, the check
+reports one finding naming the role, the literal, and every source `path:line`.
+Put the external operation in one module and call it from the others. Test
+files and strings used only as messages do not count as owners. Shell reports
+`bash: surface owner not measured` because commands are part of shell syntax.
+The check accepts a reasoned baseline for existing findings.
+[Policy and finding format](docs/SCHEMA.md#external-surface-ownership-policy)
+
 ### Secrets
 
 Every consumer policy requires an enforced `secrets` check. A minimal declaration is
@@ -2124,7 +2144,7 @@ Source spans are unavailable, so `locations` is null. Failure details stay in th
 The gate uses the same order for every repository.
 
 1. **Elimination** (`dead_code`). Deleting unused code shrinks everything the later layers measure.
-2. **Architecture** (`module_contracts`, `module_graph`, `module_tree`, `tree_edges`). Module boundaries decide where code lives.
+2. **Architecture** (`module_contracts`, `module_graph`, `module_tree`, `tree_edges`, `surface_owner`). Module boundaries decide where code lives and which module owns an external operation.
 3. **Interface** (`variant_dispatch`, `env_surface`, `untyped_interior`, `clones`, `names`). This layer measures variants, inputs, duplication and names.
 4. **Shape** (`shape`, `speculative_generality`, `domain_model`). Function boundaries and signatures determine the units measured by detail checks.
 5. **Detail** (CRAP, verification, comments, source characters, Emacs lint and the other debt-capable adapters). These checks measure the code left after the earlier fixes.

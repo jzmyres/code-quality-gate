@@ -29,7 +29,7 @@ from .elisp_rules import DEFAULT_RULES
 from .json_input import array, field as json_field, load_json, optional_field
 from .languages import (
     CallSite, FileIndex, FunctionShape, LiteralUse, Mutation, Mutants, NativeFunction, Owner, ShapeSources,
-    VariantShapes, Wrapper, has_letter, is_native_test_path, source_mutation,
+    Surface, SurfaceRole, VariantShapes, Wrapper, has_letter, is_native_test_path, source_mutation,
 )
 from .module_graph import Edge, ElispGraphRows, GraphSource, unresolved
 from .policy import DEFAULT_TESTS_BUDGET_SECONDS
@@ -262,6 +262,24 @@ def _form_rows(reports: _FormReports, path: str) -> Sequence[object]:
         raise ValueError(error)
     assert rows is not None
     return rows
+
+
+def _surface_rows(reports: _FormReports, path: str) -> Iterator[Surface]:
+    for row in _form_rows(reports, path):
+        match row:
+            case [int() as line, str() as role, str() as literal] if type(line) is int and line > 0:
+                yield Surface(path, line, SurfaceRole(role), literal)
+            case _:
+                raise ValueError(f"{path}: invalid Emacs surface row")
+
+
+def measure_surfaces(root: Path, paths: list[str]) -> list[Surface]:
+    """Read literal process programs, file paths and alist format values with batch Emacs."""
+    mark_step("Emacs Lisp external surfaces")
+    helper = _ELISP_HELPERS / "qg-elisp-surface-owner.el"
+    command = elisp_batch.batch_command("emacs", helper, "(qg-elisp-surface-owner-main)")
+    reports = _form_reports(_run_reader(root, paths, command, 30), paths)
+    return [row for path in reports for row in _surface_rows(reports, path)]
 
 
 def _elisp_names_file(reports: _FormReports, _source: Path, path: str) -> list[naming.Binding]:

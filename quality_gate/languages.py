@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Hashable, Iterable, Mapping
 from dataclasses import dataclass
+from enum import StrEnum
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Generic, Protocol, TypeVar
 
@@ -47,6 +48,27 @@ type _GeneralityDriver = Callable[
 ]
 
 
+class SurfaceRole(StrEnum):
+    """Identify the external operation that gives a literal its meaning."""
+
+    COMMAND = "command"
+    STATE_PATH = "state path"
+    DATA_FORMAT = "data format"
+
+
+@dataclass(frozen=True)
+class Surface:
+    """Locate a literal use of an external surface in one source module."""
+
+    path: str
+    line: int
+    role: SurfaceRole
+    literal: str
+
+
+type SurfaceDriver = Callable[[Path, list[str]], list[Surface]]
+
+
 @dataclass(frozen=True)
 class Language:
     """Register the measurements a source language supports through the same dispatch table."""
@@ -72,6 +94,7 @@ class Language:
     api_shape: api_shape.ApiDriver | None = None
     untyped_interior: UntypedInteriorDriver | None = None
     module_initializer: str | None = None
+    surfaces: SurfaceDriver | None = None
 
 
 type EnvironmentDriver = Callable[

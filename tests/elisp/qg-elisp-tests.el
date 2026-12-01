@@ -14,6 +14,8 @@
 (require 'qg-elisp-swallowed)
 (require 'qg-env-surface)
 
+(declare-function qg-elisp-surface-owner-main "qg-elisp-surface-owner" ())
+
 (defconst qg-elisp-tests--rules
   '((branch if when unless while dolist dotimes cl-dolist cl-dotimes cl-do cl-do*
             dolist-with-progress-reporter ignore-errors bound-and-true-p)
@@ -603,6 +605,47 @@ gate's instrumentation."
   (should (eq (qg-elisp-generality-form-reader 'function) #'ignore))
   (should (eq (qg-elisp-generality-form-reader 'cond) #'qg-elisp-generality-cond-body))
   (should-not (qg-elisp-generality-form-reader 'identity)))
+
+(ert-deftest qg-elisp-surface-owner-locates-literal-operands ()
+  "Report the literal operands of commands, file operations and alists."
+  (require 'qg-elisp-surface-owner)
+  (let ((source (make-temp-file "qg-surfaces-"))
+        (manifest (make-temp-file "qg-surfaces-manifest-")))
+    (unwind-protect
+        (progn
+          (with-temp-file source
+            (insert "(call-process \"cat\" nil nil nil \"argument\")\n"
+                    "(process-file \"tar\")\n"
+                    "(start-process \"process\" nil \"git\")\n"
+                    "(make-process :name \"worker\" :command '(\n"
+                    "  \"make\" \"argument\"))\n"
+                    "(let* ((path (expand-file-name \"cache.json\" root))\n"
+                    "       (alias path))\n"
+                    "  (find-file-noselect alias))\n"
+                    "(write-region start end \"report.json\")\n"
+                    "(list (cons 'schema \"response/2\"))\n"
+                    "'((version . \"response/3\"))\n"
+                    "(message \"cat\")\n"
+                    "'(call-process \"quoted\")\n"
+                    "(expand-file-name \"unused.json\" root)\n"
+                    "(make-process :command (list \"cp\" dynamic-argument))\n"
+                    "(let ((path \"input.txt\")) (insert-file-contents path))\n"
+                    "(list (list :version \"response/4\"))\n"
+                    "`((schema . \"response/5\"))\n"))
+          (with-temp-file manifest
+            (insert (json-encode (vector source))))
+          (let* ((command-line-args-left (list manifest))
+                 (report (json-parse-string (with-output-to-string (qg-elisp-surface-owner-main))
+                                            :null-object nil))
+                 (rows [[1 "command" "cat"] [2 "command" "tar"] [3 "command" "git"]
+                        [5 "command" "make"] [6 "state path" "cache.json"]
+                        [9 "state path" "report.json"] [10 "data format" "response/2"]
+                        [11 "data format" "response/3"] [15 "command" "cp"]
+                        [16 "state path" "input.txt"] [17 "data format" "response/4"]
+                        [18 "data format" "response/5"]]))
+            (should (equal report (vector (vector source rows nil))))))
+      (delete-file source)
+      (delete-file manifest))))
 
 (provide 'qg-elisp-tests)
 (ert-run-tests-batch-and-exit t)

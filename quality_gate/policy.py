@@ -66,6 +66,7 @@ class AdapterName:
     SHAPE = "shape"
     SHELL_CRAP = "shell_crap"
     SOURCE_CHARS = "source_chars"
+    SURFACE_OWNER = "surface_owner"
     TYPES = "types"
     UNTYPED_INTERIOR = "untyped_interior"
     VARIANT_DISPATCH = "variant_dispatch"

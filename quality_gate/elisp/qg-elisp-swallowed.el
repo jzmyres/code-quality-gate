@@ -3,6 +3,7 @@
 ;;; Code:
 
 (require 'json)
+(require 'qg-elisp-list)
 
 (defun qg-elisp-swallowed--row (head construct form)
   "Describe CONSTRUCT at HEAD using the reader representation of FORM."
@@ -80,16 +81,22 @@
 The body readers serve the generality and swallowed-error checks respectively.")
 
 (defconst qg-elisp-swallowed--body-readers
-  '((quote . ignore) (lambda . cddr)
-    (let . qg-elisp-swallowed-binding-body) (let* . qg-elisp-swallowed-binding-body)
-    (condition-case . qg-elisp-swallowed--case-body)
-    (ignore-errors . cdr) (ignore-error . cdr))
-  "Readers for evaluated parts of other forms with special syntax.")
+  '((lambda cddr)
+    (let qg-elisp-swallowed-binding-body parallel)
+    (let* qg-elisp-swallowed-binding-body sequential)
+    (condition-case qg-elisp-swallowed--case-body)
+    (ignore-errors cdr) (ignore-error cdr))
+  "Readers and optional evaluation kinds for forms with special syntax.")
+
+(defun qg-elisp-swallowed-binding-order (head)
+  "Return the initializer evaluation order of the binding form headed by HEAD."
+  (nth 2 (assq head qg-elisp-swallowed--body-readers)))
 
 (defun qg-elisp-swallowed-body-reader (head)
   "Return the reader for the evaluated parts of a form headed by HEAD."
-  (or (nth 3 (alist-get head qg-elisp-swallowed-definition-forms))
-      (alist-get head qg-elisp-swallowed--body-readers)))
+  (or (when (qg-elisp-list-quoted-p head) #'ignore)
+      (nth 3 (alist-get head qg-elisp-swallowed-definition-forms))
+      (cadr (assq head qg-elisp-swallowed--body-readers))))
 
 (defun qg-elisp-swallowed-children (form head)
   "Read the parts of FORM evaluated by HEAD."
@@ -114,11 +121,12 @@ The body readers serve the generality and swallowed-error checks respectively.")
               pending (nconc (qg-elisp-swallowed-children current head) pending))))
     rows))
 
-(defun qg-elisp-swallowed--read (path)
-  "Read PATH without evaluating its forms and return reader findings."
+(defun qg-elisp-swallowed-read-forms (path reader)
+  "Read PATH without evaluating its forms.
+Call READER on the forms in the source buffer."
   (let ((read-circle nil)
         (symbols-with-pos-enabled t)
-        rows)
+        forms result)
     (load-with-code-conversion
      (expand-file-name path) path nil t
      (lambda (buffer _filename)
@@ -126,13 +134,15 @@ The body readers serve the generality and swallowed-error checks respectively.")
          (let ((load-read-function
                 (lambda (stream)
                   (let ((load-read-function nil))
-                    (setq rows (nconc (qg-elisp-swallowed--forms (read-positioning-symbols stream)) rows)))
+                    (push (read-positioning-symbols stream) forms))
                   nil)))
-           (eval-buffer buffer)))))
-    (vconcat (nreverse rows))))
+           (eval-buffer buffer))
+         (setq result (funcall reader (nreverse forms))))))
+    result))
 
-(defun qg-elisp-swallowed-main ()
-  "Write the findings or reader error for each path in the batch manifest."
+(defun qg-elisp-swallowed-read-manifest (reader)
+  "Read the batch manifest and report results for each path.
+Each row holds the result of READER or a reader error."
   (let* ((manifest (pop command-line-args-left))
          (paths (with-temp-buffer
                   (insert-file-contents manifest)
@@ -142,9 +152,15 @@ The body readers serve the generality and swallowed-error checks respectively.")
       (vconcat
        (mapcar (lambda (path)
                  (condition-case failure
-                     (vector path (qg-elisp-swallowed--read path) nil)
+                     (vector path (qg-elisp-swallowed-read-forms path reader) nil)
                    (error (vector path nil (error-message-string failure)))))
                paths))))))
+
+(defun qg-elisp-swallowed-main ()
+  "Write swallowed error findings for each path in the batch manifest."
+  (qg-elisp-swallowed-read-manifest
+   (lambda (forms)
+     (vconcat (mapcan (lambda (form) (nreverse (qg-elisp-swallowed--forms form))) forms)))))
 
 (when (bound-and-true-p edebug-all-defs)
   (require 'ert)

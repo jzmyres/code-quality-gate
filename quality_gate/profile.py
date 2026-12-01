@@ -84,6 +84,7 @@ PROFILE = {
     "secrets": ProfileRule(required=True, repository_wide=True),
     AdapterName.SHELL_CRAP: ProfileRule(6, "crap", languages.BASH, required=True),
     AdapterName.SOURCE_CHARS: ProfileRule(0, required=True),
+    AdapterName.SURFACE_OWNER: ProfileRule(0, "surfaces", required=True),
     "speculative_generality": ProfileRule(0, "speculative_generality", required=True),
     "swallowed_errors": ProfileRule(0, "swallowed_errors", required=True),
     AdapterName.TYPES: ProfileRule(0, "types", languages.PYTHON, required=True),

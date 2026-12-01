@@ -56,7 +56,7 @@ PROFILE_POLICY = BASE_CONFIG.replace(
     'checks = ["smoke"]',
     'checks = ["smoke", "lint", "comments", "swallowed", "shims", "generality", '
     '"env", "variants", "tests", "crap", "shape", "verification", "clones", "chars", "dead", '
-    '"fails-first", "names", "types", "api-shape", "untyped-interior"]',
+    '"fails-first", "names", "types", "api-shape", "untyped-interior", "surface-owner"]',
 ) + r'''
 [names]
 banned = ["data"]
@@ -153,6 +153,11 @@ enforcement = "enforced"
 
 [checks.variants]
 adapter = "variant_dispatch"
+tier = 1
+enforcement = "enforced"
+
+[checks.surface-owner]
+adapter = "surface_owner"
 tier = 1
 enforcement = "enforced"
 

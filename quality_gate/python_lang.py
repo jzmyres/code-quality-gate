@@ -23,8 +23,9 @@ from importlib.machinery import (
     BuiltinImporter, FileFinder, FrozenImporter, ModuleSpec, PathFinder, all_suffixes,
 )
 from inspect import Parameter, Signature, signature
+from itertools import filterfalse
 from pathlib import Path
-from typing import Protocol, TypeGuard, runtime_checkable
+from typing import Protocol, TypeGuard, override, runtime_checkable
 
 from . import comments, compat_shims, domain_model, module_graph, names, swallowed_errors, untyped_interior
 from . import speculative_generality as generality
@@ -34,7 +35,7 @@ from .gate_result import AdapterContext
 from .json_input import load_json
 from .languages import (
     KIND_FUNCTION, KIND_TABLE, CallSite, FileIndex, FunctionShape, LiteralUse, Mutation, Mutants, Owner,
-    ShapeSources, Trial,
+    ShapeSources, Surface, SurfaceRole, Trial,
     VariantShapes, Wrapper, is_test_path, has_letter,
 )
 from .lint import Diagnostic, LintSpec, LintToolError
@@ -2222,6 +2223,152 @@ def measure_variant_shapes(root: Path, paths: list[str]) -> VariantShapes:
         trials.extend(_python_trials(path, tree, _format_literals(tables)))
         uses.extend(_python_literal_uses(path, tree, tables))
     return VariantShapes(owners, tuple(trials), tuple(uses))
+
+
+_SUBPROCESS_LAUNCHES = frozenset({
+    "subprocess.Popen", "subprocess.run", "subprocess.call",
+    "subprocess.check_call", "subprocess.check_output",
+})
+_EXEC_ARGV_LAUNCHES = frozenset({"os.execv", "os.execve", "os.execvp", "os.execvpe"})
+_FILE_OPEN_PARAMETERS = {
+    "open": "file", "builtins.open": "file", "io.open": "file", "os.open": "path",
+}
+_PATH_IO_METHODS = frozenset({"open", "read_text", "write_text", "read_bytes", "write_bytes"})
+_PATH_TYPES = frozenset({"pathlib.Path", "pathlib.PosixPath", "pathlib.WindowsPath", "Path"})
+_FORMAT_SCHEMA_KEY = "schema"
+_FORMAT_VERSION_KEY = "version"
+
+
+def _surface_operand(call: ast.Call, position: int, name: str) -> ast.expr | None:
+    for index, argument in enumerate(call.args):
+        if isinstance(argument, ast.Starred):
+            break
+        if index == position:
+            return argument
+    for named_argument in call.keywords:
+        if named_argument.arg == name:
+            return named_argument.value
+    return None
+
+
+def _argv_program(operand: ast.expr | None) -> ast.expr | None:
+    if isinstance(operand, (ast.List, ast.Tuple)) and operand.elts:
+        return operand.elts[0]
+    return None
+
+
+def _command_operand(call: ast.Call, target: str) -> ast.expr | None:
+    if target in _SUBPROCESS_LAUNCHES:
+        return _argv_program(_surface_operand(call, 0, "args"))
+    if target in _EXEC_ARGV_LAUNCHES:
+        return _argv_program(_surface_operand(call, 1, "args"))
+    return None
+
+
+def _surface_name(node: ast.expr, imports: dict[str, str]) -> str:
+    parts = callee_parts(node)
+    if not parts:
+        return ""
+    first, *rest = parts
+    return ".".join((imports.get(first, first), *rest))
+
+
+def _last_path_literal(
+    parts: Sequence[ast.expr], resolve: Callable[[ast.expr], ast.Constant | None],
+) -> ast.Constant | None:
+    for part in reversed(parts):
+        if (literal := resolve(part)) is not None:
+            return literal
+    return None
+
+
+class _SurfaceReader(ast.NodeVisitor):
+    def __init__(self, path: str) -> None:
+        self.path = path
+        self.rows: list[Surface] = []
+        self.imports: dict[str, str] = {}
+        self.paths: dict[str, ast.Constant | None] = {}
+
+    def scan(self, body: list[ast.stmt], shadowed: dict[str, str]) -> None:
+        previous = self.imports, self.paths
+        self.imports = self.imports | shadowed | ScopedImports(body).names
+        self.paths = self.paths | dict.fromkeys(shadowed)
+        for statement in body:
+            self.visit(statement)
+        self.imports, self.paths = previous
+
+    def visit_FunctionDef(self, node: _Function) -> None:
+        self._header(node)
+        args = node.args
+        parameters = [*args.posonlyargs, *args.args, *args.kwonlyargs]
+        parameters.extend(filter(None, (args.vararg, args.kwarg)))
+        self.scan(node.body, dict.fromkeys((arg.arg for arg in parameters), ""))
+
+    visit_AsyncFunctionDef = visit_FunctionDef
+
+    def visit_ClassDef(self, node: ast.ClassDef) -> None:
+        self._header(node)
+        self.scan(node.body, {})
+
+    def _header(self, node: _Function | ast.ClassDef) -> None:
+        body = set(node.body)
+        for child in filterfalse(body.__contains__, ast.iter_child_nodes(node)):
+            self.visit(child)
+
+    def _append(self, role: SurfaceRole, node: ast.expr | None) -> None:
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            self.rows.append(Surface(self.path, node.lineno, role, node.value))
+
+    def _path_literal(self, node: ast.expr | None) -> ast.Constant | None:
+        match node:
+            case ast.Constant(value=str()):
+                return node
+            case ast.Name(id=name):
+                return self.paths.get(name)
+            case ast.BinOp(left=left, op=ast.Div(), right=right):
+                return _last_path_literal((left, right), self._path_literal)
+            case ast.Call(func=func, args=args) if _surface_name(func, self.imports) in _PATH_TYPES:
+                return _last_path_literal(args, self._path_literal)
+        return None
+
+    def visit_Assign(self, node: ast.Assign | ast.AnnAssign) -> None:
+        self.generic_visit(node)
+        targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+        for target in targets:
+            if isinstance(target, ast.Name):
+                self.paths[target.id] = self._path_literal(node.value)
+
+    visit_AnnAssign = visit_Assign
+
+    def visit_Call(self, node: ast.Call) -> None:
+        target = _surface_name(node.func, self.imports)
+        self._append(SurfaceRole.COMMAND, _command_operand(node, target))
+        operand = None
+        if (parameter := _FILE_OPEN_PARAMETERS.get(target)) is not None:
+            operand = _surface_operand(node, 0, parameter)
+        elif isinstance(node.func, ast.Attribute) and node.func.attr in _PATH_IO_METHODS:
+            operand = node.func.value
+        self._append(SurfaceRole.STATE_PATH, self._path_literal(operand))
+        self.generic_visit(node)
+
+    @override
+    def visit(self, node: ast.AST) -> None:
+        if isinstance(node, ast.Dict):
+            for key, value in zip(node.keys, node.values, strict=True):
+                if string_literal(key) in (_FORMAT_SCHEMA_KEY, _FORMAT_VERSION_KEY):
+                    self._append(SurfaceRole.DATA_FORMAT, value)
+        super().visit(node)
+
+
+def measure_surfaces(root: Path, paths: list[str]) -> list[Surface]:
+    """Find literal process programs, paths used for file I/O, and dict format values."""
+    rows: list[Surface] = []
+    for path in paths:
+        reader = _SurfaceReader(path)
+        tree = parse_tree(path, (root / path).read_bytes())
+        reader.scan(tree.body, {})
+        rows.extend(reader.rows)
+    return rows
 
 
 _SKIPPED_TOKENS = frozenset({

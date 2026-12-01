@@ -76,6 +76,7 @@ from . import (
     source_chars,
     speculative_generality,
     static_findings,
+    surface_owner,
     swallowed_errors,
     type_check,
     untyped_interior,
@@ -354,6 +355,7 @@ LANGUAGE_DRIVERS = {
         shape_facts=elisp_lang.measure_shape_facts,
         mutants=elisp_lang.measure_mutants,
         api_shape=elisp_lang.measure_api_shape,
+        surfaces=elisp_lang.measure_surfaces,
     ),
     languages.BASH: languages.Language(
         shell_lang.measure_comments,
@@ -394,6 +396,7 @@ LANGUAGE_DRIVERS = {
         api_shape=python_api.measure,
         untyped_interior=python_lang.measure_untyped_interior,
         module_initializer="__init__.py",
+        surfaces=python_lang.measure_surfaces,
     ),
 }
 
@@ -426,6 +429,7 @@ _untyped_interior_driver = _driver_lookup(
 _names_driver = _driver_lookup("names", lambda driver: driver.names)
 _environment_driver = _driver_lookup("env_surface", lambda driver: driver.env_surface)
 _variant_shapes_driver = _driver_lookup("variant_shapes", lambda driver: driver.variant_shapes)
+_surface_driver = _driver_lookup(policy.AdapterName.SURFACE_OWNER, lambda driver: driver.surfaces)
 measure_history = history.measure
 
 
@@ -2030,6 +2034,16 @@ _register_adapter(AdapterDescriptor(
     ("baseline",),
     partial(_tree_spec, metric_version="tree-edges/1"),
     _run_module_tree,
+    location_coverage="complete",
+    default_direction="max",
+    runs_suite=False,
+    layer=policy.ARCHITECTURE_LAYER,
+))
+_register_adapter(AdapterDescriptor(
+    policy.AdapterName.SURFACE_OWNER,
+    ("baseline",),
+    surface_owner.parse_spec,
+    partial(surface_owner.run, driver_for=_surface_driver, suites_for=_shape_suites),
     location_coverage="complete",
     default_direction="max",
     runs_suite=False,

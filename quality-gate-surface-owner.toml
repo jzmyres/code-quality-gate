@@ -1,0 +1,22 @@
+check = "surface-owner"
+metric_version = "surface-owner/1"
+
+[[entry]]
+subject = "state path 'files.json'"
+bound = 1
+reason = "GSO2: existing shared surfaces; cleared by debt row GSO2D"
+
+[[entry]]
+subject = "state path 'request.json'"
+bound = 1
+reason = "GSO2: existing shared surfaces; cleared by debt row GSO2D"
+
+[[entry]]
+subject = "state path 'result.json'"
+bound = 1
+reason = "GSO2: existing shared surfaces; cleared by debt row GSO2D"
+
+[[entry]]
+subject = "state path 'test-files.json'"
+bound = 1
+reason = "GSO2: existing shared surfaces; cleared by debt row GSO2D"

@@ -393,6 +393,7 @@ without a language condition apply to every consumer.
 | `shell_crap` | Yes | Bash | 6 |
 | `source_chars` | Yes | All | 0 |
 | `speculative_generality` | Yes | Python, Emacs Lisp, Bash | 0 |
+| `surface_owner` | Yes | Python, Emacs Lisp | 0 |
 | `swallowed_errors` | Yes | Python, Emacs Lisp, Bash | 0 |
 | `types` | Yes | Python | 0 |
 | `untyped_interior` | Yes | Python | 0 |
@@ -618,6 +619,43 @@ Both lists are required and may be empty. Omitting either produces a configurati
 error identifying the missing key. `object-annotation` flags a parameter, return
 or variable annotation containing bare `object`. `untyped-source` flags a call
 to a configured source. Emacs Lisp and Bash report `not measured`.
+
+### External surface ownership policy
+
+The `surface_owner` adapter measures the production files in the code classes
+that list its check. It belongs to the architecture layer and uses the
+registered Python AST and batch Emacs Lisp readers.
+
+```toml
+[checks.surface-owner]
+adapter = "surface_owner"
+tier = 1
+enforcement = "enforced"
+```
+
+| Role | Python | Emacs Lisp |
+| --- | --- | --- |
+| `command` | The first program in a literal argv passed to a `subprocess` launch or to an `os.exec*` call. | The program argument of `call-process`, `process-file`, `start-process`, or the literal `:command` argv of `make-process`. |
+| `state path` | A literal passed to an open operation, or the last literal segment of a `Path(...)` or `/` expression used for file I/O such as `read_text` or `write_text`. | A literal passed to `find-file-noselect`, `insert-file-contents`, or `write-region`, including a filename joined through `expand-file-name`. |
+| `data format` | A string value for a literal `schema` or `version` key in a dict. | A string value for a literal `schema` or `version` key in an alist. |
+
+The same literal in different roles denotes different surfaces. Test files
+are excluded, including configured Emacs Lisp suites. Literals used only in
+messages do not match any role. Each selected shell file appears in
+`measurement.not_measured` with its `path` and the reason
+`bash: surface owner not measured`. Commands are part of shell syntax.
+
+The state-path readers follow simple Python assignments and Emacs Lisp `let`
+and `let*` bindings to the literal used for file I/O.
+
+The check emits one finding per role and literal shared by multiple files.
+The message has the form `command 'git': ... at first.py:12, second.el:8`.
+The finding includes `measurement.role`, `measurement.literal`, and every
+matching `locations` range. Its `value` counts the production modules beyond
+the first owner. An optional `baseline` uses metric version `surface-owner/1`
+and the reported subject, for example `command 'git'`. Its bound limits how
+many additional modules may share that surface. Subjects escape colons as
+`\x3a` because the baseline reader uses colons in file-qualified subjects.
 
 ### Environment access policy
 
@@ -897,6 +935,7 @@ The same `tests` evidence identifies producers for verification and its
 | `module_graph` | `static` |
 | `module_tree` | `static` |
 | `tree_edges` | `static` |
+| `surface_owner` | `static` |
 | `env_surface` | `static` |
 | `comments` | `static` |
 | `swallowed_errors` | `static` |
