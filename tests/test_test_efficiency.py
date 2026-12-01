@@ -13,16 +13,24 @@ import unittest
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Never, Unpack
 from unittest import mock
 
 from support import (
-    BASE_CONFIG, GATE, PYTHON_COMMON_RULE_LINES, FixtureCase, RunOptions, output,
-    report_array, report_field, report_rows, report_text,
+    BASE_CONFIG,
+    GATE,
+    PYTHON_COMMON_RULE_LINES,
+    FixtureCase,
+    RunOptions,
+    output,
+    report_array,
+    report_field,
+    report_rows,
+    report_text,
 )
 
-from quality_gate import adapters, python_tests
+from quality_gate import python_tests, shell_syntax
 from quality_gate.runner import RunResult
-from typing import Never, Unpack
 
 __all__ = ()
 
@@ -403,7 +411,7 @@ class TestEvidenceTests(FixtureCase):
         self.setup_python()
         with (
             mock.patch.object(python_tests, "run", wraps=python_tests.run) as launch,
-            mock.patch.object(adapters, "run", wraps=adapters.run) as adapter_launch,
+            mock.patch.object(shell_syntax, "run", wraps=shell_syntax.run) as adapter_launch,
         ):
             check = self.gate_rows("tests", "--base", "HEAD")
         commands = (*launch.call_args_list, *adapter_launch.call_args_list)

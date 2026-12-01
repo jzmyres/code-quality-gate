@@ -14,47 +14,59 @@ from __future__ import annotations
 
 import itertools
 import time
-from .policy import IntegerBounds, NumberBounds
-from .gate_result import RatchetRecord
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol
 
+from . import policy
+from .adapter_core import AdapterContext, AdapterDescriptor, LanguageRegistry
 from .files import (
+    INTERPRETER_LANGUAGE,
     SOURCE_LANGUAGE_BY_SUFFIX,
     DiffBase,
     MeasurementUnavailableError,
-    INTERPRETER_LANGUAGE,
     bounded_shebang,
-    git,
-    select_files,
-    shebang_interpreter,
-    split_nul,
-    untracked_files,
     compare_hidden_paths,
     diff_base,
+    git,
     is_python_blob,
     is_python_program,
     live_diff_paths,
     matching_rules,
     partition_languages,
+    select_files,
+    shebang_interpreter,
     source_languages,
+    split_nul,
+    untracked_files,
 )
-from .gate_result import AdapterContext, CheckResult, configuration_error, finish_ratchet, not_measured
+from .gate_result import CheckResult, RatchetRecord, configuration_error, finish_ratchet, not_measured
 from .languages import (
-    BASH, PYTHON, CallSite, ElispCrapSpec, FileIndex, FunctionShape, ShapeDriver, ShapeSources,
-    is_native_test_path, is_test_path,
+    BASH,
+    PYTHON,
+    CallSite,
+    ElispCrapSpec,
+    FileIndex,
+    FunctionShape,
+    ShapeDriver,
+    ShapeSources,
+    is_native_test_path,
+    is_test_path,
 )
+from .languages import driver_lookup
+from .languages import shape_suites as _shape_suites
 from .policy import (
     AdapterName,
     Config,
     ConfigError,
     GateError,
+    IntegerBounds,
+    NumberBounds,
     ParsedSpec,
     integer,
-    policy_number,
     optional_string,
+    policy_number,
     string,
 )
 from .ratchet import Domain, Finding, Location
@@ -80,7 +92,7 @@ class _ShapeSpec:
     crap_check: str
 
 
-def parse_spec(
+def _parse_spec(
     raw: dict[str, object], root: Path, path: Path, full_key: str
 ) -> ParsedSpec:
     """Validate the comparison scope, complexity prerequisite and structural cutoffs."""
@@ -1085,9 +1097,8 @@ def _findings(shape: _ShapeInput) -> list[Finding]:
     return findings
 
 
-def run_shape(
-    context: AdapterContext, *, driver_for: Callable[[str], ShapeDriver],
-    suites_for: Callable[[AdapterContext, str], frozenset[str]],
+def _run_shape(
+    context: AdapterContext,
 ) -> CheckResult:
     """Measure selected definitions and evaluate function structure against the judged base and callers."""
     check = context.check
@@ -1103,12 +1114,13 @@ def run_shape(
                 "no change from HEAD to judge on a clean tree; pass --diff-base or QG_DIFF_BASE",
             )
         mark_step("shape analysis")
+        driver_for = _shape_driver(context.language_drivers)
         shapes = _shape_inputs(
                      context,
                      spec,
                      limit,
                      base,
-                     drivers=_ShapeDrivers(driver_for=driver_for, suites_for=suites_for))
+                     drivers=_ShapeDrivers(driver_for=driver_for, suites_for=_shape_suites))
     except (GateError, MeasurementUnavailableError, OSError, ValueError) as error:
         return configuration_error(check, start, context.prefix, error)
     return _finish_shape(context, start, shapes, base, spec)
@@ -1143,3 +1155,24 @@ def _shape_summary(spec: _ShapeSpec, base: DiffBase, count: int) -> str:
     if spec.scope == "changed" and base.source != "base" and count == 0:
         return f"judged {base.commit}: no changed definitions"
     return f"{count} functions measured"
+
+
+def _shape_driver(registry: LanguageRegistry) -> Callable[[str | None], ShapeDriver]:
+    """Bind shape measurement to the supplied language records."""
+    return driver_lookup(registry, "shape_facts", lambda record: record.shape_facts)
+
+
+ADAPTER = AdapterDescriptor(
+    policy.AdapterName.SHAPE,
+    (
+        "scope", "base", "max_chain", "clone_min_tokens", "clone_similarity",
+        "crap_check",
+    ),
+    _parse_spec,
+    _run_shape,
+    location_coverage="complete",
+    runs_suite=False,
+    layer=policy.SHAPE_LAYER,
+    advisory_context_adapters=(policy.AdapterName.ELISP_TESTS, policy.AdapterName.PYTHON_CRAP,
+                               policy.AdapterName.ELISP_CRAP),
+)

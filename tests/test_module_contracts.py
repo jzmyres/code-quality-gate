@@ -1,7 +1,6 @@
 """Exercise declared module interfaces through the check command."""
 from __future__ import annotations
 
-from dataclasses import dataclass
 import json
 import shutil
 import subprocess
@@ -10,6 +9,7 @@ import time
 import tomllib
 import unittest
 from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from pathlib import Path
 from typing import NotRequired, TypedDict, Unpack
 from unittest import mock
@@ -28,9 +28,18 @@ from support import (
     with_clones,
 )
 
-from quality_gate import adapters, checks, elisp_lang, files, module_graph, runner
-from quality_gate.files import DiffBaseOverride, validate_inventory
+from quality_gate import (
+    adapters,
+    checks,
+    elisp_lang,
+    files,
+    module_contracts,
+    module_graph,
+    runner,
+    shell_syntax,
+)
 from quality_gate.adapters import load_config
+from quality_gate.files import DiffBaseOverride, validate_inventory
 from quality_gate.policy import CapabilityDef, GateError
 
 __all__ = ()
@@ -99,7 +108,7 @@ type _Process = subprocess.CompletedProcess[str]
 
 class _DependencyOptions(TypedDict):
     execution: module_graph.GraphExecution
-    selection: NotRequired[module_graph.DependencyInputs]
+    selection: NotRequired[module_graph._DependencyInputs]
 
 
 def _expire_after[**Arguments, Result](
@@ -428,8 +437,12 @@ class ModuleContractTests(FixtureCase):
         self.assertIn("README.md", files)
         self.assertNotIn("README.md", owners)
         with (
-            mock.patch.object(adapters, "_extract_graph", wraps=adapters._extract_graph) as extract,
-            mock.patch.object(adapters, "source_languages", wraps=adapters.source_languages) as languages,
+            mock.patch.object(
+                module_contracts, "extract_graph", wraps=module_graph.extract_graph,
+            ) as extract,
+            mock.patch.object(
+                module_graph, "source_languages", wraps=module_graph.source_languages,
+            ) as languages,
         ):
             result = checks._run_module_contracts(
                 self.base,
@@ -444,6 +457,21 @@ class ModuleContractTests(FixtureCase):
         languages.assert_called_once_with(self.repo, sorted(owners), config, classes)
         self.assertEqual(result.findings, [])
         self.assertEqual(report_value(result.measurement, "modules"), sorted(owners))
+        graph = module_contracts.extract_contract_graph(
+            self.repo, config, owners,
+            inventory=adapters.ContractInventory(
+                classes=classes, inventory_files=files, graph_cache=None,
+                language_drivers=adapters.language_drivers(),
+            ),
+            evidence=adapters.ContractEvidence(
+                evidence_dir=self.base,
+                partial=adapters.DependencyEvidence(python_import_roots=config.python_import_roots),
+            ),
+        )
+        self.assertEqual(
+            module_contracts.module_contract_findings(config, owners, graph, classes.tracked_code_paths),
+            result.findings,
+        )
 
     def test_edge_kind_is_part_of_deduplication_and_ordering(self) -> None:
         config = load_config(self.repo)
@@ -627,7 +655,7 @@ class ModuleContractTests(FixtureCase):
         ))
 
     def assert_map_failure(self, *, stage: bool = True) -> tuple[_Process, list[_Report]]:
-        with mock.patch.object(adapters, "_extract_graph") as extract:
+        with mock.patch.object(module_contracts, "extract_graph") as extract:
             result, document, check = self.contract(1, stage=stage)
         extract.assert_not_called()
         self.assertTrue(self.check_by_id(document, "inventory")["satisfied"])
@@ -814,7 +842,7 @@ class ModuleContractTests(FixtureCase):
         self.assertEqual(finding["reason"], "absent from inventory")
         self.assertIn(finding["message"], result.stderr)
         self.write_config(config + capability("library/api.py", owner="fixture"))
-        with mock.patch.object(adapters, "_extract_graph") as extract:
+        with mock.patch.object(module_contracts, "extract_graph") as extract:
             self.contract(0)
         extract.assert_not_called()
 
@@ -826,7 +854,7 @@ class ModuleContractTests(FixtureCase):
         _, findings = self.assert_map_failure()
         self.assertEqual(findings[0]["file"], "app/data.lua")
         self.write_config(config.replace('files = ["app/*.py"]', 'files = ["app/*"]'))
-        with mock.patch.object(module_graph, "dependencies", wraps=module_graph.dependencies) as extract:
+        with mock.patch.object(module_graph, '_dependencies', wraps=module_graph._dependencies) as extract:
             self.contract(0)
         self.assertNotIn("app/data.lua", extract.call_args.args[1])
 
@@ -840,7 +868,7 @@ class ModuleContractTests(FixtureCase):
         end = self.read_file("quality-gate.toml").index('[[rule]]\npattern = "*.md"')
         config = self.read_file("quality-gate.toml")
         self.write_config(config[:start] + config[end:])
-        with mock.patch.object(adapters, "_extract_graph") as extract:
+        with mock.patch.object(module_contracts, "extract_graph") as extract:
             _, _, check = self.contract(0)
         extract.assert_not_called()
         self.assertEqual(report_rows(check, "findings"), [])
@@ -848,7 +876,7 @@ class ModuleContractTests(FixtureCase):
 
     def test_single_module_has_no_extraction(self) -> None:
         self.write_config(BASE_CONFIG + CONTRACT_CHECK + FIXTURE_MAP)
-        with mock.patch.object(adapters, "_extract_graph") as extract, \
+        with mock.patch.object(module_contracts, "extract_graph") as extract, \
                 mock.patch.object(checks, "_arm_run_limit", wraps=checks._arm_run_limit) as limit:
             _, _, check = self.contract(0)
         extract.assert_not_called()
@@ -948,7 +976,7 @@ reason = "Shell source"
 
     def test_shell_source_edge_is_checked_with_the_pinned_parser(self) -> None:
         self.configure_shell("source ../library/private.sh\n")
-        with mock.patch.object(adapters, "run", wraps=runner.run) as run:
+        with mock.patch.object(shell_syntax, "run", wraps=runner.run) as run:
             _, _, check = self.contract(1, env=self.default_tool_env())
         self.assertEqual([call.args[0][-1] for call in run.call_args_list],
                          ["app/use.sh"] * 3 + ["library/private.sh"] * 3)
@@ -1100,14 +1128,10 @@ reason = "Lisp source"
         limit.assert_called_once_with(1500)
 
     def test_expiry_during_graph_or_edge_evaluation_blocks(self) -> None:
-        for function, stage in (("dependencies", "module graph dependencies"),
-                                ("interface_findings", "module interface evaluation")):
-            if function == "dependencies":
-                expire: Callable[..., object] = _expire_after(module_graph.dependencies)
-            else:
-                expire = _expire_after(module_graph.interface_findings)
+        for function, stage in ((module_graph._dependencies, "module graph dependencies"),
+                                (module_graph.interface_findings, "module interface evaluation")):
             with self.subTest(stage=stage), mock.patch.object(
-                module_graph, function, side_effect=expire,
+                module_graph, function.__name__, side_effect=_expire_after(function),
             ):
                 _, _, check = self.contract(1)
                 self.assertEqual(check["budget_seconds"], 600)
@@ -1120,7 +1144,7 @@ reason = "Lisp source"
     def test_enclosing_run_timeout_preserves_error_path(self) -> None:
         with mock.patch.object(checks, "_run_limit", return_value=0.2), \
                 mock.patch.object(
-                    module_graph, "dependencies", side_effect=lambda *_args, **_kw: time.sleep(2),
+                    module_graph, '_dependencies', side_effect=lambda *_args, **_kw: time.sleep(2),
                 ):
             result, document = self.run_json()
         self.assertEqual(result.returncode, 2, output(result))
@@ -1188,7 +1212,7 @@ reason = "Lisp source"
         self.commit_all()
         self.add_file("library/api.py", "value = 3\n")
         args = ("--base", "HEAD", "--only", "graph", "tree", "scan")
-        with mock.patch.object(module_graph, "dependencies", wraps=module_graph.dependencies) as extract:
+        with mock.patch.object(module_graph, '_dependencies', wraps=module_graph._dependencies) as extract:
             result, document, contract = self.contract(1, *args)
         self.assertEqual(extract.call_count, 3, result.stderr)
         refusal, = report_rows(contract, "measurement", "reader_refusals")
@@ -1209,8 +1233,8 @@ reason = "Lisp source"
         self.add_file("app/main.py", "run_path\n")
         self.commit_all()
         self.add_file("library/api.py", "value = 4\n")
-        original = module_graph.dependencies
-        with mock.patch.object(module_graph, "dependencies") as extract:
+        original = module_graph._dependencies
+        with mock.patch.object(module_graph, '_dependencies') as extract:
             def fail_once(
                 root: Path, sources: Mapping[str, str | None] | list[str],
                 **kwargs: Unpack[_DependencyOptions],
@@ -1249,7 +1273,7 @@ reason = "Lisp source"
         self.add_scan_check()
         self.commit_all()
         self.add_file("library/api.py", "value = 3\n")
-        with mock.patch.object(module_graph, "dependencies", wraps=module_graph.dependencies) as extract:
+        with mock.patch.object(module_graph, '_dependencies', wraps=module_graph._dependencies) as extract:
             _, document, contract = self.contract(0, "--base", "HEAD", "--only", "graph", "tree", "scan")
         extract.assert_called_once()
         scan = self.check_by_id(document, "scan")
@@ -1270,7 +1294,7 @@ reason = "Lisp source"
         self.add_scan_check()
         self.commit_all()
         self.add_file("library/api.py", "import (\n")
-        with mock.patch.object(module_graph, "dependencies", wraps=module_graph.dependencies) as extract:
+        with mock.patch.object(module_graph, '_dependencies', wraps=module_graph._dependencies) as extract:
             result, document, contract = self.contract(1, "--base", "HEAD", "--only", "graph", "tree", "scan")
         self.assertEqual(extract.call_count, 3, result.stderr)
         self.assertEqual(contract["execution"], "error")

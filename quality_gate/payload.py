@@ -11,6 +11,9 @@ import json
 import os
 import stat
 from pathlib import Path, PurePosixPath
+from typing import Final
+
+PAYLOAD_SHA256_FIELD: Final = "payload_sha256"
 
 
 def _content_sha256(path: Path) -> str:

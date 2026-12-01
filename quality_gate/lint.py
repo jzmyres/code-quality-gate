@@ -2,18 +2,30 @@
 from __future__ import annotations
 
 import sys
-from .gate_result import TimedCheck
-from .gate_result import RatchetRecord
 from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass
+from functools import partial
 from pathlib import Path
 
-from . import ratchet, static_findings
+from . import elisp_tests, policy, ratchet, static_findings
+from .adapter_core import (
+    AdapterContext,
+    AdapterDescriptor,
+    adapter_selection,
+    language_measurement,
+    spec_budget,
+)
 from .files import MeasurementUnavailableError, partition_languages, source_languages
 from .gate_result import (
-    AdapterContext, CheckResult, adapter_selection, load_check_baseline, finish_ratchet, tests_result,
+    PATH_FIELD,
+    CheckResult,
+    RatchetRecord,
+    TimedCheck,
+    finish_ratchet,
+    load_check_baseline,
+    tests_result,
 )
-from .policy import BaselineEntry, GateError
+from .policy import BaselineEntry, GateError, ParsedSpec, RawTable
 
 
 @dataclass(frozen=True)
@@ -73,7 +85,7 @@ def report(prefix: str, diagnostics: list[Diagnostic], unavailable: dict[str, st
     return {
         "diagnostics": [asdict(row) for row in diagnostics],
         "not_measured": [
-            {"path": path, "reason": reason} for path, reason in sorted(unavailable.items())
+            {PATH_FIELD: path, "reason": reason} for path, reason in sorted(unavailable.items())
         ],
     }
 
@@ -86,10 +98,11 @@ def _baseline_domain(entries: list[BaselineEntry], unavailable: dict[str, str]) 
     ))
 
 
-def run(
-    context: AdapterContext, *, driver_for: Callable[[str | None], DiagnosticDriver[LintSpec]],
-) -> CheckResult:
+def _run(context: AdapterContext) -> CheckResult:
     """Measure tool diagnostics and compare them with the configured lint baseline."""
+    driver_for: Callable[[str | None], DiagnosticDriver[LintSpec]] = partial(
+        language_measurement, context.language_drivers, "lint",
+    )
     spec, start, selected, _ = adapter_selection(context)
     assert isinstance(spec, LintSpec)
     try:
@@ -113,3 +126,25 @@ def run(
             measurement=report(context.prefix, diagnostics, unavailable),
         ),
     )
+
+
+
+def _lint_spec(raw: RawTable, root: Path, path: Path, key: str) -> ParsedSpec:
+    return ParsedSpec(
+        LintSpec(*elisp_tests.common_spec(raw, root, path, key)), "lint/1", ("static",), threshold=0,
+    )
+
+
+
+ADAPTER = AdapterDescriptor(
+    policy.AdapterName.LINT,
+    ("baseline", "load_path", "emacs", "budget_seconds"),
+    _lint_spec,
+    _run,
+    location_coverage="complete",
+    default_direction="max",
+    budget=spec_budget,
+    parse_candidate_inputs=True,
+    runs_suite=False,
+    layer=policy.DETAIL_LAYER,
+)

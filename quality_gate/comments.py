@@ -8,10 +8,21 @@ import re
 import tokenize
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path, PurePath
 
-from .files import MeasurementUnavailableError, partition_languages
-
+from . import policy, ratchet, static_findings
+from .adapter_core import (
+    AdapterContext,
+    AdapterDescriptor,
+    adapter_selection,
+    language_measurement,
+    occurrence_spec,
+)
+from .files import MeasurementUnavailableError, partition_languages, source_languages
+from .gate_result import LINE_FIELD, PATH_FIELD, CheckResult
+from .runner import remaining_budget
+from .shell_syntax import parse_shell
 
 MAKE = "make"
 TOML = "toml"
@@ -27,8 +38,6 @@ def comment_language(path: str, language: str | None) -> str | None:
     if name.endswith(".toml"):
         return TOML
     return None
-
-
 
 
 @dataclass(frozen=True)
@@ -48,7 +57,7 @@ class Finding:
 
     def report(self) -> dict[str, str | int]:
         """Emit the source location and display text without exposing the internal digest."""
-        return {"path": self.path, "line": self.line, "text": self.text}
+        return {PATH_FIELD: self.path, LINE_FIELD: self.line, "text": self.text}
 
 
 @dataclass(frozen=True)
@@ -316,7 +325,7 @@ def _unmeasured(path: str, language: str | None, error: MeasurementUnavailableEr
     return ReadError(path, f"{path}: {error}")
 
 
-def measure(
+def _measure(
     source: CommentSource, files: list[str], languages: Mapping[str, str | None], *,
     driver_for: Callable[[str | None], CommentDriver[CommentSource, Finding]],
 ) -> tuple[list[Finding], list[ReadError]]:
@@ -334,3 +343,56 @@ def measure(
         findings.extend(rows)
         errors.extend(failures)
     return sorted(findings, key=lambda row: (row.path, row.line)), errors
+
+
+def _comments_spec(raw: policy.RawTable, root: Path, path: Path, key: str) -> policy.ParsedSpec:
+    return occurrence_spec(raw, root, path, key, metric_version="comments/1")
+
+
+def _comment_occurrence(row: Finding) -> static_findings.Occurrence:
+    location = ratchet.Location(row.path, row.line, row.line)
+    return static_findings.Occurrence(row.path, row.signature, (location,), dict(row.report()))
+
+
+def _comments_problems(findings: list[Finding], errors: list[ReadError]) -> list[str]:
+    ordered = [(error.path, 0, error.text) for error in errors]
+    ordered.extend((row.path, row.line, f"{row.path}:{row.line}: {row.text}") for row in findings)
+    ordered.sort(key=lambda item: item[:2])
+    return [text for _, _, text in ordered]
+
+
+def _run_comments(context: AdapterContext) -> CheckResult:
+    driver_for: Callable[[str | None], CommentDriver[CommentSource, Finding]] = partial(
+        language_measurement, context.language_drivers, "comments",
+    )
+    _spec, start, selected, _classes = adapter_selection(context)
+    languages = source_languages(context.root, selected, context.config, context.classes)
+    findings, errors = _measure(
+        CommentSource(context.root, parse_shell, remaining_budget, "emacs", 30),
+        selected, languages, driver_for=driver_for,
+    )
+    measurement: static_findings.SourceMeasurement = {"findings": [row.report() for row in findings]}
+    if context.check.baseline is None:
+        return static_findings.source_diagnostics(
+            context, start, measurement, _comments_problems(findings, errors),
+        )
+    return static_findings.source_occurrences(
+        context,
+        start,
+        measurement,
+        "comment",
+        evidence=static_findings.SourceEvidence(
+            rows=(_comment_occurrence(row) for row in findings), errors=[error.text for error in errors]
+        ),
+    )
+
+
+
+ADAPTER = AdapterDescriptor(
+    policy.AdapterName.COMMENTS,
+    ("baseline",),
+    _comments_spec,
+    _run_comments,
+    runs_suite=False,
+    layer=policy.DETAIL_LAYER,
+)

@@ -416,7 +416,7 @@ class ReceiptTests(PytestMutationCase):
             target = root / "app.py"
             target.write_text(APP, encoding="utf-8")
             change = Mutation("fixture", 1, 0, len(APP.encode()), "VALUE = 1\n", "VALUE = 1")
-            spec = engine.MutationSpec("changed", "HEAD", 10, 1, 10, "pytest")
+            spec = engine._MutationSpec("changed", "HEAD", 10, 1, 10, "pytest")
             with (
                 mock.patch.object(engine, "_remaining", side_effect=[1, 0]),
                 mock.patch.object(engine, "_fresh_copy", return_value=root),
@@ -460,7 +460,7 @@ class ReceiptTests(PytestMutationCase):
 
     def test_cache_requires_a_successful_original_for_the_exact_order(self) -> None:
         copies = engine._Copies(self.base, self.base / "snapshot")
-        spec = engine.MutationSpec("changed", "HEAD", 10, 1, 10, "pytest")
+        spec = engine._MutationSpec("changed", "HEAD", 10, 1, 10, "pytest")
         function = shape_function(APP)
         cohort = ("tests/test_first.py", "tests/test_second.py")
         reverse = cohort[::-1]

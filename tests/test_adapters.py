@@ -4,26 +4,34 @@ from __future__ import annotations
 import ast
 import contextlib
 import dataclasses
-import io
+import hashlib
 import inspect
+import io
+import json
 import sys
 import tempfile
+import tokenize
 import unittest
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from functools import partial
 from pathlib import Path
-from types import SimpleNamespace
+from types import MappingProxyType, SimpleNamespace
 from unittest import mock
 
 from support import (
-    GATE, FixtureCase, baseline_text, fixture_check, fixture_config, fixture_context,
-    report_rows, report_value, stub_check_result, with_clones,
+    GATE,
+    FixtureCase,
+    baseline_text,
+    fixture_check,
+    fixture_config,
+    fixture_context,
+    report_rows,
+    report_value,
+    stub_check_result,
+    with_clones,
 )
 from support_adapters import FLOOR_CONFIG, FLOOR_STUB, StubSpec, floor_entry_direction, parse_stub, run_stub
 from support_python_tests import tests_config
-
-import hashlib
-import json
 
 from quality_gate import (
     adapters,
@@ -31,27 +39,30 @@ from quality_gate import (
     clones,
     command,
     compat_shims,
+    domain_model,
     elisp_crap,
     elisp_lang,
     elisp_tests,
     files,
     gate_result,
     lint,
+    mutation,
     policy,
     python_crap,
     python_lang,
+    python_tests,
     ratchet,
+    secrets,
     source_chars,
+    speculative_generality,
     static_findings,
     swallowed_errors,
     trust,
     verification,
     worklist,
 )
-from quality_gate.python_tests import parse_spec
+from quality_gate.adapters import _evaluate, _load_baseline, load_config
 from quality_gate.runner import Diagnostics, RunResult
-from quality_gate.adapters import load_config
-from quality_gate.adapters import _evaluate, _load_baseline
 
 __all__ = ()
 
@@ -187,11 +198,53 @@ def _package_imports(tree: ast.AST) -> Iterator[str]:
 
 
 class ArchitectureTests(unittest.TestCase):
+    def test_descriptors_belong_to_their_checks(self) -> None:
+        for descriptor in adapters.ADAPTERS.values():
+            with self.subTest(adapter=descriptor.name):
+                if descriptor.name == "module_contracts":
+                    self.assertIsNone(descriptor.parse)
+                    self.assertIsNone(descriptor.run)
+                    owner = sys.modules.get("quality_gate.module_contracts")
+                else:
+                    parse = (
+                        descriptor.parse.func if isinstance(descriptor.parse, partial) else descriptor.parse
+                    )
+                    run = descriptor.run.func if isinstance(descriptor.run, partial) else descriptor.run
+                    owner = inspect.getmodule(parse)
+                    self.assertIs(inspect.getmodule(run), owner)
+                self.assertIsNotNone(owner)
+                self.assertIsNot(owner, adapters)
+                self.assertTrue(any(value is descriptor for value in vars(owner).values()))
+
+        tree = ast.parse(Path(adapters.__file__).read_text(encoding="utf-8"))
+        constructors = [
+            node.lineno for node in ast.walk(tree)
+            if isinstance(node, ast.Call)
+            and (isinstance(node.func, ast.Name) and node.func.id == "AdapterDescriptor"
+                 or isinstance(node.func, ast.Attribute) and node.func.attr == "AdapterDescriptor")
+        ]
+        self.assertEqual(constructors, [], "adapters.py must compose descriptors supplied by checks")
+
+    def _assert_language_drivers_belong_to_composition(self) -> None:
+        composition_callers = {"checks.py", "cli.py", "trust.py", "worklist.py"}
+        for path in sorted((GATE / "quality_gate").rglob("*.py")):
+            if path == Path(adapters.__file__):
+                continue
+            with self.subTest(module=str(path.relative_to(GATE))):
+                with path.open("rb") as source:
+                    names = {token.string for token in tokenize.tokenize(source.readline)
+                             if token.type == tokenize.NAME}
+                self.assertNotIn("LANGUAGE_DRIVERS", names)
+                if path.name not in composition_callers:
+                    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+                    self.assertNotIn("adapters", set(_package_imports(tree)))
+        self.assertIsInstance(vars(adapters).get("LANGUAGE_DRIVERS"), MappingProxyType)
+
     def test_core_imports_only_core_modules(self) -> None:
         core = {
-            "__init__", "adapters", "checks", "cli", "files", "gate_result",
+            "__init__", "adapter_core", "adapters", "checks", "cli", "files", "gate_result",
             "graph_evidence", "json_input", "output_patterns", "payload", "policy", "ratchet", "regexrun",
-            "runner", "static_findings", "tools", "trust", "worklist",
+            "runner", "shell_syntax", "static_findings", "tools", "trust", "worklist",
         }
         for module in sorted(core | {"qg"}):
             path = GATE / "qg.py" if module == "qg" else GATE / "quality_gate" / f"{module}.py"
@@ -203,6 +256,7 @@ class ArchitectureTests(unittest.TestCase):
                             imported, core,
                             f"{path.relative_to(GATE)} imports quality_gate.{imported} outside the core",
                         )
+        self._assert_language_drivers_belong_to_composition()
 
 
 class GitPayloadCommandTests(unittest.TestCase):
@@ -217,9 +271,9 @@ class GitPayloadCommandTests(unittest.TestCase):
         for args, code, expected in cases:
             with self.subTest(args=args, code=code):
                 child = RunResult(("git",), "completed", code, stderr=b"fixture Git diagnostic")
-                with mock.patch.object(adapters, "run", return_value=child) as launch:
+                with mock.patch.object(secrets, "run", return_value=child) as launch:
                     command = partial(
-                        adapters._secrets_git_command, GATE, 60, args, {}, 8192,
+                        secrets._secrets_git_command, GATE, 60, args, {}, 8192,
                     )
                     if expected:
                         self.assertIs(command(), child)
@@ -253,9 +307,10 @@ class PolicyAdapterBoundaryTests(FixtureCase):
         classes = {path: "python"}
         context = adapters.AdapterContext(
             self.repo, config, config.checks["stub"], [path], classes, name, {}, self.repo,
+            language_drivers=adapters.language_drivers(),
             inventory_files=[path],
         )
-        result = adapters._run_swallowed_errors(context)
+        result = swallowed_errors._run_swallowed_errors(context)
         self.assertEqual(result.outcome, "fail")
         self.assertEqual(result.reason, "a.py:3: python: bare except: pass")
 
@@ -270,10 +325,11 @@ class PolicyAdapterBoundaryTests(FixtureCase):
         classes = {path: "python", "b.py": "python"}
         context = adapters.AdapterContext(
             self.repo, config, config.checks["stub"], [path], classes, "stub", {}, self.repo,
+            language_drivers=adapters.language_drivers(),
             inventory_files=list(classes),
         )
         with contextlib.redirect_stderr(io.StringIO()) as diagnostics:
-            result = adapters._run_domain_model(context)
+            result = domain_model._run_domain_model(context)
         self.assertTrue(result.is_satisfied())
         self.assertEqual(result.outcome, "fail")
         self.assertEqual(
@@ -295,11 +351,12 @@ class PolicyAdapterBoundaryTests(FixtureCase):
         config = load_config(self.repo)
         context = adapters.AdapterContext(
             self.repo, config, config.checks["stub"], [path], {path: "python"}, "stub", {}, self.repo,
+            language_drivers=adapters.language_drivers(),
             inventory_files=[path],
         )
         (self.repo / "baseline.toml").unlink()
         with contextlib.redirect_stderr(io.StringIO()):
-            result = adapters._run_speculative_generality(context)
+            result = speculative_generality._run_speculative_generality(context)
         self.assertFalse(result.satisfied)
         self.assertIn("baseline.toml", result.reason or "")
 
@@ -590,7 +647,7 @@ requires = "python-suite"
         working_names = {"floor": "./current//z.toml", "current-only": "current/./a.toml"}
         working_raw = self.write_debt_policy("working tree", working_names)
         with (
-            mock.patch.object(adapters, "ADAPTERS", {**adapters.ADAPTERS, FLOOR_STUB.name: FLOOR_STUB}),
+            mock.patch.dict(adapters.ADAPTERS, {FLOOR_STUB.name: FLOOR_STUB}),
             mock.patch.object(policy, "read_policy", wraps=policy.read_policy) as reader,
             mock.patch.object(policy, "decode_policy", wraps=policy.decode_policy) as decode,
         ):
@@ -691,10 +748,10 @@ requires = "python-suite"
         self.write_config(STUB_CONFIG.replace('adapter = "stub"', 'adapter = "lint"')
                           .replace("count = 4", ""))
         config = load_config(self.repo)
-        with mock.patch.dict(adapters.LANGUAGE_DRIVERS):
-            driver = mock.Mock(return_value=[lint.Diagnostic("a.py", 3, "fixture", "a diagnostic")])
-            python = adapters.LANGUAGE_DRIVERS["python"]
-            adapters.LANGUAGE_DRIVERS["python"] = dataclasses.replace(python, lint=driver)
+        driver = mock.Mock(return_value=[lint.Diagnostic("a.py", 3, "fixture", "a diagnostic")])
+        registry = dict(adapters.language_drivers())
+        registry["python"] = dataclasses.replace(registry["python"], lint=driver)
+        with mock.patch.object(checks, "language_drivers", return_value=registry):
             result = self.run_adapter(config, "stub", {"a.py": "python"})
         driver.assert_called_once_with(self.repo, ["a.py"], config.checks["stub"].spec)
         self.assertEqual(result.outcome, "fail")
@@ -744,9 +801,9 @@ class AdapterRegistrationTests(unittest.TestCase):
 
     def test_source_finding_registration(self) -> None:
         for name, parser, layer in (
-            ("compat_shims", adapters._compat_shims_spec, "interface"),
-            ("speculative_generality", adapters._speculative_generality_spec, "shape"),
-            ("swallowed_errors", adapters._swallowed_errors_spec, "detail"),
+            ("compat_shims", compat_shims._compat_shims_spec, "interface"),
+            ("speculative_generality", speculative_generality._speculative_generality_spec, "shape"),
+            ("swallowed_errors", swallowed_errors._swallowed_errors_spec, "detail"),
         ):
             with self.subTest(adapter=name):
                 descriptor = adapters.ADAPTERS[name]
@@ -759,8 +816,8 @@ class AdapterRegistrationTests(unittest.TestCase):
 
     def test_shim_occurrence_uses_names_and_preserves_location(self) -> None:
         row = compat_shims.Finding("source.py", 3, "new", "old")
-        occurrence = adapters._shim_occurrence(row)
-        moved = adapters._shim_occurrence(dataclasses.replace(row, line=8))
+        occurrence = compat_shims._shim_occurrence(row)
+        moved = compat_shims._shim_occurrence(dataclasses.replace(row, line=8))
         self.assertEqual(occurrence.identity, ("new", "old"))
         self.assertEqual(occurrence.identity, moved.identity)
         self.assertEqual(occurrence.locations, (ratchet.Location("source.py", 3, 3),))
@@ -768,8 +825,8 @@ class AdapterRegistrationTests(unittest.TestCase):
 
     def test_swallowed_occurrence_carries_location_and_stable_identity(self) -> None:
         row = swallowed_errors.Finding("a.py", 3, "python", "bare except: pass", "handler")
-        occurrence = adapters._swallowed_occurrence(row)
-        moved = adapters._swallowed_occurrence(dataclasses.replace(row, line=8))
+        occurrence = swallowed_errors._swallowed_occurrence(row)
+        moved = swallowed_errors._swallowed_occurrence(dataclasses.replace(row, line=8))
         self.assertEqual(occurrence, static_findings.Occurrence(
             "a.py", ("python", "bare except: pass", "handler"), (ratchet.Location("a.py", 3, 3),),
             dict(row.report()),
@@ -781,13 +838,15 @@ class AdapterRegistrationTests(unittest.TestCase):
         self.assertFalse({"minimum_emacs_version", "emacs_version", "minimum_python_version"} & fields)
 
     def test_fixed_or_configured_defaults_register_without_subject_rule(self) -> None:
+        from quality_gate import adapter_core
+
         for default in (None, "max", "min"):
             with self.subTest(default=default), mock.patch.dict(adapters.ADAPTERS):
                 descriptor = dataclasses.replace(
                     FLOOR_STUB,
                     default_direction=default, entry_direction=None,
                 )
-                self.assertIs(adapters._register_adapter(descriptor), descriptor)
+                self.assertIs(adapter_core.register_adapter(descriptor), descriptor)
                 self.assertIs(adapters.adapter_for(descriptor.name), descriptor)
                 self.assertEqual(descriptor.default_direction, default)
                 for configured in ("max", "min"):
@@ -809,12 +868,12 @@ class AdapterRegistrationTests(unittest.TestCase):
         self.assertEqual(adapters.ADAPTERS["python_crap"].requires_adapter, "python_tests")
         self.assertEqual(adapters.ADAPTERS["clones"].failure_wording, "occurrences")
         self.assertEqual(adapters.ADAPTERS["clones"].subject_noun, "clone")
-        self.assertIs(adapters.ADAPTERS["clones"].run, clones.run_clones)
-        self.assertIs(adapters.ADAPTERS["source_chars"].run, source_chars.run_source_chars)
+        self.assertIs(adapters.ADAPTERS["clones"].run, clones._run_clones)
+        self.assertIs(adapters.ADAPTERS["source_chars"].run, source_chars._run_source_chars)
         self.assertIs(
-            adapters.ADAPTERS["verification"].entry_direction, verification.verification_entry_direction,
+            adapters.ADAPTERS["verification"].entry_direction, verification._verification_entry_direction,
         )
-        self.assertIs(adapters.LANGUAGE_DRIVERS["lisp"].api_shape, elisp_lang.measure_api_shape)
+        self.assertIs(adapters.language_drivers()["lisp"].api_shape, elisp_lang.measure_api_shape)
 
     def assert_rejected(self, descriptor: adapters.AdapterDescriptor, field: str) -> None:
         before = tuple(adapters.ADAPTERS.items())
@@ -919,44 +978,44 @@ class MutationAdapterTests(unittest.TestCase):
         ert = elisp_tests.ElispTestsSpec("tests/suite.el", (), "emacs", 10)
         required = (fixture_check("unit", "python_tests"), fixture_check("ert", "elisp_tests", ert))
         context = fixture_context()
-        self.assertEqual(adapters._mutation_suite_paths(context, "lisp", required), {"tests/suite.el"})
-        self.assertEqual(adapters._mutation_suite_paths(context, "python", required), set())
-        self.assertEqual(adapters._mutation_suite_paths(context, "bash", required), set())
+        self.assertEqual(mutation._mutation_suite_paths(context, "lisp", required), {"tests/suite.el"})
+        self.assertEqual(mutation._mutation_suite_paths(context, "python", required), set())
+        self.assertEqual(mutation._mutation_suite_paths(context, "bash", required), set())
 
     def test_command_mutation_arguments_expand_files_and_pinned_tools(self) -> None:
-        with mock.patch.object(adapters, "tool_binary", return_value=Path("/pinned/shfmt")) as binary:
-            arguments = tuple(adapters._mutation_command_argument("{tool:shfmt}", []))
+        with mock.patch.object(mutation, "tool_binary", return_value=Path("/pinned/shfmt")) as binary:
+            arguments = tuple(mutation._mutation_command_argument("{tool:shfmt}", []))
         self.assertEqual(arguments, ("/pinned/shfmt",))
         binary.assert_called_once_with("shfmt")
         self.assertEqual(
-            tuple(adapters._mutation_command_argument("{files}", ["test.sh", "-odd.sh"])),
+            tuple(mutation._mutation_command_argument("{files}", ["test.sh", "-odd.sh"])),
             ("test.sh", "./-odd.sh"),
         )
-        self.assertEqual(tuple(adapters._mutation_command_argument("--plain", [])), ("--plain",))
+        self.assertEqual(tuple(mutation._mutation_command_argument("--plain", [])), ("--plain",))
 
     def test_required_mutation_command_rejects_an_unsupported_runner(self) -> None:
         check = fixture_check("unsupported", "elisp_tests")
         with self.assertRaisesRegex(policy.GateError, "check unsupported:.*has no mutation runner"):
-            adapters._required_mutation_command(fixture_context(), check, [])
+            mutation._required_mutation_command(fixture_context(), check, [])
 
     def test_required_mutation_command_preserves_the_test_adapter_arguments(self) -> None:
         context = fixture_context()
         shell = fixture_check("shell", "command", command.CommandSpec(("sh", "{files}"), 5, None, None))
-        arguments = adapters._required_mutation_command(context, shell, ["suite.sh"])
+        arguments = mutation._required_mutation_command(context, shell, ["suite.sh"])
         self.assertEqual(arguments, ("sh", "suite.sh"))
-        unit = parse_spec(
+        unit = python_tests._parse_spec(
             {"run": ["{python}", "-m", "unittest"], "tests_pattern": r"^Ran (\d+) tests?"},
             Path("quality-gate.toml"), "checks.unit",
         )
         check = fixture_check("unit", "python_tests", unit)
-        arguments = adapters._required_mutation_command(context, check, [])
+        arguments = mutation._required_mutation_command(context, check, [])
         self.assertEqual(arguments, (sys.executable, "-I", "-B", "-m", "unittest"))
 
 
 class PythonTestsAdapterTests(FixtureCase):
     def test_invalid_run_argument_names_the_full_policy_key(self) -> None:
         with self.assertRaisesRegex(policy.ConfigError, r"checks\.tests\.run\[0\].*embedded NUL"):
-            parse_spec({"run": ["\0"]}, self.config_path, "checks.tests")
+            python_tests._parse_spec({"run": ["\0"]}, self.config_path, "checks.tests")
 
     def test_unavailable_evidence_directory_fails_the_check(self) -> None:
         self.write_config(tests_config())
@@ -1022,6 +1081,7 @@ class StubAdapterTests(unittest.TestCase):
             "elisp-crap",
             {},
             self.root,
+            language_drivers=adapters.language_drivers(),
             inventory_files=[selected_path, unselected_path],
         )
         selected = f"{selected_path}:compute"
@@ -1173,7 +1233,8 @@ class StubAdapterTests(unittest.TestCase):
         config = self.config(STUB_CONFIG)
         result = run_stub(adapters.AdapterContext(
             self.root, config, config.checks["stub"], [], {}, "stub", {},
-            self.root / "evidence", inventory_files=[],
+            self.root / "evidence", language_drivers=adapters.language_drivers(),
+            inventory_files=[],
         ))
         self.assertNotIn("tool", result.to_json())
         result.tool = {"name": "fixture compiler", "version": "2.3"}

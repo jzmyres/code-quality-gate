@@ -1,9 +1,7 @@
 """Exercise review-only change cost through committed Git fixtures."""
 from unittest import mock
 
-from support import report_value
-from support import report_object, report_text
-from support import BASE_CONFIG, TOOLS_LOCK, FixtureCase
+from support import BASE_CONFIG, TOOLS_LOCK, FixtureCase, report_object, report_text, report_value
 
 from quality_gate import adapters, change_cost, checks, module_graph, python_lang
 
@@ -80,8 +78,8 @@ class ChangeCostTests(FixtureCase):
         scope = checks.requested_scope(full=True)
         checks.resolve_scope(self.repo, scope, None, "HEAD^")
         with (
-            mock.patch.object(adapters, "_extract_graph") as extract,
-            mock.patch.object(module_graph, "dependencies") as dependencies,
+            mock.patch.object(module_graph, 'extract_graph') as extract,
+            mock.patch.object(module_graph, '_dependencies') as dependencies,
             mock.patch.object(change_cost, "run_git", wraps=change_cost.run_git) as git,
             mock.patch("sys.stdout"),
         ):

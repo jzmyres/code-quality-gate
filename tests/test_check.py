@@ -17,9 +17,6 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from support import report_field
-from support import report_value
-from support import report_array, report_rows, report_text
 from support import (
     BASE_CONFIG,
     GATE,
@@ -27,13 +24,20 @@ from support import (
     FixtureCase,
     baseline_text,
     output,
+    report_array,
+    report_field,
+    report_rows,
+    report_text,
+    report_value,
     sarif_report,
     stub_check_result,
     with_clones,
 )
 from support_adapters import SLEEP_STUB
 from support_crap import crap_config
-from quality_gate.gate_result import AdapterContext, CheckResult
+
+from quality_gate.adapter_core import AdapterContext
+from quality_gate.gate_result import CheckResult
 from quality_gate.policy import ParsedSpec
 
 __all__ = ()

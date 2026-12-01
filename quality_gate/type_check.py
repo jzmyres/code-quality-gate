@@ -1,16 +1,23 @@
 """Report strict Python type diagnostics through the language registry."""
 from __future__ import annotations
 
-from .gate_result import TimedCheck
-from .gate_result import RatchetRecord
 from collections.abc import Callable
 from dataclasses import dataclass
+from functools import partial
+from pathlib import Path
 
-from . import ratchet, static_findings
+from . import policy, ratchet, static_findings
+from .adapter_core import (
+    AdapterContext,
+    AdapterDescriptor,
+    adapter_selection,
+    language_measurement,
+    spec_budget,
+)
 from .files import source_languages
-from .gate_result import AdapterContext, CheckResult, adapter_selection, finish_ratchet, tests_result
+from .gate_result import CheckResult, RatchetRecord, TimedCheck, finish_ratchet, tests_result
 from .lint import DiagnosticDriver, collect, occurrence, report
-from .policy import AdapterName, GateError
+from .policy import AdapterName, GateError, ParsedSpec, RawTable
 
 
 @dataclass(frozen=True)
@@ -19,10 +26,11 @@ class TypesSpec:
     budget_seconds: int
 
 
-def run(
-    context: AdapterContext, *, driver_for: Callable[[str | None], DiagnosticDriver[TypesSpec]],
-) -> CheckResult:
+def _run(context: AdapterContext) -> CheckResult:
     """Gather Python type diagnostics from the registered language driver."""
+    driver_for: Callable[[str | None], DiagnosticDriver[TypesSpec]] = partial(
+        language_measurement, context.language_drivers, AdapterName.TYPES,
+    )
     spec, start, selected, _ = adapter_selection(context)
     if not isinstance(spec, TypesSpec):
         raise GateError(f"{context.check.id}: expected a types specification")
@@ -46,3 +54,31 @@ def run(
             measurement=report(context.prefix, diagnostics, unavailable),
         ),
     )
+
+
+
+def _types_spec(raw: RawTable, _root: Path, path: Path, key: str) -> ParsedSpec:
+    return ParsedSpec(
+        TypesSpec(policy.integer(
+            raw,
+            "budget_seconds",
+            path,
+            f"{key}.budget_seconds",
+            bounds=policy.IntegerBounds(default=policy.DEFAULT_TESTS_BUDGET_SECONDS, minimum=1),
+        )),
+        "types/1", ("static",), threshold=0,
+    )
+
+
+
+ADAPTER = AdapterDescriptor(
+    policy.AdapterName.TYPES,
+    ("budget_seconds",),
+    _types_spec,
+    _run,
+    location_coverage="complete",
+    default_direction="max",
+    budget=spec_budget,
+    runs_suite=False,
+    layer=policy.INTERFACE_LAYER,
+)

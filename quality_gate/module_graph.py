@@ -4,6 +4,8 @@ from __future__ import annotations
 import ast
 import os.path
 import symtable
+import sys
+import time
 import tokenize
 from collections import defaultdict, deque
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
@@ -13,19 +15,69 @@ from operator import itemgetter
 from pathlib import Path
 from typing import NamedTuple, TypedDict
 
-from . import languages
-from .files import MeasurementUnavailableError, partition_languages
+from . import languages, policy, ratchet
+from .adapter_core import AdapterContext, AdapterDescriptor, LanguageRegistry, default_budget
+from .files import (
+    InventoryClasses,
+    MeasurementUnavailableError,
+    partition_languages,
+    select_files,
+)
+from .files import (
+    source_languages as source_languages,
+)
+from .gate_result import (
+    MAP_GRAPH_FIELDS,
+    PATH_FIELD,
+    CheckResult,
+    RatchetRecord,
+    finish_ratchet,
+    load_check_baseline,
+    ratchet_error,
+)
 from .graph_evidence import (
-    DependencyEvidence as DependencyEvidence, Edge as Edge, EdgeDriver as EdgeDriver,
-    ElispGraphRows as ElispGraphRows, Extraction as Extraction, FunctionEvidence, GraphCache as GraphCache,
+    DependencyEvidence as DependencyEvidence,
+)
+from .graph_evidence import (
+    Edge as Edge,
+)
+from .graph_evidence import (
+    EdgeDriver as EdgeDriver,
+)
+from .graph_evidence import (
+    ElispGraphRows as ElispGraphRows,
+)
+from .graph_evidence import (
+    Extraction as Extraction,
+)
+from .graph_evidence import (
+    FunctionEvidence,
+)
+from .graph_evidence import (
+    GraphCache as GraphCache,
+)
+from .graph_evidence import (
     GraphSource as GraphSource,
 )
-from .policy import CapabilityDef, ModuleDef, RATCHET_BUDGET_SECONDS
-from .runner import mark_step
+from .policy import (
+    RATCHET_BUDGET_SECONDS,
+    CapabilityDef,
+    Config,
+    GateError,
+    ModuleDef,
+    ParsedSpec,
+    RawTable,
+    baseline_path,
+    config_error,
+    optional_string_list,
+    string_list,
+)
+from .runner import mark_step, remaining_budget
+from .shell_syntax import GRAPH_SHELL_PARSER
 
 
 @dataclass(frozen=True)
-class GraphSpec:
+class _GraphSpec:
     """Record the source, suite and program classes visible to the graph check."""
     classes: tuple[str, ...]
     suites: tuple[str, ...]
@@ -270,7 +322,7 @@ class UnresolvedReference:
 
 
 @dataclass(frozen=True, kw_only=True)
-class DependencyInputs:
+class _DependencyInputs:
     """Describe the source languages, parser and Python lookup roots for graph extraction."""
     elisp: ElispGraphRows | None = None
     shell_modules: Sequence[str] = ()
@@ -278,7 +330,7 @@ class DependencyInputs:
     python_import_roots: tuple[str, ...] = (".",)
 
 
-_DEFAULT_DEPENDENCY_INPUTS = DependencyInputs()
+_DEFAULT_DEPENDENCY_INPUTS = _DependencyInputs()
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -395,6 +447,9 @@ def _program_dependencies(edges: list[Edge], programs: set[str], test_sources: f
     return [edge for edge in edges if edge.target in programs and edge.source not in exempt_sources]
 
 
+type _GraphMeasurement = dict[str, object]
+
+
 def _graph_report(
     extraction: Extraction, outgoing: Outgoing, incoming: Incoming, findings: int,
 ) -> dict[str, object]:
@@ -426,11 +481,11 @@ def _measure_edges(
     return edges
 
 
-def dependencies(
+def _dependencies(
     root: Path,
     sources: Mapping[str, str | None] | list[str],
     *,
-    selection: DependencyInputs = _DEFAULT_DEPENDENCY_INPUTS,
+    selection: _DependencyInputs = _DEFAULT_DEPENDENCY_INPUTS,
     execution: GraphExecution,
 ) -> Extraction:
     """Extract repository dependency edges and retain evidence for every unresolved reference."""
@@ -456,9 +511,9 @@ def dependencies(
     return Extraction(modules, edges, evidence)
 
 
-def measure_graph(
-    extraction: Extraction, spec: GraphSpec, *, test_sources: frozenset[str] = frozenset(),
-) -> tuple[dict[str, object], list[Cycle], list[Edge], list[Edge]]:
+def _measure_graph(
+    extraction: Extraction, spec: _GraphSpec, *, test_sources: frozenset[str] = frozenset(),
+) -> tuple[_GraphMeasurement, list[Cycle], list[Edge], list[Edge]]:
     """Summarize intermodule relationships, cycles and their source locations."""
     edges = _legacy_edges(extraction.edges)
     modules = extraction.modules
@@ -527,7 +582,7 @@ def _legacy_edges(edges: list[Edge]) -> list[Edge]:
 
 
 def _directory(path: str) -> _TreeRow:
-    return {"path": path, "directories": [], "files": []}
+    return {PATH_FIELD: path, "directories": [], "files": []}
 
 
 def _module_tree(modules: list[str], languages: Mapping[str, str | None]) -> _TreeRow:
@@ -541,7 +596,7 @@ def _module_tree(modules: list[str], languages: Mapping[str, str | None]) -> _Tr
                 node = _directory(path)
                 directories[parent.parent.as_posix()]["directories"].append(node)
                 directories[path] = node
-        directories[paths.parent.as_posix()]["files"].append({"path": file, "language": languages[file]})
+        directories[paths.parent.as_posix()]["files"].append({PATH_FIELD: file, "language": languages[file]})
     for node in directories.values():
         node["directories"].sort(key=lambda row: row["path"])
     return root
@@ -752,3 +807,222 @@ def parse_source(root: Path, source: str) -> tuple[ast.Module, symtable.SymbolTa
     except (OSError, SyntaxError, UnicodeError) as error:
         raise ValueError(f"{source}: expected readable, valid Python source, got {error}") from error
     return tree, table
+
+
+def _module_graph_spec(raw: RawTable, root: Path, path: Path, key: str) -> ParsedSpec:
+    classes = string_list(raw, "classes", path, f"{key}.classes")
+    if not classes:
+        raise config_error(path, f"{key}.classes", "at least one inventory class", "an empty list")
+    suites = optional_string_list(raw, "suites", path, f"{key}.suites")
+    programs = optional_string_list(raw, "programs", path, f"{key}.programs")
+    spec = _GraphSpec(classes, suites, programs)
+    return ParsedSpec(spec, "module-graph/1", ("static",), threshold=0,
+                      baseline=baseline_path(raw, root, path, key))
+
+
+def graph_finding(
+    subject: str, edges: tuple[Edge, ...], **measurement: object
+) -> ratchet.Finding:
+    """Report measured edges under a stable graph subject."""
+    locations = []
+    descriptions = []
+    for edge in edges:
+        source = ratchet.Location(edge.source, edge.line, edge.line)
+        locations.append(source)
+        if edge.target_line is None:
+            descriptions.append(str(source))
+        else:
+            target = ratchet.Location(edge.target, edge.target_line, edge.target_line)
+            locations.append(target)
+            descriptions.append(f"{source} -> {target}")
+    return ratchet.Finding(subject, 1, ", ".join(descriptions), measurement, tuple(locations))
+
+
+def _graph_cycle_finding(component: list[str], cycle: tuple[Edge, ...]) -> ratchet.Finding:
+    route = " -> ".join([*(edge.source for edge in cycle), cycle[0].source])
+    kinds = {edge.kind for edge in cycle}
+    kind = cycle[0].kind if len(kinds) == 1 else "dependency"
+    return graph_finding(
+        f"Cyclic {kind} ({route}), component [{', '.join(component)}]", cycle,
+        component=component, cycle=[edge.to_json() for edge in cycle],
+    )
+
+
+def _graph_findings(
+    cycles: list[Cycle], suite_edges: list[Edge],
+    program_edges: list[Edge],
+) -> list[ratchet.Finding]:
+    findings = [_graph_cycle_finding(component, cycle) for component, cycle in cycles]
+    findings.extend(
+        graph_finding(
+            f"Suite {edge.kind} ({edge.source} -> {edge.target}) at line {edge.line}",
+            (edge,), edge=edge.to_json(),
+        )
+        for edge in suite_edges
+    )
+    findings.extend(
+        graph_finding(
+            f"Dependency on program ({edge.source} -> {edge.target}) at line {edge.line}",
+            (edge,), edge=edge.to_json(),
+        )
+        for edge in program_edges
+    )
+    return findings
+
+
+def _graph_candidates(context: AdapterContext, spec: _GraphSpec) -> list[str]:
+    unknown = sorted(set(spec.classes) - context.config.classes.keys())
+    if unknown:
+        key = f"checks.{context.check.id}.classes"
+        known = ", ".join(sorted(context.config.classes))
+        raise GateError(f"{key}: expected inventory classes from [{known}], got unknown classes {unknown}")
+    selected, _ = select_files(context.config, context.check, context.inventory_files, context.classes)
+    return selected
+
+
+@dataclass(frozen=True)
+class ContractGraphInputs:
+    """Carry the policy and inventory needed to read the module contract graph."""
+    root: Path
+    config: Config
+    classes: InventoryClasses
+    evidence_dir: Path
+    graph_cache: GraphCache | None
+    files: list[str]
+    inventory_files: list[str]
+    language_drivers: LanguageRegistry
+
+
+def graph_languages(context: AdapterContext | ContractGraphInputs, candidates: list[str]) -> dict[str, str]:
+    """Classify graph inputs, propagating cached source classification errors."""
+    if context.graph_cache is not None:
+        errors = context.graph_cache.classification_errors
+        blocked = errors.keys() & candidates
+        if blocked:
+            raise errors[min(blocked)]
+    classified = source_languages(context.root, candidates, context.config, context.classes)
+    return {path: kind for path, kind in classified.items()
+            if kind is not None and kind in context.language_drivers}
+
+
+def _require_graph_budget() -> None:
+    if remaining_budget(default_budget(None)) <= 0:
+        raise ValueError("module graph dependency extraction deadline exceeded")
+
+
+def read_graph(
+    context: AdapterContext | ContractGraphInputs, sources: dict[str, str],
+    execution: GraphExecution,
+) -> Extraction:
+    """Read a dependency graph within the active check budget."""
+    _require_graph_budget()
+    mark_step("module graph dependencies")
+    extraction = _dependencies(
+        context.root,
+        sources,
+        selection=_DependencyInputs(
+            parse_shell=GRAPH_SHELL_PARSER, python_import_roots=context.config.python_import_roots,
+        ),
+        execution=execution,
+    )
+    _require_graph_budget()
+    return extraction
+
+
+def extract_graph(
+    context: AdapterContext | ContractGraphInputs, sources: dict[str, str], partial: DependencyEvidence,
+) -> Extraction:
+    """Reuse a complete extraction for the same classified inputs and import roots."""
+    key = tuple(sorted(sources.items())), context.config.python_import_roots
+    _require_graph_budget()
+    cache = context.graph_cache
+    if cache is not None and key in cache.completed:
+        return cache.completed[key]
+    extraction = read_graph(context, sources, GraphExecution(
+        partial=partial, evidence_dir=context.evidence_dir,
+        budget=default_budget(None), driver_for=edge_driver(context.language_drivers),
+    ))
+    if cache is not None and not extraction.evidence.reader_refusals:
+        cache.completed[key] = extraction
+    return extraction
+
+
+def _print_graph_diagnostics(context: AdapterContext, rows: list[dict[str, object]]) -> None:
+    for row in rows:
+        print(f"{context.prefix}: {row['file']}:{row['line']}: {row['message']}", file=sys.stderr)
+
+
+def report_graph_diagnostics(context: AdapterContext, graph: Extraction) -> None:
+    """Emit reader diagnostics once for each cached complete graph."""
+    cache = context.graph_cache
+    if cache is None or id(graph) not in cache.diagnosed:
+        _print_graph_diagnostics(context, graph.evidence.diagnostics())
+        if cache is not None and not graph.evidence.reader_refusals:
+            cache.diagnosed.add(id(graph))
+
+
+def graph_error(
+    context: AdapterContext, start: float, error: Exception, partial: DependencyEvidence,
+) -> CheckResult:
+    """Include the dependency evidence collected before a graph error."""
+    result = ratchet_error(context.check, start, context.prefix, error)
+    if partial.reader_refusals:
+        result.measurement = partial.report()
+        _print_graph_diagnostics(context, partial.reader_refusals)
+    return result
+
+
+def _run_module_graph(context: AdapterContext) -> CheckResult:
+    start = time.monotonic()
+    check = context.check
+    spec = check.spec
+    assert isinstance(spec, _GraphSpec)
+    partial = DependencyEvidence(python_import_roots=context.config.python_import_roots)
+    try:
+        mark_step("baseline loading")
+        entries = load_check_baseline(check)
+        source_kinds = graph_languages(context, _graph_candidates(context, spec))
+        graph = extract_graph(context, source_kinds, partial)
+        test_sources = frozenset(path for path in graph.modules if languages.is_test_path(path))
+        measurement, cycles, suite_edges, program_edges = _measure_graph(
+            graph, spec, test_sources=test_sources,
+        )
+    except (GateError, ValueError, RecursionError) as error:
+        return graph_error(context, start, error, partial)
+    report_graph_diagnostics(context, graph)
+    findings = _graph_findings(cycles, suite_edges, program_edges)
+    return finish_ratchet(
+        check,
+        context.prefix,
+        start,
+        f"{len(graph.modules)} modules measured",
+        record=RatchetRecord(
+            findings=findings, entries=entries, measurement=measurement,
+            domain=tree_domain(graph.evidence, findings),
+        ),
+    )
+
+
+def tree_domain(evidence: DependencyEvidence, findings: list[ratchet.Finding]) -> ratchet.Domain:
+    """Use the graph's coverage to determine which file subjects were measured."""
+    if evidence.reader_refusals:
+        return ratchet.Domain.of_subjects([finding.subject for finding in findings])
+    return ratchet.Domain.all()
+
+
+def edge_driver(registry: LanguageRegistry) -> Callable[[str | None], EdgeDriver]:
+    """Bind module-edge discovery to the supplied language measurements."""
+    return languages.driver_lookup(registry, "module_edges", lambda driver: driver.module_edges)
+
+
+ADAPTER = AdapterDescriptor(
+    policy.AdapterName.MODULE_GRAPH,
+    ("classes", "suites", "programs", "baseline"),
+    _module_graph_spec,
+    _run_module_graph,
+    location_coverage="complete",
+    default_direction="max",
+    runs_suite=False,
+    layer=policy.ARCHITECTURE_LAYER,
+    map_fields=MAP_GRAPH_FIELDS,
+)

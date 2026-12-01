@@ -1,13 +1,13 @@
 """Tests for command checks, tool tokens and execution reporting."""
 from __future__ import annotations
 
-from dataclasses import dataclass
 import importlib
 import json
 import subprocess
 import sys
 import time
 import unittest
+from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import mock
@@ -25,7 +25,7 @@ from support import (
     report_value,
 )
 
-from quality_gate import adapters, gate_result, tools
+from quality_gate import adapter_core, adapters, tools
 
 __all__ = ()
 
@@ -219,8 +219,9 @@ class CommandCheckTests(FixtureCase):
         self.write_config(with_command('["missing-command", "{files}"]'))
         config = adapters.load_config(self.repo)
         check = config.checks["lint"]
-        context = gate_result.AdapterContext(
+        context = adapter_core.AdapterContext(
             self.repo, config, check, [], {}, "check: lint", {}, self.base,
+            language_drivers=adapters.language_drivers(),
             inventory_files=[],
         )
         descriptor = adapters.ADAPTERS[check.adapter]

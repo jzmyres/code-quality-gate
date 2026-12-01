@@ -22,7 +22,7 @@ from support import (
     syntax_node,
 )
 
-from quality_gate import adapters, env_surface, policy, runner, shell_lang
+from quality_gate import adapters, env_surface, policy, runner, shell_lang, shell_syntax
 from quality_gate.adapters import load_config
 from quality_gate.ratchet import FindingResult
 
@@ -60,7 +60,7 @@ reason = "selected shell fixture"
         findings, errors = env_surface.measure(self.repo, ["a.py"])
         self.assertEqual(errors, [])
         finding, = findings
-        subject = adapters._env_occurrence(finding).subject("environment")
+        subject = env_surface._env_occurrence(finding).subject("environment")
         self.add_file("environment.toml", baseline_text(
             [{"subject": subject, "bound": 1, "reason": "Existing environment access"}],
             check="env_surface", metric_version="env-surface/1",
@@ -68,7 +68,8 @@ reason = "selected shell fixture"
         config = load_config(self.repo)
         return adapters.AdapterContext(
             self.repo, config, config.checks["env_surface"], ["a.py"], {"a.py": "python"},
-            "check: env_surface", {}, self.base, inventory_files=["a.py"],
+            "check: env_surface", {}, self.base, language_drivers=adapters.language_drivers(),
+            inventory_files=["a.py"],
         )
 
     def inventory(self, expected: int) -> dict[str, object]:
@@ -270,7 +271,7 @@ class Example:
         self.add_file("a.py", 'import os\nos.getenv("HOME")\n')
         config = load_config(self.repo)
         check = config.checks["env_surface"]
-        parsed = adapters._env_surface_spec(
+        parsed = env_surface._env_surface_spec(
             {"allow": [{"name": "HOME", "owner": "POSIX"}]},
             self.repo, self.config_path, "checks.env_surface",
         )
@@ -278,9 +279,10 @@ class Example:
         context = adapters.AdapterContext(
             self.repo, config, check, ["a.py", "README.md"],
             {"a.py": "python", "README.md": "doc"}, "check: env_surface", {}, self.base,
+            language_drivers=adapters.language_drivers(),
             inventory_files=["a.py", "README.md"],
         )
-        result = adapters._run_env_surface(context)
+        result = env_surface._run_env_surface(context)
         self.assertEqual(result.outcome, "pass")
         self.assertEqual(report_value(result.measurement, "findings"), [
             {"name": "HOME", "path": "a.py", "line": 2, "access": "read"},
@@ -298,7 +300,7 @@ class Example:
 
     def test_env_surface_accepts_an_occurrence_at_the_baseline_bound(self) -> None:
         context = self.baseline_context('import os\nos.getenv("LEGACY_OPTION")\n')
-        result = adapters._run_env_surface(context)
+        result = env_surface._run_env_surface(context)
         self.assertTrue(result.satisfied)
         finding, = result.findings
         assert isinstance(finding, FindingResult)
@@ -310,7 +312,7 @@ class Example:
         context = self.baseline_context("import os\n" + access)
         self.add_file("a.py", "import os\n" + access * 2)
         with contextlib.redirect_stderr(io.StringIO()) as stderr:
-            result = adapters._run_env_surface(context)
+            result = env_surface._run_env_surface(context)
         self.assertEqual(result.outcome, "fail")
         self.assertFalse(result.satisfied)
         self.assertEqual(len(result.findings), 1)
@@ -328,7 +330,7 @@ class Example:
         context = self.baseline_context('import os\nos.getenv("LEGACY_OPTION")\n')
         (self.repo / "a.py").unlink()
         with contextlib.redirect_stderr(io.StringIO()) as stderr:
-            result = adapters._run_env_surface(context)
+            result = env_surface._run_env_surface(context)
         self.assertEqual((result.outcome, result.execution), ("error", "error"))
         self.assertIn("cannot read a.py:", result.diagnostics.error or "")
         self.assertIn(result.diagnostics.error, stderr.getvalue())
@@ -389,7 +391,7 @@ class Example:
             b'printenv "$dynamic_name" LITERAL\n'
             b'env "CHILD=$value" command IGNORED=ok\n'
         )
-        tree = adapters.GRAPH_SHELL_PARSER(content, path)
+        tree = shell_syntax.GRAPH_SHELL_PARSER(content, path)
         read, printenv, env = [report_object(statement, "Cmd") for statement in report_rows(tree, "Stmts")]
         environment = shell_lang._ShellEnvironment(shell_lang._ShellFields(path, content), set(), [], [])
         environment.read_assignments(report_rows(read, "Args")[1:])
@@ -407,8 +409,8 @@ class Example:
         content = b"export EXPORTED=value\n"
         self.add_file(broken, content.decode())
         self.add_file(valid, content.decode())
-        valid_tree = adapters.GRAPH_SHELL_PARSER(content, valid)
-        broken_tree = adapters.GRAPH_SHELL_PARSER(content, broken)
+        valid_tree = shell_syntax.GRAPH_SHELL_PARSER(content, valid)
+        broken_tree = shell_syntax.GRAPH_SHELL_PARSER(content, broken)
         statement = report_rows(broken_tree, "Stmts")[0]
         report_rows(statement, "Cmd", "Args")[0]["Naked"] = "false"
         rows, errors = shell_lang.measure_env_surface(
@@ -431,7 +433,8 @@ class Example:
         check = config.checks["env_surface"]
         context = adapters.AdapterContext(
             self.repo, config, check, ["sample.sh"], {"sample.sh": "python"},
-            "check: env_surface", {}, self.base, inventory_files=["sample.sh"],
+            "check: env_surface", {}, self.base, language_drivers=adapters.language_drivers(),
+            inventory_files=["sample.sh"],
         )
         tree = (
             b'{"Type":"File","Stmts":[{"Cmd":{"Type":"CallExpr","Args":['
@@ -440,10 +443,10 @@ class Example:
         )
         result = runner.RunResult((), "completed", 0, stdout=tree)
         with (
-            mock.patch.object(adapters, "tool_binary", return_value=self.base / "shfmt"),
-            mock.patch.object(adapters, "run", return_value=result),
+            mock.patch.object(shell_syntax, "tool_binary", return_value=self.base / "shfmt"),
+            mock.patch.object(shell_syntax, "run", return_value=result),
         ):
-            checked = adapters._run_env_surface(context)
+            checked = env_surface._run_env_surface(context)
         self.assertEqual(checked.outcome, "fail")
         self.assertIn("sample.sh", checked.reason or "")
         self.assertIn("field Param.Value", checked.reason or "")

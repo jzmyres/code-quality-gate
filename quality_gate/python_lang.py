@@ -7,20 +7,24 @@ import copy
 import importlib.util
 import io
 import keyword
-import re
 import os.path
+import re
 import runpy
-import sys
 import symtable
+import sys
 import tokenize
-from .module_graph import UnresolvedReference
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from functools import cache, singledispatch
 from importlib import import_module
 from importlib.machinery import (
-    BuiltinImporter, FileFinder, FrozenImporter, ModuleSpec, PathFinder, all_suffixes,
+    BuiltinImporter,
+    FileFinder,
+    FrozenImporter,
+    ModuleSpec,
+    PathFinder,
+    all_suffixes,
 )
 from inspect import Parameter, Signature, signature
 from itertools import filterfalse
@@ -30,25 +34,52 @@ from typing import Protocol, TypeGuard, override, runtime_checkable
 
 from . import comments, compat_shims, domain_model, module_graph, names, swallowed_errors, untyped_interior
 from . import speculative_generality as generality
+from .adapter_core import AdapterContext
 from .env_surface import PythonImports as ScopedImports
 from .files import read_utf8
-from .gate_result import AdapterContext
 from .json_input import load_json
 from .languages import (
-    KIND_FUNCTION, KIND_TABLE, CallSite, DefinitionShape, FileIndex, FunctionShape, LiteralUse,
-    Mutation, Mutants, Owner,
-    ShapeSources, Surface, SurfaceRole, TableReader, Trial,
-    VariantShapes, Wrapper, is_test_path, is_vocabulary_literal,
+    KIND_FUNCTION,
+    KIND_TABLE,
+    CallSite,
+    DefinitionShape,
+    FileIndex,
+    FunctionShape,
+    LiteralUse,
+    Mutants,
+    Mutation,
+    Owner,
+    ShapeSources,
+    Surface,
+    SurfaceRole,
+    TableReader,
+    Trial,
+    VariantShapes,
+    Wrapper,
+    is_test_path,
+    is_vocabulary_literal,
 )
 from .lint import Diagnostic, LintSpec, LintToolError
-from .python_crap import (
-    called_name, function_identity, is_docstring, literal_flags, start_line, cyclomatic_complexity,
-)
 from .module_graph import (
-    Edge, ElispGraphRows, GraphSource, ImportBinding, PythonImports, callee_parts,
-    measured_path, unresolved,
+    Edge,
+    ElispGraphRows,
+    GraphSource,
+    ImportBinding,
+    PythonImports,
+    UnresolvedReference,
+    callee_parts,
+    measured_path,
+    unresolved,
 )
 from .policy import GateError
+from .python_crap import (
+    called_name,
+    cyclomatic_complexity,
+    function_identity,
+    is_docstring,
+    literal_flags,
+    start_line,
+)
 from .runner import RunLimits, RunResult, mark_step, run
 from .shape import ShapeIndexes
 from .tools import tool_binary

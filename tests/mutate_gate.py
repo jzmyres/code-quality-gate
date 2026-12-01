@@ -22,7 +22,7 @@ from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import override, TYPE_CHECKING, NotRequired, TypedDict
+from typing import TYPE_CHECKING, NotRequired, TypedDict, override
 
 __all__ = ()
 
@@ -56,8 +56,8 @@ DECISIONS = (
     ),
     Decision(
         "language_measurement_missing",
-        "quality_gate/languages.py",
-        "measurement",
+        "quality_gate/adapter_core.py",
+        "language_measurement",
         "negate",
         "not callable(driver)",
         "A missing language measurement must be reported as unmeasured.",
@@ -1176,7 +1176,7 @@ def run_mutations(
 
 def _run_native_mutations(root: Path) -> bool:
     from quality_gate import adapters, files, policy, python_tests
-    from quality_gate.gate_result import AdapterContext
+    from quality_gate.adapter_core import AdapterContext
 
     config = adapters.load_config(root)
     paths, classes, violations = files.validate_inventory(root, config)
@@ -1189,7 +1189,7 @@ def _run_native_mutations(root: Path) -> bool:
     ).decode("ascii").strip()
     base = files.DiffBaseOverride(base=files.DiffBase(empty_tree, "empty tree"))
     hook_tests = replace(
-        config.checks["tests"], id="hook-tests", spec=python_tests.parse_spec(
+        config.checks["tests"], id="hook-tests", spec=python_tests._parse_spec(
             {
                 "run": ["{python}", "-m", "unittest", "discover", "-s", "tests", "-p", "test_pre_push.py"],
                 "tests_pattern": r"^Ran (\d+) tests? in",
@@ -1219,7 +1219,8 @@ def _run_native_mutations(root: Path) -> bool:
             print(f"mutation: {source_class}", flush=True)
             results.append(native.run(AdapterContext(
                 root, selection, check, paths, classes, f"mutation: {source_class}", {},
-                Path(directory), base, inventory_files=paths,
+                Path(directory), base, language_drivers=adapters.language_drivers(),
+                inventory_files=paths,
             )).is_satisfied())
     return all(results)
 

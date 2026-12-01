@@ -24,18 +24,33 @@ from .comments import (
 )
 from .elisp_rules import DEFAULT_RULES
 from .graph_evidence import FunctionEvidence, FunctionSite
-from .json_input import array, field as json_field, load_json, optional_field
+from .json_input import array, load_json, optional_field
+from .json_input import field as json_field
 from .languages import (
-    LISP, CallSite, DefinitionShape, FileIndex, FunctionShape, LiteralUse, Mutation, Mutants,
-    NativeFunction, Owner, ShapeSources, Surface, SurfaceRole, TableReader, VariantShapes, Wrapper,
+    LISP,
+    CallSite,
+    DefinitionShape,
+    FileIndex,
+    FunctionShape,
+    LiteralUse,
+    Mutants,
+    Mutation,
+    NativeFunction,
+    Owner,
+    ShapeSources,
+    Surface,
+    SurfaceRole,
+    TableReader,
+    VariantShapes,
+    Wrapper,
+    is_native_test_path,
     is_vocabulary_literal,
-    is_native_test_path, source_mutation,
+    source_mutation,
 )
 from .module_graph import Edge, ElispGraphRows, GraphSource, UnresolvedReference, unresolved
 from .policy import DEFAULT_TESTS_BUDGET_SECONDS
 from .runner import RunLimits, RunResult, execution_outcome, mark_step, read_child, run, temporary_directory
 from .shape import ShapeIndexes
-
 
 _ELISP_SCAN = r"""
 (progn
@@ -285,8 +300,8 @@ def measure_surfaces(root: Path, paths: list[str]) -> list[Surface]:
 def measure_shapes(root: Path, paths: list[str]) -> list[DefinitionShape]:
     """Measure defun and cl-defun forms with the batch Emacs reader."""
     mark_step("Emacs Lisp parallel variants")
-    helper = _ELISP_HELPERS / "qg-elisp-swallowed.el"
-    command = elisp_batch.batch_command("emacs", helper, "(qg-elisp-swallowed-shapes-main)")
+    helper = _ELISP_HELPERS / "qg-elisp-shape.el"
+    command = elisp_batch.batch_command("emacs", helper, "(qg-elisp-shape-main)")
     reports = _form_reports(_run_reader(root, paths, command, 30), paths)
     shapes = []
     for path in paths:

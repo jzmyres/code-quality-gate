@@ -11,25 +11,36 @@ import time
 import unittest
 from collections.abc import Callable
 from pathlib import Path
+from typing import Never
 from unittest import mock
 
-from support import report_field, report_text
-from support import report_array, report_value
-from support import report_rows
 from support import (
-    BASE_CONFIG, GATE, FixtureCase, PYTHON_TEST_HEADER, baseline_text, output,
+    BASE_CONFIG,
+    GATE,
+    PYTHON_TEST_HEADER,
+    FixtureCase,
+    baseline_text,
+    output,
+    report_array,
+    report_field,
+    report_rows,
+    report_text,
+    report_value,
     with_clones,
 )
 from support_adapters import SLEEP_STUB
 from support_crap import crap_config
 from support_verification import (
-    executed_entry, exclusion_entry, verification_baseline, verification_config,
+    exclusion_entry,
+    executed_entry,
+    verification_baseline,
+    verification_config,
 )
 
 from quality_gate import adapters, checks, policy, worklist
+from quality_gate.adapter_core import AdapterContext
 from quality_gate.adapters import load_config
-from quality_gate.gate_result import AdapterContext, CheckResult, check_result
-from typing import Never
+from quality_gate.gate_result import CheckResult, check_result
 
 __all__ = ()
 

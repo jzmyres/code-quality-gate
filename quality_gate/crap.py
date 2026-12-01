@@ -2,17 +2,24 @@
 from __future__ import annotations
 
 import sys
-from .policy import NumberBounds
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .gate_result import AdapterContext, CheckResult, check_result
-from .policy import DEFAULT_CRAP_THRESHOLD, BaselineEntry, ParsedSpec, baseline_path, policy_number, string
+from .adapter_core import AdapterContext
+from .gate_result import CheckResult, check_result
+from .policy import (
+    DEFAULT_CRAP_THRESHOLD,
+    BaselineEntry,
+    NumberBounds,
+    ParsedSpec,
+    baseline_path,
+    policy_number,
+    string,
+)
 from .ratchet import Domain as Domain
 from .ratchet import Finding as Finding
 from .ratchet import Location
-
 
 _ERROR = "error"
 STATEMENTS = "statements"

@@ -4,11 +4,13 @@ from __future__ import annotations
 import ast
 import hashlib
 import io
+import keyword
 import os
 import re
 import shutil
 import stat
 import sys
+import time
 import tokenize
 import warnings
 import zlib
@@ -17,15 +19,45 @@ from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, replace
-from functools import cached_property
+from functools import cached_property, partial
 from itertools import batched, chain
 from pathlib import Path
 from typing import TypeGuard
 
 from . import digest_fields
+from .adapter_core import AdapterContext, AdapterDescriptor
+from .files import PYTHON_SUFFIX, GitExecution, enumerate_entries, parent_fd, run_git
+from .gate_result import ERROR, PATH_FIELD, CheckResult, check_result
 from .json_input import load_json as load_json
-from .policy import GateError
-from .runner import RunResult
+from .policy import (
+    RATCHET_BUDGET_SECONDS,
+    ConfigError,
+    DuplicateKey,
+    GateError,
+    IntegerBounds,
+    ParsedSpec,
+    UnsupportedError,
+    check_keys,
+    config_error,
+    integer,
+    string,
+    string_list,
+    unique,
+    validate_exact_path,
+    validate_module_path,
+)
+from .runner import (
+    COMPLETED,
+    Diagnostics,
+    RunLimits,
+    RunResult,
+    mark_step,
+    remaining_budget,
+    run,
+    temporary_directory,
+)
+from .static_findings import SourceMeasurement
+from .tools import tool_binary
 
 _MAX_FILES_PER_INVOCATION = 24
 _FINDINGS_EXIT = 3
@@ -33,6 +65,7 @@ _MAX_RECORD_BYTES = 16 << 20
 _MAX_COMPRESSED_BYTES = 16 << 20
 MAX_GIT_PAYLOAD_BYTES = 16 << 20
 MAX_GZIP_PAYLOAD_BYTES = 32 << 20
+GIT_BLOB_FIELD = "blob"
 FULL_GIT_OBJECT = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
 _PROMISOR_CONFIG = r"^(extensions\.partialclone|remote\..+\.promisor)$"
 _DIGEST_WIDTH = 64
@@ -62,14 +95,14 @@ class _ProofRefusalError(GateError):
 
 
 @dataclass(frozen=True)
-class GzipDigests:
+class _GzipDigests:
     """Carry the fingerprint of a compressed payload and the digest of its decoded bytes."""
     compressed: str
     decoded: str
 
 
 @dataclass(frozen=True)
-class GitPayload:
+class _GitPayload:
     """Pin a historical payload's path, commit, blob and expected size for exact retrieval."""
     path: str
     commit: str
@@ -78,24 +111,24 @@ class GitPayload:
 
 
 @dataclass(frozen=True)
-class GzipPayload:
+class _GzipPayload:
     """Describe how to verify the encoded file and bound the decoded gzip content."""
     path: str
     compressed_sha256: str
     decoded_size: int
 
 
-Payload = str | GitPayload | GzipPayload
+Payload = str | _GitPayload | _GzipPayload
 
 
 @dataclass(frozen=True)
-class Provenance:
+class _Provenance:
     """Tie one structured digest value to the exact payload that justifies its spelling."""
     record: str
     pointer: tuple[str, ...]
     payload: Payload
     payload_sha256: str
-    gzip: GzipDigests | None = None
+    gzip: _GzipDigests | None = None
 
 
 def _copy_regular(parent: int, name: str, destination: Path, relative: str) -> None:
@@ -150,7 +183,7 @@ def _scanner_argv(binary: Path) -> list[str]:
 
 
 @dataclass(frozen=True, kw_only=True)
-class ScannerExecution:
+class _ScannerExecution:
     """Supply a guarded directory opener and the callback that spawns the pinned scanner."""
     open_parent: _OpenParent
     run: _ScanRun
@@ -165,28 +198,28 @@ class _DigestPattern:
 
 
 @dataclass(frozen=True, kw_only=True)
-class PayloadProofs:
+class _PayloadProofs:
     """Carry the declarations and tracked paths that can establish a match as a verified digest."""
-    declarations: tuple[Provenance, ...]
+    declarations: tuple[_Provenance, ...]
     tracked: set[str]
     field_declarations: tuple[digest_fields.Declaration, ...] = ()
 
 
 @dataclass(frozen=True, kw_only=True)
-class VerifiedScannerExecution:
+class _VerifiedScannerExecution:
     """Supply guarded file, scanner and historical Git access for payload verification."""
     open_parent: _OpenParent
     run: _ScanRun
     git_run: _GitRun
 
 
-def scan(
+def _scan(
     binary: Path,
     root: Path,
     directory: Path,
     selected: Iterable[str],
     *,
-    execution: ScannerExecution,
+    execution: _ScannerExecution,
 ) -> RunResult:
     """Snapshot selected files and run the pinned scanner on the preserved bytes."""
     paths = sorted(_snapshot(root, directory, selected, execution.open_parent))
@@ -197,7 +230,7 @@ def scan(
         sys.stderr.buffer.write(child.stdout)
         sys.stderr.buffer.write(child.stderr)
         sys.stderr.buffer.flush()
-        if child.execution != "completed":
+        if child.execution != COMPLETED:
             return child
         if child.returncode:
             failed = child
@@ -221,11 +254,11 @@ class _Record:
     content: bytes
     starts: Sequence[int]
     pointers: dict[str, list[tuple[str, ...]]]
-    gzip: GzipDigests | None = None
+    gzip: _GzipDigests | None = None
     python: bool = False
 
 
-def _record(content: bytes, gzip: GzipDigests | None = None, *, python: bool = False) -> _Record:
+def _record(content: bytes, gzip: _GzipDigests | None = None, *, python: bool = False) -> _Record:
     starts = array("I", (0,))
     starts.extend(match.end() for match in re.finditer(b"\n", content))
     return _Record(content, starts, {}, gzip, python)
@@ -255,7 +288,7 @@ def _read_gzip_record(path: Path) -> _Record | None:
     content = _single_gzip_member(compressed, _MAX_RECORD_BYTES)
     if content is None:
         return None
-    digests = GzipDigests(hashlib.sha256(compressed).hexdigest(), hashlib.sha256(content).hexdigest())
+    digests = _GzipDigests(hashlib.sha256(compressed).hexdigest(), hashlib.sha256(content).hexdigest())
     return _record(content, digests)
 
 
@@ -266,25 +299,25 @@ def _read_record(path: Path) -> _Record | None:
         content = stream.read(_MAX_RECORD_BYTES + 1)
     if len(content) > _MAX_RECORD_BYTES:
         return None
-    return _record(content, python=path.name.endswith(".py"))
+    return _record(content, python=path.name.endswith(PYTHON_SUFFIX))
 
 
-def _tracked_record(declaration: Provenance, tracked: set[str]) -> bool:
-    must_be_tracked = declaration.gzip is not None or declaration.record.endswith(".py")
+def _tracked_record(declaration: _Provenance, tracked: set[str]) -> bool:
+    must_be_tracked = declaration.gzip is not None or declaration.record.endswith(PYTHON_SUFFIX)
     return not must_be_tracked or declaration.record in tracked
 
 
 def _has_payload(payload: Payload, paths: dict[str, bool], tracked: set[str]) -> bool:
-    if isinstance(payload, GitPayload):
+    if isinstance(payload, _GitPayload):
         return True
-    path = payload.path if isinstance(payload, GzipPayload) else payload
+    path = payload.path if isinstance(payload, _GzipPayload) else payload
     return paths.get(path, False) and path in tracked
 
 
 def _selected_provenance(
     paths: dict[str, bool], tracked: set[str],
-    declarations: tuple[Provenance, ...],
-) -> Iterable[Provenance]:
+    declarations: tuple[_Provenance, ...],
+) -> Iterable[_Provenance]:
     for declaration in declarations:
         if not paths.get(declaration.record) or not _tracked_record(declaration, tracked):
             continue
@@ -292,7 +325,7 @@ def _selected_provenance(
             yield declaration
 
 
-def _exact_tree_entry(entry: bytes, payload: GitPayload) -> bool:
+def _exact_tree_entry(entry: bytes, payload: _GitPayload) -> bool:
     header, _, name = entry.partition(b"\t")
     mode, _, identity = header.partition(b" ")
     return (
@@ -302,7 +335,7 @@ def _exact_tree_entry(entry: bytes, payload: GitPayload) -> bool:
     )
 
 
-def _checked_blob(content: bytes | None, payload: GitPayload) -> str:
+def _checked_blob(content: bytes | None, payload: _GitPayload) -> str:
     if content is None:
         raise _ProofRefusalError("Git blob has no output")
     if len(content) != payload.size:
@@ -327,7 +360,7 @@ class _GitPayloadReader:
 
     def _read(self, *args: str, limit: int = 8192, status: int = 0) -> bytes | None:
         child = self.command(args, self.env, limit)
-        if (child is None or child.execution != "completed" or child.returncode != status
+        if (child is None or child.execution != COMPLETED or child.returncode != status
                 or child.output_truncated or child.stderr):
             return None
         return child.stdout
@@ -355,7 +388,7 @@ class _GitPayloadReader:
             and self._read("merge-base", "--is-ancestor", commit, head) == b""
         )
 
-    def digest(self, payload: GitPayload) -> str | None:
+    def digest(self, payload: _GitPayload) -> str | None:
         if not self._reachable_commit(payload.commit):
             return None
         entry = self._read(
@@ -364,14 +397,14 @@ class _GitPayloadReader:
         )
         if entry is None or not _exact_tree_entry(entry, payload):
             return None
-        content = self._read("cat-file", "blob", payload.blob, limit=payload.size)
+        content = self._read("cat-file", GIT_BLOB_FIELD, payload.blob, limit=payload.size)
         try:
             return _checked_blob(content, payload)
         except _ProofRefusalError:
             return None
 
 
-def _gzip_payload_digest(path: Path, payload: GzipPayload) -> str | None:
+def _gzip_payload_digest(path: Path, payload: _GzipPayload) -> str | None:
     compressed = _read_gzip_bytes(path)
     if compressed is None or hashlib.sha256(compressed).hexdigest() != payload.compressed_sha256:
         return None
@@ -382,17 +415,17 @@ def _gzip_payload_digest(path: Path, payload: GzipPayload) -> str | None:
 
 
 def _payload_digest(directory: Path, payload: Payload, git: _GitPayloadReader) -> str | None:
-    if isinstance(payload, GitPayload):
+    if isinstance(payload, _GitPayload):
         return git.digest(payload)
-    if isinstance(payload, GzipPayload):
+    if isinstance(payload, _GzipPayload):
         return _gzip_payload_digest(directory / payload.path, payload)
     with (directory / payload).open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
 def _pinned_payloads(
-    directory: Path, selected: Iterable[Provenance], git: _GitPayloadReader,
-) -> Iterable[Provenance]:
+    directory: Path, selected: Iterable[_Provenance], git: _GitPayloadReader,
+) -> Iterable[_Provenance]:
     digests: dict[Payload, str | None] = {}
     for declaration in selected:
         payload = declaration.payload
@@ -403,7 +436,7 @@ def _pinned_payloads(
 
 
 def _verified_records(
-    directory: Path, paths: Iterable[str], pinned: dict[str, list[Provenance]],
+    directory: Path, paths: Iterable[str], pinned: dict[str, list[_Provenance]],
 ) -> dict[str, _Record]:
     records = {}
     for path in paths:
@@ -657,7 +690,7 @@ def _raw_attachment_matches(finding: Mapping[str, object], path: str) -> bool:
     attributes = finding.get("Attributes")
     return (
         isinstance(attributes, dict)
-        and attributes.get("path") == path
+        and attributes.get(PATH_FIELD) == path
         and attributes.get("resource") == "fs.content"
         and set(attributes) <= {"path", "resource", "confidence"}
     )
@@ -772,7 +805,7 @@ def _direct_report(
 ) -> Sequence[Mapping[str, object]]:
     """Replay the same captured paths without secondary decoding."""
     child = run_report(paths, (f"--max-archive-depth={archive_depth}", "--max-decode-depth=0"))
-    if child.execution != "completed":
+    if child.execution != COMPLETED:
         return []
     try:
         return _report(child)
@@ -972,7 +1005,7 @@ def _report_findings(
 
 
 @dataclass(frozen=True)
-class VerifiedScan:
+class _VerifiedScan:
     """Report scanner execution and the number of matches with verified or unresolved evidence."""
     child: RunResult
     unresolved: int
@@ -981,20 +1014,20 @@ class VerifiedScan:
 
 
 @dataclass(frozen=True, kw_only=True)
-class ScanCheckout:
+class _ScanCheckout:
     """Pair the source checkout with the directory used for its isolated scan snapshot."""
     root: Path
     directory: Path
 
 
-def scan_verified(
+def _scan_verified(
     binary: Path,
     selected: Iterable[str],
     *,
-    proofs: PayloadProofs,
-    execution: VerifiedScannerExecution,
-    checkout: ScanCheckout,
-) -> VerifiedScan:
+    proofs: _PayloadProofs,
+    execution: _VerifiedScannerExecution,
+    checkout: _ScanCheckout,
+) -> _VerifiedScan:
     """Resolve scanned matches against declared payloads and retain the remaining unverified evidence."""
     directory = checkout.directory
     paths = _snapshot(checkout.root, directory, selected, execution.open_parent)
@@ -1020,17 +1053,17 @@ def scan_verified(
 
 
 def _scan_reports(
-    directory: Path, paths: list[str], pinned: dict[str, list[Provenance]],
+    directory: Path, paths: list[str], pinned: dict[str, list[_Provenance]],
     run_report: _ReportRun, fields: dict[str, tuple[digest_fields.Declaration, ...]],
-) -> VerifiedScan:
+) -> _VerifiedScan:
     unresolved = verified = 0
     reports_by_exit = {}
     digest_locations: list[Coordinate] = []
     for targets in batched(paths, _MAX_FILES_PER_INVOCATION):
         child = run_report(targets, ())
         safe_child = replace(child, stdout=b"", stderr=b"", output_tail=b"", output_bytes=0)
-        if child.execution != "completed":
-            return VerifiedScan(safe_child, unresolved, verified, tuple(sorted(digest_locations)))
+        if child.execution != COMPLETED:
+            return _VerifiedScan(safe_child, unresolved, verified, tuple(sorted(digest_locations)))
         findings = _report(child)
         records = _verified_records(directory, targets, pinned)
         field_rows = _verified_digest_field_rows(findings, directory, run_report, fields) if fields else set()
@@ -1041,7 +1074,346 @@ def _scan_reports(
         verified += batch_verified
         digest_locations.extend(_coordinate(findings[index]) for index in field_rows)
         reports_by_exit[child.returncode] = safe_child
-    return VerifiedScan(
+    return _VerifiedScan(
         reports_by_exit.get(_FINDINGS_EXIT, safe_child), unresolved, verified,
         tuple(sorted(digest_locations)),
     )
+
+
+_POINTER_FIELD = "pointer"
+_PAYLOAD_FIELD = "payload"
+_PAYLOAD_DIGEST_FIELD = "payload_sha256"
+_COMPRESSED_DIGEST_FIELD = "compressed_sha256"
+_DECODED_SIZE_FIELD = "decoded_size"
+_SIZE_FIELD = "size"
+_PROVENANCE_RECORD_FIELDS = ("record", _POINTER_FIELD)
+_PROVENANCE_FIELDS = (*_PROVENANCE_RECORD_FIELDS, _PAYLOAD_FIELD, _PAYLOAD_DIGEST_FIELD)
+_GZIP_DIGEST_FIELDS = (_COMPRESSED_DIGEST_FIELD, "decoded_sha256")
+_GIT_PAYLOAD_FIELDS = (PATH_FIELD, "commit", GIT_BLOB_FIELD, _SIZE_FIELD)
+_GZIP_PAYLOAD_FIELDS = (PATH_FIELD, _COMPRESSED_DIGEST_FIELD, _DECODED_SIZE_FIELD)
+_REMOVED_SECRET_KEYS = ("public_vocabulary", "public_hardware_model_v1", "public_git_revision_v1")
+
+
+def _valid_python_pointer(parts: tuple[str, ...]) -> bool:
+    return (
+        len(parts) == 2
+        and parts[0].isascii()
+        and parts[0].isidentifier()
+        and not keyword.iskeyword(parts[0])
+        and bool(parts[1])
+    )
+
+
+def _read_pointer(pointer: str, path: Path, where: str, *, python: bool) -> tuple[str, ...]:
+    if not pointer.startswith("/") or re.search(r"~(?:[^01]|$)", pointer):
+        raise config_error(path, where, "a non-root JSON Pointer", "invalid syntax")
+    parts = tuple(part.replace("~1", "/").replace("~0", "~") for part in pointer.split("/")[1:])
+    if python and not _valid_python_pointer(parts):
+        raise config_error(path, where, "/ASSIGNMENT/literal-key", "invalid Python pointer")
+    return parts
+
+
+def _provenance_digest(row: dict[str, object], field: str, path: Path, where: str) -> str:
+    key = f"{where}.{field}"
+    digest = string(row, field, path, key)
+    if not re.fullmatch(r"[0-9a-f]{64}", digest):
+        raise config_error(path, key, "64 lowercase hex digits", "invalid value")
+    return digest
+
+
+def _gzip_digests(row: dict[str, object], record: str, path: Path, where: str) -> _GzipDigests | None:
+    if record.endswith(".json.gz"):
+        compressed, decoded = (_provenance_digest(row, field, path, where) for field in _GZIP_DIGEST_FIELDS)
+        return _GzipDigests(compressed, decoded)
+    if any(field in row for field in _GZIP_DIGEST_FIELDS):
+        raise config_error(path, where, "gzip digest pins only for a .json.gz record", "unexpected pins")
+    return None
+
+
+def _git_payload(raw: dict[str, object], path: Path, where: str) -> _GitPayload:
+    check_keys(raw, _GIT_PAYLOAD_FIELDS, path, where)
+    name, commit, blob = (
+        string(raw, field, path, f"{where}.{field}") for field in _GIT_PAYLOAD_FIELDS[:3]
+    )
+    validate_exact_path(path, f"{where}.path", name)
+    valid_ids = all(FULL_GIT_OBJECT.fullmatch(value) for value in (commit, blob))
+    if not valid_ids or len(commit) != len(blob):
+        raise config_error(
+            path, where, "full lowercase commit and blob IDs in the same Git object format", "invalid IDs",
+        )
+    size = integer(
+               raw,
+               _SIZE_FIELD,
+               path,
+               f"{where}.size",
+               bounds=IntegerBounds(minimum=0, maximum=MAX_GIT_PAYLOAD_BYTES))
+    return _GitPayload(name, commit, blob, size)
+
+
+def _gzip_payload(raw: dict[str, object], path: Path, where: str) -> _GzipPayload:
+    check_keys(raw, _GZIP_PAYLOAD_FIELDS, path, where)
+    name = string(raw, PATH_FIELD, path, f"{where}.path")
+    validate_exact_path(path, f"{where}.path", name)
+    compressed = _provenance_digest(raw, _COMPRESSED_DIGEST_FIELD, path, where)
+    size = integer(
+        raw,
+        _DECODED_SIZE_FIELD,
+        path,
+        f"{where}.decoded_size",
+        bounds=IntegerBounds(minimum=0, maximum=MAX_GZIP_PAYLOAD_BYTES),
+    )
+    return _GzipPayload(name, compressed, size)
+
+
+def _provenance_payload(
+    row: dict[str, object], path: Path, where: str, *, python: bool,
+) -> Payload:
+    value = row.get(_PAYLOAD_FIELD)
+    key = f"{where}.payload"
+    if isinstance(value, dict):
+        if value.keys() & {_COMPRESSED_DIGEST_FIELD, _DECODED_SIZE_FIELD}:
+            return _gzip_payload(value, path, key)
+        if python:
+            raise config_error(path, key, "a tracked raw or gzip payload for a .py record", "Git object")
+        return _git_payload(value, path, key)
+    name = string(row, _PAYLOAD_FIELD, path, key)
+    validate_exact_path(path, key, name)
+    return name
+
+
+def _parse_provenance(row: object, path: Path, where: str) -> _Provenance:
+    if not isinstance(row, dict):
+        raise config_error(path, where, "a table", type(row).__name__)
+    check_keys(row, (*_PROVENANCE_FIELDS, *_GZIP_DIGEST_FIELDS), path, where)
+    record, pointer_text = (
+        string(row, field, path, f"{where}.{field}") for field in _PROVENANCE_RECORD_FIELDS
+    )
+    validate_exact_path(path, f"{where}.record", record)
+    python = record.endswith(PYTHON_SUFFIX)
+    payload = _provenance_payload(row, path, where, python=python)
+    payload_path = payload if isinstance(payload, str) else payload.path
+    if not record.endswith((".json", ".json.gz", ".py")) or record == payload_path:
+        raise config_error(
+            path, where, "a .json, .json.gz or .py record and a separate payload", "invalid paths",
+        )
+    digest = _provenance_digest(row, _PAYLOAD_DIGEST_FIELD, path, where)
+    pointer = _read_pointer(pointer_text, path, f"{where}.pointer", python=python)
+    return _Provenance(record, pointer, payload, digest, _gzip_digests(row, record, path, where))
+
+
+def _secrets_provenance(raw: dict[str, object], path: Path, key: str) -> tuple[_Provenance, ...]:
+    name = f"{key}.sha256_provenance"
+    rows = raw.get("sha256_provenance", [])
+    if not isinstance(rows, list):
+        raise config_error(path, name, "an array of tables", type(rows).__name__)
+    declarations = []
+    seen: set[tuple[str, tuple[str, ...]]] = set()
+    for index, row in enumerate(rows):
+        where = f"{name}[{index}]"
+        declaration = _parse_provenance(row, path, where)
+        unique(
+            seen,
+            (declaration.record, declaration.pointer),
+            config_error,
+            problem=DuplicateKey(
+                path=path, where=where, expected="a unique record and pointer", actual="duplicate"
+            ),
+        )
+        declarations.append(declaration)
+    return tuple(declarations)
+
+
+_DIGEST_FIELD_KEY = "digest_fields"
+
+
+def _digest_field_paths(row: dict[str, object], path: Path, where: str) -> tuple[str, ...]:
+    field = f"{where}.paths"
+    patterns = string_list(row, "paths", path, field)
+    if not patterns:
+        raise config_error(path, field, "one or more relative record patterns", "empty list")
+    for pattern in patterns:
+        validate_module_path(path, field, pattern)
+    return patterns
+
+
+def _digest_field_pointer(row: dict[str, object], path: Path, where: str) -> tuple[str, ...]:
+    field = f"{where}.pointer"
+    pointer = string_list(row, _POINTER_FIELD, path, field)
+    if not pointer or pointer == ("**",) or "**" in pointer[1:] or pointer[-1] == "*":
+        raise config_error(
+            path, field, "a named field selector with an optional leading '**'", "invalid selector",
+        )
+    return pointer
+
+
+def _digest_field_declaration(row: object, path: Path, where: str) -> digest_fields.Declaration:
+    if not isinstance(row, dict):
+        raise config_error(path, where, "a table", type(row).__name__)
+    check_keys(row, ("paths", _POINTER_FIELD, "algorithm", "writer", "reason"), path, where)
+    algorithm, writer, reason = (
+        string(row, field, path, f"{where}.{field}") for field in ("algorithm", "writer", "reason")
+    )
+    if algorithm not in digest_fields.HEX_WIDTHS:
+        raise config_error(path, f"{where}.algorithm", "sha256, sha384 or sha512", repr(algorithm))
+    if writer not in reason:
+        raise config_error(path, f"{where}.reason", "a reason naming the declared writer", "writer missing")
+    return digest_fields.Declaration(
+        _digest_field_paths(row, path, where), _digest_field_pointer(row, path, where),
+        algorithm, writer, reason,
+    )
+
+
+def _digest_field_specs(
+    raw: dict[str, object], path: Path, key: str,
+) -> tuple[digest_fields.Declaration, ...]:
+    name = f"{key}.{_DIGEST_FIELD_KEY}"
+    rows = raw.get(_DIGEST_FIELD_KEY, [])
+    if not isinstance(rows, list):
+        raise config_error(path, name, "an array of tables", type(rows).__name__)
+    return tuple(_digest_field_declaration(row, path, f"{name}[{index}]") for index, row in enumerate(rows))
+
+
+@dataclass(frozen=True)
+class _SecretsSpec:
+    digests: tuple[_Provenance, ...]
+    digest_fields: tuple[digest_fields.Declaration, ...]
+
+
+def _secrets_spec(raw: dict[str, object], _root: Path, path: Path, key: str) -> ParsedSpec:
+    for removed in _REMOVED_SECRET_KEYS:
+        if removed in raw:
+            raise ConfigError(f"{path}: {key}.{removed}: removed from the gate")
+    spec = _SecretsSpec(_secrets_provenance(raw, path, key), _digest_field_specs(raw, path, key))
+    return ParsedSpec(spec, "secrets/1", ("static",))
+
+
+def _secrets_result(context: AdapterContext, start: float, child: RunResult, budget: int) -> CheckResult:
+    passed = child.execution == COMPLETED and child.returncode == 0
+    reason = None if passed else child.error or f"Betterleaks exited {child.returncode}"
+    return check_result(
+        context.check, start, "pass" if passed else "fail", execution=child.execution,
+        reason=reason, diagnostics=child.diagnostics(), budget_seconds=budget,
+    )
+
+
+def _redacted_locations(coordinates: tuple[Coordinate, ...]) -> list[dict[str, str | int]]:
+    fields = ("path", "rule", "start_line", "end_line", "start_column", "end_column")
+    return [dict(zip(fields, coordinate, strict=True)) for coordinate in coordinates]
+
+
+def _scanner_measurement(scan: _VerifiedScan, spec: _SecretsSpec) -> SourceMeasurement:
+    measurement: SourceMeasurement = {"verified_sha256_provenance": scan.verified}
+    if spec.digest_fields:
+        measurement["verified_digest_fields"] = len(scan.declared_digest_fields)
+        measurement["digest_field_locations"] = _redacted_locations(scan.declared_digest_fields)
+    return measurement
+
+
+def _verified_secrets_result(
+    context: AdapterContext, start: float, scan: _VerifiedScan, budget: int, spec: _SecretsSpec,
+) -> CheckResult:
+    child = scan.child
+    reason = child.error
+    if child.execution == COMPLETED and scan.unresolved:
+        reason = f"Betterleaks reported {scan.unresolved} unresolved finding(s)"
+    return check_result(
+        context.check, start,
+        "pass" if child.execution == COMPLETED and scan.unresolved == 0 else "fail",
+        execution=child.execution, reason=reason, diagnostics=child.diagnostics(),
+        budget_seconds=budget, measurement=_scanner_measurement(scan, spec),
+    )
+
+
+def _secrets_paths(root: Path) -> tuple[list[str], set[str]]:
+    entries = enumerate_entries(root)
+    selected = [entry.path for entry in entries if not entry.gitlink]
+    tracked = {entry.path for entry in entries if entry.mode in ("100644", "100755")}
+    return selected, tracked
+
+
+def _secrets_git_command(
+    root: Path, budget: float, args: tuple[str, ...], env: dict[str, str], capture_limit: int,
+) -> RunResult | None:
+    remaining = remaining_budget(budget)
+    if remaining <= 0:
+        return None
+    probe = args[:2] in (
+        ("config", "--get-regexp"), ("rev-parse", "--verify"), ("merge-base", "--is-ancestor"),
+    )
+    return run_git(
+        root, ["-c", "advice.graftFileDeprecated=false", *args], "Git payload inspection",
+        expected=(0, 1) if probe else (0,),
+        execution=GitExecution(
+            env=env, limits=RunLimits(budget_seconds=remaining, capture_limit=capture_limit), execute=run
+        ),
+    )
+
+
+def _trusted_proof_spec(context: AdapterContext) -> _SecretsSpec | None:
+    if not context.config.trusted_policy:
+        return None
+    spec = context.check.spec
+    assert isinstance(spec, _SecretsSpec)
+    if not context.config.policy_from_trusted_directory:
+        spec = _SecretsSpec(spec.digests, ())
+    return spec if spec.digests or spec.digest_fields else None
+
+
+def _scan_secrets(
+    context: AdapterContext, binary: Path, directory: Path, start: float, budget: int,
+) -> CheckResult:
+    root = context.root.resolve()
+    selected, tracked = _secrets_paths(root)
+    spec = _trusted_proof_spec(context)
+    launch = partial(run, cwd=directory, env={}, limits=RunLimits(budget_seconds=budget, capture_limit=None))
+    if spec is not None:
+        verified = _scan_verified(
+            binary,
+            selected,
+            proofs=_PayloadProofs(
+                declarations=spec.digests, tracked=tracked, field_declarations=spec.digest_fields
+            ),
+            execution=_VerifiedScannerExecution(
+                open_parent=parent_fd, run=launch, git_run=partial(_secrets_git_command, root, budget)
+            ),
+            checkout=_ScanCheckout(root=root, directory=directory),
+        )
+        return _verified_secrets_result(context, start, verified, budget, spec)
+    child = _scan(
+                binary,
+                root,
+                directory,
+                selected,
+                execution=_ScannerExecution(open_parent=parent_fd, run=launch))
+    return _secrets_result(context, start, child, budget)
+
+
+def _run_secrets(context: AdapterContext) -> CheckResult:
+    start = time.monotonic()
+    try:
+        mark_step("verifying Betterleaks")
+        binary = tool_binary("betterleaks").resolve(strict=True)
+    except (OSError, UnsupportedError) as error:
+        print(f"{context.prefix}: {error}", file=sys.stderr)
+        return check_result(context.check, start, "unsupported", execution=ERROR, reason=str(error))
+
+    try:
+        with temporary_directory(prefix="qg-secrets-", dir=context.evidence_dir) as directory:
+            mark_step("snapshot and scan of Git-selected files")
+            return _scan_secrets(context, binary, Path(directory), start, RATCHET_BUDGET_SECONDS)
+    except (GateError, OSError, ValueError) as error:
+        print(f"{context.prefix}: {error}", file=sys.stderr)
+        return check_result(
+            context.check, start, ERROR, execution=ERROR, reason=str(error),
+            diagnostics=Diagnostics(error=str(error)),
+        )
+
+
+ADAPTER = AdapterDescriptor(
+    "secrets",
+    ("sha256_provenance", _DIGEST_FIELD_KEY, *_REMOVED_SECRET_KEYS),
+    _secrets_spec,
+    _run_secrets,
+    runs_suite=False,
+    layer="no_debt",
+)

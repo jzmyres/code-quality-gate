@@ -4,7 +4,6 @@ from __future__ import annotations
 import ast
 import re
 import time
-from .gate_result import RatchetRecord
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
@@ -12,17 +11,25 @@ from fnmatch import fnmatchcase
 from itertools import chain
 from pathlib import Path
 
+from . import policy
+from .adapter_core import AdapterContext, AdapterDescriptor
 from .files import (
-    GitFile, InventoryClasses, select_files, enumerate_entries, is_python_program, read_regular,
+    GitFile,
+    InventoryClasses,
+    enumerate_entries,
+    is_python_program,
+    read_regular,
+    select_files,
 )
 from .gate_result import (
-    AdapterContext,
     CheckResult,
-    load_check_baseline,
+    RatchetRecord,
     configuration_error,
     finish_ratchet,
+    load_check_baseline,
     not_measured,
 )
+from .languages import is_test_path
 from .policy import (
     GateError,
     ParsedSpec,
@@ -31,7 +38,6 @@ from .policy import (
     config_error,
     reasoned_path_patterns,
 )
-from .languages import is_test_path
 from .python_lang import dotted, is_private_name, parse_tree
 from .ratchet import BaselineEntry, Domain, Finding, Location
 from .runner import mark_step
@@ -57,7 +63,7 @@ _REFLECTION = _LOCAL | _NAMESPACE | _FRAME | _LOOKUP | _IMPORT
 _MANIFEST_SUFFIXES = frozenset({".cfg", ".ini", ".json", ".toml", ".yaml", ".yml"})
 
 
-def parse_spec(raw: dict[str, object], root: Path, path: Path, key: str) -> ParsedSpec:
+def _parse_spec(raw: dict[str, object], root: Path, path: Path, key: str) -> ParsedSpec:
     """Validate the native-source declarations and optional baseline for private consumer analysis."""
     if raw.get("direction") == "min":
         raise config_error(path, f"{key}.direction", "'max'", "'min'")
@@ -494,7 +500,7 @@ def _analyze(inventory: _Inventory, root: Path) -> tuple[_Analysis, dict[str, ob
     return output, measurement
 
 
-def run_dead_code(context: AdapterContext) -> CheckResult:
+def _run_dead_code(context: AdapterContext) -> CheckResult:
     """Report private functions without tracked production consumers in the measured domain."""
     start = time.monotonic()
     try:
@@ -527,3 +533,15 @@ def run_dead_code(context: AdapterContext) -> CheckResult:
             measurement=measurement,
         ),
     )
+
+
+ADAPTER = AdapterDescriptor(
+    "dead_code",
+    ("baseline", "native_only"),
+    _parse_spec,
+    _run_dead_code,
+    location_coverage="complete",
+    default_direction="max",
+    runs_suite=False,
+    layer=policy.ELIMINATION_LAYER,
+)

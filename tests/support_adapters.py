@@ -7,8 +7,9 @@ from pathlib import Path
 
 from support import stub_check_result
 
-from quality_gate import adapters, gate_result, policy
-from quality_gate.gate_result import AdapterContext, CheckResult
+from quality_gate import adapter_core, adapters, gate_result, policy
+from quality_gate.adapter_core import AdapterContext
+from quality_gate.gate_result import CheckResult
 from quality_gate.policy import ParsedSpec
 
 __all__ = ()
@@ -128,5 +129,5 @@ SLEEP_STUB = adapters.AdapterDescriptor(
     _parse_sleep,
     _run_sleep,
     runs_suite=False,
-    budget=adapters._spec_budget,
+    budget=adapter_core.spec_budget,
 )

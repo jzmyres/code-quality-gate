@@ -225,7 +225,7 @@ class FailsFirstTests(FixtureCase):
         )
         self.add_file(TEST_FILE, PYTHON_TEST_HEADER + old + new)
         raw = tomllib.loads(SUITE)["checks"]["unit"]
-        spec = python_tests.parse_spec(raw, self.config_path, "checks.unit")
+        spec = python_tests._parse_spec(raw, self.config_path, "checks.unit")
         directory = self.base / "probe"
         directory.mkdir()
 
@@ -356,7 +356,7 @@ class FailsFirstTests(FixtureCase):
   (should (= gpw-answer 2)))
 """)
         raw = tomllib.loads(ERT_SUITE)["checks"]["ert"]
-        spec = elisp_tests.parse_spec(raw, self.repo, self.config_path, "checks.ert")
+        spec = elisp_tests._parse_spec(raw, self.repo, self.config_path, "checks.ert")
         directory = self.base / "probe"
         directory.mkdir()
 

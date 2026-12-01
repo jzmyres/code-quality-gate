@@ -9,14 +9,23 @@ from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
+from .adapter_core import ADAPTERS, AdapterContext, AdapterDescriptor
 from .files import (
+    DiffBaseOverride,
     GitExecution,
-    DiffBaseOverride, MeasurementUnavailableError, path_stamp, run_git as run_git, worktree_blob,
+    MeasurementUnavailableError,
+    path_stamp,
+    worktree_blob,
 )
-from .gate_result import AdapterContext, CheckResult, check_result, not_measured
-from .json_input import array, field as json_field
-from .languages import Language, SuiteDriver
-from .policy import Config, GateError as GateError, PolicyAdapter, decode_policy
+from .files import (
+    run_git as run_git,
+)
+from .gate_result import CheckResult, check_result, not_measured
+from .json_input import array
+from .json_input import field as json_field
+from .languages import SuiteDriver, language_records
+from .policy import Config, ParsedSpec, PolicyAdapter, RawTable, decode_policy
+from .policy import GateError as GateError
 from .runner import mark_step, temporary_directory
 from .test_results import Outcome, SuiteEvidence
 
@@ -325,8 +334,8 @@ def _report(
     return result
 
 
-def run(
-    context: AdapterContext, *, registry: Mapping[str, Language], adapters: Mapping[str, PolicyAdapter],
+def _run(
+    context: AdapterContext,
 ) -> CheckResult:
     """Compare changed tests with their executions on a disposable checkout of the judged base."""
     start = time.monotonic()
@@ -336,10 +345,26 @@ def run(
         return not_measured(context.check, start, context.prefix, reason)
     drivers = {
         language.suite.adapter: language.suite
-        for language in registry.values() if language.suite is not None
+        for language in language_records(context.language_drivers).values() if language.suite is not None
     }
-    policy = _SuitePolicy(drivers, adapters)
+    policy = _SuitePolicy(drivers, ADAPTERS)
     suites, unsupported = policy.configured(context.config)
     sha = choice.base.commit
     evidence = _measure(context.root, sha, suites, policy)
     return _report(context, start, sha, evidence, unsupported)
+
+
+def _fails_first_spec(_raw: RawTable, _root: Path, _path: Path, _key: str) -> ParsedSpec:
+    return ParsedSpec(None, "fails-first/1", ("static",), threshold=0)
+
+
+
+ADAPTER = AdapterDescriptor(
+    "fails_first",
+    (),
+    _fails_first_spec,
+    _run,
+    runs_suite=True,
+    location_coverage="partial",
+    layer="no_debt",
+)

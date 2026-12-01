@@ -169,62 +169,6 @@ Each row holds the result of READER or a reader error."
    (lambda (forms)
      (vconcat (mapcan (lambda (form) (nreverse (qg-elisp-swallowed--forms form))) forms)))))
 
-(defvar qg-elisp-swallowed--shape-literals nil
-  "Original literal values in reverse traversal order.")
-
-(defvar qg-elisp-swallowed--shape-nodes 0
-  "Number of syntax nodes visited in the current function body.")
-
-(defun qg-elisp-swallowed--shape-list (form)
-  "Normalize the elements of FORM, including a dotted tail."
-  (let (items)
-    (while (consp form)
-      (push (qg-elisp-swallowed--shape-normalize (pop form)) items))
-    (nconc (nreverse items) (when form (qg-elisp-swallowed--shape-normalize form)))))
-
-(defun qg-elisp-swallowed--shape-normalize (form)
-  "Replace strings and numbers in FORM with one placeholder."
-  (setq qg-elisp-swallowed--shape-nodes (1+ qg-elisp-swallowed--shape-nodes))
-  (cond ((or (stringp form) (numberp form))
-         (push (prin1-to-string form) qg-elisp-swallowed--shape-literals)
-         "")
-        ((consp form) (qg-elisp-swallowed--shape-list form))
-        ((vectorp form) (vconcat (mapcar #'qg-elisp-swallowed--shape-normalize form)))
-        (t form)))
-
-(defun qg-elisp-swallowed--shape-definition (form)
-  "Return the normalized syntax and location of a function FORM."
-  (let* ((head (car form))
-         (print-symbols-bare t)
-         (print-escape-nonascii t)
-         (qg-elisp-swallowed--shape-literals nil)
-         (qg-elisp-swallowed--shape-nodes 0)
-         (arguments (qg-elisp-swallowed--shape-normalize (nth 2 form))))
-    (setq qg-elisp-swallowed--shape-nodes 0)
-    (let ((body (mapcar #'qg-elisp-swallowed--shape-normalize (cdddr form))))
-      (vector (line-number-at-pos (symbol-with-pos-pos head))
-              (prin1-to-string (cadr form))
-              (prin1-to-string (cons head (cons arguments body)))
-              qg-elisp-swallowed--shape-nodes
-              (vconcat (nreverse qg-elisp-swallowed--shape-literals))))))
-
-(defun qg-elisp-swallowed--shape-walk (form)
-  "Collect function shapes inside the executable parts of FORM."
-  (when (consp form)
-    (let* ((head (car form))
-           (children (qg-elisp-swallowed-children form head))
-           (nested (seq-mapcat #'qg-elisp-swallowed--shape-walk children)))
-      (if (and (memq head '(defun cl-defun)) (symbol-with-pos-p head))
-          (cons (qg-elisp-swallowed--shape-definition form) nested)
-        nested))))
-
-(defun qg-elisp-swallowed-shapes-main ()
-  "Report shapes for the files in the batch reader manifest."
-  (qg-elisp-swallowed-read-manifest
-   (lambda (forms)
-     (vconcat (seq-sort-by (lambda (row) (aref row 0)) #'<
-                           (seq-mapcat #'qg-elisp-swallowed--shape-walk forms))))))
-
 (declare-function qg-elisp-child-temporary-file "qg-elisp-child" (prefix))
 
 (when (bound-and-true-p edebug-all-defs)

@@ -21,10 +21,21 @@ from typing import Protocol, TypedDict, runtime_checkable
 
 from .policy import (
     STANDALONE_BUILTINS as STANDALONE_BUILTINS,
-    CheckDef, Config, ConfigError, GateError, Rule, UnsupportedError, UsageError,
 )
-from .runner import RunLimits, RunResult, execution_outcome, run as run
+from .policy import (
+    CheckDef,
+    Config,
+    ConfigError,
+    GateError,
+    Rule,
+    UnsupportedError,
+    UsageError,
+)
+from .runner import RunLimits, RunResult, execution_outcome
+from .runner import run as run
 
+PYTHON_SUFFIX = ".py"
+ELISP_SUFFIX = ".el"
 SHEBANG_LIMIT = 4096
 SOURCE_LANGUAGE_BY_SUFFIX = {
     ".py": "python",

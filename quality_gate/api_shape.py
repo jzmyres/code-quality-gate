@@ -3,14 +3,20 @@ from __future__ import annotations
 
 import re
 import sys
-from .gate_result import RatchetRecord
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
+from functools import partial
 from pathlib import Path, PurePosixPath
 
-from . import ratchet, static_findings
+from . import policy, ratchet, static_findings
+from .adapter_core import (
+    AdapterContext,
+    AdapterDescriptor,
+    adapter_selection,
+    language_measurement,
+)
 from .files import MeasurementUnavailableError, partition_languages, source_languages
-from .gate_result import AdapterContext, CheckResult, adapter_selection, finish_ratchet, ratchet_error
+from .gate_result import PATH_FIELD, CheckResult, RatchetRecord, finish_ratchet, ratchet_error
 from .policy import GateError, ParsedSpec, config_error
 
 _STOP_WORDS = frozenset("return returns the a an of for to and".split())
@@ -102,19 +108,24 @@ def _report(
         print(f"{prefix}: {reason}", file=sys.stderr)
     return {
         "findings": [asdict(row) for row in rows],
-        "not_measured": [{"path": path, "reason": reason} for path, reason in sorted(unavailable.items())],
+        "not_measured": [
+            {PATH_FIELD: path, "reason": reason} for path, reason in sorted(unavailable.items())
+        ],
     }
 
 
-def parse_spec(raw: dict[str, object], _root: Path, path: Path, key: str) -> ParsedSpec:
+def _parse_spec(raw: dict[str, object], _root: Path, path: Path, key: str) -> ParsedSpec:
     """Require a zero ceiling on findings when parsing the check's policy table."""
     if raw.get("direction") == "min":
         raise config_error(path, f"{key}.direction", "'max'", "'min'")
     return ParsedSpec(None, "api-shape/1", ("static",), threshold=0)
 
 
-def run(context: AdapterContext, *, driver_for: Callable[[str | None], ApiDriver]) -> CheckResult:
+def _run(context: AdapterContext) -> CheckResult:
     """Check the selected interfaces using repository-wide source evidence."""
+    driver_for: Callable[[str | None], ApiDriver] = partial(
+        language_measurement, context.language_drivers, policy.AdapterName.API_SHAPE,
+    )
     _, start, selected, _ = adapter_selection(context)
     try:
         rows, unavailable = _collect(context, selected, driver_for)
@@ -136,3 +147,16 @@ def run(context: AdapterContext, *, driver_for: Callable[[str | None], ApiDriver
             measurement=_report(context.prefix, rows, unavailable),
         ),
     )
+
+
+
+ADAPTER = AdapterDescriptor(
+    policy.AdapterName.API_SHAPE,
+    (),
+    _parse_spec,
+    _run,
+    location_coverage="complete",
+    default_direction="max",
+    runs_suite=False,
+    layer=policy.INTERFACE_LAYER,
+)

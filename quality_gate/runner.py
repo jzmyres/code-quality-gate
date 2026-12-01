@@ -443,6 +443,9 @@ class ExecutionOutcome:
     signal: bool = False
 
 
+COMPLETED = "completed"
+
+
 EXECUTION_OUTCOMES = {
     "completed": ExecutionOutcome("completed", completed=True),
     "error": ExecutionOutcome("error", error=True),

@@ -1,18 +1,23 @@
 """Resolve language measurements from the records supplied by composition."""
 from __future__ import annotations
 
+import itertools
 from collections.abc import Callable, Hashable, Iterable, Mapping
 from dataclasses import dataclass
 from enum import StrEnum
+from functools import partial
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Generic, Protocol, TypeVar
 
 from . import comments
-from .comments import MAKE as MAKE, TOML as TOML, comment_language as comment_language
-from .files import MeasurementUnavailableError
+from .adapter_core import AdapterContext, ElispTestsSpec, LanguageRegistry, unavailable_measurement
+from .comments import MAKE as MAKE
+from .comments import TOML as TOML
+from .comments import comment_language as comment_language
+from .files import select_files
 from .graph_evidence import EdgeDriver
 from .lint import DiagnosticDriver, LintSpec
-from .policy import AdapterName
+from .policy import CheckDef
 from .type_check import TypesSpec
 
 if TYPE_CHECKING:
@@ -118,32 +123,6 @@ type EnvironmentDriver = Callable[
 ]
 
 
-_MEASUREMENT_LABELS = {
-    "crap": "CRAP",
-    AdapterName.API_SHAPE: "api_shape",
-    AdapterName.COMPAT_SHIMS: "compatibility shims",
-    AdapterName.ENV_SURFACE: "environment access",
-}
-
-
-def unavailable(kind: str, language: str | None) -> MeasurementUnavailableError:
-    """Explain why a language cannot produce evidence for a requested measurement."""
-    name = language or "unknown language"
-    label = _MEASUREMENT_LABELS.get(kind, kind.replace("_", " "))
-    return MeasurementUnavailableError(f"{name}: {label} not measured")
-
-
-def measurement(
-    registry: Mapping[str, Language], kind: str, language: str | None,
-) -> Callable[..., object]:
-    """Resolve a callable measurement from a language record, raising if unavailable."""
-    record = registry.get(language) if language is not None else None
-    driver: object = getattr(record, kind, None)
-    if not callable(driver):
-        raise unavailable(kind, language)
-    return driver
-
-
 def driver[Driver](
     registry: Mapping[str, Language], kind: str, language: str | None,
     select: Callable[[Language], Driver | None],
@@ -152,7 +131,7 @@ def driver[Driver](
     record = registry.get(language) if language is not None else None
     if record is not None and (selected := select(record)) is not None:
         return selected
-    raise unavailable(kind, language)
+    raise unavailable_measurement(kind, language)
 
 
 KIND_FUNCTION = "function"
@@ -419,3 +398,41 @@ def is_test_path(relative: str) -> bool:
 def is_native_test_path(path: str, suites: frozenset[str]) -> bool:
     """Include configured suites and native test filenames in test-reference selection."""
     return path in suites or is_test_path(path) or path.endswith(("-test.el", "-tests.el", "_test.sh"))
+
+
+def language_records(registry: LanguageRegistry) -> Mapping[str, Language]:
+    """Give checks that inspect whole language records their concrete type."""
+    records = {}
+    for name, record in registry.items():
+        if not isinstance(record, Language):
+            raise TypeError(f"{name}: expected a language record, got {type(record).__name__}")
+        records[name] = record
+    return records
+
+
+def driver_lookup[Driver](
+    registry: LanguageRegistry, kind: str, select: Callable[[Language], Driver | None],
+) -> Callable[[str | None], Driver]:
+    """Bind a check's typed lookup to the supplied language records."""
+    return partial(driver, language_records(registry), kind, select=select)
+
+
+SHAPE_SUITE_PATHS: dict[str, Callable[[AdapterContext, CheckDef], Iterable[str]]] = {
+    LISP: lambda _context, check: (
+        (check.spec.suite,) if isinstance(check.spec, ElispTestsSpec) else ()
+    ),
+    BASH: lambda context, check: (
+        select_files(context.config, check, context.inventory_files, context.classes)[0]
+    ),
+}
+
+
+def shape_suites(context: AdapterContext, language: str) -> frozenset[str]:
+    """List configured native test suites used to classify source for shape checks."""
+    select = SHAPE_SUITE_PATHS.get(language)
+    if select is None or (suite := language_records(context.language_drivers)[language].suite) is None:
+        return frozenset()
+    selected = (
+        select(context, check) for check in context.config.checks.values() if check.adapter == suite.adapter
+    )
+    return frozenset(itertools.chain.from_iterable(selected))

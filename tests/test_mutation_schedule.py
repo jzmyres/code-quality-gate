@@ -8,13 +8,13 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import mock
 
+import mutate_gate
 from support import BASE_CONFIG, GATE, stub_check_result
 
-import mutate_gate
-
+from quality_gate.adapter_core import AdapterContext
 from quality_gate.adapters import adapter_for, load_config
 from quality_gate.files import select_files
-from quality_gate.gate_result import AdapterContext, CheckResult
+from quality_gate.gate_result import CheckResult
 from quality_gate.policy import ConfigError
 
 __all__ = ()

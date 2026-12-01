@@ -3,7 +3,7 @@ metric_version = "speculative-generality/1"
 
 # _comments_spec (raw), constant_argument
 [[entry]]
-subject = "quality_gate/adapters.py:speculative-generality/0a480d573b036bf75387b97056dd49531d677136bf56abe5844edf3c3b68a770"
+subject = "quality_gate/comments.py:speculative-generality/0a480d573b036bf75387b97056dd49531d677136bf56abe5844edf3c3b68a770"
 bound = 1
 reason = "pre-existing at 8ee0179bf40e465446db73fafabe0b7099c2716b; burned down in GFR"
 
@@ -15,19 +15,19 @@ reason = "pre-existing at 8ee0179bf40e465446db73fafabe0b7099c2716b; burned down 
 
 # _module_graph_spec (raw), constant_argument
 [[entry]]
-subject = "quality_gate/adapters.py:speculative-generality/218ef5e39c24b7d2e15a50a8e65223bade31dbe9a4b6e2fbf5627d3e0b143612"
+subject = "quality_gate/module_graph.py:speculative-generality/218ef5e39c24b7d2e15a50a8e65223bade31dbe9a4b6e2fbf5627d3e0b143612"
 bound = 1
 reason = "pre-existing at 8ee0179bf40e465446db73fafabe0b7099c2716b; burned down in GFR"
 
 # _comments_spec (key), constant_argument
 [[entry]]
-subject = "quality_gate/adapters.py:speculative-generality/2b65662512876e18dbbc797561a8a225b9d4df4fda86b42abe0da36c2c6188cb"
+subject = "quality_gate/comments.py:speculative-generality/2b65662512876e18dbbc797561a8a225b9d4df4fda86b42abe0da36c2c6188cb"
 bound = 1
 reason = "pre-existing at 8ee0179bf40e465446db73fafabe0b7099c2716b; burned down in GFR"
 
 # _env_surface_spec (key), constant_argument
 [[entry]]
-subject = "quality_gate/adapters.py:speculative-generality/3d04fbc9005afaf243455062f126288627fdba09790ed3481d2f508abd8418e3"
+subject = "quality_gate/env_surface.py:speculative-generality/3d04fbc9005afaf243455062f126288627fdba09790ed3481d2f508abd8418e3"
 bound = 1
 reason = "pre-existing at 8ee0179bf40e465446db73fafabe0b7099c2716b; burned down in GFR"
 
@@ -45,13 +45,13 @@ reason = "pre-existing at 8ee0179bf40e465446db73fafabe0b7099c2716b; burned down 
 
 # _default_budget (_spec), constant_argument
 [[entry]]
-subject = "quality_gate/adapters.py:speculative-generality/dd9254356d912c45f169f58cdc38cf180854638f44d99e27f092911ea90d515f"
+subject = "quality_gate/adapter_core.py:speculative-generality/dd9254356d912c45f169f58cdc38cf180854638f44d99e27f092911ea90d515f"
 bound = 1
 reason = "pre-existing at 8ee0179bf40e465446db73fafabe0b7099c2716b; burned down in GFR"
 
 # _env_surface_spec (raw), constant_argument
 [[entry]]
-subject = "quality_gate/adapters.py:speculative-generality/f9269730cc7c255fdb435bb2f50d61b3a1753aa1d651598d05609355102bc5d6"
+subject = "quality_gate/env_surface.py:speculative-generality/f9269730cc7c255fdb435bb2f50d61b3a1753aa1d651598d05609355102bc5d6"
 bound = 1
 reason = "pre-existing at 8ee0179bf40e465446db73fafabe0b7099c2716b; burned down in GFR"
 

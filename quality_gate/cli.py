@@ -22,13 +22,13 @@ from .files import (
     resolve_repo,
     resolve_scope,
 )
-from .gate_result import add_scope, error_document, read_repository_map
+from .gate_result import PATH_FIELD, add_scope, error_document, read_repository_map
 from .policy import LAYER_ORDER, CheckDef, Config, GateError, UsageError
 from .runner import ScratchCleanupError, scratch_run
 from .tools import (
-    default_lock_path,
     command_tools_fetch,
     command_tools_path,
+    default_lock_path,
     load_tools,
 )
 from .trust import prepare_trust
@@ -144,7 +144,7 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="verify cached installs offline (use python3 -BI for no bytecode writes)",
     )
-    path = tool_commands.add_parser("path", help="print a pinned tool's binary")
+    path = tool_commands.add_parser(PATH_FIELD, help="print a pinned tool's binary")
     path.add_argument("name", metavar="NAME")
     check = commands.add_parser("check", help="run every configured check")
     check.add_argument("--base", metavar="REV", help="target the merge base with REV (default: main)")

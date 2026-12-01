@@ -12,6 +12,7 @@
 (require 'qg-elisp-list)
 (require 'qg-elisp-lint)
 (require 'qg-elisp-mutation)
+(require 'qg-elisp-shape)
 (require 'qg-elisp-swallowed)
 (require 'qg-env-surface)
 
@@ -673,7 +674,7 @@ gate's instrumentation."
           (with-temp-file manifest
             (insert (json-encode (vector source))))
           (let* ((command-line-args-left (list manifest))
-                 (output (with-output-to-string (qg-elisp-swallowed-shapes-main)))
+                 (output (with-output-to-string (qg-elisp-shape-main)))
                  (report (json-parse-string output :null-object nil))
                  (rows (aref (aref report 0) 1))
                  (first (aref rows 0))

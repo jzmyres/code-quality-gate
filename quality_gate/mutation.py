@@ -1,34 +1,53 @@
 """Schedule changed-function mutation tests and report the results."""
 from __future__ import annotations
 
+import itertools
 import json
 import os
+import re
 import shutil
 import sys
 import time
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from fnmatch import fnmatchcase
+from functools import partial
 from pathlib import Path, PurePosixPath
 from typing import Protocol, TypedDict, runtime_checkable
 
-from . import shape
+from . import command, elisp_tests, languages, policy, python_lang, shape
+from .adapter_core import AdapterContext, AdapterDescriptor, LanguageRegistry
 from .files import (
-    SOURCE_LANGUAGE_BY_SUFFIX, DiffBase, diff_base, partition_languages, select_files, source_languages,
+    SOURCE_LANGUAGE_BY_SUFFIX,
+    DiffBase,
+    diff_base,
+    partition_languages,
+    select_files,
+    source_languages,
 )
-from .gate_result import (
-    AdapterContext, CheckResult, RatchetEvidence, evaluate_ratchet, ratchet_error, ratchet_result,
-)
+from .gate_result import CheckResult, RatchetEvidence, evaluate_ratchet, ratchet_error, ratchet_result
 from .json_input import load_json
 from .languages import (
-    LISP, PYTHON, FileIndex, FunctionShape, Language, Mutation, MutantDriver, ShapeDriver, ShapeSources,
-    SuiteDriver, driver, is_native_test_path, is_test_path,
+    SHAPE_SUITE_PATHS,
+    LISP,
+    PYTHON,
+    FileIndex,
+    FunctionShape,
+    Language,
+    MutantDriver,
+    Mutation,
+    ShapeDriver,
+    ShapeSources,
+    SuiteDriver,
+    driver,
+    is_native_test_path,
+    language_records,
+    is_test_path,
 )
 from .policy import (
     DEFAULT_PYTHON_IMPORT_ROOTS,
     CheckDef,
     ConfigError,
-    GateError as GateError,
     IntegerBounds,
     ParsedSpec,
     RawTable,
@@ -36,12 +55,24 @@ from .policy import (
     optional_string,
     string,
 )
-from .ratchet import Domain as Domain, Finding, Location
+from .policy import (
+    GateError as GateError,
+)
+from .ratchet import Domain as Domain
+from .ratchet import Finding, Location
 from .runner import (
-    EXECUTION_OUTCOMES, RunLimits, RunResult, execution_outcome, mark_step, run as run,
+    EXECUTION_OUTCOMES,
+    RunLimits,
+    RunResult,
+    default_workers,
+    execution_outcome,
+    mark_step,
     temporary_directory,
 )
-from .tools import tool_cache_dir
+from .runner import (
+    run as run,
+)
+from .tools import tool_binary, tool_cache_dir
 
 METRIC_VERSION = "mutation/1"
 DEFAULT_MUTANT_SECONDS = 10
@@ -53,7 +84,7 @@ _BUDGET_EXECUTION = next(outcome.name for outcome in EXECUTION_OUTCOMES.values()
 
 
 @dataclass(frozen=True)
-class MutationSpec:
+class _MutationSpec:
     """Set the comparison scope and budgets for generating and exercising mutants."""
     scope: str
     base: str
@@ -64,12 +95,12 @@ class MutationSpec:
     import_roots: tuple[str, ...] = DEFAULT_PYTHON_IMPORT_ROOTS
 
 
-def budget(spec: MutationSpec) -> int:
+def _budget(spec: _MutationSpec) -> int:
     """Bound the adapter's total execution allowance from its configured mutation budget."""
     return spec.run_seconds
 
 
-def parse_spec(
+def _parse_spec(
     raw: RawTable, root: Path, path: Path, full_key: str
 ) -> ParsedSpec:
     """Parse the changed-scope base and the three mutation budgets."""
@@ -83,7 +114,7 @@ def parse_spec(
         raise ConfigError(
             f"{path}: {full_key}.test_runner: expected unittest or pytest; got {test_runner!r}"
         )
-    spec = MutationSpec(
+    spec = _MutationSpec(
         scope,
         string(raw, "base", path, f"{full_key}.base"),
         integer(
@@ -134,21 +165,21 @@ class _MutationSelection:
 @dataclass(frozen=True, kw_only=True)
 class _BaselineSession:
     root: Path
-    spec: MutationSpec
+    spec: _MutationSpec
     start: float
     tools_dir: Path
-    suite: Suite | None = None
+    suite: _Suite | None = None
 
 
 @dataclass(frozen=True, kw_only=True)
 class _MutationSession:
-    spec: MutationSpec
+    spec: _MutationSpec
     start: float
     root: Path
     copies: _Copies
     numbers: list[int]
     tools_dir: Path
-    suite: Suite | None = None
+    suite: _Suite | None = None
     source: bytes | None = None
 
 
@@ -159,7 +190,7 @@ class _MutationInputs:
     preferred: dict[str, tuple[str, ...]]
     selected: dict[str, bytes]
     drivers: Mapping[str, MutantDriver]
-    suite: Suite | None = None
+    suite: _Suite | None = None
     native_paths: frozenset[str] = frozenset()
     referenced: frozenset[str] = frozenset()
 
@@ -175,7 +206,7 @@ class _MutationSummary:
 
 
 @dataclass(frozen=True)
-class Suite:
+class _Suite:
     """Run the required test check inside a mutation copy."""
 
     command: tuple[str, ...]
@@ -185,12 +216,12 @@ class Suite:
 
 
 @dataclass(frozen=True)
-class MutationDrivers:
+class _MutationDrivers:
     """Supply registered readers, native test references and a required test launcher."""
 
     languages: Mapping[str, Language]
     suites_for: Callable[[AdapterContext, str, tuple[CheckDef, ...]], frozenset[str]]
-    suite_for: Callable[[AdapterContext, CheckDef], Suite]
+    suite_for: Callable[[AdapterContext, CheckDef], _Suite]
     python_tests: Callable[
         [AdapterContext, list[FunctionShape], list[str], str, Callable[[Path, str], str]],
         tuple[dict[str, tuple[str, ...]], dict[str, tuple[str, ...]]],
@@ -202,7 +233,7 @@ def _required_checks(context: AdapterContext) -> tuple[CheckDef, ...]:
 
 
 def _source_groups(
-    context: AdapterContext, spec: MutationSpec, diff: shape.Diff,
+    context: AdapterContext, spec: _MutationSpec, diff: shape.Diff,
 ) -> dict[str | None, list[str]]:
     selected, _classes = select_files(context.config, context.check, context.files, context.classes)
     paths = shape.scoped_paths([path for path in selected if not is_test_path(path)], spec, diff)
@@ -210,8 +241,8 @@ def _source_groups(
 
 
 def _changed_functions(
-    context: AdapterContext, spec: MutationSpec, base: DiffBase, *,
-    drivers: MutationDrivers, selected: _SelectedSources,
+    context: AdapterContext, spec: _MutationSpec, base: DiffBase, *,
+    drivers: _MutationDrivers, selected: _SelectedSources,
 ) -> _ChangedFunctions:
     diff = shape.diff_lines(context.root, base.commit)
     historical = shape.BaseSources(context.root, base.commit)
@@ -245,7 +276,7 @@ def _collect_changed(
     paths: list[str],
     historical: shape.BaseSources,
     *,
-    drivers: MutationDrivers,
+    drivers: _MutationDrivers,
     selection: tuple[_SelectedSources, _ChangedFunctions],
 ) -> None:
     selected, changed = selection
@@ -630,7 +661,7 @@ def _fresh_copy(source: Path, work: Path, number: int) -> Path:
 def _measurement_copies(
     root: Path,
     work: Path,
-    spec: MutationSpec,
+    spec: _MutationSpec,
     start: float,
     *,
     selection: _MutationSelection,
@@ -680,7 +711,7 @@ def _baseline_passed(
 
 
 def _run_required(
-    suite: Suite, copy_root: Path, allowance: float, *, session: _BaselineSession | _MutationSession,
+    suite: _Suite, copy_root: Path, allowance: float, *, session: _BaselineSession | _MutationSession,
 ) -> RunResult:
     return run(
         list(suite.command), cwd=copy_root,
@@ -689,7 +720,7 @@ def _run_required(
     )
 
 
-def _required_outcome(suite: Suite, function: FunctionShape, result: RunResult) -> str:
+def _required_outcome(suite: _Suite, function: FunctionShape, result: RunResult) -> str:
     outcome = _outcome(result, function)
     if outcome != "timed out" and not _suite_verified(suite, result):
         detail = result.stderr_text.strip() or result.stdout_text.strip()
@@ -697,7 +728,7 @@ def _required_outcome(suite: Suite, function: FunctionShape, result: RunResult) 
     return outcome
 
 
-def _suite_verified(suite: Suite, result: RunResult) -> bool:
+def _suite_verified(suite: _Suite, result: RunResult) -> bool:
     exit_ok = suite.failure_exit is None or result.returncode in (0, suite.failure_exit)
     return exit_ok and (suite.verified is None or suite.verified(result))
 
@@ -880,7 +911,7 @@ def _no_test_finding(function: FunctionShape, tests: tuple[str, ...] = ()) -> Fi
 
 
 def _over_budget_finding(
-    function: FunctionShape, spec: MutationSpec,
+    function: FunctionShape, spec: _MutationSpec,
 ) -> Finding:
     subject = (
         f"mutation: {function.path}:{function.start_line} "
@@ -897,7 +928,7 @@ def _over_budget_finding(
     )
 
 
-def _remaining(start: float, spec: MutationSpec) -> float:
+def _remaining(start: float, spec: _MutationSpec) -> float:
     return spec.run_seconds - (time.monotonic() - start)
 
 
@@ -1223,7 +1254,7 @@ def _source_for(
 def _unfinished_after_cleanup(
     functions: list[FunctionShape],
     unfinished: list[FunctionShape],
-    start: float, spec: MutationSpec,
+    start: float, spec: _MutationSpec,
 ) -> list[FunctionShape]:
     """The unfinished functions, adding the last when the final cleanup overran."""
     if unfinished:
@@ -1237,7 +1268,7 @@ def _unfinished_after_cleanup(
 
 def _measure(
     context: AdapterContext,
-    spec: MutationSpec,
+    spec: _MutationSpec,
     start: float,
     *,
     selection: _MutationInputs,
@@ -1339,14 +1370,14 @@ def _mutation_result(
             }),
         )
     spec = check.spec
-    assert isinstance(spec, MutationSpec)
+    assert isinstance(spec, _MutationSpec)
     result.budget_seconds = spec.run_seconds
     return result
 
 
 def _python_cohorts(
     context: AdapterContext, functions: list[FunctionShape], selected: _SelectedSources,
-    *, drivers: MutationDrivers, spec: MutationSpec,
+    *, drivers: _MutationDrivers, spec: _MutationSpec,
 ) -> tuple[dict[str, tuple[str, ...]], dict[str, tuple[str, ...]], list[str]]:
     if not functions:
         return {}, {}, []
@@ -1359,8 +1390,8 @@ def _python_cohorts(
 
 def _native_suite(
     context: AdapterContext, functions: list[FunctionShape], source_kinds: Mapping[str, str],
-    required: tuple[CheckDef, ...], *, drivers: MutationDrivers,
-) -> Suite | None:
+    required: tuple[CheckDef, ...], *, drivers: _MutationDrivers,
+) -> _Suite | None:
     if any(source_kinds[function.path] == LISP for function in functions):
         _require_ert(context, required, drivers.languages[LISP].suite)
     return drivers.suite_for(context, required[0]) if functions and required else None
@@ -1372,7 +1403,7 @@ def _require_ert(context: AdapterContext, required: tuple[CheckDef, ...], ert: S
 
 
 def _select_mutations(
-    context: AdapterContext, spec: MutationSpec, base: DiffBase, *, drivers: MutationDrivers,
+    context: AdapterContext, spec: _MutationSpec, base: DiffBase, *, drivers: _MutationDrivers,
 ) -> tuple[_MutationInputs, list[str]]:
     mark_step("mutation selection")
     selected = _SelectedSources()
@@ -1399,17 +1430,19 @@ def _suite_functions(changed: _ChangedFunctions) -> tuple[list[FunctionShape], l
     return python, native
 
 
-def run_mutation(context: AdapterContext, *, drivers: MutationDrivers) -> CheckResult:
+def _run_mutation(context: AdapterContext) -> CheckResult:
     """Generate mutants for changed functions and measure whether matching tests kill them."""
     check = context.check
     original_spec = check.spec
-    assert isinstance(original_spec, MutationSpec)
+    assert isinstance(original_spec, _MutationSpec)
     start = time.monotonic()
     try:
         base = diff_base(
             context.root, original_spec.base, resolved=context.base_override
         )
-        selection, test_files = _select_mutations(context, original_spec, base, drivers=drivers)
+        selection, test_files = _select_mutations(
+            context, original_spec, base, drivers=_mutation_drivers(context.language_drivers),
+        )
         mark_step("mutation execution")
         spec = replace(original_spec, import_roots=context.config.python_import_roots)
         records, findings, unfinished = _measure(context, spec, start, selection=selection)
@@ -1440,3 +1473,111 @@ def run_mutation(context: AdapterContext, *, drivers: MutationDrivers) -> CheckR
             findings=findings,
         ),
     )
+
+
+def _mutation_suite_paths(
+    context: AdapterContext, language: str, required: tuple[CheckDef, ...],
+) -> frozenset[str]:
+    select = SHAPE_SUITE_PATHS.get(language)
+    suite = language_records(context.language_drivers)[language].suite
+    if select is None or suite is None:
+        return frozenset()
+    return frozenset(
+        path for check in required if check.adapter == suite.adapter for path in select(context, check)
+    )
+
+
+def _ert_mutation_verified(result: RunResult) -> bool:
+    summaries = re.findall(
+        r"^Ran ([0-9]+) tests?, [0-9]+ results? as expected, ([0-9]+) unexpected",
+        result.combined_text, flags=re.MULTILINE,
+    )
+    if not summaries:
+        return False
+    total, unexpected = map(int, summaries[-1])
+    return total > 0 and int(unexpected > 0) == result.returncode
+
+
+def _ert_mutation_suite(spec: elisp_tests.ElispTestsSpec) -> _Suite:
+    load_path = tuple(argument for path in spec.load_path for argument in ("-L", path))
+    return _Suite(
+        (spec.emacs, "-Q", "--batch", *load_path, "-l", spec.suite, "-f", "ert-run-tests-batch-and-exit"),
+        (spec.suite,), failure_exit=1, verified=_ert_mutation_verified,
+    )
+
+
+@runtime_checkable
+class _PythonSuite(Protocol):
+    @property
+    def run(self) -> tuple[str, ...]:
+        ...
+
+
+def _mutation_command_argument(argument: str, files: list[str]) -> Iterable[str]:
+    if command.is_files_argument(argument):
+        return (f"./{name}" if name.startswith("-") else name for name in files)
+    if match := re.fullmatch(r"\{tool:([^{}]+)\}", argument):
+        return (str(tool_binary(match[1])),)
+    return (argument,)
+
+
+def _python_mutation_argv(root: Path, run: tuple[str, ...]) -> tuple[str, ...]:
+    prefix = (sys.executable, "-I", "-B")
+    argv = tuple(arg for token in run for arg in (prefix if token == "{python}" else (token,)))
+    if _uses_unittest_shards(root, run):
+        return (*argv, "--workers", str(default_workers()))
+    return argv
+
+
+def _uses_unittest_shards(root: Path, run: tuple[str, ...]) -> bool:
+    if len(run) < 2 or run[0] != "{python}":
+        return False
+    shard_runner = Path(__file__).with_name("test_shards.py")
+    try:
+        return (root / run[1]).samefile(shard_runner)
+    except OSError:
+        return False
+
+
+def _required_mutation_command(context: AdapterContext, check: CheckDef, files: list[str]) -> tuple[str, ...]:
+    spec = check.spec
+    if isinstance(spec, command.CommandSpec):
+        expand = partial(_mutation_command_argument, files=files)
+        return tuple(itertools.chain.from_iterable(map(expand, spec.run)))
+    if check.adapter == policy.AdapterName.PYTHON_TESTS and isinstance(spec, _PythonSuite):
+        return _python_mutation_argv(context.root, spec.run)
+    raise GateError(f"check {check.id}: test adapter {check.adapter!r} has no mutation runner")
+
+
+def _required_mutation_suite(context: AdapterContext, check: CheckDef) -> _Suite:
+    if isinstance(check.spec, elisp_tests.ElispTestsSpec):
+        return _ert_mutation_suite(check.spec)
+    selected, _names = select_files(context.config, check, context.inventory_files, context.classes)
+    tests = tuple(path for path in selected if languages.is_test_path(path))
+    return _Suite(_required_mutation_command(context, check, selected), tests or (check.id,))
+
+
+def _mutation_drivers(registry: LanguageRegistry) -> _MutationDrivers:
+    return _MutationDrivers(
+        language_records(registry), _mutation_suite_paths, _required_mutation_suite,
+        python_lang.mutation_test_cohorts,
+    )
+
+
+def _mutation_budget(spec: policy.AdapterSpec) -> int:
+    assert isinstance(spec, _MutationSpec)
+    return _budget(spec)
+
+
+ADAPTER = AdapterDescriptor(
+    policy.AdapterName.MUTATION,
+    ("scope", "base", "mutant_seconds", "function_mutants", "run_seconds", "test_runner", "requires"),
+    _parse_spec,
+    _run_mutation,
+    location_coverage="complete",
+    budget=_mutation_budget,
+    requires_tests=True,
+    runs_suite=True,
+    layer=policy.DETAIL_LAYER,
+    advisory_context_adapters=(policy.AdapterName.PYTHON_TESTS, policy.AdapterName.ELISP_TESTS),
+)

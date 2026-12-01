@@ -12,9 +12,11 @@ from pathlib import Path
 from typing import TypeVar
 
 from .change_cost import GIT_DIFF_OPTIONS, NUL_OUTPUT
-from .files import GitInspectionError, git_argv, run_git as run_git
-from .gate_result import CRAP_ADAPTERS, CheckResult
-from .json_input import array, field as json_field, mapping
+from .files import GitInspectionError, git_argv
+from .files import run_git as run_git
+from .gate_result import CRAP_ADAPTERS, PATH_FIELD, CheckResult
+from .json_input import array, mapping
+from .json_input import field as json_field
 from .policy import HistorySpec
 from .runner import mark_step
 
@@ -263,13 +265,13 @@ class _FunctionHistory:
     stopped: dict[str, str | None] | None = None
 
     def report(self) -> dict[str, object]:
-        return {"path": self.path, "subject": self.subject, "start_line": self.start_line,
+        return {PATH_FIELD: self.path, "subject": self.subject, "start_line": self.start_line,
                 "end_line": self.end_line, **asdict(self.churn), "stopped": self.stopped}
 
 
 def _read_subject(value: object) -> _FunctionHistory:
     row = mapping(value, "function measurement")
-    path = json_field(row["path"], str, "path")
+    path = json_field(row[PATH_FIELD], str, PATH_FIELD)
     subject = json_field(row["subject"], str, "subject")
     start = json_field(row["start_line"], int, "start_line")
     end = json_field(row["end_line"], int, "end_line")

@@ -24,27 +24,28 @@ from unittest import mock
 
 from support import (
     GATE,
-    assert_sampled_test,
-    assert_unreadable_cgroup,
-    unreadable_cgroup,
     PYTHON_TEST_HEADER,
     FixtureCase,
     assert_gate_temporary_directory,
+    assert_sampled_test,
     assert_temporary_failure,
     assert_temporary_listing_error,
+    assert_unreadable_cgroup,
     baseline_text,
     copy_tree_writable,
     long_temporary_directory,
     output,
     report_array,
     report_object,
-    report_text,
     report_rows,
+    report_text,
+    unreadable_cgroup,
 )
 from support_python_tests import tests_config
 
 from quality_gate import output_patterns, python_tests, regexrun, test_results
-from quality_gate.gate_result import AdapterContext, CheckResult, CoverageEvidence
+from quality_gate.adapter_core import AdapterContext
+from quality_gate.gate_result import CheckResult, CoverageEvidence
 from quality_gate.resources import Sampler
 
 __all__ = ()
@@ -1491,7 +1492,7 @@ class PythonTestsCheckHelperTests(unittest.TestCase):
                     mock.patch.object(python_tests, "_read_result_report") as read_report,
                     contextlib.redirect_stderr(io.StringIO()),
                 ):
-                    result = python_tests.run_python_tests(context, translate=python_tests.result_report)
+                    result = python_tests._run_python_tests(context)
                 read_report.assert_not_called()
             assert result is not None
             self.assertEqual(result.outcome, outcome)

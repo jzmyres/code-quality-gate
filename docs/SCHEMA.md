@@ -758,7 +758,8 @@ enforcement = "enforced"
 `quality_gate/languages.py` resolves measurement functions for comments, shell
 environment access, swallowed errors, names, module edges, CRAP, and native suite discovery,
 selection, and result translation. The driver table in
-`quality_gate/adapters.py` binds one record per supported language. A `None` entry
+`quality_gate/adapters.py` binds one immutable record per supported language and supplies
+the registry through the run context. A `None` entry
 marks an unavailable measurement.
 A check that requests it reports the language and measurement as unmeasured.
 
@@ -1364,7 +1365,10 @@ tree. The gate compares an enforced base check using its layer and the bounds re
 baseline. The baseline header supplies the base metric version. When both checks have baselines,
 a version mismatch skips the check's entire bound comparison and adds an entry to `metric_changes`
 without affecting the layer-order status. Matching versions are compared bound by bound. The gate
-reads adapter-specific keys on enforced checks only when needed to measure an advisory check.
+recognizes a path change for an unambiguous fingerprint in `untyped_interior`,
+`variant_dispatch` or `speculative_generality` when the adapter, reason, expiry and evidence match.
+The original and relocated bounds are compared together. Adapter-specific keys on enforced
+checks are read only when needed to measure an advisory check.
 Base advisory checks use their full specs and the files at that commit. The layer
 comparison drops checks whose adapters are unregistered and advisory checks whose specs fail to
 load, along with their class assignments. Removals appear as `ID (adapter NAME no longer registered)`

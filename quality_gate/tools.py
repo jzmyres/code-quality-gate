@@ -34,11 +34,12 @@ from .runner import make_directories_writable, publication_directory, temporary_
 
 TOOLS_FETCH = "python3 -I qg.py tools fetch"
 TOOL_COMPONENT = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]*\Z")
+_LOCK_PAYLOAD_DIGEST_KEY = "payload_sha256"
 LOCK_KEYS = (
     "version",
     "url",
     "sha256",
-    "payload_sha256",
+    _LOCK_PAYLOAD_DIGEST_KEY,
     "binary",
     "format",
 )
@@ -133,7 +134,7 @@ def _lock_digest(lock: Path, name: str, raw: dict[str, object]) -> str:
 
 
 def _lock_payload_digest(lock: Path, name: str, raw: dict[str, object]) -> str:
-    return _lock_hex_digest(lock, name, raw, "payload_sha256")
+    return _lock_hex_digest(lock, name, raw, _LOCK_PAYLOAD_DIGEST_KEY)
 
 
 def _lock_binary(lock: Path, name: str, raw: dict[str, object]) -> str:

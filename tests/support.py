@@ -4,7 +4,6 @@ The test process and the gate entry point can both run under covrun.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
 import ast
 import contextlib
 import io
@@ -20,6 +19,7 @@ import textwrap
 import traceback
 import unittest
 from collections.abc import Iterator, Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, NotRequired, TypedDict, Unpack
 from unittest import mock
@@ -27,10 +27,11 @@ from unittest import mock
 __all__ = ()
 
 if TYPE_CHECKING:
-    from quality_gate.gate_result import AdapterContext, CheckResult, _CheckFields
+    from quality_gate.adapter_core import AdapterContext
+    from quality_gate.gate_result import CheckResult, _CheckFields
     from quality_gate.languages import Language
-    from quality_gate.python_lang import ShapeFunction
     from quality_gate.policy import CheckDef, ClassDef, Config
+    from quality_gate.python_lang import ShapeFunction
     from quality_gate.runner import RunLimits
 
 
@@ -1038,11 +1039,13 @@ def fixture_context(
     files = sources.files
     inventory_files = sources.inventory_files
     classes = sources.classes
-    from quality_gate.gate_result import AdapterContext
+    from quality_gate import adapters
+    from quality_gate.adapter_core import AdapterContext
 
     return AdapterContext(
         root, config if config is not None else fixture_config(root),
         check if check is not None else fixture_check(), files or [], classes or {}, prefix, {}, root,
+        language_drivers=adapters.language_drivers(),
         inventory_files=inventory_files if inventory_files is not None else files or [],
     )
 

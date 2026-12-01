@@ -5,13 +5,29 @@ import ast
 import hashlib
 import json
 import re
-from collections.abc import Sequence
+import sys
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TypeGuard
 
+from . import policy, ratchet, static_findings
+from .adapter_core import AdapterContext, AdapterDescriptor, adapter_selection, language_measurement
+from .comments import ShellCommentParser
 from .elisp_batch import batch_command
+from .files import ELISP_SUFFIX, PYTHON_SUFFIX, source_languages
+from .gate_result import (
+    ACCESS_FIELD,
+    KEY_FIELD,
+    LINE_FIELD,
+    NAME_FIELD,
+    PATH_FIELD,
+    CheckResult,
+    check_result,
+)
+from .policy import GateError, ParsedSpec, baseline_path, check_keys, config_error, describe, string
 from .runner import read_child, temporary_directory
+from .shell_syntax import parse_shell
 
 
 @dataclass(frozen=True)
@@ -25,7 +41,9 @@ class Finding:
 
     def report(self) -> dict[str, str | int | None]:
         """Export the access kind, variable spelling and source coordinates."""
-        return {"name": self.name, "path": self.path, "line": self.line, "access": self.access}
+        return {
+            NAME_FIELD: self.name, PATH_FIELD: self.path, LINE_FIELD: self.line, ACCESS_FIELD: self.access,
+        }
 
 
 def _access_signature(node: ast.AST, key: ast.AST | str | None, access: str) -> str:
@@ -248,14 +266,14 @@ class _PythonReader(ast.NodeVisitor):
             self.update(node)
         else:
             access = _KEYED_METHODS.get(method.attr)
-            key = _argument(node, 0, "key") if access else None
+            key = _argument(node, 0, KEY_FIELD) if access else None
             self.record(node, key, access or "read")
 
     def visit_Call(self, node: ast.Call) -> None:
         target = self.qualified(node.func)
         if target in ("os.getenv", "os.getenvb", "os.putenv", "os.unsetenv"):
             access = "read" if target.startswith("os.getenv") else "write"
-            self.record(node, _argument(node, 0, "key"), access)
+            self.record(node, _argument(node, 0, KEY_FIELD), access)
         elif isinstance(node.func, ast.Attribute) and self.environ(node.func.value):
             self.environment_method(node, node.func)
         else:
@@ -288,7 +306,7 @@ def _elisp_findings(root: Path, files: list[str], emacs: str, budget: int) -> tu
 
 
 def _python_source(path: Path) -> bool:
-    if path.suffix == ".py":
+    if path.suffix == PYTHON_SUFFIX:
         return True
     if not path.is_file() or path.is_symlink():
         return False
@@ -307,7 +325,7 @@ def measure(
     elisp = []
     for path in sorted(set(files)):
         try:
-            if path.endswith(".el"):
+            if path.endswith(ELISP_SUFFIX):
                 elisp.append(path)
             elif _python_source(root / path):
                 findings.extend(_python_findings(root, path))
@@ -320,3 +338,130 @@ def measure(
         findings.extend(rows)
         errors.extend(failures)
     return sorted(findings, key=lambda row: (row.path, row.line)), errors
+
+
+@dataclass(frozen=True)
+class _AllowEntry:
+    owner: str
+    name: str | None = None
+    prefix: str | None = None
+
+    def matches(self, name: str) -> bool:
+        if self.prefix is not None:
+            return name.startswith(self.prefix)
+        return name == self.name
+
+
+def _env_allow_entry(raw: object, path: Path, key: str) -> _AllowEntry:
+    if not isinstance(raw, dict):
+        raise config_error(path, key, "an allowlist table", describe(raw))
+    check_keys(raw, ("name", "prefix", "owner"), path, key)
+    selectors = raw.keys() & {"name", "prefix"}
+    if len(selectors) != 1:
+        raise config_error(path, key, "exactly one of name or prefix", repr(raw))
+    selector, = selectors
+    return _AllowEntry(
+        string(raw, "owner", path, f"{key}.owner"),
+        **{selector: string(raw, selector, path, f"{key}.{selector}")},
+    )
+
+
+def _env_surface_spec(raw: dict[str, object], root: Path, path: Path, key: str) -> ParsedSpec:
+    """Parse an allowlist, defaulting to no allowed names."""
+    entries = raw.get("allow", [])
+    if not isinstance(entries, list):
+        raise config_error(path, f"{key}.allow", "an array of tables", describe(entries))
+    allowed = tuple(
+        _env_allow_entry(entry, path, f"{key}.allow[{index}]")
+        for index, entry in enumerate(entries)
+    )
+    return ParsedSpec(allowed, "env-surface/1", ("static",), threshold=0,
+                      baseline=baseline_path(raw, root, path, key))
+
+
+def _env_violations(
+    findings: list[Finding], allow: tuple[_AllowEntry, ...]
+) -> list[Finding]:
+    return [
+        row for row in findings
+        if row.name is None or not any(entry.matches(row.name) for entry in allow)
+    ]
+
+
+def _env_problems(findings: list[Finding], allow: tuple[_AllowEntry, ...]) -> list[str]:
+    return [
+        f"{row.path}:{row.line}: {row.access} {row.name!r}"
+        for row in _env_violations(findings, allow)
+    ]
+
+
+def _env_occurrence(row: Finding) -> static_findings.Occurrence:
+    location = ratchet.Location(row.path, row.line, row.line)
+    identity = (row.access, row.name, row.signature)
+    return static_findings.Occurrence(row.path, identity, (location,), dict(row.report()))
+
+
+def _env_failure_reason(errors: list[str], violations: int) -> str | None:
+    messages = list(errors)
+    if violations:
+        messages.append(f"{violations} environment accesses are outside the allowlist or computed")
+    return "\n".join(messages) or None
+
+
+def _is_environment_allowlist(value: object) -> TypeGuard[tuple[_AllowEntry, ...]]:
+    return isinstance(value, tuple) and all(isinstance(entry, _AllowEntry) for entry in value)
+
+
+def _run_env_surface(context: AdapterContext) -> CheckResult:
+    """Report the complete inventory and fail on unapproved access or unread files."""
+    allow, start, selected, _classes = adapter_selection(context)
+    assert _is_environment_allowlist(allow)
+    findings, errors = _measure_environment(context, selected)
+    measurement: dict[str, object] = {"findings": [row.report() for row in findings]}
+    if context.check.baseline is not None:
+        occurrences = (_env_occurrence(row) for row in _env_violations(findings, allow))
+        return static_findings.source_occurrences(
+                   context,
+                   start,
+                   measurement,
+                   "environment",
+                   evidence=static_findings.SourceEvidence(rows=occurrences, errors=errors))
+    violations = _env_problems(findings, allow)
+    for problem in [*errors, *violations]:
+        print(f"{context.prefix}: {problem}", file=sys.stderr)
+    reason = _env_failure_reason(errors, len(violations))
+    return check_result(
+        context.check, start, "fail" if reason else "pass", reason=reason,
+        measurement=measurement,
+    )
+
+
+def _measure_environment(
+    context: AdapterContext, selected: list[str],
+) -> tuple[list[Finding], list[str]]:
+    try:
+        sources = source_languages(context.root, selected, context.config, context.classes)
+    except GateError as error:
+        return [], [str(error).replace("cannot read shebang of ", "cannot read ", 1)]
+    shell = [path for path, language in sources.items() if language == "bash"]
+    other = [path for path, language in sources.items() if language != "bash"]
+    shell_driver: _EnvironmentDriver = language_measurement(
+        context.language_drivers, policy.AdapterName.ENV_SURFACE, "bash",
+    )
+    rows = shell_driver(context.root, shell, parse_shell)
+    return measure(context.root, other, shell=rows)
+
+
+type _EnvironmentDriver = Callable[
+    [Path, list[str], ShellCommentParser], tuple[list[Finding], list[str]],
+]
+
+
+ADAPTER = AdapterDescriptor(
+    policy.AdapterName.ENV_SURFACE,
+    ("allow", "baseline"),
+    _env_surface_spec,
+    _run_env_surface,
+    runs_suite=False,
+    layer=policy.INTERFACE_LAYER,
+)

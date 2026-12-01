@@ -1,14 +1,13 @@
 """Exercise compatibility-shim findings through the gate command."""
 
 import ast
-from pathlib import Path
 import unittest
+from pathlib import Path
 from unittest import mock
 
-from support import report_rows, report_text, report_value
-from support import BASE_CONFIG, FixtureCase, baseline_text, output
+from support import BASE_CONFIG, FixtureCase, baseline_text, output, report_rows, report_text, report_value
 
-from quality_gate import adapters, elisp_lang, python_lang, shell_lang
+from quality_gate import adapters, compat_shims, elisp_lang, python_lang, shell_lang
 
 __all__ = ()
 
@@ -150,9 +149,10 @@ class CompatShimsTests(FixtureCase):
         config = adapters.load_config(self.repo)
         context = adapters.AdapterContext(
             self.repo, config, config.checks[CHECK], [path], {path: "python"}, CHECK,
-            {}, self.repo, inventory_files=[path],
+            {}, self.repo, language_drivers=adapters.language_drivers(),
+            inventory_files=[path],
         )
-        result = adapters._run_compat_shims(context)
+        result = compat_shims._run_compat_shims(context)
         self.assertEqual(result.outcome, "fail")
         self.assertEqual(result.reason, "sample.py:2: new aliases old")
 

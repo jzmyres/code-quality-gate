@@ -9,11 +9,11 @@ implementation is the `quality_gate/` package (`policy`, `adapters`, `command`, 
 `elisp/qg-elisp-complexity.el`, `elisp/qg-elisp-lint.el`, `verification`, `covrun`,
 `coverage_tool`, `checks`, `gate_result`,
 `trust`, `cli`);
-`qg.py` is only the entry point. Each adapter module owns its specification type, parsing and
-adapter-specific rules. `adapters.py` declares descriptors and keeps shared baseline and CRAP
-specification helpers; `policy` holds shared value readers and policy validation.
-Core package modules and `qg.py` import only core package modules, with `adapters.py` the sole registry
-allowed to import adapters.
+`qg.py` is the entry point. Each check module owns its descriptor, spec parser, and runner.
+`adapter_core.py` provides the shared adapter types, registration validation, and helpers.
+`adapters.py` assembles the descriptors in registry order, loads policy, and owns the immutable
+language driver table. Checks receive the drivers through their run context. The Emacs Lisp
+definition shape reader lives in `elisp/qg-elisp-shape.el`.
 `check --policy-from DIR` takes its policy, baselines, tool lock and protected paths from an
 absolute trusted directory; `docs/TRUST.md` is the contract. This repository's own
 `quality-gate.toml` enables `variant_dispatch` in the `python` class with `scope = "tree"`.

@@ -6,16 +6,15 @@ from collections import defaultdict
 from collections.abc import Callable, Iterable
 from pathlib import Path
 
-from . import languages, ratchet
+from . import languages, policy, ratchet
+from .adapter_core import AdapterContext, AdapterDescriptor, adapter_selection
 from .files import MeasurementUnavailableError, partition_languages, source_languages
-from .gate_result import (
-    AdapterContext, CheckResult, RatchetRecord, adapter_selection, finish_ratchet,
-    load_check_baseline, ratchet_error,
-)
+from .gate_result import CheckResult, RatchetRecord, finish_ratchet, load_check_baseline, ratchet_error
+from .languages import shape_suites as _shape_suites
 from .policy import GateError, ParsedSpec, RawTable, baseline_path
 
 
-def parse_spec(raw: RawTable, root: Path, path: Path, key: str) -> ParsedSpec:
+def _parse_spec(raw: RawTable, root: Path, path: Path, key: str) -> ParsedSpec:
     """Accept a baseline for the zero shared-surfaces threshold."""
     return ParsedSpec(
         None, "surface-owner/1", ("static",), threshold=0, baseline=baseline_path(raw, root, path, key),
@@ -74,12 +73,15 @@ def _read_surfaces(
     return rows, unmeasured
 
 
-def run(context: AdapterContext, *, driver_for: _DriverLookup, suites_for: _Suites) -> CheckResult:
+def _run(context: AdapterContext) -> CheckResult:
     """Report one ratcheted finding for each surface used by multiple production files."""
     _spec, start, selected, _classes = adapter_selection(context)
     try:
         entries = load_check_baseline(context.check)
-        rows, unmeasured = _read_surfaces(context, selected, driver_for, suites_for)
+        driver_for = languages.driver_lookup(
+            context.language_drivers, policy.AdapterName.SURFACE_OWNER, lambda record: record.surfaces,
+        )
+        rows, unmeasured = _read_surfaces(context, selected, driver_for, _shape_suites)
     except (GateError, OSError, ValueError, RecursionError) as error:
         return ratchet_error(context.check, start, context.prefix, error)
     unavailable = []
@@ -94,3 +96,16 @@ def run(context: AdapterContext, *, driver_for: _DriverLookup, suites_for: _Suit
             measurement={"not_measured": unavailable},
         ),
     )
+
+
+ADAPTER = AdapterDescriptor(
+    policy.AdapterName.SURFACE_OWNER,
+    ("baseline",),
+    _parse_spec,
+    _run,
+    location_coverage="complete",
+    default_direction="max",
+    runs_suite=False,
+    layer=policy.ARCHITECTURE_LAYER,
+    advisory_context_adapters=(policy.AdapterName.ELISP_TESTS,),
+)

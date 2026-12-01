@@ -4,16 +4,33 @@ from __future__ import annotations
 import sys
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 
-from . import ratchet, static_findings
+from . import policy, ratchet, static_findings
+from .adapter_core import (
+    AdapterContext,
+    AdapterDescriptor,
+    adapter_selection,
+    language_measurement,
+)
 from .files import MeasurementUnavailableError, partition_languages, source_languages
 from .gate_result import (
-    AdapterContext, CheckResult, RatchetRecord, adapter_selection, finish_ratchet,
-    load_check_baseline, ratchet_error,
+    PATH_FIELD,
+    CheckResult,
+    RatchetRecord,
+    finish_ratchet,
+    load_check_baseline,
+    ratchet_error,
 )
 from .policy import (
-    BaselineEntry, GateError, ParsedSpec, baseline_path, config_error, string_list, validate_exact_path,
+    BaselineEntry,
+    GateError,
+    ParsedSpec,
+    baseline_path,
+    config_error,
+    string_list,
+    validate_exact_path,
 )
 
 _FAMILY = "untyped-interior"
@@ -44,7 +61,7 @@ class Finding:
             message += f" (source {self.identity} listed in {key}.sources)"
         return static_findings.Occurrence.from_line(
             self.path, self.line, (self.code, self.identity, self.expression),
-            {"path": self.path, "line": self.line, "code": self.code,
+            {PATH_FIELD: self.path, "line": self.line, "code": self.code,
              "expression": self.expression, "message": message},
         )
 
@@ -58,7 +75,7 @@ def _validate_source(path: Path, key: str, source: str) -> None:
         raise config_error(path, key, "a dotted Python function name", repr(source))
 
 
-def parse_spec(raw: dict[str, object], root: Path, path: Path, key: str) -> ParsedSpec:
+def _parse_spec(raw: dict[str, object], root: Path, path: Path, key: str) -> ParsedSpec:
     """Require both policy lists and validate exact paths and dotted call targets."""
     boundary = string_list(raw, "boundary", path, f"{key}.boundary")
     sources = string_list(raw, "sources", path, f"{key}.sources")
@@ -102,7 +119,7 @@ def _domain(entries: Iterable[BaselineEntry], unavailable: dict[str, str]) -> ra
 def _report_unavailable(prefix: str, unavailable: dict[str, str]) -> list[dict[str, str]]:
     for reason in sorted(set(unavailable.values())):
         print(f"{prefix}: {reason}", file=sys.stderr)
-    return [{"path": path, "reason": reason} for path, reason in sorted(unavailable.items())]
+    return [{PATH_FIELD: path, "reason": reason} for path, reason in sorted(unavailable.items())]
 
 
 def _finish(
@@ -124,8 +141,11 @@ def _finish(
     )
 
 
-def run(context: AdapterContext, *, driver_for: Callable[[str | None], Driver]) -> CheckResult:
+def _run(context: AdapterContext) -> CheckResult:
     """Measure selected Python modules and apply the ordinary source occurrence baseline."""
+    driver_for: Callable[[str | None], Driver] = partial(
+        language_measurement, context.language_drivers, "untyped_interior",
+    )
     spec, start, selected, _ = adapter_selection(context)
     assert isinstance(spec, _Policy)
     try:
@@ -138,3 +158,16 @@ def run(context: AdapterContext, *, driver_for: Callable[[str | None], Driver]) 
         if isinstance(finding, ratchet.FindingResult) and finding.blocking and finding.measurement:
             print(f"{context.prefix}: {finding.measurement['message']}", file=sys.stderr)
     return result
+
+
+
+ADAPTER = AdapterDescriptor(
+    policy.AdapterName.UNTYPED_INTERIOR,
+    ("boundary", "sources", "baseline"),
+    _parse_spec,
+    _run,
+    location_coverage="complete",
+    default_direction="max",
+    runs_suite=False,
+    layer=policy.INTERFACE_LAYER,
+)

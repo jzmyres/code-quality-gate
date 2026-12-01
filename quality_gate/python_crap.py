@@ -10,20 +10,21 @@ from __future__ import annotations
 
 import ast
 import sys
-from .gate_result import CrapRecord, RatchetEvidence
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Protocol
 
-from . import crap
+from . import crap, policy
+from .adapter_core import AdapterContext, AdapterDescriptor, adapter_selection, deferred_measurement
 from .coverage_tool import coverage_config_data, import_coverage
 from .files import MeasurementUnavailableError, format_class_names
 from .gate_result import (
-    AdapterContext,
+    MAP_CRAP_FIELDS,
     CheckResult,
     CoverageEvidence,
-    adapter_selection,
+    CrapRecord,
+    RatchetEvidence,
     finish_crap_ratchet,
     ratchet_error,
     ratchet_result,
@@ -38,7 +39,7 @@ class _PythonCrapSpec:
     requires: str
 
 
-def parse_spec(
+def _parse_spec(
     raw: dict[str, object], root: Path, path: Path, full_key: str
 ) -> ParsedSpec:
     """Validate the Python suite dependency, threshold and optional score baseline."""
@@ -1132,8 +1133,9 @@ def _crap_measure(
     )
 
 
-def run_python_crap(context: AdapterContext, *, measure: CrapDriver = measure_records) -> CheckResult:
+def _run_python_crap(context: AdapterContext) -> CheckResult:
     """Read the required Python suite evidence and evaluate the resulting coverage-adjusted scores."""
+    measure: CrapDriver = deferred_measurement(context.language_drivers, "crap", "python")
     root, check = context.root, context.check
     prefix, prior = context.prefix, context.prior
     _, start, selected, names = adapter_selection(context)
@@ -1182,3 +1184,18 @@ def run_python_crap(context: AdapterContext, *, measure: CrapDriver = measure_re
     if result.ratchet is not None:
         result.excluded_lines = measurement.excluded_lines
     return result
+
+
+
+ADAPTER = AdapterDescriptor(
+    policy.AdapterName.PYTHON_CRAP,
+    ("requires", "threshold", "baseline"),
+    _parse_spec,
+    _run_python_crap,
+    location_coverage="complete",
+    display=crap.display,
+    requires_adapter="python_tests",
+    runs_suite=True,
+    layer=policy.DETAIL_LAYER,
+    map_fields=MAP_CRAP_FIELDS,
+)

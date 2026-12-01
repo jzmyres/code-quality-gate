@@ -6,21 +6,29 @@ import re
 import sys
 import time
 import tokenize
-from .gate_result import RatchetEvidence
 from dataclasses import dataclass
 from pathlib import Path
 
+from . import policy
+from .adapter_core import AdapterContext, AdapterDescriptor
 from .files import select_files, source_languages
 from .gate_result import (
-    AdapterContext,
     CheckResult,
-    load_check_baseline,
+    RatchetEvidence,
     evaluate_ratchet,
+    load_check_baseline,
     ratchet_error,
     ratchet_result,
 )
 from .policy import (
-    BaselineEntry, CheckDef, Config, GateError, ParsedSpec, baseline_path, string, test_check_dependencies,
+    BaselineEntry,
+    CheckDef,
+    Config,
+    GateError,
+    ParsedSpec,
+    baseline_path,
+    string,
+    test_check_dependencies,
 )
 from .ratchet import Domain, Finding, Location
 from .runner import Diagnostics, mark_step
@@ -31,7 +39,7 @@ class _VerificationSpec:
     requires: str | None
 
 
-def parse_spec(
+def _parse_spec(
     raw: dict[str, object], root: Path, path: Path, full_key: str
 ) -> ParsedSpec:
     """Validate the verification baseline and required suite evidence from policy."""
@@ -49,7 +57,7 @@ def parse_spec(
     )
 
 
-def verification_entry_direction(subject: str, configured: str) -> str:
+def _verification_entry_direction(subject: str, configured: str) -> str:
     """Use a minimum bound for executed test counts and ceilings for exclusions or skips."""
     if subject.startswith("tests:") and subject.endswith(":executed"):
         return "min"
@@ -410,7 +418,7 @@ def _verification_ratchet(
     return result
 
 
-def run_verification(context: AdapterContext) -> CheckResult:
+def _run_verification(context: AdapterContext) -> CheckResult:
     """Compare test totals and measured source exemptions with their accepted bounds."""
     root, config, check = context.root, context.config, context.check
     selected_files, file_classes = context.files, context.classes
@@ -426,3 +434,19 @@ def run_verification(context: AdapterContext) -> CheckResult:
     if isinstance(measured, CheckResult):
         return measured
     return _verification_ratchet(check, measured, prefix, start)
+
+
+ADAPTER = AdapterDescriptor(
+    policy.AdapterName.VERIFICATION,
+    ("requires", "baseline"),
+    _parse_spec,
+    _run_verification,
+    location_coverage="partial",
+    default_direction="max",
+    requires_tests=True,
+    entry_direction=_verification_entry_direction,
+    runs_suite=False,
+    layer=policy.DETAIL_LAYER,
+    advisory_context_adapters=(policy.AdapterName.COMMAND, policy.AdapterName.PYTHON_TESTS,
+                               policy.AdapterName.ELISP_TESTS, policy.AdapterName.PYTHON_CRAP),
+)

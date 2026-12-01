@@ -3,9 +3,24 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
+from functools import partial
+from pathlib import Path
 
+from . import policy, ratchet, static_findings
+from .adapter_core import AdapterContext, AdapterDescriptor, adapter_selection, language_measurement
 from .comments import CommentSource, ReadError
-from .files import MeasurementUnavailableError, partition_languages
+from .files import MeasurementUnavailableError, partition_languages, source_languages
+from .gate_result import KIND_FIELD, LINE_FIELD, PATH_FIELD, CheckResult
+from .policy import (
+    ParsedSpec,
+    RawTable,
+    baseline_path,
+    config_error,
+    optional_string_list,
+    validate_exact_path,
+)
+from .runner import remaining_budget
+from .shell_syntax import parse_shell
 
 
 @dataclass(frozen=True)
@@ -31,7 +46,7 @@ class Definition:
 
     def report(self) -> dict[str, str | int]:
         """Represent a definition's repository path, line and name in structured evidence."""
-        return {"path": self.path, "line": self.line, "definition": self.name}
+        return {PATH_FIELD: self.path, LINE_FIELD: self.line, "definition": self.name}
 
 
 @dataclass(frozen=True, order=True)
@@ -43,7 +58,7 @@ class Finding:
 
     def report(self) -> dict[str, str | int]:
         """Serialize the concrete definition and argument or option the rule found."""
-        row = {**self.definition.report(), "kind": self.kind}
+        row = {**self.definition.report(), KIND_FIELD: self.kind}
         if self.subject:
             row["subject"] = self.subject
         return row
@@ -65,7 +80,7 @@ class Unmeasured:
 
     def report(self) -> dict[str, str | int]:
         """Expose the absent evidence, affected definition and unresolved subject names."""
-        row = self.definition.report() if self.definition else {"path": self.path}
+        row = self.definition.report() if self.definition else {PATH_FIELD: self.path}
         return {**row, "reason": self.reason}
 
 
@@ -106,7 +121,7 @@ class Measurement:
         }
 
 
-def measure(
+def _measure(
     source: Source, languages: Mapping[str, str | None], *,
     driver_for: Callable[[str | None], Callable[[Source, list[str], Measurement], None]],
 ) -> Measurement:
@@ -172,3 +187,82 @@ def _parameter_kind(name: str, *, optional: bool, calls: list[dict[str, str | No
         return ""
     value, = values
     return "constant_argument" if isinstance(value, str) else ""
+
+
+def _speculative_generality_spec(raw: RawTable, root: Path, path: Path, key: str) -> ParsedSpec:
+    public = optional_string_list(raw, "public_entry_points", path, f"{key}.public_entry_points")
+    settings = optional_string_list(raw, "settings_files", path, f"{key}.settings_files")
+    for entry in public:
+        filename, separator, definition = entry.rpartition(":")
+        if not separator or not definition.strip():
+            raise config_error(path, f"{key}.public_entry_points", "'path:definition'", repr(entry))
+        validate_exact_path(path, f"{key}.public_entry_points", filename)
+    for filename in settings:
+        validate_exact_path(path, f"{key}.settings_files", filename)
+    return ParsedSpec(
+        Policy(public, settings), "speculative-generality/1", ("static",),
+        threshold=0, baseline=baseline_path(raw, root, path, key),
+    )
+
+
+def _generality_occurrence(row: Finding) -> static_findings.Occurrence:
+    definition = row.definition
+    location = ratchet.Location(definition.path, definition.line, definition.line)
+    return static_findings.Occurrence(
+        definition.path, (row.kind, definition.name, row.subject), (location,), dict(row.report()),
+    )
+
+
+_GENERALITY_FAMILY = "speculative-generality"
+
+
+def _generality_unmeasured(rows: list[Unmeasured]) -> frozenset[str]:
+    return frozenset(
+        _generality_occurrence(Finding(row.definition, kind, subject)).subject(
+            _GENERALITY_FAMILY,
+        )
+        for row in rows if row.definition
+        for kind, subject in row.subjects
+    )
+
+
+def _run_speculative_generality(context: AdapterContext) -> CheckResult:
+    driver_for: Callable[[str | None], Callable[[Source, list[str], Measurement], None]] = partial(
+        language_measurement, context.language_drivers, "speculative_generality",
+    )
+    policy, start, selected, _classes = adapter_selection(context)
+    assert isinstance(policy, Policy)
+    languages = source_languages(context.root, selected, context.config, context.classes)
+    source = Source(
+        context.root, parse_shell, remaining_budget, "emacs", 30, context.config.python_import_roots, policy,
+    )
+    result = _measure(source, languages, driver_for=driver_for)
+    measurement = result.report()
+    problems = [error.text for error in result.errors]
+    if problems or context.check.baseline is None:
+        return static_findings.source_diagnostics(
+            context, start, dict(measurement), problems + [row.diagnostic() for row in result.findings],
+        )
+    return static_findings.source_occurrences(
+        context,
+        start,
+        dict(measurement),
+        _GENERALITY_FAMILY,
+        evidence=static_findings.SourceEvidence(
+            rows=map(_generality_occurrence, result.findings),
+            errors=[],
+            unmeasured=_generality_unmeasured(result.unmeasured),
+        ),
+    )
+
+
+
+ADAPTER = AdapterDescriptor(
+    "speculative_generality",
+    ("baseline", "public_entry_points", "settings_files"),
+    _speculative_generality_spec,
+    _run_speculative_generality,
+    runs_suite=False,
+    default_direction="max",
+    layer=policy.SHAPE_LAYER,
+)

@@ -6,33 +6,39 @@ import os
 import shutil
 import sys
 import time
-from .gate_result import TimedCheck
-from .gate_result import TestEvidence
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, replace, field
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from pathlib import Path
 from typing import Literal, NotRequired, Protocol, TypedDict, runtime_checkable
 
+from .adapter_core import AdapterContext
 from .files import MeasurementUnavailableError
 from .gate_result import (
-    AdapterContext,
     CheckResult,
-    CoverageEvidence as CoverageEvidence,
+    TestEvidence,
+    TimedCheck,
+    TimedSpec,
     check_result,
     combined_reason,
     finish_test_result,
-    TimedSpec,
     merge_temporary_reason,
     tests_result,
+)
+from .gate_result import (
+    CoverageEvidence as CoverageEvidence,
 )
 from .json_input import load_json
 from .policy import CheckDef, UsageError
 from .ratchet import FindingResult
 from .resources import Boundary, MemorySummary, Sampler, TestMemory
 from .runner import (
-    Diagnostics, RunResult, execution_outcome, make_directories_writable, new_test_directory,
+    Diagnostics,
+    RunResult,
+    execution_outcome,
+    make_directories_writable,
+    new_test_directory,
 )
 
 TEMPORARY_PATH_LIMIT = 10

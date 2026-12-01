@@ -1,15 +1,28 @@
 """Read Bash syntax through the gate's pinned shfmt parser."""
 from __future__ import annotations
 
-from dataclasses import dataclass
 import json
 from collections.abc import Callable
+from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 
 from .json_input import mapping
-from .runner import ExecutionOutcome, RunResult
+from .policy import GateError
+from .runner import (
+    ExecutionOutcome,
+    RunLimits,
+    RunResult,
+    RunTimeoutError,
+    execution_outcome,
+    mark_step,
+    remaining_budget,
+)
+from .runner import run as run
+from .tools import tool_binary
 
-
+type _ShellTree = dict[str, object]
+type ShellFields = Callable[[_ShellTree], dict[str, type]]
 type ShellRunner = Callable[[list[str], bytes, int], RunResult]
 
 TRACE_LOG = "shell-xtrace.log"
@@ -65,7 +78,7 @@ def _output(
 
 
 @dataclass(frozen=True, kw_only=True)
-class ShellParserRuntime:
+class _ShellParserRuntime:
     """Provide the pinned shfmt lookup, execution callbacks and budget for parsing source bytes."""
     tool_binary: Callable[[str], Path]
     run: ShellRunner
@@ -75,13 +88,13 @@ class ShellParserRuntime:
     verify_reproduction: bool = False
 
 
-def parse(
+def _parse(
     content: bytes,
     filename: str,
-    required_fields: Callable[[dict[str, object]], dict[str, type]],
+    required_fields: ShellFields,
     *,
-    parser: ShellParserRuntime,
-) -> dict[str, object]:
+    parser: _ShellParserRuntime,
+) -> _ShellTree:
     """Parse bytes and validate the caller's required dotted fields for each object."""
 
     remaining_budget = parser.remaining_budget
@@ -106,3 +119,33 @@ def parse(
             raise ValueError(f"{filename}: {failure}")
     _require_time(filename, remaining_budget(budget))
     return tree
+
+
+def parse_shell(
+    content: bytes, filename: str, required_fields: ShellFields,
+    *, verify_reproduction: bool = False,
+) -> _ShellTree:
+    """Parse Bash with the pinned reader and the active check budget."""
+    mark_step(f"shfmt parsing {filename}")
+    try:
+        return _parse(
+            content,
+            filename,
+            required_fields,
+            parser=_ShellParserRuntime(
+                tool_binary=tool_binary,
+                run=lambda argv, stdin, budget: run(
+                    argv, stdin=stdin, limits=RunLimits(budget_seconds=budget, capture_limit=None)
+                ),
+                execution_outcome=execution_outcome,
+                remaining_budget=remaining_budget,
+                verify_reproduction=verify_reproduction,
+            ),
+        )
+    except RunTimeoutError:
+        raise
+    except (GateError, OSError) as error:
+        raise ValueError(f"{filename}: cannot run shfmt: {error}") from error
+
+
+GRAPH_SHELL_PARSER = partial(parse_shell, required_fields=lambda _node: {}, verify_reproduction=True)

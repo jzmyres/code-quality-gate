@@ -147,8 +147,10 @@ Python; only the Python adapters put the pinned coverage wheel on `sys.path`. Th
 to run as `python3 -I qg.py`, so the consuming repository's modules cannot leak into it.
 
 The implementation lives in the `quality_gate/` package next to `qg.py`: `policy.py` loads and validates
-the configuration, `adapters.py` declares every adapter once in its descriptor and holds the only
-supported-adapter registry, `files.py` resolves the repository and runs inventory and hygiene,
+the configuration, each check module defines its adapter descriptor alongside its parser and runner,
+`adapter_core.py` supplies their shared types and registration validation, `adapters.py` assembles
+the descriptors in the supported-adapter registry, `files.py` resolves the repository and runs inventory
+and hygiene,
 `tools.py` owns the pinned tool lock and extraction, `ratchet.py` owns baseline decisions and pruning,
 `clones.py` measures jscpd clones, `python_tests.py` and `covrun.py` run tests under coverage,
 `python_crap.py` joins coverage with `ast` complexity, `shell_crap.py` scores Bash trace evidence
@@ -156,7 +158,8 @@ with complexity from shfmt, `crap.py` defines the score for all three languages,
 `mutation.py` mutates changed functions and refuses a change whose tests survive,
 `variant_dispatch.py` refuses a
 vocabulary listed in two places and a format guessed by trial, `parallel_variants.py` finds
-families of functions that differ only in literals, `elisp_tests.py` and
+families of functions that differ only in literals using language readers such as
+`elisp/qg-elisp-shape.el`, `elisp_tests.py` and
 `elisp/qg-elisp-child.el` run an ERT suite with Edebug coverage, `elisp_crap.py` and
 `elisp/qg-elisp-complexity.el` join that coverage with the Emacs Lisp default or policy decision rules,
 `elisp_lint.py` and `elisp/qg-elisp-lint.el` run byte compilation and checkdoc,
@@ -167,6 +170,8 @@ families of functions that differ only in literals, `elisp_tests.py` and
 result, `gate_result.py` computes identity, obligations and the decision, `trust.py` owns
 `--policy-from` protected inputs, effective inputs and run identity, and `cli.py` holds the
 argument parser and dispatch. `qg.py` is only the entry point.
+
+Define a new check's `ADAPTER` in its own module and add it to the tuple in `adapters.py`.
 
 An adapter is a descriptor, not a branch in the core. It declares its name, configuration keys and
 parser, run function, location coverage, number display, subject noun, failure wording,
@@ -454,17 +459,16 @@ the published vocabulary prover, run
 [The language registry](quality_gate/languages.py) defines how checks resolve comments,
 shell environment access, swallowed errors, names, module edges, CRAP, and native suite discovery,
 selection, and result translation.
-[Composition](quality_gate/adapters.py) binds records for Python (`python`),
+[The adapter composition](quality_gate/adapters.py) owns the immutable driver table for Python (`python`),
 Emacs Lisp (`lisp`), shell (`bash`), Makefiles (`make`), and TOML (`toml`).
 The Makefile and TOML records supply only comments. A check that requests an unavailable
 measurement reports the language and measurement as unmeasured.
 
-To add a language, bind one record in the adapter registry. Put its measurement
+To add a language, bind one record in the language registry. Put its measurement
 functions in a language-owned module and declare that module in the gate's module
 map. Add any new suffixes or interpreter names to inventory's classification
-tables in `quality_gate/files.py`. Use `None` for unavailable measurements. The adapter
-registry supplies the functions to the existing checks. The gate's module map allows
-the composition module to import the drivers and forbids those imports from the checks.
+tables in `quality_gate/files.py`. Use `None` for unavailable measurements. Check modules
+receive the drivers through their run context.
 
 ### Source names
 

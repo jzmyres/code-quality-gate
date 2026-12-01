@@ -16,8 +16,6 @@ import posixpath
 import stat
 import sys
 import tempfile
-from .ratchet import BaselineMetric
-from .policy import PolicyValidation
 from collections.abc import Iterator, Mapping
 from contextlib import AbstractContextManager
 from dataclasses import asdict, dataclass, field, replace
@@ -27,16 +25,24 @@ from typing import Literal, TypedDict
 
 from . import policy
 from . import tools as tools_module
-from .adapters import config_from_document, adapter_for, load_config
-from .runner import RunLimits, temporary_directory
+from .adapters import adapter_for, config_from_document, load_config
 from .files import (
+    DiffBase,
+    DiffBaseOverride,
     GitExecution,
-    DiffBase, DiffBaseOverride, GitInspectionError, git, split_nul, type_name, run_git,
+    GitInspectionError,
+    git,
+    run_git,
+    split_nul,
+    type_name,
 )
-from .gate_result import RunDocument
-from .policy import CheckDef, Config, GateError, UsageError as UsageError
-from .ratchet import BaselineEntry, load_baseline, tighter_bound
-from .tools import Tool, default_lock_path, tool_payload_digest, tool_cache_dir, load_tools
+from .gate_result import PATH_FIELD, RunDocument
+from .payload import PAYLOAD_SHA256_FIELD
+from .policy import CheckDef, Config, GateError, PolicyValidation
+from .policy import UsageError as UsageError
+from .ratchet import BaselineEntry, BaselineMetric, load_baseline, tighter_bound
+from .runner import RunLimits, temporary_directory
+from .tools import Tool, default_lock_path, load_tools, tool_cache_dir, tool_payload_digest
 
 POLICY_NAME = "quality-gate.toml"
 LOCK_NAME = "tools.lock.toml"
@@ -58,7 +64,7 @@ class _ProtectedInput:
 
     def to_json(self) -> dict[str, object]:
         document: dict[str, object] = {
-            "path": self.path,
+            PATH_FIELD: self.path,
             **self.identity(),
             "status": self.status,
         }
@@ -121,7 +127,7 @@ class Trust:
     def to_json(self) -> dict[str, object]:
         """Expose authorization decisions and observed identities for the versioned trust report."""
         return {
-            "path": str(self.trusted),
+            PATH_FIELD: str(self.trusted),
             "digest": self.reader.digest(),
             "protected": [item.to_json() for item in self.protected],
             "identity_before": self.identity_before,
@@ -828,7 +834,7 @@ def _tool_identity(tools: dict[str, Tool]) -> dict[str, _ToolIdentity]:
     return {
         name: {
             "version": tool.version,
-            "payload_sha256": _tool_digest(tool),
+            PAYLOAD_SHA256_FIELD: _tool_digest(tool),
         }
         for name, tool in tools.items()
     }

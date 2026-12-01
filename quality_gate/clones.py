@@ -4,21 +4,21 @@ from __future__ import annotations
 import json
 import sys
 import urllib.parse
-from .policy import IntegerBounds
-from .gate_result import RatchetEvidence
 from collections import Counter
 from collections.abc import Callable
-from dataclasses import dataclass, replace, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
+from . import policy
+from .adapter_core import OCCURRENCE_FAILURE_WORDING, AdapterContext, AdapterDescriptor, adapter_selection
 from .files import SOURCE_LANGUAGE_BY_SUFFIX, format_class_names, read_regular, source_languages
 from .gate_result import (
-    AdapterContext,
+    PATH_FIELD,
     CheckResult,
-    adapter_selection,
-    load_check_baseline,
+    RatchetEvidence,
     budget_detail,
     evaluate_ratchet,
+    load_check_baseline,
     ratchet_result,
 )
 from .json_input import load_json
@@ -29,6 +29,7 @@ from .policy import (
     BaselineEntry,
     CheckDef,
     GateError,
+    IntegerBounds,
     ParsedSpec,
     UnsupportedError,
     baseline_path,
@@ -36,7 +37,12 @@ from .policy import (
 )
 from .ratchet import Domain, Finding, Location, RatchetResult
 from .runner import (
-    RunLimits, Diagnostics, RunResult, execution_outcome, mark_step, run,
+    Diagnostics,
+    RunLimits,
+    RunResult,
+    execution_outcome,
+    mark_step,
+    run,
     temporary_directory,
 )
 from .tools import tool_binary
@@ -55,7 +61,7 @@ class _CloneSpec:
     min_tokens: int
 
 
-def parse_spec(
+def _parse_spec(
     raw: dict[str, object], root: Path, path: Path, full_key: str
 ) -> ParsedSpec:
     """Validate the clone threshold and optional baseline before invoking the detector."""
@@ -474,7 +480,7 @@ def _eligibility_command(command: list[str], output: Path, count: int) -> list[s
 
 def _eligibility_row(row: object, report: Path) -> tuple[str, int, object]:
     item = _required_object(row, report, "source eligibility row is not an object")
-    path, count = item.get("path"), item.get("tokens")
+    path, count = item.get(PATH_FIELD), item.get("tokens")
     if not isinstance(path, str) or type(count) is not int or count < 0:
         raise _no_completed(report, "invalid source eligibility row")
     return path, count, item.get("format")
@@ -850,7 +856,7 @@ def _clone_domain(entries: list[BaselineEntry], selected: list[str]) -> Domain:
     return Domain.of_subjects(subjects, "the selected files")
 
 
-def run_clones(context: AdapterContext) -> CheckResult:
+def _run_clones(context: AdapterContext) -> CheckResult:
     """Run the pinned detector over selected files and evaluate its complete clone report."""
     root, config = context.root, context.config
     check, prefix = context.check, context.prefix
@@ -975,3 +981,17 @@ def _clone_failure(check: CheckDef, start: float, prefix: str, measurement: _Clo
             reason=reason,
         ),
     )
+
+
+ADAPTER = AdapterDescriptor(
+    policy.AdapterName.CLONES,
+    ("min_tokens", "baseline"),
+    _parse_spec,
+    _run_clones,
+    location_coverage="complete",
+    subject_noun="clone",
+    failure_wording=OCCURRENCE_FAILURE_WORDING,
+    extras=("files",),
+    runs_suite=False,
+    layer=policy.INTERFACE_LAYER,
+)

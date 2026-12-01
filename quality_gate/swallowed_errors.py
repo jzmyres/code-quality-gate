@@ -3,9 +3,22 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from functools import partial
+from pathlib import Path
 
+from . import policy, ratchet, static_findings
+from .adapter_core import (
+    AdapterContext,
+    AdapterDescriptor,
+    adapter_selection,
+    language_measurement,
+    occurrence_spec,
+)
 from .comments import CommentDriver, CommentSource, ReadError
-from .files import MeasurementUnavailableError, partition_languages
+from .files import MeasurementUnavailableError, partition_languages, source_languages
+from .gate_result import LINE_FIELD, PATH_FIELD, CheckResult
+from .runner import remaining_budget
+from .shell_syntax import parse_shell
 
 
 @dataclass(frozen=True)
@@ -20,7 +33,7 @@ class Finding:
     def report(self) -> dict[str, str | int]:
         """Serialize the location, language and construct used by the check diagnostics."""
         return {
-            "path": self.path, "line": self.line, "language": self.language,
+            PATH_FIELD: self.path, LINE_FIELD: self.line, "language": self.language,
             "construct": self.construct,
         }
 
@@ -29,7 +42,7 @@ class Finding:
         return f"{self.path}:{self.line}: {self.language}: {self.construct}"
 
 
-def measure(
+def _measure(
     source: CommentSource, languages: Mapping[str, str | None],
     *, driver_for: Callable[[str | None], CommentDriver[CommentSource, Finding]],
 ) -> tuple[list[Finding], list[ReadError]]:
@@ -51,3 +64,47 @@ def _measure_language(
     except MeasurementUnavailableError as error:
         return [], [ReadError(path, f"{path}: {error}") for path in paths]
     return driver(source, paths)
+
+
+def _swallowed_errors_spec(raw: policy.RawTable, root: Path, path: Path, key: str) -> policy.ParsedSpec:
+    return occurrence_spec(raw, root, path, key, metric_version="swallowed-errors/1")
+
+
+def _swallowed_occurrence(row: Finding) -> static_findings.Occurrence:
+    location = ratchet.Location(row.path, row.line, row.line)
+    identity = (row.language, row.construct, row.signature)
+    return static_findings.Occurrence(row.path, identity, (location,), dict(row.report()))
+
+
+def _run_swallowed_errors(context: AdapterContext) -> CheckResult:
+    driver_for: Callable[[str | None], CommentDriver[CommentSource, Finding]] = partial(
+        language_measurement, context.language_drivers, "swallowed_errors",
+    )
+    _spec, start, selected, _classes = adapter_selection(context)
+    languages = source_languages(context.root, selected, context.config, context.classes)
+    source = CommentSource(context.root, parse_shell, remaining_budget, "emacs", 30)
+    findings, errors = _measure(source, languages, driver_for=driver_for)
+    measurement: static_findings.SourceMeasurement = {"findings": [row.report() for row in findings]}
+    problems = [error.text for error in errors]
+    if context.check.baseline is None:
+        problems.extend(map(Finding.diagnostic, findings))
+        return static_findings.source_diagnostics(context, start, measurement, problems)
+    return static_findings.source_occurrences(
+        context,
+        start,
+        measurement,
+        "swallowed-error",
+        evidence=static_findings.SourceEvidence(rows=map(_swallowed_occurrence, findings), errors=problems),
+    )
+
+
+
+ADAPTER = AdapterDescriptor(
+    "swallowed_errors",
+    ("baseline",),
+    _swallowed_errors_spec,
+    _run_swallowed_errors,
+    runs_suite=False,
+    default_direction="max",
+    layer=policy.DETAIL_LAYER,
+)

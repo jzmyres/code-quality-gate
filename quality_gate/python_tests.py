@@ -8,9 +8,6 @@ import shutil
 import sys
 import time
 import unittest
-from .policy import IntegerBounds
-from .gate_result import TimedCheck
-from .gate_result import TestEvidence
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from functools import partial
@@ -19,6 +16,7 @@ from typing import TypedDict, TypeGuard
 
 from . import languages, output_patterns, policy, resources, shell_syntax, suite_probe, test_results
 from . import test_shards as test_shards
+from .adapter_core import AdapterContext, AdapterDescriptor, deferred_measurement, spec_budget, suite_spec
 from .coverage_tool import (
     combine_coverage,
     coverage_config_path,
@@ -27,23 +25,26 @@ from .coverage_tool import (
     write_coverage_config,
 )
 from .files import MeasurementUnavailableError
-from .gate_result import (
-    AdapterContext, CheckResult, tests_result,
-)
+from .gate_result import CheckResult, TestEvidence, TimedCheck, tests_result
 from .json_input import load_json
 from .policy import (
     DEFAULT_TESTS_BUDGET_SECONDS,
     CheckDef,
-    GateError as GateError,
+    IntegerBounds,
+    ParsedSpec,
+    RawTable,
     UnsupportedError,
     UsageError,
     config_error,
     integer,
 )
-from .runner import RunLimits, Diagnostics, RunResult, default_workers, mark_step, run as run
+from .policy import (
+    GateError as GateError,
+)
+from .runner import Diagnostics, RunLimits, RunResult, default_workers, mark_step
+from .runner import run as run
 from .test_results import finish_temporary, read_cleanup_errors, temporary_test_directory
 from .tools import installed_tool
-
 
 type SuiteEvidence = test_results.SuiteEvidence
 type UnittestEvidence = test_results.UnittestEvidence
@@ -59,7 +60,7 @@ class _PythonTestsSpec:
     budget_seconds: int
 
 
-def parse_spec(
+def _parse_spec(
     raw: dict[str, object], path: Path, full_key: str
 ) -> _PythonTestsSpec:
     """Validate the suite command, count patterns and time budget for Python coverage."""
@@ -478,10 +479,10 @@ def _tests_evidence(
 type _Translator = Callable[[Path | None], test_results.UnittestEvidence]
 
 
-def run_python_tests(context: AdapterContext, *, translate: _Translator) -> CheckResult:
+def _run_python_tests(context: AdapterContext) -> CheckResult:
     """Execute the configured test suite and assemble verified coverage and case totals."""
     sampler = resources.Sampler()
-    result = _run_suite(context, sampler, translate)
+    result = _run_suite(context, sampler)
     return test_results.report_resources(context, result, sampler)
 
 
@@ -492,7 +493,7 @@ def _needs_shell_trace(context: AdapterContext) -> bool:
     )
 
 
-def _run_suite(context: AdapterContext, sampler: resources.Sampler, translate: _Translator) -> CheckResult:
+def _run_suite(context: AdapterContext, sampler: resources.Sampler) -> CheckResult:
     root, check, prefix = context.root, context.check, context.prefix
     spec = check.spec
     assert isinstance(spec, _PythonTestsSpec)
@@ -541,6 +542,7 @@ def _run_suite(context: AdapterContext, sampler: resources.Sampler, translate: _
         temporary_paths = finish_temporary(temporary)
     temporary_reason = read_cleanup_errors(temporary_paths)
 
+    translate: _Translator = deferred_measurement(context.language_drivers, "suite_translation", "python")
     return _finish_python_tests(
         context,
         run_result,
@@ -665,3 +667,20 @@ def probe_suite(
     finally:
         finish_temporary(temporary)
     return test_results.read_suite_evidence(report, child)
+
+
+
+def _python_tests_spec(raw: RawTable, _root: Path, path: Path, key: str) -> ParsedSpec:
+    return suite_spec(_parse_spec(raw, path, key))
+
+
+
+ADAPTER = AdapterDescriptor(
+    policy.AdapterName.PYTHON_TESTS,
+    ("run", "tests_pattern", "skipped_pattern", "budget_seconds"),
+    _python_tests_spec,
+    _run_python_tests,
+    budget=spec_budget,
+    runs_suite=True,
+    layer="no_debt",
+)

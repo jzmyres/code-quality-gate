@@ -22,8 +22,10 @@ SUPPORTED_SCHEMA = 2
 MODULE_CONTRACTS_ID = "module-contracts"
 DETAIL_LAYER = "detail"
 LAYER_ORDER = ("elimination", "architecture", "interface", "shape", DETAIL_LAYER)
+ELIMINATION_LAYER = LAYER_ORDER[0]
 ARCHITECTURE_LAYER = LAYER_ORDER[1]
 INTERFACE_LAYER = LAYER_ORDER[2]
+SHAPE_LAYER = LAYER_ORDER[3]
 _DIRECTION_KEY = "direction"
 MODULES_KEY = "modules"
 COMMON_CHECK_KEYS = ("adapter", "tier", "enforcement", _DIRECTION_KEY)
@@ -139,7 +141,7 @@ class CheckDef:
     enforcement: str
     metric_version: str
     evidence: tuple[str, ...]
-    spec: object
+    spec: AdapterSpec
     threshold: float | None
     baseline: Path | None
     direction: str = "max"
@@ -234,7 +236,7 @@ class Config:
 class ParsedSpec:
     """One check's parsed adapter specification and its shared properties."""
 
-    spec: object
+    spec: AdapterSpec
     metric_version: str
     evidence: tuple[str, ...]
     threshold: float | None = None
@@ -243,17 +245,9 @@ class ParsedSpec:
     diff_reference: str | None = None
 
 
+type AdapterSpec = object
 type RawTable = dict[str, object]
 type PolicyParser = Callable[[RawTable, Path, Path, str], ParsedSpec]
-
-
-@dataclass(frozen=True)
-class SharedFilesSpec:
-    """Hold the per-file history window, module threshold, and sweep cutoff."""
-
-    window: int
-    modules: int
-    sweep: int
 
 
 class PolicyAdapter(Protocol):
@@ -1027,19 +1021,6 @@ def _parse_direction(
             describe(direction),
         )
     return direction
-
-
-def parse_shared_files(raw: RawTable, root: Path, path: Path, key: str) -> ParsedSpec:
-    """Require explicit positive cutoffs and read the optional hotspot baseline."""
-    positive = IntegerBounds(minimum=1)
-    window = integer(raw, "window", path, f"{key}.window", bounds=positive)
-    modules = integer(raw, MODULES_KEY, path, f"{key}.{MODULES_KEY}", bounds=positive)
-    sweep = integer(raw, "sweep", path, f"{key}.sweep", bounds=IntegerBounds(minimum=modules + 1))
-    spec = SharedFilesSpec(window=window, modules=modules, sweep=sweep)
-    if raw.get(_DIRECTION_KEY) == "min":
-        raise config_error(path, f"{key}.direction", "'max'", "'min'")
-    return ParsedSpec(spec, "shared-files/1", ("static",), threshold=0,
-                      baseline=baseline_path(raw, root, path, key))
 
 
 def _requires_match(

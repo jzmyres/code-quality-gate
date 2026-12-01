@@ -11,30 +11,37 @@ from __future__ import annotations
 import bisect
 import re
 import time
-from .gate_result import RatchetRecord
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TypeVar
 
+from . import policy
+from .adapter_core import OCCURRENCE_FAILURE_WORDING, AdapterContext, AdapterDescriptor
 from .files import (
     DiffBase,
-    select_files,
-    untracked_files,
     diff_base,
     live_diff_paths,
     read_regular,
+    select_files,
+    untracked_files,
 )
 from .gate_result import (
-    AdapterContext, CheckResult, load_check_baseline, configuration_error, finish_ratchet, ratchet_error,
+    PATH_FIELD,
+    CheckResult,
+    RatchetRecord,
+    configuration_error,
+    finish_ratchet,
+    load_check_baseline,
+    ratchet_error,
 )
 from .policy import (
     ConfigError,
     GateError,
     ParsedSpec,
     baseline_path,
-    validated_names,
     optional_boolean,
     optional_string,
+    validated_names,
 )
 from .ratchet import Domain, Finding, Location
 from .runner import mark_step
@@ -66,7 +73,7 @@ class _SourceCharsSpec:
     include_untracked: bool
 
 
-def parse_spec(
+def _parse_spec(
     raw: dict[str, object], root: Path, path: Path, full_key: str
 ) -> ParsedSpec:
     """Validate source selection controls and any allowed code points in policy."""
@@ -131,7 +138,7 @@ def _finding(
 ) -> Finding:
     label = _label(code)
     occurrences = [
-        {"path": relative, "line": line, "column": column, "codepoint": label}
+        {PATH_FIELD: relative, "line": line, "column": column, "codepoint": label}
         for line, column in positions
     ]
     first_line, first_column = positions[0]
@@ -156,7 +163,7 @@ def _decode_finding(
         1,
         f"{relative}:byte {error.start}",
         measurement={
-            "path": relative,
+            PATH_FIELD: relative,
             "byte_offset": error.start,
             "line": line,
             "column": column,
@@ -172,7 +179,7 @@ def _not_scanned_finding(relative: str) -> Finding:
         _subject(relative, "not-scanned"),
         1,
         relative,
-        measurement={"path": relative},
+        measurement={PATH_FIELD: relative},
         locations=None,
         kind="not-scanned",
     )
@@ -261,7 +268,7 @@ def _source_chars_measurement(
     return selected, _measure_source_chars(context.root, selected), base
 
 
-def run_source_chars(context: AdapterContext) -> CheckResult:
+def _run_source_chars(context: AdapterContext) -> CheckResult:
     """Report suspicious source characters at exact file and line locations."""
     check = context.check
     start = time.monotonic()
@@ -292,3 +299,16 @@ def run_source_chars(context: AdapterContext) -> CheckResult:
         None if base is None else {"base": base.measurement()}
     )
     return result
+
+
+ADAPTER = AdapterDescriptor(
+    policy.AdapterName.SOURCE_CHARS,
+    ("scope", "base", "include_untracked", "allow", "deny", "baseline"),
+    _parse_spec,
+    _run_source_chars,
+    location_coverage="complete",
+    subject_noun="character",
+    failure_wording=OCCURRENCE_FAILURE_WORDING,
+    runs_suite=False,
+    layer=policy.DETAIL_LAYER,
+)

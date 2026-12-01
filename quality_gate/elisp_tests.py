@@ -12,21 +12,37 @@ from collections.abc import Callable
 from dataclasses import asdict, dataclass, replace
 from itertools import zip_longest
 from pathlib import Path
-from typing import NotRequired, TypeGuard, TypedDict
+from typing import NotRequired, TypedDict, TypeGuard
 
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from quality_gate import resources, test_results
+from quality_gate import policy, resources, test_results
+from quality_gate.adapter_core import (
+    AdapterContext,
+    AdapterDescriptor,
+    deferred_measurement,
+    spec_budget,
+    suite_spec,
+)
+from quality_gate.adapter_core import ElispTestsSpec as ElispTestsSpec
 from quality_gate.files import MeasurementUnavailableError, select_files
 from quality_gate.gate_result import (
-    AdapterContext, CheckResult, TestEvidence, TimedCheck, check_result, finish_test_result, tests_result,
+    CheckResult,
+    TestEvidence,
+    TimedCheck,
+    check_result,
+    finish_test_result,
+    tests_result,
 )
-from quality_gate.json_input import array, field as json_field, load_json
+from quality_gate.json_input import array, load_json
+from quality_gate.json_input import field as json_field
 from quality_gate.policy import (
     DEFAULT_TESTS_BUDGET_SECONDS,
     GateError,
     IntegerBounds,
+    ParsedSpec,
+    RawTable,
     UsageError,
     config_error,
     integer,
@@ -34,14 +50,22 @@ from quality_gate.policy import (
     string,
 )
 from quality_gate.runner import (
-    RunLimits, Diagnostics, RunResult, default_workers, emacs_scratch_command,
-    execution_outcome, mark_step, run as run,
+    Diagnostics,
+    RunLimits,
+    RunResult,
+    default_workers,
+    emacs_scratch_command,
+    execution_outcome,
+    mark_step,
     temporary_directory,
+)
+from quality_gate.runner import (
+    run as run,
 )
 from quality_gate.test_results import (
     finish_temporary,
-    remove_temporary_directory,
     read_cleanup_errors,
+    remove_temporary_directory,
     temporary_test_directory,
 )
 
@@ -54,15 +78,6 @@ _ERT_OUTCOMES = {
     "ert-test-quit": (test_results.Outcome.NOT_RUN, test_results.Outcome.ERRORED),
     "ert-test-aborted-with-non-local-exit": (test_results.Outcome.NOT_RUN, test_results.Outcome.ERRORED),
 }
-
-@dataclass(frozen=True)
-class ElispTestsSpec:
-    """Keep the suite file, load directories, Emacs command and execution budget from policy."""
-    suite: str
-    load_path: tuple[str, ...]
-    emacs: str
-    budget_seconds: int
-
 
 def _numeric_version(version: str) -> bool:
     """Bound total parsing work and each integer conversion independently of Python's limit."""
@@ -172,7 +187,7 @@ def common_spec(
     return load_path, emacs, budget
 
 
-def parse_spec(raw: dict[str, object], root: Path | None, path: Path, key: str) -> ElispTestsSpec:
+def _parse_spec(raw: dict[str, object], root: Path | None, path: Path, key: str) -> ElispTestsSpec:
     """Validate the ERT suite and its load settings against the configured source root."""
     suite = string(raw, "suite", path, f"{key}.suite")
     _relative_path(root, suite, path, f"{key}.suite", "regular file")
@@ -201,7 +216,7 @@ def _stage(directory: Path, index: int, workers: int, ready: Path) -> None:
     stage.write_text(text, encoding="utf-8")
 
 
-class ErtResult(TypedDict):
+class _ErtResult(TypedDict):
     """Preserve the occurrence identity, native state and timing reported for one ERT case."""
     position: int
     id: str
@@ -230,15 +245,15 @@ class _ErtReport(TypedDict):
     failed: int
     skipped: int
     selected_ids: list[str]
-    test_results: list[ErtResult]
+    test_results: list[_ErtResult]
     definitions: list[_ErtDefinition]
 
 
 type TestRecord = test_results.TestRecord
-type ErtTranslator = Callable[[list[ErtResult]], list[TestRecord]]
+type ErtTranslator = Callable[[list[_ErtResult]], list[TestRecord]]
 
 
-def ert_records(rows: list[ErtResult]) -> list[test_results.TestRecord]:
+def ert_records(rows: list[_ErtResult]) -> list[test_results.TestRecord]:
     """Translate native ERT outcomes and timing into the common test evidence model."""
     return [_ert_record(row) for row in rows]
 
@@ -415,7 +430,7 @@ def _validate_unexpected_result(row: dict[str, object], label: str) -> None:
         raise ValueError(f"{label}: invalid unexpected result condition")
 
 
-def _validate_result(row: object, position: int, name: str) -> TypeGuard[ErtResult]:
+def _validate_result(row: object, position: int, name: str) -> TypeGuard[_ErtResult]:
     label = f"ERT selection position {position} ({name!r})"
     if not _result_keys(row, label):
         raise AssertionError("validation returned without a verdict")
@@ -435,7 +450,7 @@ def _validate_result_outcome(row: dict[str, object], label: str) -> None:
         _validate_unexpected_result(row, label)
 
 
-def _ert_record(row: ErtResult) -> test_results.TestRecord:
+def _ert_record(row: _ErtResult) -> test_results.TestRecord:
     try:
         interval = resources.boundary(row["worker_pid"], row["started_at"], row["ended_at"])
     except ValueError as error:
@@ -464,7 +479,7 @@ def _validate_selected_ids(ids: list[object]) -> TypeGuard[list[str]]:
     return True
 
 
-def _validate_rows(ids: list[str], rows: list[object], positions: range) -> TypeGuard[list[ErtResult]]:
+def _validate_rows(ids: list[str], rows: list[object], positions: range) -> TypeGuard[list[_ErtResult]]:
     for offset, position in enumerate(positions):
         name = ids[position]
         if offset >= len(rows):
@@ -485,7 +500,7 @@ def _compare_selection(expected: list[str], actual: list[str]) -> None:
 
 
 def _validate_result_totals(
-    document: dict[str, object], selected: int, rows: list[ErtResult], translate: ErtTranslator
+    document: dict[str, object], selected: int, rows: list[_ErtResult], translate: ErtTranslator
 ) -> None:
     counts = test_results.ert_native_counts(test_results.translate(translate, rows))
     native_counts = {key: document[key] for key in counts}
@@ -894,16 +909,16 @@ def _finish_shard_temporary(directory: Path) -> str | None:
     return "; ".join(reasons) or None
 
 
-def run_tests(context: AdapterContext, *, translate: ErtTranslator = ert_records) -> CheckResult:
+def _run_tests(context: AdapterContext) -> CheckResult:
     """Run the configured suite and return its check result and evidence."""
     sampler = resources.Sampler()
-    result = _run_suite(context, sampler, translate)
+    result = _run_suite(context, sampler)
     return test_results.report_resources(
         context, result, sampler, sharded=True,
     )
 
 
-def _run_suite(context: AdapterContext, sampler: resources.Sampler, translate: ErtTranslator) -> CheckResult:
+def _run_suite(context: AdapterContext, sampler: resources.Sampler) -> CheckResult:
     start = time.monotonic()
     spec = context.check.spec
     assert isinstance(spec, ElispTestsSpec)
@@ -926,6 +941,7 @@ def _run_suite(context: AdapterContext, sampler: resources.Sampler, translate: E
             source=TimedCheck(check=context.check, spec=spec, start=start, prefix=context.prefix),
         )
     temporary = temporary_test_directory()
+    translate: ErtTranslator = deferred_measurement(context.language_drivers, "suite_translation", "lisp")
     shards = _Shards(spec, context.root, selected, context.evidence_dir, temporary, translate)
     mark_step("Emacs test command")
     try:
@@ -1078,6 +1094,24 @@ def probe_suite(
         child = run([*command[:-1], form], cwd=root, env={**os.environ, "TMPDIR": temporary},
                     limits=RunLimits(budget_seconds=spec.budget_seconds))
     return test_results.read_suite_evidence(report, child)
+
+
+
+def _elisp_tests_spec(raw: RawTable, root: Path, path: Path, key: str) -> ParsedSpec:
+    return suite_spec(_parse_spec(raw, root, path, key))
+
+
+
+ADAPTER = AdapterDescriptor(
+    policy.AdapterName.ELISP_TESTS,
+    ("suite", "load_path", "emacs", "budget_seconds"),
+    _elisp_tests_spec,
+    _run_tests,
+    budget=spec_budget,
+    parse_candidate_inputs=True,
+    runs_suite=True,
+    layer="no_debt",
+)
 
 
 if __name__ == "__main__":

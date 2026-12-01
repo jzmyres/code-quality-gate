@@ -11,13 +11,12 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager, redirect_stderr
 from copy import deepcopy
 from dataclasses import replace
-from io import StringIO
 from inspect import getsource
+from io import StringIO
 from pathlib import Path, PurePosixPath
 from typing import NotRequired, TypedDict, Unpack
 from unittest import mock
 
-from support import report_object
 from support import (
     BASE_CONFIG,
     GATE,
@@ -25,6 +24,7 @@ from support import (
     baseline_text,
     output,
     report_array,
+    report_object,
     report_rows,
     report_text,
     report_value,
@@ -36,17 +36,20 @@ from quality_gate import (
     elisp_batch,
     elisp_lang,
     module_graph,
+    module_tree,
     policy,
     python_lang,
     runner,
     shell_lang,
+    shell_syntax,
 )
 from quality_gate import files as inventory
+from quality_gate.adapters import load_config
 from quality_gate.files import CheckSelection
 from quality_gate.gate_result import CheckResult
-from quality_gate.json_input import array, field as json_field, mapping
+from quality_gate.json_input import array, mapping
+from quality_gate.json_input import field as json_field
 from quality_gate.ratchet import FindingResult
-from quality_gate.adapters import load_config
 
 __all__ = ()
 
@@ -57,12 +60,13 @@ type _TreePath = tuple[str | int, ...]
 
 
 def _measure_python_graph(
-    root: Path, modules: list[str], spec: module_graph.GraphSpec,
+    root: Path, modules: list[str], spec: module_graph._GraphSpec,
 ) -> tuple[dict[str, object], list[module_graph.Cycle], list[module_graph.Edge], list[module_graph.Edge]]:
-    extraction = module_graph.dependencies(
-        root, modules, execution=module_graph.GraphExecution(driver_for=adapters._edge_driver),
+    extraction = module_graph._dependencies(
+        root, modules,
+        execution=module_graph.GraphExecution(driver_for=module_graph.edge_driver(adapters.language_drivers())),
     )
-    return module_graph.measure_graph(extraction, spec)
+    return module_graph._measure_graph(extraction, spec)
 type _ShellDeclaration = tuple[_TreePath | str | None, str, str, str | None, str | None]
 
 
@@ -242,11 +246,11 @@ class ModuleGraphTests(FixtureCase):
                 if state == "timestamp advanced":
                     os.utime(high, ns=(stamp.st_atime_ns, stamp.st_mtime_ns + 2_000_000_000))
                 shadowed = state != "initial"
-                report = module_graph.dependencies(
+                report = module_graph._dependencies(
                     self.repo,
                     [caller, parent, child, target, namespace_child],
-                    selection=module_graph.DependencyInputs(python_import_roots=("high", "low", ".")),
-                    execution=module_graph.GraphExecution(driver_for=adapters._edge_driver),
+                    selection=module_graph._DependencyInputs(python_import_roots=("high", "low", ".")),
+                    execution=module_graph.GraphExecution(driver_for=module_graph.edge_driver(adapters.language_drivers())),
                 ).report()
                 expected = [
                     edge(caller, dependency, line, "path-load" if dependency == target else "import")
@@ -269,11 +273,11 @@ class ModuleGraphTests(FixtureCase):
                               'importlib.import_module(42)\n'
                               'importlib.import_module(".target")\n')
         self.add_file(target, "")
-        graph = module_graph.dependencies(
+        graph = module_graph._dependencies(
             self.repo,
             [source, target],
-            selection=module_graph.DependencyInputs(python_import_roots=("src",)),
-            execution=module_graph.GraphExecution(driver_for=adapters._edge_driver),
+            selection=module_graph._DependencyInputs(python_import_roots=("src",)),
+            execution=module_graph.GraphExecution(driver_for=module_graph.edge_driver(adapters.language_drivers())),
         ).report()
         self.assertEqual(graph["edges"], [edge(source, target, line) for line in (2, 3, 4)])
         self.assertEqual(
@@ -402,8 +406,8 @@ reason = "Shell measured by the graph"
             return runner.RunResult((), "completed", 0, stdout=stdin)
 
         with (
-            mock.patch.object(adapters, "tool_binary", return_value=self.repo / "shfmt"),
-            mock.patch.object(adapters, "run", side_effect=run_shfmt) as run,
+            mock.patch.object(shell_syntax, "tool_binary", return_value=self.repo / "shfmt"),
+            mock.patch.object(shell_syntax, "run", side_effect=run_shfmt) as run,
         ):
             yield run
 
@@ -614,7 +618,7 @@ reason = "package measured by the graph"
         for name, binding in fixtures.items():
             with self.subTest(name=name):
                 self.add_file("caller.py", f"import runpy\nrunpy.run_path('target.py')\n{binding}\n")
-                measurement = _measurement(adapters._run_module_graph(context))
+                measurement = _measurement(module_graph._run_module_graph(context))
                 self.assertEqual(measurement["edges"], [])
                 self.assert_unresolved_path_loads(measurement, (2,), "binding")
 
@@ -681,7 +685,7 @@ reason = "package measured by the graph"
         for name, (source, line, reason) in fixtures.items():
             with self.subTest(name=name):
                 self.add_file("caller.py", source + "\n")
-                measurement = _measurement(adapters._run_module_graph(context))
+                measurement = _measurement(module_graph._run_module_graph(context))
                 self.assertEqual(measurement["edges"], [])
                 self.assert_unresolved_path_loads(measurement, (line,), reason)
 
@@ -723,7 +727,7 @@ reason = "package measured by the graph"
         for name, (source, expected) in fixtures.items():
             with self.subTest(name=name):
                 self.add_file("caller.py", source)
-                measurement = _measurement(adapters._run_module_graph(context))
+                measurement = _measurement(module_graph._run_module_graph(context))
                 self.assertEqual(measurement["edges"], [])
                 lines = tuple(line for line, _ in expected)
                 self.assert_unresolved_path_loads(measurement, lines, "unresolved path load")
@@ -741,7 +745,7 @@ reason = "package measured by the graph"
             "value: runpy.run_path('qg.py')\n"
             "def f(x: runpy.run_path('qg.py')): pass\n"
         ))
-        measurement = _measurement(adapters._run_module_graph(self.graph_context(["caller.py", "qg.py"])))
+        measurement = _measurement(module_graph._run_module_graph(self.graph_context(["caller.py", "qg.py"])))
         self.assertEqual(measurement["edges"], [])
         self.assert_unresolved_path_loads(measurement, (3, 4), "annotation")
 
@@ -785,7 +789,7 @@ reason = "package measured by the graph"
         for name, (source, lines) in fixtures.items():
             with self.subTest(name=name):
                 self.add_file("caller.py", source)
-                measurement = _measurement(adapters._run_module_graph(context))
+                measurement = _measurement(module_graph._run_module_graph(context))
                 self.assertEqual(measurement["edges"], [])
                 self.assert_unresolved_path_loads(measurement, lines, "annotation")
 
@@ -814,7 +818,7 @@ reason = "package measured by the graph"
             with self.subTest(shadow=shadow):
                 self.add_file(shadow, "")
                 self.add_file("caller.py", f"import {imported}\n{call}\n")
-                measurement = _measurement(adapters._run_module_graph(
+                measurement = _measurement(module_graph._run_module_graph(
                     self.graph_context(["caller.py", "target.py", shadow]),
                 ))
                 self.assertEqual(measurement["edges"], [])
@@ -827,7 +831,7 @@ reason = "package measured by the graph"
         self.add_file("caller.py", (
             "import importlib.util\nimportlib.util.spec_from_file_location('n', 'target.py')\n"
         ))
-        measurement = _measurement(adapters._run_module_graph(
+        measurement = _measurement(module_graph._run_module_graph(
             self.graph_context(["caller.py", "target.py", "importlib/util.py"]),
         ))
         self.assertEqual(measurement["edges"], [edge("caller.py", "importlib/util.py", 1)])
@@ -845,7 +849,7 @@ reason = "package measured by the graph"
                 source = f"{folder}/caller.py"
                 self.add_file(source, "import runpy\nrunpy.run_path('../target.py')\n")
                 context = self.graph_context([source, "target.py"])
-                measurement = _measurement(adapters._run_module_graph(context))
+                measurement = _measurement(module_graph._run_module_graph(context))
                 self.assertEqual(measurement["edges"], [])
                 self.assert_unresolved_path_loads(measurement, (2,), repr(diagnostic_path), source=source)
 
@@ -933,17 +937,17 @@ sh
             self.add_file(target, "")
 
         def parse(content: bytes, filename: str) -> shell_lang.ShellNode:
-            tree = adapters.GRAPH_SHELL_PARSER(content, filename)
+            tree = shell_syntax.GRAPH_SHELL_PARSER(content, filename)
             if filename == source and edit_tree is not None:
                 edit_tree(tree)
             return tree
 
         with mock.patch.dict(os.environ, self.default_tool_env()):
-            return module_graph.dependencies(
+            return module_graph._dependencies(
                 self.repo,
                 [],
-                selection=module_graph.DependencyInputs(shell_modules=[source, *targets], parse_shell=parse),
-                execution=module_graph.GraphExecution(driver_for=adapters._edge_driver),
+                selection=module_graph._DependencyInputs(shell_modules=[source, *targets], parse_shell=parse),
+                execution=module_graph.GraphExecution(driver_for=module_graph.edge_driver(adapters.language_drivers())),
             ).report()
 
     def assert_shell_fixture(
@@ -1492,7 +1496,7 @@ reason = "Shell option lookalike measured by the graph"
         self.add_file("a.el", source)
         self.add_file("fixture.el", "(provide 'fixture)\n")
         context = self.graph_context(["a.el", "fixture.el"], ("fixture.el",))
-        result = adapters._run_module_graph(context)
+        result = module_graph._run_module_graph(context)
         self.assert_reader_label_refused(_measurement(result), "a.el", 2, [])
         self.assertEqual(result.outcome, "pass")
         self.assertEqual(result.findings, [])
@@ -1565,7 +1569,7 @@ reason = "Shell option lookalike measured by the graph"
         self.add_file("a.el", "\n(require 'fixture #$)\n")
         self.add_file("fixture.el", "(provide 'fixture)\n")
         context = self.graph_context(["a.el", "fixture.el"])
-        result = adapters._run_module_graph(context)
+        result = module_graph._run_module_graph(context)
         self.assert_require_outside(
             _measurement(result), 2, "noncanonical require filename is outside the extractor",
         )
@@ -1576,7 +1580,7 @@ reason = "Shell option lookalike measured by the graph"
         self.add_file("fixture.el", "(provide 'fixture)\n")
         self.add_file("other.el", "(provide 'fixture)\n")
         context = self.graph_context(["a.el", "fixture.el", "other.el"])
-        result = adapters._run_module_graph(context)
+        result = module_graph._run_module_graph(context)
         self.assert_require_outside(
             _measurement(result), 2,
             "require feature 'fixture' has multiple measured providers and is outside the extractor",
@@ -1590,7 +1594,7 @@ reason = "Shell option lookalike measured by the graph"
         context = self.graph_context(["a.el", "fixture.el", "fixture.el.el"])
         stderr = StringIO()
         with redirect_stderr(stderr):
-            result = adapters._run_module_graph(context)
+            result = module_graph._run_module_graph(context)
         message = "require filename 'fixture.el' matches multiple measured files and is outside the extractor"
         self.assert_require_outside(_measurement(result), 2, message)
         self.assertIn(f"check: a.el:2: {message}", stderr.getvalue().splitlines())
@@ -1606,7 +1610,7 @@ reason = "Shell option lookalike measured by the graph"
         ))
         self.add_file("fixture-f.el", "(provide 'fixture-f)\n")
         context = self.graph_context(["a.el", "fixture-f.el"], ("fixture-f.el",))
-        result = adapters._run_module_graph(context)
+        result = module_graph._run_module_graph(context)
         expected_edge = edge("a.el", "fixture-f.el", 1, "require")
         self.assert_elisp_outcomes(_measurement(result), [expected_edge])
         self.assertEqual(result.outcome, "fail")
@@ -1622,7 +1626,7 @@ reason = "Shell option lookalike measured by the graph"
         self.add_file(provider, r"(provide 'caf\\351)" + "\n")
         self.add_file("decoy.el", b"; -*- coding: raw-text -*-\n(provide 'caf\xe9)\n")
         context = self.graph_context(["a.el", provider, "decoy.el"], (provider,))
-        result = adapters._run_module_graph(context)
+        result = module_graph._run_module_graph(context)
         expected_edge = edge("a.el", provider, 1, "require")
         self.assert_elisp_outcomes(_measurement(result), [expected_edge])
         self.assertEqual(result.outcome, "fail")
@@ -1636,7 +1640,7 @@ reason = "Shell option lookalike measured by the graph"
         self.add_file("a.el", f"(require 'fixture){separator}\n(require 'fixture)\n")
         self.add_file("fixture.el", "(provide 'fixture)\n")
         context = self.graph_context(["a.el", "fixture.el"], ("fixture.el",))
-        result = adapters._run_module_graph(context)
+        result = module_graph._run_module_graph(context)
         expected_edges = [edge("a.el", "fixture.el", line, "require") for line in (1, 2)]
         self.assert_elisp_outcomes(_measurement(result), expected_edges)
         self.assertEqual(result.outcome, "fail")
@@ -1656,7 +1660,7 @@ reason = "Shell option lookalike measured by the graph"
         self.configure_graph(elisp=True)
         self.add_file("a.el", b"(require 'fixture-f)\n\r\n")
         self.add_file("fixture-f.el", "(provide 'fixture-f)\n")
-        result = adapters._run_module_graph(self.graph_context(["a.el", "fixture-f.el"]))
+        result = module_graph._run_module_graph(self.graph_context(["a.el", "fixture-f.el"]))
         self.assertEqual(result.outcome, "pass", result.diagnostics.error)
         self.assert_elisp_outcomes(_measurement(result), [edge("a.el", "fixture-f.el", 1, "require")])
 
@@ -1664,7 +1668,7 @@ reason = "Shell option lookalike measured by the graph"
         self.configure_graph(elisp=True)
         self.add_file("a.el", b"; header\n\r\n(require 'fixture-f)\n")
         self.add_file("fixture-f.el", "(provide 'fixture-f)\n")
-        result = adapters._run_module_graph(self.graph_context(["a.el", "fixture-f.el"]))
+        result = module_graph._run_module_graph(self.graph_context(["a.el", "fixture-f.el"]))
         self.assertEqual(result.outcome, "pass", result.diagnostics.error)
         self.assert_elisp_outcomes(_measurement(result), [edge("a.el", "fixture-f.el", 3, "require")])
 
@@ -1702,7 +1706,7 @@ reason = "Shell option lookalike measured by the graph"
         }
         for target, contents in targets.items():
             self.add_file(target, contents)
-        result = adapters._run_module_graph(self.graph_context([source, *targets]))
+        result = module_graph._run_module_graph(self.graph_context([source, *targets]))
         expected_edges = [edge(source, "unique.el", line, "require") for line in (1, 4, 5, 6)]
         expected_edges.append(edge(source, "unique.el", 12, "deferred-require"))
         expected_edges.extend(edge(source, "unique.el", line, "path-load") for line in (15, 16))
@@ -1757,7 +1761,7 @@ reason = "Shell option lookalike measured by the graph"
         self.add_file("fixture.el", "(provide 'fixture)\n")
         self.add_file("consumer.el", "(require 'a)\n(require 'fixture)\n")
         context = self.graph_context(["a.el", "consumer.el", "fixture.el"], ("fixture.el",))
-        result = adapters._run_module_graph(context)
+        result = module_graph._run_module_graph(context)
         self.assertEqual(result.outcome, "fail", result.diagnostics.error)
         expected_edge = edge("consumer.el", "fixture.el", 2, "require")
         outside = report_rows(_measurement(result), "outside_extractor")
@@ -1784,7 +1788,7 @@ reason = "Shell option lookalike measured by the graph"
         self.add_file("fixture.el", "(provide 'fixture)\n")
         self.add_file("consumer.el", "(require 'a)\n")
         context = self.graph_context(["a.el", "consumer.el", "fixture.el"], ("fixture.el",))
-        result = adapters._run_module_graph(context)
+        result = module_graph._run_module_graph(context)
         self.assertEqual(result.outcome, "pass", result.diagnostics.error)
         self.assertEqual(result.findings, [])
         self.assertEqual(_measurement(result)["edges"], [])
@@ -1854,7 +1858,7 @@ reason = "Shell option lookalike measured by the graph"
         self.add_file("decoy.el", decoy_source)
         files = ["a.el", "fixture.el", "decoy.el", *other_files]
         context = self.graph_context(files, ("fixture.el",))
-        result = adapters._run_module_graph(context)
+        result = module_graph._run_module_graph(context)
         expected_edge = edge("a.el", "fixture.el", 1, "require")
         self.assert_reader_label_refused(_measurement(result), "decoy.el", label_line, [expected_edge])
         self.assertEqual(result.outcome, "fail")
@@ -1883,7 +1887,7 @@ reason = "Python script measured by the graph"
         self.add_file("odd.name", "#!/usr/bin/env python3\n")
         self.add_file("odd.name.el", "(provide 'dotted-fixture)\n")
         context = self.graph_context(["a.el", "odd.name", "odd.name.el"], ("odd.name.el",))
-        result = adapters._run_module_graph(context)
+        result = module_graph._run_module_graph(context)
         self.assert_require_outside(
             _measurement(result), 1,
             "require filename 'odd.name' matches multiple measured files and is outside the extractor",
@@ -1921,7 +1925,7 @@ reason = "Python script measured by the graph"
         context = self.graph_context(["a.el", *targets])
         self.assert_rejected_require_filenames(context, "fixture", rejected)
         self.add_file("a.el", f'\n(require \'fixture "{allowed}")\n')
-        measurement = _measurement(adapters._run_module_graph(context))
+        measurement = _measurement(module_graph._run_module_graph(context))
         self.assert_elisp_outcomes(measurement, [edge("a.el", f"{allowed}.el", 2, "require")])
         self.assertNotIn("outside_extractor", measurement)
 
@@ -1931,7 +1935,7 @@ reason = "Python script measured by the graph"
         for operand in operands:
             with self.subTest(operand=operand):
                 self.add_file("a.el", f'\n(require \'{feature} "{operand}")\n')
-                result = adapters._run_module_graph(context)
+                result = module_graph._run_module_graph(context)
                 self.assert_require_outside(
                     _measurement(result), 2, "noncanonical require filename is outside the extractor",
                 )
@@ -1973,7 +1977,7 @@ reason = "Python script measured by the graph"
                              ("(progn\n  (\n   provide '#:fixture))\n", 3)):
             with self.subTest(source=source):
                 self.add_file("decoy.el", source)
-                result = adapters._run_module_graph(context)
+                result = module_graph._run_module_graph(context)
                 self.assert_elisp_outcomes(_measurement(result), [expected_edge], [
                     {"file": "decoy.el", "line": line,
                      "message": "uninterned provide feature is outside the extractor"},
@@ -2003,7 +2007,7 @@ reason = "Python script measured by the graph"
             "   require '#:fixture \"fixture\"))\n"
         ))
         self.add_file("fixture.el", "(provide 'fixture)\n")
-        result = adapters._run_module_graph(self.graph_context(["a.el", "fixture.el"]))
+        result = module_graph._run_module_graph(self.graph_context(["a.el", "fixture.el"]))
         self.assertEqual(result.outcome, "pass")
         self.assert_elisp_outcomes(_measurement(result), [], [
             {"file": "a.el", "line": line, "message": "uninterned require feature is outside the extractor"}
@@ -2114,11 +2118,13 @@ enforcement = "enforced"
         check = config.checks["module-graph"]
         if programs:
             spec = check.spec
-            assert isinstance(spec, module_graph.GraphSpec)
+            assert isinstance(spec, module_graph._GraphSpec)
             check = replace(check, spec=replace(spec, programs=programs))
         classes = dict.fromkeys(files, "python")
         return adapters.AdapterContext(
-            self.repo, config, check, files, classes, "check", {}, self.base, inventory_files=files,
+            self.repo, config, check, files, classes, "check", {}, self.base,
+            language_drivers=adapters.language_drivers(),
+            inventory_files=files,
         )
 
     def test_module_graph_selects_configured_classes_from_the_inventory(self) -> None:
@@ -2133,7 +2139,7 @@ enforcement = "enforced"
             ([], []),
         ):
             with self.subTest(inventory_files=inventory_files):
-                result = adapters._run_module_graph(replace(context, inventory_files=inventory_files))
+                result = module_graph._run_module_graph(replace(context, inventory_files=inventory_files))
                 self.assertEqual(_measurement(result)["modules"], expected)
 
     def test_module_graph_program_dependency(self) -> None:
@@ -2144,7 +2150,7 @@ enforcement = "enforced"
         self.add_file("test_library.py", "import program_cli\n")
         files = ["library.py", "guarded.py", "program_cli.py", "test_library.py"]
         context = self.graph_context(files, ("program_*.py",))
-        result = adapters._run_module_graph(context)
+        result = module_graph._run_module_graph(context)
         self.assertEqual(result.outcome, "fail")
         finding, = _ratchet_rows(result)
         self.assertIn("library.py -> program_cli.py", finding.subject)
@@ -2152,7 +2158,7 @@ enforcement = "enforced"
         self.assertEqual(finding.measurement, {"edge": edge("library.py", "program_cli.py", 2)})
 
         self.add_file("library.py", "import guarded\n")
-        result = adapters._run_module_graph(context)
+        result = module_graph._run_module_graph(context)
         self.assertEqual(result.outcome, "pass")
         self.assertEqual(result.findings, [])
         self.assertEqual(_measurement(result)["edges"], [
@@ -2162,7 +2168,7 @@ enforcement = "enforced"
     def test_module_graph_programs_policy(self) -> None:
         self.configure_graph('programs = ["tools/*.py", "cli.py"]\n')
         spec = load_config(self.repo).checks["module-graph"].spec
-        assert isinstance(spec, module_graph.GraphSpec)
+        assert isinstance(spec, module_graph._GraphSpec)
         self.assertEqual(spec.programs, ("tools/*.py", "cli.py"))
         self.configure_graph('programs = ["cli.py", 1]\n')
         with self.assertRaisesRegex(policy.ConfigError, r"checks\.module-graph\.programs.*expected"):
@@ -2173,7 +2179,7 @@ enforcement = "enforced"
         self.add_file("a.el", "(require 'b) (require 'b)\n")
         self.add_file("b.el", "(provide 'b)\n")
         context = self.graph_context(["a.el", "b.el"], ("b.el",))
-        result = adapters._run_module_graph(context)
+        result = module_graph._run_module_graph(context)
         self.assertEqual(result.outcome, "fail")
         finding, = _ratchet_rows(result)
         expected_edge = edge("a.el", "b.el", 1, "require")
@@ -2213,7 +2219,7 @@ enforcement = "enforced"
         context = self.graph_context(["a.el"])
         with mock.patch("quality_gate.runner.subprocess.Popen",
                         side_effect=FileNotFoundError("fixture cannot start Emacs")):
-            result = adapters._run_module_graph(context)
+            result = module_graph._run_module_graph(context)
         self.assertEqual(result.outcome, "error")
         self.assertEqual(result.diagnostics.error, (
             "cannot read Emacs Lisp module graph for a.el: cannot run command: fixture cannot start Emacs"
@@ -2224,12 +2230,14 @@ enforcement = "enforced"
         config = load_config(self.repo)
         check = config.checks["module-graph"]
         context = adapters.AdapterContext(
-            self.repo, config, check, [], {}, "check", {}, self.base, inventory_files=[],
+            self.repo, config, check, [], {}, "check", {}, self.base,
+            language_drivers=adapters.language_drivers(),
+            inventory_files=[],
         )
-        result = adapters._run_module_graph(context)
+        result = module_graph._run_module_graph(context)
         self.assertEqual(result.outcome, "pass")
         spec = check.spec
-        assert isinstance(spec, module_graph.GraphSpec)
+        assert isinstance(spec, module_graph._GraphSpec)
         measurement, cycles, suite_edges, program_edges = _measure_python_graph(self.repo, [], spec)
         self.assertEqual(_measurement(result), measurement)
         self.assertEqual((measurement["modules"], cycles, suite_edges), ([], [], []))
@@ -2238,7 +2246,7 @@ enforcement = "enforced"
     def test_module_graph_classes_list_is_required(self) -> None:
         key = "checks.module-graph"
         with self.assertRaisesRegex(policy.ConfigError, r"classes.*expected.*got"):
-            adapters._module_graph_spec({"classes": []}, self.repo, self.config_path, key)
+            module_graph._module_graph_spec({"classes": []}, self.repo, self.config_path, key)
 
     def test_module_graph_unknown_class(self) -> None:
         self.configure_graph()
@@ -2272,7 +2280,7 @@ enforcement = "enforced"
 
     def test_module_graph_measures_this_repository_directly(self) -> None:
         spec = load_config(GATE).checks["module-graph"].spec
-        assert isinstance(spec, module_graph.GraphSpec)
+        assert isinstance(spec, module_graph._GraphSpec)
         self.assertEqual(spec.suites, ("tests/test_*.py", "tests/elisp/*-tests.el"))
         modules = [
             path.relative_to(GATE).as_posix()
@@ -2335,7 +2343,7 @@ enforcement = "enforced"
         self.assertEqual(report_value(check, "measurement", "edges"), occurrences)
         direct, *_ = _measure_python_graph(
             self.repo, ["a.py", "caller.py", "pkg/__init__.py", "pkg/program.py"],
-            module_graph.GraphSpec(("python",), ("caller.py", "pkg/program.py"), ("pkg/program.py",)),
+            module_graph._GraphSpec(("python",), ("caller.py", "pkg/program.py"), ("pkg/program.py",)),
         )
         self.assertEqual(direct["edges"], occurrences)
         tree = self.check_by_id(document, "module-tree")
@@ -2523,7 +2531,7 @@ enforcement = "enforced"
     def run_graph_and_tree_with_distinct_inputs(
         self,
     ) -> tuple[subprocess.CompletedProcess[str], dict[str, object]]:
-        with mock.patch.object(module_graph, "dependencies", wraps=module_graph.dependencies) as extract:
+        with mock.patch.object(module_graph, '_dependencies', wraps=module_graph._dependencies) as extract:
             result, document = self.run_json("--only", "module-tree", "module-graph")
         self.assertEqual(result.returncode, 0, output(result))
         self.assertCountEqual([list(call.args[1]) for call in extract.call_args_list],
@@ -2824,7 +2832,7 @@ enforcement = "enforced"
         self.declare_check("module-tree", "module_tree", tier=1, enforcement="enforced")
         self.add_file("a.py", "runpy.run_path('missing'); runpy.run_path('missing')\n")
         self.add_file("provider.el", "(provide 'fixture)\n")
-        with mock.patch.object(module_graph, "dependencies", wraps=module_graph.dependencies) as extract:
+        with mock.patch.object(module_graph, '_dependencies', wraps=module_graph._dependencies) as extract:
             result, document = self.run_json("--only", "module-tree", "module-graph")
         self.assertEqual(result.returncode, 0, output(result))
         extract.assert_called_once()
@@ -2899,7 +2907,7 @@ run = {command}
                     self.add_file(name, "")
                 self.add_file("diagnostic.py", "run_path('missing')\n")
                 with mock.patch.object(
-                    module_graph, "dependencies", wraps=module_graph.dependencies,
+                    module_graph, '_dependencies', wraps=module_graph._dependencies,
                 ) as extract:
                     result, document = self.run_json("--only", "module-graph", "rewrite", "module-tree")
                 self.assertEqual(result.returncode, 0, output(result))
@@ -2955,7 +2963,7 @@ reason = "Extensionless executable link"
 
     def test_module_tree_spec_resolves_baseline_and_fixes_threshold(self) -> None:
         key = "checks.module-tree"
-        spec = adapters._module_tree_spec(
+        spec = module_tree._module_tree_spec(
             {"direction": "max", "baseline": "tree.toml"}, self.repo, self.config_path, key,
         )
         self.assertEqual(spec.metric_version, "module-tree/1")
@@ -2963,7 +2971,7 @@ reason = "Extensionless executable link"
         self.assertEqual(spec.evidence, ("static",))
         self.assertEqual(spec.baseline, self.repo / "tree.toml")
         with self.assertRaisesRegex(policy.ConfigError, r"checks\.module-tree\.direction"):
-            adapters._module_tree_spec({"direction": "min"}, self.repo, self.config_path, key)
+            module_tree._module_tree_spec({"direction": "min"}, self.repo, self.config_path, key)
 
     def test_run_module_tree_measures_inventory_with_empty_class_selection(self) -> None:
         self.configure_tree()
@@ -2972,9 +2980,11 @@ reason = "Extensionless executable link"
         selection = CheckSelection({}, {}, "full run")
         context = adapters.AdapterContext(
             self.repo, config, config.checks["module-tree"], [], {"isolated.py": "python"},
-            "check: module-tree", {}, self.base, selection=selection, inventory_files=["isolated.py"],
+            "check: module-tree", {}, self.base, selection=selection,
+            language_drivers=adapters.language_drivers(),
+            inventory_files=["isolated.py"],
         )
-        result = adapters._run_module_tree(context)
+        result = module_tree.run_module_tree(context)
         self.assertEqual(result.outcome, "pass")
         self.assertEqual(_measurement(result)["tree"], {
             "path": ".", "directories": [], "files": [{"path": "isolated.py", "language": "python"}],
@@ -3360,7 +3370,9 @@ sh ./caller.sh
         ):
             with self.subTest(declaration=declaration):
                 self.configure_tree(declaration, shell=True)
-                with mock.patch.object(adapters, "_extract_graph", wraps=adapters._extract_graph) as extract:
+                with mock.patch.object(
+                    module_tree, "extract_graph", wraps=module_graph.extract_graph,
+                ) as extract:
                     result, document = self.run_json("--only", "module-tree", env=self.default_tool_env())
                 self.assertEqual(result.returncode, 2, output(result))
                 self.assertIn(f"checks.module-tree.{field}", report_text(document, "error"))
@@ -3372,7 +3384,7 @@ sh ./caller.sh
         self.add_file(
             "tree-baseline.toml", 'check = "module-tree"\nmetric_version = "module-tree/1"\n[[entry\n',
         )
-        with mock.patch.object(module_graph, "dependencies") as extract:
+        with mock.patch.object(module_graph, '_dependencies') as extract:
             check = self.tree(1)
         self.assertEqual(check["outcome"], "error")
         self.assertIn("tree-baseline.toml", report_text(check, "reason"))
@@ -3384,7 +3396,7 @@ sh ./caller.sh
         self.configure_tree()
         self.commit_all()
         self.add_file("unclassified.data", "")
-        with mock.patch.object(module_graph, "dependencies") as extract:
+        with mock.patch.object(module_graph, '_dependencies') as extract:
             result, document = self.run_json("--only", "module-tree", "--base", "HEAD")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("unclassified.data", result.stderr)

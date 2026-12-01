@@ -3,12 +3,21 @@ import subprocess
 from dataclasses import replace
 from unittest import mock
 
-from quality_gate import adapters, gate_result
-from quality_gate.policy import BaselineEntry
-from quality_gate.trust import RevisionPolicyView, read_revision_config, revision_staging_area
 from support import (
-    BASE_CONFIG, FixtureCase, output, report_array, report_object, report_rows, report_text, report_value,
+    BASE_CONFIG,
+    FixtureCase,
+    output,
+    report_array,
+    report_object,
+    report_rows,
+    report_text,
+    report_value,
 )
+
+from quality_gate import adapter_core, adapters, gate_result
+from quality_gate import command as command_adapter
+from quality_gate.policy import AdapterName, BaselineEntry
+from quality_gate.trust import RevisionPolicyView, read_revision_config, revision_staging_area
 
 __all__ = ()
 
@@ -417,6 +426,25 @@ class LayerOrderTests(FixtureCase):
                 )
                 self.assertEqual(changes.reductions, [])
                 self.assertIn(expected, changes.growth[0])
+        check = replace(config.checks["crap"], adapter=AdapterName.UNTYPED_INTERIOR)
+        config = replace(config, checks={**config.checks, "crap": check})
+        suffix = f"untyped-interior/{'a' * 64}"
+        previous = BaselineEntry(f"app.py:{suffix}", 2, "fixture")
+        moved = replace(previous, subject=f"other.py:{suffix}")
+        for entries, reductions in (
+            ([moved], []),
+            ([replace(moved, bound=1)], [previous.subject]),
+            ([moved, replace(moved, subject=f"third.py:{suffix}")], [previous.subject]),
+        ):
+            with self.subTest(entries=entries):
+                changes = gate_result.compare_layer_bounds(
+                    config, {"crap": [previous]}, config, {"crap": entries},
+                )
+                self.assertEqual([change.subject for change in changes.reductions], reductions)
+        changes = gate_result.compare_layer_bounds(
+            config, {"crap": [previous]}, config, {"crap": [replace(moved, bound=3)]},
+        )
+        self.assertIn("a baseline bound cannot grow", changes.growth[0])
 
     def test_layer_summary_names_later_findings_after_first_failure(self) -> None:
         self.add_file("left.py", "import right\n")
@@ -454,10 +482,10 @@ class LayerOrderTests(FixtureCase):
         self.add_file("command.toml", baseline("detail", "command-exit/1", "command", 1))
         raw: dict[str, object] = {"run": ["true"], "baseline": "command.toml"}
         args = self.repo, self.config_path, "checks.detail"
-        parsed = adapters._command_with_baseline_spec(raw, *args)
+        parsed = command_adapter._command_with_baseline_spec(raw, *args)
         self.assertEqual((parsed.threshold, parsed.baseline), (0, self.repo / "command.toml"))
         with self.assertRaisesRegex(adapters.ConfigError, r"checks\.detail\.direction.*'max'"):
-            adapters._command_with_baseline_spec(raw | {"direction": "min"}, *args)
+            command_adapter._command_with_baseline_spec(raw | {"direction": "min"}, *args)
 
     def test_run_command_with_baseline_preserves_launch_failure(self) -> None:
         command = ADVISORY.replace('"advisory"', '"enforced"') + 'baseline = "command.toml"\n'
@@ -465,15 +493,17 @@ class LayerOrderTests(FixtureCase):
         self.add_file("command.toml", baseline("detail", "command-exit/1", "command", 1))
         config = adapters.load_config(self.repo)
         check = config.checks["detail"]
-        context = gate_result.AdapterContext(
-            self.repo, config, check, [], {}, "fixture", {}, self.base, inventory_files=[],
+        context = adapter_core.AdapterContext(
+            self.repo, config, check, [], {}, "fixture", {}, self.base,
+            language_drivers=adapters.language_drivers(),
+            inventory_files=[],
         )
         error = gate_result.check_result(check, None, "error", execution="error", reason="launch failed")
-        with mock.patch.object(adapters.command, "run_command", return_value=error):
-            self.assertIs(adapters._run_command_with_baseline(context), error)
+        with mock.patch.object(command_adapter, '_run_command', return_value=error):
+            self.assertIs(command_adapter._run_command_with_baseline(context), error)
         self.add_file("command.toml", "invalid TOML")
-        with mock.patch.object(adapters.command, "run_command") as run:
-            result = adapters._run_command_with_baseline(context)
+        with mock.patch.object(command_adapter, '_run_command') as run:
+            result = command_adapter._run_command_with_baseline(context)
             run.assert_not_called()
         self.assertTrue(result.configuration_error)
 

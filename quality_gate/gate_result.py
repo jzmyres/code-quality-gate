@@ -9,19 +9,19 @@ import os
 import stat
 import sys
 import time
-from .ratchet import BaselineMetric, RatchetCriteria
 from collections import Counter, defaultdict
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import (
     Callable,
+    Final,
     Iterable,
     Mapping,
     NotRequired,
     Protocol,
     Sequence,
-    TypeGuard,
     TypedDict,
+    TypeGuard,
     Unpack,
     runtime_checkable,
 )
@@ -31,13 +31,9 @@ from .files import (
     CheckScope,
     GitExecution,
     ScopeReport,
-    CheckSelection,
-    DiffBaseOverride,
-    select_files,
-    verified_commit,
     run_git,
+    verified_commit,
 )
-from .graph_evidence import GraphCache
 from .json_input import load_json, mapping
 from .policy import (
     LAYER_ORDER,
@@ -56,11 +52,20 @@ from .policy import (
     required_text,
 )
 from .ratchet import (
-    Domain, Finding, FindingResult, RatchetResult, STALE_BASELINE_ENTRY,
-    evaluate as evaluate, load_baseline, tighter_bound,
+    STALE_BASELINE_ENTRY,
+    BaselineMetric,
+    Domain,
+    Finding,
+    FindingResult,
+    RatchetCriteria,
+    RatchetResult,
+    load_baseline,
+    tighter_bound,
+)
+from .ratchet import (
+    evaluate as evaluate,
 )
 from .runner import EXECUTION_OUTCOMES, Diagnostics, RunLimits, execution_outcome, mark_step, publication_file
-
 
 PASS = "pass"
 FAIL = "fail"
@@ -83,38 +88,6 @@ def change_cost_line(cost: dict[str, int | dict[str, str]]) -> str:
     """Render the measured nonzero counts on a single check output line."""
     fields = ", ".join(f"{name}={value}" for name, value in cost.items() if isinstance(value, int) and value)
     return f"check: change cost: {fields}".rstrip()
-
-
-@dataclass(frozen=True)
-class AdapterContext:
-    """One check's inputs, passed unchanged to its descriptor's runner."""
-
-    root: Path
-    config: Config
-    check: CheckDef
-    files: list[str]
-    classes: dict[str, str]
-    prefix: str
-    prior: dict[str, CheckResult]
-    evidence_dir: Path
-    base_override: DiffBaseOverride | None = None
-    selection: CheckSelection | None = None
-    inventory_files: list[str] = field(kw_only=True)
-    graph_cache: GraphCache | None = field(default=None, kw_only=True)
-
-
-def adapter_selection(
-    context: AdapterContext,
-) -> tuple[object, float, list[str], list[str]]:
-    """Capture the check start time and return the policy specification and selected files."""
-    check = context.check
-    spec = check.spec
-    start = time.monotonic()
-    mark_step("file selection")
-    selected, names = select_files(
-        context.config, check, context.files, context.classes
-    )
-    return spec, start, selected, names
 
 
 def budget_detail(
@@ -542,10 +515,56 @@ def _bound_change(
     return f"{change.label()}; a baseline bound cannot grow"
 
 
-def _bound_changes(
-    prior: CheckDef, candidate: list[BaselineEntry], previous: list[BaselineEntry],
-) -> tuple[list[Reduction], list[str]]:
+_RELOCATABLE_FAMILIES = {
+    AdapterName.UNTYPED_INTERIOR: "untyped-interior",
+    AdapterName.VARIANT_DISPATCH: "variant",
+    "speculative_generality": "speculative-generality",
+}
+
+
+def _new_fingerprints(
+    entries: dict[str, BaselineEntry], other: dict[str, BaselineEntry], family: str,
+) -> dict[str, list[BaselineEntry]]:
+    fingerprints: dict[str, list[BaselineEntry]] = defaultdict(list)
+    for subject in entries.keys() - other.keys():
+        path, _, identity = subject.rpartition(":")
+        if path and identity.startswith(f"{family}/"):
+            fingerprints[identity].append(entries[subject])
+    return fingerprints
+
+
+def _relocated_bounds(
+    adapter: str, before: dict[str, BaselineEntry], after: dict[str, BaselineEntry],
+) -> dict[str, BaselineEntry]:
+    family = _RELOCATABLE_FAMILIES.get(adapter)
+    if family is None:
+        return {}
+    removed = _new_fingerprints(before, after, family)
+    added = _new_fingerprints(after, before, family)
+    return {
+        old[0].subject: new[0]
+        for identity, old in removed.items()
+        if len(old) == 1 and len(new := added.get(identity, [])) == 1
+        and replace(new[0], subject=old[0].subject, bound=old[0].bound, direction=old[0].direction) == old[0]
+    }
+
+
+def _candidate_bounds_by_subject(
+    prior: CheckDef, check: CheckDef | None,
+    candidate: list[BaselineEntry], previous: list[BaselineEntry],
+) -> dict[str, BaselineEntry]:
     current = {entry.subject: entry for entry in candidate}
+    if check is not None and check.adapter == prior.adapter:
+        before = {entry.subject: entry for entry in previous}
+        current.update(_relocated_bounds(prior.adapter, before, current))
+    return current
+
+
+def _bound_changes(
+    prior: CheckDef, check: CheckDef | None,
+    candidate: list[BaselineEntry], previous: list[BaselineEntry],
+) -> tuple[list[Reduction], list[str]]:
+    current = _candidate_bounds_by_subject(prior, check, candidate, previous)
     reductions, growth = [], []
     assert prior.layer is not None
     for entry in previous:
@@ -581,7 +600,9 @@ def compare_layer_bounds(
             if metric_change is not None:
                 changes.metric_changes.append(metric_change)
                 continue
-        tightened, widened = _bound_changes(prior, current.get(prior.id, []), previous.get(prior.id, []))
+        tightened, widened = _bound_changes(
+            prior, check, current.get(prior.id, []), previous.get(prior.id, []),
+        )
         changes.reductions.extend(tightened)
         changes.growth.extend(widened)
     return changes
@@ -1443,6 +1464,16 @@ def append_ledger(path: Path, supplied: str, record: Mapping[str, object]) -> No
         raise UsageError(f"check: cannot write the gate ledger to {supplied}: {error}") from error
 
 
+PATH_FIELD: Final = "path"
+LINE_FIELD: Final = "line"
+TARGET_FIELD: Final = "target"
+SUBJECT_FIELD: Final = "subject"
+NAME_FIELD: Final = "name"
+KIND_FIELD: Final = "kind"
+ACCESS_FIELD: Final = "access"
+KEY_FIELD: Final = "key"
+
+
 _FINDING_IDENTITY_FIELDS = ("rule", "name")
 _RULE_FIELD, _NAME_FIELD = _FINDING_IDENTITY_FIELDS
 _FINDING_FIELDS = (
@@ -1506,7 +1537,7 @@ class _LocationRange(TypedDict):
 
 
 def _range(path: str, start: int | None, end: int | None) -> _LocationRange:
-    return {"path": path, "start_line": start, "end_line": end}
+    return {PATH_FIELD: path, "start_line": start, "end_line": end}
 
 
 def _ratchet_finding(finding: FindingResult) -> dict[str, object]:
@@ -1546,11 +1577,11 @@ def _finding_locations(
     locations = finding.get("locations")
     if locations is not None:
         return [
-            _range(_map_text(loc, "path"), _location_line(loc.get("start_line"), "start_line"),
+            _range(_map_text(loc, PATH_FIELD), _location_line(loc.get("start_line"), "start_line"),
                    _location_line(loc.get("end_line"), "end_line"))
             for loc in _map_list(locations, dict, "findings.locations")
         ]
-    path = finding.get(_FILE_FIELD) or finding.get("path") or edge.get("source")
+    path = finding.get(_FILE_FIELD) or finding.get(PATH_FIELD) or edge.get("source")
     if path is None:
         return None
     _require(condition=isinstance(path, str), field="findings.path")
@@ -1658,8 +1689,10 @@ _GRAPH_MODULES = "modules"
 _GRAPH_EDGES = "edges"
 _GRAPH_UNRESOLVED = "unresolved"
 MAP_GRAPH_FIELDS = (_GRAPH_MODULES, _GRAPH_EDGES, _GRAPH_UNRESOLVED)
+MAP_CRAP_FIELDS = ("function_measurements",)
+MAP_RECORD_SCOPE: Final = "record"
 MAP_SCOPES = {
-    "full": "full", "prune": "full", "record": "full",
+    "full": "full", "prune": "full", MAP_RECORD_SCOPE: "full",
     "partial": "targeted", "targeted": "targeted",
 }
 
@@ -1969,7 +2002,7 @@ def _file_functions(file: _FileNode) -> dict[tuple[int, int, str], _FunctionNode
 
 def _file_node(files: dict[str, _FileNode], path: str) -> _FileNode:
     _require(condition=isinstance(path, str), field="evidence path")
-    return files.setdefault(path, {"path": path, "functions": {}, "crap": {}, "findings": {}})
+    return files.setdefault(path, {PATH_FIELD: path, "functions": {}, "crap": {}, "findings": {}})
 
 
 def _map_findings(check: _MapCheck) -> list[_MapFinding]:
@@ -2072,7 +2105,7 @@ def _attach_crap(files: dict[str, _FileNode], check: _MapCheck) -> None:
         return
     for row in _crap_rows(check):
         _validate_crap_row(row)
-        file = _file_node(files, _map_text(row, "path"))
+        file = _file_node(files, _map_text(row, PATH_FIELD))
         node = _function_node(file, row)
         key = check["id"]
         node["crap"][key] = {"status": "measured", **row}
@@ -2212,7 +2245,7 @@ def _attach_history(files: dict[str, _FileNode], measurement: _Record) -> None:
         if path in files:
             files[path]["churn"] = _churn_overlay(mapping(row, "history file"))
     for row in _map_list(measurement["functions"], dict, "history functions"):
-        path = _map_text(row, "path")
+        path = _map_text(row, PATH_FIELD)
         if path not in files:
             continue
         node = _function_node(files[path], row)

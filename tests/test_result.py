@@ -3,12 +3,12 @@ from __future__ import annotations
 
 import contextlib
 import errno
-import os
-import subprocess
 import hashlib
 import importlib
 import io
 import json
+import os
+import subprocess
 import sys
 import tempfile
 import time
@@ -21,27 +21,39 @@ from types import SimpleNamespace
 from typing import TypedDict, Unpack
 from unittest import mock
 
-from support import report_array, report_field, report_object
 from support import (
     BASE_CONFIG,
     GATE,
-    RunOptions,
+    PYTHON_TEST_HEADER,
     FixtureCase,
+    RunOptions,
     baseline_text,
     output,
+    report_array,
+    report_field,
+    report_object,
+    report_rows,
+    report_text,
+    report_value,
     sarif_report,
+    stub_check_result,
     with_clones,
 )
-from support import PYTHON_TEST_HEADER, report_rows, report_text, report_value, stub_check_result
 from support_crap import crap_config
+
+from quality_gate import python_tests, runner
+from quality_gate.adapter_core import AdapterContext
 from quality_gate.adapters import load_config
 from quality_gate.checks import (
-    CheckInventory, _CheckDestination, _CheckExecution, _CheckWorkspace, _DispatchDependencies,
+    CheckInventory,
+    _CheckDestination,
+    _CheckExecution,
+    _CheckWorkspace,
+    _DispatchDependencies,
 )
-from quality_gate.gate_result import AdapterContext, CheckResult, RunDocument
+from quality_gate.gate_result import CheckResult, RunDocument
 from quality_gate.json_input import array, mapping
 from quality_gate.policy import CheckDef, ParsedSpec
-from quality_gate import runner
 from quality_gate.runner import RunResult
 
 __all__ = ()
@@ -627,7 +639,7 @@ class Discovery(unittest.TestCase):
         with (
             mock.patch.object(cli, "_refuse_in_agent_sandbox"),
             mock.patch.object(
-                adapters.python_tests, "_coverage_prefix", return_value=[sys.executable, "-I", "-B"],
+                python_tests, "_coverage_prefix", return_value=[sys.executable, "-I", "-B"],
             ),
         ):
             result, document = self.run_json("--base", "HEAD")

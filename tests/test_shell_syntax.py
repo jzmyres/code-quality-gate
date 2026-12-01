@@ -7,7 +7,7 @@ from unittest import TestCase, mock
 
 import support
 
-from quality_gate import adapters, runner
+from quality_gate import runner, shell_syntax
 from quality_gate.policy import UnsupportedError
 
 __all__ = ()
@@ -15,12 +15,12 @@ __all__ = ()
 
 class ShellSyntaxTests(TestCase):
     def setUp(self) -> None:
-        self.parse = adapters._parse_shell
+        self.parse = shell_syntax.parse_shell
         self.binary = support.GATE / "tools" / "bin" / "shfmt"
         self.lookup = self.enterContext(
-            mock.patch.object(adapters, "tool_binary", return_value=self.binary),
+            mock.patch.object(shell_syntax, "tool_binary", return_value=self.binary),
         )
-        self.shfmt_run = self.enterContext(mock.patch.object(adapters, "run"))
+        self.shfmt_run = self.enterContext(mock.patch.object(shell_syntax, "run"))
 
     def test_passes_filename_and_unmodified_bytes_to_pinned_shfmt(self) -> None:
         content = b"printf '\xc3\xa9'\r\n"
@@ -88,7 +88,7 @@ class ShellSyntaxTests(TestCase):
         self.shfmt_run.assert_not_called()
 
     def test_lookup_spends_deadline_before_launch(self) -> None:
-        with mock.patch.object(adapters, "remaining_budget", side_effect=[1, 0]):
+        with mock.patch.object(shell_syntax, "remaining_budget", side_effect=[1, 0]):
             with self.assertRaisesRegex(ValueError, r"late\.sh: shfmt deadline exceeded"):
                 self.parse(b"true\n", "late.sh", lambda node: {})
         self.shfmt_run.assert_not_called()

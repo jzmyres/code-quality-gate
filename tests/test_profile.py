@@ -14,7 +14,7 @@ from support import (
     output,
 )
 
-from quality_gate import adapters, gate_result, languages
+from quality_gate import adapter_core, adapters, gate_result, languages
 from quality_gate.adapters import load_config
 from quality_gate.files import validate_inventory
 from quality_gate.policy import ConfigError
@@ -298,8 +298,9 @@ run = ["missing-command", "{files}"]
         files, classes, _ = validate_inventory(self.repo, config)
         for name, empty in (("lint", None), ("unused", (["empty"], None))):
             with self.subTest(check=name):
-                context = gate_result.AdapterContext(
+                context = adapter_core.AdapterContext(
                     self.repo, config, config.checks[name], files, classes, name, {}, self.base,
+                    language_drivers=adapters.language_drivers(),
                     inventory_files=files,
                 )
                 self.assertEqual(adapters.empty_class_selection(context), empty)
@@ -309,12 +310,12 @@ run = ["missing-command", "{files}"]
         files, classes, _ = validate_inventory(self.repo, config)
         rule = PROFILE["lint"]
         self.assertEqual(
-            rule.empty_selection_reason(files, classes, adapters.LANGUAGE_DRIVERS),
+            rule.empty_selection_reason(files, classes, adapters.language_drivers()),
             "python: 1 files detected",
         )
 
     def test_rule_supports_only_registered_drivers_for_its_languages(self) -> None:
-        drivers = adapters.LANGUAGE_DRIVERS
+        drivers = adapters.language_drivers()
         self.assertTrue(PROFILE["lint"].supports(languages.PYTHON, drivers))
         self.assertFalse(PROFILE["lint"].supports(languages.BASH, drivers))
         self.assertFalse(PROFILE["python_crap"].supports(languages.LISP, drivers))
@@ -451,7 +452,7 @@ enforcement = "enforced"
         self.assertFalse(mutation.required)
         self.assertEqual(mutation.driver, "mutants")
         for language in (languages.PYTHON, languages.LISP, languages.BASH):
-            self.assertTrue(mutation.supports(language, adapters.LANGUAGE_DRIVERS))
+            self.assertTrue(mutation.supports(language, adapters.language_drivers()))
         for check in config.checks.values():
             for setting, standard in PROFILE[check.adapter].limits:
                 self.assertEqual(getattr(check.spec, setting), standard, setting)

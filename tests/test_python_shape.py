@@ -43,32 +43,53 @@ import subprocess
 import tokenize
 import tomllib
 import unittest
-from support import _FixtureSources
-from quality_gate.shape import _ShapeDrivers
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from support import report_array, report_rows, report_text
-from support import fixture_check, fixture_config, fixture_context, report_value, shape_function, syntax_node
 from support import (
     BASE_CONFIG,
     GATE,
     FixtureCase,
     _add_check_to_class,
+    _FixtureSources,
     assert_base_measurement,
+    fixture_check,
+    fixture_config,
+    fixture_context,
     output,
+    report_array,
+    report_rows,
+    report_text,
+    report_value,
+    shape_function,
+    syntax_node,
 )
 
-from quality_gate.gate_result import AdapterContext
-from quality_gate.languages import CallSite, FileIndex, FunctionShape, ShapeSources
-from quality_gate.ratchet import Finding
-from quality_gate import adapters, policy, python_lang, shape
+from quality_gate import languages, policy, python_lang, shape
+from quality_gate.adapter_core import AdapterContext
+from quality_gate.adapters import language_drivers, load_config
 from quality_gate.files import SHEBANG_LIMIT, DiffBase, is_python_blob
+from quality_gate.languages import CallSite, FileIndex, FunctionShape, ShapeSources
+from quality_gate.python_lang import (
+    ShapeFunction,
+    _arguments,
+    _body_value,
+    _collect_definitions,
+    _forwarded,
+    _inside_test,
+    _normalised_tokens,
+    _own_names,
+    _references,
+    _test_functions,
+    _token_text,
+    _wrapper,
+    _wrapper_call,
+    file_index,
+)
+from quality_gate.ratchet import Finding
 from quality_gate.shape import (
     Diff,
-    _ShapeInput,
-    _ShapeSpec,
     _added_functions,
     _added_lines,
     _after_path,
@@ -79,7 +100,6 @@ from quality_gate.shape import (
     _cpf_findings,
     _cpf_targets,
     _crap_limit,
-    diff_lines,
     _findings,
     _hunks,
     _longest_common_run,
@@ -87,17 +107,16 @@ from quality_gate.shape import (
     _ptw_findings,
     _scc_findings,
     _shape_inputs,
-    scoped_paths,
+    _ShapeDrivers,
+    _ShapeInput,
+    _ShapeSpec,
     _source_kinds,
-    touched,
     _tree_selection,
     _uncalled_findings,
     _uses,
-)
-from quality_gate.adapters import load_config
-from quality_gate.python_lang import (
-    _arguments, _body_value, _collect_definitions, file_index, _forwarded, _inside_test, _normalised_tokens,
-    _own_names, _references, _test_functions, _token_text, _wrapper, _wrapper_call, ShapeFunction,
+    diff_lines,
+    scoped_paths,
+    touched,
 )
 
 __all__ = ()
@@ -2225,7 +2244,9 @@ class HelperInputTests(ShapeCase):
                 SHAPE_SPEC,
                 6,
                 base,
-                drivers=_ShapeDrivers(driver_for=adapters._shape_driver, suites_for=adapters._shape_suites),
+                drivers=_ShapeDrivers(
+                    driver_for=shape._shape_driver(language_drivers()), suites_for=languages.shape_suites,
+                ),
             )
         self.assertCountEqual(
             parse.call_args_list, [
@@ -2254,7 +2275,9 @@ class HelperInputTests(ShapeCase):
                 SHAPE_SPEC,
                 6,
                 base,
-                drivers=_ShapeDrivers(driver_for=adapters._shape_driver, suites_for=adapters._shape_suites),
+                drivers=_ShapeDrivers(
+                    driver_for=shape._shape_driver(language_drivers()), suites_for=languages.shape_suites,
+                ),
             )
 
     def test_orphan_deleted_base_source_exhausts_index_recursion(self) -> None:
@@ -2270,7 +2293,9 @@ class HelperInputTests(ShapeCase):
                 SHAPE_SPEC,
                 6,
                 base,
-                drivers=_ShapeDrivers(driver_for=adapters._shape_driver, suites_for=adapters._shape_suites),
+                drivers=_ShapeDrivers(
+                    driver_for=shape._shape_driver(language_drivers()), suites_for=languages.shape_suites,
+                ),
             )
 
     def test_orphan_definition_comparison_recursion_names_the_path(self) -> None:
@@ -2286,7 +2311,7 @@ class HelperInputTests(ShapeCase):
                     6,
                     base,
                     drivers=_ShapeDrivers(
-                        driver_for=adapters._shape_driver, suites_for=adapters._shape_suites
+                        driver_for=shape._shape_driver(language_drivers()), suites_for=languages.shape_suites
                     ),
                 )
 

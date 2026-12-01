@@ -1,16 +1,16 @@
 """Exercise the comments gate across its language drivers."""
 from __future__ import annotations
 
-from dataclasses import dataclass
 import json
 import time
 from collections.abc import Callable, Iterator, Mapping
+from dataclasses import dataclass
 from importlib import import_module
 from unittest import mock
 
 from support import BASE_CONFIG, GATE, FixtureCase, fixture_context, output, report_rows, report_text
 
-from quality_gate import adapters, comments, languages, runner, shell_lang
+from quality_gate import adapters, comments, languages, runner, shell_lang, shell_syntax, static_findings
 from quality_gate import files as inventory
 from quality_gate.adapters import load_config
 from quality_gate.gate_result import CheckResult
@@ -41,7 +41,7 @@ class CommentsTests(FixtureCase):
         check = load_config(self.repo).checks["comments"]
         context = fixture_context(check=check, prefix="comments diagnostic")
         measurement: dict[str, object] = {"findings": [{"path": "a.py", "line": 2, "text": "# note"}]}
-        result = adapters._comment_diagnostics(context, time.monotonic(), measurement, ["one", "two"])
+        result = static_findings.source_diagnostics(context, time.monotonic(), measurement, ["one", "two"])
         self.assertEqual((result.outcome, result.reason), ("fail", "one\ntwo"))
         self.assertEqual(result.measurement, measurement)
 
@@ -68,16 +68,17 @@ enforcement = "enforced"
     def test_comments_none_adapter_spec_and_selected_files(self) -> None:
         config = load_config(self.repo)
         check = config.checks["comments"]
-        parsed = adapters._comments_spec({}, self.repo, self.repo / "quality-gate.toml", "checks.comments")
+        parsed = comments._comments_spec({}, self.repo, self.repo / "quality-gate.toml", "checks.comments")
         self.assertEqual(check.metric_version, parsed.metric_version)
         self.assertEqual(parsed.evidence, ("static",))
         self.add_file("sample.py", "# selected\n")
         context = adapters.AdapterContext(
             self.repo, config, check, ["a.py", "sample.py", "ignored.py"],
             {"a.py": "python", "sample.py": "python", "ignored.py": "doc"}, "check", {}, self.repo,
+            language_drivers=adapters.language_drivers(),
             inventory_files=["a.py", "sample.py", "ignored.py"],
         )
-        result = adapters._run_comments(context)
+        result = comments._run_comments(context)
         self.assertEqual(result.outcome, "fail")
         self.assertEqual(result.measurement, {
             "findings": [{"path": "sample.py", "line": 1, "text": "# selected"}],
@@ -85,11 +86,13 @@ enforcement = "enforced"
 
     def test_comments_none_unavailable_emacs_names_selected_file(self) -> None:
         self.add_file("sample.el", "(message \"ok\")\n")
-        rows, errors = comments.measure(
-            comments.CommentSource(self.repo, adapters._parse_shell, runner.remaining_budget,
+        rows, errors = comments._measure(
+            comments.CommentSource(self.repo, shell_syntax.parse_shell, runner.remaining_budget,
                                    str(self.repo / "missing-emacs"), 30),
             ["sample.el"], {"sample.el": "lisp"},
-            driver_for=adapters._comment_driver,
+            driver_for=languages.driver_lookup(
+                adapters.language_drivers(), "comments", lambda record: record.comments,
+            ),
         )
         self.assertEqual(rows, [])
         self.assertEqual(len(errors), 1)
@@ -230,6 +233,7 @@ enforcement = "enforced"
         self.assertIn(path, paths)
         context = adapters.AdapterContext(
             self.repo, config, check, [path], classes, "check", {}, self.repo,
+            language_drivers=adapters.language_drivers(),
             inventory_files=paths,
         )
         try:
@@ -237,7 +241,7 @@ enforcement = "enforced"
         except ModuleNotFoundError as error:
             if error.name != "quality_gate.shell_syntax":
                 raise
-            return adapters._run_comments(context)
+            return comments._run_comments(context)
         result = runner.RunResult((), "completed", 0, stdout=json.dumps(tree).encode())
         decode_tree = shell_syntax._decode_tree
         comment_nodes = shell_lang._shell_comment_nodes
@@ -255,13 +259,13 @@ enforcement = "enforced"
                 deadline.seconds = 0
 
         with (
-            mock.patch.object(adapters, "tool_binary", return_value=self.base / "shfmt"),
-            mock.patch.object(adapters, "run", return_value=result) as run,
+            mock.patch.object(shell_syntax, "tool_binary", return_value=self.base / "shfmt"),
+            mock.patch.object(shell_syntax, "run", return_value=result) as run,
             mock.patch.object(shell_syntax, "_decode_tree", side_effect=decode),
             mock.patch.object(shell_lang, "_shell_comment_nodes", side_effect=scan),
             runner.check_deadline("comments", time.monotonic() - elapsed, 30) as deadline,
         ):
-            checked = adapters._run_comments(context)
+            checked = comments._run_comments(context)
         if elapsed < 30:
             run.assert_called_once()
             self.assertEqual(run.call_args.args[0][-1], path)
@@ -512,7 +516,7 @@ reason = "Reference outside the repository"
 
     def test_config_comment_drivers_report_decode_errors_with_paths(self) -> None:
         source = comments.CommentSource(
-            self.repo, adapters._parse_shell, runner.remaining_budget, "emacs", 30,
+            self.repo, shell_syntax.parse_shell, runner.remaining_budget, "emacs", 30,
         )
         for path, measure in (("rules.mk", comments.measure_make), ("settings.toml", comments.measure_toml)):
             with self.subTest(path=path):
@@ -530,15 +534,17 @@ reason = "Reference outside the repository"
         ]
         self.assertIn("quality_gate/history.py", files)
         config = load_config(GATE)
-        languages = {
+        classified = {
             path: inventory.source_language(GATE / path, path, config).language
             for path in files
         }
-        findings, errors = comments.measure(
-            comments.CommentSource(GATE, adapters._parse_shell, runner.remaining_budget, "emacs", 30),
+        findings, errors = comments._measure(
+            comments.CommentSource(GATE, shell_syntax.parse_shell, runner.remaining_budget, "emacs", 30),
             files,
-            languages,
-            driver_for=adapters._comment_driver,
+            classified,
+            driver_for=languages.driver_lookup(
+                adapters.language_drivers(), "comments", lambda record: record.comments,
+            ),
         )
         self.assertEqual(errors, [])
         self.assertEqual(findings, [])

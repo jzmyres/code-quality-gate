@@ -2,16 +2,19 @@
 from __future__ import annotations
 
 import sys
-from .gate_result import RatchetRecord
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
-from pathlib import PurePosixPath
+from functools import partial
+from pathlib import Path, PurePosixPath
 
-from . import ratchet, static_findings
+from . import comments, policy, ratchet, static_findings
+from .adapter_core import AdapterContext, AdapterDescriptor, adapter_selection, language_measurement
 from .comments import CommentDriver, CommentSource
 from .files import MeasurementUnavailableError, partition_languages, source_languages
-from .gate_result import AdapterContext, CheckResult, adapter_selection, finish_ratchet, ratchet_error
-from .policy import GateError, NamesPolicy
+from .gate_result import PATH_FIELD, CheckResult, RatchetRecord, finish_ratchet, ratchet_error
+from .policy import GateError, NamesPolicy, ParsedSpec, RawTable
+from .runner import remaining_budget
+from .shell_syntax import parse_shell
 
 
 @dataclass(frozen=True)
@@ -90,7 +93,7 @@ def _collect(
     return bindings, unavailable, errors
 
 
-def run(
+def _run(
     context: AdapterContext, *, source: CommentSource,
     driver_for: Callable[[str | None], CommentDriver[CommentSource, Binding]],
 ) -> CheckResult:
@@ -115,7 +118,9 @@ def _report(
         print(f"{context.prefix}: {reason}", file=sys.stderr)
     measurement = {
         "findings": [asdict(row) for row in findings],
-        "not_measured": [{"path": path, "reason": reason} for path, reason in sorted(unavailable.items())],
+        "not_measured": [
+            {PATH_FIELD: path, "reason": reason} for path, reason in sorted(unavailable.items())
+        ],
     }
     occurrences = (
         static_findings.Occurrence(
@@ -135,3 +140,32 @@ def _report(
             measurement=measurement,
         ),
     )
+
+
+
+def _names_spec(_raw: RawTable, _root: Path, _path: Path, _key: str) -> ParsedSpec:
+    return ParsedSpec(None, "names/1", ("static",), threshold=0)
+
+
+def _run_names(context: AdapterContext) -> CheckResult:
+    driver_for: Callable[[str | None], comments.CommentDriver[comments.CommentSource, Binding]] = partial(
+        language_measurement, context.language_drivers, policy.AdapterName.NAMES,
+    )
+    return _run(
+        context,
+        source=comments.CommentSource(context.root, parse_shell, remaining_budget, "emacs", 30),
+        driver_for=driver_for,
+    )
+
+
+
+ADAPTER = AdapterDescriptor(
+    policy.AdapterName.NAMES,
+    (),
+    _names_spec,
+    _run_names,
+    location_coverage="complete",
+    default_direction="max",
+    runs_suite=False,
+    layer=policy.INTERFACE_LAYER,
+)

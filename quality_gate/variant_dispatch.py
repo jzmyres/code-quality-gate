@@ -14,30 +14,53 @@ import itertools
 import json
 import sys
 import time
-from .gate_result import RatchetEvidence
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterator, Sequence
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, replace
+from functools import partial
 from pathlib import Path
 
-from . import static_findings
+from . import languages, module_graph, policy, python_lang, static_findings
+from .adapter_core import AdapterContext, AdapterDescriptor, LanguageRegistry, default_budget
 from .files import (
-    DiffBase, select_files, diff_base, is_python_program, partition_languages, source_languages,
+    DiffBase,
+    diff_base,
+    is_python_program,
+    partition_languages,
+    select_files,
+    source_languages,
 )
 from .gate_result import (
-    AdapterContext, CheckResult, load_check_baseline, evaluate_ratchet, ratchet_error, ratchet_result,
+    PATH_FIELD,
+    CheckResult,
+    RatchetEvidence,
+    evaluate_ratchet,
+    load_check_baseline,
+    ratchet_error,
+    ratchet_result,
 )
 from .graph_evidence import Edge
 from .languages import (
-    BASH, KIND_TABLE, LISP, PYTHON, LiteralUse, Owner as Owner, TableReader, Trial, VariantShapes,
+    BASH,
+    KIND_TABLE,
+    LISP,
+    PYTHON,
+    LiteralUse,
+    TableReader,
+    Trial,
+    VariantShapes,
     is_native_test_path,
 )
-from .module_graph import ImportBinding
+from .languages import (
+    Owner as Owner,
+)
+from .languages import shape_suites as _shape_suites
+from .module_graph import ImportBinding, edge_driver, graph_languages, read_graph
 from .policy import CheckDef, ConfigError, GateError, ParsedSpec, baseline_path, optional_string
-from .shape import CHANGED_SCOPE, SCOPES, TREE_SCOPE, Diff, diff_lines, touched
 from .ratchet import Domain, Finding, FindingResult, Location
 from .runner import mark_step
+from .shape import CHANGED_SCOPE, SCOPES, TREE_SCOPE, Diff, diff_lines, touched
 
 METRIC_VERSION = "variant-dispatch/3"
 _VSD_HEADER = (
@@ -96,7 +119,7 @@ _TestSuites = Callable[[AdapterContext, str], frozenset[str]]
 _DependencyEdges = Callable[[AdapterContext], tuple[list[Edge], list[ImportBinding]]]
 
 
-def parse_spec(
+def _parse_spec(
     raw: dict[str, object], root: Path, path: Path, full_key: str
 ) -> ParsedSpec:
     """Validate the comparison scope and optional vocabulary baseline for the adapter."""
@@ -177,7 +200,7 @@ def _vsd_finding(group: list[Owner]) -> Finding:
         f"{first.path}:{first.start_line}",
         {"literals": shared, "owners": [
             {
-                "path": owner.path,
+                PATH_FIELD: owner.path,
                 "line": owner.start_line,
                 "name": owner.name,
                 "kind": owner.kind,
@@ -227,7 +250,7 @@ def _literal_candidate(use: LiteralUse, owner: Owner) -> _Candidate:
         {
             "code": _VOCABULARY_LITERAL,
             "literal": use.literal,
-            "owner": {"path": owner.path, "line": owner.start_line, "name": owner.name},
+            "owner": {PATH_FIELD: owner.path, "line": owner.start_line, "name": owner.name},
             "message": message,
         },
         (location,),
@@ -523,18 +546,58 @@ def _finish(
     )
 
 
-def run_variant_dispatch(
-    context: AdapterContext, *, driver_for: _ShapeDrivers, suites_for: _TestSuites,
-    edges_for: _DependencyEdges,
+def _run_variant_dispatch(
+    context: AdapterContext,
 ) -> CheckResult:
     """Check dispatch vocabularies, external literal uses, and trial conversions."""
     check = context.check
     start = time.monotonic()
     try:
-        measured = _measure(context, driver_for, suites_for, edges_for)
+        driver_for = partial(_variant_driver, context.language_drivers)
+        measured = _measure(context, driver_for, _shape_suites, _variant_edges)
     except (GateError, ValueError, RecursionError) as error:
         result = ratchet_error(check, start, context.prefix, error)
         result.configuration_error = True
         return result
     mark_step("variant-dispatch rules")
     return _finish(context, check, start, measured)
+
+
+def _variant_driver(
+    registry: LanguageRegistry, language: str | None,
+) -> Callable[[Path, list[str]], languages.VariantShapes] | None:
+    if language not in registry:
+        return None
+    return languages.driver(languages.language_records(registry), "variant_shapes", language,
+                            lambda driver: driver.variant_shapes)
+
+
+def _variant_edges(
+    context: AdapterContext,
+) -> tuple[list[module_graph.Edge], list[module_graph.ImportBinding]]:
+    sources = graph_languages(context, context.files)
+    bindings: list[module_graph.ImportBinding] = []
+    python_edges = partial(python_lang.measure_edges, bindings=bindings)
+
+    native_edges = edge_driver(context.language_drivers)
+
+    def driver_for(language: str | None) -> module_graph.EdgeDriver:
+        return python_edges if language == languages.PYTHON else native_edges(language)
+
+    extraction = read_graph(context, sources, module_graph.GraphExecution(
+        evidence_dir=context.evidence_dir, budget=default_budget(None), driver_for=driver_for,
+    ))
+    kinds = {"import", "require", "deferred-require", "source"}
+    return [edge for edge in extraction.edges if edge.kind in kinds], bindings
+
+
+ADAPTER = AdapterDescriptor(
+    policy.AdapterName.VARIANT_DISPATCH,
+    ("scope", "base", "baseline"),
+    _parse_spec,
+    _run_variant_dispatch,
+    location_coverage="complete",
+    runs_suite=False,
+    layer=policy.INTERFACE_LAYER,
+    advisory_context_adapters=(policy.AdapterName.ELISP_TESTS,),
+)

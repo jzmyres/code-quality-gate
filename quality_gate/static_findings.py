@@ -3,10 +3,22 @@ from __future__ import annotations
 
 import hashlib
 import json
+import sys
 from collections import defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass
 
+from . import ratchet
+from .adapter_core import AdapterContext
+from .gate_result import (
+    CheckResult,
+    RatchetRecord,
+    check_result,
+    finish_ratchet,
+    load_check_baseline,
+    ratchet_error,
+)
+from .policy import GateError
 from .ratchet import Finding, Location
 
 
@@ -43,3 +55,55 @@ def aggregate(family: str, occurrences: Iterable[Occurrence]) -> list[Finding]:
     for row in occurrences:
         grouped[row.subject(family)].append(row)
     return [_finding(subject, grouped[subject]) for subject in sorted(grouped)]
+
+
+type SourceMeasurement = dict[str, object]
+
+
+@dataclass(frozen=True, kw_only=True)
+class SourceEvidence:
+    """Hold occurrence rows, reader errors, and subjects the reader could not measure."""
+
+    rows: Iterable[Occurrence]
+    errors: list[str]
+    unmeasured: frozenset[str] = frozenset()
+
+
+def source_occurrences(
+    context: AdapterContext,
+    start: float,
+    measurement: dict[str, object],
+    family: str,
+    *,
+    evidence: SourceEvidence,
+) -> CheckResult:
+    """Evaluate source occurrences against the check baseline when every reader succeeds."""
+    if evidence.errors:
+        return ratchet_error(context.check, start, context.prefix, GateError("\n".join(evidence.errors)))
+    try:
+        entries = load_check_baseline(context.check)
+    except GateError as error:
+        return ratchet_error(context.check, start, context.prefix, error)
+    findings = aggregate(family, evidence.rows)
+    domain = ratchet.Domain.all()
+    if evidence.unmeasured:
+        subjects = {entry.subject for entry in entries} - evidence.unmeasured
+        domain = ratchet.Domain.of_subjects(tuple(sorted(subjects)))
+    return finish_ratchet(
+        context.check,
+        context.prefix,
+        start,
+        f"{len(findings)} distinct source findings measured",
+        record=RatchetRecord(findings=findings, entries=entries, domain=domain, measurement=measurement),
+    )
+
+
+def source_diagnostics(
+    context: AdapterContext, start: float, measurement: dict[str, object], problems: list[str],
+) -> CheckResult:
+    """Print read errors and findings and return their combined verdict."""
+    for problem in problems:
+        print(f"{context.prefix}: {problem}", file=sys.stderr)
+    reason = "\n".join(problems) or None
+    return check_result(context.check, start, "fail" if reason else "pass", reason=reason,
+                         measurement=measurement)

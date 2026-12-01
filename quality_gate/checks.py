@@ -14,8 +14,6 @@ import sys
 import tempfile
 import time
 import uuid
-from .adapters import ContractEvidence
-from .adapters import ContractInventory
 from collections.abc import Callable, Iterable, Iterator
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
@@ -23,18 +21,22 @@ from pathlib import Path
 from types import FrameType
 
 from . import gate_result as gate_result
+from .adapter_core import AdapterContext
 from .adapters import (
     AdapterDescriptor,
+    ContractEvidence,
+    ContractInventory,
     DependencyEvidence,
     GraphCache,
     adapter_for,
     bounded_graph_report,
+    empty_class_selection,
     extract_contract_graph,
+    language_drivers,
     measure_change_cost,
     measure_history,
     module_contract_findings,
     module_ownership,
-    empty_class_selection,
 )
 from .files import (
     BUILTIN_RESULT_KINDS,
@@ -44,31 +46,38 @@ from .files import (
     DiffBaseOverride,
     GitInspectionError,
     InventoryClasses,
+    changed_paths,
     format_class_names,
     git,
+    read_regular,
+    resolve_diff_base,
+    select_files,
+    source_languages,
     split_nul,
     untracked_files,
-    changed_paths,
-    hygiene_result as hygiene_result,
-    read_regular,
-    requested_scope as requested_scope,
-    resolve_diff_base,
-    resolve_scope as resolve_scope,
-    source_languages,
-    select_files,
     validate_inventory,
 )
-from .json_input import mapping
+from .files import (
+    hygiene_result as hygiene_result,
+)
+from .files import (
+    requested_scope as requested_scope,
+)
+from .files import (
+    resolve_scope as resolve_scope,
+)
 from .gate_result import (
-    NOT_APPLICABLE,
     FAIL,
-    AdapterContext,
-    CheckResult as CheckResult,
+    NOT_APPLICABLE,
     budget_detail,
     check_result,
     load_check_baseline,
     tail_diagnostics,
 )
+from .gate_result import (
+    CheckResult as CheckResult,
+)
+from .json_input import mapping
 from .policy import (
     LAYER_ORDER,
     MODULE_CONTRACTS_ID,
@@ -77,24 +86,38 @@ from .policy import (
     CheckDef,
     Config,
     ConfigError,
-    GateError as GateError,
     UsageError,
     policy_order,
     required_text,
 )
+from .policy import (
+    GateError as GateError,
+)
 from .ratchet import (
     RUN_DATE,
+    UNSELECTED_SUBJECTS,
     BaselineEntry,
     BaselineScope,
     RatchetResult,
-    UNSELECTED_SUBJECTS,
     baseline_scope,
     has_missing_file,
     pruned_entries,
     recorded_entries,
     resolve_stale,
     stale_findings,
+)
+from .ratchet import (
     write_baseline as write_baseline,
+)
+from .runner import (
+    CheckDeadline,
+    RunTimeoutError,
+    check_deadline,
+    execution_outcome,
+    mark_step,
+    publication_directory,
+    remaining_budget,
+    temporary_directory,
 )
 from .trust import (
     RevisionPolicyError,
@@ -106,15 +129,6 @@ from .trust import (
     revision_has_policy,
     revision_staging_area,
     revision_tree,
-)
-from .runner import (
-    CheckDeadline,
-    RunTimeoutError,
-    check_deadline,
-    execution_outcome,
-    mark_step,
-    remaining_budget,
-    publication_directory, temporary_directory,
 )
 
 RUN_ALLOWANCE_SECONDS = 300
@@ -468,6 +482,7 @@ def _adapter_runner(
         execution.base_override,
         execution.selection,
         inventory_files=workspace.files,
+        language_drivers=language_drivers(),
         graph_cache=execution.graph_cache,
     )
     measure = _measure_adapter if check.baseline is None else _measure_baseline
@@ -694,6 +709,7 @@ def _extract_module_contracts(
                     classes=inventory.classes,
                     inventory_files=inventory.inventory_files,
                     graph_cache=inventory.graph_cache,
+                    language_drivers=language_drivers(),
                 ),
                 evidence=ContractEvidence(evidence_dir=destination.evidence_dir, partial=partial),
             )
@@ -2038,7 +2054,7 @@ def _publish_check(
                 reasons = ", ".join(document["widening_reasons"])
                 print(f"check: targeted widening ({reasons})", flush=True)
             _print_check_report(document, results, notices)
-            _print_record_report(document.get("record"))
+            _print_record_report(document.get(gate_result.MAP_RECORD_SCOPE))
 
 
 def _print_record_report(record: gate_result.RecordReport | None) -> None:
@@ -2056,7 +2072,7 @@ def _check_scope(
         scope = requested_scope(only=only, prune=bool(prune), full=recording)
         resolve_scope(root, scope, None, None)
     if recording:
-        return replace(scope, name="record")
+        return replace(scope, name=gate_result.MAP_RECORD_SCOPE)
     return replace(scope, name="prune") if prune else scope
 
 
@@ -2306,7 +2322,7 @@ def _finish_ledger(
     except UsageError as error:
         if not completion.writes:
             raise
-        if "record" not in document:
+        if gate_result.MAP_RECORD_SCOPE not in document:
             document["prune"]["performed"] = True
         document["decision"] = "error"
         document["error"] = str(error)

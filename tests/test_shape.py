@@ -7,7 +7,7 @@ import shutil
 import unittest
 from unittest import mock
 
-from support import report_field, report_rows, report_text, FixtureCase, output
+from support import FixtureCase, output, report_field, report_rows, report_text
 
 from quality_gate import adapters, elisp_crap, elisp_lang, languages, runner, shape
 
@@ -262,7 +262,7 @@ max_chain = 2
     def test_shell_reader_uses_only_declared_suite_references(self) -> None:
         path = "suite.sh"
         content = {path: b"check_sample() { run sample; }\n"}
-        driver = adapters._shape_driver(languages.BASH)
+        driver = shape._shape_driver(adapters.language_drivers())(languages.BASH)
         with mock.patch.dict(os.environ, self.default_tool_env(), clear=True):
             unregistered = driver(languages.ShapeSources(self.repo, content))
             registered = driver(languages.ShapeSources(self.repo, content, suites=frozenset({path})))
@@ -280,7 +280,7 @@ max_chain = 2
     case $1 in *) :;; active|ready) :;; esac
 }
 """
-        driver = adapters._shape_driver(languages.BASH)
+        driver = shape._shape_driver(adapters.language_drivers())(languages.BASH)
         with mock.patch.dict(os.environ, self.default_tool_env(), clear=True):
             index = driver(languages.ShapeSources(self.repo, {path: source}))[path]
         function, = index.functions
@@ -288,7 +288,7 @@ max_chain = 2
 
     @unittest.skipUnless(shutil.which("emacs"), "requires batch Emacs")
     def test_elisp_shape_uses_configured_decision_rules(self) -> None:
-        driver = adapters._shape_driver(languages.LISP)
+        driver = shape._shape_driver(adapters.language_drivers())(languages.LISP)
         path = "src/sample.el"
         content = {path: b"(defun sample (value) (custom-branch value 1 2))\n"}
         settings = elisp_crap.ElispCrapSpec(
@@ -309,7 +309,7 @@ max_chain = 2
 
     def test_elisp_shape_reader_requires_one_report_per_source(self) -> None:
         path = "sample.el"
-        driver = adapters._shape_driver(languages.LISP)
+        driver = shape._shape_driver(adapters.language_drivers())(languages.LISP)
         row: list[object] = [path, [], [], [], None, []]
         reports: tuple[list[list[object]], ...] = ([], [row, row], [["unrequested.el", *row[1:]]])
         for rows in reports:
@@ -332,7 +332,7 @@ max_chain = 2
         with mock.patch.dict(os.environ, self.default_tool_env(), clear=True):
             for language, path, source in cases:
                 with self.subTest(language=language):
-                    driver = adapters._shape_driver(language)
+                    driver = shape._shape_driver(adapters.language_drivers())(language)
                     index = driver(languages.ShapeSources(self.repo, {path: source}))[path]
                     function, = index.functions
                     calls = {"sample": tuple(site for site in index.calls if site.name == "sample")}

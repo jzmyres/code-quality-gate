@@ -77,7 +77,7 @@ class ShardsTests(unittest.TestCase):
         return result, lines
 
     def _adapter_counts(self, result: subprocess.CompletedProcess[str]) -> tuple[int | None, int | None]:
-        spec = python_tests.parse_spec(
+        spec = python_tests._parse_spec(
             {
                 "run": ["{python}", str(self.script), "-s", "tests"],
                 "tests_pattern": r"^Ran (\d+) tests? in",

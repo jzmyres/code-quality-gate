@@ -3,8 +3,9 @@ from __future__ import annotations
 
 import subprocess
 
-from support import report_rows
-from support import BASE_CONFIG, GATE, FixtureCase, output
+from support import BASE_CONFIG, GATE, FixtureCase, output, report_rows
+
+from quality_gate import adapters, languages, shell_syntax
 
 __all__ = ()
 
@@ -116,7 +117,6 @@ class NamesTests(FixtureCase):
         self.assertIn("expected prefix 'sample--'", result.stderr)
 
     def test_clean_names_pass_and_shell_is_reported_as_unmeasured(self) -> None:
-        from quality_gate import adapters, languages
         from quality_gate.profile import PROFILE
 
         self.add_file(
@@ -143,17 +143,17 @@ class NamesTests(FixtureCase):
         self.assertIn("bash: names not measured", result.stderr)
         rule = PROFILE["names"]
         self.assertTrue(rule.required)
-        self.assertTrue(rule.supports(languages.PYTHON, adapters.LANGUAGE_DRIVERS))
-        self.assertTrue(rule.supports(languages.LISP, adapters.LANGUAGE_DRIVERS))
-        self.assertFalse(rule.supports(languages.BASH, adapters.LANGUAGE_DRIVERS))
+        self.assertTrue(rule.supports(languages.PYTHON, adapters.language_drivers()))
+        self.assertTrue(rule.supports(languages.LISP, adapters.language_drivers()))
+        self.assertFalse(rule.supports(languages.BASH, adapters.language_drivers()))
 
     def test_python_reader_preserves_encoded_names_and_reports_syntax_errors(self) -> None:
-        from quality_gate import adapters, comments, names, python_lang, runner
+        from quality_gate import comments, names, python_lang, runner
 
         path = self.add_file("encoded.py", b"# coding: latin-1\ncaf\xe9 = 1\n")
         broken = self.add_file("broken.py", "def invalid(:\n")
         source = comments.CommentSource(
-            self.repo, adapters._parse_shell, runner.remaining_budget, "emacs", 30,
+            self.repo, shell_syntax.parse_shell, runner.remaining_budget, "emacs", 30,
         )
 
         expected = [names.Binding("encoded.py", 2, "caf\u00e9")]
@@ -166,12 +166,12 @@ class NamesTests(FixtureCase):
         self.assertIn("invalid syntax", failure.text)
 
     def test_elisp_reader_preserves_global_flags_and_reports_reader_errors(self) -> None:
-        from quality_gate import adapters, comments, elisp_lang, names, runner
+        from quality_gate import comments, elisp_lang, names, runner
 
         path = self.add_file("sample.el", "(defun sample-build\n    (values) values)\n")
         broken = self.add_file("broken.el", ")\n")
         source = comments.CommentSource(
-            self.repo, adapters._parse_shell, runner.remaining_budget, "emacs", 30,
+            self.repo, shell_syntax.parse_shell, runner.remaining_budget, "emacs", 30,
         )
 
         expected = [

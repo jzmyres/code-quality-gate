@@ -134,6 +134,7 @@ reason = "AGPL-3.0 licence text"
 files = [
     "qg.py",
     "quality_gate/__init__.py",
+    "quality_gate/adapter_core.py",
     "quality_gate/api_shape.py",
     "quality_gate/checks.py",
     "quality_gate/cli.py",
@@ -146,6 +147,7 @@ files = [
     "quality_gate/json_input.py",
     "quality_gate/languages.py",
     "quality_gate/lint.py",
+    "quality_gate/module_contracts.py",
     "quality_gate/module_graph.py",
     "quality_gate/module_tree.py",
     "quality_gate/names.py",
@@ -159,12 +161,14 @@ files = [
     "quality_gate/static_findings.py",
     "quality_gate/swallowed_errors.py",
     "quality_gate/tools.py",
+    "quality_gate/tree_edges.py",
     "quality_gate/type_check.py",
     "quality_gate/untyped_interior.py",
     "quality_gate/trust.py",
     "quality_gate/worklist.py",
 ]
 entry_points = [
+    "quality_gate/adapter_core.py",
     "quality_gate/api_shape.py",
     "quality_gate/checks.py",
     "quality_gate/cli.py",
@@ -177,6 +181,7 @@ entry_points = [
     "quality_gate/json_input.py",
     "quality_gate/languages.py",
     "quality_gate/lint.py",
+    "quality_gate/module_contracts.py",
     "quality_gate/module_graph.py",
     "quality_gate/module_tree.py",
     "quality_gate/names.py",
@@ -190,12 +195,13 @@ entry_points = [
     "quality_gate/static_findings.py",
     "quality_gate/swallowed_errors.py",
     "quality_gate/tools.py",
+    "quality_gate/tree_edges.py",
     "quality_gate/type_check.py",
     "quality_gate/untyped_interior.py",
     "quality_gate/trust.py",
     "quality_gate/worklist.py",
 ]
-allowed_dependencies = ["composition", "other-adapters", "ratchet"]
+allowed_dependencies = ["composition", "other-adapters", "ratchet", "elisp-tests"]
 
 [modules.composition]
 files = ["quality_gate/adapters.py", "quality_gate/change_cost.py", "quality_gate/history.py", "quality_gate/shared_files.py"]
@@ -245,6 +251,7 @@ entry_points = [
     "quality_gate/elisp/qg-elisp-lint.el",
     "quality_gate/elisp/qg-elisp-list.el",
     "quality_gate/elisp/qg-elisp-mutation.el",
+    "quality_gate/elisp/qg-elisp-shape.el",
     "quality_gate/elisp/qg-elisp-shims.el",
     "quality_gate/elisp/qg-elisp-surface-owner.el",
     "quality_gate/elisp/qg-elisp-swallowed.el",
@@ -264,6 +271,7 @@ files = [
     "quality_gate/command.py",
     "quality_gate/digest_fields.py",
     "quality_gate/env_surface.py",
+    "quality_gate/parallel_variants.py",
     "quality_gate/secrets.py",
     "quality_gate/shape.py",
     "quality_gate/shell_syntax.py",
@@ -276,6 +284,7 @@ entry_points = [
     "quality_gate/command.py",
     "quality_gate/digest_fields.py",
     "quality_gate/env_surface.py",
+    "quality_gate/parallel_variants.py",
     "quality_gate/secrets.py",
     "quality_gate/shape.py",
     "quality_gate/shell_syntax.py",
@@ -288,7 +297,7 @@ allowed_dependencies = ["core", "elisp", "ratchet"]
 [modules.mutation]
 files = ["quality_gate/mutation.py"]
 entry_points = ["quality_gate/mutation.py"]
-allowed_dependencies = ["core", "other-adapters", "ratchet", "python-tests"]
+allowed_dependencies = ["core", "other-adapters", "ratchet", "python", "python-tests", "elisp-tests"]
 
 [modules.ratchet]
 files = ["quality_gate/ratchet.py"]

@@ -5,34 +5,39 @@ import json
 import os
 import shlex
 import subprocess
-from functools import partial
 import unittest
 from collections.abc import Callable, Mapping, Sequence
+from functools import partial
 from pathlib import Path
 from typing import Unpack
 from unittest import mock
 
 from support import (
     GATE,
-    assert_sampled_test,
-    assert_unreadable_cgroup,
-    unreadable_cgroup,
-    RunOptions,
     FixtureCase,
+    RunOptions,
     assert_gate_temporary_directory,
+    assert_sampled_test,
     assert_temporary_failure,
     assert_temporary_listing_error,
+    assert_unreadable_cgroup,
     baseline_text,
     long_temporary_directory,
     output,
-    report_field, report_object, report_rows, report_text, report_value,
+    report_field,
+    report_object,
+    report_rows,
+    report_text,
+    report_value,
+    unreadable_cgroup,
 )
 from support_elisp_tests import MODULE, SUITE, config
 
 from quality_gate import adapters, policy
 from quality_gate import elisp_tests as collector
 from quality_gate import runner as gate_runner
-from quality_gate.gate_result import AdapterContext, CheckResult
+from quality_gate.adapter_core import AdapterContext
+from quality_gate.gate_result import CheckResult
 
 __all__ = ()
 
@@ -48,7 +53,7 @@ REPORT_VERSION_MISMATCHES: tuple[object, ...] = (
     [],
     {},
 )
-PASSING_RESULT: collector.ErtResult = {
+PASSING_RESULT: collector._ErtResult = {
     "position": 0, "id": "passing", "outcome": "ert-test-passed", "expected": True,
     "duration_seconds": 0.125, "worker_pid": 123, "started_at": 1.0, "ended_at": 1.125,
 }
@@ -76,6 +81,7 @@ def _evidence_consumer_parse(
 
 def _evidence_consumer_run(context: AdapterContext) -> CheckResult:
     import time
+
     from quality_gate.gate_result import check_result
     check, prior = context.check, context.prior
     spec = check.spec

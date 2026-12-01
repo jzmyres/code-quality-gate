@@ -3,28 +3,40 @@ from __future__ import annotations
 
 import re
 import time
-from .policy import IntegerBounds
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TypedDict, Unpack
 
-from . import output_patterns, policy
+from . import output_patterns, policy, ratchet
+from .adapter_core import AdapterContext, AdapterDescriptor, spec_budget, adapter_selection
 from .files import format_class_names
 from .gate_result import (
-    TestEvidence, TimedCheck,
-    AdapterContext, CheckResult, adapter_selection, check_result, tests_result,
+    FAIL,
+    CheckResult,
+    RatchetRecord,
+    TestEvidence,
+    TimedCheck,
+    check_result,
+    configuration_error,
+    finish_ratchet,
+    load_check_baseline,
+    tests_result,
 )
 from .policy import (
     DEFAULT_BUDGET_SECONDS,
     CheckDef,
+    GateError,
+    IntegerBounds,
     ParsedSpec,
+    RawTable,
     UnsupportedError,
     UsageError,
+    baseline_path,
     config_error,
     integer,
     string,
 )
-from .runner import RunLimits, Diagnostics, RunResult, execution_outcome, mark_step, run
+from .runner import Diagnostics, RunLimits, RunResult, execution_outcome, mark_step, run
 from .tools import tool_binary
 
 
@@ -41,7 +53,7 @@ class CommandSpec:
     skipped_pattern_re: re.Pattern[str] | None = None
 
 
-def parse_spec(
+def _parse_spec(
     raw: dict[str, object], root: Path, path: Path, full_key: str
 ) -> ParsedSpec:
     """Validate the argument template and compile output patterns with their policy locations."""
@@ -392,7 +404,7 @@ def _command_evidence(
     return outcome
 
 
-def run_command(context: AdapterContext) -> CheckResult:
+def _run_command(context: AdapterContext) -> CheckResult:
     """Expand the policy command, execute it and convert its output into check evidence."""
     root, check, prefix = context.root, context.check, context.prefix
     spec, start, selected, names = adapter_selection(context)
@@ -431,3 +443,53 @@ def run_command(context: AdapterContext) -> CheckResult:
         deadline,
         status=_CommandStart(check=check, spec=spec, start=start, prefix=prefix)
     )
+
+
+def _command_with_baseline_spec(raw: RawTable, root: Path, path: Path, key: str) -> ParsedSpec:
+    parsed = _parse_spec(raw, root, path, key)
+    baseline = baseline_path(raw, root, path, key)
+    if baseline is None:
+        return parsed
+    if raw.get("direction") == "min":
+        raise config_error(path, f"{key}.direction", "'max'", "'min'")
+    return replace(parsed, threshold=0, baseline=baseline)
+
+
+def _run_command_with_baseline(context: AdapterContext) -> CheckResult:
+    check = context.check
+    if check.baseline is None:
+        return _run_command(context)
+    start = time.monotonic()
+    try:
+        entries = load_check_baseline(check)
+    except GateError as error:
+        return configuration_error(check, start, context.prefix, error)
+    result = _run_command(context)
+    if not result.completed_with_verdict():
+        return result
+    findings = [ratchet.Finding("command", 1, "")] if result.outcome == FAIL else []
+    measured = finish_ratchet(
+        check,
+        context.prefix,
+        start,
+        "command measured",
+        record=RatchetRecord(findings=findings, entries=entries, domain=ratchet.Domain.all()),
+    )
+    result.ratchet = measured.ratchet
+    result.findings = measured.findings
+    result.resolved_baseline_entries = measured.resolved_baseline_entries
+    result.outcome = measured.outcome
+    result.satisfied = measured.is_satisfied()
+    return result
+
+
+ADAPTER = AdapterDescriptor(
+    policy.AdapterName.COMMAND,
+    ("run", "budget_seconds", "must_match", "tests_pattern", "skipped_pattern", "layer", "baseline"),
+    _command_with_baseline_spec,
+    _run_command_with_baseline,
+    no_tests_hint=" (no tests_pattern)",
+    budget=spec_budget,
+    runs_suite=False,
+    layer="configured",
+)

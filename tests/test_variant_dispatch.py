@@ -4,33 +4,35 @@ from __future__ import annotations
 import ast
 import subprocess
 import unittest
+from functools import partial
 from unittest import mock
 
-from support import report_value
-from support import (
-    fixture_check,
-    fixture_context,
-    report_object,
-    report_rows,
-    report_text,
-    stub_check_result,
-    syntax_node,
-)
 from support import (
     BASE_CONFIG,
     FixtureCase,
     _add_check_to_class,
     baseline_text,
+    fixture_check,
+    fixture_context,
     output,
+    report_object,
+    report_rows,
+    report_text,
+    report_value,
+    stub_check_result,
+    syntax_node,
 )
 
 from quality_gate import adapters, elisp_lang, python_lang, ratchet, shell_lang, variant_dispatch
-from quality_gate.adapters import GRAPH_SHELL_PARSER, _shape_suites, _variant_driver, load_config
+from quality_gate.adapters import load_config
 from quality_gate.files import DiffBase
 from quality_gate.gate_result import CheckResult
+from quality_gate.languages import shape_suites as _shape_suites
 from quality_gate.module_graph import ImportBinding
-from quality_gate.shape import Diff
 from quality_gate.runner import RunResult
+from quality_gate.shape import Diff
+from quality_gate.shell_syntax import GRAPH_SHELL_PARSER
+from quality_gate.variant_dispatch import _variant_driver
 
 __all__ = ()
 
@@ -1182,8 +1184,8 @@ class InputTests(VariantCase):
 
 class SpecTests(VariantCase):
     def test_the_adapter_declares_its_parse_and_run_functions(self) -> None:
-        self.assertTrue(callable(variant_dispatch.parse_spec))
-        self.assertTrue(callable(variant_dispatch.run_variant_dispatch))
+        self.assertTrue(callable(variant_dispatch._parse_spec))
+        self.assertTrue(callable(variant_dispatch._run_variant_dispatch))
 
     def test_the_policy_keys_are_parsed_with_their_defaults(self) -> None:
         self.write_config(variant_config().replace('scope = "tree"\n', ''))
@@ -1210,10 +1212,7 @@ class SpecTests(VariantCase):
             "quality_gate.variant_dispatch.select_files",
             return_value=(["pkg/app.py"], []),
         ):
-            result = variant_dispatch.run_variant_dispatch(
-                context, driver_for=_variant_driver, suites_for=_shape_suites,
-                edges_for=adapters._variant_edges,
-            )
+            result = variant_dispatch._run_variant_dispatch(context)
         document = result.to_json()
         self.assertEqual(document["id"], VARIANT_CHECK)
         self.assertEqual(document["adapter"], "variant_dispatch")
@@ -1725,7 +1724,8 @@ class ReaderHelperTests(VariantCase):
             return_value=(["pkg/app.py"], []),
         ):
             candidates, count, base = variant_dispatch._measure(
-                context, _variant_driver, _shape_suites, adapters._variant_edges,
+                context, partial(_variant_driver, adapters.language_drivers()),
+                _shape_suites, variant_dispatch._variant_edges,
             )
         self.assertEqual((candidates, count, base), ([], 1, None))
 

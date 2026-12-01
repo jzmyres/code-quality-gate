@@ -294,7 +294,7 @@ def run(name):
         self.write_config(CONFIG.replace('adapter = "dead_code"', 'adapter = "dead_code"\ndirection = "min"'))
         descriptor = adapters.adapter_for("dead_code")
         assert descriptor is not None
-        self.assertIs(descriptor.parse, dead_code.parse_spec)
+        self.assertIs(descriptor.parse, dead_code._parse_spec)
         with self.assertRaisesRegex(policy.ConfigError, r"checks.dead.direction: expected 'max'"):
             load_config(self.repo)
 
@@ -302,9 +302,11 @@ def run(name):
         self.write_config(CONFIG)
         config = load_config(self.repo)
         context = AdapterContext(
-            self.repo, config, config.checks[CHECK], [], {}, "check: dead", {}, self.base, inventory_files=[],
+            self.repo, config, config.checks[CHECK], [], {}, "check: dead", {}, self.base,
+            language_drivers=adapters.language_drivers(),
+            inventory_files=[],
         )
-        result = dead_code.run_dead_code(context)
+        result = dead_code._run_dead_code(context)
         self.assertTrue(result.configuration_error)
         self.assertIn("expected at least one selected tracked production Python source", result.reason or "")
 

@@ -2,18 +2,33 @@ check = "variant-dispatch"
 metric_version = "variant-dispatch/3"
 
 [[entry]]
-subject = "quality_gate/adapters.py:variant/070275e38f0ca04e02db0b4e2a0381c9872c3d7d4b71ea47a762c7b4d91f45ee"
-bound = 2
-reason = "GSO: existing vocabulary literals; cleared by debt row"
-
-[[entry]]
 subject = "quality_gate/adapters.py:variant/218e5d81269ffecbdaf2e83670225997ffa9d9d9443b3057b0ff9a955afb7f34"
 bound = 3
 reason = "GSO: existing vocabulary literals; cleared by debt row"
 
 [[entry]]
-subject = "quality_gate/adapters.py:variant/2990c2dee9194b49eceb5842a1d82415fa3792fd2dbfba48cd1ec10192483311"
+subject = "quality_gate/secrets.py:variant/2990c2dee9194b49eceb5842a1d82415fa3792fd2dbfba48cd1ec10192483311"
 bound = 3
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/module_graph.py:variant/6585861077827201a1764a062c0c5e05cfebf743d0eeaf4db4bac138d40adb27"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/adapters.py:variant/6d1ec2753247573e404a9c035b7727fee3cbd633a0a30ecd3e9f09f9fde5082d"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/env_surface.py:variant/88bddd3664c5eb171649df6c2231a1ffd00b421d0b0c1a6ae2a5d9e58bbf9ee3"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/adapters.py:variant/070275e38f0ca04e02db0b4e2a0381c9872c3d7d4b71ea47a762c7b4d91f45ee"
+bound = 2
 reason = "GSO: existing vocabulary literals; cleared by debt row"
 
 [[entry]]
@@ -32,11 +47,6 @@ bound = 1
 reason = "GSO: existing vocabulary literals; cleared by debt row"
 
 [[entry]]
-subject = "quality_gate/adapters.py:variant/6585861077827201a1764a062c0c5e05cfebf743d0eeaf4db4bac138d40adb27"
-bound = 1
-reason = "GSO: existing vocabulary literals; cleared by debt row"
-
-[[entry]]
 subject = "quality_gate/adapters.py:variant/69ec290161b999105c59b4c7ef531d7031097e59d82511ed30b7311a46f2bdd8"
 bound = 1
 reason = "GSO: existing vocabulary literals; cleared by debt row"
@@ -47,22 +57,12 @@ bound = 3
 reason = "GSO: existing vocabulary literals; cleared by debt row"
 
 [[entry]]
-subject = "quality_gate/adapters.py:variant/6d1ec2753247573e404a9c035b7727fee3cbd633a0a30ecd3e9f09f9fde5082d"
-bound = 1
-reason = "GSO: existing vocabulary literals; cleared by debt row"
-
-[[entry]]
 subject = "quality_gate/adapters.py:variant/70027ef143b26019bf5810c01714a5e78bd8d1bdc2651c57ae0db67fef3f7423"
 bound = 1
 reason = "GSO: existing vocabulary literals; cleared by debt row"
 
 [[entry]]
 subject = "quality_gate/adapters.py:variant/7e57ad1d34ffeb2697fb025d2082a2c329aff0170dabd0f4f6e64e7c6ef40b82"
-bound = 1
-reason = "GSO: existing vocabulary literals; cleared by debt row"
-
-[[entry]]
-subject = "quality_gate/adapters.py:variant/88bddd3664c5eb171649df6c2231a1ffd00b421d0b0c1a6ae2a5d9e58bbf9ee3"
 bound = 1
 reason = "GSO: existing vocabulary literals; cleared by debt row"
 

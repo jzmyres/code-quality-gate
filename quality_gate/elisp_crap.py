@@ -3,18 +3,19 @@ from __future__ import annotations
 
 import os
 import sys
-from .gate_result import CrapRecord, RatchetEvidence
 from collections.abc import Callable
 from pathlib import Path
 from typing import TypedDict, TypeGuard
 
-from . import crap
-from .elisp_tests import ElispTestsSpec, lisp_string, ert_temporary_directory, probe_version
+from . import crap, policy
+from .adapter_core import AdapterContext, AdapterDescriptor, adapter_selection, deferred_measurement
+from .elisp_tests import ElispTestsSpec, ert_temporary_directory, lisp_string, probe_version
 from .files import MeasurementUnavailableError, format_class_names
 from .gate_result import (
-    AdapterContext,
+    MAP_CRAP_FIELDS,
     CheckResult,
-    adapter_selection,
+    CrapRecord,
+    RatchetEvidence,
     finish_crap_ratchet,
     ratchet_error,
     ratchet_result,
@@ -26,7 +27,7 @@ from .policy import RATCHET_BUDGET_SECONDS, BaselineEntry, GateError, ParsedSpec
 from .runner import RunLimits, RunResult, mark_step, run
 
 
-def parse_spec(
+def _parse_spec(
     raw: dict[str, object], root: Path, path: Path, full_key: str
 ) -> ParsedSpec:
     """Read the ERT prerequisite and baseline for the Emacs complexity metric."""
@@ -59,7 +60,7 @@ def _command(
     return [emacs, "-Q", "--batch", "-l", str(helper), "--eval", form]
 
 
-class Definition(TypedDict):
+class _Definition(TypedDict):
     """Map a parsed function to its file span and branch complexity."""
     file: str
     name: str
@@ -70,7 +71,7 @@ class Definition(TypedDict):
     cc: int
 
 
-class EdebugDefinition(TypedDict):
+class _EdebugDefinition(TypedDict):
     """Retain the instrumented symbol, position and stop-point counts emitted by ERT."""
     file: str
     symbol: str
@@ -80,7 +81,7 @@ class EdebugDefinition(TypedDict):
 
 
 class _DefinitionReport(TypedDict):
-    definitions: list[Definition]
+    definitions: list[_Definition]
 
 
 class _ErrorReport(TypedDict):
@@ -101,7 +102,7 @@ def _definition_numbers(item: dict[str, object]) -> bool:
     return False
 
 
-def _valid_definition(item: object, selected: list[str]) -> TypeGuard[Definition]:
+def _valid_definition(item: object, selected: list[str]) -> TypeGuard[_Definition]:
     return (isinstance(item, dict) and set(item) == {"file", "name", "line", "end_line", "start", "end", "cc"}
             and item["file"] in selected and isinstance(item["name"], str) and _definition_numbers(item))
 
@@ -117,7 +118,7 @@ def _valid_document(document: object, selected: list[str]) -> TypeGuard[_Definit
             and all(_valid_definition(item, selected) for item in document["definitions"]))
 
 
-def _read_result(path: Path, selected: list[str]) -> tuple[list[Definition], str | None]:
+def _read_result(path: Path, selected: list[str]) -> tuple[list[_Definition], str | None]:
     try:
         document = load_json(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeError, ValueError) as error:
@@ -133,18 +134,18 @@ type _FileKey = tuple[int, int] | str
 
 
 def _within_span(
-    definition: Definition, entry: EdebugDefinition, file_keys: dict[str, _FileKey],
+    definition: _Definition, entry: _EdebugDefinition, file_keys: dict[str, _FileKey],
 ) -> bool:
     position = entry["position"]
     return (file_keys[definition["file"]] == file_keys[entry["file"]]
             and definition["start"] <= position and position < definition["end"])
 
 
-def _identity(definition: Definition) -> str:
+def _identity(definition: _Definition) -> str:
     return f"{definition['file']}:{definition['name']}"
 
 
-def _duplicates(definitions: list[Definition]) -> list[str]:
+def _duplicates(definitions: list[_Definition]) -> list[str]:
     lines: dict[str, int] = {}
     failures = []
     for definition in definitions:
@@ -167,14 +168,14 @@ def _file_key(root: Path, name: str) -> _FileKey:
 
 
 def _file_keys(
-    root: Path, definitions: list[Definition], evidence: list[EdebugDefinition],
+    root: Path, definitions: list[_Definition], evidence: list[_EdebugDefinition],
 ) -> dict[str, _FileKey]:
     names = {item["file"] for rows in (definitions, evidence) for item in rows}
     return {name: _file_key(root, name) for name in names}
 
 
 def _counts(
-    root: Path, definitions: list[Definition], evidence: list[EdebugDefinition],
+    root: Path, definitions: list[_Definition], evidence: list[_EdebugDefinition],
 ) -> list[list[int]]:
     file_keys = _file_keys(root, definitions, evidence)
     counts = [[0, 0] for _ in definitions]
@@ -191,7 +192,7 @@ _REPORTING = crap.Reporting("points", "hits", "no Edebug stop point in this defi
 
 
 def measure_records(
-    root: Path, definitions: list[Definition], evidence: list[EdebugDefinition],
+    root: Path, definitions: list[_Definition], evidence: list[_EdebugDefinition],
 ) -> list[crap.Measurement]:
     """Join reader definitions with Edebug evidence, reporting missing or mismatched coverage."""
     return [
@@ -203,11 +204,11 @@ def measure_records(
     ]
 
 
-type _ComplexityDriver = Callable[[Path, list[Definition], list[EdebugDefinition]], list[crap.Measurement]]
+type _ComplexityDriver = Callable[[Path, list[_Definition], list[_EdebugDefinition]], list[crap.Measurement]]
 
 
 def _analyse(
-    root: Path, definitions: list[Definition], evidence: list[EdebugDefinition],
+    root: Path, definitions: list[_Definition], evidence: list[_EdebugDefinition],
     *, measure: _ComplexityDriver = measure_records,
 ) -> crap.Scores:
     failures = _duplicates(definitions)
@@ -254,7 +255,7 @@ def _child_failure(context: AdapterContext, start: float, child: RunResult) -> C
 
 def _complexity_document(
     context: AdapterContext, selected: list[str], start: float, child: RunResult, result: Path,
-) -> tuple[list[Definition] | None, CheckResult | None]:
+) -> tuple[list[_Definition] | None, CheckResult | None]:
     try:
         mark_step("Emacs complexity result")
         definitions, reason = _read_result(result, selected)
@@ -271,7 +272,7 @@ def _complexity_document(
 
 def _complexity(
     context: AdapterContext, selected: list[str], start: float,
-) -> tuple[list[Definition] | None, CheckResult | None]:
+) -> tuple[list[_Definition] | None, CheckResult | None]:
     spec = context.check.spec
     assert isinstance(spec, ElispCrapSpec)
     required = context.config.checks[spec.requires].spec
@@ -303,20 +304,20 @@ def definition_identities(root: Path, selected: list[str]) -> list[str]:
     return [_identity(definition) for definition in definitions]
 
 
-def _edebug_definition(row: object) -> TypeGuard[EdebugDefinition]:
+def _edebug_definition(row: object) -> TypeGuard[_EdebugDefinition]:
     match row:
         case {"file": str(), "symbol": str(), "position": int(), "stop_points": int(), "reached": int()}:
             return True
     return False
 
 
-def _edebug_evidence(rows: object) -> TypeGuard[list[EdebugDefinition]]:
+def _edebug_evidence(rows: object) -> TypeGuard[list[_EdebugDefinition]]:
     return isinstance(rows, list) and all(_edebug_definition(row) for row in rows)
 
 
 def _required(
     context: AdapterContext, start: float,
-) -> tuple[list[EdebugDefinition] | None, CheckResult | None]:
+) -> tuple[list[_EdebugDefinition] | None, CheckResult | None]:
     spec = context.check.spec
     assert isinstance(spec, ElispCrapSpec)
     name = spec.requires
@@ -362,8 +363,9 @@ def _finish_scores(
     )
 
 
-def run_crap(context: AdapterContext, *, measure: _ComplexityDriver = measure_records) -> CheckResult:
+def _run_elisp_crap(context: AdapterContext) -> CheckResult:
     """Read complexity once and score it against an earlier Edebug run."""
+    measure: _ComplexityDriver = deferred_measurement(context.language_drivers, "crap", "lisp")
     spec = context.check.spec
     assert isinstance(spec, ElispCrapSpec)
     required = context.config.checks[spec.requires].spec
@@ -398,3 +400,18 @@ def _run_crap(context: AdapterContext, *, measure: _ComplexityDriver) -> CheckRe
     mark_step("Elisp attribution")
     scores = _analyse(context.root, definitions, evidence, measure=measure)
     return _finish_scores(context, start, selected, scores)
+
+
+
+ADAPTER = AdapterDescriptor(
+    policy.AdapterName.ELISP_CRAP,
+    ("requires", "threshold", "baseline", "decision_rules"),
+    _parse_spec,
+    _run_elisp_crap,
+    location_coverage="complete",
+    display=crap.display,
+    requires_adapter="elisp_tests",
+    runs_suite=True,
+    layer=policy.DETAIL_LAYER,
+    map_fields=MAP_CRAP_FIELDS,
+)

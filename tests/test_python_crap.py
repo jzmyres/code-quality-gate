@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import NotRequired, TypedDict, TypeGuard
 from unittest import mock
 
+from quality_gate import adapters
 from quality_gate.policy import CheckDef
 
 from support import report_field, report_rows, report_text, report_value
@@ -1265,13 +1266,14 @@ class CrapRunTests(unittest.TestCase):
             config=types.SimpleNamespace(classes={}),
             files=[],
             classes={},
+            language_drivers=adapters.language_drivers(),
         )
 
     def test_run_reports_no_files_selected(self) -> None:
         context = self.context()
         stderr = io.StringIO()
         with mock.patch("sys.stderr", new=stderr):
-            result = python_crap.run_python_crap(context)
+            result = python_crap._run_python_crap(context)
         reason = (
             "no files selected (classes: none); "
             "zero inputs is not a pass"
@@ -1294,7 +1296,7 @@ class CrapRunTests(unittest.TestCase):
             "adapter_selection",
             return_value=selection,
         ), mock.patch("sys.stderr", new=stderr):
-            result = python_crap.run_python_crap(context)
+            result = python_crap._run_python_crap(context)
         message = "coverage unreliable: tests did not pass"
         self.assertEqual(result.outcome, "unsupported")
         self.assertEqual(result.reason, message)
@@ -1317,7 +1319,7 @@ class CrapRunTests(unittest.TestCase):
             "_crap_measure",
             return_value=(None, failure),
         ):
-            result = python_crap.run_python_crap(context)
+            result = python_crap._run_python_crap(context)
         self.assertIs(result, failure)
 
     def test_measure_reports_every_measurement_failure(self) -> None:

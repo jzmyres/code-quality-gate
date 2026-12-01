@@ -9,16 +9,22 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TypedDict
 
-from . import crap, shell_syntax
+from . import crap, policy, shell_syntax
+from .adapter_core import AdapterContext, AdapterDescriptor, adapter_selection, deferred_measurement
 from .files import bounded_shebang
 from .gate_result import (
-    AdapterContext, CheckResult, CrapRecord, RatchetEvidence, adapter_selection,
-    finish_crap_ratchet, ratchet_error, ratchet_result, tail_diagnostics,
+    MAP_CRAP_FIELDS,
+    CheckResult,
+    CrapRecord,
+    RatchetEvidence,
+    finish_crap_ratchet,
+    ratchet_error,
+    ratchet_result,
+    tail_diagnostics,
 )
 from .languages import ShellCrapSpec
 from .policy import GateError, ParsedSpec, RawTable
 from .runner import mark_step
-
 
 _METRIC = crap.CrapMetric(spec_type=ShellCrapSpec, version="shell-xtrace/1")
 _TRACE_LINE = re.compile(rb"^\++qg\t([^\t]*)\t([^\t]*)\t([^\t]*)\t([^\t]+)\t([1-9][0-9]*)\t")
@@ -26,7 +32,7 @@ _TRACE_LINE = re.compile(rb"^\++qg\t([^\t]*)\t([^\t]*)\t([^\t]*)\t([^\t]+)\t([1-
 type CrapDriver = Callable[[str, bytes, set[int]], list[crap.Measurement]]
 
 
-def parse_spec(raw: RawTable, root: Path, path: Path, full_key: str) -> ParsedSpec:
+def _parse_spec(raw: RawTable, root: Path, path: Path, full_key: str) -> ParsedSpec:
     """Validate the prerequisite, score threshold and optional baseline."""
     return crap.crap_spec(raw, root, path, full_key, metric=_METRIC)
 
@@ -124,8 +130,9 @@ def _finish(
     ))
 
 
-def run_crap(context: AdapterContext, *, measure: CrapDriver) -> CheckResult:
+def _run_shell_crap(context: AdapterContext) -> CheckResult:
     """Validate the test evidence and score only selected files with Bash traces."""
+    measure: CrapDriver = deferred_measurement(context.language_drivers, "crap", "bash")
     spec, start, selected, _names = adapter_selection(context)
     assert isinstance(spec, ShellCrapSpec)
     if failure := crap.instrumentation_failure(context, start, selected, spec.requires):
@@ -138,3 +145,18 @@ def run_crap(context: AdapterContext, *, measure: CrapDriver) -> CheckResult:
     except (GateError, OSError, KeyError, ValueError, RecursionError) as error:
         return ratchet_error(context.check, start, context.prefix, error)
     return _finish(context, start, selected, measured)
+
+
+
+ADAPTER = AdapterDescriptor(
+    policy.AdapterName.SHELL_CRAP,
+    ("requires", "threshold", "baseline"),
+    _parse_spec,
+    _run_shell_crap,
+    location_coverage="complete",
+    display=crap.display,
+    requires_adapter="python_tests",
+    runs_suite=True,
+    layer=policy.DETAIL_LAYER,
+    map_fields=MAP_CRAP_FIELDS,
+)
