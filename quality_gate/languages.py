@@ -71,6 +71,7 @@ class Language:
     types: DiagnosticDriver[TypesSpec] | None = None
     api_shape: api_shape.ApiDriver | None = None
     untyped_interior: UntypedInteriorDriver | None = None
+    module_initializer: str | None = None
 
 
 type EnvironmentDriver = Callable[

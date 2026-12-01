@@ -55,6 +55,27 @@ class _DirectoryRollup(TypedDict):
     edges: list[dict[str, object]]
 
 
+@dataclass(frozen=True)
+class _DirectoryLayer:
+    """Project file edges onto folder endpoints at one depth of the module tree."""
+    depth: int
+    directories: list[str]
+    pairs: list[tuple[str, str, Edge]]
+    components: list[list[str]]
+
+    def cyclic_pairs(self) -> dict[tuple[str, ...], list[tuple[str, str, Edge]]]:
+        """Group the original cross-folder occurrences by cyclic folder component."""
+        membership = _cycle_membership(self.components)
+        cycles: dict[tuple[str, ...], list[tuple[str, str, Edge]]] = {
+            tuple(component): [] for component in self.components
+        }
+        for source, target, edge in self.pairs:
+            if source != target and _internal_group(source, target, membership):
+                component = tuple(self.components[membership[source]])
+                cycles[component].append((source, target, edge))
+        return cycles
+
+
 def _pattern_owners(
     modules: Mapping[str, ModuleDef], code_paths: frozenset[str], findings: list[dict[str, object]],
 ) -> dict[str, list[str]]:
@@ -486,26 +507,33 @@ def _directory_groups(
     return groups
 
 
-def _directory_cycles(
-    components: list[list[str]], pairs: list[tuple[str, str, Edge]],
-) -> list[_DirectoryCycle]:
-    membership = _cycle_membership(components)
-    cycles: list[_DirectoryCycle] = [{"component": component, "edges": []} for component in components]
-    for source, target, edge in pairs:
-        if source != target and _internal_group(source, target, membership):
-            cycles[membership[source]]["edges"].append(edge.to_json())
-    return cycles
-
-
-def _directory_rollup(depth: int, parents: dict[str, tuple[str, ...]], edges: list[Edge]) -> _DirectoryRollup:
+def _directory_layer(depth: int, parents: dict[str, tuple[str, ...]], edges: list[Edge]) -> _DirectoryLayer:
     ancestors = {path: Path(*parts[:depth]).as_posix() for path, parts in parents.items()}
     directories = sorted(set(ancestors.values()))
     pairs = [(ancestors[edge.source], ancestors[edge.target], edge) for edge in edges]
-    groups = _directory_groups(pairs)
-    cross = [Edge(source, target, 0) for source, target in groups if source != target]
+    cross = [Edge(source, target, 0) for source, target in
+             dict.fromkeys((source, target) for source, target, _edge in pairs if source != target)]
     components = _components(*_adjacency(directories, cross))
+    return _DirectoryLayer(depth, directories, pairs, components)
+
+
+def directory_layers(extraction: Extraction) -> Iterator[_DirectoryLayer]:
+    """Visit the folder projections used by the module tree in increasing depth."""
+    parents = {path: Path(path).parts[:-1] for path in extraction.modules}
+    edges = sorted(extraction.edges)
+    for depth in range(max(map(len, parents.values()), default=-1) + 1):
+        yield _directory_layer(depth, parents, edges)
+
+
+def _directory_rollup(layer: _DirectoryLayer) -> _DirectoryRollup:
+    groups = _directory_groups(layer.pairs)
+    cycles: list[_DirectoryCycle] = [
+        {"component": list(component), "edges": [edge.to_json() for _, _, edge in pairs]}
+        for component, pairs in layer.cyclic_pairs().items()
+    ]
     return {
-        "depth": depth, "directories": directories, "cycles": _directory_cycles(components, pairs),
+        "depth": layer.depth, "directories": layer.directories,
+        "cycles": cycles,
         "edges": [{"source": source, "target": target, "edges": groups[source, target]}
                   for source, target in sorted(groups)],
     }
@@ -529,12 +557,8 @@ def measure_tree(
     outgoing, incoming = _adjacency(modules, edges)
     cycles = _file_cycles(edges, _components(outgoing, incoming))
     report = _graph_report(extraction, outgoing, incoming, len(cycles))
-    parents = {path: Path(path).parts[:-1] for path in modules}
     report["tree"] = _module_tree(modules, languages)
-    report["directory_rollups"] = [
-        _directory_rollup(depth, parents, edges)
-        for depth in range(max(map(len, parents.values()), default=-1) + 1)
-    ]
+    report["directory_rollups"] = [_directory_rollup(layer) for layer in directory_layers(extraction)]
     return report, cycles
 
 

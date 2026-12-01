@@ -58,6 +58,7 @@ from . import (
     languages,
     lint,
     module_graph,
+    module_tree,
     names,
     policy,
     profile,
@@ -392,6 +393,7 @@ LANGUAGE_DRIVERS = {
         types=python_types.measure,
         api_shape=python_api.measure,
         untyped_interior=python_lang.measure_untyped_interior,
+        module_initializer="__init__.py",
     ),
 }
 
@@ -638,11 +640,16 @@ def _module_graph_spec(raw: dict[str, object], _root: Path, path: Path, key: str
     return ParsedSpec(spec, "module-graph/1", ("static",), threshold=0)
 
 
-def _module_tree_spec(raw: dict[str, object], root: Path, path: Path, key: str) -> ParsedSpec:
+def _tree_spec(
+    raw: dict[str, object], root: Path, path: Path, key: str, *, metric_version: str,
+) -> ParsedSpec:
     if raw.get("direction") == "min":
         raise config_error(path, f"{key}.direction", "'max'", "'min'")
-    return ParsedSpec(None, "module-tree/1", ("static",), threshold=0,
+    return ParsedSpec(None, metric_version, ("static",), threshold=0,
                       baseline=baseline_path(raw, root, path, key))
+
+
+_module_tree_spec = partial(_tree_spec, metric_version="module-tree/1")
 
 
 def _graph_finding(
@@ -768,13 +775,6 @@ class ContractInventory:
 
 
 @dataclass(frozen=True, kw_only=True)
-class _TreeDependencies:
-    graph: module_graph.Extraction
-    cycles: list[tuple[module_graph.Edge, ...]]
-    entries: list[ratchet.BaselineEntry]
-
-
-@dataclass(frozen=True, kw_only=True)
 class _SourceEvidence:
     rows: Iterable[static_findings.Occurrence]
     errors: list[str]
@@ -876,25 +876,39 @@ def _run_module_graph(context: AdapterContext) -> CheckResult:
 def _run_module_tree(context: AdapterContext) -> CheckResult:
     start = time.monotonic()
     partial = DependencyEvidence(python_import_roots=context.config.python_import_roots)
-    languages = {}
+    source_kinds = {}
     try:
-        languages = _graph_languages(context, sorted(context.inventory_files))
+        source_kinds = _graph_languages(context, sorted(context.inventory_files))
         mark_step("baseline loading")
         entries = load_check_baseline(context.check)
-        graph = _extract_graph(context, languages, partial)
-        measurement, cycles = module_graph.measure_tree(graph, languages)
+        graph = _extract_graph(context, source_kinds, partial)
+        if context.check.adapter == policy.AdapterName.TREE_EDGES:
+            findings = _tree_edge_findings(context, graph, source_kinds)
+            measurement = {**graph.report(), "value": len(findings), "threshold": 0}
+        else:
+            measurement, cycles = module_graph.measure_tree(graph, source_kinds)
+            findings = [_tree_cycle_finding(edges) for edges in cycles]
     except (GateError, ValueError, RecursionError) as error:
         result = _graph_error(context, start, error, partial)
     else:
         _report_graph_diagnostics(context, graph)
-        result = _finish_module_tree(
-                     context,
-                     start,
-                     measurement,
-                     dependencies=_TreeDependencies(graph=graph, cycles=cycles, entries=entries))
+        result = finish_ratchet(
+            context.check, context.prefix, start, f"{len(graph.modules)} modules measured",
+            record=RatchetRecord(
+                findings=findings, entries=entries, measurement=measurement,
+                domain=_tree_domain(graph.evidence, findings),
+            ),
+        )
     reason = context.selection.reason if context.selection is not None else "full run"
-    result.report_fields["selection"] = CheckSelection(dict.fromkeys(languages, reason), {}, reason).report()
+    selection = CheckSelection(dict.fromkeys(source_kinds, reason), {}, reason)
+    result.report_fields["selection"] = selection.report()
     return result
+
+
+def _tree_domain(evidence: DependencyEvidence, findings: list[ratchet.Finding]) -> ratchet.Domain:
+    if evidence.reader_refusals:
+        return ratchet.Domain.of_subjects([finding.subject for finding in findings])
+    return ratchet.Domain.all()
 
 
 def _tree_cycle_finding(edges: tuple[module_graph.Edge, ...]) -> ratchet.Finding:
@@ -905,25 +919,18 @@ def _tree_cycle_finding(edges: tuple[module_graph.Edge, ...]) -> ratchet.Finding
     )
 
 
-def _finish_module_tree(
-    context: AdapterContext,
-    start: float,
-    measurement: dict[str, object],
-    *,
-    dependencies: _TreeDependencies,
-) -> CheckResult:
-    refusals = dependencies.graph.evidence.reader_refusals
-    findings = [_tree_cycle_finding(edges) for edges in dependencies.cycles]
-    domain = (ratchet.Domain.of_subjects([finding.subject for finding in findings])
-              if refusals else ratchet.Domain.all())
-    return finish_ratchet(
-        context.check,
-        context.prefix,
-        start,
-        f"{len(dependencies.graph.modules)} modules measured",
-        record=RatchetRecord(
-            findings=findings, entries=dependencies.entries, domain=domain, measurement=measurement
-        ),
+def _tree_edge_findings(
+    context: AdapterContext, graph: module_graph.Extraction, source_kinds: dict[str, str],
+) -> list[ratchet.Finding]:
+    suites = frozenset(
+        suite for language in set(source_kinds.values()) for suite in _shape_suites(context, language)
+    )
+    initializers = {
+        path: LANGUAGE_DRIVERS[language].module_initializer for path, language in source_kinds.items()
+    }
+    return module_tree.findings(
+        graph, initializers, context.config.modules,
+        root_name=context.root.name, test_suites=suites,
     )
 
 
@@ -1800,7 +1807,7 @@ def _run_command_with_baseline(context: AdapterContext) -> CheckResult:
 
 
 _register_adapter(AdapterDescriptor(
-    "module_contracts", (), None, None, runs_suite=False, layer="architecture",
+    "module_contracts", (), None, None, runs_suite=False, layer=policy.ARCHITECTURE_LAYER,
 ))
 _register_adapter(AdapterDescriptor(
     policy.AdapterName.COMMAND,
@@ -2006,7 +2013,7 @@ _register_adapter(AdapterDescriptor(
     location_coverage="complete",
     default_direction="max",
     runs_suite=False,
-    layer="architecture",
+    layer=policy.ARCHITECTURE_LAYER,
 ))
 _register_adapter(AdapterDescriptor(
     policy.AdapterName.MODULE_TREE,
@@ -2016,7 +2023,17 @@ _register_adapter(AdapterDescriptor(
     location_coverage="complete",
     default_direction="max",
     runs_suite=False,
-    layer="architecture",
+    layer=policy.ARCHITECTURE_LAYER,
+))
+_register_adapter(AdapterDescriptor(
+    policy.AdapterName.TREE_EDGES,
+    ("baseline",),
+    partial(_tree_spec, metric_version="tree-edges/1"),
+    _run_module_tree,
+    location_coverage="complete",
+    default_direction="max",
+    runs_suite=False,
+    layer=policy.ARCHITECTURE_LAYER,
 ))
 _register_adapter(AdapterDescriptor(
     policy.AdapterName.ENV_SURFACE,

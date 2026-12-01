@@ -147,6 +147,7 @@ files = [
     "quality_gate/languages.py",
     "quality_gate/lint.py",
     "quality_gate/module_graph.py",
+    "quality_gate/module_tree.py",
     "quality_gate/names.py",
     "quality_gate/output_patterns.py",
     "quality_gate/payload.py",
@@ -177,6 +178,7 @@ entry_points = [
     "quality_gate/languages.py",
     "quality_gate/lint.py",
     "quality_gate/module_graph.py",
+    "quality_gate/module_tree.py",
     "quality_gate/names.py",
     "quality_gate/output_patterns.py",
     "quality_gate/payload.py",
@@ -374,6 +376,11 @@ classes = ["entry", "python", "test", "hooks", "elisp", "elisp-suite"]
 
 [checks.module-tree]
 adapter = "module_tree"
+tier = 1
+enforcement = "enforced"
+
+[checks.tree-edges]
+adapter = "tree_edges"
 tier = 1
 enforcement = "enforced"
 

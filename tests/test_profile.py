@@ -101,6 +101,11 @@ adapter = "module_tree"
 tier = 1
 enforcement = "enforced"
 
+[checks.tree-edges]
+adapter = "tree_edges"
+tier = 1
+enforcement = "enforced"
+
 [checks.lint]
 adapter = "lint"
 tier = 1

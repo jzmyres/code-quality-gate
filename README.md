@@ -741,6 +741,39 @@ so later graph consumers reread inventoried paths.
 See the [module tree schema](docs/SCHEMA.md#module-tree-policy) and
 [baseline format](docs/SCHEMA.md#module-tree-baselines).
 
+### Folder interfaces
+
+The `tree_edges` adapter applies the module graph's resolved Python, Emacs Lisp, and Bash
+edges to the folder tree. Each folder is a module. A folder exposes its Python `__init__.py`
+and any source file named after the folder, such as `tools/tools.el` or `scripts/scripts.sh`.
+Declared `[modules.*].entry_points` replace the convention in their containing folders.
+A module whose name is the repository-relative folder path can also declare entry points
+deeper in that subtree or close its interface with an empty list. Each intervening folder
+still controls entry across its boundary.
+
+An edge can reach files in its own folder. An edge that enters another subtree must target
+an entry point at each boundary it crosses. For example, `a/x.py` can import `b/__init__.py`,
+while importing `b/internal/z.py` directly bypasses `b`'s interface. An edge from a child
+into an ancestor folder must likewise target that folder's interface. Test files may reach
+internals. All edges, including edges from tests and edges through public interfaces,
+participate in folder cycle detection at every depth.
+
+```toml
+[checks.tree-edges]
+adapter = "tree_edges"
+tier = 1
+enforcement = "enforced"
+# baseline = "quality-gate-tree-edges.toml"
+```
+
+`python3 -I qg.py check --only tree-edges --json` measures the full supported inventory.
+The check reuses completed dependency extraction when its inputs match an earlier graph check.
+`subtree-internal` and `ancestor-internal` findings identify source lines, the target, and
+the first bypassed interface. A `folder-cycle` finding identifies the cyclic folders and
+shows the source lines, targets, and destination interfaces of the edges in the cycle
+component. Use a baseline to accept existing findings by subject. See the
+[folder interface policy and messages](docs/SCHEMA.md#folder-interface-policy).
+
 ### Source-character checks
 
     [checks.source-chars]
@@ -2091,7 +2124,7 @@ Source spans are unavailable, so `locations` is null. Failure details stay in th
 The gate uses the same order for every repository.
 
 1. **Elimination** (`dead_code`). Deleting unused code shrinks everything the later layers measure.
-2. **Architecture** (`module_contracts`, `module_graph`, `module_tree`). Module boundaries decide where code lives.
+2. **Architecture** (`module_contracts`, `module_graph`, `module_tree`, `tree_edges`). Module boundaries decide where code lives.
 3. **Interface** (`variant_dispatch`, `env_surface`, `untyped_interior`, `clones`, `names`). This layer measures variants, inputs, duplication and names.
 4. **Shape** (`shape`, `speculative_generality`, `domain_model`). Function boundaries and signatures determine the units measured by detail checks.
 5. **Detail** (CRAP, verification, comments, source characters, Emacs lint and the other debt-capable adapters). These checks measure the code left after the earlier fixes.
@@ -2733,10 +2766,10 @@ This repository gates itself with `quality-gate.toml`:
   `tests/elisp/qg-elisp-tests.el` exercises the complexity, child and lint helpers, `elisp-crap` scores
   every helper function from that run at or below CRAP 6 with no baseline entries, and the suite's
   `elisp-suite` class includes `lint`. The suite is never instrumented.
-* `module-graph` and `module-tree` are enforced at tier 1 with no baseline.
+* `module-graph`, `module-tree`, and `tree-edges` are enforced at tier 1 with no baseline.
   The graph rejects import cycles across the configured Python and Emacs Lisp classes.
-  The tree rejects cyclic file edges across the full source inventory. The JSON reports
-  record the dependency locations.
+  The tree rejects cyclic file edges across the full source inventory. `tree-edges` rejects
+  bypassed folder interfaces and folder cycles. The JSON reports record the dependency locations.
 * `levels.required_tiers = [1]` makes tier 1 mandatory for every code class; the `tests` check
   provides the Python classes' required `tests` evidence, `elisp-tests` provides it for `elisp`, and the
   `elisp-suite` obligation is exempted because the suite is measured only by its own run.

@@ -22,6 +22,7 @@ SUPPORTED_SCHEMA = 2
 MODULE_CONTRACTS_ID = "module-contracts"
 DETAIL_LAYER = "detail"
 LAYER_ORDER = ("elimination", "architecture", "interface", "shape", DETAIL_LAYER)
+ARCHITECTURE_LAYER = LAYER_ORDER[1]
 COMMON_CHECK_KEYS = ("adapter", "tier", "enforcement", "direction")
 TOP_LEVEL_KEYS = (
     "schema",
@@ -57,6 +58,7 @@ class AdapterName:
     LINT = "lint"
     MODULE_GRAPH = "module_graph"
     MODULE_TREE = "module_tree"
+    TREE_EDGES = "tree_edges"
     MUTATION = "mutation"
     NAMES = "names"
     PYTHON_CRAP = "python_crap"

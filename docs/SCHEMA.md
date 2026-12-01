@@ -363,7 +363,7 @@ The gate validates the effective policy against the languages detected in the tr
 The profile is defined in [`quality_gate/profile.py`](../quality_gate/profile.py). For each detected
 language, an enforced check for each applicable adapter must select files of that language.
 Ordinary check selection comes from `[classes.NAME].checks`. The module graph uses
-`[checks.ID].classes`, and the module tree measures the whole tree. Repository-wide requirements
+`[checks.ID].classes`. The module tree and folder interface checks measure the whole tree. Repository-wide requirements
 without a language condition apply to every consumer.
 
 | Adapter | Required | Languages or scope | Standard threshold |
@@ -383,6 +383,7 @@ without a language condition apply to every consumer.
 | `module_contracts` | Yes | Repository | — |
 | `module_graph` | Yes | Python, Emacs Lisp, Bash | 0 |
 | `module_tree` | Yes | Python, Emacs Lisp, Bash, across the whole tree | 0 |
+| `tree_edges` | Yes | Python, Emacs Lisp, Bash, across the whole tree | 0 |
 | `names` | Yes | Python, Emacs Lisp | 0 |
 | `python_crap` | Yes | Python | 6 |
 | `mutation` | No | Python, Emacs Lisp, Bash | 0 |
@@ -526,9 +527,45 @@ A tree finding represents a distinct cyclic file edge, including a self-loop.
 Directory cycles and ordinary unresolved evidence are advisory. Module interfaces,
 allowed dependencies, and capabilities are configured through module contracts.
 
+### Folder interface policy
+
+`tree_edges` measures the same supported inventory as `module_tree`, including on targeted
+runs and when classes omit the check. It reports static evidence with complete finding
+locations in the `architecture` layer. Its metric version is `tree-edges/1`, with a fixed
+maximum threshold of zero and an optional `baseline` path. Use `direction = "max"` or omit it.
+
+Every folder containing measured sources directly or transitively has an interface.
+It exposes Python `__init__.py` and measured files whose name or stem matches the folder
+basename. The checkout directory supplies the root folder name. Exact paths from
+`[modules.*].entry_points` replace the convention in their containing folders. A module
+whose key is a repository-relative folder path can expose descendants of that folder or
+declare an empty interface. Each folder crossed on the way to a descendant must expose
+that target. `.` is the root's policy key.
+
+Each finding has a value of 1. A bypass finding represents a distinct source, target,
+dependency kind, and first bypassed folder. Its `location` describes the source path and
+lines, target, and interface, with `no entry points` for a closed interface. Its
+`measurement` records `rule`, `folder`, `source`, `target`, `interface` (sorted entry point
+paths), and `occurrences` (resolved file edges).
+
+| `rule` | Diagnostic |
+| --- | --- |
+| `subtree-internal` | `a/x.py:1 -> b/internal/z.py bypasses subtree b interface (b/__init__.py)` |
+| `ancestor-internal` | `a/child/x.py:2 -> a/helper.py bypasses ancestor a interface (a/__init__.py)` |
+| `folder-cycle` | `Folder cycle [a, b] via a/x.py:1 -> b/b.py (b interface: b/b.py), b/x.py:1 -> a/a.py (a interface: a/a.py)` |
+
+Test paths and configured suite paths are exempt from the two bypass rules. Folder cycles
+include every resolved edge, including edges from tests and between entry points. The
+check uses the module tree's directory rollups and reports each distinct cyclic folder
+component once, at its first depth. Cycle `measurement` has `rule`, sorted `component`, an
+`interfaces` map from folder to sorted entry point paths, and every cross-folder edge
+occurrence within that component. The check-level `measurement.value` is the number of
+findings before applying the baseline.
+
 ### Static dependency extraction
 
-Graph, tree, and module contracts share extraction when their
+Graph, tree, folder interface checks, and module contracts use the same extraction. Completed
+evidence can be reused when their
 sorted Python, Lisp, and Bash partitions and effective Python roots match. Inventory
 supplies membership and language classification. Configured graph uses its policy
 classes, module contracts use resolved ownership paths, and tree uses the whole
@@ -551,7 +588,7 @@ A computed Python dynamic import produces a refusal at the call site. Other impo
 in that file remain measurable. Refusals block module contracts and limit the tree's measured baseline domain. Inventory
 or policy failure can prevent extraction. Binding runs over all current files and includes unresolved
 lookup operands. Graph,
-tree, and module contracts evaluate their existing rules over the reconstructed graph.
+tree, folder interface checks, and module contracts evaluate their rules over the reconstructed graph.
 
 ### Untyped data boundaries
 
@@ -859,6 +896,7 @@ The same `tests` evidence identifies producers for verification and its
 | `shape` | `duplication` |
 | `module_graph` | `static` |
 | `module_tree` | `static` |
+| `tree_edges` | `static` |
 | `env_surface` | `static` |
 | `comments` | `static` |
 | `swallowed_errors` | `static` |
@@ -1294,6 +1332,27 @@ and are eligible for prune. A reader refusal limits the domain to observed subje
 Observed cycles still use the ordinary baseline rules. Absent entries appear as
 unmeasured in the result and worklist and are retained by prune. Hard errors evaluate no
 baseline. Directory cycles have no baseline subjects.
+
+### Folder interface baselines
+
+`tree-edges/1` uses compact ASCII-escaped JSON arrays as baseline subjects. A bypass is
+`[rule,folder,source,target,kind]`. A folder cycle is `["folder-cycle",folder,...]` with sorted
+folder paths. Colons within paths are escaped as `\u003a`. Each subject has a value of 1.
+Line moves and repeated occurrences preserve the subject.
+
+```toml
+check = "tree-edges"
+metric_version = "tree-edges/1"
+
+[[entry]]
+subject = '["subtree-internal","b","a/x.py","b/internal/z.py","import"]'
+bound = 1
+reason = "Existing dependency accepted during the migration"
+```
+
+Complete extraction resolves absent subjects. A reader refusal limits the measured baseline
+domain to observed subjects, so absent entries remain unmeasured and prune retains them.
+Hard extraction failures evaluate no baseline.
 
 ### Module contracts and consumer cutover
 
@@ -1732,7 +1791,7 @@ Each `shared-entry-point` finding has the feature `file`, its `module`, the
 then protected path. Each `multi-module-file` finding has the target `file`, sorted
 dependent `modules` and a diagnostic `message`. Findings are ordered by target path.
 
-Graph, tree, and module contracts share these fields in `measurement` when extraction
+Graph, tree, folder interface checks, and module contracts share these fields in `measurement` when extraction
 is available.
 
 | Field | Contents |
@@ -1748,7 +1807,7 @@ is available.
 A hard failure after a validated refusal can report refusal evidence without a completed
 edge report. Graph and tree emit ordinary diagnostics once per completed extraction
 per reuse segment, including repeats within that emission. Contract findings keep their
-own diagnostics. Targeted measurements report `module_count`, `edge_count` and
+own diagnostics. Targeted graph, tree, and contract measurements report `module_count`, `edge_count` and
 `provider_count`, preserve the findings and diagnostics, and omit the full path and edge lists.
 Where applicable they also report `fan_in_total`, `fan_out_total`, and directory rollup counts
 and cycle evidence.
