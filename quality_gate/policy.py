@@ -23,6 +23,7 @@ MODULE_CONTRACTS_ID = "module-contracts"
 DETAIL_LAYER = "detail"
 LAYER_ORDER = ("elimination", "architecture", "interface", "shape", DETAIL_LAYER)
 ARCHITECTURE_LAYER = LAYER_ORDER[1]
+INTERFACE_LAYER = LAYER_ORDER[2]
 _DIRECTION_KEY = "direction"
 MODULES_KEY = "modules"
 COMMON_CHECK_KEYS = ("adapter", "tier", "enforcement", _DIRECTION_KEY)
@@ -64,6 +65,7 @@ class AdapterName:
     SHARED_FILES = "shared_files"
     MUTATION = "mutation"
     NAMES = "names"
+    PARALLEL_VARIANTS = "parallel_variants"
     PYTHON_CRAP = "python_crap"
     PYTHON_TESTS = "python_tests"
     SHAPE = "shape"

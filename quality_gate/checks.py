@@ -1529,6 +1529,7 @@ _FULL_MEASUREMENT_REASONS = {
     AdapterName.PYTHON_TESTS: "Python suite runtime dependencies have no measurement contract",
     AdapterName.ELISP_TESTS: "ERT suite runtime dependencies have no measurement contract",
     AdapterName.LINT: "lint configuration and Emacs load inputs require the full batch",
+    AdapterName.PARALLEL_VARIANTS: "function families require the complete selected source corpus",
     AdapterName.TYPES: "mypy requires the full Python batch and its imports",
     AdapterName.CLONES: "the pinned detector requires the complete clone corpus",
 }

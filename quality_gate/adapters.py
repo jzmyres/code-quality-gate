@@ -16,11 +16,12 @@ import sys
 import time
 from .policy import DuplicateKey, IntegerBounds
 from .gate_result import RatchetRecord
-from collections import ChainMap
+from collections import ChainMap, defaultdict
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field, replace
 from datetime import date
 from functools import partial
+from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import (
@@ -88,6 +89,8 @@ from .files import (
     GitExecution,
     CheckSelection,
     InventoryClasses,
+    MeasurementUnavailableError,
+    partition_languages,
     parent_fd,
     select_files,
     enumerate_entries,
@@ -115,6 +118,7 @@ from .policy import (
     ConfigError as ConfigError,
     GateError,
     ParsedSpec as ParsedSpec,
+    RawTable,
     UnsupportedError,
     baseline_path,
     check_keys,
@@ -357,6 +361,7 @@ LANGUAGE_DRIVERS = {
         mutants=elisp_lang.measure_mutants,
         api_shape=elisp_lang.measure_api_shape,
         surfaces=elisp_lang.measure_surfaces,
+        shapes=elisp_lang.measure_shapes,
     ),
     languages.BASH: languages.Language(
         shell_lang.measure_comments,
@@ -398,6 +403,7 @@ LANGUAGE_DRIVERS = {
         untyped_interior=python_lang.measure_untyped_interior,
         module_initializer="__init__.py",
         surfaces=python_lang.measure_surfaces,
+        shapes=python_lang.measure_shapes,
     ),
 }
 
@@ -431,6 +437,7 @@ _names_driver = _driver_lookup("names", lambda driver: driver.names)
 _environment_driver = _driver_lookup("env_surface", lambda driver: driver.env_surface)
 _variant_shapes_driver = _driver_lookup("variant_shapes", lambda driver: driver.variant_shapes)
 _surface_driver = _driver_lookup(policy.AdapterName.SURFACE_OWNER, lambda driver: driver.surfaces)
+_definition_shape_driver = _driver_lookup(policy.AdapterName.PARALLEL_VARIANTS, lambda driver: driver.shapes)
 measure_history = history.measure
 
 
@@ -475,6 +482,113 @@ def _shape_suites(context: AdapterContext, language: str) -> frozenset[str]:
         select(context, check) for check in context.config.checks.values() if check.adapter == suite.adapter
     )
     return frozenset(itertools.chain.from_iterable(selected))
+
+
+@dataclass(frozen=True)
+class _ParallelSpec:
+    min_family: int
+    min_nodes: int
+
+
+def _parallel_variants_spec(raw: RawTable, root: Path, path: Path, key: str) -> ParsedSpec:
+    """Require explicit family and node minima and accept a reasoned baseline."""
+    spec = _ParallelSpec(
+        min_family=integer(raw, "min_family", path, f"{key}.min_family", bounds=IntegerBounds(minimum=1)),
+        min_nodes=integer(raw, "min_nodes", path, f"{key}.min_nodes", bounds=IntegerBounds(minimum=1)),
+    )
+    return ParsedSpec(
+        spec, "parallel-variants/1", ("static",), threshold=0,
+        baseline=baseline_path(raw, root, path, key),
+    )
+
+
+def _parallel_literal_positions(members: list[languages.DefinitionShape]) -> list[int]:
+    return [
+        position for position, values in enumerate(zip(*(row.literals for row in members), strict=True), 1)
+        if len(set(values)) > 1
+    ]
+
+
+def _parallel_family(language: str | None, members: list[languages.DefinitionShape]) -> ratchet.Finding:
+    members.sort(key=lambda member: (member.path, member.line, member.name))
+    shape = members[0]
+    digest = sha256(shape.syntax.encode("utf-8", errors="surrogatepass")).hexdigest()
+    locations = tuple(ratchet.Location(row.path, row.line, row.line) for row in members)
+    positions = _parallel_literal_positions(members)
+    sites = ", ".join(map(str, locations))
+    differing = ", ".join(map(str, positions)) or "none"
+    message = (
+        f"{sites}. Differing literal positions: {differing}. "
+        "Use one function that takes these values from a table."
+    )
+    return ratchet.Finding(
+        f"{language}/{digest}", len(members), message,
+        {
+            "language": language, "nodes": shape.nodes, "literal_positions": positions,
+            "members": [dict(path=row.path, line=row.line, name=row.name) for row in members],
+            "message": message,
+        },
+        locations,
+    )
+
+
+def _parallel_families(
+    language: str | None, shapes: list[languages.DefinitionShape], spec: _ParallelSpec,
+) -> Iterator[ratchet.Finding]:
+    groups: dict[str, list[languages.DefinitionShape]] = defaultdict(list)
+    for definition in shapes:
+        if definition.nodes >= spec.min_nodes:
+            groups[definition.syntax].append(definition)
+    for members in groups.values():
+        if len(members) >= spec.min_family:
+            yield _parallel_family(language, members)
+
+
+def _parallel_production_paths(
+    context: AdapterContext, selected: list[str],
+) -> Iterator[tuple[str | None, list[str]]]:
+    classified = source_languages(context.root, selected, context.config, context.classes)
+    for language, paths in partition_languages(classified).items():
+        suites = _shape_suites(context, language or "")
+        production = [path for path in paths if not languages.is_native_test_path(path, suites)]
+        if production:
+            yield language, production
+
+
+def _parallel_findings(
+    context: AdapterContext, selected: list[str], spec: _ParallelSpec,
+) -> tuple[list[ratchet.Finding], list[dict[str, str]]]:
+    findings: list[ratchet.Finding] = []
+    unavailable: list[dict[str, str]] = []
+    for language, production in _parallel_production_paths(context, selected):
+        try:
+            reader = _definition_shape_driver(language)
+        except MeasurementUnavailableError as error:
+            unavailable.extend(dict(path=path, reason=str(error)) for path in production)
+        else:
+            findings.extend(_parallel_families(language, reader(context.root, production), spec))
+    return findings, unavailable
+
+
+def _run_parallel_variants(context: AdapterContext) -> CheckResult:
+    """Measure families through the registered language drivers and evaluate their baseline."""
+    spec, start, selected, _classes = adapter_selection(context)
+    assert isinstance(spec, _ParallelSpec)
+    try:
+        entries = load_check_baseline(context.check)
+        findings, unavailable = _parallel_findings(context, selected, spec)
+    except (GateError, OSError, ValueError, RecursionError) as error:
+        return ratchet_error(context.check, start, context.prefix, error)
+    for row in unavailable:
+        print(f"{context.prefix}: {row['path']}: {row['reason']}", file=sys.stderr)
+    findings.sort(key=lambda finding: finding.subject)
+    return finish_ratchet(
+        context.check, context.prefix, start, f"{len(findings)} parallel variant families measured",
+        record=RatchetRecord(
+            findings=findings, entries=entries, domain=ratchet.Domain.all(),
+            measurement={"not_measured": unavailable},
+        ),
+    )
 
 
 def _mutation_suite_paths(
@@ -1983,6 +2097,17 @@ _register_adapter(AdapterDescriptor(
     location_coverage="complete",
     runs_suite=False,
     layer="interface",
+))
+_register_adapter(AdapterDescriptor(
+    policy.AdapterName.PARALLEL_VARIANTS,
+    ("min_family", "min_nodes", "baseline"),
+    _parallel_variants_spec,
+    _run_parallel_variants,
+    location_coverage="complete",
+    subject_noun="parallel variant family",
+    default_direction="max",
+    runs_suite=False,
+    layer=policy.INTERFACE_LAYER,
 ))
 _register_adapter(AdapterDescriptor(
     "dead_code",

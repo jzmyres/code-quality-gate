@@ -388,6 +388,7 @@ without a language condition apply to every consumer.
 | `names` | Yes | Python, Emacs Lisp | 0 |
 | `python_crap` | Yes | Python | 6 |
 | `mutation` | No | Python, Emacs Lisp, Bash | 0 |
+| `parallel_variants` | No | Python, Emacs Lisp | 0 findings |
 | `shape` | Yes | Python, Emacs Lisp, Bash | 0 findings, `max_chain` at most 6, `clone_min_tokens` at most 30, `clone_similarity` at most 0.95 |
 | `python_tests` | Yes | Python | — |
 | `secrets` | Yes | Repository | — |
@@ -969,6 +970,7 @@ The same `tests` evidence identifies producers for verification and its
 | `clones` | `duplication` |
 | `python_crap` | `crap` |
 | `shape` | `duplication` |
+| `parallel_variants` | `static` |
 | `module_graph` | `static` |
 | `module_tree` | `static` |
 | `tree_edges` | `static` |
@@ -1386,6 +1388,42 @@ text inside a larger string or f-string are excluded. Its measurement contains `
 For a tree baseline, the subject binds the use path, finding code, literal, and table path
 and name. Its value counts matching occurrences and its message names the first one. In
 changed scope, the adapter reports a use when its line or the owning declaration is touched.
+
+### Parallel variants
+
+The `parallel_variants` adapter runs in the interface layer, uses the metric
+version `parallel-variants/1` and has a threshold of zero. Classes select its
+source corpus. It takes the following keys in addition to the common check keys.
+
+| Key | Type | Meaning |
+| --- | --- | --- |
+| `min_family` | Required positive integer | Minimum number of production functions with an equal shape. |
+| `min_nodes` | Required positive integer | Minimum syntax nodes in the function body. |
+| `baseline` | Optional repository-relative path | Reasoned baseline whose bounds are family sizes. |
+
+A missing minimum is a configuration error naming the missing key. The reader
+keeps the definition kind, parameter syntax and body. It omits the declaration
+name and replaces strings, numbers, and docstrings with a shared placeholder.
+Python counts AST nodes in the body, including operators and expression contexts
+where present. Emacs Lisp counts the body forms and their constituent lists,
+vectors and atoms. Python functions and methods are read with `ast`. Emacs Lisp
+`defun` and `cl-defun` forms are read in batch Emacs. Test paths and configured
+native test suites are excluded. Selected shell paths appear in
+`measurement.not_measured` with the reason `bash: parallel variants not measured`.
+
+Each family is one finding whose subject is `LANGUAGE/SHA256`, using the digest
+of the normalized shape. The value is the number of members. Changing literal
+values or moving a member leaves its subject intact. The finding's
+`measurement.members` lists the `path`, `line` and `name` in path and line
+order, and `locations` contains each definition line. The finding's
+`measurement.nodes` is the body size and `measurement.literal_positions` lists
+the one-based positions of differing literals in syntax traversal order,
+starting with parameter syntax. The report uses the following message format.
+
+    FILE:LINE, FILE:LINE, .... Differing literal positions: POSITION, .... Use one function that takes these values from a table.
+
+When every literal has the same value, the position list is empty and the
+message gives `none`.
 
 ### Module tree baselines
 

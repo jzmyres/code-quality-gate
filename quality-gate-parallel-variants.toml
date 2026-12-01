@@ -1,0 +1,7 @@
+check = "parallel-variants"
+metric_version = "parallel-variants/1"
+
+[[entry]]
+subject = "python/1bb4f5810dd377020dfcc65c0a6449e72f95ee8d148c8c2180aa27f394b45e34"
+bound = 3
+reason = "GDS: existing parallel variants; cleared by debt row GDSD"

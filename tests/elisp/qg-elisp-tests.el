@@ -647,6 +647,37 @@ gate's instrumentation."
       (delete-file source)
       (delete-file manifest))))
 
+(ert-deftest qg-parallel-variants-reader ()
+  (let ((source (make-temp-file "qg-parallel-variants"))
+        (manifest (make-temp-file "qg-parallel-variants-manifest")))
+    (unwind-protect
+        (progn
+          (with-temp-file source
+            (insert "(when enabled\n"
+                    "  (cl-defun first (value &optional (scale 2))\n"
+                    "    \"First.\"\n"
+                    "    (emit value scale [1] '(key . \"first\")))\n"
+                    "  (cl-defun second (value &optional (scale 2))\n"
+                    "    \"Second.\"\n"
+                    "    (emit value scale [1] '(key . \"second\"))))\n"
+                    "'(defun quoted () (emit \"ignored\"))\n"))
+          (with-temp-file manifest
+            (insert (json-encode (vector source))))
+          (let* ((command-line-args-left (list manifest))
+                 (output (with-output-to-string (qg-elisp-swallowed-shapes-main)))
+                 (report (json-parse-string output :null-object nil))
+                 (rows (aref (aref report 0) 1))
+                 (first (aref rows 0))
+                 (second (aref rows 1)))
+            (should (= (length rows) 2))
+            (should (equal (cl-subseq first 0 2) [2 "first"]))
+            (should (equal (cl-subseq second 0 2) [5 "second"]))
+            (should (equal (cl-subseq first 2 4) (cl-subseq second 2 4)))
+            (should (equal (aref first 4) ["2" "\"First.\"" "1" "\"first\""]))
+            (should (equal (aref second 4) ["2" "\"Second.\"" "1" "\"second\""]))))
+      (delete-file source)
+      (delete-file manifest))))
+
 (provide 'qg-elisp-tests)
 (ert-run-tests-batch-and-exit t)
 ;;; qg-elisp-tests.el ends here

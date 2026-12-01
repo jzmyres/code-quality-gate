@@ -70,6 +70,21 @@ type SurfaceDriver = Callable[[Path, list[str]], list[Surface]]
 
 
 @dataclass(frozen=True)
+class DefinitionShape:
+    """Locate a function and retain its normalized syntax and original literal spellings."""
+
+    path: str
+    line: int
+    name: str
+    syntax: str
+    nodes: int
+    literals: tuple[str, ...]
+
+
+type DefinitionShapeDriver = Callable[[Path, list[str]], list[DefinitionShape]]
+
+
+@dataclass(frozen=True)
 class Language:
     """Register the measurements a source language supports through the same dispatch table."""
     comments: _CommentDriver[comments.Finding] | None
@@ -95,6 +110,7 @@ class Language:
     untyped_interior: UntypedInteriorDriver | None = None
     module_initializer: str | None = None
     surfaces: SurfaceDriver | None = None
+    shapes: DefinitionShapeDriver | None = None
 
 
 type EnvironmentDriver = Callable[

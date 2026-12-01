@@ -75,7 +75,7 @@ in how each one invokes the gate.
 
 | Consumer | Language | `[code]` | Classes, then checks | How it runs the gate |
 | --- | --- | --- | --- | --- |
-| This repository | Python, with Emacs Lisp helpers and a Git hook | `*.py`, `*.sh`, `*.el`; shebangs `sh`, `bash`, `python*` | `entry`, `python`, `test`, `hooks`, `elisp`, `elisp-suite`, `config`, `build`, `doc`; `lint`, `clones`, `tests` (`python_tests`), `crap` (`python_crap`), `shape`, `variant-dispatch` (`variant_dispatch`), `verification`, `elisp-tests`, `elisp-crap`, `secrets`, `dead-code` (`dead_code`) | `make check` runs `python3 -I qg.py check --full`. CI judges pushes and pull requests with the base commit's gate and policy. |
+| This repository | Python, with Emacs Lisp helpers and a Git hook | `*.py`, `*.sh`, `*.el`; shebangs `sh`, `bash`, `python*` | `entry`, `python`, `test`, `hooks`, `elisp`, `elisp-suite`, `config`, `build`, `doc`; `lint`, `clones`, `tests` (`python_tests`), `crap` (`python_crap`), `shape`, `variant-dispatch` (`variant_dispatch`), `parallel-variants` (`parallel_variants`), `verification`, `elisp-tests`, `elisp-crap`, `secrets`, `dead-code` (`dead_code`) | `make check` runs `python3 -I qg.py check --full`. CI judges pushes and pull requests with the base commit's gate and policy. |
 | A shell and Python agent harness | Shell and Python | `*.py`, `*.sh`; shebangs `sh`, `bash`, `python*` | `python`, `test`, `shell-tested`, `shell-sourced`, `shell-probe`, `config`, `build`, `doc`, `gate`; command checks for Ruff, ShellCheck and JSON, `clones`, `tests` (`python_tests`), `crap` (`python_crap`), `verification` | A runner gates each candidate with `--policy-from` the last landed commit |
 | An Emacs Lisp editor configuration | Emacs Lisp, with shell helpers | Emacs Lisp sources and their shell helpers | `modules`, `tools`, `suites`, `startup`, `shell`, `config`, `data`, `docs`, `fixture`, `gate`; `emacs-tests`, `tooling-tests` (`elisp_tests`), `emacs-crap`, `tooling-crap` (`elisp_crap`), byte compilation, Checkdoc, `shellcheck` (`command`) | Ran beside its own older gate, recording parity first |
 
@@ -155,7 +155,8 @@ supported-adapter registry, `files.py` resolves the repository and runs inventor
 with complexity from shfmt, `crap.py` defines the score for all three languages,
 `mutation.py` mutates changed functions and refuses a change whose tests survive,
 `variant_dispatch.py` refuses a
-vocabulary listed in two places and a format guessed by trial, `elisp_tests.py` and
+vocabulary listed in two places and a format guessed by trial, `parallel_variants.py` finds
+families of functions that differ only in literals, `elisp_tests.py` and
 `elisp/qg-elisp-child.el` run an ERT suite with Edebug coverage, `elisp_crap.py` and
 `elisp/qg-elisp-complexity.el` join that coverage with the Emacs Lisp default or policy decision rules,
 `elisp_lint.py` and `elisp/qg-elisp-lint.el` run byte compilation and checkdoc,
@@ -1581,6 +1582,36 @@ table:
     VSD variant-dispatch: "alpha", "beta" are listed in 2 places: pkg/app.py:1 first (function), pkg/app.py:7 second (function)
     Declare this vocabulary once, in one table, and read every per-variant difference through it.
 
+
+### Parallel variants
+
+    [checks.parallel-variants]
+    adapter = "parallel_variants"
+    tier = 1
+    enforcement = "enforced"
+    min_family = 3
+    min_nodes = 20
+    baseline = "quality-gate-parallel-variants.toml"
+
+`parallel_variants` belongs to the interface layer. Assign it to the production code
+classes you want to measure. It reports one finding for each family of at least
+`min_family` functions with the same shape and at least `min_nodes` body syntax nodes.
+Both keys are required. Functions can share a family across files and modules of the
+same language. Test files are excluded.
+
+The reader omits each function's declaration name and uses one placeholder for
+strings, numbers and docstrings. It keeps parameter names, identifiers, keywords,
+and calls. Python uses `ast` and includes methods and async functions. Emacs Lisp
+uses batch Emacs to read `defun` and `cl-defun`. Shell reports
+`bash: parallel variants not measured`.
+
+Each finding lists every member's `path:line` and the one-based literal positions
+whose values differ. A family of three launchers can produce this message.
+
+    build.py:1, check.py:1, ship.py:1. Differing literal positions: 2. Use one function that takes these values from a table.
+
+The optional baseline accepts an existing family up to its recorded member count.
+[Policy and finding format](docs/SCHEMA.md#parallel-variants)
 
 ### Mutation testing
 
