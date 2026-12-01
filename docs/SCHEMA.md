@@ -1115,9 +1115,11 @@ Replace the sample `compressed_sha256` with the 64 lowercase hex digits of
 the captured Git-tracked archive's SHA-256. The archive can be up to 16 MiB
 and must contain one complete gzip member with a valid checksum and no
 trailing bytes. `decoded_size` is the exact decoded byte count, from zero
-through 32 MiB. `payload_sha256` is the SHA-256 of the decoded bytes. The
-archive remains a regular input to the standard scanner. These fields belong
-inside the `payload` table and are independent of the pins on a gzip record.
+through 32 MiB. The policy parser enforces this range, and the proof checks
+that the decoded bytes have the declared length. `payload_sha256` is the
+SHA-256 of the decoded bytes. The archive remains a regular input to the
+standard scanner. These fields belong inside the `payload` table and are
+independent of the pins on a gzip record.
 
 A historical payload uses an inline table for the same `payload` field:
 
@@ -1130,11 +1132,11 @@ the repository's object format. The commit must be an ancestor of the
 candidate HEAD captured by the check, or equal to it. Git lookups ignore
 replacement references and grafts and do not fetch. Repositories configured
 for promisor lookups leave historical proofs unresolved. The literal path
-must identify exactly one regular blob at that commit, no larger than 16 MiB.
-The gate verifies its object ID, byte length and `payload_sha256` within the
-check's budget. This lookup does not add its historical contents to the
-working-tree scan. The rest of the declaration uses the same record and
-pointer fields.
+must identify exactly one regular blob at that commit. The policy parser
+requires a declared size from zero through 16 MiB. The gate verifies the
+blob's object ID, byte length and `payload_sha256` within the check's budget.
+This lookup does not add its historical contents to the working-tree scan.
+The rest of the declaration uses the same record and pointer fields.
 
 A plain `.json` record can contain up to 16 MiB of UTF-8 JSON. The JSON
 Pointer uses `~0` and `~1` escapes and zero-based array indices. Each
@@ -1146,7 +1148,9 @@ such as `DIGESTS = {"token_config.json": "…"}`. Use a separate tracked
 payload path or a bounded gzip payload table. The assignment uses one ASCII
 identifier and a dictionary of unique, unescaped string literal keys and values. The selected
 value must be one single- or double-quoted lowercase digest on the scanner's
-reported line. The gate parses the source without executing it and compares
+reported line. A bare carriage return or a syntax warning rules out the
+Python proof. Each dictionary key and value must occupy a single physical line.
+The gate parses the source without executing it and compares
 the literal's byte span against the scanner's match. The proof covers that
 literal occurrence. Findings on later dictionary mutations follow standard
 enforcement.

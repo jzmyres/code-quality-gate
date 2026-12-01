@@ -1,6 +1,7 @@
 """Verify the scanner receives and reports the intended repository inputs."""
 from __future__ import annotations
 
+import ast
 import base64
 import contextlib
 from collections.abc import Mapping, Sequence
@@ -18,6 +19,7 @@ import struct
 import subprocess
 import sys
 import time
+import warnings
 from dataclasses import replace
 from functools import partial
 from pathlib import Path
@@ -762,10 +764,24 @@ payload_sha256 = "{digest}"
             replace(operand, path="proofs/linked.raw", blob=linked_blob, size=linked_size),
             replace(operand, commit=head, path="gitlink", blob=operand.commit),
             replace(operand, blob=other), replace(operand, size=operand.size + 1),
-            replace(operand, size=secrets.MAX_GIT_PAYLOAD_BYTES + 1),
         ):
             with self.subTest(invalid=invalid):
                 self.assertIsNone(reader.digest(invalid))
+
+    def test_checked_blob_refuses_missing_short_and_wrong_output(self) -> None:
+        operand, _ = self._git_fixture()
+        content = (self.repo / operand.path).read_bytes()
+        reader = secrets._GitPayloadReader(partial(adapters._secrets_git_command, self.repo, 60))
+        for output, message in (
+            (None, "has no output"),
+            (content[:-1], "byte count differs from the pinned size"),
+            (bytes([content[0] ^ 1]) + content[1:], "object ID differs from the pin"),
+        ):
+            with self.subTest(message=message):
+                with self.assertRaisesRegex(secrets._ProofRefusalError, message) as refusal:
+                    secrets._checked_blob(output, operand)
+                with mock.patch.object(secrets, "_checked_blob", side_effect=refusal.exception):
+                    self.assertIsNone(reader.digest(operand))
 
     def test_git_payload_uses_the_repository_object_format(self) -> None:
         repo = self.base / "sha256"
@@ -1002,6 +1018,29 @@ reason = "synthetic compressed payload"
         escaped_key = f"DIGESTS = {{'escaped\\x20{field[1:]}}}".encode()
         self.assertEqual(accepted(escaped_key, ("DIGESTS", "escaped asset_config.json")), set())
 
+    def test_python_proof_refuses_bare_carriage_return(self) -> None:
+        source = b'DIGESTS = {"asset": "example"}\r'
+        with self.assertRaisesRegex(secrets._ProofRefusalError, "bare carriage return"):
+            secrets._python_tree(source)
+        self.assertEqual(secrets._named_dictionaries(secrets._record(source), {"DIGESTS"}), {})
+
+    def test_python_proof_refuses_syntax_warning(self) -> None:
+        source = b'DIGESTS = {"asset": "example"}\n' + rb'other = "\q"'
+        with self.assertWarns(SyntaxWarning):
+            ast.parse(source)
+        with warnings.catch_warnings(action="ignore", category=SyntaxWarning):
+            with self.assertRaisesRegex(secrets._ProofRefusalError, "without syntax errors or warnings"):
+                secrets._python_tree(source)
+        self.assertEqual(secrets._named_dictionaries(secrets._record(source), {"DIGESTS"}), {})
+
+    def test_python_proof_refuses_multiline_string_value(self) -> None:
+        literal = b"'''first\nsecond'''"
+        value = ast.parse(literal, mode="eval").body
+        with self.assertRaisesRegex(secrets._ProofRefusalError, "spans multiple physical lines"):
+            secrets._literal_string(secrets._record(literal), value)
+        source = b'DIGESTS = {"asset": ' + literal + b', "other": "single line"}\n'
+        self.assertEqual(secrets._named_dictionaries(secrets._record(source), {"DIGESTS"}), {})
+
     def test_python_proof_requires_one_raw_row_in_each_report(self) -> None:
         binary = self._require_scanner()
         digest = hashlib.sha256(b"synthetic raw report witness").hexdigest()
@@ -1013,7 +1052,8 @@ reason = "synthetic compressed payload"
             cwd=self.repo, env={}, limits=runner.RunLimits(budget_seconds=60, capture_limit=None),
         )
         self.assertEqual(child.returncode, 3, child.stderr_text)
-        row, = json.loads(child.stdout)
+        findings = secrets._report(child)
+        row, = findings
         record = secrets._record(source, python=True)
         record.pointers[digest] = [("DIGESTS", "token_config.json")]
         records = {"checksums.py": record}
@@ -1023,24 +1063,30 @@ reason = "synthetic compressed payload"
             return replace(child, stdout=json.dumps(rows).encode())
 
         with contextlib.redirect_stderr(io.StringIO()):
-            self.assertEqual(secrets._report_findings(child, records, replay), (0, 1))
+            self.assertEqual(secrets._report_findings(findings, records, replay), (0, 1))
             replay.assert_called_once_with(
                 ["checksums.py"], ("--max-archive-depth=0", "--max-decode-depth=0"),
             )
-            self.assertEqual(secrets._report_findings(report(row, row), records, replay), (2, 0))
+            duplicate = secrets._report(report(row, row))
+            self.assertEqual(secrets._report_findings(duplicate, records, replay), (2, 0))
+            match = secrets._metadata(row, "Match", str)
+            end_column = secrets._metadata(row, "EndColumn", int)
+            attributes = report_object(row["Attributes"])
             updates: tuple[dict[str, object], ...] = (
-                {"Match": row["Match"].replace("'", '"')}, {"EndColumn": row["EndColumn"] + 1},
+                {"Match": match.replace("'", '"')}, {"EndColumn": end_column + 1},
                 {"StartLine": 2}, {"Secret": "partial redaction"}, {"Fingerprint": "wrong"},
                 {"Tags": ["decoded:base64"]}, {"SymlinkFile": "other.py"}, {"Commit": "synthetic"},
                 {"ComponentSets": []}, {"ArchivePath": "archive.tar"},
-                {"Attributes": dict(row["Attributes"], archive="archive.tar")},
-                {"Attributes": dict(row["Attributes"], path="other.py")},
+                {"Attributes": dict(attributes, archive="archive.tar")},
+                {"Attributes": dict(attributes, path="other.py")},
             )
             for update in updates:
                 with self.subTest(update=update):
                     invalid = report(dict(row, **update))
                     replay.return_value = invalid
-                    self.assertEqual(secrets._report_findings(invalid, records, replay), (1, 0))
+                    self.assertEqual(
+                        secrets._report_findings(secrets._report(invalid), records, replay), (1, 0),
+                    )
             for invalid_replay in (
                 report(row, row), report(dict(row, Entropy=0)),
                 replace(child, returncode=0, stdout=b"[]"),
@@ -1048,7 +1094,7 @@ reason = "synthetic compressed payload"
             ):
                 with self.subTest(replay=invalid_replay):
                     replay.return_value = invalid_replay
-                    self.assertEqual(secrets._report_findings(child, records, replay), (1, 0))
+                    self.assertEqual(secrets._report_findings(findings, records, replay), (1, 0))
 
     def test_trusted_payload_verifies_exact_json_scalar(self) -> None:
         binary, trusted, digest = self._provenance_fixture()
@@ -1176,6 +1222,7 @@ reason = "synthetic compressed payload"
                         env={},
                         limits=runner.RunLimits(budget_seconds=60, capture_limit=None),
                     ),
+                    git_run=partial(adapters._secrets_git_command, self.repo, 60),
                 ),
                 checkout=secrets.ScanCheckout(root=self.repo, directory=self.evidence),
             )
@@ -1301,9 +1348,7 @@ reason = "synthetic compressed payload"
         )
         archive = gzip.compress(payload + b"x", compresslevel=1, mtime=0)
         path.write_bytes(archive)
-        for size in (limit, limit + 1):
-            with self.subTest(size=size):
-                self.assertIsNone(secrets._gzip_payload_digest(path, _gzip_operand(archive, size)))
+        self.assertIsNone(secrets._gzip_payload_digest(path, _gzip_operand(archive, limit)))
 
     def test_gzip_payload_reuses_digest_for_same_operand(self) -> None:
         payload = b"synthetic payload\x00"
@@ -1314,8 +1359,10 @@ reason = "synthetic compressed payload"
         digest = hashlib.sha256(payload).hexdigest()
         correct = secrets.Provenance("report.json", ("first",), operand, digest)
         wrong = replace(correct, pointer=("second",), payload_sha256="0" * 64)
+        reader = secrets._GitPayloadReader(partial(adapters._secrets_git_command, self.repo, 60))
         with mock.patch.object(secrets, "_gzip_payload_digest", wraps=secrets._gzip_payload_digest) as read:
-            self.assertEqual(list(secrets._pinned_payloads(self.evidence, [correct, wrong], None)), [correct])
+            pinned = list(secrets._pinned_payloads(self.evidence, [correct, wrong], reader))
+        self.assertEqual(pinned, [correct])
         read.assert_called_once_with(path, operand)
 
     def _gzip_fixture(
@@ -1471,7 +1518,8 @@ decoded_sha256 = "{decoded_pin or hashlib.sha256(record).hexdigest()}"
                         [],
                         proofs=secrets.PayloadProofs(declarations=(), tracked=set()),
                         execution=secrets.VerifiedScannerExecution(
-                            open_parent=files.parent_fd, run=mock.Mock(return_value=child)
+                            open_parent=files.parent_fd, run=mock.Mock(return_value=child),
+                            git_run=partial(adapters._secrets_git_command, self.repo, 60),
                         ),
                         checkout=secrets.ScanCheckout(root=self.repo, directory=self.evidence),
                     )

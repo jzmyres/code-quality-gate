@@ -15,6 +15,7 @@ import zlib
 from array import array
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Mapping, Sequence
+from contextlib import suppress
 from dataclasses import dataclass, replace
 from functools import cached_property
 from itertools import batched, chain
@@ -23,6 +24,7 @@ from typing import TypeGuard
 
 from . import digest_fields
 from .json_input import load_json as load_json
+from .policy import GateError
 from .runner import RunResult
 
 _MAX_FILES_PER_INVOCATION = 24
@@ -53,6 +55,10 @@ Coordinate = tuple[str, str, int, int, int, int]
 type _GitRun = Callable[[tuple[str, ...], dict[str, str], int], RunResult | None]
 type _ScanRun = Callable[[list[str]], RunResult]
 type _ReportRun = Callable[[Iterable[str], tuple[str, ...]], RunResult]
+
+
+class _ProofRefusalError(GateError):
+    """Reject an attempted digest proof while leaving the scanner finding in place."""
 
 
 @dataclass(frozen=True)
@@ -171,7 +177,7 @@ class VerifiedScannerExecution:
     """Supply guarded file, scanner and historical Git access for payload verification."""
     open_parent: _OpenParent
     run: _ScanRun
-    git_run: _GitRun | None = None
+    git_run: _GitRun
 
 
 def scan(
@@ -296,16 +302,18 @@ def _exact_tree_entry(entry: bytes, payload: GitPayload) -> bool:
     )
 
 
-def _checked_blob(content: bytes | None, payload: GitPayload) -> tuple[bytes, str] | None:
-    if content is None or len(content) != payload.size:
-        return None
+def _checked_blob(content: bytes | None, payload: GitPayload) -> str:
+    if content is None:
+        raise _ProofRefusalError("Git blob has no output")
+    if len(content) != payload.size:
+        raise _ProofRefusalError("Git blob byte count differs from the pinned size")
     algorithm = "sha1" if len(payload.blob) == 40 else "sha256"
     object_hash = hashlib.new(algorithm, usedforsecurity=False)
     object_hash.update(f"blob {payload.size}\0".encode("ascii"))
     object_hash.update(content)
     if object_hash.hexdigest() != payload.blob:
-        return None
-    return content, hashlib.sha256(content).hexdigest()
+        raise _ProofRefusalError("Git blob object ID differs from the pin")
+    return hashlib.sha256(content).hexdigest()
 
 
 class _GitPayloadReader:
@@ -347,8 +355,8 @@ class _GitPayloadReader:
             and self._read("merge-base", "--is-ancestor", commit, head) == b""
         )
 
-    def read(self, payload: GitPayload) -> tuple[bytes, str] | None:
-        if not 0 <= payload.size <= MAX_GIT_PAYLOAD_BYTES or not self._reachable_commit(payload.commit):
+    def digest(self, payload: GitPayload) -> str | None:
+        if not self._reachable_commit(payload.commit):
             return None
         entry = self._read(
             "--literal-pathspecs", "ls-tree", "-z", "-l", "--full-tree",
@@ -357,16 +365,13 @@ class _GitPayloadReader:
         if entry is None or not _exact_tree_entry(entry, payload):
             return None
         content = self._read("cat-file", "blob", payload.blob, limit=payload.size)
-        return _checked_blob(content, payload)
-
-    def digest(self, payload: GitPayload) -> str | None:
-        checked = self.read(payload)
-        return checked[1] if checked is not None else None
+        try:
+            return _checked_blob(content, payload)
+        except _ProofRefusalError:
+            return None
 
 
 def _gzip_payload_digest(path: Path, payload: GzipPayload) -> str | None:
-    if not 0 <= payload.decoded_size <= MAX_GZIP_PAYLOAD_BYTES:
-        return None
     compressed = _read_gzip_bytes(path)
     if compressed is None or hashlib.sha256(compressed).hexdigest() != payload.compressed_sha256:
         return None
@@ -376,9 +381,9 @@ def _gzip_payload_digest(path: Path, payload: GzipPayload) -> str | None:
     return hashlib.sha256(content).hexdigest()
 
 
-def _payload_digest(directory: Path, payload: Payload, git: _GitPayloadReader | None) -> str | None:
+def _payload_digest(directory: Path, payload: Payload, git: _GitPayloadReader) -> str | None:
     if isinstance(payload, GitPayload):
-        return git.digest(payload) if git is not None else None
+        return git.digest(payload)
     if isinstance(payload, GzipPayload):
         return _gzip_payload_digest(directory / payload.path, payload)
     with (directory / payload).open("rb") as stream:
@@ -386,7 +391,7 @@ def _payload_digest(directory: Path, payload: Payload, git: _GitPayloadReader | 
 
 
 def _pinned_payloads(
-    directory: Path, selected: Iterable[Provenance], git: _GitPayloadReader | None,
+    directory: Path, selected: Iterable[Provenance], git: _GitPayloadReader,
 ) -> Iterable[Provenance]:
     digests: dict[Payload, str | None] = {}
     for declaration in selected:
@@ -448,14 +453,14 @@ def _match_prefix(finding: Mapping[str, object], *, python: bool) -> bytes | Non
 
 
 def _unique_value(
-    content: bytes, prefix: bytes, start: int, line_end: int, width: int = _DIGEST_WIDTH,
+    content: bytes, prefix: bytes, start: int, line_end: int,
 ) -> int | None:
     """Locate the sole fixed-width raw value, including overlapping candidates."""
-    prefix_end = line_end - width - 1
+    prefix_end = line_end - _DIGEST_WIDTH - 1
     first = None
     while (position := content.find(prefix, start, prefix_end)) != -1:
         value_start = position + len(prefix)
-        if content[value_start + width] == prefix[-1]:
+        if content[value_start + _DIGEST_WIDTH] == prefix[-1]:
             if first is not None:
                 return None
             first = value_start
@@ -523,20 +528,26 @@ def _proven_spans(record: _Record, spans: Iterable[_DigestSpan]) -> Iterable[_Di
             yield span
 
 
-def _python_tree(content: bytes) -> ast.Module | None:
+def _python_tree(content: bytes) -> ast.Module:
     try:
         encoding, _ = tokenize.detect_encoding(io.BytesIO(content).readline)
-        if encoding != "utf-8" or re.search(rb"\r(?!\n)", content):
-            return None
+        if encoding != "utf-8":
+            raise _ProofRefusalError("Python proof requires UTF-8 source")
+        if re.search(rb"\r(?!\n)", content):
+            raise _ProofRefusalError("Python source contains a bare carriage return")
         with warnings.catch_warnings():
             warnings.simplefilter("error", SyntaxWarning)
             return ast.parse(content.decode("utf-8"))
     except (SyntaxError, SyntaxWarning, ValueError, RecursionError):
-        return None
+        raise _ProofRefusalError(
+            "Python source could not be parsed without syntax errors or warnings",
+        ) from None
 
 
 def _line_source(record: _Record, node: ast.expr) -> tuple[int, bytes] | None:
-    if node.lineno != node.end_lineno or node.end_col_offset is None:
+    if node.lineno != node.end_lineno:
+        raise _ProofRefusalError("Python literal spans multiple physical lines")
+    if node.end_col_offset is None:
         return None
     line = record.starts[node.lineno - 1]
     start = line + node.col_offset
@@ -606,7 +617,7 @@ def _dictionary_assignment(statement: ast.stmt) -> tuple[ast.Name, ast.Dict] | N
     return None
 
 
-def _named_dictionaries(
+def _literal_assignments(
     record: _Record, tree: ast.Module, names: set[str],
 ) -> dict[str, dict[str, _DigestSpan]]:
     writes = Counter(_written_name(node) for node in ast.walk(tree))
@@ -618,17 +629,23 @@ def _named_dictionaries(
         if assignment is None:
             continue
         target, dictionary = assignment
-        if _exact_identifier(record, target, names, writes):
-            dictionaries[target.id] = _literal_dictionary(record, dictionary)
+        with suppress(_ProofRefusalError):
+            if _exact_identifier(record, target, names, writes):
+                dictionaries[target.id] = _literal_dictionary(record, dictionary)
     return dictionaries
 
 
+def _named_dictionaries(record: _Record, names: set[str]) -> dict[str, dict[str, _DigestSpan]]:
+    try:
+        tree = _python_tree(record.content)
+    except _ProofRefusalError:
+        return {}
+    return _literal_assignments(record, tree, names)
+
+
 def _proven_python_spans(record: _Record, spans: Iterable[_DigestSpan]) -> Iterable[_DigestSpan]:
-    tree = _python_tree(record.content)
-    if tree is None:
-        return
     names = {pointer[0] for pointer in chain.from_iterable(record.pointers.values())}
-    dictionaries = _named_dictionaries(record, tree, names)
+    dictionaries = _named_dictionaries(record, names)
     for span in spans:
         if any(
             dictionaries.get(name, {}).get(key) == span for name, key in record.pointers[span[2]]
@@ -861,13 +878,10 @@ def _digest_field_span(
 def _python_digest_fields(
     record: _Record, declarations: tuple[digest_fields.Declaration, ...],
 ) -> dict[digest_fields.Span, digest_fields.Pointer]:
-    tree = _python_tree(record.content)
-    if tree is None:
-        return {}
     names = {item.pointer[0] for item in declarations}
     return {
         (start, end): (name, key)
-        for name, dictionary in _named_dictionaries(record, tree, names).items()
+        for name, dictionary in _named_dictionaries(record, names).items()
         for key, (start, end, _) in dictionary.items()
     }
 
@@ -939,27 +953,22 @@ def _digest_field_declarations(
     }
 
 
-def _print_unresolved(findings: Sequence[Mapping[str, object]], verified: set[int]) -> int:
+def _report_findings(
+    findings: Sequence[Mapping[str, object]], records: dict[str, _Record], run_report: _ReportRun, *,
+    field_rows: Iterable[int] = (),
+) -> tuple[int, int]:
+    candidates = _verified_finding_rows(findings, records)
+    verified = _replayed_candidates(findings, records, candidates, run_report)
+    resolved = verified.union(field_rows)
     for index, finding in enumerate(findings):
-        if index in verified:
+        if index in resolved:
             continue
         print(
             f"path: {finding['File']!r}\nLine: {finding['StartLine']}"
             f"\nColumn: {finding['StartColumn']}\nRuleID: {finding['RuleID']}",
             file=sys.stderr,
         )
-    return len(findings) - len(verified)
-
-
-def _report_findings(
-    child: RunResult, records: dict[str, _Record], run_report: _ReportRun, *,
-    findings: Sequence[Mapping[str, object]] | None = None, field_rows: Iterable[int] = (),
-) -> tuple[int, int]:
-    if findings is None:
-        findings = _report(child)
-    candidates = _verified_finding_rows(findings, records)
-    verified = _replayed_candidates(findings, records, candidates, run_report)
-    return _print_unresolved(findings, verified.union(field_rows)), len(verified)
+    return len(findings) - len(resolved), len(verified)
 
 
 @dataclass(frozen=True)
@@ -991,7 +1000,7 @@ def scan_verified(
     paths = _snapshot(checkout.root, directory, selected, execution.open_parent)
     candidates = _selected_provenance(paths, proofs.tracked, proofs.declarations)
     pinned = defaultdict(list)
-    git = _GitPayloadReader(execution.git_run) if execution.git_run is not None else None
+    git = _GitPayloadReader(execution.git_run)
     for declaration in _pinned_payloads(directory, candidates, git):
         pinned[declaration.record].append(declaration)
     argv = [
@@ -1026,8 +1035,7 @@ def _scan_reports(
         records = _verified_records(directory, targets, pinned)
         field_rows = _verified_digest_field_rows(findings, directory, run_report, fields) if fields else set()
         batch_unresolved, batch_verified = _report_findings(
-            child, records, run_report, findings=findings,
-            field_rows=field_rows,
+            findings, records, run_report, field_rows=field_rows,
         )
         unresolved += batch_unresolved
         verified += batch_verified
