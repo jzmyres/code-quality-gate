@@ -27,7 +27,8 @@ from .graph_evidence import FunctionEvidence, FunctionSite
 from .json_input import array, field as json_field, load_json, optional_field
 from .languages import (
     LISP, CallSite, DefinitionShape, FileIndex, FunctionShape, LiteralUse, Mutation, Mutants,
-    NativeFunction, Owner, ShapeSources, Surface, SurfaceRole, VariantShapes, Wrapper, has_letter,
+    NativeFunction, Owner, ShapeSources, Surface, SurfaceRole, TableReader, VariantShapes, Wrapper,
+    is_vocabulary_literal,
     is_native_test_path, source_mutation,
 )
 from .module_graph import Edge, ElispGraphRows, GraphSource, UnresolvedReference, unresolved
@@ -917,23 +918,44 @@ def _elisp_variant_literals(sets: Sequence[object]) -> frozenset[str]:
     literals: set[str] = set()
     for group in sets:
         values = _elisp_text_list(array(group, "variant set"), "variant literal")
-        vocabulary = {value for value in values if has_letter(value)}
+        vocabulary = {value for value in values if is_vocabulary_literal(value)}
         if len(vocabulary) > 1:
             literals.update(vocabulary)
     return frozenset(literals)
 
 
-def _elisp_variant_shapes(path: str, rows: Sequence[object]) -> Iterator[Owner | LiteralUse]:
-    for row in rows:
-        match row:
-            case [str() as name, str() as kind, int() as start, int() as end, list() as sets]:
-                literals = _elisp_variant_literals(sets)
-                if literals:
-                    yield Owner(path, name, kind, start, end, literals)
-            case [int() as line, str() as literal]:
-                yield LiteralUse(path, line, literal)
-            case _:
-                raise ValueError(f"{path}: invalid Emacs variant row")
+def _elisp_variant_use(path: str, line: int, literal: str, callee: str | None) -> Iterator[LiteralUse]:
+    if is_vocabulary_literal(literal):
+        yield LiteralUse(path, line, literal, (callee,) if callee else ())
+
+
+def _elisp_variant_reader(path: str, name: str, reads: list[object]) -> TableReader:
+    names = _elisp_text_list(reads, "table read")
+    return TableReader(path, name, frozenset((value,) for value in names))
+
+
+def _elisp_variant_shape(path: str, row: object) -> Iterator[Owner | LiteralUse | TableReader]:
+    match row:
+        case [str() as name, str() as kind, int() as start, int() as end, list() as sets]:
+            literals = _elisp_variant_literals(sets)
+            if literals:
+                yield Owner(path, name, kind, start, end, literals)
+        case [int() as line, str() as literal, (str() | None) as callee]:
+            yield from _elisp_variant_use(path, line, literal, callee)
+        case [str() as name, list() as reads]:
+            yield _elisp_variant_reader(path, name, reads)
+        case _:
+            raise ValueError(f"{path}: invalid Emacs variant row")
+
+
+def _elisp_variant_file(
+    path: str, report: tuple[Sequence[object] | None, str | None],
+) -> Iterator[Owner | LiteralUse | TableReader]:
+    rows, error = report
+    if error is not None:
+        raise ValueError(f"{path}: {error}")
+    for row in rows or ():
+        yield from _elisp_variant_shape(path, row)
 
 
 def measure_variant_shapes(root: Path, paths: list[str]) -> VariantShapes:
@@ -944,15 +966,16 @@ def measure_variant_shapes(root: Path, paths: list[str]) -> VariantShapes:
     reports = _form_reports(_run_reader(root, paths, command, 30), paths)
     owners: list[Owner] = []
     uses: list[LiteralUse] = []
-    for path, (rows, error) in reports.items():
-        if error is not None:
-            raise ValueError(f"{path}: {error}")
-        for shape in _elisp_variant_shapes(path, rows or ()):
+    readers: list[TableReader] = []
+    for path, report in reports.items():
+        for shape in _elisp_variant_file(path, report):
             if isinstance(shape, Owner):
                 owners.append(shape)
+            elif isinstance(shape, TableReader):
+                readers.append(shape)
             else:
                 uses.append(shape)
-    return VariantShapes(owners, uses=tuple(uses))
+    return VariantShapes(owners, uses=tuple(uses), readers=tuple(readers))
 
 
 def _elisp_shape_manifest(

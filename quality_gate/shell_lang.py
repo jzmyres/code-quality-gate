@@ -17,7 +17,8 @@ from .graph_evidence import FunctionEvidence, FunctionSite
 from .languages import (
     BASH, KIND_FUNCTION, KIND_TABLE, CallSite, FileIndex, FunctionShape, LiteralUse, Mutation, Mutants,
     NativeFunction, Owner,
-    ShapeSources, VariantShapes, Wrapper, has_letter, is_native_test_path, source_mutation,
+    ShapeSources, TableReader, VariantShapes, Wrapper, has_letter, is_native_test_path,
+    is_vocabulary_literal, source_mutation,
 )
 from .module_graph import Edge, ElispGraphRows, GraphSource, measured_path, unresolved
 
@@ -538,8 +539,10 @@ def _shell_schema(kind: str, fields: _ShellFields) -> dict[str, list[str] | str 
         raise fields.error(f"unsupported field Type value {kind!r}") from None
 
 
-def _shell_nodes(tree: ShellNode, fields: _ShellFields) -> Iterator[tuple[ShellNode, str]]:
-    pending = [(tree, "")]
+def _shell_nodes(
+    tree: ShellNode, fields: _ShellFields, *, root_kind: str = "",
+) -> Iterator[tuple[ShellNode, str]]:
+    pending = [(tree, root_kind)]
     while pending:
         node, kind = pending.pop()
         kind = kind or fields.read(node, "Type", str)
@@ -976,12 +979,17 @@ def measure_speculative_generality(
     )
 
 
-def _variant_shell_literal(word: ShellNode, fields: _ShellFields) -> str | None:
+def _variant_shell_text(word: ShellNode, fields: _ShellFields) -> str | None:
     value = _source_word(_shell_word(word, fields), fields)
     if value is None:
         return None
     literal = value.decode()
     return literal if has_letter(literal) else None
+
+
+def _variant_shell_literal(word: ShellNode, fields: _ShellFields) -> str | None:
+    value = _variant_shell_text(word, fields)
+    return value if value is not None and len(value) >= 2 else None
 
 
 def _variant_shell_subject(word: ShellNode, fields: _ShellFields) -> str | None:
@@ -1067,10 +1075,10 @@ def _variant_shell_keys(array: ShellNode, fields: _ShellFields) -> frozenset[str
         index = fields.optional_node(element, "Index", "ArrayElem")
         if index is None or index.get("Type") != "Word":
             return frozenset()
-        key = _variant_shell_literal(index, fields)
+        key = _variant_shell_text(index, fields)
         if key is None:
             return frozenset()
-        if has_letter(key):
+        if is_vocabulary_literal(key):
             keys.add(key)
     return frozenset(keys)
 
@@ -1172,6 +1180,13 @@ def _shell_table_contains(
     return any(start <= offset < end and literal in owned for start, end, owned in declarations)
 
 
+def _variant_shell_callee(node: ShellNode, kind: str, fields: _ShellFields) -> tuple[str, ...]:
+    if kind == _SHELL_CALL and (args := fields.nodes(node, "Args", kind)):
+        if head := _source_word(_shell_word(args[0], fields), fields, head=True):
+            return (head.decode(errors="replace"),)
+    return ()
+
+
 def _shell_literal_uses(
     tree: ShellNode, fields: _ShellFields, tables: list[tuple[Owner, ShellNode]],
 ) -> Iterator[LiteralUse]:
@@ -1180,29 +1195,42 @@ def _shell_literal_uses(
         for owner, array in tables
     ]
     for node, kind in _shell_nodes(tree, fields):
+        callee = _variant_shell_callee(node, kind, fields)
         for word in _shell_literal_words(node, kind, fields):
             literal = _variant_shell_literal(word, fields)
             if literal is None:
                 continue
             offset = fields.read(word, "Pos.Offset", int)
             if not _shell_table_contains(declarations, offset, literal):
-                yield LiteralUse(fields.source, fields.read(word, "Pos.Line", int), literal)
+                yield LiteralUse(fields.source, fields.read(word, "Pos.Line", int), literal, callee)
+
+
+def _shell_table_readers(tree: ShellNode, fields: _ShellFields) -> Iterator[TableReader]:
+    for node, kind in _shell_nodes(tree, fields):
+        if kind == "FuncDecl":
+            body = fields.node(node, "Body")
+            reads = frozenset(
+                (fields.read(child, "Param.Value", str),)
+                for child, role in _shell_nodes(body, fields, root_kind="Stmt") if role == "ParamExp"
+            )
+            yield TableReader(fields.source, fields.read(node, "Name.Value", str), reads)
 
 
 def measure_variant_shapes(root: Path, paths: list[str], *, parse_shell: ShellParser) -> VariantShapes:
-    """Read shell dispatch vocabularies and same-file uses through the configured parser."""
+    """Read shell dispatch vocabularies and literal uses through the configured parser."""
     owners: list[Owner] = []
     uses: list[LiteralUse] = []
+    readers: list[TableReader] = []
     for fields, tree in read_shell(root, paths, parse_shell).values():
         tables = list(_variant_shell_tables(tree, fields))
         owners.extend(owner for owner, _array in tables)
-        if tables:
-            uses.extend(_shell_literal_uses(tree, fields, tables))
+        uses.extend(_shell_literal_uses(tree, fields, tables))
+        readers.extend(_shell_table_readers(tree, fields))
         literals: set[str] = set()
         _variant_shell_scope(tree, _SHELL_FILE, fields, owners, literals)
         if literals:
             owners.append(_variant_shell_owner(fields, tree, "<module>", KIND_FUNCTION, frozenset(literals)))
-    return VariantShapes(owners, uses=tuple(uses))
+    return VariantShapes(owners, uses=tuple(uses), readers=tuple(readers))
 
 
 _SHELL_BRANCHES = frozenset({_SHELL_IF_CLAUSE, "WhileClause", _SHELL_FOR_CLAUSE})

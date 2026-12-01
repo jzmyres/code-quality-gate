@@ -861,31 +861,56 @@ def _require_graph_budget() -> None:
         raise ValueError("module graph dependency extraction deadline exceeded")
 
 
-def _extract_graph(
-    context: AdapterContext | _ContractGraphInputs, sources: dict[str, str], partial: DependencyEvidence,
+def _read_graph(
+    context: AdapterContext | _ContractGraphInputs, sources: dict[str, str],
+    execution: module_graph.GraphExecution,
 ) -> module_graph.Extraction:
-    roots = context.config.python_import_roots
-    key = tuple(sorted(sources.items())), roots
     _require_graph_budget()
-    cache = context.graph_cache
-    if cache is not None and key in cache.completed:
-        return cache.completed[key]
     mark_step("module graph dependencies")
     extraction = module_graph.dependencies(
         context.root,
         sources,
-        selection=module_graph.DependencyInputs(parse_shell=GRAPH_SHELL_PARSER, python_import_roots=roots),
-        execution=module_graph.GraphExecution(
-            partial=partial,
-            evidence_dir=context.evidence_dir,
-            budget=_default_budget(None),
-            driver_for=_edge_driver,
+        selection=module_graph.DependencyInputs(
+            parse_shell=GRAPH_SHELL_PARSER, python_import_roots=context.config.python_import_roots,
         ),
+        execution=execution,
     )
     _require_graph_budget()
+    return extraction
+
+
+def _extract_graph(
+    context: AdapterContext | _ContractGraphInputs, sources: dict[str, str], partial: DependencyEvidence,
+) -> module_graph.Extraction:
+    key = tuple(sorted(sources.items())), context.config.python_import_roots
+    _require_graph_budget()
+    cache = context.graph_cache
+    if cache is not None and key in cache.completed:
+        return cache.completed[key]
+    extraction = _read_graph(context, sources, module_graph.GraphExecution(
+        partial=partial, evidence_dir=context.evidence_dir,
+        budget=_default_budget(None), driver_for=_edge_driver,
+    ))
     if cache is not None and not extraction.evidence.reader_refusals:
         cache.completed[key] = extraction
     return extraction
+
+
+def _variant_edges(
+    context: AdapterContext,
+) -> tuple[list[module_graph.Edge], list[module_graph.ImportBinding]]:
+    sources = _graph_languages(context, context.files)
+    bindings: list[module_graph.ImportBinding] = []
+    python_edges = partial(python_lang.measure_edges, bindings=bindings)
+
+    def edge_driver(language: str | None) -> module_graph.EdgeDriver:
+        return python_edges if language == languages.PYTHON else _edge_driver(language)
+
+    extraction = _read_graph(context, sources, module_graph.GraphExecution(
+        evidence_dir=context.evidence_dir, budget=_default_budget(None), driver_for=edge_driver,
+    ))
+    kinds = {"import", "require", "deferred-require", "source"}
+    return [edge for edge in extraction.edges if edge.kind in kinds], bindings
 
 
 def module_ownership(
@@ -2097,7 +2122,8 @@ _register_adapter(AdapterDescriptor(
     policy.AdapterName.VARIANT_DISPATCH,
     ("scope", "base", "baseline"),
     variant_dispatch.parse_spec,
-    partial(variant_dispatch.run_variant_dispatch, driver_for=_variant_driver, suites_for=_shape_suites),
+    partial(variant_dispatch.run_variant_dispatch, driver_for=_variant_driver, suites_for=_shape_suites,
+            edges_for=_variant_edges),
     location_coverage="complete",
     runs_suite=False,
     layer="interface",

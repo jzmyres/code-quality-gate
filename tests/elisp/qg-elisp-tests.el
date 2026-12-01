@@ -530,6 +530,7 @@ gate's instrumentation."
             "  (condition-case nil (send \"payload\") (error (send \"recovery\")))\n"
             "  (funcall #'(lambda () (send \"scoped\")))\n"
             "  \`((\"alpha\" . ,(send \"quasi\")))\n"
+            "  (assq kind variants)\n"
             "  ((lambda () (send \"inline\"))))\n")
     (goto-char (point-min))
     (let (forms)
@@ -542,10 +543,11 @@ gate's instrumentation."
                 ((symbol-function 'qg-variant-table)
                  (lambda (form) (when (consp form) ["alpha" "beta"]))))
         (should (equal (qg-elisp-variant-rows #'ignore (nreverse forms))
-                       [[4 "alpha"] [5 "alpha"] [9 "alpha"] [9 "alpha"]
-                        [10 "alpha"] [10 "beta"] [10 "tail"] [11 "alpha"]
-                        [11 "beta"] [11 "alpha"] [12 "payload"] [12 "recovery"] [13 "scoped"]
-                        [14 "alpha"] [14 "quasi"] [15 "inline"]]))))))
+                       [[4 "alpha" nil] [5 "alpha" nil] [9 "alpha" "equal"] [9 "alpha" "send"]
+                        [10 "alpha" nil] [10 "beta" nil] [10 "tail" "send"] [11 "alpha" nil]
+                        [11 "beta" nil] [11 "alpha" nil] [12 "payload" "send"] [12 "recovery" "send"]
+                        [13 "scoped" "send"] [14 "alpha" nil] [14 "quasi" "send"] [16 "inline" "send"]
+                        ["dispatch" ["kind" "variants"]]]))))))
 
 (defun qg-elisp-tests--mutation-edits (reader &rest source)
   "Call READER on a definition composed of SOURCE fragments."

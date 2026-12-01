@@ -486,11 +486,11 @@ VARIANT_READER = _POSITIONED_READER + READ_MANIFEST + r"""
 
   (defun qg-variant-atom (form)
     (cond ((stringp form) form)
-          ((and (symbolp form) form) (symbol-name form))))
+          ((and (symbolp form) (not (or (memq form '(t nil)) (keywordp form))))
+           (symbol-name form))))
 
   (defun qg-variant-literal (form)
     (cond ((stringp form) form)
-          ((keywordp form) (symbol-name form))
           ((qg-variant-form form 'quote 2) (qg-variant-atom (cadr form)))))
 
   (defun qg-variant-subject-p (form)
@@ -567,10 +567,9 @@ VARIANT_READER = _POSITIONED_READER + READ_MANIFEST + r"""
     (when (qg-variant-form value 'quote 2)
       (let ((rows (cadr value)))
         (when (proper-list-p rows)
-          (let ((keys (mapcar
-                       (lambda (row) (qg-variant-atom (if (consp row) (car row) row)))
-                       rows)))
-            (unless (memq nil keys) (vconcat keys)))))))
+          (let ((keys (mapcar (lambda (row) (if (consp row) (car row) row)) rows)))
+            (when (seq-every-p (lambda (key) (or (stringp key) (symbolp key))) keys)
+              (vconcat (delq nil (mapcar #'qg-variant-atom keys)))))))))
 
   (defun qg-variant-row (form name kind sets)
     (save-excursion

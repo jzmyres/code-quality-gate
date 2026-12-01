@@ -1389,7 +1389,7 @@ Moving an occurrence within its file leaves its identity intact.
 
 ### Variant dispatch
 
-The `variant_dispatch` adapter reports `variant-dispatch/1` with `static` evidence and a
+The `variant_dispatch` adapter reports `variant-dispatch/2` with `static` evidence and a
 threshold of zero. Its registered readers cover Python via `ast`, Emacs Lisp via batch Emacs,
 and shell via the pinned shfmt Bash parser. `VSD` can group function and table owners across
 any of these languages. Its `measurement.literals` lists the shared literals and
@@ -1399,8 +1399,12 @@ gives the `caller`, `first` and `second` reader, and `argument` in its measureme
 
 A `vocabulary-literal` finding reports a declared member used outside its table as a
 comparison operand, match or case pattern, parameter, `defcustom` or `.get` default, dict
-or alist key, or call argument. Shell checks same-file associative array declarations and
-uses, including parameter expansion defaults and array keys. Test files, docstrings, and
+or alist key, or call argument. Shell also checks parameter expansion defaults and associative
+array keys. A literal must contain at least two characters and a letter to form or match a
+vocabulary. Emacs Lisp keyword symbols and the symbols `t` and `nil` are excluded. Cross-file
+uses require a path from the using module to the table's module through the import, `require`,
+or sourcing dependencies resolved by `module_graph`. Direct call arguments are exempt when
+the called function's own body reads the owning table by name. Test files, docstrings, and
 text inside a larger string or f-string are excluded. Its measurement contains `code`
 (`vocabulary-literal`), `literal` (string), `owner` (`path`, `line`, `name`), and `message`
 (string). Its locations are the use lines. The message format is:
@@ -1410,6 +1414,8 @@ text inside a larger string or f-string are excluded. Its measurement contains `
 For a tree baseline, the subject binds the use path, finding code, literal, and table path
 and name. Its value counts matching occurrences and its message names the first one. In
 changed scope, the adapter reports a use when its line or the owning declaration is touched.
+For shared spellings among Python and Emacs Lisp declarations, ownership follows path and line
+order. Bash prefers a same-file declaration and uses the same order for reachable Bash tables.
 
 ### Parallel variants
 

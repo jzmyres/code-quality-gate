@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from fnmatch import fnmatchcase
 from operator import itemgetter
 from pathlib import Path
-from typing import TypedDict
+from typing import NamedTuple, TypedDict
 
 from . import languages
 from .files import MeasurementUnavailableError, partition_languages
@@ -30,6 +30,15 @@ class GraphSpec:
     classes: tuple[str, ...]
     suites: tuple[str, ...]
     programs: tuple[str, ...] = ()
+
+
+class ImportBinding(NamedTuple):
+    """Relate a Python name to its resolved module and optional member."""
+
+    source: str
+    target: str
+    local: tuple[str, ...]
+    member: tuple[str, ...]
 
 
 class _FileRow(TypedDict):

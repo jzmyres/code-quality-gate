@@ -1497,7 +1497,7 @@ never a fallback to the policy `base`.
 
 `variant-dispatch` refuses the same vocabulary of names written in two places: two functions
 dispatching on it, a function and a table, or two tables, so every vocabulary lives in one declared
-table read through one path. Its threshold is `0`, its metric version is `variant-dispatch/1`
+table read through one path. Its threshold is `0`, its metric version is `variant-dispatch/2`
 and its evidence is `static`. Tree scope can use a reasoned baseline to ratchet existing findings.
 
 The language registry selects the reader for each source. An owner is a named function or a
@@ -1521,7 +1521,6 @@ An owner's vocabulary is the union of the literal sets found by its reader.
 * Shell uses the pinned shfmt Bash parser to read literal `case` patterns and `if` and `elif`
   chains testing one parameter with `[`, `test` or `[[`. It reads literal keys from top-level
   associative array declarations with `-A`. Shell `case` pattern sets are dispatch vocabularies.
-  A shell literal use can only be matched to a same-file associative array declaration.
 
 A single `==` or `!=` used as the entire predicate of a Python `assert` is treated as a result
 check. Its operands and assertion message are still scanned for dispatch expressions, such as a
@@ -1531,9 +1530,10 @@ direct assertion comparisons throughout that function. These constructs can cons
 `async with`. It uses lexical function bodies and cannot resolve catches in callers or the runtime
 behavior of handlers and context managers.
 
-A literal counts only if it contains a letter, so numbers, exit codes and the empty string never form
-a vocabulary. A literal set with fewer than two literals is not a vocabulary and contributes
-nothing. Two owners are linked when their sets share at least two literals. Each connected group
+A literal must have at least two characters and contain a letter. Emacs Lisp keyword symbols such
+as `:name` and the symbols `t` and `nil` are excluded from both declarations and uses.
+A vocabulary set must contain at least two eligible literals. Two owners are linked when their
+sets share at least two literals. Each connected group
 of linked owners is one finding, `VSD`, whose subject is the sorted shared literals and whose message
 is exactly:
 
@@ -1546,7 +1546,10 @@ each owner with its `path`, `line`, qualified `name`, `kind` and own sorted `lit
 The `vocabulary-literal` finding also catches a single member of a declared table written
 outside the expression that declares it. It covers comparison operands, literal match and case
 patterns, parameter and `defcustom` defaults, `.get` defaults, dict and alist keys, and call
-arguments. Bash parameter expansion defaults and associative array keys count too. Test files,
+arguments. Bash parameter expansion defaults and associative array keys count too. Across files,
+the using module must reach the table's module through dependencies resolved by `module_graph`.
+These are Python imports, Emacs Lisp `require` forms, and Bash `source` or `.` commands. A literal
+passed directly to a function whose own body reads the owning table by name is exempt. Test files,
 docstrings, and occurrences inside a larger string or f-string are excluded. The message is:
 
     vocabulary-literal variant-dispatch: FILE:LINE uses "a" outside its owning table TABLE_FILE:TABLE_LINE TABLE_NAME. Read this value through its owning table.
@@ -1555,6 +1558,10 @@ docstrings, and occurrences inside a larger string or f-string are excluded. The
 `path`, `line` and `name`, and `message`. With a baseline, matching uses of a literal from the
 same table in one file share a subject and the bound counts occurrences. The message locates
 the first use in the group and `locations` lists all affected lines.
+
+If multiple Python or Emacs Lisp tables declare the same literal, the first declaration in path
+and line order is its owner. Bash prefers a same-file table, then the first reachable Bash table
+in that order.
 
 `scope = "tree"` (the default) reports every finding. `scope = "changed"` reports a finding only when
 the diff from `base` adds or changes one of its owners or, for `vocabulary-literal`, its use line.

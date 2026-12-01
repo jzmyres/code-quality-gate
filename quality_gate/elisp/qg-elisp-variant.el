@@ -11,9 +11,12 @@
 (declare-function qg-variant-literal "ext:qg-variant-reader" (form))
 (declare-function qg-variant-table "ext:qg-variant-reader" (form))
 
-(defun qg-elisp-variant--row (source literal)
-  "Locate LITERAL at SOURCE."
-  (when literal (list (vector (line-number-at-pos (cdr source)) literal))))
+(defvar qg-elisp-variant--reads nil
+  "Symbols read in the named function body being scanned, or nil outside it.")
+
+(defun qg-elisp-variant--row (source literal &optional callee)
+  "Locate LITERAL at SOURCE and record its CALLEE when present."
+  (when literal (list (vector (line-number-at-pos (cdr source)) literal callee))))
 
 (defun qg-elisp-variant--alist-rows (source)
   "Read the literal keys of the alist in SOURCE."
@@ -74,10 +77,17 @@
                (qg-elisp-variant--sequence (cdr fields)))))
    parts))
 
-(defun qg-elisp-variant--function (parts)
-  "Read defaults and the executable body following the parameter list in PARTS."
-  (append (qg-elisp-variant--initializers (car parts) 'argument)
-          (qg-elisp-variant--body (cdr parts))))
+(defun qg-elisp-variant--function (parts &optional name)
+  "Read defaults and the body in PARTS, with reference tracking for NAME."
+  (let* ((qg-elisp-variant--reads nil)
+         (defaults (qg-elisp-variant--initializers (car parts) 'argument))
+         (qg-elisp-variant--reads (when name (make-hash-table :test #'eq)))
+         (body (qg-elisp-variant--body (cdr parts))))
+    (append defaults body
+            (when name
+              (list (vector (symbol-name name)
+                            (vconcat (sort (mapcar #'symbol-name (hash-table-keys qg-elisp-variant--reads))
+                                           #'string<))))))))
 
 (defun qg-elisp-variant--arguments (head arguments)
   "Read evaluated ARGUMENTS with the syntax of HEAD."
@@ -94,12 +104,13 @@
                             (qg-elisp-variant--sequence (cdr (qg-elisp-list-positioned-parts part))))
                           (cddr arguments))))
      (t
-      (let ((context (unless (qg-elisp-variant--body-head-p head reader) 'argument)))
+      (let ((context (qg-elisp-variant--call-context head reader)))
         (seq-mapcat (lambda (argument) (qg-elisp-variant--uses argument context)) arguments))))))
 
-(defun qg-elisp-variant--body-head-p (head reader)
-  "Return whether HEAD with READER takes an executable body."
-  (or reader (special-form-p head) (memq head '(when unless))))
+(defun qg-elisp-variant--call-context (head reader)
+  "Identify an argument to HEAD when READER and HEAD do not describe a body."
+  (unless (or reader (special-form-p head) (memq head '(when unless)))
+    (or head 'argument)))
 
 (defun qg-elisp-variant--eval (head arguments)
   "Read executable expressions and patterns in ARGUMENTS for HEAD."
@@ -125,22 +136,36 @@
       (qg-elisp-variant--uses (cadr arguments) (when (eq head 'defcustom) 'argument)))
      ((eq (car definition) 'function)
       (when (eq (cadr definition) 'qg-elisp-generality-function)
-        (qg-elisp-variant--function (cdr arguments))))
+        (qg-elisp-variant--function (cdr arguments) (car-safe (car arguments)))))
      (t (qg-elisp-variant--eval head arguments)))))
+
+(defun qg-elisp-variant--direct-use (source context)
+  "Read a direct literal at SOURCE when CONTEXT permits it."
+  (when context
+    (qg-elisp-variant--row source (qg-variant-literal (car source))
+                          (unless (eq context 'argument) (symbol-name context)))))
+
+(defun qg-elisp-variant--compound-uses (source)
+  "Read vocabulary literals in the list expression at SOURCE."
+  (pcase (caar source)
+    ('quote (qg-elisp-variant--alist-rows (nth 1 (qg-elisp-list-positioned-parts source))))
+    ('\` (let ((template (nth 1 (qg-elisp-list-positioned-parts source))))
+           (append (qg-elisp-variant--alist-rows template)
+                   (qg-elisp-variant--unquotes template 1))))
+    (_ (qg-elisp-variant--forms source))))
+
+(defun qg-elisp-variant--record-read (form)
+  "Record a variable read in FORM while scanning a function body."
+  (when (and qg-elisp-variant--reads (symbolp form) form)
+    (puthash form t qg-elisp-variant--reads))
+  nil)
 
 (defun qg-elisp-variant--uses (source &optional context)
   "Read literals at SOURCE, including direct literals in CONTEXT."
-  (let ((form (car source)))
-    (cond
-     ((and context (qg-variant-literal form))
-      (qg-elisp-variant--row source (qg-variant-literal form)))
-     ((eq (car-safe form) 'quote)
-      (qg-elisp-variant--alist-rows (nth 1 (qg-elisp-list-positioned-parts source))))
-     ((eq (car-safe form) '\`)
-      (let ((template (nth 1 (qg-elisp-list-positioned-parts source))))
-        (append (qg-elisp-variant--alist-rows template)
-                (qg-elisp-variant--unquotes template 1))))
-     ((consp form) (qg-elisp-variant--forms source)))))
+  (or (qg-elisp-variant--direct-use source context)
+      (if (consp (car source))
+          (qg-elisp-variant--compound-uses source)
+        (qg-elisp-variant--record-read (car source)))))
 
 (defun qg-elisp-variant--top (source)
   "Read vocabulary literals written outside their tables in top-level SOURCE."
@@ -150,7 +175,8 @@
                  (qg-variant-table (nth 2 form))))
          (rows (qg-elisp-variant--uses source)))
     (when keys
-      (setq keys (delete-dups (seq-filter (lambda (key) (string-match-p "[[:alpha:]]" key)) keys))))
+      (setq keys (delete-dups (seq-filter (lambda (key) (and (> (length key) 1)
+                                                           (string-match-p "[[:alpha:]]" key))) keys))))
     (if (> (length keys) 1)
         (seq-remove (lambda (row) (member (aref row 1) keys)) rows)
       rows)))

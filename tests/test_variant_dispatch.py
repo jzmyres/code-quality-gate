@@ -24,10 +24,11 @@ from support import (
     output,
 )
 
-from quality_gate import elisp_lang, python_lang, ratchet, shell_lang, variant_dispatch
+from quality_gate import adapters, elisp_lang, python_lang, ratchet, shell_lang, variant_dispatch
 from quality_gate.adapters import GRAPH_SHELL_PARSER, _shape_suites, _variant_driver, load_config
 from quality_gate.files import DiffBase
 from quality_gate.gate_result import CheckResult
+from quality_gate.module_graph import ImportBinding
 from quality_gate.shape import Diff
 from quality_gate.runner import RunResult
 
@@ -686,6 +687,7 @@ class DeclaredTableTests(VariantCase):
         self.add_file("owner.py", 'TABLE = {"alpha": register("alpha"), "beta": 2}\n')
         self.add_file(
             "use.py",
+            'import owner\n'
             'def run(kind="alpha"):\n'
             '    mapping = {"alpha": 1}\n'
             '    send(name="alpha")\n'
@@ -697,33 +699,125 @@ class DeclaredTableTests(VariantCase):
             '    send(f"unknown alpha: {kind}", "unknown alpha")\n',
         )
         self.add_file("test_use.py", 'send("alpha")\n')
-        self.assert_vocabulary_literals("use.py", [1, 2, 3, 4, 5, 7, 8], "TABLE", owner_path="owner.py")
+        self.assert_vocabulary_literals("use.py", [2, 3, 4, 5, 6, 8, 9], "TABLE", owner_path="owner.py")
 
     def test_vocabulary_literal_baseline_counts_uses_and_survives_line_shifts(self) -> None:
         baseline = "quality-gate-variant-dispatch.toml"
         self.write_config(variant_config(extra=f'baseline = "{baseline}"\n'))
-        self.add_file(baseline, baseline_text([], check=VARIANT_CHECK, metric_version="variant-dispatch/1"))
+        self.add_file(baseline, baseline_text([], check=VARIANT_CHECK, metric_version="variant-dispatch/2"))
         self.add_file("owner.py", TABLE_DICT_ONE)
-        self.add_file("use.py", 'send("alpha", "alpha")\nsend("alpha")\n')
+        self.add_file("use.py", 'import owner\nsend("alpha", "alpha")\nsend("alpha")\n')
         finding, = self.rejected()
         self.assertEqual(finding["value"], 3)
-        self.assertEqual(report_text(finding, "measurement", "message").split()[2], "use.py:1")
+        self.assertEqual(report_text(finding, "measurement", "message").split()[2], "use.py:2")
         entry = {"subject": finding["subject"], "bound": 3, "reason": "fixture exception"}
         self.add_file(
-            baseline, baseline_text([entry], check=VARIANT_CHECK, metric_version="variant-dispatch/1"),
+            baseline, baseline_text([entry], check=VARIANT_CHECK, metric_version="variant-dispatch/2"),
         )
-        self.add_file("use.py", '\nsend("alpha", "alpha")\nsend("alpha")\n')
+        self.add_file("use.py", 'import owner\n\nsend("alpha", "alpha")\nsend("alpha")\n')
         result, _document, check = self.run_variant()
         self.assertEqual(result.returncode, 0, output(result))
         covered, = report_rows(check, "findings")
         self.assertTrue(covered["covered_by_baseline"])
-        self.assertEqual(covered["location"], "use.py:2")
-        self.add_file("use.py", '\nsend("alpha", "alpha")\nsend("alpha", "alpha")\n')
+        self.assertEqual(covered["location"], "use.py:3")
+        self.add_file("use.py", 'import owner\n\nsend("alpha", "alpha")\nsend("alpha", "alpha")\n')
         result, _document, check = self.run_variant()
         self.assertEqual(result.returncode, 1, output(result))
         blocked, = report_rows(check, "findings")
         self.assertFalse(blocked["covered_by_baseline"])
-        self.assertIn('use.py:3 uses "alpha" outside its owning table owner.py:1 TABLE', result.stderr)
+        self.assertIn('use.py:4 uses "alpha" outside its owning table owner.py:1 TABLE', result.stderr)
+
+
+class VocabularyLiteralTests(VariantCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.write_config(variant_config(extra=LANGUAGE_RULE.format(suffix="el")))
+        self.add_file("init.el", ";; Emacs Lisp fixture\n")
+
+    def test_keywords_neither_declare_nor_match_members(self) -> None:
+        self.add_file(
+            "views.el",
+            '(defconst fields \'((:eval . string) (alpha . 1) (beta . 2)))\n'
+            '(defconst labels \'(":type" "gamma"))\n'
+            '(list ":eval" :type)\n',
+        )
+        self.assertEqual(report_value(self.accepted(), "measurement", "owners"), 2)
+
+    def test_lisp_truth_and_nil_neither_declare_nor_match_members(self) -> None:
+        self.add_file(
+            "views.el",
+            '(defconst flags \'(t nil alpha beta))\n'
+            '(defconst labels \'("nil" "t" "gamma"))\n'
+            '(list \'((t . default) (nil . default)))\n',
+        )
+        self.assertEqual(report_value(self.accepted(), "measurement", "owners"), 2)
+
+    def test_one_character_keys_neither_declare_nor_match_members(self) -> None:
+        self.add_file(
+            "keys.py",
+            'KEYS = {"g": 1, "go": 2}\n'
+            'COMMANDS = {"r": 0, "refresh": 1, "exit": 2}\n'
+            'bind("g", refresh)\nbind("r", refresh)\n',
+        )
+        self.assertEqual(report_value(self.accepted(), "measurement", "owners"), 1)
+
+    def test_a_module_without_a_dependency_cannot_copy_the_table(self) -> None:
+        self.add_file("packages.el", "(defconst recipes '(vterm straight))\n")
+        self.add_file("clipboard.el", "(require 'vterm)\n")
+        self.add_file("owner.py", TABLE_DICT_ONE + "import view\n")
+        self.add_file("view.py", 'send("alpha")\n')
+        self.accepted()
+
+    def test_arguments_to_table_readers_are_accepted(self) -> None:
+        self.add_file(
+            "transport.el",
+            "(defconst transports '((pipe . ssh) (term . terminal)))\n"
+            "(defun transport-get (kind) (cdr (assq kind transports)))\n"
+            "(provide 'transport)\n",
+        )
+        self.add_file("session.el", "(require 'transport)\n(transport-get 'pipe)\n")
+        self.add_file(
+            "owner.py",
+            TABLE_DICT_ONE + 'def lookup(kind):\n    return TABLE[kind]\n'
+            'def forward(kind):\n    return lookup(kind)\n'
+            'lookup("alpha")\n',
+        )
+        self.add_file("use.py", 'import owner as options\noptions.lookup("alpha")\n')
+        self.accepted()
+        self.add_file(
+            "use.py",
+            'from owner import lookup as choose, forward\nchoose("alpha")\nforward("alpha")\n',
+        )
+        self.assert_vocabulary_literals("use.py", [3], "TABLE", owner_path="owner.py")
+
+    def test_a_dependent_python_comparison_reports_the_reachable_owner(self) -> None:
+        self.add_file("owner.py", TABLE_DICT_ONE)
+        self.add_file("reader.py", "import owner\n")
+        self.add_file("other.py", 'def matches(value):\n    return value == "alpha"\n')
+        self.add_file("use.py", 'import reader\n\ndef matches(value):\n    return value == "alpha"\n')
+        self.assert_vocabulary_literals("use.py", [4], "TABLE", owner_path="owner.py")
+
+    def test_a_dependent_lisp_comparison_reports_the_reachable_owner(self) -> None:
+        self.add_file("owner.el", "(defconst variants '(alpha beta))\n(provide 'owner)\n")
+        self.add_file("other.el", "(defun matches (value) (eq value 'alpha))\n")
+        self.add_file("use.el", "(require 'owner)\n(defun matches (value) (eq value 'alpha))\n")
+        self.assert_vocabulary_literals("use.el", [2], "variants", owner_path="owner.el")
+
+
+class VocabularyReferenceTests(unittest.TestCase):
+    def test_python_targets_follow_import_aliases_and_stop_at_a_cycle(self) -> None:
+        bindings = [
+            ImportBinding("use.py", "api.py", ("options",), ()),
+            ImportBinding("api.py", "owner.py", ("choose",), ("lookup",)),
+            ImportBinding("api.py", "alias.py", ("loop",), ("loop",)),
+            ImportBinding("alias.py", "api.py", ("loop",), ("loop",)),
+        ]
+        references = variant_dispatch._VocabularyReferences([], bindings, {})
+        definition = ("owner.py", "lookup")
+        self.assertEqual(
+            references._python_targets("use.py", ("options", "choose"), {definition}), {definition},
+        )
+        self.assertEqual(references._python_targets("use.py", ("options", "loop"), {definition}), set())
 
 
 class LispDispatchTests(VariantCase):
@@ -855,9 +949,13 @@ class ShellDispatchTests(VariantCase):
             "run.sh",
             'declare -A variants=([alpha]="1 3" [beta]="2 4")\n'
             'first() { echo "${variants[$1]%% *}"; }\n'
-            'second() { echo "${variants[$1]##* }"; }\n',
+            'second() { echo "${variants[$1]##* }"; }\n'
+            'first alpha\n',
         )
+        self.add_file("other.sh", 'source ./run.sh\nsecond alpha\n')
         self.assertEqual(report_value(self.accepted(), "measurement", "owners"), 1)
+        self.add_file("other.sh", 'source ./run.sh\nsend alpha\n')
+        self.assert_vocabulary_literals("other.sh", [2], "variants", owner_path="run.sh")
 
     def test_vocabulary_literal_uses_in_shell(self) -> None:
         self.add_file(
@@ -923,9 +1021,9 @@ class ChangedScopeTests(VariantCase):
         self.write_config(variant_config(scope="changed", base="HEAD^"))
 
     def test_changed_vocabulary_literal_use_is_reported(self) -> None:
-        self.base_commit({"owner.py": TABLE_DICT_ONE, "use.py": 'send("unknown")\n'})
-        self.change({"use.py": 'send("alpha")\n'})
-        self.assert_vocabulary_literals("use.py", [1], "TABLE", owner_path="owner.py")
+        self.base_commit({"owner.py": TABLE_DICT_ONE, "use.py": 'import owner\nsend("unknown")\n'})
+        self.change({"use.py": 'import owner\nsend("alpha")\n'})
+        self.assert_vocabulary_literals("use.py", [2], "TABLE", owner_path="owner.py")
 
     def test_a_changed_function_owner_reports_the_finding(self) -> None:
         self.base_commit({"pkg/app.py": PY_COMPARE_ONE})
@@ -986,7 +1084,7 @@ class SpecTests(VariantCase):
         self.assertEqual(
             parsed.spec, variant_dispatch._VariantSpec("tree", "HEAD")
         )
-        self.assertEqual(parsed.metric_version, "variant-dispatch/1")
+        self.assertEqual(parsed.metric_version, "variant-dispatch/2")
         self.assertEqual(parsed.evidence, ("static",))
         self.assertEqual(parsed.threshold, 0)
         self.write_config(variant_config(scope="changed", base="main"))
@@ -1007,12 +1105,13 @@ class SpecTests(VariantCase):
         ):
             result = variant_dispatch.run_variant_dispatch(
                 context, driver_for=_variant_driver, suites_for=_shape_suites,
+                edges_for=adapters._variant_edges,
             )
         document = result.to_json()
         self.assertEqual(document["id"], VARIANT_CHECK)
         self.assertEqual(document["adapter"], "variant_dispatch")
         self.assertEqual(document["evidence"], ["static"])
-        self.assertEqual(document["metric_version"], "variant-dispatch/1")
+        self.assertEqual(document["metric_version"], "variant-dispatch/2")
         self.assertEqual(document["outcome"], "fail")
         self.assertEqual(document["measurement"], {"owners": 2})
         self.assertEqual(len(report_rows(document, "findings")), 1)
@@ -1026,7 +1125,7 @@ class SpecTests(VariantCase):
         self.assertIn("changed, tree", output(result))
 
     def test_changed_scope_refuses_a_baseline(self) -> None:
-        self.add_file("variants.toml", 'check = "variant-dispatch"\nmetric_version = "variant-dispatch/1"\n')
+        self.add_file("variants.toml", 'check = "variant-dispatch"\nmetric_version = "variant-dispatch/2"\n')
         self.write_config(variant_config(scope="changed", extra='baseline = "variants.toml"\n'))
         result = self.run_qg("check", "--only", VARIANT_CHECK)
         self.assertEqual(result.returncode, 2, output(result))
@@ -1518,7 +1617,9 @@ class ReaderHelperTests(VariantCase):
             "quality_gate.variant_dispatch.select_files",
             return_value=(["pkg/app.py"], []),
         ):
-            candidates, count, base = variant_dispatch._measure(context, _variant_driver, _shape_suites)
+            candidates, count, base = variant_dispatch._measure(
+                context, _variant_driver, _shape_suites, adapters._variant_edges,
+            )
         self.assertEqual((candidates, count, base), ([], 1, None))
 
 

@@ -37,15 +37,16 @@ from .json_input import load_json
 from .languages import (
     KIND_FUNCTION, KIND_TABLE, CallSite, DefinitionShape, FileIndex, FunctionShape, LiteralUse,
     Mutation, Mutants, Owner,
-    ShapeSources, Surface, SurfaceRole, Trial,
-    VariantShapes, Wrapper, is_test_path, has_letter,
+    ShapeSources, Surface, SurfaceRole, TableReader, Trial,
+    VariantShapes, Wrapper, is_test_path, is_vocabulary_literal,
 )
 from .lint import Diagnostic, LintSpec, LintToolError
 from .python_crap import (
     called_name, function_identity, is_docstring, literal_flags, start_line, cyclomatic_complexity,
 )
 from .module_graph import (
-    Edge, ElispGraphRows, GraphSource, PythonImports, callee_parts, measured_path, unresolved,
+    Edge, ElispGraphRows, GraphSource, ImportBinding, PythonImports, callee_parts,
+    measured_path, unresolved,
 )
 from .policy import GateError
 from .runner import RunLimits, RunResult, mark_step, run
@@ -456,25 +457,42 @@ def _relative_base(
 
 def _from_origins(
     discovery: _PythonDiscovery, path: Path, node: ast.ImportFrom, paths: dict[str, str],
-) -> Iterator[str | None]:
+) -> Iterator[tuple[ast.alias, str | None, tuple[str, ...]]]:
     base = _from_base(discovery.imports, path, node)
     if base is None or (parent := discovery.spec(*base)) is None:
         return
     for alias in node.names:
         child = discovery.origin(alias.name, parent.submodule_search_locations)
-        yield child if child in paths else parent.origin
+        if child in paths:
+            yield alias, child, ()
+        else:
+            yield alias, parent.origin, (alias.name,)
 
 
-def _import_origins(
+def _static_import_bindings(
     discovery: _PythonDiscovery, source: str, node: ast.Import | ast.ImportFrom, paths: dict[str, str],
-) -> Iterator[str | None]:
+) -> Iterator[tuple[str | None, tuple[str, ...], tuple[str, ...]]]:
     path = Path(source)
     if isinstance(node, ast.ImportFrom):
-        yield from _from_origins(discovery, path, node, paths)
-    else:
-        directories = discovery.imports.directories(path)
-        for alias in node.names:
-            yield discovery.origin(alias.name, directories)
+        for alias, origin, member in _from_origins(discovery, path, node, paths):
+            yield origin, (alias.asname or alias.name,), member
+        return
+    directories = discovery.imports.directories(path)
+    for alias in node.names:
+        local = (alias.asname,) if alias.asname else tuple(alias.name.split("."))
+        yield discovery.origin(alias.name, directories), local, ()
+
+
+def _static_import_edges(
+    discovery: _PythonDiscovery, source: str, node: ast.Import | ast.ImportFrom, paths: dict[str, str],
+    *, bindings: list[ImportBinding] | None,
+) -> Iterator[Edge]:
+    for origin, local, member in _static_import_bindings(discovery, source, node, paths):
+        if origin in paths:
+            target = paths[origin]
+            if bindings is not None:
+                bindings.append(ImportBinding(source, target, local, member))
+            yield Edge(source, target, node.lineno)
 
 
 PATH_LOADERS = {
@@ -686,6 +704,7 @@ class _PythonGraphInputs:
     literal_paths: dict[str, str]
     shadow_modules: dict[str, str]
     outside: list[_GraphRow]
+    bindings: list[ImportBinding] | None
 
 
 def _path_loads(
@@ -813,12 +832,8 @@ def _python_edges(
     paths = {str(imports.root / module): module for module in python_modules}
     for source in sorted(python_modules):
         facts = extract_python(imports.root, source)
-        yield from (
-            Edge(source, paths[origin], node.lineno)
-            for node in facts.imports
-            for origin in _import_origins(discovery, source, node, paths)
-            if origin in paths
-        )
+        for node in facts.imports:
+            yield from _static_import_edges(discovery, source, node, paths, bindings=inputs.bindings)
         yield from _dynamic_import_edges(discovery, source, facts.dynamic_imports, paths, refusals)
         inputs.outside.extend(_from_loader_diagnostics(source, facts.imports))
         yield from _path_loads(
@@ -830,7 +845,10 @@ def _python_edges(
         )
 
 
-def measure_edges(graph: GraphSource, sources: list[str], _prepared: ElispGraphRows | None) -> Iterator[Edge]:
+def measure_edges(
+    graph: GraphSource, sources: list[str], _prepared: ElispGraphRows | None,
+    *, bindings: list[ImportBinding] | None = None,
+) -> Iterator[Edge]:
     """Resolve Python module references and retain diagnostics when a target remains unknown."""
     imports = PythonImports.from_repository(graph.root, graph.evidence.python_import_roots)
     return _python_edges(
@@ -841,6 +859,7 @@ def measure_edges(graph: GraphSource, sources: list[str], _prepared: ElispGraphR
             literal_paths=graph.paths,
             shadow_modules=_measured_loader_shadows(graph.modules),
             outside=graph.evidence.unresolved,
+            bindings=bindings,
         ),
     )
 
@@ -1579,14 +1598,14 @@ def measure_speculative_generality(
 
 
 def _letter_literals(words: list[str]) -> frozenset[str]:
-    return frozenset(word for word in words if has_letter(word))
+    return frozenset(word for word in words if is_vocabulary_literal(word))
 
 
 def _text_literal(node: ast.AST | None) -> str | None:
     if (
         isinstance(node, ast.Constant)
         and isinstance(node.value, str)
-        and has_letter(node.value)
+        and is_vocabulary_literal(node.value)
     ):
         return node.value
     return None
@@ -1670,7 +1689,7 @@ def _declared_tables(tree: ast.Module) -> list[_DeclaredTable]:
             continue
         for name in _table_names(statement):
             literals = _declared_literals(statement.value)
-            if literals is not None:
+            if literals is not None and len(literals) >= 2:
                 tables[name] = (name, statement, literals)
     return list(tables.values())
 
@@ -2216,10 +2235,11 @@ def _literal_operands(node: ast.AST) -> Iterator[ast.expr | None]:
 def _external_operands(
     path: str, node: ast.AST, owned: frozenset[str],
 ) -> Iterator[LiteralUse]:
+    callee = callee_parts(node.func) if isinstance(node, ast.Call) else ()
     for operand in _literal_operands(node):
         literal = _text_literal(operand)
         if operand is not None and literal is not None and literal not in owned:
-            yield LiteralUse(path, operand.lineno, literal)
+            yield LiteralUse(path, operand.lineno, literal, callee)
 
 
 def _python_literal_uses(
@@ -2236,19 +2256,31 @@ def _python_literal_uses(
         pending.extend((child, owned) for child in ast.iter_child_nodes(node))
 
 
+def _python_table_readers(path: str, tree: ast.Module) -> Iterator[TableReader]:
+    for name, function in _module_functions(tree).items():
+        reads = frozenset(
+            parts for node, _ in _scope_walk(function.body)
+            if isinstance(node, (ast.Name, ast.Attribute)) and isinstance(node.ctx, ast.Load)
+            and (parts := callee_parts(node))
+        )
+        yield TableReader(path, name, reads)
+
+
 def measure_variant_shapes(root: Path, paths: list[str]) -> VariantShapes:
     """Read dispatch owners, vocabulary uses, and trial parsing from Python."""
     sources = ((path, _read_source(root, path)) for path in paths)
     owners: list[Owner] = []
     trials: list[Trial] = []
     uses: list[LiteralUse] = []
+    readers: list[TableReader] = []
     for path, source in sources:
         tree = parse_tree(path, source)
         tables = _declared_tables(tree)
         owners.extend(_python_owners(path, tree, tables))
         trials.extend(_python_trials(path, tree, _format_literals(tables)))
         uses.extend(_python_literal_uses(path, tree, tables))
-    return VariantShapes(owners, tuple(trials), tuple(uses))
+        readers.extend(_python_table_readers(path, tree))
+    return VariantShapes(owners, tuple(trials), tuple(uses), tuple(readers))
 
 
 type _ParallelAtom = str | bytes | int | float | complex | EllipsisType | None

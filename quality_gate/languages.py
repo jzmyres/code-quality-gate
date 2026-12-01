@@ -186,6 +186,16 @@ class LiteralUse:
     path: str
     line: int
     literal: str
+    callee: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class TableReader:
+    """Record the names read directly in a callable's body."""
+
+    path: str
+    name: str
+    reads: frozenset[tuple[str, ...]]
 
 
 @dataclass(frozen=True)
@@ -194,11 +204,17 @@ class VariantShapes:
     owners: list[Owner]
     trials: tuple[Trial, ...] = ()
     uses: tuple[LiteralUse, ...] = ()
+    readers: tuple[TableReader, ...] = ()
 
 
 def has_letter(value: str) -> bool:
     """Recognize text containing at least one Unicode letter."""
     return any(char.isalpha() for char in value)
+
+
+def is_vocabulary_literal(value: str) -> bool:
+    """Recognize a vocabulary value with at least two characters and a letter."""
+    return len(value) >= 2 and has_letter(value)
 
 
 class FunctionShape(Protocol):
