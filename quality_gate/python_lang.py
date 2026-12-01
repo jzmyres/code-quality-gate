@@ -13,7 +13,7 @@ import symtable
 import tokenize
 from .module_graph import UnresolvedReference
 from collections import Counter, defaultdict
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field
 from functools import cache
 from importlib import import_module
@@ -29,7 +29,7 @@ from . import speculative_generality as generality
 from .files import read_utf8
 from .json_input import load_json
 from .languages import (
-    KIND_FUNCTION, KIND_TABLE, CallSite, FileIndex, Owner, Trial, VariantShapes, Wrapper,
+    KIND_FUNCTION, KIND_TABLE, CallSite, FileIndex, Owner, ShapeSources, Trial, VariantShapes, Wrapper,
     is_test_path, has_letter,
 )
 from .lint import Diagnostic, LintSpec, LintToolError
@@ -2321,8 +2321,9 @@ def _shape_source(root: Path, path: str, content: bytes | None) -> str:
         raise GateError(f"cannot decode {path}: {error}") from error
 
 
-def measure_shape_facts(
-    root: Path, sources: Mapping[str, bytes | None],
-) -> dict[str, FileIndex[ShapeFunction]]:
+def measure_shape_facts(sources: ShapeSources) -> dict[str, FileIndex[ShapeFunction]]:
     """Index each live or historical Python file using the supplied revision bytes."""
-    return {path: file_index(path, _shape_source(root, path, content)) for path, content in sources.items()}
+    return {
+        path: file_index(path, _shape_source(sources.root, path, content))
+        for path, content in sources.contents.items()
+    }

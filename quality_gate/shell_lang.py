@@ -13,7 +13,7 @@ from pathlib import Path
 from . import comments, compat_shims, env_surface, speculative_generality, swallowed_errors
 from .comments import Finding, shebang_words
 from .languages import (
-    KIND_FUNCTION, KIND_TABLE, CallSite, ElispCrapSpec, FileIndex, FunctionShape, NativeFunction, Owner,
+    KIND_FUNCTION, KIND_TABLE, CallSite, FileIndex, FunctionShape, NativeFunction, Owner, ShapeSources,
     VariantShapes, Wrapper, has_letter, is_native_test_path,
 )
 from .module_graph import Edge, ElispGraphRows, GraphSource, measured_path, unresolved
@@ -1111,78 +1111,92 @@ def measure_variant_shapes(root: Path, paths: list[str], *, parse_shell: ShellPa
     return VariantShapes(owners)
 
 
-_SHELL_DECISIONS = {"IfClause", "WhileClause", "ForClause"}
-_SHELL_TOKEN_NODES = {"Stmt", "Word", "CallExpr"}
+_SHELL_BRANCHES = frozenset({"IfClause", "WhileClause", "ForClause"})
+_SHELL_TOKEN_MARKERS = {
+    "Stmt": ((), (";",)),
+    "Word": ((), ()),
+    "CallExpr": ((), ()),
+    _SHELL_SINGLE_QUOTE: (("S",), ()),
+}
 _SHELL_POSITIONAL = re.compile(rb'"\$(?:([1-9])|\{([1-9][0-9]*)\})"')
 
 
 def _shell_structure(value: object) -> object:
     if isinstance(value, list):
-        return [_shell_structure(child) for child in value]
+        return list(map(_shell_structure, value))
     if isinstance(value, dict):
-        return _shell_structural_fields(value)
+        return {
+            key: _shell_structure(value[key]) for key in value.keys() - {"Comments", "Last"}
+            if not _shell_location(value[key])
+        }
     return value
-
-
-def _shell_structural_fields(value: dict[str, object]) -> dict[str, object]:
-    return {
-        name: _shell_structure(item) for name, item in value.items()
-        if name not in {"Comments", "Last"} and not _shell_location(item)
-    }
 
 
 def _shell_location(value: object) -> bool:
     return isinstance(value, dict) and value.keys() == {"Offset", "Line", "Col"}
 
 
-def _shell_literal_token(node: ShellNode, kind: str, fields: _ShellFields) -> str | None:
-    if kind == _SHELL_SINGLE_QUOTE:
-        return "S"
-    if kind == _SHELL_LITERAL:
-        value = fields.read(node, "Value", str)
-        return "N" if value.isdecimal() else "ID"
-    return None
-
-
-def _shell_child_types(node: ShellNode, kind: str, fields: _ShellFields) -> Iterator[tuple[ShellNode, str]]:
-    for child, role in _shell_children(node, kind, _SHELL_SCHEMA[kind], fields):
-        yield child, role or fields.read(child, "Type", str)
-
-
-def _shell_token_head(node: ShellNode, kind: str, fields: _ShellFields) -> Iterator[str]:
-    if kind not in _SHELL_TOKEN_NODES:
-        yield kind
-    if node.get("Op"):
-        yield fields.read(node, "Op", str)
-
-
-def _shell_body_tokens(node: ShellNode, kind: str, fields: _ShellFields) -> Iterator[str]:
-    literal = _shell_literal_token(node, kind, fields)
-    if literal is not None:
-        yield literal
-        return
-    yield from _shell_token_head(node, kind, fields)
-    for child, child_kind in _shell_child_types(node, kind, fields):
-        yield from _shell_body_tokens(child, child_kind, fields)
-    if kind == "Stmt":
-        yield ";"
-
-
-def _shell_decisions(node: ShellNode, kind: str, fields: _ShellFields) -> int:
-    match kind:
-        case "ElseClause":
-            return int(bool(node.get("Cond")))
-        case "BinaryCmd":
-            return int(node.get("Op") in {"&&", "||"})
-        case "CaseClause":
-            items = fields.nodes(node, "Items", kind)
-            return len(items) - int(bool(items and _shell_catch_all(items[-1], fields)))
-    return int(kind in _SHELL_DECISIONS)
-
-
 def _shell_catch_all(item: ShellNode, fields: _ShellFields) -> bool:
     patterns = fields.nodes(item, "Patterns", "CaseItem")
     return any(_shell_word(word, fields)[1] == b"*" for word in patterns)
+
+
+_SHELL_DECISION_RULES: dict[str, Callable[[ShellNode, _ShellFields, str], int]] = {
+    "ElseClause": lambda node, fields, _operator: (
+        int(bool(fields.nodes(node, "Cond", "ElseClause")))
+    ),
+    "BinaryCmd": lambda _node, _fields, operator: (
+        int(operator in {"&&", "||"})
+    ),
+    "CaseClause": lambda node, fields, _operator: (
+        sum(not _shell_catch_all(item, fields) for item in fields.nodes(node, "Items", "CaseClause"))
+    ),
+}
+
+
+def _shell_decisions(node: ShellNode, kind: str, operator: str, fields: _ShellFields) -> int:
+    if counter := _SHELL_DECISION_RULES.get(kind):
+        return counter(node, fields, operator)
+    return int(kind in _SHELL_BRANCHES)
+
+
+def _shell_token_head(
+    node: ShellNode, kind: str, operator: str, fields: _ShellFields, prefix: tuple[str, ...],
+) -> tuple[str, ...]:
+    if kind == _SHELL_LITERAL:
+        return ("N",) if fields.read(node, "Value", str).isdecimal() else ("ID",)
+    return (*prefix, operator) if operator else prefix
+
+
+@dataclass(frozen=True)
+class _ShellShapeSyntax:
+    kind: str
+    children: tuple[tuple[ShellNode, str], ...]
+    prefix: tuple[str, ...]
+    suffix: tuple[str, ...]
+    decisions: int
+    invocation: _ShellInvocation | None
+
+
+def _shell_shape_syntax(node: ShellNode, kind: str, fields: _ShellFields) -> _ShellShapeSyntax:
+    kind = kind or fields.read(node, "Type", str)
+    schema = _SHELL_SCHEMA.get(kind)
+    if schema is None:
+        raise fields.error(f"unsupported field Type value {kind!r}")
+    operator = fields.read(node, "Op", str) if "Op" in node else ""
+    prefix, suffix = _SHELL_TOKEN_MARKERS.get(kind, ((kind,), ()))
+    prefix = _shell_token_head(node, kind, operator, fields, prefix)
+    return _ShellShapeSyntax(
+        kind, tuple(_shell_children(node, kind, schema, fields)), prefix, suffix,
+        _shell_decisions(node, kind, operator, fields),
+        _shell_shape_invocation(node, fields) if kind == "CallExpr" else None,
+    )
+
+
+@dataclass(frozen=True)
+class _ShellArgument:
+    literal: bytes | None
+    position: str | None
 
 
 def _shell_forwarded_position(spelling: bytes) -> str | None:
@@ -1193,114 +1207,120 @@ def _shell_forwarded_position(spelling: bytes) -> str | None:
     return None
 
 
-def _shell_all_forwarded(positional: list[str]) -> bool:
+def _shell_all_forwarded(positional: tuple[str, ...]) -> bool:
     required = {f"${index}" for index in range(1, len(positional) + 1)}
-    return positional == ["$@"] or (bool(positional) and set(positional) == required)
+    return positional == ("$@",) or (bool(positional) and set(positional) == required)
 
 
-def _shell_forwarded(args: list[ShellNode], fields: _ShellFields) -> tuple[tuple[str, ...], int] | None:
-    positional = []
-    constants = 0
-    for arg in args:
-        word = _shell_word(arg, fields)
-        if (position := _shell_forwarded_position(word[1])) is not None:
-            positional.append(position)
-        elif _source_word(word, fields) is not None:
-            constants += 1
-        else:
+_SHELL_UNKNOWN_ARGUMENT = _ShellArgument(None, None)
+_SHELL_CALLBACKS = {b"trap": 2}
+_SHELL_SUITE_CALLBACKS = {**_SHELL_CALLBACKS, b"run": 1}
+
+
+@dataclass(frozen=True)
+class _ShellInvocation:
+    name: bytes
+    arguments: tuple[_ShellArgument, ...]
+    line: int
+    assignments: bool
+
+    def targets(self, callbacks: Mapping[bytes, int]) -> Iterator[str]:
+        yield self.name.decode("utf-8", "replace")
+        if (required := callbacks.get(self.name)) is not None and len(self.arguments) >= required:
+            literal = self.arguments[0].literal
+            if literal is not None and _SHELL_NAME.fullmatch(name := literal.decode("utf-8", "replace")):
+                yield name
+
+    def wrapper(self) -> Wrapper | None:
+        if self.assignments or _SHELL_UNKNOWN_ARGUMENT in self.arguments:
             return None
-    if _shell_all_forwarded(positional):
-        return tuple(positional), constants
-    return None
+        positional = tuple(arg.position for arg in self.arguments if arg.position is not None)
+        if _shell_all_forwarded(positional):
+            constants = len(self.arguments) - len(positional)
+            return Wrapper(self.name.decode("utf-8", "replace"), positional, constants)
+        return None
 
 
-def _shell_shape_wrapper(body: ShellNode, fields: _ShellFields) -> Wrapper | None:
-    args = _shell_call_args(_shell_forward_call(body, fields), fields)
-    if len(args) > 1:
-        target = _source_word(_shell_word(args[0], fields), fields, head=True)
-        if target and (forwarding := _shell_forwarded(args[1:], fields)) is not None:
-            forwarded, constants = forwarding
-            return Wrapper(target.decode("utf-8", "replace"), forwarded, constants)
-    return None
+def _shell_shape_argument(node: ShellNode, fields: _ShellFields) -> _ShellArgument:
+    word = _shell_word(node, fields)
+    return _ShellArgument(_source_word(word, fields), _shell_forwarded_position(word[1]))
 
 
-def _shell_callback_call(command: bytes | None, argc: int, *, suite: bool) -> bool:
-    if command == b"trap":
-        return argc > 2
-    return suite and command == b"run" and argc > 1
-
-
-def _shell_callback_name(arg: ShellNode, fields: _ShellFields) -> str | None:
-    target = _source_word(_shell_word(arg, fields), fields)
-    if target is not None and _SHELL_NAME.fullmatch(name := target.decode("utf-8", "replace")):
-        return name
-    return None
-
-
-def _shell_shape_call(
-    node: ShellNode, fields: _ShellFields, owner: str | None, *, suite: bool,
-) -> Iterator[CallSite]:
+def _shell_shape_invocation(node: ShellNode, fields: _ShellFields) -> _ShellInvocation | None:
     args = fields.nodes(node, "Args", "CallExpr")
-    if not args:
-        return
-    command = _source_word(_shell_word(args[0], fields), fields, head=True)
-    line = fields.read(node, "Pos.Line", int)
-    if command:
-        name = command.decode("utf-8", "replace")
-        yield CallSite(name, name, fields.source, line, owner)
-    if _shell_callback_call(command, len(args), suite=suite):
-        if (callback := _shell_callback_name(args[1], fields)) is not None:
-            yield CallSite(callback, callback, fields.source, line, owner)
-
-
-def _shell_shape_function(node: ShellNode, fields: _ShellFields, cc: int) -> NativeFunction:
-    body = fields.node(node, "Body")
-    name = fields.read(node, "Name.Value", str)
-    return NativeFunction(
-        fields.source, name, fields.read(node, "Pos.Line", int), fields.read(node, "End.Line", int),
-        1 + cc, json.dumps(_shell_structure(node), sort_keys=True),
-        tuple(_shell_body_tokens(body, "Stmt", fields)), _shell_shape_wrapper(body, fields),
+    if not args or not (name := _source_word(_shell_word(args[0], fields), fields, head=True)):
+        return None
+    return _ShellInvocation(
+        name, tuple(_shell_shape_argument(arg, fields) for arg in args[1:]),
+        fields.read(node, "Pos.Line", int), bool(fields.nodes(node, "Assigns", "CallExpr")),
     )
+
+
+@dataclass(frozen=True)
+class _ShellBody:
+    decisions: int
+    tokens: tuple[str, ...]
 
 
 @dataclass
 class _ShellShape:
     fields: _ShellFields
-    suite: bool
+    callbacks: Mapping[bytes, int]
     functions: list[NativeFunction] = field(default_factory=list)
     calls: list[CallSite] = field(default_factory=list)
+    invocations: dict[int, _ShellInvocation] = field(default_factory=dict)
 
-    def walk(self, node: ShellNode, kind: str, owner: str | None = None) -> int:
-        if kind == "FuncDecl":
-            name = self.fields.read(node, "Name.Value", str)
-            body = self.fields.node(node, "Body")
-            cc = self.walk(body, "Stmt", f"{self.fields.source}:{name}")
-            self.functions.append(_shell_shape_function(node, self.fields, cc))
-            return 0
-        if kind == "CallExpr":
-            self.calls.extend(_shell_shape_call(node, self.fields, owner, suite=self.suite))
-        if kind not in _SHELL_SCHEMA:
-            raise self.fields.error(f"unsupported field Type value {kind!r}")
-        return _shell_decisions(node, kind, self.fields) + sum(
-            self.walk(child, child_kind, owner)
-            for child, child_kind in _shell_child_types(node, kind, self.fields)
+    def walk(self, node: ShellNode, kind: str, enclosing: tuple[str, ...] = ()) -> _ShellBody:
+        syntax = _shell_shape_syntax(node, kind, self.fields)
+        if syntax.kind == "FuncDecl":
+            function = self.function(node, enclosing)
+            return _ShellBody(0, (*syntax.prefix, *function.tokens))
+        if (invocation := syntax.invocation) is not None:
+            self.invocations[id(node)] = invocation
+            caller = next(iter(enclosing), None)
+            self.calls.extend(
+                CallSite(target, target, self.fields.source, invocation.line, caller, enclosing=enclosing)
+                for target in invocation.targets(self.callbacks)
+            )
+        decisions = syntax.decisions
+        tokens = list(syntax.prefix)
+        for child, role in syntax.children:
+            part = self.walk(child, role, enclosing)
+            decisions += part.decisions
+            tokens.extend(part.tokens)
+        tokens.extend(syntax.suffix)
+        return _ShellBody(decisions, tuple(tokens))
+
+    def function(self, node: ShellNode, enclosing: tuple[str, ...]) -> NativeFunction:
+        name = self.fields.read(node, "Name.Value", str)
+        body_node = self.fields.node(node, "Body")
+        body = self.walk(body_node, "Stmt", (f"{self.fields.source}:{name}", *enclosing))
+        forwarding = _shell_forward_call(body_node, self.fields)
+        invocation = self.invocations.get(id(forwarding))
+        function = NativeFunction(
+            self.fields.source, name, self.fields.read(node, "Pos.Line", int),
+            self.fields.read(node, "End.Line", int), 1 + body.decisions,
+            json.dumps(_shell_structure(node), sort_keys=True), body.tokens,
+            invocation.wrapper() if invocation is not None else None,
         )
+        self.functions.append(function)
+        return function
 
 
 def measure_shape_facts(
-    root: Path, sources: Mapping[str, bytes | None], suites: frozenset[str],
-    _settings: ElispCrapSpec | None, *,
-    parse_shell: ShellParser,
+    sources: ShapeSources, *, parse_shell: ShellParser,
 ) -> dict[str, FileIndex[FunctionShape]]:
     """Index shell functions and call sites from the selected live or historical source."""
     indexes: dict[str, FileIndex[FunctionShape]] = {}
-    for path, content in sources.items():
+    for path, content in sources.contents.items():
         if content is None:
-            content = (root / path).read_bytes()
-        shell = _ShellShape(_ShellFields(path, content), path in suites)
+            content = (sources.root / path).read_bytes()
+        is_suite = path in sources.suites
+        callbacks = _SHELL_SUITE_CALLBACKS if is_suite else _SHELL_CALLBACKS
+        shell = _ShellShape(_ShellFields(path, content), callbacks)
         shell.walk(parse_shell(content, path), "File")
-        tests = frozenset(site.name for site in shell.calls) if path in suites else frozenset()
+        tests = frozenset(site.name for site in shell.calls) if is_suite else frozenset()
         indexes[path] = FileIndex(
-            tuple(shell.functions), tuple(shell.calls), tests, is_native_test_path(path, suites),
+            tuple(shell.functions), tuple(shell.calls), tests, is_native_test_path(path, sources.suites),
         )
     return indexes

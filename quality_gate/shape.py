@@ -44,8 +44,8 @@ from .files import (
 )
 from .gate_result import AdapterContext, CheckResult, configuration_error, finish_ratchet, not_measured
 from .languages import (
-    PYTHON, CallSite, ElispCrapSpec, FileIndex, FunctionShape, ShapeDriver, is_test_path,
-    is_native_test_path,
+    PYTHON, CallSite, ElispCrapSpec, FileIndex, FunctionShape, ShapeDriver, ShapeSources,
+    is_native_test_path, is_test_path,
 )
 from .policy import (
     AdapterName,
@@ -463,8 +463,6 @@ def _orphaned_functions(
 ) -> tuple[FunctionShape, ...]:
     orphans = []
     for path, functions in candidates.items():
-        if not functions:
-            continue
         definitions = index_definitions(previous, [path])[path]
         for function in functions:
             before = definitions.get(function.identity)
@@ -486,13 +484,14 @@ def _shape_functions(
 
 
 @dataclass(frozen=True)
-class _ShapeSources:
+class _ShapeReader:
     driver: ShapeDriver
     settings: ElispCrapSpec | None
     suites: frozenset[str]
 
     def read(self, root: Path, sources: Mapping[str, bytes | None]) -> dict[str, FileIndex[FunctionShape]]:
-        return self.driver(root, sources, self.suites, self.settings) if sources else {}
+        request = ShapeSources(root, sources, suites=self.suites, complexity=self.settings)
+        return dict(self.driver(request)) if sources else {}
 
 
 def _source_kinds(context: AdapterContext, selected: set[str]) -> dict[str, str]:
@@ -518,7 +517,7 @@ class _ShapeCorpus:
     inputs: set[str]
     current: list[str]
     historical: dict[str, bytes]
-    sources: _ShapeSources
+    sources: _ShapeReader
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -576,7 +575,7 @@ def _shape_input(
 
 
 def _current_call_sites(
-    root: Path, sources: _ShapeSources, indexes: dict[str, FileIndex[FunctionShape]],
+    root: Path, sources: _ShapeReader, indexes: dict[str, FileIndex[FunctionShape]],
     current: list[str], names: set[str],
 ) -> tuple[dict[str, tuple[CallSite, ...]], frozenset[str]]:
     if names:
@@ -596,7 +595,7 @@ def _prior_call_sites(
 
 def _shape_orphans(
     base: BaseSources,
-    sources: _ShapeSources,
+    sources: _ShapeReader,
     production: list[str],
     *,
     reference_evidence: _ShapeReferences,
@@ -607,15 +606,14 @@ def _shape_orphans(
     if not prior_calls:
         return ()
     historical_paths = indexes_by_tree.indexes.keys() & production & (base.regular_paths | previous.keys())
-    candidates = {
-        path: _orphan_candidates(
-            indexes_by_tree.indexes[path], prior_calls, reference_evidence.calls, reference_evidence.tests
-        )
-        for path in sorted(historical_paths)
-    }
-    for path in sorted(candidates.keys() - previous.keys()):
-        if candidates[path]:
-            previous.update(sources.read(base.root, {path: base.blob(path)}))
+    candidates = {}
+    for path in sorted(historical_paths):
+        if matches := _orphan_candidates(
+            indexes_by_tree.indexes[path], prior_calls, reference_evidence.calls, reference_evidence.tests,
+        ):
+            candidates[path] = matches
+    missing = {path: base.blob(path) for path in sorted(candidates.keys() - previous.keys())}
+    previous.update(sources.read(base.root, missing))
     return _orphaned_functions(candidates, previous, prior_calls)
 
 
@@ -663,7 +661,7 @@ def _shape_inputs(
     for language in sorted(active):
         suites = drivers.suites_for(context, language)
         production, current, previous = _language_paths(paths, language, suites)
-        reader = _ShapeSources(drivers.driver_for(language), settings, suites)
+        reader = _ShapeReader(drivers.driver_for(language), settings, suites)
         shapes.append(
             _shape_input(
                 context.root,
@@ -708,6 +706,8 @@ def _single_call_site(
 
 
 def _outside(site: CallSite, function: FunctionShape) -> bool:
+    if site.enclosing is not None:
+        return function.identity not in site.enclosing
     return site.path != function.path or not function.start_line <= site.line <= function.end_line
 
 

@@ -1,6 +1,7 @@
 """Exercise the shared shape rules through both additional language drivers."""
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import unittest
@@ -8,7 +9,7 @@ from unittest import mock
 
 from support import report_field, report_rows, report_text, FixtureCase, output
 
-from quality_gate import adapters, elisp_crap, elisp_lang, languages
+from quality_gate import adapters, elisp_crap, elisp_lang, languages, runner, shape
 
 __all__ = ()
 
@@ -94,7 +95,12 @@ first 1 2 3
 second 1 2 3
 """),
     "UNCALLED": ("", "forgotten() { :; }\n"),
-    "clean": ("", 'export_value() { printf "%s" "$1"; }\nexport_value one\nexport_value two\n'),
+    "clean": ("", """export_value() { printf "%s" "$1"; }
+export_value one
+export_value two
+render_dynamic() { printf "%s" "$@" "$suffix"; }
+render_dynamic one
+"""),
 }
 
 
@@ -179,13 +185,27 @@ max_chain = 2
         content = {path: b"check_sample() { run sample; }\n"}
         driver = adapters._shape_driver(languages.BASH)
         with mock.patch.dict(os.environ, self.default_tool_env(), clear=True):
-            unregistered = driver(self.repo, content, frozenset(), None)
-            registered = driver(self.repo, content, frozenset({path}), None)
+            unregistered = driver(languages.ShapeSources(self.repo, content))
+            registered = driver(languages.ShapeSources(self.repo, content, suites=frozenset({path})))
         self.assertEqual(unregistered[path].tests, frozenset())
         self.assertIn("sample", registered[path].tests)
         self.assertTrue(registered[path].is_test)
         function: languages.FunctionShape = registered[path].functions[0]
         self.assertFalse(function.is_method)
+
+    def test_shell_complexity_excludes_a_nonfinal_catch_all(self) -> None:
+        path = "sample.sh"
+        source = b"""sample() {
+    if first; then :; elif second; then :; else :; fi
+    first && second || third
+    case $1 in *) :;; active|ready) :;; esac
+}
+"""
+        driver = adapters._shape_driver(languages.BASH)
+        with mock.patch.dict(os.environ, self.default_tool_env(), clear=True):
+            index = driver(languages.ShapeSources(self.repo, {path: source}))[path]
+        function, = index.functions
+        self.assertEqual(function.cc, 6)
 
     @unittest.skipUnless(shutil.which("emacs"), "requires batch Emacs")
     def test_elisp_shape_uses_configured_decision_rules(self) -> None:
@@ -196,7 +216,7 @@ max_chain = 2
             "tests", {"branch": ("custom-branch",)},
         )
         self.assertIn("custom-branch", settings.decision_rules["branch"])
-        indexes = driver(self.repo, content, frozenset(), settings)
+        indexes = driver(languages.ShapeSources(self.repo, content, complexity=settings))
         self.assertEqual(indexes[path].functions[0].cc, 2)
 
     def test_elisp_shape_reader_rejects_failed_and_malformed_reports(self) -> None:
@@ -207,6 +227,37 @@ max_chain = 2
         for report, message in cases:
             with self.subTest(report=report), self.assertRaisesRegex(ValueError, message):
                 elisp_lang._elisp_shape_index(report, frozenset())
+
+    def test_elisp_shape_reader_requires_one_report_per_source(self) -> None:
+        path = "sample.el"
+        driver = adapters._shape_driver(languages.LISP)
+        row: list[object] = [path, [], [], [], None]
+        reports: tuple[list[list[object]], ...] = ([], [row, row], [["unrequested.el", [], [], [], None]])
+        for rows in reports:
+            child = runner.RunResult(
+                argv=(), execution="completed", returncode=0, stdout=json.dumps(rows).encode(),
+            )
+            with (
+                self.subTest(rows=rows),
+                mock.patch.object(elisp_lang, "run", return_value=child),
+                self.assertRaisesRegex(ValueError, path),
+            ):
+                driver(languages.ShapeSources(self.repo, {path: b""}))
+
+    @unittest.skipUnless(shutil.which("emacs"), "requires batch Emacs")
+    def test_native_calls_can_follow_a_definition_on_the_same_line(self) -> None:
+        cases = (
+            (languages.LISP, "sample.el", b"(defun sample () 1) (sample)\n"),
+            (languages.BASH, "sample.sh", b"sample() { :; }; sample\n"),
+        )
+        with mock.patch.dict(os.environ, self.default_tool_env(), clear=True):
+            for language, path, source in cases:
+                with self.subTest(language=language):
+                    driver = adapters._shape_driver(language)
+                    index = driver(languages.ShapeSources(self.repo, {path: source}))[path]
+                    function, = index.functions
+                    calls = {"sample": tuple(site for site in index.calls if site.name == "sample")}
+                    self.assertTrue(shape._called_outside(calls, function))
 
     def test_old_adapter_name_is_unknown(self) -> None:
         self.configure_shape("sh", adapter="python_shape")

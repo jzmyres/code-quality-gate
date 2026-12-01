@@ -1290,7 +1290,8 @@ Each language supplies function spans, complexity, calls, bodies and direct-test
   With no registered shell test-suite driver, shell functions have no direct test.
 
 Test files contribute no candidate definitions or production calls. Calls and test references are
-matched by name within one language. The native readers normalise body tokens using their own
+matched by name within one language. The native readers track which definitions enclose each call,
+including when a call and a definition share a line. They normalise body tokens using their own
 syntax, preserving control forms and operators.
 
 `scope = "changed"` compares definitions in selected changed files by their path, qualified name

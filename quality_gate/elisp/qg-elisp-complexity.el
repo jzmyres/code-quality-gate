@@ -60,7 +60,7 @@
                   args)
      (qg-elisp-complexity--in args)))
 
-(defun qg-elisp-complexity--rule (head)
+(defun qg-elisp-complexity-rule (head)
   "Return the counter for HEAD from the effective decision families."
   (cl-loop for (family . forms) in qg-elisp-complexity--rules
            for counter = (intern-soft (format "qg-elisp-complexity--%s" family))
@@ -72,12 +72,12 @@
   (let ((head (car-safe form)))
     (cond
      ((or (not (consp form)) (eq head 'quote)) 0)
-     ((qg-elisp-complexity--rule head)
-      (funcall (qg-elisp-complexity--rule head) (cdr form)))
+     ((qg-elisp-complexity-rule head)
+      (funcall (qg-elisp-complexity-rule head) (cdr form)))
      (t (qg-elisp-complexity--in form)))))
 
-(defun qg-elisp-complexity--definition (file form end)
-  "Return FORM in FILE as JSON data, ending at END."
+(defun qg-elisp-complexity-definition (file form end)
+  "Describe FORM in FILE with its source span and complexity, ending at END."
   (backward-sexp)
   (let ((start (point))
         (line (line-number-at-pos)))
@@ -103,7 +103,7 @@
             (let ((form (read (current-buffer)))
                   (end (point)))
               (when (memq (car-safe form) '(defun defsubst defmacro cl-defun))
-                (push (qg-elisp-complexity--definition file form end) definitions)))
+                (push (qg-elisp-complexity-definition file form end) definitions)))
             (forward-comment (point-max)))
           (nreverse definitions)))
     (error (error "Cannot read %s: %s" file (error-message-string failure)))))

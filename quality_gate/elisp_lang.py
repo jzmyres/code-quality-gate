@@ -28,7 +28,7 @@ from .comments import (
 from .elisp_rules import DEFAULT_RULES
 from .json_input import array, field as json_field, load_json, optional_field
 from .languages import (
-    CallSite, ElispCrapSpec, FileIndex, FunctionShape, NativeFunction, Owner, VariantShapes, Wrapper,
+    CallSite, FileIndex, FunctionShape, NativeFunction, Owner, ShapeSources, VariantShapes, Wrapper,
     has_letter, is_native_test_path,
 )
 from .module_graph import Edge, ElispGraphRows, GraphSource, unresolved
@@ -923,9 +923,9 @@ def _elisp_shape_function(path: str, row: object) -> NativeFunction:
 
 def _elisp_shape_call(path: str, row: object) -> CallSite:
     match row:
-        case [str(name), int(line), owner]:
-            relative_owner = json_field(owner, str, "call owner") if owner is not None else None
-            return CallSite(name, name, path, line, f"{path}:{relative_owner}" if relative_owner else None)
+        case [str(name), int(line), list(owners)]:
+            enclosing = tuple(f"{path}:{owner}" for owner in _elisp_text_list(owners, "call owner"))
+            return CallSite(name, name, path, line, next(iter(enclosing), None), enclosing=enclosing)
     raise ValueError(f"{path}: invalid Emacs call site")
 
 
@@ -943,24 +943,27 @@ def _elisp_shape_index(report: object, suites: frozenset[str]) -> tuple[str, Fil
     raise ValueError("invalid Emacs function shape file report")
 
 
-def measure_shape_facts(
-    root: Path, sources: Mapping[str, bytes | None], suites: frozenset[str], settings: ElispCrapSpec | None,
-) -> dict[str, FileIndex[FunctionShape]]:
+def measure_shape_facts(sources: ShapeSources) -> dict[str, FileIndex[FunctionShape]]:
     """Index function bodies and calls for the chosen source revisions and test suites."""
     with TemporaryDirectory(prefix="qg-elisp-shape-") as temporary:
         directory = Path(temporary)
         manifest = directory / "files.json"
-        entries = _elisp_shape_manifest(root, sources, directory)
-        rules = settings.decision_rules if settings is not None else DEFAULT_RULES
+        entries = _elisp_shape_manifest(sources.root, sources.contents, directory)
+        rules = sources.complexity.decision_rules if sources.complexity is not None else DEFAULT_RULES
         manifest.write_text(json.dumps({"sources": entries, "rules": list(rules.items())}), encoding="utf-8")
         mark_step("Emacs Lisp function shapes")
-        helper = Path(__file__).with_name("elisp") / "qg-elisp-complexity.el"
+        helper = _ELISP_HELPERS / "qg-elisp-complexity.el"
         command = elisp_batch.batch_command("emacs", helper, elisp_batch.SHAPE_READER)
         child = run(
-            [*command, str(manifest)], cwd=root, limits=RunLimits(budget_seconds=30, capture_limit=None)
+            [*command, str(manifest)], cwd=sources.root,
+            limits=RunLimits(budget_seconds=30, capture_limit=None),
         )
     rows = array(load_json(_elisp_shape_output(child).decode("utf-8")), "Emacs function shape reports")
-    return dict(_elisp_shape_index(row, suites) for row in rows)
+    indexes = dict(_elisp_shape_index(row, sources.suites) for row in rows)
+    if len(indexes) != len(rows) or indexes.keys() != sources.contents.keys():
+        files = ", ".join(sources.contents)
+        raise ValueError(f"expected one Emacs function shape report per requested file: {files}")
+    return indexes
 
 
 type _ApiRow = tuple[str, str, int, str, str | None]

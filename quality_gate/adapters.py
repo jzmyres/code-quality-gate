@@ -17,7 +17,7 @@ import time
 from .policy import DuplicateKey, IntegerBounds
 from .gate_result import RatchetRecord
 from collections import ChainMap
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field, replace
 from datetime import date
 from functools import partial
@@ -324,13 +324,6 @@ def _parse_shell(
 GRAPH_SHELL_PARSER = partial(_parse_shell, required_fields=lambda _node: {}, verify_reproduction=True)
 
 
-def _python_shape_facts(
-    root: Path, sources: Mapping[str, bytes | None], _suites: frozenset[str],
-    _settings: languages.ElispCrapSpec | None,
-) -> dict[str, languages.FileIndex[languages.FunctionShape]]:
-    return dict(python_lang.measure_shape_facts(root, sources))
-
-
 LANGUAGE_DRIVERS = {
     languages.LISP: languages.Language(
         elisp_lang.measure_comments,
@@ -385,7 +378,7 @@ LANGUAGE_DRIVERS = {
             "python_tests", python_tests.probe_suite
         ),
         names=python_lang.measure_names,
-        shape_facts=_python_shape_facts,
+        shape_facts=python_lang.measure_shape_facts,
         types=python_types.measure,
         api_shape=python_api.measure,
     ),
@@ -443,31 +436,24 @@ def _variant_driver(language: str | None) -> Callable[[Path, list[str]], languag
 _shape_driver = _driver_lookup("shape_facts", lambda record: record.shape_facts)
 
 
-def _language_suite_checks(context: AdapterContext, language: str) -> list[CheckDef]:
-    registered = LANGUAGE_DRIVERS.get(language)
-    if registered is None or registered.suite is None:
-        return []
-    adapter = registered.suite.adapter
-    return [check for check in context.config.checks.values() if check.adapter == adapter]
+_SHAPE_SUITE_PATHS: dict[str, Callable[[AdapterContext, CheckDef], Iterable[str]]] = {
+    languages.LISP: lambda _context, check: (
+        (check.spec.suite,) if isinstance(check.spec, elisp_tests.ElispTestsSpec) else ()
+    ),
+    languages.BASH: lambda context, check: (
+        select_files(context.config, check, context.inventory_files, context.classes)[0]
+    ),
+}
 
 
 def _shape_suites(context: AdapterContext, language: str) -> frozenset[str]:
-    checks = _language_suite_checks(context, language)
-    if language == languages.LISP:
-        return _elisp_shape_suites(checks)
-    if language == languages.BASH:
-        selected = [
-            select_files(context.config, check, context.inventory_files, context.classes)[0]
-            for check in checks
-        ]
-        return frozenset(itertools.chain.from_iterable(selected))
-    return frozenset()
-
-
-def _elisp_shape_suites(checks: list[CheckDef]) -> frozenset[str]:
-    return frozenset(
-        spec.suite for check in checks if isinstance(spec := check.spec, elisp_tests.ElispTestsSpec)
+    select = _SHAPE_SUITE_PATHS.get(language)
+    if select is None or (suite := LANGUAGE_DRIVERS[language].suite) is None:
+        return frozenset()
+    selected = (
+        select(context, check) for check in context.config.checks.values() if check.adapter == suite.adapter
     )
+    return frozenset(itertools.chain.from_iterable(selected))
 
 
 @overload

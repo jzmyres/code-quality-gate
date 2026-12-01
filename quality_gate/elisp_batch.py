@@ -592,7 +592,7 @@ SHAPE_READER = _POSITIONED_READER + READ_MANIFEST + r"""
      ((numberp form) (list "N"))
      ((vectorp form)
       (append '("[") (mapcan #'qg-shape-tokens (append form nil)) (list "]")))
-     ((and (symbolp form) (or (special-form-p form) (qg-elisp-complexity--rule form)))
+     ((and (symbolp form) (or (special-form-p form) (qg-elisp-complexity-rule form)))
       (list (symbol-name form)))
      (t (list "ID"))))
 
@@ -616,21 +616,24 @@ SHAPE_READER = _POSITIONED_READER + READ_MANIFEST + r"""
           (vector (symbol-name head) (vconcat (mapcar #'symbol-name named))
                   (- (length args) (length named)))))))
 
-  (defun qg-shape-definition (form head)
+  (defun qg-shape-definition (form head enclosing)
     (save-excursion
       (goto-char (symbol-with-pos-pos head))
       (backward-up-list)
-      (let* ((name (symbol-name (cadr form)))
+      (let* ((end (scan-sexps (point) 1))
+             (report (progn
+                       (goto-char end)
+                       (qg-elisp-complexity-definition nil form end)))
+             (name (alist-get 'name report))
              (body (cdddr form))
              (print-symbols-bare t)
              (statements (if (stringp (car body)) (cdr body) body)))
-        (push (vector name (line-number-at-pos) (line-number-at-pos (1- (scan-sexps (point) 1)))
-                      (1+ (qg-elisp-complexity--decisions body))
+        (push (vector name (alist-get 'line report) (alist-get 'end_line report) (alist-get 'cc report)
                       (prin1-to-string form) (vconcat (mapcan #'qg-shape-tokens statements))
                       (when (= (length statements) 1)
                         (qg-shape-forwarding (car statements) (qg-shape-parameters (nth 2 form)))))
               qg-shape-functions)
-        (mapc (lambda (item) (qg-shape-walk item name)) body))))
+        (mapc (lambda (item) (qg-shape-walk item (cons name enclosing))) body))))
 
   (defun qg-shape-reference (form)
     (cond ((consp form)
@@ -639,7 +642,7 @@ SHAPE_READER = _POSITIONED_READER + READ_MANIFEST + r"""
           ((vectorp form) (mapc #'qg-shape-reference form))
           ((symbol-with-pos-p form) (puthash (symbol-name form) t qg-shape-tests))))
 
-  (defun qg-shape-call (form head owner)
+  (defun qg-shape-call (form head enclosing)
     (let* ((operand (cadr form))
            (target (if (and (memq head '(funcall apply))
                             (memq (car-safe operand) '(quote function))
@@ -647,7 +650,8 @@ SHAPE_READER = _POSITIONED_READER + READ_MANIFEST + r"""
                        (cadr operand)
                      head)))
       (when (symbol-with-pos-p head)
-        (push (vector (symbol-name target) (line-number-at-pos (symbol-with-pos-pos head)) owner)
+        (push (vector (symbol-name target) (line-number-at-pos (symbol-with-pos-pos head))
+                      (vconcat enclosing))
               qg-shape-calls))))
 
   (defun qg-shape-children (form head)
@@ -657,14 +661,14 @@ SHAPE_READER = _POSITIONED_READER + READ_MANIFEST + r"""
        (cons (cadr form) (apply #'append (mapcar #'cdr-safe (cddr form)))))
       (_ (qg-elisp-swallowed-children form head))))
 
-  (defun qg-shape-walk (form owner)
+  (defun qg-shape-walk (form enclosing)
     (when (and (consp form) (proper-list-p form))
       (let ((head (car form)))
         (cond
-         ((memq head '(defun cl-defun defmacro)) (qg-shape-definition form head))
+         ((memq head '(defun cl-defun defmacro)) (qg-shape-definition form head enclosing))
          ((eq head 'ert-deftest) (mapc #'qg-shape-reference (cdddr form)))
-         (t (qg-shape-call form head owner)
-            (mapc (lambda (item) (qg-shape-walk item owner)) (qg-shape-children form head)))))))
+         (t (qg-shape-call form head enclosing)
+            (mapc (lambda (item) (qg-shape-walk item enclosing)) (qg-shape-children form head)))))))
 
   (defun qg-shape-file (entry)
     (condition-case failure

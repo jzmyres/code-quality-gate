@@ -236,12 +236,13 @@ class NativeFunction:
 
 @dataclass(frozen=True)
 class CallSite:
-    """Locate a reference to a callable and record its resolved target and enclosing definition."""
+    """Record a callable reference, its immediate caller and any known enclosing definitions."""
     name: str
     target: str
     path: str
     line: int
     caller: str | None
+    enclosing: tuple[str, ...] | None = None
 
 
 _ShapeFunction = TypeVar("_ShapeFunction", bound=FunctionShape, covariant=True)
@@ -272,10 +273,17 @@ class ElispCrapSpec:
     decision_rules: dict[str, tuple[str, ...]]
 
 
-type ShapeDriver = Callable[
-    [Path, Mapping[str, bytes | None], frozenset[str], ElispCrapSpec | None],
-    dict[str, FileIndex[FunctionShape]],
-]
+@dataclass(frozen=True)
+class ShapeSources:
+    """Supply live paths or historical bytes together with a reader's suite and decision rules."""
+
+    root: Path
+    contents: Mapping[str, bytes | None]
+    suites: frozenset[str] = frozenset()
+    complexity: ElispCrapSpec | None = None
+
+
+type ShapeDriver = Callable[[ShapeSources], Mapping[str, FileIndex[FunctionShape]]]
 
 
 def is_test_path(relative: str) -> bool:

@@ -157,11 +157,7 @@ class LanguageRegistryTests(unittest.TestCase):
                 if isinstance(facts, partial):
                     self.assertIs(facts.keywords["parse_shell"], adapters.GRAPH_SHELL_PARSER)
                     facts = facts.func
-                expected_facts = (
-                    adapters._python_shape_facts
-                    if language == languages.PYTHON else implementation.measure_shape_facts
-                )
-                self.assertIs(facts, expected_facts)
+                self.assertIs(facts, implementation.measure_shape_facts)
         self.assertIs(adapters._language_driver("crap", "python"), python_crap.measure_records)
         self.assertIs(adapters._language_driver("suite_translation", "lisp"), elisp_tests.ert_records)
         rows: list[elisp_tests.ErtResult] = [{

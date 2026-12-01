@@ -31,7 +31,7 @@ from . import module_graph, python_lang, shape
 from .files import DiffBase, select_files, diff_base
 from .gate_result import AdapterContext, CheckResult, evaluate_ratchet, ratchet_error, ratchet_result
 from .json_input import load_json
-from .languages import is_test_path
+from .languages import ShapeSources, is_test_path
 from .policy import (
     DEFAULT_PYTHON_IMPORT_ROOTS,
     CheckDef,
@@ -639,7 +639,7 @@ def _changed_functions(
     contents = {
         path: historical.blob(path) for path in sorted(diff.paths.intersection(paths, historical.paths))
     }
-    previous = python_lang.measure_shape_facts(context.root, contents)
+    previous = python_lang.measure_shape_facts(ShapeSources(context.root, contents))
     before = shape.index_definitions(previous, paths)
     return sorted(
         shape.changed_functions(indexes, before),

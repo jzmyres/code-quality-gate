@@ -62,7 +62,7 @@ from support import (
 )
 
 from quality_gate.gate_result import AdapterContext
-from quality_gate.languages import CallSite, FileIndex, FunctionShape
+from quality_gate.languages import CallSite, FileIndex, FunctionShape, ShapeSources
 from quality_gate.ratchet import Finding
 from quality_gate import adapters, policy, python_lang, shape
 from quality_gate.files import SHEBANG_LIMIT, DiffBase, is_python_blob
@@ -2108,7 +2108,7 @@ class HelperInputTests(ShapeCase):
         self.base_commit({"pkg/app.py": COMPLEX_BASE})
         inputs = shape.BaseSources(self.repo, "HEAD")
         previous = python_lang.measure_shape_facts(
-            self.repo, {"pkg/app.py": inputs.blob("pkg/app.py")},
+            ShapeSources(self.repo, {"pkg/app.py": inputs.blob("pkg/app.py")}),
         )
         before = _base_complexities(shape.index_definitions(previous, ["pkg/app.py", "pkg/new.py"]))
         self.assertEqual(before["pkg/app.py"], {"pkg/app.py:process": 7})
@@ -2276,7 +2276,7 @@ class HelperInputTests(ShapeCase):
         sources = shape.BaseSources(self.repo, "HEAD")
         paths = {"pkg/policy", "pkg/legacy", "pkg/shell", "pkg/link.py", "pkg/missing.py"}
         groups = shape._base_inputs(sources, paths, self.shape_context([]), {"python"}, {})
-        indexes = python_lang.measure_shape_facts(self.repo, groups["python"])
+        indexes = python_lang.measure_shape_facts(ShapeSources(self.repo, groups["python"]))
         self.assertEqual({path: [site.name for site in index.calls] for path, index in indexes.items()},
                          {"pkg/policy": ["policy_call"], "pkg/legacy": ["legacy_call"]})
         self.assertEqual(set(groups["bash"]), {"pkg/shell"})
