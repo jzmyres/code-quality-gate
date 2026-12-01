@@ -22,7 +22,7 @@ from support import (
     _add_check_to_class,
     baseline_text,
     output,
-    fixture_check, report_object, report_rows, report_text, report_value,
+    fixture_check, report_object, report_rows, report_strings, report_text, report_value,
     sarif_report,
     with_clones,
 )
@@ -49,6 +49,64 @@ def without_protect(config: str) -> str:
 
 
 class LayerRevisionTests(FixtureCase):
+    def test_layer_order_reports_a_base_advisory_with_an_invalid_spec_as_removed(self) -> None:
+        advisory = """
+[checks.historical-check]
+adapter = "command"
+tier = 1
+enforcement = "advisory"
+layer = "architecture"
+"""
+        retained = """
+[checks.retained-check]
+adapter = "command"
+tier = 1
+enforcement = "advisory"
+layer = "detail"
+run = ["python3", "-c", "raise SystemExit(1)"]
+"""
+        historical = BASE_CONFIG.replace('checks = ["smoke"]', 'checks = ["smoke", "historical-check"]')
+        self.write_config(historical + advisory + retained)
+        self.commit_all("Base policy has an advisory with an obsolete command spec")
+        self.write_config(BASE_CONFIG + retained.replace('"advisory"', '"enforced"'))
+
+        result, document = self.run_json("--only", "smoke", "--diff-base", "HEAD")
+        comparison = document["layer_order"]
+        self.assertEqual(report_value(comparison, "status"), "pass", output(result))
+        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(report_value(comparison, "active_layer"), "detail")
+        [message] = report_strings(comparison, "removed_checks")
+        self.assertIn("historical-check", message)
+        self.assertIn("checks.historical-check.run: expected", message)
+
+    def test_layer_order_still_rejects_invalid_base_common_keys(self) -> None:
+        enforced = BASE_CONFIG.replace('run = ["python3", "-c", "print(1)"]\n', "")
+        advisory = """
+[checks.historical-check]
+adapter = "command"
+tier = 1
+enforcement = "advisory"
+layer = "architecture"
+"""
+        invalid_fields = {
+            "adapter": advisory.replace('adapter = "command"', "adapter = 1"),
+            "enforcement": advisory.replace('enforcement = "advisory"', 'enforcement = "unknown"'),
+            "layer": advisory.replace('layer = "architecture"', 'layer = "unknown"'),
+            "baseline": advisory + "baseline = 1\n",
+        }
+        for key, config in invalid_fields.items():
+            with self.subTest(key=key):
+                self.write_config(enforced + config)
+                self.commit_all(f"Base has an obsolete command spec and an invalid {key}")
+                self.write_config()
+
+                result, document = self.run_json("--only", "smoke", "--diff-base", "HEAD")
+                self.assertEqual(result.returncode, 1, output(result))
+                comparison = document["layer_order"]
+                self.assertEqual(report_value(comparison, "status"), "not_measured")
+                self.assertIn(f"checks.historical-check.{key}", report_text(comparison, "reason"))
+                self.assertEqual(report_value(comparison, "removed_checks"), [])
+
     def test_layer_order_reads_debt_from_a_base_with_an_unavailable_adapter(self) -> None:
         advisory = """
 [checks.existing-debt]

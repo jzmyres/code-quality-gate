@@ -52,6 +52,7 @@ from .policy import (
     PolicyAdapter,
     UnsupportedError,
     UsageError,
+    config_error,
     policy_order,
     required_text,
 )
@@ -542,6 +543,18 @@ def _bound_changes(
     return reductions, growth
 
 
+def _check_bound_versions(prior: CheckDef, current: CheckDef) -> None:
+    if (
+        prior.baseline is not None
+        and current.baseline is not None
+        and prior.metric_version != current.metric_version
+    ):
+        raise config_error(
+            prior.baseline, "baseline metric version",
+            f"{current.metric_version!r} (from current checks.{current.id})", repr(prior.metric_version),
+        )
+
+
 def compare_layer_bounds(
     base: Config, previous: Baselines, config: Config, current: Baselines,
 ) -> tuple[list[Reduction], list[str]]:
@@ -551,8 +564,12 @@ def compare_layer_bounds(
         if prior.layer is None:
             continue
         check = config.checks.get(prior.id)
-        if check is not None and (prior.enforcement, check.enforcement) == ("advisory", "enforced"):
-            reductions.append(Reduction(prior.id, "enforcement", prior.layer, "advisory check made enforced"))
+        if check is not None:
+            _check_bound_versions(prior, check)
+            if (prior.enforcement, check.enforcement) == ("advisory", "enforced"):
+                reductions.append(
+                    Reduction(prior.id, "enforcement", prior.layer, "advisory check made enforced")
+                )
         tightened, widened = _bound_changes(prior, current.get(prior.id, []), previous.get(prior.id, []))
         reductions.extend(tightened)
         growth.extend(widened)

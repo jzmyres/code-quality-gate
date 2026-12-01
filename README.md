@@ -2322,10 +2322,17 @@ and leaves `decision` reporting the gate evaluation. If a write itself fails, ea
 same request may already have completed. `--prune` with `--policy-from` is a usage error (exit 2)
 naming both options before any check runs.
 
-When comparing layer order against a Git revision, the gate drops base checks whose adapters
-are no longer registered and lists them in `layer_order.removed_checks`. If the remaining base
-policy fails to load, `layer_order.status` is `not_measured` and `layer_order.reason` gives the
-load error. The working tree and `--policy-from` policies require registered adapters.
+When comparing layer order against a Git revision, the gate compares enforced base checks by
+layer and by the bounds stored in their baseline files. It reads the metric version from the
+base baseline header. A version mismatch with the current check makes the comparison
+`not_measured` when both checks have baselines. Adapter-specific keys on enforced base checks
+are needed only when an advisory check uses them to run at the base. The gate fully parses base
+advisory specs and measures the checks that load using files at that revision. It drops advisory
+checks with spec load errors and checks whose adapters are no longer registered, listing each
+check and its reason in `layer_order.removed_checks`. A load error in the remaining base policy,
+including an invalid adapter, layer, enforcement or baseline key, sets `layer_order.status` to
+`not_measured` and appears in `layer_order.reason`. The working tree and `--policy-from` policies
+are validated in full.
 
 The decision is `error` (exit 2) for invalid policy, usage or configuration, when the run exceeds
 its limit, when the run directory cannot be removed, or when a test check cannot remove its temporary

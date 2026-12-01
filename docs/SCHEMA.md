@@ -417,9 +417,7 @@ repository on its next pin bump.
 
 With `--policy-from`, the gate applies the profile to the trusted policy against the candidate
 inventory. The profile applies only to the policy judging the current tree. Layer-order comparisons
-load the historical policy and its inputs from the base revision after removing adapters the current
-gate no longer registers. If that policy fails to load, the layer-order result is `not_measured`
-with the load error as its reason.
+load historical inputs according to the [fixed debt burn-down order](#fixed-debt-burn-down-order).
 
 A class-scoped check with zero selected files reports `not_applicable`, with `0 files` in its
 reason and `measurement.files = 0` in JSON. This outcome contributes no evidence and does not block
@@ -1348,13 +1346,18 @@ measured, or null), `reason` (the reason a measurement is unavailable, or null),
 (an array of messages), and `removed_checks` (an array of historical check removals). A prune
 that measures the base also reports `base_layers`, the base layer assignments of checks with
 stored entries. The base is selected by `--diff-base`, then `QG_DIFF_BASE`, then HEAD on a dirty
-tree. Its policy and baselines come from Git, and its advisory findings use files at that commit.
-The layer comparison drops any base check whose adapter is unregistered, along with its class
-assignments, before validating the remaining policy. Each removal appears as
-`ID (adapter NAME no longer registered)`. If the remaining base policy fails to load, the order
-result is `not_measured` and `reason` contains the load error. Normal policy loading, including
-`--policy-from`, still rejects unknown adapters. A clean tree with debt checks and no supplied base
-reports `not_measured`. A policy without debt checks passes when no base is available.
+tree. The gate compares an enforced base check using its layer and the bounds recorded in its
+baseline. The baseline header supplies the base metric version. When both checks have baselines,
+a version mismatch with the current check produces `not_measured`. The gate reads
+adapter-specific keys on enforced checks only when needed to measure an
+advisory check. Base advisory checks use their full specs and the files at that commit. The layer
+comparison drops checks whose adapters are unregistered and advisory checks whose specs fail to
+load, along with their class assignments. Removals appear as `ID (adapter NAME no longer registered)`
+or `ID (LOAD ERROR)`. Invalid common keys, including adapter, layer, enforcement and baseline,
+still make the order result `not_measured` and place the load error in `reason`. Normal policy
+loading, including `--policy-from`, validates the entire policy. A clean tree with debt checks
+and no supplied base reports `not_measured`. A policy without debt checks passes when no base
+is available.
 
 Reducing or removing a stored bound or switching an advisory check to enforced in a layer
 after the base's active layer rejects the candidate. The refusal names the check, subject,

@@ -278,6 +278,11 @@ class PolicyAdapter(Protocol):
         ...
 
     @property
+    def advisory_context_adapters(self) -> tuple[str, ...]:
+        """Identify checks whose specs can supply context to a historical advisory."""
+        ...
+
+    @property
     def requires_adapter(self) -> str | None:
         """Identify the adapter that must supply prerequisite evidence."""
         ...
@@ -444,10 +449,11 @@ class _CheckParseInputs:
 
 @dataclass(frozen=True, kw_only=True)
 class PolicyValidation:
-    """Control whether validation inspects baseline headers and candidate-specific paths."""
+    """Select which inputs to validate when reading a policy."""
     validate_headers: bool = True
     candidate_root: Path | None = None
     parse_candidate_inputs: bool = True
+    layer_order_removals: dict[str, str] | None = None
 
 
 _DEFAULT_POLICY_VALIDATION = PolicyValidation()
@@ -1147,15 +1153,13 @@ def _parse_check_inputs(
     return parse(raw, locations.root, path, key)
 
 
-def _parse_check(
+def _check_definition(
     name: str,
     raw: object,
-    checks: dict[str, CheckDef],
     *,
     adapters: Mapping[str, PolicyAdapter],
-    locations: _CheckParseInputs,
-) -> CheckDef:
-    path = locations.path
+    path: Path,
+) -> tuple[CheckDef, RawTable]:
     full_key = f"checks.{name}"
     if not name.strip():
         raise config_error(path, full_key, "a non-empty check id", "an empty key")
@@ -1163,33 +1167,44 @@ def _parse_check(
         raise config_error(path, full_key, "a table", describe(raw))
     descriptor, tier, enforcement = _check_header(raw, path, full_key, adapters)
     layer = _check_layer(raw, path, full_key, descriptor.layer, enforcement)
+    return CheckDef(
+        id=name, adapter=descriptor.name, tier=tier, enforcement=enforcement,
+        metric_version="", evidence=(), spec=None, threshold=None, baseline=None,
+        direction=_parse_direction(raw, path, full_key), layer=layer, descriptor=descriptor,
+    ), raw
+
+
+def _adapter_spec(check: CheckDef, raw: RawTable, locations: _CheckParseInputs) -> ParsedSpec:
+    path = locations.path
+    full_key = f"checks.{check.id}"
+    descriptor = check.descriptor
+    assert descriptor is not None
     check_keys(raw, descriptor.allowed_keys(), path, full_key)
     candidate = locations.candidate_root if locations.parse_candidate_inputs else None
-    parts = _parse_check_inputs(
+    return _parse_check_inputs(
                 raw,
                 full_key,
                 descriptor,
                 locations=_InputLocations(root=locations.root, candidate=candidate, path=path))
-    direction = _parse_direction(raw, path, full_key)
+
+
+def _complete_check(
+    check: CheckDef, parts: ParsedSpec, checks: dict[str, CheckDef], path: Path,
+) -> CheckDef:
+    descriptor = check.descriptor
+    assert descriptor is not None
+    _validate_requires(checks, check.id, parts.requires, path, descriptor)
     required = descriptor.required_checks(parts.requires, list(checks.values()))
-    check = CheckDef(
-        id=name,
-        adapter=descriptor.name,
-        tier=tier,
-        enforcement=enforcement,
+    return replace(
+        check,
         metric_version=parts.metric_version,
         evidence=parts.evidence,
         spec=parts.spec,
         threshold=parts.threshold,
         baseline=parts.baseline,
-        direction=direction,
         required=required,
-        layer=layer,
-        descriptor=descriptor,
         diff_reference=parts.diff_reference,
     )
-    _validate_requires(checks, name, parts.requires, path, descriptor)
-    return check
 
 
 def _validate_crap_before_verification(
@@ -1223,6 +1238,127 @@ def _reject_builtin_check(name: str, raw: object, path: Path) -> None:
         )
 
 
+def _historical_baseline(check: CheckDef, raw: RawTable, locations: _CheckParseInputs) -> CheckDef:
+    descriptor = check.descriptor
+    assert descriptor is not None
+    key = f"checks.{check.id}"
+    check_keys(_layer_fields(raw), descriptor.allowed_keys(), locations.path, key)
+    baseline = baseline_path(raw, locations.root, locations.path, key)
+    if baseline is None:
+        return check
+    header = _baseline_header(baseline, required=True)
+    assert header is not None
+    return replace(check, baseline=baseline, metric_version=header[1])
+
+
+def _layer_fields(raw: RawTable) -> RawTable:
+    return {key: raw[key] for key in ("layer", "baseline") if key in raw}
+
+
+def _advisory_specs(
+    definitions: dict[str, tuple[CheckDef, RawTable]],
+    locations: _CheckParseInputs,
+    removed: dict[str, str],
+) -> dict[str, ParsedSpec]:
+    specs: dict[str, ParsedSpec] = {}
+    for name, (check, raw) in definitions.items():
+        if check.enforcement != "advisory":
+            continue
+        try:
+            specs[name] = _adapter_spec(check, raw, locations)
+        except UsageError as error:
+            removed[name] = str(error)
+    return specs
+
+
+def _advisory_context(
+    definitions: dict[str, tuple[CheckDef, RawTable]], advisories: dict[str, ParsedSpec],
+) -> set[str]:
+    adapters: set[str] = set()
+    for name in advisories:
+        descriptor = definitions[name][0].descriptor
+        assert descriptor is not None
+        adapters.update(descriptor.advisory_context_adapters)
+    return {name for name, (check, _) in definitions.items() if check.adapter in adapters}
+
+
+def _historical_specs(
+    definitions: dict[str, tuple[CheckDef, RawTable]],
+    locations: _CheckParseInputs,
+    removed: dict[str, str],
+) -> dict[str, ParsedSpec | None]:
+    """Read advisory specs and follow their requirements back to earlier checks."""
+    advisories = _advisory_specs(definitions, locations, removed)
+    needed: set[str | None] = set(_advisory_context(definitions, advisories))
+    specs: dict[str, ParsedSpec | None] = dict(advisories)
+
+    for name, (check, raw) in reversed(definitions.items()):
+        if check.enforcement == "enforced" and name in needed:
+            specs[name] = _optional_historical_spec(check, raw, locations)
+        parts = specs.get(name)
+        if parts is not None:
+            needed.add(parts.requires)
+    return specs
+
+
+def _optional_historical_spec(
+    check: CheckDef, raw: RawTable, locations: _CheckParseInputs,
+) -> ParsedSpec | None:
+    try:
+        return _adapter_spec(check, raw, locations)
+    except UsageError:
+        return None
+
+
+def _historical_checks(
+    definitions: dict[str, tuple[CheckDef, RawTable]],
+    locations: _CheckParseInputs,
+    removed: dict[str, str],
+) -> dict[str, CheckDef]:
+    baseline_checks = {
+        name: _historical_baseline(check, raw, locations) for name, (check, raw) in definitions.items()
+    }
+    _validate_baselines(baseline_checks, locations.path)
+    specs = _historical_specs(definitions, locations, removed)
+    runnable = _complete_historical_specs(baseline_checks, specs, locations.path, removed)
+    return {
+        name: runnable.get(name, check) for name, check in baseline_checks.items() if name not in removed
+    }
+
+
+def _complete_historical_specs(
+    baseline_checks: dict[str, CheckDef],
+    specs: dict[str, ParsedSpec | None],
+    path: Path,
+    removed: dict[str, str],
+) -> dict[str, CheckDef]:
+    runnable: dict[str, CheckDef] = {}
+    for name, check in baseline_checks.items():
+        parts = specs.get(name)
+        if parts is None:
+            continue
+        try:
+            runnable[name] = _complete_check(check, parts, runnable, path)
+        except UsageError as error:
+            if check.enforcement == "advisory":
+                removed[name] = str(error)
+    return runnable
+
+
+def _check_definitions(
+    raw_checks: RawTable, path: Path, *, adapters: Mapping[str, PolicyAdapter], layer_order: bool,
+) -> tuple[dict[str, tuple[CheckDef, RawTable]], str | None]:
+    definitions: dict[str, tuple[CheckDef, RawTable]] = {}
+    shared_base = None
+    for name, raw in raw_checks.items():
+        _reject_builtin_check(name, raw, path)
+        if name == MODULE_CONTRACTS_ID:
+            shared_base = _validate_module_contract_check(raw_checks, path, layer_order=layer_order)
+        else:
+            definitions[name] = _check_definition(name, raw, adapters=adapters, path=path)
+    return definitions, shared_base
+
+
 def _parse_checks(
     document: dict[str, object],
     root: Path,
@@ -1231,41 +1367,38 @@ def _parse_checks(
     adapters: Mapping[str, PolicyAdapter],
     validation: PolicyValidation = _DEFAULT_POLICY_VALIDATION,
 ) -> tuple[dict[str, CheckDef], str | None]:
-    raw_checks = optional_table(document, "checks", path, "checks")
-    if raw_checks is None:
-        return {}, None
-    checks: dict[str, CheckDef] = {}
-    shared_base = None
-    for name, raw in raw_checks.items():
-        _reject_builtin_check(name, raw, path)
-        if name == MODULE_CONTRACTS_ID:
-            shared_base = _validate_module_contract_check(raw_checks, path)
-            continue
-        checks[name] = _parse_check(
-            name,
-            raw,
-            checks,
-            adapters=adapters,
-            locations=_CheckParseInputs(
-                root=root,
-                path=path,
-                candidate_root=validation.candidate_root or root,
-                parse_candidate_inputs=validation.parse_candidate_inputs,
-            ),
-        )
+    raw_checks = optional_table(document, "checks", path, "checks") or {}
+    removed = validation.layer_order_removals
+    definitions, shared_base = _check_definitions(
+        raw_checks, path, adapters=adapters, layer_order=removed is not None,
+    )
+    locations = _CheckParseInputs(
+        root=root, path=path, candidate_root=validation.candidate_root or root,
+        parse_candidate_inputs=validation.parse_candidate_inputs,
+    )
+    if removed is None:
+        checks: dict[str, CheckDef] = {}
+        for name, (check, table) in definitions.items():
+            checks[name] = _complete_check(check, _adapter_spec(check, table, locations), checks, path)
+    else:
+        checks = _historical_checks(definitions, locations, removed)
     _validate_crap_before_verification(checks, path)
     _validate_baselines(checks, path, validate_headers=validation.validate_headers)
     return checks, shared_base
 
 
-def _validate_module_contract_check(checks: dict[str, object], path: Path) -> str | None:
+def _validate_module_contract_check(
+    checks: dict[str, object], path: Path, *, layer_order: bool,
+) -> str | None:
     key = f"checks.{MODULE_CONTRACTS_ID}"
     raw = _read_value(
               checks,
               MODULE_CONTRACTS_ID,
               POLICY_TABLE,
               location=_PolicyLocation(path=path, full_key=key))
-    check_keys(raw, ("adapter", "tier", "enforcement", "shared_base"), path, key)
+    allowed = ("adapter", "tier", "enforcement", "shared_base")
+    checked = _layer_fields(raw) if layer_order else raw
+    check_keys(checked, allowed, path, key)
     adapter = string(raw, "adapter", path, f"{key}.adapter")
     if adapter != "module_contracts":
         raise config_error(
@@ -1275,6 +1408,10 @@ def _validate_module_contract_check(checks: dict[str, object], path: Path) -> st
     enforcement = string(raw, "enforcement", path, f"{key}.enforcement")
     if enforcement != "enforced":
         raise config_error(path, f"{key}.enforcement", "enforced", repr(enforcement))
+    return None if layer_order else _module_contract_base(raw, path, key)
+
+
+def _module_contract_base(raw: RawTable, path: Path, key: str) -> str | None:
     if "shared_base" not in raw:
         return None
     base_key = f"{key}.shared_base"
@@ -1298,8 +1435,8 @@ def _header_string(
     return value
 
 
-def _baseline_header(path: Path) -> tuple[str, str] | None:
-    """Read a baseline's identity header, deferring malformed TOML to the check."""
+def _baseline_header(path: Path, *, required: bool = False) -> tuple[str, str] | None:
+    """Read a baseline's identity header, optionally deferring malformed TOML to the check."""
     try:
         with path.open("rb") as stream:
             document = tomllib.load(stream)
@@ -1307,7 +1444,9 @@ def _baseline_header(path: Path) -> tuple[str, str] | None:
         raise ConfigError(
             f"{path}: expected an existing baseline file, got missing"
         ) from error
-    except (OSError, tomllib.TOMLDecodeError, UnicodeDecodeError):
+    except (OSError, tomllib.TOMLDecodeError, UnicodeDecodeError) as error:
+        if required:
+            raise ConfigError(f"{path}: expected a readable baseline header, got {error}") from error
         return None
     return (
         _header_string(
@@ -1659,6 +1798,17 @@ def _parse_error_root(
     return None
 
 
+def _remaining_class_assignments(
+    classes: dict[str, ClassDef], removed: dict[str, str] | None,
+) -> dict[str, ClassDef]:
+    if not removed:
+        return classes
+    return {
+        name: replace(item, checks=tuple(check for check in item.checks if check not in removed))
+        for name, item in classes.items()
+    }
+
+
 def config_from_data(
     root: Path,
     path: Path,
@@ -1690,6 +1840,7 @@ def config_from_data(
         adapters=adapters,
         validation=validation,
     )
+    classes = _remaining_class_assignments(classes, validation.layer_order_removals)
     required_tiers = _parse_levels(document, path)
     not_applicable = _parse_not_applicable(document, classes, path)
     protect_paths = _parse_protect(document, path)

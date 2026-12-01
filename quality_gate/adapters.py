@@ -174,6 +174,7 @@ class AdapterDescriptor:
     no_tests_hint: str = ""
     runs_suite: bool = field(kw_only=True)
     layer: str | None = None
+    advisory_context_adapters: tuple[str, ...] = ()
 
     def allowed_keys(self) -> tuple[str, ...]:
         """Return the common policy fields and adapter-specific fields accepted at load time."""
@@ -2077,6 +2078,8 @@ _register_adapter(AdapterDescriptor(
     location_coverage="complete",
     runs_suite=False,
     layer="shape",
+    advisory_context_adapters=(policy.AdapterName.ELISP_TESTS, policy.AdapterName.PYTHON_CRAP,
+                               policy.AdapterName.ELISP_CRAP),
 ))
 _register_adapter(AdapterDescriptor(
     policy.AdapterName.MUTATION,
@@ -2088,6 +2091,7 @@ _register_adapter(AdapterDescriptor(
     requires_tests=True,
     runs_suite=True,
     layer=policy.DETAIL_LAYER,
+    advisory_context_adapters=(policy.AdapterName.PYTHON_TESTS, policy.AdapterName.ELISP_TESTS),
 ))
 _register_adapter(AdapterDescriptor(
     policy.AdapterName.VARIANT_DISPATCH,
@@ -2097,6 +2101,7 @@ _register_adapter(AdapterDescriptor(
     location_coverage="complete",
     runs_suite=False,
     layer="interface",
+    advisory_context_adapters=(policy.AdapterName.ELISP_TESTS,),
 ))
 _register_adapter(AdapterDescriptor(
     policy.AdapterName.PARALLEL_VARIANTS,
@@ -2108,6 +2113,7 @@ _register_adapter(AdapterDescriptor(
     default_direction="max",
     runs_suite=False,
     layer=policy.INTERFACE_LAYER,
+    advisory_context_adapters=(policy.AdapterName.ELISP_TESTS,),
 ))
 _register_adapter(AdapterDescriptor(
     "dead_code",
@@ -2153,6 +2159,8 @@ _register_adapter(AdapterDescriptor(
     entry_direction=verification.verification_entry_direction,
     runs_suite=False,
     layer=policy.DETAIL_LAYER,
+    advisory_context_adapters=(policy.AdapterName.COMMAND, policy.AdapterName.PYTHON_TESTS,
+                               policy.AdapterName.ELISP_TESTS, policy.AdapterName.PYTHON_CRAP),
 ))
 _register_adapter(AdapterDescriptor(
     policy.AdapterName.MODULE_GRAPH,
@@ -2173,6 +2181,7 @@ _register_adapter(AdapterDescriptor(
     default_direction="max",
     runs_suite=False,
     layer=policy.ARCHITECTURE_LAYER,
+    advisory_context_adapters=(policy.AdapterName.ELISP_TESTS,),
 ))
 _register_adapter(AdapterDescriptor(
     policy.AdapterName.TREE_EDGES,
@@ -2183,6 +2192,7 @@ _register_adapter(AdapterDescriptor(
     default_direction="max",
     runs_suite=False,
     layer=policy.ARCHITECTURE_LAYER,
+    advisory_context_adapters=(policy.AdapterName.ELISP_TESTS,),
 ))
 _register_adapter(AdapterDescriptor(
     policy.AdapterName.SURFACE_OWNER,
@@ -2193,6 +2203,7 @@ _register_adapter(AdapterDescriptor(
     default_direction="max",
     runs_suite=False,
     layer=policy.ARCHITECTURE_LAYER,
+    advisory_context_adapters=(policy.AdapterName.ELISP_TESTS,),
 ))
 _register_adapter(AdapterDescriptor(
     policy.AdapterName.SHARED_FILES,
@@ -2203,6 +2214,7 @@ _register_adapter(AdapterDescriptor(
     default_direction="max",
     runs_suite=False,
     layer=policy.ARCHITECTURE_LAYER,
+    advisory_context_adapters=(policy.AdapterName.ELISP_TESTS,),
 ))
 _register_adapter(AdapterDescriptor(
     policy.AdapterName.ENV_SURFACE,

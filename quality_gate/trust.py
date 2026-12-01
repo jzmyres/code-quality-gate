@@ -23,7 +23,7 @@ from contextlib import AbstractContextManager
 from dataclasses import asdict, dataclass, field, replace
 from datetime import date
 from pathlib import Path, PurePosixPath
-from typing import TypedDict
+from typing import Literal, TypedDict
 
 from . import policy
 from . import tools as tools_module
@@ -691,7 +691,7 @@ class RevisionPolicyView:
     """Select the historical or candidate path context used to validate a policy from Git."""
     sha: str | None = None
     candidate_root: Path | None = None
-    historical: bool = False
+    mode: Literal["strict", "advisories", "layer_order"] = "strict"
 
 
 _DEFAULT_REVISION_POLICY_VIEW = RevisionPolicyView()
@@ -1143,6 +1143,10 @@ def _drop_class_check_assignments(decoded: policy.DecodedPolicy, removed: tuple[
                     raw["checks"] = [name for name in names if name not in removed]
 
 
+def _unregistered_adapter(adapter: str) -> bool:
+    return bool(adapter.strip()) and adapter_for(adapter) is None
+
+
 def _drop_unregistered_checks(decoded: policy.DecodedPolicy) -> dict[str, str]:
     checks = decoded.document.get("checks")
     if not isinstance(checks, dict):
@@ -1150,8 +1154,8 @@ def _drop_unregistered_checks(decoded: policy.DecodedPolicy) -> dict[str, str]:
     removed = {}
     for name, raw in tuple(checks.items()):
         match raw:
-            case {"adapter": str(adapter)} if adapter_for(adapter) is None:
-                removed[name] = adapter
+            case {"adapter": str(adapter)} if _unregistered_adapter(adapter):
+                removed[name] = f"adapter {adapter} no longer registered"
                 del checks[name]
     if removed:
         _drop_class_check_assignments(decoded, tuple(removed))
@@ -1173,6 +1177,17 @@ def revision_config(
     return sha, config, names
 
 
+def _stage_revision_baselines(
+    root: Path, sha: str, label: str, temporary: Path, decoded: policy.DecodedPolicy,
+) -> dict[str, str]:
+    names = policy.raw_baselines(decoded)
+    checks = decoded.document.get("checks")
+    for name, baseline in names.items():
+        assert isinstance(checks, dict) and isinstance(check := checks[name], dict)
+        check["baseline"] = _stage_baseline(root, sha, label, temporary, baseline)
+    return names
+
+
 def read_revision_config(
     root: Path,
     revision: str,
@@ -1187,19 +1202,16 @@ def read_revision_config(
     label = f"{revision} ({sha})"
     raw = _revision_content(root, sha, POLICY_NAME, f"{label}:{POLICY_NAME}")
     decoded_policy = policy.decode_policy(raw, f"{label}:{POLICY_NAME}")
-    removed = _drop_unregistered_checks(decoded_policy) if view.historical else {}
-    names = policy.raw_baselines(decoded_policy)
-    checks = decoded_policy.document.get("checks")
+    removed = _drop_unregistered_checks(decoded_policy) if view.mode != "strict" else {}
     try:
-        for name, baseline in names.items():
-            assert isinstance(checks, dict) and isinstance(check := checks[name], dict)
-            check["baseline"] = _stage_baseline(root, sha, label, temporary, baseline)
+        names = _stage_revision_baselines(root, sha, label, temporary, decoded_policy)
         config = config_from_document(
             temporary,
             root / POLICY_NAME,
             decoded_policy,
             validation=PolicyValidation(
-                candidate_root=view.candidate_root, parse_candidate_inputs=view.candidate_root is not None
+                candidate_root=view.candidate_root, parse_candidate_inputs=view.candidate_root is not None,
+                layer_order_removals=removed if view.mode == "layer_order" else None,
             ),
         )
     except UsageError as error:

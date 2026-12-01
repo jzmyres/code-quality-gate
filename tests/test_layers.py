@@ -53,6 +53,79 @@ def baseline(check: str, metric: str, subject: str, bound: int | None) -> str:
     return header + f"\n[[entry]]\nsubject = '{subject}'\nbound = {bound}\nreason = 'Existing debt'\n"
 
 
+class HistoricalBoundsTests(FixtureCase):
+    config = BASE_CONFIG + """
+[checks.shared]
+adapter = "shared_files"
+tier = 1
+enforcement = "enforced"
+modules = 2
+baseline = "shared.toml"
+"""
+    window = "window = 20\n"
+    missing_window = "checks.shared.window: expected an integer, got missing"
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.write_config(self.config)
+        self.shared_bound(2)
+
+    def commit_base_and_write_head(self, message: str) -> None:
+        self.commit_all(message)
+        self.write_config(self.config + self.window)
+        self.shared_bound(2)
+
+    def shared_bound(self, bound: int) -> None:
+        self.add_file("shared.toml", baseline("shared", "shared-files/1", "a.py", bound))
+
+    def assert_layer_order_unmeasured(self, reason: str) -> None:
+        result, document = self.run_json("--only", "smoke", "--diff-base", "HEAD")
+        self.assertEqual(result.returncode, 1, output(result))
+        comparison = document["layer_order"]
+        self.assertEqual(report_value(comparison, "status"), "not_measured")
+        self.assertIn(reason, report_text(comparison, "reason"))
+
+    def test_layer_order_compares_bounds_without_loading_the_enforced_base_spec(self) -> None:
+        self.commit_base_and_write_head("Record a bound before the adapter required a window")
+        for bound, status, code in ((1, "pass", 0), (3, "fail", 1)):
+            with self.subTest(bound=bound):
+                self.shared_bound(bound)
+                result, document = self.run_json("--only", "smoke", "--diff-base", "HEAD")
+                self.assertEqual(report_value(document, "layer_order", "status"), status, output(result))
+                self.assertEqual(result.returncode, code, output(result))
+                if bound == 3:
+                    self.assertIn("shared: a.py (architecture): baseline bound 2 to 3", result.stderr)
+
+    def test_layer_order_reports_a_metric_version_change_with_equal_bounds(self) -> None:
+        self.add_file("shared.toml", baseline("shared", "shared-files/0", "a.py", 2))
+        self.commit_base_and_write_head("Record the same bound under an earlier metric version")
+        self.assert_layer_order_unmeasured(
+            "baseline metric version: expected 'shared-files/1' "
+            "(from current checks.shared), got 'shared-files/0'",
+        )
+
+    def test_layer_order_requires_a_readable_base_baseline_header(self) -> None:
+        self.add_file("shared.toml", 'check = "shared"\nmetric_version = [')
+        self.commit_base_and_write_head("Record a baseline with an unreadable header")
+        self.assert_layer_order_unmeasured("expected a readable baseline header")
+
+    def test_working_tree_and_trusted_policies_still_require_the_missing_key(self) -> None:
+        self.commit_base_and_write_head("Record a bound before the adapter required a window")
+        trusted = self.trusted_directory("HEAD")
+        fixed, document = self.run_json("--only", "smoke", "--diff-base", "HEAD")
+        self.write_config(self.config)
+        live = self.run_qg("check", "--only", "smoke", "--diff-base", "HEAD")
+        self.assertEqual(live.returncode, 2, output(live))
+        self.assertIn(self.missing_window, live.stderr)
+
+        self.write_config(self.config + self.window)
+        from_trust = self.run_qg("check", "--policy-from", str(trusted))
+        self.assertEqual(from_trust.returncode, 2, output(from_trust))
+        self.assertIn(self.missing_window, from_trust.stderr)
+        self.assertEqual(report_value(document, "layer_order", "status"), "pass", output(fixed))
+        self.assertEqual(fixed.returncode, 0, output(fixed))
+
+
 class LayerOrderTests(FixtureCase):
     def setUp(self) -> None:
         super().setUp()

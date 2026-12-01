@@ -15,7 +15,6 @@ import tempfile
 import time
 import uuid
 from .adapters import ContractEvidence
-from .trust import RevisionPolicyView
 from .adapters import ContractInventory
 from collections.abc import Callable, Iterable, Iterator
 from contextvars import ContextVar
@@ -99,6 +98,7 @@ from .ratchet import (
 )
 from .trust import (
     RevisionPolicyError,
+    RevisionPolicyView,
     Trust,
     first_parent,
     layer_diff_base,
@@ -1739,11 +1739,17 @@ def revision_advisories(root: Path, sha: str, config: Config) -> list[CheckResul
             root,
             sha,
             temporary,
-            view=RevisionPolicyView(sha=sha, candidate_root=checkout, historical=True),
+            view=RevisionPolicyView(sha=sha, candidate_root=checkout, mode="advisories"),
         )
-        parent = first_parent(checkout, sha)
-        choice = DiffBaseOverride(base=DiffBase(parent, "parent") if parent is not None else None)
-        return advisory_results(checkout, replace(historical, root=checkout), base_override=choice)
+        return _measure_revision_advisories(checkout, sha, historical)
+
+
+def _measure_revision_advisories(checkout: Path, sha: str, config: Config) -> list[CheckResult]:
+    if not _advisory_selection(config, None):
+        return []
+    parent = first_parent(checkout, sha)
+    choice = DiffBaseOverride(base=DiffBase(parent, "parent") if parent is not None else None)
+    return advisory_results(checkout, replace(config, root=checkout), base_override=choice)
 
 
 def _order_result(
@@ -1787,29 +1793,27 @@ def _compare_layer_order(
                 root,
                 base.commit,
                 temporary,
-                view=RevisionPolicyView(sha=base.commit, candidate_root=checkout, historical=True),
+                view=RevisionPolicyView(sha=base.commit, candidate_root=checkout, mode="layer_order"),
             )
             stored = gate_result.baseline_entries(previous)
-        compared = _live_removals(root, previous, stored, baselines)
-        bounds = gate_result.compare_layer_bounds(previous, compared, config, baselines)
-        order = _judge_base_bounds(
-                    root,
-                    base,
-                    previous,
-                    prune=prune,
-                    baseline=_JudgementBaseline(stored=stored, bounds=bounds))
+            compared = _live_removals(root, previous, stored, baselines)
+            bounds = gate_result.compare_layer_bounds(previous, compared, config, baselines)
+            order = _judge_base_bounds(
+                checkout, base, previous, prune=prune,
+                baseline=_JudgementBaseline(stored=stored, bounds=bounds),
+            )
     except GateError as error:
         if isinstance(error, RevisionPolicyError):
             removed = error.removed_checks
         order = _order_result("not_measured", base=base, reason=str(error))
     order["removed_checks"] = [
-        f"{name} (adapter {adapter} no longer registered)" for name, adapter in removed.items()
+        f"{name} ({reason})" for name, reason in removed.items()
     ]
     return order
 
 
 def _judge_base_bounds(
-    root: Path,
+    checkout: Path,
     base: DiffBase,
     previous: Config,
     *,
@@ -1819,7 +1823,7 @@ def _judge_base_bounds(
     reductions, growth = baseline.bounds
     if not reductions and not prune:
         return _order_result("fail" if growth else "pass", base=base, refusals=growth)
-    findings = revision_advisories(root, base.commit, previous)
+    findings = _measure_revision_advisories(checkout, base.commit, previous)
     rows = gate_result.layer_ledger(previous, baseline.stored, findings)
     order = _judge_layer_changes(base, reductions, growth, rows, prune=prune)
     if prune:
