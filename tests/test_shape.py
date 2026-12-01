@@ -10,6 +10,8 @@ from support import report_field, report_rows, report_text, FixtureCase, output
 
 from quality_gate import adapters, elisp_crap, elisp_lang, languages
 
+__all__ = ()
+
 
 ELISP_CASES = {
     "CPF": (

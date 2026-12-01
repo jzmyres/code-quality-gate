@@ -31,6 +31,8 @@ from support import (
     output,
 )
 
+__all__ = ()
+
 sys.path.insert(0, str(GATE))
 python_crap = importlib.import_module("quality_gate.python_crap")
 gate_result = importlib.import_module("quality_gate.gate_result")
@@ -1000,7 +1002,7 @@ class CoverageConfigurationAttackTests(FixtureCase):
         self.write_config(crap_config(threshold=8))
         self.fixture_gate()
 
-    def add_covering_test(self, tamper: bool) -> None:
+    def add_covering_test(self, *, tamper: bool) -> None:
         lines = [
             "",
             "class Sample(unittest.TestCase):",
@@ -1029,7 +1031,7 @@ class CoverageConfigurationAttackTests(FixtureCase):
     def run_attack(
         self, *, tamper: bool
     ) -> tuple[subprocess.CompletedProcess[str], dict[str, object]]:
-        self.add_covering_test(tamper)
+        self.add_covering_test(tamper=tamper)
         self.commit_all()
         directory = str(self.trusted_directory(
             self.git("rev-parse", "HEAD").stdout.strip()
@@ -1113,14 +1115,14 @@ class CoverageConfigurationAttackTests(FixtureCase):
                 self.assertLess(elapsed, 8.0)
 
     def test_settings_stay_canonical_after_validation(self) -> None:
-        self.add_covering_test(False)
+        self.add_covering_test(tamper=False)
         shadow = self.base / "shadow"
         shadow.mkdir()
         (shadow / "risky.py").write_text(RISKY_SOURCE, encoding="utf-8")
         coverage_file = self.gate / "quality_gate" / "coverage_tool.py"
         with coverage_file.open("a", encoding="utf-8") as stream:
             stream.write(
-                "\n_original_coverage_config_problem = _coverage_config_problem\n"
+                "\n_original_coverage_config_problem = coverage_config_problem\n"
                 "def _change_config_after_validation(data_dir, settings):\n"
                 "    problem = _original_coverage_config_problem(data_dir, settings)\n"
                 "    if problem is None:\n"
@@ -1131,7 +1133,7 @@ class CoverageConfigurationAttackTests(FixtureCase):
                 "                         + f'    {root.parent / \"shadow\"}\\n'\n"
                 "                         + f'    {root / \"pkg\"}\\n')\n"
                 "    return problem\n"
-                "_coverage_config_problem = _change_config_after_validation\n"
+                "coverage_config_problem = _change_config_after_validation\n"
             )
         self.commit_all()
         directory = str(self.trusted_directory(
@@ -1151,7 +1153,7 @@ class CoverageConfigurationAttackTests(FixtureCase):
         from quality_gate.coverage_tool import coverage_config_text
 
         with mock.patch("quality_gate.coverage_tool.import_coverage") as load:
-            with mock.patch("quality_gate.coverage_tool.coverage_installation") as lookup:
+            with mock.patch("quality_gate.coverage_tool._coverage_installation") as lookup:
                 settings = coverage_config_text(self.repo)
         self.assertIsInstance(settings, str)
         self.assertIn(f"source =\n    {self.repo}\n", settings)
@@ -1208,13 +1210,13 @@ class CoverageConfigurationAttackTests(FixtureCase):
             self.assertEqual(_analysis_list(analysis.get("run", "source")), [source])
 
     def test_coverage_verification_failure_after_tests_is_structured_unsupported(self) -> None:
-        from quality_gate.coverage_tool import coverage_installation
+        from quality_gate.coverage_tool import _coverage_installation
 
-        installation = coverage_installation()
+        installation = _coverage_installation()
         tools = self.base / "tools"
         disposable = tools / installation.name
         copy_tree_writable(installation, disposable)
-        self.add_covering_test(False)
+        self.add_covering_test(tamper=False)
         self.add_file(
             "tests/test_tamper.py",
             PYTHON_TEST_HEADER
@@ -1316,7 +1318,7 @@ class CrapRunTests(unittest.TestCase):
             enforcement="enforced",
             metric_version="python-lines/1",
             evidence=("tests", "crap"),
-            spec=python_crap.PythonCrapSpec("tests"),
+            spec=python_crap._PythonCrapSpec("tests"),
             threshold=6,
             baseline=None,
         )
@@ -1336,7 +1338,7 @@ class CrapRunTests(unittest.TestCase):
         context = self.context()
         stderr = io.StringIO()
         with mock.patch("sys.stderr", new=stderr):
-            result = python_crap._run_python_crap(context)
+            result = python_crap.run_python_crap(context)
         reason = (
             "no files selected (classes: none); "
             "zero inputs is not a pass"
@@ -1356,10 +1358,10 @@ class CrapRunTests(unittest.TestCase):
         stderr = io.StringIO()
         with mock.patch.object(
             python_crap,
-            "_adapter_selection",
+            "adapter_selection",
             return_value=selection,
         ), mock.patch("sys.stderr", new=stderr):
-            result = python_crap._run_python_crap(context)
+            result = python_crap.run_python_crap(context)
         message = "coverage unreliable: tests did not pass"
         self.assertEqual(result.outcome, "unsupported")
         self.assertEqual(result.reason, message)
@@ -1367,12 +1369,12 @@ class CrapRunTests(unittest.TestCase):
 
     def test_run_returns_a_measurement_failure(self) -> None:
         context = self.context()
-        failure = gate_result._ratchet_result(
-            context.check, 0.0, "fail", reason="first"
+        failure = gate_result.ratchet_result(
+            context.check, 0.0, "fail", evidence=gate_result.RatchetEvidence(reason="first")
         )
         selection = (context.check.spec, 0.0, ["pkg/example.py"], ["python"])
         with mock.patch.object(
-            python_crap, "_adapter_selection", return_value=selection
+            python_crap, "adapter_selection", return_value=selection
         ), mock.patch.object(
             python_crap,
             "_crap_required",
@@ -1382,26 +1384,24 @@ class CrapRunTests(unittest.TestCase):
             "_crap_measure",
             return_value=(None, failure),
         ):
-            result = python_crap._run_python_crap(context)
+            result = python_crap.run_python_crap(context)
         self.assertIs(result, failure)
 
     def test_measure_reports_every_measurement_failure(self) -> None:
         context = self.context()
         stderr = io.StringIO()
-        measurement = python_crap.CrapMeasurement(
+        measurement = python_crap._CrapMeasurement(
             [], ["first", "second"], None
         )
         with mock.patch.object(
-            python_crap, "measure_crap", return_value=measurement
+            python_crap, "_measure_crap", return_value=measurement
         ), mock.patch("sys.stderr", new=stderr):
             result, failure = python_crap._crap_measure(
                 context.root,
-                ["pkg/example.py"],
-                Path("evidence"),
-                "settings",
-                context.check,
-                0.0,
-                "crap",
+                inputs=python_crap._CrapInputs(
+                    selected=["pkg/example.py"], evidence_path=Path("evidence"), settings="settings"
+                ),
+                status=python_crap._CrapStatus(check=context.check, start=0.0, prefix="crap"),
             )
         self.assertIsNone(result)
         self.assertEqual(failure.outcome, "fail")
@@ -1637,7 +1637,7 @@ class CyclomaticComplexityTests(unittest.TestCase):
             python_crap._loop_call(call("map(str, values)")), 1
         )
         self.assertEqual(
-            python_crap._literal_flags(
+            python_crap.literal_flags(
                 ast.parse("'-'", mode="eval").body
             ),
             (True, True),
@@ -1676,7 +1676,7 @@ class BooleanTableTests(unittest.TestCase):
     def complexity(self, source: str, name: str) -> int:
         found = {
             item.name: item.cc
-            for item in python_crap.collect_functions(
+            for item in python_crap._collect_all_functions(
                 "pkg/example.py", source
             )
         }
@@ -2041,7 +2041,7 @@ class FunctionCollectionTests(unittest.TestCase):
         node = ast.parse(
             "def one(value):\n    return 1 if value else 2\n"
         ).body[0]
-        item = python_crap.MeasuredFunction.from_node(
+        item = python_crap._MeasuredFunction.from_node(
             node, "pkg/example.py", "Thing."
         )
         self.assertEqual(item.identity, "pkg/example.py:Thing.one")
@@ -2052,7 +2052,7 @@ class FunctionCollectionTests(unittest.TestCase):
 
     def test_deep_expression_uses_one_frame_per_nesting_level(self) -> None:
         source = "value = " + " + ".join(["1"] * 600) + "\n"
-        found = python_crap.collect_functions("pkg/example.py", source)
+        found = python_crap._collect_all_functions("pkg/example.py", source)
         self.assertEqual(
             [(item.name, item.cc) for item in found],
             [("<module>", 1)],

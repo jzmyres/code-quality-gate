@@ -1,8 +1,11 @@
+"""Verify that the README examples follow the supported policy and commands."""
 import re
 import unittest
 from unittest import mock
 
 from support import GATE
+
+__all__ = ()
 
 
 class ReadmeTests(unittest.TestCase):

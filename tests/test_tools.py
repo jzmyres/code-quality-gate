@@ -1,6 +1,7 @@
 """Tests for pinned tool fetching and path resolution."""
 from __future__ import annotations
 
+from dataclasses import dataclass
 import contextlib
 import ctypes
 import errno
@@ -29,7 +30,7 @@ from support import BASE_CONFIG, GATE, RUFF_VERSION, FixtureCase, output
 
 from quality_gate import tools as gate_tools
 from quality_gate.cli import main
-from quality_gate.payload import PayloadError, payload_digest
+from quality_gate.payload import payload_digest
 from quality_gate.policy import GateError, UnsupportedError
 from quality_gate.tools import (
     Tool,
@@ -38,8 +39,10 @@ from quality_gate.tools import (
     _pinned_tool,
     _wheel_member_path,
     lock_override,
-    verify_tool_directory,
+    _verify_tool_directory,
 )
+
+__all__ = ()
 
 VERSION = "9.9.9"
 CONDA_HOOKS = tuple(
@@ -77,6 +80,30 @@ def child_permissions(base: Path) -> _ChildPermissions:
     }
 
 
+@dataclass(frozen=True, kw_only=True)
+class _TarMembers:
+    links: dict[str, str] | None = None
+    hardlinks: dict[str, str] | None = None
+    devices: list[str] | None = None
+    absolute: list[str] | None = None
+    directories: list[str] | None = None
+    executable: bool = True
+
+
+_DEFAULT_TAR_MEMBERS = _TarMembers()
+
+
+@dataclass(frozen=True, kw_only=True)
+class _LockArtifact:
+    binary: str = "jscpd"
+    archive_format: str | None = None
+    payload: str | None = None
+    include_payload: bool = True
+
+
+_DEFAULT_LOCK_ARTIFACT = _LockArtifact()
+
+
 class ToolsTests(FixtureCase):
     def test_repository_lock_pins_shfmt_conda_artifact(self) -> None:
         with lock_override(GATE / "tools.lock.toml"):
@@ -101,13 +128,14 @@ class ToolsTests(FixtureCase):
         name: str = "tool.tar.gz",
         *,
         files: dict[str, bytes] | None = None,
-        links: dict[str, str] | None = None,
-        hardlinks: dict[str, str] | None = None,
-        devices: list[str] | None = None,
-        absolute: list[str] | None = None,
-        directories: list[str] | None = None,
-        executable: bool = True,
+        members: _TarMembers = _DEFAULT_TAR_MEMBERS,
     ) -> Path:
+        links = members.links
+        hardlinks = members.hardlinks
+        devices = members.devices
+        absolute = members.absolute
+        directories = members.directories
+        executable = members.executable
         path = self.base / name
         contents = files
         if contents is None:
@@ -252,8 +280,11 @@ class ToolsTests(FixtureCase):
 
     def conda_lock(self, package: Path) -> Path:
         return self.write_lock(
-            package.as_uri(), self.sha256(package), binary="bin/example", archive_format="conda",
-            payload=payload_digest(self.base / "expected"),
+            package.as_uri(),
+            self.sha256(package),
+            artifact=_LockArtifact(
+                binary="bin/example", archive_format="conda", payload=payload_digest(self.base / "expected")
+            ),
         )
 
     def sha256(self, path: Path) -> str:
@@ -263,7 +294,7 @@ class ToolsTests(FixtureCase):
         return self.write_lock(
             archive.as_uri(),
             self.sha256(archive),
-            payload=self.archive_payload(archive),
+            artifact=_LockArtifact(payload=self.archive_payload(archive)),
         )
 
     def write_lock(
@@ -271,12 +302,13 @@ class ToolsTests(FixtureCase):
         url: str,
         digest: str,
         *,
-        binary: str = "jscpd",
-        archive_format: str | None = None,
         path: Path | None = None,
-        payload: str | None = None,
-        include_payload: bool = True,
+        artifact: _LockArtifact = _DEFAULT_LOCK_ARTIFACT,
     ) -> Path:
+        binary = artifact.binary
+        archive_format = artifact.archive_format
+        payload = artifact.payload
+        include_payload = artifact.include_payload
         lock = path or (self.base / "lock.toml")
         lines = [
             "[jscpd]",
@@ -357,8 +389,10 @@ class ToolsTests(FixtureCase):
 
     def check_lock(self, directory: Path, path: Path | None = None) -> Path:
         return self.write_lock(
-            (self.base / "absent.tar.gz").as_uri(), "0" * 64,
-            payload=payload_digest(directory), path=path,
+            (self.base / "absent.tar.gz").as_uri(),
+            "0" * 64,
+            path=path,
+            artifact=_LockArtifact(payload=payload_digest(directory)),
         )
 
     def fetch_refused(self, archive: Path, message: str) -> Path:
@@ -376,21 +410,18 @@ class ToolsTests(FixtureCase):
     def assert_not_installed(self, tools: Path) -> None:
         self.assertFalse((tools / f"jscpd-{VERSION}").exists())
 
-    def fetch_wheel_refused(self, wheel: Path, message: str) -> None:
+    def fetch_wheel_refused(self, wheel: Path, message: str, *, digest: str | None = None) -> None:
+        actual = self.sha256(wheel)
         lock = self.write_lock(
             wheel.as_uri(),
-            self.sha256(wheel),
-            binary="pkg/__init__.py",
-            archive_format="wheel",
+            actual if digest is None else digest,
+            artifact=_LockArtifact(binary="pkg/__init__.py", archive_format="wheel"),
         )
         tools = self.base / "tools"
         result = self.fetch(lock, tools)
         text = output(result)
         self.assertEqual(result.returncode, 1, text)
-        self.assertEqual(
-            result.stderr,
-            f"tools: jscpd {VERSION}: {message}\n",
-        )
+        self.assertEqual(result.stderr, f"tools: jscpd {VERSION}: {message}\n", text)
         self.assert_not_installed(tools)
 
     def extract_refused(
@@ -419,7 +450,7 @@ class ToolsTests(FixtureCase):
         lock = self.write_lock(
             archive.as_uri(),
             self.sha256(archive),
-            payload=self.archive_payload(archive),
+            artifact=_LockArtifact(payload=self.archive_payload(archive)),
         )
         tools = self.base / "tools"
         result = self.fetch(lock, tools)
@@ -436,7 +467,7 @@ class ToolsTests(FixtureCase):
         self.assertIn("installed jscpd", result.stdout)
 
     def test_fetch_makes_the_binary_executable(self) -> None:
-        tools, _result = self.fetch_ok(self.make_tarball(executable=False))
+        tools, _result = self.fetch_ok(self.make_tarball(members=_TarMembers(executable=False)))
         binary = tools / f"jscpd-{VERSION}" / "jscpd"
         self.assertTrue(binary.stat().st_mode & 0o111)
 
@@ -458,9 +489,7 @@ class ToolsTests(FixtureCase):
         lock = self.write_lock(
             wheel.as_uri(),
             self.sha256(wheel),
-            binary="pkg/__init__.py",
-            archive_format="wheel",
-            payload=payload,
+            artifact=_LockArtifact(binary="pkg/__init__.py", archive_format="wheel", payload=payload),
         )
         tools = self.base / "tools"
         previous_umask = os.umask(0o022)
@@ -502,7 +531,7 @@ class ToolsTests(FixtureCase):
         self.assertEqual(self.payload_digest(installation), payload)
         with lock_override(lock):
             self.assertEqual(
-                verify_tool_directory("jscpd", installation), installation
+                _verify_tool_directory("jscpd", installation), installation
             )
 
     def test_fetch_with_wrong_hash_installs_nothing(self) -> None:
@@ -532,7 +561,7 @@ class ToolsTests(FixtureCase):
         outside = self.base / "absolute-escape"
         archive = self.make_tarball(
             files={"jscpd": b"binary\n"},
-            absolute=[str(outside)],
+            members=_TarMembers(absolute=[str(outside)]),
         )
         tools = self.fetch_refused(
             archive,
@@ -545,7 +574,7 @@ class ToolsTests(FixtureCase):
         outside = self.base / "symlink-escape"
         archive = self.make_tarball(
             files={"jscpd": b"binary\n"},
-            links={"linked": str(outside)},
+            members=_TarMembers(links={"linked": str(outside)}),
         )
         tools = self.fetch_refused(
             archive,
@@ -559,7 +588,7 @@ class ToolsTests(FixtureCase):
         outside = self.base / "hardlink-escape"
         archive = self.make_tarball(
             files={"jscpd": b"binary\n"},
-            hardlinks={"linked": str(outside)},
+            members=_TarMembers(hardlinks={"linked": str(outside)}),
         )
         tools = self.fetch_refused(
             archive,
@@ -572,7 +601,7 @@ class ToolsTests(FixtureCase):
     def test_fetch_refuses_device_member(self) -> None:
         archive = self.make_tarball(
             files={"jscpd": b"binary\n"},
-            devices=["device"],
+            members=_TarMembers(devices=["device"]),
         )
         tools = self.fetch_refused(
             archive,
@@ -612,7 +641,7 @@ class ToolsTests(FixtureCase):
         lock = self.write_lock(
             (self.base / "missing.tar.gz").as_uri(),
             "0" * 64,
-            payload=payload,
+            artifact=_LockArtifact(payload=payload),
         )
         download = mock.Mock()
         with mock.patch("quality_gate.tools._download", download):
@@ -659,7 +688,7 @@ class ToolsTests(FixtureCase):
         lock = self.write_lock(
             archive.as_uri(),
             self.sha256(archive),
-            payload=self.archive_payload(archive),
+            artifact=_LockArtifact(payload=self.archive_payload(archive)),
         )
         result = self.fetch(lock, tools)
         self.assertEqual(result.returncode, 0, output(result))
@@ -689,10 +718,10 @@ class ToolsTests(FixtureCase):
         lock = self.write_lock(
             archive.as_uri(),
             self.sha256(archive),
-            payload=self.archive_payload(archive),
+            artifact=_LockArtifact(payload=self.archive_payload(archive)),
         )
         with mock.patch(
-            "quality_gate.tools._make_directories_writable",
+            "quality_gate.tools.make_directories_writable",
             side_effect=PermissionError("denied"),
         ):
             result = self.fetch(lock, tools)
@@ -743,7 +772,7 @@ class ToolsTests(FixtureCase):
         )
         payload = self.archive_payload(second)
         lock = self.write_lock(
-            second.as_uri(), self.sha256(second), payload=payload
+            second.as_uri(), self.sha256(second), artifact=_LockArtifact(payload=payload)
         )
         result = self.fetch(lock, tools)
         self.assertEqual(result.returncode, 0, output(result))
@@ -757,13 +786,14 @@ class ToolsTests(FixtureCase):
     def test_fetch_allows_directory_members_and_nested_binary(self) -> None:
         archive = self.make_tarball(
             files={"pkg/jscpd": b"#!/bin/sh\necho nested\n"},
-            directories=[".", "pkg"],
+            members=_TarMembers(directories=[".", "pkg"]),
         )
         lock = self.write_lock(
             archive.as_uri(),
             self.sha256(archive),
-            binary="pkg/jscpd",
-            payload=self.archive_payload(archive, binary="pkg/jscpd"),
+            artifact=_LockArtifact(
+                binary="pkg/jscpd", payload=self.archive_payload(archive, binary="pkg/jscpd")
+            ),
         )
         tools = self.base / "tools"
         result = self.fetch(lock, tools)
@@ -776,7 +806,7 @@ class ToolsTests(FixtureCase):
         lock = self.write_lock(
             archive.as_uri(),
             self.sha256(archive),
-            payload=self.archive_payload(archive),
+            artifact=_LockArtifact(payload=self.archive_payload(archive)),
         )
         result = self.run_qg(
             "tools", "fetch", "--lock", str(lock), env={}
@@ -834,7 +864,7 @@ class ToolsTests(FixtureCase):
 
     def test_fetch_unsafe_binary_path_exits_2(self) -> None:
         lock = self.write_lock(
-            "file:///tmp/x.tar.gz", "0" * 64, binary="../jscpd"
+            "file:///tmp/x.tar.gz", "0" * 64, artifact=_LockArtifact(binary="../jscpd")
         )
         result = self.fetch(lock, self.base / "tools")
         text = output(result)
@@ -1075,7 +1105,9 @@ class ToolsTests(FixtureCase):
                 path.symlink_to(outside if path.name == "bin" else external)
                 binary = "usr/bin/example" if path.name == "bin" else "jscpd"
                 lock = self.write_lock(
-                    "file:///unused", "0" * 64, binary=binary, payload=payload_digest(directory)
+                    "file:///unused",
+                    "0" * 64,
+                    artifact=_LockArtifact(binary=binary, payload=payload_digest(directory))
                 )
 
                 self.assert_check_refuses_symlink(lock, tools, path)
@@ -1132,7 +1164,7 @@ class ToolsTests(FixtureCase):
             "bin//example", "bin/./example", "bin/../example", "bin/example/",
         ):
             with self.subTest(binary=binary):
-                lock = self.write_lock("file:///unused", "0" * 64, binary=binary)
+                lock = self.write_lock("file:///unused", "0" * 64, artifact=_LockArtifact(binary=binary))
                 result = self.check_install(lock, tools)
                 self.assertEqual(result.returncode, 2, output(result))
                 self.assertIn(f"{lock}: jscpd.binary: expected a safe relative path", result.stderr)
@@ -1243,7 +1275,7 @@ class ToolsTests(FixtureCase):
 
     def test_fetch_lock_without_payload_digest_exits_2(self) -> None:
         lock = self.write_lock(
-            "file:///tmp/x.tar.gz", "0" * 64, include_payload=False
+            "file:///tmp/x.tar.gz", "0" * 64, artifact=_LockArtifact(include_payload=False)
         )
         result = self.fetch(lock, self.base / "tools")
         text = output(result)
@@ -1254,7 +1286,7 @@ class ToolsTests(FixtureCase):
     def test_fetch_refuses_payload_mismatch_and_installs_nothing(self) -> None:
         archive = self.make_tarball()
         lock = self.write_lock(
-            archive.as_uri(), self.sha256(archive), payload="0" * 64
+            archive.as_uri(), self.sha256(archive), artifact=_LockArtifact(payload="0" * 64)
         )
         tools = self.base / "tools"
         result = self.fetch(lock, tools)
@@ -1271,7 +1303,7 @@ class ToolsTests(FixtureCase):
         lock = self.write_lock(
             archive.as_uri(),
             self.sha256(archive),
-            payload=self.archive_payload(archive),
+            artifact=_LockArtifact(payload=self.archive_payload(archive)),
         )
         tools = self.base / "tools"
         scandir = os.scandir
@@ -1308,10 +1340,10 @@ class ToolsTests(FixtureCase):
         lock = self.write_lock(
             wheel.as_uri(),
             self.sha256(wheel),
-            binary="pkg/__init__.py",
-            archive_format="wheel",
-            payload=self.archive_payload(
-                wheel, binary="pkg/__init__.py", archive_format="wheel"
+            artifact=_LockArtifact(
+                binary="pkg/__init__.py",
+                archive_format="wheel",
+                payload=self.archive_payload(wheel, binary="pkg/__init__.py", archive_format="wheel"),
             ),
         )
         tools = self.base / "tools"
@@ -1656,18 +1688,10 @@ class ToolsTests(FixtureCase):
 
     def test_fetch_wheel_with_wrong_hash_installs_nothing(self) -> None:
         wheel = self.make_wheel()
-        lock = self.write_lock(
-            wheel.as_uri(),
-            "0" * 64,
-            binary="pkg/__init__.py",
-            archive_format="wheel",
-        )
-        tools = self.base / "tools"
-        result = self.fetch(lock, tools)
-        text = output(result)
-        self.assertEqual(result.returncode, 1, text)
-        self.assertIn("sha256 mismatch", text)
-        self.assert_not_installed(tools)
+        digest = "0" * 64
+        message = (f"sha256 mismatch for {wheel.as_uri()}: "
+                   f"expected {digest}, got {self.sha256(wheel)}; nothing installed")
+        self.fetch_wheel_refused(wheel, message, digest=digest)
 
     def test_fetch_wheel_refuses_path_traversal_member(self) -> None:
         wheel = self.make_wheel(
@@ -1776,7 +1800,7 @@ class ToolsTests(FixtureCase):
         )
         tar_link = self.make_tarball(
             files={"jscpd": b"binary\n"},
-            links={"tar-link": str(self.base / "tar-link")},
+            members=_TarMembers(links={"tar-link": str(self.base / "tar-link")}),
         )
         self.extract_refused(
             _extract_tar,
@@ -1787,7 +1811,7 @@ class ToolsTests(FixtureCase):
         )
         tar_device = self.make_tarball(
             files={"jscpd": b"binary\n"},
-            devices=["tar-device"],
+            members=_TarMembers(devices=["tar-device"]),
         )
         self.extract_refused(
             _extract_tar,
@@ -1833,7 +1857,7 @@ class ToolsTests(FixtureCase):
         lock = self.write_lock(
             "file:///tmp/x.zip",
             "0" * 64,
-            archive_format="zip",
+            artifact=_LockArtifact(archive_format="zip"),
         )
         result = self.fetch(lock, self.base / "tools")
         text = output(result)
@@ -1953,7 +1977,7 @@ class ToolUseVerificationTests(FixtureCase):
             "quality_gate.payload.os.scandir", side_effect=unreadable
         ):
             with self.assertRaises(UnsupportedError) as raised:
-                verify_tool_directory("ruff", installation)
+                _verify_tool_directory("ruff", installation)
         message = str(raised.exception)
         for needle in (
             f"ruff {RUFF_VERSION}",
@@ -2071,7 +2095,7 @@ class PayloadDigestTests(unittest.TestCase):
 
     def test_a_fifo_makes_the_tree_invalid(self) -> None:
         os.mkfifo(self.root / "pipe")
-        with self.assertRaises(PayloadError) as raised:
+        with self.assertRaises(OSError) as raised:
             payload_digest(self.root)
         self.assertIn("pipe", str(raised.exception))
         self.assertIn("regular file, directory or symlink", str(raised.exception))

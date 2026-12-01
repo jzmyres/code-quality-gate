@@ -10,8 +10,8 @@ from pathlib import Path
 from typing import Protocol
 
 from .json_input import array, load_json, mapping, optional_field
-from .policy import _config_error, _string
-from .runner import RunResult, mark_step, run
+from .policy import config_error, string
+from .runner import RunLimits, RunResult, mark_step, run
 
 
 REGEX_RUNNER = Path(__file__).with_name("regexrun.py")
@@ -39,18 +39,18 @@ def _one_group_pattern(
 ) -> tuple[str | None, re.Pattern[str] | None]:
     if key not in raw:
         return None, None
-    text = _string(raw, key, path, full_key)
+    text = string(raw, key, path, full_key)
     try:
         pattern = re.compile(text, re.MULTILINE)
     except re.error as error:
-        raise _config_error(
+        raise config_error(
             path,
             full_key,
             "a valid regular expression",
             str(error),
         ) from error
     if pattern.groups != 1:
-        raise _config_error(
+        raise config_error(
             path,
             full_key,
             "a regular expression with one capture group",
@@ -59,7 +59,7 @@ def _one_group_pattern(
     return text, pattern
 
 
-def _test_patterns(
+def test_patterns(
     raw: dict[str, object], path: Path, full_key: str
 ) -> tuple[
     str | None,
@@ -67,8 +67,9 @@ def _test_patterns(
     str | None,
     re.Pattern[str] | None,
 ]:
+    """Validate and compile the executed and skipped count patterns from policy."""
     if "skipped_pattern" in raw and "tests_pattern" not in raw:
-        raise _config_error(
+        raise config_error(
             path,
             f"{full_key}.skipped_pattern",
             "tests_pattern in the same check",
@@ -83,7 +84,8 @@ def _test_patterns(
     return tests_text, tests_re, skipped_text, skipped_re
 
 
-def _command_patterns(spec: _SummaryPatterns, must_match: str | None = None) -> dict[str, str]:
+def command_patterns(spec: _SummaryPatterns, must_match: str | None = None) -> dict[str, str]:
+    """Collect the compiled output predicates used to judge a command result."""
     patterns: dict[str, str] = {}
     for name, value in (("tests", spec.tests_pattern), ("skipped", spec.skipped_pattern)):
         if value is not None:
@@ -93,9 +95,10 @@ def _command_patterns(spec: _SummaryPatterns, must_match: str | None = None) -> 
     return patterns
 
 
-def _pattern_matches(
+def pattern_matches(
     patterns: dict[str, str], text: str, budget_seconds: float
 ) -> tuple[PatternMatches | None, RunResult | None]:
+    """Match configured expressions within the time budget and return their captured values."""
     deadline = time.monotonic() + max(0.0, budget_seconds)
     with tempfile.TemporaryDirectory(prefix="qg-regex-") as temporary:
         job = Path(temporary) / "job.json"
@@ -104,7 +107,7 @@ def _pattern_matches(
         mark_step("output matching")
         result = run(
             [sys.executable, "-I", str(REGEX_RUNNER), str(job)],
-            budget_seconds=max(0.0, deadline - time.monotonic()),
+            limits=RunLimits(budget_seconds=max(0.0, deadline - time.monotonic())),
         )
     if result.execution != "completed" or result.returncode != 0:
         return None, result
@@ -167,6 +170,7 @@ def summarize_matches(
     tests_matches: list[list[str | None]],
     skipped_matches: list[list[str | None]],
 ) -> tuple[int | None, int | None, str | None]:
+    """Convert captured suite counts into the executed and skipped test totals."""
     if not tests_matches:
         return (
             None,

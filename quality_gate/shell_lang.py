@@ -4,18 +4,19 @@ from __future__ import annotations
 import json
 import re
 import shutil
+from .module_graph import UnresolvedReference
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
 
 from . import comments, compat_shims, env_surface, speculative_generality, swallowed_errors
-from .comments import Finding, _allowed
+from .comments import Finding, shebang_words
 from .languages import (
     KIND_FUNCTION, KIND_TABLE, CallSite, ElispCrapSpec, FileIndex, FunctionShape, NativeFunction, Owner,
     VariantShapes, Wrapper, has_letter, is_native_test_path,
 )
-from .module_graph import Edge, ElispGraphRows, GraphSource, _measured_path, _unresolved
+from .module_graph import Edge, ElispGraphRows, GraphSource, measured_path, unresolved
 
 
 type ShellNode = dict[str, object]
@@ -53,7 +54,7 @@ def _shell_findings(
         fields = _ShellFields(path, content)
         line = fields.read(node, "Hash.Line", int)
         text = "#" + fields.read(node, "Text", str) if "Text" in node else "#"
-        if not (line == 1 and content.startswith(b"#!") and _allowed("shebang", text)):
+        if not (line == 1 and content.startswith(b"#!") and shebang_words(text)):
             findings.append(Finding.from_text(path, line, text))
     return findings
 
@@ -68,6 +69,7 @@ def _read_comments(context: comments.CommentSource, source: Path, path: str) -> 
 def measure_comments(
     context: comments.CommentSource, files: list[str],
 ) -> tuple[list[Finding], list[comments.ReadError]]:
+    """Find shell comments while respecting the parser's source positions and valid interpreter lines."""
     return comments.read_files(
         context.root, files, lambda source, path: _read_comments(context, source, path),
     )
@@ -247,9 +249,10 @@ _SHELL_INTERPRETERS = {b"bash", b"sh"}
 _ShellWord = tuple[list[ShellNode], bytes]
 
 
-def _read_shell(
+def read_shell(
     root: Path, sources: Sequence[str], parse_shell: ShellParser | None,
 ) -> dict[str, tuple[_ShellFields, ShellNode]]:
+    """Parse the selected shell sources and retain byte positions for later dependency diagnostics."""
     scripts = {}
     for source in sources:
         if parse_shell is None:
@@ -722,6 +725,7 @@ def _shell_environment(fields: _ShellFields, tree: ShellNode) -> _ShellEnvironme
 def measure_env_surface(
     root: Path, files: list[str], parse_shell: comments.ShellCommentParser,
 ) -> tuple[list[env_surface.Finding], list[str]]:
+    """Extract static and computed environment accesses from parsed shell source."""
     findings, inferred, errors = [], [], []
     assigned: set[str] = set()
     for path in files:
@@ -739,9 +743,10 @@ def measure_env_surface(
     return findings, errors
 
 
-def _shell_dependencies(
+def shell_dependencies(
     shell: dict[str, tuple[_ShellFields, ShellNode]],
 ) -> Iterator[tuple[str, int, _ShellDependency]]:
+    """Enumerate shell sourcing or execution calls with their parsed source coordinates."""
     for fields, tree in shell.values():
         for node, kind in _shell_nodes(tree, fields):
             if kind != "CallExpr":
@@ -753,10 +758,11 @@ def _shell_dependencies(
 
 
 def measure_edges(graph: GraphSource, sources: list[str], _prepared: ElispGraphRows | None) -> Iterator[Edge]:
-    scripts = _read_shell(graph.root, sources, graph.parse_shell)
-    for source, line, call in _shell_dependencies(scripts):
+    """Resolve shell file dependencies or return the evidence that prevented a static target."""
+    scripts = read_shell(graph.root, sources, graph.parse_shell)
+    for source, line, call in shell_dependencies(scripts):
         path = call.path
-        target = _measured_path(graph.root, source, graph.paths, path) if path else None
+        target = measured_path(graph.root, source, graph.paths, path) if path else None
         if target is not None:
             yield Edge(source, target, line, call.kind)
             continue
@@ -766,8 +772,12 @@ def measure_edges(graph: GraphSource, sources: list[str], _prepared: ElispGraphR
         else:
             detail = f"unresolved path {path!r}"
             reason = "path has no measured target"
-        graph.evidence.unresolved.append(_unresolved(
-            source, line, call.kind, call.operand, reason, f"shell {call.kind}: {detail}",
+        graph.evidence.unresolved.append(unresolved(
+            source,
+            line,
+            reason,
+            f"shell {call.kind}: {detail}",
+            reference=UnresolvedReference(kind=call.kind, operand=call.operand),
         ))
 
 
@@ -811,6 +821,7 @@ def _read_swallowed(
 def measure_swallowed_errors(
     context: comments.CommentSource, files: list[str],
 ) -> tuple[list[swallowed_errors.Finding], list[comments.ReadError]]:
+    """Locate constructs that intentionally discard shell command status."""
     return comments.read_files(context.root, files, partial(_read_swallowed, context))
 
 
@@ -884,13 +895,14 @@ def _shell_shim_rows(
 def measure_compat_shims(
     context: compat_shims.Source, files: list[str],
 ) -> tuple[list[compat_shims.Finding], list[comments.ReadError]]:
+    """Collect forwarding shell wrappers from parsed function bodies."""
     rows, errors = comments.read_files(context.root, files, partial(_shell_shim_rows, context))
     names = {name for name, _, _ in rows}
     findings = []
     for _, row, literal in rows:
         if row is None:
             continue
-        match _shell_target_status(context.root, row, names, literal):
+        match _shell_target_status(context.root, row, names, literal=literal):
             case True:
                 findings.append(row)
             case None:
@@ -899,7 +911,7 @@ def measure_compat_shims(
 
 
 def _shell_target_status(
-    root: Path, row: compat_shims.Finding, names: set[str], literal: bool,
+    root: Path, row: compat_shims.Finding, names: set[str], *, literal: bool,
 ) -> bool | None:
     if not literal:
         return None
@@ -920,6 +932,7 @@ def _external_shell_target(root: Path, name: str) -> bool:
 def measure_speculative_generality(
     _context: speculative_generality.Source, files: list[str], result: speculative_generality.Measurement,
 ) -> None:
+    """Record shell inputs whose generality cannot be measured by the driver."""
     result.unmeasured.extend(
         speculative_generality.Unmeasured(path, "bash: speculative generality not measured") for path in files
     )
@@ -1087,8 +1100,9 @@ def _variant_shell_branch_literals(node: ShellNode, kind: str, fields: _ShellFie
 
 
 def measure_variant_shapes(root: Path, paths: list[str], *, parse_shell: ShellParser) -> VariantShapes:
+    """Read shell dispatch vocabularies and format trials through the configured parser."""
     owners: list[Owner] = []
-    for fields, tree in _read_shell(root, paths, parse_shell).values():
+    for fields, tree in read_shell(root, paths, parse_shell).values():
         owners.extend(_variant_shell_tables(tree, fields))
         literals: set[str] = set()
         _variant_shell_scope(tree, "File", fields, owners, literals)
@@ -1278,6 +1292,7 @@ def measure_shape_facts(
     _settings: ElispCrapSpec | None, *,
     parse_shell: ShellParser,
 ) -> dict[str, FileIndex[FunctionShape]]:
+    """Index shell functions and call sites from the selected live or historical source."""
     indexes: dict[str, FileIndex[FunctionShape]] = {}
     for path, content in sources.items():
         if content is None:

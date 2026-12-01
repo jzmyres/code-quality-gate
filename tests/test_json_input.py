@@ -10,6 +10,8 @@ from support import GATE
 sys.path.insert(0, str(GATE))
 from quality_gate.json_input import load_json
 
+__all__ = ()
+
 
 class JsonInputTests(unittest.TestCase):
     def test_duplicate_names_are_refused_at_every_depth(self) -> None:

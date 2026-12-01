@@ -87,6 +87,7 @@ def coverage_config_data(settings: str, data_file: Path) -> str:
 
 
 def coverage_config_path(data_dir: Path) -> Path:
+    """Locate the gate-owned coverage configuration within a run's data directory."""
     return data_dir / COVERAGE_CONFIG_NAME
 
 
@@ -124,7 +125,8 @@ def _read_coverage_config(path: Path) -> str:
         os.close(descriptor)
 
 
-def _coverage_config_problem(data_dir: Path, settings: str) -> str | None:
+def coverage_config_problem(data_dir: Path, settings: str) -> str | None:
+    """Identify missing or altered coverage settings before their data is consumed."""
     path = coverage_config_path(data_dir)
     try:
         actual = _read_coverage_config(path)
@@ -141,6 +143,7 @@ def _coverage_config_problem(data_dir: Path, settings: str) -> str | None:
 
 
 def write_coverage_config(data_dir: Path, root: Path) -> Path:
+    """Write canonical line-coverage settings and return the settings used for analysis."""
     path = coverage_config_path(data_dir)
     data_dir.mkdir(parents=True, exist_ok=True)
     try:
@@ -152,14 +155,14 @@ def write_coverage_config(data_dir: Path, root: Path) -> Path:
     return path
 
 
-def coverage_installation() -> Path:
+def _coverage_installation() -> Path:
     """The pinned coverage install directory, or UnsupportedError naming fetch."""
     return installed_tool_dir("coverage")
 
 
 def import_coverage() -> ModuleType:
     """Import the pinned coverage module after putting its install on sys.path."""
-    installation = coverage_installation()
+    installation = _coverage_installation()
     location = str(installation)
     sys.dont_write_bytecode = True
     if location not in sys.path:
@@ -213,7 +216,7 @@ def _read_registration(path: Path) -> tuple[str, str]:
     return dataset, str(program)
 
 
-def registered_datasets(data_dir: Path) -> list[tuple[str, str, Path]]:
+def _registered_datasets(data_dir: Path) -> list[tuple[str, str, Path]]:
     """Every dataset a registered invocation will write."""
     directory = registry_dir(data_dir)
     records = sorted(directory.glob("*.json"))
@@ -252,7 +255,7 @@ def combine_coverage(
 ) -> None:
     """Combine every registered dataset under DATA_DIR into COMBINED_FILE."""
     coverage = import_coverage()
-    _check_datasets(registered_datasets(data_dir))
+    _check_datasets(_registered_datasets(data_dir))
     combined_file.parent.mkdir(parents=True, exist_ok=True)
     cover = coverage.Coverage(
         config_file=coverage_config_data(settings, combined_file)

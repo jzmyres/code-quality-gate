@@ -24,6 +24,7 @@ class _Process(NamedTuple):
 
 
 class Boundary(NamedTuple):
+    """Locate one test's wall-clock interval in the worker whose samples belong to it."""
     worker_pid: int
     started_at: float
     ended_at: float
@@ -59,6 +60,7 @@ def _worker_pid(pid: object) -> int:
 
 
 def validate_worker_pid(pid: object) -> None:
+    """Reject worker identity values that cannot name a valid process."""
     _worker_pid(pid)
 
 
@@ -281,6 +283,7 @@ class Sampler:
     def test_memory(
         self, pid: int | None, start: float | None, end: float | None,
     ) -> TestMemory:
+        """Summarize samples that overlap the given worker's test interval."""
         values = self._interval_rss(pid, start, end)
         reason = self.error
         if reason is None and not values:
@@ -292,6 +295,7 @@ class Sampler:
         }
 
     def summary(self, pids: set[int] | None = None) -> MemorySummary:
+        """Aggregate available resource samples for the workers covered by a suite run."""
         pss: int | None
         pss_count: int | None
         rss: int | None

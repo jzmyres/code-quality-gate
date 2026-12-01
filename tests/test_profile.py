@@ -20,6 +20,19 @@ from quality_gate.files import validate_inventory
 from quality_gate.policy import ConfigError
 from quality_gate.profile import PROFILE
 
+__all__ = ()
+
+
+API_SHAPE_CHECK = """
+[api_shape]
+error_root = "errors.PackageError"
+
+[checks.api-shape]
+adapter = "api_shape"
+tier = 1
+enforcement = "enforced"
+"""
+
 
 TYPES_CHECK = """
 [checks.types]
@@ -33,7 +46,7 @@ PROFILE_POLICY = BASE_CONFIG.replace(
     'checks = ["smoke"]',
     'checks = ["smoke", "lint", "comments", "swallowed", "shims", "generality", '
     '"env", "variants", "tests", "crap", "shape", "verification", "clones", "chars", "dead", '
-    '"fails-first", "names", "types"]',
+    '"fails-first", "names", "types", "api-shape"]',
 ) + r'''
 [names]
 banned = ["data"]
@@ -161,7 +174,7 @@ requires = "tests"
 adapter = "domain_model"
 tier = 1
 enforcement = "advisory"
-''' + SECRETS_CHECK + DEAD_CODE_CHECK + TYPES_CHECK
+''' + SECRETS_CHECK + DEAD_CODE_CHECK + TYPES_CHECK + API_SHAPE_CHECK
 
 
 class ProfileTests(FixtureCase):
@@ -180,6 +193,11 @@ class ProfileTests(FixtureCase):
     def test_types_must_select_python(self) -> None:
         self.write_config(PROFILE_POLICY.replace(', "types"', "").replace(TYPES_CHECK, ""))
         with self.assertRaisesRegex(ConfigError, r"enforced types.*python.*1 file"):
+            load_config(self.repo)
+
+    def test_api_shape_must_select_python(self) -> None:
+        self.write_config(PROFILE_POLICY.replace(', "api-shape"', "").replace(API_SHAPE_CHECK, ""))
+        with self.assertRaisesRegex(ConfigError, r"enforced api_shape.*python.*1 file"):
             load_config(self.repo)
 
     def test_advisory_crap_does_not_satisfy_profile(self) -> None:
@@ -221,7 +239,7 @@ enforcement = "enforced"
         self.assertEqual(check["outcome"], "not_applicable")
         self.assertEqual(check["measurement"], {"files": 0})
         self.assertIn("passed with 1 not applicable", result.stderr)
-        exported = gate_result.repository_map(document)
+        exported = gate_result._repository_map(document)
         row = next(item for item in report_rows(exported, "checks") if item["id"] == "unused")
         self.assertEqual(row["outcome"], "not_applicable")
 

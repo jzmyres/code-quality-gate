@@ -6,6 +6,8 @@ import subprocess
 from support import report_rows
 from support import BASE_CONFIG, GATE, FixtureCase, output
 
+__all__ = ()
+
 
 NAMES_POLICY = BASE_CONFIG.replace(
     'checks = ["smoke"]', 'checks = ["smoke", "names"]',
@@ -56,7 +58,8 @@ class NamesTests(FixtureCase):
     def test_ruff_rejects_a_mixed_case_python_function(self) -> None:
         self.write_config(LINT_POLICY)
         self.add_file("ruff.toml", (GATE / "ruff.toml").read_bytes())
-        self.add_file("a.py", "def CalculateTotal() -> int:\n    return 1\n")
+        self.add_file("a.py", '"""Demonstrate the casing rule."""\ndef CalculateTotal() -> int:\n'
+                      '    """Provide the value used by the fixture consumer."""\n    return 1\n')
 
         result, document = self.run_json("--only", "lint", env=self.default_tool_env())
 
@@ -172,7 +175,7 @@ class NamesTests(FixtureCase):
         )
 
         expected = [
-            names.Binding("sample.el", 1, "sample-build", True),
+            names.Binding("sample.el", 1, "sample-build", global_symbol=True),
             names.Binding("sample.el", 2, "values"),
         ]
         reports = {"sample.el": ([[1, "sample-build", True], [2, "values", False]], None)}

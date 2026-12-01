@@ -10,6 +10,8 @@ import support
 from quality_gate import adapters, runner
 from quality_gate.policy import UnsupportedError
 
+__all__ = ()
+
 
 class ShellSyntaxTests(TestCase):
     def setUp(self) -> None:
@@ -24,14 +26,14 @@ class ShellSyntaxTests(TestCase):
         content = b"printf '\xc3\xa9'\r\n"
 
         def read_stdin(
-            argv: list[str], *, stdin: bytes, budget_seconds: int, capture_limit: None,
+            argv: list[str], *, stdin: bytes, limits: runner.RunLimits,
         ) -> runner.RunResult:
             self.assertEqual(stdin, content)
             self.assertEqual(argv, [
                 str(self.binary), "--to-json", "-ln=bash", "--filename", "my script.sh",
             ])
-            self.assertEqual(budget_seconds, 30)
-            self.assertIsNone(capture_limit)
+            self.assertEqual(limits.budget_seconds, 30)
+            self.assertIsNone(limits.capture_limit)
             return runner.RunResult((), "completed", 0, stdout=b'{"Stmts": []}')
 
         self.shfmt_run.side_effect = read_stdin

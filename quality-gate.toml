@@ -14,18 +14,21 @@ required_tiers = [1]
 banned = ["x", "tmp", "temp", "data", "obj", "res", "val", "ret", "foo", "bar", "baz", "l", "s"]
 min_length = 2
 
+[api_shape]
+error_root = "quality_gate.policy.GateError"
+
 [protect]
 paths = ["ruff.toml"]
 
 [classes.python]
 code = true
 description = "Python programs: the gate command itself"
-checks = ["lint", "types", "names", "clones", "tests", "crap", "shape", "variant-dispatch", "verification", "source-chars", "comments", "swallowed_errors", "compat_shims", "speculative_generality", "domain_model", "module-graph", "dead-code", "fails-first"]
+checks = ["api-shape", "lint", "types", "names", "clones", "tests", "crap", "shape", "variant-dispatch", "verification", "source-chars", "comments", "swallowed_errors", "compat_shims", "speculative_generality", "domain_model", "module-graph", "dead-code", "fails-first"]
 
 [classes.entry]
 code = true
 description = "Python entry point and its environment surface"
-checks = ["lint", "types", "names", "clones", "tests", "crap", "shape", "variant-dispatch", "verification", "source-chars", "comments", "swallowed_errors", "compat_shims", "speculative_generality", "domain_model", "env_surface", "module-graph", "dead-code", "fails-first"]
+checks = ["api-shape", "lint", "types", "names", "clones", "tests", "crap", "shape", "variant-dispatch", "verification", "source-chars", "comments", "swallowed_errors", "compat_shims", "speculative_generality", "domain_model", "env_surface", "module-graph", "dead-code", "fails-first"]
 
 [classes.test]
 code = true
@@ -40,7 +43,7 @@ checks = ["native-shape", "tests", "source-chars", "comments", "swallowed_errors
 [classes.elisp]
 code = true
 description = "Emacs Lisp measurement helpers, measured by the gate's own Elisp checks"
-checks = ["native-shape", "variant-dispatch", "elisp-tests", "elisp-crap", "lint", "names", "source-chars", "comments", "swallowed_errors", "compat_shims", "speculative_generality", "domain_model", "env_surface", "module-graph", "fails-first"]
+checks = ["api-shape", "native-shape", "variant-dispatch", "elisp-tests", "elisp-crap", "lint", "names", "source-chars", "comments", "swallowed_errors", "compat_shims", "speculative_generality", "domain_model", "env_surface", "module-graph", "fails-first"]
 
 [classes.elisp-suite]
 code = true
@@ -131,6 +134,7 @@ reason = "AGPL-3.0 licence text"
 files = [
     "qg.py",
     "quality_gate/__init__.py",
+    "quality_gate/api_shape.py",
     "quality_gate/checks.py",
     "quality_gate/cli.py",
     "quality_gate/codecharta.py",
@@ -160,6 +164,7 @@ files = [
     "quality_gate/worklist.py",
 ]
 entry_points = [
+    "quality_gate/api_shape.py",
     "quality_gate/checks.py",
     "quality_gate/cli.py",
     "quality_gate/codecharta.py",
@@ -202,6 +207,7 @@ allowed_dependencies = [
 files = [
     "quality_gate/dead_code.py",
     "quality_gate/covrun.py",
+    "quality_gate/python_api.py",
     "quality_gate/python_lang.py",
     "quality_gate/python_mutation.py",
     "quality_gate/python_types.py",
@@ -212,6 +218,7 @@ files = [
 entry_points = [
     "quality_gate/covrun.py",
     "quality_gate/dead_code.py",
+    "quality_gate/python_api.py",
     "quality_gate/python_lang.py",
     "quality_gate/python_mutation.py",
     "quality_gate/python_types.py",
@@ -357,6 +364,11 @@ classes = ["entry", "python", "test", "hooks", "elisp", "elisp-suite"]
 
 [checks.module-tree]
 adapter = "module_tree"
+tier = 1
+enforcement = "enforced"
+
+[checks.api-shape]
+adapter = "api_shape"
 tier = 1
 enforcement = "enforced"
 

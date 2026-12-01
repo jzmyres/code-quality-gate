@@ -11,6 +11,8 @@ from unittest import mock
 
 from support import BASE_CONFIG, GATE, FixtureCase, output
 
+__all__ = ()
+
 sys.path.insert(0, str(GATE))
 files = importlib.import_module("quality_gate.files")
 runner = importlib.import_module("quality_gate.runner")
@@ -224,12 +226,12 @@ class HygieneTests(FixtureCase):
 
 class FileTypeTests(unittest.TestCase):
     def test_type_names_cover_regular_symlink_and_special_files(self) -> None:
-        self.assertIsNone(files._type_name(stat.S_IFREG))
-        self.assertIsNone(files._type_name(stat.S_IFLNK))
-        self.assertEqual(files._type_name(stat.S_IFIFO), "FIFO")
-        self.assertEqual(files._type_name(stat.S_IFSOCK), "socket")
-        self.assertEqual(files._type_name(stat.S_IFCHR), "character device")
-        self.assertEqual(files._type_name(stat.S_IFBLK), "block device")
+        self.assertIsNone(files.type_name(stat.S_IFREG))
+        self.assertIsNone(files.type_name(stat.S_IFLNK))
+        self.assertEqual(files.type_name(stat.S_IFIFO), "FIFO")
+        self.assertEqual(files.type_name(stat.S_IFSOCK), "socket")
+        self.assertEqual(files.type_name(stat.S_IFCHR), "character device")
+        self.assertEqual(files.type_name(stat.S_IFBLK), "block device")
 
 
 if __name__ == "__main__":

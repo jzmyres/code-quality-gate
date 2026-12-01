@@ -5,6 +5,7 @@ import argparse
 import contextlib
 import faulthandler
 import functools
+import inspect
 import itertools
 import json
 import os
@@ -22,7 +23,16 @@ from operator import attrgetter
 from pathlib import Path
 from time import time as wall_time
 from types import TracebackType
-from typing import TYPE_CHECKING, NotRequired, Protocol, TextIO, TypeGuard, TypedDict, runtime_checkable
+from typing import (
+    override,
+    TYPE_CHECKING,
+    NotRequired,
+    Protocol,
+    TextIO,
+    TypeGuard,
+    TypedDict,
+    runtime_checkable,
+)
 
 FAILED_OUTCOMES = ("unexpected success", "failure", "error")
 EVENT_OUTCOMES = ("passed", "skipped", "expected failure", *FAILED_OUTCOMES)
@@ -31,7 +41,7 @@ FIXTURE_OUTCOMES = {"fixture skipped": "skipped", "blocked": "error"}
 type ReportRecord = list[object]
 
 
-class WorkerReport(TypedDict):
+class _WorkerReport(TypedDict):
     ids: list[str]
     records: list[ReportRecord]
     fixtures: NotRequired[Sequence[object]]
@@ -48,15 +58,11 @@ type Observe = Callable[[str, object], None]
 type ExceptionInfo = tuple[type[BaseException], BaseException, TracebackType] | tuple[None, None, None]
 
 if TYPE_CHECKING:
-    from unittest.runner import _TextTestStream
+    from unittest.runner import _WritelnDecorator
 
-    _TextTestResult = unittest.TextTestResult[_TextTestStream]
+    _TextTestResult = unittest.TextTestResult[_WritelnDecorator]
 else:
     _TextTestResult = unittest.TextTestResult
-
-
-class ShardError(Exception):
-    pass
 
 
 def _journal_event(journal: TextIO, event: str, value: object) -> None:
@@ -72,7 +78,25 @@ def _decode_journal_frame(line: str) -> tuple[str, object]:
     return frame[0], frame[1]
 
 
-class ShardResult(_TextTestResult):
+@dataclass(frozen=True, kw_only=True)
+class _WallClock:
+    started_wall: float | None = None
+    stopped_wall: float | None = None
+
+
+_DEFAULT_WALL_CLOCK = _WallClock()
+
+
+@dataclass(frozen=True, kw_only=True)
+class ExpectedOccurrences:
+    """Describe the discovered IDs and worker positions that must match a shard report."""
+    ids: object
+    expected: Iterable[int]
+    complete: bool = True
+    started: object = None
+
+
+class _ShardResult(_TextTestResult):
     event_fields = (
         ("skipped", "skipped"),
         ("expected failure", "expectedFailures"),
@@ -87,8 +111,8 @@ class ShardResult(_TextTestResult):
     passed_tests: list[unittest.TestCase]
 
     def __init__(
-        self, stream: _TextTestStream, descriptions: bool, verbosity: int,
-        *, ids: list[str], observe: Observe | None,
+        self, stream: _WritelnDecorator, *, descriptions: bool, verbosity: int,
+        ids: list[str], observe: Observe | None,
     ) -> None:
         super().__init__(stream, descriptions, verbosity)
         self.ids = ids
@@ -105,9 +129,9 @@ class ShardResult(_TextTestResult):
     def startTest(self, test: unittest.TestCase) -> None:
         if test is not self.scheduled_test:
             name = _test_ids([test])[0]
-            raise ShardError(f"unexpected unittest occurrence {name!r}")
+            raise ValueError(f"unexpected unittest occurrence {name!r}")
         if self.active_test is not None:
-            raise ShardError(f"unittest occurrence {self.ids[self.position]!r} started again before stopping")
+            raise ValueError(f"unittest occurrence {self.ids[self.position]!r} started again before stopping")
         self.active_test = test
         self.passed_tests = []
         self.started.append(self.position)
@@ -147,25 +171,33 @@ class ShardResult(_TextTestResult):
         stopped_wall = wall_time()
         stopped_at = time.monotonic()
         if test is not self.active_test:
-            raise ShardError(f"unittest occurrence {_test_ids([test])[0]!r} stopped without starting")
+            raise ValueError(f"unittest occurrence {_test_ids([test])[0]!r} stopped without starting")
         self.active_test = None
         if sys.exception() is None:
             events = list(self.events(test))
             outcome = _case_outcome(events)
             if outcome is None:
                 name = self.ids[self.position]
-                raise ShardError(f"unittest occurrence {name!r} stopped without an outcome")
-            self.record(outcome, events, stopped_at - self.started_at,
-                        started_wall=self.started_wall, stopped_wall=stopped_wall)
+                raise ValueError(f"unittest occurrence {name!r} stopped without an outcome")
+            self.record(
+                outcome,
+                events,
+                stopped_at - self.started_at,
+                wall_clock=_WallClock(started_wall=self.started_wall, stopped_wall=stopped_wall))
         super().stopTest(test)
 
     def record(
-        self, outcome: str, events: list[CaseEvent], duration: float | None, fixture: str | None = None,
-        *, started_wall: float | None = None, stopped_wall: float | None = None,
+        self,
+        outcome: str,
+        events: list[CaseEvent],
+        duration: float | None,
+        fixture: str | None = None,
+        *,
+        wall_clock: _WallClock = _DEFAULT_WALL_CLOCK,
     ) -> None:
         record: list[object] = [
             self.position, self.ids[self.position], outcome, events, duration, fixture,
-            self.worker_pid, started_wall, stopped_wall,
+            self.worker_pid, wall_clock.started_wall, wall_clock.stopped_wall,
         ]
         self.records.append(record)
         self.emit("terminal", record)
@@ -204,12 +236,12 @@ _module_setup_failed = attrgetter("_moduleSetUpFailed")
 _failed_test = attrgetter("_FailedTest")
 
 
-class ShardSuite(unittest.TestSuite):
+class _ShardSuite(unittest.TestSuite):
     def __init__(self, tests: Iterable[unittest.TestCase], positions: Iterable[int]) -> None:
         super().__init__(tests)
         self.positions = iter(positions)
 
-    def _handleClassSetUp(self, test: unittest.TestCase, result: ShardResult) -> None:
+    def _handleClassSetUp(self, test: unittest.TestCase, result: _ShardResult) -> None:
         result.position = next(self.positions)
         result.active_test = result.scheduled_test = None
         setup: object = vars(unittest.TestSuite).get("_handleClassSetUp")
@@ -225,7 +257,7 @@ class ShardSuite(unittest.TestSuite):
             result.record("fixture skipped" if outcome == "skipped" else "blocked", [], None, fixture)
 
 
-def _blocking_fixture(test: unittest.TestCase, result: ShardResult) -> str | None:
+def _blocking_fixture(test: unittest.TestCase, result: _ShardResult) -> str | None:
     cls = type(test)
     if _module_setup_failed(result):
         return f"setUpModule ({cls.__module__})"
@@ -242,7 +274,7 @@ def _check_suite(suite: unittest.TestSuite) -> None:
     cls = type(suite)
     base = unittest.suite.BaseTestSuite
     if cls.run not in (base.run, unittest.TestSuite.run) or cls.__call__ is not base.__call__:
-        raise ShardError(
+        raise ValueError(
             f"discovery suite {cls.__qualname__} in module {cls.__module__}: "
             "expected standard unittest suite execution, got a custom run or __call__"
         )
@@ -262,7 +294,7 @@ def _discover(start: str, pattern: str) -> list[unittest.TestCase]:
     try:
         suite = loader.discover(start, pattern)
     except ImportError as error:
-        raise ShardError(
+        raise ValueError(
             f"discovery start {start!r}: expected an importable test directory, got {error}"
         ) from error
     return list(_flatten(suite))
@@ -284,7 +316,7 @@ def _fixture_module(test: unittest.TestCase, test_id: str) -> str:
     return type(test).__module__
 
 
-def assign_shares(tests: Sequence[unittest.TestCase], ids: Sequence[str], workers: int) -> list[list[int]]:
+def _assign_shares(tests: Sequence[unittest.TestCase], ids: Sequence[str], workers: int) -> list[list[int]]:
     modules = [_fixture_module(test, test_id) for test, test_id in zip(tests, ids, strict=True)]
     blocks = list(_module_blocks(modules))
     shares: list[list[int]] = [[] for _ in range(min(workers, len(blocks)))]
@@ -309,19 +341,30 @@ def _test_ids(tests: Iterable[unittest.TestCase]) -> list[str]:
         return [test.id() for test in tests]
 
 
+class _ShardRunner(unittest.TextTestRunner):
+    def __init__(self, stream: TextIO, ids: list[str], observe: Observe | None) -> None:
+        super().__init__(stream=stream, warnings=None if sys.warnoptions else "default")
+        self.ids = ids
+        self.observe = observe
+
+    @override
+    def _makeResult(self) -> _ShardResult:
+        return _ShardResult(
+            self.stream, descriptions=self.descriptions, verbosity=self.verbosity,
+            ids=self.ids, observe=self.observe,
+        )
+
+
 def _execute(
     tests: Sequence[unittest.TestCase], ids: list[str], positions: Sequence[int] | None = None,
     observe: Observe | None = None,
-) -> WorkerReport:
+) -> _WorkerReport:
     selected = range(len(tests)) if positions is None else positions
-    suite = ShardSuite([tests[position] for position in selected], selected)
-    result_class = functools.partial(ShardResult, ids=ids, observe=observe)
+    suite = _ShardSuite([tests[position] for position in selected], selected)
     with open(os.devnull, "w", encoding="utf-8") as stream:
-        result = unittest.TextTestRunner(
-            stream=stream, resultclass=result_class, warnings=None if sys.warnoptions else "default",
-        ).run(suite)
-    if not isinstance(result, ShardResult):
-        raise ShardError("unittest runner did not return a shard result")
+        result = _ShardRunner(stream, ids, observe).run(suite)
+    if not isinstance(result, _ShardResult):
+        raise ValueError("unittest runner did not return a shard result")
     return {"ids": ids, "records": result.records, "fixtures": result.fixtures, "started": result.started}
 
 
@@ -335,7 +378,7 @@ def _discovery_difference(expected: Sequence[str], actual: Sequence[str], worker
 
 
 def _record_problems(expected: Iterable[int], records: Sequence[ReportRecord]) -> dict[str, list[int]]:
-    counts = Counter(map(_record_position, records))
+    counts = Counter(map(record_position, records))
     return {
         "missing": sorted(set(expected) - counts.keys()),
         "unexpected": sorted(counts.keys() - set(expected)),
@@ -352,7 +395,8 @@ def _position_labels(ids: Sequence[str], positions: Iterable[int]) -> str:
     return ", ".join(_position_label(ids, position) for position in positions)
 
 
-def _valid_ids(ids: object) -> TypeGuard[list[str]]:
+def valid_ids(ids: object) -> TypeGuard[list[str]]:
+    """Recognize a discovery receipt containing only string test identifiers."""
     return isinstance(ids, list) and all(isinstance(name, str) for name in ids)
 
 
@@ -367,38 +411,39 @@ def _duration(value: object) -> bool:
     return (type(value) is int or type(value) is float) and 0 <= value <= sys.float_info.max
 
 
-def _valid_events(events: object, outcomes: Sequence[str]) -> TypeGuard[list[Sequence[str]]]:
+def valid_events(events: object, outcomes: Sequence[str]) -> TypeGuard[list[Sequence[str]]]:
+    """Validate event triples and their outcomes before interpreting worker evidence."""
     return isinstance(events, list) and all(map(functools.partial(_valid_event, outcomes=outcomes), events))
 
 
 def _validate_fixture_record(label: str, record: ReportRecord, fixture_events: set[tuple[str, str]]) -> None:
     _, _, outcome, events, duration, fixture, *_ = record
     if duration is not None or events != []:
-        raise ShardError(f"{label}: invalid timing or case events for {outcome!r}")
+        raise ValueError(f"{label}: invalid timing or case events for {outcome!r}")
     assert isinstance(fixture, str) and isinstance(outcome, str)
     if (fixture, FIXTURE_OUTCOMES[outcome]) not in fixture_events:
-        raise ShardError(f"{label}: missing setup fixture evidence for {outcome!r}: {fixture!r}")
+        raise ValueError(f"{label}: missing setup fixture evidence for {outcome!r}: {fixture!r}")
 
 
 def _validate_case_record(label: str, record: ReportRecord) -> None:
     _, _, outcome, events, duration, fixture, *_ = record
-    if not _valid_events(events, EVENT_OUTCOMES):
-        raise ShardError(f"{label}: invalid unittest outcome events")
+    if not valid_events(events, EVENT_OUTCOMES):
+        raise ValueError(f"{label}: invalid unittest outcome events")
     if outcome != _case_outcome(events) or fixture is not None or not _duration(duration):
-        raise ShardError(f"{label}: invalid outcome or duration: {outcome!r}, {duration!r}")
+        raise ValueError(f"{label}: invalid outcome or duration: {outcome!r}, {duration!r}")
 
 
 def _validate_terminal(ids: list[str], record: ReportRecord, fixture_events: set[tuple[str, str]]) -> None:
-    position = _record_position(record)
+    position = record_position(record)
     name, outcome, _, _, fixture, *_ = record[1:]
     label = _position_label(ids, position)
     if name != ids[position]:
-        raise ShardError(f"{label}: expected the discovery ID, got {name!r}")
+        raise ValueError(f"{label}: expected the discovery ID, got {name!r}")
     if not isinstance(outcome, str):
-        raise ShardError(f"{label}: invalid outcome {outcome!r}")
+        raise ValueError(f"{label}: invalid outcome {outcome!r}")
     if outcome in FIXTURE_OUTCOMES:
         if not isinstance(fixture, str):
-            raise ShardError(f"{label}: expected a setup fixture ID, got {fixture!r}")
+            raise ValueError(f"{label}: expected a setup fixture ID, got {fixture!r}")
         _validate_fixture_record(label, record, fixture_events)
     else:
         _validate_case_record(label, record)
@@ -411,19 +456,20 @@ def _valid_position(position: object) -> TypeGuard[int]:
 def _validate_starts(
     ids: list[str], expected: list[int], records: list[ReportRecord], started: list[int],
 ) -> None:
-    measured = [_record_position(record) for record in records if record[4] is not None]
+    measured = [record_position(record) for record in records if record[4] is not None]
     if started[:len(measured)] != measured:
         detail = _position_labels(ids, sorted(set(started) | set(measured)))
-        raise ShardError(f"started occurrences disagree with measured records: {detail}")
+        raise ValueError(f"started occurrences disagree with measured records: {detail}")
     outstanding = started[len(measured):]
     allowed = expected[len(records):len(records) + 1]
     if outstanding not in ([], allowed):
-        raise ShardError(f"unexpected outstanding starts: {_position_labels(ids, outstanding)}")
+        raise ValueError(f"unexpected outstanding starts: {_position_labels(ids, outstanding)}")
 
 
-def _record_position(record: object) -> int:
+def record_position(record: object) -> int:
+    """Read the discovery position of a terminal worker record."""
     if not isinstance(record, list) or not record or not _valid_position(record[0]):
-        raise ShardError(f"invalid terminal record: {record!r}")
+        raise ValueError(f"invalid terminal record: {record!r}")
     return record[0]
 
 
@@ -437,26 +483,26 @@ def _record_problem_detail(ids: list[str], expected: list[int], records: list[Re
 def _validate_schedule(ids: list[str], expected: list[int], records: list[ReportRecord]) -> None:
     details = _record_problem_detail(ids, expected, records)
     if details:
-        raise ShardError(
+        raise ValueError(
             f"shard record validation failed: expected one record per discovery position, got {details}"
         )
-    positions = list(map(_record_position, records))
+    positions = list(map(record_position, records))
     if positions != expected:
-        raise ShardError(f"out-of-order terminal records: {_position_labels(ids, positions)}")
+        raise ValueError(f"out-of-order terminal records: {_position_labels(ids, positions)}")
 
 
 def _validate_record_shapes(ids: list[str], records: object) -> None:
     if not isinstance(records, list):
-        raise ShardError("expected a list of terminal records")
+        raise ValueError("expected a list of terminal records")
     for record in records:
-        position = _record_position(record)
+        position = record_position(record)
         if len(record) != 9:
-            raise ShardError(f"{_position_label(ids, position)}: invalid terminal record shape")
+            raise ValueError(f"{_position_label(ids, position)}: invalid terminal record shape")
 
 
 def _setup_fixtures(fixtures: object) -> set[tuple[str, str]]:
-    if not _valid_events(fixtures, ("error", "skipped")):
-        raise ShardError("invalid unittest fixture events")
+    if not valid_events(fixtures, ("error", "skipped")):
+        raise ValueError("invalid unittest fixture events")
     return {
         (name, outcome) for name, outcome, _ in fixtures
         if name.startswith(("setUpClass (", "setUpModule ("))
@@ -469,52 +515,60 @@ def _validate_started(
     if started is None:
         return
     if not isinstance(started, list) or not all(map(_valid_position, started)):
-        raise ShardError(f"invalid started occurrences: {started!r}")
+        raise ValueError(f"invalid started occurrences: {started!r}")
     _validate_starts(ids, expected, records, started)
 
 
-def _validate_records(
-    ids: object, expected: Iterable[int], records: list[ReportRecord], fixtures: object,
-    *, complete: bool = True, started: object = None,
+def validate_records(
+    records: list[ReportRecord],
+    fixtures: object,
+    *,
+    selection: ExpectedOccurrences,
 ) -> None:
-    if not _valid_ids(ids):
-        raise ShardError("expected a discovery ID list of strings")
+    """Reject terminal records that disagree with their assigned positions or fixture evidence."""
+    ids = selection.ids
+    expected = selection.expected
+    if not valid_ids(ids):
+        raise ValueError("expected a discovery ID list of strings")
     _validate_record_shapes(ids, records)
     expected = list(expected)
-    _validate_schedule(ids, expected if complete else expected[:len(records)], records)
+    _validate_schedule(ids, expected if selection.complete else expected[:len(records)], records)
     fixture_events = _setup_fixtures(fixtures)
     for record in records:
         _validate_terminal(ids, record, fixture_events)
-    _validate_started(ids, expected, records, started)
+    _validate_started(ids, expected, records, selection.started)
 
 
-def validate_reports(ids: list[str], reports: list[WorkerReport]) -> None:
+def _validate_reports(ids: list[str], reports: list[_WorkerReport]) -> None:
     for worker, report in enumerate(reports, 1):
         difference = _discovery_difference(ids, report["ids"], worker)
         if difference:
-            raise ShardError(difference)
-    records = sorted(_records(reports), key=_record_position)
+            raise ValueError(difference)
+    records = sorted(_records(reports), key=record_position)
     fixtures = [event for report in reports for event in report.get("fixtures", [])]
-    _validate_records(ids, range(len(ids)), records, fixtures, started=_report_starts(reports))
+    validate_records(
+        records,
+        fixtures,
+        selection=ExpectedOccurrences(ids=ids, expected=range(len(ids)), started=_report_starts(reports)))
 
 
 def _valid_positions(positions: Sequence[object]) -> TypeGuard[Sequence[int]]:
     return all(map(_valid_position, positions))
 
 
-def _report_starts(reports: list[WorkerReport]) -> list[int] | None:
+def _report_starts(reports: list[_WorkerReport]) -> list[int] | None:
     if any("started" not in report for report in reports):
         return None
     positions: list[int] = []
     for report in reports:
         started = report["started"]
         if not _valid_positions(started):
-            raise ShardError(f"invalid started occurrences: {started!r}")
+            raise ValueError(f"invalid started occurrences: {started!r}")
         positions.extend(started)
     return sorted(positions)
 
 
-def _records(reports: list[WorkerReport]) -> list[ReportRecord]:
+def _records(reports: list[_WorkerReport]) -> list[ReportRecord]:
     return [record for report in reports for record in report["records"]]
 
 
@@ -525,9 +579,9 @@ def _worker_prefix() -> list[str]:
     try:
         prefix = json.loads(raw)
     except ValueError as error:
-        raise ShardError(f"QG_PYTHON: expected a JSON command prefix, got {raw!r}") from error
+        raise ValueError(f"QG_PYTHON: expected a JSON command prefix, got {raw!r}") from error
     if not _valid_prefix(prefix):
-        raise ShardError(f"QG_PYTHON: expected a nonempty JSON list of command arguments, got {raw!r}")
+        raise ValueError(f"QG_PYTHON: expected a nonempty JSON list of command arguments, got {raw!r}")
     return prefix
 
 
@@ -553,9 +607,9 @@ def _read_worker_plan(path: Path) -> _WorkerPlan:
     document: object = json.loads(path.read_text(encoding="utf-8"))
     match document:
         case {"ids": ids, "shares": shares}:
-            if _valid_shares(shares) and _valid_ids(ids):
+            if _valid_shares(shares) and valid_ids(ids):
                 return {"ids": ids, "shares": shares}
-    raise ShardError(f"{path}: expected discovery IDs and worker assignments")
+    raise ValueError(f"{path}: expected discovery IDs and worker assignments")
 
 
 @runtime_checkable
@@ -564,7 +618,7 @@ class _LineBuffered(Protocol):
         ...
 
 
-def _worker(options: ShardOptions) -> None:
+def _worker(options: _ShardOptions) -> None:
     if not isinstance(sys.stdout, _LineBuffered):
         raise TypeError("standard output reconfigure must be callable")
     sys.stdout.reconfigure(line_buffering=True)
@@ -580,17 +634,17 @@ def _worker(options: ShardOptions) -> None:
     path.write_text(json.dumps(ids), encoding="utf-8")
 
 
-def _worker_journal(path: Path, interrupted: bool) -> _WorkerFrames:
+def _worker_journal(path: Path, *, interrupted: bool) -> _WorkerFrames:
     events: _WorkerFrames = {"started": [], "terminal": [], "fixture": []}
     try:
         with path.open(encoding="utf-8") as journal:
-            _read_worker_frames(journal, events, interrupted)
+            _read_worker_frames(journal, events, interrupted=interrupted)
     except FileNotFoundError:
         pass
     return events
 
 
-def _read_worker_frames(journal: TextIO, events: _WorkerFrames, interrupted: bool) -> None:
+def _read_worker_frames(journal: TextIO, events: _WorkerFrames, *, interrupted: bool) -> None:
     for line in journal:
         if interrupted and not line.endswith("\n"):
             break
@@ -601,7 +655,7 @@ def _read_worker_frames(journal: TextIO, events: _WorkerFrames, interrupted: boo
 def _append_worker_frame(events: _WorkerFrames, event: str, value: object) -> None:
     match event:
         case "terminal":
-            _record_position(value)
+            record_position(value)
             assert isinstance(value, list)
             events["terminal"].append(value)
         case "fixture":
@@ -614,28 +668,28 @@ def _append_worker_frame(events: _WorkerFrames, event: str, value: object) -> No
 
 def _worker_failure(
     path: Path, ids: list[str], positions: list[int], records: list[ReportRecord], reason: str,
-) -> ShardError:
+) -> ValueError:
     missing = _record_problems(positions, records)["missing"]
     outstanding = _position_labels(ids, missing) or "none"
     with path.with_suffix(".log").open(encoding="utf-8", errors="replace") as stream:
         tail = "".join(deque(stream, maxlen=50))
-    return ShardError(f"shard worker {path.name}: {reason}\nUnrecorded tests: {outstanding}\n{tail}")
+    return ValueError(f"shard worker {path.name}: {reason}\nUnrecorded tests: {outstanding}\n{tail}")
 
 
 def _load_worker_report(path: Path) -> list[str]:
     try:
         ids = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError, RecursionError) as error:
-        raise ShardError(f"expected a readable JSON report at {path}, got {error}") from error
-    if not _valid_ids(ids):
-        raise ShardError(f"{path}: expected a discovery ID list of strings")
+        raise ValueError(f"expected a readable JSON report at {path}, got {error}") from error
+    if not valid_ids(ids):
+        raise ValueError(f"{path}: expected a discovery ID list of strings")
     return ids
 
 
 def _worker_records(path: Path, ids: list[str], positions: list[int], status: int) -> _WorkerFrames:
     try:
         return _worker_journal(path.with_suffix(".jsonl"), interrupted=bool(status))
-    except (OSError, ShardError, ValueError, RecursionError) as error:
+    except (OSError, ValueError, RecursionError) as error:
         reason = f"invalid worker journal: {error}"
         if status:
             reason = f"expected exit status 0, got {status}; {reason}"
@@ -644,18 +698,21 @@ def _worker_records(path: Path, ids: list[str], positions: list[int], status: in
 
 def _read_worker(
     process: subprocess.Popen[bytes], path: Path, ids: list[str], positions: list[int],
-) -> WorkerReport:
+) -> _WorkerReport:
     status = process.wait()
     events = _worker_records(path, ids, positions, status)
     records, fixtures, started = events["terminal"], events["fixture"], events["started"]
     try:
         if status:
-            raise ShardError(f"expected exit status 0, got {status}")
+            raise ValueError(f"expected exit status 0, got {status}")
         discovered = _load_worker_report(path)
         if ids == discovered:
-            _validate_records(ids, positions, records, fixtures, started=started)
+            validate_records(
+                records,
+                fixtures,
+                selection=ExpectedOccurrences(ids=ids, expected=positions, started=started))
         return {"ids": discovered, "records": records, "fixtures": fixtures, "started": started}
-    except ShardError as error:
+    except ValueError as error:
         raise _worker_failure(path, ids, positions, records, str(error)) from error
 
 
@@ -670,14 +727,14 @@ def _spawn_worker(argv: list[str], log: Path) -> subprocess.Popen[bytes]:
         with log.open("wb") as output:
             return subprocess.Popen(argv, stdout=output, stderr=subprocess.STDOUT)
     except OSError as error:
-        raise ShardError(f"shard worker {shlex.join(argv)}: expected to start, got {error}") from error
+        raise ValueError(f"shard worker {shlex.join(argv)}: expected to start, got {error}") from error
 
 
 def _parallel(
-    options: ShardOptions, tests: list[unittest.TestCase], ids: list[str],
-) -> list[WorkerReport]:
+    options: _ShardOptions, tests: list[unittest.TestCase], ids: list[str],
+) -> list[_WorkerReport]:
     assert options.workers is not None
-    shares = assign_shares(tests, ids, options.workers)
+    shares = _assign_shares(tests, ids, options.workers)
     prefix = _worker_prefix()
     command = [*prefix, str(Path(__file__).resolve()), "-s", options.start, "-p", options.pattern]
     with tempfile.TemporaryDirectory(prefix="qg-shards-") as directory, contextlib.ExitStack() as workers:
@@ -701,7 +758,7 @@ def _print_details(events: Iterable[CaseEvent]) -> None:
             print(traceback, end="")
 
 
-def _events(records: list[ReportRecord], reports: list[WorkerReport]) -> Iterator[CaseEvent]:
+def _events(records: list[ReportRecord], reports: list[_WorkerReport]) -> Iterator[CaseEvent]:
     for record in records:
         yield from _event_rows(record[3])
     for report in reports:
@@ -715,7 +772,7 @@ def _event_rows(value: object) -> Iterator[CaseEvent]:
             case [str() as name, str() as outcome, str() as detail]:
                 yield name, outcome, detail
             case _:
-                raise ShardError(f"invalid event row: {row!r}")
+                raise ValueError(f"invalid event row: {row!r}")
 
 
 def _summary_status(counts: Counter[str]) -> tuple[bool, str]:
@@ -735,8 +792,8 @@ def _print_summary(ran: int, elapsed: float, status: str) -> None:
     print(status)
 
 
-def _summary(reports: list[WorkerReport], elapsed: float) -> int:
-    records = sorted(_records(reports), key=_record_position)
+def _summary(reports: list[_WorkerReport], elapsed: float) -> int:
+    records = sorted(_records(reports), key=record_position)
     events = list(_events(records, reports))
     _print_details(events)
     outcomes = [record[2] for record in records]
@@ -750,12 +807,12 @@ def _summary(reports: list[WorkerReport], elapsed: float) -> int:
     return int(failed)
 
 
-def _write_result_report(path: Path | None, ids: list[str], reports: list[WorkerReport], status: int) -> int:
+def _write_result_report(path: Path | None, ids: list[str], reports: list[_WorkerReport], status: int) -> int:
     if path is None:
         return status
     document = {
         "ids": ids,
-        "records": sorted(_records(reports), key=_record_position),
+        "records": sorted(_records(reports), key=record_position),
         "fixtures": [event for report in reports for event in report["fixtures"]],
     }
     try:
@@ -766,7 +823,7 @@ def _write_result_report(path: Path | None, ids: list[str], reports: list[Worker
     return status
 
 
-def build_parser() -> argparse.ArgumentParser:
+def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("-s", "--start-directory", dest="start", required=True)
     parser.add_argument("-p", "--pattern", default="test*.py")
@@ -777,7 +834,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 @dataclass(frozen=True)
-class ShardOptions:
+class _ShardOptions:
     start: str
     pattern: str
     workers: int | None
@@ -785,17 +842,17 @@ class ShardOptions:
     result_report: Path | None
 
 
-def read_options(
+def _read_options(
     parser: argparse.ArgumentParser, argv: Sequence[str] | None,
-) -> ShardOptions:
+) -> _ShardOptions:
     """Read arguments whose values and defaults are validated by the parser."""
     namespace = parser.parse_args(argv)
-    return ShardOptions(**vars(namespace))
+    return _ShardOptions(**vars(namespace))
 
 
-def _options(argv: list[str] | None) -> ShardOptions:
-    parser = build_parser()
-    options = read_options(parser, argv)
+def _options(argv: list[str] | None) -> _ShardOptions:
+    parser = _build_parser()
+    options = _read_options(parser, argv)
     if options.workers is None and options.worker is None:
         parser.error("--workers is required")
     if options.workers is not None and options.workers < 1:
@@ -815,7 +872,7 @@ def _quiet(output: TextIO) -> Iterator[None]:
             yield
 
 
-def _run(options: ShardOptions) -> tuple[list[str], list[WorkerReport]]:
+def _run(options: _ShardOptions) -> tuple[list[str], list[_WorkerReport]]:
     with open(os.devnull, "w", encoding="utf-8") as output, _quiet(output):
         tests = _discover(options.start, options.pattern)
         ids = _test_ids(tests)
@@ -825,6 +882,7 @@ def _run(options: ShardOptions) -> tuple[list[str], list[WorkerReport]]:
 
 
 def main(argv: list[str] | None = None) -> int:
+    """Discover and execute the requested unittest suite, optionally writing a shard receipt."""
     options = None
     try:
         options = _options(argv)
@@ -833,8 +891,8 @@ def main(argv: list[str] | None = None) -> int:
             _worker(options)
             return 0
         ids, reports = _run(options)
-        validate_reports(ids, reports)
-    except (ShardError, ImportError, OSError) as error:
+        _validate_reports(ids, reports)
+    except (ValueError, ImportError, OSError) as error:
         print(f"unittest shards: {error}", file=sys.stderr)
         if options is not None and options.result_report is not None:
             print(f"unittest shards: no test result report written to {options.result_report}",
@@ -844,7 +902,123 @@ def main(argv: list[str] | None = None) -> int:
     return _write_result_report(options.result_report, ids, reports, status)
 
 
+class _UnittestProgram(unittest.TestProgram):
+    test: unittest.TestSuite
+
+    def runTests(self) -> None:
+        """Leave the native loader's suite available for selection."""
+        return None
+
+
+def _unittest_discovery(kind: str, arguments: list[str]) -> list[unittest.TestCase]:
+    if kind == "shards":
+        options = _read_options(_build_parser(), arguments)
+        return _discover(options.start, options.pattern)
+    program = _UnittestProgram(module=None, argv=["unittest", *arguments], exit=False)
+    return list(_flatten(program.test))
+
+
+def _relative_source(path: str | Path) -> str:
+    return Path(path).resolve().relative_to(Path.cwd()).as_posix()
+
+
+def _unittest_source(case: unittest.TestCase) -> str:
+    owner = vars(case).get("_testFunc") if isinstance(case, unittest.FunctionTestCase) else type(case)
+    assert callable(owner)
+    source = inspect.getsourcefile(inspect.unwrap(owner))
+    if source is None:
+        raise ValueError(f"no defining source file for {case.id()}")
+    return _relative_source(source)
+
+
+def _failed_module_path(name: str) -> str:
+    parts = name.split(".")
+    for directory in sys.path:
+        path = Path(directory).joinpath(*parts)
+        for source in (path.with_suffix(".py"), path / "__init__.py"):
+            if source.is_file() and source.resolve().is_relative_to(Path.cwd()):
+                return _relative_source(source)
+    return name
+
+
+def _unittest_collection(
+    cases: list[unittest.TestCase], ids: list[str],
+) -> tuple[dict[str, str], dict[str, str]]:
+    files: dict[str, str] = {}
+    errors: dict[str, str] = {}
+    failed_test = vars(unittest.loader).get("_FailedTest")
+    assert isinstance(failed_test, type)
+    for case, name in zip(cases, ids, strict=True):
+        if isinstance(case, failed_test):
+            module: str = vars(case).get("_testMethodName", "")
+            failure: object = vars(case).get("_exception")
+            errors[_failed_module_path(module)] = str(failure)
+            continue
+        source = _unittest_source(case)
+        if files.setdefault(name, source) != source:
+            raise ValueError(f"unittest ID {name!r} has multiple defining files")
+    return files, errors
+
+
+def _unittest_replay_outcomes(records: list[list[object]]) -> dict[str, str]:
+    statuses = {
+        "blocked": "not run",
+        "error": "errored",
+        "expected failure": "passed",
+        "failure": "failed",
+        "fixture skipped": "skipped",
+        "unexpected success": "failed",
+    }
+    priority = {"failed": 0, "errored": 0, "not run": 1, "skipped": 1, "passed": 2}
+    outcomes: dict[str, str] = {}
+    for _, name, native, *_ in records:
+        assert isinstance(name, str) and isinstance(native, str)
+        status = statuses.get(native, native)
+        previous = outcomes.setdefault(name, status)
+        if priority[status] > priority[previous]:
+            outcomes[name] = status
+    return outcomes
+
+
+def _unittest_replay(
+    cases: list[unittest.TestCase], ids: list[str], selected: set[str],
+) -> tuple[dict[str, str], dict[str, str]]:
+    positions = [index for index, name in enumerate(ids) if name in selected]
+    result = _execute(cases, ids, positions)
+    errors = {name: detail for name, status, detail in _event_rows(result["fixtures"]) if status == "error"}
+    return _unittest_replay_outcomes(result["records"]), errors
+
+
+class _ProbeReport(TypedDict):
+    tests: dict[str, str]
+    outcomes: dict[str, str]
+    collection_errors: dict[str, str]
+
+
+def _unittest_probe(kind: str, arguments: list[str], selection: dict[str, str] | None) -> _ProbeReport:
+    cases = _unittest_discovery(kind, arguments)
+    ids = [case.id() for case in cases]
+    files, errors = _unittest_collection(cases, ids)
+    outcomes: dict[str, str] = {}
+    if selection:
+        selected = {name for name, path in selection.items() if files.get(name) == path}
+        outcomes, fixture_errors = _unittest_replay(cases, ids, selected)
+        errors.update(fixture_errors)
+    return {"tests": files, "outcomes": outcomes, "collection_errors": errors}
+
+
+def _probe_main(argv: list[str]) -> None:
+    sys.path.insert(0, str(Path.cwd()))
+    kind, request, report, *arguments = argv
+    selection = json.loads(Path(request).read_text(encoding="utf-8"))
+    evidence = _unittest_probe(kind, arguments, selection)
+    Path(report).write_text(json.dumps(evidence), encoding="utf-8")
+
+
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["--_qg-unittest-probe"]:
+        _probe_main(sys.argv[2:])
+        sys.exit(0)
     with os.fdopen(os.dup(2), "w", encoding="utf-8") as diagnostics:
         faulthandler.enable(file=diagnostics)
         sys.exit(main(sys.argv[1:]))

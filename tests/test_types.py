@@ -5,6 +5,8 @@ import tomllib
 
 from support import BASE_CONFIG, TOOLS_LOCK, FixtureCase, output, report_rows, report_text, report_value
 
+__all__ = ()
+
 
 TYPES_POLICY = BASE_CONFIG.replace('checks = ["smoke"]', 'checks = ["smoke", "types"]') + """
 [checks.types]

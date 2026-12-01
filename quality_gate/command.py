@@ -3,14 +3,16 @@ from __future__ import annotations
 
 import re
 import time
+from .policy import IntegerBounds
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TypedDict, Unpack
 
 from . import output_patterns, policy
-from .files import _class_text
+from .files import format_class_names
 from .gate_result import (
-    AdapterContext, CheckResult, _adapter_selection, _check_result, _tests_result,
+    TestEvidence, TimedCheck,
+    AdapterContext, CheckResult, adapter_selection, check_result, tests_result,
 )
 from .policy import (
     DEFAULT_BUDGET_SECONDS,
@@ -18,16 +20,17 @@ from .policy import (
     ParsedSpec,
     UnsupportedError,
     UsageError,
-    _config_error,
-    _integer,
-    _string,
+    config_error,
+    integer,
+    string,
 )
-from .runner import Diagnostics, RunResult, execution_outcome, mark_step, run
+from .runner import RunLimits, Diagnostics, RunResult, execution_outcome, mark_step, run
 from .tools import tool_binary
 
 
 @dataclass(frozen=True)
 class CommandSpec:
+    """Carry the command template, time budget and compiled predicates used to judge its output."""
     run: tuple[str, ...]
     budget_seconds: int
     must_match: str | None
@@ -38,9 +41,10 @@ class CommandSpec:
     skipped_pattern_re: re.Pattern[str] | None = None
 
 
-def _command_spec(
+def parse_spec(
     raw: dict[str, object], root: Path, path: Path, full_key: str
 ) -> ParsedSpec:
+    """Validate the argument template and compile output patterns with their policy locations."""
     spec = _parse_command(raw, path, full_key)
     evidence = ("tests",) if spec.tests_pattern is not None else ("static",)
     return ParsedSpec(spec, "command-exit/1", evidence)
@@ -49,31 +53,30 @@ def _command_spec(
 def _parse_command(
     raw: dict[str, object], path: Path, full_key: str
 ) -> CommandSpec:
-    run = policy._argv_list(raw, "run", path, f"{full_key}.run")
+    run = policy.command_argv(raw, path, full_key)
     if not run:
-        raise _config_error(path, f"{full_key}.run", "a non-empty argument list", "an empty list")
-    budget = _integer(
+        raise config_error(path, f"{full_key}.run", "a non-empty argument list", "an empty list")
+    budget = integer(
         raw,
         "budget_seconds",
         path,
         f"{full_key}.budget_seconds",
-        default=DEFAULT_BUDGET_SECONDS,
-        minimum=1,
+        bounds=IntegerBounds(default=DEFAULT_BUDGET_SECONDS, minimum=1),
     )
     must_match: str | None = None
     pattern: re.Pattern[str] | None = None
     if "must_match" in raw:
-        must_match = _string(raw, "must_match", path, f"{full_key}.must_match")
+        must_match = string(raw, "must_match", path, f"{full_key}.must_match")
         try:
             pattern = re.compile(must_match)
         except re.error as error:
-            raise _config_error(
+            raise config_error(
                 path,
                 f"{full_key}.must_match",
                 "a valid regular expression",
                 str(error),
             ) from error
-    tests_text, tests_re, skipped_text, skipped_re = output_patterns._test_patterns(
+    tests_text, tests_re, skipped_text, skipped_re = output_patterns.test_patterns(
         raw, path, full_key
     )
     return CommandSpec(
@@ -93,6 +96,7 @@ def _file_argument(name: str) -> str:
 
 
 def is_files_argument(argument: str) -> bool:
+    """Identify the standalone token that expands into selected repository paths."""
     return argument == "{files}"
 
 
@@ -141,7 +145,17 @@ def _command_failure(
     reason: str,
     **fields: Unpack[_FailureFields],
 ) -> CheckResult:
-    return _tests_result(check, spec, start, prefix, reason, **fields)
+    evidence = TestEvidence(
+        outcome=fields.get("outcome", "fail"),
+        execution=fields.get("execution", "completed"),
+        diagnostics=fields.get("diagnostics"),
+        measurement=fields.get("measurement"),
+        combined=fields.get("combined"),
+    )
+    return tests_result(
+        reason, source=TimedCheck(check=check, spec=spec, start=start, prefix=prefix), evidence=evidence,
+        tests_ran=fields.get("tests_ran"), tests_skipped=fields.get("tests_skipped"),
+    )
 
 
 def _expanded_or_failure(
@@ -179,14 +193,24 @@ def _expanded_or_failure(
     return expanded, None
 
 
+@dataclass(frozen=True, kw_only=True)
+class _CommandStart:
+    check: CheckDef
+    spec: CommandSpec
+    start: float
+    prefix: str
+
+
 def _termination_failure(
-    check: CheckDef,
-    spec: CommandSpec,
-    start: float,
-    prefix: str,
     result: RunResult,
     diagnostics: Diagnostics,
+    *,
+    status: _CommandStart,
 ) -> CheckResult | None:
+    check = status.check
+    spec = status.spec
+    start = status.start
+    prefix = status.prefix
     combined = result.combined_text
     outcome = execution_outcome(result.execution)
     if outcome.error:
@@ -237,28 +261,26 @@ def _termination_failure(
 
 
 def _pattern_failure(
-    check: CheckDef,
-    spec: CommandSpec,
-    start: float,
-    prefix: str,
     diagnostics: Diagnostics,
     evaluation: RunResult | None,
+    *,
+    status: _CommandStart,
 ) -> CheckResult:
     if evaluation is not None and evaluation.execution == "budget":
         return _command_failure(
-            check,
-            spec,
-            start,
-            prefix,
+            status.check,
+            status.spec,
+            status.start,
+            status.prefix,
             "output matching exceeded the remaining budget",
             execution="budget",
             diagnostics=diagnostics,
         )
     return _command_failure(
-        check,
-        spec,
-        start,
-        prefix,
+        status.check,
+        status.spec,
+        status.start,
+        status.prefix,
         "output matching failed",
         outcome="error",
         execution="error",
@@ -267,14 +289,13 @@ def _pattern_failure(
 
 
 def _command_test_fields(
-    check: CheckDef,
-    spec: CommandSpec,
-    start: float,
-    prefix: str,
     matches: output_patterns.PatternMatches,
     diagnostics: Diagnostics,
     combined: str,
+    *,
+    status: _CommandStart,
 ) -> tuple[_TestCounts, CheckResult | None]:
+    spec = status.spec
     if spec.tests_pattern_re is None:
         return {}, None
     mark_step("test count analysis")
@@ -283,10 +304,10 @@ def _command_test_fields(
     )
     if count_error is not None:
         return {}, _command_failure(
-            check,
+            status.check,
             spec,
-            start,
-            prefix,
+            status.start,
+            status.prefix,
             count_error,
             outcome="unsupported",
             diagnostics=diagnostics,
@@ -296,10 +317,10 @@ def _command_test_fields(
     executed = ran - skipped
     if executed == 0:
         return {}, _command_failure(
-            check,
+            status.check,
             spec,
-            start,
-            prefix,
+            status.start,
+            status.prefix,
             f"no test executed: {ran} ran, {skipped} skipped; "
             "zero tests is not a pass",
             diagnostics=diagnostics,
@@ -314,62 +335,67 @@ def _command_test_fields(
 
 
 def _command_evidence(
-    check: CheckDef,
-    spec: CommandSpec,
-    start: float,
-    prefix: str,
     result: RunResult,
     diagnostics: Diagnostics,
     deadline: float,
+    *,
+    status: _CommandStart,
 ) -> CheckResult:
+    spec = status.spec
     combined = result.combined_text
-    patterns = output_patterns._command_patterns(spec, spec.must_match)
+    patterns = output_patterns.command_patterns(spec, spec.must_match)
     matches: output_patterns.PatternMatches = {}
     if patterns:
-        matched, evaluation = output_patterns._pattern_matches(
+        matched, evaluation = output_patterns.pattern_matches(
             patterns,
             combined,
             max(0.0, deadline - time.monotonic()),
         )
         if matched is None:
             return _pattern_failure(
-                check, spec, start, prefix, diagnostics, evaluation
+                diagnostics,
+                evaluation,
+                status=status
             )
         matches = matched
     fields, failure = _command_test_fields(
-        check, spec, start, prefix, matches, diagnostics, combined
+        matches,
+        diagnostics,
+        combined,
+        status=status
     )
     if failure is not None:
         return failure
     if spec.must_match_pattern is not None and not matches.get("must_match"):
         return _command_failure(
-            check,
+            status.check,
             spec,
-            start,
-            prefix,
+            status.start,
+            status.prefix,
             f"output did not match must_match {spec.must_match!r}",
             diagnostics=diagnostics,
             combined=combined,
             **fields,
         )
-    outcome = _check_result(
-        check,
-        start,
+    outcome = check_result(
+        status.check,
+        status.start,
         "pass",
         budget_seconds=spec.budget_seconds,
         diagnostics=diagnostics,
         **fields,
     )
     print(
-        f"{prefix}: passed (exit 0, {outcome.duration_seconds:.2f}s)",
+        f"{status.prefix}: passed (exit 0, {outcome.duration_seconds:.2f}s)",
         flush=True,
     )
     return outcome
 
 
-def _run_command(context: AdapterContext) -> CheckResult:
+def run_command(context: AdapterContext) -> CheckResult:
+    """Expand the policy command, execute it and convert its output into check evidence."""
     root, check, prefix = context.root, context.check, context.prefix
-    spec, start, selected, names = _adapter_selection(context)
+    spec, start, selected, names = adapter_selection(context)
     assert isinstance(spec, CommandSpec)
     if any(map(is_files_argument, spec.run)) and not selected:
         return _command_failure(
@@ -377,7 +403,7 @@ def _run_command(context: AdapterContext) -> CheckResult:
             spec,
             start,
             prefix,
-            f"no files selected (classes: {_class_text(names)}); "
+            f"no files selected (classes: {format_class_names(names)}); "
             "zero inputs is not a pass",
         )
     expanded, failure = _expanded_or_failure(
@@ -391,14 +417,17 @@ def _run_command(context: AdapterContext) -> CheckResult:
     result = run(
         expanded,
         cwd=root,
-        budget_seconds=max(0.0, deadline - time.monotonic()),
+        limits=RunLimits(budget_seconds=max(0.0, deadline - time.monotonic())),
     )
     diagnostics = result.diagnostics()
     failure = _termination_failure(
-        check, spec, start, prefix, result, diagnostics
+        result, diagnostics, status=_CommandStart(check=check, spec=spec, start=start, prefix=prefix)
     )
     if failure is not None:
         return failure
     return _command_evidence(
-        check, spec, start, prefix, result, diagnostics, deadline
+        result,
+        diagnostics,
+        deadline,
+        status=_CommandStart(check=check, spec=spec, start=start, prefix=prefix)
     )

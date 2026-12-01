@@ -1,3 +1,4 @@
+"""Resolve language dependencies, then evaluate module boundaries, cycles and tree structure."""
 from __future__ import annotations
 
 import ast
@@ -25,6 +26,7 @@ from .runner import mark_step
 
 @dataclass(frozen=True)
 class GraphSpec:
+    """Record the source, suite and program classes visible to the graph check."""
     classes: tuple[str, ...]
     suites: tuple[str, ...]
     programs: tuple[str, ...] = ()
@@ -108,6 +110,8 @@ def resolve_ownership(
     modules: Mapping[str, ModuleDef], files: Iterable[str], code_paths: frozenset[str],
     capabilities: Iterable[tuple[str, CapabilityDef]] = (),
 ) -> tuple[dict[str, str], list[dict[str, object]]]:
+    """Resolve ownership for inventoried paths and report missing, overlapping or invalid module declarations.
+    """
     findings: list[dict[str, object]] = []
     matches = _pattern_owners(modules, code_paths, findings)
     _assign_residual_ownership(modules, matches)
@@ -151,6 +155,7 @@ def _ordered_distinct_edges(edges: Iterable[Edge]) -> Iterator[Edge]:
 def interface_findings(
     modules: Mapping[str, ModuleDef], owners: dict[str, str], edges: Iterable[Edge],
 ) -> list[dict[str, object]]:
+    """Check resolved intermodule edges against allowed dependencies and public entry files."""
     findings: list[dict[str, object]] = []
     for edge in _ordered_distinct_edges(edges):
         source, target = owners[edge.source], owners[edge.target]
@@ -180,6 +185,7 @@ def _capabilities_by_target(capabilities: Mapping[str, CapabilityDef]) -> dict[s
 def capability_findings(
     capabilities: Mapping[str, CapabilityDef], owners: dict[str, str], edges: Iterable[Edge],
 ) -> Iterator[dict[str, object]]:
+    """Report consumers that bypass the declared entry points of owned capabilities."""
     by_target = _capabilities_by_target(capabilities)
     calls = (edge for edge in edges if edge.kind in _CAPABILITY_CALL_KINDS)
     for edge in _ordered_distinct_edges(calls):
@@ -196,6 +202,7 @@ def capability_findings(
 def multi_module_findings(
     owners: dict[str, str], edges: Iterable[Edge], tracked_code_paths: frozenset[str],
 ) -> list[dict[str, object]]:
+    """Find cycles among active modules using edges from tracked production code."""
     dependents: dict[str, set[str]] = {}
     for edge in edges:
         if edge.target in tracked_code_paths:
@@ -207,7 +214,8 @@ def multi_module_findings(
     ]
 
 
-def _measured_path(root: Path, source: str, paths: dict[str, str], operand: str) -> str | None:
+def measured_path(root: Path, source: str, paths: dict[str, str], operand: str) -> str | None:
+    """Anchor a dependency operand inside the checkout and require a measured source target."""
     path = os.path.join(root, Path(source).parent, operand)
     if not os.path.isfile(path):
         return None
@@ -217,10 +225,39 @@ def _measured_path(root: Path, source: str, paths: dict[str, str], operand: str)
         return None
 
 
-def _unresolved(
-    file: str, line: int, kind: str, operand: str | None, reason: str, message: str,
+@dataclass(frozen=True, kw_only=True)
+class UnresolvedReference:
+    """Keep the lookup kind and original operand for a dependency the reader could not resolve."""
+    kind: str
+    operand: str | None
+
+
+@dataclass(frozen=True, kw_only=True)
+class DependencyInputs:
+    """Describe the source languages, parser and Python lookup roots for graph extraction."""
+    elisp: ElispGraphRows | None = None
+    shell_modules: Sequence[str] = ()
+    parse_shell: Callable[[bytes, str], dict[str, object]] | None = None
+    python_import_roots: tuple[str, ...] = (".",)
+
+
+_DEFAULT_DEPENDENCY_INPUTS = DependencyInputs()
+
+
+@dataclass(frozen=True, kw_only=True)
+class GraphExecution:
+    """Supply the graph reader registry and the time and output space for extraction."""
+    partial: DependencyEvidence | None = None
+    evidence_dir: Path | None = None
+    budget: int = RATCHET_BUDGET_SECONDS
+    driver_for: Callable[[str | None], EdgeDriver]
+
+
+def unresolved(
+    file: str, line: int, reason: str, message: str, *, reference: UnresolvedReference,
 ) -> dict[str, object]:
-    return {"file": file, "line": line, "kind": kind, "operand": operand,
+    """Build one diagnostic row for a source reference with a failed resolution."""
+    return {"file": file, "line": line, "kind": reference.kind, "operand": reference.operand,
             "reason": reason, "message": message}
 
 
@@ -341,61 +378,51 @@ def _measure_edges(
     for language in dict.fromkeys((languages.LISP, languages.BASH, languages.PYTHON, *groups)):
         sources = groups.get(language, [])
         try:
-            measure = driver_for(language)
+            _measure = driver_for(language)
         except MeasurementUnavailableError:
             if sources:
                 raise
         else:
             mark_step("module graph dependencies")
-            edges.extend(measure(graph, sources, prepared.get(language) if language is not None else None))
+            edges.extend(_measure(graph, sources, prepared.get(language) if language is not None else None))
     mark_step("module graph dependencies")
     return edges
 
 
 def dependencies(
-    root: Path, sources: Mapping[str, str | None] | list[str], *,
-    elisp: ElispGraphRows | None = None, shell_modules: Sequence[str] = (),
-    parse_shell: Callable[[bytes, str], dict[str, object]] | None = None,
-    python_import_roots: tuple[str, ...] = (".",),
-    partial: DependencyEvidence | None = None, evidence_dir: Path | None = None,
-    budget: int = RATCHET_BUDGET_SECONDS, driver_for: Callable[[str | None], EdgeDriver],
+    root: Path,
+    sources: Mapping[str, str | None] | list[str],
+    *,
+    selection: DependencyInputs = _DEFAULT_DEPENDENCY_INPUTS,
+    execution: GraphExecution,
 ) -> Extraction:
+    """Extract repository dependency edges and retain evidence for every unresolved reference."""
+    elisp = selection.elisp
     if isinstance(sources, list):
         sources = (
             dict.fromkeys(sources, languages.PYTHON)
             | dict.fromkeys(elisp or {}, languages.LISP)
-            | dict.fromkeys(shell_modules, languages.BASH)
+            | dict.fromkeys(selection.shell_modules, languages.BASH)
         )
     root = root.absolute()
     modules = sorted(sources)
-    evidence = DependencyEvidence(python_import_roots=python_import_roots)
-    if partial is not None:
-        evidence.reader_refusals = partial.reader_refusals
+    evidence = DependencyEvidence(python_import_roots=selection.python_import_roots)
+    if execution.partial is not None:
+        evidence.reader_refusals = execution.partial.reader_refusals
     resolved_root = root.resolve()
     paths = {str(resolved_root / module): module for module in modules}
-    graph = GraphSource(root, modules, paths, evidence, parse_shell, evidence_dir, budget)
-    prepared = {} if elisp is None else {languages.LISP: elisp}
-    edges = _measure_edges(graph, partition_languages(sources), prepared, driver_for)
-    return Extraction(modules, edges, evidence)
-
-
-def measure(
-    root: Path, python_modules: list[str], spec: GraphSpec, *,
-    elisp: ElispGraphRows | None = None, shell_modules: Sequence[str] = (),
-    parse_shell: Callable[[bytes, str], dict[str, object]] | None = None,
-    test_sources: frozenset[str] = frozenset(),
-    python_import_roots: tuple[str, ...] = (".",), driver_for: Callable[[str | None], EdgeDriver],
-) -> tuple[dict[str, object], list[Cycle], list[Edge], list[Edge]]:
-    extraction = dependencies(
-        root, python_modules, elisp=elisp, shell_modules=shell_modules, parse_shell=parse_shell,
-        python_import_roots=python_import_roots, driver_for=driver_for,
+    graph = GraphSource(
+        root, modules, paths, evidence, selection.parse_shell, execution.evidence_dir, execution.budget
     )
-    return measure_graph(extraction, spec, test_sources=test_sources)
+    prepared = {} if elisp is None else {languages.LISP: elisp}
+    edges = _measure_edges(graph, partition_languages(sources), prepared, execution.driver_for)
+    return Extraction(modules, edges, evidence)
 
 
 def measure_graph(
     extraction: Extraction, spec: GraphSpec, *, test_sources: frozenset[str] = frozenset(),
 ) -> tuple[dict[str, object], list[Cycle], list[Edge], list[Edge]]:
+    """Summarize intermodule relationships, cycles and their source locations."""
     edges = _legacy_edges(extraction.edges)
     modules = extraction.modules
     outgoing, incoming = _adjacency(modules, edges)
@@ -496,6 +523,7 @@ def _file_cycles(edges: list[Edge], components: list[list[str]]) -> list[tuple[E
 def measure_tree(
     extraction: Extraction, languages: Mapping[str, str | None],
 ) -> tuple[dict[str, object], list[tuple[Edge, ...]]]:
+    """Project resolved edges into file relationships and directory rollups."""
     modules = extraction.modules
     edges = sorted(extraction.edges)
     outgoing, incoming = _adjacency(modules, edges)
@@ -578,6 +606,7 @@ class PythonImports:
 
     @classmethod
     def from_repository(cls, root: Path, roots: tuple[str, ...]) -> PythonImports:
+        """Validate import roots as real directories inside the checkout before resolving module names."""
         canonical_root = root.resolve()
         for relative in roots:
             directory = canonical_root / relative
@@ -588,6 +617,7 @@ class PythonImports:
         return cls(root, roots)
 
     def directories(self, source: Path | None = None) -> list[str]:
+        """Provide configured import roots followed by the source file's own parent."""
         directories = [str(self.root / directory) for directory in self.roots]
         if source is not None:
             directories.append(str(self.root / source.parent))
@@ -599,6 +629,7 @@ class PythonImports:
                 yield source.relative_to(directory)
 
     def package(self, source: Path) -> tuple[str, ...]:
+        """Infer the source's package from its most specific configured import root."""
         relative = min(self._relative_paths(source), key=lambda path: len(path.parts), default=None)
         return relative.parts[:-1] if relative is not None else ()
 
@@ -608,6 +639,7 @@ class PythonImports:
                 yield from _import_names(relative)
 
     def identities(self, paths: Iterable[str]) -> dict[str, frozenset[str]]:
+        """Index module names for source files, rejecting names supplied by multiple files."""
         providers: dict[str, str] = {}
         identities = {}
         for path in sorted(set(paths)):
@@ -620,7 +652,8 @@ class PythonImports:
         return identities
 
 
-def _callee_parts(node: ast.expr) -> tuple[str, ...]:
+def callee_parts(node: ast.expr) -> tuple[str, ...]:
+    """Split a simple name or attribute chain into its ordered identifiers."""
     attributes = []
     while isinstance(node, ast.Attribute):
         attributes.append(node.attr)
@@ -628,7 +661,8 @@ def _callee_parts(node: ast.expr) -> tuple[str, ...]:
     return (node.id, *reversed(attributes)) if isinstance(node, ast.Name) else ()
 
 
-def _parse_source(root: Path, source: str) -> tuple[ast.Module, symtable.SymbolTable]:
+def parse_source(root: Path, source: str) -> tuple[ast.Module, symtable.SymbolTable]:
+    """Read a Python file and build both its syntax tree and lexical binding table."""
     try:
         with tokenize.open(root / source) as stream:
             text = stream.read()

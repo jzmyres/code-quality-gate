@@ -1,6 +1,7 @@
 """Read Bash syntax through the gate's pinned shfmt parser."""
 from __future__ import annotations
 
+from dataclasses import dataclass
 import json
 from collections.abc import Callable
 from pathlib import Path
@@ -60,28 +61,42 @@ def _output(
     return result.stdout
 
 
+@dataclass(frozen=True, kw_only=True)
+class ShellParserRuntime:
+    """Provide the pinned shfmt lookup, execution callbacks and budget for parsing source bytes."""
+    tool_binary: Callable[[str], Path]
+    run: ShellRunner
+    execution_outcome: Callable[[str], ExecutionOutcome]
+    remaining_budget: Callable[[float], float]
+    budget: int = 30
+    verify_reproduction: bool = False
+
+
 def parse(
-    content: bytes, filename: str, required_fields: Callable[[dict[str, object]], dict[str, type]],
-    *, tool_binary: Callable[[str], Path], run: ShellRunner,
-    execution_outcome: Callable[[str], ExecutionOutcome], remaining_budget: Callable[[float], float],
-    budget: int = 30, verify_reproduction: bool = False,
+    content: bytes,
+    filename: str,
+    required_fields: Callable[[dict[str, object]], dict[str, type]],
+    *,
+    parser: ShellParserRuntime,
 ) -> dict[str, object]:
     """Parse bytes and validate the caller's required dotted fields for each object."""
 
+    remaining_budget = parser.remaining_budget
+    budget = parser.budget
     def invoke(input_bytes: bytes, *flags: str, failure: str = "shfmt parse failed") -> bytes:
         _require_time(filename, remaining_budget(budget))
-        result = run(
+        result = parser.run(
             [str(binary), *flags, "-ln=bash", "--filename", filename],
             input_bytes, budget,
         )
         _require_time(filename, remaining_budget(budget))
-        return _output(result, filename, execution_outcome, failure)
+        return _output(result, filename, parser.execution_outcome, failure)
 
     _require_time(filename, remaining_budget(budget))
-    binary = tool_binary("shfmt").absolute()
+    binary = parser.tool_binary("shfmt").absolute()
     encoded = invoke(content, "--to-json")
     tree = _decode_tree(encoded, filename, required_fields)
-    if verify_reproduction:
+    if parser.verify_reproduction:
         failure = "shfmt parser tree does not reproduce the file"
         reproduced = invoke(encoded, "--from-json", failure=failure)
         if reproduced != invoke(content):

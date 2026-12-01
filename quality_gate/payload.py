@@ -13,10 +13,6 @@ import stat
 from pathlib import Path, PurePosixPath
 
 
-class PayloadError(Exception):
-    """An install tree contains an entry that has no payload representation."""
-
-
 def _content_sha256(path: Path) -> str:
     digest = hashlib.sha256()
     try:
@@ -24,7 +20,7 @@ def _content_sha256(path: Path) -> str:
             for chunk in iter(lambda: stream.read(1024 * 1024), b""):
                 digest.update(chunk)
     except OSError as error:
-        raise PayloadError(f"cannot read {path}: {error}") from error
+        raise OSError(f"cannot read {path}: {error}") from error
     return digest.hexdigest()
 
 
@@ -32,14 +28,14 @@ def _payload_mode(path: Path) -> int:
     try:
         return path.lstat().st_mode
     except OSError as error:
-        raise PayloadError(f"cannot inspect {path}: {error}") from error
+        raise OSError(f"cannot inspect {path}: {error}") from error
 
 
 def _payload_link(path: Path, relative: str) -> list[str]:
     try:
         target = os.readlink(path)
     except OSError as error:
-        raise PayloadError(f"cannot read link {path}: {error}") from error
+        raise OSError(f"cannot read link {path}: {error}") from error
     return ["symlink", relative, target]
 
 
@@ -52,7 +48,7 @@ def _payload_record(path: Path, relative: str) -> list[str]:
     if stat.S_ISREG(mode):
         executable = "1" if mode & 0o111 else "0"
         return ["file", relative, executable, _content_sha256(path)]
-    raise PayloadError(
+    raise OSError(
         f"{relative!r} is not a regular file, directory or symlink"
     )
 
@@ -65,7 +61,7 @@ def _payload_entries(root: Path) -> list[tuple[str, list[str]]]:
         try:
             children = list(os.scandir(directory))
         except OSError as error:
-            raise PayloadError(f"cannot list {directory}: {error}") from error
+            raise OSError(f"cannot list {directory}: {error}") from error
         for child in children:
             relative = prefix / child.name
             record = _payload_record(Path(child.path), str(relative))

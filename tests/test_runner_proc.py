@@ -15,6 +15,8 @@ from test_runner import _detached_child_program, _kill_and_reap, _run_detached
 sys.path.insert(0, str(GATE))
 from quality_gate import runner
 
+__all__ = ()
+
 
 class ProcRecordTests(unittest.TestCase):
     def test_fields_of_a_missing_process_is_none(self) -> None:
@@ -47,7 +49,7 @@ class ProcRecordTests(unittest.TestCase):
             time.sleep(0.01)
         else:
             self.fail("child did not take its process name")
-        result = runner.run(["true"], budget_seconds=5)
+        result = runner.run(["true"], limits=runner.RunLimits(budget_seconds=5))
         self.assertEqual(result.execution, "completed", result)
 
     def test_a_vanished_process_record_is_gone(self) -> None:

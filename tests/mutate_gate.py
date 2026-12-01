@@ -22,7 +22,9 @@ from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, NotRequired, TypedDict
+from typing import override, TYPE_CHECKING, NotRequired, TypedDict
+
+__all__ = ()
 
 
 @dataclass(frozen=True)
@@ -199,7 +201,7 @@ DECISIONS = (
     Decision(
         "tests_temporary_paths",
         "quality_gate/test_results.py",
-        "_temporary_reason",
+        "read_cleanup_errors",
         "negate",
         "len(paths) > 0",
         "A test suite that leaves files in its temporary directory fails.",
@@ -257,7 +259,7 @@ DECISIONS = (
         "quality_gate/ratchet.py",
         "_record_unmeasured",
         "negate",
-        "domain.contains(entry.subject)",
+        "scope.domain.contains(entry.subject)",
         "Only a complete domain resolves an absent entry.",
     ),
     Decision(
@@ -631,15 +633,15 @@ _CURRENT_TEST_ENV = "QG_MUTATION_TEST"
 
 
 if TYPE_CHECKING:
-    from unittest.runner import _TextTestStream
+    from unittest.runner import _WritelnDecorator
 
-    _TextResult = unittest.TextTestResult[_TextTestStream]
+    _TextResult = unittest.TextTestResult[_WritelnDecorator]
 else:
     _TextResult = unittest.TextTestResult
 
 
 class _TestResult(_TextResult):
-    def __init__(self, stream: _TextTestStream, descriptions: bool, verbosity: int) -> None:
+    def __init__(self, stream: _WritelnDecorator, *, descriptions: bool, verbosity: int) -> None:
         super().__init__(stream, descriptions, verbosity)
         self.ids: list[str] = []
         self.previous_tests: list[str | None] = []
@@ -671,12 +673,18 @@ def _filter_suite(suite: unittest.TestSuite, selected: set[str]) -> unittest.Tes
     return unittest.TestSuite(kept)
 
 
+class _SuiteRunner(unittest.TextTestRunner):
+    @override
+    def _makeResult(self) -> _TestResult:
+        return _TestResult(self.stream, descriptions=self.descriptions, verbosity=self.verbosity)
+
+
 def _suite(
     root: Path,
     tests: str,
     report_path: Path,
     selected: list[str] | None = None,
-    failfast: bool = False,
+    *, failfast: bool = False,
 ) -> int:
     sys.dont_write_bytecode = True
     sys.path.insert(0, str(root))
@@ -684,7 +692,7 @@ def _suite(
     suite = unittest.defaultTestLoader.discover(str(root / tests))
     if selected is not None:
         suite = _filter_suite(suite, set(selected))
-    result = unittest.TextTestRunner(resultclass=_TestResult, verbosity=1, failfast=failfast).run(suite)
+    result = _SuiteRunner(verbosity=1, failfast=failfast).run(suite)
     assert isinstance(result, _TestResult)
     report = {
         "ids": result.ids,
@@ -698,16 +706,40 @@ def _suite(
     return 0 if result.wasSuccessful() else 1
 
 
+@dataclass(frozen=True, kw_only=True)
+class _SuiteInvocation:
+    timeout: float
+    driver: Path
+    selected: tuple[str, ...] | None = None
+    failfast: bool = False
+
+
+@dataclass(frozen=True, kw_only=True)
+class _MutationExecution:
+    timeout: float
+    driver: Path
+
+
+@dataclass(frozen=True, kw_only=True)
+class _MutationHarness:
+    source_root: Path
+    tests: str
+    base: Path
+    timeout: float
+    driver: Path
+
+
 def _run_suite(
     root: Path,
     tests: str,
     work: Path,
-    timeout: float,
-    driver: Path,
     *,
-    selected: tuple[str, ...] | None = None,
-    failfast: bool = False,
+    settings: _SuiteInvocation,
 ) -> tuple[str, dict[str, list[str]], str]:
+    timeout = settings.timeout
+    driver = settings.driver
+    selected = settings.selected
+    failfast = settings.failfast
     result_path = work / "suite.json"
     command = [
         sys.executable,
@@ -823,9 +855,11 @@ def _probe(
     tests: str,
     base: Path,
     decisions: tuple[Decision, ...],
-    timeout: float,
-    driver: Path,
+    *,
+    execution: _MutationExecution,
 ) -> tuple[_Probe, float]:
+    timeout = execution.timeout
+    driver = execution.driver
     base.mkdir()
     root = base / "copy"
     _copy(source_root, root)
@@ -840,7 +874,11 @@ def _probe(
             _instrument(source, marker, token, tuple(group)), encoding="utf-8"
         )
     started = time.monotonic()
-    status, result, detail = _run_suite(root, tests, base, timeout, driver)
+    status, result, detail = _run_suite(
+                                 root,
+                                 tests,
+                                 base,
+                                 settings=_SuiteInvocation(timeout=timeout, driver=driver))
     elapsed = time.monotonic() - started
     if status != "passed":
         return _Probe({}, frozenset(), (), f"suite {status}: {detail}"), elapsed
@@ -923,18 +961,23 @@ def _nonpassing_ids(order: list[str], result: dict[str, list[str]]) -> list[str]
 
 def _stable(
     decision: Decision,
-    source_root: Path,
-    tests: str,
-    base: Path,
     nonpassing: list[str],
-    timeout: float,
-    driver: Path,
     label: str,
+    *,
+    invocation: _MutationHarness,
 ) -> Outcome:
+    source_root = invocation.source_root
+    tests = invocation.tests
+    base = invocation.base
+    timeout = invocation.timeout
+    driver = invocation.driver
     state = base / "stable"
     root = _fresh_copy(source_root, state)
     status, _result, detail = _run_suite(
-        root, tests, state, timeout, driver, selected=tuple(nonpassing), failfast=True
+        root,
+        tests,
+        state,
+        settings=_SuiteInvocation(timeout=timeout, driver=driver, selected=tuple(nonpassing), failfast=True)
     )
     if status == "failed":
         return Outcome(
@@ -949,19 +992,21 @@ def _stable(
 
 def _targeted(
     decision: Decision,
-    source_root: Path,
-    tests: str,
-    base: Path,
     root: Path,
     selection: tuple[str, ...],
-    timeout: float,
-    driver: Path,
+    *,
+    invocation: _MutationHarness,
 ) -> Outcome:
     label = _selected_label(len(selection))
-    work = base / "selected"
+    work = invocation.base / "selected"
     work.mkdir()
     status, result, detail = _run_suite(
-        root, tests, work, timeout, driver, selected=selection, failfast=True
+        root,
+        invocation.tests,
+        work,
+        settings=_SuiteInvocation(
+            timeout=invocation.timeout, driver=invocation.driver, selected=selection, failfast=True,
+        ),
     )
     if status in ("error", "timed out"):
         return Outcome(decision.name, status, f"{label}: {detail}")
@@ -979,23 +1024,23 @@ def _targeted(
     nonpassing = _nonpassing_ids(list(selection), result)
     if not nonpassing:
         return Outcome(decision.name, "error", f"{label}: {detail}")
-    return _stable(decision, source_root, tests, base, nonpassing, timeout, driver, label)
+    return _stable(decision, nonpassing, label, invocation=invocation)
 
 
 def _full(
     decision: Decision,
-    source_root: Path,
-    tests: str,
-    base: Path,
     root: Path,
     baseline_ids: list[str],
-    timeout: float,
-    driver: Path,
+    *,
+    invocation: _MutationHarness,
 ) -> Outcome:
     label = "full suite (unattributed hits)"
-    work = base / "full"
+    work = invocation.base / "full"
     work.mkdir()
-    status, result, detail = _run_suite(root, tests, work, timeout, driver)
+    status, result, detail = _run_suite(
+        root, invocation.tests, work,
+        settings=_SuiteInvocation(timeout=invocation.timeout, driver=invocation.driver),
+    )
     if status in ("error", "timed out"):
         return Outcome(decision.name, status, f"{label}: {detail}")
     if result["ids"] != baseline_ids:
@@ -1011,19 +1056,21 @@ def _full(
     nonpassing = _nonpassing_ids(baseline_ids, result)
     if not nonpassing:
         return Outcome(decision.name, "error", f"{label}: {detail}")
-    return _stable(decision, source_root, tests, base, nonpassing, timeout, driver, label)
+    return _stable(decision, nonpassing, label, invocation=invocation)
 
 
 def _one(
-    source_root: Path,
-    tests: str,
-    base: Path,
     item: tuple[Decision, str],
-    timeout: float,
     baseline_ids: list[str],
-    driver: Path,
     probe: _Probe,
+    *,
+    invocation: _MutationHarness,
 ) -> Outcome:
+    source_root = invocation.source_root
+    tests = invocation.tests
+    base = invocation.base
+    timeout = invocation.timeout
+    driver = invocation.driver
     decision, _mutated = item
     try:
         root = _fresh_copy(source_root, base, item)
@@ -1032,13 +1079,23 @@ def _one(
             return Outcome(decision.name, "invalid", invalid)
         if decision.name in probe.unattributed:
             return _full(
-                decision, source_root, tests, base, root, baseline_ids, timeout, driver
+                decision,
+                root,
+                baseline_ids,
+                invocation=_MutationHarness(
+                    source_root=source_root, tests=tests, base=base, timeout=timeout, driver=driver
+                ),
             )
         selection = probe.selections.get(decision.name, ())
         if not selection:
             return Outcome(decision.name, "survived", "no test reached its target")
         return _targeted(
-            decision, source_root, tests, base, root, selection, timeout, driver
+            decision,
+            root,
+            selection,
+            invocation=_MutationHarness(
+                source_root=source_root, tests=tests, base=base, timeout=timeout, driver=driver
+            ),
         )
     except Exception as error:
         return Outcome(decision.name, "error", f"mutation setup failed: {type(error).__name__}: {error}")
@@ -1074,7 +1131,11 @@ def run_mutations(
                 original_driver = pristine / original_driver.relative_to(source_root)
             shutil.copyfile(original_driver, driver)
             probe, probe_seconds = _probe(
-                pristine, tests, work / "probe", decisions, timeout, driver
+                pristine,
+                tests,
+                work / "probe",
+                decisions,
+                execution=_MutationExecution(timeout=timeout, driver=driver)
             )
             if probe.failure is not None:
                 return Report(
@@ -1092,14 +1153,16 @@ def run_mutations(
             def execute(pair: tuple[int, tuple[Decision, str]]) -> Outcome:
                 index, item = pair
                 return _one(
-                    pristine,
-                    tests,
-                    work / f"mutant-{index:03d}",
                     item,
-                    timeout,
                     list(probe.ids),
-                    driver,
                     probe,
+                    invocation=_MutationHarness(
+                        source_root=pristine,
+                        tests=tests,
+                        base=work / f"mutant-{index:03d}",
+                        timeout=timeout,
+                        driver=driver,
+                    ),
                 )
 
             with ThreadPoolExecutor(max_workers=workers) as executor:
@@ -1133,7 +1196,7 @@ def main() -> int:
             else:
                 print("usage: python3 -I tests/mutate_gate.py", file=sys.stderr)
                 return 2
-        return _suite(Path(sys.argv[2]), sys.argv[3], Path(sys.argv[4]), selected, failfast)
+        return _suite(Path(sys.argv[2]), sys.argv[3], Path(sys.argv[4]), selected, failfast=failfast)
     if len(sys.argv) != 1:
         print("usage: python3 -I tests/mutate_gate.py", file=sys.stderr)
         return 2

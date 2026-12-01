@@ -43,6 +43,8 @@ import json
 import subprocess
 import tokenize
 import unittest
+from support import _FixtureSources
+from quality_gate.shape import _ShapeDrivers
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -66,8 +68,8 @@ from quality_gate import adapters, policy, python_lang, shape
 from quality_gate.files import SHEBANG_LIMIT, DiffBase, is_python_blob
 from quality_gate.shape import (
     Diff,
-    ShapeInput,
-    ShapeSpec,
+    _ShapeInput,
+    _ShapeSpec,
     _added_functions,
     _added_lines,
     _after_path,
@@ -78,7 +80,7 @@ from quality_gate.shape import (
     _cpf_findings,
     _cpf_targets,
     _crap_limit,
-    _diff_lines,
+    diff_lines,
     _findings,
     _hunks,
     _longest_common_run,
@@ -86,18 +88,20 @@ from quality_gate.shape import (
     _ptw_findings,
     _scc_findings,
     _shape_inputs,
-    _scoped_paths,
+    scoped_paths,
     _source_kinds,
-    _touched,
+    touched,
     _tree_selection,
     _uncalled_findings,
     _uses,
 )
 from quality_gate.adapters import load_config
 from quality_gate.python_lang import (
-    _arguments, _body_value, _collect_definitions, _file_index, _forwarded, _inside_test, _normalised_tokens,
+    _arguments, _body_value, _collect_definitions, file_index, _forwarded, _inside_test, _normalised_tokens,
     _own_names, _references, _test_functions, _token_text, _wrapper, _wrapper_call, ShapeFunction,
 )
+
+__all__ = ()
 
 
 SHAPE_TABLE = (
@@ -1272,9 +1276,9 @@ class DiffBaseTests(ShapeCase):
         base = self.override_base()
         self.git("update-index", "--assume-unchanged", "pkg/app.py")
         self.add_file("pkg/app.py", CPF_FRAGMENT)
-        hidden = _diff_lines(self.repo, base)
+        hidden = diff_lines(self.repo, base)
         self.git("update-index", "--no-assume-unchanged", "pkg/app.py")
-        visible = _diff_lines(self.repo, base)
+        visible = diff_lines(self.repo, base)
         self.assertTrue(visible.added["pkg/app.py"])
         self.assertEqual(hidden, visible)
 
@@ -1671,7 +1675,7 @@ class KeyTests(ShapeCase):
 
     def test_the_policy_keys_are_parsed_with_their_defaults(self) -> None:
         spec = load_config(self.repo).checks["shape"].spec
-        assert isinstance(spec, ShapeSpec)
+        assert isinstance(spec, _ShapeSpec)
         self.assertEqual(
             (spec.scope, spec.base, spec.max_chain, spec.clone_min_tokens,
              spec.clone_similarity, spec.crap_check),
@@ -1684,7 +1688,7 @@ def function_node(source: str) -> ast.FunctionDef:
     return syntax_node(ast.parse(source).body[0], ast.FunctionDef)
 
 
-SHAPE_SPEC = ShapeSpec("changed", "HEAD", 6, 30, 0.95, "crap")
+SHAPE_SPEC = _ShapeSpec("changed", "HEAD", 6, 30, 0.95, "crap")
 
 
 CPF_HELPER_SOURCE = {
@@ -1701,11 +1705,11 @@ CPF_IMPORT = {False: "step", True: "Registry"}
 class ProductionCallerTests(unittest.TestCase):
     """CPF counts production call sites, not calls made from test files."""
 
-    def helper(self, method: bool) -> ShapeFunction:
+    def helper(self, *, method: bool) -> ShapeFunction:
         source = CPF_HELPER_SOURCE[method]
-        return _file_index("pkg/app.py", source).functions[-1]
+        return file_index("pkg/app.py", source).functions[-1]
 
-    def caller_source(self, method: bool, count: int) -> str:
+    def caller_source(self, *, method: bool, count: int) -> str:
         call = CPF_CALL[method]
         blocks = [
             f"def use_{index}(value):\n    return {call}\n"
@@ -1713,7 +1717,7 @@ class ProductionCallerTests(unittest.TestCase):
         ]
         return "\n\n".join(blocks) if blocks else "VALUE = 0\n"
 
-    def direct_test(self, method: bool) -> str:
+    def direct_test(self, *, method: bool) -> str:
         name = CPF_IMPORT[method]
         reference = f"{name}.step" if method else name
         return (
@@ -1724,7 +1728,7 @@ class ProductionCallerTests(unittest.TestCase):
             f"        self.assertIs({reference}, {reference})\n"
         )
 
-    def indirect_test(self, method: bool) -> str:
+    def indirect_test(self, *, method: bool) -> str:
         name = CPF_IMPORT[method]
         call = CPF_CALL[method].replace("value", "1")
         return (
@@ -1738,24 +1742,24 @@ class ProductionCallerTests(unittest.TestCase):
         )
 
     def cpf_findings(
-        self, method: bool, production: int, test_kind: str
+        self, *, method: bool, production: int, test_kind: str
     ) -> list[Finding]:
-        helper = self.helper(method)
+        helper = self.helper(method=method)
         indexes: list[FileIndex[FunctionShape]] = [
-            _file_index(
-                "pkg/caller.py", self.caller_source(method, production)
+            file_index(
+                "pkg/caller.py", self.caller_source(method=method, count=production)
             )
         ]
         if test_kind == "direct":
             indexes.append(
-                _file_index("tests/test_app.py", self.direct_test(method))
+                file_index("tests/test_app.py", self.direct_test(method=method))
             )
         elif test_kind == "indirect":
             indexes.append(
-                _file_index("tests/test_app.py", self.indirect_test(method))
+                file_index("tests/test_app.py", self.indirect_test(method=method))
             )
         calls, tests = _uses(indexes, {helper.final_name})
-        shape = ShapeInput(
+        shape = _ShapeInput(
             (helper,), {}, (helper,), (helper,), (), calls, tests, SHAPE_SPEC, 6,
         )
         return _cpf_findings(shape)
@@ -1772,7 +1776,7 @@ class ProductionCallerTests(unittest.TestCase):
                     ):
                         self.assertEqual(
                             len(self.cpf_findings(
-                                method, production, test_kind
+                                method=method, production=production, test_kind=test_kind
                             )),
                             int(expected),
                         )
@@ -1826,10 +1830,10 @@ class HelperTests(unittest.TestCase):
         suite = syntax_node(ast.parse("class SpecialTests:\n    pass\n").body[0], ast.ClassDef)
         other = syntax_node(ast.parse("class Helper:\n    pass\n").body[0], ast.ClassDef)
         function = function_node("def plain(a):\n    return a\n")
-        self.assertTrue(_inside_test(suite, False))
-        self.assertTrue(_inside_test(other, True))
-        self.assertFalse(_inside_test(other, False))
-        self.assertFalse(_inside_test(function, False))
+        self.assertTrue(_inside_test(suite, in_test=False))
+        self.assertTrue(_inside_test(other, in_test=True))
+        self.assertFalse(_inside_test(other, in_test=False))
+        self.assertFalse(_inside_test(function, in_test=False))
 
     def test_a_test_function_contributes_the_names_it_mentions(self) -> None:
         tree = ast.parse(
@@ -1837,7 +1841,7 @@ class HelperTests(unittest.TestCase):
             "class Suite:\n    def test_one(self):\n        helper()\n"
         )
         found: set[str] = set()
-        _test_functions(tree.body, False, found)
+        _test_functions(tree.body, in_test=False, found=found)
         self.assertEqual(found, {"helper"})
 
     def test_referenced_names_include_attributes(self) -> None:
@@ -1915,9 +1919,9 @@ class HelperTests(unittest.TestCase):
     def test_measured_paths_keep_production_files_in_scope(self) -> None:
         diff = Diff(frozenset({"pkg/app.py"}), {}, frozenset())
         production = ["pkg/app.py", "pkg/other.py"]
-        self.assertEqual(_scoped_paths(production, SHAPE_SPEC, diff), ["pkg/app.py"])
-        tree_spec = ShapeSpec("tree", "HEAD", 6, 30, 0.95, "crap")
-        self.assertEqual(_scoped_paths(production, tree_spec, diff), production)
+        self.assertEqual(scoped_paths(production, SHAPE_SPEC, diff), ["pkg/app.py"])
+        tree_spec = _ShapeSpec("tree", "HEAD", 6, 30, 0.95, "crap")
+        self.assertEqual(scoped_paths(production, tree_spec, diff), production)
 
     def test_touched_compares_tree_whole_files_and_added_lines(self) -> None:
         function = shape_function("def f():\n    return 1\n")
@@ -1926,18 +1930,18 @@ class HelperTests(unittest.TestCase):
             {"pkg/app.py": frozenset({1})},
             frozenset(),
         )
-        self.assertTrue(_touched(SHAPE_SPEC, changed, function))
+        self.assertTrue(touched(SHAPE_SPEC, changed, function))
         outside = Diff(
             frozenset({"pkg/app.py"}),
             {"pkg/app.py": frozenset({3})},
             frozenset(),
         )
-        self.assertFalse(_touched(SHAPE_SPEC, outside, function))
+        self.assertFalse(touched(SHAPE_SPEC, outside, function))
         whole = Diff(frozenset({"pkg/app.py"}), {}, frozenset({"pkg/app.py"}))
-        self.assertTrue(_touched(SHAPE_SPEC, whole, function))
-        tree_spec = ShapeSpec("tree", "HEAD", 6, 30, 0.95, "crap")
+        self.assertTrue(touched(SHAPE_SPEC, whole, function))
+        tree_spec = _ShapeSpec("tree", "HEAD", 6, 30, 0.95, "crap")
         self.assertTrue(
-            _touched(tree_spec, Diff(frozenset(), {}, frozenset()), function)
+            touched(tree_spec, Diff(frozenset(), {}, frozenset()), function)
         )
 
     def test_cpf_targets_need_a_payoff_within_the_limit(self) -> None:
@@ -1945,7 +1949,7 @@ class HelperTests(unittest.TestCase):
         still_complex = shape_function(
             "def still_complex():\n    return 2\n", cc=7
         )
-        shape = ShapeInput(
+        shape = _ShapeInput(
             (paid, still_complex),
             {"pkg/app.py": {paid.identity: 7, still_complex.identity: 7}},
             (), (), (), {}, frozenset(), SHAPE_SPEC, 6,
@@ -1957,7 +1961,7 @@ class HelperTests(unittest.TestCase):
         tail = shape_function("def tail():\n    return 2\n")
         outside = shape_function("def outside():\n    return 3\n")
         candidates = (head, tail, outside)
-        shape = ShapeInput(
+        shape = _ShapeInput(
             candidates, {}, (), candidates, (),
             {
                 "tail": (
@@ -2010,7 +2014,7 @@ class HelperTests(unittest.TestCase):
 
     def test_rules_accept_a_directly_tested_small_function(self) -> None:
         function = shape_function("def call(value):\n    return handler(value)\n")
-        facts = ShapeInput(
+        facts = _ShapeInput(
             (function,), {}, (function,), (function,), (), {}, frozenset({"call"}), SHAPE_SPEC, 6,
         )
         self.assertEqual(_ptw_findings(facts), [])
@@ -2041,7 +2045,7 @@ class HelperTests(unittest.TestCase):
     def test_clone_finding_skips_an_empty_shorter_body(self) -> None:
         first = shape_function("def first():\n    return 1\n")
         second = shape_function("def second():\n    return 2\n")
-        shape = ShapeInput(
+        shape = _ShapeInput(
             (first, second), {}, (), (first, second), (), {},
             frozenset(), SHAPE_SPEC, 6,
         )
@@ -2055,7 +2059,7 @@ class HelperTests(unittest.TestCase):
         named = shape_function("def named():\n    return 1\n")
         tested = shape_function("def tested():\n    return 2\n")
         lonely = shape_function("def lonely():\n    return 3\n")
-        shape = ShapeInput(
+        shape = _ShapeInput(
             (recursive, named, tested, lonely), {}, (),
             (recursive, named, tested, lonely), (lonely,),
             {
@@ -2093,7 +2097,7 @@ class HelperInputTests(ShapeCase):
         self.base_commit({"pkg/app.py": "VALUE = 0\n"})
         self.add_file("pkg/app.py", "VALUE = 2\n")
         self.add_file("pkg/new.py", "VALUE = 1\n")
-        diff = _diff_lines(self.repo, "HEAD")
+        diff = diff_lines(self.repo, "HEAD")
         self.assertEqual(
             diff.paths, frozenset({"pkg/app.py", "pkg/new.py"})
         )
@@ -2102,11 +2106,11 @@ class HelperInputTests(ShapeCase):
 
     def test_before_complexities_reads_the_base_tree(self) -> None:
         self.base_commit({"pkg/app.py": COMPLEX_BASE})
-        inputs = shape._BaseSources(self.repo, "HEAD")
+        inputs = shape.BaseSources(self.repo, "HEAD")
         previous = python_lang.measure_shape_facts(
             self.repo, {"pkg/app.py": inputs.blob("pkg/app.py")},
         )
-        before = _base_complexities(shape._definitions(previous, ["pkg/app.py", "pkg/new.py"]))
+        before = _base_complexities(shape.index_definitions(previous, ["pkg/app.py", "pkg/new.py"]))
         self.assertEqual(before["pkg/app.py"], {"pkg/app.py:process": 7})
         self.assertEqual(before["pkg/new.py"], {})
 
@@ -2118,7 +2122,7 @@ class HelperInputTests(ShapeCase):
         )
 
     def test_tree_selection_reads_every_and_added_function(self) -> None:
-        index = _file_index(
+        index = file_index(
             "pkg/app.py",
             "def first():\n    return 1\n\n\ndef second():\n    return 2\n",
         )
@@ -2150,8 +2154,10 @@ class HelperInputTests(ShapeCase):
         self.add_file("pkg/command", "render_json()\n")
         context = fixture_context(
             root=self.repo,
-            config=load_config(self.repo), classes={},
-            inventory_files=["pkg/app.py", "pkg/helper", "pkg/shell", "pkg/command"],
+            config=load_config(self.repo),
+            sources=_FixtureSources(
+                inventory_files=["pkg/app.py", "pkg/helper", "pkg/shell", "pkg/command"], classes={}
+            ),
         )
         kinds = _source_kinds(context, {"pkg/app.py", "pkg/command"})
         self.assertEqual(kinds, dict.fromkeys(("pkg/app.py", "pkg/helper", "pkg/command"), "python")
@@ -2160,8 +2166,12 @@ class HelperInputTests(ShapeCase):
     def shape_context(self, paths: list[str]) -> AdapterContext:
         config = load_config(self.repo)
         return fixture_context(
-            root=self.repo, config=config, check=config.checks["shape"],
-            files=paths, inventory_files=paths, classes=dict.fromkeys(paths, "python"),
+            root=self.repo,
+            config=config,
+            check=config.checks["shape"],
+            sources=_FixtureSources(
+                files=paths, inventory_files=paths, classes=dict.fromkeys(paths, "python")
+            ),
         )
 
     def test_orphan_shape_input_reuses_each_revision_index(self) -> None:
@@ -2175,9 +2185,13 @@ class HelperInputTests(ShapeCase):
         self.add_file(path, after)
         context = self.shape_context([path, path, other, other])
         base = DiffBase(self.git("rev-parse", "HEAD").stdout.strip(), "base")
-        with mock.patch.object(python_lang, "_parse_tree", wraps=python_lang._parse_tree) as parse:
+        with mock.patch.object(python_lang, "parse_tree", wraps=python_lang.parse_tree) as parse:
             measured, = _shape_inputs(
-                context, SHAPE_SPEC, 6, base, adapters._shape_driver, adapters._shape_suites,
+                context,
+                SHAPE_SPEC,
+                6,
+                base,
+                drivers=_ShapeDrivers(driver_for=adapters._shape_driver, suites_for=adapters._shape_suites),
             )
         self.assertCountEqual(
             parse.call_args_list, [
@@ -2202,7 +2216,11 @@ class HelperInputTests(ShapeCase):
         base = DiffBase(self.git("rev-parse", "HEAD").stdout.strip(), "base")
         with self.assertRaisesRegex(policy.GateError, r"cannot parse pkg/broken\.py"):
             _shape_inputs(
-                self.shape_context([]), SHAPE_SPEC, 6, base, adapters._shape_driver, adapters._shape_suites,
+                self.shape_context([]),
+                SHAPE_SPEC,
+                6,
+                base,
+                drivers=_ShapeDrivers(driver_for=adapters._shape_driver, suites_for=adapters._shape_suites),
             )
 
     def test_orphan_deleted_base_source_exhausts_index_recursion(self) -> None:
@@ -2214,7 +2232,11 @@ class HelperInputTests(ShapeCase):
         base = DiffBase(self.git("rev-parse", "HEAD").stdout.strip(), "base")
         with self.assertRaisesRegex(policy.GateError, r"pkg/deep\.py.*recursion"):
             _shape_inputs(
-                self.shape_context([]), SHAPE_SPEC, 6, base, adapters._shape_driver, adapters._shape_suites,
+                self.shape_context([]),
+                SHAPE_SPEC,
+                6,
+                base,
+                drivers=_ShapeDrivers(driver_for=adapters._shape_driver, suites_for=adapters._shape_suites),
             )
 
     def test_orphan_definition_comparison_recursion_names_the_path(self) -> None:
@@ -2225,8 +2247,13 @@ class HelperInputTests(ShapeCase):
         with mock.patch.object(ast, "dump", side_effect=RecursionError("definition recursion")):
             with self.assertRaisesRegex(policy.GateError, r"pkg/app\.py.*recursion"):
                 _shape_inputs(
-                    self.shape_context([path]), SHAPE_SPEC, 6, base,
-                    adapters._shape_driver, adapters._shape_suites,
+                    self.shape_context([path]),
+                    SHAPE_SPEC,
+                    6,
+                    base,
+                    drivers=_ShapeDrivers(
+                        driver_for=adapters._shape_driver, suites_for=adapters._shape_suites
+                    ),
                 )
 
     def test_orphan_base_blob_classification_uses_the_bounded_shebang(self) -> None:
@@ -2246,7 +2273,7 @@ class HelperInputTests(ShapeCase):
             "pkg/legacy": "#!/usr/bin/env python3\nlegacy_call()\n",
             "pkg/shell": '#!/bin/sh\ncase "$1" in\nesac\n',
         })
-        sources = shape._BaseSources(self.repo, "HEAD")
+        sources = shape.BaseSources(self.repo, "HEAD")
         paths = {"pkg/policy", "pkg/legacy", "pkg/shell", "pkg/link.py", "pkg/missing.py"}
         groups = shape._base_inputs(sources, paths, self.shape_context([]), {"python"}, {})
         indexes = python_lang.measure_shape_facts(self.repo, groups["python"])

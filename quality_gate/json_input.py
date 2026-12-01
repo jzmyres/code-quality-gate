@@ -25,22 +25,26 @@ def load_json(text: str) -> object:
 
 
 def array(value: object, label: str) -> list[object]:
+    """Validate that decoded JSON is an array and include the caller's label on failure."""
     if not isinstance(value, list):
         raise ValueError(f"{label}: expected a JSON array")
     return value
 
 
 def mapping(value: object, label: str) -> dict[str, object]:
+    """Validate a decoded JSON object before returning its string-keyed members."""
     if not isinstance(value, dict) or not all(isinstance(key, str) for key in value):
         raise ValueError(f"{label}: expected a JSON object")
     return value
 
 
 def field[Item](value: object, expected: type[Item], label: str) -> Item:
+    """Require a value of the requested runtime type and report its labeled location on failure."""
     if not isinstance(value, expected):
         raise ValueError(f"{label}: expected {expected.__name__}")
     return value
 
 
 def optional_field[Item](value: object, expected: type[Item], label: str) -> Item | None:
+    """Allow JSON null or otherwise require the requested field type."""
     return None if value is None else field(value, expected, label)

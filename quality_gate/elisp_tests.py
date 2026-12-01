@@ -18,27 +18,29 @@ if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from quality_gate import resources, test_results
-from quality_gate.files import MeasurementUnavailableError, _select_files
+from quality_gate.files import MeasurementUnavailableError, select_files
 from quality_gate.gate_result import (
-    AdapterContext, CheckResult, _check_result, _finish_test_result, _tests_result,
+    AdapterContext, CheckResult, TestEvidence, TimedCheck, check_result, finish_test_result, tests_result,
 )
 from quality_gate.json_input import load_json
 from quality_gate.policy import (
     DEFAULT_TESTS_BUDGET_SECONDS,
+    GateError,
+    IntegerBounds,
     UsageError,
-    _config_error,
-    _integer,
-    _optional_string_list,
-    _string,
+    config_error,
+    integer,
+    optional_string_list,
+    string,
 )
 from quality_gate.runner import (
-    Diagnostics, RunResult, default_workers, execution_outcome, mark_step, run as run,
+    RunLimits, Diagnostics, RunResult, default_workers, execution_outcome, mark_step, run as run,
 )
 from quality_gate.test_results import (
-    _finish_temporary,
-    _remove_temporary_directory,
-    _temporary_reason,
-    _temporary_test_directory,
+    finish_temporary,
+    remove_temporary_directory,
+    read_cleanup_errors,
+    temporary_test_directory,
 )
 
 ELISP_MINIMUM_VERSION = "30.1"
@@ -53,6 +55,7 @@ _ERT_OUTCOMES = {
 
 @dataclass(frozen=True)
 class ElispTestsSpec:
+    """Keep the suite file, load directories, Emacs command and execution budget from policy."""
     suite: str
     load_path: tuple[str, ...]
     emacs: str
@@ -81,7 +84,8 @@ def _version_probe_reason(child: RunResult, emacs: str) -> str | None:
     return None
 
 
-def _version_reason(child: RunResult, emacs: str, minimum: str) -> str | None:
+def version_reason(child: RunResult, emacs: str, minimum: str) -> str | None:
+    """Explain why an Emacs version probe failed or failed to establish the minimum version."""
     failure = _version_probe_reason(child, emacs)
     if failure is not None:
         return failure
@@ -103,17 +107,18 @@ def probe_version(context: AdapterContext, emacs: str) -> tuple[str | None, Chec
     budget = descriptor.budget(context.check.spec)
     mark_step("Emacs version check")
     child = run([emacs, "-Q", "--batch", "--eval", "(princ emacs-version)"],
-                cwd=context.root, budget_seconds=budget)
-    reason = _version_reason(child, emacs, ELISP_MINIMUM_VERSION)
+                cwd=context.root, limits=RunLimits(budget_seconds=budget))
+    reason = version_reason(child, emacs, ELISP_MINIMUM_VERSION)
     if reason is None:
         return child.combined_text.strip(), None
     print(f"{context.prefix}: {reason}", file=sys.stderr)
-    return None, _check_result(context.check, start, "fail" if child.execution == "budget" else "unsupported",
+    return None, check_result(context.check, start, "fail" if child.execution == "budget" else "unsupported",
                                execution=child.execution, budget_seconds=budget, reason=reason,
                                diagnostics=child.diagnostics())
 
 
-def _validate_report_version(document: object, version: str) -> None:
+def validate_report_version(document: object, version: str) -> None:
+    """Reject a child report whose interpreter version does not match the parent probe."""
     if isinstance(document, dict) and "emacs_version" in document:
         reported = document["emacs_version"]
         if reported != version:
@@ -125,7 +130,7 @@ def _resolved_path(root: Path, target: Path, path: Path, key: str, kind: str) ->
     try:
         return (root / target).resolve()
     except (OSError, RuntimeError) as error:
-        raise _config_error(path, key, f"a repository-relative {kind}", str(error)) from error
+        raise config_error(path, key, f"a repository-relative {kind}", str(error)) from error
 
 
 def _safe_relative(value: str, target: Path) -> bool:
@@ -137,44 +142,51 @@ def _relative_path(root: Path | None, value: str, path: Path, key: str, kind: st
         return
     target = Path(value)
     if not _safe_relative(value, target):
-        raise _config_error(path, key, f"a repository-relative {kind}", repr(value))
+        raise config_error(path, key, f"a repository-relative {kind}", repr(value))
     resolved = _resolved_path(root, target, path, key, kind)
     if not resolved.is_relative_to(root.resolve()):
-        raise _config_error(path, key, f"a repository-relative {kind}", repr(value))
+        raise config_error(path, key, f"a repository-relative {kind}", repr(value))
     exists = resolved.is_file() if kind == "regular file" else resolved.is_dir()
     if not exists:
-        raise _config_error(path, key, f"a {kind}", f"{value!r} is missing or not a {kind}")
+        raise config_error(path, key, f"a {kind}", f"{value!r} is missing or not a {kind}")
 
 
-def _common_spec(
+def common_spec(
     raw: dict[str, object], root: Path | None, path: Path, key: str
 ) -> tuple[tuple[str, ...], str, int]:
-    load_path = _optional_string_list(raw, "load_path", path, f"{key}.load_path")
+    """Read normalized Emacs load directories, executable and budget shared by lint and test checks."""
+    load_path = optional_string_list(raw, "load_path", path, f"{key}.load_path")
     for index, directory in enumerate(load_path):
         _relative_path(root, directory, path, f"{key}.load_path[{index}]", "directory")
-    emacs = _string(raw, "emacs", path, f"{key}.emacs") if "emacs" in raw else "emacs"
+    emacs = string(raw, "emacs", path, f"{key}.emacs") if "emacs" in raw else "emacs"
     if "\0" in emacs:
-        raise _config_error(path, f"{key}.emacs", "a command without NUL", repr(emacs))
-    budget = _integer(raw, "budget_seconds", path, f"{key}.budget_seconds",
-                      default=DEFAULT_TESTS_BUDGET_SECONDS, minimum=1)
+        raise config_error(path, f"{key}.emacs", "a command without NUL", repr(emacs))
+    budget = integer(
+                 raw,
+                 "budget_seconds",
+                 path,
+                 f"{key}.budget_seconds",
+                 bounds=IntegerBounds(default=DEFAULT_TESTS_BUDGET_SECONDS, minimum=1))
     return load_path, emacs, budget
 
 
 def parse_spec(raw: dict[str, object], root: Path | None, path: Path, key: str) -> ElispTestsSpec:
-    suite = _string(raw, "suite", path, f"{key}.suite")
+    """Validate the ERT suite and its load settings against the configured source root."""
+    suite = string(raw, "suite", path, f"{key}.suite")
     _relative_path(root, suite, path, f"{key}.suite", "regular file")
-    return ElispTestsSpec(suite, *_common_spec(raw, root, path, key))
+    return ElispTestsSpec(suite, *common_spec(raw, root, path, key))
 
 
-def _lisp_string(value: str) -> str:
+def lisp_string(value: str) -> str:
+    """Quote a Python string for literal interpolation into a batch Emacs form."""
     return json.dumps(value, ensure_ascii=False)
 
 
 def _command(spec: ElispTestsSpec, root: Path, files: list[str], stage: Path, result: Path) -> list[str]:
     directories = [item for directory in spec.load_path for item in ("-L", directory)]
-    paths = " ".join(_lisp_string(name) for name in files)
-    form = (f"(qg-elisp-stage-run {_lisp_string(str(root) + os.sep)} '({paths}) "
-            f"{_lisp_string(spec.suite)} {_lisp_string(str(result))})")
+    paths = " ".join(lisp_string(name) for name in files)
+    form = (f"(qg-elisp-stage-run {lisp_string(str(root) + os.sep)} '({paths}) "
+            f"{lisp_string(spec.suite)} {lisp_string(str(result))})")
     return [spec.emacs, "-Q", "--batch", *directories, "-l", str(stage), "--eval", form]
 
 
@@ -183,11 +195,12 @@ def _stage(directory: Path, index: int, workers: int, ready: Path) -> None:
     stage = directory / "stage.el"
     text = source.read_text(encoding="utf-8").replace("qg-elisp-child", "qg-elisp-stage")
     if workers > 1:
-        text += f"\n(setq qg-elisp-stage--shard '({index} {workers} {_lisp_string(str(ready))}))\n"
+        text += f"\n(setq qg-elisp-stage--shard '({index} {workers} {lisp_string(str(ready))}))\n"
     stage.write_text(text, encoding="utf-8")
 
 
 class ErtResult(TypedDict):
+    """Preserve the occurrence identity, native state and timing reported for one ERT case."""
     position: int
     id: str
     outcome: str
@@ -199,7 +212,7 @@ class ErtResult(TypedDict):
     condition: NotRequired[str]
 
 
-class ErtDefinition(TypedDict):
+class _ErtDefinition(TypedDict):
     symbol: str
     file: str
     position: int
@@ -216,14 +229,15 @@ class _ErtReport(TypedDict):
     skipped: int
     selected_ids: list[str]
     test_results: list[ErtResult]
-    definitions: list[ErtDefinition]
+    definitions: list[_ErtDefinition]
 
 
 type TestRecord = test_results.TestRecord
 type ErtTranslator = Callable[[list[ErtResult]], list[TestRecord]]
 
 
-def _ert_records(rows: list[ErtResult]) -> list[test_results.TestRecord]:
+def ert_records(rows: list[ErtResult]) -> list[test_results.TestRecord]:
+    """Translate native ERT outcomes and timing into the common test evidence model."""
     return [_ert_record(row) for row in rows]
 
 
@@ -234,7 +248,7 @@ class _Shards:
     selected: list[str]
     directory: Path
     temporary: Path
-    translate: ErtTranslator = _ert_records
+    translate: ErtTranslator = ert_records
 
     @property
     def ready(self) -> Path:
@@ -320,7 +334,7 @@ def _run_shards(shards: _Shards, limit: int) -> RunResult:
     request = [asdict(shards.spec), str(shards.root), shards.selected, str(shards.directory),
                str(shards.temporary), limit]
     return run(argv, cwd=shards.root, stdin=json.dumps(request).encode("utf-8"),
-               budget_seconds=shards.spec.budget_seconds)
+               limits=RunLimits(budget_seconds=shards.spec.budget_seconds))
 
 
 def _count(value: object) -> TypeGuard[int]:
@@ -426,8 +440,14 @@ def _ert_record(row: ErtResult) -> test_results.TestRecord:
     expected_outcome, unexpected_outcome = _ERT_OUTCOMES[native]
     outcome = expected_outcome if expected else unexpected_outcome
     return test_results.TestRecord(
-        row["id"], outcome, row["duration_seconds"], row.get("condition"),
-        native, row["position"], expected, interval,
+        row["id"],
+        outcome,
+        row["duration_seconds"],
+        row.get("condition"),
+        native,
+        row["position"],
+        interval,
+        expected=expected,
     )
 
 
@@ -520,25 +540,69 @@ def _validate_definitions(document: dict[str, object], selected: list[str], work
             raise ValueError(f"valid instrumented definition and stop-point counts, got invalid {name!r}")
 
 
-def validate_document(
-    document: object, selected: list[str], index: int = 0, workers: int = 1,
-    expected: list[str] | None = None, *, translate: ErtTranslator = _ert_records,
+@dataclass(frozen=True, kw_only=True)
+class _ShardSelection:
+    selected: list[str]
+    index: int = 0
+    workers: int = 1
+    expected: list[str] | None = None
+
+
+@dataclass(frozen=True, kw_only=True)
+class _ErtValidation:
+    selected: list[str]
+    index: int
+    workers: int
+    expected: list[str] | None
+
+
+@dataclass(frozen=True, kw_only=True)
+class _ErtShard:
+    index: int
+    workers: int
+    version: str
+
+
+@dataclass(frozen=True, kw_only=True)
+class _ErtCompletion:
+    limit: int
+    version: str
+    temporary_reason: str | None
+    sampler: resources.Sampler
+
+
+def _validate_document(
+    document: object,
+    *,
+    translate: ErtTranslator = ert_records,
+    selection: _ShardSelection,
 ) -> _ErtReport:
     """Validate a child measurement, raising ValueError on malformed evidence."""
-    if not _valid_document(document, selected, index, workers, expected, translate):
+    if not _valid_document(
+        document,
+        translate,
+        selection=_ErtValidation(
+            selected=selection.selected,
+            index=selection.index,
+            workers=selection.workers,
+            expected=selection.expected,
+        ),
+    ):
         raise AssertionError("validation returned without a verdict")
     return document
 
 
 def _valid_document(
-    document: object, selected: list[str], index: int, workers: int,
-    expected: list[str] | None, translate: ErtTranslator,
+    document: object,
+    translate: ErtTranslator,
+    *,
+    selection: _ErtValidation,
 ) -> TypeGuard[_ErtReport]:
     if not _validate_shape(document):
         raise AssertionError("validation returned without a verdict")
     _validate_counts(document)
-    _validate_results(document, index, workers, expected, translate)
-    _validate_definitions(document, selected, workers)
+    _validate_results(document, selection.index, selection.workers, selection.expected, translate)
+    _validate_definitions(document, selection.selected, selection.workers)
     return True
 
 
@@ -560,17 +624,17 @@ def _read_document(path: Path) -> object:
         raise ValueError(f"a JSON result document, got {error}") from error
 
 
-def _definition_location(item: ErtDefinition) -> tuple[str, int, str]:
+def _definition_location(item: _ErtDefinition) -> tuple[str, int, str]:
     return item["file"], item["position"], item["symbol"]
 
 
-def _definition_signature(item: ErtDefinition | None) -> tuple[str, int, str, int] | None:
+def _definition_signature(item: _ErtDefinition | None) -> tuple[str, int, str, int] | None:
     if item is not None:
         return (*_definition_location(item), item["stop_points"])
     return None
 
 
-def _sum_definitions(first: list[ErtDefinition], current: list[ErtDefinition]) -> None:
+def _sum_definitions(first: list[_ErtDefinition], current: list[_ErtDefinition]) -> None:
     expected = sorted(first, key=_definition_location)
     actual = sorted(current, key=_definition_location)
     for previous, definition in zip_longest(expected, actual):
@@ -597,7 +661,8 @@ def _merge_documents(documents: list[_ErtReport]) -> _ErtReport:
     return merged
 
 
-def _temporary() -> tempfile.TemporaryDirectory[str]:
+def ert_temporary_directory() -> tempfile.TemporaryDirectory[str]:
+    """Allocate temporary ERT evidence outside repository paths that can affect the Lisp reader."""
     return tempfile.TemporaryDirectory(prefix="qg-elisp-")
 
 
@@ -615,8 +680,11 @@ def _suite_collision(context: AdapterContext, selected: list[str], start: float)
     for name in selected:
         if _same_file(context.root / name, suite):
             reason = f"check {context.check.id}: suite {spec.suite} is also instrumented as {name}"
-            return _tests_result(context.check, spec, start, context.prefix, reason, outcome="error",
-                                 configuration_error=True)
+            return tests_result(
+                       reason,
+                       configuration_error=True,
+                       evidence=TestEvidence(outcome="error"),
+                       source=TimedCheck(check=context.check, spec=spec, start=start, prefix=context.prefix))
     return None
 
 
@@ -641,7 +709,7 @@ def _child_status(shards: _Shards, index: int, group: RunResult) -> RunResult:
     return replace(child, returncode=status, execution="signal" if status < 0 else "completed")
 
 
-class _ChildProcessError(Exception):
+class _ChildProcessError(GateError):
     def __init__(self, reason: str, outcome: str = "unsupported") -> None:
         super().__init__(reason)
         self.outcome = outcome
@@ -665,24 +733,30 @@ def _read_child_document(path: Path, child: RunResult, version: str) -> object:
         reason = f"{path.name}: expected {error}; child exit {child.returncode}, execution {child.execution}"
         raise _ChildProcessError(reason, "fail" if child.returncode else "unsupported") from error
     try:
-        _validate_report_version(document, version)
+        validate_report_version(document, version)
     except ValueError as error:
         raise _ChildProcessError(f"{path.name}: expected {error}") from error
     return document
 
 
 def _child_document(
-    shards: _Shards, index: int, workers: int, version: str, child: RunResult, first: _ErtReport | None,
+    shards: _Shards, child: RunResult, first: _ErtReport | None, *, identity: _ErtShard,
 ) -> _ErtReport:
     _require_child_execution(child, shards.spec.emacs)
-    document = _read_child_document(shards.workdir(index) / "result.json", child, version)
+    document = _read_child_document(shards.workdir(identity.index) / "result.json", child, identity.version)
     if _error_document(document):
         raise _ChildProcessError(f"child exit {child.returncode}: {document['error']}", "fail")
     if child.returncode:
         raise _ChildProcessError(f"expected child exit 0 with a result, got exit {child.returncode}", "fail")
-    validated = validate_document(
-        document, shards.selected, index, workers, first["selected_ids"] if first else None,
+    validated = _validate_document(
+        document,
         translate=shards.translate,
+        selection=_ShardSelection(
+            selected=shards.selected,
+            index=identity.index,
+            workers=identity.workers,
+            expected=first["selected_ids"] if first else None,
+        ),
     )
     if first is not None:
         _sum_definitions(first["definitions"], validated["definitions"])
@@ -693,12 +767,17 @@ type _ShardFailure = tuple[int, str, str, RunResult]
 
 
 def _inspect_child(
-    shards: _Shards, index: int, workers: int, version: str, group: RunResult, first: _ErtReport | None
+    shards: _Shards, group: RunResult, first: _ErtReport | None, *, identity: _ErtShard
 ) -> tuple[_ErtReport | None, _ShardFailure | None]:
+    index = identity.index
     child = group
     try:
         child = _child_status(shards, index, group)
-        return _child_document(shards, index, workers, version, child, first), None
+        return _child_document(
+                   shards,
+                   child,
+                   first,
+                   identity=identity), None
     except MeasurementUnavailableError as error:
         return None, (index, str(error), "unsupported", child)
     except _ChildProcessError as error:
@@ -733,7 +812,11 @@ def _shard_reports(
     documents: dict[int, _ErtReport] = {}
     failures: list[_ShardFailure] = []
     for index in range(workers):
-        document, failure = _inspect_child(shards, index, workers, version, group, documents.get(0))
+        document, failure = _inspect_child(
+                                shards,
+                                group,
+                                documents.get(0),
+                                identity=_ErtShard(index=index, workers=workers, version=version))
         if failure is not None:
             failures.append(failure)
         else:
@@ -746,12 +829,16 @@ def _shard_reports(
 
 
 def _finish_shards(
-    context: AdapterContext, start: float, shards: _Shards, group: RunResult,
-    limit: int, version: str, temporary_reason: str | None, sampler: resources.Sampler,
+    context: AdapterContext,
+    start: float,
+    shards: _Shards,
+    group: RunResult,
+    *,
+    completion: _ErtCompletion,
 ) -> CheckResult:
     mark_step("Emacs result validation")
     try:
-        documents, failures = _shard_reports(shards, limit, version, group)
+        documents, failures = _shard_reports(shards, completion.limit, completion.version, group)
     except (OSError, ValueError, RecursionError) as error:
         failures = [(0, str(error), "unsupported", group)]
     if failures:
@@ -759,11 +846,14 @@ def _finish_shards(
         _, _, outcome, child = max(
             failures, key=lambda item: (item[3].execution == "budget", item[2] == "fail"),
         )
-        result = _tests_result(
-            context.check, shards.spec, start, context.prefix, reason, outcome=outcome,
-            execution=child.execution, diagnostics=child.diagnostics(), report=False,
+        result = tests_result(
+            reason,
+            evidence=TestEvidence(
+                outcome=outcome, execution=child.execution, diagnostics=child.diagnostics(), report=False
+            ),
+            source=TimedCheck(check=context.check, spec=shards.spec, start=start, prefix=context.prefix),
         )
-        return _finish_test_result(result, temporary_reason, context.prefix)
+        return finish_test_result(result, completion.temporary_reason, context.prefix)
     document = _merge_documents(documents)
     evidence = shards.directory / "result.json"
     evidence.write_text(json.dumps(document, sort_keys=True, separators=(",", ":"), allow_nan=False),
@@ -771,10 +861,17 @@ def _finish_shards(
     reported_version = document["emacs_version"]
     assert isinstance(reported_version, str)
     return test_results.finish_ert(
-        context, start, _child_status(shards, 0, group),
-        test_results.translate(shards.translate, document["test_results"]),
-        evidence, document["definitions"], reported_version, temporary_reason,
-        sampler=sampler,
+        context,
+        start,
+        _child_status(shards, 0, group),
+        evidence=test_results.ErtEvidence(
+            records=test_results.translate(shards.translate, document["test_results"]),
+            evidence=evidence,
+            definitions=document["definitions"],
+            version=reported_version,
+            temporary_reason=completion.temporary_reason,
+            sampler=completion.sampler,
+        ),
     )
 
 
@@ -782,18 +879,18 @@ def _finish_shard_temporary(directory: Path) -> str | None:
     reasons = []
     try:
         for temporary in sorted(directory.iterdir()):
-            reason = _temporary_reason(_finish_temporary(temporary))
+            reason = read_cleanup_errors(finish_temporary(temporary))
             if reason:
                 index = temporary.name.removeprefix("qg-t-")
                 reasons.append(f"child {index}: {reason}")
     finally:
-        error = _remove_temporary_directory(directory)
+        error = remove_temporary_directory(directory)
         if error is not None:
             raise UsageError(error)
     return "; ".join(reasons) or None
 
 
-def run_tests(context: AdapterContext, *, translate: ErtTranslator = _ert_records) -> CheckResult:
+def run_tests(context: AdapterContext, *, translate: ErtTranslator = ert_records) -> CheckResult:
     """Run the configured suite and return its check result and evidence."""
     sampler = resources.Sampler()
     result = _run_suite(context, sampler, translate)
@@ -810,7 +907,7 @@ def _run_suite(context: AdapterContext, sampler: resources.Sampler, translate: E
     if failure is not None:
         return failure
     assert version is not None
-    selected, _classes = _select_files(context.config, context.check, context.files, context.classes)
+    selected, _classes = select_files(context.config, context.check, context.files, context.classes)
     collision = _suite_collision(context, selected, start)
     if collision is not None:
         return collision
@@ -818,11 +915,13 @@ def _run_suite(context: AdapterContext, sampler: resources.Sampler, translate: E
         limit = default_workers()
     except OSError as error:
         reason = str(error)
-        return _tests_result(
-            context.check, spec, start, context.prefix, reason, outcome="error",
-            execution="error", diagnostics=Diagnostics(error=reason), configuration_error=True,
+        return tests_result(
+            reason,
+            configuration_error=True,
+            evidence=TestEvidence(outcome="error", execution="error", diagnostics=Diagnostics(error=reason)),
+            source=TimedCheck(check=context.check, spec=spec, start=start, prefix=context.prefix),
         )
-    temporary = _temporary_test_directory()
+    temporary = temporary_test_directory()
     shards = _Shards(spec, context.root, selected, context.evidence_dir, temporary, translate)
     mark_step("Emacs test command")
     try:
@@ -830,7 +929,15 @@ def _run_suite(context: AdapterContext, sampler: resources.Sampler, translate: E
             group = _run_shards(shards, limit)
     finally:
         temporary_reason = _finish_shard_temporary(temporary)
-    return _finish_shards(context, start, shards, group, limit, version, temporary_reason, sampler)
+    return _finish_shards(
+        context,
+        start,
+        shards,
+        group,
+        completion=_ErtCompletion(
+            limit=limit, version=version, temporary_reason=temporary_reason, sampler=sampler
+        ),
+    )
 
 
 _SUITE_PROBE = r"""
@@ -925,6 +1032,7 @@ _SUITE_PROBE = r"""
 def probe_suite(
     root: Path, spec: object, directory: Path, selection: dict[str, str] | None,
 ) -> test_results.SuiteEvidence:
+    """Read discovered ERT IDs or run a selected subset and return comparable outcome evidence."""
     assert isinstance(spec, ElispTestsSpec)
     report = directory / "result.json"
     stage = directory / "stage.el"
@@ -933,15 +1041,15 @@ def probe_suite(
         stream.write(_SUITE_PROBE)
     request = directory / "request.json"
     request.write_text(json.dumps(selection or {}), encoding="utf-8")
-    minimum = _lisp_string(ELISP_MINIMUM_VERSION)
+    minimum = lisp_string(ELISP_MINIMUM_VERSION)
     form = (f'(progn (when (version< emacs-version {minimum}) '
             f'(error "Minimum required is Emacs %s" {minimum})) '
-            f"(qg-elisp-probe {_lisp_string(str(root) + os.sep)} {_lisp_string(spec.suite)} "
-            f"{_lisp_string(str(report))} {_lisp_string(str(request))}))")
+            f"(qg-elisp-probe {lisp_string(str(root) + os.sep)} {lisp_string(spec.suite)} "
+            f"{lisp_string(str(report))} {lisp_string(str(request))}))")
     command = _command(spec, root, [], stage, report)
     with tempfile.TemporaryDirectory(prefix="qg-ert-probe-") as temporary:
         child = run([*command[:-1], form], cwd=root, env={**os.environ, "TMPDIR": temporary},
-                    budget_seconds=spec.budget_seconds)
+                    limits=RunLimits(budget_seconds=spec.budget_seconds))
     return test_results.read_suite_evidence(report, child)
 
 

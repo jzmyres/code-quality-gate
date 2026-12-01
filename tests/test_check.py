@@ -35,6 +35,8 @@ from test_python_crap import crap_config
 from quality_gate.gate_result import AdapterContext, CheckResult
 from quality_gate.policy import ParsedSpec
 
+__all__ = ()
+
 sys.path.insert(0, str(GATE))
 adapters = importlib.import_module("quality_gate.adapters")
 checks = importlib.import_module("quality_gate.checks")
@@ -53,18 +55,18 @@ class _SleepSpec:
 def _parse_sleep(raw: dict[str, object], root: Path, path: Path, full_key: str) -> ParsedSpec:
     baseline = None
     if "baseline" in raw:
-        baseline = root / policy._string(
+        baseline = root / policy.string(
             raw, "baseline", path, f"{full_key}.baseline"
         )
     threshold = None
     if "threshold" in raw:
-        threshold = policy._number(
+        threshold = policy.policy_number(
             raw, "threshold", path, f"{full_key}.threshold"
         )
     return ParsedSpec(
         _SleepSpec(
-            policy._integer(raw, "sleep_seconds", path, f"{full_key}.sleep_seconds"),
-            policy._integer(raw, "budget_seconds", path, f"{full_key}.budget_seconds"),
+            policy.integer(raw, "sleep_seconds", path, f"{full_key}.sleep_seconds"),
+            policy.integer(raw, "budget_seconds", path, f"{full_key}.budget_seconds"),
         ),
         "sleep/1",
         ("tests",),
@@ -98,7 +100,7 @@ SLEEP_STUB = adapters.AdapterDescriptor(
 
 
 def _parse_requires(raw: dict[str, object], root: Path, path: Path, full_key: str) -> ParsedSpec:
-    required = policy._string(raw, "requires", path, f"{full_key}.requires")
+    required = policy.string(raw, "requires", path, f"{full_key}.requires")
     return ParsedSpec(
         SimpleNamespace(requires=required), "requires/1", ("static",),
         requires=required,
@@ -226,7 +228,8 @@ class RuffRuleTests(unittest.TestCase):
         ]
         seed = subprocess.run(
             [*command, "--stdin-filename", "seed.py", "-"],
-            cwd=GATE, input="x = 1\nassert x == x\n", capture_output=True, text=True, check=False,
+            cwd=GATE, input='"""Exercise the self-comparison lint rule."""\nx = 1\nassert x == x\n',
+            capture_output=True, text=True, check=False,
         )
         self.assertEqual(seed.returncode, 1, output(seed))
         self.assertEqual([item["code"] for item in json.loads(seed.stdout)], ["PLR0124"], output(seed))
@@ -408,7 +411,7 @@ class CheckTests(FixtureCase):
 
     def test_in_process_diagnostics_keep_the_last_four_kib(self) -> None:
         messages = [f"{index:04d} " + "x" * 100 for index in range(100)]
-        diagnostics = gate_result._tail_diagnostics(
+        diagnostics = gate_result.tail_diagnostics(
             messages, argv=None, exit_code=1
         )
         self.assertTrue(diagnostics.output_truncated)
@@ -639,8 +642,8 @@ class RunDirectoryTests(FixtureCase):
 class RunLimitTests(FixtureCase):
     def setUp(self) -> None:
         super().setUp()
-        adapters.register_adapter(SLEEP_STUB)
-        self.addCleanup(adapters.remove_adapter, SLEEP_STUB.name)
+        adapters._register_adapter(SLEEP_STUB)
+        self.addCleanup(adapters._remove_adapter, SLEEP_STUB.name)
 
     def run_cli(self, *args: str) -> tuple[int, str, str]:
         stdout = io.StringIO()

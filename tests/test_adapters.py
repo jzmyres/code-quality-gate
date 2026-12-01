@@ -30,6 +30,7 @@ from quality_gate import (
     clones,
     compat_shims,
     elisp_crap,
+    elisp_lang,
     files,
     gate_result,
     lint,
@@ -37,15 +38,19 @@ from quality_gate import (
     python_crap,
     python_lang,
     ratchet,
+    source_chars,
     static_findings,
     swallowed_errors,
     trust,
+    verification,
     worklist,
 )
-from quality_gate.python_tests import _parse_python_tests
+from quality_gate.python_tests import parse_spec
 from quality_gate.runner import Diagnostics, RunResult
 from quality_gate.adapters import load_config
-from quality_gate.adapters import evaluate, load_baseline
+from quality_gate.adapters import _evaluate, _load_baseline
+
+__all__ = ()
 
 sys.path.insert(0, str(GATE))
 @dataclasses.dataclass(frozen=True)
@@ -56,9 +61,9 @@ class StubSpec:
 def parse_stub(
     raw: dict[str, object], root: Path, path: Path, full_key: str
 ) -> adapters.ParsedSpec:
-    count = policy._integer(raw, "count", path, f"{full_key}.count")
+    count = policy.integer(raw, "count", path, f"{full_key}.count")
     baseline = (
-        policy._baseline(raw, root, path, full_key)
+        policy.baseline_path(raw, root, path, full_key)
         if "baseline" in raw
         else None
     )
@@ -213,7 +218,7 @@ requires = "bridge"
 def parse_coverage_bridge(
     raw: dict[str, object], _root: Path, path: Path, full_key: str,
 ) -> adapters.ParsedSpec:
-    requires = policy._string(raw, "requires", path, f"{full_key}.requires")
+    requires = policy.string(raw, "requires", path, f"{full_key}.requires")
     return adapters.ParsedSpec(StubSpec(1), "stub/1", ("tests",), requires=requires)
 
 
@@ -286,9 +291,13 @@ class PolicyAdapterBoundaryTests(FixtureCase):
         self, config: policy.Config, identifier: str, classes: dict[str, str],
         prior: dict[str, gate_result.CheckResult] | None = None,
     ) -> gate_result.CheckResult:
-        return checks.run_check(
-            self.repo, config, config.checks[identifier], list(classes), classes,
-            prefix=identifier, evidence_dir=self.repo, prior=prior,
+        return checks._run_check(
+            config.checks[identifier],
+            workspace=checks._CheckWorkspace(
+                root=self.repo, config=config, files=list(classes), classes=classes
+            ),
+            execution=checks._CheckExecution(prior=prior),
+            destination=checks._CheckDestination(prefix=identifier, evidence_dir=self.repo),
         )
 
     def test_swallowed_error_runner_reports_the_selected_file(self) -> None:
@@ -476,7 +485,7 @@ requires = "python-suite"
             for identifier, selected in selections.items():
                 result = self.run_adapter(config, identifier, classes, prior)
                 spec = config.checks[identifier].spec
-                assert isinstance(spec, python_crap.PythonCrapSpec)
+                assert isinstance(spec, python_crap._PythonCrapSpec)
                 analysis = analyses[spec.requires]
                 expected = {
                     path: tuple(sorted(owned & set(analysis[path])))
@@ -523,7 +532,7 @@ requires = "python-suite"
             self.add_file(path, source)
         evidence = self.add_file("fixture.coverage", "")
         with self.fake_coverage(analyses):
-            measurement = python_crap.measure_crap(self.repo, files, evidence, "python-suite")
+            measurement = python_crap._measure_crap(self.repo, files, evidence, "python-suite")
         self.assertEqual(len(measurement.failures), 1, measurement.failures)
         self.assertIn("second.py:example: unmeasured", measurement.failures[0])
         self.assertEqual(measurement.findings, [])
@@ -574,7 +583,7 @@ requires = "python-suite"
     def debt_report(self, revision: str | None) -> tuple[int, str, str]:
         stdout, stderr = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
-            code = worklist.command_debt(self.repo, revision, True)
+            code = worklist.command_debt(self.repo, revision, json_output=True)
         return code, stdout.getvalue(), stderr.getvalue()
 
     def test_missing_policy_preserves_each_callers_diagnostic(self) -> None:
@@ -835,7 +844,7 @@ class AdapterRegistrationTests(unittest.TestCase):
                     FLOOR_STUB,
                     default_direction=default, entry_direction=None,
                 )
-                self.assertIs(adapters.register_adapter(descriptor), descriptor)
+                self.assertIs(adapters._register_adapter(descriptor), descriptor)
                 self.assertIs(adapters.adapter_for(descriptor.name), descriptor)
                 self.assertEqual(descriptor.default_direction, default)
                 for configured in ("max", "min"):
@@ -849,22 +858,28 @@ class AdapterRegistrationTests(unittest.TestCase):
         with mock.patch.dict(adapters.ADAPTERS, clear=True):
             for descriptor in descriptors:
                 with self.subTest(adapter=descriptor.name):
-                    self.assertIs(adapters.register_adapter(descriptor), descriptor)
+                    self.assertIs(adapters._register_adapter(descriptor), descriptor)
                     self.assertIs(adapters.adapter_for(descriptor.name), descriptor)
-            self.assertEqual(adapters.adapter_names(), tuple(item.name for item in descriptors))
+            self.assertEqual(adapters._adapter_names(), tuple(item.name for item in descriptors))
         self.assertEqual(adapters.ADAPTERS["command"].no_tests_hint, " (no tests_pattern)")
         self.assertTrue(adapters.ADAPTERS["elisp_tests"].parse_candidate_inputs)
         self.assertEqual(adapters.ADAPTERS["python_crap"].requires_adapter, "python_tests")
         self.assertEqual(adapters.ADAPTERS["clones"].failure_wording, "occurrences")
         self.assertEqual(adapters.ADAPTERS["clones"].subject_noun, "clone")
+        self.assertIs(adapters.ADAPTERS["clones"].run, clones.run_clones)
+        self.assertIs(adapters.ADAPTERS["source_chars"].run, source_chars.run_source_chars)
+        self.assertIs(
+            adapters.ADAPTERS["verification"].entry_direction, verification.verification_entry_direction,
+        )
+        self.assertIs(adapters.LANGUAGE_DRIVERS["lisp"].api_shape, elisp_lang.measure_api_shape)
 
     def assert_rejected(self, descriptor: adapters.AdapterDescriptor, field: str) -> None:
         before = tuple(adapters.ADAPTERS.items())
         with self.assertRaises(ValueError) as caught:
-            adapters.register_adapter(descriptor)
+            adapters._register_adapter(descriptor)
         self.assertIn(descriptor.name, str(caught.exception))
         self.assertIn(field, str(caught.exception))
-        self.assertEqual(adapters.adapter_names(), tuple(name for name, _ in before))
+        self.assertEqual(adapters._adapter_names(), tuple(name for name, _ in before))
         for name, original in before:
             self.assertIs(adapters.ADAPTERS[name], original, name)
 
@@ -898,7 +913,7 @@ class AdapterRegistrationTests(unittest.TestCase):
         provider = mock.Mock(wraps=budget)
         descriptor = dataclasses.replace(STUB, name="lazy-budget-fixture", budget=provider)
         with mock.patch.dict(adapters.ADAPTERS):
-            self.assertIs(adapters.register_adapter(descriptor), descriptor)
+            self.assertIs(adapters._register_adapter(descriptor), descriptor)
             self.assertIs(adapters.adapter_for(descriptor.name), descriptor)
             provider.assert_not_called()
 
@@ -923,13 +938,13 @@ class CheckDependencyTests(unittest.TestCase):
 
     def test_test_dependencies_use_the_configured_check(self) -> None:
         self.assertEqual(
-            policy._test_check_dependencies("tests", self.earlier()),
+            policy.test_check_dependencies("tests", self.earlier()),
             ["tests"],
         )
 
     def test_test_dependencies_take_each_earlier_test_producer(self) -> None:
         self.assertEqual(
-            policy._test_check_dependencies(None, self.earlier()),
+            policy.test_check_dependencies(None, self.earlier()),
             ["unit", "acceptance"],
         )
 
@@ -952,16 +967,17 @@ class CheckDependencyTests(unittest.TestCase):
 class PythonTestsAdapterTests(FixtureCase):
     def test_invalid_run_argument_names_the_full_policy_key(self) -> None:
         with self.assertRaisesRegex(policy.ConfigError, r"checks\.tests\.run\[0\].*embedded NUL"):
-            _parse_python_tests({"run": ["\0"]}, self.config_path, "checks.tests")
+            parse_spec({"run": ["\0"]}, self.config_path, "checks.tests")
 
     def test_unavailable_evidence_directory_fails_the_check(self) -> None:
         self.write_config(tests_config())
         config = load_config(self.repo)
         evidence_dir = self.base / "missing"
         with contextlib.redirect_stderr(io.StringIO()):
-            result = checks.run_check(
-                self.repo, config, config.checks["tests"], [], {},
-                prefix="check: tests", evidence_dir=evidence_dir,
+            result = checks._run_check(
+                config.checks["tests"],
+                workspace=checks._CheckWorkspace(root=self.repo, config=config, files=[], classes={}),
+                destination=checks._CheckDestination(prefix="check: tests", evidence_dir=evidence_dir),
             )
         self.assertEqual((result.outcome, result.execution), ("error", "error"))
         self.assertIn("cannot create coverage data directory", result.reason or "")
@@ -970,8 +986,8 @@ class PythonTestsAdapterTests(FixtureCase):
 
 class StubAdapterTests(unittest.TestCase):
     def setUp(self) -> None:
-        adapters.register_adapter(STUB)
-        self.addCleanup(adapters.remove_adapter, "stub")
+        adapters._register_adapter(STUB)
+        self.addCleanup(adapters._remove_adapter, "stub")
         temporary = tempfile.TemporaryDirectory(prefix="qg-stub-")
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
@@ -980,6 +996,15 @@ class StubAdapterTests(unittest.TestCase):
     def config(self, text: str) -> policy.Config:
         (self.root / "quality-gate.toml").write_text(text, encoding="utf-8")
         return load_config(self.root)
+
+    def run_stub_check(self, config: policy.Config, paths: list[str]) -> gate_result.CheckResult:
+        return checks._run_check(
+            config.checks["stub"],
+            workspace=checks._CheckWorkspace(
+                root=self.root, config=config, files=paths, classes=dict.fromkeys(paths, "python"),
+            ),
+            destination=checks._CheckDestination(prefix="check: stub", evidence_dir=self.root),
+        )
 
     def test_adapter_context_requires_keyword_inventory(self) -> None:
         config = self.config(STUB_CONFIG)
@@ -1027,15 +1052,18 @@ class StubAdapterTests(unittest.TestCase):
         config = self.config(with_clones())
         check = config.checks["clones"]
         classes = {"a.py": "python", "README.md": "doc"}
-        measurement = clones.CloneMeasurement([], Diagnostics(), "completed")
+        measurement = clones._CloneMeasurement([], Diagnostics(), "completed")
         with (
-            mock.patch.object(clones, "measure_clones", return_value=measurement) as measure,
+            mock.patch.object(clones, "_measure_clones", return_value=measurement) as measure,
             contextlib.redirect_stdout(io.StringIO()),
             contextlib.redirect_stderr(io.StringIO()),
         ):
-            result = checks.run_check(
-                self.root, config, check, sorted(classes), classes, prefix="check: clones",
-                evidence_dir=self.root,
+            result = checks._run_check(
+                check,
+                workspace=checks._CheckWorkspace(
+                    root=self.root, config=config, files=sorted(classes), classes=classes
+                ),
+                destination=checks._CheckDestination(prefix="check: clones", evidence_dir=self.root),
             )
         measure.assert_called_once()
         self.assertEqual(measure.call_args.args[1], {"a.py": "python"})
@@ -1058,15 +1086,9 @@ class StubAdapterTests(unittest.TestCase):
                 if suite:
                     config_text += "\ntests_pattern = 'Ran ([0-9]+) test'\n"
                 config = self.config(config_text)
-                check = config.checks["stub"]
                 with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-                    result = checks.run_check(
-                        self.root, config, check, ["a.py"], {"a.py": "python"},
-                        prefix="check: stub", evidence_dir=self.root,
-                    )
-                    empty = checks.run_check(
-                        self.root, config, check, [], {}, prefix="check: stub", evidence_dir=self.root,
-                    )
+                    result = self.run_stub_check(config, ["a.py"])
+                    empty = self.run_stub_check(config, [])
                 self.assertEqual(result.outcome, "pass", result.reason)
                 expected = "a.py" if argument == "{files}" else argument
                 self.assertEqual((result.diagnostics.argv or [])[-1], expected)
@@ -1079,11 +1101,11 @@ class StubAdapterTests(unittest.TestCase):
         descriptor = dataclasses.replace(
             STUB, name="coverage-bridge", keys=("requires",), parse=parse_coverage_bridge,
         )
-        adapters.register_adapter(descriptor)
-        self.addCleanup(adapters.remove_adapter, descriptor.name)
+        adapters._register_adapter(descriptor)
+        self.addCleanup(adapters._remove_adapter, descriptor.name)
         (self.root / "suite.el").touch()
         config = self.config(COVERAGE_CONFIG)
-        scheduled = checks._needed_order(config, [config.checks["verify"]])
+        scheduled = checks.needed_order(config, [config.checks["verify"]])
         for check in config.checks.values():
             if "crap" in check.evidence:
                 self.assertIn(check.id, scheduled)
@@ -1096,15 +1118,7 @@ class StubAdapterTests(unittest.TestCase):
         self.assertEqual(check.spec, StubSpec(4))
         self.assertEqual(check.threshold, 0)
 
-        result = checks.run_check(
-            self.root,
-            config,
-            check,
-            ["a.py"],
-            {"a.py": "python"},
-            prefix="check: stub",
-            evidence_dir=self.root,
-        )
+        result = self.run_stub_check(config, ["a.py"])
         self.assertEqual(result.outcome, "pass")
         self.assertEqual((result.tests_ran, result.tests_skipped), (4, 0))
         self.assertEqual(ratchet._display_number(2.5, check.descriptor), "2.50")
@@ -1125,13 +1139,16 @@ class StubAdapterTests(unittest.TestCase):
         config = self.config(VERIFICATION_CONFIG)
         files = ["a.py"]
         classes = {"a.py": "python"}
-        stub = checks.run_check(
-            self.root, config, config.checks["stub"], files, classes,
-            prefix="check: stub", evidence_dir=self.root,
+        stub = checks._run_check(
+            config.checks["stub"],
+            workspace=checks._CheckWorkspace(root=self.root, config=config, files=files, classes=classes),
+            destination=checks._CheckDestination(prefix="check: stub", evidence_dir=self.root),
         )
-        verification = checks.run_check(
-            self.root, config, config.checks["verification"], files, classes,
-            prefix="check: verification", evidence_dir=self.root, prior={"stub": stub},
+        verification = checks._run_check(
+            config.checks["verification"],
+            workspace=checks._CheckWorkspace(root=self.root, config=config, files=files, classes=classes),
+            execution=checks._CheckExecution(prior={"stub": stub}),
+            destination=checks._CheckDestination(prefix="check: verification", evidence_dir=self.root),
         )
         self.assertEqual(verification.outcome, "pass", verification.reason)
         self.assertTrue(verification.is_satisfied())
@@ -1147,7 +1164,7 @@ class StubAdapterTests(unittest.TestCase):
         config = self.config(text)
         check = config.checks["clones"]
         self.assertIsNone(check.baseline)
-        self.assertEqual(gate_result._baseline_entries(check), [])
+        self.assertEqual(gate_result.load_check_baseline(check), [])
 
     def test_built_in_adapter_with_an_existing_baseline_loads_it(self) -> None:
         (self.root / "quality-gate-clones.toml").write_text(
@@ -1157,7 +1174,7 @@ class StubAdapterTests(unittest.TestCase):
             encoding="utf-8",
         )
         config = self.config(with_clones())
-        entries = gate_result._baseline_entries(config.checks["clones"])
+        entries = gate_result.load_check_baseline(config.checks["clones"])
         self.assertEqual(
             [(entry.subject, entry.bound, entry.reason) for entry in entries],
             [("fp1", 1, "reviewed")],
@@ -1181,13 +1198,13 @@ class StubAdapterTests(unittest.TestCase):
             ("widget", "widget existing", "new widget added"),
         ):
             descriptor = dataclasses.replace(STUB, name=f"subject-{noun or 'empty'}", subject_noun=noun)
-            adapters.register_adapter(descriptor)
-            self.addCleanup(adapters.remove_adapter, descriptor.name)
+            adapters._register_adapter(descriptor)
+            self.addCleanup(adapters._remove_adapter, descriptor.name)
             for adapter in (descriptor, descriptor.name):
                 with self.subTest(noun=noun, adapter=adapter):
                     errors = io.StringIO()
                     with contextlib.redirect_stderr(errors):
-                        result = evaluate(
+                        result = _evaluate(
                             [
                                 ratchet.Finding("existing", 2, "file:1"),
                                 ratchet.Finding("added", 2, "file:2"),
@@ -1210,7 +1227,7 @@ class StubAdapterTests(unittest.TestCase):
         finding = ratchet.Finding(
             "tests:tests:executed", 5, "test summary", kind="metric"
         )
-        result = evaluate(
+        result = _evaluate(
             [finding],
             [entry],
             threshold=0,
@@ -1226,7 +1243,7 @@ class StubAdapterTests(unittest.TestCase):
         finding = ratchet.Finding(
             "not-a-test-subject", 5, "test summary", kind="executed"
         )
-        result = evaluate(
+        result = _evaluate(
             [finding],
             [ratchet.BaselineEntry("not-a-test-subject", 4, "floor")],
             threshold=0,
@@ -1241,7 +1258,7 @@ class StubAdapterTests(unittest.TestCase):
 
     def test_descriptor_subject_rule_covers_floor_kind(self) -> None:
         entry = ratchet.BaselineEntry("floor-subject", 4, "floor")
-        result = evaluate(
+        result = _evaluate(
             [ratchet.Finding("floor-subject", 5, "file:1", kind="floor")],
             [entry],
             threshold=0,
@@ -1257,8 +1274,8 @@ class StubAdapterTests(unittest.TestCase):
         descriptor = dataclasses.replace(
             FLOOR_STUB, default_direction="min", entry_direction=None,
         )
-        adapters.register_adapter(descriptor)
-        self.addCleanup(adapters.remove_adapter, descriptor.name)
+        adapters._register_adapter(descriptor)
+        self.addCleanup(adapters._remove_adapter, descriptor.name)
         path = self.root / "floor.toml"
         path.write_text(
             baseline_text(
@@ -1267,12 +1284,12 @@ class StubAdapterTests(unittest.TestCase):
             ),
             encoding="utf-8",
         )
-        entries = load_baseline(
+        entries = _load_baseline(
             path, check_id="floor", metric_version="stub/1",
             adapter=descriptor, direction="max",
         )
         self.assertEqual(entries[0].direction, "min")
-        result = evaluate(
+        result = _evaluate(
             [ratchet.Finding("anything", 3, "file:1")], entries,
             threshold=0, enforcement="enforced", prefix="check: floor",
             adapter=descriptor, domain=ratchet.Domain.all(), direction="max",
@@ -1282,7 +1299,7 @@ class StubAdapterTests(unittest.TestCase):
         self.assertFalse(result.satisfied)
 
     def test_finding_without_entry_uses_the_subject_rule(self) -> None:
-        result = evaluate(
+        result = _evaluate(
             [ratchet.Finding("floor-subject", 5, "file:1", kind="metric")], [],
             threshold=0, enforcement="enforced", prefix="check: stub",
             adapter=STUB, domain=ratchet.Domain.all(), direction="max",
@@ -1292,7 +1309,7 @@ class StubAdapterTests(unittest.TestCase):
         self.assertFalse(result.satisfied)
 
     def test_prune_keeps_a_minimum_metric_at_its_measured_value(self) -> None:
-        result = evaluate(
+        result = _evaluate(
             [ratchet.Finding("floor-subject", 5, "file:1", kind="floor")],
             [ratchet.BaselineEntry("floor-subject", 4, "floor")],
             threshold=0,

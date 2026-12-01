@@ -27,6 +27,8 @@ from quality_gate import adapters, env_surface, policy, runner, shell_lang
 from quality_gate.adapters import load_config
 from quality_gate.ratchet import FindingResult
 
+__all__ = ()
+
 
 FIXTURES = GATE / "tests" / "fixtures" / "env_surface"
 
@@ -155,14 +157,14 @@ class Example:
             'def example(os=os.getenv("DEFAULT")): os.getenv("SHADOWED")\n'
             'class Example(os.getenv("BASE")): import os; os.getenv("BODY")\n'
         )
-        reader = env_surface.PythonReader(tree, "a.py")
+        reader = env_surface._PythonReader(tree, "a.py")
         reader.visit_FunctionDef(syntax_node(tree.body[1], ast.FunctionDef))
         reader.visit_ClassDef(syntax_node(tree.body[2], ast.ClassDef))
         self.assertEqual([row.name for row in reader.findings], ["DEFAULT", "BASE", "BODY"])
 
     def test_env_surface_subscript_and_membership_consume_the_mapping(self) -> None:
         tree = ast.parse('import os\n"FIRST" in os.environ in values\nos.environ["SECOND"]')
-        reader = env_surface.PythonReader(tree, "a.py")
+        reader = env_surface._PythonReader(tree, "a.py")
         reader.visit_Compare(syntax_node(syntax_node(tree.body[1], ast.Expr).value, ast.Compare))
         reader.visit_Subscript(syntax_node(syntax_node(tree.body[2], ast.Expr).value, ast.Subscript))
         self.assertEqual([row.name for row in reader.findings], ["FIRST", "SECOND"])
@@ -173,7 +175,7 @@ class Example:
             'subprocess.run([], env=os.environ.copy())\n'
             'os.environ.copy()\n'
         )
-        reader = env_surface.PythonReader(tree, "a.py")
+        reader = env_surface._PythonReader(tree, "a.py")
         child, standalone = (
             syntax_node(syntax_node(node, ast.Expr).value, ast.Call) for node in tree.body[1:]
         )
@@ -190,7 +192,7 @@ class Example:
             'import os\n{**os.environ, "CHILD": "value", key: "value"}\n'
             '[("PAIR", "value"), dynamic_pair]'
         )
-        reader = env_surface.PythonReader(tree, "a.py")
+        reader = env_surface._PythonReader(tree, "a.py")
         reader.dict_writes(syntax_node(syntax_node(tree.body[1], ast.Expr).value, ast.Dict), inherited=True)
         reader.pair_writes(syntax_node(syntax_node(tree.body[2], ast.Expr).value, ast.List))
         self.assertEqual([(row.name, row.access) for row in reader.findings], [
@@ -239,7 +241,7 @@ class Example:
             '    alias["READ"]\n'
             '    env["WRITE"] = "value"\n'
         )
-        reader = env_surface.PythonReader(tree, "a.py")
+        reader = env_surface._PythonReader(tree, "a.py")
         body = syntax_node(tree.body[1], ast.FunctionDef).body
         local, alias = body[:2]
         reader.visit_Assign(syntax_node(local, ast.Assign))
@@ -254,7 +256,7 @@ class Example:
 
     def test_env_surface_star_import_visitor_ignores_non_os_imports(self) -> None:
         tree = ast.parse("from pathlib import *\nfrom .os import *\nfrom os import *")
-        reader = env_surface.PythonReader(tree, "a.py")
+        reader = env_surface._PythonReader(tree, "a.py")
         for node in tree.body:
             reader.visit_ImportFrom(syntax_node(node, ast.ImportFrom))
         self.assertEqual(reader.findings, [env_surface.Finding(None, "a.py", 3, "computed")])

@@ -28,8 +28,10 @@ from test_verification import (
 from quality_gate import adapters, checks, policy, worklist
 from test_check import SLEEP_STUB
 from quality_gate.adapters import load_config
-from quality_gate.gate_result import AdapterContext, CheckResult, _check_result
+from quality_gate.gate_result import AdapterContext, CheckResult, check_result
 from typing import Never
+
+__all__ = ()
 
 
 ALPHA = """def alpha(value):
@@ -215,7 +217,7 @@ class _BridgeSpec:
 
 
 def _bridge_parse(raw: dict[str, object], root: Path, path: Path, full_key: str) -> policy.ParsedSpec:
-    required = policy._string(raw, "requires", path, f"{full_key}.requires")
+    required = policy.string(raw, "requires", path, f"{full_key}.requires")
     return policy.ParsedSpec(_BridgeSpec(required), "bridge/1", ("tests",), requires=required)
 
 
@@ -224,13 +226,13 @@ def _bridge_run(context: AdapterContext) -> CheckResult:
     spec = check.spec
     assert isinstance(spec, _BridgeSpec)
     required = prior[spec.requires]
-    return _check_result(check, time.monotonic(), required.outcome,
+    return check_result(check, time.monotonic(), required.outcome,
                          tests_ran=required.tests_ran, tests_skipped=required.tests_skipped)
 
 
 def _no_threshold_parse(raw: dict[str, object], root: Path, path: Path, full_key: str) -> policy.ParsedSpec:
     from types import SimpleNamespace
-    baseline = Path(policy._string(raw, "baseline", path, f"{full_key}.baseline"))
+    baseline = Path(policy.string(raw, "baseline", path, f"{full_key}.baseline"))
     if not baseline.is_absolute():
         baseline = root / baseline
     return adapters.ParsedSpec(
@@ -905,11 +907,11 @@ class WorklistCheckErrorTests(FixtureCase):
             OSError("cannot create the run directory"),
         ):
             with self.subTest(error=type(error).__name__), mock.patch.object(
-                worklist, "_run_policy_checks", side_effect=error
+                worklist, "run_policy_checks", side_effect=error
             ), contextlib.redirect_stdout(io.StringIO()) as stdout, \
                     contextlib.redirect_stderr(io.StringIO()) as stderr:
                 code = worklist.command_worklist(
-                    self.repo, config, ["crap"], False
+                    self.repo, config, ["crap"], json_output=False
                 )
             self.assertEqual(code, 1)
             self.assertNotIn("worklist: churn x current value", stdout.getvalue())

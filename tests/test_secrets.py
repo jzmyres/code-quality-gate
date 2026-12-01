@@ -1,3 +1,4 @@
+"""Verify the scanner receives and reports the intended repository inputs."""
 from __future__ import annotations
 
 import base64
@@ -31,6 +32,8 @@ from quality_gate import adapters, checks, digest_fields, files, runner, secrets
 from quality_gate.adapters import load_config
 from quality_gate.gate_result import CheckResult
 from quality_gate.policy import ConfigError
+
+__all__ = ()
 
 DIGEST_FIELDS = """
 [[rule]]
@@ -138,7 +141,7 @@ class SecretsTests(FixtureCase):
 
     def _require_scanner(self) -> Path:
         tool = tools.load_tools(GATE / "tools.lock.toml")["betterleaks"]
-        if not tools._tool_binary(tool, tools._tools_dir()).exists():
+        if not tools._tool_binary(tool, tools.tool_cache_dir()).exists():
             self.skipTest("pinned Betterleaks is absent; run python3 -I qg.py tools fetch")
         return tools.tool_binary("betterleaks").resolve()
 
@@ -337,8 +340,8 @@ class SecretsTests(FixtureCase):
             mappings._begin_sequence(0)
         with self.assertRaisesRegex(ValueError, "mapping"):
             mappings._mapping_entry(b"wrong_indentation:", 2)
-        self.assertEqual(mappings._scalar(5, b'"scalar"', 0, False), (6, 12))
-        self.assertEqual(mappings._scalar(5, b"folded plain", 0, True), (5, 5))
+        self.assertEqual(mappings._scalar(5, b'"scalar"', 0, continued=False), (6, 12))
+        self.assertEqual(mappings._scalar(5, b"folded plain", 0, continued=True), (5, 5))
         self.assertIsNone(mappings.read(8, b"  continuation", 0))
 
     def test_digest_fields_are_protected_and_require_algorithm_and_writer_reason(self) -> None:
@@ -397,9 +400,12 @@ class SecretsTests(FixtureCase):
         stdout, stderr = io.StringIO(), io.BytesIO()
         stream = io.TextIOWrapper(stderr, encoding="utf-8", write_through=True)
         with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stream):
-            result = checks.run_check(
-                root or self.repo, self.config, self.config.checks["secrets"], [], {},
-                prefix="check: secrets", evidence_dir=self.evidence,
+            result = checks._run_check(
+                self.config.checks["secrets"],
+                workspace=checks._CheckWorkspace(
+                    root=root or self.repo, config=self.config, files=[], classes={}
+                ),
+                destination=checks._CheckDestination(prefix="check: secrets", evidence_dir=self.evidence),
             )
         return result, stdout.getvalue(), stderr.getvalue()
 
@@ -595,8 +601,11 @@ class SecretsTests(FixtureCase):
         stderr = io.BytesIO()
         with contextlib.redirect_stderr(io.TextIOWrapper(stderr, encoding="utf-8")):
             result = secrets.scan(
-                Path(sys.executable), self.repo, self.evidence, selected,
-                open_parent=files._parent_fd, run=launch,
+                Path(sys.executable),
+                self.repo,
+                self.evidence,
+                selected,
+                execution=secrets.ScannerExecution(open_parent=files.parent_fd, run=launch),
             )
             self.assertEqual(stderr.getvalue(), first.stdout + first.stderr)
         self.assertIs(result, first)
@@ -1001,7 +1010,7 @@ reason = "synthetic compressed payload"
         child = runner.run(
             [*secrets._scanner_argv(binary), "--exit-code=3", "--report-format=json",
              "--report-path=-", "--", "checksums.py"],
-            cwd=self.repo, env={}, budget_seconds=60, capture_limit=None,
+            cwd=self.repo, env={}, limits=runner.RunLimits(budget_seconds=60, capture_limit=None),
         )
         self.assertEqual(child.returncode, 3, child.stderr_text)
         row, = json.loads(child.stdout)
@@ -1065,7 +1074,7 @@ reason = "synthetic compressed payload"
         scanner = runner.run(
             [*secrets._scanner_argv(binary), "--exit-code=3", "--report-format=json",
              "--report-path=-", "--", "report.json"],
-            cwd=self.repo, env={}, budget_seconds=60, capture_limit=None,
+            cwd=self.repo, env={}, limits=runner.RunLimits(budget_seconds=60, capture_limit=None),
         )
         self.assertEqual(scanner.returncode, 3, scanner.stderr_text)
         finding, = json.loads(scanner.stdout)
@@ -1156,9 +1165,19 @@ reason = "synthetic compressed payload"
             mock.patch.object(secrets, "load_json", wraps=secrets.load_json) as parse,
         ):
             result = secrets.scan_verified(
-                binary, self.repo, self.evidence, ("pack.raw", "report.json"), declarations,
-                tracked={"pack.raw"}, open_parent=files._parent_fd,
-                run=partial(runner.run, cwd=self.evidence, env={}, budget_seconds=60, capture_limit=None),
+                binary,
+                ("pack.raw", "report.json"),
+                proofs=secrets.PayloadProofs(declarations=declarations, tracked={"pack.raw"}),
+                execution=secrets.VerifiedScannerExecution(
+                    open_parent=files.parent_fd,
+                    run=partial(
+                        runner.run,
+                        cwd=self.evidence,
+                        env={},
+                        limits=runner.RunLimits(budget_seconds=60, capture_limit=None),
+                    ),
+                ),
+                checkout=secrets.ScanCheckout(root=self.repo, directory=self.evidence),
             )
         self.assertEqual(result.child.execution, "completed")
         self.assertEqual((result.verified, result.unresolved), (2, 1))
@@ -1448,8 +1467,13 @@ decoded_sha256 = "{decoded_pin or hashlib.sha256(record).hexdigest()}"
                 child = runner.RunResult((), "completed", code, stdout=report)
                 with self.assertRaisesRegex(ValueError, "Betterleaks"):
                     secrets.scan_verified(
-                        Path(sys.executable), self.repo, self.evidence, [], (),
-                        tracked=set(), open_parent=files._parent_fd, run=mock.Mock(return_value=child),
+                        Path(sys.executable),
+                        [],
+                        proofs=secrets.PayloadProofs(declarations=(), tracked=set()),
+                        execution=secrets.VerifiedScannerExecution(
+                            open_parent=files.parent_fd, run=mock.Mock(return_value=child)
+                        ),
+                        checkout=secrets.ScanCheckout(root=self.repo, directory=self.evidence),
                     )
 
     def test_provenance_declarations_reject_invalid_rows(self) -> None:

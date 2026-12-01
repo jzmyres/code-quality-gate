@@ -11,6 +11,8 @@ from support import BASE_CONFIG, GATE, FixtureCase, baseline_text, output
 
 from quality_gate import elisp_lang, python_lang, speculative_generality as generality
 
+__all__ = ()
+
 CHECK = "speculative_generality"
 CONFIG = BASE_CONFIG.replace('checks = ["smoke"]', f'checks = ["{CHECK}"]').replace(
     'pattern = "*.py"', 'pattern = "[as]*"',

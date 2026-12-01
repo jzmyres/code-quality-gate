@@ -18,8 +18,9 @@ from support import (
 
 from quality_gate import checks, files
 from quality_gate.gate_result import CheckResult
-from quality_gate.policy import CheckDef, Config
-from quality_gate.module_graph import GraphCache
+from quality_gate.policy import CheckDef
+
+__all__ = ()
 
 
 SOURCE_BASELINE = "quality-gate-source-chars.toml"
@@ -133,9 +134,9 @@ class OneResolutionTests(FixtureCase):
         return measurements
 
     def test_a_run_with_both_diffing_adapters_resolves_the_variable_once(self) -> None:
-        original = files._verified_commit
+        original = files.verified_commit
         with mock.patch.object(
-            files, "_verified_commit", wraps=original
+            files, "verified_commit", wraps=original
         ) as checked:
             result, document = self.run_all(env={"QG_DIFF_BASE": self.base_commit})
         self.assertEqual(result.returncode, 1, output(result))
@@ -181,13 +182,14 @@ class OneResolutionTests(FixtureCase):
         dispatch = checks._run_selected_check
 
         def move_reference(
-            root: Path, config: Config, check: CheckDef,
-            *args: *tuple[list[str], dict[str, str], Path, dict[str, CheckResult],
-                          files.DiffBaseOverride, int, GraphCache],
+            check: CheckDef, directory: Path, prior: dict[str, CheckResult], *,
+            workspace: checks.CheckInventory, dependencies: checks._DispatchDependencies,
         ) -> CheckResult:
             if check.id == "source-chars":
-                files.run_git(root, ["branch", "-f", "judged", "HEAD"], "move fixture's judged branch")
-            return dispatch(root, config, check, *args)
+                files.run_git(
+                    workspace.root, ["branch", "-f", "judged", "HEAD"], "move fixture's judged branch"
+                )
+            return dispatch(check, directory, prior, workspace=workspace, dependencies=dependencies)
 
         with mock.patch.object(checks, "_run_selected_check", side_effect=move_reference):
             result, document = self.run_all()
@@ -220,7 +222,7 @@ class OneResolutionTests(FixtureCase):
 
     def test_a_branch_that_moves_after_resolution_keeps_one_commit(self) -> None:
         self.git("branch", "moving", self.base_commit)
-        original = files._verified_commit
+        original = files.verified_commit
 
         def verify_then_move(root: Path, value: str) -> tuple[str | None, str]:
             commit, problem = original(root, value)
@@ -229,7 +231,7 @@ class OneResolutionTests(FixtureCase):
             return commit, problem
 
         with mock.patch.object(
-            files, "_verified_commit", side_effect=verify_then_move
+            files, "verified_commit", side_effect=verify_then_move
         ):
             result, document = self.run_all(env={"QG_DIFF_BASE": "moving"})
         self.assertEqual(result.returncode, 1, output(result))

@@ -6,6 +6,8 @@ from support import BASE_CONFIG, FixtureCase, baseline_text, output
 
 from quality_gate import comments, elisp_lang, python_lang, shell_lang
 
+__all__ = ()
+
 
 CHECK = "swallowed_errors"
 CONFIG = BASE_CONFIG.replace('checks = ["smoke"]', f'checks = ["{CHECK}"]').replace(

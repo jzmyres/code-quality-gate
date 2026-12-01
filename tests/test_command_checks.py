@@ -1,6 +1,7 @@
 """Tests for command checks, tool tokens and execution reporting."""
 from __future__ import annotations
 
+from dataclasses import dataclass
 import importlib
 import json
 import subprocess
@@ -26,6 +27,8 @@ from support import (
 
 from quality_gate import adapters, gate_result, tools
 
+__all__ = ()
+
 sys.path.insert(0, str(GATE))
 regexrun = importlib.import_module("quality_gate.regexrun")
 output_patterns = importlib.import_module("quality_gate.output_patterns")
@@ -44,17 +47,38 @@ def process_state(pid: int) -> str | None:
     return stat.rpartition(")")[2].split()[0]
 
 
+@dataclass(frozen=True, kw_only=True)
+class _OutputPatterns:
+    must_match: str | None = None
+    tests_pattern: str | None = None
+    skipped_pattern: str | None = None
+
+
+_DEFAULT_OUTPUT_PATTERNS = _OutputPatterns()
+
+
+@dataclass(frozen=True, kw_only=True)
+class _CommandSelection:
+    enforcement: str = "enforced"
+    classes: tuple[str, ...] = ("python",)
+
+
+_DEFAULT_COMMAND_SELECTION = _CommandSelection()
+
+
 def with_command(
     run: str,
     *,
     identifier: str = "lint",
     budget: int | None = None,
-    must_match: str | None = None,
-    tests_pattern: str | None = None,
-    skipped_pattern: str | None = None,
-    enforcement: str = "enforced",
-    classes: tuple[str, ...] = ("python",),
+    patterns: _OutputPatterns = _DEFAULT_OUTPUT_PATTERNS,
+    selection: _CommandSelection = _DEFAULT_COMMAND_SELECTION,
 ) -> str:
+    must_match = patterns.must_match
+    tests_pattern = patterns.tests_pattern
+    skipped_pattern = patterns.skipped_pattern
+    enforcement = selection.enforcement
+    classes = selection.classes
     text = BASE_CONFIG
     for name in classes:
         text = _add_check_to_class(text, name, identifier)
@@ -157,7 +181,7 @@ class CommandCheckTests(FixtureCase):
             with_command(
                 '["python3", "-c", "import sys; '
                 "print('needle', file=sys.stderr)\"]",
-                must_match="needle",
+                patterns=_OutputPatterns(must_match="needle"),
             )
         )
         result = self.run_qg("check")
@@ -167,7 +191,7 @@ class CommandCheckTests(FixtureCase):
         self.write_config(
             with_command(
                 '["python3", "-c", "print(\'haystack\')"]',
-                must_match="needle",
+                patterns=_OutputPatterns(must_match="needle"),
             )
         )
         result = self.run_qg("check")
@@ -180,7 +204,7 @@ class CommandCheckTests(FixtureCase):
         self.write_config(
             with_command(
                 '["python3", "-c", "print(\'x\')", "{files}"]',
-                classes=("empty",),
+                selection=_CommandSelection(classes=("empty",)),
             )
         )
         result, document = self.run_json()
@@ -271,7 +295,7 @@ class CommandCheckTests(FixtureCase):
             ["python3", "-c", "print('Ran 2 tests in 0.10s')"]
         )
         self.write_config(
-            with_command(run, tests_pattern="^Ran (\\d+) tests? in")
+            with_command(run, patterns=_OutputPatterns(tests_pattern="^Ran (\\d+) tests? in"))
         )
         result, document = self.run_json()
         self.assertEqual(result.returncode, 0, output(result))
@@ -292,8 +316,9 @@ class CommandCheckTests(FixtureCase):
         self.write_config(
             with_command(
                 run,
-                tests_pattern="^Ran (\\d+) tests? in",
-                skipped_pattern="skipped=(\\d+)",
+                patterns=_OutputPatterns(
+                    tests_pattern="^Ran (\\d+) tests? in", skipped_pattern="skipped=(\\d+)"
+                ),
             )
         )
         result, check = self.failed_lint()
@@ -313,8 +338,9 @@ class CommandCheckTests(FixtureCase):
         self.write_config(
             with_command(
                 run,
-                tests_pattern="^Ran (\\d+) tests? in",
-                skipped_pattern="skipped=(\\d+)",
+                patterns=_OutputPatterns(
+                    tests_pattern="^Ran (\\d+) tests? in", skipped_pattern="skipped=(\\d+)"
+                ),
             )
         )
         result, check = self.failed_lint()
@@ -332,8 +358,9 @@ class CommandCheckTests(FixtureCase):
         self.write_config(
             with_command(
                 run,
-                tests_pattern="^Ran (\\d+) tests? in",
-                skipped_pattern="skipped=(-?\\d+)",
+                patterns=_OutputPatterns(
+                    tests_pattern="^Ran (\\d+) tests? in", skipped_pattern="skipped=(-?\\d+)"
+                ),
             )
         )
         result, check = self.failed_lint()
@@ -455,7 +482,7 @@ class CommandCheckTests(FixtureCase):
             ["python3", "-c", "print('a' * 27 + '!')"]
         )
         self.write_config(
-            with_command(run, budget=1, must_match="(a+)+$")
+            with_command(run, budget=1, patterns=_OutputPatterns(must_match="(a+)+$"))
         )
         started = time.monotonic()
         result, check = self.failed_lint()
@@ -520,12 +547,12 @@ class RegexRunnerTests(unittest.TestCase):
                 child = runner.RunResult(argv=(), execution="completed", returncode=0,
                                          stdout=text.encode())
                 with mock.patch.object(output_patterns, "run", return_value=child):
-                    matches, result = output_patterns._pattern_matches({"tests": "pattern"}, "text", 60)
+                    matches, result = output_patterns.pattern_matches({"tests": "pattern"}, "text", 60)
                 self.assertIsNone(matches)
                 self.assertIs(result, child)
 
     def test_evaluate_returns_the_captures_of_every_pattern(self) -> None:
-        result = regexrun.evaluate(
+        result = regexrun._evaluate(
             {
                 "text": "Ran 2 tests\nskipped=1",
                 "patterns": {
@@ -539,7 +566,7 @@ class RegexRunnerTests(unittest.TestCase):
         )
 
     def test_evaluate_returns_no_matches(self) -> None:
-        result = regexrun.evaluate(
+        result = regexrun._evaluate(
             {"text": "nothing", "patterns": {"tests": r"Ran (\d+)"}}
         )
         self.assertEqual(result, {"tests": []})

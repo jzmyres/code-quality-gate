@@ -13,12 +13,12 @@ from .gate_result import CHURN_FIELDS
 from .json_input import array, field, mapping
 
 
-def node_id(kind: str, canonical_path: str) -> str:
+def _node_id(kind: str, canonical_path: str) -> str:
     key = unicodedata.normalize("NFC", kind + canonical_path).encode("utf-8")
     return hashlib.sha256(key).hexdigest()[:16]
 
 
-def checksum(files: Sequence[Mapping[str, object]], lenses: Mapping[str, object]) -> str:
+def _checksum(files: Sequence[Mapping[str, object]], lenses: Mapping[str, object]) -> str:
     body = json.dumps({"files": files, "lenses": lenses}, separators=(",", ":"),
                       ensure_ascii=False, allow_nan=False)
     return hashlib.md5(body.encode("utf-8"), usedforsecurity=False).hexdigest()
@@ -42,10 +42,10 @@ class _TreeNode(TypedDict):
     children: NotRequired[list[_TreeNode]]
 
 
-class FileTree:
+class _FileTree:
     def __init__(self) -> None:
         self.root: _TreeNode = {
-            "id": node_id("Folder", "/"),
+            "id": _node_id("Folder", "/"),
             "name": "root",
             "type": "Folder",
             "children": [],
@@ -55,7 +55,7 @@ class FileTree:
         self._paths = {self.root["id"]: "/"}
 
     def _node(self, parent: _TreeNode, kind: str, path: str, name: str) -> _TreeNode:
-        identifier = node_id(kind, "/" + path)
+        identifier = _node_id(kind, "/" + path)
         if identifier in self._paths:
             original = self._paths[identifier]
             raise ValueError(f"path {path!r} shares a CodeCharta node ID with {original!r}")
@@ -199,7 +199,7 @@ def _dependency_lens(snapshot: Mapping[str, object], dependency: _Record) -> dic
 
 def export(snapshot: Mapping[str, object], project_name: str) -> tuple[_Record, dict[str, int]]:
     """Return the CodeCharta document and counts of omitted snapshot edge rows."""
-    tree = FileTree()
+    tree = _FileTree()
     files = [file for module in _objects(snapshot["modules"], "modules")
              for file in _objects(module["files"], "files")]
     attributes, types = {}, {}
@@ -217,5 +217,5 @@ def export(snapshot: Mapping[str, object], project_name: str) -> tuple[_Record, 
         **_dependency_lens(snapshot, dependency),
     }
     roots = [tree.root]
-    meta = {"projectName": project_name, "apiVersion": "2.1", "checksum": checksum(roots, lenses)}
+    meta = {"projectName": project_name, "apiVersion": "2.1", "checksum": _checksum(roots, lenses)}
     return {"meta": meta, "files": roots, "lenses": lenses}, omitted

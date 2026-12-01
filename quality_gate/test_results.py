@@ -7,9 +7,11 @@ import shutil
 import sys
 import tempfile
 import time
+from .gate_result import TimedCheck
+from .gate_result import TestEvidence
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, replace, field
 from enum import StrEnum
 from pathlib import Path
 from typing import Literal, NotRequired, Protocol, TypedDict, runtime_checkable
@@ -19,24 +21,24 @@ from .gate_result import (
     AdapterContext,
     CheckResult,
     CoverageEvidence as CoverageEvidence,
-    _check_result,
-    _combined_reason,
-    _finish_test_result,
-    _TimedSpec,
-    _merge_temporary_reason,
-    _tests_result,
+    check_result,
+    combined_reason,
+    finish_test_result,
+    TimedSpec,
+    merge_temporary_reason,
+    tests_result,
 )
 from .json_input import load_json
 from .policy import CheckDef, UsageError
 from .ratchet import FindingResult
 from .resources import Boundary, MemorySummary, Sampler, TestMemory
 from .runner import Diagnostics, RunResult, execution_outcome
-from .tools import _make_directories_writable
+from .tools import make_directories_writable
 
 TEMPORARY_PATH_LIMIT = 10
 
 
-def _temporary_test_directory() -> Path:
+def temporary_test_directory() -> Path:
     """Create the fresh directory a test suite receives as TMPDIR."""
     try:
         return Path(tempfile.mkdtemp(prefix="qg-t-"))
@@ -81,7 +83,8 @@ def _temporary_entry_text(name: str, count: int) -> str:
     return f"{name} ({_temporary_count(count, 'path', 'paths')})"
 
 
-def _temporary_reason(paths: list[str]) -> str | None:
+def read_cleanup_errors(paths: list[str]) -> str | None:
+    """Collect error text from cleanup reports left by test workers."""
     if len(paths) > 0:
         entries = _temporary_entries(paths)
         shown = ", ".join(
@@ -99,18 +102,19 @@ def _temporary_reason(paths: list[str]) -> str | None:
     return None
 
 
-def _remove_temporary_directory(directory: Path) -> str | None:
+def remove_temporary_directory(directory: Path) -> str | None:
+    """Remove test evidence files after restoring permissions needed for cleanup."""
     if not os.path.lexists(directory):
         return None
     try:
-        _make_directories_writable(directory)
+        make_directories_writable(directory)
         shutil.rmtree(directory)
     except OSError as error:
         return f"cannot remove the temporary directory {directory}: {error}"
     return None
 
 
-def _finish_temporary(directory: Path) -> list[str]:
+def finish_temporary(directory: Path) -> list[str]:
     """List the paths left in DIRECTORY, then remove it."""
     paths: list[str] = []
     listing_error: str | None = None
@@ -118,7 +122,7 @@ def _finish_temporary(directory: Path) -> list[str]:
         paths = _temporary_paths(directory)
     except OSError as error:
         listing_error = f"cannot list the temporary directory {directory}: {error}"
-    removal_error = _remove_temporary_directory(directory)
+    removal_error = remove_temporary_directory(directory)
     if removal_error is not None:
         raise UsageError(removal_error)
     if listing_error is not None:
@@ -127,6 +131,7 @@ def _finish_temporary(directory: Path) -> list[str]:
 
 
 class Outcome(StrEnum):
+    """Name the portable terminal outcomes shared by native suite adapters."""
     PASSED = "passed"
     FAILED = "failed"
     SKIPPED = "skipped"
@@ -136,6 +141,7 @@ class Outcome(StrEnum):
 
 @dataclass(frozen=True)
 class SuiteEvidence:
+    """Retain discovered test IDs, observed outcomes and collection failures for replay."""
     tests: dict[str, str]
     outcomes: dict[str, Outcome]
     collection_errors: dict[str, str]
@@ -155,6 +161,7 @@ def _suite_text_fields(value: object, field: str) -> dict[str, str]:
 
 
 def read_suite_evidence(report: Path, child: RunResult) -> SuiteEvidence:
+    """Validate a persisted suite receipt against the subprocess evidence."""
     if (child.execution, child.returncode) != ("completed", 0):
         raise MeasurementUnavailableError(f"suite could not start or complete: {_suite_probe_error(child)}")
     try:
@@ -173,13 +180,14 @@ def read_suite_evidence(report: Path, child: RunResult) -> SuiteEvidence:
 
 @dataclass(frozen=True)
 class TestRecord:
+    """Preserve a test occurrence's native outcome, timing and resource attribution."""
     name: str
     outcome: Outcome
     duration: float | None
     failure_text: str | None
     native_outcome: str
     position: int | None = None
-    expected: bool | None = None
+    expected: bool | None = field(default=None, kw_only=True)
     boundary: Boundary | None = None
     peak_rss_mib: float | None = None
     samples: int = 0
@@ -194,7 +202,7 @@ class _CountFields(TypedDict, total=False):
 
 
 @dataclass(frozen=True)
-class Counts:
+class _Counts:
     ran: int
     skipped: int
 
@@ -206,12 +214,13 @@ class Counts:
         return {"measurement": {"tests": self.executed}, "tests_ran": self.ran, "tests_skipped": self.skipped}
 
 
-def count_outcomes(records: Sequence[TestRecord]) -> Counter[Outcome]:
+def _count_outcomes(records: Sequence[TestRecord]) -> Counter[Outcome]:
     return Counter(record.outcome for record in records)
 
 
 def ert_native_counts(records: Sequence[TestRecord]) -> dict[str, int]:
-    outcomes = count_outcomes(records)
+    """Count executed and skipped ERT cases using the native outcome tags."""
+    outcomes = _count_outcomes(records)
     return {outcome.value: outcomes[outcome] for outcome in (Outcome.PASSED, Outcome.FAILED, Outcome.SKIPPED)}
 
 
@@ -313,7 +322,7 @@ def _print_resources(prefix: str, result: CheckResult, summary: _ResourceSummary
         print(f"{prefix}: {row}", file=stream, flush=True)
 
 
-def _run_resources(rows: list[_NativeRow], sampler: Sampler, sharded: bool) -> MemorySummary:
+def _run_resources(rows: list[_NativeRow], sampler: Sampler, *, sharded: bool) -> MemorySummary:
     pids = {row["worker_pid"] for row in rows if row["worker_pid"] is not None}
     if sharded:
         return sampler.summary(pids | sampler.direct_workers)
@@ -330,9 +339,10 @@ def _reported_native_rows(value: object) -> list[_NativeRow]:
 def report_resources(
     context: AdapterContext, result: CheckResult, sampler: Sampler, *, sharded: bool = False,
 ) -> CheckResult:
+    """Attach the sampler's run summary and highest-cost tests to the result."""
     rows = _reported_native_rows(result.report_fields.get("test_results", []))
     summary: _ResourceSummary = {
-        **_run_resources(rows, sampler, sharded),
+        **_run_resources(rows, sampler, sharded=sharded),
         "slowest_tests": _top_tests(rows, "duration_seconds"),
         "highest_memory_tests": _top_tests(rows, "peak_rss_mib"),
     }
@@ -341,12 +351,12 @@ def report_resources(
     try:
         path.write_text(json.dumps(rows, allow_nan=False) + "\n", encoding="utf-8")
     except OSError as error:
-        result = _finish_test_result(result, f"cannot write {path}: {error}", context.prefix)
+        result = finish_test_result(result, f"cannot write {path}: {error}", context.prefix)
     _print_resources(context.prefix, result, summary)
     return result
 
 
-def _zero_tests_reason(counts: Counts) -> str | None:
+def _zero_tests_reason(counts: _Counts) -> str | None:
     if counts.executed == 0:
         return f"no test executed: {counts.ran} ran, {counts.skipped} skipped; zero tests is not a pass"
     return None
@@ -359,7 +369,7 @@ def _unexpected_reason(failures: Sequence[TestRecord]) -> str:
     return f"unexpected test results: {details}"
 
 
-def _ert_reason(counts: Counts, outcomes: Counter[Outcome], failures: list[TestRecord]) -> str | None:
+def _ert_reason(counts: _Counts, outcomes: Counter[Outcome], failures: list[TestRecord]) -> str | None:
     if failures:
         return _unexpected_reason(failures)
     zero_reason = _zero_tests_reason(counts)
@@ -387,26 +397,78 @@ class _ElispSuite(Protocol):
         ...
 
 
+@dataclass(frozen=True, kw_only=True)
+class ErtEvidence:
+    """Carry validated ERT cases, instrumented definitions and measurement metadata."""
+    records: list[TestRecord]
+    evidence: Path
+    definitions: Sequence[Mapping[str, object]]
+    version: str
+    temporary_reason: str | None
+    sampler: Sampler | None = None
+
+
+@dataclass(frozen=True, kw_only=True)
+class _UnittestEvidence:
+    records: list[TestRecord] | None
+    findings: list[FindingResult]
+    error: str | None
+    sampler: Sampler | None
+
+
+@dataclass(frozen=True, kw_only=True)
+class PythonReportTools:
+    """Supply the callbacks needed to translate Python test evidence and collect coverage."""
+    translator: Callable[[Path | None], UnittestEvidence]
+    read_summary: Callable[[], PythonSummary]
+    collect_coverage: Callable[[], CoverageEvidence | CheckResult]
+    sampler: Sampler | None = None
+
+
+@dataclass(frozen=True, kw_only=True)
+class PythonReportFiles:
+    """Identify a shard receipt and any cleanup problem reported for its temporary tree."""
+    report: Path | None
+    temporary_reason: str | None
+
+
+@dataclass(frozen=True, kw_only=True)
+class _PythonExecutionStatus:
+    check: CheckDef
+    spec: TimedSpec
+    prefix: str
+    start: float
+
+
 def finish_ert(
-    context: _SuiteContext, start: float, child: RunResult, records: list[TestRecord],
-    evidence: Path, definitions: Sequence[Mapping[str, object]], version: str, temporary_reason: str | None,
-    *, sampler: Sampler | None = None,
+    context: _SuiteContext,
+    start: float,
+    child: RunResult,
+    *,
+    evidence: ErtEvidence,
 ) -> CheckResult:
-    outcomes = count_outcomes(records)
-    counts = Counts(len(records), outcomes[Outcome.SKIPPED])
+    """Convert validated ERT evidence into the suite result and attach resource observations."""
+    records = evidence.records
+    evidence_path = evidence.evidence
+    definitions = evidence.definitions
+    version = evidence.version
+    temporary_reason = evidence.temporary_reason
+    sampler = evidence.sampler
+    outcomes = _count_outcomes(records)
+    counts = _Counts(len(records), outcomes[Outcome.SKIPPED])
     failures = _failures(records)
     reason = _ert_reason(counts, outcomes, failures)
     spec = context.check.spec
     assert isinstance(spec, _ElispSuite)
-    assert isinstance(spec, _TimedSpec)
-    result = _check_result(
+    assert isinstance(spec, TimedSpec)
+    result = check_result(
         context.check, start, "fail" if reason else "pass", reason=reason,
-        diagnostics=child.diagnostics(), budget_seconds=spec.budget_seconds, evidence_path=evidence,
+        diagnostics=child.diagnostics(), budget_seconds=spec.budget_seconds, evidence_path=evidence_path,
         tool={"name": "Emacs", "version": version}, adapter_data=definitions,
         report_fields={"definitions": definitions, "test_results": _native_rows(records, sampler)},
         findings=_findings(failures, spec.suite), **counts.fields(),
     )
-    _merge_temporary_reason(result, temporary_reason)
+    merge_temporary_reason(result, temporary_reason)
     if result.reason is not None:
         print(f"{context.prefix}: {result.reason} (Emacs {version})", file=sys.stderr)
     return result
@@ -417,14 +479,14 @@ type UnittestEvidence = tuple[list[TestRecord] | None, str | None]
 
 
 def _python_summary_reason(
-    returncode: int | None, count_error: str | None, counts: Counts | None,
+    returncode: int | None, count_error: str | None, counts: _Counts | None,
 ) -> tuple[str | None, str]:
     if count_error and (returncode == 0 or "ambiguous test summary" in count_error):
         return count_error, "unsupported"
     return _python_exit_reason(returncode, counts), "fail"
 
 
-def _python_exit_reason(returncode: int | None, counts: Counts | None) -> str | None:
+def _python_exit_reason(returncode: int | None, counts: _Counts | None) -> str | None:
     reason = _zero_tests_reason(counts) if counts is not None else None
     if returncode == 0:
         return reason
@@ -438,19 +500,26 @@ def _python_summary_result(
     ran, skipped, count_error, failure = summary
     if failure is not None:
         return failure
-    counts = Counts(ran, skipped) if ran is not None and skipped is not None else None
+    counts = _Counts(ran, skipped) if ran is not None and skipped is not None else None
     reason, outcome = _python_summary_reason(child.returncode, count_error, counts)
     fields: _CountFields = counts.fields() if counts is not None else {}
     check = context.check
     spec = check.spec
-    assert isinstance(spec, _TimedSpec)
+    assert isinstance(spec, TimedSpec)
     if reason is not None:
-        return _tests_result(
-            check, spec, start, context.prefix, reason, outcome=outcome,
-            diagnostics=child.diagnostics(), report=False, measurement=fields.get("measurement"),
-            tests_ran=fields.get("tests_ran"), tests_skipped=fields.get("tests_skipped"),
+        return tests_result(
+            reason,
+            tests_ran=fields.get("tests_ran"),
+            tests_skipped=fields.get("tests_skipped"),
+            evidence=TestEvidence(
+                outcome=outcome,
+                diagnostics=child.diagnostics(),
+                measurement=fields.get("measurement"),
+                report=False,
+            ),
+            source=TimedCheck(check=check, spec=spec, start=start, prefix=context.prefix),
         )
-    return _check_result(
+    return check_result(
         check, start, "pass", budget_seconds=spec.budget_seconds,
         diagnostics=child.diagnostics(), **fields,
     )
@@ -466,16 +535,18 @@ def _unittest_report_error(
 
 
 def _attach_unittest_report(
-    result: CheckResult, child: RunResult, report: Path | None,
-    records: list[TestRecord] | None, findings: list[FindingResult], error: str | None,
-    sampler: Sampler | None,
+    result: CheckResult,
+    child: RunResult,
+    report: Path | None,
+    *,
+    report_evidence: _UnittestEvidence,
 ) -> None:
-    if records is not None:
-        result.report_fields["test_results"] = _native_rows(records, sampler)
-    result.findings = findings
+    if report_evidence.records is not None:
+        result.report_fields["test_results"] = _native_rows(report_evidence.records, report_evidence.sampler)
+    result.findings = report_evidence.findings
     if report is not None and child.returncode and not (result.reason or "").startswith("command exited"):
-        result.reason = _combined_reason(f"command exited {child.returncode}", result.reason)
-    _merge_temporary_reason(result, error)
+        result.reason = combined_reason(f"command exited {child.returncode}", result.reason)
+    merge_temporary_reason(result, report_evidence.error)
 
 
 def _with_coverage(
@@ -499,80 +570,83 @@ def translate[Native, Evidence](driver: Callable[[Native], Evidence], evidence: 
 
 
 def finish_python(
-    context: _SuiteContext, start: float, child: RunResult, report: Path | None, temporary_reason: str | None,
-    *, translator: Callable[[Path | None], UnittestEvidence], read_summary: Callable[[], PythonSummary],
-    collect_coverage: Callable[[], CoverageEvidence | CheckResult],
-    sampler: Sampler | None = None,
+    context: _SuiteContext,
+    start: float,
+    child: RunResult,
+    *,
+    report_tools: PythonReportTools,
+    report_files: PythonReportFiles,
 ) -> CheckResult:
+    """Complete Python suite reporting from child execution, case records and coverage evidence."""
+    report = report_files.report
+    temporary_reason = report_files.temporary_reason
     combined = child.combined_text
     spec = context.check.spec
-    assert isinstance(spec, _TimedSpec)
-    failure = python_execution_failure(
-        context.check, spec, child, child.diagnostics(), context.prefix, start,
+    assert isinstance(spec, TimedSpec)
+    failure = _python_execution_failure(
+        child,
+        child.diagnostics(),
+        status=_PythonExecutionStatus(check=context.check, spec=spec, prefix=context.prefix, start=start),
     )
     if failure is not None:
-        return _finish_test_result(failure, temporary_reason, context.prefix, combined)
+        return finish_test_result(failure, temporary_reason, context.prefix, combined)
     try:
-        records, error = translate(translator, report)
+        records, error = translate(report_tools.translator, report)
     except MeasurementUnavailableError as unavailable:
-        result = _tests_result(
-            context.check, spec, start, context.prefix, str(unavailable),
-            outcome="unsupported", report=False,
+        result = tests_result(
+            str(unavailable),
+            evidence=TestEvidence(outcome="unsupported", report=False),
+            source=TimedCheck(check=context.check, spec=spec, start=start, prefix=context.prefix),
         )
-        return _finish_test_result(result, temporary_reason, context.prefix, combined)
+        return finish_test_result(result, temporary_reason, context.prefix, combined)
     findings = _findings(_failures(records or []), "unittest")
     error = _unittest_report_error(report, child, findings, error)
-    result = _python_summary_result(context, child, start, read_summary())
-    result = _with_coverage(result, start, temporary_reason, error, collect_coverage)
-    _attach_unittest_report(result, child, report, records, findings, error, sampler)
+    result = _python_summary_result(context, child, start, report_tools.read_summary())
+    result = _with_coverage(result, start, temporary_reason, error, report_tools.collect_coverage)
+    _attach_unittest_report(
+        result,
+        child,
+        report,
+        report_evidence=_UnittestEvidence(
+            records=records, findings=findings, error=error, sampler=report_tools.sampler
+        ),
+    )
     if result.outcome != "pass" or temporary_reason is not None:
-        return _finish_test_result(result, temporary_reason, context.prefix, combined)
+        return finish_test_result(result, temporary_reason, context.prefix, combined)
     return result
 
 
-def python_execution_failure(
-    check: CheckDef,
-    spec: _TimedSpec,
+def _python_execution_failure(
     run_result: RunResult,
     diagnostics: Diagnostics,
-    prefix: str,
-    start: float,
+    *,
+    status: _PythonExecutionStatus,
 ) -> CheckResult | None:
+    check = status.check
+    spec = status.spec
+    prefix = status.prefix
+    start = status.start
     outcome = execution_outcome(run_result.execution)
     if outcome.error:
         reason = run_result.error or "cannot run command"
-        return _tests_result(
-            check,
-            spec,
-            start,
-            prefix,
+        return tests_result(
             reason,
-            outcome="error",
-            execution=outcome.name,
-            diagnostics=diagnostics,
-            report=False,
+            evidence=TestEvidence(
+                outcome="error", execution=outcome.name, diagnostics=diagnostics, report=False
+            ),
+            source=TimedCheck(check=check, spec=spec, start=start, prefix=prefix),
         )
     if outcome.budget:
-        return _tests_result(
-            check,
-            spec,
-            start,
-            prefix,
+        return tests_result(
             f"command exceeded its {spec.budget_seconds} second budget",
-            execution=outcome.name,
-            diagnostics=diagnostics,
-            report=False,
+            evidence=TestEvidence(execution=outcome.name, diagnostics=diagnostics, report=False),
+            source=TimedCheck(check=check, spec=spec, start=start, prefix=prefix),
         )
     if outcome.signal:
         assert run_result.returncode is not None
-        return _tests_result(
-            check,
-            spec,
-            start,
-            prefix,
+        return tests_result(
             f"command terminated by signal {-run_result.returncode}",
-            execution=outcome.name,
-            diagnostics=diagnostics,
-            report=False,
+            evidence=TestEvidence(execution=outcome.name, diagnostics=diagnostics, report=False),
+            source=TimedCheck(check=check, spec=spec, start=start, prefix=prefix),
         )
     return None

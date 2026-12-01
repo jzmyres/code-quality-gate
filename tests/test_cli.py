@@ -7,6 +7,8 @@ from support import FixtureCase, output, report_array
 
 from quality_gate import gate_result
 
+__all__ = ()
+
 
 class RepoMapCliTests(FixtureCase):
     def test_json_flag_spelling_is_a_literal_map_input(self) -> None:

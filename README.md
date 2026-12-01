@@ -92,7 +92,8 @@ When upgrading the gate pin, add an enforced `secrets` check to every consumer p
 the pinned Betterleaks scanner. Consumers with Python also need an enforced `dead_code` check
 assigned to their production Python classes and an enforced `types` check assigned to their Python
 classes. Consumers with Python or Emacs Lisp must configure
-the [naming policy](#source-names) and assign an enforced `names` check to their source classes.
+the [naming policy](#source-names), assign enforced `names` and `api_shape` checks
+to their source classes, and declare the package error root under `[api_shape]`.
 The editor repository's next pin bump must satisfy these requirements and the rest of the profile.
 
 A class-scoped check selecting zero files reports `not_applicable` and `0 files`. The JSON
@@ -1075,8 +1076,42 @@ The `elisp_compile` and `elisp_checkdoc` adapters were removed. A policy that us
 fails to load with the standard unknown-adapter error. Choose a check ID for the `lint` adapter,
 list it in the affected classes, and move the Emacs `load_path` to that check's table.
 
-The gate's own Ruff configuration selects the `ANN` rules, including `ANN401`, for function
-and method parameters and returns. The self policy uses no lint baseline or per-file ignores.
+The gate's Ruff configuration requires parameter and return annotations (`ANN`, including
+`ANN401`), rejects Boolean positional parameters and arguments (`FBT`), limits function
+definitions to five arguments (`PLR0913`), and requires contract docstrings on public modules,
+classes, methods and functions (`D100`–`D103`). Boolean flags in overloads and dataclass
+constructors are keyword-only. The sole per-file ignore is `D103` for `quality_gate/cli.py`,
+where the argparse entry point delegates to the command dispatcher and argparse supplies
+the command help. The self policy uses no lint baseline.
+
+### API shape
+
+    [api_shape]
+    error_root = "quality_gate.policy.GateError"
+
+    [checks.api-shape]
+    adapter = "api_shape"
+    tier = 1
+    enforcement = "enforced"
+
+`api_shape` is an interface-layer static check with a zero threshold and no baseline. The
+standard profile requires it for Python and Emacs Lisp. Shell reports `bash: api_shape not measured`.
+
+* Production files must use other files' public symbols. Python underscore-prefixed names and Lisp
+  `stem--name` symbols are private to the defining file. Tests can reach private symbols in code
+  they exercise.
+* A Python function or class with no production import or entry-point use belongs behind a
+  private name. A test-only import does not count. The shape check measures whether a function is
+  called or directly tested, and API shape measures whether other production files need it exposed.
+* A docstring must add information beyond the name. The check compares lowercase words after
+  removing punctuation and the words `return`, `returns`, `the`, `a`, `an`, `of`, `for`,
+  `to` and `and`. It splits the definition name at underscores and case changes, and flags
+  a docstring whose remaining words all come from that name.
+* Python exception classes must derive from the class named by `[api_shape].error_root`.
+  The root itself is permitted to derive from a Python built-in exception.
+
+Python measurements come from its AST and Emacs Lisp measurements from the isolated batch reader.
+Both collect evidence from production files and report findings in the check's selected classes.
 
 ### Python types
 
@@ -2564,8 +2599,10 @@ This repository gates itself with `quality-gate.toml`:
 * the `python` class lists `lint`, `clones`, `tests` and `crap`; the `test` class lists
   `lint`, `clones` and `tests`;
 * lint runs pinned Ruff with `--no-cache` on the inventory's Python files. Its `ruff.toml` selects
-  `E`, `F`, `W`, `B`, `RUF100` and `PLR0124`. `RUF100` reports a `# noqa` directive that
-  suppresses no diagnostic.
+  `E`, `F`, `W`, `B`, `N`, `ANN`, `RUF100`, `PLR0124`, `FBT`, `PLR0913` and
+  `D100`–`D103`. `RUF100` reports a `# noqa` directive that suppresses no diagnostic.
+* `api_shape` checks the production Python and Emacs Lisp interfaces, with
+  `quality_gate.policy.GateError` as the error root;
 * `clones` uses jscpd with `min_tokens = 50` and the generic baseline format;
 * `tests` runs the gate's own unittest suite under the pinned coverage wheel;
 * `crap` measures every function and each module/class body in `qg.py` and `quality_gate/*.py` and

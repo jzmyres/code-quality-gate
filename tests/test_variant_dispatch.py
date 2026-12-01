@@ -30,6 +30,8 @@ from quality_gate.gate_result import CheckResult
 from quality_gate.shape import Diff
 from quality_gate.runner import RunResult
 
+__all__ = ()
+
 
 VARIANT_CHECK = "variant-dispatch"
 
@@ -873,32 +875,23 @@ class InputTests(VariantCase):
 
 class SpecTests(VariantCase):
     def test_the_adapter_declares_its_parse_and_run_functions(self) -> None:
-        self.assertTrue(callable(variant_dispatch._variant_dispatch_spec))
-        self.assertTrue(callable(variant_dispatch._run_variant_dispatch))
+        self.assertTrue(callable(variant_dispatch.parse_spec))
+        self.assertTrue(callable(variant_dispatch.run_variant_dispatch))
 
     def test_the_policy_keys_are_parsed_with_their_defaults(self) -> None:
-        parsed = variant_dispatch._variant_dispatch_spec(
-            {}, self.repo, self.repo / "quality-gate.toml",
-            "checks.variant-dispatch",
-        )
+        self.write_config(variant_config().replace('scope = "tree"\n', ''))
+        parsed = load_config(self.repo).checks[VARIANT_CHECK]
         self.assertEqual(
-            parsed.spec, variant_dispatch.VariantSpec("tree", "HEAD")
+            parsed.spec, variant_dispatch._VariantSpec("tree", "HEAD")
         )
         self.assertEqual(parsed.metric_version, "variant-dispatch/1")
         self.assertEqual(parsed.evidence, ("static",))
         self.assertEqual(parsed.threshold, 0)
-        changed = variant_dispatch._variant_dispatch_spec(
-            {"scope": "changed", "base": "main"},
-            self.repo,
-            self.repo / "quality-gate.toml",
-            "checks.variant-dispatch",
-        )
+        self.write_config(variant_config(scope="changed", base="main"))
+        changed = load_config(self.repo).checks[VARIANT_CHECK]
         self.assertEqual(
-            changed.spec, variant_dispatch.VariantSpec("changed", "main")
+            changed.spec, variant_dispatch._VariantSpec("changed", "main")
         )
-        spec = load_config(self.repo).checks[VARIANT_CHECK].spec
-        assert isinstance(spec, variant_dispatch.VariantSpec)
-        self.assertEqual((spec.scope, spec.base), ("tree", "HEAD"))
 
     def test_the_run_hook_reports_a_one_finding_fixture(self) -> None:
         self.add_file("pkg/app.py", PY_COMPARE)
@@ -907,10 +900,10 @@ class SpecTests(VariantCase):
             root=self.repo, config=config, check=config.checks[VARIANT_CHECK], prefix="pkg",
         )
         with mock.patch(
-            "quality_gate.variant_dispatch._select_files",
+            "quality_gate.variant_dispatch.select_files",
             return_value=(["pkg/app.py"], []),
         ):
-            result = variant_dispatch._run_variant_dispatch(context, driver_for=_variant_driver)
+            result = variant_dispatch.run_variant_dispatch(context, driver_for=_variant_driver)
         document = result.to_json()
         self.assertEqual(document["id"], VARIANT_CHECK)
         self.assertEqual(document["adapter"], "variant_dispatch")
@@ -943,9 +936,9 @@ class SpecTests(VariantCase):
 
 
 class FinishTests(unittest.TestCase):
-    def measured(self) -> tuple[list[variant_dispatch.Candidate], int, DiffBase]:
+    def measured(self) -> tuple[list[variant_dispatch._Candidate], int, DiffBase]:
         candidates = [
-            variant_dispatch.Candidate(
+            variant_dispatch._Candidate(
                 ratchet.Finding(subject, 1, "a.py:1"), ()
             )
             for subject in ("second", "first")
@@ -959,10 +952,10 @@ class FinishTests(unittest.TestCase):
         candidates, count, base = self.measured()
         result = stub_check_result(fixture_check(), 60)
         with mock.patch(
-            "quality_gate.variant_dispatch._evaluate_ratchet",
+            "quality_gate.variant_dispatch.evaluate_ratchet",
             return_value=evaluated,
         ) as evaluate, mock.patch(
-            "quality_gate.variant_dispatch._ratchet_result", return_value=result
+            "quality_gate.variant_dispatch.ratchet_result", return_value=result
         ) as finish:
             returned = variant_dispatch._finish(
                 fixture_context(prefix="pkg"), fixture_check(), 1.0,
@@ -971,7 +964,7 @@ class FinishTests(unittest.TestCase):
         return returned, result, evaluate, finish
 
     def test_finish_sorts_findings_and_reports_the_owner_count(self) -> None:
-        result_row = ratchet.RatchetResult([], [], [], [], {}, "pass", True, False)
+        result_row = ratchet.RatchetResult([], [], [], [], {}, "pass", satisfied=True, exceptions=False)
         returned, result, evaluate, finish = self.run_finish(
             (result_row, None)
         )
@@ -981,7 +974,7 @@ class FinishTests(unittest.TestCase):
             ["first", "second"],
         )
         self.assertEqual(
-            finish.call_args.kwargs["measurement"],
+            finish.call_args.kwargs["evidence"].measurement,
             {
                 "owners": 3,
                 "base": {"commit": "abc", "source": "base"},
@@ -994,8 +987,9 @@ class FinishTests(unittest.TestCase):
             (None, "measured reason")
         )
         self.assertIs(returned, result)
-        self.assertEqual(finish.call_args.kwargs["reason"], "measured reason")
-        self.assertNotIn("ratchet", finish.call_args.kwargs)
+        evidence = finish.call_args.kwargs["evidence"]
+        self.assertEqual(evidence.reason, "measured reason")
+        self.assertIsNone(evidence.ratchet)
 
 
 class HelperTests(VariantCase):
@@ -1199,8 +1193,8 @@ class ReaderHelperTests(VariantCase):
         self.assertIn('VSD variant-dispatch: "alpha", "beta"', finding.subject)
         candidates = variant_dispatch._candidate_findings(owners, [])
         self.assertEqual(len(candidates), 1)
-        spec = variant_dispatch.VariantSpec("changed", "HEAD")
-        with mock.patch.object(variant_dispatch, "_touched", return_value=True):
+        spec = variant_dispatch._VariantSpec("changed", "HEAD")
+        with mock.patch.object(variant_dispatch, "touched", return_value=True):
             self.assertEqual(
                 len(variant_dispatch._changed_candidates(
                     spec, Diff(frozenset(), {}, frozenset()), candidates
@@ -1417,7 +1411,7 @@ class ReaderHelperTests(VariantCase):
         config = load_config(self.repo)
         context = fixture_context(root=self.repo, check=config.checks[VARIANT_CHECK], config=config)
         with mock.patch(
-            "quality_gate.variant_dispatch._select_files",
+            "quality_gate.variant_dispatch.select_files",
             return_value=(["pkg/app.py"], []),
         ):
             candidates, count, base = variant_dispatch._measure(context, _variant_driver)
@@ -1550,8 +1544,10 @@ class VariantSubjectTests(unittest.TestCase):
 
         def candidate(
             first: variant_dispatch.Owner, second: variant_dispatch.Owner,
-        ) -> variant_dispatch.Candidate:
-            return variant_dispatch.Candidate(variant_dispatch._vsd_finding([first, second]), (first, second))
+        ) -> variant_dispatch._Candidate:
+            return variant_dispatch._Candidate(
+                variant_dispatch._vsd_finding([first, second]), (first, second)
+            )
 
         original_row = variant_dispatch._variant_occurrence(candidate(owner("read", 4), owner("write", 22)))
         shifted_row = variant_dispatch._variant_occurrence(candidate(owner("read", 10), owner("write", 28)))
@@ -1560,7 +1556,7 @@ class VariantSubjectTests(unittest.TestCase):
         self.assertNotEqual(original_row.subject("variant"), renamed_row.subject("variant"))
 
     def test_trial_baseline_domain_groups_equivalent_access_with_distinct_spans(self) -> None:
-        def trial(line: int) -> variant_dispatch.Candidate:
+        def trial(line: int) -> variant_dispatch._Candidate:
             where = ratchet.Location("a.py", line, line + 2)
             detail: dict[str, object] = {
                 "caller": "load",
@@ -1569,7 +1565,7 @@ class VariantSubjectTests(unittest.TestCase):
                 "argument": "path",
             }
             finding = ratchet.Finding("human-facing trial", 1, str(where), detail, (where,))
-            return variant_dispatch.Candidate(finding, ())
+            return variant_dispatch._Candidate(finding, ())
 
         findings, domain = variant_dispatch._finding_domain([trial(2), trial(12)], tree_baseline=True)
         item, = findings

@@ -14,6 +14,8 @@ from unittest import mock
 from support import report_array
 from support import GATE
 
+__all__ = ()
+
 sys.path.insert(0, str(GATE))
 gate_result = importlib.import_module("quality_gate.gate_result")
 crap = importlib.import_module("quality_gate.crap")
@@ -61,7 +63,7 @@ class RepoMapProjectionTests(unittest.TestCase):
             {"check": "tree", "reason": "no edges measurement (execution completed, outcome pass)"},
         ]
 
-        snapshot = gate_result.repository_map(document)
+        snapshot = gate_result._repository_map(document)
         self.assertEqual(snapshot["not_measured"], omissions)
         self.assertEqual(snapshot["module_graph_edges"], {
             "status": "not measured",
@@ -74,7 +76,7 @@ class RepoMapProjectionTests(unittest.TestCase):
             "outcome": "fail", "satisfied": False, "measurement": {"edges": [edge]},
         })
 
-        snapshot = gate_result.repository_map(document)
+        snapshot = gate_result._repository_map(document)
         self.assertEqual(snapshot["module_graph_edges"], [
             {"source": "module_graph", "from": "a.py", "to": "b.py", "count": 1},
         ])
@@ -85,7 +87,7 @@ class RepoMapProjectionTests(unittest.TestCase):
             **gate_result.error_document(None, "fixture failed"),
             **files.CheckScope("targeted", "main").report(),
         }
-        snapshot = gate_result.repository_map(document)
+        snapshot = gate_result._repository_map(document)
         self.assertEqual(snapshot["decision"], "error")
         self.assertEqual(snapshot["scope"], "targeted")
         self.assertEqual(snapshot["base"], "main")
@@ -95,7 +97,7 @@ class RepoMapProjectionTests(unittest.TestCase):
     def test_projection_rejects_unknown_scope(self) -> None:
         document = {**gate_result.error_document(None, "fixture failed"), "scope": "unknown"}
         with self.assertRaisesRegex(ValueError, "invalid or missing scope"):
-            gate_result.repository_map(document)
+            gate_result._repository_map(document)
 
 
 class RepoMapHistoryTests(unittest.TestCase):
@@ -126,7 +128,7 @@ class RepoMapHistoryTests(unittest.TestCase):
             }], "coupling": [pair],
         }
 
-        snapshot = gate_result.repository_map(document)
+        snapshot = gate_result._repository_map(document)
 
         first_file, second_file = snapshot["modules"][0]["files"]
         self.assertEqual(first_file["churn"], {"status": "measured", **churn})
@@ -157,7 +159,7 @@ class RepoMapHistoryTests(unittest.TestCase):
                     "functions": function_rows, "coupling": [],
                 }
 
-                snapshot = gate_result.repository_map(document)
+                snapshot = gate_result._repository_map(document)
 
                 nodes = {node["path"]: node for module in snapshot["modules"] for node in module["files"]}
                 self.assertEqual(set(nodes), {"a.py"})
@@ -169,7 +171,7 @@ class RepoMapHistoryTests(unittest.TestCase):
                 document = self.result()
                 document["history"] = report
                 with self.assertRaisesRegex(ValueError, f"history {field}"):
-                    gate_result.repository_map(document)
+                    gate_result._repository_map(document)
 
     def test_unavailable_history_is_explicit_on_files_and_functions(self) -> None:
         for reason in (None, "the policy declares no [history]", "git log: failed"):
@@ -182,7 +184,7 @@ class RepoMapHistoryTests(unittest.TestCase):
                     document.pop("history", None)
                 else:
                     document["history"] = {**unavailable, "command": ["git", "log"]}
-                snapshot = gate_result.repository_map(document)
+                snapshot = gate_result._repository_map(document)
                 file, = snapshot["modules"][0]["files"]
                 for node in (file, *file["functions"]):
                     self.assertEqual(node["churn"], unavailable)
@@ -200,7 +202,7 @@ class NotMeasuredTests(unittest.TestCase):
         stderr = io.StringIO()
         reason = "fixture has no change to judge"
         with contextlib.redirect_stderr(stderr):
-            result = gate_result._not_measured(check, time.monotonic(), "check: shape", reason)
+            result = gate_result.not_measured(check, time.monotonic(), "check: shape", reason)
 
         self.assertEqual(result.execution, "not_run")
         self.assertEqual(result.outcome, "unsupported")
@@ -261,15 +263,22 @@ class LayerDebtTests(unittest.TestCase):
         self.assertEqual(gate_result.unmeasured_before(rows, [], include_active=True), ["tree", "clones"])
 
     def test_advisory_findings_count_threshold_excess_and_floor_deficits(self) -> None:
-        ceiling = ratchet.FindingResult("too-high", 4, 5, 3, "fixture", False, "file:1")
-        floor = ratchet.FindingResult("too-low", 1, 2, 0, "fixture", True, "file:2", direction="min")
+        ceiling = ratchet.FindingResult("too-high", 4, 5, 3, "fixture", "file:1", blocking=False)
+        floor = ratchet.FindingResult("too-low", 1, 2, 0, "fixture", "file:2", blocking=True, direction="min")
         check = policy.CheckDef(
             id="detail", adapter="verification", tier=1, enforcement="advisory",
             metric_version="fixture/1", evidence=(), spec=None, threshold=0, baseline=None,
         )
-        result = gate_result._check_result(check, None, "pass", findings=[
-            ceiling, floor, ratchet.FindingResult("within-threshold", 1, None, 3, None, False, "file:3"),
-        ])
+        result = gate_result.check_result(
+            check,
+            None,
+            "pass",
+            findings=[
+                ceiling,
+                floor,
+                ratchet.FindingResult("within-threshold", 1, None, 3, None, "file:3", blocking=False),
+            ],
+        )
         self.assertEqual(gate_result.advisory_findings(result), [ceiling.to_json(), floor.to_json()])
 
 
@@ -280,10 +289,10 @@ class TestResultReportingTests(unittest.TestCase):
             metric_version="fixture/1", evidence=("tests",), spec=None,
             threshold=0, baseline=None,
         )
-        result = gate_result._check_result(check, time.monotonic(), "pass", reason="suite summary")
+        result = gate_result.check_result(check, time.monotonic(), "pass", reason="suite summary")
         stderr = io.StringIO()
         with contextlib.redirect_stderr(stderr):
-            finished = gate_result._finish_test_result(
+            finished = gate_result.finish_test_result(
                 result, "temporary files left behind", "check: suite", "child output\n",
             )
 
@@ -314,7 +323,12 @@ class CheckedGitTests(unittest.TestCase):
             with self.subTest(execution=execution):
                 child = runner.RunResult(argv, execution, code, stderr=diagnostic.encode(), error=error)
                 with self.assertRaises(files.GitInspectionError) as caught:
-                    files.run_git(GATE, ["status"], "status sample", execute=mock.Mock(return_value=child))
+                    files.run_git(
+                        GATE,
+                        ["status"],
+                        "status sample",
+                        execution=files.GitExecution(execute=mock.Mock(return_value=child)),
+                    )
                 self.assertIn(detail, str(caught.exception))
                 self.assertIn(diagnostic, str(caught.exception))
 
@@ -330,7 +344,9 @@ class CheckedGitTests(unittest.TestCase):
             with self.subTest(diagnostic=diagnostic):
                 launch = mock.Mock(return_value=child)
                 with self.assertRaises(files.GitInspectionError) as caught:
-                    files.run_git(GATE, args, "index inspection", execute=launch)
+                    files.run_git(
+                        GATE, args, "index inspection", execution=files.GitExecution(execute=launch)
+                    )
                 self.assertEqual(str(caught.exception), f"index inspection failed: {diagnostic}")
                 self.assertEqual(caught.exception.argv, files.git_argv(GATE, *args))
 
@@ -347,7 +363,7 @@ class StrictEndpointTests(unittest.TestCase):
             with self.subTest(entries=entries):
                 index = runner.RunResult(("git",), "completed", 0, stdout=entries)
                 with (
-                    mock.patch.object(gate_result, "_verified_commit", return_value=(head, "")) as commit,
+                    mock.patch.object(gate_result, "verified_commit", return_value=(head, "")) as commit,
                     mock.patch.object(gate_result, "run_git", side_effect=(status, index)) as probe,
                 ):
                     result = gate_result.consumer_identity(GATE, strict=True)
@@ -363,7 +379,7 @@ class StrictEndpointTests(unittest.TestCase):
     def test_visible_changes_take_precedence_over_index_uncertainty(self) -> None:
         status = runner.RunResult(("git",), "completed", 0, stdout=b" M visible\n")
         with (
-            mock.patch.object(gate_result, "_verified_commit", return_value=(None, "unknown commit")),
+            mock.patch.object(gate_result, "verified_commit", return_value=(None, "unknown commit")),
             mock.patch.object(gate_result, "run_git", return_value=status) as probe,
         ):
             result = gate_result.consumer_identity(GATE, strict=True)
@@ -401,9 +417,14 @@ class LedgerProjectionTests(unittest.TestCase):
         endpoint = {"revision": "a" * 40, "dirty": None}
         active = {"id": "inventory", "execution": "interrupted", "termination": "RuntimeError"}
         record = gate_result.ledger_record(
-            run_id="fixture", start=endpoint, end=endpoint, version="gate", digest="digest",
-            selected=None, scope=files.CheckScope("targeted", "main"), results=[], interrupted=active,
-            document={}, status=None, termination="RuntimeError",
+            document={},
+            identity=gate_result.LedgerIdentity(
+                run_id="fixture", start=endpoint, end=endpoint, version="gate", digest="digest"
+            ),
+            selection=gate_result.LedgerSelection(
+                selected=None, scope=files.CheckScope("targeted", "main"), results=[]
+            ),
+            terminal=gate_result.LedgerTerminal(interrupted=active, status=None, termination="RuntimeError"),
         )
         self.assertEqual(record["checks"], [active])
         self.assertEqual(record["scope"], "targeted")

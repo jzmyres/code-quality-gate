@@ -8,6 +8,8 @@ import shutil
 from support import BASE_CONFIG, FixtureCase, output, report_rows, report_text
 from test_lint import LINT_CONFIG, LISP_SOURCE
 
+__all__ = ()
+
 
 CLEAN_MODULE = LISP_SOURCE.replace('value"', 'value."').replace("lint-sample-missing-value)", "42)")
 

@@ -3,25 +3,37 @@ from __future__ import annotations
 
 import json
 import subprocess
+from .module_graph import UnresolvedReference
 from collections import Counter, defaultdict
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import partial
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
 
 from . import compat_shims, domain_model, elisp_batch, swallowed_errors
 from . import names as naming
 from . import speculative_generality as generality
-from .comments import CommentSource, Finding, ReadError, _allowed, _shebang_words, read_files
+from .api_shape import ApiFinding, ApiSources, placeholder_docstring
+from .comments import (
+    CommentPositions,
+    CommentRow,
+    CommentSource,
+    Finding,
+    ReadError,
+    elisp_exempt_lines,
+    read_files,
+    shebang_words,
+)
 from .elisp_rules import DEFAULT_RULES
 from .json_input import array, field as json_field, load_json, optional_field
 from .languages import (
     CallSite, ElispCrapSpec, FileIndex, FunctionShape, NativeFunction, Owner, VariantShapes, Wrapper,
     has_letter, is_native_test_path,
 )
-from .module_graph import Edge, ElispGraphRows, GraphSource, _unresolved
-from .runner import RunResult, execution_outcome, mark_step, run
+from .module_graph import Edge, ElispGraphRows, GraphSource, unresolved
+from .policy import DEFAULT_TESTS_BUDGET_SECONDS
+from .runner import RunLimits, RunResult, execution_outcome, mark_step, run
 
 
 _ELISP_SCAN = r"""
@@ -114,41 +126,11 @@ Temporarily mask character literals during the syntax scan."
 """
 
 
-def _elisp_sections(
-    physical_lines: dict[int, str], first_code: int, commentary: int | None, code: int | None,
-) -> dict[str, int]:
-    if commentary is None or commentary >= first_code:
-        return {}
-    if not _allowed("commentary", physical_lines.get(commentary, "")):
-        return {}
-    sections = {"commentary": commentary}
-    if code is not None and commentary < code:
-        sections["code"] = code
-    return sections
-
-
-type _CommentRow = tuple[int, str, str]
-type _CommentPositions = tuple[int, int, int | None, int | None]
-
-
-def _elisp_exempt_lines(
-    rows: list[_CommentRow], name: str, positions: _CommentPositions, emacs_script: bool
-) -> set[int]:
-    last, first_code, commentary, code = positions
-    physical_lines = {line: physical for line, _, physical in rows}
-    eligible = {"header": 2 if emacs_script else 1, "footer": last}
-    eligible.update(_elisp_sections(physical_lines, first_code, commentary, code))
-    return {
-        line for kind, line in eligible.items()
-        if _allowed(kind, physical_lines.get(line, ""), name)
-    }
-
-
 @dataclass(frozen=True)
 class _CommentReport:
     path: str
-    comments: list[_CommentRow]
-    positions: _CommentPositions
+    comments: list[CommentRow]
+    positions: CommentPositions
     shebang: str | None
 
 
@@ -163,7 +145,7 @@ def _elisp_reports(root: Path, files: list[str], emacs: str, budget: int) -> lis
 
 
 def _emacs_script(shebang: str) -> bool:
-    words = _shebang_words(shebang)
+    words = shebang_words(shebang)
     if not words:
         return False
     interpreter, *arguments = words
@@ -173,7 +155,7 @@ def _emacs_script(shebang: str) -> bool:
     return name == "emacs"
 
 
-def _comment_row(row: object) -> _CommentRow:
+def _comment_row(row: object) -> CommentRow:
     match row:
         case [int() as line, str() as text, str() as physical]:
             return line, text, physical
@@ -200,7 +182,7 @@ def _elisp_comment_report(report: object) -> _CommentReport | ReadError:
 def _elisp_rows(report: _CommentReport) -> list[Finding]:
     path, rows, shebang = report.path, report.comments, report.shebang
     emacs_script = _emacs_script(shebang or "")
-    exempt = _elisp_exempt_lines(rows, Path(path).name, report.positions, emacs_script)
+    exempt = elisp_exempt_lines(rows, Path(path).name, report.positions, emacs_script=emacs_script)
     findings = [Finding.from_text(path, line, text) for line, text, _ in rows if line not in exempt]
     if shebang and not emacs_script:
         findings.insert(0, Finding.from_text(path, 1, shebang.removeprefix("\ufeff")))
@@ -225,6 +207,7 @@ def _elisp_findings(
 
 
 def measure_comments(context: CommentSource, files: list[str]) -> tuple[list[Finding], list[ReadError]]:
+    """Read positioned comments and omit only supported script and file markers."""
     return _elisp_findings(context.root, files, context.emacs, context.budget)
 
 
@@ -232,12 +215,17 @@ _ELISP_HELPERS = Path(__file__).with_name("elisp")
 
 
 def _form_batch(context: CommentSource, files: list[str], helper: Path | None, form: str) -> bytes:
+    command = elisp_batch.batch_command(context.emacs, helper, form)
+    return _run_reader(context.root, files, command, context.budget)
+
+
+def _run_reader(root: Path, files: list[str], command: list[str], budget: float) -> bytes:
     with TemporaryDirectory(prefix="qg-elisp-reader-") as directory:
         manifest = Path(directory) / "files.json"
         manifest.write_text(json.dumps(files, ensure_ascii=False), encoding="utf-8")
-        command = elisp_batch.batch_command(context.emacs, helper, form)
-        result = run([*command, str(manifest)], cwd=context.root,
-                     budget_seconds=context.budget, capture_limit=None)
+        result = run(
+            [*command, str(manifest)], cwd=root, limits=RunLimits(budget_seconds=budget, capture_limit=None)
+        )
     if not execution_outcome(result.execution).completed or result.returncode != 0:
         status = f"Emacs execution {result.execution}, exit code {result.returncode}"
         raise ValueError(result.error or result.stderr_text.strip() or status)
@@ -276,7 +264,7 @@ def _elisp_names_file(reports: _FormReports, _source: Path, path: str) -> list[n
     for row in _form_rows(reports, path):
         match row:
             case [int() as line, str() as name, bool() as global_symbol]:
-                findings.append(naming.Binding(path, line, name, global_symbol))
+                findings.append(naming.Binding(path, line, name, global_symbol=global_symbol))
             case _:
                 raise ValueError("invalid Emacs names row")
     return findings
@@ -285,6 +273,7 @@ def _elisp_names_file(reports: _FormReports, _source: Path, path: str) -> list[n
 def measure_names(
     context: CommentSource, files: list[str],
 ) -> tuple[list[naming.Binding], list[ReadError]]:
+    """Measure global and local bindings from positioned forms in each selected source."""
     try:
         report = _form_batch(context, files, None, elisp_batch.NAMES_READER)
         reports = _form_reports(report, files)
@@ -307,6 +296,7 @@ def _swallowed_file(reports: _FormReports, _source: Path, path: str) -> list[swa
 def measure_swallowed_errors(
     context: CommentSource, files: list[str],
 ) -> tuple[list[swallowed_errors.Finding], list[ReadError]]:
+    """Use the batch reader to locate handlers that discard broad errors."""
     try:
         report_bytes = _form_batch(
             context, files, _ELISP_HELPERS / "qg-elisp-swallowed.el", "(qg-elisp-swallowed-main)",
@@ -333,6 +323,7 @@ def _elisp_shim_file(
 def measure_compat_shims(
     context: compat_shims.Source, files: list[str],
 ) -> tuple[list[compat_shims.Finding], list[ReadError]]:
+    """Extract alias definitions and report target resolution failures with their locations."""
     try:
         report_bytes = _form_batch(
             context, files, _ELISP_HELPERS / "qg-elisp-shims.el", "(qg-elisp-shims-main)",
@@ -396,7 +387,8 @@ def _graph_elisp_records(records: object, path: str, modules: set[str]) -> list[
     return rows
 
 
-def _graph_elisp_report(report: Path, files: list[str], modules: set[str]) -> ElispGraphRows:
+def graph_elisp_report(report: Path, files: list[str], modules: set[str]) -> ElispGraphRows:
+    """Validate batch graph rows against the requested sources and module identities."""
     document = load_json(report.read_text(encoding="utf-8"))
     if not isinstance(document, dict) or document.keys() != set(files):
         raise ValueError("expected an Emacs reader report for each selected file")
@@ -415,12 +407,12 @@ def _read_graph_elisp(
             mark_step("Emacs module graph")
             command = elisp_batch.batch_command("emacs", None, elisp_batch.MODULE_GRAPH_READER)
             child = run([*command, str(manifest), str(report)], cwd=graph.root,
-                        budget_seconds=graph.budget)
+                        limits=RunLimits(budget_seconds=graph.budget))
             if not execution_outcome(child.execution).completed or child.returncode != 0:
                 status = f"Emacs execution {child.execution}, exit code {child.returncode}"
                 raise ValueError(child.error or child.stderr_text.strip() or status)
-            extracted = _graph_elisp_report(report, files, set(graph.modules))
-            return bind_elisp(extracted, set(graph.modules))
+            extracted = graph_elisp_report(report, files, set(graph.modules))
+            return _bind_elisp(extracted, set(graph.modules))
     except (OSError, ValueError, RecursionError) as error:
         raise ValueError(f"cannot read Emacs Lisp module graph for {', '.join(files)}: {error}") from error
 
@@ -440,7 +432,8 @@ def _line(row: Mapping[str, object]) -> int:
     return json_field(row["line"], int, "line")
 
 
-def _feature_key(row: Mapping[str, object]) -> tuple[int, ...]:
+def feature_key(row: Mapping[str, object]) -> tuple[int, ...]:
+    """Normalize the feature name a reader row declares or looks up."""
     return tuple(json_field(code, int, "feature key") for code in array(row["feature-key"], "feature key"))
 
 
@@ -470,7 +463,7 @@ def _elisp_lookup(
 ) -> dict[str, object]:
     if row["kind"] == "feature-lookup":
         return _elisp_binding(
-            row, "require", providers.get(_feature_key(row), set()),
+            row, "require", providers.get(feature_key(row), set()),
             "has no measured provider", "has multiple measured providers",
         )
     if row["kind"] == "filename-lookup":
@@ -486,11 +479,11 @@ def _elisp_providers(sources: ElispGraphRows) -> dict[tuple[int, ...], set[str]]
     for path, rows in sources.items():
         for row in rows:
             if row["kind"] in {"provider", "binding"}:
-                providers[_feature_key(row)].add(path)
+                providers[feature_key(row)].add(path)
     return providers
 
 
-def bind_elisp(sources: ElispGraphRows, modules: set[str]) -> ElispGraphRows:
+def _bind_elisp(sources: ElispGraphRows, modules: set[str]) -> ElispGraphRows:
     providers = _elisp_providers(sources)
     return {
         path: [_elisp_lookup(row, modules, providers) for row in rows if row["kind"] != "binding"]
@@ -502,7 +495,7 @@ def _elisp_display_row(row: dict[str, object]) -> dict[str, object]:
     return {name: value for name, value in row.items() if name != "feature-key"}
 
 
-def elisp_reader_errors(elisp: ElispGraphRows) -> list[dict[str, object]]:
+def _elisp_reader_errors(elisp: ElispGraphRows) -> list[dict[str, object]]:
     return [
         {"file": source, **{key: row[key] for key in ("line", "kind", "stage", "message")}}
         for source, row in _elisp_records(elisp, "reader-error")
@@ -510,15 +503,20 @@ def elisp_reader_errors(elisp: ElispGraphRows) -> list[dict[str, object]]:
 
 
 def measure_edges(graph: GraphSource, sources: list[str], prepared: ElispGraphRows | None) -> Iterator[Edge]:
+    """Resolve feature and filename dependencies, recording unresolved reader evidence."""
     if not sources:
         return
     elisp = _read_graph_elisp(graph, sources) if prepared is None else prepared
     evidence = graph.evidence
-    evidence.reader_refusals.extend(elisp_reader_errors(elisp))
+    evidence.reader_refusals.extend(_elisp_reader_errors(elisp))
     for source, row in _elisp_records(elisp, "outside"):
         evidence.unresolved.append(
-            _unresolved(source, _line(row), _text(row, "form"), _text(row, "operand"),
-                        _text(row, "reason"), _text(row, "message")),
+            unresolved(
+                source,
+                _line(row),
+                _text(row, "reason"),
+                _text(row, "message"),
+                reference=UnresolvedReference(kind=_text(row, "form"), operand=_text(row, "operand"))),
         )
     evidence.providers.extend(
         {"file": source, "line": row["line"], "feature": row["feature"]}
@@ -555,6 +553,7 @@ def _generality_elisp_reports(context: CommentSource, files: list[str]) -> _Form
 def measure_domain_model(
     context: CommentSource, files: list[str],
 ) -> tuple[list[domain_model.Signature], list[ReadError]]:
+    """Extract callable signatures and their parameter groups from selected Lisp source."""
     reports = _generality_elisp_reports(context, files)
     events, errors = read_files(context.root, files, partial(_generality_elisp_file, reports))
     functions = _elisp_group(events).functions
@@ -834,6 +833,7 @@ def _generality_elisp_tables(
 def measure_speculative_generality(
     context: generality.Source, files: list[str], result: generality.Measurement,
 ) -> None:
+    """Update the shared report with Lisp call evidence and reader refusals."""
     settings = sorted(set(context.policy.settings_files) - set(files))
     reports = _generality_elisp_reports(context, [*files, *settings])
     reader = partial(_generality_elisp_file, reports)
@@ -871,12 +871,15 @@ def _elisp_shape_output(child: RunResult) -> bytes:
 
 
 def measure_variant_shapes(root: Path, paths: list[str]) -> VariantShapes:
+    """Read source forms to locate repeated dispatch vocabularies and trial conversions."""
     with TemporaryDirectory(prefix="qg-elisp-variants-") as directory:
         manifest = Path(directory) / "files.json"
         manifest.write_text(json.dumps(paths), encoding="utf-8")
         mark_step("Emacs Lisp variant shapes")
         command = elisp_batch.batch_command("emacs", None, elisp_batch.VARIANT_READER)
-        child = run([*command, str(manifest)], cwd=root, budget_seconds=30, capture_limit=None)
+        child = run(
+            [*command, str(manifest)], cwd=root, limits=RunLimits(budget_seconds=30, capture_limit=None)
+        )
     owners: list[Owner] = []
     for path, (rows, error) in _form_reports(_elisp_shape_output(child), paths).items():
         if error:
@@ -943,6 +946,7 @@ def _elisp_shape_index(report: object, suites: frozenset[str]) -> tuple[str, Fil
 def measure_shape_facts(
     root: Path, sources: Mapping[str, bytes | None], suites: frozenset[str], settings: ElispCrapSpec | None,
 ) -> dict[str, FileIndex[FunctionShape]]:
+    """Index function bodies and calls for the chosen source revisions and test suites."""
     with TemporaryDirectory(prefix="qg-elisp-shape-") as temporary:
         directory = Path(temporary)
         manifest = directory / "files.json"
@@ -952,6 +956,60 @@ def measure_shape_facts(
         mark_step("Emacs Lisp function shapes")
         helper = Path(__file__).with_name("elisp") / "qg-elisp-complexity.el"
         command = elisp_batch.batch_command("emacs", helper, elisp_batch.SHAPE_READER)
-        child = run([*command, str(manifest)], cwd=root, budget_seconds=30, capture_limit=None)
+        child = run(
+            [*command, str(manifest)], cwd=root, limits=RunLimits(budget_seconds=30, capture_limit=None)
+        )
     rows = array(load_json(_elisp_shape_output(child).decode("utf-8")), "Emacs function shape reports")
     return dict(_elisp_shape_index(row, suites) for row in rows)
+
+
+type _ApiRow = tuple[str, str, int, str, str | None]
+
+
+def _api_rows(reports: _FormReports, paths: list[str]) -> Iterator[_ApiRow]:
+    for path in paths:
+        for row in _form_rows(reports, path):
+            match row:
+                case [str() as kind, int() as line, str() as name, doc] if doc is None or isinstance(
+                    doc, str
+                ):
+                    yield path, kind, line, name, doc
+                case _:
+                    raise ValueError(f"{path}: invalid Emacs interface report row")
+
+
+def _elisp_private_owners(rows: list[_ApiRow]) -> dict[str, set[str]]:
+    owners: dict[str, set[str]] = defaultdict(set)
+    for path, kind, _, name, _ in rows:
+        if kind == "definition" and name.startswith(PurePosixPath(path).stem + "--"):
+            owners[name].add(path)
+    return owners
+
+
+def _elisp_interface_finding(row: _ApiRow, owners: dict[str, set[str]]) -> ApiFinding | None:
+    path, kind, line, name, doc = row
+    if kind == "definition" and placeholder_docstring(name, doc):
+        return ApiFinding(
+            path, line, name, "placeholder-docstring", "docstring only repeats the definition name",
+        )
+    if kind == "reference" and (providers := owners.get(name)) and path not in providers:
+        return ApiFinding(
+            path, line, name, "cross-file-private", f"private to {', '.join(sorted(providers))}",
+        )
+    return None
+
+
+def _api_findings(rows: list[_ApiRow], selected: frozenset[str]) -> list[ApiFinding]:
+    owners = _elisp_private_owners(rows)
+    return [
+        finding for row in rows
+        if row[0] in selected and (finding := _elisp_interface_finding(row, owners))
+    ]
+
+
+def measure_api_shape(sources: ApiSources) -> list[ApiFinding]:
+    """Read positioned Lisp definitions and references in an isolated batch Emacs."""
+    paths = [path for path in sources.paths if not sources.is_test(path)]
+    command = elisp_batch.batch_command("emacs", None, elisp_batch.API_READER)
+    report = _run_reader(sources.root, paths, command, DEFAULT_TESTS_BUDGET_SECONDS)
+    return _api_findings(list(_api_rows(_form_reports(report, paths), paths)), sources.selected)

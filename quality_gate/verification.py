@@ -6,39 +6,41 @@ import re
 import sys
 import time
 import tokenize
+from .gate_result import RatchetEvidence
 from dataclasses import dataclass
 from pathlib import Path
 
-from .files import _select_files, source_languages
+from .files import select_files, source_languages
 from .gate_result import (
     AdapterContext,
     CheckResult,
-    _baseline_entries,
-    _evaluate_ratchet,
-    _ratchet_error,
-    _ratchet_result,
+    load_check_baseline,
+    evaluate_ratchet,
+    ratchet_error,
+    ratchet_result,
 )
 from .policy import (
-    BaselineEntry, CheckDef, Config, GateError, ParsedSpec, _baseline, _string, _test_check_dependencies,
+    BaselineEntry, CheckDef, Config, GateError, ParsedSpec, baseline_path, string, test_check_dependencies,
 )
 from .ratchet import Domain, Finding, Location
 from .runner import Diagnostics, mark_step
 
 
 @dataclass(frozen=True)
-class VerificationSpec:
+class _VerificationSpec:
     requires: str | None
 
 
-def _verification_spec(
+def parse_spec(
     raw: dict[str, object], root: Path, path: Path, full_key: str
 ) -> ParsedSpec:
+    """Validate the verification baseline and required suite evidence from policy."""
     requires: str | None = None
     if "requires" in raw:
-        requires = _string(raw, "requires", path, f"{full_key}.requires")
-    baseline = _baseline(raw, root, path, full_key)
+        requires = string(raw, "requires", path, f"{full_key}.requires")
+    baseline = baseline_path(raw, root, path, full_key)
     return ParsedSpec(
-        VerificationSpec(requires),
+        _VerificationSpec(requires),
         "verification/1",
         (),
         threshold=0,
@@ -47,7 +49,8 @@ def _verification_spec(
     )
 
 
-def _verification_entry_direction(subject: str, configured: str) -> str:
+def verification_entry_direction(subject: str, configured: str) -> str:
+    """Use a minimum bound for executed test counts and ceilings for exclusions or skips."""
     if subject.startswith("tests:") and subject.endswith(":executed"):
         return "min"
     return "max"
@@ -132,7 +135,7 @@ def _file_suppression_location(relative: str, directives: list[tuple[int, str]])
     return f"{relative}:{line} ({directive})"
 
 
-def measure_exclusions(
+def _measure_exclusions(
     relative: str, source: str
 ) -> list[Finding]:
     noqa, file_suppressions = _noqa_lines(relative, source)
@@ -156,7 +159,7 @@ def measure_exclusions(
     ]
 
 
-def test_findings(
+def _test_findings(
     check_id: str, ran: int, skipped: int
 ) -> list[Finding]:
     location = f"test summary {check_id}"
@@ -225,7 +228,7 @@ class _CrapExclusions:
         return findings
 
 
-def measure_verification(
+def _measure_verification(
     root: Path,
     files: list[str],
     test_counts: list[tuple[str, int, int]],
@@ -233,13 +236,13 @@ def measure_verification(
 ) -> list[Finding]:
     findings: list[Finding] = no_cover.findings()
     for check_id, ran, skipped in test_counts:
-        findings.extend(test_findings(check_id, ran, skipped))
+        findings.extend(_test_findings(check_id, ran, skipped))
     for relative in files:
         try:
             source = (root / relative).read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError) as error:
             raise GateError(f"cannot read {relative}: {error}") from error
-        findings.extend(measure_exclusions(relative, source))
+        findings.extend(_measure_exclusions(relative, source))
     findings.sort(key=lambda item: item.subject)
     return findings
 
@@ -277,8 +280,8 @@ def _verification_counts(
     check: CheckDef, prior: dict[str, CheckResult]
 ) -> tuple[list[tuple[str, int, int]] | None, str | None]:
     spec = check.spec
-    assert isinstance(spec, VerificationSpec)
-    identifiers = _test_check_dependencies(spec.requires, prior.values())
+    assert isinstance(spec, _VerificationSpec)
+    identifiers = test_check_dependencies(spec.requires, prior.values())
     if not identifiers:
         return None, "no test adapter check to measure"
     counts: list[tuple[str, int, int]] = []
@@ -301,55 +304,69 @@ def _verification_domain(findings: list[Finding]) -> Domain:
     )
 
 
+@dataclass(frozen=True, kw_only=True)
+class _VerificationContext:
+    check: CheckDef
+    start: float
+    prefix: str
+
+
+@dataclass(frozen=True, kw_only=True)
+class _VerificationFiles:
+    files: list[str]
+    classes: dict[str, str]
+
+
 def _verification_findings(
     root: Path,
-    check: CheckDef,
     files: list[str],
     no_cover: _CrapExclusions,
     prior: dict[str, CheckResult],
-    start: float,
-    prefix: str,
+    *,
+    status: _VerificationContext,
 ) -> list[Finding] | CheckResult:
+    check = status.check
     mark_step("verification test counts")
     counts, problem = _verification_counts(check, prior)
     if problem is not None:
-        print(f"{prefix}: {problem}", file=sys.stderr)
-        return _ratchet_result(
+        print(f"{status.prefix}: {problem}", file=sys.stderr)
+        return ratchet_result(
             check,
-            start,
+            status.start,
             "unsupported",
-            diagnostics=Diagnostics(error=problem),
-            reason=problem,
+            evidence=RatchetEvidence(diagnostics=Diagnostics(error=problem), reason=problem),
         )
     assert counts is not None
     mark_step("verification analysis")
     try:
-        return measure_verification(root, files, counts, no_cover)
+        return _measure_verification(root, files, counts, no_cover)
     except GateError as error:
-        return _ratchet_error(check, start, prefix, error)
+        return ratchet_error(check, status.start, status.prefix, error)
 
 
 def _verification_measurement(
     root: Path,
     config: Config,
-    check: CheckDef,
-    files: list[str],
-    classes: dict[str, str],
     prior: dict[str, CheckResult],
-    start: float,
-    prefix: str,
+    *,
+    status: _VerificationContext,
+    selection: _VerificationFiles,
 ) -> list[Finding] | CheckResult:
     mark_step("file selection")
-    selected, _names = _select_files(config, check, files, classes)
+    selected, _names = select_files(config, status.check, selection.files, selection.classes)
     mark_step("Python file selection")
     try:
-        languages = source_languages(root, selected, config, classes)
+        languages = source_languages(root, selected, config, selection.classes)
         python_files = [path for path, language in languages.items() if language == "python"]
         no_cover = _CrapExclusions.measure(config, prior)
     except GateError as error:
-        return _ratchet_error(check, start, prefix, error)
+        return ratchet_error(status.check, status.start, status.prefix, error)
     return _verification_findings(
-        root, check, python_files, no_cover, prior, start, prefix
+        root,
+        python_files,
+        no_cover,
+        prior,
+        status=status
     )
 
 
@@ -358,9 +375,9 @@ def _verification_entries(
 ) -> tuple[list[BaselineEntry], None] | tuple[None, CheckResult]:
     try:
         mark_step("baseline loading")
-        return (_baseline_entries(check), None)
+        return (load_check_baseline(check), None)
     except GateError as error:
-        return None, _ratchet_error(check, start, prefix, error)
+        return None, ratchet_error(check, start, prefix, error)
 
 
 def _verification_ratchet(
@@ -375,15 +392,15 @@ def _verification_ratchet(
     assert entries is not None
     mark_step("verification domain analysis")
     domain = _verification_domain(findings)
-    ratchet, reason = _evaluate_ratchet(
+    ratchet, reason = evaluate_ratchet(
         findings, entries, check, prefix, domain
     )
     if ratchet is None:
-        return _ratchet_result(
-            check, start, reason or "error", reason=reason
+        return ratchet_result(
+            check, start, reason or "error", evidence=RatchetEvidence(reason=reason)
         )
-    result = _ratchet_result(
-        check, start, ratchet.outcome, ratchet=ratchet
+    result = ratchet_result(
+        check, start, ratchet.outcome, evidence=RatchetEvidence(ratchet=ratchet)
     )
     if ratchet.satisfied:
         print(
@@ -393,7 +410,8 @@ def _verification_ratchet(
     return result
 
 
-def _run_verification(context: AdapterContext) -> CheckResult:
+def run_verification(context: AdapterContext) -> CheckResult:
+    """Compare test totals and measured source exemptions with their accepted bounds."""
     root, config, check = context.root, context.config, context.check
     selected_files, file_classes = context.files, context.classes
     prefix, prior = context.prefix, context.prior
@@ -401,12 +419,9 @@ def _run_verification(context: AdapterContext) -> CheckResult:
     measured = _verification_measurement(
         root,
         config,
-        check,
-        selected_files,
-        file_classes,
         prior,
-        start,
-        prefix,
+        status=_VerificationContext(check=check, start=start, prefix=prefix),
+        selection=_VerificationFiles(files=selected_files, classes=file_classes),
     )
     if isinstance(measured, CheckResult):
         return measured

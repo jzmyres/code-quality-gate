@@ -99,6 +99,7 @@ def _cgroup_cpu_quota(root: Path, membership: Path) -> int | None:
 
 
 def default_workers() -> int:
+    """Bound test concurrency using CPU affinity and any readable cgroup quota."""
     affinity = len(os.sched_getaffinity(0))
     quota = _cgroup_cpu_quota(CGROUP_ROOT, CGROUP_MEMBERSHIP)
     return max(1, min(affinity, quota if quota is not None else affinity))
@@ -106,6 +107,7 @@ def default_workers() -> int:
 
 @dataclass
 class CheckDeadline:
+    """Track a check's start, allocation and current execution stage for timeout errors."""
     check: str
     started: float
     seconds: float
@@ -113,6 +115,7 @@ class CheckDeadline:
 
     @property
     def deadline(self) -> float:
+        """Compute the absolute monotonic time at which the check exhausts its allowance."""
         return self.started + self.seconds
 
 
@@ -154,6 +157,7 @@ def remaining_budget(seconds: float) -> float:
 
 
 def mark_step(step: str) -> None:
+    """Record the active operation so an enforced deadline identifies what it interrupted."""
     scope = _check_deadline.get()
     if scope is not None:
         scope.step = step
@@ -172,6 +176,7 @@ class Diagnostics:
     error: str | None = None
 
     def to_json(self) -> dict[str, object]:
+        """Serialize subprocess exit and bounded output without requiring the original streams."""
         document: dict[str, object] = {
             "argv": self.argv,
             "exit_code": self.exit_code,
@@ -238,14 +243,17 @@ class RunResult:
 
     @property
     def stdout_text(self) -> str:
+        """Decode captured standard output with a replacement for invalid byte sequences."""
         return self._text(self.stdout)
 
     @property
     def stderr_text(self) -> str:
+        """Decode captured standard error with a replacement for invalid byte sequences."""
         return self._text(self.stderr)
 
     @property
     def combined(self) -> bytes:
+        """Provide captured stdout and stderr together with a separating newline when needed."""
         first = self.stdout
         second = self.stderr
         if first and second and not first.endswith(b"\n"):
@@ -254,9 +262,11 @@ class RunResult:
 
     @property
     def combined_text(self) -> str:
+        """Decode both captured streams for predicates that inspect command output."""
         return self._text(self.combined)
 
     def diagnostics(self) -> Diagnostics:
+        """Preserve the subprocess status and bounded output details for reporting."""
         exit_code = self.returncode
         signal_number = None
         if exit_code is not None and exit_code < 0:
@@ -564,21 +574,24 @@ def _finished(process: subprocess.Popen[bytes], selector: selectors.BaseSelector
     return not selector.get_map() and _process_finished(process)
 
 
+@dataclass(frozen=True)
+class _Pipes:
+    selector: selectors.BaseSelector
+    streams: dict[str, IO[bytes]]
+
+
 def _drain(
     process: subprocess.Popen[bytes],
-    selector: selectors.BaseSelector,
-    streams: dict[str, IO[bytes]],
+    pipes: _Pipes,
     capture: _Capture,
-    deadline: float,
-    grace_seconds: float,
+    state: _DrainState,
     excluded: set[int],
 ) -> str:
-    state = _DrainState(deadline, grace_seconds)
     last_reap = float("-inf")
     while True:
         now = time.monotonic()
         state.advance(now, process.pid)
-        if _finished(process, selector):
+        if _finished(process, pipes.selector):
             break
         if state.past_hard_deadline(now):
             break
@@ -588,8 +601,8 @@ def _drain(
             _reap_during_run(excluded)
             now = time.monotonic()
         until_reap = max(0.0, last_reap + interval - now)
-        events = selector.select(min(state.timeout(now), until_reap))
-        _read_ready(events, selector, streams, capture)
+        events = pipes.selector.select(min(state.timeout(now), until_reap))
+        _read_ready(events, pipes.selector, pipes.streams, capture)
     return state.execution
 
 
@@ -642,7 +655,7 @@ def _was_signalled(execution: str, returncode: int | None) -> bool:
     )
 
 
-def _cleanup_error(group_gone: bool, adopted_error: str | None) -> str | None:
+def _cleanup_error(*, group_gone: bool, adopted_error: str | None) -> str | None:
     """The cleanup failure that wins over the drained execution, if any.
 
     Unconfirmed cleanup takes precedence over the drained execution so the
@@ -708,17 +721,17 @@ def _spawn(
     argv: tuple[str, ...],
     cwd: os.PathLike[str] | str | None,
     env: dict[str, str] | None,
-    started: float,
     stdin: bytes | None,
-    budget_seconds: float,
+    timing: tuple[float, float],
 ) -> tuple[subprocess.Popen[bytes] | None, RunResult | None]:
+    started, deadline = timing
     try:
         if stdin is None:
             return _popen(argv, cwd, env, subprocess.DEVNULL), None
         with TemporaryFile() as stream:
             stream.write(stdin)
             stream.seek(0)
-            if time.monotonic() >= started + budget_seconds:
+            if time.monotonic() >= deadline:
                 return None, RunResult(
                     argv, "budget", None, timed_out=True,
                     duration_seconds=time.monotonic() - started,
@@ -734,8 +747,7 @@ def _spawn(
 
 
 def _capture_process(
-    process: subprocess.Popen[bytes], deadline: float,
-    grace_seconds: float, capture_limit: int | None, excluded: set[int],
+    process: subprocess.Popen[bytes], state: _DrainState, capture_limit: int | None, excluded: set[int],
 ) -> tuple[str, _Capture]:
     assert process.stdout is not None and process.stderr is not None
     limit = 2**63 if capture_limit is None else max(0, capture_limit)
@@ -746,10 +758,19 @@ def _capture_process(
         os.set_blocking(stream.fileno(), False)
         selector.register(stream.fileno(), selectors.EVENT_READ, name)
     try:
-        execution = _drain(process, selector, streams, capture, deadline, grace_seconds, excluded)
+        execution = _drain(process, _Pipes(selector, streams), capture, state, excluded)
     finally:
         _close(selector, streams)
     return execution, capture
+
+
+@dataclass(frozen=True, kw_only=True)
+class RunLimits:
+    """Set a child's time budget, captured output size and termination grace period."""
+
+    budget_seconds: float
+    capture_limit: int | None = CAPTURE_LIMIT
+    grace_seconds: float = GRACE_SECONDS
 
 
 def run(
@@ -758,9 +779,7 @@ def run(
     cwd: os.PathLike[str] | str | None = None,
     env: dict[str, str] | None = None,
     stdin: bytes | None = None,
-    budget_seconds: float,
-    capture_limit: int | None = CAPTURE_LIMIT,
-    grace_seconds: float = GRACE_SECONDS,
+    limits: RunLimits,
 ) -> RunResult:
     """Run ARGV in its own process group with optional bytes on stdin."""
     argv_tuple = tuple(argv)
@@ -785,21 +804,21 @@ def run(
             error=_enumeration_error(error),
             started=started,
         )
-    budget_seconds, grace_seconds = _run_budget(budget_seconds, grace_seconds)
+    budget_seconds, grace_seconds = _run_budget(limits.budget_seconds, limits.grace_seconds)
     deadline = started + max(0.0, budget_seconds)
-    process, failure = _spawn(argv_tuple, cwd, env, started, stdin, budget_seconds)
+    process, failure = _spawn(argv_tuple, cwd, env, stdin, (started, started + budget_seconds))
     if failure is not None:
         return failure
     assert process is not None
     try:
         execution, capture = _capture_process(
-            process, deadline, grace_seconds, capture_limit, known | {process.pid}
+            process, _DrainState(deadline, grace_seconds), limits.capture_limit, known | {process.pid}
         )
         group_gone = _reap(process)
         adopted_error = _stop_adopted(known)
         returncode = process.poll()
         execution, cleanup_detail, timed_out = _execution_fields(
-            execution, returncode, _cleanup_error(group_gone, adopted_error)
+            execution, returncode, _cleanup_error(group_gone=group_gone, adopted_error=adopted_error)
         )
         return RunResult(
             argv=argv_tuple,

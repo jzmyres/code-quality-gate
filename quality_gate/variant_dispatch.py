@@ -13,6 +13,7 @@ from __future__ import annotations
 import itertools
 import json
 import time
+from .gate_result import RatchetEvidence
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -20,15 +21,14 @@ from pathlib import Path
 
 from . import static_findings
 from .files import (
-    DiffBase, _select_files, diff_base, is_python_program, partition_languages, source_languages,
+    DiffBase, select_files, diff_base, is_python_program, partition_languages, source_languages,
 )
 from .gate_result import (
-    AdapterContext, CheckResult, _baseline_entries, _evaluate_ratchet, _ratchet_error, _ratchet_result,
+    AdapterContext, CheckResult, load_check_baseline, evaluate_ratchet, ratchet_error, ratchet_result,
 )
 from .languages import PYTHON, Owner as Owner, Trial, VariantShapes
-from .policy import CheckDef, ConfigError, GateError, ParsedSpec, _baseline, _optional_string
-from .shape import CHANGED_SCOPE, SCOPES, TREE_SCOPE, Diff, _diff_lines, _touched
-from .python_lang import _read_source as _read_source
+from .policy import CheckDef, ConfigError, GateError, ParsedSpec, baseline_path, optional_string
+from .shape import CHANGED_SCOPE, SCOPES, TREE_SCOPE, Diff, diff_lines, touched
 from .ratchet import Domain, Finding, Location
 from .runner import mark_step
 
@@ -41,13 +41,13 @@ _VSD_HEADER = (
 
 
 @dataclass(frozen=True)
-class VariantSpec:
+class _VariantSpec:
     scope: str
     base: str
 
 
 @dataclass(frozen=True)
-class Candidate:
+class _Candidate:
     """One finding and the owners a changed-scope run may judge it by."""
 
     finding: Finding
@@ -58,19 +58,20 @@ _ShapeDriver = Callable[[Path, list[str]], VariantShapes]
 _ShapeDrivers = Callable[[str | None], _ShapeDriver | None]
 
 
-def _variant_dispatch_spec(
+def parse_spec(
     raw: dict[str, object], root: Path, path: Path, full_key: str
 ) -> ParsedSpec:
-    scope = _optional_string(raw, "scope", TREE_SCOPE, path, full_key)
+    """Validate the comparison scope and optional vocabulary baseline for the adapter."""
+    scope = optional_string(raw, "scope", TREE_SCOPE, path, full_key)
     if scope not in SCOPES:
         raise ConfigError(
             f"{path}: {full_key}.scope: expected one of {', '.join(SCOPES)}; "
             f"got {scope!r}"
         )
-    spec = VariantSpec(
-        scope, _optional_string(raw, "base", "HEAD", path, full_key)
+    spec = _VariantSpec(
+        scope, optional_string(raw, "base", "HEAD", path, full_key)
     )
-    baseline = _baseline(raw, root, path, full_key)
+    baseline = baseline_path(raw, root, path, full_key)
     if baseline is not None and scope != TREE_SCOPE:
         raise ConfigError(f"{path}: {full_key}.baseline: expected scope = 'tree'")
     return ParsedSpec(
@@ -178,23 +179,23 @@ def _trial_finding(trial: Trial) -> Finding:
 
 def _candidate_findings(
     owners: list[Owner], trials: list[Trial]
-) -> list[Candidate]:
+) -> list[_Candidate]:
     candidates = [
-        Candidate(_vsd_finding(group), tuple(group))
+        _Candidate(_vsd_finding(group), tuple(group))
         for group in _groups(owners)
     ]
     candidates.extend(
-        Candidate(_trial_finding(trial), (trial.owner,)) for trial in trials
+        _Candidate(_trial_finding(trial), (trial.owner,)) for trial in trials
     )
     return candidates
 
 
 def _changed_candidates(
-    spec: VariantSpec, diff: Diff, candidates: list[Candidate]
-) -> list[Candidate]:
+    spec: _VariantSpec, diff: Diff, candidates: list[_Candidate]
+) -> list[_Candidate]:
     return [
         candidate for candidate in candidates
-        if any(_touched(spec, diff, owner) for owner in candidate.owners)
+        if any(touched(spec, diff, owner) for owner in candidate.owners)
     ]
 
 
@@ -211,17 +212,17 @@ def _selected_languages(context: AdapterContext, paths: list[str]) -> dict[str, 
 
 def _measure(
     context: AdapterContext, driver_for: _ShapeDrivers,
-) -> tuple[list[Candidate], int, DiffBase | None]:
+) -> tuple[list[_Candidate], int, DiffBase | None]:
     spec = context.check.spec
-    assert isinstance(spec, VariantSpec)
+    assert isinstance(spec, _VariantSpec)
     diff = None
     base = None
     if spec.scope == "changed":
         base = diff_base(
             context.root, spec.base, resolved=context.base_override
         )
-        diff = _diff_lines(context.root, base.commit)
-    selected, _names = _select_files(
+        diff = diff_lines(context.root, base.commit)
+    selected, _names = select_files(
         context.config, context.check, context.files, context.classes
     )
     owners: list[Owner] = []
@@ -240,10 +241,9 @@ def _measure(
     return candidates, len(owners), base
 
 
-def _variant_occurrence(candidate: Candidate) -> static_findings.Occurrence:
-    finding = candidate.finding
-    detail = finding.measurement or {}
-    locations = finding.locations or ()
+def _variant_occurrence(candidate: _Candidate) -> static_findings.Occurrence:
+    detail = candidate.finding.measurement or {}
+    locations = candidate.finding.locations or ()
     identity: object = detail
     if "owners" in detail:
         identity = sorted(
@@ -253,7 +253,7 @@ def _variant_occurrence(candidate: Candidate) -> static_findings.Occurrence:
     return static_findings.Occurrence(locations[0].path, identity, locations, detail)
 
 
-def _finding_domain(candidates: list[Candidate], *, tree_baseline: bool) -> tuple[list[Finding], Domain]:
+def _finding_domain(candidates: list[_Candidate], *, tree_baseline: bool) -> tuple[list[Finding], Domain]:
     findings = [candidate.finding for candidate in candidates]
     if tree_baseline:
         occurrences = map(_variant_occurrence, candidates)
@@ -265,39 +265,42 @@ def _finding_domain(candidates: list[Candidate], *, tree_baseline: bool) -> tupl
 
 def _finish(
     context: AdapterContext, check: CheckDef, start: float,
-    measured: tuple[list[Candidate], int, DiffBase | None],
+    measured: tuple[list[_Candidate], int, DiffBase | None],
 ) -> CheckResult:
     candidates, count, base = measured
     findings, domain = _finding_domain(candidates, tree_baseline=check.baseline is not None)
-    ratchet, failure = _evaluate_ratchet(
-        findings, _baseline_entries(check), check, context.prefix, domain
+    ratchet, failure = evaluate_ratchet(
+        findings, load_check_baseline(check), check, context.prefix, domain
     )
     measurement: dict[str, object] = {"owners": count}
     if base is not None:
         measurement["base"] = base.measurement()
     if ratchet is None:
         assert failure is not None
-        return _ratchet_result(
-            check, start, failure, reason=failure, measurement=measurement
+        return ratchet_result(
+            check, start, failure, evidence=RatchetEvidence(measurement=measurement, reason=failure)
         )
     if ratchet.satisfied:
         print(
             f"{context.prefix}: {measurement['owners']} owners measured",
             flush=True,
         )
-    return _ratchet_result(
-        check, start, ratchet.outcome, ratchet=ratchet,
-        measurement=measurement,
+    return ratchet_result(
+        check,
+        start,
+        ratchet.outcome,
+        evidence=RatchetEvidence(ratchet=ratchet, measurement=measurement),
     )
 
 
-def _run_variant_dispatch(context: AdapterContext, *, driver_for: _ShapeDrivers) -> CheckResult:
+def run_variant_dispatch(context: AdapterContext, *, driver_for: _ShapeDrivers) -> CheckResult:
+    """Compare dispatch vocabularies and trial conversions in the measured source selection."""
     check = context.check
     start = time.monotonic()
     try:
         measured = _measure(context, driver_for)
     except (GateError, ValueError, RecursionError) as error:
-        result = _ratchet_error(check, start, context.prefix, error)
+        result = ratchet_error(check, start, context.prefix, error)
         result.configuration_error = True
         return result
     mark_step("variant-dispatch rules")

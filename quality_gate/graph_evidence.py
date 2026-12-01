@@ -11,12 +11,14 @@ from .policy import GateError
 
 @dataclass(frozen=True, order=True)
 class Edge:
+    """Locate a statically resolved dependency between two source paths."""
     source: str
     target: str
     line: int
     kind: str = "import"
 
     def to_json(self) -> dict[str, str | int]:
+        """Expose the resolved target, dependency kind and source location to graph consumers."""
         return {"source": self.source, "target": self.target, "line": self.line, "kind": self.kind}
 
 
@@ -32,15 +34,18 @@ def _outside_diagnostics(rows: list[dict[str, object]]) -> list[dict[str, object
 
 @dataclass
 class DependencyEvidence:
+    """Accumulate providers and unresolved references while dependency extraction is in progress."""
     unresolved: list[dict[str, object]] = field(default_factory=list)
     reader_refusals: list[dict[str, object]] = field(default_factory=list)
     providers: list[dict[str, object]] = field(default_factory=list)
     python_import_roots: tuple[str, ...] = (".",)
 
     def diagnostics(self) -> list[dict[str, object]]:
+        """Render unresolved dependencies and reader refusals as human-readable messages."""
         return _outside_diagnostics([*self.unresolved, *self.reader_refusals])
 
     def report(self) -> dict[str, object]:
+        """Serialize source resolution facts that remain available after incomplete extraction."""
         roots = list(self.python_import_roots) if self.python_import_roots != (".",) else []
         report: dict[str, object] = {
             "unresolved": [row.copy() for row in sorted(self.unresolved, key=_LOCATED_ORDER)],
@@ -63,6 +68,7 @@ class Extraction:
     evidence: DependencyEvidence
 
     def report(self) -> dict[str, object]:
+        """Combine resolved source edges and unresolved reader evidence for a graph result."""
         return {
             "modules": self.modules.copy(),
             "edges": [edge.to_json() for edge in sorted(self.edges)],
@@ -75,6 +81,7 @@ GraphKey = tuple[tuple[tuple[str, str], ...], tuple[str, ...]]
 
 @dataclass(frozen=True)
 class GraphSource:
+    """Supply classified paths, module ownership and the allowed workspace for a language reader."""
     root: Path
     modules: list[str]
     paths: dict[str, str]
@@ -90,10 +97,12 @@ EdgeDriver = Callable[[GraphSource, list[str], ElispGraphRows | None], Iterable[
 
 @dataclass
 class GraphCache:
+    """Keep graph work reusable while the candidate source snapshot remains unchanged."""
     completed: dict[GraphKey, Extraction] = field(default_factory=dict)
     diagnosed: set[int] = field(default_factory=set)
     classification_errors: dict[str, GateError] = field(default_factory=dict)
 
     def clear(self) -> None:
+        """Discard cached graph measurements when a check may have mutated their inputs."""
         self.completed.clear()
         self.diagnosed.clear()

@@ -14,6 +14,9 @@ import sys
 import tempfile
 import time
 import uuid
+from .adapters import ContractEvidence
+from .trust import RevisionPolicyView
+from .adapters import ContractInventory
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -41,10 +44,10 @@ from .files import (
     DiffBaseOverride,
     GitInspectionError,
     InventoryClasses,
-    _class_text,
-    _git,
-    _split_nul,
-    _untracked_files,
+    format_class_names,
+    git,
+    split_nul,
+    untracked_files,
     changed_paths,
     hygiene_result as hygiene_result,
     read_regular,
@@ -59,9 +62,9 @@ from .gate_result import (
     NOT_APPLICABLE,
     AdapterContext,
     CheckResult as CheckResult,
-    _budget_detail,
-    _check_result,
-    _tail_diagnostics,
+    budget_detail,
+    check_result,
+    tail_diagnostics,
 )
 from .policy import (
     LAYER_ORDER,
@@ -73,8 +76,8 @@ from .policy import (
     ConfigError,
     GateError as GateError,
     UsageError,
-    _policy_order,
-    _required,
+    policy_order,
+    required_text,
 )
 from .ratchet import (
     RUN_DATE,
@@ -105,11 +108,12 @@ from .runner import (
 RUN_ALLOWANCE_SECONDS = 300
 
 
-class RunCleanupError(UsageError):
+class _RunCleanupError(UsageError):
     """The run directory could not be removed after the checks ran."""
 
 
-def _require_distinct(command: str, identifiers: list[str]) -> None:
+def require_distinct(command: str, identifiers: list[str]) -> None:
+    """Reject duplicate CLI selections before executing any checks."""
     seen: set[str] = set()
     for identifier in identifiers:
         if identifier in seen:
@@ -117,12 +121,13 @@ def _require_distinct(command: str, identifiers: list[str]) -> None:
         seen.add(identifier)
 
 
-def _needed_order(config: Config, selected: list[CheckDef]) -> list[str]:
+def needed_order(config: Config, selected: list[CheckDef]) -> list[str]:
+    """Insert each selected check's prerequisites ahead of the check that consumes their evidence."""
     needed = {check.id for check in selected}
     for check in reversed(list(config.checks.values())):
         if check.id in needed:
-            needed.update(_required(config, check))
-    return _policy_order(config, needed)
+            needed.update(required_text(config, check))
+    return policy_order(config, needed)
 
 
 def _check_descriptor(check: CheckDef) -> AdapterDescriptor:
@@ -138,35 +143,257 @@ def _empty_class_result(context: AdapterContext, budget: int) -> CheckResult | N
     if empty is None:
         return None
     names, detail = empty
-    reason = f"0 files (no files selected, classes: {_class_text(names)})"
+    reason = f"0 files (no files selected, classes: {format_class_names(names)})"
     if detail:
         reason = f"{reason}. {detail}"
         if check.adapter in gate_result.CRAP_ADAPTERS:
             reason = f"{reason}; zero inputs is not a pass"
     outcome = gate_result.FAIL if detail else NOT_APPLICABLE
     print(f"{context.prefix}: {outcome}: {reason}", file=sys.stderr)
-    return _check_result(check, None, outcome, budget_seconds=budget, reason=reason, measurement={"files": 0})
+    return check_result(check, None, outcome, budget_seconds=budget, reason=reason, measurement={"files": 0})
+
+
+@dataclass(frozen=True, kw_only=True)
+class _CheckWorkspace:
+    root: Path
+    config: Config
+    files: list[str]
+    classes: dict[str, str]
+
+
+@dataclass(frozen=True, kw_only=True)
+class _AdapterExecution:
+    prior: dict[str, CheckResult]
+    base_override: DiffBaseOverride | None = None
+    selection: CheckSelection | None = None
+    graph_cache: GraphCache | None = None
+
+
+@dataclass(frozen=True, kw_only=True)
+class _CheckDestination:
+    prefix: str
+    evidence_dir: Path
+
+
+@dataclass(frozen=True, kw_only=True)
+class _CheckExecution:
+    prior: dict[str, CheckResult] | None = None
+    base_override: DiffBaseOverride | None = None
+    selection: CheckSelection | None = None
+    graph_cache: GraphCache | None = None
+
+
+_DEFAULT_CHECK_EXECUTION = _CheckExecution()
+
+
+@dataclass(frozen=True, kw_only=True)
+class _BuiltinCompletion:
+    ok: bool
+    duration_seconds: float
+    execution: str
+
+
+@dataclass(frozen=True, kw_only=True)
+class _ContractInventory:
+    classes: InventoryClasses
+    inventory_files: list[str]
+    graph_cache: GraphCache | None
+
+
+@dataclass(frozen=True, kw_only=True)
+class CheckInventory:
+    """Keep the repository, policy and classified files together with the inventory verdict."""
+    root: Path
+    config: Config
+    files: list[str]
+    classes: dict[str, str]
+    inventory_code: int
+
+
+@dataclass(frozen=True, kw_only=True)
+class _DispatchDependencies:
+    diff: DiffBaseOverride
+    graph_cache: GraphCache
+
+
+@dataclass(frozen=True, kw_only=True)
+class _InventoryCodes:
+    classes: dict[str, str]
+    inventory_code: int
+
+
+@dataclass(frozen=True, kw_only=True)
+class _DispatchResults:
+    results: list[CheckResult]
+    ledger: _LedgerRun | None
+
+
+@dataclass(frozen=True, kw_only=True)
+class _PolicySelection:
+    selected_checks: list[CheckDef]
+    base_override: DiffBaseOverride | None
+    module_contracts: bool
+
+
+@dataclass(frozen=True, kw_only=True)
+class _PolicyRecords:
+    results: list[CheckResult] | None = None
+    ledger: _LedgerRun | None = None
+
+
+_DEFAULT_POLICY_RECORDS = _PolicyRecords()
+
+
+@dataclass(frozen=True, kw_only=True)
+class CheckSelectionPlan:
+    """Choose the check IDs, comparison base and whether to extract module contracts."""
+    selected_ids: list[str] | None = None
+    base_override: DiffBaseOverride | None = None
+    module_contracts: bool = False
+
+
+_DEFAULT_CHECK_SELECTION_PLAN = CheckSelectionPlan()
+
+
+@dataclass(frozen=True, kw_only=True)
+class _PruneSelection:
+    requested: list[str]
+    targets: list[str]
+    waiting: list[str]
+    active: str | None
+
+
+@dataclass(frozen=True, kw_only=True)
+class _PruneLayer:
+    active: str | None
+    previous_layers: dict[str, str]
+
+
+@dataclass(frozen=True, kw_only=True)
+class _ResultEvidence:
+    decision: str
+    results: list[CheckResult]
+    obligations: list[gate_result.Obligation]
+
+
+@dataclass(frozen=True, kw_only=True)
+class _ResultSelection:
+    prune: gate_result.PruneReport
+    selected: list[str] | None = None
+
+
+@dataclass(frozen=True, kw_only=True)
+class _FinalizeSelection:
+    prune_ids: list[str]
+    selected: list[str] | None
+    scope: CheckScope
+
+
+@dataclass(frozen=True, kw_only=True)
+class _JudgementBaseline:
+    stored: gate_result.Baselines
+    bounds: tuple[list[gate_result.Reduction], list[str]]
+
+
+@dataclass(frozen=True, kw_only=True)
+class _RunSelection:
+    requested: list[str]
+    only_ids: list[str] | None
+    scope: CheckScope
+    json_output: bool
+
+
+@dataclass(frozen=True, kw_only=True)
+class _RunRecords:
+    results: list[CheckResult]
+    ledger: _LedgerRun | None
+
+
+@dataclass(frozen=True, kw_only=True)
+class _LayerSelection:
+    requested: list[str]
+    selected: list[str] | None
+    scope: CheckScope
+
+
+@dataclass(frozen=True, kw_only=True)
+class _CheckTerminal:
+    end: gate_result.ConsumerIdentity
+    status: int | None
+    termination: str | None = None
+
+
+@dataclass(frozen=True, kw_only=True)
+class _InterruptedRun:
+    results: list[CheckResult]
+    document: gate_result.RunDocument
+    error: BaseException
+
+
+@dataclass(frozen=True, kw_only=True)
+class _PruneCompletion:
+    code: int
+    json_output: bool
+    ledger: _LedgerRun | None
+    writes: list[bool]
+
+
+@dataclass(frozen=True, kw_only=True)
+class _PrunePublication:
+    prune: gate_result.PruneReport
+    writes: list[bool]
+
+
+@dataclass(frozen=True, kw_only=True)
+class _RecordedCompletion:
+    code: int
+    ledger: _LedgerRun | None
+    writes: list[bool]
+
+
+@dataclass(frozen=True, kw_only=True)
+class _LedgerCompletion:
+    end: gate_result.ConsumerIdentity
+    code: int
+    writes: list[bool]
+
+
+@dataclass(frozen=True, kw_only=True)
+class CheckOptions:
+    """Represent parsed command controls for output, selection, mutation and the ledger."""
+    json_output: bool = False
+    prune_ids: list[str] | None = None
+    only_ids: list[str] | None = None
+    scope: CheckScope | None = None
+    ledger_path: str | None = None
+    record: tuple[str, str] | None = None
+
+
+_DEFAULT_CHECK_OPTIONS = CheckOptions()
 
 
 def _adapter_runner(
-    root: Path,
-    config: Config,
     check: CheckDef,
-    files: list[str],
-    classes: dict[str, str],
-    prefix: str,
-    evidence_dir: Path,
-    prior: dict[str, CheckResult],
-    base_override: DiffBaseOverride | None = None,
-    selection: CheckSelection | None = None,
-    graph_cache: GraphCache | None = None,
+    *,
+    workspace: _CheckWorkspace,
+    execution: _AdapterExecution,
+    destination: _CheckDestination,
 ) -> CheckResult:
     descriptor = _check_descriptor(check)
     effective = check if check.descriptor is descriptor else replace(check, descriptor=descriptor)
     context = AdapterContext(
-        root, config, effective, files,
-        classes, prefix, prior, evidence_dir, base_override, selection, inventory_files=files,
-        graph_cache=graph_cache,
+        workspace.root,
+        workspace.config,
+        effective,
+        workspace.files,
+        workspace.classes,
+        destination.prefix,
+        execution.prior,
+        destination.evidence_dir,
+        execution.base_override,
+        execution.selection,
+        inventory_files=workspace.files,
+        graph_cache=execution.graph_cache,
     )
     assert descriptor.run is not None
     result = _empty_class_result(context, descriptor.budget(check.spec))
@@ -177,26 +404,26 @@ def _adapter_runner(
     return result
 
 
-def run_check(
-    root: Path,
-    config: Config,
+def _run_check(
     check: CheckDef,
-    files: list[str],
-    classes: dict[str, str],
     *,
-    prefix: str,
-    evidence_dir: Path,
-    prior: dict[str, CheckResult] | None = None,
-    base_override: DiffBaseOverride | None = None,
-    selection: CheckSelection | None = None,
-    graph_cache: GraphCache | None = None,
+    workspace: _CheckWorkspace,
+    execution: _CheckExecution = _DEFAULT_CHECK_EXECUTION,
+    destination: _CheckDestination,
 ) -> CheckResult:
     _check_descriptor(check)
     start = time.monotonic()
     with check_deadline(check.id, start, _check_budget(check)):
         result = _adapter_runner(
-            root, config, check, files, classes, prefix, evidence_dir,
-            prior or {}, base_override, selection, graph_cache,
+            check,
+            workspace=workspace,
+            execution=_AdapterExecution(
+                prior=execution.prior or {},
+                base_override=execution.base_override,
+                selection=execution.selection,
+                graph_cache=execution.graph_cache,
+            ),
+            destination=destination,
         )
     result.duration_seconds = time.monotonic() - start
     return result
@@ -208,7 +435,7 @@ def _check_budget(check: CheckDef) -> int:
 
 def _skipped(check: CheckDef) -> CheckResult:
     budget = _check_budget(check)
-    return _check_result(
+    return check_result(
         check, None, "unsupported", execution="error", budget_seconds=budget,
         reason="skipped because inventory failed",
     )
@@ -217,13 +444,12 @@ def _skipped(check: CheckDef) -> CheckResult:
 def _builtin_result(
     identifier: str,
     *,
-    ok: bool,
-    duration_seconds: float,
     messages: list[str],
-    execution: str,
     argv: list[str] | None,
+    completion: _BuiltinCompletion,
 ) -> CheckResult:
-    diagnostics = _tail_diagnostics(
+    ok = completion.ok
+    diagnostics = tail_diagnostics(
         messages, argv=argv, exit_code=0 if ok else 1
     )
     return CheckResult(
@@ -235,8 +461,8 @@ def _builtin_result(
         evidence=(),
         metric_version=f"{identifier}/1",
         outcome="pass" if ok else "fail",
-        execution=execution,
-        duration_seconds=duration_seconds,
+        execution=completion.execution,
+        duration_seconds=completion.duration_seconds,
         budget_seconds=None,
         satisfied=ok,
         reason=None if ok else diagnostics.output_tail,
@@ -322,7 +548,7 @@ def _remove_run_directory(directory: tempfile.TemporaryDirectory[str], *, report
         if report:
             print(message, file=sys.stderr)
         else:
-            raise RunCleanupError(message) from error
+            raise _RunCleanupError(message) from error
 
 
 def _contract_message(finding: dict[str, object]) -> str:
@@ -353,16 +579,33 @@ def _contract_extraction_error(
     message = str(error)
     execution = "error"
     if remaining_budget(deadline.seconds) <= 0:
-        message = _budget_detail(f"{deadline.step}: {message}", deadline.started, deadline.seconds)
+        message = budget_detail(f"{deadline.step}: {message}", deadline.started, deadline.seconds)
         execution = "budget"
     findings.append({"rule": "module-extraction", "stage": deadline.step, "message": message})
     return (partial.report() if partial.reader_refusals else None), execution
 
 
+@dataclass(frozen=True, kw_only=True)
+class _ContractDestination:
+    evidence_dir: Path
+    findings: list[dict[str, object]]
+
+
+@dataclass(frozen=True, kw_only=True)
+class _CheckAuthorization:
+    trust: Trust | None
+    notices: list[str]
+
+
 def _extract_module_contracts(
-    root: Path, config: Config, owners: dict[str, str], classes: InventoryClasses, evidence_dir: Path,
-    findings: list[dict[str, object]], *, inventory_files: list[str], graph_cache: GraphCache | None,
+    root: Path,
+    config: Config,
+    owners: dict[str, str],
+    *,
+    inventory: _ContractInventory,
+    destination: _ContractDestination,
 ) -> tuple[dict[str, object] | None, str]:
+    findings = destination.findings
     start = time.monotonic()
     budget = RATCHET_BUDGET_SECONDS
     partial = DependencyEvidence(python_import_roots=config.python_import_roots)
@@ -371,12 +614,21 @@ def _extract_module_contracts(
             mark_step("module graph inputs")
             _require_contract_budget()
             graph = extract_contract_graph(
-                root, config, owners, classes, evidence_dir, partial,
-                inventory_files=inventory_files, graph_cache=graph_cache,
+                root,
+                config,
+                owners,
+                inventory=ContractInventory(
+                    classes=inventory.classes,
+                    inventory_files=inventory.inventory_files,
+                    graph_cache=inventory.graph_cache,
+                ),
+                evidence=ContractEvidence(evidence_dir=destination.evidence_dir, partial=partial),
             )
             _require_contract_budget()
             mark_step("module interface evaluation")
-            findings.extend(module_contract_findings(config, owners, graph, classes.tracked_code_paths))
+            findings.extend(
+                module_contract_findings(config, owners, graph, inventory.classes.tracked_code_paths)
+            )
             _require_contract_budget()
         except RunTimeoutError:
             raise
@@ -388,12 +640,12 @@ def _extract_module_contracts(
 
 
 def _tree_entry_modes(root: Path, commit: str, paths: Iterable[str]) -> dict[str, str]:
-    raw = _git(
+    raw = git(
         root, ["--literal-pathspecs", "ls-tree", "-t", "-z", "--full-tree", commit, "--", *paths],
         "base tree inspection",
     )
     entries = {}
-    for record in _split_nul(raw):
+    for record in split_nul(raw):
         metadata, _, path = record.partition("\t")
         entries[path] = metadata.split()[0]
     return entries
@@ -428,7 +680,7 @@ def _shared_changed_paths(
         base = diff.for_scope(root, config.shared_base)
         _validate_protected_tree(root, config, base)
         paths = changed_paths(root, base.commit, "changed-file selection")
-        paths.update(_untracked_files(root))
+        paths.update(untracked_files(root))
         return paths, base.commit
     except UsageError:
         raise
@@ -473,9 +725,15 @@ def _record_contract_ownership(
 
 
 def _run_module_contracts(
-    root: Path, config: Config, files: list[str], classes: dict[str, str],
-    inventory_code: int, evidence_dir: Path, diff: DiffBaseOverride, graph_cache: GraphCache | None = None,
+    evidence_dir: Path,
+    diff: DiffBaseOverride,
+    graph_cache: GraphCache | None = None,
+    *,
+    workspace: CheckInventory,
 ) -> CheckResult:
+    config = workspace.config
+    files = workspace.files
+    classes = workspace.classes
     print("check: module-contracts", flush=True)
     start = time.monotonic()
     findings: list[dict[str, object]] = []
@@ -483,8 +741,8 @@ def _run_module_contracts(
     measurement = None
     budget = None
     messages = []
-    changed, resolved_base = _shared_changed_paths(root, config, diff)
-    if inventory_code != 0:
+    changed, resolved_base = _shared_changed_paths(workspace.root, config, diff)
+    if workspace.inventory_code != 0:
         execution = "error"
         message, owners = _inventory_blocked_contracts(config, files, classes, changed)
         messages.append(message)
@@ -494,16 +752,23 @@ def _run_module_contracts(
         if not findings and len(config.modules) >= 2:
             budget = RATCHET_BUDGET_SECONDS
             measurement, execution = _extract_module_contracts(
-                root, config, owners, classes, evidence_dir, findings, inventory_files=files,
-                graph_cache=graph_cache,
+                workspace.root,
+                config,
+                owners,
+                inventory=_ContractInventory(classes=classes, inventory_files=files, graph_cache=graph_cache),
+                destination=_ContractDestination(evidence_dir=evidence_dir, findings=findings),
             )
     measurement = _record_contract_ownership(config, owners, changed, measurement, findings)
     messages.extend(f"module-contracts: {_contract_message(row)}" for row in findings)
     for message in messages:
         print(message, file=sys.stderr)
     result = _builtin_result(
-        "module-contracts", ok=not messages, duration_seconds=time.monotonic() - start,
-        messages=messages, execution=execution, argv=None,
+        "module-contracts",
+        messages=messages,
+        argv=None,
+        completion=_BuiltinCompletion(
+            ok=not messages, duration_seconds=time.monotonic() - start, execution=execution
+        ),
     )
     result.findings = findings
     result.budget_seconds = budget
@@ -513,7 +778,7 @@ def _run_module_contracts(
 
 
 @dataclass
-class LedgerRun:
+class _LedgerRun:
     destination: Path
     supplied: str
     run_id: str | None = None
@@ -542,7 +807,7 @@ class LedgerRun:
 
 
 def _begin_ledger(
-    ledger: LedgerRun, root: Path, selected: list[str] | None, scope: CheckScope,
+    ledger: _LedgerRun, root: Path, selected: list[str] | None, scope: CheckScope,
 ) -> None:
     ledger.selected = selected
     ledger.scope = scope
@@ -551,31 +816,40 @@ def _begin_ledger(
 
 
 def _dispatch_attempt(
-    ledger: LedgerRun | None, identifier: str, check: CheckDef | None = None,
+    ledger: _LedgerRun | None, identifier: str, check: CheckDef | None = None,
 ) -> contextlib.AbstractContextManager[None]:
     return ledger.dispatch(identifier, check) if ledger is not None else contextlib.nullcontext()
 
 
 def _dispatch_module_contracts(
-    root: Path, config: Config, files: list[str], classes: dict[str, str], inventory_code: int,
-    directory: Path, diff: DiffBaseOverride, ledger: LedgerRun | None, results: list[CheckResult],
+    directory: Path,
+    diff: DiffBaseOverride,
     graph_cache: GraphCache,
+    *,
+    workspace: CheckInventory,
+    recording: _DispatchResults,
 ) -> None:
-    with _dispatch_attempt(ledger, "module-contracts"):
+    with _dispatch_attempt(recording.ledger, "module-contracts"):
         evidence_dir = directory / "module-contracts"
         evidence_dir.mkdir()
         result = _run_module_contracts(
-            root, config, files, classes, inventory_code, evidence_dir, diff, graph_cache,
+            evidence_dir,
+            diff,
+            graph_cache,
+            workspace=workspace,
         )
-        results.append(result)
+        recording.results.append(result)
 
 
 def _run_selected_check(
-    root: Path, config: Config, check: CheckDef, files: list[str], classes: dict[str, str],
-    directory: Path, prior: dict[str, CheckResult], diff: DiffBaseOverride,
-    inventory_code: int, graph_cache: GraphCache,
+    check: CheckDef,
+    directory: Path,
+    prior: dict[str, CheckResult],
+    *,
+    workspace: CheckInventory,
+    dependencies: _DispatchDependencies,
 ) -> CheckResult:
-    if inventory_code != 0:
+    if workspace.inventory_code != 0:
         result = _skipped(check)
         print(f"check: {check.id}: {result.reason}", file=sys.stderr)
         if check.adapter == "module_tree":
@@ -585,9 +859,15 @@ def _run_selected_check(
     evidence_dir.mkdir()
     prefix = f"check: {check.id}"
     print(f"{prefix} ({check.adapter})", flush=True)
-    return run_check(
-        root, config, check, files, classes, prefix=prefix, evidence_dir=evidence_dir,
-        prior=prior, base_override=diff, graph_cache=graph_cache,
+    return _run_check(
+        check,
+        workspace=_CheckWorkspace(
+            root=workspace.root, config=workspace.config, files=workspace.files, classes=workspace.classes
+        ),
+        execution=_CheckExecution(
+            prior=prior, base_override=dependencies.diff, graph_cache=dependencies.graph_cache
+        ),
+        destination=_CheckDestination(prefix=prefix, evidence_dir=evidence_dir),
     )
 
 
@@ -607,83 +887,110 @@ def _snapshot_graph_languages(root: Path, config: Config, classes: dict[str, str
 
 
 def _policy_graph_cache(
-    root: Path, config: Config, classes: dict[str, str], inventory_code: int,
-    checks: list[CheckDef], module_contracts: bool,
+    root: Path,
+    config: Config,
+    checks: list[CheckDef],
+    *,
+    module_contracts: bool,
+    inventory: _InventoryCodes,
 ) -> GraphCache:
     cache = GraphCache()
-    if inventory_code != 0:
+    if inventory.inventory_code != 0:
         return cache
     if module_contracts or any(_read_only_graph_check(check.adapter) for check in checks):
-        _snapshot_graph_languages(root, config, classes, cache)
+        _snapshot_graph_languages(root, config, inventory.classes, cache)
     return cache
 
 
 def _dispatch_configured_checks(
-    root: Path, config: Config, files: list[str], classes: dict[str, str], inventory_code: int,
-    checks: list[CheckDef], diff: DiffBaseOverride, directory: Path, graph_cache: GraphCache,
-    results: list[CheckResult], ledger: LedgerRun | None,
+    checks: list[CheckDef],
+    directory: Path,
+    *,
+    workspace: CheckInventory,
+    dependencies: _DispatchDependencies,
+    recording: _DispatchResults,
 ) -> None:
     prior: dict[str, CheckResult] = {}
     for check in checks:
-        with _dispatch_attempt(ledger, check.id, check):
+        with _dispatch_attempt(recording.ledger, check.id, check):
             outcome = _run_selected_check(
-                root, config, check, files, classes, directory, prior, diff,
-                inventory_code, graph_cache,
+                check,
+                directory,
+                prior,
+                workspace=workspace,
+                dependencies=dependencies,
             )
-            results.append(outcome)
+            recording.results.append(outcome)
         if not _read_only_graph_check(check.adapter):
-            graph_cache.clear()
+            dependencies.graph_cache.clear()
         prior[check.id] = outcome
 
 
 def _policy_results(
-    root: Path, config: Config, files: list[str], classes: dict[str, str], inventory_code: int,
-    selected_checks: list[CheckDef], base_override: DiffBaseOverride | None,
-    directory: Path, module_contracts: bool,
-    *, results: list[CheckResult] | None = None, ledger: LedgerRun | None = None,
+    directory: Path,
+    *,
+    workspace: CheckInventory,
+    selection: _PolicySelection,
+    recording: _PolicyRecords = _DEFAULT_POLICY_RECORDS,
 ) -> list[CheckResult]:
+    base_override = selection.base_override
+    results = recording.results
     if results is None:
         results = []
     if base_override is None:
-        base_override = resolve_diff_base(root)
+        base_override = resolve_diff_base(workspace.root)
     graph_cache = _policy_graph_cache(
-        root, config, classes, inventory_code, selected_checks, module_contracts,
+        workspace.root,
+        workspace.config,
+        selection.selected_checks,
+        module_contracts=selection.module_contracts,
+        inventory=_InventoryCodes(classes=workspace.classes, inventory_code=workspace.inventory_code),
     )
-    if module_contracts:
+    if selection.module_contracts:
         _dispatch_module_contracts(
-            root, config, files, classes, inventory_code, directory, base_override, ledger,
-            results, graph_cache,
+            directory,
+            base_override,
+            graph_cache,
+            workspace=workspace,
+            recording=_DispatchResults(ledger=recording.ledger, results=results),
         )
     _dispatch_configured_checks(
-        root, config, files, classes, inventory_code, selected_checks, base_override, directory,
-        graph_cache, results, ledger,
+        selection.selected_checks,
+        directory,
+        workspace=workspace,
+        dependencies=_DispatchDependencies(diff=base_override, graph_cache=graph_cache),
+        recording=_DispatchResults(results=results, ledger=recording.ledger),
     )
     return results
 
 
-def _run_policy_checks(
-    root: Path,
-    config: Config,
-    files: list[str],
-    classes: dict[str, str],
-    inventory_code: int,
-    selected_ids: list[str] | None = None,
+def run_policy_checks(
     *,
-    base_override: DiffBaseOverride | None = None,
-    module_contracts: bool = False,
-    results: list[CheckResult] | None = None,
-    ledger: LedgerRun | None = None,
+    workspace: CheckInventory,
+    selection: CheckSelectionPlan = _DEFAULT_CHECK_SELECTION_PLAN,
+    recording: _PolicyRecords = _DEFAULT_POLICY_RECORDS,
 ) -> list[CheckResult]:
-    selected = list(config.checks) if selected_ids is None else selected_ids
+    """Execute selected adapters in policy order inside a temporary evidence directory."""
+    config = workspace.config
+    results = recording.results
+    selected = list(config.checks) if selection.selected_ids is None else selection.selected_ids
     selected_checks = [config.checks[identifier] for identifier in selected]
     run_directory = tempfile.TemporaryDirectory(prefix="qg-run-")
-    contract_extraction = module_contracts and inventory_code == 0 and len(config.modules) >= 2
+    contract_extraction = (
+        selection.module_contracts and workspace.inventory_code == 0 and len(config.modules) >= 2
+    )
     previous = _arm_run_limit(_run_limit(selected_checks, contract_extraction=contract_extraction))
     try:
         try:
             results = _policy_results(
-                root, config, files, classes, inventory_code, selected_checks,
-                base_override, Path(run_directory.name), module_contracts, results=results, ledger=ledger,
+                Path(run_directory.name),
+                workspace=workspace,
+                selection=_PolicySelection(
+                    selected_checks=selected_checks,
+                    base_override=selection.base_override,
+                    module_contracts=selection.module_contracts,
+                ),
+                recording=_PolicyRecords(results=results, ledger=recording.ledger),
             )
         except BaseException:
             _remove_run_directory(run_directory, report=True)
@@ -779,32 +1086,46 @@ def _waiting_prunes(
 
 
 def _write_active_prunes(
-    config: Config, results: list[CheckResult], requested: list[str],
-    targets: list[str], waiting: list[str], active: str | None, writes: list[bool],
+    config: Config,
+    results: list[CheckResult],
+    writes: list[bool],
+    *,
+    selection: _PruneSelection,
 ) -> gate_result.PruneReport:
-    if waiting:
-        message = f"{', '.join(waiting)} wait for active layer {active}"
+    requested = selection.requested
+    if selection.waiting:
+        message = f"{', '.join(selection.waiting)} wait for active layer {selection.active}"
         print(f"check: prune: {message}")
-        if not targets and "all" not in requested:
+        if not selection.targets and "all" not in requested:
             return {"requested": requested, "performed": False, "reason": message}
-    return _write_prune_set(requested, _prune_plan(config, results, targets), writes)
+    return _write_prune_set(requested, _prune_plan(config, results, selection.targets), writes)
 
 
 def _perform_prune(
-    config: Config, requested: list[str], results: list[CheckResult], writes: list[bool],
-    active: str | None, previous_layers: dict[str, str],
+    config: Config,
+    requested: list[str],
+    results: list[CheckResult],
+    writes: list[bool],
+    *,
+    layer: _PruneLayer,
 ) -> gate_result.PruneReport:
+    active = layer.active
     failure = _first_measurement_failure(results)
     if failure is not None:
         return _prune_refusal(failure.id, requested)
-    assigned = {identifier: _prune_layer(config, identifier, previous_layers)
+    assigned = {identifier: _prune_layer(config, identifier, layer.previous_layers)
                 for identifier in _expand_prune_ids(config, requested)}
     targets = [identifier for identifier, layer in assigned.items() if layer == active]
     refusal = _prune_targets_refusal(results, targets, requested)
     if refusal is not None:
         return refusal
     waiting = _waiting_prunes(results, assigned, active)
-    return _write_active_prunes(config, results, requested, targets, waiting, active, writes)
+    return _write_active_prunes(
+        config,
+        results,
+        writes,
+        selection=_PruneSelection(requested=requested, targets=targets, waiting=waiting, active=active),
+    )
 
 
 def _write_prune_set(
@@ -933,11 +1254,9 @@ def _assign_causes(config: Config, results: list[CheckResult]) -> None:
 def _result_document(
     root: Path,
     config: Config,
-    decision: str,
-    results: list[CheckResult],
-    obligations: list[gate_result.Obligation],
-    prune: gate_result.PruneReport,
-    selected: list[str] | None = None,
+    *,
+    evidence: _ResultEvidence,
+    selection: _ResultSelection,
 ) -> gate_result.RunDocument:
     identity = gate_result.consumer_identity(root)
     document: gate_result.RunDocument = {
@@ -946,13 +1265,13 @@ def _result_document(
         "revision": identity["revision"],
         "dirty": identity["dirty"],
         "policy_sha256": config.policy_sha256,
-        "decision": decision,
-        "checks": [result.to_json() for result in results],
-        "obligations": obligations,
-        "prune": prune,
+        "decision": evidence.decision,
+        "checks": [result.to_json() for result in evidence.results],
+        "obligations": evidence.obligations,
+        "prune": selection.prune,
     }
-    if selected is not None:
-        document["selected"] = list(selected)
+    if selection.selected is not None:
+        document["selected"] = list(selection.selected)
     return document
 
 
@@ -989,7 +1308,8 @@ def _prune_choices(config: Config, identifier: str) -> list[str]:
     return [identifier]
 
 
-def _inventory_check(root: Path, config: Config) -> tuple[CheckResult, list[str], dict[str, str], int]:
+def inventory_check(root: Path, config: Config) -> tuple[CheckResult, list[str], dict[str, str], int]:
+    """Classify the candidate files and convert inventory failures into a built-in check result."""
     print("check: inventory", flush=True)
     (
         inventory_code,
@@ -1002,11 +1322,11 @@ def _inventory_check(root: Path, config: Config) -> tuple[CheckResult, list[str]
     ) = _run_inventory(root, config)
     result = _builtin_result(
         "inventory",
-        ok=inventory_code == 0,
-        duration_seconds=inventory_duration,
         messages=inventory_messages,
-        execution=inventory_execution,
         argv=argv,
+        completion=_BuiltinCompletion(
+            ok=inventory_code == 0, duration_seconds=inventory_duration, execution=inventory_execution
+        ),
     )
 
     return result, files, classes, inventory_code
@@ -1022,11 +1342,11 @@ def _hygiene_check(root: Path, config: Config) -> CheckResult:
         print(hygiene.summary)
     return _builtin_result(
         "hygiene",
-        ok=hygiene.ok,
-        duration_seconds=time.monotonic() - hygiene_start,
         messages=hygiene.messages,
-        execution=hygiene.execution,
         argv=hygiene.argv,
+        completion=_BuiltinCompletion(
+            ok=hygiene.ok, duration_seconds=time.monotonic() - hygiene_start, execution=hygiene.execution
+        ),
     )
 
 DECISION_MESSAGES = {
@@ -1104,7 +1424,7 @@ def _decision_exit_code(decision: str, prune_ids: list[str], prune: gate_result.
 def _check_decision(
     results: list[CheckResult],
     obligations: list[gate_result.Obligation],
-    partial: bool,
+    *, partial: bool,
 ) -> tuple[str, str | None]:
     for result in results:
         if result.configuration_error:
@@ -1115,6 +1435,7 @@ def _check_decision(
 
 
 _FULL_MEASUREMENT_REASONS = {
+    AdapterName.API_SHAPE: "interface dependencies require the full source corpus",
     AdapterName.COMMAND: "command runtime dependencies have no measurement contract",
     AdapterName.PYTHON_TESTS: "Python suite runtime dependencies have no measurement contract",
     AdapterName.ELISP_TESTS: "ERT suite runtime dependencies have no measurement contract",
@@ -1153,19 +1474,30 @@ def _bounded_results(results: list[CheckResult], scope: CheckScope) -> None:
 
 
 def _finalize_check(
-    root: Path, config: Config, results: list[CheckResult],
-    prune_ids: list[str], selected: list[str] | None, scope: CheckScope,
+    root: Path,
+    config: Config,
+    results: list[CheckResult],
+    *,
+    selection: _FinalizeSelection,
 ) -> tuple[int, gate_result.RunDocument]:
-    partial = selected is not None
+    scope = selection.scope
+    partial = selection.selected is not None
     _assign_causes(config, results)
     obligations = gate_result.obligations(config, results, partial=partial)
-    prune_document: gate_result.PruneReport = {"requested": prune_ids, "performed": False, "reason": None}
-    decision, configuration_error = _check_decision(results, obligations, partial)
+    prune_document: gate_result.PruneReport = {
+        "requested": selection.prune_ids,
+        "performed": False,
+        "reason": None,
+    }
+    decision, configuration_error = _check_decision(results, obligations, partial=partial)
     exit_code = _decision_exit_code(decision, [], prune_document)
     if scope.name == "targeted":
         _bounded_results(results, scope)
     document = _result_document(
-        root, config, decision, results, obligations, prune_document, selected,
+        root,
+        config,
+        evidence=_ResultEvidence(decision=decision, results=results, obligations=obligations),
+        selection=_ResultSelection(prune=prune_document, selected=selection.selected),
     )
     if configuration_error is not None:
         document["error"] = configuration_error
@@ -1184,22 +1516,23 @@ def _reject_unknown_checks(config: Config, identifiers: list[str]) -> None:
             )
 
 
-def _selected_check_ids(config: Config, only_ids: list[str] | None) -> list[str] | None:
+def selected_check_ids(config: Config, only_ids: list[str] | None) -> list[str] | None:
+    """Validate requested names and include the prerequisites needed for their execution."""
     if only_ids is None:
         return None
-    _require_distinct("check", only_ids)
+    require_distinct("check", only_ids)
     _reject_unknown_checks(config, only_ids)
-    selected = _needed_order(config, [config.checks[name] for name in only_ids if name in config.checks])
+    selected = needed_order(config, [config.checks[name] for name in only_ids if name in config.checks])
     if MODULE_CONTRACTS_ID in only_ids:
         selected.insert(0, MODULE_CONTRACTS_ID)
     return selected
 
 
 def _run_builtins(
-    root: Path, config: Config, results: list[CheckResult], ledger: LedgerRun | None,
+    root: Path, config: Config, results: list[CheckResult], ledger: _LedgerRun | None,
 ) -> tuple[list[str], dict[str, str], int]:
     with _dispatch_attempt(ledger, "inventory"):
-        inventory, files, classes, code = _inventory_check(root, config)
+        inventory, files, classes, code = inventory_check(root, config)
         results.append(inventory)
     with _dispatch_attempt(ledger, "hygiene"):
         results.append(_hygiene_check(root, config))
@@ -1207,16 +1540,31 @@ def _run_builtins(
 
 
 def _check_command(
-    root: Path, config: Config, prune_ids: list[str], selected: list[str] | None,
-    scope: CheckScope, results: list[CheckResult], ledger: LedgerRun | None,
+    root: Path,
+    config: Config,
+    results: list[CheckResult],
+    ledger: _LedgerRun | None,
+    *,
+    selection: _FinalizeSelection,
 ) -> tuple[int, gate_result.RunDocument]:
     files, classes, code = _run_builtins(root, config, results, ledger)
-    configured = None if selected is None else [name for name in selected if name in config.checks]
-    _run_policy_checks(
-        root, config, files, classes, code, configured, base_override=scope.judged,
-        module_contracts=config.module_contracts, results=results, ledger=ledger,
+    configured = (
+        None if selection.selected is None else [name for name in selection.selected if name in config.checks]
     )
-    return _finalize_check(root, config, results, prune_ids, selected, scope)
+    run_policy_checks(
+        workspace=CheckInventory(root=root, config=config, files=files, classes=classes, inventory_code=code),
+        selection=CheckSelectionPlan(
+            selected_ids=configured,
+            base_override=selection.scope.judged,
+            module_contracts=config.module_contracts,
+        ),
+        recording=_PolicyRecords(results=results, ledger=ledger),
+    )
+    return _finalize_check(
+               root,
+               config,
+               results,
+               selection=selection)
 
 
 @contextlib.contextmanager
@@ -1236,7 +1584,7 @@ def _check_trust(trust: Trust | None) -> Iterator[None]:
         trust.close()
 
 
-def _check_output(json_output: bool) -> contextlib.AbstractContextManager[object]:
+def _check_output(*, json_output: bool) -> contextlib.AbstractContextManager[object]:
     return contextlib.redirect_stdout(sys.stderr) if json_output else contextlib.nullcontext()
 
 
@@ -1268,26 +1616,34 @@ def _ensure_advisory_suites_allowed(config: Config, order: list[str]) -> None:
 def advisory_results(
     root: Path, config: Config, *, base_override: DiffBaseOverride | None = None, layer: str | None = None,
 ) -> list[CheckResult]:
+    """Measure the advisory checks used to compare debt across a layer boundary."""
     selected = _advisory_selection(config, layer)
     if not selected:
         return []
-    order = _needed_order(config, selected)
+    order = needed_order(config, selected)
     _ensure_advisory_suites_allowed(config, order)
     if base_override is None:
         base_override = resolve_diff_base(root)
     base_override.pin(root, _policy_diff_references(config, order))
-    _, files, classes, code = _inventory_check(root, config)
+    _, files, classes, code = inventory_check(root, config)
     if code:
         raise GateError(f"advisory debt: cannot measure {root}: inventory failed")
-    return _run_policy_checks(root, config, files, classes, code, order, base_override=base_override)
+    return run_policy_checks(
+        workspace=CheckInventory(root=root, config=config, files=files, classes=classes, inventory_code=code),
+        selection=CheckSelectionPlan(selected_ids=order, base_override=base_override),
+    )
 
 
 def revision_advisories(root: Path, sha: str, config: Config) -> list[CheckResult]:
+    """Measure advisory evidence against the policy and files at the specified commit."""
     if not any(check.enforcement == "advisory" for check in config.checks.values()):
         return []
     with revision_tree(root, sha) as checkout, revision_staging_area() as temporary:
         _, historical, _, _ = read_revision_config(
-            root, sha, temporary, sha=sha, candidate_root=checkout, historical=True,
+            root,
+            sha,
+            temporary,
+            view=RevisionPolicyView(sha=sha, candidate_root=checkout, historical=True),
         )
         parent = first_parent(checkout, sha)
         choice = DiffBaseOverride(base=DiffBase(parent, "parent") if parent is not None else None)
@@ -1318,11 +1674,19 @@ def _compare_layer_order(
     try:
         with revision_tree(root, base.commit) as checkout, revision_staging_area() as temporary:
             _, previous, _, removed = read_revision_config(
-                root, base.commit, temporary, sha=base.commit, candidate_root=checkout, historical=True,
+                root,
+                base.commit,
+                temporary,
+                view=RevisionPolicyView(sha=base.commit, candidate_root=checkout, historical=True),
             )
             stored = gate_result.baseline_entries(previous)
         bounds = gate_result.compare_layer_bounds(previous, stored, config, baselines)
-        order = _judge_base_bounds(root, base, previous, stored, bounds, prune=prune)
+        order = _judge_base_bounds(
+                    root,
+                    base,
+                    previous,
+                    prune=prune,
+                    baseline=_JudgementBaseline(stored=stored, bounds=bounds))
     except GateError as error:
         if isinstance(error, RevisionPolicyError):
             removed = error.removed_checks
@@ -1334,14 +1698,18 @@ def _compare_layer_order(
 
 
 def _judge_base_bounds(
-    root: Path, base: DiffBase, previous: Config, stored: gate_result.Baselines,
-    bounds: tuple[list[gate_result.Reduction], list[str]], *, prune: bool,
+    root: Path,
+    base: DiffBase,
+    previous: Config,
+    *,
+    prune: bool,
+    baseline: _JudgementBaseline,
 ) -> gate_result.LayerOrderReport:
-    reductions, growth = bounds
+    reductions, growth = baseline.bounds
     if not reductions and not prune:
         return _order_result("fail" if growth else "pass", base=base, refusals=growth)
     findings = revision_advisories(root, base.commit, previous)
-    rows = gate_result.layer_ledger(previous, stored, findings)
+    rows = gate_result.layer_ledger(previous, baseline.stored, findings)
     order = _judge_layer_changes(base, reductions, growth, rows, prune=prune)
     if prune:
         order["base_layers"] = _base_baseline_layers(rows)
@@ -1388,43 +1756,65 @@ def _layer_order(
 
 
 def _run_check_engine(
-    root: Path, config: Config, requested: list[str], only_ids: list[str] | None,
-    scope: CheckScope, json_output: bool, ledger: LedgerRun | None, results: list[CheckResult],
+    root: Path,
+    config: Config,
+    *,
+    selection: _RunSelection,
+    recording: _RunRecords,
 ) -> tuple[int, gate_result.RunDocument]:
+    requested = selection.requested
+    scope = selection.scope
     problem = _prune_request_problem(config, requested)
     if problem is not None:
         code, document = _prune_option_error(config, requested, problem)
         gate_result.add_scope(document, scope)
         return code, document
-    selected = _selected_check_ids(config, only_ids)
+    selected = selected_check_ids(config, selection.only_ids)
     scope.judged.pin(root, _policy_diff_references(config, selected))
     day = datetime.date.today()
     scope.evaluation_date = day.isoformat()
-    if ledger is not None:
-        _begin_ledger(ledger, root, selected, scope)
+    if recording.ledger is not None:
+        _begin_ledger(recording.ledger, root, selected, scope)
     token = RUN_DATE.set(day)
     try:
-        with _check_output(json_output):
-            code, document = _check_with_layers(root, config, requested, selected, scope, results, ledger)
+        with _check_output(json_output=selection.json_output):
+            code, document = _check_with_layers(
+                root,
+                config,
+                selection=_LayerSelection(requested=requested, selected=selected, scope=scope),
+                recording=recording,
+            )
             base = gate_result.change_cost_base(scope)
             if base is not None:
                 document["change_cost"] = measure_change_cost(root, base, document["revision"])
-            document["history"] = measure_history(root, config.history, document["revision"], results)
+            document["history"] = measure_history(
+                root, config.history, document["revision"], recording.results
+            )
             return code, document
     finally:
         RUN_DATE.reset(token)
 
 
 def _check_with_layers(
-    root: Path, config: Config, requested: list[str], selected: list[str] | None, scope: CheckScope,
-    results: list[CheckResult], ledger: LedgerRun | None,
+    root: Path,
+    config: Config,
+    *,
+    selection: _LayerSelection,
+    recording: _RunRecords,
 ) -> tuple[int, gate_result.RunDocument]:
+    scope = selection.scope
     baselines = None
     with contextlib.suppress(GateError):
         baselines = gate_result.baseline_entries(config)
-    order = _layer_order(root, config, baselines, scope.judged, prune=bool(requested))
-    code, document = _check_command(root, config, requested, selected, scope, results, ledger)
-    rows = gate_result.layer_ledger(config, baselines or {}, results)
+    order = _layer_order(root, config, baselines, scope.judged, prune=bool(selection.requested))
+    code, document = _check_command(
+        root,
+        config,
+        recording.results,
+        recording.ledger,
+        selection=_FinalizeSelection(prune_ids=selection.requested, selected=selection.selected, scope=scope),
+    )
+    rows = gate_result.layer_ledger(config, baselines or {}, recording.results)
     gate_result.add_layer_report(document, rows)
     document["layer_order"] = order
     if code == 2:
@@ -1440,16 +1830,28 @@ def _check_with_layers(
 
 
 def _append_check_evidence(
-    config: Config, ledger: LedgerRun, results: list[CheckResult], document: gate_result.RunDocument,
-    end: gate_result.ConsumerIdentity, status: int | None, termination: str | None = None,
+    config: Config,
+    ledger: _LedgerRun,
+    results: list[CheckResult],
+    document: gate_result.RunDocument,
+    *,
+    terminal: _CheckTerminal,
 ) -> None:
     assert ledger.run_id is not None
     version = document["gate_version"] if "gate_version" in document else gate_result.gate_version()
     record = gate_result.ledger_record(
-        run_id=ledger.run_id, start=ledger.start, end=end,
-        version=version, digest=config.policy_sha256, selected=ledger.selected, scope=ledger.scope,
-        results=results, interrupted=ledger.interrupted, document=document,
-        status=status, termination=termination,
+        document=document,
+        identity=gate_result.LedgerIdentity(
+            run_id=ledger.run_id,
+            start=ledger.start,
+            end=terminal.end,
+            version=version,
+            digest=config.policy_sha256,
+        ),
+        selection=gate_result.LedgerSelection(selected=ledger.selected, scope=ledger.scope, results=results),
+        terminal=gate_result.LedgerTerminal(
+            interrupted=ledger.interrupted, status=terminal.status, termination=terminal.termination
+        ),
     )
     gate_result.append_ledger(ledger.destination, ledger.supplied, record)
 
@@ -1463,31 +1865,47 @@ def _unwind_identity(root: Path, error: BaseException) -> gate_result.ConsumerId
     return gate_result.unknown_identity()
 
 
+def _unwind_terminal(root: Path, error: BaseException) -> _CheckTerminal:
+    end = _unwind_identity(root, error)
+    status = error.exit_code if isinstance(error, GateError) else None
+    termination = "RunCleanupError" if isinstance(error, _RunCleanupError) else type(error).__name__
+    return _CheckTerminal(end=end, status=status, termination=termination)
+
+
 def _append_during_unwind(
-    root: Path, config: Config, ledger: LedgerRun | None, results: list[CheckResult],
-    document: gate_result.RunDocument, error: BaseException,
+    root: Path,
+    config: Config,
+    ledger: _LedgerRun | None,
+    *,
+    interrupted: _InterruptedRun,
 ) -> None:
+    document = interrupted.document
+    error = interrupted.error
     if ledger is None or ledger.run_id is None:
         return
-    status = error.exit_code if isinstance(error, GateError) else None
     if isinstance(error, GitInspectionError):
         document = {"gate_version": "unknown: verification did not complete", **document}
     try:
-        end = _unwind_identity(root, error)
-        _append_check_evidence(config, ledger, results, document, end, status, type(error).__name__)
+        _append_check_evidence(
+            config,
+            ledger,
+            interrupted.results,
+            document,
+            terminal=_unwind_terminal(root, error),
+        )
     except Exception as append_error:
         error.add_note(str(append_error))
 
 
 def _publish_check(
-    document: gate_result.RunDocument, results: list[CheckResult], notices: list[str], json_output: bool,
+    document: gate_result.RunDocument, results: list[CheckResult], notices: list[str], *, json_output: bool,
 ) -> None:
     sys.stdout.flush()
     sys.stderr.flush()
     if json_output:
         print(json.dumps(document, indent=2, allow_nan=False), flush=True)
     if results:
-        with _check_output(json_output):
+        with _check_output(json_output=json_output):
             if cost := document.get("change_cost"):
                 print(gate_result.change_cost_line(cost), flush=True)
             if document["scope"] == "targeted" and document["widening_reasons"]:
@@ -1517,28 +1935,39 @@ def _check_scope(
 
 
 def _execute_check_run(
-    root: Path, config: Config, requested: list[str], only_ids: list[str] | None,
-    scope: CheckScope, json_output: bool, ledger: LedgerRun | None, results: list[CheckResult],
-    trust: Trust | None, notices: list[str],
+    root: Path,
+    config: Config,
+    *,
+    selection: _RunSelection,
+    recording: _RunRecords,
+    authorization: _CheckAuthorization,
 ) -> tuple[int, gate_result.RunDocument]:
+    trust = authorization.trust
     document: gate_result.RunDocument = {}
     try:
         with _check_trust(trust):
             active = trust.activate() if trust is not None else contextlib.nullcontext()
             with active:
                 code, document = _run_check_engine(
-                    root, config, requested, only_ids, scope, json_output, ledger, results,
+                    root,
+                    config,
+                    selection=selection,
+                    recording=recording,
                 )
             if trust is not None:
-                code, document = trust.finish(code, document, notices=notices)
+                code, document = trust.finish(code, document, notices=authorization.notices)
     except BaseException as error:
-        _append_during_unwind(root, config, ledger, results, document, error)
+        _append_during_unwind(
+            root,
+            config,
+            recording.ledger,
+            interrupted=_InterruptedRun(results=recording.results, document=document, error=error))
         raise
     return code, document
 
 
 def _sample_ledger_end(
-    root: Path, config: Config, ledger: LedgerRun | None,
+    root: Path, config: Config, ledger: _LedgerRun | None,
     results: list[CheckResult], document: gate_result.RunDocument,
 ) -> gate_result.ConsumerIdentity | None:
     if ledger is None or ledger.run_id is None:
@@ -1546,38 +1975,61 @@ def _sample_ledger_end(
     try:
         return gate_result.consumer_identity(root, strict=True)
     except GitInspectionError as error:
-        _append_during_unwind(root, config, ledger, results, document, error)
+        _append_during_unwind(
+            root,
+            config,
+            ledger,
+            interrupted=_InterruptedRun(results=results, document=document, error=error))
         raise
 
 
 def _finish_prune(
-    config: Config, requested: list[str], results: list[CheckResult],
-    document: gate_result.RunDocument, code: int, json_output: bool,
-    ledger: LedgerRun | None, writes: list[bool],
+    config: Config,
+    requested: list[str],
+    results: list[CheckResult],
+    document: gate_result.RunDocument,
+    *,
+    completion: _PruneCompletion,
 ) -> int:
+    code = completion.code
     if not requested or not results:
         return code
-    _prepare_baseline_ledger(ledger)
+    _prepare_baseline_ledger(completion.ledger)
     if code == 2:
         document["prune"]["reason"] = document.get("error", "check failed")
         return code
     order = document["layer_order"]
-    with _check_output(json_output):
+    with _check_output(json_output=completion.json_output):
         if _order_refused(order):
             document["prune"]["reason"] = "layer order unavailable or refused"
             return code
         active = _prune_active_layer(document)
         previous_layers = order.get("base_layers", {})
-        prune = _perform_prune(config, requested, results, writes, active, previous_layers)
+        prune = _perform_prune(
+                    config,
+                    requested,
+                    results,
+                    completion.writes,
+                    layer=_PruneLayer(active=active, previous_layers=previous_layers))
     document["prune"] = prune
-    return _pruned_result(config, requested, results, document, prune, writes)
+    return _pruned_result(
+               config,
+               requested,
+               results,
+               document,
+               publication=_PrunePublication(prune=prune, writes=completion.writes))
 
 
 def _pruned_result(
-    config: Config, requested: list[str], results: list[CheckResult], document: gate_result.RunDocument,
-    prune: gate_result.PruneReport, writes: list[bool],
+    config: Config,
+    requested: list[str],
+    results: list[CheckResult],
+    document: gate_result.RunDocument,
+    *,
+    publication: _PrunePublication,
 ) -> int:
-    if any(writes):
+    prune = publication.prune
+    if any(publication.writes):
         rows = gate_result.layer_ledger(config, gate_result.baseline_entries(config), results)
         gate_result.add_layer_report(document, rows)
     if prune["performed"] and prune["reason"] is not None:
@@ -1585,7 +2037,7 @@ def _pruned_result(
     return _decision_exit_code(document["decision"], requested, prune)
 
 
-def _prepare_baseline_ledger(ledger: LedgerRun | None) -> None:
+def _prepare_baseline_ledger(ledger: _LedgerRun | None) -> None:
     if ledger is not None:
         gate_result.prepare_ledger(ledger.destination, ledger.supplied)
 
@@ -1616,7 +2068,7 @@ def _record_candidates(
 ) -> gate_result.Baselines:
     by_id = {result.id: result for result in results}
     candidates = {}
-    for identifier, assigned in gate_result._configured_layers(config).items():
+    for identifier, assigned in gate_result.configured_layers(config).items():
         if assigned == layer:
             additions = _record_check(config.checks.get(identifier), by_id[identifier], reason)
             if additions:
@@ -1638,7 +2090,7 @@ def _stage_record(
     )))
     backup, replacement = directory / "original", directory / "recorded"
     os.link(destination, backup, follow_symlinks=False)
-    if gate_result._baseline_entries(check) != measured:
+    if gate_result.load_check_baseline(check) != measured:
         raise GateError(f"{check.id}: baseline changed after measurement")
     write_baseline(
         replacement, [*measured, *additions], check_id=check.id, metric_version=check.metric_version,
@@ -1671,16 +2123,20 @@ def _publish_recorded(plan: list[tuple[Path, Path, Path, bytes]]) -> None:
 
 
 def _finish_record(
-    config: Config, request: tuple[str, str], results: list[CheckResult],
-    document: gate_result.RunDocument, code: int, ledger: LedgerRun | None, writes: list[bool],
+    config: Config,
+    request: tuple[str, str],
+    results: list[CheckResult],
+    document: gate_result.RunDocument,
+    *,
+    completion: _RecordedCompletion,
 ) -> int:
     layer, reason = request
     record: gate_result.RecordReport = {"layer": layer, "entries": {}, "reason": None}
     document["record"] = record
-    _prepare_baseline_ledger(ledger)
-    if code == 2:
+    _prepare_baseline_ledger(completion.ledger)
+    if completion.code == 2:
         record["reason"] = document["error"]
-        return code
+        return completion.code
     try:
         candidates = _record_candidates(config, layer, reason, results)
         _write_recorded(config, results, candidates)
@@ -1690,58 +2146,88 @@ def _finish_record(
         return 1
     record["entries"] = {identifier: len(entries) for identifier, entries in candidates.items()}
     if candidates:
-        writes.append(True)
+        completion.writes.append(True)
     return 0
 
 
 def _finish_ledger(
-    config: Config, ledger: LedgerRun, results: list[CheckResult], document: gate_result.RunDocument,
-    end: gate_result.ConsumerIdentity, code: int, writes: list[bool],
+    config: Config,
+    ledger: _LedgerRun,
+    results: list[CheckResult],
+    document: gate_result.RunDocument,
+    *,
+    completion: _LedgerCompletion,
 ) -> int:
-    if any(writes):
-        end["dirty"] = True
+    if any(completion.writes):
+        completion.end["dirty"] = True
     try:
-        _append_check_evidence(config, ledger, results, document, end, code)
+        _append_check_evidence(
+            config,
+            ledger,
+            results,
+            document,
+            terminal=_CheckTerminal(end=completion.end, status=completion.code))
     except UsageError as error:
-        if not writes:
+        if not completion.writes:
             raise
         if "record" not in document:
             document["prune"]["performed"] = True
         document["decision"] = "error"
         document["error"] = str(error)
         return error.exit_code
-    return code
+    return completion.code
 
 
 def command_check(
     root: Path,
     config: Config,
     *,
-    json_output: bool = False,
-    prune_ids: list[str] | None = None,
-    only_ids: list[str] | None = None,
     trust: Trust | None = None,
-    scope: CheckScope | None = None,
-    ledger_path: str | None = None,
-    record: tuple[str, str] | None = None,
+    options: CheckOptions = _DEFAULT_CHECK_OPTIONS,
 ) -> int:
-    requested = prune_ids or []
-    scope = _check_scope(root, scope, only_ids, requested, recording=record is not None)
-    ledger = LedgerRun(Path.cwd() / ledger_path, ledger_path) if ledger_path is not None else None
+    """Run policy checks and publish the chosen report, returning the corresponding process status."""
+    json_output = options.json_output
+    scope = options.scope
+    ledger_path = options.ledger_path
+    record = options.record
+    requested = options.prune_ids or []
+    scope = _check_scope(root, scope, options.only_ids, requested, recording=record is not None)
+    ledger = _LedgerRun(Path.cwd() / ledger_path, ledger_path) if ledger_path is not None else None
     results: list[CheckResult] = []
     notices: list[str] = []
     code, document = _execute_check_run(
-        root, config, requested, only_ids, scope, json_output, ledger, results,
-        trust, notices,
+        root,
+        config,
+        selection=_RunSelection(
+            requested=requested, only_ids=options.only_ids, scope=scope, json_output=json_output
+        ),
+        recording=_RunRecords(results=results, ledger=ledger),
+        authorization=_CheckAuthorization(trust=trust, notices=notices),
     )
     end = _sample_ledger_end(root, config, ledger, results, document)
     writes: list[bool] = []
     if record is None:
-        code = _finish_prune(config, requested, results, document, code, json_output, ledger, writes)
+        code = _finish_prune(
+            config,
+            requested,
+            results,
+            document,
+            completion=_PruneCompletion(code=code, json_output=json_output, ledger=ledger, writes=writes),
+        )
     else:
-        code = _finish_record(config, record, results, document, code, ledger, writes)
+        code = _finish_record(
+                   config,
+                   record,
+                   results,
+                   document,
+                   completion=_RecordedCompletion(code=code, ledger=ledger, writes=writes))
     if end is not None:
         assert ledger is not None
-        code = _finish_ledger(config, ledger, results, document, end, code, writes)
-    _publish_check(document, results, notices, json_output)
+        code = _finish_ledger(
+                   config,
+                   ledger,
+                   results,
+                   document,
+                   completion=_LedgerCompletion(end=end, code=code, writes=writes))
+    _publish_check(document, results, notices, json_output=json_output)
     return code

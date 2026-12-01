@@ -16,6 +16,8 @@ from support import (
     report_value,
 )
 
+__all__ = ()
+
 MAP_CONFIG = """\
 schema = 2
 

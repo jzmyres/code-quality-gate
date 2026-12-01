@@ -13,7 +13,7 @@ from typing import Hashable
 from . import languages, module_graph, policy
 from .files import (
     MeasurementUnavailableError as MeasurementUnavailableError,
-    _split_nul,
+    split_nul,
     matching_rules,
     run_git as run_git,
     source_language,
@@ -33,26 +33,26 @@ _DIFF = ["diff", *GIT_DIFF_OPTIONS, NUL_OUTPUT]
 
 
 @dataclass(frozen=True)
-class ChangedPath:
+class _ChangedPath:
     path: str
     old_mode: str
     new_mode: str
 
 
 @dataclass(frozen=True)
-class SourcePolicy:
+class _SourcePolicy:
     code_patterns: tuple[str, ...]
     code_shebangs: tuple[str, ...]
 
 
-def _changed_paths(root: Path, base: str, head: str) -> list[ChangedPath]:
+def _changed_paths(root: Path, base: str, head: str) -> list[_ChangedPath]:
     raw = run_git(root, [*_DIFF, "--raw", base, head, "--"], "change-cost paths").stdout
-    records = iter(_split_nul(raw))
-    return [ChangedPath(path, *header[1:].split()[:2])
+    records = iter(split_nul(raw))
+    return [_ChangedPath(path, *header[1:].split()[:2])
             for header, path in zip(records, records, strict=True)]
 
 
-class Endpoint:
+class _Endpoint:
     def __init__(self, repo: Path, revision: str, stage: Path, modes: dict[str, str]) -> None:
         self.repo = repo
         self.revision = revision
@@ -77,15 +77,15 @@ class Endpoint:
     @cached_property
     def tree_paths(self) -> set[str]:
         raw = run_git(self.repo, ["ls-tree", "-r", "-z", self.revision], "change-cost module paths").stdout
-        return {record.partition("\t")[2] for record in _split_nul(raw) if record.startswith("100")}
+        return {record.partition("\t")[2] for record in split_nul(raw) if record.startswith("100")}
 
     @cached_property
-    def source_policy(self) -> SourcePolicy:
+    def source_policy(self) -> _SourcePolicy:
         path = Path(_POLICY)
-        code = policy._read_scalar(path, "code", self.policy_data.get("code", {}), policy._TABLE)
-        return SourcePolicy(
-            policy._optional_string_list(code, "patterns", path, "code.patterns"),
-            policy._optional_string_list(code, "shebangs", path, "code.shebangs"),
+        code = policy.read_scalar(path, "code", self.policy_data.get("code", {}), policy.POLICY_TABLE)
+        return _SourcePolicy(
+            policy.optional_string_list(code, "patterns", path, "code.patterns"),
+            policy.optional_string_list(code, "shebangs", path, "code.shebangs"),
         )
 
     def stage_blob(self, path: str) -> Path:
@@ -119,20 +119,23 @@ class Endpoint:
     @cached_property
     def module_map(self) -> dict[str, policy.ModuleDef]:
         if "modules" in self.policy_data:
-            return policy._parse_modules(self.policy_data, Path(_POLICY))
+            return policy.parse_modules(self.policy_data, Path(_POLICY))
         return {}
 
     def occupied_modules(self) -> set[str]:
         if not self.module_map:
             return set()
-        rules = policy._parse_rules(self.policy_data, Path(_POLICY))
-        classes = policy._read_scalar(
-            Path(_POLICY), "classes", self.policy_data.get("classes", {}), policy._TABLE,
+        rules = policy.parse_rules(self.policy_data, Path(_POLICY))
+        classes = policy.read_scalar(
+            Path(_POLICY), "classes", self.policy_data.get("classes", {}), policy.POLICY_TABLE,
         )
         code_rules = []
         for rule in rules:
-            row = policy._read_scalar(
-                Path(_POLICY), f"classes.{rule.class_name}", classes.get(rule.class_name, {}), policy._TABLE,
+            row = policy.read_scalar(
+                Path(_POLICY),
+                f"classes.{rule.class_name}",
+                classes.get(rule.class_name, {}),
+                policy.POLICY_TABLE,
             )
             if row.get("code") is True:
                 code_rules.append(rule)
@@ -169,7 +172,7 @@ def _compare(before: Iterable[Hashable], after: Iterable[Hashable]) -> Counts:
 def _lines(root: Path, base: str, head: str) -> Counts:
     raw = run_git(root, [*_DIFF, "--numstat", base, head, "--"], "change-cost lines").stdout
     added, removed = 0, 0
-    for row in _split_nul(raw):
+    for row in split_nul(raw):
         plus, minus, path = row.split("\t", 2)
         if plus == "-":
             raise MeasurementUnavailableError(f"{path}: Git numstat reports binary content")
@@ -178,11 +181,11 @@ def _lines(root: Path, base: str, head: str) -> Counts:
     return added, removed
 
 
-def _files(paths: list[ChangedPath]) -> Counts:
+def _files(paths: list[_ChangedPath]) -> Counts:
     return sum(row.old_mode == "000000" for row in paths), sum(row.new_mode == "000000" for row in paths)
 
 
-def _modules(before: Endpoint, after: Endpoint, paths: list[ChangedPath]) -> Counts:
+def _modules(before: _Endpoint, after: _Endpoint, paths: list[_ChangedPath]) -> Counts:
     changed_membership = any(
         row.old_mode.startswith("100") != row.new_mode.startswith("100") for row in paths
     )
@@ -191,13 +194,13 @@ def _modules(before: Endpoint, after: Endpoint, paths: list[ChangedPath]) -> Cou
     return _compare(before.occupied_modules(), after.occupied_modules())
 
 
-def _policy_change(before: Endpoint, after: Endpoint) -> Counts:
+def _policy_change(before: _Endpoint, after: _Endpoint) -> Counts:
     if _POLICY not in before.modes:
         return 0, 0
     return _compare(_policy_keys(before.policy_data), _policy_keys(after.policy_data))
 
 
-def _tool_change(before: Endpoint, after: Endpoint) -> Counts:
+def _tool_change(before: _Endpoint, after: _Endpoint) -> Counts:
     if _LOCK not in before.modes:
         return 0, 0
     return _compare(before.tool_pins(), after.tool_pins())
@@ -224,13 +227,13 @@ def _record(report: Cost, name: str, measure: Callable[[], Counts]) -> None:
     report[f"{name}_removed"] = removed
 
 
-def _source_change(before: Endpoint, after: Endpoint, kind: str, driver_for: DriverLookup) -> Counts:
+def _source_change(before: _Endpoint, after: _Endpoint, kind: str, driver_for: DriverLookup) -> Counts:
     old = before.source_items(kind, driver_for)
     new = after.source_items(kind, driver_for)
     return _compare(old, new)
 
 
-def _environment_change(before: Endpoint, after: Endpoint, driver_for: DriverLookup) -> Counts:
+def _environment_change(before: _Endpoint, after: _Endpoint, driver_for: DriverLookup) -> Counts:
     old = Counter(before.source_items(ENVIRONMENT_READS, driver_for))
     new = Counter(after.source_items(ENVIRONMENT_READS, driver_for))
     added, removed = new - old, old - new
@@ -247,8 +250,8 @@ def _measure_diff(
     root: Path, base: str, head: str, stage: Path, driver_for: DriverLookup,
 ) -> Cost:
     paths = _changed_paths(root, base, head)
-    before = Endpoint(root, base, stage / "before", {row.path: row.old_mode for row in paths})
-    after = Endpoint(root, head, stage / "after", {row.path: row.new_mode for row in paths})
+    before = _Endpoint(root, base, stage / "before", {row.path: row.old_mode for row in paths})
+    after = _Endpoint(root, head, stage / "after", {row.path: row.new_mode for row in paths})
     files = _files(paths)
     measures: dict[str, Callable[[], Counts]] = {
         "lines": lambda: _lines(root, base, head),
@@ -272,6 +275,7 @@ def _unavailable(error: Exception) -> dict[str, str]:
 
 
 def measure(root: Path, base: str, head: str | None, *, driver_for: DriverLookup) -> Cost:
+    """Compare commit trees for edits, dependency changes and new environment reads."""
     try:
         if head is None:
             raise MeasurementUnavailableError("the candidate revision is unavailable")

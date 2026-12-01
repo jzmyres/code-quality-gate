@@ -8,6 +8,9 @@ import shutil
 import sys
 import time
 import unittest
+from .policy import IntegerBounds
+from .gate_result import TimedCheck
+from .gate_result import TestEvidence
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from functools import partial
@@ -24,7 +27,7 @@ from .coverage_tool import (
 )
 from .files import MeasurementUnavailableError
 from .gate_result import (
-    AdapterContext, CheckResult, _tests_result,
+    AdapterContext, CheckResult, tests_result,
 )
 from .json_input import load_json
 from .policy import (
@@ -33,11 +36,11 @@ from .policy import (
     GateError as GateError,
     UnsupportedError,
     UsageError,
-    _config_error,
-    _integer,
+    config_error,
+    integer,
 )
-from .runner import Diagnostics, RunResult, default_workers, mark_step, run as run
-from .test_results import _finish_temporary, _temporary_reason, _temporary_test_directory
+from .runner import RunLimits, Diagnostics, RunResult, default_workers, mark_step, run as run
+from .test_results import finish_temporary, read_cleanup_errors, temporary_test_directory
 from .tools import installed_tool
 
 
@@ -46,7 +49,7 @@ type UnittestEvidence = test_results.UnittestEvidence
 
 
 @dataclass(frozen=True)
-class PythonTestsSpec:
+class _PythonTestsSpec:
     run: tuple[str, ...]
     tests_pattern: str
     tests_pattern_re: re.Pattern[str]
@@ -55,33 +58,33 @@ class PythonTestsSpec:
     budget_seconds: int
 
 
-def _parse_python_tests(
+def parse_spec(
     raw: dict[str, object], path: Path, full_key: str
-) -> PythonTestsSpec:
-    run = policy._argv_list(raw, "run", path, f"{full_key}.run")
+) -> _PythonTestsSpec:
+    """Validate the suite command, count patterns and time budget for Python coverage."""
+    run = policy.command_argv(raw, path, full_key)
     if not run:
-        raise _config_error(
+        raise config_error(
             path, f"{full_key}.run", "a non-empty argument list", "an empty list"
         )
-    pattern_text, pattern, skipped_pattern_text, skipped_pattern = output_patterns._test_patterns(
+    pattern_text, pattern, skipped_pattern_text, skipped_pattern = output_patterns.test_patterns(
         raw, path, full_key
     )
     if pattern_text is None or pattern is None:
-        raise _config_error(
+        raise config_error(
             path,
             f"{full_key}.tests_pattern",
             "a regular expression with one capture group",
             "missing",
         )
-    budget = _integer(
+    budget = integer(
         raw,
         "budget_seconds",
         path,
         f"{full_key}.budget_seconds",
-        default=DEFAULT_TESTS_BUDGET_SECONDS,
-        minimum=1,
+        bounds=IntegerBounds(default=DEFAULT_TESTS_BUDGET_SECONDS, minimum=1),
     )
-    return PythonTestsSpec(
+    return _PythonTestsSpec(
         tuple(run),
         pattern_text,
         pattern,
@@ -91,7 +94,7 @@ def _parse_python_tests(
     )
 
 
-def coverage_prefix_values(root: Path, data_dir: Path) -> list[str]:
+def _coverage_prefix_values(root: Path, data_dir: Path) -> list[str]:
     """The coverage command and QG_PYTHON value before creating its files."""
     tool, installation = installed_tool("coverage")
     runner = Path(__file__).with_name("covrun.py")
@@ -109,13 +112,13 @@ def coverage_prefix_values(root: Path, data_dir: Path) -> list[str]:
     ]
 
 
-def coverage_prefix(root: Path, data_dir: Path) -> list[str]:
+def _coverage_prefix(root: Path, data_dir: Path) -> list[str]:
     """The in-place expansion of {python} and the value exported as QG_PYTHON."""
     write_coverage_config(data_dir, root)
-    return coverage_prefix_values(root, data_dir)
+    return _coverage_prefix_values(root, data_dir)
 
 
-def expand_run(run: tuple[str, ...], prefix: list[str]) -> list[str]:
+def _expand_run(run: tuple[str, ...], prefix: list[str]) -> list[str]:
     expanded: list[str] = []
     for argument in run:
         if argument == "{python}":
@@ -173,7 +176,7 @@ def _read_result_report(path: Path) -> _UnittestReport:
             raise ValueError("expected only the ids, records and fixtures keys")
     except FileNotFoundError as error:
         raise ValueError(f"{path}: test result report is missing") from error
-    except (OSError, ValueError, RecursionError, test_shards.ShardError) as error:
+    except (OSError, ValueError, RecursionError) as error:
         raise ValueError(f"{path}: invalid test result report: {error}") from error
     return document
 
@@ -182,9 +185,12 @@ def _validate_result_document(document: object) -> TypeGuard[_UnittestReport]:
     if not isinstance(document, dict) or set(document) != {"ids", "records", "fixtures"}:
         return False
     ids = document["ids"]
-    if not test_shards._valid_ids(ids):
+    if not test_shards.valid_ids(ids):
         raise ValueError("expected a discovery ID list of strings")
-    test_shards._validate_records(ids, range(len(ids)), document["records"], document["fixtures"])
+    test_shards.validate_records(
+        document["records"],
+        document["fixtures"],
+        selection=test_shards.ExpectedOccurrences(ids=ids, expected=range(len(ids))))
     return True
 
 
@@ -200,13 +206,52 @@ def _unittest_outcome(native: str) -> str:
     return "passed"
 
 
+@dataclass(frozen=True, kw_only=True)
+class _TestOccurrence:
+    position: int | None = None
+    boundary: resources.Boundary | None = None
+    worker_pid: int | None = None
+
+
+_DEFAULT_TEST_OCCURRENCE = _TestOccurrence()
+
+
+@dataclass(frozen=True, kw_only=True)
+class _PythonTestStatus:
+    check: CheckDef
+    spec: _PythonTestsSpec
+    start: float
+    prefix: str
+
+
+@dataclass(frozen=True, kw_only=True)
+class _CollectedTestEvidence:
+    deadline: float
+    data_dir: Path
+    report: Path | None
+    temporary_reason: str | None
+    sampler: resources.Sampler | None = None
+
+
 def _unittest_record(
-    name: str, native: str, duration: float | None, text: str | None, position: int | None = None,
-    boundary: resources.Boundary | None = None, *, worker_pid: int | None = None,
+    name: str,
+    native: str,
+    duration: float | None,
+    text: str | None,
+    *,
+    boundary_details: _TestOccurrence = _DEFAULT_TEST_OCCURRENCE,
 ) -> test_results.TestRecord:
     outcome = test_results.Outcome(_unittest_outcome(native))
-    return test_results.TestRecord(name, outcome, duration, text, native,
-                                   position, boundary=boundary, worker_pid=worker_pid)
+    return test_results.TestRecord(
+        name,
+        outcome,
+        duration,
+        text,
+        native,
+        boundary_details.position,
+        boundary=boundary_details.boundary,
+        worker_pid=boundary_details.worker_pid,
+    )
 
 
 def _fixture_worker(worker_pid: object, started_at: object, ended_at: object) -> int:
@@ -219,20 +264,29 @@ def _fixture_worker(worker_pid: object, started_at: object, ended_at: object) ->
 
 
 def _unittest_terminal_record(native: list[object]) -> test_results.TestRecord:
-    position = test_shards._record_position(native)
+    position = test_shards.record_position(native)
     _, name, outcome, events, duration, fixture, worker_pid, started_at, ended_at = native
     assert isinstance(name, str) and isinstance(outcome, str)
     try:
         if fixture is not None:
             pid = _fixture_worker(worker_pid, started_at, ended_at)
-            return _unittest_record(name, outcome, None, "", position, worker_pid=pid)
+            return _unittest_record(
+                       name,
+                       outcome,
+                       None,
+                       "",
+                       boundary_details=_TestOccurrence(position=position, worker_pid=pid))
         interval = resources.boundary(worker_pid, started_at, ended_at)
     except ValueError as error:
         raise ValueError(f"position {position + 1} ({name!r}): {error}") from error
-    assert test_shards._valid_events(events, test_shards.EVENT_OUTCOMES)
+    assert test_shards.valid_events(events, test_shards.EVENT_OUTCOMES)
     assert type(duration) is int or type(duration) is float
-    return _unittest_record(name, outcome, duration, "\n".join(event[2] for event in events),
-                            position, interval)
+    return _unittest_record(
+               name,
+               outcome,
+               duration,
+               "\n".join(event[2] for event in events),
+               boundary_details=_TestOccurrence(position=position, boundary=interval))
 
 
 def _unittest_records(document: _UnittestReport) -> list[test_results.TestRecord]:
@@ -241,7 +295,8 @@ def _unittest_records(document: _UnittestReport) -> list[test_results.TestRecord
     return records
 
 
-def _result_report(path: Path | None) -> test_results.UnittestEvidence:
+def result_report(path: Path | None) -> test_results.UnittestEvidence:
+    """Validate a shard runner's JSON report before using its case evidence."""
     if path is None:
         return None, None
     try:
@@ -255,16 +310,15 @@ def _result_report(path: Path | None) -> test_results.UnittestEvidence:
 
 
 def _tests_summary(
-    check: CheckDef,
-    spec: PythonTestsSpec,
-    start: float,
-    prefix: str,
     combined: str,
     diagnostics: Diagnostics,
     deadline: float,
+    *,
+    status: _PythonTestStatus,
 ) -> test_results.PythonSummary:
-    matches, evaluation = output_patterns._pattern_matches(
-        output_patterns._command_patterns(spec),
+    spec = status.spec
+    matches, evaluation = output_patterns.pattern_matches(
+        output_patterns.command_patterns(spec),
         combined,
         max(0.0, deadline - time.monotonic()),
     )
@@ -275,15 +329,12 @@ def _tests_summary(
                 None,
                 None,
                 reason,
-                _tests_result(
-                    check,
-                    spec,
-                    start,
-                    prefix,
+                tests_result(
                     reason,
-                    execution="budget",
-                    diagnostics=diagnostics,
-                    report=False,
+                    evidence=TestEvidence(execution="budget", diagnostics=diagnostics, report=False),
+                    source=TimedCheck(
+                        check=status.check, spec=spec, start=status.start, prefix=status.prefix
+                    ),
                 ),
             )
         reason = "test summary matching failed"
@@ -291,16 +342,12 @@ def _tests_summary(
             None,
             None,
             reason,
-            _tests_result(
-                check,
-                spec,
-                start,
-                prefix,
+            tests_result(
                 reason,
-                outcome="error",
-                execution="error",
-                diagnostics=diagnostics,
-                report=False,
+                evidence=TestEvidence(
+                    outcome="error", execution="error", diagnostics=diagnostics, report=False
+                ),
+                source=TimedCheck(check=status.check, spec=spec, start=status.start, prefix=status.prefix),
             ),
         )
     mark_step("test count analysis")
@@ -310,7 +357,8 @@ def _tests_summary(
     return ran, skipped, error, None
 
 
-def _test_environment(python_prefix: list[str]) -> dict[str, str]:
+def test_environment(python_prefix: list[str]) -> dict[str, str]:
+    """Configure a child Python command with the gate's interpreter prefix and isolation settings."""
     environment = os.environ.copy()
     for name in list(environment):
         if name.startswith("COVERAGE_") and name != "COVERAGE_CORE":
@@ -321,117 +369,97 @@ def _test_environment(python_prefix: list[str]) -> dict[str, str]:
 
 
 def _combine_tests_evidence(
-    check: CheckDef,
-    spec: PythonTestsSpec,
-    start: float,
-    prefix: str,
     settings: str,
     data_dir: Path,
     combined_file: Path,
     diagnostics: Diagnostics,
+    *,
+    status: _PythonTestStatus,
 ) -> CheckResult | None:
     try:
         mark_step("coverage combination")
         combine_coverage(data_dir, combined_file, settings)
     except (UnsupportedError, GateError) as error:
-        return _tests_result(
-            check,
-            spec,
-            start,
-            prefix,
+        return tests_result(
             f"coverage combination failed: {error}",
-            outcome="unsupported",
-            diagnostics=diagnostics,
-            report=False,
+            evidence=TestEvidence(outcome="unsupported", diagnostics=diagnostics, report=False),
+            source=TimedCheck(check=status.check, spec=status.spec, start=status.start, prefix=status.prefix),
         )
     return None
 
 
 def _tests_setup(
     root: Path,
-    check: CheckDef,
-    spec: PythonTestsSpec,
-    start: float,
-    prefix: str,
     evidence_dir: Path,
+    *,
+    status: _PythonTestStatus,
 ) -> tuple[Path, list[str]] | CheckResult:
+    check = status.check
+    spec = status.spec
+    start = status.start
+    prefix = status.prefix
     data_dir = evidence_dir / "data"
     try:
         data_dir.mkdir()
         mark_step("coverage setup")
-        python_prefix = coverage_prefix(root, data_dir)
+        python_prefix = _coverage_prefix(root, data_dir)
     except UnsupportedError as error:
-        return _tests_result(
-            check,
-            spec,
-            start,
-            prefix,
+        return tests_result(
             str(error),
-            outcome="unsupported",
-            execution="error",
-            diagnostics=Diagnostics(error=str(error)),
+            evidence=TestEvidence(
+                outcome="unsupported", execution="error", diagnostics=Diagnostics(error=str(error))
+            ),
+            source=TimedCheck(check=check, spec=spec, start=start, prefix=prefix),
         )
     except UsageError as error:
-        return _tests_result(
-            check, spec, start, prefix, str(error),
-            outcome="error", execution="error",
-            diagnostics=Diagnostics(error=str(error)),
+        return tests_result(
+            str(error),
             configuration_error=True,
+            evidence=TestEvidence(
+                outcome="error", execution="error", diagnostics=Diagnostics(error=str(error))
+            ),
+            source=TimedCheck(check=check, spec=spec, start=start, prefix=prefix),
         )
     except OSError as error:
         message = f"cannot create coverage data directory: {error}"
-        return _tests_result(
-            check,
-            spec,
-            start,
-            prefix,
+        return tests_result(
             message,
-            outcome="error",
-            execution="error",
-            diagnostics=Diagnostics(error=message),
+            evidence=TestEvidence(outcome="error", execution="error", diagnostics=Diagnostics(error=message)),
+            source=TimedCheck(check=check, spec=spec, start=start, prefix=prefix),
         )
     return data_dir, python_prefix
 
 
 def _tests_evidence(
-    check: CheckDef,
-    spec: PythonTestsSpec,
-    start: float,
-    prefix: str,
     evidence_dir: Path,
     root: Path,
     data_dir: Path,
     diagnostics: Diagnostics,
+    *,
+    status: _PythonTestStatus,
 ) -> test_results.CoverageEvidence | CheckResult:
-    from .coverage_tool import _coverage_config_problem
+    from .coverage_tool import coverage_config_problem
 
     settings = coverage_config_text(root)
     mark_step("coverage configuration validation")
-    problem = _coverage_config_problem(data_dir, settings)
+    problem = coverage_config_problem(data_dir, settings)
     if problem is not None:
-        return _tests_result(
-            check,
-            spec,
-            start,
-            prefix,
+        return tests_result(
             problem,
-            outcome="error",
-            execution="error",
-            diagnostics=Diagnostics(error=problem),
             configuration_error=True,
-            report=False,
+            evidence=TestEvidence(
+                outcome="error", execution="error", diagnostics=Diagnostics(error=problem), report=False
+            ),
+            source=TimedCheck(check=status.check, spec=status.spec, start=status.start, prefix=status.prefix),
         )
     combined_file = evidence_dir / "combined" / ".coverage"
     config_file = coverage_config_path(data_dir)
     failure = _combine_tests_evidence(
-        check,
-        spec,
-        start,
-        prefix,
         settings,
         data_dir,
         combined_file,
         diagnostics,
+        status=status,
     )
     if failure is not None:
         return failure
@@ -441,7 +469,8 @@ def _tests_evidence(
 type _Translator = Callable[[Path | None], test_results.UnittestEvidence]
 
 
-def _run_python_tests(context: AdapterContext, *, translate: _Translator) -> CheckResult:
+def run_python_tests(context: AdapterContext, *, translate: _Translator) -> CheckResult:
+    """Execute the configured test suite and assemble verified coverage and case totals."""
     sampler = resources.Sampler()
     result = _run_suite(context, sampler, translate)
     return test_results.report_resources(context, result, sampler)
@@ -450,7 +479,7 @@ def _run_python_tests(context: AdapterContext, *, translate: _Translator) -> Che
 def _run_suite(context: AdapterContext, sampler: resources.Sampler, translate: _Translator) -> CheckResult:
     root, check, prefix = context.root, context.check, context.prefix
     spec = check.spec
-    assert isinstance(spec, PythonTestsSpec)
+    assert isinstance(spec, _PythonTestsSpec)
     start = time.monotonic()
     deadline = start + spec.budget_seconds
     evidence_dir = context.evidence_dir
@@ -460,19 +489,24 @@ def _run_suite(context: AdapterContext, sampler: resources.Sampler, translate: _
         )
     except (OSError, UsageError) as error:
         reason = f"checks.{check.id}.run: {error}"
-        return _tests_result(
-            check, spec, start, prefix, reason, outcome="error", execution="error",
-            diagnostics=Diagnostics(error=reason), configuration_error=True,
+        return tests_result(
+            reason,
+            configuration_error=True,
+            evidence=TestEvidence(outcome="error", execution="error", diagnostics=Diagnostics(error=reason)),
+            source=TimedCheck(check=check, spec=spec, start=start, prefix=prefix),
         )
     if result_report is not None:
         sampler.worker_argument = b"--worker"
-    setup = _tests_setup(root, check, spec, start, prefix, evidence_dir)
+    setup = _tests_setup(
+                root,
+                evidence_dir,
+                status=_PythonTestStatus(check=check, spec=spec, start=start, prefix=prefix))
     if isinstance(setup, CheckResult):
         return setup
     data_dir, python_prefix = setup
-    command = expand_run(argv, python_prefix)
-    environment = _test_environment(python_prefix)
-    temporary = _temporary_test_directory()
+    command = _expand_run(argv, python_prefix)
+    environment = test_environment(python_prefix)
+    temporary = temporary_test_directory()
     environment["TMPDIR"] = str(temporary)
     mark_step("test command")
     try:
@@ -481,36 +515,63 @@ def _run_suite(context: AdapterContext, sampler: resources.Sampler, translate: _
                 command,
                 cwd=root,
                 env=environment,
-                budget_seconds=max(0.0, deadline - time.monotonic()),
+                limits=RunLimits(budget_seconds=max(0.0, deadline - time.monotonic())),
             )
     finally:
-        temporary_paths = _finish_temporary(temporary)
-    temporary_reason = _temporary_reason(temporary_paths)
+        temporary_paths = finish_temporary(temporary)
+    temporary_reason = read_cleanup_errors(temporary_paths)
 
     return _finish_python_tests(
-        context, run_result, start, deadline, data_dir, result_report, temporary_reason, sampler,
+        context,
+        run_result,
+        start,
         translate=translate,
+        evidence=_CollectedTestEvidence(
+            deadline=deadline,
+            data_dir=data_dir,
+            report=result_report,
+            temporary_reason=temporary_reason,
+            sampler=sampler,
+        ),
     )
 
 
-def _finish_python_tests(context: AdapterContext, child: RunResult, start: float, deadline: float,
-                         data_dir: Path, report: Path | None, temporary_reason: str | None,
-                         sampler: resources.Sampler | None = None, *,
-                         translate: _Translator = _result_report) -> CheckResult:
+def _finish_python_tests(
+    context: AdapterContext,
+    child: RunResult,
+    start: float,
+    *,
+    translate: _Translator = result_report,
+    evidence: _CollectedTestEvidence,
+) -> CheckResult:
     check, prefix = context.check, context.prefix
     spec = check.spec
-    assert isinstance(spec, PythonTestsSpec)
+    assert isinstance(spec, _PythonTestsSpec)
     diagnostics = child.diagnostics()
     return test_results.finish_python(
-        context, start, child, report, temporary_reason,
-        sampler=sampler,
-        translator=translate,
-        read_summary=partial(
-            _tests_summary, check, spec, start, prefix, child.combined_text, diagnostics, deadline,
+        context,
+        start,
+        child,
+        report_tools=test_results.PythonReportTools(
+            translator=translate,
+            read_summary=partial(
+                _tests_summary,
+                child.combined_text,
+                diagnostics,
+                evidence.deadline,
+                status=_PythonTestStatus(check=check, spec=spec, start=start, prefix=prefix),
+            ),
+            collect_coverage=lambda: _tests_evidence(
+                context.evidence_dir,
+                context.root,
+                evidence.data_dir,
+                diagnostics,
+                status=_PythonTestStatus(check=check, spec=spec, start=start, prefix=prefix),
+            ),
+            sampler=evidence.sampler,
         ),
-        collect_coverage=lambda: _tests_evidence(
-            check, spec, start, prefix, context.evidence_dir,
-            context.root, data_dir, diagnostics,
+        report_files=test_results.PythonReportFiles(
+            report=evidence.report, temporary_reason=evidence.temporary_reason
         ),
     )
 
@@ -554,21 +615,25 @@ def _probe_command(root: Path, argv: tuple[str, ...]) -> tuple[str, str, tuple[s
 def probe_suite(
     root: Path, spec: object, directory: Path, selection: dict[str, str] | None,
 ) -> test_results.SuiteEvidence:
-    assert isinstance(spec, PythonTestsSpec)
+    """Discover Python test IDs or replay selected cases for a base-versus-candidate comparison."""
+    assert isinstance(spec, _PythonTestsSpec)
     executable, kind, arguments = _probe_command(root, spec.run)
-    script = Path(__file__).resolve().with_name("suite_probe.py")
     report = directory / "result.json"
     request = directory / "request.json"
     request.write_text(json.dumps(selection), encoding="utf-8")
     python = [executable, "-I", "-B"]
-    environment = _test_environment(python)
-    temporary = _temporary_test_directory()
+    if kind == "pytest":
+        probe = [str(Path(__file__).resolve().with_name("suite_probe.py"))]
+    else:
+        probe = [str(Path(test_shards.__file__).resolve()), "--_qg-unittest-probe", kind]
+    environment = test_environment(python)
+    temporary = temporary_test_directory()
     environment["TMPDIR"] = str(temporary)
     try:
         child = run(
-            [*python, str(script), kind, str(request), str(report), *arguments],
-            cwd=root, env=environment, budget_seconds=spec.budget_seconds,
+            [*python, *probe, str(request), str(report), *arguments],
+            cwd=root, env=environment, limits=RunLimits(budget_seconds=spec.budget_seconds),
         )
     finally:
-        _finish_temporary(temporary)
+        finish_temporary(temporary)
     return test_results.read_suite_evidence(report, child)

@@ -7,6 +7,8 @@ from support import BASE_CONFIG, FixtureCase, output, report_rows, report_value
 
 from quality_gate import comments, domain_model, elisp_lang, python_lang
 
+__all__ = ()
+
 CHECK = "domain_model"
 CONFIG = BASE_CONFIG.replace('checks = ["smoke"]', f'checks = ["{CHECK}"]').replace(
     'pattern = "*.py"', 'pattern = "[as]*"',

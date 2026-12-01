@@ -25,7 +25,7 @@ from .files import (
 from .gate_result import add_scope, error_document, read_repository_map
 from .policy import LAYER_ORDER, CheckDef, Config, GateError, UsageError
 from .tools import (
-    _default_lock_path,
+    default_lock_path,
     command_tools_fetch,
     command_tools_path,
     load_tools,
@@ -57,7 +57,7 @@ def _agent_selected_checks(
     """The checks `check` selects, exactly as the check command selects them."""
     if only_ids is None:
         return list(config.checks.values())
-    identifiers = checks._selected_check_ids(config, only_ids)
+    identifiers = checks.selected_check_ids(config, only_ids)
     assert identifiers is not None
     return [config.checks[identifier] for identifier in identifiers if identifier in config.checks]
 
@@ -111,7 +111,7 @@ def _add_allow_protected_argument(parser: argparse.ArgumentParser) -> None:
     )
 
 
-def build_parser() -> argparse.ArgumentParser:
+def _build_parser() -> argparse.ArgumentParser:
     parser = _Parser(
         prog="qg.py",
         description="Tiered policy checks, inventory, hygiene and pinned tools.",
@@ -251,7 +251,7 @@ def _read_options(raw: list[str]) -> tuple[_Options, UsageError | None]:
     namespace = argparse.Namespace()
     error = None
     try:
-        build_parser().parse_args(raw, namespace=namespace)
+        _build_parser().parse_args(raw, namespace=namespace)
     except UsageError as problem:
         error = problem
     return _Options(**vars(namespace)), error
@@ -308,17 +308,21 @@ def _dispatch(root: Path, config: Config, args: _Options, scope: CheckScope | No
     if args.command in STANDALONE_BUILTINS:
         return _run_builtin(root, config, args)
     if args.command == "worklist":
-        return command_worklist(root, config, args.check_ids, args.json)
+        return command_worklist(root, config, args.check_ids, json_output=args.json)
     _refuse_in_agent_sandbox(config, args.only)
     return checks.command_check(
         root,
         config,
-        json_output=args.json,
-        prune_ids=args.prune,
-        only_ids=args.only,
-        scope=scope,
-        ledger_path=args.ledger,
-        record=(args.record, args.reason) if args.record is not None and args.reason is not None else None,
+        options=checks.CheckOptions(
+            json_output=args.json,
+            prune_ids=args.prune,
+            only_ids=args.only,
+            scope=scope,
+            ledger_path=args.ledger,
+            record=(args.record, args.reason)
+            if args.record is not None and args.reason is not None
+            else None,
+        ),
     )
 
 
@@ -326,7 +330,7 @@ def _run_tools(args: _Options) -> int:
     lock = (
         Path(args.lock).expanduser()
         if args.lock
-        else _default_lock_path()
+        else default_lock_path()
     )
     if args.tools_command == "fetch":
         return command_tools_fetch(lock, check=args.check)
@@ -383,12 +387,14 @@ def _run_trusted_check(root: Path, args: _Options, invocation: _Invocation) -> i
     return checks.command_check(
         root,
         trust.config,
-        json_output=args.json,
-        prune_ids=args.prune,
-        only_ids=args.only,
         trust=trust,
-        scope=invocation.scope,
-        ledger_path=args.ledger,
+        options=checks.CheckOptions(
+            json_output=args.json,
+            prune_ids=args.prune,
+            only_ids=args.only,
+            scope=invocation.scope,
+            ledger_path=args.ledger,
+        ),
     )
 
 
@@ -478,10 +484,10 @@ def _run_gate(root: Path, args: _Options, invocation: _Invocation) -> int:
             "qg.py: --allow-protected: expected --policy-from"
         )
     if args.command == "debt":
-        return command_debt(root, args.revision, args.json)
+        return command_debt(root, args.revision, json_output=args.json)
     config = load_config(root)
     invocation.loaded_digest = config.policy_sha256
-    load_tools(_default_lock_path())
+    load_tools(default_lock_path())
     return _dispatch(root, config, args, invocation.scope)
 
 

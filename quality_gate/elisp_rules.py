@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from .policy import _check_keys, _config_error, _optional_table, _string_list
+from .policy import check_keys, config_error, optional_table, string_list
 
 
 REPEATED_FAMILIES = ("loop_clauses", "catch_all")
@@ -33,15 +33,15 @@ def _valid_symbol(value: str) -> bool:
 
 
 def _symbols(raw: dict[str, object], family: str, path: Path, key: str) -> tuple[str, ...]:
-    values = _string_list(raw, family, path, key)
+    values = string_list(raw, family, path, key)
     seen: set[str] = set()
     for index, value in enumerate(values):
         if not _valid_symbol(value):
-            raise _config_error(
+            raise config_error(
                 path, f"{key}[{index}]", "a non-empty symbol name without whitespace or controls", repr(value)
             )
         if value in seen:
-            raise _config_error(path, f"{key}[{index}]", "a unique symbol name", repr(value))
+            raise config_error(path, f"{key}[{index}]", "a unique symbol name", repr(value))
         seen.add(value)
     return values
 
@@ -53,17 +53,17 @@ def _validate_families(rules: dict[str, tuple[str, ...]], path: Path, key: str) 
             continue
         for index, value in enumerate(values):
             if value in seen:
-                raise _config_error(path, f"{key}.{family}[{index}]", "a form in only one decision family",
+                raise config_error(path, f"{key}.{family}[{index}]", "a form in only one decision family",
                                     f"{value!r} also in {key}.{seen[value]}")
             seen[value] = family
 
 
 def parse_rules(raw: dict[str, object], path: Path, key: str) -> dict[str, tuple[str, ...]]:
     """Replace supplied families, preserving the Emacs Lisp default for omitted ones."""
-    overrides = _optional_table(raw, "decision_rules", path, key)
+    overrides = optional_table(raw, "decision_rules", path, key)
     rules = DEFAULT_RULES.copy()
     if overrides is not None:
-        _check_keys(overrides, tuple(rules), path, key)
+        check_keys(overrides, tuple(rules), path, key)
         for family in overrides:
             rules[family] = _symbols(overrides, family, path, f"{key}.{family}")
     _validate_families(rules, path, key)

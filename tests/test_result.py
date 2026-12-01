@@ -18,7 +18,7 @@ from collections import Counter
 from collections.abc import Mapping
 from pathlib import Path
 from types import SimpleNamespace
-from typing import NotRequired, TypedDict, Unpack
+from typing import TypedDict, Unpack
 from unittest import mock
 
 from support import report_array, report_field, report_object
@@ -35,13 +35,16 @@ from support import (
 from support import PYTHON_TEST_HEADER, report_rows, report_text, report_value, stub_check_result
 from test_python_crap import crap_config
 from quality_gate.adapters import load_config
-from quality_gate.files import CheckSelection, DiffBaseOverride
+from quality_gate.checks import (
+    CheckInventory, _CheckDestination, _CheckExecution, _CheckWorkspace, _DispatchDependencies,
+)
 from quality_gate.gate_result import AdapterContext, CheckResult, RunDocument
 from quality_gate.json_input import array, mapping
-from quality_gate.module_graph import GraphCache
-from quality_gate.policy import CheckDef, Config, ParsedSpec
+from quality_gate.policy import CheckDef, ParsedSpec
 from quality_gate import runner
 from quality_gate.runner import RunResult
+
+__all__ = ()
 
 sys.path.insert(0, str(GATE))
 adapters = importlib.import_module("quality_gate.adapters")
@@ -53,23 +56,16 @@ gate_result = importlib.import_module("quality_gate.gate_result")
 
 
 type _Record = dict[str, object]
-type _SelectedCheckTail = tuple[
-    list[str], dict[str, str], Path, dict[str, CheckResult], DiffBaseOverride, int, GraphCache,
-]
-type _SelectedCheckArgs = tuple[Path, Config, CheckDef, *_SelectedCheckTail]
+type _SelectedCheckArgs = tuple[CheckDef, Path, dict[str, CheckResult]]
 
 
-class _CheckOptions(TypedDict):
-    prefix: str
-    evidence_dir: Path
-    prior: NotRequired[dict[str, CheckResult] | None]
-    base_override: NotRequired[DiffBaseOverride | None]
-    selection: NotRequired[CheckSelection | None]
-    graph_cache: NotRequired[GraphCache | None]
+class _SelectedCheckOptions(TypedDict):
+    workspace: CheckInventory
+    dependencies: _DispatchDependencies
 
 
 def _parse_chain(raw: dict[str, object], root: Path, path: Path, full_key: str) -> ParsedSpec:
-    requires = policy._string(raw, "requires", path, f"{full_key}.requires")
+    requires = policy.string(raw, "requires", path, f"{full_key}.requires")
     return ParsedSpec(
         SimpleNamespace(requires=requires), "chain/1", ("static",),
         requires=requires,
@@ -123,7 +119,7 @@ def _chain_block(identifier: str, requires: str) -> str:
 
 
 def _parse_test_chain(raw: dict[str, object], root: Path, path: Path, full_key: str) -> ParsedSpec:
-    requires = policy._string(raw, "requires", path, f"{full_key}.requires")
+    requires = policy.string(raw, "requires", path, f"{full_key}.requires")
     return ParsedSpec(
         SimpleNamespace(requires=requires), "chain/1", ("tests",),
         requires=requires,
@@ -441,7 +437,7 @@ class ResultTests(FixtureCase):
                 self.write_config(text)
                 stdout = io.StringIO()
                 with mock.patch.object(
-                    cli, "_default_lock_path", return_value=lock
+                    cli, "default_lock_path", return_value=lock
                 ):
                     with contextlib.redirect_stdout(stdout):
                         code = cli.main(
@@ -493,10 +489,10 @@ allowed_dependencies = []
     def ledger_path(self) -> Path:
         return self.base / "evidence.jsonl"
 
-    def gate_arguments(self, args: tuple[str, ...], repo: Path | None, include_repo: bool) -> list[str]:
+    def gate_arguments(self, args: tuple[str, ...], repo: Path | None, *, include_repo: bool) -> list[str]:
         if args[0] == "check" and "--ledger" not in args:
             args = (*args, "--ledger", str(self.ledger_path))
-        return super().gate_arguments(args, repo, include_repo)
+        return super().gate_arguments(args, repo, include_repo=include_repo)
 
     def read_ledger(self, *streams: str) -> _Record:
         for stream in streams:
@@ -566,7 +562,7 @@ allowed_dependencies = []
                 })
                 self.assertTrue({"argv", "diagnostics", "reason"}.isdisjoint(row))
 
-    def assert_identity(self, record: _Record, dirty: bool | None = False) -> None:
+    def assert_identity(self, record: _Record, *, dirty: bool | None = False) -> None:
         revision = self.git("rev-parse", "--verify", "HEAD^{commit}").stdout.strip()
         identity = {"revision": revision, "dirty": dirty}
         self.assertEqual(record["start"], identity)
@@ -631,7 +627,7 @@ class Discovery(unittest.TestCase):
         with (
             mock.patch.object(cli, "_refuse_in_agent_sandbox"),
             mock.patch.object(
-                adapters.python_tests, "coverage_prefix", return_value=[sys.executable, "-I", "-B"],
+                adapters.python_tests, "_coverage_prefix", return_value=[sys.executable, "-I", "-B"],
             ),
         ):
             result, document = self.run_json("--base", "HEAD")
@@ -833,9 +829,11 @@ reason = "fixture exemption"
         self.add_file("a.py", "print('dirty')\n")
         execute = checks._run_selected_check
 
-        def replace_policy(*args: *_SelectedCheckArgs) -> CheckResult:
+        def replace_policy(
+            *args: *_SelectedCheckArgs, **options: Unpack[_SelectedCheckOptions]
+        ) -> CheckResult:
             self.write_config(original + "\n# replaced during execution\n")
-            result: CheckResult = execute(*args)
+            result: CheckResult = execute(*args, **options)
             return result
 
         with (
@@ -970,22 +968,24 @@ enforcement = "enforced"
             _command_block("abort", "pass"), _command_block("unreached", "pass"),
         ]))
         self.commit_all()
-        execute = checks.run_check
+        execute = checks._run_check
         initial = self.git("rev-parse", "HEAD").stdout.strip()
 
         def interrupt(
-            root: Path, config: Config, check: CheckDef, *args: *tuple[list[str], dict[str, str]],
-            **kwargs: Unpack[_CheckOptions],
+            check: CheckDef, *, workspace: _CheckWorkspace,
+            execution: _CheckExecution, destination: _CheckDestination,
         ) -> CheckResult:
             if check.id == "abort":
-                files.run_git(root, ["commit", "--allow-empty", "-m", "move HEAD during check"],
+                files.run_git(workspace.root, ["commit", "--allow-empty", "-m", "move HEAD during check"],
                               "move fixture's HEAD")
                 time.sleep(0.02)
                 raise policy.GateError("injected interruption")
-            result: CheckResult = execute(root, config, check, *args, **kwargs)
+            result: CheckResult = execute(
+                check, workspace=workspace, execution=execution, destination=destination
+            )
             return result
 
-        with mock.patch.object(checks, "run_check", side_effect=interrupt):
+        with mock.patch.object(checks, "_run_check", side_effect=interrupt):
             result, document = self.run_json()
         record = self.read_ledger(result.stdout, result.stderr)
         self.assertEqual(document["error"], "injected interruption")
@@ -1140,7 +1140,7 @@ enforcement = "enforced"
     def test_failed_ledger_write_preserves_an_unwind(self) -> None:
         error = policy.GateError("original check error")
         self.ledger_path.mkdir()
-        with mock.patch.object(checks, "run_check", side_effect=error):
+        with mock.patch.object(checks, "_run_check", side_effect=error):
             result, document = self.run_json()
         self.assertEqual(result.returncode, 1, output(result))
         self.assertEqual(document["error"], str(error))
@@ -1157,7 +1157,7 @@ enforcement = "enforced"
         sample_error = files.GitInspectionError(diagnostic, argv)
         start = gate_result.consumer_identity(self.repo, strict=True)
         with (
-            mock.patch.object(checks, "run_check", side_effect=error),
+            mock.patch.object(checks, "_run_check", side_effect=error),
             mock.patch.object(gate_result, "consumer_identity", side_effect=(start, sample_error)),
         ):
             result, document = self.run_json("--full")
@@ -1222,7 +1222,7 @@ enforcement = "enforced"
         ):
             result, document = self.run_json()
         self.assertEqual((result.returncode, document["decision"]), (0, "accepted"), output(result))
-        self.assertIs(document["dirty"], False)
+        self.assertIs(document["dirty"], expr2=False)
         self.assertEqual(snapshot(), before)
         calls = [entry.args[0] for entry in file_probes.call_args_list]
         self.assertTrue(any(argv[-4:] == ["rev-parse", "--verify", "--quiet", "HEAD"] for argv in calls))
@@ -1342,11 +1342,12 @@ enforcement = "enforced"
         observed = []
         execute = checks._run_selected_check
 
-        def interrupt(root: Path, config: Config, check: CheckDef, *args: *_SelectedCheckTail) -> CheckResult:
+        def interrupt(*args: *_SelectedCheckArgs, **options: Unpack[_SelectedCheckOptions]) -> CheckResult:
+            check, _, _ = args
             observed.append(check.id)
             if len(observed) == 2:
                 raise policy.GateError("active dispatch")
-            result: CheckResult = execute(root, config, check, *args)
+            result: CheckResult = execute(*args, **options)
             return result
 
         with mock.patch.object(checks, "_run_selected_check", side_effect=interrupt):
@@ -1373,9 +1374,9 @@ enforcement = "enforced"
         decoded = policy_path.read_bytes()
         original = checks._run_selected_check
 
-        def edit_policy(*args: *_SelectedCheckArgs) -> CheckResult:
+        def edit_policy(*args: *_SelectedCheckArgs, **options: Unpack[_SelectedCheckOptions]) -> CheckResult:
             policy_path.write_bytes(decoded + b"\n# drift\n")
-            result: CheckResult = original(*args)
+            result: CheckResult = original(*args, **options)
             return result
 
         class OrderedStream(io.StringIO):
@@ -1395,7 +1396,9 @@ enforcement = "enforced"
             observations.append((None, "append", args[-1]))
             append(*args)
 
-        argv = self.gate_arguments(("check", "--json", "--policy-from", str(trusted)), None, True)
+        argv = self.gate_arguments(
+            ("check", "--json", "--policy-from", str(trusted)), None, include_repo=True
+        )
         with (
             mock.patch.dict(os.environ, self.env(), clear=True),
             contextlib.redirect_stdout(stdout),
@@ -1493,11 +1496,11 @@ class LedgerBoundaryTests(FixtureCase):
         config = load_config(self.repo)
         error = RuntimeError("unhandled dispatch")
         with (
-            mock.patch.object(checks, "run_check", side_effect=error),
+            mock.patch.object(checks, "_run_check", side_effect=error),
             contextlib.redirect_stdout(io.StringIO()),
             self.assertRaises(RuntimeError) as raised,
         ):
-            checks.command_check(self.repo, config, ledger_path=str(path))
+            checks.command_check(self.repo, config, options=checks.CheckOptions(ledger_path=str(path)))
         self.assertIs(raised.exception, error)
         line, = path.read_bytes().splitlines()
         record = json.loads(line)

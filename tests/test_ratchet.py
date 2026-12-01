@@ -1,6 +1,7 @@
 """Unit tests for the generic ratchet's numeric and baseline decisions."""
 from __future__ import annotations
 
+from dataclasses import dataclass
 import contextlib
 import dataclasses
 import datetime
@@ -11,7 +12,20 @@ import unittest
 from pathlib import Path
 
 from quality_gate import adapters, policy, ratchet
-from quality_gate.adapters import evaluate, load_baseline
+from quality_gate.adapters import _evaluate, _load_baseline
+
+__all__ = ()
+
+
+@dataclass(frozen=True, kw_only=True)
+class _RatchetFixtureCriteria:
+    threshold: float = 0
+    today: datetime.date | None = None
+    direction: str = "max"
+    adapter: str | adapters.AdapterDescriptor = "metric"
+
+
+_DEFAULT_RATCHET_FIXTURE_CRITERIA = _RatchetFixtureCriteria()
 
 
 class RatchetTests(unittest.TestCase):
@@ -20,16 +34,17 @@ class RatchetTests(unittest.TestCase):
         findings: list[tuple[str, float]],
         entries: list[tuple[str, float, str, object]],
         *,
-        threshold: float = 0,
         domain: ratchet.Domain | None = None,
-        today: datetime.date | None = None,
-        direction: str = "max",
-        adapter: str | adapters.AdapterDescriptor = "metric",
+        criteria: _RatchetFixtureCriteria = _DEFAULT_RATCHET_FIXTURE_CRITERIA,
     ) -> tuple[ratchet.RatchetResult, str, str]:
+        threshold = criteria.threshold
+        today = criteria.today
+        direction = criteria.direction
+        adapter = criteria.adapter
         output = io.StringIO()
         errors = io.StringIO()
         with contextlib.redirect_stdout(output), contextlib.redirect_stderr(errors):
-            result = evaluate(
+            result = _evaluate(
                 [ratchet.Finding(*item, "file:1") for item in findings],
                 [
                     ratchet.BaselineEntry(
@@ -61,8 +76,8 @@ class RatchetTests(unittest.TestCase):
     def test_renamed_clone_descriptor_preserves_failure_wording(self) -> None:
         original = adapters.ADAPTERS["clones"]
         renamed = dataclasses.replace(original, name="repeated-code")
-        adapters.register_adapter(renamed)
-        self.addCleanup(adapters.remove_adapter, renamed.name)
+        adapters._register_adapter(renamed)
+        self.addCleanup(adapters._remove_adapter, renamed.name)
         expected = (
             "check: metric: new clone added: occurs 2 times, exceeding threshold 0"
             " at file:1\n"
@@ -79,8 +94,7 @@ class RatchetTests(unittest.TestCase):
                         ("existing", 0, "accepted", None),
                         ("expired", 3, "old", datetime.date(2000, 1, 1)),
                     ],
-                    adapter=adapter,
-                    today=datetime.date(2026, 10, 30),
+                    criteria=_RatchetFixtureCriteria(today=datetime.date(2026, 10, 30), adapter=adapter),
                 )
                 self.assertFalse(result.satisfied)
                 self.assertEqual(errors, expected)
@@ -133,7 +147,7 @@ class RatchetTests(unittest.TestCase):
         result, _out, _errors = self.decide(
             [("subject", 1)],
             [("subject", 10, "accepted", datetime.date(2026, 10, 25))],
-            today=datetime.date(2026, 10, 25),
+            criteria=_RatchetFixtureCriteria(today=datetime.date(2026, 10, 25)),
         )
         self.assertTrue(result.satisfied)
         self.assertFalse(result.findings[0].expired)
@@ -142,7 +156,7 @@ class RatchetTests(unittest.TestCase):
         result, _out, _errors = self.decide(
             [("subject", 1)],
             [("subject", 10, "accepted", datetime.date(2026, 10, 24))],
-            today=datetime.date(2026, 10, 25),
+            criteria=_RatchetFixtureCriteria(today=datetime.date(2026, 10, 25)),
         )
         self.assertFalse(result.satisfied)
         self.assertTrue(result.findings[0].expired)
@@ -151,7 +165,7 @@ class RatchetTests(unittest.TestCase):
         result, stdout, _errors = self.decide(
             [("subject", 5)],
             [("subject", 10, "old", None)],
-            threshold=6,
+            criteria=_RatchetFixtureCriteria(threshold=6),
         )
         self.assertEqual(result.outcome, "pass")
         self.assertEqual(result.resolved, ["subject"])
@@ -206,12 +220,18 @@ class RatchetTests(unittest.TestCase):
             ratchet.recorded_entries(result, "new reason")
 
     def test_record_refuses_clone_without_files(self) -> None:
-        result, _out, _errors = self.decide([("clone", 1)], [], adapter="clones")
+        result, _out, _errors = self.decide(
+                                    [("clone", 1)],
+                                    [],
+                                    criteria=_RatchetFixtureCriteria(adapter="clones"))
         with self.assertRaisesRegex(policy.GateError, "clone.*files"):
             ratchet.recorded_entries(result, "new reason", extras=("files",))
 
     def test_record_uses_clone_locations_and_measured_value(self) -> None:
-        result, _out, _errors = self.decide([("clone", 3)], [], adapter="clones")
+        result, _out, _errors = self.decide(
+                                    [("clone", 3)],
+                                    [],
+                                    criteria=_RatchetFixtureCriteria(adapter="clones"))
         result.findings[0].locations = (
             ratchet.Location("b.py", 1, 2), ratchet.Location("a.py", 1, 2), ratchet.Location("b.py", 5, 6),
         )
@@ -239,7 +259,7 @@ class RatchetTests(unittest.TestCase):
                 ("subject", 10, "old", None),
                 ("gone", 2, "gone", None),
             ],
-            threshold=6,
+            criteria=_RatchetFixtureCriteria(threshold=6),
         )
         self.assertTrue(result.satisfied, "a satisfied ratchet is required before pruning")
         self.assertEqual(ratchet.pruned_entries(result), [])
@@ -256,7 +276,7 @@ class RatchetTests(unittest.TestCase):
         result, _out, _errors = self.decide(
             [("subject", 5.0)],
             [("subject", 5.0, "floor", None)],
-            direction="min",
+            criteria=_RatchetFixtureCriteria(direction="min"),
         )
         self.assertEqual(result.outcome, "pass")
         self.assertTrue(result.satisfied)
@@ -266,7 +286,7 @@ class RatchetTests(unittest.TestCase):
         result, _out, errors = self.decide(
             [("subject", 4.0)],
             [("subject", 5.0, "floor", None)],
-            direction="min",
+            criteria=_RatchetFixtureCriteria(direction="min"),
         )
         self.assertEqual(result.outcome, "fail")
         self.assertFalse(result.satisfied)
@@ -275,7 +295,7 @@ class RatchetTests(unittest.TestCase):
 
     def test_min_metric_without_a_baseline_entry_is_unmeasured(self) -> None:
         result, _out, errors = self.decide(
-            [("subject", 5.0)], [], direction="min"
+            [("subject", 5.0)], [], criteria=_RatchetFixtureCriteria(direction="min")
         )
         self.assertEqual(result.outcome, "fail")
         self.assertFalse(result.satisfied)
@@ -293,7 +313,7 @@ class RatchetTests(unittest.TestCase):
                 ("raise", 5, "floor", None),
                 ("same", 3, "floor", None),
             ],
-            direction="min",
+            criteria=_RatchetFixtureCriteria(direction="min"),
         )
         self.assertTrue(result.satisfied, "a satisfied ratchet is required before pruning")
         pruned = ratchet.pruned_entries(result)
@@ -303,7 +323,7 @@ class RatchetTests(unittest.TestCase):
         result, _out, _errors = self.decide(
             [("subject", 1)],
             [("subject", 5, "accepted", None)],
-            adapter="python_crap",
+            criteria=_RatchetFixtureCriteria(adapter="python_crap"),
         )
         self.assertTrue(result.satisfied)
         self.assertEqual(
@@ -322,7 +342,7 @@ class RatchetTests(unittest.TestCase):
                 'bound = 2\nreason = "ceiling"\n',
                 encoding="utf-8",
             )
-            entries = load_baseline(
+            entries = _load_baseline(
                 path,
                 check_id="verification",
                 metric_version="verification/1",
@@ -333,7 +353,7 @@ class RatchetTests(unittest.TestCase):
             {entry.subject: entry.direction for entry in entries},
             {"tests:tests:executed": "min", "exclusions:a.py:noqa": "max"},
         )
-        result = evaluate(
+        result = _evaluate(
             [
                 ratchet.Finding(
                     "tests:tests:executed", 7, "test summary", kind="executed"
@@ -358,7 +378,7 @@ class RatchetTests(unittest.TestCase):
     def evaluate_invalid_value(self, value: object) -> None:
         finding = ratchet.Finding("subject", 1, "file:1")
         object.__setattr__(finding, "value", value)
-        evaluate(
+        _evaluate(
             [finding], [], threshold=0, enforcement="enforced",
             prefix="check: metric", adapter="metric", domain=ratchet.Domain.all(),
         )
@@ -389,8 +409,8 @@ class RatchetTests(unittest.TestCase):
 
 class BaselineFileTests(unittest.TestCase):
     def test_toml_value_covers_scalar_types(self) -> None:
-        self.assertEqual(ratchet._toml_value(True), "true")
-        self.assertEqual(ratchet._toml_value(False), "false")
+        self.assertEqual(ratchet._toml_value(value=True), "true")
+        self.assertEqual(ratchet._toml_value(value=False), "false")
         self.assertEqual(ratchet._toml_value(2), "2")
         self.assertEqual(ratchet._toml_value(2.5), "2.5")
         self.assertEqual(
@@ -428,7 +448,7 @@ class BaselineFileTests(unittest.TestCase):
         display = adapters.ADAPTERS["command"].display
         for value, expected in cases:
             with self.subTest(value=repr(value)[:20]):
-                self.assertEqual(ratchet._number(value), expected)
+                self.assertEqual(ratchet.baseline_number(value), expected)
                 self.assertEqual(display(value), expected)
 
     def test_write_baseline_refuses_a_non_finite_value(self) -> None:
@@ -466,7 +486,7 @@ class BaselineFileTests(unittest.TestCase):
                 check_id="metric",
                 metric_version="metric/1",
             )
-            entries = load_baseline(
+            entries = _load_baseline(
                 path,
                 check_id="metric",
                 metric_version="metric/1",
@@ -481,7 +501,7 @@ class BaselineFileTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "missing.toml"
             with self.assertRaises(policy.GateError) as raised:
-                load_baseline(
+                _load_baseline(
                     path, check_id="metric", metric_version="metric/1"
                 )
         self.assertIn(str(path), str(raised.exception))
@@ -495,7 +515,7 @@ class BaselineFileTests(unittest.TestCase):
             )
             self.assertTrue(path.is_file())
             self.assertEqual(path.read_text(encoding="utf-8"), text.decode())
-            entries = load_baseline(
+            entries = _load_baseline(
                 path, check_id="metric", metric_version="metric/1"
             )
         self.assertEqual(entries, [])
@@ -515,7 +535,7 @@ class BaselineFileTests(unittest.TestCase):
                 encoding="utf-8",
             )
             with self.assertRaises(policy.GateError) as raised:
-                load_baseline(
+                _load_baseline(
                     path, check_id="metric", metric_version="metric/1"
                 )
         self.assertIn("check", str(raised.exception))
@@ -525,7 +545,7 @@ class BaselineFileTests(unittest.TestCase):
             path = Path(directory) / "baseline.toml"
             path.write_text("[[entry]]\n", encoding="utf-8")
             with self.assertRaises(policy.GateError) as raised:
-                load_baseline(
+                _load_baseline(
                     path, check_id="metric", metric_version="metric/1"
                 )
         self.assertIn("check", str(raised.exception))
@@ -540,7 +560,7 @@ class BaselineFileTests(unittest.TestCase):
                 encoding="utf-8",
             )
             with self.assertRaises(policy.GateError) as raised:
-                load_baseline(
+                _load_baseline(
                     path,
                     check_id="metric",
                     metric_version="metric/1",
@@ -562,7 +582,7 @@ class BaselineExtrasTests(unittest.TestCase):
                 + extra_lines,
                 encoding="utf-8",
             )
-            return load_baseline(
+            return _load_baseline(
                 path,
                 check_id="metric",
                 metric_version="metric/1",
@@ -574,7 +594,7 @@ class BaselineExtrasTests(unittest.TestCase):
         entries = self.load_extras(extra_lines)
         errors = io.StringIO()
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(errors):
-            result = evaluate(
+            result = _evaluate(
                 [], entries, threshold=0, enforcement="enforced",
                 prefix="check: metric", adapter="metric", domain=ratchet.Domain.all(),
             )

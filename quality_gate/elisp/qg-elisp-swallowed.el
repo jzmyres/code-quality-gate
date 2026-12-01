@@ -52,7 +52,7 @@
   "Return the protected expression and the handler bodies evaluated by FORM."
   (cons (nth 2 form) (apply #'append (mapcar #'cdr-safe (nthcdr 3 form)))))
 
-(defun qg-elisp-swallowed--list-body (form)
+(defun qg-elisp-swallowed-list-body (form)
   "Return the elements of FORM up to a dotted tail."
   (let (items)
     (while (consp form)
@@ -86,17 +86,17 @@ The body readers serve the generality and swallowed-error checks respectively.")
     (ignore-errors . cdr) (ignore-error . cdr))
   "Readers for evaluated parts of other forms with special syntax.")
 
-(defun qg-elisp-swallowed--body-reader (head)
+(defun qg-elisp-swallowed-body-reader (head)
   "Return the reader for the evaluated parts of a form headed by HEAD."
   (or (nth 3 (alist-get head qg-elisp-swallowed-definition-forms))
       (alist-get head qg-elisp-swallowed--body-readers)))
 
 (defun qg-elisp-swallowed-children (form head)
   "Read the parts of FORM evaluated by HEAD."
-  (let ((reader (qg-elisp-swallowed--body-reader head)))
+  (let ((reader (qg-elisp-swallowed-body-reader head)))
     (cond ((eq head '\`) (qg-elisp-swallowed--unquotes (cadr form) 1))
           (reader (copy-sequence (funcall reader form)))
-          (t (qg-elisp-swallowed--list-body form)))))
+          (t (qg-elisp-swallowed-list-body form)))))
 
 (defun qg-elisp-swallowed--findings (form head)
   "Find swallowed errors introduced by HEAD in FORM."

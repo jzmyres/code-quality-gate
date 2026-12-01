@@ -1,3 +1,4 @@
+"""Run dependency fixtures through the Python, Lisp and shell readers."""
 from __future__ import annotations
 
 import json
@@ -12,7 +13,7 @@ from copy import deepcopy
 from dataclasses import replace
 from io import StringIO
 from inspect import getsource
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 from typing import NotRequired, TypedDict, Unpack
 from unittest import mock
 
@@ -46,19 +47,28 @@ from quality_gate.json_input import array, field as json_field, mapping
 from quality_gate.ratchet import FindingResult
 from quality_gate.adapters import load_config
 
+__all__ = ()
+
 
 type _Row = Mapping[str, object]
 type _EditTree = Callable[[shell_lang.ShellNode], None]
 type _TreePath = tuple[str | int, ...]
+
+
+def _measure_python_graph(
+    root: Path, modules: list[str], spec: module_graph.GraphSpec,
+) -> tuple[dict[str, object], list[module_graph.Cycle], list[module_graph.Edge], list[module_graph.Edge]]:
+    extraction = module_graph.dependencies(
+        root, modules, execution=module_graph.GraphExecution(driver_for=adapters._edge_driver),
+    )
+    return module_graph.measure_graph(extraction, spec)
 type _ShellDeclaration = tuple[_TreePath | str | None, str, str, str | None, str | None]
 
 
 class _RunOptions(TypedDict):
-    budget_seconds: float
+    limits: runner.RunLimits
     cwd: NotRequired[os.PathLike[str] | str | None]
     env: NotRequired[dict[str, str] | None]
-    capture_limit: NotRequired[int | None]
-    grace_seconds: NotRequired[float]
 
 
 def _measurement(result: CheckResult) -> _Row:
@@ -204,8 +214,10 @@ class ModuleGraphTests(FixtureCase):
                     os.utime(high, ns=(stamp.st_atime_ns, stamp.st_mtime_ns + 2_000_000_000))
                 shadowed = state != "initial"
                 report = module_graph.dependencies(
-                    self.repo, [caller, parent, child, target, namespace_child],
-                    python_import_roots=("high", "low", "."), driver_for=adapters._edge_driver,
+                    self.repo,
+                    [caller, parent, child, target, namespace_child],
+                    selection=module_graph.DependencyInputs(python_import_roots=("high", "low", ".")),
+                    execution=module_graph.GraphExecution(driver_for=adapters._edge_driver),
                 ).report()
                 expected = [
                     edge(caller, dependency, line, "path-load" if dependency == target else "import")
@@ -229,7 +241,10 @@ class ModuleGraphTests(FixtureCase):
                               'importlib.import_module(".target")\n')
         self.add_file(target, "")
         graph = module_graph.dependencies(
-            self.repo, [source, target], python_import_roots=("src",), driver_for=adapters._edge_driver,
+            self.repo,
+            [source, target],
+            selection=module_graph.DependencyInputs(python_import_roots=("src",)),
+            execution=module_graph.GraphExecution(driver_for=adapters._edge_driver),
         ).report()
         self.assertEqual(graph["edges"], [edge(source, target, line) for line in (2, 3, 4)])
         self.assertEqual(
@@ -841,8 +856,10 @@ sh
 
         with mock.patch.dict(os.environ, self.default_tool_env()):
             return module_graph.dependencies(
-                self.repo, [], shell_modules=[source, *targets], parse_shell=parse,
-                driver_for=adapters._edge_driver,
+                self.repo,
+                [],
+                selection=module_graph.DependencyInputs(shell_modules=[source, *targets], parse_shell=parse),
+                execution=module_graph.GraphExecution(driver_for=adapters._edge_driver),
             ).report()
 
     def assert_shell_fixture(
@@ -972,7 +989,7 @@ sh
         self.assertEqual(run.call_args_list, [
             mock.call(
                 [str(self.repo / "shfmt"), *flags, "-ln=bash", "--filename", path],
-                stdin=stdin, budget_seconds=30, capture_limit=None,
+                stdin=stdin, limits=runner.RunLimits(budget_seconds=30, capture_limit=None),
             )
             for path, data in (("script.py", content.encode()), ("sibling.sh", b""))
             for flags, stdin in (
@@ -1997,7 +2014,7 @@ enforcement = "enforced"
         self.add_file("shared.py", "print(1)\nprint(2)\n" * 20)
         self.add_file("script.sh", shell)
         self.add_file("source-0", "#!/usr/bin/python3\n" + "print('a')\nprint('b')\n" * 20)
-        result = clones.measure_clones(
+        result = clones._measure_clones(
             self.repo,
             {"shell/shared.py": "bash", "shared.py": "python", "script.sh": "bash", "source-0": "python"},
             min_tokens=20,
@@ -2086,11 +2103,11 @@ enforcement = "enforced"
             "caller.el": [{"kind": "feature-lookup", "line": 4, "feature-key": [112], "operand": "p",
                            "description": "require feature 'p'"}],
         }
-        missing = elisp_lang.bind_elisp(requests, set(requests))
+        missing = elisp_lang._bind_elisp(requests, set(requests))
         self.assertEqual(missing["caller.el"][0]["reason"], "require feature 'p' has no measured provider")
         provider = {"kind": "provider", "line": 1, "feature-key": [112], "feature": "p"}
         current = {**requests, "provider.el": [provider]}
-        bound = elisp_lang.bind_elisp(current, set(current))
+        bound = elisp_lang._bind_elisp(current, set(current))
         self.assertEqual(bound["caller.el"], [{"kind": "require", "line": 4, "target": "provider.el"}])
         self.assertEqual(bound["provider.el"], [{"kind": "provider", "line": 1, "feature": "p"}])
 
@@ -2129,9 +2146,7 @@ enforcement = "enforced"
         self.assertEqual(result.outcome, "pass")
         spec = check.spec
         assert isinstance(spec, module_graph.GraphSpec)
-        measurement, cycles, suite_edges, program_edges = module_graph.measure(
-            self.repo, [], spec, driver_for=adapters._edge_driver,
-        )
+        measurement, cycles, suite_edges, program_edges = _measure_python_graph(self.repo, [], spec)
         self.assertEqual(_measurement(result), measurement)
         self.assertEqual((measurement["modules"], cycles, suite_edges), ([], [], []))
         self.assertEqual(program_edges, [])
@@ -2178,9 +2193,7 @@ enforcement = "enforced"
             for directory in ("quality_gate", "tests")
             for path in (GATE / directory).glob("*.py")
         ]
-        measurement, cycles, suite_edges, program_edges = module_graph.measure(
-            GATE, modules, spec, driver_for=adapters._edge_driver,
-        )
+        measurement, cycles, suite_edges, program_edges = _measure_python_graph(GATE, modules, spec)
         self.assertEqual(cycles, [])
         self.assertEqual(len(suite_edges), measurement["value"])
         self.assertIn("quality_gate/history.py", array(measurement["modules"], "modules"))
@@ -2228,10 +2241,9 @@ enforcement = "enforced"
         witness = [forward, reverse]
         occurrences = [forward, forward, reverse]
         self.assertEqual(report_value(check, "measurement", "edges"), occurrences)
-        direct, *_ = module_graph.measure(
+        direct, *_ = _measure_python_graph(
             self.repo, ["a.py", "caller.py", "pkg/__init__.py", "pkg/program.py"],
             module_graph.GraphSpec(("python",), ("caller.py", "pkg/program.py"), ("pkg/program.py",)),
-            driver_for=adapters._edge_driver,
         )
         self.assertEqual(direct["edges"], occurrences)
         tree = self.check_by_id(document, "module-tree")
@@ -2393,7 +2405,7 @@ enforcement = "enforced"
         self.write_config(config.replace('classes = ["python"]\n', options + "\n"))
 
     def cycle_fixture(
-        self, shift: int, extra: bool = False
+        self, shift: int, *, extra: bool = False
     ) -> tuple[dict[str, runner.RunResult], list[dict[str, str | int]]]:
         python, shell, lisp = "apps/start.py", "scripts/link.sh", "lisp/core.el"
         prefix = "\n" * shift

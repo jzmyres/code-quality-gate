@@ -12,7 +12,7 @@ from .json_input import field, load_json, mapping
 from .lint import Diagnostic, LintToolError
 from .policy import GateError
 from .python_lang import TYPING_MODULES
-from .runner import RunResult, mark_step, run
+from .runner import RunLimits, RunResult, mark_step, run
 from .tools import installed_tool_dir
 from .type_check import TypesSpec
 
@@ -178,13 +178,14 @@ def _escape_diagnostics(root: Path, files: list[str], diagnostics: list[Diagnost
 
 
 def measure(root: Path, files: list[str], spec: TypesSpec) -> list[Diagnostic]:
+    """Run the pinned type checker with repository inputs and return source diagnostics."""
     mark_step("mypy types command")
     try:
         packages = [str(installed_tool_dir(name)) for name in _PACKAGES]
         child = run(
             ["python3", "-I", "-B", "-S", "-c", _BOOTSTRAP, *packages, "--strict", "--config-file=",
              "--cache-dir=/dev/null", "--output=json", "--no-error-summary", "--", *files],
-            cwd=root, budget_seconds=spec.budget_seconds,
+            cwd=root, limits=RunLimits(budget_seconds=spec.budget_seconds),
         )
         diagnostics = _mypy_report(child, root)
         return diagnostics + _escape_diagnostics(root, files, diagnostics)

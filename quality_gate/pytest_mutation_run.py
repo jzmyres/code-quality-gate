@@ -66,7 +66,7 @@ def _module_files() -> set[Path]:
     return files
 
 
-class Evidence:
+class _Evidence:
     def __init__(
         self, expected_files: set[Path], test_module: type, failure_type: type,
     ) -> None:
@@ -152,8 +152,8 @@ def _main(argv: list[str]) -> int:
     original = Path(source).resolve()
     copy = Path.cwd().resolve()
     sys.path[:] = _import_path(copy, original, json.loads(roots))
-    evidence = Evidence({(copy / test).resolve() for test in tests}, pytest.Module, pytest.fail.Exception)
-    pytest.hookimpl(hookwrapper=True, tryfirst=True)(Evidence.pytest_runtest_makereport)
+    evidence = _Evidence({(copy / test).resolve() for test in tests}, pytest.Module, pytest.fail.Exception)
+    pytest.hookimpl(hookwrapper=True, tryfirst=True)(_Evidence.pytest_runtest_makereport)
     status: object = pytest.main(
         [f"--rootdir={copy}", "--", *(f"./{test}" for test in tests)], plugins=[evidence],
     )

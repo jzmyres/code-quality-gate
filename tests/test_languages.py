@@ -18,6 +18,8 @@ from quality_gate import (
 )
 from quality_gate.files import MeasurementUnavailableError
 
+__all__ = ()
+
 
 class LanguageRegistryTests(unittest.TestCase):
     def test_missing_measurements_are_explicit(self) -> None:
@@ -34,7 +36,8 @@ class LanguageRegistryTests(unittest.TestCase):
         shell = replace(adapters.LANGUAGE_DRIVERS["bash"], comments=None)
         with mock.patch.dict(adapters.LANGUAGE_DRIVERS, {"bash": shell}):
             rows, refusals = comments.measure(
-                Path("."), ["sample.sh"], {"sample.sh": "bash"}, mock.Mock(), runner.remaining_budget,
+                comments.CommentSource(Path("."), mock.Mock(), runner.remaining_budget, "emacs", 30),
+                ["sample.sh"], {"sample.sh": "bash"},
                 driver_for=adapters._comment_driver,
             )
         self.assertEqual(rows, [])
@@ -52,8 +55,14 @@ class LanguageRegistryTests(unittest.TestCase):
         shell = replace(adapters.LANGUAGE_DRIVERS["bash"], module_edges=None)
         with mock.patch.dict(adapters.LANGUAGE_DRIVERS, {"bash": shell}), TemporaryDirectory() as root:
             with self.assertRaisesRegex(MeasurementUnavailableError, "bash: module edges not measured"):
-                module_graph.dependencies(Path(root), {"sample.sh": "bash"}, driver_for=adapters._edge_driver)
-            graph = module_graph.dependencies(Path(root), {}, driver_for=adapters._edge_driver)
+                module_graph.dependencies(
+                    Path(root),
+                    {"sample.sh": "bash"},
+                    execution=module_graph.GraphExecution(driver_for=adapters._edge_driver))
+            graph = module_graph.dependencies(
+                        Path(root),
+                        {},
+                        execution=module_graph.GraphExecution(driver_for=adapters._edge_driver))
         self.assertEqual(graph.modules, [])
 
     def test_registered_language_without_variant_shapes_is_unmeasured(self) -> None:
@@ -70,7 +79,7 @@ class LanguageRegistryTests(unittest.TestCase):
         python = replace(adapters.LANGUAGE_DRIVERS["python"], crap=None)
         lisp = replace(adapters.LANGUAGE_DRIVERS["lisp"], crap=None)
         with mock.patch.dict(adapters.LANGUAGE_DRIVERS, {"python": python, "lisp": lisp}):
-            python_result = python_crap.measure_crap(
+            python_result = python_crap._measure_crap(
                 Path("."), [], Path("coverage"), "",
                 measure=adapters._python_complexity,
             )
@@ -83,11 +92,11 @@ class LanguageRegistryTests(unittest.TestCase):
 
     def test_shape_descriptor_uses_the_shared_spec_and_rules(self) -> None:
         descriptor = adapters.ADAPTERS["shape"]
-        self.assertIs(descriptor.parse, shape._shape_spec)
+        self.assertIs(descriptor.parse, shape.parse_spec)
         run = descriptor.run
         self.assertIsInstance(run, partial)
         assert isinstance(run, partial)
-        self.assertIs(run.func, shape._run_shape)
+        self.assertIs(run.func, shape.run_shape)
         self.assertEqual(run.keywords["driver_for"], adapters._shape_driver)
 
     def test_missing_shape_driver_is_unmeasured(self) -> None:
@@ -108,9 +117,15 @@ class LanguageRegistryTests(unittest.TestCase):
         read_summary, collect_coverage = mock.Mock(), mock.Mock()
         with mock.patch.dict(adapters.LANGUAGE_DRIVERS, {"python": record}):
             result = test_results.finish_python(
-                context, time.monotonic(), child, None, None,
-                translator=adapters._python_translation,
-                read_summary=read_summary, collect_coverage=collect_coverage,
+                context,
+                time.monotonic(),
+                child,
+                report_tools=test_results.PythonReportTools(
+                    translator=adapters._python_translation,
+                    read_summary=read_summary,
+                    collect_coverage=collect_coverage,
+                ),
+                report_files=test_results.PythonReportFiles(report=None, temporary_reason=None),
             )
         self.assertEqual(result.outcome, "unsupported")
         self.assertEqual(result.reason, "python: suite translation not measured")
@@ -124,22 +139,19 @@ class LanguageRegistryTests(unittest.TestCase):
         collect_coverage.assert_not_called()
 
     def test_registry_exposes_the_measurement_entry_points(self) -> None:
-        for language, implementation in (
-            (languages.PYTHON, python_lang),
-            (languages.LISP, elisp_lang),
-            (languages.BASH, shell_lang),
+        for language, implementation, comment_driver in (
+            (languages.PYTHON, python_lang, comments.measure_python),
+            (languages.LISP, elisp_lang, elisp_lang.measure_comments),
+            (languages.BASH, shell_lang, shell_lang.measure_comments),
         ):
             with self.subTest(language=language):
-                self.assertIs(adapters._comment_driver(language), implementation.measure_comments)
+                self.assertIs(adapters._comment_driver(language), comment_driver)
                 self.assertIs(adapters._edge_driver(language), implementation.measure_edges)
                 variants = adapters._variant_driver(language)
                 if isinstance(variants, partial):
                     self.assertIs(variants.keywords["parse_shell"], adapters.GRAPH_SHELL_PARSER)
                     variants = variants.func
-                expected = (
-                    adapters._python_variant_shapes
-                    if language == languages.PYTHON else implementation.measure_variant_shapes
-                )
+                expected = implementation.measure_variant_shapes
                 self.assertIs(variants, expected)
                 facts = adapters._shape_driver(language)
                 if isinstance(facts, partial):
@@ -150,8 +162,8 @@ class LanguageRegistryTests(unittest.TestCase):
                     if language == languages.PYTHON else implementation.measure_shape_facts
                 )
                 self.assertIs(facts, expected_facts)
-        self.assertIs(adapters._language_driver("crap", "python"), python_crap._measure_records)
-        self.assertIs(adapters._language_driver("suite_translation", "lisp"), elisp_tests._ert_records)
+        self.assertIs(adapters._language_driver("crap", "python"), python_crap.measure_records)
+        self.assertIs(adapters._language_driver("suite_translation", "lisp"), elisp_tests.ert_records)
         rows: list[elisp_tests.ErtResult] = [{
             "position": 0, "id": "passing", "outcome": "ert-test-passed", "expected": True,
             "duration_seconds": 0.25, "worker_pid": 123, "started_at": 1.0, "ended_at": 1.25,

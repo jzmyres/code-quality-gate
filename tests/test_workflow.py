@@ -13,6 +13,8 @@ from unittest import mock
 from support import GATE, FixtureCase, report_array, report_object, report_rows, report_text
 from quality_gate import files, runner
 
+__all__ = ()
+
 
 WORKFLOW = GATE / ".github" / "workflows" / "check.yml"
 STEP = "Resolve the judged change"

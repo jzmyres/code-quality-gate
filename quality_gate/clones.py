@@ -5,20 +5,22 @@ import json
 import sys
 import tempfile
 import urllib.parse
+from .policy import IntegerBounds
+from .gate_result import RatchetEvidence
 from collections import Counter
 from collections.abc import Callable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, replace, field
 from pathlib import Path
 
-from .files import SOURCE_LANGUAGE_BY_SUFFIX, _class_text, read_regular, source_languages
+from .files import SOURCE_LANGUAGE_BY_SUFFIX, format_class_names, read_regular, source_languages
 from .gate_result import (
     AdapterContext,
     CheckResult,
-    _adapter_selection,
-    _baseline_entries,
-    _budget_detail,
-    _evaluate_ratchet,
-    _ratchet_result,
+    adapter_selection,
+    load_check_baseline,
+    budget_detail,
+    evaluate_ratchet,
+    ratchet_result,
 )
 from .json_input import load_json
 from .policy import (
@@ -29,11 +31,11 @@ from .policy import (
     GateError,
     ParsedSpec,
     UnsupportedError,
-    _baseline,
-    _integer,
+    baseline_path,
+    integer,
 )
 from .ratchet import Domain, Finding, Location, RatchetResult
-from .runner import Diagnostics, RunResult, execution_outcome, mark_step, run
+from .runner import RunLimits, Diagnostics, RunResult, execution_outcome, mark_step, run
 from .tools import tool_binary
 
 DEFAULT_MIN_TOKENS = 50
@@ -46,24 +48,24 @@ _IGNORE_DIRECTIVES = (_IGNORE_PREFIX + "-start", _IGNORE_PREFIX + "-end")
 
 
 @dataclass(frozen=True)
-class CloneSpec:
+class _CloneSpec:
     min_tokens: int
 
 
-def _clones_spec(
+def parse_spec(
     raw: dict[str, object], root: Path, path: Path, full_key: str
 ) -> ParsedSpec:
-    min_tokens = _integer(
+    """Validate the clone threshold and optional baseline before invoking the detector."""
+    min_tokens = integer(
         raw,
         "min_tokens",
         path,
         f"{full_key}.min_tokens",
-        default=DEFAULT_MIN_TOKENS,
-        minimum=1,
+        bounds=IntegerBounds(default=DEFAULT_MIN_TOKENS, minimum=1),
     )
-    baseline = _baseline(raw, root, path, full_key)
+    baseline = baseline_path(raw, root, path, full_key)
     return ParsedSpec(
-        CloneSpec(min_tokens),
+        _CloneSpec(min_tokens),
         "jscpd-clone-occurrences/1",
         ("duplication",),
         threshold=0,
@@ -94,7 +96,7 @@ def _required_object(
     return value
 
 
-class CloneEvidenceError(UnsupportedError):
+class _CloneEvidenceError(UnsupportedError):
     """A jscpd run did not produce complete clone evidence."""
 
     def __init__(
@@ -110,16 +112,16 @@ class CloneEvidenceError(UnsupportedError):
 
 
 @dataclass
-class CloneMeasurement:
+class _CloneMeasurement:
     findings: list[Finding]
     diagnostics: Diagnostics
     execution: str
     error: str | None = None
-    unsupported: bool = False
+    unsupported: bool = field(default=False, kw_only=True)
 
 
 @dataclass(frozen=True)
-class Clone:
+class _Clone:
     fingerprint: str
     locations: tuple[Location, ...]
     complete: bool
@@ -198,7 +200,7 @@ def _sarif_location(
     return str(span)
 
 
-def _complete_range(location: Location, has_end_line: bool) -> bool:
+def _complete_range(location: Location, *, has_end_line: bool) -> bool:
     path = Path(location.path)
     return (
         has_end_line
@@ -276,7 +278,7 @@ def _sarif_locations(
     for location in locations:
         span, has_end_line = _sarif_raw_location(location, root, where, report)
         span = replace(span, path=aliases.get(span.path, span.path))
-        complete &= _complete_range(span, has_end_line)
+        complete &= _complete_range(span, has_end_line=has_end_line)
         if span not in seen:
             seen.add(span)
             formatted.append(span)
@@ -285,17 +287,17 @@ def _sarif_locations(
     return tuple(formatted), complete and len(formatted) >= 2
 
 
-def _sarif_clone(result: object, index: int, root: Path, report: Path, aliases: dict[str, str]) -> Clone:
+def _sarif_clone(result: object, index: int, root: Path, report: Path, aliases: dict[str, str]) -> _Clone:
     where = f"runs[0].results[{index}]"
     if not isinstance(result, dict):
         raise _no_completed(report, f"{where} is not an object")
     fingerprint = _sarif_fingerprint(result, where, report)
     raw_locations = _sarif_location_list(result, where, report)
     locations, complete = _sarif_locations(raw_locations, root, where, report, aliases)
-    return Clone(fingerprint, locations, complete)
+    return _Clone(fingerprint, locations, complete)
 
 
-def _parse_sarif(report: Path, root: Path, aliases: dict[str, str] | None = None) -> list[Clone]:
+def _parse_sarif(report: Path, root: Path, aliases: dict[str, str] | None = None) -> list[_Clone]:
     run = _sarif_run(_read_report(report), report)
     results = _sarif_results(run, report)
     source_paths = aliases or {}
@@ -370,24 +372,52 @@ def _parse_jscpd_json(report: Path, formats: dict[str, str]) -> None:
         )
 
 
+@dataclass(frozen=True, kw_only=True)
+class _CloneLimits:
+    min_tokens: int
+    max_bytes: int
+
+
+@dataclass(frozen=True, kw_only=True)
+class _CloneInputSelection:
+    formats: dict[str, str]
+    aliases: dict[str, str]
+    eligible: Callable[[], int]
+
+
+@dataclass(frozen=True, kw_only=True)
+class _CloneCompletion:
+    outcome: str
+    execution: str = "completed"
+    ratchet: RatchetResult | None = None
+    diagnostics: Diagnostics | None = None
+    reason: str | None = None
+
+
+@dataclass(frozen=True, kw_only=True)
+class _CloneCoverage:
+    selected: list[str]
+    files: list[str]
+
+
 def _jscpd_command(
     binary: Path,
     inputs: dict[str, str],
-    min_tokens: int,
-    max_bytes: int,
     output: Path,
     config: Path,
+    *,
+    limits: _CloneLimits,
 ) -> list[str]:
     return [
         str(binary),
         "--config",
         str(config),
         "--min-tokens",
-        str(min_tokens),
+        str(limits.min_tokens),
         "--min-lines",
         str(MIN_LINES),
         "--max-size",
-        str(max_bytes),
+        str(limits.max_bytes),
         "--ignore",
         ".qg-never-match",
         "--no-gitignore",
@@ -414,20 +444,20 @@ def _raise_jscpd_termination(
     if outcome.completed:
         return
     if outcome.error:
-        raise CloneEvidenceError(
+        raise _CloneEvidenceError(
             f"cannot run jscpd: {result.error}",
             diagnostics=diagnostics,
             execution=outcome.name,
         )
     if outcome.budget:
-        raise CloneEvidenceError(
+        raise _CloneEvidenceError(
             "jscpd exceeded its 600 second budget",
             diagnostics=diagnostics,
             execution=outcome.name,
         )
     if outcome.signal:
         assert result.returncode is not None
-        raise CloneEvidenceError(
+        raise _CloneEvidenceError(
             f"jscpd terminated by signal {-result.returncode}",
             diagnostics=diagnostics,
             execution=outcome.name,
@@ -438,7 +468,7 @@ def _raise_jscpd_failure(result: RunResult, diagnostics: Diagnostics) -> None:
     _raise_jscpd_termination(result, diagnostics)
     if result.returncode != 0:
         detail = result.stderr_text.strip() or result.stdout_text.strip()
-        raise CloneEvidenceError(
+        raise _CloneEvidenceError(
             f"jscpd failed (exit {result.returncode}): "
             f"{detail or 'no output'}",
             diagnostics=diagnostics,
@@ -500,7 +530,9 @@ def _count_eligible(
     command: list[str], root: Path, output: Path, inputs: dict[str, str], min_tokens: int
 ) -> int:
     mark_step("jscpd input eligibility")
-    child = run(_eligibility_command(command, output, len(inputs)), cwd=root, budget_seconds=600)
+    child = run(
+        _eligibility_command(command, output, len(inputs)), cwd=root, limits=RunLimits(budget_seconds=600)
+    )
     _raise_jscpd_failure(child, child.diagnostics())
     tokens = _input_summary(output / "jscpd-complexity.json", root, inputs)
     return sum(tokens[str((root / path).resolve())] >= min_tokens
@@ -524,7 +556,7 @@ def _run_jscpd(
     formats: dict[str, str],
     min_tokens: int,
     max_bytes: int,
-) -> tuple[list[Clone], Diagnostics, str]:
+) -> tuple[list[_Clone], Diagnostics, str]:
     with tempfile.TemporaryDirectory(prefix="qg-clones-") as temporary:
         output = Path(temporary)
         config = output / "jscpd-config.json"
@@ -533,10 +565,14 @@ def _run_jscpd(
         _write_clone_config(config, inputs)
         mark_step("clone command preparation")
         command = _jscpd_command(
-            binary, inputs, min_tokens, max_bytes, output, config
+            binary,
+            inputs,
+            output,
+            config,
+            limits=_CloneLimits(min_tokens=min_tokens, max_bytes=max_bytes)
         )
         mark_step("jscpd")
-        result = run(command, cwd=root, budget_seconds=600)
+        result = run(command, cwd=root, limits=RunLimits(budget_seconds=600))
         diagnostics = result.diagnostics()
         sarif = output / "jscpd-report.sarif"
         json_report = output / "jscpd-report.json"
@@ -546,26 +582,32 @@ def _run_jscpd(
         try:
             mark_step("clone report analysis")
             clones = _parse_reports(
-                json_report, sarif, root, formats, aliases,
-                eligible=lambda: _count_eligible(command, root, output, inputs, min_tokens),
+                json_report,
+                sarif,
+                root,
+                selection=_CloneInputSelection(
+                    formats=formats,
+                    aliases=aliases,
+                    eligible=lambda: _count_eligible(command, root, output, inputs, min_tokens),
+                ),
             )
             if empty and (clones or _jscpd_sources(json_report)[0] != 0):
                 _raise_jscpd_failure(result, diagnostics)
         except (OSError, UnsupportedError) as error:
-            raise CloneEvidenceError(
+            raise _CloneEvidenceError(
                 str(error),
                 diagnostics=diagnostics,
             ) from error
         return clones, diagnostics, result.execution
 
 
-def _complete_clone_locations(clones: list[Clone], selected: set[str]) -> bool:
+def _complete_clone_locations(clones: list[_Clone], selected: set[str]) -> bool:
     return all(clone.complete for clone in clones) and all(
         location.path in selected for clone in clones for location in clone.locations
     )
 
 
-def _clone_finding(fingerprint: str, actual: list[Clone], selected: set[str]) -> Finding:
+def _clone_finding(fingerprint: str, actual: list[_Clone], selected: set[str]) -> Finding:
     spans = _clone_spans(actual)
     locations = "; ".join(map(str, spans))
     return Finding(
@@ -574,7 +616,7 @@ def _clone_finding(fingerprint: str, actual: list[Clone], selected: set[str]) ->
     )
 
 
-def _clone_spans(clones: list[Clone]) -> tuple[Location, ...]:
+def _clone_spans(clones: list[_Clone]) -> tuple[Location, ...]:
     return tuple(location for clone in clones for location in clone.locations)
 
 
@@ -622,13 +664,16 @@ def _write_clone_config(config: Path, inputs: dict[str, str]) -> None:
 
 
 def _parse_reports(
-    json_report: Path, sarif: Path, root: Path, formats: dict[str, str],
-    aliases: dict[str, str], *, eligible: Callable[[], int],
-) -> list[Clone]:
+    json_report: Path,
+    sarif: Path,
+    root: Path,
+    *,
+    selection: _CloneInputSelection,
+) -> list[_Clone]:
     if not sarif.is_file() or not json_report.is_file():
         raise _no_completed(json_report, f"jscpd wrote no report at {sarif} or {json_report}")
-    _prove_source_count(json_report, formats, eligible)
-    return _parse_sarif(sarif, root, aliases)
+    _prove_source_count(json_report, selection.formats, selection.eligible)
+    return _parse_sarif(sarif, root, selection.aliases)
 
 
 def _prove_source_count(
@@ -649,8 +694,8 @@ def _prove_source_count(
         _parse_jscpd_json(json_report, formats)
 
 
-def _clone_findings(clones: list[Clone], files: list[str]) -> list[Finding]:
-    occurrences: dict[str, list[Clone]] = {}
+def _clone_findings(clones: list[_Clone], files: list[str]) -> list[Finding]:
+    occurrences: dict[str, list[_Clone]] = {}
     for clone in clones:
         occurrences.setdefault(clone.fingerprint, []).append(clone)
     selected = set(files)
@@ -696,16 +741,16 @@ def _refuse_directives(root: Path, files: list[str]) -> None:
 
 def _prepare_clones(
     root: Path, files: list[str]
-) -> tuple[Path, None] | tuple[None, CloneMeasurement]:
+) -> tuple[Path, None] | tuple[None, _CloneMeasurement]:
     try:
         mark_step("clone tool preparation")
         binary = _jscpd_binary()
         mark_step("clone source scan")
         _refuse_directives(root, files)
     except UnsupportedError as error:
-        return None, CloneMeasurement([], Diagnostics(), "error", str(error), True)
+        return None, _CloneMeasurement([], Diagnostics(), "error", str(error), unsupported=True)
     except GateError as error:
-        return None, CloneMeasurement([], Diagnostics(), "error", str(error), False)
+        return None, _CloneMeasurement([], Diagnostics(), "error", str(error), unsupported=False)
     return binary, None
 
 
@@ -719,12 +764,12 @@ def _clone_formats(languages: dict[str, str | None]) -> dict[str, str]:
     return formats
 
 
-def measure_clones(
+def _measure_clones(
     root: Path,
     languages: dict[str, str | None],
     min_tokens: int,
     max_bytes: int = DEFAULT_MAX_BYTES,
-) -> CloneMeasurement:
+) -> _CloneMeasurement:
     files = list(languages)
     try:
         formats = _clone_formats(languages)
@@ -735,18 +780,18 @@ def measure_clones(
         clones, diagnostics, execution = _run_jscpd(
             root, binary, formats, min_tokens, max_bytes
         )
-    except CloneEvidenceError as error:
-        return CloneMeasurement(
+    except _CloneEvidenceError as error:
+        return _CloneMeasurement(
             [],
             error.diagnostics or Diagnostics(),
             error.execution,
             str(error),
-            True,
+            unsupported=True,
         )
     except GateError as error:
-        return CloneMeasurement([], Diagnostics(), "error", str(error), False)
+        return _CloneMeasurement([], Diagnostics(), "error", str(error), unsupported=False)
     mark_step("clone findings")
-    return CloneMeasurement(
+    return _CloneMeasurement(
         _clone_findings(clones, files), diagnostics, execution
     )
 
@@ -755,7 +800,7 @@ def _jscpd_binary() -> Path:
     return tool_binary("jscpd")
 
 
-def _clone_outcome(measurement: CloneMeasurement) -> str:
+def _clone_outcome(measurement: _CloneMeasurement) -> str:
     outcome = execution_outcome(measurement.execution)
     if outcome.budget or outcome.signal:
         return "fail"
@@ -766,20 +811,18 @@ def _clone_result(
     check: CheckDef,
     start: float,
     *,
-    outcome: str,
-    execution: str = "completed",
-    ratchet: RatchetResult | None = None,
-    diagnostics: Diagnostics | None = None,
-    reason: str | None = None,
+    completion: _CloneCompletion,
 ) -> CheckResult:
-    return _ratchet_result(
+    return ratchet_result(
         check,
         start,
-        outcome,
-        execution=execution,
-        ratchet=ratchet,
-        diagnostics=diagnostics,
-        reason=reason,
+        completion.outcome,
+        evidence=RatchetEvidence(
+            execution=completion.execution,
+            ratchet=completion.ratchet,
+            diagnostics=completion.diagnostics,
+            reason=completion.reason,
+        ),
     )
 
 
@@ -818,12 +861,13 @@ def _clone_domain(
     return Domain.of_subjects(subjects, "the selected files")
 
 
-def _run_clones(context: AdapterContext) -> CheckResult:
+def run_clones(context: AdapterContext) -> CheckResult:
+    """Run the pinned detector over selected files and evaluate its complete clone report."""
     root, config = context.root, context.config
     check, prefix = context.check, context.prefix
-    spec, start, selected, names = _adapter_selection(context)
+    spec, start, selected, names = adapter_selection(context)
     if not selected:
-        class_text = _class_text(names)
+        class_text = format_class_names(names)
         print(
             f"{prefix}: no files selected (classes: {class_text}); "
             "zero inputs is not a pass",
@@ -832,94 +876,113 @@ def _run_clones(context: AdapterContext) -> CheckResult:
         return _clone_result(
             check,
             start,
-            outcome="fail",
-            reason=f"no files selected (classes: {class_text}); "
-            "zero inputs is not a pass",
+            completion=_CloneCompletion(outcome="fail", reason=f"no files selected (classes: {class_text}); "
+            "zero inputs is not a pass"),
         )
-    assert isinstance(spec, CloneSpec)
-    measurement = measure_clones(
+    assert isinstance(spec, _CloneSpec)
+    measurement = _measure_clones(
         root,
         source_languages(root, selected, config, context.classes),
         spec.min_tokens,
         config.max_bytes,
     )
-    return _finish_clones(check, start, prefix, measurement, selected, context.inventory_files)
+    return _finish_clones(
+               check,
+               start,
+               prefix,
+               measurement,
+               coverage=_CloneCoverage(selected=selected, files=context.inventory_files))
 
 
 def _finish_clones(
     check: CheckDef,
     start: float,
     prefix: str,
-    measurement: CloneMeasurement,
-    selected: list[str],
-    files: list[str],
+    measurement: _CloneMeasurement,
+    *,
+    coverage: _CloneCoverage,
 ) -> CheckResult:
-    diagnostics = measurement.diagnostics
     if measurement.error is not None:
         return _clone_failure(check, start, prefix, measurement)
     try:
         mark_step("baseline loading")
-        entries = _baseline_entries(check)
+        entries = load_check_baseline(check)
     except GateError as error:
         print(f"{prefix}: {error}", file=sys.stderr)
         return _clone_result(
             check,
             start,
-            outcome="error",
-            execution="error",
-            diagnostics=diagnostics,
-            reason=str(error),
+            completion=_CloneCompletion(
+                outcome="error", execution="error", diagnostics=measurement.diagnostics, reason=str(error)
+            ),
         )
-    return _clone_ratchet(check, start, prefix, measurement, entries, selected, files)
+    return _clone_ratchet(
+               check,
+               measurement,
+               entries,
+               coverage=coverage,
+               output=_CloneOutput(start=start, prefix=prefix))
+
+
+@dataclass(frozen=True, kw_only=True)
+class _CloneOutput:
+    start: float
+    prefix: str
 
 
 def _clone_ratchet(
     check: CheckDef,
-    start: float,
-    prefix: str,
-    measurement: CloneMeasurement,
+    measurement: _CloneMeasurement,
     entries: list[BaselineEntry],
-    selected: list[str],
-    files: list[str],
+    *,
+    coverage: _CloneCoverage,
+    output: _CloneOutput,
 ) -> CheckResult:
-    diagnostics = measurement.diagnostics
     mark_step("clone domain analysis")
-    domain = _clone_domain(entries, selected, files)
-    ratchet, failure = _evaluate_ratchet(
+    domain = _clone_domain(entries, coverage.selected, coverage.files)
+    ratchet, failure = evaluate_ratchet(
         measurement.findings,
         entries,
         check,
-        prefix,
+        output.prefix,
         domain,
     )
     if ratchet is None:
         return _clone_result(
             check,
-            start,
-            outcome=failure or "error",
-            execution="completed",
-            diagnostics=diagnostics,
-            reason=failure,
+            output.start,
+            completion=_CloneCompletion(
+                outcome=failure or "error",
+                execution="completed",
+                diagnostics=measurement.diagnostics,
+                reason=failure,
+            ),
         )
     result = _clone_result(
         check,
-        start,
-        outcome=ratchet.outcome,
-        ratchet=ratchet,
-        diagnostics=diagnostics,
+        output.start,
+        completion=_CloneCompletion(
+            outcome=ratchet.outcome, ratchet=ratchet, diagnostics=measurement.diagnostics
+        ),
     )
     if ratchet.satisfied:
-        _print_clone_summary(prefix, measurement.findings)
+        _print_clone_summary(output.prefix, measurement.findings)
     return result
 
 
-def _clone_failure(check: CheckDef, start: float, prefix: str, measurement: CloneMeasurement) -> CheckResult:
+def _clone_failure(check: CheckDef, start: float, prefix: str, measurement: _CloneMeasurement) -> CheckResult:
     reason = measurement.error
     assert reason is not None
     if measurement.execution == "budget":
-        reason = _budget_detail(reason, start, RATCHET_BUDGET_SECONDS)
+        reason = budget_detail(reason, start, RATCHET_BUDGET_SECONDS)
     print(f"{prefix}: {reason}", file=sys.stderr)
     return _clone_result(
-        check, start, outcome=_clone_outcome(measurement), execution=measurement.execution,
-        diagnostics=measurement.diagnostics, reason=reason,
+        check,
+        start,
+        completion=_CloneCompletion(
+            outcome=_clone_outcome(measurement),
+            execution=measurement.execution,
+            diagnostics=measurement.diagnostics,
+            reason=reason,
+        ),
     )

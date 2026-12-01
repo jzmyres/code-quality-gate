@@ -17,9 +17,11 @@ from support import (
     report_value,
 )
 
-from quality_gate import dead_code, files, policy
+from quality_gate import adapters, dead_code, files, policy
 from quality_gate.adapters import AdapterContext
 from quality_gate.adapters import load_config
+
+__all__ = ()
 
 
 CHECK = "dead"
@@ -283,14 +285,18 @@ def run(name):
         self.assertEqual(self.check_by_id(report, CHECK)["resolved_baseline_entries"], ["a.py:_hidden"])
 
     def test_gitlink_is_outside_consumer_scope_even_with_python_name(self) -> None:
-        inventory = dead_code.Inventory(set(), {}, set())
+        inventory = dead_code._Inventory(set(), {}, set())
         inventory.read_consumer(self.repo, files.GitFile("vendor.py", "160000"), frozenset({"vendor.py"}))
         self.assertEqual(inventory.outside, 1)
         self.assertEqual(inventory.trees, {})
 
     def test_spec_refuses_inverted_threshold_direction(self) -> None:
+        self.write_config(CONFIG.replace('adapter = "dead_code"', 'adapter = "dead_code"\ndirection = "min"'))
+        descriptor = adapters.adapter_for("dead_code")
+        assert descriptor is not None
+        self.assertIs(descriptor.parse, dead_code.parse_spec)
         with self.assertRaisesRegex(policy.ConfigError, r"checks.dead.direction: expected 'max'"):
-            dead_code._dead_code_spec({"direction": "min"}, self.repo, self.config_path, "checks.dead")
+            load_config(self.repo)
 
     def test_runner_refuses_empty_selected_production_scope(self) -> None:
         self.write_config(CONFIG)
@@ -298,16 +304,16 @@ def run(name):
         context = AdapterContext(
             self.repo, config, config.checks[CHECK], [], {}, "check: dead", {}, self.base, inventory_files=[],
         )
-        result = dead_code._run_dead_code(context)
+        result = dead_code.run_dead_code(context)
         self.assertTrue(result.configuration_error)
         self.assertIn("expected at least one selected tracked production Python source", result.reason or "")
 
 
 class ReferenceSymbolTests(FixtureCase):
     def test_record_symbol_separates_reflection_from_ordinary_attribute_calls(self) -> None:
-        references = dead_code.References()
+        references = dead_code._References()
         for expression in ("subject.eval", "subject.f_locals", "_private", "globals"):
-            references.record_symbol(ast.parse(expression, mode="eval").body, False)
+            references.record_symbol(ast.parse(expression, mode="eval").body, literal_call=False)
         self.assertEqual(references.local, {"globals"})
         self.assertEqual(references.frame, {"f_locals"})
         self.assertEqual(references.names, {"_private"})
@@ -333,9 +339,9 @@ def run():
 
 _used()
 ''')
-        self.inventory = dead_code.Inventory({"a.py"}, {}, set(), trees={"a.py": tree})
+        self.inventory = dead_code._Inventory({"a.py"}, {}, set(), trees={"a.py": tree})
         self.scopes = dead_code._source_groups(self.inventory)
-        self.evidence = dead_code.ConsumerEvidence(
+        self.evidence = dead_code._ConsumerEvidence(
             local={}, frames={}, namespaces={}, external_names=set(), opaque=[],
         )
 
@@ -350,7 +356,7 @@ _used()
             [finding.subject for finding in result.findings], ["a.py:_unused", "a.py:run._unused_nested"],
         )
 
-    def assert_only_unused_module_definition_is_ambiguous(self, result: dead_code.Analysis) -> None:
+    def assert_only_unused_module_definition_is_ambiguous(self, result: dead_code._Analysis) -> None:
         self.assertEqual(result.measured, {"a.py:_used", "a.py:run._used_nested", "a.py:run._unused_nested"})
         self.assertEqual(result.ambiguous, {"a.py:_unused": ["possible indirect module namespace access"]})
         self.assertEqual([finding.subject for finding in result.findings], ["a.py:run._unused_nested"])

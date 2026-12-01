@@ -47,6 +47,8 @@ from quality_gate import output_patterns, python_tests, regexrun, test_results
 from quality_gate.gate_result import AdapterContext, CheckResult, CoverageEvidence
 from quality_gate.resources import Sampler
 
+__all__ = ()
+
 sys.path.insert(0, str(GATE))
 checks = importlib.import_module("quality_gate.checks")
 coverage_tool = importlib.import_module("quality_gate.coverage_tool")
@@ -509,7 +511,7 @@ class PackageOrigin(unittest.TestCase):
         self.assertTrue(sys.flags.isolated)
 """)
         spec = load_config(self.repo).checks["tests"].spec
-        assert isinstance(spec, python_tests.PythonTestsSpec)
+        assert isinstance(spec, python_tests._PythonTestsSpec)
         directory = self.base / "probe"
         directory.mkdir()
         selected = {"test_origin.PackageOrigin.test_origin": source}
@@ -711,7 +713,7 @@ class PackageOrigin(unittest.TestCase):
         self.assertIn("not installed", report_text(check, "reason"))
 
     def test_full_gate_leaves_the_coverage_install_byte_identical(self) -> None:
-        source = coverage_tool.coverage_installation()
+        source = coverage_tool._coverage_installation()
         tools = self.base / "tools"
         destination = tools / source.name
         shutil.copytree(source, destination, symlinks=True)
@@ -770,7 +772,7 @@ class AuthorizedCoverageTests(FixtureCase):
             self.git("rev-parse", "HEAD").stdout.strip()
         ))
 
-        source = coverage_tool.coverage_installation()
+        source = coverage_tool._coverage_installation()
         tools = self.base / "tools"
         destination = tools / source.name
         copy_tree_writable(source, destination)
@@ -826,7 +828,7 @@ class CovrunTests(unittest.TestCase):
         module = ModuleType("coverage.cmdline")
         with (
             mock.patch.object(covrun, "import_module", return_value=module),
-            mock.patch.object(sys, "dont_write_bytecode", True),
+            mock.patch.object(sys, "dont_write_bytecode", new=True),
         ):
             entry, reason = covrun._coverage_main(self.coverage_dir)
             main = mock.Mock(return_value=0)
@@ -846,7 +848,7 @@ class CovrunTests(unittest.TestCase):
         self.data_dir.mkdir()
         self.source_root = self.base / "root"
         self.source_root.mkdir()
-        self.coverage_dir = coverage_tool.coverage_installation()
+        self.coverage_dir = coverage_tool._coverage_installation()
         self.coverage = gate_tools.load_tools(GATE / "tools.lock.toml")[
             "coverage"
         ]
@@ -1252,7 +1254,7 @@ class PythonTestsCheckHelperTests(unittest.TestCase):
     def setUp(self) -> None:
         tests_pattern = r"^Ran ([0-9]+) tests? in"
         skipped_pattern = r"skipped=([0-9]+)"
-        self.spec = python_tests.PythonTestsSpec(
+        self.spec = python_tests._PythonTestsSpec(
             run=(),
             tests_pattern=tests_pattern,
             tests_pattern_re=re.compile(tests_pattern, re.MULTILINE),
@@ -1276,7 +1278,14 @@ class PythonTestsCheckHelperTests(unittest.TestCase):
         context = mock.Mock(root=root, check=self.check, prefix="check: tests", evidence_dir=data_dir.parent)
         child = runner.RunResult(argv=(), execution="completed", returncode=0, stdout=combined.encode())
         start = time.monotonic()
-        return python_tests._finish_python_tests(context, child, start, start + 60, data_dir, None, None)
+        return python_tests._finish_python_tests(
+            context,
+            child,
+            start,
+            evidence=python_tests._CollectedTestEvidence(
+                deadline=start + 60, data_dir=data_dir, report=None, temporary_reason=None
+            ),
+        )
 
     def counts(self, combined: str) -> CheckResult:
         data_dir = self.result_report_path().parent
@@ -1322,7 +1331,7 @@ class PythonTestsCheckHelperTests(unittest.TestCase):
         path = self.result_report_path()
         document = self.result_report_document(ended_at=0.5)
         path.write_text(json.dumps(document), encoding="utf-8")
-        records, reason = python_tests._result_report(path)
+        records, reason = python_tests.result_report(path)
         self.assertIsNone(records)
         self.assertIn(f"{path}: invalid test result report: position 1 ('case.test')", reason or "")
         self.assertIn("ended_at: expected a finite time >= started_at (1.0), got 0.5", reason or "")
@@ -1338,7 +1347,7 @@ class PythonTestsCheckHelperTests(unittest.TestCase):
                     "fixtures": [[fixture, "error", "setup failed"]],
                 }
                 path.write_text(json.dumps(document), encoding="utf-8")
-                records, reason = python_tests._result_report(path)
+                records, reason = python_tests.result_report(path)
                 self.assertIsNone(records)
                 self.assertIn(f"position 1 ('case.Example.test'): {field}:", reason or "")
 
@@ -1385,12 +1394,12 @@ class PythonTestsCheckHelperTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             data_dir = Path(temporary)
             settings = coverage_tool.coverage_config_text(data_dir)
-            missing = coverage_tool._coverage_config_problem(data_dir, settings)
+            missing = coverage_tool.coverage_config_problem(data_dir, settings)
             self.assertIn("coverage.ini", missing)
             self.assertIn("cannot be read", missing)
             coverage_tool.write_coverage_config(data_dir, data_dir)
             with mock.patch.object(coverage_tool.os, "open", side_effect=PermissionError("denied")):
-                unreadable = coverage_tool._coverage_config_problem(data_dir, settings)
+                unreadable = coverage_tool.coverage_config_problem(data_dir, settings)
             self.assertIn("coverage.ini", unreadable)
             self.assertIn("denied", unreadable)
 
@@ -1416,7 +1425,7 @@ class PythonTestsCheckHelperTests(unittest.TestCase):
                 paths = test_results._temporary_paths(directory)
         self.assertEqual(paths, sorted(names))
         self.assertEqual(
-            test_results._temporary_reason(paths),
+            test_results.read_cleanup_errors(paths),
             "11 entries (11 paths) left in the suite's TMPDIR: "
             + ", ".join(sorted(names)[: test_results.TEMPORARY_PATH_LIMIT])
             + ", and 1 more",
@@ -1430,10 +1439,10 @@ class PythonTestsCheckHelperTests(unittest.TestCase):
                 f"cannot remove the temporary directory {directory}: denied"
             )
             with mock.patch.object(
-                test_results, "_remove_temporary_directory", return_value=message
+                test_results, "remove_temporary_directory", return_value=message
             ):
                 with self.assertRaises(policy.UsageError) as raised:
-                    test_results._finish_temporary(directory)
+                    test_results.finish_temporary(directory)
         self.assertIn(str(directory), str(raised.exception))
 
     def test_setup_returns_the_data_directory_and_prefix(self) -> None:
@@ -1441,10 +1450,14 @@ class PythonTestsCheckHelperTests(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         evidence_dir = Path(temporary.name)
         with mock.patch.object(
-            python_tests, "coverage_prefix", return_value=["prefix"]
+            python_tests, "_coverage_prefix", return_value=["prefix"]
         ) as prefix:
             setup = python_tests._tests_setup(
-                Path("/repo"), self.check, self.spec, 0.0, "check: tests", evidence_dir
+                Path("/repo"),
+                evidence_dir,
+                status=python_tests._PythonTestStatus(
+                    check=self.check, spec=self.spec, start=0.0, prefix="check: tests"
+                ),
             )
         assert not isinstance(setup, CheckResult)
         data_dir, python_prefix = setup
@@ -1457,11 +1470,14 @@ class PythonTestsCheckHelperTests(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         with mock.patch.object(
-            python_tests, "coverage_prefix", side_effect=error
+            python_tests, "_coverage_prefix", side_effect=error
         ), contextlib.redirect_stderr(io.StringIO()):
             setup = python_tests._tests_setup(
-                Path("/repo"), self.check, self.spec, 0.0, "check: tests",
+                Path("/repo"),
                 Path(temporary.name),
+                status=python_tests._PythonTestStatus(
+                    check=self.check, spec=self.spec, start=0.0, prefix="check: tests"
+                ),
             )
         assert isinstance(setup, CheckResult)
         return setup
@@ -1528,7 +1544,7 @@ class PythonTestsCheckHelperTests(unittest.TestCase):
                     mock.patch.object(python_tests, "_read_result_report") as read_report,
                     contextlib.redirect_stderr(io.StringIO()),
                 ):
-                    result = python_tests._run_python_tests(context, translate=python_tests._result_report)
+                    result = python_tests.run_python_tests(context, translate=python_tests.result_report)
                 read_report.assert_not_called()
             assert result is not None
             self.assertEqual(result.outcome, outcome)
@@ -1544,19 +1560,18 @@ class PythonTestsCheckHelperTests(unittest.TestCase):
             argv=(), execution="completed", returncode=1
         )
         self.assertIsNone(
-            test_results.python_execution_failure(
-                self.check,
-                self.spec,
+            test_results._python_execution_failure(
                 run_result,
                 runner.Diagnostics(),
-                "check: tests",
-                0.0,
+                status=test_results._PythonExecutionStatus(
+                    check=self.check, spec=self.spec, prefix="check: tests", start=0.0
+                ),
             )
         )
 
     def test_counts_returns_a_matching_failure(self) -> None:
         with mock.patch.object(
-            output_patterns, "_pattern_matches", return_value=(None, None)
+            output_patterns, "pattern_matches", return_value=(None, None)
         ), contextlib.redirect_stderr(io.StringIO()):
             result = self.counts("ignored")
         self.assertEqual(result.outcome, "error")
@@ -1581,7 +1596,12 @@ class PythonTestsCheckHelperTests(unittest.TestCase):
         start = time.monotonic()
         with contextlib.redirect_stderr(io.StringIO()):
             result = python_tests._finish_python_tests(
-                context, child, start, start + 60, report.parent, report, None,
+                context,
+                child,
+                start,
+                evidence=python_tests._CollectedTestEvidence(
+                    deadline=start + 60, data_dir=report.parent, report=report, temporary_reason=None
+                ),
             )
         self.assertEqual(result.outcome, "unsupported")
         self.assertTrue(
@@ -1640,8 +1660,8 @@ class TestSummaryTests(unittest.TestCase):
         self,
         tests_pattern: str = r"^Ran ([0-9]+) tests? in",
         skipped_pattern: str | None = r"skipped=([0-9]+)",
-    ) -> python_tests.PythonTestsSpec:
-        return python_tests.PythonTestsSpec(
+    ) -> python_tests._PythonTestsSpec:
+        return python_tests._PythonTestsSpec(
             run=(),
             tests_pattern=tests_pattern,
             tests_pattern_re=re.compile(tests_pattern, re.MULTILINE),
@@ -1655,12 +1675,12 @@ class TestSummaryTests(unittest.TestCase):
         )
 
     def summarize(
-        self, spec: python_tests.PythonTestsSpec, output: str
+        self, spec: python_tests._PythonTestsSpec, output: str
     ) -> tuple[int | None, int | None, str | None]:
         patterns = {"tests": spec.tests_pattern}
         if spec.skipped_pattern is not None:
             patterns["skipped"] = spec.skipped_pattern
-        matches = regexrun.evaluate({"text": output, "patterns": patterns})
+        matches = regexrun._evaluate({"text": output, "patterns": patterns})
         return output_patterns.summarize_matches(
             spec, matches["tests"], matches.get("skipped", [])
         )

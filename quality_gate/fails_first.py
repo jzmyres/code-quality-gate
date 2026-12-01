@@ -10,9 +10,10 @@ from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
 
 from .files import (
+    GitExecution,
     DiffBaseOverride, MeasurementUnavailableError, path_stamp, run_git as run_git, worktree_blob,
 )
-from .gate_result import AdapterContext, CheckResult, _check_result, _not_measured
+from .gate_result import AdapterContext, CheckResult, check_result, not_measured
 from .languages import Language, SuiteDriver
 from .policy import Config, GateError as GateError, PolicyAdapter, decode_policy
 from .runner import mark_step
@@ -20,7 +21,7 @@ from .test_results import Outcome, SuiteEvidence
 
 
 @dataclass(frozen=True)
-class Suite:
+class _Suite:
     name: str
     driver: SuiteDriver
     spec: object
@@ -42,9 +43,9 @@ def _checkout(root: Path, base: str, target: Path) -> None:
     env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
     env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
     run_git(root, ["clone", "--quiet", "--local", "--no-hardlinks", "--no-checkout", "--template=",
-                   "--", str(root), str(target)], f"checkout of base {base}", env=env)
+                   "--", str(root), str(target)], f"checkout of base {base}", execution=GitExecution(env=env))
     run_git(target, ["-c", "core.hooksPath=/dev/null", "checkout", "--quiet", "--detach", base],
-            f"checkout of base {base}", env=env)
+            f"checkout of base {base}", execution=GitExecution(env=env))
 
 
 @dataclass(frozen=True)
@@ -76,7 +77,7 @@ def _base_suite_declarations(policy_path: Path) -> Iterator[_SuiteDeclaration]:
 
 def _base_suites(
     root: Path, drivers: dict[str, SuiteDriver], adapters: Mapping[str, PolicyAdapter]
-) -> list[Suite]:
+) -> list[_Suite]:
     policy_path = root / "quality-gate.toml"
     suites = []
     for declaration in _base_suite_declarations(policy_path):
@@ -85,11 +86,11 @@ def _base_suites(
             parse = adapters[driver.adapter].parse
             assert parse is not None
             spec = parse(declaration.fields, root, policy_path, f"checks.{declaration.name}").spec
-            suites.append(Suite(declaration.name, driver, spec))
+            suites.append(_Suite(declaration.name, driver, spec))
     return suites
 
 
-def _discover(suite: Suite, root: Path) -> dict[str, str]:
+def _discover(suite: _Suite, root: Path) -> dict[str, str]:
     evidence = suite.probe(root)
     if evidence.collection_errors:
         file, detail = next(iter(evidence.collection_errors.items()))
@@ -146,7 +147,7 @@ def _overlay(source: Path, target: Path, relative: str) -> None:
 
 
 @dataclass
-class Evidence:
+class _Evidence:
     count: int = 0
     red: list[str] = field(default_factory=list)
     findings: list[dict[str, object]] = field(default_factory=list)
@@ -161,7 +162,7 @@ class Evidence:
             detail = outcome.value if outcome is not None else "missing result from defining file"
             self.errors.append(f"{name}: {detail}")
 
-    def replay(self, suite: Suite, root: Path, tests: dict[str, str]) -> None:
+    def replay(self, suite: _Suite, root: Path, tests: dict[str, str]) -> None:
         if not tests:
             return
         try:
@@ -192,8 +193,8 @@ def _finding(name: str, file: str, commit: str | None = None) -> dict[str, objec
 
 
 def _discover_new(
-    root: Path, base: Path, candidate: list[Suite], historic: list[Suite],
-) -> list[tuple[Suite, dict[str, str]]]:
+    root: Path, base: Path, candidate: list[_Suite], historic: list[_Suite],
+) -> list[tuple[_Suite, dict[str, str]]]:
     seen: dict[str, set[str]] = {}
     for suite in historic:
         seen.setdefault(suite.driver.adapter, set()).update(_discover(suite, base))
@@ -207,7 +208,7 @@ def _discover_new(
 
 
 def _replay_new(
-    root: Path, base: Path, sha: str, groups: list[tuple[Suite, dict[str, str]]], evidence: Evidence,
+    root: Path, base: Path, sha: str, groups: list[tuple[_Suite, dict[str, str]]], evidence: _Evidence,
 ) -> None:
     commits = _characterizations(root, sha)
     for _, tests in groups:
@@ -221,11 +222,11 @@ def _replay_new(
 
 
 @dataclass(frozen=True)
-class SuitePolicy:
+class _SuitePolicy:
     drivers: dict[str, SuiteDriver]
     adapters: Mapping[str, PolicyAdapter]
 
-    def configured(self, config: Config) -> tuple[list[Suite], list[str]]:
+    def configured(self, config: Config) -> tuple[list[_Suite], list[str]]:
         suites, unsupported = [], []
         for check in config.checks.values():
             if "tests" not in check.evidence:
@@ -234,12 +235,12 @@ class SuitePolicy:
             if driver is None:
                 unsupported.append(check.id)
             else:
-                suites.append(Suite(check.id, driver, check.spec))
+                suites.append(_Suite(check.id, driver, check.spec))
         return suites, unsupported
 
 
-def _measure(root: Path, sha: str, suites: list[Suite], policy: SuitePolicy) -> Evidence:
-    evidence = Evidence()
+def _measure(root: Path, sha: str, suites: list[_Suite], policy: _SuitePolicy) -> _Evidence:
+    evidence = _Evidence()
     if not suites:
         evidence.errors.append("no configured suites with native test IDs")
         return evidence
@@ -257,12 +258,12 @@ def _measure(root: Path, sha: str, suites: list[Suite], policy: SuitePolicy) -> 
     return evidence
 
 
-def _verdict(context: AdapterContext, start: float, evidence: Evidence) -> CheckResult:
+def _verdict(context: AdapterContext, start: float, evidence: _Evidence) -> CheckResult:
     if evidence.errors:
-        return _not_measured(context.check, start, context.prefix, "; ".join(evidence.errors))
+        return not_measured(context.check, start, context.prefix, "; ".join(evidence.errors))
     if any(row["blocking"] for row in evidence.findings):
-        return _check_result(context.check, start, "fail", reason="new tests passed on the base")
-    return _check_result(context.check, start, "pass")
+        return check_result(context.check, start, "fail", reason="new tests passed on the base")
+    return check_result(context.check, start, "pass")
 
 
 def _print_findings(prefix: str, findings: list[dict[str, object]]) -> None:
@@ -273,7 +274,7 @@ def _print_findings(prefix: str, findings: list[dict[str, object]]) -> None:
 
 
 def _report(
-    context: AdapterContext, start: float, sha: str, evidence: Evidence, unsupported: list[str],
+    context: AdapterContext, start: float, sha: str, evidence: _Evidence, unsupported: list[str],
 ) -> CheckResult:
     findings = sorted(evidence.findings, key=lambda row: (row["subject"], row["file"]))
     _print_findings(context.prefix, findings)
@@ -296,16 +297,17 @@ def _report(
 def run(
     context: AdapterContext, *, registry: Mapping[str, Language], adapters: Mapping[str, PolicyAdapter],
 ) -> CheckResult:
+    """Compare changed tests with their executions on a disposable checkout of the judged base."""
     start = time.monotonic()
     choice = context.base_override or DiffBaseOverride()
     if choice.base is None:
         reason = str(choice.error or "no diff base supplied via --diff-base or QG_DIFF_BASE")
-        return _not_measured(context.check, start, context.prefix, reason)
+        return not_measured(context.check, start, context.prefix, reason)
     drivers = {
         language.suite.adapter: language.suite
         for language in registry.values() if language.suite is not None
     }
-    policy = SuitePolicy(drivers, adapters)
+    policy = _SuitePolicy(drivers, adapters)
     suites, unsupported = policy.configured(context.config)
     sha = choice.base.commit
     evidence = _measure(context.root, sha, suites, policy)

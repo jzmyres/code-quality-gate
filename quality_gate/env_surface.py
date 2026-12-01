@@ -17,6 +17,7 @@ from .elisp_batch import batch_command
 
 @dataclass(frozen=True)
 class Finding:
+    """Locate an environment read, write or computed access for policy comparison."""
     name: str | None
     path: str
     line: int
@@ -24,6 +25,7 @@ class Finding:
     signature: str | None = field(default=None, compare=False, repr=False)
 
     def report(self) -> dict[str, str | int | None]:
+        """Export the access kind, variable spelling and source coordinates."""
         return {"name": self.name, "path": self.path, "line": self.line, "access": self.access}
 
 
@@ -43,11 +45,13 @@ class PythonImports(ast.NodeVisitor):
             self.visit(statement)
 
     def visit_Import(self, node: ast.Import) -> None:
+        """Record direct module imports so environment calls can be recognized through aliases."""
         for alias in node.names:
             module = alias.name.split(".")[0]
             self.names[alias.asname or module] = alias.name if alias.asname else module
 
     def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
+        """Record imported environment operations and their bound local names."""
         for alias in node.names:
             self.names[alias.asname or alias.name] = f"{'.' * node.level}{node.module}.{alias.name}"
 
@@ -100,7 +104,7 @@ _KEYED_METHODS = {
 }
 
 
-class PythonReader(ast.NodeVisitor):
+class _PythonReader(ast.NodeVisitor):
     """Resolve imported names and inventory environment operations in the AST."""
 
     def __init__(self, tree: ast.Module, path: str) -> None:
@@ -264,7 +268,7 @@ class PythonReader(ast.NodeVisitor):
 
 def _python_findings(root: Path, path: str) -> list[Finding]:
     tree = ast.parse((root / path).read_bytes(), filename=path)
-    reader = PythonReader(tree, path)
+    reader = _PythonReader(tree, path)
     reader.visit(tree)
     return reader.findings
 

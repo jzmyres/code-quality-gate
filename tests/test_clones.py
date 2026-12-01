@@ -16,6 +16,7 @@ from typing import TypedDict
 from support import report_text, report_value
 from support import report_object, report_rows
 from support import (
+    _CloneProcess,
     GATE,
     FixtureCase,
     baseline_text,
@@ -23,6 +24,8 @@ from support import (
     sarif_report,
     with_clones,
 )
+
+__all__ = ()
 
 sys.path.insert(0, str(GATE))
 clones = importlib.import_module("quality_gate.clones")
@@ -109,22 +112,16 @@ class CloneGateTests(FixtureCase):
         clones: list[tuple[str, list[tuple[str, int, int]]]],
         entries: list[dict[str, object]] | None = None,
         *,
-        classes: str = '["python"]',
-        min_tokens: int = 50,
-        baseline: str = "quality-gate-clones.toml",
         fake: _FakeJscpd | None = None,
     ) -> dict[str, str]:
         self.add_file("b.py", "print('b')\n")
-        self.write_config(
-            with_clones(
-                classes=classes,
-                min_tokens=min_tokens,
-                baseline=baseline,
-            )
-        )
-        self.add_file(baseline, baseline_text(entries or []))
+        self.write_config(with_clones())
+        self.add_file("quality-gate-clones.toml", baseline_text(entries or []))
+        fake = fake or {}
         return self.install_fake_jscpd(
-            sarif_report(clones), **(fake if fake is not None else _FakeJscpd())
+            sarif_report(clones), args_file=fake.get("args_file"), json_report=fake.get("json_report"),
+            process=_CloneProcess(exit_code=fake.get("exit_code", 0), report=fake.get("report", True),
+                                  error=fake.get("error", ""), signal_number=fake.get("signal_number")),
         )
 
     def mirror_entries(
@@ -497,7 +494,7 @@ class CloneGateTests(FixtureCase):
     def test_unmapped_inventory_language_refuses_the_input(self) -> None:
         self.add_file("a.xml", "<root />\n")
         with mock.patch.object(clones, "_jscpd_binary") as binary:
-            result = clones.measure_clones(self.repo, {"a.xml": "xml"}, min_tokens=50)
+            result = clones._measure_clones(self.repo, {"a.xml": "xml"}, min_tokens=50)
         binary.assert_not_called()
         self.assertIn("a.xml", result.error)
         self.assertIn("inventory language 'xml'", result.error)
@@ -928,8 +925,8 @@ class CloneOutcomeTests(unittest.TestCase):
     def measurement(
         self, *, execution: str, unsupported: bool
     ) -> object:
-        return clones.CloneMeasurement(
-            [], clones.Diagnostics(), execution, "detail", unsupported
+        return clones._CloneMeasurement(
+            [], clones.Diagnostics(), execution, "detail", unsupported=unsupported
         )
 
     def test_budget_and_signal_are_raw_failures(self) -> None:
@@ -991,7 +988,7 @@ class CloneOutcomeTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as temporary:
             with mock.patch.object(clones, "run", side_effect=contradictory_run) as run:
-                with self.assertRaisesRegex(clones.CloneEvidenceError, r"jscpd failed \(exit 1\)") as error:
+                with self.assertRaisesRegex(clones._CloneEvidenceError, r"jscpd failed \(exit 1\)") as error:
                     clones._run_jscpd(Path(temporary), Path("jscpd"), {"a.py": "python"}, 50, 1024)
             run.assert_called_once()
         self.assertEqual(error.exception.diagnostics.exit_code, 1)

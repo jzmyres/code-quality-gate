@@ -22,7 +22,9 @@ from support import (
 from test_trust import TrustCase
 
 from quality_gate.adapters import load_config
-from quality_gate.verification import measure_exclusions
+from quality_gate.verification import _measure_exclusions
+
+__all__ = ()
 
 BASELINE = "quality-gate-verification.toml"
 METRIC_VERSION = "verification/1"
@@ -764,7 +766,7 @@ class VerificationTests(FindingMixin, FixtureCase):
         source = '"""doc\u2028more"""\nVALUE = 1  # noqa: E501\n'
         findings = {
             finding.subject.rsplit(":", 1)[-1]: finding
-            for finding in measure_exclusions("pkg/mod.py", source)
+            for finding in _measure_exclusions("pkg/mod.py", source)
         }
         finding = findings["noqa"]
         assert finding.locations is not None

@@ -21,6 +21,8 @@ from unittest import mock
 from support import GATE
 from quality_gate.runner import RunResult
 
+__all__ = ()
+
 sys.path.insert(0, str(GATE))
 runner = importlib.import_module("quality_gate.runner")
 
@@ -134,7 +136,7 @@ def _run_detached(
 ) -> tuple[RunResult, int]:
     with patch:
         result = runner.run(
-            [sys.executable, "-c", program], budget_seconds=5
+            [sys.executable, "-c", program], limits=runner.RunLimits(budget_seconds=5)
         )
     pid = int(pid_file.read_text(encoding="utf-8"))
     runner._kill_adopted({pid})
@@ -273,8 +275,7 @@ class ReadChunkTests(unittest.TestCase):
         start = time.monotonic()
         result = runner.run(
             [sys.executable, "-c", program],
-            budget_seconds=0.4,
-            grace_seconds=0.2,
+            limits=runner.RunLimits(budget_seconds=0.4, grace_seconds=0.2),
         )
         self.assertEqual(result.execution, "budget")
         self.assertEqual(result.returncode, -signal.SIGKILL)
@@ -319,7 +320,7 @@ class ReadChunkTests(unittest.TestCase):
             mock.patch.object(runner, "_read_chunk", return_value=b"x"),
         ):
             result = runner.run(
-                ["stream"], budget_seconds=0.25, grace_seconds=0.5, capture_limit=20,
+                ["stream"], limits=runner.RunLimits(budget_seconds=0.25, grace_seconds=0.5, capture_limit=20),
             )
         self.assertEqual(result.execution, "budget")
         self.assertEqual(result.output_bytes, 9)
@@ -380,7 +381,8 @@ class GroupAliveTests(unittest.TestCase):
             "from quality_gate import runner\n"
             "ctypes.CDLL(None).prctl(36, 1, 0, 0, 0)\n"
             "started = time.monotonic()\n"
-            "result = runner.run(['sh', '-c', 'sleep 0.2 & exit 0'], budget_seconds=30)\n"
+            "limits = runner.RunLimits(budget_seconds=30)\n"
+            "result = runner.run(['sh', '-c', 'sleep 0.2 & exit 0'], limits=limits)\n"
             "print(result.execution)\n"
             "print(time.monotonic() - started)\n"
         )
@@ -397,7 +399,9 @@ class GroupAliveTests(unittest.TestCase):
         self.assertLess(float(duration), 5.0)
 
     def test_reaps_exited_adopted_children_during_run(self) -> None:
-        result = runner.run([sys.executable, "-I", "-c", ORPHAN_PROGRAM], budget_seconds=8)
+        result = runner.run(
+            [sys.executable, "-I", "-c", ORPHAN_PROGRAM], limits=runner.RunLimits(budget_seconds=8)
+        )
         self.assertEqual((result.execution, result.returncode), ("completed", 0), result)
         count, *pids = result.stdout_text.split()
         self.assertEqual(int(count), len(pids), result.stdout_text)
@@ -487,7 +491,9 @@ class ChildProcessTests(unittest.TestCase):
             mock.patch.object(runner, "_close", side_effect=close),
             mock.patch.object(runner, "_proc_fields", side_effect=fields),
         ):
-            result = runner.run([sys.executable, "-I", "-c", "pass"], budget_seconds=5)
+            result = runner.run(
+                [sys.executable, "-I", "-c", "pass"], limits=runner.RunLimits(budget_seconds=5)
+            )
         self.assertEqual((result.execution, result.returncode), ("completed", 0), result)
         expected = {(int(pid), os.WNOHANG) for pid in (first, second)}
         observed = {call.args for call in runner_os.waitpid.call_args_list}
@@ -565,10 +571,10 @@ class ChildProcessTests(unittest.TestCase):
         self.assertIn("PermissionError", reason or "")
 
     def test_cleanup_error_names_the_failed_cleanup(self) -> None:
-        self.assertIsNone(runner._cleanup_error(True, None))
-        self.assertEqual(runner._cleanup_error(False, None), runner.CLEANUP_ERROR)
+        self.assertIsNone(runner._cleanup_error(group_gone=True, adopted_error=None))
+        self.assertEqual(runner._cleanup_error(group_gone=False, adopted_error=None), runner.CLEANUP_ERROR)
         self.assertEqual(
-            runner._cleanup_error(True, runner.DESCENDANT_ERROR),
+            runner._cleanup_error(group_gone=True, adopted_error=runner.DESCENDANT_ERROR),
             runner.DESCENDANT_ERROR,
         )
 
@@ -610,7 +616,7 @@ class ChildProcessTests(unittest.TestCase):
         self.assertIn(runner.CLEANUP_ERROR, captured.getvalue())
 
     def test_a_command_that_cannot_start_is_an_error(self) -> None:
-        result = runner.run(["/no/such/command"], budget_seconds=1)
+        result = runner.run(["/no/such/command"], limits=runner.RunLimits(budget_seconds=1))
         self.assertEqual(result.execution, "error")
         self.assertIn("cannot run command", result.error or "")
 
@@ -663,7 +669,7 @@ def _interrupt(pid_file: Path, program: str) -> TimeoutError:
     previous = signal.signal(signal.SIGALRM, interrupt_after_pid)
     try:
         signal.setitimer(signal.ITIMER_REAL, 1.0)
-        runner.run(["sh", "-c", program], budget_seconds=60)
+        runner.run(["sh", "-c", program], limits=runner.RunLimits(budget_seconds=60))
     except TimeoutError as error:
         return error
     finally:
@@ -722,7 +728,7 @@ class InterruptCleanupTests(unittest.TestCase):
     def test_a_platform_without_a_subreaper_is_an_error_naming_it(self) -> None:
         with mock.patch.object(runner.sys, "platform", "darwin"):
             result = runner.run(
-                [sys.executable, "-c", "print(1)"], budget_seconds=1
+                [sys.executable, "-c", "print(1)"], limits=runner.RunLimits(budget_seconds=1)
             )
         self.assertEqual(result.execution, "error")
         self.assertIn("PR_SET_CHILD_SUBREAPER", result.error or "")
@@ -776,8 +782,7 @@ class UnconfirmedCleanupTests(unittest.TestCase):
             start = time.monotonic()
             result = runner.run(
                 [sys.executable, "-c", program],
-                budget_seconds=0.2,
-                grace_seconds=0.2,
+                limits=runner.RunLimits(budget_seconds=0.2, grace_seconds=0.2),
             )
             elapsed = time.monotonic() - start
         self.assertLess(elapsed, runner.CLEANUP_SECONDS + 8.0)

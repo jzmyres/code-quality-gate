@@ -13,6 +13,8 @@ from quality_gate.runner import RunResult
 from quality_gate.ratchet import FindingResult
 from quality_gate.test_results import Outcome, TestRecord
 
+__all__ = ()
+
 
 class SuiteResultsTests(unittest.TestCase):
     def judge(self, records: list[TestRecord]) -> CheckResult:
@@ -25,16 +27,25 @@ class SuiteResultsTests(unittest.TestCase):
         run = RunResult(argv=(), execution="completed", returncode=0)
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             return test_results.finish_ert(
-                context, time.monotonic(), run, records, Path("result.json"), [], "30.1", None,
+                context,
+                time.monotonic(),
+                run,
+                evidence=test_results.ErtEvidence(
+                    records=records,
+                    evidence=Path("result.json"),
+                    definitions=[],
+                    version="30.1",
+                    temporary_reason=None,
+                ),
             )
 
     def test_counts_every_outcome(self) -> None:
         records = [TestRecord(outcome.value, outcome, 0.1, None, "native") for outcome in Outcome]
-        self.assertEqual(test_results.count_outcomes(records), dict.fromkeys(Outcome, 1))
+        self.assertEqual(test_results._count_outcomes(records), dict.fromkeys(Outcome, 1))
         self.assertEqual(test_results.ert_native_counts(records), {"passed": 1, "failed": 1, "skipped": 1})
 
     def test_zero_and_all_skipped_use_the_same_rule(self) -> None:
-        skipped = TestRecord("skipped", Outcome.SKIPPED, 0.1, None, "native-skip", 0, True)
+        skipped = TestRecord("skipped", Outcome.SKIPPED, 0.1, None, "native-skip", 0, expected=True)
         for records, total in (([], 0), ([skipped], 1)):
             with self.subTest(total=total):
                 result = self.judge(records)
@@ -48,8 +59,8 @@ class SuiteResultsTests(unittest.TestCase):
                 self.assertEqual(result.findings, [])
 
     def test_passed_and_not_run_have_distinct_verdicts(self) -> None:
-        passed = TestRecord("passing", Outcome.PASSED, 0.1, None, "native-pass", 0, True)
-        unfinished = TestRecord("unfinished", Outcome.NOT_RUN, 0.2, None, "native-quit", 1, True)
+        passed = TestRecord("passing", Outcome.PASSED, 0.1, None, "native-pass", 0, expected=True)
+        unfinished = TestRecord("unfinished", Outcome.NOT_RUN, 0.2, None, "native-quit", 1, expected=True)
         self.assertEqual(self.judge([passed]).outcome, "pass")
         result = self.judge([passed, unfinished])
         self.assertEqual(result.outcome, "fail")
@@ -58,8 +69,10 @@ class SuiteResultsTests(unittest.TestCase):
 
     def test_failure_and_error_have_findings_and_native_rows(self) -> None:
         records = [
-            TestRecord("z-failure", Outcome.FAILED, 0.15, "assertion failed", "native-failure", 0, False),
-            TestRecord("a-error", Outcome.ERRORED, 0.2, "interrupted", "native-error", 1, False),
+            TestRecord(
+                "z-failure", Outcome.FAILED, 0.15, "assertion failed", "native-failure", 0, expected=False
+            ),
+            TestRecord("a-error", Outcome.ERRORED, 0.2, "interrupted", "native-error", 1, expected=False),
         ]
         result = self.judge(records)
         self.assertEqual(result.outcome, "fail")

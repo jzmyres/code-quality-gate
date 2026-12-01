@@ -14,9 +14,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from quality_gate import python_mutation
 
+__all__ = ()
+
 
 class MessageTests(unittest.TestCase):
-    def generated(self, source: str) -> list[python_mutation.Mutation]:
+    def generated(self, source: str) -> list[python_mutation._Mutation]:
         function = syntax_node(ast.parse(source).body[0], ast.FunctionDef)
         return python_mutation._mutations(function, source, 100)
 

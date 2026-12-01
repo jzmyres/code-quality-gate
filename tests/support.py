@@ -4,6 +4,7 @@ The test process and the gate entry point can both run under covrun.
 """
 from __future__ import annotations
 
+from dataclasses import dataclass
 import ast
 import contextlib
 import io
@@ -22,11 +23,14 @@ from pathlib import Path
 from typing import TYPE_CHECKING, NotRequired, TypedDict, Unpack
 from unittest import mock
 
+__all__ = ()
+
 if TYPE_CHECKING:
     from quality_gate.gate_result import AdapterContext, CheckResult, _CheckFields
     from quality_gate.languages import Language
     from quality_gate.python_lang import ShapeFunction
     from quality_gate.policy import CheckDef, ClassDef, Config
+    from quality_gate.runner import RunLimits
 
 
 GATE = Path(__file__).resolve().parent.parent
@@ -39,12 +43,10 @@ if str(GATE) not in sys.path:
 
 
 class RunOptions(TypedDict):
-    budget_seconds: float
+    limits: RunLimits
     cwd: NotRequired[os.PathLike[str] | str | None]
     env: NotRequired[dict[str, str] | None]
     stdin: NotRequired[bytes | None]
-    capture_limit: NotRequired[int | None]
-    grace_seconds: NotRequired[float]
 
 
 class UncheckedGitLaunchError(AssertionError):
@@ -235,7 +237,6 @@ def _add_check_to_class(text: str, class_name: str, check_id: str) -> str:
 def with_clones(
     classes: str = '["python"]',
     min_tokens: int = 50,
-    baseline: str = "quality-gate-clones.toml",
     *,
     tier: int = 1,
     enforcement: str = "enforced",
@@ -249,7 +250,7 @@ def with_clones(
         f"tier = {tier}\n"
         f'enforcement = "{enforcement}"\n'
         f"min_tokens = {min_tokens}\n"
-        f'baseline = "{baseline}"\n'
+        'baseline = "quality-gate-clones.toml"\n'
     )
 
 
@@ -330,6 +331,27 @@ _ISOLATE_ADAPTERS = (
     "from quality_gate import profile\n"
     "profile.validate = lambda root, config, drivers: config\n"
 )
+
+
+@dataclass(frozen=True, kw_only=True)
+class _CloneProcess:
+    exit_code: int = 0
+    report: bool = True
+    error: str = ""
+    signal_number: int | None = None
+
+
+_DEFAULT_CLONE_PROCESS = _CloneProcess()
+
+
+@dataclass(frozen=True, kw_only=True)
+class _FixtureSources:
+    files: list[str] | None = None
+    inventory_files: list[str] | None = None
+    classes: dict[str, str] | None = None
+
+
+_DEFAULT_FIXTURE_SOURCES = _FixtureSources()
 
 
 class FixtureCase(unittest.TestCase):
@@ -577,7 +599,7 @@ class FixtureCase(unittest.TestCase):
             f"sys.path.insert(0, {str(GATE)!r})\n"
             + ("" if self.enforce_profile else _ISOLATE_ADAPTERS)
             + "tools = importlib.import_module('quality_gate.tools')\n"
-            f"tools._default_lock_path = lambda: __import__('pathlib').Path("
+            f"tools.default_lock_path = lambda: __import__('pathlib').Path("
             f"{str(self.gate / 'tools.lock.toml')!r})\n"
             f"runpy.run_path({str(GATE / 'qg.py')!r}, "
             "run_name='__main__')\n",
@@ -586,7 +608,7 @@ class FixtureCase(unittest.TestCase):
         return runner
 
     def gate_arguments(
-        self, args: tuple[str, ...], repo: Path | None, include_repo: bool
+        self, args: tuple[str, ...], repo: Path | None, *, include_repo: bool
     ) -> list[str]:
         argv: list[str] = []
         if include_repo:
@@ -600,7 +622,7 @@ class FixtureCase(unittest.TestCase):
     ) -> subprocess.CompletedProcess[str]:
         from quality_gate import cli, tools
 
-        argv = self.gate_arguments(args, repo, include_repo)
+        argv = self.gate_arguments(args, repo, include_repo=include_repo)
         stdout = io.StringIO()
         stderr = io.StringIO()
         previous_tempdir = tempfile.tempdir
@@ -648,7 +670,7 @@ class FixtureCase(unittest.TestCase):
         command = [
             *self.python_prefix(),
             program,
-            *self.gate_arguments(args, repo, include_repo),
+            *self.gate_arguments(args, repo, include_repo=include_repo),
         ]
         return subprocess.run(
             command,
@@ -665,13 +687,14 @@ class FixtureCase(unittest.TestCase):
         self,
         sarif: Mapping[str, object] | None = None,
         *,
-        exit_code: int = 0,
-        report: bool = True,
-        error: str = "",
         args_file: Path | None = None,
         json_report: Mapping[str, object] | None = None,
-        signal_number: int | None = None,
+        process: _CloneProcess = _DEFAULT_CLONE_PROCESS,
     ) -> dict[str, str]:
+        exit_code = process.exit_code
+        report = process.report
+        error = process.error
+        signal_number = process.signal_number
         tools = self.base / "tools"
         destination = tools / f"jscpd-{JSCPD_VERSION}"
         destination.mkdir(parents=True, exist_ok=True)
@@ -966,16 +989,35 @@ def fixture_config(
     from quality_gate.policy import Config
 
     return Config(
-        root / "quality-gate.toml", root, 2, ("*.py",), ("python*",), classes or {}, (), 10485760,
-        checks or {}, (1,), (), {}, False, {}, "",
+        root / "quality-gate.toml",
+        root,
+        2,
+        ("*.py",),
+        ("python*",),
+        classes or {},
+        (),
+        10485760,
+        checks or {},
+        (1,),
+        (),
+        {},
+        {},
+        "",
+        module_contracts=False,
     )
 
 
 def fixture_context(
-    *, root: Path = Path("."), check: CheckDef | None = None, config: Config | None = None,
-    files: list[str] | None = None, inventory_files: list[str] | None = None,
-    classes: dict[str, str] | None = None, prefix: str = "check",
+    *,
+    root: Path = Path("."),
+    check: CheckDef | None = None,
+    config: Config | None = None,
+    prefix: str = "check",
+    sources: _FixtureSources = _DEFAULT_FIXTURE_SOURCES,
 ) -> AdapterContext:
+    files = sources.files
+    inventory_files = sources.inventory_files
+    classes = sources.classes
     from quality_gate.gate_result import AdapterContext
 
     return AdapterContext(

@@ -1,6 +1,7 @@
 """Exercise the opt-in mutation runner with real pytest test functions."""
 from __future__ import annotations
 
+from dataclasses import dataclass
 import importlib.util
 import json
 import sys
@@ -19,6 +20,8 @@ from test_python_mutation import MutationCase, mutation_config
 from quality_gate import pytest_mutation_run, python_lang, python_mutation
 from quality_gate.policy import GateError
 from quality_gate.runner import RunResult
+
+__all__ = ()
 
 
 APP = "def flag():\n    return True\n"
@@ -408,7 +411,7 @@ class ReceiptTests(PytestMutationCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             function = shape_function(APP, path="app.py")
-            mutation = python_mutation.Mutation("fixture", 1, 0, 1, 0, "", 0, mutated_source="VALUE = 1\n")
+            mutation = python_mutation._Mutation("fixture", 1, 0, 1, 0, "", 0, mutated_source="VALUE = 1\n")
             spec = python_mutation.MutationSpec("changed", "HEAD", 10, 1, 10, "pytest")
             with (
                 mock.patch.object(python_mutation, "_remaining", side_effect=[1, 0]),
@@ -416,8 +419,17 @@ class ReceiptTests(PytestMutationCase):
                 mock.patch.object(python_mutation, "_run_pytest") as run_pytest,
             ):
                 result = python_mutation._run_mutant(
-                    function, mutation, ("tests/test_app.py",), spec, 0, root,
-                    python_mutation._Copies(root, root), [0], root,
+                    function,
+                    mutation,
+                    ("tests/test_app.py",),
+                    session=python_mutation._MutationSession(
+                        spec=spec,
+                        start=0,
+                        root=root,
+                        copies=python_mutation._Copies(root, root),
+                        numbers=[0],
+                        tools_dir=root,
+                    ),
                 )
             self.assertEqual(result, ("not run (over budget)", True))
             run_pytest.assert_not_called()
@@ -454,7 +466,13 @@ class ReceiptTests(PytestMutationCase):
 
         def original(tests: tuple[str, ...]) -> bool | python_mutation._PytestEvidence:
             return python_mutation._original_baseline(
-                function, tests, self.base, copies, copies_used, spec, 0, self.base,
+                function,
+                tests,
+                copies,
+                copies_used,
+                session=python_mutation._BaselineSession(
+                    root=self.base, spec=spec, start=0, tools_dir=self.base
+                ),
             )
 
         with (
@@ -535,12 +553,11 @@ class ReceiptTests(PytestMutationCase):
 
         def cutoff(
             function: python_lang.ShapeFunction, tests: tuple[str, ...],
-            root: Path, copies: python_mutation._Copies, number: int,
-            spec: python_mutation.MutationSpec, start: float, tools_dir: Path,
+            copies: python_mutation._Copies, number: int, *, session: python_mutation._BaselineSession,
         ) -> bool | python_mutation._PytestEvidence:
             if list(tests) != preferred:
                 return False
-            return real_baseline(function, tests, root, copies, number, spec, start, tools_dir)
+            return real_baseline(function, tests, copies, number, session=session)
 
         invocations.clear()
         with (
@@ -581,19 +598,23 @@ class ReceiptTests(PytestMutationCase):
                 report.write_text(json.dumps(valid | changed), encoding="utf-8")
                 result = RunResult((), "completed", code)
                 with self.assertRaisesRegex(GateError, message):
-                    python_mutation._pytest_result(result, report, "pytest", 4, False)
+                    python_mutation._pytest_result(result, report, "pytest", 4, total_budget_cut=False)
         report.write_text("[]", encoding="utf-8")
         with self.assertRaisesRegex(GateError, "invalid pytest evidence"):
-            python_mutation._pytest_result(RunResult((), "completed", 0), report, "pytest", 4, False)
+            python_mutation._pytest_result(
+                RunResult((), "completed", 0), report, "pytest", 4, total_budget_cut=False
+            )
 
     def test_pytest_result_separates_budgets_and_runner_failure(self) -> None:
         report = self.base / "report.json"
         timeout = RunResult((), "budget", None, timed_out=True)
-        self.assertIsNone(python_mutation._pytest_result(timeout, report, "pytest", 4, True))
+        self.assertIsNone(python_mutation._pytest_result(timeout, report, "pytest", 4, total_budget_cut=True))
         with self.assertRaisesRegex(GateError, "timed out"):
-            python_mutation._pytest_result(timeout, report, "pytest", 4, False)
+            python_mutation._pytest_result(timeout, report, "pytest", 4, total_budget_cut=False)
         with self.assertRaisesRegex(GateError, "could not complete"):
-            python_mutation._pytest_result(RunResult((), "signal", -15), report, "pytest", 4, False)
+            python_mutation._pytest_result(
+                RunResult((), "signal", -15), report, "pytest", 4, total_budget_cut=False
+            )
 
     def test_mutant_outcome_requires_identical_cohort(self) -> None:
         function = shape_function(APP)
@@ -601,9 +622,15 @@ class ReceiptTests(PytestMutationCase):
         executed = ("one",)
         baseline = python_mutation._PytestEvidence(collected, executed, ())
         killed = python_mutation._PytestEvidence(collected, executed, executed)
-        self.assertEqual(python_mutation._pytest_outcome(function, baseline, None), "timed out")
-        self.assertEqual(python_mutation._pytest_outcome(function, baseline, baseline), "survived")
-        self.assertEqual(python_mutation._pytest_outcome(function, baseline, killed), "killed")
+        self.assertEqual(
+            python_mutation._pytest_outcome(function, baseline=baseline, evidence=None), "timed out"
+        )
+        self.assertEqual(
+            python_mutation._pytest_outcome(function, baseline=baseline, evidence=baseline), "survived"
+        )
+        self.assertEqual(
+            python_mutation._pytest_outcome(function, baseline=baseline, evidence=killed), "killed"
+        )
         changed_cohorts = (
             python_mutation._PytestEvidence(("one", "three"), executed, executed),
             python_mutation._PytestEvidence(collected, ("two",), ("two",)),
@@ -612,14 +639,30 @@ class ReceiptTests(PytestMutationCase):
             with self.subTest(other=other), self.assertRaisesRegex(
                 GateError, "collected or executed different tests from the original",
             ):
-                python_mutation._pytest_outcome(function, baseline, other)
+                python_mutation._pytest_outcome(function, baseline=baseline, evidence=other)
+
+
+@dataclass(frozen=True, kw_only=True)
+class _HookStatus:
+    failed: bool = False
+    skipped: bool = False
+
+
+_DEFAULT_HOOK_STATUS = _HookStatus()
 
 
 class HookEvidenceTests(unittest.TestCase):
     def report(
-        self, evidence: pytest_mutation_run.Evidence, item: pytest_mutation_run._TestItem,
-        when: str, exception: BaseException | None, *, failed: bool = False, skipped: bool = False,
+        self,
+        evidence: pytest_mutation_run._Evidence,
+        item: pytest_mutation_run._TestItem,
+        when: str,
+        exception: BaseException | None,
+        *,
+        status: _HookStatus = _DEFAULT_HOOK_STATUS,
     ) -> None:
+        failed = status.failed
+        skipped = status.skipped
         hook = evidence.pytest_runtest_makereport(
             item, SimpleNamespace(excinfo=SimpleNamespace(value=exception)),
         )
@@ -636,7 +679,7 @@ class HookEvidenceTests(unittest.TestCase):
             path=test_file, nodeid="test_file.py::test_one",
             getparent=mock.Mock(return_value=SimpleNamespace(obj=module)),
         )
-        evidence = pytest_mutation_run.Evidence({test_file}, object, AssertionError)
+        evidence = pytest_mutation_run._Evidence({test_file}, object, AssertionError)
         evidence._record_item(item)
         self.assertEqual(evidence.collected, [item.nodeid])
         self.assertEqual(evidence.errors, set())
@@ -650,7 +693,7 @@ class HookEvidenceTests(unittest.TestCase):
         })
 
     def test_only_assertions_and_explicit_failures_in_the_call_phase_kill(self) -> None:
-        evidence = pytest_mutation_run.Evidence(set(), object, LookupError)
+        evidence = pytest_mutation_run._Evidence(set(), object, LookupError)
         cases = (
             ("call", AssertionError(), True),
             ("call", LookupError(), True),
@@ -671,11 +714,11 @@ class HookEvidenceTests(unittest.TestCase):
         item = SimpleNamespace(
             path=test_file, nodeid="test_file.py::test_one", getparent=lambda _: None,
         )
-        evidence = pytest_mutation_run.Evidence({test_file}, object, RuntimeError)
+        evidence = pytest_mutation_run._Evidence({test_file}, object, RuntimeError)
         evidence.pytest_collection_finish(SimpleNamespace(items=[item]))
-        self.report(evidence, item, "call", AssertionError(), failed=True)
-        self.report(evidence, item, "call", None, skipped=True)
-        self.report(evidence, item, "teardown", AssertionError(), failed=True)
+        self.report(evidence, item, "call", AssertionError(), status=_HookStatus(failed=True))
+        self.report(evidence, item, "call", None, status=_HookStatus(skipped=True))
+        self.report(evidence, item, "teardown", AssertionError(), status=_HookStatus(failed=True))
         evidence.pytest_collectreport(SimpleNamespace(failed=True, nodeid="another.py"))
         self.assertEqual(evidence.collected, [item.nodeid])
         self.assertEqual(evidence.executed, [item.nodeid])
@@ -690,7 +733,7 @@ class HookEvidenceTests(unittest.TestCase):
             path=test_file, nodeid="test_file.py::test_one",
             getparent=lambda _: SimpleNamespace(obj=SimpleNamespace(__file__="/other/test_file.py")),
         )
-        evidence = pytest_mutation_run.Evidence({test_file}, object, AssertionError)
+        evidence = pytest_mutation_run._Evidence({test_file}, object, AssertionError)
         evidence.pytest_collection_finish(SimpleNamespace(items=[]))
         evidence.pytest_collection_finish(SimpleNamespace(items=[item]))
         evidence.expected_files = {Path("/copied/test_another.py")}
@@ -731,7 +774,7 @@ class HookEvidenceTests(unittest.TestCase):
             self.assertEqual(code, 0)
             self.assertEqual(pytest.main.call_args.args[0], [f"--rootdir={copy}", "--", "./test_file.py"])
             self.assertIn("pytest imported from the source checkout", report.read_text(encoding="utf-8"))
-            missing = pytest_mutation_run.Evidence(set(), object, AssertionError)
+            missing = pytest_mutation_run._Evidence(set(), object, AssertionError)
             missing.write(report, original, target)
             self.assertIn("pytest did not import the measured module from the copy", missing.errors.pop())
 

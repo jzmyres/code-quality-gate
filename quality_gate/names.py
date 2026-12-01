@@ -2,27 +2,29 @@
 from __future__ import annotations
 
 import sys
+from .gate_result import RatchetRecord
 from collections.abc import Callable
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import PurePosixPath
 
 from . import ratchet, static_findings
 from .comments import CommentDriver, CommentSource
 from .files import MeasurementUnavailableError, partition_languages, source_languages
-from .gate_result import AdapterContext, CheckResult, _adapter_selection, _finish_ratchet, _ratchet_error
+from .gate_result import AdapterContext, CheckResult, adapter_selection, finish_ratchet, ratchet_error
 from .policy import GateError, NamesPolicy
 
 
 @dataclass(frozen=True)
 class Binding:
+    """Locate one spelling and distinguish Lisp globals that require a file prefix."""
     path: str
     line: int
     name: str
-    global_symbol: bool = False
+    global_symbol: bool = field(default=False, kw_only=True)
 
 
 @dataclass(frozen=True, order=True)
-class Finding:
+class _Finding:
     path: str
     line: int
     name: str
@@ -39,29 +41,29 @@ def _elisp_prefix(stem: str, name: str) -> tuple[str, str]:
     return ("private_prefix", f"{stem}--") if private else ("file_prefix", public)
 
 
-def _prefix_finding(binding: Binding) -> Finding | None:
+def _prefix_finding(binding: Binding) -> _Finding | None:
     path, line, name = binding.path, binding.line, binding.name
     if not binding.global_symbol:
         return None
     rule, expected = _elisp_prefix(PurePosixPath(path).stem, name)
     if not name.startswith(expected) or name == expected:
-        return Finding(path, line, name, rule, f"expected prefix {expected!r}")
+        return _Finding(path, line, name, rule, f"expected prefix {expected!r}")
     return None
 
 
-def _name_finding(binding: Binding, policy: NamesPolicy) -> Finding | None:
+def _name_finding(binding: Binding, policy: NamesPolicy) -> _Finding | None:
     path, line, name = binding.path, binding.line, binding.name
     if name == "_":
         return None
     spelling = name.strip("_")
     if not policy.banned.isdisjoint((name, spelling)):
-        return Finding(path, line, name, "banned", "banned name")
+        return _Finding(path, line, name, "banned", "banned name")
     if len(spelling) < policy.min_length:
-        return Finding(path, line, name, "min_length", f"expected at least {policy.min_length} characters")
+        return _Finding(path, line, name, "min_length", f"expected at least {policy.min_length} characters")
     return None
 
 
-def _findings(bindings: list[Binding], policy: NamesPolicy) -> list[Finding]:
+def _findings(bindings: list[Binding], policy: NamesPolicy) -> list[_Finding]:
     return sorted({
         row for binding in bindings
         for row in (_prefix_finding(binding), _name_finding(binding, policy))
@@ -92,18 +94,19 @@ def run(
     context: AdapterContext, *, source: CommentSource,
     driver_for: Callable[[str | None], CommentDriver[CommentSource, Binding]],
 ) -> CheckResult:
-    _, start, selected, _ = _adapter_selection(context)
+    """Compare language binding evidence with naming constraints and report unavailable drivers."""
+    _, start, selected, _ = adapter_selection(context)
     policy = context.config.names
     assert policy is not None
     files = source_languages(context.root, selected, context.config, context.classes)
     bindings, unavailable, errors = _collect(source, partition_languages(files), driver_for)
     if errors:
-        return _ratchet_error(context.check, start, context.prefix, GateError("\n".join(errors)))
+        return ratchet_error(context.check, start, context.prefix, GateError("\n".join(errors)))
     return _report(context, start, _findings(bindings, policy), unavailable)
 
 
 def _report(
-    context: AdapterContext, start: float, findings: list[Finding], unavailable: dict[str, str],
+    context: AdapterContext, start: float, findings: list[_Finding], unavailable: dict[str, str],
 ) -> CheckResult:
     for row in findings:
         print(f"{context.prefix}: {row.path}:{row.line}: {row.name!r}: {row.rule}: {row.message}",
@@ -120,8 +123,15 @@ def _report(
         )
         for row in findings
     )
-    return _finish_ratchet(
-        context.check, static_findings.aggregate("names", occurrences),
-        [], context.prefix, start, ratchet.Domain.all(),
-        f"{len(findings)} naming findings measured", measurement=measurement,
+    return finish_ratchet(
+        context.check,
+        context.prefix,
+        start,
+        f"{len(findings)} naming findings measured",
+        record=RatchetRecord(
+            findings=static_findings.aggregate("names", occurrences),
+            entries=[],
+            domain=ratchet.Domain.all(),
+            measurement=measurement,
+        ),
     )

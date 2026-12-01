@@ -24,6 +24,8 @@ from quality_gate import adapters, python_tests
 from quality_gate.runner import RunResult
 from typing import Never, Unpack
 
+__all__ = ()
+
 
 SHARDS = GATE / "quality_gate" / "test_shards.py"
 shards = python_tests.test_shards
@@ -431,9 +433,9 @@ class CallbackTimingTests(unittest.TestCase):
             raise unittest.SkipTest("invoked")
 
         test = unittest.FunctionTestCase(skip)
-        native_events = shards.ShardResult.events
+        native_events = shards._ShardResult.events
 
-        def harvest(result: shards.ShardResult, test: unittest.TestCase) -> Iterator[shards.CaseEvent]:
+        def harvest(result: shards._ShardResult, test: unittest.TestCase) -> Iterator[shards.CaseEvent]:
             advance(result, test)
             yield from native_events(result, test)
 
@@ -441,10 +443,10 @@ class CallbackTimingTests(unittest.TestCase):
             mock.patch.object(shards, "time", SimpleNamespace(monotonic=lambda: current_time)),
             mock.patch.object(shards, "wall_time", lambda: 100.0 + current_time),
             mock.patch.object(unittest.TextTestResult, "startTest", advance),
-            mock.patch.object(shards.ShardResult, "events", harvest),
+            mock.patch.object(shards._ShardResult, "events", harvest),
         ):
-            result = shards.ShardResult(
-                mock.Mock(wraps=io.StringIO()), True, 0, ids=[test.id()], observe=emit
+            result = shards._ShardResult(
+                mock.Mock(wraps=io.StringIO()), descriptions=True, verbosity=0, ids=[test.id()], observe=emit
             )
             result.scheduled_test = test
             result.position = 0

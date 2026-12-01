@@ -7,6 +7,8 @@ from support import BASE_CONFIG, TOOLS_LOCK, FixtureCase
 
 from quality_gate import adapters, change_cost, checks, module_graph, python_lang
 
+__all__ = ()
+
 
 class ChangeCostTests(FixtureCase):
     def test_reports_the_added_definition_import_key_and_environment_read(self) -> None:
@@ -84,7 +86,10 @@ class ChangeCostTests(FixtureCase):
             mock.patch("sys.stdout"),
         ):
             code, document = checks._run_check_engine(
-                self.repo, config, [], None, scope, False, None, [],
+                self.repo,
+                config,
+                selection=checks._RunSelection(requested=[], only_ids=None, scope=scope, json_output=False),
+                recording=checks._RunRecords(results=[], ledger=None),
             )
         extract.assert_not_called()
         dependencies.assert_not_called()
@@ -164,19 +169,19 @@ allowed_dependencies = []
     def test_python_dynamic_import_requires_a_package_for_relative_names(self) -> None:
         path = "reader.py"
         self.add_file(path, "import importlib\nimportlib.import_module('.peer', __package__)\n")
-        facts = python_lang._extract_python(self.repo, path)
+        facts = python_lang.extract_python(self.repo, path)
         with self.assertRaisesRegex(ValueError, "relative dynamic import has no package"):
             list(adapters._python_declared_dynamic_imports(self.repo, path, facts.dynamic_imports))
 
     def test_python_path_load_counts_literal_targets_and_rejects_computed_ones(self) -> None:
         path = "reader.py"
         self.add_file(path, 'import runpy\nrunpy.run_path("settings.py")\n')
-        facts = python_lang._extract_python(self.repo, path)
+        facts = python_lang.extract_python(self.repo, path)
         self.assertEqual(list(adapters._python_declared_path_loads(path, facts.references)), [
             (path, "path-load", "settings.py"),
         ])
         self.add_file(path, "import runpy\nrunpy.run_path(settings)\n")
-        facts = python_lang._extract_python(self.repo, path)
+        facts = python_lang.extract_python(self.repo, path)
         with self.assertRaisesRegex(ValueError, "path-load target is computed"):
             list(adapters._python_declared_path_loads(path, facts.references))
 
@@ -230,9 +235,9 @@ allowed_dependencies = []
             (self.repo / path).unlink()
         self.commit_all()
         paths = change_cost._changed_paths(self.repo, "HEAD^", "HEAD")
-        before = change_cost.Endpoint(self.repo, "HEAD^", self.base / "before",
+        before = change_cost._Endpoint(self.repo, "HEAD^", self.base / "before",
                                       {row.path: row.old_mode for row in paths})
-        after = change_cost.Endpoint(self.repo, "HEAD", self.base / "after",
+        after = change_cost._Endpoint(self.repo, "HEAD", self.base / "after",
                                      {row.path: row.new_mode for row in paths})
 
         self.assertIn("schema", before.policy_data)
@@ -250,8 +255,8 @@ allowed_dependencies = []
         self.commit_all()
         self.add_file("reader.py", "import os\nfrom sys import argv\nos.getenv(argv[1])\n")
         self.commit_all()
-        before = change_cost.Endpoint(self.repo, "HEAD^", self.base / "before", {"reader.py": "100644"})
-        after = change_cost.Endpoint(self.repo, "HEAD", self.base / "after", {"reader.py": "100644"})
+        before = change_cost._Endpoint(self.repo, "HEAD^", self.base / "before", {"reader.py": "100644"})
+        after = change_cost._Endpoint(self.repo, "HEAD", self.base / "after", {"reader.py": "100644"})
 
         edges = change_cost._source_change(before, after, "outgoing_edges", adapters._source_driver)
         self.assertEqual(edges, (1, 0))

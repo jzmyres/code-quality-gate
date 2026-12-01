@@ -17,7 +17,9 @@ from support import (
 
 from quality_gate.policy import GateError
 from quality_gate.ratchet import Finding
-from quality_gate.source_chars import measure_source_chars
+from quality_gate.source_chars import _measure_source_chars
+
+__all__ = ()
 
 
 BASELINE = "quality-gate-source-chars.toml"
@@ -55,7 +57,7 @@ def character_entry(subject: str, bound: int = 1) -> dict[str, object]:
 class MeasurementTests(FixtureCase):
     def findings_for(self, source_bytes: bytes) -> list[Finding]:
         self.add_file("pkg/mod.py", source_bytes)
-        return measure_source_chars(self.repo, ["pkg/mod.py"])
+        return _measure_source_chars(self.repo, ["pkg/mod.py"])
 
     def test_each_rejected_kind_reports_path_line_column_and_codepoint(self) -> None:
         cases = (
@@ -158,7 +160,7 @@ class MeasurementTests(FixtureCase):
 
     def test_unreadable_file_is_an_error_not_a_pass(self) -> None:
         with self.assertRaises(GateError):
-            measure_source_chars(self.repo, ["missing.py"])
+            _measure_source_chars(self.repo, ["missing.py"])
 
     def test_a_symlink_out_of_the_tree_is_not_scanned_and_not_read(self) -> None:
         """The outside file contains an ESC marker that a scan would report."""
@@ -167,7 +169,7 @@ class MeasurementTests(FixtureCase):
         (self.repo / "pkg").mkdir()
         (self.repo / "pkg" / "link.py").symlink_to(outside)
         self.commit_all()
-        findings = measure_source_chars(self.repo, ["pkg/link.py"])
+        findings = _measure_source_chars(self.repo, ["pkg/link.py"])
         self.assertEqual(len(findings), 1, findings)
         finding = findings[0]
         self.assertEqual(finding.subject, "pkg/link.py:not-scanned")

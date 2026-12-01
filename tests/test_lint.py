@@ -6,6 +6,8 @@ from support import BASE_CONFIG, GATE, FixtureCase, baseline_text, output
 from quality_gate.adapters import load_config
 from quality_gate.policy import ConfigError
 
+__all__ = ()
+
 
 LISP_SOURCE = """\
 ;;; lint-sample.el --- Lint fixture  -*- lexical-binding: t; -*-
@@ -92,7 +94,8 @@ class LintTests(FixtureCase):
         self.write_config(
             BASE_CONFIG.replace('checks = ["smoke"]', 'checks = ["smoke", "lint"]') + LINT_CONFIG
         )
-        self.add_file("a.py", "def greet(person):\n    return person\n")
+        self.add_file("a.py", '"""Demonstrate missing type annotations."""\ndef greet(person):\n'
+                      '    """Echo the supplied display name verbatim."""\n    return person\n')
         result, document = self.run_json("--only", "lint", env=self.default_tool_env())
         self.assertEqual(result.returncode, 1, output(result))
         check = self.check_by_id(document, "lint")
@@ -100,6 +103,88 @@ class LintTests(FixtureCase):
             row["rule"] for row in report_rows(check, "measurement", "diagnostics") if row["path"] == "a.py"
         }
         self.assertEqual(rules, {"ANN001", "ANN201"})
+
+    def test_shipped_ruff_rejects_implicit_interfaces(self) -> None:
+        from support import report_rows
+
+        self.add_file("ruff.toml", (GATE / "ruff.toml").read_bytes())
+        self.add_file("flags.py", '''
+"""Demonstrate ambiguous call-site modes."""
+
+def _emit(enabled: bool = False) -> None:
+    print(enabled)
+
+_emit(True)
+''')
+        self.add_file("parameters.py", '''
+"""Represent a call that should accept a coordinate record."""
+
+def _plot(north: int, south: int, east: int, west: int, lower: int, upper: int) -> None:
+    print(north, south, east, west, lower, upper)
+''')
+        self.add_file("docstrings.py", '''
+class Store:
+    def read(self) -> None:
+        pass
+
+def connect() -> None:
+    pass
+''')
+        result, document = self.run_json("--only", "lint", env=self.default_tool_env())
+        check = self.check_by_id(document, "lint")
+        diagnostics = report_rows(check, "measurement", "diagnostics")
+        for path, expected in (
+            ("flags.py", {"FBT001", "FBT002", "FBT003"}),
+            ("parameters.py", {"PLR0913"}),
+            ("docstrings.py", {"D100", "D101", "D102", "D103"}),
+        ):
+            with self.subTest(path=path):
+                rules = {row["rule"] for row in diagnostics if row["path"] == path}
+                self.assertEqual(rules, expected, output(result))
+
+    def test_shipped_ruff_allows_keyword_flags_and_cli_boundary(self) -> None:
+        from support import report_rows
+
+        self.add_file("ruff.toml", (GATE / "ruff.toml").read_bytes())
+        self.add_file("lint-sample.el", LISP_SOURCE.replace('value"', 'value."')
+                      .replace("lint-sample-missing-value)", "42)"))
+        source = (
+            '"""Declare the fixture command setup."""\n'
+            'def main(*, enabled: bool) -> None:\n'
+            '    print(enabled)\n'
+            'main(enabled=True)\n'
+        )
+        self.add_file("quality_gate/cli.py", source)
+        self.add_file("clean.py", source.replace(
+            '    print(enabled)', '    """Write the caller-selected mode to stdout."""\n    print(enabled)',
+        ))
+        self.add_file("a.py", '''
+"""Model a keyword-only mode in a constructor and overloaded API."""
+
+from dataclasses import dataclass, field
+from typing import Literal, overload
+
+@dataclass
+class _Ticket:
+    enabled: bool = field(kw_only=True)
+
+@overload
+def _label(*, enabled: Literal[True]) -> str: ...
+
+@overload
+def _label(*, enabled: Literal[False]) -> None: ...
+
+def _label(*, enabled: bool) -> str | None:
+    return "ticket" if enabled else None
+
+_label(enabled=_Ticket(enabled=True).enabled)
+''')
+        self.add_file("other.py", source)
+        result, document = self.run_json("--only", "lint", env=self.default_tool_env())
+        check = self.check_by_id(document, "lint")
+        self.assertEqual([
+            (row["path"], row["rule"]) for row in report_rows(check, "measurement", "diagnostics")
+        ], [("other.py", "D103")], output(result))
 
     def test_clean_tools_pass_with_shell_reported_as_unmeasured(self) -> None:
         from support import report_value

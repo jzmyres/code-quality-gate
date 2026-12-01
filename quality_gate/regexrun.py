@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import TypedDict
 
 
-class PatternJob(TypedDict):
+class _PatternJob(TypedDict):
     text: str
     patterns: dict[str, str]
 
@@ -33,7 +33,7 @@ def _named_patterns(patterns: dict[object, object], path: Path) -> dict[str, str
     return validated
 
 
-def _read_job(path: Path) -> PatternJob:
+def _read_job(path: Path) -> _PatternJob:
     document: object = json.loads(path.read_text(encoding="utf-8"))
     match document:
         case {"text": str(text), "patterns": dict() as patterns}:
@@ -41,7 +41,7 @@ def _read_job(path: Path) -> PatternJob:
     raise ValueError(f"{path}: expected text and named regular expressions")
 
 
-def evaluate(job: PatternJob) -> dict[str, list[list[str | None]]]:
+def _evaluate(job: _PatternJob) -> dict[str, list[list[str | None]]]:
     return {
         name: [
             list(match.groups())
@@ -53,7 +53,7 @@ def evaluate(job: PatternJob) -> dict[str, list[list[str | None]]]:
 
 def _run(argv: list[str]) -> int:
     job = _read_job(Path(argv[1]))
-    print(json.dumps(evaluate(job), ensure_ascii=False))
+    print(json.dumps(_evaluate(job), ensure_ascii=False))
     return 0
 
 

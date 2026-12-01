@@ -1,8 +1,11 @@
 """Find source comments outside the fixed table of tool-required lines."""
 from __future__ import annotations
 
+import ast
 import hashlib
+import io
 import re
+import tokenize
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path, PurePath
@@ -15,6 +18,7 @@ TOML = "toml"
 
 
 def comment_language(path: str, language: str | None) -> str | None:
+    """Choose a comment reader using the detected language or a recognized configuration filename."""
     if language is not None:
         return language
     name = PurePath(path).name.lower()
@@ -29,6 +33,8 @@ def comment_language(path: str, language: str | None) -> str | None:
 
 @dataclass(frozen=True)
 class Finding:
+    """Retain the source location, shortened text and optional digest needed to identify a forbidden comment.
+    """
     path: str
     line: int
     text: str
@@ -36,15 +42,18 @@ class Finding:
 
     @classmethod
     def from_text(cls, path: str, line: int, text: str) -> Finding:
+        """Hash the entire original comment and retain its first sixty characters for the report."""
         signature = hashlib.sha256(text.encode("utf-8")).hexdigest()
         return cls(path, line, text[:60], signature)
 
     def report(self) -> dict[str, str | int]:
+        """Emit the source location and display text without exposing the internal digest."""
         return {"path": self.path, "line": self.line, "text": self.text}
 
 
 @dataclass(frozen=True)
 class ReadError:
+    """Associate a source file with the reason its contents could not be inspected."""
     path: str
     text: str
 
@@ -63,8 +72,40 @@ def _allowed(kind: str, text: str, name: str = "") -> bool:
     return re.fullmatch(_ALLOWED_LINES[kind].format(name=re.escape(name)), text) is not None
 
 
-def _shebang_words(line: str) -> list[str]:
+def shebang_words(line: str) -> list[str]:
+    """Split an eligible interpreter directive, yielding no words for ordinary comments."""
     return line[2:].split() if _allowed("shebang", line) else []
+
+
+def _elisp_sections(
+    physical_lines: dict[int, str], first_code: int, commentary: int | None, code: int | None,
+) -> dict[str, int]:
+    if commentary is None or commentary >= first_code:
+        return {}
+    if not _allowed("commentary", physical_lines.get(commentary, "")):
+        return {}
+    sections = {"commentary": commentary}
+    if code is not None and commentary < code:
+        sections["code"] = code
+    return sections
+
+
+type CommentRow = tuple[int, str, str]
+type CommentPositions = tuple[int, int, int | None, int | None]
+
+
+def elisp_exempt_lines(
+    rows: list[CommentRow], name: str, positions: CommentPositions, *, emacs_script: bool
+) -> set[int]:
+    """Recognize conventional Elisp markers only at their reader-confirmed positions."""
+    last, first_code, commentary, code = positions
+    physical_lines = {line: physical for line, _, physical in rows}
+    eligible = {"header": 2 if emacs_script else 1, "footer": last}
+    eligible.update(_elisp_sections(physical_lines, first_code, commentary, code))
+    return {
+        line for kind, line in eligible.items()
+        if _allowed(kind, physical_lines.get(line, ""), name)
+    }
 
 
 type ShellCommentParser = Callable[
@@ -74,6 +115,7 @@ type ShellCommentParser = Callable[
 
 @dataclass(frozen=True)
 class CommentSource:
+    """Give language readers their repository root, subprocess settings and remaining budget."""
     root: Path
     parse_shell: ShellCommentParser
     remaining_budget: Callable[[float], float]
@@ -84,17 +126,32 @@ class CommentSource:
 type CommentDriver[Source, Row] = Callable[[Source, list[str]], tuple[list[Row], list[ReadError]]]
 
 
-def _python_findings(
-    source: Path, path: str, read: Callable[[Path, str], list[Finding]],
-) -> list[Finding]:
-    """Invoke the injected per-file Python reader."""
-    return read(source, path)
+def _python_findings(source: Path, path: str) -> list[Finding]:
+    with tokenize.open(source) as stream:
+        content = stream.read()
+        has_bom = stream.encoding == "utf-8-sig"
+    ast.parse(content, filename=path)
+    tokens = tokenize.generate_tokens(io.StringIO(content).readline)
+    return [
+        Finding.from_text(path, token.start[0], token.string)
+        for token in tokens if token.type == tokenize.COMMENT
+        and not (token.start[0] == 1 and not has_bom and _allowed("shebang", token.line.rstrip("\n")))
+    ]
+
+
+def measure_python(
+    context: CommentSource, files: list[str],
+) -> tuple[list[Finding], list[ReadError]]:
+    """Scan valid Python source for comments, retaining read and parse failures."""
+    errors = (OSError, SyntaxError, tokenize.TokenError, ValueError)
+    return read_files(context.root, files, _python_findings, errors)
 
 
 def read_files[Item](
     root: Path, files: list[str], read: Callable[[Path, str], list[Item]],
     errors: tuple[type[Exception], ...] = (OSError, ValueError),
 ) -> tuple[list[Item], list[ReadError]]:
+    """Run the supplied parser on each path and collect recoverable read errors with the results."""
     findings, failures = [], []
     for path in files:
         try:
@@ -127,6 +184,7 @@ def _toml_comments(source: Path, path: str) -> list[Finding]:
 
 
 def measure_toml(context: CommentSource, files: list[str]) -> tuple[list[Finding], list[ReadError]]:
+    """Report comments recognized by the TOML lexer across the selected files."""
     return read_files(context.root, files, _toml_comments)
 
 
@@ -224,12 +282,12 @@ class _MakeComments:
             self.definition += bool(_MAKE_DEFINE.match(line))
             return None
         rule, inline, index = _make_separators(line)
-        self.update_rule(line[:index].strip(), rule)
+        self.update_rule(line[:index].strip(), rule=rule)
         if inline is not None:
             return _recipe_comment(line, inline, self.prefix)
         return index
 
-    def update_rule(self, text: str, rule: bool) -> None:
+    def update_rule(self, text: str, *, rule: bool) -> None:
         if text:
             self.in_rule = rule
             self.definition += bool(_MAKE_DEFINE.match(text)) - (text == "endef")
@@ -248,6 +306,7 @@ def _make_comments(source: Path, path: str) -> list[Finding]:
 
 
 def measure_make(context: CommentSource, files: list[str]) -> tuple[list[Finding], list[ReadError]]:
+    """Inspect make directives and recipe bodies using the current recipe prefix."""
     return read_files(context.root, files, _make_comments)
 
 
@@ -258,14 +317,10 @@ def _unmeasured(path: str, language: str | None, error: MeasurementUnavailableEr
 
 
 def measure(
-    root: Path, files: list[str], languages: Mapping[str, str | None],
-    parse_shell: ShellCommentParser,
-    remaining_budget: Callable[[float], float],
-    emacs: str = "emacs", budget: int = 30, *,
+    source: CommentSource, files: list[str], languages: Mapping[str, str | None], *,
     driver_for: Callable[[str | None], CommentDriver[CommentSource, Finding]],
 ) -> tuple[list[Finding], list[ReadError]]:
     """Report forbidden comments and files that could not be analyzed."""
-    source = CommentSource(root, parse_shell, remaining_budget, emacs, budget)
     findings: list[Finding] = []
     errors: list[ReadError] = []
     selected = {path: comment_language(path, languages.get(path)) for path in sorted(set(files))}

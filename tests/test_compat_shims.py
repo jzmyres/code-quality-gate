@@ -10,6 +10,8 @@ from support import BASE_CONFIG, FixtureCase, baseline_text, output
 
 from quality_gate import adapters, elisp_lang, python_lang, shell_lang
 
+__all__ = ()
+
 CHECK = "compat_shims"
 CONFIG = BASE_CONFIG.replace('checks = ["smoke"]', f'checks = ["{CHECK}"]').replace(
     'pattern = "*.py"', 'pattern = "[as]*"',

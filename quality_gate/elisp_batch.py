@@ -692,3 +692,47 @@ SHAPE_READER = _POSITIONED_READER + READ_MANIFEST + r"""
                   (gethash "rules" manifest))))
     (princ (json-encode (vconcat (mapcar #'qg-shape-file (gethash "sources" manifest)))))))
 """
+
+
+API_READER = _POSITIONED_READER + READ_MANIFEST + r"""
+  (defvar qg-api-rows nil)
+  (defun qg-api-definition (form)
+    (let* ((head (car form))
+           (name (cadr form))
+           (position
+            (cond ((memq head '(defun defmacro defsubst cl-defun cl-defmacro
+                                 cl-defgeneric cl-defmethod defvar defconst defcustom defgroup)) 3)
+                  ((memq head '(defface define-minor-mode define-global-minor-mode
+                                 define-derived-mode)) 2)))
+           (doc (and position (nth position form))))
+      (when (and position (symbol-with-pos-p name))
+        (push (vector "definition" (line-number-at-pos (symbol-with-pos-pos name))
+                      (symbol-name name) (and (stringp doc) doc))
+              qg-api-rows))))
+
+  (defun qg-api-walk (form)
+    (cond
+     ((consp form)
+      (when (proper-list-p form)
+        (qg-api-definition form))
+      (qg-api-walk (car form))
+      (qg-api-walk (cdr form)))
+     ((vectorp form) (mapc #'qg-api-walk form))
+     ((and (symbol-with-pos-p form) (string-match-p "--" (symbol-name form)))
+      (push (vector "reference" (line-number-at-pos (symbol-with-pos-pos form))
+                    (symbol-name form) nil)
+            qg-api-rows))))
+
+  (defun qg-api-file (path)
+    (let ((input (qg-reader-file path)))
+      (if (stringp (car input))
+          (qg-reader-at-source
+           (car input)
+           (lambda ()
+             (let (qg-api-rows)
+               (mapc #'qg-api-walk (cadr input))
+               (vector path (vconcat qg-api-rows) nil))))
+        (vector path nil (nth 3 (car input))))))
+
+  (princ (json-encode (vconcat (mapcar #'qg-api-file (qg-reader-manifest))))))
+"""

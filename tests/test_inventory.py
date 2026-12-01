@@ -15,6 +15,8 @@ from quality_gate.adapters import load_config
 from quality_gate.files import GitFile, _InventoryValidator
 from quality_gate.policy import Config
 
+__all__ = ()
+
 sys.path.insert(0, str(GATE))
 files = importlib.import_module("quality_gate.files")
 policy = importlib.import_module("quality_gate.policy")
@@ -554,20 +556,20 @@ class InventoryTests(FixtureCase):
         self,
     ) -> None:
         self.assertEqual(
-            files._shebang_interpreter("#!/usr/bin/env -S python3 -u"),
+            files.shebang_interpreter("#!/usr/bin/env -S python3 -u"),
             "python3",
         )
         self.assertEqual(
-            files._shebang_interpreter("#!/usr/bin/env -u VAR python3"),
+            files.shebang_interpreter("#!/usr/bin/env -u VAR python3"),
             "python3",
         )
         self.assertEqual(
-            files._shebang_interpreter("#!/usr/bin/env VAR=1 bash"),
+            files.shebang_interpreter("#!/usr/bin/env VAR=1 bash"),
             "bash",
         )
-        self.assertEqual(files._shebang_interpreter("#!/bin/sh -e"), "sh")
-        self.assertIsNone(files._shebang_interpreter("#!/usr/bin/env -i"))
-        self.assertIsNone(files._shebang_interpreter("not a shebang"))
+        self.assertEqual(files.shebang_interpreter("#!/bin/sh -e"), "sh")
+        self.assertIsNone(files.shebang_interpreter("#!/usr/bin/env -i"))
+        self.assertIsNone(files.shebang_interpreter("not a shebang"))
 
     def test_env_interpreter_scan_returns_the_first_command(self) -> None:
         self.assertEqual(
@@ -663,7 +665,7 @@ class InventoryTests(FixtureCase):
                 self.assertFalse(entry.gitlink)
 
     def _inventory_after_deletion(
-        self, staged: bool
+        self, *, staged: bool
     ) -> subprocess.CompletedProcess[str]:
         self.add_file("gone.md", "# gone\n")
         self.git("add", "gone.md")
@@ -675,7 +677,7 @@ class InventoryTests(FixtureCase):
     def test_a_deletion_is_not_enumerated(self) -> None:
         for staged in (False, True):
             with self.subTest(staged=staged):
-                result = self._inventory_after_deletion(staged)
+                result = self._inventory_after_deletion(staged=staged)
                 text = output(result)
                 self.assertEqual(result.returncode, 0, text)
                 self.assertNotIn("gone.md", text)
@@ -689,7 +691,7 @@ class InventoryTests(FixtureCase):
         )
         for staged in (False, True):
             with self.subTest(staged=staged):
-                result = self._inventory_after_deletion(staged)
+                result = self._inventory_after_deletion(staged=staged)
                 text = output(result)
                 self.assertEqual(result.returncode, 1, text)
                 self.assertIn("gone.md", text)
@@ -704,7 +706,7 @@ class InventoryTests(FixtureCase):
         result = self.run_qg("inventory")
         text = output(result)
         self.assertEqual(result.returncode, 0, text)
-        self.assertIn("gone.md", files.enumerate_files(self.repo))
+        self.assertIn("gone.md", files._enumerate_files(self.repo))
 
     def test_shebang_reads_are_bounded(self) -> None:
         path = self.repo / "long-shebang"

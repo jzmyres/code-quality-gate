@@ -37,7 +37,9 @@ from quality_gate.files import DiffBase, DiffBaseOverride
 from quality_gate.lint import LintSpec
 from quality_gate.policy import UsageError
 from quality_gate.trust import prepare_trust
-from quality_gate.adapters import evaluate
+from quality_gate.adapters import _evaluate
+
+__all__ = ()
 
 CLONE_FILES = ("a.py", "b.py")
 CLONES_HEADER = (
@@ -767,8 +769,8 @@ class PruneTrustRefusalTests(TrustCase):
 class StubFloorTrustTests(TrustCase):
     def setUp(self) -> None:
         super().setUp()
-        adapters.register_adapter(FLOOR_STUB)
-        self.addCleanup(adapters.remove_adapter, FLOOR_STUB.name)
+        adapters._register_adapter(FLOOR_STUB)
+        self.addCleanup(adapters._remove_adapter, FLOOR_STUB.name)
         self.write_config(FLOOR_CONFIG.replace(
             'enforcement = "enforced"', 'enforcement = "enforced"\ndirection = "max"',
         ))
@@ -827,8 +829,8 @@ class StubFloorTrustTests(TrustCase):
             default_direction="min",
             entry_direction=lambda _subject, _configured: "min",
         )
-        adapters.remove_adapter(descriptor.name)
-        adapters.register_adapter(descriptor)
+        adapters._remove_adapter(descriptor.name)
+        adapters._register_adapter(descriptor)
         prepared = prepare_trust(self.repo, self.directory, [])
         self.addCleanup(prepared.close)
         check = prepared.config.checks["floor"]
@@ -838,7 +840,7 @@ class StubFloorTrustTests(TrustCase):
         assert entries is not None
         for value, satisfied in ((3, False), (4, True), (5, True)):
             with self.subTest(value=value):
-                result = evaluate(
+                result = _evaluate(
                     [ratchet.Finding("floor-subject", value, "file:1", kind="floor")],
                     list(entries),
                     threshold=0,
@@ -1345,7 +1347,7 @@ class RenamedSuiteTrustTests(TrustCase):
 
     def arrange_decision_case(
         self,
-        policy_changed: bool,
+        *, policy_changed: bool,
         trusted_suite: bool,
         candidate_suite: bool,
     ) -> None:
@@ -1412,9 +1414,9 @@ class RenamedSuiteTrustTests(TrustCase):
                 candidate_suite=case["candidate_suite"],
             ):
                 self.arrange_decision_case(
-                    case["policy"] == "changed",
-                    bool(case["trusted_suite"]),
-                    bool(case["candidate_suite"]),
+                    policy_changed=case["policy"] == "changed",
+                    trusted_suite=bool(case["trusted_suite"]),
+                    candidate_suite=bool(case["candidate_suite"]),
                 )
                 authorization = (
                     ("--allow-protected", "quality-gate.toml")
@@ -1962,7 +1964,7 @@ class RepositoryPolicyTests(TrustCase):
         self.assertIn("ruff.toml", real.protect_paths)
         ruff_config = (GATE / "ruff.toml").read_text(encoding="utf-8")
         self.add_file("ruff.toml", ruff_config)
-        self.add_file("a.py", "import os\n")
+        self.add_file("a.py", '"""Trigger the unused-import lint rule."""\nimport os\n')
         self.write_config(self.repository_config())
         revision = self.directory_revision()
         self.add_file("ruff.toml", ruff_config.replace('[lint]\n', '[lint]\nignore = ["F401"]\n', 1))

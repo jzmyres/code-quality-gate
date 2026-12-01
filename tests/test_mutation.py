@@ -18,6 +18,8 @@ from support import GATE
 sys.path.insert(0, str(GATE / "tests"))
 import mutate_gate as mutation
 
+__all__ = ()
+
 
 class MutationRunnerTests(unittest.TestCase):
     def setUp(self) -> None:
@@ -216,7 +218,10 @@ class MutationRunnerTests(unittest.TestCase):
             mock.patch.object(mutation.os, "killpg", side_effect=ProcessLookupError),
         ):
             status, _result, detail = mutation._run_suite(
-                self.root, "tests", self.root, 1, self.root / "driver.py"
+                self.root,
+                "tests",
+                self.root,
+                settings=mutation._SuiteInvocation(timeout=1, driver=self.root / "driver.py"),
             )
         self.assertEqual(status, "timed out")
         self.assertIn("exceeded", detail)
@@ -228,7 +233,8 @@ class MutationRunnerTests(unittest.TestCase):
             "    def test_value(self):\n        pass\n"
         )
         status, result, _detail = mutation._run_suite(
-            self.root, "tests", self.root, 4, Path(mutation.__file__).resolve()
+            self.root, "tests", self.root,
+            settings=mutation._SuiteInvocation(timeout=4, driver=Path(mutation.__file__).resolve()),
         )
         self.assertEqual(status, "failed")
         self.assertEqual(

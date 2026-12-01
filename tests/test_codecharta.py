@@ -7,6 +7,8 @@ import unittest
 from quality_gate import codecharta, gate_result
 from support import FixtureCase, output, report_object, report_rows, report_text, report_value
 
+__all__ = ()
+
 MINIMAL: dict[str, object] = {
     "meta": {"projectName": "Hello", "apiVersion": "2.1", "checksum": "a27742273fea0f455807fa68b3462052"},
     "files": [{
@@ -62,15 +64,17 @@ class CodeChartaExportTests(FixtureCase):
 class CodeChartaTests(unittest.TestCase):
     def test_documented_ids_and_checksum(self) -> None:
         root, = report_rows(MINIMAL, "files")
-        self.assertEqual(codecharta.node_id("Folder", "/"), root["id"])
+        self.assertEqual(codecharta._node_id("Folder", "/"), root["id"])
         for file in report_rows(root, "children"):
-            self.assertEqual(codecharta.node_id("File", "/" + report_text(file, "name")), file["id"])
+            self.assertEqual(codecharta._node_id("File", "/" + report_text(file, "name")), file["id"])
         self.assertEqual(
-            codecharta.checksum(report_rows(MINIMAL, "files"), report_object(MINIMAL, "lenses")),
+            codecharta._checksum(report_rows(MINIMAL, "files"), report_object(MINIMAL, "lenses")),
             report_value(MINIMAL, "meta", "checksum"),
         )
-        self.assertEqual(codecharta.node_id("File", "/cafe\u0301.py"), codecharta.node_id("File", "/café.py"))
-        self.assertEqual(codecharta.checksum([{"name": "é"}], {}), "68e45a9efa4293d7dff7df96abac2a76")
+        self.assertEqual(
+            codecharta._node_id("File", "/cafe\u0301.py"), codecharta._node_id("File", "/café.py")
+        )
+        self.assertEqual(codecharta._checksum([{"name": "é"}], {}), "68e45a9efa4293d7dff7df96abac2a76")
 
     def test_file_tree_and_metrics_follow_snapshot_evidence(self) -> None:
         first = measured(value=7, measurement={"cc": 3, "coverage": 0.75})
@@ -111,7 +115,7 @@ class CodeChartaTests(unittest.TestCase):
             {
                 "projectName": "fixture",
                 "apiVersion": "2.1",
-                "checksum": codecharta.checksum(
+                "checksum": codecharta._checksum(
                     report_rows(document, "files"), report_object(document, "lenses")
                 ),
             },
@@ -120,9 +124,9 @@ class CodeChartaTests(unittest.TestCase):
         folder, = report_rows(root, "children")
         hello, helper = report_rows(folder, "children")
         self.assertEqual(root, {"id": "164ddff4bb1345e1", "name": "root", "type": "Folder", "children": [
-            {"id": codecharta.node_id("Folder", "/src"), "name": "src", "type": "Folder", "children": [
-                {"id": codecharta.node_id("File", "/src/hello.ts"), "name": "hello.ts", "type": "File"},
-                {"id": codecharta.node_id("File", "/src/helper.ts"), "name": "helper.ts", "type": "File"},
+            {"id": codecharta._node_id("Folder", "/src"), "name": "src", "type": "Folder", "children": [
+                {"id": codecharta._node_id("File", "/src/hello.ts"), "name": "hello.ts", "type": "File"},
+                {"id": codecharta._node_id("File", "/src/helper.ts"), "name": "helper.ts", "type": "File"},
             ]},
         ]})
         metrics = report_object(document, "lenses", "metrics")
@@ -177,7 +181,7 @@ class CodeChartaTests(unittest.TestCase):
         folder, = report_rows(report_rows(document, "files")[0], "children")
         child, = report_rows(folder, "children")
         self.assertEqual((folder["name"], child["name"]), tuple(path.split("/")))
-        self.assertEqual(child["id"], codecharta.node_id("File", "/café/niño.py"))
+        self.assertEqual(child["id"], codecharta._node_id("File", "/café/niño.py"))
         self.assertEqual(
             report_value(document, "lenses", "metrics"), {"attributes": {}, "attributeTypes": {}}
         )
@@ -197,7 +201,7 @@ class CodeChartaTests(unittest.TestCase):
             {**check, "id": "module-graph", "adapter": "module_graph",
              "measurement": {"edges": [edge, {**edge, "line": 3}]}},
         ]
-        snapshot = gate_result.repository_map(document)
+        snapshot = gate_result._repository_map(document)
         self.assertEqual(snapshot["edges"], [
             {"source": "module_graph", "from": "src.py", "to": "helper.py", "count": 3},
         ])

@@ -32,7 +32,7 @@ Evidence = TypeVar("Evidence")
 
 
 @dataclass
-class Churn:
+class _Churn:
     revisions: int = 0
     added: int = 0
     deleted: int = 0
@@ -44,7 +44,7 @@ class Churn:
 
 
 @dataclass(frozen=True)
-class Commit:
+class _Commit:
     sha: str
     files: dict[str, tuple[int, int] | None]
 
@@ -61,7 +61,7 @@ def _parse_numstat(row: bytes) -> tuple[str, tuple[int, int] | None]:
     return name, (int(added), int(deleted))
 
 
-def _parse_commit(record: bytes) -> Commit:
+def _parse_commit(record: bytes) -> _Commit:
     sha, _, stats = record.partition(b"\0\n")
     if not COMMIT.fullmatch(sha):
         raise ValueError("invalid commit ID")
@@ -69,10 +69,10 @@ def _parse_commit(record: bytes) -> Commit:
     files = dict(_parse_numstat(row) for row in rows)
     if len(files) != len(rows):
         raise ValueError("duplicate numstat path")
-    return Commit(sha.decode("ascii"), files)
+    return _Commit(sha.decode("ascii"), files)
 
 
-def _parse_log(log_bytes: bytes, limit: int) -> list[Commit]:
+def _parse_log(log_bytes: bytes, limit: int) -> list[_Commit]:
     records = log_bytes.removeprefix(b"\0").removesuffix(b"\0")
     if len(log_bytes) - len(records) != 2:
         raise ValueError("missing or malformed commit records")
@@ -82,16 +82,16 @@ def _parse_log(log_bytes: bytes, limit: int) -> list[Commit]:
     return commits
 
 
-def _file_churn(commits: list[Commit]) -> dict[str, dict[str, int]]:
-    files: dict[str, Churn] = {}
+def _file_churn(commits: list[_Commit]) -> dict[str, dict[str, int]]:
+    files: dict[str, _Churn] = {}
     for commit in commits:
         for path, counts in commit.files.items():
-            files.setdefault(path, Churn()).record(*(counts or (0, 0)))
+            files.setdefault(path, _Churn()).record(*(counts or (0, 0)))
     return {path: asdict(files[path]) for path in sorted(files)}
 
 
 def _shared_revisions(
-    commits: list[Commit], revisions: Counter[str], minimum: int,
+    commits: list[_Commit], revisions: Counter[str], minimum: int,
 ) -> Counter[tuple[str, str]]:
     candidates = {path for path, count in revisions.items() if count >= minimum}
     return Counter(
@@ -99,11 +99,11 @@ def _shared_revisions(
     )
 
 
-def _eligible_commits(commits: list[Commit], maximum: int) -> list[Commit]:
+def _eligible_commits(commits: list[_Commit], maximum: int) -> list[_Commit]:
     return [commit for commit in commits if len(commit.files) <= maximum]
 
 
-def _coupling(commits: list[Commit], spec: HistorySpec) -> tuple[list[dict[str, str | int]], int]:
+def _coupling(commits: list[_Commit], spec: HistorySpec) -> tuple[list[dict[str, str | int]], int]:
     eligible = _eligible_commits(commits, spec.max_changeset_size)
     revisions: Counter[str] = Counter()
     for commit in eligible:
@@ -120,7 +120,7 @@ def _coupling(commits: list[Commit], spec: HistorySpec) -> tuple[list[dict[str, 
 
 
 @dataclass(frozen=True)
-class Hunk:
+class _Hunk:
     old_start: int
     removed: tuple[bytes, ...]
     new_start: int
@@ -132,10 +132,10 @@ class Hunk:
 
 
 @dataclass(frozen=True)
-class Patch:
-    hunks: list[Hunk]
-    deleted: bool
-    type_changed: bool = False
+class _Patch:
+    hunks: list[_Hunk]
+    deleted: bool = field(kw_only=True)
+    type_changed: bool = field(default=False, kw_only=True)
 
 
 def _patch_path(header: bytes) -> str:
@@ -152,17 +152,17 @@ def _hunk_lines(lines: list[bytes], prefix: bytes) -> tuple[bytes, ...]:
     return tuple(line[1:] for line in lines if line.startswith(prefix))
 
 
-def _hunk(header: re.Match[bytes], body: bytes) -> Hunk:
+def _hunk(header: re.Match[bytes], body: bytes) -> _Hunk:
     old, old_count, new, new_count = header.groups()
     lines = body.split(b"\n")
     removed = _hunk_lines(lines, b"-")
     added = _hunk_lines(lines, b"+")
     if (len(removed), len(added)) != (int(old_count or b"1"), int(new_count or b"1")):
         raise ValueError("invalid unified diff hunk counts")
-    return Hunk(int(old), removed, int(new), added)
+    return _Hunk(int(old), removed, int(new), added)
 
 
-def _parse_hunks(diff: bytes) -> list[Hunk]:
+def _parse_hunks(diff: bytes) -> list[_Hunk]:
     headers = list(HUNK.finditer(diff))
     if not headers or headers[0].start() != 0:
         raise ValueError("missing unified diff hunks")
@@ -170,28 +170,30 @@ def _parse_hunks(diff: bytes) -> list[Hunk]:
     return [_hunk(header, diff[header.end():end]) for header, end in zip(headers, ends, strict=True)]
 
 
-def _parse_file_patch(block: bytes) -> tuple[str, Patch]:
+def _parse_file_patch(block: bytes) -> tuple[str, _Patch]:
     old, new, diff = block.split(b"\n", 2)
     if not new.startswith(b"+++ "):
         raise ValueError("missing unified diff header")
     deleted = new == b"+++ /dev/null"
     path = _patch_path(old if deleted else new[4:])
-    return path, Patch(_parse_hunks(diff), deleted)
+    return path, _Patch(_parse_hunks(diff), deleted=deleted)
 
 
-def _file_type_change(previous: Patch, replacement: Patch) -> Patch:
+def _file_type_change(previous: _Patch, replacement: _Patch) -> _Patch:
     if not previous.deleted or replacement.deleted:
         raise ValueError("duplicate unified diff path")
-    old, = previous.hunks
-    new, = replacement.hunks
-    return Patch([Hunk(old.old_start, old.removed, new.new_start, new.added)], False, type_changed=True)
+    (old,) = previous.hunks
+    (new,) = replacement.hunks
+    return _Patch(
+        [_Hunk(old.old_start, old.removed, new.new_start, new.added)], deleted=False, type_changed=True
+    )
 
 
-def _parse_patches(patch_bytes: bytes) -> dict[str, Patch]:
+def _parse_patches(patch_bytes: bytes) -> dict[str, _Patch]:
     header, *blocks = patch_bytes.split(b"\ndiff --git ")
     if header.strip():
         raise ValueError("invalid unified diff")
-    files: dict[str, Patch] = {}
+    files: dict[str, _Patch] = {}
     for block in blocks:
         _, _, body = block.partition(b"\n--- ")
         if body:
@@ -201,7 +203,7 @@ def _parse_patches(patch_bytes: bytes) -> dict[str, Patch]:
     return files
 
 
-def _patches_for_commit(patch_bytes: bytes, commit: Commit, paths: set[str]) -> dict[str, Patch]:
+def _patches_for_commit(patch_bytes: bytes, commit: _Commit, paths: set[str]) -> dict[str, _Patch]:
     """Check that changed text has hunks, regardless of Git's numstat diff context."""
     patches = _parse_patches(patch_bytes)
     for path in commit.files.keys() & paths:
@@ -211,7 +213,7 @@ def _patches_for_commit(patch_bytes: bytes, commit: Commit, paths: set[str]) -> 
     return patches
 
 
-def _parse_patch_log(log_bytes: bytes, commits: list[Commit], paths: set[str]) -> list[dict[str, Patch]]:
+def _parse_patch_log(log_bytes: bytes, commits: list[_Commit], paths: set[str]) -> list[dict[str, _Patch]]:
     header, *records = log_bytes.split(b"\0")
     if header or len(records) != len(commits):
         raise ValueError("unexpected patch record count")
@@ -235,14 +237,14 @@ def _git_output(root: Path, args: list[str], parse: Callable[[bytes], Evidence])
 
 
 @dataclass
-class FunctionHistory:
+class _FunctionHistory:
     path: str
     subject: str
     start_line: int
     end_line: int
     start: int
     end: int
-    churn: Churn = field(default_factory=Churn)
+    churn: _Churn = field(default_factory=_Churn)
     stopped: dict[str, str | None] | None = None
 
     def report(self) -> dict[str, object]:
@@ -250,16 +252,16 @@ class FunctionHistory:
                 "end_line": self.end_line, **asdict(self.churn), "stopped": self.stopped}
 
 
-def _read_subject(value: object) -> FunctionHistory:
+def _read_subject(value: object) -> _FunctionHistory:
     row = mapping(value, "function measurement")
     path = json_field(row["path"], str, "path")
     subject = json_field(row["subject"], str, "subject")
     start = json_field(row["start_line"], int, "start_line")
     end = json_field(row["end_line"], int, "end_line")
-    return FunctionHistory(path, subject, start, end, start, end)
+    return _FunctionHistory(path, subject, start, end, start, end)
 
 
-def _subjects(results: Iterable[CheckResult]) -> dict[str, list[FunctionHistory]]:
+def _subjects(results: Iterable[CheckResult]) -> dict[str, list[_FunctionHistory]]:
     subjects = {}
     for check in results:
         if check.adapter not in CRAP_ADAPTERS or check.measurement is None:
@@ -267,7 +269,7 @@ def _subjects(results: Iterable[CheckResult]) -> dict[str, list[FunctionHistory]
         for value in array(check.measurement.get("function_measurements", []), "function measurements"):
             row = _read_subject(value)
             subjects[row.path, row.start_line, row.end_line, row.subject] = row
-    files: dict[str, list[FunctionHistory]] = {}
+    files: dict[str, list[_FunctionHistory]] = {}
     for key in sorted(subjects):
         entry = subjects[key]
         files.setdefault(entry.path, []).append(entry)
@@ -278,13 +280,13 @@ def _overlap(start: int, end: int, first: int, size: int) -> int:
     return max(0, min(end + 1, first + size) - max(start, first))
 
 
-def _touches(hunk: Hunk, start: int, end: int) -> bool:
+def _touches(hunk: _Hunk, start: int, end: int) -> bool:
     if not hunk.added:
         return start < hunk.boundary <= end
     return bool(_overlap(start, end, hunk.new_start, len(hunk.added)))
 
 
-def _map_line(line: int, hunks: list[Hunk], *, start: bool) -> int:
+def _map_line(line: int, hunks: list[_Hunk], *, start: bool) -> int:
     offset = 0
     for hunk in hunks:
         if line < hunk.boundary:
@@ -298,7 +300,7 @@ def _map_line(line: int, hunks: list[Hunk], *, start: bool) -> int:
     return line + offset
 
 
-def _touched_lines(hunks: list[Hunk], start: int, end: int) -> tuple[int, int] | None:
+def _touched_lines(hunks: list[_Hunk], start: int, end: int) -> tuple[int, int] | None:
     touched = [hunk for hunk in hunks if _touches(hunk, start, end)]
     if not touched:
         return None
@@ -307,7 +309,7 @@ def _touched_lines(hunks: list[Hunk], start: int, end: int) -> tuple[int, int] |
     return added, deleted
 
 
-def _added_span(hunks: list[Hunk], start: int, end: int) -> tuple[bytes, ...]:
+def _added_span(hunks: list[_Hunk], start: int, end: int) -> tuple[bytes, ...]:
     for hunk in hunks:
         offset = start - hunk.new_start
         if 0 <= offset and end < hunk.new_start + len(hunk.added):
@@ -315,7 +317,7 @@ def _added_span(hunks: list[Hunk], start: int, end: int) -> tuple[bytes, ...]:
     return ()
 
 
-def _removed_spans(hunks: list[Hunk], span: tuple[bytes, ...]) -> list[int]:
+def _removed_spans(hunks: list[_Hunk], span: tuple[bytes, ...]) -> list[int]:
     return [
         hunk.old_start + index
         for hunk in hunks
@@ -324,13 +326,13 @@ def _removed_spans(hunks: list[Hunk], span: tuple[bytes, ...]) -> list[int]:
     ]
 
 
-def _moved_span(hunks: list[Hunk], start: int, end: int) -> int | None:
+def _moved_span(hunks: list[_Hunk], start: int, end: int) -> int | None:
     span = _added_span(hunks, start, end)
     matches = _removed_spans(hunks, span) if span else []
     return matches[0] if len(matches) == 1 else None
 
 
-def _map_whole_span(function: FunctionHistory, patch: Patch, commit: str | None,
+def _map_whole_span(function: _FunctionHistory, patch: _Patch, commit: str | None,
                     counts: tuple[int, int]) -> None:
     moved = None if patch.type_changed else _moved_span(patch.hunks, function.start, function.end)
     if moved is not None:
@@ -342,7 +344,7 @@ def _map_whole_span(function: FunctionHistory, patch: Patch, commit: str | None,
     function.stopped = {"commit": commit, "reason": "range replaced whole"}
 
 
-def _walk_patch(function: FunctionHistory, patch: Patch, commit: str | None) -> None:
+def _walk_patch(function: _FunctionHistory, patch: _Patch, commit: str | None) -> None:
     start, end = function.start, function.end
     counts = _touched_lines(patch.hunks, start, end)
     if patch.deleted:
@@ -362,12 +364,12 @@ def _pathspecs(paths: set[str]) -> list[str]:
     return ["--", *(f":(top,literal){path}" for path in sorted(paths))]
 
 
-def _working_patches(root: Path, revision: str, paths: set[str]) -> dict[str, Patch]:
+def _working_patches(root: Path, revision: str, paths: set[str]) -> dict[str, _Patch]:
     args = ["diff", *PATCH, revision, *_pathspecs(paths)]
     return _git_output(root, args, lambda log_bytes: _parse_patches(b"\n" + log_bytes))
 
 
-def _historical_patches(root: Path, commits: list[Commit], paths: set[str]) -> list[dict[str, Patch]]:
+def _historical_patches(root: Path, commits: list[_Commit], paths: set[str]) -> list[dict[str, _Patch]]:
     args = [
         "log", *PATCH, "--no-walk=unsorted", "--root",
         "--diff-merges=first-parent", "--no-notes", "--no-show-signature", "--format=%x00%H",
@@ -377,7 +379,7 @@ def _historical_patches(root: Path, commits: list[Commit], paths: set[str]) -> l
 
 
 def _walk_commit(
-    commit: Commit, patches: dict[str, Patch], subjects: dict[str, list[FunctionHistory]],
+    commit: _Commit, patches: dict[str, _Patch], subjects: dict[str, list[_FunctionHistory]],
 ) -> None:
     for path in commit.files.keys() & subjects.keys():
         patch = patches.get(path)
@@ -386,21 +388,21 @@ def _walk_commit(
                 _walk_function(row, commit, patch)
 
 
-def _walk_function(row: FunctionHistory, commit: Commit, patch: Patch | None) -> None:
+def _walk_function(row: _FunctionHistory, commit: _Commit, patch: _Patch | None) -> None:
     if commit.files[row.path] is None:
         row.stopped = {"commit": commit.sha, "reason": "binary change has no line mapping"}
     elif patch is not None:
         _walk_patch(row, patch, commit.sha)
 
 
-def _align_worktree(root: Path, revision: str, subjects: dict[str, list[FunctionHistory]]) -> None:
+def _align_worktree(root: Path, revision: str, subjects: dict[str, list[_FunctionHistory]]) -> None:
     working = _working_patches(root, revision, set(subjects))
     for path in working.keys() & subjects.keys():
         for row in subjects[path]:
             _walk_patch(row, working[path], None)
 
 
-def _walk_history(root: Path, commits: list[Commit], subjects: dict[str, list[FunctionHistory]]) -> None:
+def _walk_history(root: Path, commits: list[_Commit], subjects: dict[str, list[_FunctionHistory]]) -> None:
     paths = set(subjects)
     relevant = [commit for commit in commits if not commit.files.keys().isdisjoint(paths)]
     if not relevant:
@@ -411,7 +413,7 @@ def _walk_history(root: Path, commits: list[Commit], subjects: dict[str, list[Fu
 
 
 def _function_churn(
-    root: Path, commits: list[Commit], results: Iterable[CheckResult],
+    root: Path, commits: list[_Commit], results: Iterable[CheckResult],
 ) -> list[dict[str, object]]:
     subjects = _subjects(results)
     if not subjects:

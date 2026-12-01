@@ -16,6 +16,8 @@ import posixpath
 import stat
 import sys
 import tempfile
+from .ratchet import BaselineMetric
+from .policy import PolicyValidation
 from collections.abc import Iterator, Mapping
 from contextlib import AbstractContextManager
 from dataclasses import asdict, dataclass, field, replace
@@ -25,15 +27,16 @@ from typing import TypedDict
 
 from . import policy
 from . import tools as tools_module
-from .adapters import _config_from_data, adapter_for, load_config
+from .adapters import config_from_document, adapter_for, load_config
+from .runner import RunLimits
 from .files import (
-    DiffBase, DiffBaseOverride, GitInspectionError, _git, _split_nul, _type_name, run_git,
+    GitExecution,
+    DiffBase, DiffBaseOverride, GitInspectionError, git, split_nul, type_name, run_git,
 )
 from .gate_result import RunDocument
-from .payload import PayloadError
 from .policy import CheckDef, Config, GateError, UsageError as UsageError
 from .ratchet import BaselineEntry, load_baseline, tighter_bound
-from .tools import Tool, _default_lock_path, _tool_payload_digest, _tools_dir, load_tools
+from .tools import Tool, default_lock_path, tool_payload_digest, tool_cache_dir, load_tools
 
 POLICY_NAME = "quality-gate.toml"
 LOCK_NAME = "tools.lock.toml"
@@ -42,7 +45,7 @@ REVISION_GIT_BUDGET_SECONDS = 60.0
 
 
 @dataclass(frozen=True)
-class ProtectedInput:
+class _ProtectedInput:
     path: str
     kind: str
     rev_sha256: str | None
@@ -64,7 +67,7 @@ class ProtectedInput:
         return document
 
 
-def _blocked_paths(protected: list[ProtectedInput]) -> list[str]:
+def _blocked_paths(protected: list[_ProtectedInput]) -> list[str]:
     return [item.path for item in protected if item.status == "blocked"]
 
 
@@ -72,13 +75,13 @@ def _file_description(sha256: str | None) -> str:
     return f"file {sha256}" if sha256 is not None else "missing -"
 
 
-def _not_applied(item: ProtectedInput) -> str:
+def _not_applied(item: _ProtectedInput) -> str:
     if not item.ignored_entries:
         return ""
     return "; not applied: " + ", ".join(item.ignored_entries)
 
 
-def _blocked_detail(item: ProtectedInput) -> str:
+def _blocked_detail(item: _ProtectedInput) -> str:
     return (
         f"check: protected input {item.path}: REV "
         f"{_file_description(item.rev_sha256)}; candidate "
@@ -89,11 +92,13 @@ def _blocked_detail(item: ProtectedInput) -> str:
 
 @dataclass
 class Trust:
+    """Keep the trusted configuration, authorized input changes and before-and-after run identities together.
+    """
     root: Path
     revision: str
     config: Config
     rev_config: Config
-    protected: list[ProtectedInput]
+    protected: list[_ProtectedInput]
     lock_path: Path
     lock_tools: dict[str, Tool]
     reader: _TrustedTree
@@ -105,13 +110,16 @@ class Trust:
     identity_after: _Identity | None = None
 
     def activate(self) -> AbstractContextManager[None]:
+        """Use the authorized tool lock while the associated run measures its candidate."""
         return tools_module.lock_override(self.lock_path, self.lock_tools)
 
     def close(self) -> None:
+        """Release temporary evidence prepared for authorization and report cleanup failures."""
         for directory in reversed(self.temporary):
             directory.cleanup()
 
     def to_json(self) -> dict[str, object]:
+        """Expose authorization decisions and observed identities for the versioned trust report."""
         return {
             "path": str(self.trusted),
             "digest": self.reader.digest(),
@@ -121,6 +129,7 @@ class Trust:
         }
 
     def blocked_notices(self) -> list[str]:
+        """List protected changes that need explicit authorization before checks can run."""
         blocked = _blocked_paths(self.protected)
         if not blocked:
             return []
@@ -131,6 +140,7 @@ class Trust:
         ]
 
     def report_blocked(self) -> bool:
+        """Publish a blocked decision with the protected files that prevented execution."""
         notices = self.blocked_notices()
         self._report(notices, None)
         return bool(notices)
@@ -138,6 +148,7 @@ class Trust:
     def finish(
         self, code: int, document: RunDocument, *, notices: list[str] | None = None,
     ) -> tuple[int, RunDocument]:
+        """Validate run identity stability and attach the result of trust checks to the report."""
         after = _capture_identity(self)
         problems = _identity_problems(self.identity_before or {}, after)
         self.identity_after = after
@@ -240,7 +251,7 @@ def _candidate_files(root: Path) -> list[str]:
     include those files in its listing.
     """
     try:
-        return _split_nul(_git(root, ["ls-files", "-z", "-c", "-o"], f"{root}: cannot list the candidate"))
+        return split_nul(git(root, ["ls-files", "-z", "-c", "-o"], f"{root}: cannot list the candidate"))
     except GitInspectionError as error:
         raise UsageError(str(error)) from error
 
@@ -255,7 +266,7 @@ def _candidate_error(path: Path, detail: str) -> UsageError:
 def _kind_name(mode: int) -> str:
     if stat.S_ISDIR(mode):
         return "a directory"
-    name = _type_name(mode)
+    name = type_name(mode)
     return f"a {name}" if name else "a non-regular file"
 
 
@@ -460,7 +471,7 @@ def _policy_config(
     root: Path,
     rev_config: Config,
     item: _Input,
-    authorized: bool,
+    *, authorized: bool,
 ) -> tuple[Config, str]:
     if not _input_changed(item):
         return rev_config, "unchanged"
@@ -485,11 +496,13 @@ def _entries_from_bytes(
     extras = descriptor.extras if descriptor is not None else ()
     return load_baseline(
         path,
-        check_id=check.id,
-        metric_version=check.metric_version,
-        allowed_extras=extras,
-        descriptor=descriptor,
-        direction=check.direction,
+        metric=BaselineMetric(
+            check_id=check.id,
+            metric_version=check.metric_version,
+            allowed_extras=extras,
+            descriptor=descriptor,
+            direction=check.direction,
+        ),
     )
 
 
@@ -596,7 +609,7 @@ def _check_baseline_name(check: CheckDef, config_root: Path) -> str | None:
 
 
 def _baseline_status(
-    item: _Input, tightened: bool, ignored: tuple[str, ...], invalid: bool
+    item: _Input, *, tightened: bool, ignored: tuple[str, ...], invalid: bool
 ) -> str:
     if not _input_changed(item):
         return "unchanged"
@@ -605,17 +618,23 @@ def _baseline_status(
     return "blocked"
 
 
+@dataclass(frozen=True, kw_only=True)
+class _CandidateBaseline:
+    item: _Input
+    raw: bytes
+
+
 def _merged_baseline(
     temporary: Path,
     source: _TrustedTree,
     relative: str,
     check: CheckDef,
-    item: _Input,
-    raw: bytes,
+    *,
+    candidate: _CandidateBaseline,
 ) -> tuple[list[BaselineEntry], str, tuple[str, ...]]:
     revision_entries = _rev_entries(temporary, source, relative, check)
     candidate_entries, invalid = _candidate_entries(
-        temporary, raw, relative, check
+        temporary, candidate.raw, relative, check
     )
     ignored: tuple[str, ...]
     if invalid:
@@ -626,7 +645,7 @@ def _merged_baseline(
         )
     return (
         merged,
-        _baseline_status(item, tightened, ignored, invalid),
+        _baseline_status(candidate.item, tightened=tightened, ignored=ignored, invalid=invalid),
         ignored,
     )
 
@@ -655,16 +674,39 @@ def _candidate_baseline(root: Path, name: str, item: _Input) -> bytes:
     return raw
 
 
+@dataclass(frozen=True, kw_only=True)
+class _BaselinePolicies:
+    rev_config: Config
+    config: Config
+
+
+@dataclass(frozen=True, kw_only=True)
+class _BaselineAuthorization:
+    inputs: dict[str, _Input]
+    allowed: set[str]
+
+
+@dataclass(frozen=True, kw_only=True)
+class RevisionPolicyView:
+    """Select the historical or candidate path context used to validate a policy from Git."""
+    sha: str | None = None
+    candidate_root: Path | None = None
+    historical: bool = False
+
+
+_DEFAULT_REVISION_POLICY_VIEW = RevisionPolicyView()
+
+
 def _apply_baselines(
     root: Path,
     source: _TrustedTree,
-    rev_config: Config,
-    config: Config,
-    inputs: dict[str, _Input],
-    allowed: set[str],
     temporary: Path,
+    *,
+    policies: _BaselinePolicies,
+    authorization: _BaselineAuthorization,
 ) -> tuple[Config, dict[str, str], dict[str, tuple[str, ...]]]:
-    rev_names = _baseline_names(rev_config)
+    config = policies.config
+    rev_names = _baseline_names(policies.rev_config)
     _baseline_names(config)
     checks: dict[str, CheckDef] = {}
     statuses: dict[str, str] = {}
@@ -674,17 +716,17 @@ def _apply_baselines(
         if relative is None:
             checks[name] = check
             continue
-        item = inputs[relative]
+        item = authorization.inputs[relative]
         raw = _candidate_baseline(root, name, item)
-        if relative not in rev_names or relative in allowed:
-            status = _declared_status(item, allowed)
+        if relative not in rev_names or relative in authorization.allowed:
+            status = _declared_status(item, authorization.allowed)
             entries = (
                 [] if status == "blocked" else _required_candidate_entries(temporary, raw, relative, check)
             )
             statuses[relative] = status
         else:
             entries, status, ignored = _merged_baseline(
-                temporary, source, relative, check, item, raw,
+                temporary, source, relative, check, candidate=_CandidateBaseline(item=item, raw=raw),
             )
             statuses[relative] = status
             ignored_entries[relative] = ignored
@@ -722,7 +764,7 @@ def _effective_lock(
         return path, "authorized"
     revision_raw = source.read(LOCK_NAME)
     if revision_raw is None:
-        return _default_lock_path(), _declared_status(item, allowed)
+        return default_lock_path(), _declared_status(item, allowed)
     path = temporary / "rev-tools.lock.toml"
     path.write_bytes(revision_raw)
     return path, _declared_status(item, allowed)
@@ -773,12 +815,12 @@ def _gate_identity(root: Path) -> _GateIdentity:
 
 
 def _tool_digest(tool: Tool) -> str | None:
-    directory = _tools_dir() / f"{tool.name}-{tool.version}"
+    directory = tool_cache_dir() / f"{tool.name}-{tool.version}"
     if not directory.is_dir():
         return None
     try:
-        return _tool_payload_digest(tool, directory)
-    except PayloadError:
+        return tool_payload_digest(tool, directory)
+    except OSError:
         return "invalid"
 
 
@@ -944,24 +986,21 @@ def _prepare_source(
     allowed_paths = {_normalise(path) for path in allowed}
     policy_input = _protected_input(root, source, POLICY_NAME, "policy")
     authorized = _input_changed(policy_input) and POLICY_NAME in allowed_paths
-    rev_config = _config_from_data(
+    rev_config = config_from_document(
         policy_root,
         policy_root / POLICY_NAME,
         decoded_policy,
-        candidate_root=root,
-        parse_candidate_inputs=not authorized,
+        validation=PolicyValidation(candidate_root=root, parse_candidate_inputs=not authorized),
     )
-    config, policy_status = _policy_config(root, rev_config, policy_input, authorized)
+    config, policy_status = _policy_config(root, rev_config, policy_input, authorized=authorized)
     scope = _protected_scope(root, source, rev_config, config)
     inputs = _protected_inputs(root, source, scope, policy_input)
     config, baseline_statuses, ignored = _apply_baselines(
         root,
         source,
-        rev_config,
-        config,
-        inputs,
-        allowed_paths,
         Path(temporary[1].name),
+        policies=_BaselinePolicies(rev_config=rev_config, config=config),
+        authorization=_BaselineAuthorization(inputs=inputs, allowed=allowed_paths),
     )
     lock_path, lock_status = _effective_lock(
         root, source, inputs, allowed_paths, Path(temporary[1].name)
@@ -971,7 +1010,7 @@ def _prepare_source(
     statuses[POLICY_NAME] = policy_status
     statuses[LOCK_NAME] = lock_status
     protected = [
-        ProtectedInput(
+        _ProtectedInput(
             item.path,
             item.kind,
             item.rev_sha256,
@@ -1002,6 +1041,7 @@ def _prepare_source(
 
 
 def prepare_trust(root: Path, value: str, allowed: list[str]) -> Trust:
+    """Read the trusted snapshot and determine which protected changes are authorized."""
     root = root.resolve()
     _refuse_inside(root)
     source = _directory_source(root, value)
@@ -1018,12 +1058,14 @@ def prepare_trust(root: Path, value: str, allowed: list[str]) -> Trust:
 
 
 def first_parent(root: Path, sha: str) -> str | None:
+    """Resolve a commit's first parent, returning no value for a root commit."""
     result = run_git(root, ["rev-parse", "--verify", "--quiet", f"{sha}^"], "base first parent",
                      expected=(0, 1))
     return result.stdout_text.strip() or None
 
 
 def layer_diff_base(root: Path, choice: DiffBaseOverride) -> tuple[DiffBase | None, str | None]:
+    """Resolve and validate the comparison commit used for debt layer decisions."""
     if choice.error is not None:
         return None, str(choice.error)
     if choice.base is not None:
@@ -1041,13 +1083,19 @@ def layer_diff_base(root: Path, choice: DiffBaseOverride) -> tuple[DiffBase | No
 
 
 def revision_has_policy(root: Path, sha: str) -> bool:
+    """Determine whether the selected commit contains a policy at the repository root."""
     return bool(run_git(root, ["ls-tree", sha, "--", POLICY_NAME], "base policy lookup").stdout)
 
 
 def _revision_content(root: Path, revision: str, name: str, label: str) -> bytes:
     try:
         return run_git(
-            root, ["show", f"{revision}:{name}"], "git show", budget_seconds=REVISION_GIT_BUDGET_SECONDS,
+            root,
+            ["show", f"{revision}:{name}"],
+            "git show",
+            execution=GitExecution(
+                limits=RunLimits(budget_seconds=REVISION_GIT_BUDGET_SECONDS, capture_limit=None)
+            ),
         ).stdout
     except GitInspectionError as error:
         raise UsageError(f"{label}: expected readable content, got {error}") from error
@@ -1111,6 +1159,7 @@ def _drop_unregistered_checks(decoded: policy.DecodedPolicy) -> dict[str, str]:
 
 
 class RevisionPolicyError(UsageError):
+    """Explain a failure loading a policy or its required inputs from a committed tree."""
     def __init__(self, reason: str, removed_checks: dict[str, str]) -> None:
         super().__init__(reason)
         self.removed_checks = removed_checks
@@ -1119,30 +1168,39 @@ class RevisionPolicyError(UsageError):
 def revision_config(
     root: Path, revision: str, temporary: Path,
 ) -> tuple[str, Config, dict[str, str]]:
+    """Read and validate the policy from a commit inside the supplied temporary directory."""
     sha, config, names, _ = read_revision_config(root, revision, temporary)
     return sha, config, names
 
 
 def read_revision_config(
-    root: Path, revision: str, temporary: Path, *, sha: str | None = None,
-    candidate_root: Path | None = None, historical: bool = False,
+    root: Path,
+    revision: str,
+    temporary: Path,
+    *,
+    view: RevisionPolicyView = _DEFAULT_REVISION_POLICY_VIEW,
 ) -> tuple[str, Config, dict[str, str], dict[str, str]]:
     """Stage a revision policy and return its baseline paths and removed checks by ID."""
+    sha = view.sha
     if sha is None:
         sha = _resolve_revision(root, revision)
     label = f"{revision} ({sha})"
     raw = _revision_content(root, sha, POLICY_NAME, f"{label}:{POLICY_NAME}")
     decoded_policy = policy.decode_policy(raw, f"{label}:{POLICY_NAME}")
-    removed = _drop_unregistered_checks(decoded_policy) if historical else {}
+    removed = _drop_unregistered_checks(decoded_policy) if view.historical else {}
     names = policy.raw_baselines(decoded_policy)
     checks = decoded_policy.document.get("checks")
     try:
         for name, baseline in names.items():
             assert isinstance(checks, dict) and isinstance(check := checks[name], dict)
             check["baseline"] = _stage_baseline(root, sha, label, temporary, baseline)
-        config = _config_from_data(
-            temporary, root / POLICY_NAME, decoded_policy, candidate_root=candidate_root,
-            parse_candidate_inputs=candidate_root is not None,
+        config = config_from_document(
+            temporary,
+            root / POLICY_NAME,
+            decoded_policy,
+            validation=PolicyValidation(
+                candidate_root=view.candidate_root, parse_candidate_inputs=view.candidate_root is not None
+            ),
         )
     except UsageError as error:
         raise RevisionPolicyError(f"{label}: {error}", removed) from error
@@ -1152,8 +1210,12 @@ def read_revision_config(
 def _resolve_revision(root: Path, revision: str) -> str:
     try:
         resolved = run_git(
-            root, ["rev-parse", "--verify", "--end-of-options", f"{revision}^{{commit}}"], "git rev-parse",
-            budget_seconds=REVISION_GIT_BUDGET_SECONDS,
+            root,
+            ["rev-parse", "--verify", "--end-of-options", f"{revision}^{{commit}}"],
+            "git rev-parse",
+            execution=GitExecution(
+                limits=RunLimits(budget_seconds=REVISION_GIT_BUDGET_SECONDS, capture_limit=None)
+            ),
         )
     except GitInspectionError as error:
         raise UsageError(
@@ -1190,8 +1252,26 @@ def revision_tree(root: Path, sha: str) -> Iterator[Path]:
         checkout = temporary / "repo"
         env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
         env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
-        run_git(root, ["clone", "--quiet", "--local", "--no-hardlinks", "--no-checkout", "--template=",
-                       "--", str(root), str(checkout)], "base advisory checkout", env=env)
-        run_git(checkout, ["-c", "core.hooksPath=/dev/null", "checkout", "--quiet", "--detach", sha],
-                "base advisory checkout", env=env)
+        run_git(
+            root,
+            [
+                "clone",
+                "--quiet",
+                "--local",
+                "--no-hardlinks",
+                "--no-checkout",
+                "--template=",
+                "--",
+                str(root),
+                str(checkout),
+            ],
+            "base advisory checkout",
+            execution=GitExecution(env=env),
+        )
+        run_git(
+            checkout,
+            ["-c", "core.hooksPath=/dev/null", "checkout", "--quiet", "--detach", sha],
+            "base advisory checkout",
+            execution=GitExecution(env=env),
+        )
         yield checkout

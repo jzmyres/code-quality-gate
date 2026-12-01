@@ -19,6 +19,8 @@ from unittest import mock
 from support import GATE
 from typing import Never
 
+__all__ = ()
+
 sys.path.insert(0, str(GATE))
 shards = importlib.import_module("quality_gate.test_shards")
 python_tests = importlib.import_module("quality_gate.python_tests")
@@ -58,12 +60,12 @@ class ShardsTests(unittest.TestCase):
         self, name: str, command: list[str], invocations: int,
     ) -> tuple[subprocess.CompletedProcess[str], dict[str, list[int]]]:
         data_dir = self.temporary / name
-        prefix = python_tests.coverage_prefix(self.root, data_dir)
+        prefix = python_tests._coverage_prefix(self.root, data_dir)
         result = subprocess.run(
             [*prefix, *command], cwd=self.root,
-            env=python_tests._test_environment(prefix), capture_output=True, text=True, timeout=30,
+            env=python_tests.test_environment(prefix), capture_output=True, text=True, timeout=30,
         )
-        self.assertEqual(len(coverage_tool.registered_datasets(data_dir)), invocations)
+        self.assertEqual(len(coverage_tool._registered_datasets(data_dir)), invocations)
         combined = data_dir / "combined" / ".coverage"
         coverage_tool.combine_coverage(data_dir, combined, coverage_tool.coverage_config_text(self.root))
         manifest = coverage_tool.import_coverage().CoverageData(str(combined))
@@ -75,7 +77,7 @@ class ShardsTests(unittest.TestCase):
         return result, lines
 
     def _adapter_counts(self, result: subprocess.CompletedProcess[str]) -> tuple[int | None, int | None]:
-        spec = python_tests._parse_python_tests(
+        spec = python_tests.parse_spec(
             {
                 "run": ["{python}", str(self.script), "-s", "tests"],
                 "tests_pattern": r"^Ran (\d+) tests? in",
@@ -85,7 +87,10 @@ class ShardsTests(unittest.TestCase):
         )
         start = time.monotonic()
         ran, skipped, error, failure = python_tests._tests_summary(
-            None, spec, start, "tests", result.stdout + result.stderr, runner.Diagnostics(), start + 10,
+            result.stdout + result.stderr,
+            runner.Diagnostics(),
+            start + 10,
+            status=python_tests._PythonTestStatus(check=None, spec=spec, start=start, prefix="tests"),
         )
         self.assertIsNone(error)
         self.assertIsNone(failure)
@@ -157,8 +162,8 @@ class ShardsTests(unittest.TestCase):
                 ])
 
     def test_shards_discovery_difference_names_position_and_ids(self) -> None:
-        with self.assertRaisesRegex(shards.ShardError, r"worker 2.*position 2.*'case.b'.*'case.c'"):
-            shards.validate_reports(
+        with self.assertRaisesRegex(ValueError, r"worker 2.*position 2.*'case.b'.*'case.c'"):
+            shards._validate_reports(
                 ["case.a", "case.b"],
                 [{"ids": ["case.a", "case.b"]}, {"ids": ["case.a", "case.c"]}],
             )
@@ -186,15 +191,15 @@ class ShardsTests(unittest.TestCase):
             [position, "case.a", "passed", [], 0.0, None, 123, 1.0, 1.0] for position in (0, 0, 2)
         ]
         diagnostic = r"missing position 2.*case.b.*unexpected position 3.*duplicated position 1.*case.a"
-        with self.assertRaisesRegex(shards.ShardError, diagnostic):
-            shards.validate_reports(ids, [{"ids": ids, "records": records}])
+        with self.assertRaisesRegex(ValueError, diagnostic):
+            shards._validate_reports(ids, [{"ids": ids, "records": records}])
 
     def test_shards_refuse_terminal_records_without_boundaries(self) -> None:
         ids = ["case.a"]
         record = [0, "case.a", "passed", [["case.a", "passed", ""]], 0.0, None]
         diagnostic = r"position 1 \('case\.a'\): invalid terminal record shape"
-        with self.assertRaisesRegex(shards.ShardError, diagnostic):
-            shards.validate_reports(ids, [{"ids": ids, "records": [record]}])
+        with self.assertRaisesRegex(ValueError, diagnostic):
+            shards._validate_reports(ids, [{"ids": ids, "records": [record]}])
 
     def test_shards_reject_starts_inconsistent_with_terminal_records(self) -> None:
         case = unittest.FunctionTestCase(lambda: None)
@@ -202,8 +207,11 @@ class ShardsTests(unittest.TestCase):
         report = shards._execute([case], ids)
         for starts, defect in (([], "disagree with measured"), ([0, 0], "unexpected outstanding")):
             with self.subTest(starts=starts):
-                with self.assertRaisesRegex(shards.ShardError, f"{defect}.*{re.escape(ids[0])}"):
-                    shards._validate_records(ids, range(1), report["records"], [], started=starts)
+                with self.assertRaisesRegex(ValueError, f"{defect}.*{re.escape(ids[0])}"):
+                    shards.validate_records(
+                        report["records"], [],
+                        selection=shards.ExpectedOccurrences(ids=ids, expected=range(1), started=starts),
+                    )
 
     def test_ordinary_runner_records_discovery_failure_without_omitting_other_cases(self) -> None:
         failed = shards._failed_test(unittest.loader)("missing", ImportError("missing fixture"))
@@ -229,9 +237,9 @@ class ShardsTests(unittest.TestCase):
         self.enterContext(mock.patch.object(sys, "path", sys.path.copy()))
         tests = shards._discover(str(self.root / "tests"), "test*.py")
         for workers in (2, 4):
-            first = shards.assign_shares(tests, shards._test_ids(tests), workers)
+            first = shards._assign_shares(tests, shards._test_ids(tests), workers)
             rediscovered = shards._discover(str(self.root / "tests"), "test*.py")
-            second = shards.assign_shares(rediscovered, shards._test_ids(rediscovered), workers)
+            second = shards._assign_shares(rediscovered, shards._test_ids(rediscovered), workers)
             self.assertEqual(first, second)
             self.assertEqual(sorted(pos for share in first for pos in share), list(range(len(tests))))
             for share in first:
@@ -257,7 +265,7 @@ class ShardsTests(unittest.TestCase):
         tests = [Blocked(), Subtests()]
         ids = [test.id() for test in tests]
         report = shards._execute(tests, ids)
-        shards.validate_reports(ids, [report])
+        shards._validate_reports(ids, [report])
         with contextlib.redirect_stdout(io.StringIO()) as output:
             status = shards._summary([report], 0)
         self.assertEqual(status, 1)
@@ -285,7 +293,7 @@ class ShardsTests(unittest.TestCase):
         clock = mock.Mock(side_effect=(8.0, 8.375))
         with mock.patch.object(shards.time, "monotonic", clock):
             report = shards._execute(cases, ids)
-        shards.validate_reports(ids, [report])
+        shards._validate_reports(ids, [report])
         self.assertEqual(clock.call_count, 2)
         fixture, invoked = report["records"]
         self.assertEqual(fixture[:5], [0, ids[0], "fixture skipped", [], None])
@@ -423,7 +431,7 @@ class ShardsTests(unittest.TestCase):
     def test_shards_worker_prefix_rejects_invalid_input(self) -> None:
         for value in ("none", "[]", '["python", 1]'):
             with mock.patch.dict(os.environ, {"QG_PYTHON": value}):
-                with self.assertRaisesRegex(shards.ShardError, "QG_PYTHON: expected.*got"):
+                with self.assertRaisesRegex(ValueError, "QG_PYTHON: expected.*got"):
                     shards._worker_prefix()
 
     def test_worker_plan_validates_discovery_ids_and_assignments(self) -> None:
@@ -440,21 +448,21 @@ class ShardsTests(unittest.TestCase):
         for bad_plan in bad_plans:
             with self.subTest(plan=bad_plan):
                 path.write_text(json.dumps(bad_plan), encoding="utf-8")
-                with self.assertRaisesRegex(shards.ShardError, "plan.json: expected discovery IDs"):
+                with self.assertRaisesRegex(ValueError, "plan.json: expected discovery IDs"):
                     shards._read_worker_plan(path)
 
     def test_shards_worker_reports_launch_exit_and_read_failures(self) -> None:
         log = self.temporary / "worker.log"
         path = self.temporary / "worker.json"
-        with self.assertRaisesRegex(shards.ShardError, "absent-interpreter.*expected to start"):
+        with self.assertRaisesRegex(ValueError, "absent-interpreter.*expected to start"):
             shards._spawn_worker(["absent-interpreter"], log)
         process = mock.Mock()
         process.wait.return_value = 7
         log.write_text("worker diagnostic", encoding="utf-8")
-        with self.assertRaisesRegex(shards.ShardError, r"worker.json.*expected exit status 0, got 7"):
+        with self.assertRaisesRegex(ValueError, r"worker.json.*expected exit status 0, got 7"):
             shards._read_worker(process, path, ["case.a"], [0])
         process.wait.return_value = 0
-        with self.assertRaisesRegex(shards.ShardError, r"expected a readable JSON report.*worker.json"):
+        with self.assertRaisesRegex(ValueError, r"expected a readable JSON report.*worker.json"):
             shards._read_worker(process, path, ["case.a"], [0])
         process.poll.return_value = None
         shards._stop_worker(process)
@@ -475,7 +483,7 @@ class ShardsTests(unittest.TestCase):
             with self.subTest(status=status, frame=frame):
                 process.wait.return_value = status
                 journal.write_text(frame, encoding="utf-8")
-                with self.assertRaises(shards.ShardError) as caught:
+                with self.assertRaises(ValueError) as caught:
                     shards._read_worker(process, path, ["case.a"], [0])
                 self.assertIn("worker.json", str(caught.exception))
                 self.assertIn("invalid worker journal", str(caught.exception))

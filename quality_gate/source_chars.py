@@ -11,30 +11,30 @@ from __future__ import annotations
 import bisect
 import re
 import time
+from .gate_result import RatchetRecord
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TypeVar
 
 from .files import (
     DiffBase,
-    _select_files,
-    _untracked_files,
+    select_files,
+    untracked_files,
     diff_base,
     live_diff_paths,
     read_regular,
 )
 from .gate_result import (
-    AdapterContext, CheckResult, _baseline_entries, _configuration_error, _finish_ratchet, _ratchet_error,
+    AdapterContext, CheckResult, load_check_baseline, configuration_error, finish_ratchet, ratchet_error,
 )
 from .policy import (
     ConfigError,
     GateError,
     ParsedSpec,
-    _baseline,
-    _names,
-    _optional_boolean,
-    _optional_string,
-    _scope,
+    baseline_path,
+    validated_names,
+    optional_boolean,
+    optional_string,
 )
 from .ratchet import Domain, Finding, Location
 from .runner import mark_step
@@ -60,22 +60,26 @@ _REJECTED_BYTES = re.compile(
 
 
 @dataclass(frozen=True)
-class SourceCharsSpec:
+class _SourceCharsSpec:
     scope: str
     base: str
     include_untracked: bool
 
 
-def _source_chars_spec(
+def parse_spec(
     raw: dict[str, object], root: Path, path: Path, full_key: str
 ) -> ParsedSpec:
-    _names(raw, "allow", ALLOW_NAMES, path, full_key)
-    _names(raw, "deny", DENY_NAMES, path, full_key)
-    baseline = _baseline(raw, root, path, full_key)
-    spec = SourceCharsSpec(
-        _scope(raw, path, full_key, "all"),
-        _optional_string(raw, "base", "HEAD^", path, full_key),
-        _optional_boolean(raw, "include_untracked", True, path, full_key),
+    """Validate source selection controls and any allowed code points in policy."""
+    validated_names(raw, "allow", ALLOW_NAMES, path, full_key)
+    validated_names(raw, "deny", DENY_NAMES, path, full_key)
+    baseline = baseline_path(raw, root, path, full_key)
+    scope = optional_string(raw, "scope", "all", path, full_key)
+    if scope not in ("all", "changed"):
+        raise ConfigError(f"{path}: {full_key}.scope: expected one of all, changed; got {scope!r}")
+    spec = _SourceCharsSpec(
+        scope,
+        optional_string(raw, "base", "HEAD^", path, full_key),
+        optional_boolean(raw, "include_untracked", default=True, path=path, full_key=full_key),
     )
     return ParsedSpec(
         spec,
@@ -192,7 +196,7 @@ def _scan_file(root: Path, relative: str) -> list[Finding]:
     return _file_findings(relative, source_bytes)
 
 
-def measure_source_chars(root: Path, files: list[str]) -> list[Finding]:
+def _measure_source_chars(root: Path, files: list[str]) -> list[Finding]:
     findings: list[Finding] = []
     for relative in files:
         findings.extend(_scan_file(root, relative))
@@ -229,10 +233,10 @@ def _domain_subjects(files: list[str], unscanned: set[str]) -> list[str]:
     return subjects
 
 
-def _changed_files(root: Path, spec: SourceCharsSpec, base: DiffBase) -> list[str]:
+def _changed_files(root: Path, spec: _SourceCharsSpec, base: DiffBase) -> list[str]:
     names = live_diff_paths(root, base.commit, "source-character change selection", include_deleted=False)
     if spec.include_untracked:
-        names.extend(_untracked_files(root))
+        names.extend(untracked_files(root))
     return list(dict.fromkeys(names))
 
 
@@ -240,9 +244,9 @@ def _source_chars_measurement(
     context: AdapterContext,
 ) -> tuple[list[str], list[Finding], DiffBase | None]:
     spec = context.check.spec
-    assert isinstance(spec, SourceCharsSpec)
+    assert isinstance(spec, _SourceCharsSpec)
     mark_step("file selection")
-    selected = _select_files(
+    selected = select_files(
         context.config, context.check, context.files, context.classes
     )[0]
     base = None
@@ -254,36 +258,35 @@ def _source_chars_measurement(
         changed = set(_changed_files(context.root, spec, base))
         selected = [relative for relative in selected if relative in changed]
     mark_step("source character scan")
-    return selected, measure_source_chars(context.root, selected), base
+    return selected, _measure_source_chars(context.root, selected), base
 
 
-def _run_source_chars(context: AdapterContext) -> CheckResult:
+def run_source_chars(context: AdapterContext) -> CheckResult:
+    """Report suspicious source characters at exact file and line locations."""
     check = context.check
     start = time.monotonic()
     try:
         selected, findings, base = _source_chars_measurement(context)
     except ConfigError as error:
-        return _configuration_error(check, start, context.prefix, error)
+        return configuration_error(check, start, context.prefix, error)
     except GateError as error:
-        return _ratchet_error(check, start, context.prefix, error)
+        return ratchet_error(check, start, context.prefix, error)
     mark_step("baseline loading")
     try:
-        entries = _baseline_entries(check)
+        entries = load_check_baseline(check)
     except GateError as error:
-        return _ratchet_error(check, start, context.prefix, error)
+        return ratchet_error(check, start, context.prefix, error)
     mark_step("source character domain analysis")
     domain = Domain.of_subjects(
         _domain_subjects(selected, _unscanned(findings)),
         "the selected source files and code points",
     )
-    result = _finish_ratchet(
+    result = finish_ratchet(
         check,
-        findings,
-        entries,
         context.prefix,
         start,
-        domain,
         f"{len(findings)} character subjects within baseline",
+        record=RatchetRecord(findings=findings, entries=entries, domain=domain),
     )
     result.measurement = (
         None if base is None else {"base": base.measurement()}

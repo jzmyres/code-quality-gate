@@ -1,3 +1,4 @@
+"""Inspect candidate snapshots using the pinned secret scanner and configured payload proofs."""
 from __future__ import annotations
 
 import ast
@@ -48,7 +49,7 @@ _DIGEST_FIELD_RULES = frozenset({"generic-api-key", "generic-password", "generic
 _DIGEST_FIELD_REDACTION = re.compile(r"((?:(?!REDACTED)[\t -~])+)REDACTED((?:(?!REDACTED)[\t -~])*)")
 _OpenParent = Callable[[Path, str], int]
 _DigestSpan = tuple[int, int, str]
-_Coordinate = tuple[str, str, int, int, int, int]
+Coordinate = tuple[str, str, int, int, int, int]
 type _GitRun = Callable[[tuple[str, ...], dict[str, str], int], RunResult | None]
 type _ScanRun = Callable[[list[str]], RunResult]
 type _ReportRun = Callable[[Iterable[str], tuple[str, ...]], RunResult]
@@ -56,12 +57,14 @@ type _ReportRun = Callable[[Iterable[str], tuple[str, ...]], RunResult]
 
 @dataclass(frozen=True)
 class GzipDigests:
+    """Carry the fingerprint of a compressed payload and the digest of its decoded bytes."""
     compressed: str
     decoded: str
 
 
 @dataclass(frozen=True)
 class GitPayload:
+    """Pin a historical payload's path, commit, blob and expected size for exact retrieval."""
     path: str
     commit: str
     blob: str
@@ -70,6 +73,7 @@ class GitPayload:
 
 @dataclass(frozen=True)
 class GzipPayload:
+    """Describe how to verify the encoded file and bound the decoded gzip content."""
     path: str
     compressed_sha256: str
     decoded_size: int
@@ -80,6 +84,7 @@ Payload = str | GitPayload | GzipPayload
 
 @dataclass(frozen=True)
 class Provenance:
+    """Tie one structured digest value to the exact payload that justifies its spelling."""
     record: str
     pointer: tuple[str, ...]
     payload: Payload
@@ -138,15 +143,51 @@ def _scanner_argv(binary: Path) -> list[str]:
     ]
 
 
+@dataclass(frozen=True, kw_only=True)
+class ScannerExecution:
+    """Supply a guarded directory opener and the callback that spawns the pinned scanner."""
+    open_parent: _OpenParent
+    run: _ScanRun
+
+
+@dataclass(frozen=True, kw_only=True)
+class _DigestPattern:
+    minimum: int
+    prefix: bytes
+    suffix: bytes
+    width: int
+
+
+@dataclass(frozen=True, kw_only=True)
+class PayloadProofs:
+    """Carry the declarations and tracked paths that can establish a match as a verified digest."""
+    declarations: tuple[Provenance, ...]
+    tracked: set[str]
+    field_declarations: tuple[digest_fields.Declaration, ...] = ()
+
+
+@dataclass(frozen=True, kw_only=True)
+class VerifiedScannerExecution:
+    """Supply guarded file, scanner and historical Git access for payload verification."""
+    open_parent: _OpenParent
+    run: _ScanRun
+    git_run: _GitRun | None = None
+
+
 def scan(
-    binary: Path, root: Path, directory: Path, selected: Iterable[str],
-    *, open_parent: _OpenParent, run: _ScanRun,
+    binary: Path,
+    root: Path,
+    directory: Path,
+    selected: Iterable[str],
+    *,
+    execution: ScannerExecution,
 ) -> RunResult:
-    paths = sorted(_snapshot(root, directory, selected, open_parent))
+    """Snapshot selected files and run the pinned scanner on the preserved bytes."""
+    paths = sorted(_snapshot(root, directory, selected, execution.open_parent))
     argv = [*_scanner_argv(binary), "--verbose", "--legacy-print", "--"]
     failed = None
     for targets in batched(paths or ["."], _MAX_FILES_PER_INVOCATION):
-        child = run([*argv, *targets])
+        child = execution.run([*argv, *targets])
         sys.stderr.buffer.write(child.stdout)
         sys.stderr.buffer.write(child.stderr)
         sys.stderr.buffer.flush()
@@ -689,7 +730,7 @@ def _report(child: RunResult) -> Sequence[Mapping[str, object]]:
     return rows
 
 
-def _coordinate(finding: Mapping[str, object]) -> _Coordinate:
+def _coordinate(finding: Mapping[str, object]) -> Coordinate:
     return (
         _metadata(finding, "File", str),
         _metadata(finding, "RuleID", str),
@@ -702,8 +743,8 @@ def _coordinate(finding: Mapping[str, object]) -> _Coordinate:
 
 def _by_coordinate(
     findings: Sequence[Mapping[str, object]],
-) -> dict[_Coordinate, list[Mapping[str, object]]]:
-    coordinates: defaultdict[_Coordinate, list[Mapping[str, object]]] = defaultdict(list)
+) -> dict[Coordinate, list[Mapping[str, object]]]:
+    coordinates: defaultdict[Coordinate, list[Mapping[str, object]]] = defaultdict(list)
     for finding in findings:
         coordinates[_coordinate(finding)].append(finding)
     return coordinates
@@ -723,8 +764,8 @@ def _direct_report(
 
 
 def _same_unique_row(
-    row: Mapping[str, object], baseline: dict[_Coordinate, list[Mapping[str, object]]],
-    direct: dict[_Coordinate, list[Mapping[str, object]]],
+    row: Mapping[str, object], baseline: dict[Coordinate, list[Mapping[str, object]]],
+    direct: dict[Coordinate, list[Mapping[str, object]]],
 ) -> bool:
     key = _coordinate(row)
     return baseline[key] == direct.get(key) == [row]
@@ -780,17 +821,18 @@ def _digest_field_template(row: Mapping[str, object]) -> tuple[bytes, bytes] | N
 
 
 def _literal_digest_position(
-    content: bytes, start: int, stop: int, minimum: int, prefix: bytes, suffix: bytes, width: int,
+    content: bytes, start: int, stop: int, *, pattern: _DigestPattern,
 ) -> int | None:
+    prefix = pattern.prefix
     found = -1
-    while (position := content.find(prefix, start, stop - width - len(suffix))) != -1:
+    while (position := content.find(prefix, start, stop - pattern.width - len(pattern.suffix))) != -1:
         first = position + len(prefix)
-        if content.startswith(suffix, first + width, stop):
+        if content.startswith(pattern.suffix, first + pattern.width, stop):
             if found >= 0:
                 return None
             found = first
         start = position + 1
-    return found if found >= minimum + len(prefix) else None
+    return found if found >= pattern.minimum + len(prefix) else None
 
 
 def _digest_field_span(
@@ -805,7 +847,11 @@ def _digest_field_span(
     if value_width not in widths:
         return None
     line_start = record.starts[_metadata(row, "StartLine", int) - 1]
-    start = _literal_digest_position(record.content, line_start, stop, minimum, prefix, suffix, value_width)
+    start = _literal_digest_position(
+                record.content,
+                line_start,
+                stop,
+                pattern=_DigestPattern(minimum=minimum, prefix=prefix, suffix=suffix, width=value_width))
     if start is None:
         return None
     span = start, start + value_width
@@ -918,23 +964,34 @@ def _report_findings(
 
 @dataclass(frozen=True)
 class VerifiedScan:
+    """Report scanner execution and the number of matches with verified or unresolved evidence."""
     child: RunResult
     unresolved: int
     verified: int
-    declared_digest_fields: tuple[_Coordinate, ...] = ()
+    declared_digest_fields: tuple[Coordinate, ...] = ()
+
+
+@dataclass(frozen=True, kw_only=True)
+class ScanCheckout:
+    """Pair the source checkout with the directory used for its isolated scan snapshot."""
+    root: Path
+    directory: Path
 
 
 def scan_verified(
-    binary: Path, root: Path, directory: Path, selected: Iterable[str],
-    declarations: tuple[Provenance, ...], *,
-    tracked: set[str], open_parent: _OpenParent, run: _ScanRun,
-    git_run: _GitRun | None = None,
-    field_declarations: tuple[digest_fields.Declaration, ...] = (),
+    binary: Path,
+    selected: Iterable[str],
+    *,
+    proofs: PayloadProofs,
+    execution: VerifiedScannerExecution,
+    checkout: ScanCheckout,
 ) -> VerifiedScan:
-    paths = _snapshot(root, directory, selected, open_parent)
-    candidates = _selected_provenance(paths, tracked, declarations)
+    """Resolve scanned matches against declared payloads and retain the remaining unverified evidence."""
+    directory = checkout.directory
+    paths = _snapshot(checkout.root, directory, selected, execution.open_parent)
+    candidates = _selected_provenance(paths, proofs.tracked, proofs.declarations)
     pinned = defaultdict(list)
-    git = _GitPayloadReader(git_run) if git_run is not None else None
+    git = _GitPayloadReader(execution.git_run) if execution.git_run is not None else None
     for declaration in _pinned_payloads(directory, candidates, git):
         pinned[declaration.record].append(declaration)
     argv = [
@@ -943,9 +1000,13 @@ def scan_verified(
     ]
 
     def run_report(targets: Iterable[str], flags: tuple[str, ...]) -> RunResult:
-        return run([*argv, *flags, "--", *targets])
+        return execution.run([*argv, *flags, "--", *targets])
 
-    fields = _digest_field_declarations(paths, tracked, field_declarations) if field_declarations else {}
+    fields = (
+        _digest_field_declarations(paths, proofs.tracked, proofs.field_declarations)
+        if proofs.field_declarations
+        else {}
+    )
     return _scan_reports(directory, sorted(paths) or ["."], pinned, run_report, fields)
 
 
@@ -955,7 +1016,7 @@ def _scan_reports(
 ) -> VerifiedScan:
     unresolved = verified = 0
     reports_by_exit = {}
-    digest_locations: list[_Coordinate] = []
+    digest_locations: list[Coordinate] = []
     for targets in batched(paths, _MAX_FILES_PER_INVOCATION):
         child = run_report(targets, ())
         safe_child = replace(child, stdout=b"", stderr=b"", output_tail=b"", output_bytes=0)

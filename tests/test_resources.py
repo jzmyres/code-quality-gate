@@ -14,6 +14,8 @@ from unittest import mock
 from quality_gate import resources
 from quality_gate.resources import Sampler
 
+__all__ = ()
+
 
 _ALLOCATE = "memory = bytearray(64 * 1024**2); time.sleep(0.6)"
 

@@ -17,6 +17,8 @@ from support import BASE_CONFIG, GATE, FixtureCase, output
 sys.path.insert(0, str(GATE))
 from quality_gate import cli, tools
 
+__all__ = ()
+
 
 class InProcessRunQGTests(FixtureCase):
     def capture_state(self) -> tuple[object, ...]:

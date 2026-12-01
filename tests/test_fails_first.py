@@ -9,6 +9,7 @@ import unittest
 from types import SimpleNamespace
 from unittest import mock
 
+from quality_gate.files import GitExecution
 from quality_gate.runner import RunResult
 from support import (
     BASE_CONFIG,
@@ -20,6 +21,8 @@ from support import (
     report_text,
     report_value,
 )
+
+__all__ = ()
 
 CHECK = """
 [checks.fails-first]
@@ -118,7 +121,7 @@ class FailsFirstTests(FixtureCase):
         )
         self.add_file(TEST_FILE, PYTHON_TEST_HEADER + old + new)
         raw = tomllib.loads(SUITE)["checks"]["unit"]
-        spec = python_tests._parse_python_tests(raw, self.config_path, "checks.unit")
+        spec = python_tests.parse_spec(raw, self.config_path, "checks.unit")
         directory = self.base / "probe"
         directory.mkdir()
 
@@ -171,10 +174,10 @@ class FailsFirstTests(FixtureCase):
 
         real_git = fails_first.run_git
 
-        def git(root: Path, args: list[str], what: str, *, env: dict[str, str]) -> RunResult:
+        def git(root: Path, args: list[str], what: str, *, execution: GitExecution) -> RunResult:
             if "checkout" in args:
                 raise fails_first.GateError("base checkout failed")
-            return real_git(root, args, what, env=env)
+            return real_git(root, args, what, execution=execution)
 
         with mock.patch.object(fails_first, "run_git", side_effect=git):
             result = self.check()
@@ -254,17 +257,17 @@ class FailsFirstTests(FixtureCase):
         self.assertEqual(report_value(result, "measurement", "red_tests"), ["gpw-new"])
 
     def test_native_probe_discovers_and_runs_only_requested_unittest(self) -> None:
-        from quality_gate import suite_probe
+        from quality_gate import test_shards
 
         self.add_file(TEST_FILE, PYTHON_TEST_HEADER + OLD_TEST + NEW_TEST)
         args = ["discover", "-s", "tests"]
         with (contextlib.chdir(self.repo), mock.patch.object(sys, "path", sys.path.copy()),
               mock.patch.dict(sys.modules)):
-            program = suite_probe._UnittestProgram(module=None, argv=["unittest", *args], exit=False)
+            program = test_shards._UnittestProgram(module=None, argv=["unittest", *args], exit=False)
             program.runTests()
-            replay = suite_probe._unittest_probe("unittest", args, {TEST_ID: TEST_FILE})
+            replay = test_shards._unittest_probe("unittest", args, {TEST_ID: TEST_FILE})
             self.add_file("tests/test_broken.py", "import absent_module\n")
-            discovery = suite_probe._unittest_probe("shards", ["-s", "tests"], None)
+            discovery = test_shards._unittest_probe("shards", ["-s", "tests"], None)
         self.assertEqual(replay["outcomes"], {TEST_ID: "failed"})
         self.assertIn("tests/test_broken.py", discovery["collection_errors"])
         duplicate: list[list[object]] = [
@@ -272,7 +275,7 @@ class FailsFirstTests(FixtureCase):
             [1, TEST_ID, "passed"],
             [2, TEST_ID, "error"],
         ]
-        self.assertEqual(suite_probe._unittest_replay_outcomes(duplicate), {TEST_ID: "passed"})
+        self.assertEqual(test_shards._unittest_replay_outcomes(duplicate), {TEST_ID: "passed"})
 
     def test_python_probe_launch_failure_is_not_a_test_failure(self) -> None:
         missing_python = str(self.repo / "not-installed" / "python")

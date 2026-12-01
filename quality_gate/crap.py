@@ -1,29 +1,43 @@
 """Score CRAP from language-specific complexity and coverage measurements."""
 from __future__ import annotations
 
+from .policy import NumberBounds
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .policy import DEFAULT_CRAP_THRESHOLD, ParsedSpec, _baseline, _number, _string
+from .policy import DEFAULT_CRAP_THRESHOLD, ParsedSpec, baseline_path, policy_number, string
 from .ratchet import Domain as Domain
 from .ratchet import Finding as Finding
 from .ratchet import Location
 
 
-def _crap_spec[Spec](
-    raw: dict[str, object], root: Path, path: Path, full_key: str,
-    spec_type: Callable[[str], Spec], version: str,
+@dataclass(frozen=True, kw_only=True)
+class CrapMetric[Spec]:
+    """Choose the typed specification constructor and metric version used for a coverage adapter."""
+    spec_type: Callable[[str], Spec]
+    version: str
+
+
+def crap_spec[Spec](
+    raw: dict[str, object],
+    root: Path,
+    path: Path,
+    full_key: str,
+    *,
+    metric: CrapMetric[Spec],
 ) -> ParsedSpec:
-    requires = _string(raw, "requires", path, f"{full_key}.requires")
-    baseline = _baseline(raw, root, path, full_key)
-    threshold = _number(
+    """Read the required suite and optional baseline for a language-specific coverage metric."""
+    spec_type = metric.spec_type
+    version = metric.version
+    requires = string(raw, "requires", path, f"{full_key}.requires")
+    baseline = baseline_path(raw, root, path, full_key)
+    threshold = policy_number(
         raw,
         "threshold",
         path,
         f"{full_key}.threshold",
-        default=DEFAULT_CRAP_THRESHOLD,
-        minimum=0,
+        bounds=NumberBounds(default=DEFAULT_CRAP_THRESHOLD, minimum=0),
     )
     return ParsedSpec(
         spec_type(requires),
@@ -35,7 +49,8 @@ def _crap_spec[Spec](
     )
 
 
-def _crap_domain(selected: list[str], *, by_subject: bool = False) -> Domain:
+def crap_domain(selected: list[str], *, by_subject: bool = False) -> Domain:
+    """Resolve a baseline subject only when its source is inside the measured selection."""
     if by_subject:
         return Domain.of_subjects(selected, "the selected files")
     return Domain.of_files(selected)
@@ -43,6 +58,7 @@ def _crap_domain(selected: list[str], *, by_subject: bool = False) -> Domain:
 
 @dataclass(frozen=True)
 class Reporting:
+    """Choose the language-specific fields that expose coverage counts and empty measurements."""
     points_key: str
     hits_key: str
     zero_points_reason: str
@@ -51,6 +67,7 @@ class Reporting:
 
 @dataclass(frozen=True)
 class Measurement:
+    """Describe one source entity with its complexity and the coverage evidence used to score it."""
     identity: str
     path: str
     start_line: int
@@ -64,15 +81,18 @@ class Measurement:
 
 @dataclass
 class Scores:
+    """Separate valid score findings from evidence failures that prevented scoring."""
     findings: list[Finding]
     failures: list[str]
 
 
 def report(findings: list[Finding]) -> dict[str, object]:
+    """Build the complete result payload from the findings with valid measurement details."""
     return {"functions": len(findings), "function_measurements": [_function_row(item) for item in findings]}
 
 
 def partial_report(findings: list[Finding]) -> dict[str, object] | None:
+    """Retain scores already measured when another part of the adapter cannot complete."""
     return report(findings) if findings else None
 
 
@@ -127,4 +147,5 @@ def _finding(record: Measurement, location: str) -> Finding:
 
 
 def display(value: float) -> str:
+    """Format a complexity score using the precision expected in diagnostics and thresholds."""
     return f"{value:.1f}"

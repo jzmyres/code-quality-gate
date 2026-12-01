@@ -3,42 +3,51 @@ from __future__ import annotations
 
 import os
 import sys
+from .gate_result import CrapRecord, RatchetEvidence
 from collections.abc import Callable
 from pathlib import Path
 from typing import TypedDict, TypeGuard
 
 from . import crap
-from .elisp_tests import ElispTestsSpec, _lisp_string, _temporary, probe_version
-from .files import MeasurementUnavailableError, _class_text, _select_files
+from .elisp_tests import ElispTestsSpec, lisp_string, ert_temporary_directory, probe_version
+from .files import MeasurementUnavailableError, format_class_names, select_files
 from .gate_result import (
     AdapterContext,
     CheckResult,
-    _adapter_selection,
-    _check_result,
-    _finish_crap_ratchet,
-    _ratchet_error,
-    _ratchet_result,
-    _tail_diagnostics,
+    adapter_selection,
+    check_result,
+    finish_crap_ratchet,
+    ratchet_error,
+    ratchet_result,
+    tail_diagnostics,
 )
 from .json_input import load_json
 from .languages import ElispCrapSpec as ElispCrapSpec
 from .policy import RATCHET_BUDGET_SECONDS, BaselineEntry, GateError, ParsedSpec
-from .runner import RunResult, mark_step, run
+from .runner import RunLimits, RunResult, mark_step, run
 
 
-def _elisp_crap_spec(
+def parse_spec(
     raw: dict[str, object], root: Path, path: Path, full_key: str
 ) -> ParsedSpec:
+    """Read the ERT prerequisite and baseline for the Emacs complexity metric."""
     from .elisp_rules import parse_rules
 
     rules = parse_rules(raw, path, f"{full_key}.decision_rules")
-    return crap._crap_spec(raw, root, path, full_key,
-                      lambda requires: ElispCrapSpec(requires, rules), "elisp-edebug/1")
+    return crap.crap_spec(
+        raw,
+        root,
+        path,
+        full_key,
+        metric=crap.CrapMetric(
+            spec_type=lambda requires: ElispCrapSpec(requires, rules), version="elisp-edebug/1"
+        ),
+    )
 
 
-def selection_failure(context: AdapterContext, start: float) -> CheckResult | None:
+def _selection_failure(context: AdapterContext, start: float) -> CheckResult | None:
     """Refuse files whose classes do not also request the test check."""
-    selected, _names = _select_files(context.config, context.check, context.files, context.classes)
+    selected, _names = select_files(context.config, context.check, context.files, context.classes)
     spec = context.check.spec
     assert isinstance(spec, ElispCrapSpec)
     for name in selected:
@@ -47,7 +56,7 @@ def selection_failure(context: AdapterContext, start: float) -> CheckResult | No
             message = (f"check {context.check.id}: {name} must also be instrumented by "
                        f"required check {spec.requires}")
             print(f"{context.prefix}: {message}", file=sys.stderr)
-            return _check_result(context.check, start, "error", execution="error", reason=message,
+            return check_result(context.check, start, "error", execution="error", reason=message,
                                  configuration_error=True)
     return None
 
@@ -56,18 +65,19 @@ def _command(
     emacs: str, root: Path, files: list[str], result: Path, rules: dict[str, tuple[str, ...]],
 ) -> list[str]:
     helper = Path(__file__).with_name("elisp") / "qg-elisp-complexity.el"
-    names = " ".join(_lisp_string(name) for name in files)
+    names = " ".join(lisp_string(name) for name in files)
     rule_forms = " ".join(
-        f"({family} . ,(mapcar #'intern '({" ".join(_lisp_string(name) for name in values)})))"
+        f"({family} . ,(mapcar #'intern '({" ".join(lisp_string(name) for name in values)})))"
         for family, values in rules.items()
     )
     form = (f"(let ((qg-elisp-complexity--rules `({rule_forms}))) "
-            f"(qg-elisp-complexity-run {_lisp_string(str(root) + os.sep)} '({names}) "
-            f"{_lisp_string(str(result))}))")
+            f"(qg-elisp-complexity-run {lisp_string(str(root) + os.sep)} '({names}) "
+            f"{lisp_string(str(result))}))")
     return [emacs, "-Q", "--batch", "-l", str(helper), "--eval", form]
 
 
-class _Definition(TypedDict):
+class Definition(TypedDict):
+    """Map a parsed function to its file span and branch complexity."""
     file: str
     name: str
     line: int
@@ -77,7 +87,8 @@ class _Definition(TypedDict):
     cc: int
 
 
-class _EdebugDefinition(TypedDict):
+class EdebugDefinition(TypedDict):
+    """Retain the instrumented symbol, position and stop-point counts emitted by ERT."""
     file: str
     symbol: str
     position: int
@@ -86,7 +97,7 @@ class _EdebugDefinition(TypedDict):
 
 
 class _DefinitionReport(TypedDict):
-    definitions: list[_Definition]
+    definitions: list[Definition]
 
 
 class _ErrorReport(TypedDict):
@@ -107,7 +118,7 @@ def _definition_numbers(item: dict[str, object]) -> bool:
     return False
 
 
-def _valid_definition(item: object, selected: list[str]) -> TypeGuard[_Definition]:
+def _valid_definition(item: object, selected: list[str]) -> TypeGuard[Definition]:
     return (isinstance(item, dict) and set(item) == {"file", "name", "line", "end_line", "start", "end", "cc"}
             and item["file"] in selected and isinstance(item["name"], str) and _definition_numbers(item))
 
@@ -123,7 +134,7 @@ def _valid_document(document: object, selected: list[str]) -> TypeGuard[_Definit
             and all(_valid_definition(item, selected) for item in document["definitions"]))
 
 
-def _read_result(path: Path, selected: list[str]) -> tuple[list[_Definition], str | None]:
+def _read_result(path: Path, selected: list[str]) -> tuple[list[Definition], str | None]:
     try:
         document = load_json(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeError, ValueError) as error:
@@ -139,18 +150,18 @@ type _FileKey = tuple[int, int] | str
 
 
 def _within_span(
-    definition: _Definition, entry: _EdebugDefinition, file_keys: dict[str, _FileKey],
+    definition: Definition, entry: EdebugDefinition, file_keys: dict[str, _FileKey],
 ) -> bool:
     position = entry["position"]
     return (file_keys[definition["file"]] == file_keys[entry["file"]]
             and definition["start"] <= position and position < definition["end"])
 
 
-def _identity(definition: _Definition) -> str:
+def _identity(definition: Definition) -> str:
     return f"{definition['file']}:{definition['name']}"
 
 
-def _duplicates(definitions: list[_Definition]) -> list[str]:
+def _duplicates(definitions: list[Definition]) -> list[str]:
     lines: dict[str, int] = {}
     failures = []
     for definition in definitions:
@@ -173,14 +184,14 @@ def _file_key(root: Path, name: str) -> _FileKey:
 
 
 def _file_keys(
-    root: Path, definitions: list[_Definition], evidence: list[_EdebugDefinition],
+    root: Path, definitions: list[Definition], evidence: list[EdebugDefinition],
 ) -> dict[str, _FileKey]:
     names = {item["file"] for rows in (definitions, evidence) for item in rows}
     return {name: _file_key(root, name) for name in names}
 
 
 def _counts(
-    root: Path, definitions: list[_Definition], evidence: list[_EdebugDefinition],
+    root: Path, definitions: list[Definition], evidence: list[EdebugDefinition],
 ) -> list[list[int]]:
     file_keys = _file_keys(root, definitions, evidence)
     counts = [[0, 0] for _ in definitions]
@@ -196,9 +207,10 @@ def _counts(
 _REPORTING = crap.Reporting("points", "hits", "no Edebug stop point in this definition", line_only=True)
 
 
-def _measure(
-    root: Path, definitions: list[_Definition], evidence: list[_EdebugDefinition],
+def measure_records(
+    root: Path, definitions: list[Definition], evidence: list[EdebugDefinition],
 ) -> list[crap.Measurement]:
+    """Join reader definitions with Edebug evidence, reporting missing or mismatched coverage."""
     return [
         crap.Measurement(
             _identity(definition), definition["file"], definition["line"], definition["end_line"],
@@ -208,12 +220,12 @@ def _measure(
     ]
 
 
-type _ComplexityDriver = Callable[[Path, list[_Definition], list[_EdebugDefinition]], list[crap.Measurement]]
+type _ComplexityDriver = Callable[[Path, list[Definition], list[EdebugDefinition]], list[crap.Measurement]]
 
 
 def _analyse(
-    root: Path, definitions: list[_Definition], evidence: list[_EdebugDefinition],
-    *, measure: _ComplexityDriver = _measure,
+    root: Path, definitions: list[Definition], evidence: list[EdebugDefinition],
+    *, measure: _ComplexityDriver = measure_records,
 ) -> crap.Scores:
     failures = _duplicates(definitions)
     if failures:
@@ -231,9 +243,15 @@ def _failed_measurement(
 ) -> CheckResult:
     for message in messages:
         print(f"{context.prefix}: {message}", file=sys.stderr)
-    diagnostics = _tail_diagnostics(messages, argv=None, exit_code=1)
-    return _ratchet_result(context.check, start, "fail", diagnostics=diagnostics,
-                           reason=diagnostics.output_tail, measurement=measurement)
+    diagnostics = tail_diagnostics(messages, argv=None, exit_code=1)
+    return ratchet_result(
+        context.check,
+        start,
+        "fail",
+        evidence=RatchetEvidence(
+            measurement=measurement, diagnostics=diagnostics, reason=diagnostics.output_tail
+        ),
+    )
 
 
 def _child_failure(context: AdapterContext, start: float, child: RunResult) -> CheckResult:
@@ -243,20 +261,24 @@ def _child_failure(context: AdapterContext, start: float, child: RunResult) -> C
         detail = child.error or child.output_tail.decode("utf-8", "replace") or f"exit {child.returncode}"
         reason, outcome = f"Emacs complexity command failed: {detail}", "unsupported"
     print(f"{context.prefix}: {reason}", file=sys.stderr)
-    return _ratchet_result(context.check, start, outcome, execution=child.execution,
-                           diagnostics=child.diagnostics(), reason=reason)
+    return ratchet_result(
+        context.check,
+        start,
+        outcome,
+        evidence=RatchetEvidence(execution=child.execution, diagnostics=child.diagnostics(), reason=reason),
+    )
 
 
 def _complexity_document(
     context: AdapterContext, selected: list[str], start: float, child: RunResult, result: Path,
-) -> tuple[list[_Definition] | None, CheckResult | None]:
+) -> tuple[list[Definition] | None, CheckResult | None]:
     try:
         mark_step("Emacs complexity result")
         definitions, reason = _read_result(result, selected)
     except GateError as error:
         if child.returncode != 0:
             return None, _child_failure(context, start, child)
-        return None, _ratchet_error(context.check, start, context.prefix, error)
+        return None, ratchet_error(context.check, start, context.prefix, error)
     if reason is not None:
         return None, _failed_measurement(context, start, [reason])
     if child.returncode != 0:
@@ -266,26 +288,27 @@ def _complexity_document(
 
 def _complexity(
     context: AdapterContext, selected: list[str], start: float,
-) -> tuple[list[_Definition] | None, CheckResult | None]:
+) -> tuple[list[Definition] | None, CheckResult | None]:
     spec = context.check.spec
     assert isinstance(spec, ElispCrapSpec)
     required = context.config.checks[spec.requires].spec
     assert isinstance(required, ElispTestsSpec)
-    with _temporary() as temporary:
+    with ert_temporary_directory() as temporary:
         result = Path(temporary) / "result.json"
         mark_step("Emacs complexity command")
         child = run(_command(required.emacs, context.root, selected, result, spec.decision_rules),
-                    cwd=context.root, budget_seconds=RATCHET_BUDGET_SECONDS)
+                    cwd=context.root, limits=RunLimits(budget_seconds=RATCHET_BUDGET_SECONDS))
         if child.execution != "completed":
             return None, _child_failure(context, start, child)
         return _complexity_document(context, selected, start, child, result)
 
 
 def definition_identities(root: Path, selected: list[str]) -> list[str]:
-    with _temporary() as temporary:
+    """Index function names in the selected files without executing their definitions."""
+    with ert_temporary_directory() as temporary:
         result = Path(temporary) / "result.json"
         child = run(_command("emacs", root, selected, result, {}),
-                    cwd=root, budget_seconds=RATCHET_BUDGET_SECONDS)
+                    cwd=root, limits=RunLimits(budget_seconds=RATCHET_BUDGET_SECONDS))
         if (child.execution, child.returncode) != ("completed", 0):
             reason = f"{child.execution} (exit {child.returncode}) {child.stderr_text.strip()}".rstrip()
             raise GateError(f"Emacs definitions for {', '.join(selected)}: {reason}")
@@ -297,20 +320,20 @@ def definition_identities(root: Path, selected: list[str]) -> list[str]:
     return [_identity(definition) for definition in definitions]
 
 
-def _edebug_definition(row: object) -> TypeGuard[_EdebugDefinition]:
+def _edebug_definition(row: object) -> TypeGuard[EdebugDefinition]:
     match row:
         case {"file": str(), "symbol": str(), "position": int(), "stop_points": int(), "reached": int()}:
             return True
     return False
 
 
-def _edebug_evidence(rows: object) -> TypeGuard[list[_EdebugDefinition]]:
+def _edebug_evidence(rows: object) -> TypeGuard[list[EdebugDefinition]]:
     return isinstance(rows, list) and all(_edebug_definition(row) for row in rows)
 
 
 def _required(
     context: AdapterContext, start: float,
-) -> tuple[list[_EdebugDefinition] | None, CheckResult | None]:
+) -> tuple[list[EdebugDefinition] | None, CheckResult | None]:
     spec = context.check.spec
     assert isinstance(spec, ElispCrapSpec)
     name = spec.requires
@@ -325,7 +348,10 @@ def _required(
             return definitions, None
         reason = f"coverage unreliable: {name} produced invalid Edebug evidence"
     print(f"{context.prefix}: {reason}", file=sys.stderr)
-    return None, _ratchet_result(context.check, start, "unsupported", reason=reason)
+    return None, ratchet_result(context.check,
+                     start,
+                     "unsupported",
+                     evidence=RatchetEvidence(reason=reason))
 
 
 def _domain(context: AdapterContext, selected: list[str], entries: list[BaselineEntry]) -> crap.Domain:
@@ -336,7 +362,7 @@ def _domain(context: AdapterContext, selected: list[str], entries: list[Baseline
         candidates = [name for name in context.inventory_files if entry.subject.startswith(f"{name}:")]
         if candidates and max(candidates, key=len) in selected:
             subjects.append(entry.subject)
-    return crap._crap_domain(subjects, by_subject=True)
+    return crap.crap_domain(subjects, by_subject=True)
 
 
 def _finish_scores(
@@ -345,18 +371,20 @@ def _finish_scores(
     if scores.failures:
         return _failed_measurement(context, start, scores.failures,
                                    measurement=crap.partial_report(scores.findings))
-    return _finish_crap_ratchet(
+    return finish_crap_ratchet(
         context.check,
-        scores.findings,
         context.prefix,
         start,
-        lambda entries: _domain(context, selected, entries),
-        ("functions", "functions"),
-        crap.report(scores.findings),
+        record=CrapRecord(
+            findings=scores.findings,
+            domain_for=lambda entries: _domain(context, selected, entries),
+            nouns=("functions", "functions"),
+            measurement=crap.report(scores.findings),
+        ),
     )
 
 
-def run_crap(context: AdapterContext, *, measure: _ComplexityDriver = _measure) -> CheckResult:
+def run_crap(context: AdapterContext, *, measure: _ComplexityDriver = measure_records) -> CheckResult:
     """Read complexity once and score it against an earlier Edebug run."""
     spec = context.check.spec
     assert isinstance(spec, ElispCrapSpec)
@@ -369,9 +397,9 @@ def run_crap(context: AdapterContext, *, measure: _ComplexityDriver = _measure) 
 
 
 def _run_crap(context: AdapterContext, *, measure: _ComplexityDriver) -> CheckResult:
-    _spec, start, selected, names = _adapter_selection(context)
+    _spec, start, selected, names = adapter_selection(context)
     mark_step("Elisp coverage selection")
-    failure = selection_failure(context, start)
+    failure = _selection_failure(context, start)
     if failure is not None:
         return failure
     mark_step("Edebug evidence validation")
@@ -380,8 +408,11 @@ def _run_crap(context: AdapterContext, *, measure: _ComplexityDriver) -> CheckRe
         return failure
     assert evidence is not None
     if not selected:
-        return _failed_measurement(context, start, [f"no files selected (classes: {_class_text(names)}); "
-                                                     "zero inputs is not a pass"])
+        return _failed_measurement(
+            context,
+            start,
+            [f"no files selected (classes: {format_class_names(names)}); zero inputs is not a pass"],
+        )
     definitions, failure = _complexity(context, selected, start)
     if failure is not None:
         return failure

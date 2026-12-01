@@ -24,13 +24,13 @@ import urllib.request
 import zipfile
 import zlib
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import IO, TypeVar
 
 from .json_input import load_json
-from .payload import PayloadError, payload_digest
-from .policy import GateError, UnsupportedError, UsageError, _describe, _string
+from .payload import payload_digest
+from .policy import GateError, UnsupportedError, UsageError, describe, string
 
 TOOLS_FETCH = "python3 -I qg.py tools fetch"
 TOOL_COMPONENT = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]*\Z")
@@ -46,6 +46,7 @@ LOCK_KEYS = (
 
 @dataclass(frozen=True)
 class Tool:
+    """Represent a tool pin with exact archive and installed payload identities."""
     name: str
     version: str
     url: str
@@ -59,7 +60,8 @@ _LOCK_OVERRIDE: Path | None = None
 _LOCK_TOOLS: dict[str, Tool] | None = None
 
 
-def _default_lock_path() -> Path:
+def default_lock_path() -> Path:
+    """Locate the shipped tool lock relative to the current gate installation."""
     if _LOCK_OVERRIDE is not None:
         return _LOCK_OVERRIDE
     return Path(__file__).resolve().parent.parent / "tools.lock.toml"
@@ -80,7 +82,8 @@ def lock_override(path: Path | None, tools: dict[str, Tool] | None = None) -> It
         _LOCK_TOOLS = previous_tools
 
 
-def _tools_dir() -> Path:
+def tool_cache_dir() -> Path:
+    """Resolve the effective cache directory for checksum-verified tools."""
     configured = os.environ.get("QG_TOOLS_DIR")
     if configured:
         return Path(configured).expanduser()
@@ -98,13 +101,13 @@ def _safe_relative_binary(value: str) -> bool:
 
 
 def _lock_version(lock: Path, name: str, raw: dict[str, object]) -> str:
-    version = _string(raw, "version", lock, f"{name}.version")
+    version = string(raw, "version", lock, f"{name}.version")
     if TOOL_COMPONENT.fullmatch(version) is None:
         raise _tool_error(
             lock,
             f"{name}.version",
             "a version matching [A-Za-z0-9][A-Za-z0-9._+-]*",
-            _describe(version),
+            describe(version),
         )
     return version
 
@@ -112,7 +115,7 @@ def _lock_version(lock: Path, name: str, raw: dict[str, object]) -> str:
 def _lock_hex_digest(
     lock: Path, name: str, raw: dict[str, object], key: str
 ) -> str:
-    digest = _string(raw, key, lock, f"{name}.{key}")
+    digest = string(raw, key, lock, f"{name}.{key}")
     if len(digest) != 64 or any(
         character not in "0123456789abcdefABCDEF" for character in digest
     ):
@@ -120,7 +123,7 @@ def _lock_hex_digest(
             lock,
             f"{name}.{key}",
             "a 64-character hexadecimal SHA-256",
-            _describe(digest),
+            describe(digest),
         )
     return digest
 
@@ -134,13 +137,13 @@ def _lock_payload_digest(lock: Path, name: str, raw: dict[str, object]) -> str:
 
 
 def _lock_binary(lock: Path, name: str, raw: dict[str, object]) -> str:
-    binary = _string(raw, "binary", lock, f"{name}.binary")
+    binary = string(raw, "binary", lock, f"{name}.binary")
     if not _safe_relative_binary(binary):
         raise _tool_error(
             lock,
             f"{name}.binary",
             "a safe relative path",
-            _describe(binary),
+            describe(binary),
         )
     return binary
 
@@ -152,14 +155,14 @@ def _lock_format(lock: Path, name: str, raw: dict[str, object]) -> str:
             lock,
             f"{name}.format",
             "one of " + ", ".join(ARCHIVE_FORMATS),
-            _describe(archive_format),
+            describe(archive_format),
         )
     return archive_format
 
 
 def _parse_tool(lock: Path, name: str, raw: object) -> Tool:
     if not isinstance(raw, dict):
-        raise _tool_error(lock, name, "a table", _describe(raw))
+        raise _tool_error(lock, name, "a table", describe(raw))
     for key in raw:
         if key not in LOCK_KEYS:
             raise _tool_error(
@@ -172,7 +175,7 @@ def _parse_tool(lock: Path, name: str, raw: object) -> Tool:
     return Tool(
         name=name,
         version=_lock_version(lock, name, raw),
-        url=_string(raw, "url", lock, f"{name}.url"),
+        url=string(raw, "url", lock, f"{name}.url"),
         sha256=_lock_digest(lock, name, raw).lower(),
         payload_sha256=_lock_payload_digest(lock, name, raw).lower(),
         binary=_lock_binary(lock, name, raw),
@@ -181,6 +184,7 @@ def _parse_tool(lock: Path, name: str, raw: object) -> Tool:
 
 
 def load_tools(lock: Path) -> dict[str, Tool]:
+    """Read and validate a tool lock before any archive or executable is used."""
     try:
         with lock.open("rb") as stream:
             document = tomllib.load(stream)
@@ -200,17 +204,17 @@ def load_tools(lock: Path) -> dict[str, Tool]:
                 lock,
                 name,
                 "a tool name matching [A-Za-z0-9][A-Za-z0-9._+-]*",
-                _describe(name),
+                describe(name),
             )
         tools[name] = _parse_tool(lock, name, raw)
     return tools
 
 
-def current_tools() -> tuple[Path, dict[str, Tool]]:
+def _current_tools() -> tuple[Path, dict[str, Tool]]:
     """Return the active lock and the definitions fixed for this run."""
     if _LOCK_OVERRIDE is not None and _LOCK_TOOLS is not None:
         return _LOCK_OVERRIDE, dict(_LOCK_TOOLS)
-    lock = _default_lock_path()
+    lock = default_lock_path()
     return lock, load_tools(lock)
 
 
@@ -228,7 +232,7 @@ def _payload_mismatch(
     )
 
 
-def _tool_payload_digest(_tool: Tool, directory: Path) -> str:
+def tool_payload_digest(_tool: Tool, directory: Path) -> str:
     """Return the full-tree digest used by the fetcher and trusted runs."""
     return payload_digest(directory)
 
@@ -241,8 +245,8 @@ def _verify_tool_payload(tool: Tool, directory: Path) -> Path:
                 f"{tool.name} {tool.version} is not installed at {binary}; "
                 f"run '{TOOLS_FETCH}'"
             )
-        actual = _tool_payload_digest(tool, directory)
-    except (OSError, PayloadError) as error:
+        actual = tool_payload_digest(tool, directory)
+    except OSError as error:
         raise UnsupportedError(
             f"{tool.name} {tool.version}: payload tree at {directory} is "
             f"invalid: {error}; expected {tool.payload_sha256}, got invalid; "
@@ -253,7 +257,7 @@ def _verify_tool_payload(tool: Tool, directory: Path) -> Path:
     return directory
 
 
-def verify_tool_directory(name: str, directory: Path) -> Path:
+def _verify_tool_directory(name: str, directory: Path) -> Path:
     """Verify an install directory against its pinned payload digest."""
     _lock, tool = _pinned_tool(name)
     return _verify_tool_payload(tool, directory)
@@ -262,7 +266,7 @@ def verify_tool_directory(name: str, directory: Path) -> Path:
 def installed_tool(name: str) -> tuple[Tool, Path]:
     """The pinned tool and its verified install directory."""
     _lock, tool = _pinned_tool(name)
-    directory = _tools_dir() / f"{tool.name}-{tool.version}"
+    directory = tool_cache_dir() / f"{tool.name}-{tool.version}"
     _verify_tool_payload(tool, directory)
     return tool, directory
 
@@ -304,24 +308,24 @@ def _verify_sha256(tool: Tool, archive: Path) -> None:
 
 @dataclass(frozen=True)
 class _MemberRule:
-    writes: bool
+    writes: bool = field(kw_only=True)
     message: str = ""
 
 
 _MEMBER_RULES = {
     "unsafe": _MemberRule(
-        False, "unsafe archive member {name!r}; nothing installed"
+        "unsafe archive member {name!r}; nothing installed", writes=False
     ),
     "link": _MemberRule(
-        False,
         "unsafe archive member {name!r} is a link; nothing installed",
+        writes=False,
     ),
-    "directory": _MemberRule(False),
-    "regular": _MemberRule(True),
+    "directory": _MemberRule(writes=False),
+    "regular": _MemberRule(writes=True),
     "other": _MemberRule(
-        False,
         "unsafe archive member {name!r} is not a regular file; "
         "nothing installed",
+        writes=False,
     ),
 }
 
@@ -723,7 +727,7 @@ def _make_read_only(tool: Tool, directory: Path) -> None:
         ) from error
 
 
-def _make_directories_writable(directory: Path) -> None:
+def make_directories_writable(directory: Path) -> None:
     """Restore the owner's read, write and search bits on a tree's directories."""
     def unlock(path: Path) -> None:
         mode = path.lstat().st_mode
@@ -742,7 +746,7 @@ def _remove_install(destination: Path) -> None:
         if destination.is_symlink() or destination.is_file():
             destination.unlink()
         elif destination.is_dir():
-            _make_directories_writable(destination)
+            make_directories_writable(destination)
             shutil.rmtree(destination)
     except OSError as error:
         raise GateError(
@@ -767,8 +771,8 @@ def _existing_payload_matches(tool: Tool, destination: Path) -> bool:
     if not destination.is_dir():
         return False
     try:
-        return _tool_payload_digest(tool, destination) == tool.payload_sha256
-    except PayloadError:
+        return tool_payload_digest(tool, destination) == tool.payload_sha256
+    except OSError:
         return False
 
 
@@ -789,8 +793,8 @@ def _build_install(tool: Tool, temporary_path: Path) -> Path:
     if not mode & 0o111:
         os.chmod(installed_binary, mode | 0o111)
     try:
-        actual = _tool_payload_digest(tool, build)
-    except PayloadError as error:
+        actual = tool_payload_digest(tool, build)
+    except OSError as error:
         raise UsageError(
             f"tools: {tool.name} {tool.version}: cannot read payload at "
             f"{build}: {error}; nothing installed"
@@ -844,7 +848,7 @@ def _check_descriptor(
     except FileNotFoundError:
         raise
     except OSError as error:
-        raise PayloadError(f"cannot open {path} without following symbolic links: {error}") from error
+        raise OSError(f"cannot open {path} without following symbolic links: {error}") from error
     try:
         yield fd
     finally:
@@ -864,7 +868,7 @@ def _check_search_path(root: Path, path: Path, parent: int) -> Iterator[int]:
                 raise
             except OSError as error:
                 prefix = root.joinpath(*parts[:index + 1])
-                raise PayloadError(
+                raise OSError(
                     f"cannot open {prefix} without following symbolic links: {error}"
                 ) from error
             os.close(fd)
@@ -879,25 +883,25 @@ def _check_file(path: Path, parent: int) -> tuple[str, str]:
         with _check_descriptor(path, os.O_RDONLY | os.O_NONBLOCK, parent) as fd:
             mode = os.fstat(fd).st_mode
             if not stat.S_ISREG(mode):
-                raise PayloadError(f"{path} is not a regular file")
+                raise OSError(f"{path} is not a regular file")
             with os.fdopen(fd, "rb", closefd=False) as stream:
                 return "1" if mode & 0o111 else "0", hashlib.file_digest(stream, "sha256").hexdigest()
     except OSError as error:
-        raise PayloadError(f"cannot read {path}: {error}") from error
+        raise OSError(f"cannot read {path}: {error}") from error
 
 
 def _check_tree_record(path: Path, relative: str, fd: int, binary: Path) -> list[str]:
     mode = os.lstat(path.name, dir_fd=fd).st_mode
     if stat.S_ISLNK(mode):
         if binary.is_relative_to(path):
-            raise PayloadError(f"{path} is a symbolic link")
+            raise OSError(f"{path} is a symbolic link")
         return ["symlink", relative, os.readlink(path.name, dir_fd=fd)]
     if stat.S_ISREG(mode):
         executable, digest = _check_file(path, fd)
         return ["file", relative, executable, digest]
     if stat.S_ISDIR(mode):
         return ["directory", relative]
-    raise PayloadError(f"{path} is not a regular file, directory or symlink")
+    raise OSError(f"{path} is not a regular file, directory or symlink")
 
 
 def _check_directory_records(
@@ -914,7 +918,7 @@ def _check_directory_records(
                 if record[0] == "directory":
                     directories.append(path)
     except OSError as error:
-        raise PayloadError(f"cannot read payload entries at {directory}: {error}") from error
+        raise OSError(f"cannot read payload entries at {directory}: {error}") from error
     return directories
 
 
@@ -939,7 +943,7 @@ def _check_tree_digest(directory: Path, fd: int, binary: Path) -> str:
     except KeyError:
         raise FileNotFoundError(binary) from None
     if binary_record[0] != "file":
-        raise PayloadError(f"{binary} is not a regular file")
+        raise OSError(f"{binary} is not a regular file")
     digest = hashlib.sha256()
     for relative in sorted(records):
         line = json.dumps(records[relative], separators=(",", ":")) + "\n"
@@ -964,7 +968,7 @@ def _check_tool(tool: Tool, tools_root: Path) -> None:
             f"{tool.name} {tool.version} is not installed at {binary}; "
             f"run '{TOOLS_FETCH}'"
         ) from None
-    except (OSError, PayloadError, RecursionError) as error:
+    except (OSError, RecursionError) as error:
         raise UnsupportedError(
             f"{tool.name} {tool.version}: payload tree at {directory} is invalid: {error}"
         ) from error
@@ -973,9 +977,10 @@ def _check_tool(tool: Tool, tools_root: Path) -> None:
 
 
 def command_tools_fetch(lock: Path, *, check: bool = False) -> int:
+    """Verify cached payloads or install the pinned tools and return the command status."""
     try:
         tools = load_tools(lock)
-        tools_root = _tools_dir()
+        tools_root = tool_cache_dir()
         if not check:
             _create_tools_root(tools_root)
         for name in sorted(tools):
@@ -990,6 +995,7 @@ def command_tools_fetch(lock: Path, *, check: bool = False) -> int:
 
 
 def command_tools_path(lock: Path, name: str) -> int:
+    """Print the selected tool's binary after verifying its installed payload."""
     try:
         tools = load_tools(lock)
     except UsageError as error:
@@ -1002,11 +1008,11 @@ def command_tools_path(lock: Path, name: str) -> int:
             file=sys.stderr,
         )
         return 2
-    print(_tool_binary(tools[name], _tools_dir()))
+    print(_tool_binary(tools[name], tool_cache_dir()))
     return 0
 
 def _pinned_tool(name: str) -> tuple[Path, Tool]:
-    lock, tools = current_tools()
+    lock, tools = _current_tools()
     tool = tools.get(name)
     if tool is None:
         known = ", ".join(sorted(tools)) or "none"
@@ -1018,6 +1024,7 @@ def _pinned_tool(name: str) -> tuple[Path, Tool]:
 
 
 def tool_binary(name: str) -> Path:
+    """Resolve a pinned executable and refuse missing or modified installs."""
     tool, directory = installed_tool(name)
     return directory / tool.binary
 

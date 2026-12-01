@@ -4,6 +4,8 @@ import unittest
 from quality_gate import crap
 from quality_gate.ratchet import Finding, Location
 
+__all__ = ()
+
 
 class CrapTests(unittest.TestCase):
     def test_scores_preserve_measurements_at_coverage_boundaries(self) -> None:

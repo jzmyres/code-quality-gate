@@ -10,6 +10,7 @@ from .files import MeasurementUnavailableError, partition_languages
 
 @dataclass(frozen=True)
 class Finding:
+    """Describe a source construct that drops an exception or command failure."""
     path: str
     line: int
     language: str
@@ -17,12 +18,14 @@ class Finding:
     signature: str
 
     def report(self) -> dict[str, str | int]:
+        """Serialize the location, language and construct used by the check diagnostics."""
         return {
             "path": self.path, "line": self.line, "language": self.language,
             "construct": self.construct,
         }
 
     def diagnostic(self) -> str:
+        """Describe the discarded failure at the reported source location."""
         return f"{self.path}:{self.line}: {self.language}: {self.construct}"
 
 
@@ -30,6 +33,7 @@ def measure(
     source: CommentSource, languages: Mapping[str, str | None],
     *, driver_for: Callable[[str | None], CommentDriver[CommentSource, Finding]],
 ) -> tuple[list[Finding], list[ReadError]]:
+    """Collect discarded-failure evidence from the language drivers and retain reader errors."""
     findings, errors = [], []
     for language, paths in partition_languages(languages).items():
         rows, failures = _measure_language(source, language, paths, driver_for)

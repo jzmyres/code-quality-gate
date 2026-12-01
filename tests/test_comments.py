@@ -1,6 +1,7 @@
 """Exercise the comments gate across its language drivers."""
 from __future__ import annotations
 
+from dataclasses import dataclass
 import json
 import time
 from collections.abc import Callable, Iterator, Mapping
@@ -15,12 +16,24 @@ from quality_gate.adapters import load_config
 from quality_gate.gate_result import CheckResult
 from quality_gate.json_input import mapping
 
+__all__ = ()
+
 
 FIXTURES = GATE / "tests" / "fixtures" / "comments"
 
 
 def fixture_source(language: str) -> str:
     return "".join((FIXTURES / f"{language}.md").read_text(encoding="utf-8").splitlines(keepends=True)[1:-1])
+
+
+@dataclass(frozen=True, kw_only=True)
+class _ShellTiming:
+    elapsed: int = 0
+    decode_budget: int = 30
+    scan_expires: bool = False
+
+
+_DEFAULT_SHELL_TIMING = _ShellTiming()
 
 
 class CommentsTests(FixtureCase):
@@ -73,8 +86,9 @@ enforcement = "enforced"
     def test_comments_none_unavailable_emacs_names_selected_file(self) -> None:
         self.add_file("sample.el", "(message \"ok\")\n")
         rows, errors = comments.measure(
-            self.repo, ["sample.el"], {"sample.el": "lisp"}, adapters._parse_shell,
-            runner.remaining_budget, emacs=str(self.repo / "missing-emacs"),
+            comments.CommentSource(self.repo, adapters._parse_shell, runner.remaining_budget,
+                                   str(self.repo / "missing-emacs"), 30),
+            ["sample.el"], {"sample.el": "lisp"},
             driver_for=adapters._comment_driver,
         )
         self.assertEqual(rows, [])
@@ -166,6 +180,9 @@ enforcement = "enforced"
         ])
 
     def test_comments_none_elisp_code_requires_exact_commentary(self) -> None:
+        rows = [(1, "Documentation:", ";;; Documentation:"), (2, "Code:", ";;; Code:")]
+        self.assertEqual(comments.elisp_exempt_lines(rows, "sample.el", (3, 3, 1, 2), emacs_script=False),
+                         set())
         self.add_file("sample.el", ";;; Documentation:\n;;; Code:\n(message \"ok\")\n")
         check = self.check_comments_none(1)
         self.assertEqual([row["text"] for row in report_rows(check, "measurement", "findings")], [
@@ -195,9 +212,16 @@ enforcement = "enforced"
         self.assertIn("javascript: comments not measured", reason)
 
     def shell_check(
-        self, path: str, source: str, tree: Mapping[str, object], *, elapsed: int = 0,
-        decode_budget: int = 30, scan_expires: bool = False,
+        self,
+        path: str,
+        source: str,
+        tree: Mapping[str, object],
+        *,
+        timing: _ShellTiming = _DEFAULT_SHELL_TIMING,
     ) -> CheckResult:
+        elapsed = timing.elapsed
+        decode_budget = timing.decode_budget
+        scan_expires = timing.scan_expires
         self.add_file(path, source)
         config = load_config(self.repo)
         check = config.checks["comments"]
@@ -380,20 +404,20 @@ reason = "Reference outside the repository"
         self.assertNotIn(mock.call(link), reads.call_args_list)
 
     def test_comments_none_shell_deadline_already_spent(self) -> None:
-        result = self.shell_check("sample.sh", "true\n", {}, elapsed=31)
+        result = self.shell_check("sample.sh", "true\n", {}, timing=_ShellTiming(elapsed=31))
         self.assertEqual(result.outcome, "fail")
         self.assertIn("cannot read sample.sh: shfmt deadline exceeded", result.reason or "")
 
     def test_comments_none_shell_deadline_spent_during_decoding(self) -> None:
         tree = {"Last": [{"Hash": {"Line": 1}, "Text": " late"}]}
-        result = self.shell_check("sample.sh", "# late\n", tree, decode_budget=0)
+        result = self.shell_check("sample.sh", "# late\n", tree, timing=_ShellTiming(decode_budget=0))
         self.assertEqual(result.outcome, "fail")
         self.assertIn("cannot read sample.sh: shfmt deadline exceeded", result.reason or "")
         self.assertEqual(report_rows(result.measurement, "findings"), [])
 
     def test_comments_none_shell_deadline_spent_during_scan(self) -> None:
         tree = {"Last": [{"Hash": {"Line": 1}, "Text": " late"}]}
-        result = self.shell_check("sample.sh", "# late\n", tree, scan_expires=True)
+        result = self.shell_check("sample.sh", "# late\n", tree, timing=_ShellTiming(scan_expires=True))
         self.assertEqual(result.outcome, "fail")
         self.assertIn("cannot read sample.sh: shfmt deadline exceeded", result.reason or "")
         self.assertEqual(report_rows(result.measurement, "findings"), [])
@@ -466,9 +490,9 @@ reason = "Reference outside the repository"
 
     def test_make_recipe_prefix_can_reset_to_tab(self) -> None:
         scanner = comments._MakeComments(prefix=">")
-        scanner.update_rule(".RECIPEPREFIX :=", False)
+        scanner.update_rule(".RECIPEPREFIX :=", rule=False)
         self.assertEqual(scanner.prefix, "\t")
-        scanner.update_rule("all:", True)
+        scanner.update_rule("all:", rule=True)
         self.assertEqual(scanner.scan("# between recipe lines"), 0)
         self.assertEqual(scanner.scan("\t@# recipe"), 2)
 
@@ -512,7 +536,9 @@ reason = "Reference outside the repository"
             for path in files
         }
         findings, errors = comments.measure(
-            GATE, files, languages, adapters._parse_shell, runner.remaining_budget,
+            comments.CommentSource(GATE, adapters._parse_shell, runner.remaining_budget, "emacs", 30),
+            files,
+            languages,
             driver_for=adapters._comment_driver,
         )
         self.assertEqual(errors, [])

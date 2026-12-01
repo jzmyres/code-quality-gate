@@ -4,6 +4,7 @@ from __future__ import annotations
 import ast
 import re
 import time
+from .gate_result import RatchetRecord
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
@@ -12,19 +13,26 @@ from itertools import chain
 from pathlib import Path
 
 from .files import (
-    GitFile, InventoryClasses, _select_files, enumerate_entries, is_python_program, read_regular,
+    GitFile, InventoryClasses, select_files, enumerate_entries, is_python_program, read_regular,
 )
 from .gate_result import (
     AdapterContext,
     CheckResult,
-    _baseline_entries,
-    _configuration_error,
-    _finish_ratchet,
-    _not_measured,
+    load_check_baseline,
+    configuration_error,
+    finish_ratchet,
+    not_measured,
 )
-from .policy import GateError, ParsedSpec, PublicationTree, _baseline, _config_error, _reasoned_path_patterns
-from .languages import _is_test_path
-from .python_lang import _dotted, _parse_tree
+from .policy import (
+    GateError,
+    ParsedSpec,
+    PublicationTree,
+    baseline_path,
+    config_error,
+    reasoned_path_patterns,
+)
+from .languages import is_test_path
+from .python_lang import dotted, is_private_name, parse_tree
 from .ratchet import BaselineEntry, Domain, Finding, Location
 from .runner import mark_step
 
@@ -49,12 +57,13 @@ _REFLECTION = _LOCAL | _NAMESPACE | _FRAME | _LOOKUP | _IMPORT
 _MANIFEST_SUFFIXES = frozenset({".cfg", ".ini", ".json", ".toml", ".yaml", ".yml"})
 
 
-def _dead_code_spec(raw: dict[str, object], root: Path, path: Path, key: str) -> ParsedSpec:
+def parse_spec(raw: dict[str, object], root: Path, path: Path, key: str) -> ParsedSpec:
+    """Validate the native-source declarations and optional baseline for private consumer analysis."""
     if raw.get("direction") == "min":
-        raise _config_error(path, f"{key}.direction", "'max'", "'min'")
-    native = _reasoned_path_patterns(raw, path, "native_only", f"{key}.native_only")
+        raise config_error(path, f"{key}.direction", "'max'", "'min'")
+    native = reasoned_path_patterns(raw, path, "native_only", f"{key}.native_only")
     return ParsedSpec(
-        native, METRIC_VERSION, ("static",), threshold=0, baseline=_baseline(raw, root, path, key),
+        native, METRIC_VERSION, ("static",), threshold=0, baseline=baseline_path(raw, root, path, key),
     )
 
 
@@ -85,7 +94,7 @@ def _literal_callee(node: ast.AST) -> ast.AST | None:
     return None
 
 
-def _namespace_operation(node: ast.AST, name: str, literal_call: bool) -> bool:
+def _namespace_operation(node: ast.AST, name: str, *, literal_call: bool) -> bool:
     if name in _NAMESPACE:
         return True
     if literal_call:
@@ -127,7 +136,7 @@ def _static_receiver(node: ast.AST) -> ast.AST | None:
 def _module_value(node: ast.AST, bindings: set[str]) -> str | None:
     match node:
         case ast.Name(ctx=ast.Load()) | ast.Attribute(ctx=ast.Load()):
-            name = _dotted(node)
+            name = dotted(node)
             return name if name in bindings else None
         case ast.Call() if _symbol(node.func) in _IMPORT:
             return _symbol(node.func)
@@ -147,13 +156,13 @@ def _escaped_modules(tree: ast.Module, names: set[str]) -> set[str]:
 
 
 @dataclass
-class References:
+class _References:
     names: set[str] = field(default_factory=set)
     local: set[str] = field(default_factory=set)
     namespace: set[str] = field(default_factory=set)
     frame: set[str] = field(default_factory=set)
 
-    def record(self, node: ast.AST, literal_call: bool) -> None:
+    def record(self, node: ast.AST, *, literal_call: bool) -> None:
         match node:
             case ast.Constant(value=str() as value):
                 self.names.update(_WORDS.findall(value))
@@ -164,33 +173,29 @@ class References:
             case ast.FunctionDef(name=("__getattr__" | "__dir__") as hook):
                 self.namespace.add(hook)
             case _:
-                self.record_symbol(node, literal_call)
+                self.record_symbol(node, literal_call=literal_call)
 
-    def record_symbol(self, node: ast.AST, literal_call: bool) -> None:
+    def record_symbol(self, node: ast.AST, *, literal_call: bool) -> None:
         name = _symbol(node)
         self.names.update(_WORDS.findall(name))
         local = _LOCAL - {"eval"} if isinstance(node, ast.Attribute) else _LOCAL
         self.local.update(local & {name})
         self.frame.update(_FRAME & {name})
-        if _namespace_operation(node, name, literal_call):
+        if _namespace_operation(node, name, literal_call=literal_call):
             self.namespace.add(name)
 
 
-def _references(nodes: Iterable[ast.AST], exclude: frozenset[ast.AST] = frozenset()) -> References:
-    facts = References()
+def _references(nodes: Iterable[ast.AST], exclude: frozenset[ast.AST] = frozenset()) -> _References:
+    facts = _References()
     pending = [(node, False) for node in nodes if node not in exclude]
     while pending:
         node, literal_call = pending.pop()
-        facts.record(node, literal_call)
+        facts.record(node, literal_call=literal_call)
         literal = _literal_callee(node)
         pending.extend(
             (child, child is literal) for child in ast.iter_child_nodes(node) if child not in exclude
         )
     return facts
-
-
-def _private(name: str) -> bool:
-    return name.isascii() and name.startswith("_") and not name.startswith("__")
 
 
 def _signature(node: ast.FunctionDef | ast.AsyncFunctionDef) -> Iterator[ast.AST]:
@@ -200,14 +205,19 @@ def _signature(node: ast.FunctionDef | ast.AsyncFunctionDef) -> Iterator[ast.AST
     return (value for value in expressions if value is not None)
 
 
-def _eligible(node: ast.FunctionDef | ast.AsyncFunctionDef, counts: Counter[str]) -> bool:
-    return (_private(node.name) and counts[node.name] == 1
-            and not node.decorator_list and not node.type_params
+def _inert_definition(node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+    return (not node.decorator_list and not node.type_params
             and all(isinstance(value, ast.Constant) for value in _signature(node)))
 
 
+def _eligible(node: ast.FunctionDef | ast.AsyncFunctionDef, counts: Counter[str]) -> bool:
+    name = node.name
+    return (is_private_name(name) and not name.startswith("__") and name.isascii()
+            and counts[name] == 1 and _inert_definition(node))
+
+
 @dataclass(frozen=True)
-class Group:
+class _Group:
     path: str
     owner: str
     body: list[ast.stmt]
@@ -229,31 +239,32 @@ class Group:
         dependencies = {name: _references(node.body).names for name, node in candidates.items()}
         return _reachable(dependencies, roots)
 
-    def function_finding(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> Finding:
-        location = Location(self.path, node.lineno, node.end_lineno or node.lineno)
-        return Finding(
-            self.subject(node.name), 1, str(location),
-            {"rule": "no-tracked-production-consumer"}, (location,),
-        )
+
+def _function_finding(group: _Group, node: ast.FunctionDef | ast.AsyncFunctionDef) -> Finding:
+    location = Location(group.path, node.lineno, node.end_lineno or node.lineno)
+    return Finding(
+        group.subject(node.name), 1, str(location),
+        {"rule": "no-tracked-production-consumer"}, (location,),
+    )
 
 
-def _groups(path: str, tree: ast.Module) -> Iterator[Group]:
-    yield Group(path, "", tree.body)
+def _groups(path: str, tree: ast.Module) -> Iterator[_Group]:
+    yield _Group(path, "", tree.body)
     counts = Counter(node.name for node in tree.body if isinstance(node, _FUNCTION))
     for node in tree.body:
         if isinstance(node, _FUNCTION) and counts[node.name] == 1:
-            yield Group(path, f"{node.name}.", node.body)
+            yield _Group(path, f"{node.name}.", node.body)
 
 
 def _scan_tree(root: Path, path: str) -> ast.Module:
     source_bytes = read_regular(root, path)
     if source_bytes is None:
         raise GateError(f"cannot scan {path}: expected a regular Python source file")
-    return _parse_tree(path, source_bytes)
+    return parse_tree(path, source_bytes)
 
 
 @dataclass
-class Inventory:
+class _Inventory:
     selected: set[str]
     native: dict[str, list[str]]
     gate_inputs: set[str]
@@ -270,7 +281,7 @@ class Inventory:
             if entry.mode is None:
                 continue
             self.tracked.add(entry.path)
-            if _is_test_path(entry.path):
+            if is_test_path(entry.path):
                 self.tests += 1
             else:
                 self.read_consumer(root, entry, code_paths)
@@ -303,11 +314,11 @@ def _gate_inputs(context: AdapterContext) -> set[str]:
             for path in paths if path.is_relative_to(root)}
 
 
-def _inventory(context: AdapterContext) -> Inventory:
-    selected, _classes = _select_files(
+def _inventory(context: AdapterContext) -> _Inventory:
+    selected, _classes = select_files(
         context.config, context.check, context.inventory_files, context.classes,
     )
-    output = Inventory(set(selected), {}, _gate_inputs(context))
+    output = _Inventory(set(selected), {}, _gate_inputs(context))
     output.read(
         context.root, enumerate_entries(context.root),
         context.classes.code_paths if isinstance(context.classes, InventoryClasses) else frozenset(),
@@ -333,13 +344,13 @@ def _external_words(root: Path, paths: list[str]) -> tuple[set[str], list[str]]:
 
 
 @dataclass
-class Analysis:
+class _Analysis:
     findings: list[Finding] = field(default_factory=list)
     measured: set[str] = field(default_factory=set)
     present: set[str] = field(default_factory=set)
     ambiguous: dict[str, list[str]] = field(default_factory=dict)
 
-    def measure_scope(self, group: Group, module_names: set[str], uncertainty: set[str]) -> None:
+    def measure_scope(self, group: _Group, module_names: set[str], uncertainty: set[str]) -> None:
         candidates = group.candidates()
         reachable = group.reachable(candidates, module_names)
         unresolved = sorted(candidates.keys() - reachable)
@@ -348,9 +359,9 @@ class Analysis:
             self.ambiguous.update(dict.fromkeys(map(group.subject, unresolved), sorted(uncertainty)))
         else:
             self.measured.update(map(group.subject, candidates))
-            self.findings.extend(group.function_finding(candidates[name]) for name in unresolved)
+            self.findings.extend(_function_finding(group, candidates[name]) for name in unresolved)
 
-    def domain(self, inventory: Inventory, entries: list[BaselineEntry]) -> Domain:
+    def domain(self, inventory: _Inventory, entries: list[BaselineEntry]) -> Domain:
         resolved = set(self.measured)
         for entry in entries:
             path, _sep, _name = entry.subject.rpartition(":")
@@ -381,7 +392,7 @@ def _reachable(dependencies: dict[str, set[str]], roots: set[str]) -> set[str]:
 
 
 def _module_reachable(
-    inventory: Inventory, candidates: dict[str, dict[str, ast.FunctionDef | ast.AsyncFunctionDef]],
+    inventory: _Inventory, candidates: dict[str, dict[str, ast.FunctionDef | ast.AsyncFunctionDef]],
     external: set[str],
 ) -> set[str]:
     roots = set(external)
@@ -395,17 +406,17 @@ def _module_reachable(
     return _reachable(dependencies, roots)
 
 
-def _local_hazards(facts: dict[str, References], attribute: str) -> dict[str, list[str]]:
+def _local_hazards(facts: dict[str, _References], attribute: str) -> dict[str, list[str]]:
     return {path: sorted(names) for path, refs in facts.items() if (names := getattr(refs, attribute))}
 
 
-def _source_groups(inventory: Inventory) -> dict[str, list[Group]]:
+def _source_groups(inventory: _Inventory) -> dict[str, list[_Group]]:
     selected = inventory.selected & inventory.trees.keys() - inventory.native.keys()
     return {path: list(_groups(path, inventory.trees[path])) for path in sorted(selected)}
 
 
 @dataclass(frozen=True)
-class ConsumerEvidence:
+class _ConsumerEvidence:
     local: dict[str, list[str]]
     frames: dict[str, list[str]]
     namespaces: dict[str, list[str]]
@@ -413,7 +424,7 @@ class ConsumerEvidence:
     opaque: list[str]
 
     @classmethod
-    def read(cls, inventory: Inventory, root: Path) -> ConsumerEvidence:
+    def read(cls, inventory: _Inventory, root: Path) -> _ConsumerEvidence:
         external, opaque = _external_words(root, inventory.other)
         module_names = {part for path in inventory.trees for part in Path(path).with_suffix("").parts}
         facts = {}
@@ -427,7 +438,7 @@ class ConsumerEvidence:
             _local_hazards(facts, "namespace"), external, opaque,
         )
 
-    def measurement(self, inventory: Inventory) -> dict[str, object]:
+    def measurement(self, inventory: _Inventory) -> dict[str, object]:
         return {
             "namespace_access": self.namespaces, "frame_access": self.frames,
             "opaque_consumer_paths": self.opaque,
@@ -439,8 +450,8 @@ class ConsumerEvidence:
 
 
 def _measure_scopes(
-    inventory: Inventory, evidence: ConsumerEvidence, scopes: dict[str, list[Group]],
-) -> Analysis:
+    inventory: _Inventory, evidence: _ConsumerEvidence, scopes: dict[str, list[_Group]],
+) -> _Analysis:
     module_candidates = {
         path: scopes[path][0].candidates() for path in scopes.keys() - evidence.local.keys()
     }
@@ -455,7 +466,7 @@ def _measure_scopes(
     module_uncertainty, frame_uncertainty = (
         {reason} if any(sources) else set() for reason, sources in uncertainty_rules
     )
-    output = Analysis()
+    output = _Analysis()
     for path, (module, *nested) in scopes.items():
         local = set(evidence.local.get(path, ()))
         module_names = known_names & module_candidates.get(path, {}).keys()
@@ -465,8 +476,8 @@ def _measure_scopes(
     return output
 
 
-def _analyze(inventory: Inventory, root: Path) -> tuple[Analysis, dict[str, object]]:
-    evidence = ConsumerEvidence.read(inventory, root)
+def _analyze(inventory: _Inventory, root: Path) -> tuple[_Analysis, dict[str, object]]:
+    evidence = _ConsumerEvidence.read(inventory, root)
     scopes = _source_groups(inventory)
     output = _measure_scopes(inventory, evidence, scopes)
     definitions = {
@@ -483,27 +494,36 @@ def _analyze(inventory: Inventory, root: Path) -> tuple[Analysis, dict[str, obje
     return output, measurement
 
 
-def _run_dead_code(context: AdapterContext) -> CheckResult:
+def run_dead_code(context: AdapterContext) -> CheckResult:
+    """Report private functions without tracked production consumers in the measured domain."""
     start = time.monotonic()
     try:
         mark_step("dead-code inventory")
         inventory = _inventory(context)
-        entries = _baseline_entries(context.check)
+        entries = load_check_baseline(context.check)
         mark_step("dead-code static consumers")
         analysis, measurement = _analyze(inventory, context.root)
     except (GateError, RecursionError) as error:
-        return _configuration_error(context.check, start, context.prefix, error)
+        return configuration_error(context.check, start, context.prefix, error)
     if not analysis.measured:
         reason = (
             "consumer evidence is unresolved for every supported private Python definition"
             if analysis.ambiguous else "no supported private Python definitions in scope after exclusions"
         )
-        result = _not_measured(context.check, start, context.prefix, reason)
+        result = not_measured(context.check, start, context.prefix, reason)
         result.measurement = measurement
         result.unmeasured_baseline_entries = sorted(entry.subject for entry in entries)
         return result
     summary = f"{len(analysis.measured)} private Python definitions measured"
-    return _finish_ratchet(
-        context.check, analysis.findings, entries, context.prefix, start, analysis.domain(inventory, entries),
-        summary, measurement=measurement,
+    return finish_ratchet(
+        context.check,
+        context.prefix,
+        start,
+        summary,
+        record=RatchetRecord(
+            findings=analysis.findings,
+            entries=entries,
+            domain=analysis.domain(inventory, entries),
+            measurement=measurement,
+        ),
     )

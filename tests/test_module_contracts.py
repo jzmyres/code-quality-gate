@@ -1,6 +1,7 @@
 """Exercise declared module interfaces through the check command."""
 from __future__ import annotations
 
+from dataclasses import dataclass
 import json
 import os
 import shutil
@@ -9,7 +10,7 @@ import tempfile
 import time
 import tomllib
 import unittest
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import NotRequired, TypedDict, Unpack
 from unittest import mock
@@ -32,6 +33,8 @@ from quality_gate import adapters, checks, elisp_lang, files, module_graph, runn
 from quality_gate.files import DiffBaseOverride, validate_inventory
 from quality_gate.adapters import load_config
 from quality_gate.policy import CapabilityDef, GateError
+
+__all__ = ()
 
 CONTRACT_CHECK = """\
 [checks.module-contracts]
@@ -96,14 +99,8 @@ type _Process = subprocess.CompletedProcess[str]
 
 
 class _DependencyOptions(TypedDict):
-    driver_for: Callable[[str | None], module_graph.EdgeDriver]
-    elisp: NotRequired[module_graph.ElispGraphRows | None]
-    shell_modules: NotRequired[Sequence[str]]
-    parse_shell: NotRequired[Callable[[bytes, str], dict[str, object]] | None]
-    python_import_roots: NotRequired[tuple[str, ...]]
-    partial: NotRequired[module_graph.DependencyEvidence | None]
-    evidence_dir: NotRequired[Path | None]
-    budget: NotRequired[int]
+    execution: module_graph.GraphExecution
+    selection: NotRequired[module_graph.DependencyInputs]
 
 
 def _expire_after[**Arguments, Result](
@@ -269,6 +266,14 @@ allowed_dependencies = []
         )
 
 
+@dataclass(frozen=True, kw_only=True)
+class _CapabilityReference:
+    source: str
+    line: int
+    target: str
+    kind: str
+
+
 class ModuleContractTests(FixtureCase):
     def setUp(self) -> None:
         super().setUp()
@@ -432,7 +437,11 @@ class ModuleContractTests(FixtureCase):
             mock.patch.object(adapters, "source_languages", wraps=adapters.source_languages) as languages,
         ):
             result = checks._run_module_contracts(
-                self.repo, config, files, classes, 0, self.base, DiffBaseOverride(),
+                self.base,
+                DiffBaseOverride(),
+                workspace=checks.CheckInventory(
+                    root=self.repo, config=config, files=files, classes=classes, inventory_code=0
+                ),
             )
         context = extract.call_args.args[0]
         self.assertIs(context.inventory_files, files)
@@ -456,8 +465,12 @@ class ModuleContractTests(FixtureCase):
         self.assertEqual([finding["edge"] for finding in findings], [imported.to_json(), path_load.to_json()])
 
     def assert_capability_finding(
-        self, result: _Process, finding: _Report, *, source: str, line: int, target: str, kind: str
+        self, result: _Process, finding: _Report, *, reference: _CapabilityReference
     ) -> None:
+        source = reference.source
+        line = reference.line
+        target = reference.target
+        kind = reference.kind
         message = "capability 'run-library' can only be invoked by its owner 'library'"
         self.assertEqual(finding, {
             "rule": "capability-owner", "file": source, "line": line, "capability": "run-library",
@@ -478,8 +491,13 @@ class ModuleContractTests(FixtureCase):
                 self.add_file("app/main.py", f"{statement}\n\n{call}\n")
                 result, _, check = self.contract(1)
                 finding, = report_rows(check, "findings")
-                self.assert_capability_finding(result, finding, source="app/main.py", line=3,
-                                               target=target, kind="path-load")
+                self.assert_capability_finding(
+                    result,
+                    finding,
+                    reference=_CapabilityReference(
+                        source="app/main.py", line=3, target=target, kind="path-load"
+                    ),
+                )
 
     def test_capability_and_interface_violations_are_both_reported(self) -> None:
         target = "library/private.py"
@@ -490,8 +508,10 @@ class ModuleContractTests(FixtureCase):
         self.assertEqual(interface["rule"], "module-interface")
         self.assertEqual(interface["failed_conditions"], ["target-not-entry-point"])
         self.assertEqual(interface["edge"], ownership["edge"])
-        self.assert_capability_finding(result, ownership, source="app/main.py", line=2,
-                                       target=target, kind="path-load")
+        self.assert_capability_finding(
+            result,
+            ownership,
+            reference=_CapabilityReference(source="app/main.py", line=2, target=target, kind="path-load"))
 
     def test_unchanged_capability_violation_blocks_only_and_base_runs(self) -> None:
         target = "library/api.py"
@@ -505,8 +525,13 @@ class ModuleContractTests(FixtureCase):
                 if "--base" in args:
                     self.assertEqual(document["changed_paths"], [])
                 finding, = report_rows(check, "findings")
-                self.assert_capability_finding(result, finding, source="app/main.py", line=2,
-                                               target=target, kind="path-load")
+                self.assert_capability_finding(
+                    result,
+                    finding,
+                    reference=_CapabilityReference(
+                        source="app/main.py", line=2, target=target, kind="path-load"
+                    ),
+                )
 
     def test_owner_calls_imports_and_undeclared_or_unresolved_targets_are_allowed(self) -> None:
         self.write_config(CONTRACT_CONFIG + capability("library/api.py", "library/private.py"))
@@ -956,8 +981,10 @@ reason = "Shell source"
                 self.allow_library_target(target)
                 result, _, check = self.contract(1, env=self.default_tool_env())
                 finding, = report_rows(check, "findings")
-                self.assert_capability_finding(result, finding, source="app/use.sh", line=2,
-                                               target=target, kind=kind)
+                self.assert_capability_finding(
+                    result,
+                    finding,
+                    reference=_CapabilityReference(source="app/use.sh", line=2, target=target, kind=kind))
 
     def configure_elisp(self, source: str) -> None:
         self.add_file("app/use.el", source)
@@ -987,7 +1014,9 @@ reason = "Lisp source"
         result, _, check = self.contract(1)
         finding, = report_rows(check, "findings")
         self.assert_capability_finding(
-            result, finding, source="app/use.el", line=2, target=target, kind="require",
+            result,
+            finding,
+            reference=_CapabilityReference(source="app/use.el", line=2, target=target, kind="require"),
         )
 
     def test_elisp_reader_and_preparation_errors_block(self) -> None:
@@ -1149,7 +1178,11 @@ reason = "Lisp source"
                 result, _, check = self.contract(1, "--full")
                 finding, = report_rows(check, "findings")
                 self.assert_capability_finding(
-                    result, finding, source="app/use.el", line=2, target=target, kind="path-load",
+                    result,
+                    finding,
+                    reference=_CapabilityReference(
+                        source="app/use.el", line=2, target=target, kind="path-load"
+                    ),
                 )
                 self.assertIn(finding["edge"], report_rows(check, "measurement", "edges"))
 
@@ -1167,7 +1200,7 @@ reason = "Lisp source"
         for call in extract.call_args_list:
             self.assertEqual([path for path, language in call.args[1].items() if language == "lisp"],
                              ["app/use.el", "library/fixture.el"])
-            self.assertEqual(call.kwargs["partial"].reader_refusals, [refusal])
+            self.assertEqual(call.kwargs["execution"].partial.reader_refusals, [refusal])
         for identifier in ("graph", "tree"):
             check = self.check_by_id(document, identifier)
             self.assertTrue(check["satisfied"])
@@ -1533,14 +1566,14 @@ class SharedSurfaceTests(FixtureCase):
 
     def test_unreadable_diff_is_a_command_error_with_an_unclassified_file(self) -> None:
         self.add_file("unknown.txt", "")
-        original = files._git
+        original = files.git
 
         def unreadable_diff(root: Path, args: list[str], operation: str) -> bytes:
             if args[0] == "diff":
                 raise GateError(f"{operation} failed: unreadable diff")
             return original(root, args, operation)
 
-        with mock.patch.object(files, "_git", side_effect=unreadable_diff):
+        with mock.patch.object(files, "git", side_effect=unreadable_diff):
             for args in ((), ("--base", "HEAD")):
                 with self.subTest(args=args):
                     self.assert_command_error("unreadable diff", *args)

@@ -15,6 +15,7 @@ PRIMITIVE_HEAVY_SIGNATURE = "primitive_heavy_signature"
 
 @dataclass(frozen=True, order=True)
 class Function:
+    """Locate a callable so signature findings can name every participating definition."""
     path: str
     line: int
     name: str
@@ -22,6 +23,7 @@ class Function:
 
 @dataclass(frozen=True)
 class Signature:
+    """Capture the parameter vocabulary and primitive-type evidence for a callable."""
     function: Function
     parameters: tuple[str, ...]
     primitive_heavy: bool = False
@@ -29,11 +31,13 @@ class Signature:
 
 @dataclass(frozen=True)
 class Finding:
+    """Record the shared parameter contract and the functions that repeat it."""
     kind: str
     parameters: tuple[str, ...]
     functions: tuple[Function, ...]
 
     def to_json(self) -> dict[str, object]:
+        """Serialize the repeated parameter group with the locations of its participating functions."""
         parameters = ", ".join(self.parameters)
         sites = ", ".join(f"{fn.path}:{fn.line} {fn.name}" for fn in self.functions)
         label = self.kind.replace("_", " ")
@@ -75,6 +79,7 @@ def measure(
     *,
     driver_for: Callable[[str | None], CommentDriver[CommentSource, Signature]],
 ) -> tuple[list[Finding], list[dict[str, str]], list[ReadError]]:
+    """Gather supported language signatures and detect repeated primitive parameter groups."""
     signatures: list[Signature] = []
     unavailable: list[dict[str, str]] = []
     errors: list[ReadError] = []

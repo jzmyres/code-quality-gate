@@ -32,6 +32,8 @@ from quality_gate.json_input import array, mapping
 from quality_gate.json_input import field as json_field
 from quality_gate.policy import CheckDef, Config
 
+__all__ = ()
+
 
 def shard_command(gate: Path) -> str:
     return json.dumps(["{python}", str(gate / "quality_gate" / "test_shards.py"), "-s", "tests"])
@@ -404,32 +406,18 @@ run = ["python3", "-c", "raise SystemExit(1)"]
 
     def test_record_refuses_a_completed_check_without_ratchet_measurement(self) -> None:
         self.record_fixture()
-        run_check = checks.run_check
+        run_check = checks._run_check
 
         def omit_ratchet(
-            root: Path, config: Config, check: CheckDef, selected: list[str], classes: dict[str, str],
-            *, prefix: str, evidence_dir: Path, prior: dict[str, gate_result.CheckResult] | None = None,
-            base_override: files.DiffBaseOverride | None = None,
-            selection: files.CheckSelection | None = None, graph_cache: module_graph.GraphCache | None = None,
+            check: CheckDef, *, workspace: checks._CheckWorkspace,
+            execution: checks._CheckExecution, destination: checks._CheckDestination,
         ) -> gate_result.CheckResult:
-            result = run_check(
-                root,
-                config,
-                check,
-                selected,
-                classes,
-                prefix=prefix,
-                evidence_dir=evidence_dir,
-                prior=prior,
-                base_override=base_override,
-                selection=selection,
-                graph_cache=graph_cache,
-            )
+            result = run_check(check, workspace=workspace, execution=execution, destination=destination)
             if result.id == "chars":
                 result.ratchet = None
             return result
 
-        with mock.patch.object(checks, "run_check", side_effect=omit_ratchet):
+        with mock.patch.object(checks, "_run_check", side_effect=omit_ratchet):
             self.assert_record_refused("missing ratchet measurement")
 
     def test_record_refuses_an_incomplete_measurement(self) -> None:
@@ -495,7 +483,7 @@ run = ["python3", "-c", "raise SystemExit(1)"]
 
 class GateDeltaTests(FixtureCase):
     def setUp(self) -> None:
-        self.tools_dir = tools._tools_dir().resolve()
+        self.tools_dir = tools.tool_cache_dir().resolve()
         super().setUp()
         (self.repo / "a.py").unlink()
         self.write_config(CONFIG)
@@ -533,7 +521,7 @@ class GateDeltaTests(FixtureCase):
         self.assertEqual(result.returncode, 0, output(result))
         self.assertIn(document["decision"], {"accepted", "accepted_with_exceptions"})
         self.assertEqual(document["scope"], "full")
-        self.assertIs(document["dirty"], False)
+        self.assertIs(document["dirty"], expr2=False)
         return document
 
     def measured_src(self, document: dict[str, object], check: str) -> dict[str, object]:
@@ -669,7 +657,7 @@ class GateDeltaTests(FixtureCase):
         self.write_config(CONFIG.replace('"lint", "tests", "chars"', checks) + GRAPH_CHECKS)
 
     def assert_graph_rebind(self, name: str, changed_path: str) -> list[str]:
-        with mock.patch.object(module_graph, "_parse_source", wraps=module_graph._parse_source) as parse:
+        with mock.patch.object(module_graph, "parse_source", wraps=module_graph.parse_source) as parse:
             targeted = self.run_gate("--base", self.revision, "--diff-base", self.revision)
         self.assertTrue({changed_path, "pkg/b.py"}.issubset(call.args[1] for call in parse.call_args_list))
         report = self.compare_candidate(name, targeted)
@@ -1148,7 +1136,7 @@ commits = 5
         hygiene = checks.hygiene_result
         diagnostic = "fatal: injected failure during hygiene enumeration"
 
-        def fail_hygiene(root: Path, config: Config) -> files.HygieneResult:
+        def fail_hygiene(root: Path, config: Config) -> files._HygieneResult:
             child = runner.RunResult(("git",), "completed", 128, stderr=diagnostic.encode())
             with mock.patch.object(files, "run", return_value=child):
                 return hygiene(root, config)
@@ -1186,11 +1174,11 @@ commits = 5
     def test_no_new_graph_cycle_or_tree_finding_relative_to_db07ec9(self) -> None:
         self.repo = self.base / "graph-base"
         self.repo.mkdir()
-        base = files._git(GATE, ["archive", "db07ec9"], "gate delta base archive")
+        base = files.git(GATE, ["archive", "db07ec9"], "gate delta base archive")
         with tarfile.open(fileobj=io.BytesIO(base)) as archive:
             archive.extractall(self.repo, filter="data")
-        files._git(self.repo, ["init", "-q"], "gate delta base repository")
-        files._git(self.repo, ["add", "-A"], "gate delta base inventory")
+        files.git(self.repo, ["init", "-q"], "gate delta base repository")
+        files.git(self.repo, ["add", "-A"], "gate delta base inventory")
         base_cycles, base_tree = self.graph_findings(self.repo)
         cycles, tree = self.graph_findings(GATE)
         self.assertEqual(cycles - base_cycles, set())

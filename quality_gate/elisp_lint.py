@@ -1,17 +1,18 @@
 """Collect diagnostics from isolated batch Emacs lint runs."""
 from __future__ import annotations
 
+from dataclasses import dataclass
 import re
 from pathlib import Path
 from typing import Literal, TypedDict, TypeGuard
 
 from .elisp_batch import batch_command
 from .elisp_tests import (
-    ELISP_MINIMUM_VERSION, _lisp_string, _temporary, _validate_report_version, _version_reason,
+    ELISP_MINIMUM_VERSION, lisp_string, ert_temporary_directory, validate_report_version, version_reason,
 )
 from .json_input import load_json
 from .lint import Diagnostic, LintSpec, LintToolError
-from .runner import RunResult, mark_step, run
+from .runner import RunLimits, RunResult, mark_step, run
 
 LintMode = Literal["compile", "checkdoc"]
 
@@ -31,9 +32,9 @@ class _Report(TypedDict):
 
 
 def _command(spec: LintSpec, mode: LintMode, files: list[str], output: Path, report: Path) -> list[str]:
-    names = " ".join(_lisp_string(name) for name in files)
-    extra = _lisp_string(str(output)) + " " if mode == "compile" else ""
-    form = f"(qg-elisp-lint-{mode} '({names}) {extra}{_lisp_string(str(report))})"
+    names = " ".join(lisp_string(name) for name in files)
+    extra = lisp_string(str(output)) + " " if mode == "compile" else ""
+    form = f"(qg-elisp-lint-{mode} '({names}) {extra}{lisp_string(str(report))})"
     helper = Path(__file__).with_name("elisp") / "qg-elisp-lint.el"
     return batch_command(spec.emacs, helper, form, spec.load_path)
 
@@ -77,7 +78,7 @@ def _read_document(path: Path, files: list[str], mode: LintMode, version: str) -
         document = load_json(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeError, ValueError) as error:
         raise ValueError(f"a JSON lint report, got {error}") from error
-    _validate_report_version(document, version)
+    validate_report_version(document, version)
     if not _document_valid(document, files, mode):
         raise ValueError(f"invalid {mode} report")
     return document
@@ -91,19 +92,30 @@ def _compile_diagnostics(path: str, child: RunResult) -> list[Diagnostic]:
     return [Diagnostic(path, int(line), "byte-compile", message) for line, message in matches]
 
 
+@dataclass(frozen=True, kw_only=True)
+class _LintPass:
+    version: str
+    mode: LintMode
+
+
 def _batch_diagnostics(
-    spec: LintSpec, root: Path, files: list[str], directory: Path, version: str, mode: LintMode,
+    spec: LintSpec, root: Path, files: list[str], directory: Path, *, emacs_pass: _LintPass,
 ) -> list[Diagnostic]:
+    mode = emacs_pass.mode
     report = directory / "result.json"
     report.unlink(missing_ok=True)
     mark_step(f"Emacs lint {mode}")
-    child = run(_command(spec, mode, files, directory, report), cwd=root, budget_seconds=spec.budget_seconds)
+    child = run(
+        _command(spec, mode, files, directory, report),
+        cwd=root,
+        limits=RunLimits(budget_seconds=spec.budget_seconds),
+    )
     try:
         if (child.execution, child.returncode) != ("completed", 0):
             status = f"{child.execution}, exit {child.returncode}"
             details = child.error or child.stderr_text.strip()
             raise ValueError(f"{status}: {details}")
-        document = _read_document(report, files, mode, version)
+        document = _read_document(report, files, mode, emacs_pass.version)
         if document["failed"]:
             return _compile_diagnostics(files[0], child)
     except ValueError as error:
@@ -115,17 +127,28 @@ def _batch_diagnostics(
 
 
 def measure(root: Path, files: list[str], spec: LintSpec) -> list[Diagnostic]:
+    """Run isolated byte compilation and Checkdoc, returning diagnostics with file and line information."""
     mark_step("Emacs lint version check")
     child = run([spec.emacs, "-Q", "--batch", "--eval", "(princ emacs-version)"],
-                cwd=root, budget_seconds=spec.budget_seconds)
-    reason = _version_reason(child, spec.emacs, ELISP_MINIMUM_VERSION)
+                cwd=root, limits=RunLimits(budget_seconds=spec.budget_seconds))
+    reason = version_reason(child, spec.emacs, ELISP_MINIMUM_VERSION)
     if reason is not None:
         raise LintToolError("Emacs", files, reason)
     version = child.combined_text.strip()
-    with _temporary() as temporary:
+    with ert_temporary_directory() as temporary:
         directory = Path(temporary)
         diagnostics = []
         for path in files:
-            diagnostics.extend(_batch_diagnostics(spec, root, [path], directory, version, "compile"))
-        diagnostics.extend(_batch_diagnostics(spec, root, files, directory, version, "checkdoc"))
+            diagnostics.extend(_batch_diagnostics(
+                                   spec,
+                                   root,
+                                   [path],
+                                   directory,
+                                   emacs_pass=_LintPass(version=version, mode="compile")))
+        diagnostics.extend(_batch_diagnostics(
+                               spec,
+                               root,
+                               files,
+                               directory,
+                               emacs_pass=_LintPass(version=version, mode="checkdoc")))
     return diagnostics

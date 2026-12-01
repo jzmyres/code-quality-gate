@@ -4,21 +4,24 @@ from __future__ import annotations
 import contextlib
 import json
 import sys
-from dataclasses import dataclass
+from .checks import CheckInventory, CheckSelectionPlan
+from .policy import PolicyValidation
+from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from . import gate_result, policy
-from .adapters import _config_from_data
+from .adapters import config_from_document
 from .checks import (
-    _inventory_check,
-    _needed_order,
-    _require_distinct,
-    _run_policy_checks,
+    inventory_check,
+    needed_order,
+    require_distinct,
+    run_policy_checks,
     advisory_results,
     revision_advisories,
 )
-from .files import run_git
-from .gate_result import CheckResult, _baseline_entries
+from .runner import RunLimits
+from .files import GitExecution, run_git
+from .gate_result import CheckResult, load_check_baseline
 from .policy import (
     CheckDef,
     Config,
@@ -27,14 +30,14 @@ from .policy import (
     UsageError,
 )
 from .ratchet import BaselineEntry, FindingResult, RatchetResult
-from .tools import _default_lock_path, load_tools
+from .tools import default_lock_path, load_tools
 from .trust import POLICY_NAME, revision_config, revision_staging_area
 
 GIT_BUDGET_SECONDS = 60.0
 
 
 @dataclass(frozen=True)
-class Row:
+class _Row:
     check: str
     subject: str
     churn: int
@@ -42,7 +45,6 @@ class Row:
     value: float
     location: str
 
-    @property
     def product(self) -> float:
         return self.churn * self.value
 
@@ -53,13 +55,13 @@ class Row:
             "churn": self.churn,
             "bound": self.bound,
             "value": self.value,
-            "churn_x_value": self.product,
+            "churn_x_value": self.product(),
             "location": self.location,
         }
 
 
 @dataclass(frozen=True)
-class Note:
+class _Note:
     check: str
     subject: str
     reason: str
@@ -77,24 +79,17 @@ class Note:
 
 
 @dataclass(frozen=True)
-class Slack:
+class _Slack:
     check: str
     subject: str
     bound: float
     value: float
 
-    @property
     def amount(self) -> float:
         return self.value - self.bound
 
     def to_json(self) -> dict[str, object]:
-        return {
-            "check": self.check,
-            "subject": self.subject,
-            "bound": self.bound,
-            "value": self.value,
-            "slack": self.amount,
-        }
+        return {**asdict(self), "slack": self.amount()}
 
 
 def _qualifies(check: CheckDef) -> bool:
@@ -127,11 +122,14 @@ def _requested_check(config: Config, identifier: str) -> CheckDef:
 def _run_selected(
     root: Path, config: Config, selected: list[CheckDef]
 ) -> tuple[CheckResult, dict[str, CheckResult], list[str]]:
-    order = _needed_order(config, selected)
-    inventory, files, classes, code = _inventory_check(root, config)
+    order = needed_order(config, selected)
+    inventory, files, classes, code = inventory_check(root, config)
     if code != 0:
         return inventory, {}, order
-    results = _run_policy_checks(root, config, files, classes, code, order)
+    results = run_policy_checks(
+        workspace=CheckInventory(root=root, config=config, files=files, classes=classes, inventory_code=code),
+        selection=CheckSelectionPlan(selected_ids=order),
+    )
     return inventory, {result.id: result for result in results}, order
 
 
@@ -172,7 +170,7 @@ def _git_churn(root: Path, file: str) -> int | None:
     command = f"git --literal-pathspecs log --follow --format=%H -- {file}"
     result = run_git(
         root, ["--literal-pathspecs", "log", "--follow", "--format=%H", "--", file], command,
-        budget_seconds=GIT_BUDGET_SECONDS,
+        execution=GitExecution(limits=RunLimits(budget_seconds=GIT_BUDGET_SECONDS, capture_limit=None)),
     )
     if result.output_truncated:
         raise GateError(f"{command}: expected complete output, got truncated output")
@@ -203,32 +201,39 @@ def _findings_by_subject(
     return {finding.subject: finding for finding in findings}
 
 
-def _missing_entry_note(check_id: str, entry: BaselineEntry, ratchet: RatchetResult) -> Note:
+def _missing_entry_note(check_id: str, entry: BaselineEntry, ratchet: RatchetResult) -> _Note:
     if entry.subject in ratchet.unmeasured:
-        return Note(check_id, entry.subject, "unmeasured")
+        return _Note(check_id, entry.subject, "unmeasured")
     if entry.subject in ratchet.resolved:
-        return Note(check_id, entry.subject, "no longer exists")
+        return _Note(check_id, entry.subject, "no longer exists")
     raise GateError(f"{check_id}: {entry.subject}: missing ratchet classification")
+
+
+@dataclass(frozen=True, kw_only=True)
+class _WorklistFinding:
+    finding: FindingResult | None
+    ratchet: RatchetResult
+    churn: dict[str, int | None]
 
 
 def _entry_row(
     root: Path,
     check_id: str,
     entry: BaselineEntry,
-    finding: FindingResult | None,
-    ratchet: RatchetResult,
-    churn: dict[str, int | None],
-) -> tuple[Row | None, Note | None]:
-    if entry.subject not in ratchet.measured:
-        return None, _missing_entry_note(check_id, entry, ratchet)
+    *,
+    finding_context: _WorklistFinding,
+) -> tuple[_Row | None, _Note | None]:
+    finding = finding_context.finding
+    if entry.subject not in finding_context.ratchet.measured:
+        return None, _missing_entry_note(check_id, entry, finding_context.ratchet)
     if finding is None:
         raise GateError(f"{check_id}: {entry.subject}: measured subject has no finding")
     file = _finding_file(finding)
-    count = _churn(root, file, churn)
+    count = _churn(root, file, finding_context.churn)
     if count is None:
-        return None, Note(check_id, entry.subject, "churn not measured", file)
+        return None, _Note(check_id, entry.subject, "churn not measured", file)
     return (
-        Row(
+        _Row(
             check_id,
             entry.subject,
             count,
@@ -245,18 +250,23 @@ def _check_debt(
     check: CheckDef,
     result: CheckResult,
     churn: dict[str, int | None],
-) -> tuple[list[Row], list[Note]]:
+) -> tuple[list[_Row], list[_Note]]:
     ratchet = result.ratchet
     if ratchet is None:
         return [], []
     assert check.threshold is not None
     entries = _debt_entries(ratchet.entries, check.threshold)
     findings = _findings_by_subject(ratchet.findings)
-    rows: list[Row] = []
-    notes: list[Note] = []
+    rows: list[_Row] = []
+    notes: list[_Note] = []
     for entry in entries:
         row, note = _entry_row(
-            root, check.id, entry, findings.get(entry.subject), ratchet, churn
+            root,
+            check.id,
+            entry,
+            finding_context=_WorklistFinding(
+                finding=findings.get(entry.subject), ratchet=ratchet, churn=churn
+            ),
         )
         if row is not None:
             rows.append(row)
@@ -269,9 +279,9 @@ def _collect(
     root: Path,
     selected: list[CheckDef],
     results: dict[str, CheckResult],
-) -> tuple[list[Row], list[Note]]:
-    rows: list[Row] = []
-    notes: list[Note] = []
+) -> tuple[list[_Row], list[_Note]]:
+    rows: list[_Row] = []
+    notes: list[_Note] = []
     churn: dict[str, int | None] = {}
     for check in selected:
         check_rows, check_notes = _check_debt(
@@ -282,16 +292,16 @@ def _collect(
     return rows, notes
 
 
-def _slack_for_check(check: CheckDef, result: CheckResult) -> tuple[list[Slack], list[Note]]:
+def _slack_for_check(check: CheckDef, result: CheckResult) -> tuple[list[_Slack], list[_Note]]:
     ratchet = result.ratchet
     if ratchet is None:
         return [], []
     return _slack_for_entries(check.id, ratchet)
 
 
-def _slack_for_entries(check_id: str, ratchet: RatchetResult) -> tuple[list[Slack], list[Note]]:
-    slack: list[Slack] = []
-    notes: list[Note] = []
+def _slack_for_entries(check_id: str, ratchet: RatchetResult) -> tuple[list[_Slack], list[_Note]]:
+    slack: list[_Slack] = []
+    notes: list[_Note] = []
     for entry in _minimum_entries(ratchet.entries):
         item, note = _slack_entry(check_id, entry, ratchet)
         if item is not None:
@@ -307,22 +317,22 @@ def _minimum_entries(entries: list[BaselineEntry]) -> list[BaselineEntry]:
 
 def _slack_entry(
     check_id: str, entry: BaselineEntry, ratchet: RatchetResult,
-) -> tuple[Slack | None, Note | None]:
+) -> tuple[_Slack | None, _Note | None]:
     value = ratchet.measured.get(entry.subject)
     if value is None:
         if entry.subject in ratchet.resolved:
-            return None, Note(check_id, entry.subject, "no longer exists")
+            return None, _Note(check_id, entry.subject, "no longer exists")
         if entry.subject in ratchet.unmeasured:
-            return None, Note(check_id, entry.subject, "not measured")
+            return None, _Note(check_id, entry.subject, "not measured")
         raise GateError(f"{check_id}: {entry.subject}: missing ratchet classification")
-    return Slack(check_id, entry.subject, entry.bound, value), None
+    return _Slack(check_id, entry.subject, entry.bound, value), None
 
 
 def _collect_slack(
     selected: list[CheckDef], results: dict[str, CheckResult]
-) -> tuple[list[Slack], list[Note]]:
-    slack: list[Slack] = []
-    notes: list[Note] = []
+) -> tuple[list[_Slack], list[_Note]]:
+    slack: list[_Slack] = []
+    notes: list[_Note] = []
     for check in selected:
         check_slack, check_notes = _slack_for_check(check, results[check.id])
         slack.extend(check_slack)
@@ -331,10 +341,10 @@ def _collect_slack(
 
 
 @dataclass
-class Worklist:
-    rows: list[Row]
-    slack: list[Slack]
-    notes: list[Note]
+class _Worklist:
+    rows: list[_Row]
+    slack: list[_Slack]
+    notes: list[_Note]
     advisory: list[dict[str, object]]
 
     def to_json(self) -> dict[str, object]:
@@ -345,7 +355,7 @@ def _worklist_measurement(
     root: Path, config: Config, selected: list[CheckDef], measured: list[CheckResult],
 ) -> dict[str, CheckResult]:
     results = {result.id: result for result in measured}
-    order = _needed_order(config, selected)
+    order = needed_order(config, selected)
     if not set(order).issubset(results):
         inventory, results, order = _run_selected(root, config, selected)
         if not _passes(inventory):
@@ -358,15 +368,15 @@ def _worklist_measurement(
 
 def _worklist_report(
     root: Path, config: Config, selected: list[CheckDef], measured: list[CheckResult],
-) -> Worklist:
+) -> _Worklist:
     if not selected:
-        return Worklist([], [], [], [])
+        return _Worklist([], [], [], [])
     results = _worklist_measurement(root, config, selected, measured)
     ranked = [check for check in selected if _qualifies(check)]
     rows, notes = _collect(root, ranked, results)
     slack, slack_notes = _collect_slack(ranked, results)
-    rows.sort(key=lambda row: row.product, reverse=True)
-    return Worklist(rows, slack, notes + slack_notes, _worklist_advisories(selected, results))
+    rows.sort(key=lambda row: row.product(), reverse=True)
+    return _Worklist(rows, slack, notes + slack_notes, _worklist_advisories(selected, results))
 
 
 def _worklist_advisories(
@@ -379,13 +389,13 @@ def _worklist_advisories(
     ]
 
 
-def _note_text(note: Note) -> str:
+def _note_text(note: _Note) -> str:
     if note.file is None:
         return note.reason
     return f"{note.reason} ({note.file})"
 
 
-def _print_report(report: Worklist) -> None:
+def _print_report(report: _Worklist) -> None:
     print("worklist: churn x current value")
     print(
         f"{'CHURN':>5} {'BOUND':>7} {'VALUE':>7} {'CHURNxVALUE':>12}  "
@@ -394,7 +404,7 @@ def _print_report(report: Worklist) -> None:
     for row in report.rows:
         print(
             f"{row.churn:>5} {row.bound:>7.1f} {row.value:>7.1f} "
-            f"{row.product:>12.1f}  {row.check}  {row.subject}  "
+            f"{row.product():>12.1f}  {row.check}  {row.subject}  "
             f"{row.location}"
         )
     if report.slack:
@@ -405,23 +415,23 @@ def _print_report(report: Worklist) -> None:
         print(f"{finding['check']}: {finding.get('subject', 'finding')}: {finding.get('message') or ''}")
 
 
-def _print_slack(slack: list[Slack]) -> None:
+def _print_slack(slack: list[_Slack]) -> None:
     print("")
     print("Minimum bounds:")
     print(f"{'BOUND':>7} {'VALUE':>7} {'SLACK':>7}  CHECK  SUBJECT")
     for item in slack:
-        print(f"{item.bound:>7.1f} {item.value:>7.1f} {item.amount:>7.1f}  "
+        print(f"{item.bound:>7.1f} {item.value:>7.1f} {item.amount():>7.1f}  "
               f"{item.check}  {item.subject}")
 
 
-def _print_notes(notes: list[Note]) -> None:
+def _print_notes(notes: list[_Note]) -> None:
     print("")
     print("Not ranked:")
     for note in notes:
         print(f"  {note.check}: {note.subject}: {_note_text(note)}")
 
 
-def _document(rows: list[Row], slack: list[Slack], notes: list[Note]) -> dict[str, object]:
+def _document(rows: list[_Row], slack: list[_Slack], notes: list[_Note]) -> dict[str, object]:
     return {
         "schema": 1,
         "rows": [row.to_json() for row in rows],
@@ -462,8 +472,8 @@ def _active_worklist_checks(config: Config, active: gate_result.LayerDebt | None
 
 def _worklist_output(
     root: Path, config: Config, check_ids: list[str],
-) -> tuple[int, Worklist | None, gate_result.LayerReport]:
-    _require_distinct("worklist", check_ids)
+) -> tuple[int, _Worklist | None, gate_result.LayerReport]:
+    require_distinct("worklist", check_ids)
     try:
         if check_ids:
             selected = [_requested_check(config, name) for name in check_ids]
@@ -480,8 +490,9 @@ def _worklist_output(
 
 
 def command_worklist(
-    root: Path, config: Config, check_ids: list[str], json_output: bool
+    root: Path, config: Config, check_ids: list[str], *, json_output: bool
 ) -> int:
+    """Print prioritized debt from selected checks, with optional structured output."""
     output = contextlib.redirect_stdout(sys.stderr) if json_output else contextlib.nullcontext()
     with output:
         code, document, status = _worklist_output(root, config, check_ids)
@@ -498,7 +509,7 @@ def command_worklist(
 
 
 @dataclass(frozen=True)
-class DebtRow:
+class _DebtRow:
     subject: str
     bound: float
     threshold: float | None
@@ -514,11 +525,11 @@ class DebtRow:
 
 
 @dataclass(frozen=True)
-class CheckDebt:
+class _CheckDebt:
     id: str
     baseline: str
     entries: int
-    rows: tuple[DebtRow, ...]
+    rows: tuple[_DebtRow, ...]
 
     @property
     def debt(self) -> int:
@@ -542,7 +553,7 @@ def _read_debt_baselines(
         if check.baseline is None:
             continue
         try:
-            baselines[check.id] = _baseline_entries(check)
+            baselines[check.id] = load_check_baseline(check)
         except GateError as error:
             baseline = names[check.id]
             location = f"{revision}:{baseline}" if revision else baseline
@@ -550,23 +561,23 @@ def _read_debt_baselines(
     return baselines
 
 
-def _check_debts(config: Config, names: dict[str, str], baselines: gate_result.Baselines) -> list[CheckDebt]:
+def _check_debts(config: Config, names: dict[str, str], baselines: gate_result.Baselines) -> list[_CheckDebt]:
     reports = []
     for identifier, entries in baselines.items():
         check = config.checks[identifier]
         rows = tuple(
-            DebtRow(entry.subject, entry.bound, check.threshold, entry.reason)
+            _DebtRow(entry.subject, entry.bound, check.threshold, entry.reason)
             for entry in _debt_entries(entries, check.threshold)
         )
-        reports.append(CheckDebt(identifier, names[identifier], len(entries), rows))
+        reports.append(_CheckDebt(identifier, names[identifier], len(entries), rows))
     return reports
 
 
-def _debt_total(reports: list[CheckDebt]) -> int:
+def _debt_total(reports: list[_CheckDebt]) -> int:
     return sum(report.debt for report in reports)
 
 
-def _print_debt_report(reports: list[CheckDebt]) -> None:
+def _print_debt_report(reports: list[_CheckDebt]) -> None:
     for report in reports:
         print(
             f"{report.id}: {report.debt} debt entries of {report.entries}"
@@ -575,7 +586,7 @@ def _print_debt_report(reports: list[CheckDebt]) -> None:
 
 
 def _debt_document(
-    revision: str | None, reports: list[CheckDebt]
+    revision: str | None, reports: list[_CheckDebt]
 ) -> dict[str, object]:
     return {
         "schema": 1,
@@ -594,10 +605,14 @@ def _read_debt(
             decoded_policy = policy.read_policy(path)
         except FileNotFoundError as error:
             raise UsageError(f"{path}: expected a readable configuration file, got {error}") from error
-        config = _config_from_data(root, path, decoded_policy, parse_candidate_inputs=False)
+        config = config_from_document(
+                     root,
+                     path,
+                     decoded_policy,
+                     validation=PolicyValidation(parse_candidate_inputs=False))
         names = policy.raw_baselines(decoded_policy)
         if any(check.enforcement == "advisory" for check in config.checks.values()):
-            config = _config_from_data(root, path, decoded_policy)
+            config = config_from_document(root, path, decoded_policy)
         return None, config, names, _read_debt_baselines(config, names, None)
     with revision_staging_area() as temporary:
         sha, config, names = revision_config(root, revision, temporary)
@@ -607,13 +622,14 @@ def _read_debt(
 def _debt_advisories(root: Path, sha: str | None, config: Config) -> list[CheckResult]:
     if not any(check.enforcement == "advisory" for check in config.checks.values()):
         return []
-    load_tools(_default_lock_path())
+    load_tools(default_lock_path())
     if sha is not None:
         return revision_advisories(root, sha, config)
     return advisory_results(root, config)
 
 
-def command_debt(root: Path, revision: str | None, json_output: bool) -> int:
+def command_debt(root: Path, revision: str | None, *, json_output: bool) -> int:
+    """Report debt at the requested policy revision or the current checkout."""
     try:
         sha, config, names, baselines = _read_debt(root, revision)
         with contextlib.redirect_stdout(sys.stderr):

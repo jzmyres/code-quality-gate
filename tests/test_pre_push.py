@@ -5,6 +5,8 @@ import sys
 
 from support import BASE_CONFIG, GATE, FixtureCase, output
 
+__all__ = ()
+
 
 class PrePushTests(FixtureCase):
     def setUp(self) -> None:

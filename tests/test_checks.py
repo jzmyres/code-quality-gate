@@ -1,7 +1,10 @@
+"""Exercise check selection, adapter execution and result assembly."""
 from __future__ import annotations
 
 from support import report_text
 from support import BASE_CONFIG, FixtureCase, output
+
+__all__ = ()
 
 
 class ModuleDirectoryCheckTests(FixtureCase):

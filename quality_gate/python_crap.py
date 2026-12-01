@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import ast
 import sys
+from .gate_result import CrapRecord, RatchetEvidence
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -17,34 +18,40 @@ from typing import Protocol
 
 from . import crap
 from .coverage_tool import coverage_config_data, import_coverage
-from .files import MeasurementUnavailableError, _class_text
+from .files import MeasurementUnavailableError, format_class_names
 from .gate_result import (
     AdapterContext,
     CheckResult,
     CoverageEvidence,
-    _adapter_selection,
-    _finish_crap_ratchet,
-    _ratchet_error,
-    _ratchet_result,
-    _tail_diagnostics,
+    adapter_selection,
+    finish_crap_ratchet,
+    ratchet_error,
+    ratchet_result,
+    tail_diagnostics,
 )
 from .policy import CheckDef, GateError, ParsedSpec, UnsupportedError
 from .runner import Diagnostics, mark_step
 
 
 @dataclass(frozen=True)
-class PythonCrapSpec:
+class _PythonCrapSpec:
     requires: str
 
 
-def _python_crap_spec(
+def parse_spec(
     raw: dict[str, object], root: Path, path: Path, full_key: str
 ) -> ParsedSpec:
-    return crap._crap_spec(raw, root, path, full_key, PythonCrapSpec, "python-lines/1")
+    """Validate the Python suite dependency, threshold and optional score baseline."""
+    return crap.crap_spec(
+               raw,
+               root,
+               path,
+               full_key,
+               metric=crap.CrapMetric(spec_type=_PythonCrapSpec, version="python-lines/1"))
 
 
 @dataclass(frozen=True)
-class MeasuredFunction:
+class _MeasuredFunction:
     identity: str
     path: str
     name: str
@@ -61,21 +68,21 @@ class MeasuredFunction:
         path: str,
         prefix: str,
         module_tables: dict[str, int] | None = None,
-    ) -> MeasuredFunction:
-        identity = _function_identity(node, prefix)
+    ) -> _MeasuredFunction:
+        identity = function_identity(node, prefix)
         return cls(
             identity=f"{path}:{identity}",
             path=path,
             name=identity,
             node=node,
-            start_line=_start_line(node),
+            start_line=start_line(node),
             end_line=node.end_lineno or node.lineno,
             cc=_function_complexity(node, module_tables),
         )
 
 
 @dataclass
-class CrapMeasurement:
+class _CrapMeasurement:
     findings: list[crap.Finding]
     failures: list[str]
     excluded_lines: dict[str, tuple[int, ...]] | None
@@ -96,12 +103,13 @@ def _comprehension(node: ast.comprehension) -> int:
 _CALLED_NAME_FIELDS = {ast.Name: "id", ast.Attribute: "attr"}
 
 
-def _called_name(node: ast.Call) -> str | None:
+def called_name(node: ast.Call) -> str | None:
+    """Extract the final identifier from a direct call expression or return no name."""
     field = _CALLED_NAME_FIELDS.get(type(node.func))
     return getattr(node.func, field) if field is not None else None
 
 
-def _literal_flags(node: ast.AST) -> tuple[bool, bool]:
+def literal_flags(node: ast.AST) -> tuple[bool, bool]:
     """Whether a node is a constant, and whether it is a repeatable literal."""
     if isinstance(node, (ast.Tuple, ast.List)):
         return False, True
@@ -111,7 +119,7 @@ def _literal_flags(node: ast.AST) -> tuple[bool, bool]:
         isinstance(node, ast.UnaryOp)
         and isinstance(node.op, (ast.UAdd, ast.USub))
     ):
-        constant, _sequence = _literal_flags(node.operand)
+        constant, _sequence = literal_flags(node.operand)
         return constant, False
     return False, False
 
@@ -135,7 +143,7 @@ def _display_elements(node: ast.AST) -> int:
 
 def _any_all_operands(node: ast.Call) -> int:
     if (
-        _called_name(node) in ("any", "all")
+        called_name(node) in ("any", "all")
         and (len(node.args), len(node.keywords)) == (1, 0)
     ):
         return _display_elements(node.args[0])
@@ -143,7 +151,7 @@ def _any_all_operands(node: ast.Call) -> int:
 
 
 def _display_selection(node: ast.Subscript) -> int:
-    constant, _sequence = _literal_flags(node.slice)
+    constant, _sequence = literal_flags(node.slice)
     if constant:
         return 0
     if isinstance(node.value, ast.Dict):
@@ -156,14 +164,14 @@ def _display_selection(node: ast.Subscript) -> int:
 
 def _getattr_default(node: ast.Call) -> int:
     return int(
-        _called_name(node) == "getattr"
+        called_name(node) == "getattr"
         and len(node.args) == 3
     )
 
 
 def _dict_get(node: ast.Call) -> int:
     display = node.func.value if isinstance(node.func, ast.Attribute) else None
-    if not isinstance(display, ast.Dict) or _called_name(node) != "get":
+    if not isinstance(display, ast.Dict) or called_name(node) != "get":
         return 0
     positions = _tuple_boolean_positions(display)
     keys = (
@@ -346,7 +354,7 @@ def _named_receiver(display: ast.AST, tables: dict[str, int]) -> int:
 
 def _named_selection(node: ast.Subscript, tables: dict[str, int]) -> int:
     keys = _named_receiver(node.value, tables)
-    if keys < 0 or _literal_flags(node.slice)[0]:
+    if keys < 0 or literal_flags(node.slice)[0]:
         return 0
     return max(0, keys - 1)
 
@@ -359,7 +367,7 @@ def _named_get(node: ast.Call, tables: dict[str, int]) -> int:
     ):
         return 0
     keys = _named_receiver(node.func.value, tables)
-    if keys < 0 or _literal_flags(node.args[0])[0]:
+    if keys < 0 or literal_flags(node.args[0])[0]:
         return 0
     return max(0, keys - 1) + int(len(node.args) >= 2)
 
@@ -374,18 +382,18 @@ _LOOP_CALL_COUNTS = {
 
 
 def _loop_call(node: ast.Call) -> int:
-    return _LOOP_CALL_COUNTS.get(_called_name(node) or "", 0)
+    return _LOOP_CALL_COUNTS.get(called_name(node) or "", 0)
 
 
 def _next_default(node: ast.Call) -> int:
-    return int((_called_name(node), len(node.args)) == ("next", 2))
+    return int((called_name(node), len(node.args)) == ("next", 2))
 
 
 def _repetition(node: ast.BinOp) -> int:
     if not isinstance(node.op, ast.Mult):
         return 0
-    left_constant, left_sequence = _literal_flags(node.left)
-    right_constant, right_sequence = _literal_flags(node.right)
+    left_constant, left_sequence = literal_flags(node.left)
+    right_constant, right_sequence = literal_flags(node.right)
     return min(
         1,
         int(left_sequence and not right_constant)
@@ -452,6 +460,7 @@ def _count_rules(nodes: Iterable[ast.AST], tables: dict[str, int]) -> int:
 def cyclomatic_complexity(
     node: ast.AST, tables: dict[str, int] | None = None
 ) -> int:
+    """Score the decisions in a Python definition using the available binding evidence."""
     if tables is None:
         tables = _boolean_tables(node)
     return _count_rules(ast.walk(node), tables)
@@ -540,9 +549,10 @@ def _is_overload(
     )
 
 
-def _function_identity(
+def function_identity(
     node: ast.FunctionDef | ast.AsyncFunctionDef, prefix: str
 ) -> str:
+    """Build a stable callable identity including its lexical owner and accessor role."""
     for decorator in node.decorator_list:
         if (
             isinstance(decorator, ast.Attribute)
@@ -553,9 +563,10 @@ def _function_identity(
     return f"{prefix}{node.name}"
 
 
-def _start_line(
+def start_line(
     node: ast.FunctionDef | ast.AsyncFunctionDef,
 ) -> int:
+    """Include decorators when locating the beginning of a Python definition."""
     if node.decorator_list:
         return node.decorator_list[0].lineno
     return node.lineno
@@ -581,21 +592,41 @@ def _function_complexity(
     )
 
 
+@dataclass(frozen=True, kw_only=True)
+class _TypingBindings:
+    overload_names: set[str]
+    typing_modules: set[str]
+    module_tables: dict[str, int]
+
+
+@dataclass(frozen=True, kw_only=True)
+class _CrapInputs:
+    selected: list[str]
+    evidence_path: Path | None
+    settings: str | None
+
+
+@dataclass(frozen=True, kw_only=True)
+class _CrapStatus:
+    check: CheckDef
+    start: float
+    prefix: str
+
+
 def _collect_functions(
     nodes: Sequence[ast.AST],
     prefix: str,
     path: str,
-    found: list[MeasuredFunction],
-    overload_names: set[str],
-    typing_modules: set[str],
-    module_tables: dict[str, int],
+    found: list[_MeasuredFunction],
+    *,
+    bindings: _TypingBindings,
 ) -> None:
     for node in nodes:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            if _is_overload(node, overload_names, typing_modules):
+            if _is_overload(node, bindings.overload_names, bindings.typing_modules):
                 continue
-            found.append(MeasuredFunction.from_node(
-                node, path, prefix, module_tables
+            found.append(_MeasuredFunction.from_node(
+                node, path, prefix, bindings.module_tables
             ))
             continue
         if isinstance(node, ast.ClassDef):
@@ -604,9 +635,7 @@ def _collect_functions(
                 f"{prefix}{node.name}.",
                 path,
                 found,
-                overload_names,
-                typing_modules,
-                module_tables,
+                bindings=bindings,
             )
             continue
         for child in ast.iter_child_nodes(node):
@@ -615,9 +644,7 @@ def _collect_functions(
                 prefix,
                 path,
                 found,
-                overload_names,
-                typing_modules,
-                module_tables,
+                bindings=bindings,
             )
 
 
@@ -663,7 +690,8 @@ def _outside_children(node: ast.AST) -> list[ast.AST]:
     return list(ast.iter_child_nodes(node))
 
 
-def _is_docstring(node: ast.AST) -> bool:
+def is_docstring(node: ast.AST) -> bool:
+    """Recognize a standalone string expression used as a Python docstring."""
     return (
         isinstance(node, ast.Expr)
         and isinstance(node.value, ast.Constant)
@@ -672,7 +700,7 @@ def _is_docstring(node: ast.AST) -> bool:
 
 
 def _walk_outside(node: ast.AST) -> Iterator[ast.AST]:
-    if _is_docstring(node):
+    if is_docstring(node):
         return
     yield node
     for child in _outside_children(node):
@@ -708,13 +736,13 @@ def _last_end_line(nodes: list[ast.AST], default: int) -> int:
 
 def _module_subject(
     tree: ast.Module, relative: str, module_tables: dict[str, int]
-) -> MeasuredFunction | None:
+) -> _MeasuredFunction | None:
     nodes = _outside_nodes(tree)
     lines = _node_lines(nodes)
     if not lines:
         return None
     end = _last_end_line(nodes, lines[-1])
-    return MeasuredFunction(
+    return _MeasuredFunction(
         identity=f"{relative}:<module>",
         path=relative,
         name="<module>",
@@ -740,14 +768,14 @@ def _lambda_lines(node: ast.Lambda) -> tuple[int, ...]:
 
 def _lambda_subject(
     node: ast.Lambda, relative: str, module_tables: dict[str, int]
-) -> MeasuredFunction | None:
+) -> _MeasuredFunction | None:
     tables = _boolean_tables(node)
     for name, count in module_tables.items():
         tables[name] = max(tables.get(name, 0), count)
     cc = cyclomatic_complexity(node, tables)
     if cc == 1:
         return None
-    return MeasuredFunction(
+    return _MeasuredFunction(
         identity=f"{relative}:<lambda@{node.lineno}>",
         path=relative,
         name=f"<lambda@{node.lineno}>",
@@ -761,8 +789,8 @@ def _lambda_subject(
 
 def _lambda_subjects(
     tree: ast.Module, relative: str, module_tables: dict[str, int]
-) -> list[MeasuredFunction]:
-    found: list[MeasuredFunction] = []
+) -> list[_MeasuredFunction]:
+    found: list[_MeasuredFunction] = []
     for node in _outside_nodes(tree):
         if isinstance(node, ast.Lambda):
             subject = _lambda_subject(
@@ -773,16 +801,21 @@ def _lambda_subjects(
     return found
 
 
-def collect_functions(
+def _collect_all_functions(
     relative: str, source: str
-) -> list[MeasuredFunction]:
+) -> list[_MeasuredFunction]:
     tree = ast.parse(source, filename=relative)
     overload_names, typing_modules = _typing_overload(tree)
     module_tables = _boolean_tables(tree.body, scoped=True)
-    found: list[MeasuredFunction] = []
+    found: list[_MeasuredFunction] = []
     _collect_functions(
-        [tree], "", relative, found, overload_names, typing_modules,
-        module_tables,
+        [tree],
+        "",
+        relative,
+        found,
+        bindings=_TypingBindings(
+            overload_names=overload_names, typing_modules=typing_modules, module_tables=module_tables
+        ),
     )
     found.extend(_lambda_subjects(tree, relative, module_tables))
     module = _module_subject(tree, relative, module_tables)
@@ -791,8 +824,8 @@ def collect_functions(
     return sorted(found, key=lambda item: (item.start_line, item.identity))
 
 
-def _duplicate_failures(functions: list[MeasuredFunction]) -> list[str]:
-    first_seen: dict[str, MeasuredFunction] = {}
+def _duplicate_failures(functions: list[_MeasuredFunction]) -> list[str]:
+    first_seen: dict[str, _MeasuredFunction] = {}
     failures: list[str] = []
     for function in functions:
         first = first_seen.get(function.identity)
@@ -823,7 +856,7 @@ def _executed_count(lines: list[int], missing: list[int]) -> int:
 
 
 def _coverage_measurement(
-    function: MeasuredFunction,
+    function: _MeasuredFunction,
     points: int,
     excluded_lines: list[int],
     hits: int,
@@ -836,7 +869,7 @@ def _coverage_measurement(
 
 
 def _measure_lambda(
-    function: MeasuredFunction,
+    function: _MeasuredFunction,
     excluded: list[int],
     executed_lines: list[int],
 ) -> crap.Measurement:
@@ -855,7 +888,7 @@ def _measure_lambda(
 
 
 def _measure_one(
-    function: MeasuredFunction,
+    function: _MeasuredFunction,
     statements: list[int],
     excluded: list[int],
     missing: list[int],
@@ -909,9 +942,9 @@ def _executed_lines(cover: _Coverage, filename: str) -> list[int]:
 
 def _parse_selected(
     root: Path, selected: list[str]
-) -> tuple[dict[str, tuple[str, list[MeasuredFunction]]], list[str]]:
+) -> tuple[dict[str, tuple[str, list[_MeasuredFunction]]], list[str]]:
     failures: list[str] = []
-    parsed: dict[str, tuple[str, list[MeasuredFunction]]] = {}
+    parsed: dict[str, tuple[str, list[_MeasuredFunction]]] = {}
     for relative in selected:
         path = root / relative
         try:
@@ -919,7 +952,7 @@ def _parse_selected(
         except (OSError, UnicodeDecodeError) as error:
             raise GateError(f"cannot read {relative}: {error}") from error
         try:
-            functions = collect_functions(relative, source)
+            functions = _collect_all_functions(relative, source)
         except SyntaxError as error:
             raise GateError(
                 f"cannot parse {relative}: {error}"
@@ -930,6 +963,7 @@ def _parse_selected(
 
 
 def definition_identities(root: Path, selected: list[str]) -> list[str]:
+    """Return measured callable identities for each selected Python source file."""
     parsed, failures = _parse_selected(root, selected)
     if failures:
         raise GateError("\n".join(failures))
@@ -940,7 +974,7 @@ def definition_identities(root: Path, selected: list[str]) -> list[str]:
 
 
 def _analyse_file(
-    cover: _Coverage, root: Path, relative: str, functions: list[MeasuredFunction],
+    cover: _Coverage, root: Path, relative: str, functions: list[_MeasuredFunction],
 ) -> list[crap.Measurement]:
     if not functions:
         return []
@@ -952,7 +986,7 @@ def _analyse_file(
 
 def _analyse_coverage(
     root: Path, selected: list[str], evidence: Path, settings: str,
-    parsed: dict[str, tuple[str, list[MeasuredFunction]]],
+    parsed: dict[str, tuple[str, list[_MeasuredFunction]]],
 ) -> list[crap.Measurement]:
     if not evidence.is_file():
         raise GateError(f"combined coverage data is missing at {evidence}")
@@ -973,9 +1007,10 @@ def _analyse_coverage(
     return records
 
 
-def _measure_records(
+def measure_records(
     root: Path, selected: list[str], evidence: Path, settings: str,
 ) -> tuple[list[crap.Measurement], list[str]]:
+    """Match Python branches and statements with hits from the gate-owned coverage settings."""
     parsed, failures = _parse_selected(root, selected)
     if failures:
         return [], failures
@@ -996,24 +1031,24 @@ def _excluded_lines_by_file(records: list[crap.Measurement]) -> dict[str, tuple[
 type CrapDriver = Callable[[Path, list[str], Path, str], tuple[list[crap.Measurement], list[str]]]
 
 
-def measure_crap(
+def _measure_crap(
     root: Path,
     selected: list[str],
     evidence: Path,
     settings: str,
-    *, measure: CrapDriver = _measure_records,
-) -> CrapMeasurement:
+    *, measure: CrapDriver = measure_records,
+) -> _CrapMeasurement:
     """Measure every function and outside-function subject in SELECTED."""
     try:
         records, failures = crap.measure(measure, root, selected, evidence, settings)
     except MeasurementUnavailableError as error:
-        return CrapMeasurement([], [str(error)], None)
+        return _CrapMeasurement([], [str(error)], None)
     if failures:
-        return CrapMeasurement([], failures, None)
+        return _CrapMeasurement([], failures, None)
     scores = crap.score(records)
     if scores.failures:
-        return CrapMeasurement([], scores.failures, None, crap.partial_report(scores.findings))
-    return CrapMeasurement(scores.findings, [], _excluded_lines_by_file(records))
+        return _CrapMeasurement([], scores.failures, None, crap.partial_report(scores.findings))
+    return _CrapMeasurement(scores.findings, [], _excluded_lines_by_file(records))
 
 
 def _file_present(path: Path | None) -> bool:
@@ -1031,7 +1066,7 @@ def _crap_missing_evidence(required: CheckResult) -> str | None:
 
 def _crap_required(
     prior: dict[str, CheckResult],
-    spec: PythonCrapSpec,
+    spec: _PythonCrapSpec,
     prefix: str,
 ) -> tuple[Path | None, str | None, Diagnostics | None, str | None]:
     required = prior.get(spec.requires)
@@ -1051,101 +1086,98 @@ def _crap_required(
 
 def _crap_measure(
     root: Path,
-    selected: list[str],
-    evidence_path: Path | None,
-    settings: str | None,
-    check: CheckDef,
-    start: float,
-    prefix: str,
-    measure: CrapDriver = _measure_records,
-) -> tuple[CrapMeasurement | None, CheckResult | None]:
+    measure: CrapDriver = measure_records,
+    *,
+    inputs: _CrapInputs,
+    status: _CrapStatus,
+) -> tuple[_CrapMeasurement | None, CheckResult | None]:
+    check = status.check
+    start = status.start
+    prefix = status.prefix
     mark_step("CRAP analysis")
-    assert evidence_path is not None
-    assert settings is not None
+    assert inputs.evidence_path is not None
+    assert inputs.settings is not None
     try:
-        measurement = measure_crap(
+        measurement = _measure_crap(
             root,
-            selected,
-            evidence_path,
-            settings,
+            inputs.selected,
+            inputs.evidence_path,
+            inputs.settings,
             measure=measure,
         )
     except UnsupportedError as error:
         print(f"{prefix}: {error}", file=sys.stderr)
-        return None, _ratchet_result(
+        return None, ratchet_result(
             check,
             start,
             "unsupported",
-            diagnostics=Diagnostics(error=str(error)),
-            reason=str(error),
+            evidence=RatchetEvidence(diagnostics=Diagnostics(error=str(error)), reason=str(error)),
         )
     except GateError as error:
-        return None, _ratchet_error(check, start, prefix, error)
+        return None, ratchet_error(check, start, prefix, error)
     if not measurement.failures:
         return measurement, None
     for failure in measurement.failures:
         print(f"{prefix}: {failure}", file=sys.stderr)
-    diagnostics = _tail_diagnostics(
+    diagnostics = tail_diagnostics(
         measurement.failures, argv=None, exit_code=1
     )
-    return None, _ratchet_result(
+    return None, ratchet_result(
         check,
         start,
         "fail",
-        diagnostics=diagnostics,
-        reason=diagnostics.output_tail,
-        measurement=measurement.partial_report,
+        evidence=RatchetEvidence(
+            measurement=measurement.partial_report, diagnostics=diagnostics, reason=diagnostics.output_tail
+        ),
     )
 
 
-def _run_python_crap(context: AdapterContext, *, measure: CrapDriver = _measure_records) -> CheckResult:
+def run_python_crap(context: AdapterContext, *, measure: CrapDriver = measure_records) -> CheckResult:
+    """Read the required Python suite evidence and evaluate the resulting coverage-adjusted scores."""
     root, check = context.root, context.check
     prefix, prior = context.prefix, context.prior
-    _, start, selected, names = _adapter_selection(context)
+    _, start, selected, names = adapter_selection(context)
     spec = check.spec
     if not selected:
         reason = (
-            f"no files selected (classes: {_class_text(names)}); "
+            f"no files selected (classes: {format_class_names(names)}); "
             "zero inputs is not a pass"
         )
         print(f"{prefix}: {reason}", file=sys.stderr)
-        return _ratchet_result(check, start, "fail", reason=reason)
+        return ratchet_result(check, start, "fail", evidence=RatchetEvidence(reason=reason))
 
-    assert isinstance(spec, PythonCrapSpec)
+    assert isinstance(spec, _PythonCrapSpec)
     mark_step("coverage evidence validation")
     evidence_path, settings, failure_diagnostics, message = _crap_required(
         prior, spec, prefix
     )
     if message is not None:
-        return _ratchet_result(
+        return ratchet_result(
             check,
             start,
             "unsupported",
-            diagnostics=failure_diagnostics,
-            reason=message,
+            evidence=RatchetEvidence(diagnostics=failure_diagnostics, reason=message),
         )
 
     measurement, failure = _crap_measure(
         root,
-        selected,
-        evidence_path,
-        settings,
-        check,
-        start,
-        prefix,
         measure,
+        inputs=_CrapInputs(selected=selected, evidence_path=evidence_path, settings=settings),
+        status=_CrapStatus(check=check, start=start, prefix=prefix),
     )
     if failure is not None:
         return failure
     assert measurement is not None
-    result = _finish_crap_ratchet(
+    result = finish_crap_ratchet(
         check,
-        measurement.findings,
         prefix,
         start,
-        lambda _entries: crap._crap_domain(selected),
-        ("functions", "function"),
-        crap.report(measurement.findings),
+        record=CrapRecord(
+            findings=measurement.findings,
+            domain_for=lambda _entries: crap.crap_domain(selected),
+            nouns=("functions", "function"),
+            measurement=crap.report(measurement.findings),
+        ),
     )
     if result.ratchet is not None:
         result.excluded_lines = measurement.excluded_lines

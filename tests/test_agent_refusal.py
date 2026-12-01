@@ -19,6 +19,8 @@ from quality_gate.trust import Trust
 from quality_gate.adapters import load_config
 from quality_gate import gate_result
 
+__all__ = ()
+
 AGENT = {"QG_AGENT": "1"}
 
 
@@ -39,7 +41,7 @@ def agent_config() -> str:
 
 def passing_suite(context: adapters.AdapterContext) -> checks.CheckResult:
     """Supply a passing suite result without a tools cache."""
-    return gate_result._check_result(
+    return gate_result.check_result(
         context.check, time.monotonic(), "pass", measurement={"tests": 1}
     )
 

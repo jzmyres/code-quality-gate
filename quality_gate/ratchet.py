@@ -8,14 +8,15 @@ import os
 import sys
 import tempfile
 import tomllib
+from .policy import DuplicateKey
 from contextlib import suppress
 from contextvars import ContextVar
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, replace, field
 from pathlib import Path
 from typing import Protocol
 
 from .policy import BaselineEntry as BaselineEntry
-from .policy import GateError as GateError, PolicyAdapter, UnsupportedError, _describe, _unique
+from .policy import GateError as GateError, PolicyAdapter, UnsupportedError, describe, unique
 
 RUN_DATE: ContextVar[datetime.date | None] = ContextVar("qg_ratchet_date", default=None)
 
@@ -38,11 +39,13 @@ class _RatchetDescriptor(Protocol):
 
 @dataclass(frozen=True)
 class Location:
+    """Identify an inclusive line range in a repository-relative source file."""
     path: str
     start_line: int
     end_line: int
 
     def to_json(self) -> dict[str, object]:
+        """Expose the source path and inclusive line bounds in a finding record."""
         return {"path": self.path, "start_line": self.start_line, "end_line": self.end_line}
 
     def __str__(self) -> str:
@@ -53,6 +56,7 @@ class Location:
 
 @dataclass(frozen=True)
 class Finding:
+    """Hold a measured value with its stable subject identity and source evidence."""
     subject: str
     value: float
     location: str
@@ -78,12 +82,14 @@ class Domain:
 
     @classmethod
     def all(cls, description: str = "the complete subject domain") -> "Domain":
+        """Treat every unobserved baseline entry as inside the measured subject domain."""
         return cls(None, description)
 
     @classmethod
     def of_files(
         cls, files: list[str] | tuple[str, ...], description: str = "the selected files"
     ) -> "Domain":
+        """Limit resolution of baseline entries to the files covered by the analysis."""
         return cls(tuple(files), description)
 
     @classmethod
@@ -92,9 +98,11 @@ class Domain:
         subjects: list[str] | tuple[str, ...],
         description: str = "the measured subjects",
     ) -> "Domain":
+        """Limit baseline resolution to subjects whose absence can be verified."""
         return cls(None, description, tuple(subjects))
 
     def contains(self, subject: str) -> bool:
+        """Check whether the adapter measured enough evidence to resolve this subject."""
         if self.subjects is not None:
             return subject in self.subjects
         if self.files is None:
@@ -104,15 +112,16 @@ class Domain:
 
 @dataclass
 class FindingResult:
+    """Retain a subject's measured value, applicable limits and policy disposition."""
     subject: str
     value: float
     bound: float | None
     threshold: float
     baseline_reason: str | None
-    blocking: bool
+    blocking: bool = field(kw_only=True)
     location: str
-    covered_by_baseline: bool = False
-    expired: bool = False
+    covered_by_baseline: bool = field(default=False, kw_only=True)
+    expired: bool = field(default=False, kw_only=True)
     error: str | None = None
     measurement: dict[str, object] | None = None
     locations: tuple[Location, ...] | None = None
@@ -122,6 +131,7 @@ class FindingResult:
     kind: str = "metric"
 
     def to_json(self) -> dict[str, object]:
+        """Serialize the finding's evidence and omit fields that do not apply."""
         result: dict[str, object] = {
             "subject": self.subject,
             "value": self.value,
@@ -146,14 +156,15 @@ class FindingResult:
 
 @dataclass
 class RatchetResult:
+    """Keep numeric findings, resolved debt and the final enforcement outcome for a check."""
     findings: list[FindingResult]
     resolved: list[str]
     unmeasured: list[str]
     entries: list[BaselineEntry]
     measured: dict[str, float]
     outcome: str
-    satisfied: bool
-    exceptions: bool
+    satisfied: bool = field(kw_only=True)
+    exceptions: bool = field(kw_only=True)
     direction: str = "max"
     adapter: str | PolicyAdapter = "metric"
 
@@ -218,7 +229,7 @@ def _check_header(
                 path,
                 key,
                 where,
-                "missing" if value is None else _describe(value),
+                "missing" if value is None else describe(value),
             )
         if value != want:
             raise _baseline_error(path, key, where, f"{value!r}")
@@ -236,7 +247,7 @@ def _validate_extra(
         path,
         f"{where}.{name}",
         "a list of strings",
-        _describe(value),
+        describe(value),
     )
 
 
@@ -260,7 +271,7 @@ def _entry_subject(path: Path, where: str, raw: dict[str, object]) -> str:
         path,
         f"{where}.subject",
         "a non-empty string",
-        "missing" if subject is None else _describe(subject),
+        "missing" if subject is None else describe(subject),
     )
 
 
@@ -276,7 +287,7 @@ def _entry_bound(path: Path, where: str, raw: dict[str, object]) -> float:
         path,
         f"{where}.bound",
         "a finite number",
-        "missing" if bound is None else _describe(bound),
+        "missing" if bound is None else describe(bound),
     )
 
 
@@ -285,7 +296,7 @@ def _entry_reason(path: Path, where: str, raw: dict[str, object]) -> str:
     if isinstance(reason, str):
         return reason
     raise _baseline_error(
-        path, f"{where}.reason", "a string", _describe(reason)
+        path, f"{where}.reason", "a string", describe(reason)
     )
 
 
@@ -301,7 +312,7 @@ def _entry_expires(
         path,
         f"{where}.expires",
         "a TOML date",
-        _describe(raw["expires"]),
+        describe(raw["expires"]),
     )
 
 
@@ -315,7 +326,7 @@ def _parse_baseline_entry(
     allowed_extras: tuple[str, ...],
 ) -> BaselineEntry:
     if not isinstance(raw, dict):
-        raise _baseline_error(path, where, "a table", _describe(raw))
+        raise _baseline_error(path, where, "a table", describe(raw))
     allowed = (*_BASELINE_ENTRY_KEYS, *allowed_extras)
     for key in raw:
         if key not in allowed:
@@ -334,15 +345,123 @@ def _parse_baseline_entry(
     )
 
 
+@dataclass(frozen=True, kw_only=True)
+class BaselineMetric:
+    """Define the expected check identity, metric version and subject-bound schema."""
+    check_id: str
+    metric_version: str
+    allowed_extras: tuple[str, ...] = ()
+    descriptor: _RatchetDescriptor | None = None
+    direction: str = "max"
+
+
+@dataclass(frozen=True, kw_only=True)
+class _MetricSeverity:
+    expired: bool
+    threshold: float
+    descriptor: _RatchetDescriptor | None
+    direction: str
+
+
+@dataclass(frozen=True, kw_only=True)
+class _FailureSeverity:
+    expired: bool
+    threshold: float
+    descriptor: _RatchetDescriptor | None
+    direction: str = "max"
+
+
+@dataclass(frozen=True, kw_only=True)
+class _UnmeasuredDomain:
+    measured: dict[str, float]
+    empty: set[str]
+    expired: set[str]
+    domain: Domain
+
+
+@dataclass(frozen=True, kw_only=True)
+class _UnmeasuredResults:
+    results: list[FindingResult]
+    resolved: list[str]
+    unmeasured: list[str]
+
+
+@dataclass(frozen=True, kw_only=True)
+class _FindingStatus:
+    expired: bool
+    valid_entry: bool
+    blocking: bool
+    empty_reason_subjects: set[str]
+
+
+@dataclass(frozen=True, kw_only=True)
+class _FindingRule:
+    threshold: float
+    enforcement: str
+    direction: str
+
+
+@dataclass(frozen=True, kw_only=True)
+class _FailureStatus:
+    expired: bool
+    passes: bool
+    empty_reason_subjects: set[str]
+
+
+@dataclass(frozen=True, kw_only=True)
+class _FailureRule:
+    threshold: float
+    descriptor: _RatchetDescriptor | None
+    direction: str
+    prefix: str
+
+
+@dataclass(frozen=True, kw_only=True)
+class _VerdictRule:
+    threshold: float
+    enforcement: str
+    prefix: str
+    descriptor: _RatchetDescriptor | None
+
+
+@dataclass(frozen=True, kw_only=True)
+class _BaselineIndex:
+    by_subject: dict[str, BaselineEntry]
+    expired_subjects: set[str]
+    empty_reason_subjects: set[str]
+
+
+@dataclass(frozen=True, kw_only=True)
+class _RatchetMessages:
+    failures: list[str]
+    resolved: list[str]
+    unmeasured: list[str]
+
+
+@dataclass(frozen=True, kw_only=True)
+class _PriorFailures:
+    failures: list[str]
+    raw_failure: bool
+    blocking_failure: bool
+
+
+@dataclass(frozen=True, kw_only=True)
+class RatchetCriteria:
+    """Supply the configured threshold, enforcement and metric-specific comparison behavior."""
+    threshold: float
+    enforcement: str
+    prefix: str
+    adapter: str | PolicyAdapter
+    direction: str = "max"
+    descriptor: _RatchetDescriptor | None = None
+
+
 def load_baseline(
     path: Path,
     *,
-    check_id: str,
-    metric_version: str,
-    allowed_extras: tuple[str, ...] = (),
-    descriptor: _RatchetDescriptor | None = None,
-    direction: str = "max",
+    metric: BaselineMetric,
 ) -> list[BaselineEntry]:
+    """Validate the file header, unique subjects and limits before returning accepted entries."""
     baseline = _read_baseline(path)
     for key in baseline:
         if key not in _BASELINE_KEYS:
@@ -350,36 +469,39 @@ def load_baseline(
             raise GateError(
                 f"{path}: {key}: unknown key; allowed keys: {allowed}"
             )
-    _check_header(path, baseline, check_id, metric_version)
+    _check_header(path, baseline, metric.check_id, metric.metric_version)
     raw_entries = baseline.get("entry", [])
     if not isinstance(raw_entries, list):
         raise _baseline_error(
-            path, "entry", "an array of tables", _describe(raw_entries)
+            path, "entry", "an array of tables", describe(raw_entries)
         )
     entries: list[BaselineEntry] = []
     seen: set[str] = set()
     for index, raw in enumerate(raw_entries):
         entry = _parse_baseline_entry(
-            path, f"entry[{index}]", raw, allowed_extras
+            path, f"entry[{index}]", raw, metric.allowed_extras
         )
         entry = replace(
             entry,
-            direction=subject_direction(descriptor, direction, entry.subject),
+            direction=_subject_direction(metric.descriptor, metric.direction, entry.subject),
         )
-        _unique(
+        unique(
             seen,
             entry.subject,
-            path,
-            f"entry[{index}].subject",
-            "a unique subject",
-            f"duplicate {entry.subject!r}",
             _baseline_error,
+            problem=DuplicateKey(
+                path=path,
+                where=f"entry[{index}].subject",
+                expected="a unique subject",
+                actual=f"duplicate {entry.subject!r}",
+            ),
         )
         entries.append(entry)
     return entries
 
 
-def _number(value: float | int) -> str:
+def baseline_number(value: float | int) -> str:
+    """Format a numeric bound without padding integers with a decimal suffix."""
     if isinstance(value, int):
         return str(value)
     if value.is_integer():
@@ -392,10 +514,10 @@ def _toml_list(value: list[object]) -> str:
         raise GateError(
             f"cannot write baseline value of type {type(value).__name__}"
         )
-    return _toml_json(value)
+    return _toml_json(value=value)
 
 
-def _toml_json(value: str | bool | list[object]) -> str:
+def _toml_json(*, value: str | bool | list[object]) -> str:
     return json.dumps(value, ensure_ascii=False).replace("\x7f", "\\u007f")
 
 
@@ -404,10 +526,10 @@ def _toml_value(value: object) -> str:
         case list():
             return _toml_list(value)
         case bool() | str():
-            return _toml_json(value)
+            return _toml_json(value=value)
         case int() | float():
             _require_finite(value, "cannot write a non-finite baseline value", GateError)
-            return _number(value)
+            return baseline_number(value)
         case datetime.date():
             return value.isoformat()
     raise GateError(f"cannot write baseline value of type {type(value).__name__}")
@@ -438,6 +560,7 @@ def write_baseline(
     check_id: str,
     metric_version: str,
 ) -> bytes:
+    """Write the check header and entries atomically so a failed write preserves prior data."""
     lines = [
         f"check = {_toml_value(check_id)}",
         f"metric_version = {_toml_value(metric_version)}",
@@ -462,7 +585,7 @@ def write_baseline(
     return text.encode("utf-8")
 
 
-def _subject_label(subject: str, descriptor: _RatchetDescriptor | None, has_entry: bool) -> str:
+def _subject_label(subject: str, descriptor: _RatchetDescriptor | None, *, has_entry: bool) -> str:
     if descriptor is None or not descriptor.subject_noun:
         return subject
     label = f"{descriptor.subject_noun} {subject}"
@@ -472,10 +595,10 @@ def _subject_label(subject: str, descriptor: _RatchetDescriptor | None, has_entr
 def _display_number(value: float, descriptor: _RatchetDescriptor | None) -> str:
     if descriptor is not None:
         return descriptor.display(value)
-    return _number(value)
+    return baseline_number(value)
 
 
-def subject_direction(descriptor: _RatchetDescriptor | None, direction: str, subject: str) -> str:
+def _subject_direction(descriptor: _RatchetDescriptor | None, direction: str, subject: str) -> str:
     if descriptor is None:
         return direction
     return descriptor.direction_for_subject(subject, direction)
@@ -494,12 +617,13 @@ def _outside(value: float, threshold: float, direction: str) -> bool:
 
 
 def tighter_bound(revision: float, candidate: float, direction: str) -> float:
+    """Choose the stricter numeric bound using the metric's minimum or maximum direction."""
     if direction == "min":
         return max(revision, candidate)
     return min(revision, candidate)
 
 
-def _expiry_detail(entry: BaselineEntry | None, expired: bool) -> str:
+def _expiry_detail(entry: BaselineEntry | None, *, expired: bool) -> str:
     if expired and entry is not None and entry.expires is not None:
         return f" (baseline entry expired {entry.expires.isoformat()})"
     return ""
@@ -508,23 +632,23 @@ def _expiry_detail(entry: BaselineEntry | None, expired: bool) -> str:
 def _occurrence_detail(
     finding: Finding,
     entry: BaselineEntry | None,
-    expired: bool,
+    *, expired: bool,
     threshold: float,
 ) -> str:
     times = "time" if finding.value == 1 else "times"
     detail = (
-        f"occurs {_number(finding.value)} {times}, exceeding threshold "
-        f"{_number(threshold)}"
+        f"occurs {baseline_number(finding.value)} {times}, exceeding threshold "
+        f"{baseline_number(threshold)}"
     )
     if entry is not None and not expired:
-        detail += f" and baseline bound {_number(entry.bound)}"
-    return detail + _expiry_detail(entry, expired)
+        detail += f" and baseline bound {baseline_number(entry.bound)}"
+    return detail + _expiry_detail(entry, expired=expired)
 
 
 def _min_detail(
     finding: Finding,
     entry: BaselineEntry | None,
-    expired: bool,
+    *, expired: bool,
     threshold: float,
     descriptor: _RatchetDescriptor | None,
 ) -> str:
@@ -535,46 +659,54 @@ def _min_detail(
         f"value {value} falls below baseline bound "
         f"{_display_number(entry.bound, descriptor)}"
     )
-    return detail + _expiry_detail(entry, expired)
+    return detail + _expiry_detail(entry, expired=expired)
 
 
 def _metric_detail(
     finding: Finding,
     entry: BaselineEntry | None,
-    expired: bool,
-    threshold: float,
-    descriptor: _RatchetDescriptor | None,
-    direction: str,
+    *,
+    severity: _MetricSeverity,
 ) -> str:
-    if direction == "min":
-        return _min_detail(finding, entry, expired, threshold, descriptor)
+    expired = severity.expired
+    descriptor = severity.descriptor
+    if severity.direction == "min":
+        return _min_detail(
+            finding, entry, expired=expired, threshold=severity.threshold, descriptor=descriptor
+        )
     detail = (
         f"value {_display_number(finding.value, descriptor)} exceeds "
-        f"threshold {_display_number(threshold, descriptor)}"
+        f"threshold {_display_number(severity.threshold, descriptor)}"
     )
     if entry is not None and not expired:
         detail += (
             " and baseline bound "
             f"{_display_number(entry.bound, descriptor)}"
         )
-    return detail + _expiry_detail(entry, expired)
+    return detail + _expiry_detail(entry, expired=expired)
 
 
 def _format_failure(
     prefix: str,
     finding: Finding,
     entry: BaselineEntry | None,
-    expired: bool,
-    threshold: float,
-    descriptor: _RatchetDescriptor | None,
-    direction: str = "max",
+    *,
+    severity: _FailureSeverity,
 ) -> str:
-    label = _subject_label(finding.subject, descriptor, entry is not None)
+    descriptor = severity.descriptor
+    label = _subject_label(finding.subject, descriptor, has_entry=entry is not None)
     if descriptor is not None and descriptor.failure_wording == "occurrences":
-        detail = _occurrence_detail(finding, entry, expired, threshold)
+        detail = _occurrence_detail(finding, entry, expired=severity.expired, threshold=severity.threshold)
     else:
         detail = _metric_detail(
-            finding, entry, expired, threshold, descriptor, direction
+            finding,
+            entry,
+            severity=_MetricSeverity(
+                expired=severity.expired,
+                threshold=severity.threshold,
+                descriptor=descriptor,
+                direction=severity.direction,
+            ),
         )
     return f"{prefix}: {label}: {detail} at {finding.location}"
 
@@ -649,21 +781,17 @@ def _scan_entries(
 
 def _record_unmeasured(
     entries: list[BaselineEntry],
-    measured: dict[str, float],
-    empty: set[str],
-    expired: set[str],
     enforcement: str,
     threshold: float,
-    domain: Domain,
-    results: list[FindingResult],
-    resolved: list[str],
-    unmeasured: list[str],
+    *,
+    scope: _UnmeasuredDomain,
+    result: _UnmeasuredResults,
 ) -> None:
     for entry in entries:
-        if entry.subject in measured:
+        if entry.subject in scope.measured:
             continue
-        if entry.subject in empty:
-            results.append(
+        if entry.subject in scope.empty:
+            result.results.append(
                 FindingResult(
                     subject=entry.subject,
                     value=0,
@@ -673,15 +801,15 @@ def _record_unmeasured(
                     blocking=enforcement == "enforced",
                     location="baseline",
                     covered_by_baseline=False,
-                    expired=entry.subject in expired,
+                    expired=entry.subject in scope.expired,
                     error="empty baseline reason",
                     direction=entry.direction,
                 )
             )
-        if domain.contains(entry.subject):
-            resolved.append(entry.subject)
+        if scope.domain.contains(entry.subject):
+            result.resolved.append(entry.subject)
         else:
-            unmeasured.append(entry.subject)
+            result.unmeasured.append(entry.subject)
 
 
 def _missing_min(
@@ -693,7 +821,7 @@ def _missing_min(
     reason = "unmeasured: no baseline entry for a min metric"
     message = (
         f"{prefix}: {finding.subject}: {reason} "
-        f"(measured {_number(finding.value)} at {finding.location})"
+        f"(measured {baseline_number(finding.value)} at {finding.location})"
     )
     result = FindingResult(
         subject=finding.subject,
@@ -724,7 +852,7 @@ def _valid_entry(
     entry: BaselineEntry | None,
     value: float,
     direction: str,
-    expired: bool,
+    *, expired: bool,
 ) -> bool:
     if entry is None or expired:
         return False
@@ -736,32 +864,28 @@ def _valid_entry(
 def _finding_result(
     finding: Finding,
     entry: BaselineEntry | None,
-    expired: bool,
-    valid_entry: bool,
-    blocking: bool,
-    empty_reason_subjects: set[str],
-    threshold: float,
-    enforcement: str,
-    direction: str,
+    *,
+    status: _FindingStatus,
+    rule: _FindingRule,
 ) -> FindingResult:
     result = FindingResult(
         subject=finding.subject,
         value=finding.value,
         bound=entry.bound if entry is not None else None,
-        threshold=threshold,
+        threshold=rule.threshold,
         baseline_reason=entry.reason if entry is not None else None,
         baseline_expires=entry.expires if entry is not None else None,
-        blocking=blocking,
+        blocking=status.blocking,
         location=finding.location,
-        covered_by_baseline=valid_entry,
-        expired=expired,
+        covered_by_baseline=status.valid_entry,
+        expired=status.expired,
         measurement=finding.measurement,
         locations=finding.locations,
-        direction=direction,
+        direction=rule.direction,
         kind=finding.kind,
     )
-    if finding.subject in empty_reason_subjects:
-        result.blocking = enforcement == "enforced"
+    if finding.subject in status.empty_reason_subjects:
+        result.blocking = rule.enforcement == "enforced"
         result.error = "empty baseline reason"
     return result
 
@@ -769,61 +893,58 @@ def _finding_result(
 def _verdict_failure(
     finding: Finding,
     entry: BaselineEntry | None,
-    expired: bool,
-    passes: bool,
-    empty_reason_subjects: set[str],
-    threshold: float,
-    descriptor: _RatchetDescriptor | None,
-    direction: str,
-    prefix: str,
+    *,
+    status: _FailureStatus,
+    rule: _FailureRule,
 ) -> str | None:
-    if finding.subject in empty_reason_subjects:
+    if finding.subject in status.empty_reason_subjects:
         return (
-            f"{prefix}: baseline entry {finding.subject}: empty reason "
+            f"{rule.prefix}: baseline entry {finding.subject}: empty reason "
             f"at {finding.location}"
         )
-    if passes:
+    if status.passes:
         return None
     return _format_failure(
-        prefix, finding, entry, expired, threshold, descriptor, direction
+        rule.prefix,
+        finding,
+        entry,
+        severity=_FailureSeverity(
+            expired=status.expired,
+            threshold=rule.threshold,
+            descriptor=rule.descriptor,
+            direction=rule.direction,
+        ),
     )
 
 
 def _max_verdict(
     finding: Finding,
     entry: BaselineEntry | None,
+    *,
     expired: bool,
     empty_reason_subjects: set[str],
-    threshold: float,
-    enforcement: str,
-    prefix: str,
-    descriptor: _RatchetDescriptor | None,
+    rule: _VerdictRule,
 ) -> _Verdict:
+    threshold = rule.threshold
     outside = _outside(finding.value, threshold, "max")
-    valid = _valid_entry(entry, finding.value, "max", expired)
+    valid = _valid_entry(entry, finding.value, "max", expired=expired)
     passes = (not outside) or valid
-    blocking = (not passes) and enforcement == "enforced"
+    blocking = (not passes) and rule.enforcement == "enforced"
     result = _finding_result(
         finding,
         entry,
-        expired,
-        valid,
-        blocking,
-        empty_reason_subjects,
-        threshold,
-        enforcement,
-        "max",
+        status=_FindingStatus(
+            expired=expired, valid_entry=valid, blocking=blocking, empty_reason_subjects=empty_reason_subjects
+        ),
+        rule=_FindingRule(threshold=threshold, enforcement=rule.enforcement, direction="max"),
     )
     failure = _verdict_failure(
         finding,
         entry,
-        expired,
-        passes,
-        empty_reason_subjects,
-        threshold,
-        descriptor,
-        "max",
-        prefix,
+        status=_FailureStatus(expired=expired, passes=passes, empty_reason_subjects=empty_reason_subjects),
+        rule=_FailureRule(
+            threshold=threshold, descriptor=rule.descriptor, direction="max", prefix=rule.prefix
+        ),
     )
     return _Verdict(
         result=result,
@@ -838,36 +959,28 @@ def _max_verdict(
 def _min_verdict(
     finding: Finding,
     entry: BaselineEntry | None,
+    *,
     expired: bool,
     empty_reason_subjects: set[str],
-    threshold: float,
-    enforcement: str,
-    prefix: str,
-    descriptor: _RatchetDescriptor | None,
+    rule: _VerdictRule,
 ) -> _Verdict:
-    valid = _valid_entry(entry, finding.value, "min", expired)
-    blocking = (not valid) and enforcement == "enforced"
+    valid = _valid_entry(entry, finding.value, "min", expired=expired)
+    blocking = (not valid) and rule.enforcement == "enforced"
     result = _finding_result(
         finding,
         entry,
-        expired,
-        valid,
-        blocking,
-        empty_reason_subjects,
-        threshold,
-        enforcement,
-        "min",
+        status=_FindingStatus(
+            expired=expired, valid_entry=valid, blocking=blocking, empty_reason_subjects=empty_reason_subjects
+        ),
+        rule=_FindingRule(threshold=rule.threshold, enforcement=rule.enforcement, direction="min"),
     )
     failure = _verdict_failure(
         finding,
         entry,
-        expired,
-        valid,
-        empty_reason_subjects,
-        threshold,
-        descriptor,
-        "min",
-        prefix,
+        status=_FailureStatus(expired=expired, passes=valid, empty_reason_subjects=empty_reason_subjects),
+        rule=_FailureRule(
+            threshold=rule.threshold, descriptor=rule.descriptor, direction="min", prefix=rule.prefix
+        ),
     )
     return _Verdict(
         result=result,
@@ -879,41 +992,31 @@ def _min_verdict(
 
 def _evaluate_finding(
     finding: Finding,
-    by_subject: dict[str, BaselineEntry],
-    expired_subjects: set[str],
-    empty_reason_subjects: set[str],
-    threshold: float,
-    enforcement: str,
-    prefix: str,
-    descriptor: _RatchetDescriptor | None,
     direction: str,
+    *,
+    baseline: _BaselineIndex,
+    rule: _VerdictRule,
 ) -> _Verdict:
-    direction = subject_direction(descriptor, direction, finding.subject)
-    entry = by_subject.get(finding.subject)
+    direction = _subject_direction(rule.descriptor, direction, finding.subject)
+    entry = baseline.by_subject.get(finding.subject)
     if direction == "min":
         if entry is None:
             return _missing_min(
-                finding, threshold, enforcement, prefix
+                finding, rule.threshold, rule.enforcement, rule.prefix
             )
         return _min_verdict(
             finding,
             entry,
-            finding.subject in expired_subjects,
-            empty_reason_subjects,
-            threshold,
-            enforcement,
-            prefix,
-            descriptor,
+            expired=finding.subject in baseline.expired_subjects,
+            empty_reason_subjects=baseline.empty_reason_subjects,
+            rule=rule,
         )
     return _max_verdict(
         finding,
         entry,
-        finding.subject in expired_subjects,
-        empty_reason_subjects,
-        threshold,
-        enforcement,
-        prefix,
-        descriptor,
+        expired=finding.subject in baseline.expired_subjects,
+        empty_reason_subjects=baseline.empty_reason_subjects,
+        rule=rule,
     )
 
 
@@ -935,17 +1038,16 @@ def _accumulate_verdict(
 
 def _report(
     prefix: str,
-    failures: list[str],
-    resolved: list[str],
-    unmeasured: list[str],
     by_subject: dict[str, BaselineEntry],
     domain: Domain,
+    *,
+    results: _RatchetMessages,
 ) -> None:
-    for message in failures:
+    for message in results.failures:
         print(message, file=sys.stderr)
-    for subject in resolved:
+    for subject in results.resolved:
         print(f"{prefix}: resolved {subject}")
-    for subject in unmeasured:
+    for subject in results.unmeasured:
         if subject in by_subject:
             print(
                 f"{prefix}: unmeasured {subject} (outside "
@@ -955,18 +1057,14 @@ def _report(
 
 def _evaluate_all(
     findings: list[Finding],
-    by_subject: dict[str, BaselineEntry],
-    expired_subjects: set[str],
-    empty_reason_subjects: set[str],
-    threshold: float,
-    enforcement: str,
-    prefix: str,
-    descriptor: _RatchetDescriptor | None,
     direction: str,
-    failures: list[str],
-    raw_failure: bool,
-    blocking_failure: bool,
+    *,
+    baseline: _BaselineIndex,
+    rule: _VerdictRule,
+    initial: _PriorFailures,
 ) -> _Evaluation:
+    raw_failure = initial.raw_failure
+    blocking_failure = initial.blocking_failure
     measured: dict[str, float] = {}
     results: list[FindingResult] = []
     resolved: list[str] = []
@@ -975,22 +1073,17 @@ def _evaluate_all(
     for finding in findings:
         if finding.subject in measured:
             raise GateError(
-                f"{prefix}: duplicate measured subject {finding.subject!r}"
+                f"{rule.prefix}: duplicate measured subject {finding.subject!r}"
             )
         measured[finding.subject] = finding.value
         verdict = _evaluate_finding(
             finding,
-            by_subject,
-            expired_subjects,
-            empty_reason_subjects,
-            threshold,
-            enforcement,
-            prefix,
-            descriptor,
             direction,
+            baseline=baseline,
+            rule=rule,
         )
         _accumulate_verdict(
-            verdict, results, resolved, unmeasured, failures
+            verdict, results, resolved, unmeasured, initial.failures
         )
         raw_failure |= verdict.raw_failure
         blocking_failure |= verdict.blocking_failure
@@ -1000,7 +1093,7 @@ def _evaluate_all(
         results=results,
         resolved=resolved,
         unmeasured=unmeasured,
-        failures=failures,
+        failures=initial.failures,
         raw_failure=raw_failure,
         blocking_failure=blocking_failure,
         exceptions=exceptions,
@@ -1011,21 +1104,21 @@ def evaluate(
     findings: list[Finding],
     entries: list[BaselineEntry],
     *,
-    threshold: float,
-    enforcement: str,
-    prefix: str,
-    adapter: str | PolicyAdapter,
     domain: Domain,
     today: datetime.date | None = None,
-    direction: str = "max",
-    descriptor: _RatchetDescriptor | None = None,
+    criteria: RatchetCriteria,
 ) -> RatchetResult:
+    """Compare measured subjects with their thresholds and accepted bounds within the measured domain."""
+    threshold = criteria.threshold
+    enforcement = criteria.enforcement
+    prefix = criteria.prefix
+    direction = criteria.direction
     today = today or RUN_DATE.get() or datetime.date.today()
     _finite_inputs(findings, entries, threshold, prefix)
     entries = [
         replace(
             entry,
-            direction=subject_direction(descriptor, direction, entry.subject),
+            direction=_subject_direction(criteria.descriptor, direction, entry.subject),
         )
         for entry in entries
     ]
@@ -1039,37 +1132,35 @@ def evaluate(
     ) = _scan_entries(entries, today, enforcement, prefix)
     evaluation = _evaluate_all(
         findings,
-        by_subject,
-        expired_subjects,
-        empty_reason_subjects,
-        threshold,
-        enforcement,
-        prefix,
-        descriptor,
         direction,
-        failures,
-        raw_failure,
-        blocking_failure,
+        baseline=_BaselineIndex(
+            by_subject=by_subject,
+            expired_subjects=expired_subjects,
+            empty_reason_subjects=empty_reason_subjects,
+        ),
+        rule=_VerdictRule(
+            threshold=threshold, enforcement=enforcement, prefix=prefix, descriptor=criteria.descriptor
+        ),
+        initial=_PriorFailures(failures=failures, raw_failure=raw_failure, blocking_failure=blocking_failure),
     )
     _record_unmeasured(
         entries,
-        evaluation.measured,
-        empty_reason_subjects,
-        expired_subjects,
         enforcement,
         threshold,
-        domain,
-        evaluation.results,
-        evaluation.resolved,
-        evaluation.unmeasured,
+        scope=_UnmeasuredDomain(
+            measured=evaluation.measured, empty=empty_reason_subjects, expired=expired_subjects, domain=domain
+        ),
+        result=_UnmeasuredResults(
+            results=evaluation.results, resolved=evaluation.resolved, unmeasured=evaluation.unmeasured
+        ),
     )
     _report(
         prefix,
-        evaluation.failures,
-        evaluation.resolved,
-        evaluation.unmeasured,
         by_subject,
         domain,
+        results=_RatchetMessages(
+            failures=evaluation.failures, resolved=evaluation.resolved, unmeasured=evaluation.unmeasured
+        ),
     )
     return RatchetResult(
         findings=evaluation.results,
@@ -1081,7 +1172,7 @@ def evaluate(
         satisfied=not evaluation.blocking_failure,
         exceptions=evaluation.exceptions,
         direction=direction,
-        adapter=adapter,
+        adapter=criteria.adapter,
     )
 
 
@@ -1095,6 +1186,7 @@ def _prune_entry(
 
 
 def pruned_entries(result: RatchetResult) -> list[BaselineEntry]:
+    """Tighten or remove accepted bounds only when the measured evidence supports the change."""
     if not result.satisfied:
         raise GateError("cannot prune while the check fails")
     resolved = set(result.resolved)

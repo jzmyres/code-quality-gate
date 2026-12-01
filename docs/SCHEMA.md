@@ -47,7 +47,7 @@ required_tiers = [1]          # optional; must contain 1
 [classes.python]
 code = true
 description = "Python programs"
-checks = ["lint", "types", "clones", "tests", "crap"]
+checks = ["lint", "types", "api-shape", "clones", "tests", "crap"]
 
 [classes.config]
 code = false
@@ -66,6 +66,14 @@ enforcement = "enforced"
 # load_path = ["lisp", "emacs/lisp"]  # optional repository-relative directories
 # emacs = "emacs"                     # optional command or path
 # budget_seconds = 900                # optional
+
+[api_shape]
+error_root = "app.errors.AppError"
+
+[checks.api-shape]
+adapter = "api_shape"
+tier = 1
+enforcement = "enforced"
 
 [checks.types]
 adapter = "types"
@@ -174,6 +182,24 @@ Rules:
   `layer = "<name>"` from the [fixed order](#fixed-debt-burn-down-order).
   A command baseline uses metric version `command-exit/1`, direction `max`, and
   subject `command`. A completed command failure measures 1 against a threshold of 0.
+* `api_shape` supplies static evidence in the interface layer at threshold 0 and accepts
+  no baseline. Any policy declaring this adapter must also declare a fully qualified Python
+  class name in `[api_shape].error_root`. The shipped policy uses `quality_gate.policy.GateError`.
+  The standard profile requires enforced coverage for Python and Emacs Lisp. Shell reports
+  `bash: api_shape not measured`.
+* Interface findings use the rules `cross-file-private`, `unused-public`,
+  `placeholder-docstring`, and `foreign-exception`. Each measurement finding has `path`,
+  `line`, `name`, `rule` and `message`. `not_measured` rows give the input `path` and
+  `reason`. Production files may only reference public symbols of another source file.
+  Tests may reference private symbols in the code they exercise. Test references do not
+  turn an otherwise internal Python function or class into an export. Python exception classes
+  must descend from the declared root, with the root itself exempt. A placeholder docstring
+  uses only words from its symbol's name after lowercasing and dropping punctuation and
+  `return`, `returns`, `the`, `a`, `an`, `of`, `for`, `to` and `and`. The name
+  splits at underscores and case changes.
+* The shipped Ruff configuration enables `FBT`, `PLR0913` with a five-argument limit and
+  `D100`–`D103`. The argparse boundary in `quality_gate/cli.py` has a per-file `D103`
+  ignore. Overloads and dataclass constructors follow the regular keyword-only Boolean rule.
 * `python_tests` requires a one-group `tests_pattern`; `skipped_pattern` is
   optional, has one group, and is only valid with `tests_pattern`. Both are
   searched with `re.MULTILINE` over combined stdout and stderr.
@@ -300,6 +326,7 @@ without a language condition apply to every consumer.
 
 | Adapter | Required | Languages or scope | Standard threshold |
 | --- | --- | --- | --- |
+| `api_shape` | Yes | Python, Emacs Lisp | 0 |
 | `clones` | Yes | All | 0 findings, `min_tokens` at most 50 |
 | `command` | No | Consumer-defined | — |
 | `comments` | Yes | Python, Emacs Lisp, Bash | 0 |

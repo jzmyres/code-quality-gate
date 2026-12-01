@@ -21,6 +21,7 @@ for the same reason.
 """
 from __future__ import annotations
 
+from dataclasses import dataclass
 import importlib.util
 import json
 import os
@@ -36,10 +37,6 @@ sys.dont_write_bytecode = True
 _NOTHING_RUNS = (
     "nothing from this install runs; run 'python3 -I qg.py tools fetch'"
 )
-
-
-class _RunError(Exception):
-    """A runner argument or pinned-install error."""
 
 
 def _fail(message: str) -> int:
@@ -60,12 +57,12 @@ def _payload_verifier() -> ModuleType:
     path = Path(__file__).with_name("payload.py")
     spec = importlib.util.spec_from_file_location("_qg_payload_digest", path)
     if spec is None or spec.loader is None:
-        raise _RunError(f"cannot load the payload verifier at {path}")
+        raise ValueError(f"cannot load the payload verifier at {path}")
     module = importlib.util.module_from_spec(spec)
     try:
         spec.loader.exec_module(module)
     except OSError as error:
-        raise _RunError(
+        raise ValueError(
             f"cannot load the payload verifier at {path}: {error}"
         ) from error
     return module
@@ -76,17 +73,16 @@ def _verify_coverage(
 ) -> None:
     verifier = _payload_verifier()
     digest: Callable[[Path], str] = verifier.payload_digest
-    payload_error: type[Exception] = verifier.PayloadError
     try:
         actual = digest(coverage_dir)
-    except payload_error as error:
-        raise _RunError(
+    except OSError as error:
+        raise ValueError(
             f"coverage {version}: payload tree at {coverage_dir} is invalid: "
             f"{error}; expected {payload_sha256}, got invalid; "
             f"{_NOTHING_RUNS}"
         ) from error
     if actual != payload_sha256:
-        raise _RunError(
+        raise ValueError(
             f"coverage {version}: payload digest mismatch at {coverage_dir}: "
             f"expected {payload_sha256}, got {actual}; {_NOTHING_RUNS}"
         )
@@ -134,23 +130,29 @@ def _coverage_main(coverage_dir: Path) -> tuple[_CoverageMain, None] | tuple[Non
     return entry, None
 
 
+@dataclass(frozen=True, kw_only=True)
+class _DatasetPaths:
+    data_dir: Path
+    source_root: Path
+    config_file: Path
+    registry: Path
+
+
 def _run_dataset(
-    data_dir: Path,
-    source_root: Path,
-    config_file: Path,
-    registry: Path,
     coverage_main: _CoverageMain,
     command: list[str],
+    *,
+    paths: _DatasetPaths,
 ) -> int | None:
     dataset = f".coverage.{uuid.uuid4().hex}"
-    _register(registry, dataset, _program(command))
-    data_file = data_dir / dataset
+    _register(paths.registry, dataset, _program(command))
+    data_file = paths.data_dir / dataset
     return coverage_main(
         [
             "run",
             f"--data-file={data_file}",
-            f"--source={source_root}",
-            f"--rcfile={config_file}",
+            f"--source={paths.source_root}",
+            f"--rcfile={paths.config_file}",
             *command,
         ]
     )
@@ -168,13 +170,13 @@ def _prepared(
     registry = Path(argv[7])
     command = argv[8:]
     if not coverage_dir.is_dir():
-        raise _RunError(
+        raise ValueError(
             f"coverage is not installed at {coverage_dir}; "
             "run 'python3 -I qg.py tools fetch'"
         )
     _verify_coverage(coverage_dir, version, payload_sha256)
     if not config_file.is_file():
-        raise _RunError(
+        raise ValueError(
             f"coverage configuration is missing at {config_file}; "
             "the python_tests adapter creates it"
         )
@@ -199,7 +201,7 @@ def _run(argv: list[str]) -> int | None:
             registry,
             command,
         ) = _prepared(argv)
-    except _RunError as error:
+    except ValueError as error:
         return _fail(str(error))
 
     sys.path.insert(0, str(coverage_dir))
@@ -211,12 +213,11 @@ def _run(argv: list[str]) -> int | None:
         return _fail(entry[1])
     coverage_main, _ = entry
     return _run_dataset(
-        data_dir,
-        source_root,
-        config_file,
-        registry,
         coverage_main,
         command,
+        paths=_DatasetPaths(
+            data_dir=data_dir, source_root=source_root, config_file=config_file, registry=registry
+        ),
     )
 
 

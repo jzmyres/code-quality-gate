@@ -23,7 +23,7 @@ from .policy import (
     STANDALONE_BUILTINS as STANDALONE_BUILTINS,
     CheckDef, Config, ConfigError, GateError, Rule, UnsupportedError, UsageError,
 )
-from .runner import RunResult, execution_outcome, run as run
+from .runner import RunLimits, RunResult, execution_outcome, run as run
 
 SHEBANG_LIMIT = 4096
 SOURCE_LANGUAGE_BY_SUFFIX = {
@@ -68,7 +68,7 @@ SOURCE_LANGUAGE_BY_SUFFIX = {
     ".md": "markdown",
     ".json": "json",
 }
-_INTERPRETER_LANGUAGE = dict.fromkeys(
+INTERPRETER_LANGUAGE = dict.fromkeys(
     ("sh", "bash", "rbash", "dash", "ksh", "mksh", "posh"), "bash",
 ) | {"python": "python", "emacs": "lisp"}
 _PYTHON_INTERPRETER = re.compile(r"python(?:3(?:\.[0-9]+)?)?")
@@ -86,17 +86,19 @@ _TYPE_NAMES = {
 
 @dataclass(frozen=True)
 class GitFile:
+    """Hold the repository-relative name and index mode returned by Git enumeration."""
     path: str
     mode: str | None
 
     @property
     def gitlink(self) -> bool:
+        """Identify an index entry whose mode denotes a submodule commit."""
         return self.mode == "160000"
 
 
 @dataclass(frozen=True)
-class HygieneResult:
-    ok: bool
+class _HygieneResult:
+    ok: bool = field(kw_only=True)
     messages: list[str]
     summary: str
     execution: str = "completed"
@@ -104,6 +106,7 @@ class HygieneResult:
 
 
 class GitInspectionError(GateError):
+    """Preserve the failed Git command and any subprocess result for higher-level diagnostics."""
     def __init__(self, message: str, argv: list[str], *, result: RunResult | None = None) -> None:
         super().__init__(message)
         self.argv = argv
@@ -145,6 +148,7 @@ def _git_toplevel(root: Path) -> str:
 
 
 def resolve_repo(value: str | None) -> Path:
+    """Resolve the requested directory and require it to be the root of a Git worktree."""
     raw = Path(value) if value is not None else Path.cwd()
     try:
         root = raw.resolve(strict=True)
@@ -168,14 +172,26 @@ def resolve_repo(value: str | None) -> Path:
     return root
 
 
+@dataclass(frozen=True, kw_only=True)
+class GitExecution:
+    """Supply the environment and subprocess limits for one Git inspection."""
+
+    env: dict[str, str] | None = None
+    limits: RunLimits = RunLimits(budget_seconds=600, capture_limit=None)
+    execute: Callable[..., RunResult] | None = None
+
+
+_DEFAULT_GIT_EXECUTION = GitExecution()
+
+
 def run_git(
     root: Path, args: list[str], what: str, *, expected: tuple[int, ...] = (0,),
-    env: dict[str, str] | None = None, budget_seconds: float = 600, capture_limit: int | None = None,
-    execute: Callable[..., RunResult] | None = None,
+    execution: GitExecution = _DEFAULT_GIT_EXECUTION,
 ) -> RunResult:
+    """Run a repository-scoped Git inspection and reject unexpected exit statuses."""
     argv = git_argv(root, *args)
-    launch = run if execute is None else execute
-    result = launch(argv, env=env, budget_seconds=budget_seconds, capture_limit=capture_limit)
+    launch = run if execution.execute is None else execution.execute
+    result = launch(argv, env=execution.env, limits=execution.limits)
     outcome = execution_outcome(result.execution)
     if outcome.completed and result.returncode in expected:
         return result
@@ -195,7 +211,8 @@ def _git_failure_detail(result: RunResult, expected: tuple[int, ...]) -> str:
     return f"git exited {result.returncode}"
 
 
-def _git(root: Path, args: list[str], what: str, *, success: tuple[int, ...] = (0,)) -> bytes:
+def git(root: Path, args: list[str], what: str, *, success: tuple[int, ...] = (0,)) -> bytes:
+    """Capture the output bytes of a validated Git command, raising on an unexpected status."""
     return run_git(root, args, what, expected=success).stdout
 
 
@@ -207,14 +224,15 @@ class DiffBase:
     source: str
 
     def measurement(self) -> dict[str, str]:
+        """Expose the selected commit and reference used to judge changed-source checks."""
         return {"commit": self.commit, "source": self.source}
 
     def is_implicit_clean_head(self, root: Path) -> bool:
         """Whether a policy base names HEAD in a checkout with no pending changes."""
-        if self.source != "base" or self.commit != _verified_commit(root, "HEAD")[0]:
+        if self.source != "base" or self.commit != verified_commit(root, "HEAD")[0]:
             return False
         operation = "judged-diff clean-tree detection"
-        status = _git(
+        status = git(
             root, ["status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none"],
             operation,
         )
@@ -223,7 +241,7 @@ class DiffBase:
         )
 
 
-def _verified_commit(root: Path, value: str) -> tuple[str | None, str]:
+def verified_commit(root: Path, value: str) -> tuple[str | None, str]:
     """The commit VALUE names, and why it does not when it names none."""
     checked = run_git(
         root, ["rev-parse", "--verify", "--quiet", "--end-of-options", f"{value}^{{commit}}"],
@@ -243,10 +261,11 @@ class DiffBaseOverride:
     policy_bases: dict[str, tuple[str | None, str]] = field(default_factory=dict)
 
     def pin(self, root: Path, references: Iterable[str]) -> None:
+        """Resolve requested comparison references before a check can move them."""
         if self.base is None and self.error is None:
             for ref in dict.fromkeys(references):
                 if ref not in self.policy_bases:
-                    self.policy_bases[ref] = _verified_commit(root, ref)
+                    self.policy_bases[ref] = verified_commit(root, ref)
 
     def for_scope(
         self, root: Path, policy_base: str, *, override: bool = True
@@ -262,7 +281,7 @@ class DiffBaseOverride:
 
     def _policy_base(self, root: Path, policy_base: str) -> DiffBase:
         if policy_base not in self.policy_bases:
-            self.policy_bases[policy_base] = _verified_commit(root, policy_base)
+            self.policy_bases[policy_base] = verified_commit(root, policy_base)
         commit, problem = self.policy_bases[policy_base]
         if commit is None:
             raise GateError(
@@ -284,7 +303,7 @@ def resolve_diff_base(root: Path, explicit: str | None = None) -> DiffBaseOverri
                 "got an empty value"
             )
         )
-    commit, problem = _verified_commit(root, value)
+    commit, problem = verified_commit(root, value)
     if commit is None:
         return DiffBaseOverride(
             error=ConfigError(
@@ -318,7 +337,7 @@ def diff_base(
 
 def _staged_entries(root: Path) -> list[GitFile]:
     """Tracked and staged index records; only these carry a git mode."""
-    raw = _git(
+    raw = git(
         root,
         ["ls-files", "-s", "-z"],
         "file enumeration",
@@ -334,7 +353,8 @@ def _staged_entries(root: Path) -> list[GitFile]:
     return entries
 
 
-def _split_nul(raw: bytes) -> list[str]:
+def split_nul(raw: bytes) -> list[str]:
+    """Decode Git's NUL-delimited paths with surrogate escapes for non-UTF-8 filenames."""
     return [
         name
         for name in raw.decode("utf-8", "surrogateescape").split("\0")
@@ -343,21 +363,22 @@ def _split_nul(raw: bytes) -> list[str]:
 
 
 def changed_paths(root: Path, commit: str, operation: str) -> set[str]:
+    """Combine committed, staged and working-tree changes while honoring hidden index flags."""
     names = set()
     options = ["diff", "--name-only", "--no-renames", "--no-ext-diff", "--no-textconv", "-z"]
     for comparison in ([commit, "HEAD"], ["--cached"], []):
-        names.update(_split_nul(_git(root, [*options, *comparison, "--"], operation)))
+        names.update(split_nul(git(root, [*options, *comparison, "--"], operation)))
     names.update(path for path, live in compare_hidden_paths(root, commit, operation).items() if live.changed)
     return names
 
 
 def _hidden_paths(root: Path, operation: str) -> set[str]:
-    rows = _split_nul(_git(root, ["ls-files", "-v", "-z"], operation))
+    rows = split_nul(git(root, ["ls-files", "-v", "-z"], operation))
     return {row[2:] for row in rows if row[0].islower() or row[0] == "S"}
 
 
 @dataclass(frozen=True)
-class LiveComparison:
+class _LiveComparison:
     base_mode: str | None
     live_mode: str | None
     content: bytes | None
@@ -366,12 +387,12 @@ class LiveComparison:
 
 def _live_comparison(
     root: Path, path: str, base: tuple[str, str] | None, operation: str,
-) -> LiveComparison:
+) -> _LiveComparison:
     mode, digest = base or (None, None)
     try:
         stamp = path_stamp(root, path)
         if stamp is None:
-            return LiveComparison(mode, None, None, mode is not None)
+            return _LiveComparison(mode, None, None, mode is not None)
         live_mode, content = worktree_blob(root, path, stamp[2])
         final = path_stamp(root, path)
     except (OSError, GateError) as error:
@@ -379,19 +400,20 @@ def _live_comparison(
     if final != stamp:
         raise GateError(f"{operation}: live input {path!r} changed during inspection")
     live_digest = _worktree_digest(content, digest)
-    return LiveComparison(mode, live_mode, content, base != (live_mode, live_digest))
+    return _LiveComparison(mode, live_mode, content, base != (live_mode, live_digest))
 
 
 def _worktree_digest(content: bytes | None, expected: str | None) -> str | None:
-    return git_blob_id(content, expected) if content is not None and expected is not None else None
+    return _git_blob_id(content, expected) if content is not None and expected is not None else None
 
 
-def compare_hidden_paths(root: Path, commit: str, operation: str) -> dict[str, LiveComparison]:
+def compare_hidden_paths(root: Path, commit: str, operation: str) -> dict[str, _LiveComparison]:
+    """Read paths masked by Git index flags and compare their live blobs with the specified commit."""
     hidden = _hidden_paths(root, operation)
     if not hidden:
         return {}
     base = {}
-    for row in _split_nul(_git(root, ["ls-tree", "-rz", commit], operation)):
+    for row in split_nul(git(root, ["ls-tree", "-rz", commit], operation)):
         metadata, path = row.split("\t", 1)
         if path in hidden:
             mode, _, digest = metadata.split()
@@ -400,10 +422,11 @@ def compare_hidden_paths(root: Path, commit: str, operation: str) -> dict[str, L
 
 
 def live_diff_paths(root: Path, commit: str, operation: str, *, include_deleted: bool) -> list[str]:
+    """Return the live changes against the judged commit, optionally retaining deletions."""
     options = ["diff", "--name-only", "--no-renames", "--no-ext-diff", "--no-textconv", "-z"]
     if not include_deleted:
         options.append("--diff-filter=ACMRTUXB")
-    names = dict.fromkeys(_split_nul(_git(root, [*options, commit, "--"], operation)))
+    names = dict.fromkeys(split_nul(git(root, [*options, commit, "--"], operation)))
     for path, live in compare_hidden_paths(root, commit, operation).items():
         if live.changed and (include_deleted or live.live_mode is not None):
             names[path] = None
@@ -426,6 +449,7 @@ ScopeReport = TypedDict("ScopeReport", {
 
 @dataclass
 class CheckScope:
+    """Track the requested check scope and any evidence that causes it to widen."""
     name: str
     reference: str | None = None
     commit: str | None = None
@@ -436,6 +460,7 @@ class CheckScope:
     evaluation_date: str | None = None
 
     def report(self) -> ScopeReport:
+        """Emit the requested base and effective changed-file scope for the run document."""
         return {
             "scope": self.name,
             "evaluation_date": self.evaluation_date,
@@ -457,7 +482,8 @@ class _ClassSelection(Protocol):
         ...
 
 
-def _selection_classes(config: Config, check: CheckDef) -> list[str]:
+def selection_classes(config: Config, check: CheckDef) -> list[str]:
+    """Resolve the classes that assign a check, respecting an explicit selection override."""
     if check.adapter == "module_graph":
         spec = check.spec
         assert isinstance(spec, _ClassSelection)
@@ -469,33 +495,38 @@ def _selection_classes(config: Config, check: CheckDef) -> list[str]:
     )
 
 
-def _select_files(
+def select_files(
     config: Config,
     check: CheckDef,
     files: list[str],
     classes: dict[str, str],
 ) -> tuple[list[str], list[str]]:
-    names = _selection_classes(config, check)
+    """Return the inventoried paths and code class names selected by a check definition."""
+    names = selection_classes(config, check)
     selected = sorted(relative for relative in files if classes.get(relative) in names)
     return selected, names
 
 
-def _class_text(names: list[str]) -> str:
+def format_class_names(names: list[str]) -> str:
+    """Quote selected code class names in their report order."""
     return ", ".join(names) or "none"
 
 
 @dataclass
 class CheckSelection:
+    """Retain included and omitted paths with the reason a check has a restricted input."""
     selected: dict[str, str]
     left_out: dict[str, str]
     reason: str
     def report(self) -> dict[str, object]:
+        """Serialize class counts and omissions for a bounded evidence record."""
         return {"selected": self.selected.copy(), "left_out": self.left_out.copy(), "reason": self.reason}
 
 
 def requested_scope(
     *, full: bool = False, only: list[str] | None = None, base: str | None = None, prune: bool = False,
 ) -> CheckScope:
+    """Derive the initial evaluation scope from CLI selectors and prune intent."""
     if prune:
         return CheckScope("prune")
     if full:
@@ -506,10 +537,11 @@ def requested_scope(
 
 
 def resolve_scope(root: Path, scope: CheckScope, explicit_base: str | None, judged: str | None) -> None:
+    """Resolve the judged commit and changed files, widening when Git evidence is incomplete."""
     scope.judged = resolve_diff_base(root, judged)
     if scope.reference is None:
         return
-    commit, problem = _verified_commit(root, scope.reference)
+    commit, problem = verified_commit(root, scope.reference)
     if commit is None:
         _unresolved_scope(scope, explicit_base, problem)
         return
@@ -539,16 +571,17 @@ def _merge_base(root: Path, commit: str, operation: str) -> str | None:
 def _scope_paths(root: Path, commit: str, operation: str) -> frozenset[str]:
     try:
         names = changed_paths(root, commit, operation)
-        return frozenset(names).union(_untracked_files(root, operation))
+        return frozenset(names).union(untracked_files(root, operation))
     except GateError as error:
         raise UsageError(str(error)) from error
 
 
-def _untracked_files(
+def untracked_files(
     root: Path, what: str = "untracked-file selection"
 ) -> list[str]:
-    return _split_nul(
-        _git(
+    """List repository paths outside the index while honoring standard ignore files."""
+    return split_nul(
+        git(
             root,
             ["ls-files", "--others", "--exclude-standard", "-z"],
             what,
@@ -559,12 +592,12 @@ def _untracked_files(
 def _untracked_entries(root: Path) -> list[GitFile]:
     return [
         GitFile(name, None)
-        for name in _untracked_files(root, "file enumeration")
+        for name in untracked_files(root, "file enumeration")
     ]
 
 
 def _deleted_paths(root: Path) -> set[str]:
-    raw = _git(
+    raw = git(
         root,
         ["ls-files", "--deleted", "-z"],
         "deleted-file enumeration",
@@ -591,7 +624,7 @@ def enumerate_entries(root: Path) -> list[GitFile]:
     return sorted(entries, key=lambda entry: entry.path)
 
 
-def enumerate_files(root: Path) -> list[str]:
+def _enumerate_files(root: Path) -> list[str]:
     return [entry.path for entry in enumerate_entries(root)]
 
 
@@ -646,7 +679,8 @@ def _env_interpreter(arguments: str | list[str], path: Path | str = "<shebang>")
     return None
 
 
-def _shebang_interpreter(first_line: str, path: Path | str = "<shebang>") -> str | None:
+def shebang_interpreter(first_line: str, path: Path | str = "<shebang>") -> str | None:
+    """Extract the interpreter executable from a bounded script header."""
     if not first_line.startswith("#!"):
         return None
     words = first_line[2:].split(maxsplit=1)
@@ -658,34 +692,37 @@ def _shebang_interpreter(first_line: str, path: Path | str = "<shebang>") -> str
     return _env_interpreter(words[1] if len(words) == 2 else "", path)
 
 
-def _type_name(mode: int) -> str | None:
+def type_name(mode: int) -> str | None:
+    """Describe a filesystem mode in a diagnostic for unsupported entries."""
     return _TYPE_NAMES.get(stat.S_IFMT(mode))
 
 
 def _entry_type(path: Path) -> str | None:
-    return _type_name(path.lstat().st_mode)
+    return type_name(path.lstat().st_mode)
 
 
 def _shebang_line(path: Path) -> str:
     with path.open("rb") as stream:
-        return _bounded_shebang(stream.read(SHEBANG_LIMIT))
+        return bounded_shebang(stream.read(SHEBANG_LIMIT))
 
 
-def _bounded_shebang(content: bytes) -> str:
+def bounded_shebang(content: bytes) -> str:
+    """Extract a complete interpreter line within the byte limit used by inventory."""
     return content[:SHEBANG_LIMIT].decode("utf-8", "replace").split("\n", 1)[0]
 
 
 def _python_shebang(first_line: str, path: Path | str) -> bool:
-    interpreter = _shebang_interpreter(first_line, path)
+    interpreter = shebang_interpreter(first_line, path)
     return interpreter is not None and _PYTHON_INTERPRETER.fullmatch(interpreter) is not None
 
 
 def is_python_blob(relative: str, content: bytes) -> bool:
     """Classify a regular Git blob by the same suffix and shebang as the worktree."""
-    return relative.endswith(".py") or _python_shebang(_bounded_shebang(content), relative)
+    return relative.endswith(".py") or _python_shebang(bounded_shebang(content), relative)
 
 
 def is_python_program(root: Path, relative: str) -> bool:
+    """Classify a path by suffix or an eligible Python interpreter directive."""
     if relative.endswith(".py"):
         return True
     path = root / relative
@@ -695,7 +732,8 @@ def is_python_program(root: Path, relative: str) -> bool:
         raise GateError(f"cannot read shebang of {relative}: {error}") from error
 
 
-def _parent_fd(root: Path, relative: str) -> int:
+def parent_fd(root: Path, relative: str) -> int:
+    """Open a path's parent relative to the checkout without following directory symlinks."""
     descriptor = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
     try:
         for part in PurePosixPath(relative).parts[:-1]:
@@ -710,10 +748,19 @@ def _parent_fd(root: Path, relative: str) -> int:
         raise
 
 
+def read_utf8(root: Path, relative: str) -> str:
+    """Decode a source file as UTF-8 and name it in any read failure."""
+    try:
+        return (root / relative).read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as error:
+        raise GateError(f"cannot read {relative}: {error}") from error
+
+
 def read_regular(root: Path, relative: str) -> bytes | None:
+    """Read bytes from a regular repository entry while rejecting unsafe substitutions."""
     parent = -1
     try:
-        parent = _parent_fd(root, relative)
+        parent = parent_fd(root, relative)
         name = PurePosixPath(relative).name
         if not stat.S_ISREG(os.stat(name, dir_fd=parent, follow_symlinks=False).st_mode):
             return None
@@ -729,24 +776,25 @@ def read_regular(root: Path, relative: str) -> bytes | None:
             os.close(parent)
 
 
-def stat_stamp(info: os.stat_result) -> tuple[int, ...]:
+def _stat_stamp(info: os.stat_result) -> tuple[int, ...]:
     return (info.st_dev, info.st_ino, info.st_mode, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
 
 
 def path_stamp(root: Path, relative: str) -> tuple[int, ...] | None:
+    """Capture file identity and stat metadata for later evidence freshness comparisons."""
     try:
-        parent = _parent_fd(root, relative)
+        parent = parent_fd(root, relative)
         try:
             info = os.stat(PurePosixPath(relative).name, dir_fd=parent, follow_symlinks=False)
         finally:
             os.close(parent)
     except (FileNotFoundError, NotADirectoryError):
         return None
-    return stat_stamp(info)
+    return _stat_stamp(info)
 
 
 def _read_link(root: Path, relative: str) -> bytes:
-    parent = _parent_fd(root, relative)
+    parent = parent_fd(root, relative)
     try:
         return os.readlink(os.fsencode(PurePosixPath(relative).name), dir_fd=parent)
     finally:
@@ -754,6 +802,7 @@ def _read_link(root: Path, relative: str) -> bytes:
 
 
 def worktree_blob(root: Path, path: str, mode: int) -> tuple[str | None, bytes | None]:
+    """Compute the Git blob identity of a live regular file or link using its index mode."""
     if stat.S_ISLNK(mode):
         return "120000", _read_link(root, path)
     if not stat.S_ISREG(mode):
@@ -762,16 +811,16 @@ def worktree_blob(root: Path, path: str, mode: int) -> tuple[str | None, bytes |
     return git_mode, read_regular(root, path)
 
 
-def git_blob_id(content: bytes, expected: str) -> str:
+def _git_blob_id(content: bytes, expected: str) -> str:
     algorithm = "sha1" if len(expected) == 40 else "sha256"
     return hashlib.new(algorithm, f"blob {len(content)}\0".encode() + content).hexdigest()
 
 
 @dataclass(frozen=True)
-class SourceClassification:
-    code: bool
+class _SourceClassification:
+    code: bool = field(kw_only=True)
     language: str | None
-    deferred: bool = False
+    deferred: bool = field(default=False, kw_only=True)
 
 
 def _matches_patterns(value: str, patterns: tuple[str, ...]) -> bool:
@@ -779,24 +828,24 @@ def _matches_patterns(value: str, patterns: tuple[str, ...]) -> bool:
 
 
 def _configured_shebang_language(path: Path, patterns: tuple[str, ...]) -> str | None:
-    name = _shebang_interpreter(_shebang_line(path), path) or ""
+    name = shebang_interpreter(_shebang_line(path), path) or ""
     interpreter = _INTERPRETER_VERSION.sub("", name)
     if _matches_patterns(interpreter, patterns):
-        return _INTERPRETER_LANGUAGE.get(interpreter)
+        return INTERPRETER_LANGUAGE.get(interpreter)
     return None
 
 
 def _classify_link(
-    path: Path, patterns: tuple[str, ...], code_by_path: bool, selected: bool,
-) -> SourceClassification:
+    path: Path, patterns: tuple[str, ...], *, code_by_path: bool, selected: bool,
+) -> _SourceClassification:
     if not selected:
-        return SourceClassification(code_by_path, None, deferred=True)
+        return _SourceClassification(None, code=code_by_path, deferred=True)
     if path.is_file() and _configured_shebang_language(path, patterns) == "python":
-        return SourceClassification(code_by_path, "python")
-    return SourceClassification(code_by_path, None)
+        return _SourceClassification("python", code=code_by_path)
+    return _SourceClassification(None, code=code_by_path)
 
 
-class SourcePolicy(Protocol):
+class _SourcePolicy(Protocol):
     @property
     def code_patterns(self) -> tuple[str, ...]:
         ...
@@ -807,21 +856,21 @@ class SourcePolicy(Protocol):
 
 
 def source_language(
-    path: Path, relative: str, config: SourcePolicy, *, selected: bool = True,
-) -> SourceClassification:
+    path: Path, relative: str, config: _SourcePolicy, *, selected: bool = True,
+) -> _SourceClassification:
     """Classify a file by its configured interpreter first and its suffix second."""
     suffix = SOURCE_LANGUAGE_BY_SUFFIX.get(path.suffix.lower())
     code_by_path = _matches_patterns(relative, config.code_patterns)
-    fallback = SourceClassification(code_by_path, suffix)
+    fallback = _SourceClassification(suffix, code=code_by_path)
     patterns = config.code_shebangs
     if not patterns:
         return fallback
     mode = path.lstat().st_mode
     if stat.S_ISREG(mode):
         language = _configured_shebang_language(path, patterns)
-        return fallback if language is None else SourceClassification(True, language)
+        return fallback if language is None else _SourceClassification(language, code=True)
     if suffix is None and stat.S_ISLNK(mode):
-        return _classify_link(path, patterns, code_by_path, selected)
+        return _classify_link(path, patterns, code_by_path=code_by_path, selected=selected)
     return fallback
 
 
@@ -829,7 +878,7 @@ class InventoryClasses(dict[str, str]):
     """Inventory classes and the source languages decided alongside them."""
 
     def __init__(
-        self, classes: dict[str, str], sources: dict[str, SourceClassification], tracked: set[str],
+        self, classes: dict[str, str], sources: dict[str, _SourceClassification], tracked: set[str],
     ) -> None:
         super().__init__(classes)
         self.code_paths = frozenset(path for path, source in sources.items() if source.code)
@@ -855,6 +904,7 @@ class MeasurementUnavailableError(UnsupportedError):
 
 
 def partition_languages(sources: Mapping[str, str | None]) -> dict[str | None, list[str]]:
+    """Group source paths by their detected language while retaining unclassified inputs."""
     groups: dict[str | None, list[str]] = {}
     for path, language in sources.items():
         groups.setdefault(language, []).append(path)
@@ -940,6 +990,7 @@ _RULE_CHECKS = (
 
 
 def matching_rules(relative: str, rules: tuple[Rule, ...]) -> list[tuple[int, Rule]]:
+    """Return inventory rules whose path patterns select the repository-relative name."""
     return [
         (index, rule) for index, rule in enumerate(rules)
         if fnmatch.fnmatchcase(relative, rule.pattern)
@@ -955,7 +1006,7 @@ class _InventoryValidator:
     matched: list[int]
     classes: dict[str, str]
     gitlinks: set[str]
-    sources: dict[str, SourceClassification] = field(default_factory=dict)
+    sources: dict[str, _SourceClassification] = field(default_factory=dict)
 
     def validate(self) -> tuple[list[str], InventoryClasses, list[str]]:
         files = [entry.path for entry in self.entries]
@@ -1040,7 +1091,7 @@ class _InventoryValidator:
                 )
             )
 
-    def _record_source(self, relative: str) -> SourceClassification | None:
+    def _record_source(self, relative: str) -> _SourceClassification | None:
         try:
             source = source_language(self.root / relative, relative, self.config, selected=False)
         except OSError as error:
@@ -1094,6 +1145,7 @@ def _unused_module_violations(
 def validate_inventory(
     root: Path, config: Config
 ) -> tuple[list[str], InventoryClasses, list[str]]:
+    """Enumerate and classify repository paths, returning policy violations and class counts."""
     entries, violations = _reject_special_files(
         root, enumerate_entries(root)
     )
@@ -1152,7 +1204,7 @@ def _inventory_lines(
 
 
 def _inventory_kind(
-    unknown: bool, violations: list[str], listing: bool
+    *, unknown: bool, violations: list[str], listing: bool
 ) -> str:
     if unknown:
         return "unknown_class"
@@ -1180,7 +1232,7 @@ def _inventory_outcome(
         if classes[relative] == list_class
     ]
     kind = _inventory_kind(
-        unknown, violations, list_class is not None
+        unknown=unknown, violations=violations, listing=list_class is not None
     )
     return _inventory_lines(
         kind,
@@ -1198,6 +1250,7 @@ def _inventory_outcome(
 def command_inventory(
     root: Path, config: Config, list_class: str | None = None
 ) -> int:
+    """Print inventory results or the selected class's paths and return the CLI status."""
     if list_class is not None and list_class not in config.classes:
         status, stream, lines = _inventory_outcome(
             [], {}, [], config, list_class
@@ -1219,7 +1272,7 @@ def command_inventory(
 
 
 def _ignored_tracked_files(root: Path) -> list[str]:
-    raw = _git(
+    raw = git(
         root,
         ["ls-files", "-z", "-c", "-i", "--exclude-standard"],
         "ignored-file enumeration",
@@ -1236,7 +1289,7 @@ def _size_violation(root: Path, relative: str, max_bytes: int) -> str | None:
         info = (root / relative).lstat()
     except OSError as error:
         return f"hygiene: {relative}: cannot measure size: {error}"
-    kind = _type_name(info.st_mode)
+    kind = type_name(info.st_mode)
     if kind is not None:
         return f"hygiene: {relative}: unsupported file type {kind} (expected a regular file or symlink)"
     if info.st_size > max_bytes:
@@ -1269,33 +1322,35 @@ def _forbidden_path_violations(entries: list[GitFile], patterns: tuple[str, ...]
     ]
 
 
-def hygiene_result(root: Path, config: Config) -> HygieneResult:
+def hygiene_result(root: Path, config: Config) -> _HygieneResult:
+    """Check path types, publication allowances and file sizes against repository policy."""
     try:
         ignored = _ignored_tracked_files(root)
         entries = enumerate_entries(root)
     except GateError as error:
-        return HygieneResult(
-            False,
+        return _HygieneResult(
             [f"hygiene: {error}"],
             "",
+            ok=False,
             execution="error",
             argv=error.argv if isinstance(error, GitInspectionError) else None,
         )
     unexpected = _publication_violations(ignored, config)
     if unexpected:
-        return HygieneResult(False, unexpected, "")
+        return _HygieneResult(unexpected, "", ok=False)
     violations = _size_violations(root, entries, config.max_bytes)
     violations.extend(_forbidden_path_violations(entries, config.forbidden_paths))
     if violations:
-        return HygieneResult(False, violations, "")
-    return HygieneResult(
-        True,
+        return _HygieneResult(violations, "", ok=False)
+    return _HygieneResult(
         [],
         f"hygiene: {len(entries)} files within {config.max_bytes} bytes",
+        ok=True,
     )
 
 
 def command_hygiene(root: Path, config: Config) -> int:
+    """Print filesystem policy violations and return the built-in check's process status."""
     result = hygiene_result(root, config)
     for message in result.messages:
         print(message, file=sys.stderr)

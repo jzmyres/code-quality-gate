@@ -6,8 +6,8 @@
 (require 'json)
 (require 'qg-elisp-list)
 (declare-function qg-elisp-swallowed-children "qg-elisp-swallowed")
-(declare-function qg-elisp-swallowed--list-body "qg-elisp-swallowed")
-(declare-function qg-elisp-swallowed--body-reader "qg-elisp-swallowed")
+(declare-function qg-elisp-swallowed-list-body "qg-elisp-swallowed")
+(declare-function qg-elisp-swallowed-body-reader "qg-elisp-swallowed")
 (defvar qg-elisp-swallowed-definition-forms)
 
 (defvar qg-elisp-generality--locals nil
@@ -50,7 +50,7 @@
 (defun qg-elisp-generality--parameters (arguments)
   "Describe positional and keyword parameters in ARGUMENTS."
   (let ((mode 'required) rows)
-    (dolist (arg (nreverse (qg-elisp-swallowed--list-body arguments)))
+    (dolist (arg (nreverse (qg-elisp-swallowed-list-body arguments)))
       (let ((symbol (qg-elisp-generality--symbol arg)))
         (if (and symbol (string-prefix-p "&" (symbol-name symbol)))
             (setq mode symbol)
@@ -253,7 +253,7 @@
 
 (defun qg-elisp-generality--cond-body (form)
   "Return evaluated expressions from the clauses of FORM."
-  (apply #'append (mapcar #'qg-elisp-swallowed--list-body (cdr form))))
+  (apply #'append (mapcar #'qg-elisp-swallowed-list-body (cdr form))))
 
 (defun qg-elisp-generality--pattern-body (form)
   "Return the expression and clause bodies in pattern dispatch FORM."
@@ -275,10 +275,10 @@
                     (alist-get head qg-elisp-generality--body-readers))))
     (cond
      (reader (copy-sequence (funcall reader form)))
-     ((or (eq head '\`) (qg-elisp-swallowed--body-reader head))
+     ((or (eq head '\`) (qg-elisp-swallowed-body-reader head))
       (qg-elisp-swallowed-children form head))
-     ((symbolp head) (qg-elisp-swallowed--list-body (cdr form)))
-     (t (qg-elisp-swallowed--list-body form)))))
+     ((symbolp head) (qg-elisp-swallowed-list-body (cdr form)))
+     (t (qg-elisp-swallowed-list-body form)))))
 
 (defun qg-elisp-generality--let-binding (binding)
   "Describe BINDING with its initializer and positioned name."

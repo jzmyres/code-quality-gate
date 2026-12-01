@@ -21,6 +21,8 @@ from support import (
 from test_elisp_tests import MODULE, SUITE, config
 from test_trust import TrustCase
 
+__all__ = ()
+
 
 COMPLEXITY_SOURCE = """\
 ;;; complexity.el --- rule fixture -*- lexical-binding: t -*-

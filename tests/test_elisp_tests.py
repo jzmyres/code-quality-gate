@@ -5,6 +5,7 @@ import json
 import os
 import shlex
 import subprocess
+from functools import partial
 import unittest
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
@@ -31,6 +32,8 @@ from quality_gate import adapters, policy
 from quality_gate import elisp_tests as collector
 from quality_gate import runner as gate_runner
 from quality_gate.gate_result import AdapterContext, CheckResult
+
+__all__ = ()
 
 
 MODULE = """\
@@ -139,20 +142,20 @@ class _EvidenceConsumer:
 def _evidence_consumer_parse(
     raw: dict[str, object], root: Path, path: Path, full_key: str
 ) -> policy.ParsedSpec:
-    requires = policy._string(raw, "requires", path, f"{full_key}.requires")
+    requires = policy.string(raw, "requires", path, f"{full_key}.requires")
     return policy.ParsedSpec(_EvidenceConsumer(requires), "fixture/1", (), requires=requires)
 
 
 def _evidence_consumer_run(context: AdapterContext) -> CheckResult:
     import time
-    from quality_gate.gate_result import _check_result
+    from quality_gate.gate_result import check_result
     check, prior = context.check, context.prior
     spec = check.spec
     assert isinstance(spec, _EvidenceConsumer)
     evidence = prior[spec.requires].evidence_path
     assert evidence is not None
     document: object = json.loads(evidence.read_text(encoding="utf-8"))
-    return _check_result(check, time.monotonic(), "pass", measurement={"evidence": document})
+    return check_result(check, time.monotonic(), "pass", measurement={"evidence": document})
 
 
 type _ErtRun = tuple[subprocess.CompletedProcess[str], dict[str, object]]
@@ -688,13 +691,20 @@ enforcement = "enforced"
     def test_truncated_emacs_version_is_unsupported_before_any_measurement(self) -> None:
         """Isolate the truncation flag with a captured prefix that fits the version bound."""
         version = "30.1" + " " * (1024 * 1024) + "suffix"
+        capture = gate_runner._capture_process
+
+        def limited_capture(
+            process: subprocess.Popen[bytes], state: gate_runner._DrainState,
+            limit: int | None, excluded: set[int], *, desired: int | None,
+        ) -> tuple[str, gate_runner._Capture]:
+            return capture(process, state, limit if desired is None else desired, excluded)
+
         for capture_limit in (None, 128):
             with self.subTest(capture_limit=capture_limit):
                 wrapper, log = self.version_probe(version)
                 shown = version[:128] + ("..." if capture_limit is None else "")
-                overrides = ({} if capture_limit is None
-                             else {"capture_limit": capture_limit})
-                with mock.patch.dict(gate_runner.run.__kwdefaults__, overrides):
+                limited = partial(limited_capture, desired=capture_limit)
+                with mock.patch.object(gate_runner, "_capture_process", side_effect=limited):
                     self.assert_probe_refused(wrapper, log, repr(shown), truncated=True)
 
     def test_emacs_version_size_is_bounded_before_stripping_whitespace(self) -> None:

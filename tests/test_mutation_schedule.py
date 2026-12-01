@@ -8,6 +8,8 @@ from support import GATE
 
 from quality_gate.adapters import load_config
 
+__all__ = ()
+
 
 class MutationScheduleTests(unittest.TestCase):
     def test_mutation_on_demand_policy_has_no_mutation_adapter(self) -> None:

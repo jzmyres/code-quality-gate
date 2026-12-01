@@ -8,6 +8,8 @@ from quality_gate.policy import BaselineEntry
 from support import report_array
 from support import BASE_CONFIG, FixtureCase, output, report_object, report_rows, report_text, report_value
 
+__all__ = ()
+
 ORDER = ("elimination", "architecture", "interface", "shape", "detail")
 CHECKS = r"""
 [checks.tree]
@@ -318,11 +320,11 @@ class LayerOrderTests(FixtureCase):
         context = gate_result.AdapterContext(
             self.repo, config, check, [], {}, "fixture", {}, self.base, inventory_files=[],
         )
-        error = gate_result._check_result(check, None, "error", execution="error", reason="launch failed")
-        with mock.patch.object(adapters.command, "_run_command", return_value=error):
+        error = gate_result.check_result(check, None, "error", execution="error", reason="launch failed")
+        with mock.patch.object(adapters.command, "run_command", return_value=error):
             self.assertIs(adapters._run_command_with_baseline(context), error)
         self.add_file("command.toml", "invalid TOML")
-        with mock.patch.object(adapters.command, "_run_command") as run:
+        with mock.patch.object(adapters.command, "run_command") as run:
             result = adapters._run_command_with_baseline(context)
             run.assert_not_called()
         self.assertTrue(result.configuration_error)

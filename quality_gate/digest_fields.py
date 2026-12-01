@@ -27,6 +27,7 @@ Pointer = tuple[str, ...]
 
 @dataclass(frozen=True)
 class Declaration:
+    """Bind a structured field and digest algorithm to the policy owner responsible for its value."""
     paths: tuple[str, ...]
     pointer: Pointer
     algorithm: str
@@ -34,18 +35,20 @@ class Declaration:
     reason: str
 
     def matches(self, pointer: Pointer, value: bytes) -> bool:
-        return is_digest(value, self.algorithm) and matches_pointer(self.pointer, pointer)
+        """Check whether a scanned field has the declared pointer and valid digest spelling."""
+        return _is_digest(value, self.algorithm) and _matches_pointer(self.pointer, pointer)
 
 
-def is_digest(value: bytes, algorithm: str) -> bool:
+def _is_digest(value: bytes, algorithm: str) -> bool:
     return len(value) == HEX_WIDTHS[algorithm] and is_lower_hex(value)
 
 
 def is_lower_hex(value: bytes) -> bool:
+    """Accept lowercase ASCII hexadecimal digits without accepting whitespace or a prefix."""
     return _LOWER_HEX.fullmatch(value) is not None
 
 
-def matches_pointer(pattern: Pointer, pointer: Pointer) -> bool:
+def _matches_pointer(pattern: Pointer, pointer: Pointer) -> bool:
     if pattern[0] == "**":
         pattern = pattern[1:]
         pointer = pointer[-len(pattern):]
@@ -55,6 +58,7 @@ def matches_pointer(pattern: Pointer, pointer: Pointer) -> bool:
 
 
 def declarations_for(path: str, declarations: tuple[Declaration, ...]) -> tuple[Declaration, ...]:
+    """Select the policy declarations whose path patterns match the structured source file."""
     if _record_suffix(path) not in _RECORD_READERS:
         return ()
     return tuple(item for item in declarations if any(fnmatchcase(path, pattern) for pattern in item.paths))
@@ -152,15 +156,15 @@ def _yaml_lines(source_bytes: bytes) -> list[tuple[int, bytes]]:
     return lines
 
 
-def _yaml_quoted_value(value: bytes, continued: bool) -> bytes:
+def _yaml_quoted_value(value: bytes, *, continued: bool) -> bytes:
     if not _YAML_ONE_LINE.fullmatch(value) or continued:
         raise ValueError("unsupported multiline or flow YAML value")
     return value[1:].split(value[:1], 1)[0] if value[:1] in (b"'", b'"') else b""
 
 
-def _yaml_value(value: bytes, continued: bool) -> bytes:
+def _yaml_value(value: bytes, *, continued: bool) -> bytes:
     if value[:1] in (b"'", b'"', b"[", b"{"):
-        return _yaml_quoted_value(value, continued)
+        return _yaml_quoted_value(value, continued=continued)
     if value[:1] in (b"!", b"&", b"*", b"|", b">"):
         raise ValueError("unsupported tagged, aliased or block YAML value")
     plain = value.partition(b" #")[0].rstrip(b" \t")
@@ -227,10 +231,10 @@ class _YamlMappings:
                 self.frames.append(_YamlFrame(next_indent, pointer))
             self.indentless_sequence = indent
             return None
-        return self._scalar(offset + indent + match.start(2), value, indent, continued), pointer
+        return self._scalar(offset + indent + match.start(2), value, indent, continued=continued), pointer
 
-    def _scalar(self, start: int, value: bytes, indent: int, continued: bool) -> Span:
-        scalar = _yaml_value(value, continued)
+    def _scalar(self, start: int, value: bytes, indent: int, *, continued: bool) -> Span:
+        scalar = _yaml_value(value, continued=continued)
         if continued:
             self.opaque_indent = indent
         start += value[:1] in (b"'", b'"')
@@ -266,5 +270,6 @@ _RECORD_READERS: dict[str, Callable[[bytes, set[Span]], dict[Span, Pointer]] | N
 
 
 def structured_fields(path: str, source_bytes: bytes, spans: set[Span]) -> dict[Span, Pointer]:
+    """Locate structured scalar values at the exact byte spans supplied by the scanner."""
     reader = _RECORD_READERS.get(_record_suffix(path))
     return reader(source_bytes, spans) if reader is not None else {}

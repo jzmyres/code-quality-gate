@@ -20,6 +20,8 @@ from support import (
 
 from quality_gate import history
 
+__all__ = ()
+
 HISTORY = """
 [history]
 commits = 5
@@ -221,21 +223,21 @@ class Sample(unittest.TestCase):
         self.assertFalse(patch.deleted)
         self.assertEqual(patch.hunks[0].removed, (b"target.py",))
         self.assertEqual(patch.hunks[0].added, (b"target.py",))
-        row = history.FunctionHistory("a.py", "a.py:<module>", 1, 1, 1, 1)
+        row = history._FunctionHistory("a.py", "a.py:<module>", 1, 1, 1, 1)
         history._walk_patch(row, patch, "type-change")
         self.assertEqual(row.stopped, {"commit": "type-change", "reason": "range replaced whole"})
 
     def test_mapping_handles_deletions_at_boundaries_and_under_a_definition(self) -> None:
-        deletion = history.Hunk(3, (b"x", b"y"), 2, ())
+        deletion = history._Hunk(3, (b"x", b"y"), 2, ())
         self.assertFalse(history._touches(deletion, 3, 5))
         self.assertTrue(history._touches(deletion, 2, 5))
         self.assertEqual(history._map_line(3, [deletion], start=True), 5)
-        insertion = history.Hunk(4, (), 5, (b"x", b"y"))
+        insertion = history._Hunk(4, (), 5, (b"x", b"y"))
         self.assertEqual(history._map_line(6, [insertion], start=False), 4)
-        row = history.FunctionHistory("a.py", "a.py:f", 2, 5, 2, 5)
-        history._walk_patch(row, history.Patch([deletion], False), "commit")
+        row = history._FunctionHistory("a.py", "a.py:f", 2, 5, 2, 5)
+        history._walk_patch(row, history._Patch([deletion], deleted=False), "commit")
         self.assertEqual((row.start, row.end, row.churn.revisions, row.churn.deleted), (2, 7, 1, 2))
-        history._walk_patch(row, history.Patch([deletion], True), "deleted")
+        history._walk_patch(row, history._Patch([deletion], deleted=True), "deleted")
         self.assertEqual(row.stopped, {"commit": "deleted", "reason": "file deleted"})
 
     def assert_failed_history_log(self) -> dict[str, object]:

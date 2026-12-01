@@ -15,7 +15,7 @@ from .policy import AdapterName
 from .type_check import TypesSpec
 
 if TYPE_CHECKING:
-    from . import compat_shims, domain_model, names, speculative_generality, swallowed_errors
+    from . import api_shape, compat_shims, domain_model, names, speculative_generality, swallowed_errors
     from .env_surface import Finding as EnvironmentFinding
 
 
@@ -26,6 +26,7 @@ BASH = "bash"
 
 @dataclass(frozen=True)
 class SuiteDriver:
+    """Pair a test adapter with a probe that can discover or run selected cases."""
     adapter: str
     probe: Callable[[Path, object, Path, dict[str, str] | None], object]
 
@@ -40,6 +41,7 @@ type _GeneralityDriver = Callable[
 
 @dataclass(frozen=True)
 class Language:
+    """Register the measurements a source language supports through the same dispatch table."""
     comments: _CommentDriver[comments.Finding] | None
     module_edges: EdgeDriver | None
     crap: Callable[..., object] | None
@@ -58,6 +60,7 @@ class Language:
     suite: SuiteDriver | None = None
     names: _CommentDriver[names.Binding] | None = None
     types: DiagnosticDriver[TypesSpec] | None = None
+    api_shape: api_shape.ApiDriver | None = None
 
 
 type EnvironmentDriver = Callable[
@@ -67,12 +70,14 @@ type EnvironmentDriver = Callable[
 
 _MEASUREMENT_LABELS = {
     "crap": "CRAP",
+    AdapterName.API_SHAPE: "api_shape",
     AdapterName.COMPAT_SHIMS: "compatibility shims",
     AdapterName.ENV_SURFACE: "environment access",
 }
 
 
-def _unavailable(kind: str, language: str | None) -> MeasurementUnavailableError:
+def unavailable(kind: str, language: str | None) -> MeasurementUnavailableError:
+    """Explain why a language cannot produce evidence for a requested measurement."""
     name = language or "unknown language"
     label = _MEASUREMENT_LABELS.get(kind, kind.replace("_", " "))
     return MeasurementUnavailableError(f"{name}: {label} not measured")
@@ -81,10 +86,11 @@ def _unavailable(kind: str, language: str | None) -> MeasurementUnavailableError
 def measurement(
     registry: Mapping[str, Language], kind: str, language: str | None,
 ) -> Callable[..., object]:
+    """Resolve a callable measurement from a language record, raising if unavailable."""
     record = registry.get(language) if language is not None else None
     driver: object = getattr(record, kind, None)
     if not callable(driver):
-        raise _unavailable(kind, language)
+        raise unavailable(kind, language)
     return driver
 
 
@@ -92,10 +98,11 @@ def driver[Driver](
     registry: Mapping[str, Language], kind: str, language: str | None,
     select: Callable[[Language], Driver | None],
 ) -> Driver:
+    """Resolve a typed driver using the caller's record selector, raising if unsupported."""
     record = registry.get(language) if language is not None else None
     if record is not None and (selected := select(record)) is not None:
         return selected
-    raise _unavailable(kind, language)
+    raise unavailable(kind, language)
 
 
 KIND_FUNCTION = "function"
@@ -104,6 +111,7 @@ KIND_TABLE = "table"
 
 @dataclass(frozen=True)
 class Owner:
+    """Retain the source span and literal vocabulary of a dispatch function or table."""
     path: str
     name: str
     kind: str
@@ -114,6 +122,7 @@ class Owner:
 
 @dataclass(frozen=True)
 class Trial:
+    """Identify sequential alternatives that probe the same input format within an owner."""
     owner: Owner
     first: str
     second: str
@@ -122,67 +131,83 @@ class Trial:
 
 @dataclass(frozen=True)
 class VariantShapes:
+    """Collect vocabulary owners and format-probing trials from a language batch."""
     owners: list[Owner]
     trials: tuple[Trial, ...] = ()
 
 
 def has_letter(value: str) -> bool:
+    """Recognize text containing at least one Unicode letter."""
     return any(char.isalpha() for char in value)
 
 
 class FunctionShape(Protocol):
+    """Define the named definition evidence required by language-neutral function checks."""
     @property
     def identity(self) -> str:
+        """Provide the repository-wide key used to match a function across revisions."""
         ...
 
     @property
     def path(self) -> str:
+        """Locate the definition's repository-relative source file."""
         ...
 
     @property
     def name(self) -> str:
+        """Expose the qualified function name within its source file."""
         ...
 
     @property
     def start_line(self) -> int:
+        """Provide the first source line used to locate and compare this definition."""
         ...
 
     @property
     def end_line(self) -> int:
+        """Provide the inclusive last line used to bound definition evidence."""
         ...
 
     @property
     def cc(self) -> int:
+        """Provide the language driver's cyclomatic complexity count."""
         ...
 
     @property
     def final_name(self) -> str:
+        """Expose the unqualified identifier used for call-site matching."""
         ...
 
     @property
     def is_method(self) -> bool:
+        """Indicate whether method receiver semantics apply to the definition."""
         ...
 
 
     @property
     def signature_line(self) -> int:
+        """Locate the source line where the callable declaration begins."""
         ...
 
     @property
     def definition(self) -> str:
+        """Return the comparable representation of the complete callable definition."""
         ...
 
     @property
     def wrapper(self) -> Wrapper | None:
+        """Describe a forwarding body when it passes arguments to another callable."""
         ...
 
     @property
     def tokens(self) -> tuple[str, ...]:
+        """Normalize body tokens for comparisons across renamed variables and formatting."""
         ...
 
 
 @dataclass(frozen=True)
 class NativeFunction:
+    """Retain function spans and normalized tokens from a non-Python reader."""
     path: str
     name: str
     start_line: int
@@ -195,19 +220,23 @@ class NativeFunction:
 
     @property
     def identity(self) -> str:
+        """Combine the source path and callable name into a cross-file key."""
         return f"{self.path}:{self.name}"
 
     @property
     def final_name(self) -> str:
+        """Expose the Lisp or shell name used to match calls."""
         return self.name
 
     @property
     def signature_line(self) -> int:
+        """Locate the first declaration line reported by the native reader."""
         return self.start_line
 
 
 @dataclass(frozen=True)
 class CallSite:
+    """Locate a reference to a callable and record its resolved target and enclosing definition."""
     name: str
     target: str
     path: str
@@ -220,6 +249,7 @@ _ShapeFunction = TypeVar("_ShapeFunction", bound=FunctionShape, covariant=True)
 
 @dataclass(frozen=True)
 class FileIndex(Generic[_ShapeFunction]):
+    """Group a file's definitions, caller evidence and references made by its tests."""
     functions: tuple[_ShapeFunction, ...]
     calls: tuple[CallSite, ...]
     tests: frozenset[str]
@@ -228,6 +258,7 @@ class FileIndex(Generic[_ShapeFunction]):
 
 @dataclass(frozen=True)
 class Wrapper:
+    """Represent an argument-preserving call and the constants supplied by the forwarding body."""
     callee: str
     forwarded: tuple[str, ...]
     constants: int
@@ -247,7 +278,8 @@ type ShapeDriver = Callable[
 ]
 
 
-def _is_test_path(relative: str) -> bool:
+def is_test_path(relative: str) -> bool:
+    """Identify the test directory and Python naming conventions used for explicit test references."""
     parts = PurePosixPath(relative).parts
     if "tests" in parts:
         return True
@@ -257,4 +289,5 @@ def _is_test_path(relative: str) -> bool:
 
 
 def is_native_test_path(path: str, suites: frozenset[str]) -> bool:
-    return path in suites or _is_test_path(path) or path.endswith(("-test.el", "-tests.el", "_test.sh"))
+    """Include configured suites and native test filenames in test-reference selection."""
+    return path in suites or is_test_path(path) or path.endswith(("-test.el", "-tests.el", "_test.sh"))
