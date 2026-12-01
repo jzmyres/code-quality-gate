@@ -1,0 +1,2242 @@
+check = "variant-dispatch"
+metric_version = "variant-dispatch/1"
+
+[[entry]]
+subject = "quality_gate/adapters.py:variant/070275e38f0ca04e02db0b4e2a0381c9872c3d7d4b71ea47a762c7b4d91f45ee"
+bound = 2
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/adapters.py:variant/218e5d81269ffecbdaf2e83670225997ffa9d9d9443b3057b0ff9a955afb7f34"
+bound = 3
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/adapters.py:variant/2990c2dee9194b49eceb5842a1d82415fa3792fd2dbfba48cd1ec10192483311"
+bound = 3
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/adapters.py:variant/3852658c4c264af468edc14776113f5ac47b2801af28f94f255f1405ae040446"
+bound = 4
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/adapters.py:variant/3896346a01f725bbea2512932da546d7a01db934ef3838f80038d17b25770491"
+bound = 8
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/adapters.py:variant/45e222c9b3afab13e5dd84e4438e881e2d2cee1ecec5f79a918c780d4185a24c"
+bound = 3
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/adapters.py:variant/5c2450dfe484f5a35fef7df34d3a5d601f7f2dd949e4b20440d0a0ece94711be"
+bound = 2
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/adapters.py:variant/6308fb3cfd79545e6cc8504b574ae6e9ade6cff2f49cd9ba36bfa763fc19dd5e"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/adapters.py:variant/6585861077827201a1764a062c0c5e05cfebf743d0eeaf4db4bac138d40adb27"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/adapters.py:variant/69ec290161b999105c59b4c7ef531d7031097e59d82511ed30b7311a46f2bdd8"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/adapters.py:variant/6d065b346ddfef09a89e22b61a07f0daa257e34576b2f1f348ee9aa86e733c11"
+bound = 3
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/adapters.py:variant/6d1ec2753247573e404a9c035b7727fee3cbd633a0a30ecd3e9f09f9fde5082d"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/adapters.py:variant/70027ef143b26019bf5810c01714a5e78bd8d1bdc2651c57ae0db67fef3f7423"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/adapters.py:variant/7e57ad1d34ffeb2697fb025d2082a2c329aff0170dabd0f4f6e64e7c6ef40b82"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/adapters.py:variant/88bddd3664c5eb171649df6c2231a1ffd00b421d0b0c1a6ae2a5d9e58bbf9ee3"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/adapters.py:variant/892dfe95e4e3d94fbb4f5f0c4c95169b2bda4b9a3dc318e448b832132c18da02"
+bound = 8
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/adapters.py:variant/a133cb5274e56ed134e7a896bea244e6b1791d0ed36cc7eb08f3c82ef3e9c674"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/adapters.py:variant/a918420e8c576e137dcd64ba71b6659f045d42b55f300127d28f3e9d61545dcf"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/adapters.py:variant/b8cc6b12f0a983d20ad4d8f48589671e250f15bee829257833f43957c687e5b8"
+bound = 2
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/adapters.py:variant/be02c5f83756fc06c9aa6f8f06159fb10d3a992176f9cc10cb4672f260dc3409"
+bound = 3
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/adapters.py:variant/c8370d3bf98d175782c82b57f2f976a062fdf64195ba8b60978052c899568512"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/adapters.py:variant/ce0a207fc8bc820092d871f6fa19b054e5a7fad171b28cdd85c82668b4a010ef"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/adapters.py:variant/e5f43e1691ef36ba9468110718ebc7dac2fb47430040b783858d92ea5eb90dfa"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/adapters.py:variant/f03419804d9400b7b6381fbf9e64811947d0b2aa722be48cf0f809e2c0cac53a"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/api_shape.py:variant/3852658c4c264af468edc14776113f5ac47b2801af28f94f255f1405ae040446"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/api_shape.py:variant/57789c8d97cd41d70e2228d2e6fd2c50fad91b708853a802680de3d0412f6e09"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/api_shape.py:variant/7e57ad1d34ffeb2697fb025d2082a2c329aff0170dabd0f4f6e64e7c6ef40b82"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/api_shape.py:variant/a918420e8c576e137dcd64ba71b6659f045d42b55f300127d28f3e9d61545dcf"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/api_shape.py:variant/e626b462005e8353a75b39be7bd826eb3b00e02e0f9f84fe853ed42534111dca"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/change_cost.py:variant/30739031538b1390e8c51cd72aeed1b270d53e911b06e902e6fc2d1a011087a7"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/change_cost.py:variant/4aead9b5c8159b2f82c2b4b584d1a4faa77c08d2f4e0070d07f6d8ac2dc1f4e6"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/change_cost.py:variant/57725d9439c0adca81558aefd0ddefe99a8237b6e0ac613b94f70108c42dcc42"
+bound = 3
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/change_cost.py:variant/6585861077827201a1764a062c0c5e05cfebf743d0eeaf4db4bac138d40adb27"
+bound = 2
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/change_cost.py:variant/77bb61544a8ee3592511eeae1c34ae5c5ed8d89ef5d965ecaf8ea6d1cefea53c"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/change_cost.py:variant/9e31ec8bac1fbd4846ea69f69683dc5a1f26e0237e40065bec067402ceaa855e"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/change_cost.py:variant/af2d2af408bbe2d759b9dd1ce326d420d11cfaa796fa28562ccc7f086409ac55"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/change_cost.py:variant/e626b462005e8353a75b39be7bd826eb3b00e02e0f9f84fe853ed42534111dca"
+bound = 2
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/change_cost.py:variant/f2e6373c4fb67a7da46bd3c37efeb89750a4e9ef59727b1ac82203ab770197f2"
+bound = 2
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/checks.py:variant/074f291865f2d3a21264da18c9bf00bbbbb76c3817dc14b356cf17a4a6e94e63"
+bound = 2
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/checks.py:variant/0ba5b15fd36658d4b488d8e78119472cd9717f3bbced16ea57b0a3bc33615a68"
+bound = 2
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/checks.py:variant/0ba90b77adc4dd2bea3a7e5ef67ca897af50134cbef3d29e9bd6e7ee7c3f7e54"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/checks.py:variant/0c617bb8a7121e980a97d429f55eab2ce5e28e1277cf262be34b1f62e41f3565"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/checks.py:variant/2990c2dee9194b49eceb5842a1d82415fa3792fd2dbfba48cd1ec10192483311"
+bound = 5
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/checks.py:variant/3501c48e5f407a97c4089f8dfbaefcc4a4b015ed2eb140293ccf665cc29bb092"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/checks.py:variant/4f46c153b99eb4d89f78a430f5d7f800264608c240b9a4ac23222d865ca6e404"
+bound = 2
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/checks.py:variant/70085369f51a8545c19fa56e1fb77fccbf554e9d036b980791d2dc81198f8f6f"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/checks.py:variant/763c9a8287c9c9a91be01c41c8b6067aa96429801b4dd7575e8e67c89aadd0f9"
+bound = 2
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/checks.py:variant/7a4d097c3a312becd86ba6f80bb776472e2dc418b5f8579b094304fa04ffda2b"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/checks.py:variant/7ed25088135a804267e367b52be58286754f482f8042d145da128c05e0c3238d"
+bound = 3
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/checks.py:variant/830e0d82052921548a0830a96b33888117ecd700f2ee2176905a365ae74b123f"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/checks.py:variant/863c5baefa2a6a1d657526561b6a321e7c12b7a8ad02dbbf77e8b282c6e26293"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/checks.py:variant/8d4e8a16c6267582b0c1679581a533ef7d1834860ffd78b5287c2dc006ebc82a"
+bound = 3
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/checks.py:variant/af2d2af408bbe2d759b9dd1ce326d420d11cfaa796fa28562ccc7f086409ac55"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/checks.py:variant/b291a766de1714911fd0b1cf2754aedc1418ba6a0d5bf373bc4bc02ddbcc263f"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/checks.py:variant/cfc2836ab9f918f1b9baffdf64bfae68e0d4018bba1d2bed0c7888d405fccd28"
+bound = 2
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/checks.py:variant/d38ac697a9ec77a6caf95a2854f99920f80598470c00c058bbf5029cf8d74b94"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/checks.py:variant/e626b462005e8353a75b39be7bd826eb3b00e02e0f9f84fe853ed42534111dca"
+bound = 8
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/checks.py:variant/ec8a155af0878b7d45e4326763c2cc1d2f0c598a42f725fdb0a33871462e6b7e"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/checks.py:variant/f5c92fac28e517731c55012ed1d940b4d2ef7d055e10447c8a86695389d1827a"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/cli.py:variant/074f291865f2d3a21264da18c9bf00bbbbb76c3817dc14b356cf17a4a6e94e63"
+bound = 2
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/cli.py:variant/0ba5b15fd36658d4b488d8e78119472cd9717f3bbced16ea57b0a3bc33615a68"
+bound = 3
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/cli.py:variant/6d1ec2753247573e404a9c035b7727fee3cbd633a0a30ecd3e9f09f9fde5082d"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/cli.py:variant/763c9a8287c9c9a91be01c41c8b6067aa96429801b4dd7575e8e67c89aadd0f9"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/cli.py:variant/a918420e8c576e137dcd64ba71b6659f045d42b55f300127d28f3e9d61545dcf"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/cli.py:variant/c4f4481bb48f130f894f421f69a8cec7d723e9ee04ffaa319a62204b37c15400"
+bound = 3
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/clones.py:variant/2990c2dee9194b49eceb5842a1d82415fa3792fd2dbfba48cd1ec10192483311"
+bound = 5
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/clones.py:variant/45e222c9b3afab13e5dd84e4438e881e2d2cee1ecec5f79a918c780d4185a24c"
+bound = 2
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/clones.py:variant/49ada36dbd8f96529c60e38f4337d26aab212440c7e5a78bbb0b30cb50766786"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/clones.py:variant/5cee6154dbbc1f35318621240bf3e6df139f8f0080a711474afc41cdf82f218d"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/clones.py:variant/6d1ec2753247573e404a9c035b7727fee3cbd633a0a30ecd3e9f09f9fde5082d"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/clones.py:variant/a918420e8c576e137dcd64ba71b6659f045d42b55f300127d28f3e9d61545dcf"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/clones.py:variant/af2d2af408bbe2d759b9dd1ce326d420d11cfaa796fa28562ccc7f086409ac55"
+bound = 2
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/clones.py:variant/b407e82c1492ed8c22a23c445df2dc205246e9834aef3b1b014a538fd3284385"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/clones.py:variant/b6f248691970fdec5cece5cc400874fc9189df9ba0c00d4e558d3a3f085ba7e2"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/clones.py:variant/ca40e4488c91969d074727bf5a350a319d1946577b7917811f1baf3a65bc0ba2"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/command.py:variant/2990c2dee9194b49eceb5842a1d82415fa3792fd2dbfba48cd1ec10192483311"
+bound = 6
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/command.py:variant/45e222c9b3afab13e5dd84e4438e881e2d2cee1ecec5f79a918c780d4185a24c"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/command.py:variant/57789c8d97cd41d70e2228d2e6fd2c50fad91b708853a802680de3d0412f6e09"
+bound = 3
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/command.py:variant/5cee6154dbbc1f35318621240bf3e6df139f8f0080a711474afc41cdf82f218d"
+bound = 2
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/command.py:variant/6d1ec2753247573e404a9c035b7727fee3cbd633a0a30ecd3e9f09f9fde5082d"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/command.py:variant/d38ac697a9ec77a6caf95a2854f99920f80598470c00c058bbf5029cf8d74b94"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/comments.py:variant/11938523e121c9c894ebd6415c92514a72d2f432be4ed2510fe4cc5c4a4cfe31"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/comments.py:variant/11d03983d7cf660b400dfff36b8d11501377afcd7b57b4e160f8a76ab73cb9af"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/comments.py:variant/24b01bad5462199548e0413ee010753f5b48f54365c8ee4006a03c8cd102ce6c"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/comments.py:variant/a918420e8c576e137dcd64ba71b6659f045d42b55f300127d28f3e9d61545dcf"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/comments.py:variant/b291a766de1714911fd0b1cf2754aedc1418ba6a0d5bf373bc4bc02ddbcc263f"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/comments.py:variant/e3fb723026b66ef80d52370cd7c2aff7de1c9e13d19a29218730171f07565193"
+bound = 2
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/comments.py:variant/f98d7941a77675b230751bd2eb400e6e7b01a2511e5775280dc667ceb42494a7"
+bound = 2
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/compat_shims.py:variant/6eed9d0ac81c7c2d22d268aa040fd18d9121e8f5579ebd0d57f1d52d3ff5df35"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/compat_shims.py:variant/a918420e8c576e137dcd64ba71b6659f045d42b55f300127d28f3e9d61545dcf"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/compat_shims.py:variant/b291a766de1714911fd0b1cf2754aedc1418ba6a0d5bf373bc4bc02ddbcc263f"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/coverage_tool.py:variant/392ce95ef9285765ec2fcf598b83bcebdef9a7e722280872fba818d7a8838aef"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/coverage_tool.py:variant/4f436f5dc0eb3253b97b132076bf028fb5ef2a389da3204d780012a74eb8f9ea"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/crap.py:variant/08ca1b56b8994f37c6646bb16ceb455b1ffecb6533726f927db5639debd611fb"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/crap.py:variant/75a643e546e12657607524d86af7e43b1f8cf63e5ead55eca84c52450464b6bc"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/crap.py:variant/8e80710c4a3e81f1d8ec6ed9f2160094b6293d750b2e1eb45335e0088dd042d2"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/dead_code.py:variant/3852658c4c264af468edc14776113f5ac47b2801af28f94f255f1405ae040446"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/dead_code.py:variant/8d4e8a16c6267582b0c1679581a533ef7d1834860ffd78b5287c2dc006ebc82a"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/domain_model.py:variant/08ca1b56b8994f37c6646bb16ceb455b1ffecb6533726f927db5639debd611fb"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/domain_model.py:variant/218e5d81269ffecbdaf2e83670225997ffa9d9d9443b3057b0ff9a955afb7f34"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/domain_model.py:variant/a918420e8c576e137dcd64ba71b6659f045d42b55f300127d28f3e9d61545dcf"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/domain_model.py:variant/e626b462005e8353a75b39be7bd826eb3b00e02e0f9f84fe853ed42534111dca"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/elisp/qg-elisp-child.el:variant/2990c2dee9194b49eceb5842a1d82415fa3792fd2dbfba48cd1ec10192483311"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/elisp/qg-elisp-child.el:variant/3dafc1e268fae71c87310a3e125702f96a9cfdb95cf37efa26df8b8869d088e9"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/elisp/qg-elisp-child.el:variant/d38ac697a9ec77a6caf95a2854f99920f80598470c00c058bbf5029cf8d74b94"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/elisp/qg-elisp-complexity.el:variant/29002a44c666b0a598feb0267a5a18d4d7160dada28e50e823ed6e8be932e8a1"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/elisp/qg-elisp-complexity.el:variant/2990c2dee9194b49eceb5842a1d82415fa3792fd2dbfba48cd1ec10192483311"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/elisp/qg-elisp-complexity.el:variant/3dafc1e268fae71c87310a3e125702f96a9cfdb95cf37efa26df8b8869d088e9"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/elisp/qg-elisp-complexity.el:variant/6d1ec2753247573e404a9c035b7727fee3cbd633a0a30ecd3e9f09f9fde5082d"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/elisp/qg-elisp-complexity.el:variant/726c493168e45b645dd8f325b21d290dde64817a5028f37aa9e5b9cc13c197b0"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/elisp/qg-elisp-complexity.el:variant/75a643e546e12657607524d86af7e43b1f8cf63e5ead55eca84c52450464b6bc"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/elisp/qg-elisp-complexity.el:variant/b291a766de1714911fd0b1cf2754aedc1418ba6a0d5bf373bc4bc02ddbcc263f"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/elisp/qg-elisp-complexity.el:variant/bbf97a8bc6276bd72fa26e8686968a5ebb146aaad2215bf3d4b9f667c58b1b22"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/elisp/qg-elisp-generality.el:variant/037a9c7d082a131cc3b94fb16d35605f24b5371175756b44e6b3fc04257e78b2"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/elisp/qg-elisp-generality.el:variant/181c629318d9d7b1fb6079da56bb45bc285f3460c56991009715e2b0907d7215"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/elisp/qg-elisp-generality.el:variant/3dafc1e268fae71c87310a3e125702f96a9cfdb95cf37efa26df8b8869d088e9"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/elisp/qg-elisp-generality.el:variant/6c20e756855a3009857e17d8b187badeb8f789cd89f5e90efdb87f4f5a95e35f"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/elisp/qg-elisp-generality.el:variant/bbf97a8bc6276bd72fa26e8686968a5ebb146aaad2215bf3d4b9f667c58b1b22"
+bound = 4
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/elisp/qg-elisp-generality.el:variant/e77eef7f32a5b1754a91d4a01e0374499d30e3e6f59b68653500c492729a148b"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/elisp/qg-elisp-lint.el:variant/3dafc1e268fae71c87310a3e125702f96a9cfdb95cf37efa26df8b8869d088e9"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/elisp/qg-elisp-lint.el:variant/53101cf67f80b7813b5184f4dfd9b9f941c2e4e4ce6a905de14a67b03ff712f4"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/elisp/qg-elisp-lint.el:variant/af2d2af408bbe2d759b9dd1ce326d420d11cfaa796fa28562ccc7f086409ac55"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/elisp/qg-elisp-lint.el:variant/b291a766de1714911fd0b1cf2754aedc1418ba6a0d5bf373bc4bc02ddbcc263f"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/elisp/qg-elisp-list.el:variant/bbf97a8bc6276bd72fa26e8686968a5ebb146aaad2215bf3d4b9f667c58b1b22"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/elisp/qg-elisp-shims.el:variant/037a9c7d082a131cc3b94fb16d35605f24b5371175756b44e6b3fc04257e78b2"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/elisp/qg-elisp-shims.el:variant/3dafc1e268fae71c87310a3e125702f96a9cfdb95cf37efa26df8b8869d088e9"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/elisp/qg-elisp-swallowed.el:variant/2990c2dee9194b49eceb5842a1d82415fa3792fd2dbfba48cd1ec10192483311"
+bound = 3
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/elisp/qg-elisp-swallowed.el:variant/3dafc1e268fae71c87310a3e125702f96a9cfdb95cf37efa26df8b8869d088e9"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/elisp/qg-elisp-swallowed.el:variant/ca91f7e2fd838b2d3c05ba0f5fd4ed30874cf352d57cab86138ba5b4075383e7"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/elisp/qg-elisp-variant.el:variant/037a9c7d082a131cc3b94fb16d35605f24b5371175756b44e6b3fc04257e78b2"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/elisp/qg-elisp-variant.el:variant/0d35ee3a3dd3d82f9d79ac4210f3d23ed3b39abf09801c5a13d2cdfc9c449fd6"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/elisp/qg-elisp-variant.el:variant/b1d1e6832d04e706c22d83d1e7cfe3dbe6ae9243ed1df43a0fe1a6e70b17654a"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/elisp/qg-elisp-variant.el:variant/bbf97a8bc6276bd72fa26e8686968a5ebb146aaad2215bf3d4b9f667c58b1b22"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/elisp/qg-elisp-variant.el:variant/ca91f7e2fd838b2d3c05ba0f5fd4ed30874cf352d57cab86138ba5b4075383e7"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/elisp/qg-env-surface.el:variant/303d2150595212bdd185becac11325b597b644298b29f2b76d8d0e127f9c50d4"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/elisp/qg-env-surface.el:variant/3dafc1e268fae71c87310a3e125702f96a9cfdb95cf37efa26df8b8869d088e9"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/elisp/qg-env-surface.el:variant/6d1ec2753247573e404a9c035b7727fee3cbd633a0a30ecd3e9f09f9fde5082d"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/elisp/qg-env-surface.el:variant/8206db2de20dace14ebc41065b63e45c70931831b940a33ce95a03057d2d474c"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/elisp/qg-env-surface.el:variant/a918420e8c576e137dcd64ba71b6659f045d42b55f300127d28f3e9d61545dcf"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/elisp/qg-env-surface.el:variant/b291a766de1714911fd0b1cf2754aedc1418ba6a0d5bf373bc4bc02ddbcc263f"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/elisp/qg-env-surface.el:variant/bbf97a8bc6276bd72fa26e8686968a5ebb146aaad2215bf3d4b9f667c58b1b22"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/elisp/qg-env-surface.el:variant/c300048f3b8d9dac2b75427ba7d6731a9146d7e57a6950203835de279d4a1981"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/elisp_crap.py:variant/2990c2dee9194b49eceb5842a1d82415fa3792fd2dbfba48cd1ec10192483311"
+bound = 2
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/elisp_crap.py:variant/45e222c9b3afab13e5dd84e4438e881e2d2cee1ecec5f79a918c780d4185a24c"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/elisp_crap.py:variant/48d2cd19f4fabc443958d625b2cb86034f63e14a63f2b87c79cf8d18eb74885a"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/elisp_crap.py:variant/5cee6154dbbc1f35318621240bf3e6df139f8f0080a711474afc41cdf82f218d"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/elisp_crap.py:variant/75a643e546e12657607524d86af7e43b1f8cf63e5ead55eca84c52450464b6bc"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/elisp_crap.py:variant/a166242fcebaf055c400638691937bbeb84fdf82719cb6ebf5630bc5110b1bc7"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/elisp_crap.py:variant/b291a766de1714911fd0b1cf2754aedc1418ba6a0d5bf373bc4bc02ddbcc263f"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/elisp_lang.py:variant/037a9c7d082a131cc3b94fb16d35605f24b5371175756b44e6b3fc04257e78b2"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/elisp_lang.py:variant/14897bc32e5d6f550205f7a079f93eeabe5ac5d9435f1ae53b2675d6b2741d49"
+bound = 6
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/elisp_lang.py:variant/218e5d81269ffecbdaf2e83670225997ffa9d9d9443b3057b0ff9a955afb7f34"
+bound = 10
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/elisp_lang.py:variant/6d1ec2753247573e404a9c035b7727fee3cbd633a0a30ecd3e9f09f9fde5082d"
+bound = 2
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/elisp_lang.py:variant/6eed9d0ac81c7c2d22d268aa040fd18d9121e8f5579ebd0d57f1d52d3ff5df35"
+bound = 3
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/elisp_lang.py:variant/830e0d82052921548a0830a96b33888117ecd700f2ee2176905a365ae74b123f"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/elisp_lang.py:variant/b291a766de1714911fd0b1cf2754aedc1418ba6a0d5bf373bc4bc02ddbcc263f"
+bound = 5
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/elisp_lang.py:variant/c62945a9f541231e5bac3000809f346424c57f1f0b35a6e43088be3717c95f23"
+bound = 2
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/elisp_lang.py:variant/e626b462005e8353a75b39be7bd826eb3b00e02e0f9f84fe853ed42534111dca"
+bound = 3
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/elisp_lang.py:variant/ec3e360c45f38ac12900f67d920a8166f8e2821ca2c03a5c2510de8e622ea838"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/elisp_tests.py:variant/2990c2dee9194b49eceb5842a1d82415fa3792fd2dbfba48cd1ec10192483311"
+bound = 5
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/elisp_tests.py:variant/45e222c9b3afab13e5dd84e4438e881e2d2cee1ecec5f79a918c780d4185a24c"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/elisp_tests.py:variant/57789c8d97cd41d70e2228d2e6fd2c50fad91b708853a802680de3d0412f6e09"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/elisp_tests.py:variant/5cee6154dbbc1f35318621240bf3e6df139f8f0080a711474afc41cdf82f218d"
+bound = 2
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/elisp_tests.py:variant/73cdafd7bc917089dc182664fd19f7eed0bd85d8a99a968b04fc87f584b0c196"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/elisp_tests.py:variant/8a79699a7507799160b3f109786af624daec2095909ce8f668ddc18e27298c0f"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/env_surface.py:variant/4ce9c5a06a90de7c4709f58ded673c022e4fa25b89922666469b2ff066bcc7d9"
+bound = 2
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/env_surface.py:variant/6d1ec2753247573e404a9c035b7727fee3cbd633a0a30ecd3e9f09f9fde5082d"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/env_surface.py:variant/8206db2de20dace14ebc41065b63e45c70931831b940a33ce95a03057d2d474c"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/env_surface.py:variant/a918420e8c576e137dcd64ba71b6659f045d42b55f300127d28f3e9d61545dcf"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/env_surface.py:variant/b291a766de1714911fd0b1cf2754aedc1418ba6a0d5bf373bc4bc02ddbcc263f"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/env_surface.py:variant/bd188a43724ccd042b484deaf096ac0a0ded2723c7f7f4e94ac5b5675f6175ff"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/env_surface.py:variant/ce0a207fc8bc820092d871f6fa19b054e5a7fad171b28cdd85c82668b4a010ef"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/fails_first.py:variant/08ca1b56b8994f37c6646bb16ceb455b1ffecb6533726f927db5639debd611fb"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/fails_first.py:variant/0c617bb8a7121e980a97d429f55eab2ce5e28e1277cf262be34b1f62e41f3565"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/fails_first.py:variant/57789c8d97cd41d70e2228d2e6fd2c50fad91b708853a802680de3d0412f6e09"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/fails_first.py:variant/5fce49448016e49bdd8ce81241099d739564a85d71e035b6c23ced53951856c9"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/files.py:variant/2990c2dee9194b49eceb5842a1d82415fa3792fd2dbfba48cd1ec10192483311"
+bound = 2
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/files.py:variant/4f436f5dc0eb3253b97b132076bf028fb5ef2a389da3204d780012a74eb8f9ea"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/files.py:variant/4f46c153b99eb4d89f78a430f5d7f800264608c240b9a4ac23222d865ca6e404"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/files.py:variant/5fce49448016e49bdd8ce81241099d739564a85d71e035b6c23ced53951856c9"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/files.py:variant/966211d7136d7af4543e9c39e84697a5fdcf7d7b1eff144dd33fefaa5cf3b46b"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/files.py:variant/af2d2af408bbe2d759b9dd1ce326d420d11cfaa796fa28562ccc7f086409ac55"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/files.py:variant/b8cc6b12f0a983d20ad4d8f48589671e250f15bee829257833f43957c687e5b8"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/files.py:variant/ce0a207fc8bc820092d871f6fa19b054e5a7fad171b28cdd85c82668b4a010ef"
+bound = 2
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/files.py:variant/cfc2836ab9f918f1b9baffdf64bfae68e0d4018bba1d2bed0c7888d405fccd28"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/files.py:variant/e626b462005e8353a75b39be7bd826eb3b00e02e0f9f84fe853ed42534111dca"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/gate_result.py:variant/074f291865f2d3a21264da18c9bf00bbbbb76c3817dc14b356cf17a4a6e94e63"
+bound = 2
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/gate_result.py:variant/08ca1b56b8994f37c6646bb16ceb455b1ffecb6533726f927db5639debd611fb"
+bound = 6
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/gate_result.py:variant/0ba5b15fd36658d4b488d8e78119472cd9717f3bbced16ea57b0a3bc33615a68"
+bound = 14
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/gate_result.py:variant/0c617bb8a7121e980a97d429f55eab2ce5e28e1277cf262be34b1f62e41f3565"
+bound = 8
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/gate_result.py:variant/218e5d81269ffecbdaf2e83670225997ffa9d9d9443b3057b0ff9a955afb7f34"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/gate_result.py:variant/2990c2dee9194b49eceb5842a1d82415fa3792fd2dbfba48cd1ec10192483311"
+bound = 4
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/gate_result.py:variant/3c3ffade777ce35dbe1aadfffb85c781255a92bef88a9ebfe5379911081400d5"
+bound = 3
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/gate_result.py:variant/45e222c9b3afab13e5dd84e4438e881e2d2cee1ecec5f79a918c780d4185a24c"
+bound = 2
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/gate_result.py:variant/4f436f5dc0eb3253b97b132076bf028fb5ef2a389da3204d780012a74eb8f9ea"
+bound = 3
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/gate_result.py:variant/57789c8d97cd41d70e2228d2e6fd2c50fad91b708853a802680de3d0412f6e09"
+bound = 2
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/gate_result.py:variant/5c2450dfe484f5a35fef7df34d3a5d601f7f2dd949e4b20440d0a0ece94711be"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/gate_result.py:variant/5cee6154dbbc1f35318621240bf3e6df139f8f0080a711474afc41cdf82f218d"
+bound = 2
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/gate_result.py:variant/5fce49448016e49bdd8ce81241099d739564a85d71e035b6c23ced53951856c9"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/gate_result.py:variant/6d1ec2753247573e404a9c035b7727fee3cbd633a0a30ecd3e9f09f9fde5082d"
+bound = 4
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/gate_result.py:variant/75a643e546e12657607524d86af7e43b1f8cf63e5ead55eca84c52450464b6bc"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/gate_result.py:variant/7a4d097c3a312becd86ba6f80bb776472e2dc418b5f8579b094304fa04ffda2b"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/gate_result.py:variant/7d33c9d6a4aed782a5530725f291da4f584bf1f46f94dbc2325d0101e9c8929c"
+bound = 2
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/gate_result.py:variant/863c5baefa2a6a1d657526561b6a321e7c12b7a8ad02dbbf77e8b282c6e26293"
+bound = 2
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/gate_result.py:variant/8d4e8a16c6267582b0c1679581a533ef7d1834860ffd78b5287c2dc006ebc82a"
+bound = 2
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/gate_result.py:variant/8e2ce2cf88ba503c21590216deb36e211022e9c498f7e2003ebf53d5b74773a3"
+bound = 3
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/gate_result.py:variant/8e80710c4a3e81f1d8ec6ed9f2160094b6293d750b2e1eb45335e0088dd042d2"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/gate_result.py:variant/a6e9d43cc1e21bbdbf10d5be5ce055b834bc89929703d3e1864ae14886772217"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/gate_result.py:variant/a75c4d5f689b754541a6e9377fd65d27a4b3a62be45f1c872acc67e3d5894199"
+bound = 2
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/gate_result.py:variant/a918420e8c576e137dcd64ba71b6659f045d42b55f300127d28f3e9d61545dcf"
+bound = 6
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/gate_result.py:variant/af2d2af408bbe2d759b9dd1ce326d420d11cfaa796fa28562ccc7f086409ac55"
+bound = 2
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/gate_result.py:variant/af309d7a291489d72fe8020f68907eae1b15af605262922962cda88c4d58e9a9"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/gate_result.py:variant/b291a766de1714911fd0b1cf2754aedc1418ba6a0d5bf373bc4bc02ddbcc263f"
+bound = 4
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/gate_result.py:variant/cfc2836ab9f918f1b9baffdf64bfae68e0d4018bba1d2bed0c7888d405fccd28"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/gate_result.py:variant/d38ac697a9ec77a6caf95a2854f99920f80598470c00c058bbf5029cf8d74b94"
+bound = 3
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/gate_result.py:variant/e626b462005e8353a75b39be7bd826eb3b00e02e0f9f84fe853ed42534111dca"
+bound = 12
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/gate_result.py:variant/e77eef7f32a5b1754a91d4a01e0374499d30e3e6f59b68653500c492729a148b"
+bound = 2
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/gate_result.py:variant/ec8a155af0878b7d45e4326763c2cc1d2f0c598a42f725fdb0a33871462e6b7e"
+bound = 4
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/gate_result.py:variant/f2e6373c4fb67a7da46bd3c37efeb89750a4e9ef59727b1ac82203ab770197f2"
+bound = 2
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/gate_result.py:variant/f5c92fac28e517731c55012ed1d940b4d2ef7d055e10447c8a86695389d1827a"
+bound = 3
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/graph_evidence.py:variant/0defe3048ab403238b4870bd1a4d5eafec6ba3bd54cc759101ef27d1808a014b"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/graph_evidence.py:variant/218e5d81269ffecbdaf2e83670225997ffa9d9d9443b3057b0ff9a955afb7f34"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/graph_evidence.py:variant/4f436f5dc0eb3253b97b132076bf028fb5ef2a389da3204d780012a74eb8f9ea"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/graph_evidence.py:variant/6eed9d0ac81c7c2d22d268aa040fd18d9121e8f5579ebd0d57f1d52d3ff5df35"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/graph_evidence.py:variant/7d33c9d6a4aed782a5530725f291da4f584bf1f46f94dbc2325d0101e9c8929c"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/graph_evidence.py:variant/82cf58a58d12b488e1a6a7366e863782351ccb732d814406addcfe92fa320fac"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/graph_evidence.py:variant/b291a766de1714911fd0b1cf2754aedc1418ba6a0d5bf373bc4bc02ddbcc263f"
+bound = 2
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/graph_evidence.py:variant/f2e6373c4fb67a7da46bd3c37efeb89750a4e9ef59727b1ac82203ab770197f2"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/history.py:variant/08ca1b56b8994f37c6646bb16ceb455b1ffecb6533726f927db5639debd611fb"
+bound = 2
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/history.py:variant/5fce49448016e49bdd8ce81241099d739564a85d71e035b6c23ced53951856c9"
+bound = 3
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/history.py:variant/a918420e8c576e137dcd64ba71b6659f045d42b55f300127d28f3e9d61545dcf"
+bound = 2
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/history.py:variant/af2d2af408bbe2d759b9dd1ce326d420d11cfaa796fa28562ccc7f086409ac55"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/history.py:variant/e626b462005e8353a75b39be7bd826eb3b00e02e0f9f84fe853ed42534111dca"
+bound = 5
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/languages.py:variant/57789c8d97cd41d70e2228d2e6fd2c50fad91b708853a802680de3d0412f6e09"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/lint.py:variant/a918420e8c576e137dcd64ba71b6659f045d42b55f300127d28f3e9d61545dcf"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/lint.py:variant/e626b462005e8353a75b39be7bd826eb3b00e02e0f9f84fe853ed42534111dca"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/module_graph.py:variant/139688dc2e324324be5ea2d5ad643b3d8ed11876002b0770e8e529d7205ba759"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/module_graph.py:variant/15d5c610657e91e95ac3124e8257bff26fa4f633c5c9f533d52393fc58f591a2"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/module_graph.py:variant/218e5d81269ffecbdaf2e83670225997ffa9d9d9443b3057b0ff9a955afb7f34"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/module_graph.py:variant/3eec9724941055e6769087fb559e631ef35e105b22e964f2629ee6b4cc383009"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/module_graph.py:variant/4c2f002fc953ee4b2264285dd0775ac670aee78fa11fcd63f0b1830cc4177953"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/module_graph.py:variant/4ce9c5a06a90de7c4709f58ded673c022e4fa25b89922666469b2ff066bcc7d9"
+bound = 2
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/module_graph.py:variant/4f436f5dc0eb3253b97b132076bf028fb5ef2a389da3204d780012a74eb8f9ea"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/module_graph.py:variant/6a5962e0051357266b78b3de4419ffd17a8f0642b695b7a026eed51569f565f8"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/module_graph.py:variant/6eed9d0ac81c7c2d22d268aa040fd18d9121e8f5579ebd0d57f1d52d3ff5df35"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/module_graph.py:variant/70085369f51a8545c19fa56e1fb77fccbf554e9d036b980791d2dc81198f8f6f"
+bound = 2
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/module_graph.py:variant/7a4d097c3a312becd86ba6f80bb776472e2dc418b5f8579b094304fa04ffda2b"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/module_graph.py:variant/7d33c9d6a4aed782a5530725f291da4f584bf1f46f94dbc2325d0101e9c8929c"
+bound = 3
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/module_graph.py:variant/88bddd3664c5eb171649df6c2231a1ffd00b421d0b0c1a6ae2a5d9e58bbf9ee3"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/module_graph.py:variant/8d4e8a16c6267582b0c1679581a533ef7d1834860ffd78b5287c2dc006ebc82a"
+bound = 7
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/module_graph.py:variant/901d54c6b8aba95721ac16b08b691daca4ea5ebfbdc28c1b914455572d3a2b00"
+bound = 2
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/module_graph.py:variant/a918420e8c576e137dcd64ba71b6659f045d42b55f300127d28f3e9d61545dcf"
+bound = 2
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/module_graph.py:variant/af2d2af408bbe2d759b9dd1ce326d420d11cfaa796fa28562ccc7f086409ac55"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/module_graph.py:variant/b28da249bc03d1dbb506f379098902cbf1d99af16141cbc2f9b2be2bc7387b11"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/module_graph.py:variant/b291a766de1714911fd0b1cf2754aedc1418ba6a0d5bf373bc4bc02ddbcc263f"
+bound = 2
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/module_graph.py:variant/b306cf2a545df8d9f635571621790bdd877cb372cb53af5b841df9670bd3126a"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/module_graph.py:variant/c62945a9f541231e5bac3000809f346424c57f1f0b35a6e43088be3717c95f23"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/module_graph.py:variant/ce0a207fc8bc820092d871f6fa19b054e5a7fad171b28cdd85c82668b4a010ef"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/module_graph.py:variant/e626b462005e8353a75b39be7bd826eb3b00e02e0f9f84fe853ed42534111dca"
+bound = 2
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/module_graph.py:variant/e6d095943a963c3d571a71946eb958948ef47ceb8458300bd0ee550ffe8f6614"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/module_graph.py:variant/f2e6373c4fb67a7da46bd3c37efeb89750a4e9ef59727b1ac82203ab770197f2"
+bound = 2
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/module_graph.py:variant/f772a3b77131c23ef70f01a635cc501cdf43d221fff80c4b0aae9194f95bfc7e"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/names.py:variant/70027ef143b26019bf5810c01714a5e78bd8d1bdc2651c57ae0db67fef3f7423"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/names.py:variant/a918420e8c576e137dcd64ba71b6659f045d42b55f300127d28f3e9d61545dcf"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/names.py:variant/e626b462005e8353a75b39be7bd826eb3b00e02e0f9f84fe853ed42534111dca"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/output_patterns.py:variant/45e222c9b3afab13e5dd84e4438e881e2d2cee1ecec5f79a918c780d4185a24c"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/output_patterns.py:variant/57789c8d97cd41d70e2228d2e6fd2c50fad91b708853a802680de3d0412f6e09"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/payload.py:variant/73cdafd7bc917089dc182664fd19f7eed0bd85d8a99a968b04fc87f584b0c196"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/policy.py:variant/0ba5b15fd36658d4b488d8e78119472cd9717f3bbced16ea57b0a3bc33615a68"
+bound = 3
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/policy.py:variant/0c617bb8a7121e980a97d429f55eab2ce5e28e1277cf262be34b1f62e41f3565"
+bound = 6
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/policy.py:variant/3852658c4c264af468edc14776113f5ac47b2801af28f94f255f1405ae040446"
+bound = 2
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/policy.py:variant/38e69ce21f95211398f8b31ded73abf7645d3df615e4e8be96c9a976c32af133"
+bound = 3
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/policy.py:variant/3c3ffade777ce35dbe1aadfffb85c781255a92bef88a9ebfe5379911081400d5"
+bound = 2
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/policy.py:variant/57725d9439c0adca81558aefd0ddefe99a8237b6e0ac613b94f70108c42dcc42"
+bound = 4
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/policy.py:variant/57789c8d97cd41d70e2228d2e6fd2c50fad91b708853a802680de3d0412f6e09"
+bound = 2
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/policy.py:variant/6585861077827201a1764a062c0c5e05cfebf743d0eeaf4db4bac138d40adb27"
+bound = 2
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/policy.py:variant/69f97c75fe0c42fbc54449f04fa6939a2b2a5a0e91bd03bce318fe014dfe79ec"
+bound = 3
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/policy.py:variant/70027ef143b26019bf5810c01714a5e78bd8d1bdc2651c57ae0db67fef3f7423"
+bound = 4
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/policy.py:variant/763c9a8287c9c9a91be01c41c8b6067aa96429801b4dd7575e8e67c89aadd0f9"
+bound = 3
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/policy.py:variant/7e57ad1d34ffeb2697fb025d2082a2c329aff0170dabd0f4f6e64e7c6ef40b82"
+bound = 3
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/policy.py:variant/7e715eb0efd9d76b521075d416cdd62b5830a2c7f9a1b9e0659fd9130c35d453"
+bound = 2
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/policy.py:variant/863c5baefa2a6a1d657526561b6a321e7c12b7a8ad02dbbf77e8b282c6e26293"
+bound = 3
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/policy.py:variant/88bddd3664c5eb171649df6c2231a1ffd00b421d0b0c1a6ae2a5d9e58bbf9ee3"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/policy.py:variant/8d4e8a16c6267582b0c1679581a533ef7d1834860ffd78b5287c2dc006ebc82a"
+bound = 2
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/policy.py:variant/8e2ce2cf88ba503c21590216deb36e211022e9c498f7e2003ebf53d5b74773a3"
+bound = 3
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/policy.py:variant/a75c4d5f689b754541a6e9377fd65d27a4b3a62be45f1c872acc67e3d5894199"
+bound = 4
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/policy.py:variant/af2d2af408bbe2d759b9dd1ce326d420d11cfaa796fa28562ccc7f086409ac55"
+bound = 3
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/policy.py:variant/b306cf2a545df8d9f635571621790bdd877cb372cb53af5b841df9670bd3126a"
+bound = 2
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/policy.py:variant/b4b1a7a904c752bfae91fe7ffa6889df1ab7304d17f1534dcae957450a023977"
+bound = 2
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/policy.py:variant/c3ad973e1983f45faa92b1e1cf40cb2c812d03478273ec55882d4c9fed929077"
+bound = 3
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/policy.py:variant/e626b462005e8353a75b39be7bd826eb3b00e02e0f9f84fe853ed42534111dca"
+bound = 3
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/policy.py:variant/e77eef7f32a5b1754a91d4a01e0374499d30e3e6f59b68653500c492729a148b"
+bound = 2
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/policy.py:variant/ec8a155af0878b7d45e4326763c2cc1d2f0c598a42f725fdb0a33871462e6b7e"
+bound = 3
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/policy.py:variant/f2e6373c4fb67a7da46bd3c37efeb89750a4e9ef59727b1ac82203ab770197f2"
+bound = 2
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/policy.py:variant/f5c92fac28e517731c55012ed1d940b4d2ef7d055e10447c8a86695389d1827a"
+bound = 3
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/profile.py:variant/70027ef143b26019bf5810c01714a5e78bd8d1bdc2651c57ae0db67fef3f7423"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/profile.py:variant/7e57ad1d34ffeb2697fb025d2082a2c329aff0170dabd0f4f6e64e7c6ef40b82"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/pytest_mutation_run.py:variant/8e80710c4a3e81f1d8ec6ed9f2160094b6293d750b2e1eb45335e0088dd042d2"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/python_crap.py:variant/832a53feac0baa491c27f5f4e35635f06a6c76d038333200981acfbaef018ca3"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/python_crap.py:variant/8e80710c4a3e81f1d8ec6ed9f2160094b6293d750b2e1eb45335e0088dd042d2"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/python_crap.py:variant/b3d1ac9e88dbb5535f1860c4f27be6d45e827f64a6560aaa491ce17f14f97a49"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/python_crap.py:variant/c8e85155544dc0aaf4118c8261635e5bff047e1de7a52b942f69d32deb383be3"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/python_crap.py:variant/dea55db874bd653bbd0d57bbeb48de33c57e54e2e554d991fa0eb6035e8d42ea"
+bound = 2
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/python_lang.py:variant/1ef88deff795247f9c30aa2a90d94c3b1d9b7ecb9f6bc97f34fc32d78761e6a7"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/python_lang.py:variant/45e222c9b3afab13e5dd84e4438e881e2d2cee1ecec5f79a918c780d4185a24c"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/python_lang.py:variant/4c041b32206333e071accff1b1084455696428a0a43b93ee5917943f21ac1f9a"
+bound = 5
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/python_lang.py:variant/57725d9439c0adca81558aefd0ddefe99a8237b6e0ac613b94f70108c42dcc42"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/python_lang.py:variant/c62945a9f541231e5bac3000809f346424c57f1f0b35a6e43088be3717c95f23"
+bound = 3
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/python_lang.py:variant/ce0a207fc8bc820092d871f6fa19b054e5a7fad171b28cdd85c82668b4a010ef"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/python_lang.py:variant/d68160f7a4acb0101e47092bbaa034624dcb371ce0f2beeb4bdabdaae76257eb"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/python_lang.py:variant/ddd079dcca98682022e628ff239cab95e13448c61d94285645e3e6cf1f930e35"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/python_lang.py:variant/dea55db874bd653bbd0d57bbeb48de33c57e54e2e554d991fa0eb6035e8d42ea"
+bound = 2
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/python_mutation.py:variant/037a9c7d082a131cc3b94fb16d35605f24b5371175756b44e6b3fc04257e78b2"
+bound = 3
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/python_mutation.py:variant/08ca1b56b8994f37c6646bb16ceb455b1ffecb6533726f927db5639debd611fb"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/python_mutation.py:variant/15d5c610657e91e95ac3124e8257bff26fa4f633c5c9f533d52393fc58f591a2"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/python_mutation.py:variant/3a9bbbac0f938dad047b2a28b500a415fb3e3b5b42108a9c153556dec6170e83"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/python_mutation.py:variant/57789c8d97cd41d70e2228d2e6fd2c50fad91b708853a802680de3d0412f6e09"
+bound = 3
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/python_mutation.py:variant/5cee6154dbbc1f35318621240bf3e6df139f8f0080a711474afc41cdf82f218d"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/python_mutation.py:variant/8d4e8a16c6267582b0c1679581a533ef7d1834860ffd78b5287c2dc006ebc82a"
+bound = 3
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/python_mutation.py:variant/8e80710c4a3e81f1d8ec6ed9f2160094b6293d750b2e1eb45335e0088dd042d2"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/python_mutation.py:variant/b291a766de1714911fd0b1cf2754aedc1418ba6a0d5bf373bc4bc02ddbcc263f"
+bound = 3
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/python_mutation.py:variant/ce0a207fc8bc820092d871f6fa19b054e5a7fad171b28cdd85c82668b4a010ef"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/python_mutation.py:variant/d38ac697a9ec77a6caf95a2854f99920f80598470c00c058bbf5029cf8d74b94"
+bound = 3
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/python_mutation.py:variant/d68160f7a4acb0101e47092bbaa034624dcb371ce0f2beeb4bdabdaae76257eb"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/python_tests.py:variant/2990c2dee9194b49eceb5842a1d82415fa3792fd2dbfba48cd1ec10192483311"
+bound = 12
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/python_tests.py:variant/57789c8d97cd41d70e2228d2e6fd2c50fad91b708853a802680de3d0412f6e09"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/python_tests.py:variant/5cee6154dbbc1f35318621240bf3e6df139f8f0080a711474afc41cdf82f218d"
+bound = 2
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/python_types.py:variant/2990c2dee9194b49eceb5842a1d82415fa3792fd2dbfba48cd1ec10192483311"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/python_types.py:variant/3d2f8931a783a1d87d219ef014b6fb053d60d72fb3ccf9080156a031810b3806"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/python_types.py:variant/57725d9439c0adca81558aefd0ddefe99a8237b6e0ac613b94f70108c42dcc42"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/python_types.py:variant/b291a766de1714911fd0b1cf2754aedc1418ba6a0d5bf373bc4bc02ddbcc263f"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/ratchet.py:variant/08ca1b56b8994f37c6646bb16ceb455b1ffecb6533726f927db5639debd611fb"
+bound = 2
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/ratchet.py:variant/0ba5b15fd36658d4b488d8e78119472cd9717f3bbced16ea57b0a3bc33615a68"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/ratchet.py:variant/5c2450dfe484f5a35fef7df34d3a5d601f7f2dd949e4b20440d0a0ece94711be"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/ratchet.py:variant/863c5baefa2a6a1d657526561b6a321e7c12b7a8ad02dbbf77e8b282c6e26293"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/ratchet.py:variant/8d3c27e01691b0c09f8f456914c3869893c34ebc6daad6c0b10766a5777b840f"
+bound = 2
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/ratchet.py:variant/a6e9d43cc1e21bbdbf10d5be5ce055b834bc89929703d3e1864ae14886772217"
+bound = 2
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/ratchet.py:variant/a918420e8c576e137dcd64ba71b6659f045d42b55f300127d28f3e9d61545dcf"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/ratchet.py:variant/af2d2af408bbe2d759b9dd1ce326d420d11cfaa796fa28562ccc7f086409ac55"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/ratchet.py:variant/e626b462005e8353a75b39be7bd826eb3b00e02e0f9f84fe853ed42534111dca"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/ratchet.py:variant/ec88fdaef1320ccb1f7f9016e0ef43a79445792090d112ea0a8fc525dcaad94f"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/runner.py:variant/2990c2dee9194b49eceb5842a1d82415fa3792fd2dbfba48cd1ec10192483311"
+bound = 3
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/runner.py:variant/5cee6154dbbc1f35318621240bf3e6df139f8f0080a711474afc41cdf82f218d"
+bound = 3
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/runner.py:variant/993568f8b987d60e1a1bf5f7a6247d66efb73d585f61bc6c0b7375091d76f4a2"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/secrets.py:variant/006c7189970479c4bd4bb4138db5d386bd1aaa9f195f216d85ff3f16402e546f"
+bound = 4
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/secrets.py:variant/01b487597b29e1add13b063b8a4f57c07f5d0db20778bbd222026d7057087f66"
+bound = 2
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/secrets.py:variant/1ab07840e418f58c8de99d0abb24065f8f45f5ca85331bea06bd1a1e4bad1a7d"
+bound = 2
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/secrets.py:variant/1b1cb5f52f003031c042c41642d5763d8f2ba84f58bc79bed67b64fe62e26100"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/secrets.py:variant/230cf85d615475f750dc71e152c02b20f70cb60dd05edfbe3e76603db333ea58"
+bound = 8
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/secrets.py:variant/2990c2dee9194b49eceb5842a1d82415fa3792fd2dbfba48cd1ec10192483311"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/secrets.py:variant/303d2150595212bdd185becac11325b597b644298b29f2b76d8d0e127f9c50d4"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/secrets.py:variant/45e222c9b3afab13e5dd84e4438e881e2d2cee1ecec5f79a918c780d4185a24c"
+bound = 4
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/secrets.py:variant/64e70c09577fa19aaf82f65fd184721f336cc82a0b9ccc80fee2b402be73e976"
+bound = 2
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/secrets.py:variant/6c0339b816a0287239219547ce5e1f3366a11246fca6fd1e1f75e628cae49389"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/secrets.py:variant/6fed6b330c98e3d1e03854925f43dbd1fb0e843231e6057749ff225225a62af7"
+bound = 3
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/secrets.py:variant/a918420e8c576e137dcd64ba71b6659f045d42b55f300127d28f3e9d61545dcf"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/secrets.py:variant/b26aee4345352bcd447f8a2cb2757eadcf3fb744b91c77292716df4b4a13f38f"
+bound = 2
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/secrets.py:variant/ce0a207fc8bc820092d871f6fa19b054e5a7fad171b28cdd85c82668b4a010ef"
+bound = 2
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/secrets.py:variant/de623602d5128806295f31c596dad77b51f6cb3f8a127bb5ed19e21d2cdd5c43"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/secrets.py:variant/fb110a218afc55dd026837740a78c0841a1c13222e488d0f1f3a9136b7cad70a"
+bound = 2
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/shape.py:variant/0a8ce8cd1dda475e9f38b3787cc1bf03c0f649302520f00af66c9c9329d6adcd"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/shape.py:variant/10726364278e9183d61a4187b3c76b0f7c9030d4826e8948c2742dbeb6b7d248"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/shape.py:variant/2b63f67cb9fff79e0deef84137b2dc17ba51489b17a254891341a7156d99296a"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/shape.py:variant/3dba5d1e27be7456da1e4a6fd8fab6d683dd40fe26f8a88265be2a25ac45522d"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/shape.py:variant/465b3c01c3843dd708d223fcc87901a99a291c4e8b11fe3cad09d2b7d3d2361b"
+bound = 4
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/shape.py:variant/49ada36dbd8f96529c60e38f4337d26aab212440c7e5a78bbb0b30cb50766786"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/shape.py:variant/5728efe7874a3ffb2758e5e405d91830f210b27c9749a07a19279a90e027484b"
+bound = 2
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/shape.py:variant/5ee9ac3e4ce4fcb02a4a54ef628e91a109c88ab0d579cf536e9ec2d1faee51d7"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/shape.py:variant/6025d522be4fa39e1b6bb85101110eea9de976d499bddd527bfe9be0f70a9601"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/shape.py:variant/63426b521d3a7981077d2aa3c2f34881cf220130a711323776afd85dea4bca0a"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/shape.py:variant/6d1ec2753247573e404a9c035b7727fee3cbd633a0a30ecd3e9f09f9fde5082d"
+bound = 4
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/shape.py:variant/75adf08b6c9a22f9ce2c85bd36907aaa5ad80b92983114ea5c95ee6e5b79dcb8"
+bound = 2
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/shape.py:variant/8c66f7921f65d0db8970b1a046b8991967989e58d3033fb9da76c333dbf1ef43"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/shape.py:variant/8d4e8a16c6267582b0c1679581a533ef7d1834860ffd78b5287c2dc006ebc82a"
+bound = 6
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/shape.py:variant/8e6d15bca53d871897adc5457da1b43524220595a738f5dfc39911143adca82f"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/shape.py:variant/95c9f2621dc4066bb9a02bb94a53d711b69c2dec227d3fa779d2aca8db7c333d"
+bound = 2
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/shape.py:variant/a7fbedf74b90681f0aba5400e40b62a4aba0b593af9f5559e5d372eb1f836ea3"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/shape.py:variant/b191547a689fda6ed667ccc29119526c5c4ae5a00ca19aa83887a3606e9960a0"
+bound = 4
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/shape.py:variant/b26bdc435f3a1f1c8ff16613e2da55b0817d7799798601a4cbd500b90b3d2468"
+bound = 2
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/shape.py:variant/ca40e4488c91969d074727bf5a350a319d1946577b7917811f1baf3a65bc0ba2"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/shape.py:variant/d051e087c85b7104b87ac4ff989e8e151f0085196da0f2a138d321710be5bba5"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/shape.py:variant/d30a770018c809139a4de3420838ebb34c9a46c866550bc41c505addecd1afa4"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/shape.py:variant/d5706b22bbc585b3beb20ea075af46b79bb6b6b592e9d2331d4416b66f73ab23"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/shape.py:variant/dbbdfb4d1f9f931629220c5f49a2c02e067bed3951cf3626db17e70618e221b0"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/shell_lang.py:variant/07042d9241ad4083eb63b309f3200c8299d2c5fa05fd8f1698ab1227b5fbf472"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/shell_lang.py:variant/230cf85d615475f750dc71e152c02b20f70cb60dd05edfbe3e76603db333ea58"
+bound = 4
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/shell_lang.py:variant/3a3378880c7276bea02bf7fb9c4ea7030167e79db8f27fc2585a08ce64fe2f08"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/shell_lang.py:variant/4ee4b2d432eed61d306ab274e8b8ba051007f81fca24341e7438324c646a2f37"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/shell_lang.py:variant/4f436f5dc0eb3253b97b132076bf028fb5ef2a389da3204d780012a74eb8f9ea"
+bound = 2
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/shell_lang.py:variant/549249b31b05db2000f337ea247eb061e015f82f1dcb95cdc88b76b564fcc89e"
+bound = 2
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/shell_lang.py:variant/6ae89b4fadf78a13aed0b5c4b92bd4dbe0ff531689e65ea8bac61a028030e06b"
+bound = 3
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/shell_lang.py:variant/c71126f91eeea1072105758a2d27cb62d60951b102b6c1c3961fd03e38e976df"
+bound = 2
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/shell_lang.py:variant/d4cd5cc8e7811444ca6ed2a4aab19b85ed5ee8401f0aa3e2c89200e4b2187426"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/shell_lang.py:variant/f166671cee8dcd78e145c40d14a0bd49a1c49a33e40c440241d67d6409cf36b5"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/source_chars.py:variant/1a90fc20500dc22e3aae9b0602fb13c8e521dcb5b59959a334ffe4246a69d260"
+bound = 2
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/source_chars.py:variant/5c2450dfe484f5a35fef7df34d3a5d601f7f2dd949e4b20440d0a0ece94711be"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/source_chars.py:variant/7dc85c047946f172533da570fa30e4f9e27e273702189e9dfa2bf21a5ed84394"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/source_chars.py:variant/a918420e8c576e137dcd64ba71b6659f045d42b55f300127d28f3e9d61545dcf"
+bound = 3
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/source_chars.py:variant/b291a766de1714911fd0b1cf2754aedc1418ba6a0d5bf373bc4bc02ddbcc263f"
+bound = 2
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/source_chars.py:variant/b37fca739a46e4b27ff302711c766a6faecaf6f36fbc5eddb077526860a55f31"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/speculative_generality.py:variant/218e5d81269ffecbdaf2e83670225997ffa9d9d9443b3057b0ff9a955afb7f34"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/speculative_generality.py:variant/a918420e8c576e137dcd64ba71b6659f045d42b55f300127d28f3e9d61545dcf"
+bound = 2
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/speculative_generality.py:variant/b291a766de1714911fd0b1cf2754aedc1418ba6a0d5bf373bc4bc02ddbcc263f"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/speculative_generality.py:variant/e626b462005e8353a75b39be7bd826eb3b00e02e0f9f84fe853ed42534111dca"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/suite_probe.py:variant/57789c8d97cd41d70e2228d2e6fd2c50fad91b708853a802680de3d0412f6e09"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/swallowed_errors.py:variant/a918420e8c576e137dcd64ba71b6659f045d42b55f300127d28f3e9d61545dcf"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/swallowed_errors.py:variant/b291a766de1714911fd0b1cf2754aedc1418ba6a0d5bf373bc4bc02ddbcc263f"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/tools.py:variant/303d2150595212bdd185becac11325b597b644298b29f2b76d8d0e127f9c50d4"
+bound = 2
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/tools.py:variant/6308fb3cfd79545e6cc8504b574ae6e9ade6cff2f49cd9ba36bfa763fc19dd5e"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/tools.py:variant/73cdafd7bc917089dc182664fd19f7eed0bd85d8a99a968b04fc87f584b0c196"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/tools.py:variant/89eddca1158ef2d4a6275aa831d6d70d54758447f7d4de5bbfb493ec8112f541"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/tools.py:variant/a918420e8c576e137dcd64ba71b6659f045d42b55f300127d28f3e9d61545dcf"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/tools.py:variant/b407e82c1492ed8c22a23c445df2dc205246e9834aef3b1b014a538fd3284385"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/tools.py:variant/bf3b44b5c56593b8a68ed3fe38a34120ed2a851f8651e92d2574b3985c523619"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/tools.py:variant/d720b3462cdad56b5a0fb500ce9d18915576fa9df86feee72b39bfa07311758c"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/tools.py:variant/f89019a48cc540de3ccbe3a5498dd64053d1232b3767799a813b46e772bd029d"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/trust.py:variant/0ba5b15fd36658d4b488d8e78119472cd9717f3bbced16ea57b0a3bc33615a68"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/trust.py:variant/0c617bb8a7121e980a97d429f55eab2ce5e28e1277cf262be34b1f62e41f3565"
+bound = 3
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/trust.py:variant/6308fb3cfd79545e6cc8504b574ae6e9ade6cff2f49cd9ba36bfa763fc19dd5e"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/trust.py:variant/6585861077827201a1764a062c0c5e05cfebf743d0eeaf4db4bac138d40adb27"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/trust.py:variant/863c5baefa2a6a1d657526561b6a321e7c12b7a8ad02dbbf77e8b282c6e26293"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/trust.py:variant/a918420e8c576e137dcd64ba71b6659f045d42b55f300127d28f3e9d61545dcf"
+bound = 2
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/trust.py:variant/af2d2af408bbe2d759b9dd1ce326d420d11cfaa796fa28562ccc7f086409ac55"
+bound = 3
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/trust.py:variant/bf3b44b5c56593b8a68ed3fe38a34120ed2a851f8651e92d2574b3985c523619"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/trust.py:variant/f5c92fac28e517731c55012ed1d940b4d2ef7d055e10447c8a86695389d1827a"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/untyped_interior.py:variant/57725d9439c0adca81558aefd0ddefe99a8237b6e0ac613b94f70108c42dcc42"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/untyped_interior.py:variant/a918420e8c576e137dcd64ba71b6659f045d42b55f300127d28f3e9d61545dcf"
+bound = 2
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/untyped_interior.py:variant/b291a766de1714911fd0b1cf2754aedc1418ba6a0d5bf373bc4bc02ddbcc263f"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/untyped_interior.py:variant/e626b462005e8353a75b39be7bd826eb3b00e02e0f9f84fe853ed42534111dca"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/variant_dispatch.py:variant/0a8ce8cd1dda475e9f38b3787cc1bf03c0f649302520f00af66c9c9329d6adcd"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/variant_dispatch.py:variant/218e5d81269ffecbdaf2e83670225997ffa9d9d9443b3057b0ff9a955afb7f34"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/variant_dispatch.py:variant/32bd27df9075ab7287a724409c35ed4719065c30c734d0102e9745381ec03b01"
+bound = 2
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/variant_dispatch.py:variant/5728efe7874a3ffb2758e5e405d91830f210b27c9749a07a19279a90e027484b"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/variant_dispatch.py:variant/57725d9439c0adca81558aefd0ddefe99a8237b6e0ac613b94f70108c42dcc42"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/variant_dispatch.py:variant/6d1ec2753247573e404a9c035b7727fee3cbd633a0a30ecd3e9f09f9fde5082d"
+bound = 2
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/variant_dispatch.py:variant/7a4d097c3a312becd86ba6f80bb776472e2dc418b5f8579b094304fa04ffda2b"
+bound = 3
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/variant_dispatch.py:variant/88bddd3664c5eb171649df6c2231a1ffd00b421d0b0c1a6ae2a5d9e58bbf9ee3"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/variant_dispatch.py:variant/a918420e8c576e137dcd64ba71b6659f045d42b55f300127d28f3e9d61545dcf"
+bound = 2
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/variant_dispatch.py:variant/b291a766de1714911fd0b1cf2754aedc1418ba6a0d5bf373bc4bc02ddbcc263f"
+bound = 2
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/variant_dispatch.py:variant/d30a770018c809139a4de3420838ebb34c9a46c866550bc41c505addecd1afa4"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/verification.py:variant/8e80710c4a3e81f1d8ec6ed9f2160094b6293d750b2e1eb45335e0088dd042d2"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/worklist.py:variant/08ca1b56b8994f37c6646bb16ceb455b1ffecb6533726f927db5639debd611fb"
+bound = 4
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/worklist.py:variant/0ba5b15fd36658d4b488d8e78119472cd9717f3bbced16ea57b0a3bc33615a68"
+bound = 3
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/worklist.py:variant/0c617bb8a7121e980a97d429f55eab2ce5e28e1277cf262be34b1f62e41f3565"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/worklist.py:variant/45e222c9b3afab13e5dd84e4438e881e2d2cee1ecec5f79a918c780d4185a24c"
+bound = 1
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/worklist.py:variant/a6e9d43cc1e21bbdbf10d5be5ce055b834bc89929703d3e1864ae14886772217"
+bound = 2
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/worklist.py:variant/e626b462005e8353a75b39be7bd826eb3b00e02e0f9f84fe853ed42534111dca"
+bound = 2
+reason = "GSO: existing vocabulary literals; cleared by debt row"
+
+[[entry]]
+subject = "quality_gate/worklist.py:variant/ec8a155af0878b7d45e4326763c2cc1d2f0c598a42f725fdb0a33871462e6b7e"
+bound = 2
+reason = "GSO: existing vocabulary literals; cleared by debt row"

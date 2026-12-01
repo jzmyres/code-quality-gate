@@ -1419,7 +1419,8 @@ An owner's vocabulary is the union of the literal sets found by its reader.
   lists and association lists.
 * Shell uses the pinned shfmt Bash parser to read literal `case` patterns and `if` and `elif`
   chains testing one parameter with `[`, `test` or `[[`. It reads literal keys from top-level
-  associative array declarations with `-A`.
+  associative array declarations with `-A`. Shell `case` pattern sets are dispatch vocabularies.
+  A shell literal use can only be matched to a same-file associative array declaration.
 
 A single `==` or `!=` used as the entire predicate of a Python `assert` is treated as a result
 check. Its operands and assertion message are still scanned for dispatch expressions, such as a
@@ -1441,12 +1442,25 @@ is exactly:
 The owners appear in file and line order. The JSON `measurement` carries `literals` and `owners`,
 each owner with its `path`, `line`, qualified `name`, `kind` and own sorted `literals`.
 
-`scope = "tree"` (the default) reports every finding. `scope = "changed"` reports a finding only when
-one of its owners is a function or table the diff from `base` adds or changes; the whole tree is
-still read to find the other owners. `base` defaults to `HEAD`. An invalid base is a check error,
-never a pass.
+The `vocabulary-literal` finding also catches a single member of a declared table written
+outside the expression that declares it. It covers comparison operands, literal match and case
+patterns, parameter and `defcustom` defaults, `.get` defaults, dict and alist keys, and call
+arguments. Bash parameter expansion defaults and associative array keys count too. Test files,
+docstrings, and occurrences inside a larger string or f-string are excluded. The message is:
 
-This repository's own `quality-gate.toml` enables `variant_dispatch` in the `python` and `elisp`
+    vocabulary-literal variant-dispatch: FILE:LINE uses "a" outside its owning table TABLE_FILE:TABLE_LINE TABLE_NAME. Read this value through its owning table.
+
+`measurement.code` is `vocabulary-literal`. The measurement includes `literal`, `owner` with
+`path`, `line` and `name`, and `message`. With a baseline, matching uses of a literal from the
+same table in one file share a subject and the bound counts occurrences. The message locates
+the first use in the group and `locations` lists all affected lines.
+
+`scope = "tree"` (the default) reports every finding. `scope = "changed"` reports a finding only when
+the diff from `base` adds or changes one of its owners or, for `vocabulary-literal`, its use line.
+The whole tree is still read for related owners and uses. `base` defaults to `HEAD`. An invalid
+base is a check error.
+
+This repository's own `quality-gate.toml` enables `variant_dispatch` in the `python`, `entry`, `hooks` and `elisp`
 classes with `scope = "tree"`.
 
 The same adapter reports `TRIAL`, Python only: a function whose body contains one of three exact

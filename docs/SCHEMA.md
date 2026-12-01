@@ -1217,6 +1217,20 @@ any of these languages. Its `measurement.literals` lists the shared literals and
 and sorted `literals`. `locations` contains each owner's span. `TRIAL` remains Python-only and
 gives the `caller`, `first` and `second` reader, and `argument` in its measurement.
 
+A `vocabulary-literal` finding reports a declared member used outside its table as a
+comparison operand, match or case pattern, parameter, `defcustom` or `.get` default, dict
+or alist key, or call argument. Shell checks same-file associative array declarations and
+uses, including parameter expansion defaults and array keys. Test files, docstrings, and
+text inside a larger string or f-string are excluded. Its measurement contains `code`
+(`vocabulary-literal`), `literal` (string), `owner` (`path`, `line`, `name`), and `message`
+(string). Its locations are the use lines. The message format is:
+
+    vocabulary-literal variant-dispatch: FILE:LINE uses "a" outside its owning table TABLE_FILE:TABLE_LINE TABLE_NAME. Read this value through its owning table.
+
+For a tree baseline, the subject binds the use path, finding code, literal, and table path
+and name. Its value counts matching occurrences and its message names the first one. In
+changed scope, the adapter reports a use when its line or the owning declaration is touched.
+
 ### Module tree baselines
 
 A module-tree baseline identifies each cyclic file edge with the compact ASCII-escaped JSON

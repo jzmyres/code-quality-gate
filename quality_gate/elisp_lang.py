@@ -28,8 +28,8 @@ from .comments import (
 from .elisp_rules import DEFAULT_RULES
 from .json_input import array, field as json_field, load_json, optional_field
 from .languages import (
-    CallSite, FileIndex, FunctionShape, NativeFunction, Owner, ShapeSources, VariantShapes, Wrapper,
-    has_letter, is_native_test_path,
+    CallSite, FileIndex, FunctionShape, LiteralUse, NativeFunction, Owner, ShapeSources,
+    VariantShapes, Wrapper, has_letter, is_native_test_path,
 )
 from .module_graph import Edge, ElispGraphRows, GraphSource, unresolved
 from .policy import DEFAULT_TESTS_BUDGET_SECONDS
@@ -227,6 +227,10 @@ def _run_reader(root: Path, files: list[str], command: list[str], budget: float)
         result = run(
             [*command, str(manifest)], cwd=root, limits=RunLimits(budget_seconds=budget, capture_limit=None)
         )
+    return _reader_output(result)
+
+
+def _reader_output(result: RunResult) -> bytes:
     if not execution_outcome(result.execution).completed or result.returncode != 0:
         status = f"Emacs execution {result.execution}, exit code {result.returncode}"
         raise ValueError(result.error or result.stderr_text.strip() or status)
@@ -848,45 +852,46 @@ def measure_speculative_generality(
         result.record(context.policy, row)
 
 
-def _elisp_variant_literals(sets: list[list[str]]) -> frozenset[str]:
-    vocabularies = (set(filter(has_letter, values)) for values in sets)
-    return frozenset().union(*(words for words in vocabularies if len(words) > 1))
+def _elisp_variant_literals(sets: Sequence[object]) -> frozenset[str]:
+    literals: set[str] = set()
+    for group in sets:
+        values = _elisp_text_list(array(group, "variant set"), "variant literal")
+        vocabulary = {value for value in values if has_letter(value)}
+        if len(vocabulary) > 1:
+            literals.update(vocabulary)
+    return frozenset(literals)
 
 
-def _elisp_variant_owners(path: str, rows: Sequence[object]) -> Iterator[Owner]:
+def _elisp_variant_shapes(path: str, rows: Sequence[object]) -> Iterator[Owner | LiteralUse]:
     for row in rows:
         match row:
             case [str() as name, str() as kind, int() as start, int() as end, list() as sets]:
-                values = [_elisp_text_list(array(group, "variant set"), "variant literal") for group in sets]
-                literals = _elisp_variant_literals(values)
+                literals = _elisp_variant_literals(sets)
                 if literals:
                     yield Owner(path, name, kind, start, end, literals)
+            case [int() as line, str() as literal]:
+                yield LiteralUse(path, line, literal)
             case _:
                 raise ValueError(f"{path}: invalid Emacs variant row")
 
 
-def _elisp_shape_output(child: RunResult) -> bytes:
-    if (child.execution, child.returncode) != ("completed", 0):
-        raise ValueError(child.error or child.stderr_text.strip() or f"Emacs reader: {child.execution}")
-    return child.stdout
-
-
 def measure_variant_shapes(root: Path, paths: list[str]) -> VariantShapes:
-    """Read source forms to locate repeated dispatch vocabularies and trial conversions."""
-    with TemporaryDirectory(prefix="qg-elisp-variants-") as directory:
-        manifest = Path(directory) / "files.json"
-        manifest.write_text(json.dumps(paths), encoding="utf-8")
-        mark_step("Emacs Lisp variant shapes")
-        command = elisp_batch.batch_command("emacs", None, elisp_batch.VARIANT_READER)
-        child = run(
-            [*command, str(manifest)], cwd=root, limits=RunLimits(budget_seconds=30, capture_limit=None)
-        )
+    """Read vocabularies and external literal uses with batch Emacs."""
+    mark_step("Emacs Lisp variant shapes")
+    helper = _ELISP_HELPERS / "qg-elisp-variant.el"
+    command = elisp_batch.batch_command("emacs", helper, elisp_batch.VARIANT_READER)
+    reports = _form_reports(_run_reader(root, paths, command, 30), paths)
     owners: list[Owner] = []
-    for path, (rows, error) in _form_reports(_elisp_shape_output(child), paths).items():
-        if error:
+    uses: list[LiteralUse] = []
+    for path, (rows, error) in reports.items():
+        if error is not None:
             raise ValueError(f"{path}: {error}")
-        owners.extend(_elisp_variant_owners(path, rows or ()))
-    return VariantShapes(owners)
+        for shape in _elisp_variant_shapes(path, rows or ()):
+            if isinstance(shape, Owner):
+                owners.append(shape)
+            else:
+                uses.append(shape)
+    return VariantShapes(owners, uses=tuple(uses))
 
 
 def _elisp_shape_manifest(
@@ -981,7 +986,7 @@ def measure_shape_facts(sources: ShapeSources) -> ShapeIndexes[FunctionShape]:
             [*command, str(manifest)], cwd=sources.root,
             limits=RunLimits(budget_seconds=30, capture_limit=None),
         )
-    rows = array(load_json(_elisp_shape_output(child).decode("utf-8")), "Emacs function shape reports")
+    rows = array(load_json(_reader_output(child).decode("utf-8")), "Emacs function shape reports")
     indexes: dict[str, FileIndex[FunctionShape]] = {}
     references: list[CallSite] = []
     for row in rows:

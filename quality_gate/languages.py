@@ -132,10 +132,20 @@ class Trial:
 
 
 @dataclass(frozen=True)
+class LiteralUse:
+    """Locate a literal used outside an expression that declares it."""
+
+    path: str
+    line: int
+    literal: str
+
+
+@dataclass(frozen=True)
 class VariantShapes:
-    """Collect vocabulary owners and format-probing trials from a language batch."""
+    """Collect vocabulary declarations, external uses, and format-probing trials."""
     owners: list[Owner]
     trials: tuple[Trial, ...] = ()
+    uses: tuple[LiteralUse, ...] = ()
 
 
 def has_letter(value: str) -> bool:

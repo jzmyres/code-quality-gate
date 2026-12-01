@@ -30,8 +30,8 @@ from .env_surface import PythonImports as ScopedImports
 from .files import read_utf8
 from .json_input import load_json
 from .languages import (
-    KIND_FUNCTION, KIND_TABLE, CallSite, FileIndex, Owner, ShapeSources, Trial, VariantShapes, Wrapper,
-    is_test_path, has_letter,
+    KIND_FUNCTION, KIND_TABLE, CallSite, FileIndex, LiteralUse, Owner, ShapeSources, Trial,
+    VariantShapes, Wrapper, is_test_path, has_letter,
 )
 from .lint import Diagnostic, LintSpec, LintToolError
 from .python_crap import (
@@ -1551,7 +1551,7 @@ def _letter_literals(words: list[str]) -> frozenset[str]:
     return frozenset(word for word in words if has_letter(word))
 
 
-def _text_literal(node: ast.AST) -> str | None:
+def _text_literal(node: ast.AST | None) -> str | None:
     if (
         isinstance(node, ast.Constant)
         and isinstance(node.value, str)
@@ -1574,17 +1574,19 @@ def _string_keys(display: ast.Dict) -> list[str]:
     ]
 
 
-def _display_words(node: ast.Tuple | ast.List | ast.Set) -> list[str]:
-    words: list[str] = []
+def _display_elements(node: ast.Tuple | ast.List | ast.Set) -> Iterator[ast.expr]:
     for element in node.elts:
         if isinstance(element, (ast.Tuple, ast.List, ast.Set)):
-            words.extend(_display_words(element))
-        elif (
-            isinstance(element, ast.Constant)
-            and isinstance(element.value, str)
-        ):
-            words.append(element.value)
-    return words
+            yield from _display_elements(element)
+        else:
+            yield element
+
+
+def _display_words(node: ast.Tuple | ast.List | ast.Set) -> list[str]:
+    return [
+        element.value for element in _display_elements(node)
+        if isinstance(element, ast.Constant) and isinstance(element.value, str)
+    ]
 
 
 def _word_display(node: ast.AST | None, minimum: int) -> frozenset[str] | None:
@@ -1627,17 +1629,16 @@ def _table_names(statement: ast.AST) -> list[str]:
     ]
 
 
-def _declared_tables(
-    tree: ast.Module,
-) -> list[tuple[str, ast.stmt, frozenset[str]]]:
-    tables: dict[str, tuple[str, ast.stmt, frozenset[str]]] = {}
+type _DeclaredTable = tuple[str, ast.Assign | ast.AnnAssign, frozenset[str]]
+
+
+def _declared_tables(tree: ast.Module) -> list[_DeclaredTable]:
+    tables: dict[str, _DeclaredTable] = {}
     for statement in tree.body:
+        if not isinstance(statement, (ast.Assign, ast.AnnAssign)):
+            continue
         for name in _table_names(statement):
-            literals = _declared_literals(
-                statement.value
-                if isinstance(statement, (ast.Assign, ast.AnnAssign))
-                else statement
-            )
+            literals = _declared_literals(statement.value)
             if literals is not None:
                 tables[name] = (name, statement, literals)
     return list(tables.values())
@@ -1833,8 +1834,7 @@ def _collect_owners(
         )
 
 
-def _python_owners(relative: str, source: str) -> list[Owner]:
-    tree = parse_tree(relative, source)
+def _python_owners(relative: str, tree: ast.Module, tables: list[_DeclaredTable]) -> list[Owner]:
     owners = [
         Owner(
             relative,
@@ -1844,7 +1844,7 @@ def _python_owners(relative: str, source: str) -> list[Owner]:
             statement.end_lineno or statement.lineno,
             literals,
         )
-        for name, statement, literals in _declared_tables(tree)
+        for name, statement, literals in tables
     ]
     _collect_owners(tree.body, "", relative, owners)
     return owners
@@ -1860,11 +1860,8 @@ def _module_functions(
     }
 
 
-def _format_literals(tree: ast.Module) -> frozenset[str]:
-    literals: set[str] = set()
-    for _name, _statement, values in _declared_tables(tree):
-        literals.update(values)
-    return frozenset(literals)
+def _format_literals(tables: list[_DeclaredTable]) -> frozenset[str]:
+    return frozenset().union(*(values for _name, _statement, values in tables))
 
 
 def _all_functions(tree: ast.Module) -> Iterator[_Function]:
@@ -2134,10 +2131,8 @@ def _new_trial(
 
 
 def _python_trials(
-    relative: str, source: str
+    relative: str, tree: ast.Module, formats: frozenset[str],
 ) -> list[Trial]:
-    tree = parse_tree(relative, source)
-    formats = _format_literals(tree)
     if not formats:
         return []
     functions = _module_functions(tree)
@@ -2153,15 +2148,70 @@ def _python_trials(
     return trials
 
 
+def _comparison_operands(node: ast.Compare) -> Iterator[ast.expr]:
+    yield node.left
+    yield from node.comparators
+    for operator, right in zip(node.ops, node.comparators, strict=True):
+        if isinstance(operator, (ast.In, ast.NotIn)) and isinstance(right, (ast.Tuple, ast.List, ast.Set)):
+            yield from _display_elements(right)
+
+
+def _keyword_values(keywords: list[ast.keyword]) -> Iterator[ast.expr]:
+    return (keyword.value for keyword in keywords)
+
+
+def _literal_operands(node: ast.AST) -> Iterator[ast.expr | None]:
+    match node:
+        case ast.Compare():
+            yield from _comparison_operands(node)
+        case ast.MatchValue(value=value):
+            yield value
+        case ast.Dict(keys=keys) | ast.MatchMapping(keys=keys):
+            yield from keys
+        case ast.arguments(defaults=defaults, kw_defaults=kw_defaults):
+            yield from defaults
+            yield from kw_defaults
+        case ast.Call(args=args, keywords=keywords):
+            yield from args
+            yield from _keyword_values(keywords)
+
+
+def _external_operands(
+    path: str, node: ast.AST, owned: frozenset[str],
+) -> Iterator[LiteralUse]:
+    for operand in _literal_operands(node):
+        literal = _text_literal(operand)
+        if operand is not None and literal is not None and literal not in owned:
+            yield LiteralUse(path, operand.lineno, literal)
+
+
+def _python_literal_uses(
+    path: str, tree: ast.Module, tables: list[_DeclaredTable],
+) -> Iterator[LiteralUse]:
+    declarations: dict[ast.AST | None, frozenset[str]] = {
+        statement.value: literals for _name, statement, literals in tables
+    }
+    pending: list[tuple[ast.AST, frozenset[str]]] = [(tree, frozenset())]
+    while pending:
+        node, owned = pending.pop()
+        owned = declarations.get(node, owned)
+        yield from _external_operands(path, node, owned)
+        pending.extend((child, owned) for child in ast.iter_child_nodes(node))
+
+
 def measure_variant_shapes(root: Path, paths: list[str]) -> VariantShapes:
-    """Index trial parsing and repeated dispatch vocabularies in the selected Python files."""
+    """Read dispatch owners, vocabulary uses, and trial parsing from Python."""
     sources = ((path, _read_source(root, path)) for path in paths)
     owners: list[Owner] = []
     trials: list[Trial] = []
+    uses: list[LiteralUse] = []
     for path, source in sources:
-        owners.extend(_python_owners(path, source))
-        trials.extend(_python_trials(path, source))
-    return VariantShapes(owners, tuple(trials))
+        tree = parse_tree(path, source)
+        tables = _declared_tables(tree)
+        owners.extend(_python_owners(path, tree, tables))
+        trials.extend(_python_trials(path, tree, _format_literals(tables)))
+        uses.extend(_python_literal_uses(path, tree, tables))
+    return VariantShapes(owners, tuple(trials), tuple(uses))
 
 
 _SKIPPED_TOKENS = frozenset({
@@ -2394,7 +2444,7 @@ def _arguments(call: ast.Call) -> list[ast.AST] | None:
     """The call's argument values, or None for an unpacked keyword argument."""
     if any(keyword.arg is None for keyword in call.keywords):
         return None
-    return [*call.args, *(keyword.value for keyword in call.keywords)]
+    return [*call.args, *_keyword_values(call.keywords)]
 
 
 def _forwarded(

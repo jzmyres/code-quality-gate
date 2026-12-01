@@ -13,8 +13,8 @@ from pathlib import Path
 from . import comments, compat_shims, env_surface, speculative_generality, swallowed_errors
 from .comments import Finding, shebang_words
 from .languages import (
-    KIND_FUNCTION, KIND_TABLE, CallSite, FileIndex, FunctionShape, NativeFunction, Owner, ShapeSources,
-    VariantShapes, Wrapper, has_letter, is_native_test_path,
+    KIND_FUNCTION, KIND_TABLE, CallSite, FileIndex, FunctionShape, LiteralUse, NativeFunction, Owner,
+    ShapeSources, VariantShapes, Wrapper, has_letter, is_native_test_path,
 )
 from .module_graph import Edge, ElispGraphRows, GraphSource, measured_path, unresolved
 
@@ -1054,10 +1054,11 @@ def _variant_shell_array_option(arg: ShellNode, fields: _ShellFields) -> bool:
     return bool(arg.get("Naked")) and _variant_shell_literal(fields.node(arg, "Value"), fields) == "-A"
 
 
-def _variant_shell_tables(tree: ShellNode, fields: _ShellFields) -> Iterator[Owner]:
+def _variant_shell_tables(tree: ShellNode, fields: _ShellFields) -> Iterator[tuple[Owner, ShellNode]]:
     for arg in _variant_shell_declarations(tree, fields):
         if "Array" in arg and len(keys := _variant_shell_keys(fields.node(arg, "Array"), fields)) > 1:
-            yield _variant_shell_owner(fields, arg, fields.read(arg, "Name.Value", str), KIND_TABLE, keys)
+            owner = _variant_shell_owner(fields, arg, fields.read(arg, "Name.Value", str), KIND_TABLE, keys)
+            yield owner, fields.node(arg, "Array")
 
 
 def _variant_shell_owner(
@@ -1099,16 +1100,72 @@ def _variant_shell_branch_literals(node: ShellNode, kind: str, fields: _ShellFie
     return set()
 
 
+def _shell_comparison_words(node: ShellNode, fields: _ShellFields) -> Iterator[ShellNode]:
+    if node.get("Op") in {"=", "==", "!=", "<", ">", "=~"}:
+        for side in ("X", "Y"):
+            operand = fields.node(node, side)
+            if operand.get("Type") == "Word":
+                yield operand
+
+
+def _shell_index_or_default(node: ShellNode, kind: str, fields: _ShellFields) -> ShellNode | None:
+    if "Index" in node:
+        index = fields.optional_node(node, "Index", kind)
+        return index if index is not None and index.get("Type") == "Word" else None
+    if kind == "Expansion" and node.get("Op") in {"-", ":-", "=", ":="}:
+        return fields.optional_node(node, "Word", kind)
+    return None
+
+
+def _shell_literal_words(node: ShellNode, kind: str, fields: _ShellFields) -> Iterator[ShellNode]:
+    match kind:
+        case "CallExpr":
+            yield from fields.nodes(node, "Args", kind)[1:]
+        case "CaseItem":
+            yield from fields.nodes(node, "Patterns", kind)
+        case "BinaryTest":
+            yield from _shell_comparison_words(node, fields)
+        case _ if (word := _shell_index_or_default(node, kind, fields)) is not None:
+            yield word
+
+
+def _shell_table_contains(
+    declarations: list[tuple[int, int, frozenset[str]]], offset: int, literal: str,
+) -> bool:
+    return any(start <= offset < end and literal in owned for start, end, owned in declarations)
+
+
+def _shell_literal_uses(
+    tree: ShellNode, fields: _ShellFields, tables: list[tuple[Owner, ShellNode]],
+) -> Iterator[LiteralUse]:
+    declarations = [
+        (fields.read(array, "Pos.Offset", int), fields.read(array, "End.Offset", int), owner.literals)
+        for owner, array in tables
+    ]
+    for node, kind in _shell_nodes(tree, fields):
+        for word in _shell_literal_words(node, kind, fields):
+            literal = _variant_shell_literal(word, fields)
+            if literal is None:
+                continue
+            offset = fields.read(word, "Pos.Offset", int)
+            if not _shell_table_contains(declarations, offset, literal):
+                yield LiteralUse(fields.source, fields.read(word, "Pos.Line", int), literal)
+
+
 def measure_variant_shapes(root: Path, paths: list[str], *, parse_shell: ShellParser) -> VariantShapes:
-    """Read shell dispatch vocabularies and format trials through the configured parser."""
+    """Read shell dispatch vocabularies and same-file uses through the configured parser."""
     owners: list[Owner] = []
+    uses: list[LiteralUse] = []
     for fields, tree in read_shell(root, paths, parse_shell).values():
-        owners.extend(_variant_shell_tables(tree, fields))
+        tables = list(_variant_shell_tables(tree, fields))
+        owners.extend(owner for owner, _array in tables)
+        if tables:
+            uses.extend(_shell_literal_uses(tree, fields, tables))
         literals: set[str] = set()
         _variant_shell_scope(tree, "File", fields, owners, literals)
         if literals:
             owners.append(_variant_shell_owner(fields, tree, "<module>", KIND_FUNCTION, frozenset(literals)))
-    return VariantShapes(owners)
+    return VariantShapes(owners, uses=tuple(uses))
 
 
 _SHELL_BRANCHES = frozenset({"IfClause", "WhileClause", "ForClause"})

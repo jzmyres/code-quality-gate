@@ -246,6 +246,7 @@ entry_points = [
     "quality_gate/elisp/qg-elisp-list.el",
     "quality_gate/elisp/qg-elisp-shims.el",
     "quality_gate/elisp/qg-elisp-swallowed.el",
+    "quality_gate/elisp/qg-elisp-variant.el",
     "quality_gate/elisp/qg-env-surface.el",
 ]
 allowed_dependencies = ["core", "other-adapters", "ratchet", "elisp-tests", "elisp-crap"]
@@ -493,6 +494,7 @@ adapter = "variant_dispatch"
 tier = 1
 enforcement = "enforced"
 scope = "tree"
+baseline = "quality-gate-variant-dispatch.toml"
 
 [checks.verification]
 adapter = "verification"

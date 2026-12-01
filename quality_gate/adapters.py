@@ -1840,7 +1840,7 @@ _register_adapter(AdapterDescriptor(
     policy.AdapterName.VARIANT_DISPATCH,
     ("scope", "base", "baseline"),
     variant_dispatch.parse_spec,
-    partial(variant_dispatch.run_variant_dispatch, driver_for=_variant_driver),
+    partial(variant_dispatch.run_variant_dispatch, driver_for=_variant_driver, suites_for=_shape_suites),
     location_coverage="complete",
     runs_suite=False,
     layer="interface",

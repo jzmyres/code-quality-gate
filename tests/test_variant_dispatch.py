@@ -20,11 +20,12 @@ from support import (
     BASE_CONFIG,
     FixtureCase,
     _add_check_to_class,
+    baseline_text,
     output,
 )
 
 from quality_gate import elisp_lang, python_lang, ratchet, shell_lang, variant_dispatch
-from quality_gate.adapters import GRAPH_SHELL_PARSER, _variant_driver, load_config
+from quality_gate.adapters import GRAPH_SHELL_PARSER, _shape_suites, _variant_driver, load_config
 from quality_gate.files import DiffBase
 from quality_gate.gate_result import CheckResult
 from quality_gate.shape import Diff
@@ -479,6 +480,25 @@ class VariantCase(FixtureCase):
         self.assertEqual(check["findings"], [])
         return check
 
+    def assert_vocabulary_literals(
+        self, path: str, lines: list[int], table: str, *, owner_path: str | None = None,
+    ) -> None:
+        findings = self.rejected()
+        self.assertEqual(len(findings), len(lines), findings)
+        for finding, line in zip(findings, lines, strict=True):
+            detail = report_object(finding, "measurement")
+            self.assertEqual(detail["code"], "vocabulary-literal")
+            self.assertEqual(detail["literal"], "alpha")
+            self.assertEqual(detail["owner"], {"path": owner_path or path, "line": 1, "name": table})
+            self.assertEqual(finding["location"], f"{path}:{line}")
+            self.assertEqual(
+                detail["message"],
+                f'vocabulary-literal variant-dispatch: {path}:{line} uses "alpha" '
+                f'outside its owning table {owner_path or path}:1 {table}. '
+                "Read this value through its owning table.",
+            )
+            self.assertEqual(finding["subject"], detail["message"])
+
     def assert_check_error(self, needle: str) -> dict[str, object]:
         result, document, check = self.run_variant()
         self.assertEqual(result.returncode, 2, output(result))
@@ -658,9 +678,52 @@ class DeclaredTableTests(VariantCase):
 
     def test_a_table_and_a_function_are_a_finding(self) -> None:
         self.add_file("pkg/app.py", TABLE_AND_FUNCTION)
-        finding = self.rejected()[0]
+        finding = next(row for row in self.rejected() if report_text(row, "subject").startswith("VSD"))
         kinds = [owner["kind"] for owner in report_rows(finding, "measurement", "owners")]
         self.assertEqual(kinds, ["table", "function"])
+
+    def test_vocabulary_literal_uses_in_python(self) -> None:
+        self.add_file("owner.py", 'TABLE = {"alpha": register("alpha"), "beta": 2}\n')
+        self.add_file(
+            "use.py",
+            'def run(kind="alpha"):\n'
+            '    mapping = {"alpha": 1}\n'
+            '    send(name="alpha")\n'
+            '    kind == "alpha"\n'
+            '    mapping.get(kind, "alpha")\n'
+            '    match kind:\n'
+            '        case {"alpha": value}: pass\n'
+            '        case "alpha": pass\n'
+            '    send(f"unknown alpha: {kind}", "unknown alpha")\n',
+        )
+        self.add_file("test_use.py", 'send("alpha")\n')
+        self.assert_vocabulary_literals("use.py", [1, 2, 3, 4, 5, 7, 8], "TABLE", owner_path="owner.py")
+
+    def test_vocabulary_literal_baseline_counts_uses_and_survives_line_shifts(self) -> None:
+        baseline = "quality-gate-variant-dispatch.toml"
+        self.write_config(variant_config(extra=f'baseline = "{baseline}"\n'))
+        self.add_file(baseline, baseline_text([], check=VARIANT_CHECK, metric_version="variant-dispatch/1"))
+        self.add_file("owner.py", TABLE_DICT_ONE)
+        self.add_file("use.py", 'send("alpha", "alpha")\nsend("alpha")\n')
+        finding, = self.rejected()
+        self.assertEqual(finding["value"], 3)
+        self.assertEqual(report_text(finding, "measurement", "message").split()[2], "use.py:1")
+        entry = {"subject": finding["subject"], "bound": 3, "reason": "fixture exception"}
+        self.add_file(
+            baseline, baseline_text([entry], check=VARIANT_CHECK, metric_version="variant-dispatch/1"),
+        )
+        self.add_file("use.py", '\nsend("alpha", "alpha")\nsend("alpha")\n')
+        result, _document, check = self.run_variant()
+        self.assertEqual(result.returncode, 0, output(result))
+        covered, = report_rows(check, "findings")
+        self.assertTrue(covered["covered_by_baseline"])
+        self.assertEqual(covered["location"], "use.py:2")
+        self.add_file("use.py", '\nsend("alpha", "alpha")\nsend("alpha", "alpha")\n')
+        result, _document, check = self.run_variant()
+        self.assertEqual(result.returncode, 1, output(result))
+        blocked, = report_rows(check, "findings")
+        self.assertFalse(blocked["covered_by_baseline"])
+        self.assertIn('use.py:3 uses "alpha" outside its owning table owner.py:1 TABLE', result.stderr)
 
 
 class LispDispatchTests(VariantCase):
@@ -686,6 +749,21 @@ class LispDispatchTests(VariantCase):
         )
         self.assertEqual(report_value(self.accepted(), "measurement", "owners"), 1)
 
+    def test_vocabulary_literal_uses_in_lisp(self) -> None:
+        self.add_file(
+            "dispatch.el",
+            '(defconst variants \'(("alpha" . "alpha") ("beta" . 2)))\n'
+            '(defcustom supplier "alpha" "Pick alpha or beta.")\n'
+            '(defun dispatch (kind)\n'
+            '  "alpha"\n'
+            '  (list \'(("alpha" . 1)))\n'
+            '  (send "alpha")\n'
+            '  (equal kind "alpha")\n'
+            '  (pcase kind ("alpha" 1))\n'
+            '  (message "unknown alpha: %s" kind))\n',
+        )
+        self.add_file("dispatch-test.el", '(send "alpha")\n')
+        self.assert_vocabulary_literals("dispatch.el", [2, 5, 6, 7, 8], "variants")
 
     def test_cl_case_and_if_when_chain(self) -> None:
         self.add_file(
@@ -781,6 +859,25 @@ class ShellDispatchTests(VariantCase):
         )
         self.assertEqual(report_value(self.accepted(), "measurement", "owners"), 1)
 
+    def test_vocabulary_literal_uses_in_shell(self) -> None:
+        self.add_file(
+            "run.sh",
+            'declare -A variants=([alpha]=alpha [beta]=2)\n'
+            'kind=${supplier:-alpha}\n'
+            'declare -A options=([alpha]=1)\n'
+            'send alpha\n'
+            '[[ "$kind" == alpha ]]\n'
+            'case "$kind" in alpha) :;; esac\n'
+            'echo "unknown alpha: $kind"\n',
+        )
+        self.add_file("other.sh", "send alpha\n")
+        self.add_file(
+            "run_test.sh",
+            'declare -A variants=([alpha]=alpha [delta]=2)\n'
+            'send alpha\n',
+        )
+        self.assert_vocabulary_literals("run.sh", [2, 3, 4, 5, 6], "variants")
+
     def test_shell_tables_with_unkeyed_or_computed_elements_are_ignored(self) -> None:
         self.add_file(
             "run.sh",
@@ -824,6 +921,11 @@ class ChangedScopeTests(VariantCase):
     def setUp(self) -> None:
         super().setUp()
         self.write_config(variant_config(scope="changed", base="HEAD^"))
+
+    def test_changed_vocabulary_literal_use_is_reported(self) -> None:
+        self.base_commit({"owner.py": TABLE_DICT_ONE, "use.py": 'send("unknown")\n'})
+        self.change({"use.py": 'send("alpha")\n'})
+        self.assert_vocabulary_literals("use.py", [1], "TABLE", owner_path="owner.py")
 
     def test_a_changed_function_owner_reports_the_finding(self) -> None:
         self.base_commit({"pkg/app.py": PY_COMPARE_ONE})
@@ -903,7 +1005,9 @@ class SpecTests(VariantCase):
             "quality_gate.variant_dispatch.select_files",
             return_value=(["pkg/app.py"], []),
         ):
-            result = variant_dispatch.run_variant_dispatch(context, driver_for=_variant_driver)
+            result = variant_dispatch.run_variant_dispatch(
+                context, driver_for=_variant_driver, suites_for=_shape_suites,
+            )
         document = result.to_json()
         self.assertEqual(document["id"], VARIANT_CHECK)
         self.assertEqual(document["adapter"], "variant_dispatch")
@@ -1116,7 +1220,7 @@ class ReaderHelperTests(VariantCase):
             python_lang._or_pattern_literals(pattern),
             {"alpha", "beta"},
         )
-        owners = python_lang._python_owners("pkg/app.py", source)
+        owners = python_lang._python_owners("pkg/app.py", tree, python_lang._declared_tables(tree))
         self.assertEqual(
             [(owner.name, owner.kind) for owner in owners],
             [("TABLE", "table"), ("first", "function")],
@@ -1213,7 +1317,7 @@ class ReaderHelperTests(VariantCase):
             {"read_json", "read_csv", "load"},
         )
         self.assertEqual(
-            python_lang._format_literals(tree), {"json", "csv"}
+            python_lang._format_literals(python_lang._declared_tables(tree)), {"json", "csv"}
         )
         load = functions["load"]
         self.assertEqual(
@@ -1266,10 +1370,10 @@ class ReaderHelperTests(VariantCase):
             span, first, second, argument, frozenset({"alpha", "beta"})
         ))
         self.assertEqual(
-            len(python_lang._python_trials("pkg/app.py", TRIAL_OR)), 1
+            len(python_lang._python_trials("pkg/app.py", tree, frozenset({"json", "csv"}))), 1
         )
         self.assertEqual(
-            python_lang._python_trials("pkg/app.py", PY_COMPARE_ONE),
+            python_lang._python_trials("pkg/app.py", ast.parse(PY_COMPARE_ONE), frozenset()),
             [],
         )
 
@@ -1414,7 +1518,7 @@ class ReaderHelperTests(VariantCase):
             "quality_gate.variant_dispatch.select_files",
             return_value=(["pkg/app.py"], []),
         ):
-            candidates, count, base = variant_dispatch._measure(context, _variant_driver)
+            candidates, count, base = variant_dispatch._measure(context, _variant_driver, _shape_suites)
         self.assertEqual((candidates, count, base), ([], 1, None))
 
 

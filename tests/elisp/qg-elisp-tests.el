@@ -498,6 +498,44 @@ gate's instrumentation."
                   (function (lambda () callback))))
     (should-not (eq (qg-elisp-complexity-function-value form) 'callback))))
 
+(declare-function qg-elisp-variant-rows "qg-elisp-variant" (owner-reader forms))
+
+(ert-deftest qg-elisp-variant-locates-vocabulary-literals ()
+  "Locate operands in positioned forms and exclude the declaring expression and docstring."
+  (should (require 'qg-elisp-variant nil t))
+  (with-temp-buffer
+    (set-syntax-table emacs-lisp-mode-syntax-table)
+    (insert "(defconst variants '(\n"
+            "  (\"alpha\" . \"alpha\") (\"beta\" . 2)))\n"
+            "(defcustom preferred\n"
+            "  \"alpha\" \"Supplier to use.\")\n"
+            "(cl-defun dispatch (&optional (kind \"alpha\"))\n"
+            "  \"alpha\"\n"
+            "  (let ((mode \"alpha\"))\n"
+            "    (cond ((equal kind\n"
+            "                  \"alpha\") (send \"alpha\"))))\n"
+            "  (cl-case kind ((\"alpha\" \"beta\") (send \"tail\")))\n"
+            "  (pcase kind ((or \"alpha\" \"beta\") (list '((\"alpha\" . 1)))))\n"
+            "  (condition-case nil (send \"payload\") (error (send \"recovery\")))\n"
+            "  (funcall #'(lambda () (send \"scoped\")))\n"
+            "  \`((\"alpha\" . ,(send \"quasi\")))\n"
+            "  ((lambda () (send \"inline\"))))\n")
+    (goto-char (point-min))
+    (let (forms)
+      (dotimes (_ 3)
+        (push (read (current-buffer)) forms))
+      (cl-letf (((symbol-function 'qg-variant-atom)
+                 (lambda (form) (and (stringp form) form)))
+                ((symbol-function 'qg-variant-literal)
+                 (lambda (form) (and (stringp form) form)))
+                ((symbol-function 'qg-variant-table)
+                 (lambda (form) (when (consp form) ["alpha" "beta"]))))
+        (should (equal (qg-elisp-variant-rows #'ignore (nreverse forms))
+                       [[4 "alpha"] [5 "alpha"] [9 "alpha"] [9 "alpha"]
+                        [10 "alpha"] [10 "beta"] [10 "tail"] [11 "alpha"]
+                        [11 "beta"] [11 "alpha"] [12 "payload"] [12 "recovery"] [13 "scoped"]
+                        [14 "alpha"] [14 "quasi"] [15 "inline"]]))))))
+
 (provide 'qg-elisp-tests)
 (ert-run-tests-batch-and-exit t)
 ;;; qg-elisp-tests.el ends here
