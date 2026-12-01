@@ -9,11 +9,10 @@ import json
 import os
 import sys
 from collections.abc import Callable, Generator
-from importlib import import_module
 from operator import attrgetter
 from pathlib import Path as Path
 from types import ModuleType
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
 
 
 _collected_filename = attrgetter("obj.__file__")
@@ -146,8 +145,16 @@ def _import_path(copy: Path, original: Path, roots: list[str]) -> list[str]:
     return list(dict.fromkeys([*local, str(copy), *remaining]))
 
 
+def _load_pytest() -> ModuleType:
+    if not TYPE_CHECKING:
+        import pytest
+
+        return pytest
+    raise AssertionError("pytest runs in the mutation child")
+
+
 def _main(argv: list[str]) -> int:
-    pytest = import_module("pytest")
+    pytest = _load_pytest()
     source, report, relative_target, roots, *tests = argv
     original = Path(source).resolve()
     copy = Path.cwd().resolve()

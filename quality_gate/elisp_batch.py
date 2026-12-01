@@ -740,3 +740,26 @@ API_READER = _POSITIONED_READER + READ_MANIFEST + r"""
 
   (princ (json-encode (vconcat (mapcar #'qg-api-file (qg-reader-manifest))))))
 """
+
+
+MUTATION_READER = r"""
+(progn
+  (require 'qg-elisp-mutation)
+  (defvar qg-mutation-name (pop command-line-args-left))
+  (defvar qg-mutation-line (string-to-number (pop command-line-args-left)))
+  (defvar qg-mutation-report nil)
+
+  (advice-add 'qg-shape-definition :before
+    (lambda (form head _enclosing)
+      (save-excursion
+        (goto-char (symbol-with-pos-pos head))
+        (backward-up-list)
+        (when (and (equal (symbol-name (cadr form)) qg-mutation-name)
+                   (= (line-number-at-pos) qg-mutation-line))
+          (setq qg-mutation-report (vconcat (qg-elisp-mutation-definition head)))))))
+
+  (let ((standard-output #'ignore))
+""" + SHAPE_READER + r"""
+  )
+  (princ (json-encode qg-mutation-report)))
+"""

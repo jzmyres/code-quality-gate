@@ -72,7 +72,7 @@ PROFILE = {
     AdapterName.MODULE_TREE: ProfileRule(0, "module_edges", required=True, repository_wide=True),
     AdapterName.NAMES: ProfileRule(0, "names", required=True),
     AdapterName.PYTHON_CRAP: ProfileRule(6, "crap", languages.PYTHON, required=True),
-    "python_mutation": ProfileRule(required=False, language=languages.PYTHON),
+    AdapterName.MUTATION: ProfileRule(0, "mutants", required=False),
     AdapterName.SHAPE: ProfileRule(
         0, "shape_facts", required=True,
         limits=(("max_chain", 6), ("clone_min_tokens", 30), ("clone_similarity", 0.95)),

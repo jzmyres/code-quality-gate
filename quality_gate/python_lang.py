@@ -3,9 +3,11 @@ from __future__ import annotations
 
 import ast
 import builtins
+import copy
 import importlib.util
 import io
 import keyword
+import re
 import os.path
 import runpy
 import sys
@@ -13,24 +15,26 @@ import symtable
 import tokenize
 from .module_graph import UnresolvedReference
 from collections import Counter, defaultdict
-from collections.abc import Callable, Iterator, Sequence
-from dataclasses import dataclass, field
-from functools import cache
+from collections.abc import Callable, Iterable, Iterator, Sequence
+from dataclasses import dataclass, field, replace
+from functools import cache, singledispatch
 from importlib import import_module
 from importlib.machinery import (
     BuiltinImporter, FileFinder, FrozenImporter, ModuleSpec, PathFinder, all_suffixes,
 )
 from inspect import Parameter, Signature, signature
 from pathlib import Path
-from typing import Protocol, runtime_checkable
+from typing import Protocol, TypeGuard, runtime_checkable
 
 from . import comments, compat_shims, domain_model, module_graph, names, swallowed_errors, untyped_interior
 from . import speculative_generality as generality
 from .env_surface import PythonImports as ScopedImports
 from .files import read_utf8
+from .gate_result import AdapterContext
 from .json_input import load_json
 from .languages import (
-    KIND_FUNCTION, KIND_TABLE, CallSite, FileIndex, LiteralUse, Owner, ShapeSources, Trial,
+    KIND_FUNCTION, KIND_TABLE, CallSite, FileIndex, FunctionShape, LiteralUse, Mutation, Mutants, Owner,
+    ShapeSources, Trial,
     VariantShapes, Wrapper, is_test_path, has_letter,
 )
 from .lint import Diagnostic, LintSpec, LintToolError
@@ -1921,14 +1925,20 @@ def _or_chain(
 _SCOPE_NODES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
 
 
-def _statement_list(value: object) -> list[ast.stmt] | None:
-    if isinstance(value, list) and value and all(isinstance(item, ast.stmt) for item in value):
-        return value
-    return None
+type _AstField = ast.AST | Sequence[_AstField] | str | int | float | complex | bytes | None
 
 
-def _child_blocks(value: object) -> Iterator[list[ast.stmt]]:
-    for item in value if isinstance(value, list) else [value]:
+def _is_statement_list(value: _AstField) -> TypeGuard[list[ast.stmt]]:
+    return isinstance(value, list) and bool(value) and all(isinstance(item, ast.stmt) for item in value)
+
+
+def _statement_list(value: _AstField) -> list[ast.stmt] | None:
+    return value if _is_statement_list(value) else None
+
+
+def _child_blocks(value: _AstField) -> Iterator[list[ast.stmt]]:
+    children: Sequence[_AstField] = value if isinstance(value, list) else (value,)
+    for item in children:
         if isinstance(item, ast.AST):
             yield from _blocks(item)
 
@@ -2399,12 +2409,7 @@ def parse_tree(relative: str, source: str | bytes) -> ast.Module:
 
 
 def file_index(relative: str, source: str) -> FileIndex[ShapeFunction]:
-    """Index definitions, calls and direct tests in one Python source."""
-    index, _references = _index_shape_file(relative, source)
-    return index
-
-
-def _index_shape_file(relative: str, source: str) -> tuple[FileIndex[ShapeFunction], tuple[CallSite, ...]]:
+    """Index definitions, calls, callable references and direct tests in one Python source."""
     tree = parse_tree(relative, source)
     functions: list[ShapeFunction] = []
     tests: set[str] = set()
@@ -2416,8 +2421,10 @@ def _index_shape_file(relative: str, source: str) -> tuple[FileIndex[ShapeFuncti
             _test_functions(tree.body, in_test=False, found=tests)
     except RecursionError as error:
         raise GateError(f"cannot index {relative}: {error}") from error
-    index = FileIndex(tuple(functions), tuple(sites.calls), frozenset(tests), is_test_path(relative))
-    return index, tuple(sites.references)
+    return FileIndex(
+        tuple(functions), tuple(sites.calls), frozenset(tests), is_test_path(relative),
+        references=tuple(sites.references),
+    )
 
 
 def _read_source(root: Path, relative: str) -> str:
@@ -2536,12 +2543,669 @@ def _shape_source(root: Path, path: str, content: bytes | None) -> str:
         raise GateError(f"cannot decode {path}: {error}") from error
 
 
-def measure_shape_facts(sources: ShapeSources) -> ShapeIndexes[ShapeFunction]:
+def measure_shape_facts(
+    sources: ShapeSources, *, index_file: Callable[[str, str], FileIndex[ShapeFunction]] = file_index,
+) -> ShapeIndexes[ShapeFunction]:
     """Index each live or historical Python file using the supplied revision bytes."""
-    indexes: dict[str, FileIndex[ShapeFunction]] = {}
-    references: list[CallSite] = []
-    for path, content in sources.contents.items():
-        index, sites = _index_shape_file(path, _shape_source(sources.root, path, content))
-        indexes[path] = index
-        references.extend(sites)
-    return ShapeIndexes(indexes, tuple(references))
+    indexes = {
+        path: index_file(path, _shape_source(sources.root, path, content))
+        for path, content in sources.contents.items()
+    }
+    references = tuple(site for index in indexes.values() for site in index.references)
+    return ShapeIndexes(indexes, references)
+
+
+@dataclass(frozen=True)
+class _Change:
+    operator: str
+    target: ast.stmt | ast.expr
+    replacement: str
+    replacement_node: ast.AST | None = None
+    delete: bool = False
+    rule: str | None = None
+    index: int = -1
+
+
+_FLIPS: dict[type[ast.cmpop], tuple[type[ast.cmpop], str]] = {
+    ast.Eq: (ast.NotEq, "!="),
+    ast.NotEq: (ast.Eq, "=="),
+    ast.Lt: (ast.GtE, ">="),
+    ast.LtE: (ast.Gt, ">"),
+    ast.Gt: (ast.LtE, "<="),
+    ast.GtE: (ast.Lt, "<"),
+    ast.In: (ast.NotIn, "not in"),
+    ast.NotIn: (ast.In, "in"),
+    ast.Is: (ast.IsNot, "is not"),
+    ast.IsNot: (ast.Is, "is"),
+}
+
+
+def _self_comparison(left: ast.AST, right: ast.AST) -> bool:
+    """Whether both sides are the same plain name or the same constant."""
+    if isinstance(left, ast.Name) and isinstance(right, ast.Name):
+        return left.id == right.id
+    if isinstance(left, ast.Constant) and isinstance(right, ast.Constant):
+        return ast.dump(left) == ast.dump(right)
+    return False
+
+
+@singledispatch
+def _expression_changes(node: ast.AST) -> list[_Change]:
+    return []
+
+
+@_expression_changes.register
+def _comparison_changes(node: ast.Compare) -> list[_Change]:
+    changes = []
+    for position, operator in enumerate(node.ops):
+        flipped = _FLIPS.get(type(operator))
+        if flipped is None:
+            continue
+        flipped_type, text = flipped
+        changed = copy.deepcopy(node)
+        changed.ops[position] = flipped_type()
+        left = node.left if position == 0 else node.comparators[position - 1]
+        right = node.comparators[position]
+        rule = (
+            "self-comparison"
+            if _self_comparison(left, right) else None
+        )
+        changes.append(_Change(
+            text, node, ast.unparse(changed), changed, rule=rule,
+        ))
+    return changes
+
+
+@_expression_changes.register
+def _boolean_changes(node: ast.BoolOp) -> list[_Change]:
+    flipped = ast.Or if isinstance(node.op, ast.And) else ast.And
+    changed = copy.deepcopy(node)
+    changed.op = flipped()
+    name = "or" if flipped is ast.Or else "and"
+    return [_Change(name, node, ast.unparse(changed), changed)]
+
+
+def _negation(target: ast.expr) -> _Change:
+    changed = ast.UnaryOp(op=ast.Not(), operand=copy.deepcopy(target))
+    return _Change("not", target, f"not ({ast.unparse(target)})", changed)
+
+
+@_expression_changes.register
+def _condition_changes(node: ast.If | ast.While | ast.IfExp) -> list[_Change]:
+    return [_negation(node.test)]
+
+
+@_expression_changes.register
+def _comprehension_changes(node: ast.comprehension) -> list[_Change]:
+    return [_negation(test) for test in node.ifs]
+
+
+@_expression_changes.register
+def _return_changes(node: ast.Return) -> list[_Change]:
+    value = node.value
+    if value is None:
+        changed_return = ast.Return(value=ast.Constant(value=None))
+        return [_Change(
+            "return None", node, "return None", changed_return, rule="return None"
+        )]
+    if isinstance(value, ast.Constant) and isinstance(value.value, bool):
+        changed = ast.Constant(value=not value.value)
+        return [_Change(
+            f"return {not value.value}", value, ast.unparse(changed), changed
+        )]
+    changed = ast.Constant(value=None)
+    rule = "return None" if (
+        isinstance(value, ast.Constant) and value.value is None
+    ) else None
+    return [_Change("return None", value, "None", changed, rule=rule)]
+
+
+def _integer_literal(value: int) -> ast.expr:
+    """The expression source for an integer, negative sign included."""
+    if value < 0:
+        return ast.UnaryOp(op=ast.USub(), operand=ast.Constant(value=-value))
+    return ast.Constant(value=value)
+
+
+def _signed_constant(node: ast.AST) -> int | None:
+    """The value of a minus before an integer, or None for another node."""
+    if (
+        isinstance(node, ast.UnaryOp)
+        and isinstance(node.op, ast.USub)
+        and isinstance(node.operand, ast.Constant)
+        and not isinstance(node.operand.value, bool)
+        and isinstance(node.operand.value, int)
+    ):
+        return -node.operand.value
+    return None
+
+
+@_expression_changes.register
+def _signed_constant_changes(node: ast.UnaryOp) -> list[_Change]:
+    """A minus before an integer is one constant, so -1 becomes 0."""
+    signed = _signed_constant(node)
+    if signed is None:
+        return []
+    value = signed + 1
+    return [
+        _Change("n+1", node, str(value), _integer_literal(value))
+    ]
+
+
+@_expression_changes.register
+def _constant_changes(node: ast.Constant) -> list[_Change]:
+    if isinstance(node.value, bool) or node.value is None:
+        return []
+    if isinstance(node.value, int):
+        changed = _integer_literal(node.value + 1)
+        return [_Change("n+1", node, str(node.value + 1), changed)]
+    if isinstance(node.value, str):
+        changed = ast.Constant(value="")
+        return [_Change("empty string", node, "''", changed)]
+    return []
+
+
+def _node_changes(node: ast.AST) -> list[_Change]:
+    changes = [_Change("delete", node, "", delete=True)] if isinstance(node, ast.stmt) else []
+    return changes + _expression_changes(node)
+
+
+def _skip_children(node: ast.AST) -> bool:
+    """A nested definition's body and a signed literal's digit are not walked."""
+    return isinstance(
+        node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)
+    ) or _signed_constant(node) is not None
+
+
+def _walk(function: ast.FunctionDef | ast.AsyncFunctionDef) -> Iterator[ast.AST]:
+    """The function's own nodes in source order, not a nested definition's."""
+    pending: list[ast.AST] = list(reversed(function.body))
+    while pending:
+        node = pending.pop()
+        yield node
+        if _skip_children(node):
+            continue
+        pending.extend(reversed(list(ast.iter_child_nodes(node))))
+
+
+def _raw_changes(function: ast.FunctionDef | ast.AsyncFunctionDef) -> list[_Change]:
+    """Every candidate change, ordered by the source position it targets."""
+    indexes = {id(node): index for index, node in enumerate(ast.walk(function))}
+    changes = [
+        replace(change, index=indexes[id(change.target)])
+        for node in _walk(function)
+        for change in _node_changes(node)
+    ]
+    return sorted(
+        changes,
+        key=lambda change: (change.target.lineno, change.target.col_offset),
+    )
+
+
+def _child_nodes(value: object) -> list[ast.AST]:
+    if isinstance(value, list):
+        return [child for child in value if isinstance(child, ast.AST)]
+    return [value] if isinstance(value, ast.AST) else []
+
+
+def _parents(root: ast.AST) -> dict[int, tuple[ast.AST, str]]:
+    found: dict[int, tuple[ast.AST, str]] = {}
+    for parent in ast.walk(root):
+        for name, value in ast.iter_fields(parent):
+            for child in _child_nodes(value):
+                found[id(child)] = (parent, name)
+    return found
+
+
+def _body(parent: ast.AST, name: str) -> list[ast.AST]:
+    value = getattr(parent, name)
+    assert isinstance(value, list)
+    return value
+
+
+def _mutation_statement_list(
+    function: ast.FunctionDef | ast.AsyncFunctionDef, target: ast.AST,
+    parents: dict[int, tuple[ast.AST, str]],
+) -> list[ast.AST] | None:
+    parent, name = parents.get(id(target), (None, ""))
+    if parent is None or not isinstance(getattr(parent, name, None), list):
+        return None
+    return _body(parent, name)
+
+
+def _is_function_only_statement(
+    function: ast.FunctionDef | ast.AsyncFunctionDef, target: ast.AST,
+    parents: dict[int, tuple[ast.AST, str]],
+) -> bool:
+    parent, name = parents.get(id(target), (None, ""))
+    if parent is not function or name != "body":
+        return False
+    statements = [
+        item for item in function.body
+        if not is_docstring(item)
+    ]
+    return statements == [target]
+
+
+def _statement(
+    target: ast.AST, parents: dict[int, tuple[ast.AST, str]]
+) -> ast.AST:
+    """The statement TARGET is, or the constant expression statement holding it."""
+    if isinstance(target, ast.stmt):
+        return target
+    parent, name = parents.get(id(target), (None, ""))
+    if parent is not None and isinstance(parent, ast.Expr) and name == "value":
+        return parent
+    return target
+
+
+def _docstring_change(
+    function: ast.FunctionDef | ast.AsyncFunctionDef, target: ast.AST,
+    parents: dict[int, tuple[ast.AST, str]],
+) -> bool:
+    """Whether TARGET is the first statement's string, the only docstring."""
+    statement = _statement(target, parents)
+    return (
+        bool(function.body)
+        and function.body[0] is statement
+        and isinstance(statement, ast.Expr)
+        and isinstance(statement.value, ast.Constant)
+        and isinstance(statement.value.value, str)
+    )
+
+
+def _constant_statement_change(
+    target: ast.AST, parents: dict[int, tuple[ast.AST, str]]
+) -> bool:
+    """Whether TARGET is a bare constant statement, which cannot change behaviour."""
+    statement = _statement(target, parents)
+    return (
+        isinstance(statement, ast.Expr)
+        and isinstance(statement.value, ast.Constant)
+    )
+
+
+def _suppression(
+    function: ast.FunctionDef | ast.AsyncFunctionDef, change: _Change,
+    parents: dict[int, tuple[ast.AST, str]],
+) -> str | None:
+    if change.rule is not None:
+        return change.rule
+    if _docstring_change(function, change.target, parents):
+        return "docstring"
+    if _constant_statement_change(change.target, parents):
+        return "constant statement"
+    if (
+        change.delete
+        and _is_function_only_statement(function, change.target, parents)
+    ):
+        return "only statement"
+    return None
+
+
+def _function_index(
+    module: ast.Module, function: ast.FunctionDef | ast.AsyncFunctionDef,
+) -> int:
+    """The walk index of FUNCTION's definition in MODULE."""
+    wanted = (
+        type(function), function.lineno, function.col_offset, function.name,
+    )
+    return next(
+        index for index, node in enumerate(ast.walk(module))
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+        and (type(node), node.lineno, node.col_offset, node.name) == wanted
+    )
+
+
+def _replace_target(root: ast.AST, index: int, change: _Change) -> None:
+    """Apply CHANGE to the node at INDEX in ROOT's walk order."""
+    target = list(ast.walk(root))[index]
+    parents = _parents(root)
+    parent, name = parents[id(target)]
+    if change.delete:
+        _delete_statement(_body(parent, name), target)
+        return
+    assert change.replacement_node is not None
+    replacement = copy.deepcopy(change.replacement_node)
+    ast.copy_location(replacement, target)
+    value = getattr(parent, name)
+    if isinstance(parent, ast.JoinedStr) and _empty_string_edit(change):
+        assert isinstance(target, ast.expr)
+        parent.values.remove(target)
+        return
+    if isinstance(value, list):
+        value[value.index(target)] = replacement
+    else:
+        setattr(parent, name, replacement)
+
+
+def _delete_statement(body: list[ast.AST], target: ast.AST) -> None:
+    position = body.index(target)
+    if len(body) == 1:
+        body[position] = ast.copy_location(ast.Pass(), target)
+    else:
+        del body[position]
+
+
+def _ast_mutated(
+    module: ast.Module, function_index: int, change: _Change,
+) -> ast.Module:
+    """A copy of MODULE with CHANGE applied to its target function."""
+    mutated = copy.deepcopy(module)
+    function = list(ast.walk(mutated))[function_index]
+    _replace_target(function, change.index, change)
+    return mutated
+
+
+def _mutated_line(change: _Change, source: str) -> str:
+    """The original line with the changed expression, or its deletion marker."""
+    target = change.target
+    lines = source.split("\n")
+    if change.delete:
+        statement = lines[target.lineno - 1].encode("utf-8")
+        end_column = target.end_col_offset if target.end_lineno == target.lineno else None
+        first = statement[target.col_offset:end_column].decode("utf-8")
+        return f"deleted: {first}"
+    assert change.replacement_node is not None
+    replacement = ast.unparse(change.replacement_node).encode("utf-8")
+    start = target.lineno
+    end = target.end_lineno or start
+    before = lines[start - 1].encode("utf-8")[:target.col_offset]
+    after = lines[end - 1].encode("utf-8")[target.end_col_offset:]
+    return (before + replacement + after).decode("utf-8").strip()
+
+
+@dataclass(frozen=True, kw_only=True)
+class _MutationLocation:
+    module: ast.Module
+    function_index: int
+    path: str
+    original: str
+    source: str
+
+
+def _deletion_span(
+    target: ast.stmt, lines: list[bytes], start: int, end: int,
+) -> tuple[int, int]:
+    start = _decorated_start(target, lines, start)
+    end_line = lines[(target.end_lineno or target.lineno) - 1]
+    if separator := re.match(rb"[ \t]*;[ \t]*", end_line[target.end_col_offset:]):
+        return start, end + separator.end()
+    before = lines[target.lineno - 1][:target.col_offset]
+    if separator := re.search(rb";[ \t]*$", before):
+        return start - len(separator.group()), end
+    return start, end
+
+
+def _decorated_start(target: ast.stmt, lines: list[bytes], start: int) -> int:
+    if isinstance(target, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and target.decorator_list:
+        for line in range(target.decorator_list[0].lineno - 1, -1, -1):
+            prefix = lines[line][:target.col_offset + 1]
+            if prefix.lstrip() == b"@":
+                return start - sum(map(len, lines[line:target.lineno - 1]))
+    return start
+
+
+def _source_span(
+    change: _Change, source: str, *, insert_pass: bool, fstring_text: bool,
+) -> tuple[int, int, str]:
+    """Locate the edit using the AST’s UTF-8 columns and physical LF lines."""
+    lines = [line.encode("utf-8") + b"\n" for line in source.split("\n")]
+    target = change.target
+    start, end = _node_offsets(target, lines)
+    if change.delete:
+        assert isinstance(target, ast.stmt)
+        start, end = _deletion_span(target, lines, start, end)
+        return start, end, "pass" if insert_pass else ""
+    assert change.replacement_node is not None
+    return start, end, "" if fstring_text else ast.unparse(change.replacement_node)
+
+
+def _node_offsets(target: ast.expr | ast.stmt, lines: list[bytes]) -> tuple[int, int]:
+    start = sum(map(len, lines[:target.lineno - 1])) + target.col_offset
+    end = sum(map(len, lines[:(target.end_lineno or target.lineno) - 1])) + (
+        target.end_col_offset or target.col_offset
+    )
+    return start, end
+
+
+def _empty_string_edit(change: _Change) -> bool:
+    replacement = change.replacement_node
+    return isinstance(replacement, ast.Constant) and replacement.value == ""
+
+
+_MODULE_COMPILE_MODE = "exec"
+
+
+def _checked_mutation(mutation: Mutation, expected: str, origin: _MutationLocation) -> Mutation:
+    original = origin.source.encode("utf-8")
+    for candidate in (mutation, replace(mutation, replacement=f"({mutation.replacement})")):
+        changed = candidate.apply(original)
+        try:
+            tree = ast.parse(changed, filename=origin.path)
+            if ast.dump(tree) == expected:
+                compile(changed, origin.path, _MODULE_COMPILE_MODE)
+                return candidate
+        except SyntaxError:
+            continue
+    return replace(mutation, rule="does not compile")
+
+
+def _mutation(
+    function: ast.FunctionDef | ast.AsyncFunctionDef,
+    change: _Change,
+    parents: dict[int, tuple[ast.AST, str]],
+    *,
+    origin: _MutationLocation,
+) -> Mutation:
+    rule = _suppression(function, change, parents)
+    insert_pass = change.delete and (
+        _mutation_statement_list(function, change.target, parents) == [change.target]
+    )
+    parent, _name = parents[id(change.target)]
+    fstring_text = isinstance(parent, ast.JoinedStr) and _empty_string_edit(change)
+    start, end, replacement = _source_span(
+        change, origin.source, insert_pass=insert_pass, fstring_text=fstring_text,
+    )
+    mutation = Mutation(change.operator, change.target.lineno, start, end, replacement,
+                        _mutated_line(change, origin.source), rule)
+    if rule is not None:
+        return mutation
+    expected = ast.dump(_ast_mutated(origin.module, origin.function_index, change))
+    if expected == origin.original:
+        return replace(mutation, rule="unparsed source unchanged")
+    return _checked_mutation(mutation, expected, origin)
+
+
+def _mutations(
+    function: ast.FunctionDef | ast.AsyncFunctionDef, source: str, limit: int,
+    path: str = "<mutation>",
+) -> list[Mutation]:
+    module = ast.parse(source)
+    function_index = _function_index(module, function)
+    module_function = list(ast.walk(module))[function_index]
+    assert isinstance(module_function, (ast.FunctionDef, ast.AsyncFunctionDef))
+    parents = _parents(module_function)
+    original = ast.dump(module)
+    found: list[Mutation] = []
+    generated = 0
+    for change in _raw_changes(module_function):
+        mutation = _mutation(
+            module_function,
+            change,
+            parents,
+            origin=_MutationLocation(
+                module=module, function_index=function_index, path=path, original=original, source=source
+            ),
+        )
+        found.append(mutation)
+        if mutation.rule is None:
+            generated += 1
+            if generated >= limit:
+                break
+    return found
+
+
+
+def measure_mutants(function: FunctionShape, source: bytes, limit: int) -> Mutants:
+    """Generate the Python operators for the selected AST definition."""
+    assert isinstance(function, ShapeFunction)
+    return Mutants(_mutations(function.node, source.decode("utf-8"), limit, function.path))
+
+
+def _imported_from(node: ast.ImportFrom) -> set[str]:
+    """The module names one 'from' import makes available."""
+    base = node.module or ""
+    modules = {base} if base else set()
+    modules.update(
+        f"{base}.{alias.name}" if base else alias.name
+        for alias in node.names if alias.name != "*"
+    )
+    return modules
+
+
+def _imported_modules(
+    node: ast.Import | ast.ImportFrom, modules: set[str],
+) -> None:
+    """Add the module names one import statement makes available."""
+    if isinstance(node, ast.Import):
+        modules.update(alias.name for alias in node.names)
+        return
+    modules.update(_imported_from(node))
+
+
+def _test_references(
+    relative: str, source: str,
+) -> tuple[set[str], set[str]]:
+    """The names a test file mentions and the modules it imports."""
+    tree = parse_tree(relative, source)
+    names: set[str] = set()
+    modules: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name):
+            names.add(node.id)
+        elif isinstance(node, ast.Attribute):
+            names.add(node.attr)
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            _imported_modules(node, modules)
+    return names, modules
+
+
+def _tests_by_function(
+    root: Path, functions: list[FunctionShape],
+    test_files: list[str], module_names: dict[str, frozenset[str]], *,
+    read_source: Callable[[Path, str], str] = read_utf8,
+) -> dict[str, tuple[str, ...]]:
+    references = {
+        relative: _test_references(relative, read_source(root, relative))
+        for relative in test_files
+    }
+    return {
+        function.identity: tuple(
+            relative for relative, (names, modules) in references.items()
+            if function.final_name in names
+            or not module_names[function.path].isdisjoint(modules)
+        )
+        for function in functions
+    }
+
+
+def _test_aliases(aliases: list[ast.alias], prefix: str) -> Iterable[tuple[str, str]]:
+    return (
+        (alias.asname or alias.name, f"{prefix}{alias.name}")
+        for alias in aliases if alias.name != "*"
+    )
+
+
+def _test_import_bindings(nodes: list[ast.AST]) -> Iterable[tuple[str, str]]:
+    for node in nodes:
+        if isinstance(node, ast.Import):
+            yield from _test_aliases(node.names, "")
+        elif isinstance(node, ast.ImportFrom) and not node.level:
+            yield from _test_aliases(node.names, f"{node.module}.")
+
+
+def _test_load_paths(nodes: list[ast.AST]) -> set[str]:
+    return {
+        ".".join(module_graph.callee_parts(node))
+        for node in nodes
+        if isinstance(node, (ast.Name, ast.Attribute)) and isinstance(node.ctx, ast.Load)
+    }
+
+
+def _qualify_test_paths(paths: set[str], local: str, imported: str) -> Iterable[str]:
+    for path in paths:
+        if path == local or path.startswith(f"{local}."):
+            yield imported + path[len(local):]
+
+
+def _bound_test_references(relative: str, source: str) -> set[str]:
+    """Qualify explicit uses through a binding with one import path in this file."""
+    nodes = list(ast.walk(ast.parse(source, filename=relative)))
+    paths = _test_load_paths(nodes)
+    imports: dict[str, set[str]] = {}
+    for local, imported in _test_import_bindings(nodes):
+        imports.setdefault(local, set()).add(imported)
+    return {
+        qualified for local, targets in imports.items() if len(targets) == 1
+        for qualified in _qualify_test_paths(paths, local, next(iter(targets)))
+    }
+
+
+def _reference_rank(
+    used: set[str], modules: frozenset[str], names: set[str], name: str,
+) -> tuple[bool, int, int]:
+    members = {
+        path.removeprefix(f"{module}.")
+        for module in modules for path in used if path.startswith(f"{module}.")
+    }
+    return name in members, len(names & members), len({member.split(".", 1)[0] for member in members})
+
+
+def _preferred_test_cohort(
+    function: FunctionShape, tests: tuple[str, ...], references: dict[str, set[str]],
+    modules: frozenset[str], names: set[str],
+) -> tuple[str, ...]:
+    ranks = {test: _reference_rank(references[test], modules, names, function.name) for test in tests}
+    best = max(ranks.values(), default=(False, 0, 0))
+    if best == (False, 0, 0):
+        return ()
+    preferred = tuple(test for test in tests if ranks[test] == best)
+    return () if preferred == tests else preferred
+
+
+def _preferred_pytest_tests(
+    functions: list[FunctionShape], tests: dict[str, tuple[str, ...]],
+    root: Path, module_names: dict[str, frozenset[str]], *,
+    read_source: Callable[[Path, str], str],
+) -> dict[str, tuple[str, ...]]:
+    references = {
+        relative: _bound_test_references(relative, read_source(root, relative))
+        for relative in dict.fromkeys(relative for cohort in tests.values() for relative in cohort)
+    }
+    names: dict[str, set[str]] = {}
+    for function in functions:
+        names.setdefault(function.path, set()).add(function.name)
+    return {
+        function.identity: _preferred_test_cohort(
+            function, tests[function.identity], references, module_names[function.path], names[function.path],
+        )
+        for function in functions
+    }
+
+
+def mutation_test_cohorts(
+    context: AdapterContext, functions: list[FunctionShape], test_files: list[str], test_runner: str,
+    read_source: Callable[[Path, str], str],
+) -> tuple[dict[str, tuple[str, ...]], dict[str, tuple[str, ...]]]:
+    """Match Python tests to changed functions and rank the optional pytest cohorts."""
+    imports = module_graph.PythonImports.from_repository(context.root, context.config.python_import_roots)
+    module_names = imports.identities(context.inventory_files)
+    tests = _tests_by_function(
+        context.root, functions, test_files, module_names, read_source=read_source,
+    )
+    preferred = (
+        _preferred_pytest_tests(functions, tests, context.root, module_names, read_source=read_source)
+        if test_runner == "pytest" else {}
+    )
+    return tests, preferred

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import re
+import shlex
 import shutil
 from .module_graph import UnresolvedReference
 from collections.abc import Callable, Iterator, Mapping, Sequence
@@ -13,8 +14,9 @@ from pathlib import Path
 from . import comments, compat_shims, env_surface, speculative_generality, swallowed_errors
 from .comments import Finding, shebang_words
 from .languages import (
-    KIND_FUNCTION, KIND_TABLE, CallSite, FileIndex, FunctionShape, LiteralUse, NativeFunction, Owner,
-    ShapeSources, VariantShapes, Wrapper, has_letter, is_native_test_path,
+    KIND_FUNCTION, KIND_TABLE, CallSite, FileIndex, FunctionShape, LiteralUse, Mutation, Mutants,
+    NativeFunction, Owner,
+    ShapeSources, VariantShapes, Wrapper, has_letter, is_native_test_path, source_mutation,
 )
 from .module_graph import Edge, ElispGraphRows, GraphSource, measured_path, unresolved
 
@@ -80,6 +82,10 @@ _SHELL_SINGLE_QUOTE = "SglQuoted"
 _SHELL_DOUBLE_QUOTE = "DblQuoted"
 
 
+_SHELL_BINARY_COMMAND = "BinaryCmd"
+_SHELL_CASE_CLAUSE = "CaseClause"
+_SHELL_IF_CLAUSE = "IfClause"
+
 _SHELL_SCHEMA: dict[str, dict[str, list[str] | str | type]] = {
     "File": {"Stmts": ["Stmt"]},
     "Stmt": {"Cmd": "", "Redirs": ["Redirect"]},
@@ -88,13 +94,13 @@ _SHELL_SCHEMA: dict[str, dict[str, list[str] | str | type]] = {
     "Redirect": {"Word": "Word", "Hdoc": "Word"},
     "Block": {"Stmts": ["Stmt"]},
     "Subshell": {"Stmts": ["Stmt"]},
-    "IfClause": {"Cond": ["Stmt"], "Then": ["Stmt"], "Else": "ElseClause"},
+    _SHELL_IF_CLAUSE: {"Cond": ["Stmt"], "Then": ["Stmt"], "Else": "ElseClause"},
     "ElseClause": {"Cond": ["Stmt"], "Then": ["Stmt"], "Else": "ElseClause"},
     "WhileClause": {"Cond": ["Stmt"], "Do": ["Stmt"]},
     "ForClause": {"Loop": "", "Do": ["Stmt"]},
     "WordIter": {"Items": ["Word"]},
     "CStyleLoop": {"Init": "", "Cond": "", "Post": ""},
-    "BinaryCmd": {"X": "Stmt", "Y": "Stmt"},
+    _SHELL_BINARY_COMMAND: {"X": "Stmt", "Y": "Stmt"},
     "FuncDecl": {"Body": "Stmt"},
     "Word": {"Parts": [""]},
     _SHELL_DOUBLE_QUOTE: {"Parts": [""]},
@@ -113,7 +119,7 @@ _SHELL_SCHEMA: dict[str, dict[str, list[str] | str | type]] = {
     "BinaryTest": {"X": "", "Y": ""},
     "UnaryTest": {"X": ""},
     "ParenTest": {"X": ""},
-    "CaseClause": {"Word": "Word", "Items": ["CaseItem"]},
+    _SHELL_CASE_CLAUSE: {"Word": "Word", "Items": ["CaseItem"]},
     "CaseItem": {"Patterns": ["Word"], "Stmts": ["Stmt"]},
     "DeclClause": {"Args": ["Assign"]},
     "ArrayExpr": {"Elems": ["ArrayElem"]},
@@ -141,7 +147,7 @@ _SHELL_OPTIONAL_FIELDS: dict[tuple[str, str], object] = {
     ("Redirect", "Hdoc"): None,
     ("Block", "Stmts"): [],
     ("Subshell", "Stmts"): [],
-    ("IfClause", "Else"): None,
+    (_SHELL_IF_CLAUSE, "Else"): None,
     ("ElseClause", "Cond"): [],
     ("ElseClause", "Else"): None,
     ("WordIter", "Items"): [],
@@ -163,7 +169,7 @@ _SHELL_OPTIONAL_FIELDS: dict[tuple[str, str], object] = {
     ("Replace", "Orig"): None,
     ("Replace", "With"): None,
     ("Expansion", "Word"): None,
-    ("CaseClause", "Items"): [],
+    (_SHELL_CASE_CLAUSE, "Items"): [],
     ("CaseItem", "Stmts"): [],
     ("DeclClause", "Args"): [],
     ("ArrayExpr", "Elems"): [],
@@ -796,7 +802,7 @@ def _shell_fallback(node: ShellNode, fields: _ShellFields) -> bytes | None:
 
 def _shell_swallowed_rows(fields: _ShellFields, tree: ShellNode) -> Iterator[swallowed_errors.Finding]:
     for node, kind in _shell_nodes(tree, fields):
-        if kind != "BinaryCmd" or fields.read(node, "Op", str) != "||":
+        if kind != _SHELL_BINARY_COMMAND or fields.read(node, "Op", str) != "||":
             continue
         target = _shell_fallback(node, fields)
         if target in {b"true", b":"}:
@@ -1015,7 +1021,7 @@ def _variant_shell_case(clause: ShellNode, fields: _ShellFields) -> set[str]:
     if _variant_shell_subject(subject, fields) is None:
         return set()
     literals: set[str] = set()
-    for item in fields.nodes(clause, "Items", "CaseClause"):
+    for item in fields.nodes(clause, "Items", _SHELL_CASE_CLAUSE):
         for word in fields.nodes(item, "Patterns"):
             value = _variant_shell_literal(word, fields)
             if value is not None:
@@ -1090,7 +1096,7 @@ def _variant_shell_function(node: ShellNode, fields: _ShellFields, owners: list[
         ))
 
 
-_VARIANT_SHELL_BRANCHES = {"CaseClause": _variant_shell_case, "IfClause": _variant_shell_if}
+_VARIANT_SHELL_BRANCHES = {_SHELL_CASE_CLAUSE: _variant_shell_case, _SHELL_IF_CLAUSE: _variant_shell_if}
 
 
 def _variant_shell_branch_literals(node: ShellNode, kind: str, fields: _ShellFields) -> set[str]:
@@ -1168,7 +1174,7 @@ def measure_variant_shapes(root: Path, paths: list[str], *, parse_shell: ShellPa
     return VariantShapes(owners, uses=tuple(uses))
 
 
-_SHELL_BRANCHES = frozenset({"IfClause", "WhileClause", "ForClause"})
+_SHELL_BRANCHES = frozenset({_SHELL_IF_CLAUSE, "WhileClause", "ForClause"})
 _SHELL_TOKEN_MARKERS = {
     "Stmt": ((), (";",)),
     "Word": ((), ()),
@@ -1202,11 +1208,11 @@ _SHELL_DECISION_RULES: dict[str, Callable[[ShellNode, _ShellFields, str], int]] 
     "ElseClause": lambda node, fields, _operator: (
         int(bool(fields.nodes(node, "Cond", "ElseClause")))
     ),
-    "BinaryCmd": lambda _node, _fields, operator: (
+    _SHELL_BINARY_COMMAND: lambda _node, _fields, operator: (
         int(operator in {"&&", "||"})
     ),
-    "CaseClause": lambda node, fields, _operator: (
-        sum(not _shell_catch_all(item, fields) for item in fields.nodes(node, "Items", "CaseClause"))
+    _SHELL_CASE_CLAUSE: lambda node, fields, _operator: (
+        sum(not _shell_catch_all(item, fields) for item in fields.nodes(node, "Items", _SHELL_CASE_CLAUSE))
     ),
 }
 
@@ -1381,3 +1387,110 @@ def measure_shape_facts(
             tuple(shell.functions), tuple(shell.calls), tests, is_native_test_path(path, sources.suites),
         )
     return indexes
+
+
+_SHELL_TEST_SWAPS = {
+    b"-eq": "-ne", b"-ne": "-eq", b"-lt": "-le", b"-le": "-lt",
+    b"=": "!=", b"!=": "=", b"-z": "-n", b"-n": "-z",
+}
+_SHELL_LOGIC_SWAPS = {"&&": "||", "||": "&&"}
+_SHELL_EXIT_SWAPS = {b"0": "1", b"1": "0"}
+
+
+def _shell_word_mutation(
+    word: ShellNode, fields: _ShellFields, swaps: Mapping[bytes, str], *, label: str = "",
+) -> Iterator[Mutation]:
+    literal = _source_word(_shell_word(word, fields), fields)
+    if literal is not None and (replacement := swaps.get(literal)) is not None:
+        start = fields.read(word, "Pos.Offset", int)
+        end = fields.read(word, "End.Offset", int)
+        yield source_mutation(fields.content, start, end, label + replacement, replacement)
+
+
+def _shell_test_arguments(args: list[ShellNode], fields: _ShellFields) -> Iterator[Mutation]:
+    while len(args) > 1 and _source_word(_shell_word(args[0], fields), fields) == b"!":
+        yield from _shell_word_mutation(args[0], fields, {b"!": ""}, label="drop !")
+        args = args[1:]
+    if len(args) == 2:
+        yield from _shell_word_mutation(args[0], fields, _SHELL_TEST_SWAPS)
+    elif len(args) == 3:
+        yield from _shell_word_mutation(args[1], fields, _SHELL_TEST_SWAPS)
+
+
+def _shell_call_mutants(node: ShellNode, fields: _ShellFields) -> Iterator[Mutation]:
+    args = fields.nodes(node, "Args", "CallExpr")
+    if not args:
+        return
+    name = _source_word(_shell_word(args[0], fields), fields, head=True)
+    if name == b"test":
+        yield from _shell_test_arguments(args[1:], fields)
+    elif name == b"exit" and len(args) == 2:
+        yield from _shell_word_mutation(args[1], fields, _SHELL_EXIT_SWAPS, label="exit ")
+    elif _shell_bracket_test(args, fields):
+        yield from _shell_test_arguments(args[1:-1], fields)
+
+
+def _shell_bracket_test(args: list[ShellNode], fields: _ShellFields) -> bool:
+    return _shell_word(args[0], fields)[1] == b"[" and _shell_word(args[-1], fields)[1] == b"]"
+
+
+def _shell_operator_mutants(node: ShellNode, kind: str, fields: _ShellFields) -> Iterator[Mutation]:
+    if kind == "Stmt" and fields.read(node, "Negated", bool, kind):
+        start = fields.read(node, "Pos.Offset", int)
+        yield source_mutation(fields.content, start, start + 1, "drop !", "")
+    if kind in {_SHELL_BINARY_COMMAND, "BinaryTest", "UnaryTest"}:
+        yield from _shell_token_mutant(node, fields)
+
+
+def _shell_token_mutant(node: ShellNode, fields: _ShellFields) -> Iterator[Mutation]:
+    operator = fields.read(node, "Op", str)
+    start = fields.read(node, "OpPos.Offset", int)
+    if replacement := _SHELL_LOGIC_SWAPS.get(operator) or _SHELL_TEST_SWAPS.get(operator.encode()):
+        yield source_mutation(fields.content, start, start + len(operator), replacement, replacement)
+    elif operator == "!":
+        yield source_mutation(fields.content, start, start + 1, "drop !", "")
+
+
+def _shell_body_mutants(node: ShellNode, kind: str, fields: _ShellFields) -> Iterator[Mutation]:
+    kind = kind or fields.read(node, "Type", str)
+    if kind == "FuncDecl":
+        return
+    yield from _shell_operator_mutants(node, kind, fields)
+    if kind == "CallExpr":
+        yield from _shell_call_mutants(node, fields)
+    for child, role in _shell_children(node, kind, _SHELL_SCHEMA[kind], fields):
+        yield from _shell_body_mutants(child, role, fields)
+
+
+def _shell_entry_probe(marker: Path, *, start: int, end: int, source: bytes) -> Mutation:
+    replacement = "{ command printf reached > " + shlex.quote(str(marker)) + "; }"
+    return source_mutation(source, start, end, "reach", replacement)
+
+
+def measure_mutants(
+    function: FunctionShape, source: bytes, limit: int, *, parse_shell: ShellParser,
+) -> Mutants:
+    """Locate Bash mutation targets with the pinned parser's UTF-8 offsets."""
+    fields = _ShellFields(function.path, source)
+    tree = parse_shell(source, function.path)
+    body = _shell_mutation_body(tree, fields, function)
+    changes = sorted(_shell_body_mutants(body, "Stmt", fields), key=lambda edit: edit.start)
+    return Mutants(changes[:limit], reach=partial(
+        _shell_entry_probe, start=fields.read(body, "Pos.Offset", int),
+        end=fields.read(body, "End.Offset", int), source=source,
+    ))
+
+
+def _shell_mutation_body(tree: ShellNode, fields: _ShellFields, function: FunctionShape) -> ShellNode:
+    for node, kind in _shell_nodes(tree, fields):
+        if kind == "FuncDecl" and _same_shell_definition(node, fields, function):
+            return fields.node(node, "Body")
+    raise fields.error(f"cannot locate function {function.name} at line {function.start_line}")
+
+
+def _same_shell_definition(node: ShellNode, fields: _ShellFields, function: FunctionShape) -> bool:
+    return (
+        fields.read(node, "Name.Value", str) == function.name
+        and fields.read(node, "Pos.Line", int) == function.start_line
+        and json.dumps(_shell_structure(node), sort_keys=True) == function.definition
+    )

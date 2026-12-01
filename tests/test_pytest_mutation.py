@@ -17,9 +17,11 @@ from support import report_value
 from support import RunOptions, output, report_text, report_strings, shape_function
 from test_python_mutation import MutationCase, mutation_config
 
-from quality_gate import pytest_mutation_run, python_lang, python_mutation
+from quality_gate import pytest_mutation_run, python_lang, mutation as engine
 from quality_gate.policy import GateError
 from quality_gate.runner import RunResult
+
+from quality_gate.languages import Mutation
 
 __all__ = ()
 
@@ -173,7 +175,7 @@ class PytestMutationTests(PytestMutationCase):
 
     def test_mutant_timeout_cannot_kill(self) -> None:
         self.prepare("def test_flag():\n    assert flag()\n", mutant_seconds=2)
-        real_run = python_mutation.run
+        real_run = engine.run
 
         def time_out_mutant(argv: list[str], **kwargs: Unpack[RunOptions]) -> RunResult:
             cwd = kwargs.get("cwd")
@@ -181,7 +183,7 @@ class PytestMutationTests(PytestMutationCase):
                 return RunResult(tuple(argv), "budget", None, timed_out=True)
             return real_run(argv, **kwargs)
 
-        with mock.patch.object(python_mutation, "run", side_effect=time_out_mutant):
+        with mock.patch.object(engine, "run", side_effect=time_out_mutant):
             self.assert_pytest_error("mutant run", "timed out after 2 s")
 
 
@@ -257,7 +259,7 @@ class PreferredCohortTests(PytestMutationCase):
             "def test_flag():\n    if not target():\n        raise RuntimeError()\n",
             other_tests="def test_indirect_flag():\n    assert getattr(app, 'flag')()\n",
         )
-        with mock.patch.object(python_mutation, "_run_pytest", wraps=python_mutation._run_pytest) as runs:
+        with mock.patch.object(engine, "_run_pytest", wraps=engine._run_pytest) as runs:
             self.assert_pytest_error("mutant run", f"call error in {self.fallback_file}::test_flag")
         precise = [self.fallback_file]
         self.assertEqual(self.attempts(runs), [("original tests", precise), ("mutant run", precise)])
@@ -325,13 +327,13 @@ class PreferredCohortTests(PytestMutationCase):
             IMPORT + "def test_preferred():\n    if not flag():\n        raise RuntimeError()\n",
             "from pkg import app\ndef test_other():\n    assert getattr(app, 'flag')()\n",
         )
-        with mock.patch.object(python_mutation, "_run_pytest", wraps=python_mutation._run_pytest) as runs:
+        with mock.patch.object(engine, "_run_pytest", wraps=engine._run_pytest) as runs:
             self.assert_pytest_error("mutant run", f"call error in {self.preferred_file}::test_preferred")
         preferred = [self.preferred_file]
         self.assertEqual(self.attempts(runs), [("original tests", preferred), ("mutant run", preferred)])
 
     def record_passing_attempts(self) -> tuple[dict[str, object], list[tuple[str, list[str]]]]:
-        with mock.patch.object(python_mutation, "_run_pytest", wraps=python_mutation._run_pytest) as runs:
+        with mock.patch.object(engine, "_run_pytest", wraps=engine._run_pytest) as runs:
             result, _document, check = self.run_mutation()
         self.assertEqual(result.returncode, 0, output(result))
         return check, self.attempts(runs)
@@ -396,7 +398,7 @@ class OriginalReuseTests(PytestMutationCase):
         self.assertEqual(killed, ["pkg/app.py:flag", "pkg/app.py:ready"])
 
     def run_and_record_kills(self) -> tuple[list[tuple[str, str, tuple[str, ...]]], list[str]]:
-        with mock.patch.object(python_mutation, "_run_pytest", wraps=python_mutation._run_pytest) as runs:
+        with mock.patch.object(engine, "_run_pytest", wraps=engine._run_pytest) as runs:
             result, _document, check = self.run_mutation()
         self.assertEqual(result.returncode, 0, output(result))
         copy_roots = [call.args[1] for call in runs.call_args_list]
@@ -411,29 +413,31 @@ class ReceiptTests(PytestMutationCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             function = shape_function(APP, path="app.py")
-            mutation = python_mutation._Mutation("fixture", 1, 0, 1, 0, "", 0, mutated_source="VALUE = 1\n")
-            spec = python_mutation.MutationSpec("changed", "HEAD", 10, 1, 10, "pytest")
+            target = root / "app.py"
+            target.write_text(APP, encoding="utf-8")
+            change = Mutation("fixture", 1, 0, len(APP.encode()), "VALUE = 1\n", "VALUE = 1")
+            spec = engine.MutationSpec("changed", "HEAD", 10, 1, 10, "pytest")
             with (
-                mock.patch.object(python_mutation, "_remaining", side_effect=[1, 0]),
-                mock.patch.object(python_mutation, "_fresh_copy", return_value=root),
-                mock.patch.object(python_mutation, "_run_pytest") as run_pytest,
+                mock.patch.object(engine, "_remaining", side_effect=[1, 0]),
+                mock.patch.object(engine, "_fresh_copy", return_value=root),
+                mock.patch.object(engine, "_run_pytest") as run_pytest,
             ):
-                result = python_mutation._run_mutant(
+                result = engine._run_mutant(
                     function,
-                    mutation,
+                    change,
                     ("tests/test_app.py",),
-                    session=python_mutation._MutationSession(
+                    session=engine._MutationSession(
                         spec=spec,
                         start=0,
                         root=root,
-                        copies=python_mutation._Copies(root, root),
+                        copies=engine._Copies(root, root),
                         numbers=[0],
                         tools_dir=root,
                     ),
                 )
             self.assertEqual(result, ("not run (over budget)", True))
             run_pytest.assert_not_called()
-            self.assertEqual((root / "app.py").read_text(), mutation.mutated_source)
+            self.assertEqual(target.read_bytes(), change.apply(APP.encode()))
 
     def test_original_receipt_is_reused_for_two_independently_verified_mutants(self) -> None:
         self.prepare(
@@ -455,41 +459,41 @@ class ReceiptTests(PytestMutationCase):
         self.assertEqual(kills, ["pkg/app.py:flag", "pkg/app.py:ready"])
 
     def test_cache_requires_a_successful_original_for_the_exact_order(self) -> None:
-        copies = python_mutation._Copies(self.base, self.base / "snapshot")
-        spec = python_mutation.MutationSpec("changed", "HEAD", 10, 1, 10, "pytest")
+        copies = engine._Copies(self.base, self.base / "snapshot")
+        spec = engine.MutationSpec("changed", "HEAD", 10, 1, 10, "pytest")
         function = shape_function(APP)
         cohort = ("tests/test_first.py", "tests/test_second.py")
         reverse = cohort[::-1]
-        receipt = python_mutation._PytestEvidence(("one",), ("one",), ())
-        other = python_mutation._PytestEvidence(("two",), ("two",), ())
+        receipt = engine._PytestEvidence(("one",), ("one",), ())
+        other = engine._PytestEvidence(("two",), ("two",), ())
         copies_used = [0]
 
-        def original(tests: tuple[str, ...]) -> bool | python_mutation._PytestEvidence:
-            return python_mutation._original_baseline(
+        def original(tests: tuple[str, ...]) -> bool | engine._PytestEvidence:
+            return engine._original_baseline(
                 function,
                 tests,
                 copies,
                 copies_used,
-                session=python_mutation._BaselineSession(
+                session=engine._BaselineSession(
                     root=self.base, spec=spec, start=0, tools_dir=self.base
                 ),
             )
 
         with (
-            mock.patch.object(python_mutation, "_remaining", return_value=5),
-            mock.patch.object(python_mutation, "_baseline", side_effect=[False, receipt, other]) as runs,
+            mock.patch.object(engine, "_remaining", return_value=5),
+            mock.patch.object(engine, "_baseline", side_effect=[False, receipt, other]) as runs,
         ):
             self.assertFalse(original(cohort))
             self.assertIs(original(cohort), receipt)
             self.assertIs(original(cohort), receipt)
             self.assertIs(original(reverse), other)
         self.assertEqual([call.args[1] for call in runs.call_args_list], [cohort, cohort, reverse])
-        with mock.patch.object(python_mutation, "_remaining", return_value=0):
+        with mock.patch.object(engine, "_remaining", return_value=0):
             self.assertFalse(original(cohort))
 
     def test_changed_measured_source_after_snapshot_rejects(self) -> None:
         self.prepare("def test_flag():\n    assert flag()\n")
-        real_copy = python_mutation._copy_tree
+        real_copy = engine._copy_tree
 
         def copy_then_change(source: Path, destination: Path) -> Path:
             copied = real_copy(source, destination)
@@ -497,8 +501,8 @@ class ReceiptTests(PytestMutationCase):
             return copied
 
         with (
-            mock.patch.object(python_mutation, "_copy_tree", side_effect=copy_then_change),
-            mock.patch.object(python_mutation, "_run_pytest") as run_pytest,
+            mock.patch.object(engine, "_copy_tree", side_effect=copy_then_change),
+            mock.patch.object(engine, "_run_pytest") as run_pytest,
         ):
             check = self.assert_check_error()
         self.assertIn("measured source changed while copying pkg/app.py", report_text(check, "reason"))
@@ -512,7 +516,7 @@ class ReceiptTests(PytestMutationCase):
 
     def assert_selection_change_refused(self, relative: str) -> None:
         self.prepare("def test_flag():\n    assert flag()\n")
-        real_copy = python_mutation._copy_tree
+        real_copy = engine._copy_tree
 
         def change_then_copy(source: Path, destination: Path) -> Path:
             if destination.name == "original-source":
@@ -521,9 +525,9 @@ class ReceiptTests(PytestMutationCase):
             return real_copy(source, destination)
 
         with (
-            mock.patch.object(python_mutation, "_copy_tree", side_effect=change_then_copy),
+            mock.patch.object(engine, "_copy_tree", side_effect=change_then_copy),
             mock.patch.object(
-                python_mutation, "_run_pytest", wraps=python_mutation._run_pytest,
+                engine, "_run_pytest", wraps=engine._run_pytest,
             ) as run_pytest,
         ):
             check = self.assert_check_error()
@@ -537,7 +541,7 @@ class ReceiptTests(PytestMutationCase):
         preferred = ["tests/app_test.py"]
         full = [*preferred, full_only]
         invocations = []
-        real_baseline = python_mutation._baseline
+        real_baseline = engine._baseline
 
         def complete(argv: list[str], *, cwd: Path, **_kwargs: object) -> RunResult:
             files = argv[8:]
@@ -553,16 +557,16 @@ class ReceiptTests(PytestMutationCase):
 
         def cutoff(
             function: python_lang.ShapeFunction, tests: tuple[str, ...],
-            copies: python_mutation._Copies, number: int, *, session: python_mutation._BaselineSession,
-        ) -> bool | python_mutation._PytestEvidence:
+            copies: engine._Copies, number: int, *, session: engine._BaselineSession,
+        ) -> bool | engine._PytestEvidence:
             if list(tests) != preferred:
                 return False
             return real_baseline(function, tests, copies, number, session=session)
 
         invocations.clear()
         with (
-            mock.patch.object(python_mutation, "run", side_effect=complete),
-            mock.patch.object(python_mutation, "_baseline", side_effect=cutoff),
+            mock.patch.object(engine, "run", side_effect=complete),
+            mock.patch.object(engine, "_baseline", side_effect=cutoff),
         ):
             result, _document, check = self.run_mutation()
         self.assert_over_budget(result, check)
@@ -570,7 +574,7 @@ class ReceiptTests(PytestMutationCase):
         self.assertEqual(self.mutants(check)[-1]["tests"], preferred)
 
     def passing_receipts(self, complete: Callable[..., RunResult]) -> dict[str, object]:
-        with mock.patch.object(python_mutation, "run", side_effect=complete):
+        with mock.patch.object(engine, "run", side_effect=complete):
             result, _document, check = self.run_mutation()
         self.assertEqual(result.returncode, 0, output(result))
         return check
@@ -598,21 +602,21 @@ class ReceiptTests(PytestMutationCase):
                 report.write_text(json.dumps(valid | changed), encoding="utf-8")
                 result = RunResult((), "completed", code)
                 with self.assertRaisesRegex(GateError, message):
-                    python_mutation._pytest_result(result, report, "pytest", 4, total_budget_cut=False)
+                    engine._pytest_result(result, report, "pytest", 4, total_budget_cut=False)
         report.write_text("[]", encoding="utf-8")
         with self.assertRaisesRegex(GateError, "invalid pytest evidence"):
-            python_mutation._pytest_result(
+            engine._pytest_result(
                 RunResult((), "completed", 0), report, "pytest", 4, total_budget_cut=False
             )
 
     def test_pytest_result_separates_budgets_and_runner_failure(self) -> None:
         report = self.base / "report.json"
         timeout = RunResult((), "budget", None, timed_out=True)
-        self.assertIsNone(python_mutation._pytest_result(timeout, report, "pytest", 4, total_budget_cut=True))
+        self.assertIsNone(engine._pytest_result(timeout, report, "pytest", 4, total_budget_cut=True))
         with self.assertRaisesRegex(GateError, "timed out"):
-            python_mutation._pytest_result(timeout, report, "pytest", 4, total_budget_cut=False)
+            engine._pytest_result(timeout, report, "pytest", 4, total_budget_cut=False)
         with self.assertRaisesRegex(GateError, "could not complete"):
-            python_mutation._pytest_result(
+            engine._pytest_result(
                 RunResult((), "signal", -15), report, "pytest", 4, total_budget_cut=False
             )
 
@@ -620,26 +624,26 @@ class ReceiptTests(PytestMutationCase):
         function = shape_function(APP)
         collected = ("one", "two")
         executed = ("one",)
-        baseline = python_mutation._PytestEvidence(collected, executed, ())
-        killed = python_mutation._PytestEvidence(collected, executed, executed)
+        baseline = engine._PytestEvidence(collected, executed, ())
+        killed = engine._PytestEvidence(collected, executed, executed)
         self.assertEqual(
-            python_mutation._pytest_outcome(function, baseline=baseline, evidence=None), "timed out"
+            engine._pytest_outcome(function, baseline=baseline, evidence=None), "timed out"
         )
         self.assertEqual(
-            python_mutation._pytest_outcome(function, baseline=baseline, evidence=baseline), "survived"
+            engine._pytest_outcome(function, baseline=baseline, evidence=baseline), "survived"
         )
         self.assertEqual(
-            python_mutation._pytest_outcome(function, baseline=baseline, evidence=killed), "killed"
+            engine._pytest_outcome(function, baseline=baseline, evidence=killed), "killed"
         )
         changed_cohorts = (
-            python_mutation._PytestEvidence(("one", "three"), executed, executed),
-            python_mutation._PytestEvidence(collected, ("two",), ("two",)),
+            engine._PytestEvidence(("one", "three"), executed, executed),
+            engine._PytestEvidence(collected, ("two",), ("two",)),
         )
         for other in changed_cohorts:
             with self.subTest(other=other), self.assertRaisesRegex(
                 GateError, "collected or executed different tests from the original",
             ):
-                python_mutation._pytest_outcome(function, baseline=baseline, evidence=other)
+                engine._pytest_outcome(function, baseline=baseline, evidence=other)
 
 
 @dataclass(frozen=True, kw_only=True)

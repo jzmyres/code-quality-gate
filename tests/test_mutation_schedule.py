@@ -1,23 +1,65 @@
-"""Mutation testing of this repository runs on demand."""
+"""Verify the checked mutation schedule and the separate manual decision harness."""
 from __future__ import annotations
 
 import re
 import unittest
+from dataclasses import replace
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import mock
 
-from support import GATE
+from support import BASE_CONFIG, GATE, stub_check_result
 
-from quality_gate.adapters import load_config
+import mutate_gate
+
+from quality_gate.adapters import adapter_for, load_config
+from quality_gate.files import select_files
+from quality_gate.gate_result import AdapterContext, CheckResult
+from quality_gate.policy import ConfigError
 
 __all__ = ()
 
 
 class MutationScheduleTests(unittest.TestCase):
-    def test_mutation_on_demand_policy_has_no_mutation_adapter(self) -> None:
+    def test_shipped_policy_leaves_mutation_on_demand(self) -> None:
         config = load_config(GATE)
-        self.assertEqual(
-            [check.id for check in config.checks.values() if check.adapter == "python_mutation"],
-            [],
-        )
+        self.assertNotIn("mutation", [check.adapter for check in config.checks.values()])
+        self.assertIsNotNone(adapter_for("mutation"))
+
+    def test_manual_harness_runs_both_native_classes_with_their_own_suites(self) -> None:
+        native = adapter_for("mutation")
+        self.assertIsNotNone(native)
+        assert native is not None
+        hook = "scripts/pre-push"
+        elisp = "quality_gate/elisp/qg-elisp-mutation.el"
+        classes = {hook: "hooks", elisp: "elisp"}
+        runs: dict[str, tuple[tuple[str, ...], list[str]]] = {}
+
+        def run(context: AdapterContext) -> CheckResult:
+            paths, _classes = select_files(context.config, context.check, context.files, context.classes)
+            runs[context.check.id] = (context.check.required, paths)
+            return stub_check_result(context.check, 300, satisfied=False)
+
+        with (
+            mock.patch("quality_gate.adapters.adapter_for", return_value=replace(native, run=run)),
+            mock.patch("quality_gate.files.validate_inventory", return_value=(list(classes), classes, [])),
+            mock.patch("quality_gate.files.git", return_value=b"empty-tree\n"),
+        ):
+            self.assertFalse(mutate_gate._run_native_mutations(GATE))
+        self.assertEqual(runs, {
+            "elisp-mutation": (("elisp-tests",), [elisp]),
+            "hooks-mutation": (("hook-tests",), [hook]),
+        })
+
+    def test_the_old_adapter_name_gets_the_unknown_adapter_error(self) -> None:
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "quality-gate.toml").write_text(BASE_CONFIG.replace(
+                'adapter = "command"', 'adapter = "python_mutation"',
+            ), encoding="utf-8")
+            message = "checks.smoke.adapter: expected one of .*python_mutation"
+            with self.assertRaisesRegex(ConfigError, message):
+                load_config(root)
 
     def test_mutation_on_demand_workflow_jobs_require_manual_dispatch(self) -> None:
         """Match job headers and inline or block run steps by workflow indentation."""

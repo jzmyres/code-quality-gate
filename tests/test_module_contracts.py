@@ -3,7 +3,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import json
-import os
 import shutil
 import subprocess
 import tempfile
@@ -122,17 +121,16 @@ def capability(*paths: str, name: str = "run-library", owner: str = "library") -
 
 class ShippedCapabilityTests(unittest.TestCase):
     def test_shipped_capability_ownership(self) -> None:
-        present = subprocess.check_output(
-            ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"], cwd=GATE,
-        )
+        sources = {
+            path for rule in load_config(GATE).rules for path in GATE.glob(rule.pattern)
+            if path.is_file() or path.is_symlink()
+        }
         with tempfile.TemporaryDirectory(prefix="qg-shipped-policy-") as directory:
             repo = Path(directory)
-            for relative in os.fsdecode(present).split("\0")[:-1]:
-                source = GATE / relative
-                if source.exists() or source.is_symlink():
-                    destination = repo / relative
-                    destination.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copy2(source, destination, follow_symlinks=False)
+            for source in sorted(sources):
+                destination = repo / source.relative_to(GATE)
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(source, destination, follow_symlinks=False)
 
             subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
             subprocess.run(["git", "add", "-A", "-f"], cwd=repo, check=True)

@@ -57,6 +57,7 @@ class Language:
     environment_reads: SourceDriver | None = None
     variant_shapes: Callable[[Path, list[str]], VariantShapes] | None = None
     shape_facts: ShapeDriver | None = None
+    mutants: MutantDriver | None = None
     lint: DiagnosticDriver[LintSpec] | None = None
     suite: SuiteDriver | None = None
     names: _CommentDriver[names.Binding] | None = None
@@ -267,6 +268,7 @@ class FileIndex(Generic[_ShapeFunction]):
     calls: tuple[CallSite, ...]
     tests: frozenset[str]
     is_test: bool = False
+    references: tuple[CallSite, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -296,6 +298,48 @@ class ShapeSources:
 
 
 type ShapeDriver = Callable[[ShapeSources], Mapping[str, FileIndex[FunctionShape]]]
+
+
+@dataclass(frozen=True)
+class Mutation:
+    """Replace the half-open UTF-8 byte span in a copied source file."""
+
+    operator: str
+    line: int
+    start: int
+    end: int
+    replacement: str
+    mutated_line: str
+    rule: str | None = None
+
+    def apply(self, source: bytes) -> bytes:
+        """Splice the replacement into the original bytes."""
+        if not 0 <= self.start <= self.end <= len(source):
+            raise ValueError("mutation span falls outside the source file")
+        return source[:self.start] + self.replacement.encode("utf-8") + source[self.end:]
+
+
+@dataclass(frozen=True)
+class Mutants:
+    """Hold the candidate edits and an optional function-entry reachability probe."""
+
+    changes: list[Mutation]
+    reach: Callable[[Path], Mutation] | None = None
+
+
+type MutantDriver = Callable[[FunctionShape, bytes, int], Mutants]
+
+
+def source_mutation(
+    source: bytes, start: int, end: int, operator: str, replacement: str,
+) -> Mutation:
+    """Show a native reader's edit in the context of its original source line."""
+    first = source.rfind(b"\n", 0, start) + 1
+    last = source.find(b"\n", end)
+    suffix = source[end:] if last < 0 else source[end:last]
+    changed = source[first:start] + replacement.encode("utf-8") + suffix
+    return Mutation(operator, source.count(b"\n", 0, start) + 1, start, end, replacement,
+                    changed.decode("utf-8").strip())
 
 
 def is_test_path(relative: str) -> bool:

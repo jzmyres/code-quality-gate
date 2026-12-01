@@ -212,9 +212,19 @@ Rules:
   `executed = ran - skipped`, and zero executed tests fail.
 * `python_crap.requires` names an earlier `python_tests` check. Anything else
   is a configuration error.
-* `python_mutation` requires `base` and has no `baseline` key. `scope`, when present, is
+* `mutation` replaces the `python_mutation` identifier, which is an unknown adapter.
+  It measures Python, Emacs Lisp, and shell through the language registry. It requires `base` and has no `baseline` key. `scope`, when present, is
   `changed`; `mutant_seconds` (default 10), `function_mutants` (default 20) and
-  `run_seconds` (default 300) are positive integers. `test_runner` is `unittest` by default.
+  `run_seconds` (default 300) are positive integers. Each mutant is a single source span
+  replacement in a repository copy. `requires` names an earlier test-producing check.
+  The gate's shipped policy contains no checks using this adapter. `make mutation` runs the
+  gate's Python, Emacs Lisp, and shell mutation tests on demand.
+  For Emacs Lisp this is an ERT suite from `elisp_tests`. Shell uses the required suite
+  in any language and reports functions with neither a test reference nor observed reach.
+  Python uses the named `python_tests` check or falls back to discovery when `requires`
+  is omitted. `test_runner` is `unittest` by default. The copied repository root is on the
+  isolated unittest interpreter's import path. Test homes and temporary directories are created
+  alongside the copied tree so fixture repositories can discover their own configuration.
   Set it to `pytest` to require verified collection and test execution in both copied trees.
   A strict subset ranked by explicit module and symbol use can run first. References to the exact
   changed function rank ahead of references to other symbols. A mutant that passes the preferred
@@ -223,6 +233,11 @@ Rules:
   cohort. Pytest originals and mutants run in fresh copies from the same snapshot. Source bytes used
   for selection must match the snapshot. `mutant_seconds`
   bounds each child invocation, and `run_seconds` includes both cohorts, copying and cleanup.
+  Python flips comparisons and `and`/`or`, negates conditions, changes return values, deletes
+  statements, increments integers and empties strings. Emacs Lisp swaps `<`/`<=`,
+  `>`/`>=`, `=`/`/=`, `eq`/negated `eq`, and `and`/`or`, drops `not`, swaps
+  returned `t`/`nil`, and increments integers. Shell swaps `-eq`/`-ne`, `-lt`/`-le`,
+  `=`/`!=`, `-z`/`-n`, `&&`/`||` and `exit 0`/`exit 1`, and drops `!`.
 * `shape` replaces the `python_shape` adapter identifier. It requires `base` and `crap_check`
   and has no `baseline` key. `scope` is `changed` or `tree`. `crap_check` names a `python_crap`
   or `elisp_crap` check whose `threshold`
@@ -350,7 +365,7 @@ without a language condition apply to every consumer.
 | `module_tree` | Yes | Python, Emacs Lisp, Bash, across the whole tree | 0 |
 | `names` | Yes | Python, Emacs Lisp | 0 |
 | `python_crap` | Yes | Python | 6 |
-| `python_mutation` | No | Python | — |
+| `mutation` | No | Python, Emacs Lisp, Bash | 0 |
 | `shape` | Yes | Python, Emacs Lisp, Bash | 0 findings, `max_chain` at most 6, `clone_min_tokens` at most 30, `clone_similarity` at most 0.95 |
 | `python_tests` | Yes | Python | — |
 | `secrets` | Yes | Repository | — |
@@ -829,7 +844,7 @@ The same `tests` evidence identifies producers for verification and its
 | `compat_shims` | `static` |
 | `speculative_generality` | `static` |
 | `domain_model` | `static` |
-| `python_mutation` | `static` |
+| `mutation` | `static` |
 | `fails_first` | `static` |
 | `elisp_crap` | `crap` |
 | `verification` | none |

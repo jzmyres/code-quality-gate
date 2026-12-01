@@ -63,7 +63,7 @@ from . import (
     profile,
     python_crap,
     python_lang,
-    python_mutation,
+    mutation,
     python_tests,
     python_types,
     ratchet,
@@ -131,6 +131,7 @@ from .runner import (
     Diagnostics,
     RunResult,
     RunTimeoutError,
+    default_workers,
     execution_outcome,
     mark_step,
     remaining_budget,
@@ -180,7 +181,7 @@ class AdapterDescriptor:
         self, requires: str | None, earlier: list[CheckDef]
     ) -> tuple[str, ...]:
         """The earlier check ids a check of this adapter depends on."""
-        if not self.requires_tests:
+        if not self.requires_tests or self.name == policy.AdapterName.MUTATION:
             return () if requires is None else (requires,)
         return (
             *test_check_dependencies(requires, earlier),
@@ -325,6 +326,10 @@ def _parse_shell(
 GRAPH_SHELL_PARSER = partial(_parse_shell, required_fields=lambda _node: {}, verify_reproduction=True)
 
 
+def _python_shape_facts(sources: languages.ShapeSources) -> shape.ShapeIndexes[python_lang.ShapeFunction]:
+    return python_lang.measure_shape_facts(sources, index_file=python_lang.file_index)
+
+
 LANGUAGE_DRIVERS = {
     languages.LISP: languages.Language(
         elisp_lang.measure_comments,
@@ -345,6 +350,7 @@ LANGUAGE_DRIVERS = {
         ),
         names=elisp_lang.measure_names,
         shape_facts=elisp_lang.measure_shape_facts,
+        mutants=elisp_lang.measure_mutants,
         api_shape=elisp_lang.measure_api_shape,
     ),
     languages.BASH: languages.Language(
@@ -360,6 +366,7 @@ LANGUAGE_DRIVERS = {
         environment_reads=_shell_environment_reads,
         variant_shapes=partial(shell_lang.measure_variant_shapes, parse_shell=GRAPH_SHELL_PARSER),
         shape_facts=partial(shell_lang.measure_shape_facts, parse_shell=GRAPH_SHELL_PARSER),
+        mutants=partial(shell_lang.measure_mutants, parse_shell=GRAPH_SHELL_PARSER),
     ),
     languages.PYTHON: languages.Language(
         comments.measure_python,
@@ -379,7 +386,8 @@ LANGUAGE_DRIVERS = {
             "python_tests", python_tests.probe_suite
         ),
         names=python_lang.measure_names,
-        shape_facts=python_lang.measure_shape_facts,
+        shape_facts=_python_shape_facts,
+        mutants=python_lang.measure_mutants,
         types=python_types.measure,
         api_shape=python_api.measure,
         untyped_interior=python_lang.measure_untyped_interior,
@@ -459,6 +467,93 @@ def _shape_suites(context: AdapterContext, language: str) -> frozenset[str]:
         select(context, check) for check in context.config.checks.values() if check.adapter == suite.adapter
     )
     return frozenset(itertools.chain.from_iterable(selected))
+
+
+def _mutation_suite_paths(
+    context: AdapterContext, language: str, required: tuple[CheckDef, ...],
+) -> frozenset[str]:
+    select = _SHAPE_SUITE_PATHS.get(language)
+    suite = LANGUAGE_DRIVERS[language].suite
+    if select is None or suite is None:
+        return frozenset()
+    return frozenset(
+        path for check in required if check.adapter == suite.adapter for path in select(context, check)
+    )
+
+
+def _ert_mutation_verified(result: RunResult) -> bool:
+    summaries = re.findall(
+        r"^Ran ([0-9]+) tests?, [0-9]+ results? as expected, ([0-9]+) unexpected",
+        result.combined_text, flags=re.MULTILINE,
+    )
+    if not summaries:
+        return False
+    total, unexpected = map(int, summaries[-1])
+    return total > 0 and int(unexpected > 0) == result.returncode
+
+
+def _ert_mutation_suite(spec: elisp_tests.ElispTestsSpec) -> mutation.Suite:
+    load_path = tuple(argument for path in spec.load_path for argument in ("-L", path))
+    return mutation.Suite(
+        (spec.emacs, "-Q", "--batch", *load_path, "-l", spec.suite, "-f", "ert-run-tests-batch-and-exit"),
+        (spec.suite,), failure_exit=1, verified=_ert_mutation_verified,
+    )
+
+
+@runtime_checkable
+class _PythonSuite(Protocol):
+    @property
+    def run(self) -> tuple[str, ...]:
+        ...
+
+
+def _mutation_command_argument(argument: str, files: list[str]) -> Iterable[str]:
+    if command.is_files_argument(argument):
+        return (f"./{name}" if name.startswith("-") else name for name in files)
+    if match := re.fullmatch(r"\{tool:([^{}]+)\}", argument):
+        return (str(tool_binary(match[1])),)
+    return (argument,)
+
+
+def _python_mutation_argv(root: Path, run: tuple[str, ...]) -> tuple[str, ...]:
+    prefix = (sys.executable, "-I", "-B")
+    argv = tuple(arg for token in run for arg in (prefix if token == "{python}" else (token,)))
+    if _uses_unittest_shards(root, run):
+        return (*argv, "--workers", str(default_workers()))
+    return argv
+
+
+def _uses_unittest_shards(root: Path, run: tuple[str, ...]) -> bool:
+    if len(run) < 2 or run[0] != "{python}":
+        return False
+    shard_runner = Path(__file__).with_name("test_shards.py")
+    try:
+        return (root / run[1]).samefile(shard_runner)
+    except OSError:
+        return False
+
+
+def _required_mutation_command(context: AdapterContext, check: CheckDef, files: list[str]) -> tuple[str, ...]:
+    spec = check.spec
+    if isinstance(spec, command.CommandSpec):
+        expand = partial(_mutation_command_argument, files=files)
+        return tuple(itertools.chain.from_iterable(map(expand, spec.run)))
+    if check.adapter == policy.AdapterName.PYTHON_TESTS and isinstance(spec, _PythonSuite):
+        return _python_mutation_argv(context.root, spec.run)
+    raise GateError(f"check {check.id}: test adapter {check.adapter!r} has no mutation runner")
+
+
+def _required_mutation_suite(context: AdapterContext, check: CheckDef) -> mutation.Suite:
+    if isinstance(check.spec, elisp_tests.ElispTestsSpec):
+        return _ert_mutation_suite(check.spec)
+    selected, _names = select_files(context.config, check, context.inventory_files, context.classes)
+    tests = tuple(path for path in selected if languages.is_test_path(path))
+    return mutation.Suite(_required_mutation_command(context, check, selected), tests or (check.id,))
+
+
+_MUTATION_DRIVERS = mutation.MutationDrivers(
+    LANGUAGE_DRIVERS, _mutation_suite_paths, _required_mutation_suite, python_lang.mutation_test_cohorts,
+)
 
 
 @overload
@@ -1500,8 +1595,8 @@ def _spec_budget(spec: object) -> int:
 
 
 def _mutation_budget(spec: object) -> int:
-    assert isinstance(spec, python_mutation.MutationSpec)
-    return python_mutation.budget(spec)
+    assert isinstance(spec, mutation.MutationSpec)
+    return mutation.budget(spec)
 
 
 ADAPTERS: dict[str, AdapterDescriptor] = {}
@@ -1827,12 +1922,13 @@ _register_adapter(AdapterDescriptor(
     layer="shape",
 ))
 _register_adapter(AdapterDescriptor(
-    "python_mutation",
-    ("scope", "base", "mutant_seconds", "function_mutants", "run_seconds", "test_runner"),
-    python_mutation.parse_spec,
-    python_mutation.run_python_mutation,
+    policy.AdapterName.MUTATION,
+    ("scope", "base", "mutant_seconds", "function_mutants", "run_seconds", "test_runner", "requires"),
+    mutation.parse_spec,
+    partial(mutation.run_mutation, drivers=_MUTATION_DRIVERS),
     location_coverage="complete",
     budget=_mutation_budget,
+    requires_tests=True,
     runs_suite=True,
     layer="detail",
 ))

@@ -6,7 +6,6 @@ import contextlib
 import io
 import os
 import shutil
-import subprocess
 import unittest
 from unittest import mock
 
@@ -497,11 +496,12 @@ class Example:
         self.assertIn("QG_PYTHON", {row.name for row in rows})
 
     def test_self_policy_enforces_elisp_environment_surface(self) -> None:
-        tracked = subprocess.check_output(
-            ["git", "ls-files", "--cached", "--others", "--exclude-standard", "-z"], cwd=GATE,
-        )
-        paths = [path for path in os.fsdecode(tracked).split("\0")[:-1]
-                 if (GATE / path).exists() or (GATE / path).is_symlink()]
+        paths = sorted({
+            source.relative_to(GATE).as_posix()
+            for rule in load_config(GATE).rules
+            for source in GATE.glob(rule.pattern)
+            if source.is_file() or source.is_symlink()
+        })
         elisp_paths = sorted(path for path in paths if path.endswith(".el"))
         self.assertTrue(elisp_paths)
 

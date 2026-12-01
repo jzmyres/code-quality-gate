@@ -157,7 +157,16 @@ class LanguageRegistryTests(unittest.TestCase):
                 if isinstance(facts, partial):
                     self.assertIs(facts.keywords["parse_shell"], adapters.GRAPH_SHELL_PARSER)
                     facts = facts.func
-                self.assertIs(facts, implementation.measure_shape_facts)
+                expected_facts = (
+                    adapters._python_shape_facts
+                    if language == languages.PYTHON else implementation.measure_shape_facts
+                )
+                self.assertIs(facts, expected_facts)
+                mutants = adapters.LANGUAGE_DRIVERS[language].mutants
+                if isinstance(mutants, partial):
+                    self.assertIs(mutants.keywords["parse_shell"], adapters.GRAPH_SHELL_PARSER)
+                    mutants = mutants.func
+                self.assertIs(mutants, implementation.measure_mutants)
         self.assertIs(adapters._language_driver("crap", "python"), python_crap.measure_records)
         self.assertIs(adapters._language_driver("suite_translation", "lisp"), elisp_tests.ert_records)
         rows: list[elisp_tests.ErtResult] = [{
@@ -166,6 +175,34 @@ class LanguageRegistryTests(unittest.TestCase):
         }]
         translated, = adapters._elisp_translation(rows)
         self.assertEqual((translated.name, translated.duration), ("passing", 0.25))
+
+    def test_shell_mutation_edits_only_pinned_parser_spans(self) -> None:
+        path = "fixture.sh"
+        source = (
+            b"f() {\n"
+            b"    printf 'test -eq 0 && exit 0'\n"
+            b"    ! test 1 -eq 0 && [ a != b ] || [[ ! -z \"$1\" && 1 -lt 2 ]]\n"
+            b"    test -n \"$1\"; test 1 -le 2; test 1 -ne 0; test a = b\n"
+            b"    assigned=1\n"
+            b"    exit 0; exit 1\n"
+            b"}\n"
+        )
+        driver = adapters.GRAPH_SHELL_PARSER
+        index = shell_lang.measure_shape_facts(
+            languages.ShapeSources(Path("."), {path: source}), parse_shell=driver,
+        )
+        function, = index[path].functions
+        changes = shell_lang.measure_mutants(function, source, 20, parse_shell=driver).changes
+        first = shell_lang.measure_mutants(function, source, 1, parse_shell=driver).changes
+        self.assertEqual(first, changes[:1])
+        self.assertEqual([change.operator for change in changes], [
+            "drop !", "-ne", "||", "=", "&&", "drop !", "-n", "||", "-le",
+            "-z", "-lt", "-eq", "!=", "exit 1", "exit 0",
+        ])
+        for change in changes:
+            with self.subTest(operator=change.operator, position=change.start):
+                self.assertEqual(change.apply(source).splitlines()[1], source.splitlines()[1])
+                driver(change.apply(source), path)
 
     def test_suite_parser_preserves_spec_and_metric(self) -> None:
         parse = mock.Mock()

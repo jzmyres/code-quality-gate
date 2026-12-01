@@ -43,7 +43,7 @@
              ((vectorp form)
               (mapcan (lambda (item) (qg-elisp-swallowed--unquotes item depth)) (append form nil)))))))
 
-(defun qg-elisp-swallowed--body (form)
+(defun qg-elisp-swallowed-binding-body (form)
   "Return the body and binding initializers evaluated by FORM."
   (append (mapcar (lambda (binding) (car-safe (cdr-safe binding))) (cadr form))
           (nthcdr 2 form)))
@@ -81,7 +81,7 @@ The body readers serve the generality and swallowed-error checks respectively.")
 
 (defconst qg-elisp-swallowed--body-readers
   '((quote . ignore) (lambda . cddr)
-    (let . qg-elisp-swallowed--body) (let* . qg-elisp-swallowed--body)
+    (let . qg-elisp-swallowed-binding-body) (let* . qg-elisp-swallowed-binding-body)
     (condition-case . qg-elisp-swallowed--case-body)
     (ignore-errors . cdr) (ignore-error . cdr))
   "Readers for evaluated parts of other forms with special syntax.")
@@ -150,9 +150,9 @@ The body readers serve the generality and swallowed-error checks respectively.")
   (require 'ert)
   (ert-deftest qg-swallowed-reader-coverage ()
     "Exercise the batch reader under the shipped suite's instrumentation."
-    (should (equal (qg-elisp-swallowed--body '(let ((value (read-value))) (use value)))
+    (should (equal (qg-elisp-swallowed-binding-body '(let ((value (read-value))) (use value)))
                    '((read-value) (use value))))
-    (should (equal (qg-elisp-swallowed--body '(let* (value) (work) value))
+    (should (equal (qg-elisp-swallowed-binding-body '(let* (value) (work) value))
                    '(nil (work) value)))
     (should (equal (qg-elisp-swallowed--case-body
                     '(condition-case failure (work) (error (recover failure))))

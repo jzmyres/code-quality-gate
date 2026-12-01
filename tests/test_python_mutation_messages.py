@@ -12,15 +12,17 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from quality_gate import python_mutation
+from quality_gate import mutation as engine, python_lang
+
+from quality_gate.languages import Mutation
 
 __all__ = ()
 
 
 class MessageTests(unittest.TestCase):
-    def generated(self, source: str) -> list[python_mutation._Mutation]:
+    def generated(self, source: str) -> list[Mutation]:
         function = syntax_node(ast.parse(source).body[0], ast.FunctionDef)
-        return python_mutation._mutations(function, source, 100)
+        return python_lang._mutations(function, source, 100)
 
     def test_a_non_ascii_prefix_is_shown_with_its_bytes(self) -> None:
         source = 'def choose(x):\n    return "éé" if x == 1 else "b"\n'
@@ -53,7 +55,7 @@ class MessageTests(unittest.TestCase):
         deleted = next(
             record for record in self.generated(source)
             if record.operator == "delete" and record.line == 2
-            and record.column == 11
+            and record.mutated_line.startswith("deleted: b =")
         )
         self.assertEqual(deleted.mutated_line, "deleted: b = 2")
 
@@ -70,7 +72,7 @@ class MessageTests(unittest.TestCase):
         deleted = next(
             record for record in self.generated(source)
             if record.operator == "delete" and record.line == 2
-            and record.column == 19
+            and record.mutated_line.startswith("deleted: b =")
         )
         self.assertEqual(deleted.mutated_line, "deleted: b = 20")
 
@@ -90,6 +92,14 @@ class MessageTests(unittest.TestCase):
         )
         self.assertEqual(changed.mutated_line, "return (x != 1)  # comment")
 
+    def test_empty_fstring_literal_leaves_the_surrounding_source_intact(self) -> None:
+        source = b'def work(number):\n    return f"prefix {number}"  # keep this\n'
+        changed = next(
+            record for record in self.generated(source.decode()) if record.operator == "empty string"
+        )
+        self.assertIsNone(changed.rule)
+        self.assertEqual(changed.apply(source), b'def work(number):\n    return f"{number}"  # keep this\n')
+
     def test_every_message_contains_its_replacement_once_on_its_line(self) -> None:
         source = (
             'def choose(x):\n'
@@ -102,8 +112,8 @@ class MessageTests(unittest.TestCase):
             '    return "éé" if x == 1 else text\n'
         )
         function = syntax_node(ast.parse(source).body[0], ast.FunctionDef)
-        changes = python_mutation._raw_changes(function)
-        records = python_mutation._mutations(function, source, 100)
+        changes = python_lang._raw_changes(function)
+        records = python_lang._mutations(function, source, 100)
         self.assertEqual(len(records), len(changes))
         for change, record in zip(changes, records, strict=True):
             with self.subTest(operator=record.operator, line=record.line):
@@ -124,11 +134,11 @@ class MessageTests(unittest.TestCase):
         source = "def work():\n    return 1\n"
         function = syntax_node(ast.parse(source).body[0], ast.FunctionDef)
         change = next(
-            item for item in python_mutation._raw_changes(function)
+            item for item in python_lang._raw_changes(function)
             if item.operator == "n+1"
         )
         self.assertEqual(
-            python_mutation._mutated_line(change, source), "return 2"
+            python_lang._mutated_line(change, source), "return 2"
         )
 
 
@@ -143,7 +153,7 @@ class InheritedPathTests(unittest.TestCase):
             with mock.patch.dict(os.environ, {
                 "PATH": f"{source_root / 'bin'}{os.pathsep}/usr/bin",
             }, clear=True):
-                path = python_mutation._inherited_path(source_root, copy_root)
+                path = engine._inherited_path(source_root, copy_root)
         self.assertEqual(
             path, f"{copy_root / 'bin'}{os.pathsep}/usr/bin"
         )
@@ -165,7 +175,7 @@ class InheritedPathTests(unittest.TestCase):
                         ["../../../src/bin", "", "/usr/bin"]
                     ),
                 }, clear=True):
-                    path = python_mutation._inherited_path(
+                    path = engine._inherited_path(
                         source_root, copy_root
                     )
             finally:

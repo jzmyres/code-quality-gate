@@ -254,7 +254,7 @@
       (pop body))
     (cdr body)))
 
-(defun qg-elisp-generality--cond-body (form)
+(defun qg-elisp-generality-cond-body (form)
   "Return evaluated expressions from the clauses of FORM."
   (apply #'append (mapcar #'qg-elisp-swallowed-list-body (cdr form))))
 
@@ -264,9 +264,13 @@
 
 (defconst qg-elisp-generality--body-readers
   '((function . ignore)
-    (cond . qg-elisp-generality--cond-body)
+    (cond . qg-elisp-generality-cond-body)
     (pcase . qg-elisp-generality--pattern-body) (cl-case . qg-elisp-generality--pattern-body))
   "Readers for evaluated expressions in forms with special syntax.")
+
+(defun qg-elisp-generality-form-reader (head)
+  "Return the reader for the evaluated operands of the special form HEAD."
+  (alist-get head qg-elisp-generality--body-readers))
 
 (defun qg-elisp-generality-initializer (form)
   "Return the variable initializer in FORM."
@@ -369,9 +373,9 @@
         (let* ((form (read-positioning-symbols (nth 1 entry)))
                (rows (funcall (car entry) (car form) form)))
           (should (equal (aref (car rows) 1) (nth 2 entry))))))
-    (should (equal (qg-elisp-generality--cond-body '(cond ((ready) (act)) (t (wait))))
+    (should (equal (qg-elisp-generality-cond-body '(cond ((ready) (act)) (t (wait))))
                    '((act) (ready) (wait) t)))
-    (should-not (qg-elisp-generality--cond-body '(cond)))
+    (should-not (qg-elisp-generality-cond-body '(cond)))
     (should (equal (qg-elisp-generality--pattern-body '(pcase subject ('ready (act))))
                    '(subject (act))))
     (should (equal (qg-elisp-generality--pattern-body '(cl-case subject (ready) (t (wait))))

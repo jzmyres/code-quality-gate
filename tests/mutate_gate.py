@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run a fixed set of decision mutations against isolated copies of the gate.
+"""Run Python decision mutations and native source mutations on demand.
 
 Each entry defines exactly one deliberate fault. Exact AST source
 matches make drift an error.
@@ -20,7 +20,7 @@ import time
 import unittest
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import override, TYPE_CHECKING, NotRequired, TypedDict
 
@@ -1174,6 +1174,56 @@ def run_mutations(
         )
 
 
+def _run_native_mutations(root: Path) -> bool:
+    from quality_gate import adapters, files, policy, python_tests
+    from quality_gate.gate_result import AdapterContext
+
+    config = adapters.load_config(root)
+    paths, classes, violations = files.validate_inventory(root, config)
+    if violations:
+        raise MutationError("\n".join(violations))
+    native = adapters.adapter_for("mutation")
+    assert native is not None and native.parse is not None and native.run is not None
+    empty_tree = files.git(
+        root, ["hash-object", "-t", "tree", "/dev/null"], "find empty tree for native mutation",
+    ).decode("ascii").strip()
+    base = files.DiffBaseOverride(base=files.DiffBase(empty_tree, "empty tree"))
+    hook_tests = replace(
+        config.checks["tests"], id="hook-tests", spec=python_tests.parse_spec(
+            {
+                "run": ["{python}", "-m", "unittest", "discover", "-s", "tests", "-p", "test_pre_push.py"],
+                "tests_pattern": r"^Ran (\d+) tests? in",
+            },
+            config.path, "checks.hook-tests",
+        ),
+    )
+    config = replace(config, checks={**config.checks, hook_tests.id: hook_tests})
+    results = []
+    with tempfile.TemporaryDirectory(prefix="qg-native-mutation-") as directory:
+        for source_class, suite in (("elisp", "elisp-tests"), ("hooks", hook_tests.id)):
+            check_id = f"{source_class}-mutation"
+            parsed = native.parse(
+                {"base": "HEAD", "requires": suite, "function_mutants": 3},
+                root, config.path, f"checks.{check_id}",
+            )
+            check = policy.CheckDef(
+                check_id, native.name, 1, "enforced", parsed.metric_version, parsed.evidence,
+                parsed.spec, parsed.threshold, None, required=(suite,), descriptor=native,
+            )
+            class_def = config.classes[source_class]
+            selection = replace(
+                config, checks={**config.checks, check_id: check}, classes={
+                    **config.classes, source_class: replace(class_def, checks=(*class_def.checks, check_id)),
+                },
+            )
+            print(f"mutation: {source_class}", flush=True)
+            results.append(native.run(AdapterContext(
+                root, selection, check, paths, classes, f"mutation: {source_class}", {},
+                Path(directory), base, inventory_files=paths,
+            )).is_satisfied())
+    return all(results)
+
+
 def main() -> int:
     if len(sys.argv) >= 5 and sys.argv[1] == "--suite":
         selected = None
@@ -1192,7 +1242,8 @@ def main() -> int:
     if len(sys.argv) != 1:
         print("usage: python3 -I tests/mutate_gate.py", file=sys.stderr)
         return 2
-    report = run_mutations(Path(__file__).resolve().parent.parent, DECISIONS)
+    root = Path(__file__).resolve().parent.parent
+    report = run_mutations(root, DECISIONS)
     for error in report.errors:
         print(f"mutation: {error}", file=sys.stderr)
     print(
@@ -1201,7 +1252,15 @@ def main() -> int:
         f"total {report.total_seconds:.1f} s",
         flush=True,
     )
-    return 0 if report.passed else 1
+    sys.path.insert(0, str(root))
+    from quality_gate.policy import GateError
+
+    try:
+        native_passed = _run_native_mutations(root)
+    except (GateError, MutationError, OSError) as error:
+        print(f"mutation: {error}", file=sys.stderr)
+        return 1
+    return 0 if report.passed and native_passed else 1
 
 
 if __name__ == "__main__":

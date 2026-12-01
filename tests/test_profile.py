@@ -426,6 +426,11 @@ enforcement = "enforced"
         from quality_gate.adapters import ADAPTERS
         self.assertEqual(set(PROFILE), set(ADAPTERS))
         config = load_config(GATE)
+        mutation = PROFILE["mutation"]
+        self.assertFalse(mutation.required)
+        self.assertEqual(mutation.driver, "mutants")
+        for language in (languages.PYTHON, languages.LISP, languages.BASH):
+            self.assertTrue(mutation.supports(language, adapters.LANGUAGE_DRIVERS))
         for check in config.checks.values():
             for setting, standard in PROFILE[check.adapter].limits:
                 self.assertEqual(getattr(check.spec, setting), standard, setting)
@@ -433,7 +438,7 @@ enforcement = "enforced"
             {name: rule.threshold for name, rule in PROFILE.items() if rule.required},
             {"module_contracts": None, **{
                 check.adapter: check.threshold for check in config.checks.values()
-                if check.enforcement == "enforced"
+                if check.enforcement == "enforced" and PROFILE[check.adapter].required
             }},
         )
 

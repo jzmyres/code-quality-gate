@@ -13,7 +13,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from support import GATE
+from support import BASE_CONFIG, GATE, FixtureCase, output, report_rows, report_value
 
 sys.path.insert(0, str(GATE / "tests"))
 import mutate_gate as mutation
@@ -486,3 +486,148 @@ class MutationRunnerTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class NativeMutationTests(FixtureCase):
+    def check_native(
+        self, source_path: str, source: str, test_path: str, suite: str, tests: str,
+    ) -> tuple[subprocess.CompletedProcess[str], dict[str, object]]:
+        self.add_file(test_path, tests)
+        ert_class = f"""
+[classes.ert-suite]
+code = true
+description = "ERT suite fixture"
+checks = ["smoke"]
+
+[[rule]]
+pattern = "{test_path}"
+class = "ert-suite"
+reason = "Required ERT suite"
+""" if test_path.endswith(".el") else ""
+        self.write_config(BASE_CONFIG + ert_class + f"""
+[classes.native]
+code = true
+description = "Native mutation fixture"
+checks = ["native-tests", "mutation"]
+
+[[rule]]
+pattern = "{source_path}"
+class = "native"
+reason = "Native production source"
+
+[checks.native-tests]
+{suite}
+tier = 1
+enforcement = "enforced"
+
+[checks.mutation]
+adapter = "mutation"
+tier = 1
+enforcement = "enforced"
+requires = "native-tests"
+base = "HEAD"
+function_mutants = 1
+""")
+        self.commit_all("base")
+        self.add_file(source_path, source)
+        result, document = self.run_json("--only", "mutation", env=self.default_tool_env())
+        self.assertTrue(document["checks"], output(result))
+        return result, self.check_by_id(document, "mutation")
+
+    def check_elisp(
+        self, source: str, assertion: str,
+    ) -> tuple[subprocess.CompletedProcess[str], dict[str, object]]:
+        return self.check_native(
+            "src/value.el", source, "tests/values.el",
+            'adapter = "elisp_tests"\nsuite = "tests/values.el"',
+            "(require 'ert)\n(load (expand-file-name \"src/value.el\") nil t)\n"
+            f"(ert-deftest value-test () {assertion})\n(ert-run-tests-batch-and-exit t)\n",
+        )
+
+    def check_shell(
+        self, source: str, assertion: str,
+    ) -> tuple[subprocess.CompletedProcess[str], dict[str, object]]:
+        return self.check_native(
+            "src/value.sh", source, "tests/test_value.py",
+            'adapter = "python_tests"\nrun = ["{python}", "-m", "unittest", "discover", "-s", "tests"]\n'
+            "tests_pattern = '^Ran ([0-9]+) tests? in'",
+            "import subprocess\nimport unittest\n\n"
+            "class ValueTests(unittest.TestCase):\n"
+            "    def test_value(self):\n"
+            "        result = subprocess.run(['bash', '-c', 'source src/value.sh; value 1'], "
+            "capture_output=True, text=True)\n"
+            f"        {assertion}\n",
+        )
+
+    def assert_mutant(
+        self, check: dict[str, object], operator: str, replacement: str, outcome: str,
+    ) -> None:
+        mutants = report_rows(check, "measurement", "mutants")
+        self.assertEqual(len(mutants), 1, check)
+        self.assertEqual(report_value(mutants[0], "operator"), operator)
+        self.assertEqual(report_value(mutants[0], "mutated"), replacement)
+        self.assertEqual(report_value(mutants[0], "outcome"), outcome)
+
+    def test_elisp_surviving_mutant_names_its_location_operator_and_replacement(self) -> None:
+        result, check = self.check_elisp("(defun value (item)\n  (< item 1))\n", "(should (value 0))")
+        self.assertEqual(result.returncode, 1, output(result))
+        self.assert_mutant(check, "<=", "(<= item 1))", "survived")
+        self.assertIn("src/value.el:2 value survives <= ((<= item 1)))", str(check))
+
+    def test_elisp_killed_mutant_has_no_finding(self) -> None:
+        result, check = self.check_elisp("(defun value (item)\n  (< item 1))\n", "(should-not (value 1))")
+        self.assertEqual(result.returncode, 0, output(result))
+        self.assert_mutant(check, "<=", "(<= item 1))", "killed")
+
+    def test_elisp_function_without_mutants_has_no_finding(self) -> None:
+        result, check = self.check_elisp('(defun value () "result")\n', '(should (equal (value) "result"))')
+        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(report_value(check, "measurement", "mutants"), [])
+
+    def test_shell_surviving_mutant_names_its_location_operator_and_replacement(self) -> None:
+        result, check = self.check_shell(
+            "value() {\n    test \"$1\" -eq 1\n}\n", "self.assertEqual(result.stdout, '')"
+        )
+        self.assertEqual(result.returncode, 1, output(result))
+        self.assert_mutant(check, "-ne", 'test "$1" -ne 1', "survived")
+        self.assertIn('src/value.sh:2 value survives -ne (test "$1" -ne 1)', str(check))
+
+    def test_shell_killed_mutant_has_no_finding(self) -> None:
+        result, check = self.check_shell(
+            "value() {\n    test \"$1\" -eq 1\n}\n", "self.assertEqual(result.returncode, 0)"
+        )
+        self.assertEqual(result.returncode, 0, output(result))
+        self.assert_mutant(check, "-ne", 'test "$1" -ne 1', "killed")
+
+    def test_shell_function_without_mutants_has_no_finding(self) -> None:
+        result, check = self.check_shell(
+            "value() {\n    printf result\n}\n", "self.assertEqual(result.stdout, 'result')"
+        )
+        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(report_value(check, "measurement", "mutants"), [])
+
+    def test_shell_mutants_run_the_required_command_suite(self) -> None:
+        result, check = self.check_native(
+            "src/value.sh", 'value() { test "$1" -eq 1; }\n',
+            "tests/test_value.py",
+            'adapter = "command"\nrun = ["python3", "tests/test_value.py"]\n'
+            "tests_pattern = '^Ran ([0-9]+) tests?'",
+            "import subprocess\n"
+            "result = subprocess.run(['bash', '-c', 'source src/value.sh; value 1'])\n"
+            "print('Ran 1 test')\n"
+            "raise SystemExit(result.returncode)\n",
+        )
+        self.assertEqual(result.returncode, 0, output(result))
+        mutants = report_rows(check, "measurement", "mutants")
+        self.assertEqual([report_value(row, "outcome") for row in mutants], ["killed"])
+
+    def test_shell_function_outside_the_required_suite_is_reported(self) -> None:
+        result, check = self.check_shell(
+            "value() { printf result; }\nforgotten() { exit 0; }\n",
+            "self.assertEqual(result.stdout, 'result')",
+        )
+        self.assertEqual(result.returncode, 1, output(result))
+        self.assertEqual(report_value(check, "measurement", "mutants"), [])
+        findings = report_rows(check, "findings")
+        self.assertEqual(len(findings), 1, findings)
+        self.assertIn("src/value.sh:2 forgotten: no test reaches it", str(findings))

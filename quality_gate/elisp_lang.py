@@ -28,8 +28,8 @@ from .comments import (
 from .elisp_rules import DEFAULT_RULES
 from .json_input import array, field as json_field, load_json, optional_field
 from .languages import (
-    CallSite, FileIndex, FunctionShape, LiteralUse, NativeFunction, Owner, ShapeSources,
-    VariantShapes, Wrapper, has_letter, is_native_test_path,
+    CallSite, FileIndex, FunctionShape, LiteralUse, Mutation, Mutants, NativeFunction, Owner, ShapeSources,
+    VariantShapes, Wrapper, has_letter, is_native_test_path, source_mutation,
 )
 from .module_graph import Edge, ElispGraphRows, GraphSource, unresolved
 from .policy import DEFAULT_TESTS_BUDGET_SECONDS
@@ -1049,3 +1049,42 @@ def measure_api_shape(sources: ApiSources) -> list[ApiFinding]:
     command = elisp_batch.batch_command("emacs", None, elisp_batch.API_READER)
     report = _run_reader(sources.root, paths, command, DEFAULT_TESTS_BUDGET_SECONDS)
     return _api_findings(list(_api_rows(_form_reports(report, paths), paths)), sources.selected)
+
+
+def _elisp_mutant(source: bytes, line_starts: list[int], row: object) -> Mutation:
+    match row:
+        case [int(first), int(column), int(last), int(end_column), str(operator), str(replacement)]:
+            if 0 < first <= last <= len(line_starts):
+                start = line_starts[first - 1] + column
+                end = line_starts[last - 1] + end_column
+                if 0 <= start < end <= len(source):
+                    return source_mutation(source, start, end, operator, replacement)
+    raise ValueError("invalid Emacs mutation span")
+
+
+def measure_mutants(function: FunctionShape, source: bytes, limit: int) -> Mutants:
+    """Exchange UTF-8 source locations and replacement text with the batch Emacs reader."""
+    with TemporaryDirectory(prefix="qg-elisp-mutation-") as temporary:
+        directory = Path(temporary)
+        entries = _elisp_shape_manifest(directory, {function.path: source}, directory)
+        manifest = directory / "files.json"
+        manifest.write_text(
+            json.dumps(dict(sources=entries, rules=list(DEFAULT_RULES.items()))), encoding="utf-8",
+        )
+        command = elisp_batch.batch_command(
+            "emacs", _ELISP_HELPERS / "qg-elisp-complexity.el", elisp_batch.MUTATION_READER,
+        )
+        child = run(
+            [*command, function.name, str(function.start_line), str(manifest)],
+            cwd=directory, limits=RunLimits(budget_seconds=30, capture_limit=None),
+        )
+    report = load_json(_reader_output(child).decode("utf-8"))
+    if report is None:
+        raise ValueError(f"{function.path}:{function.start_line}: cannot locate definition {function.name}")
+    return _elisp_mutation_spans(source, array(report, "Emacs mutation spans")[:limit])
+
+
+def _elisp_mutation_spans(source: bytes, rows: list[object]) -> Mutants:
+    line_starts = [3 if source.startswith(b"\xef\xbb\xbf") else 0]
+    line_starts.extend(offset + 1 for offset, byte in enumerate(source) if byte == 10)
+    return Mutants([_elisp_mutant(source, line_starts, row) for row in rows])

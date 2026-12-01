@@ -147,7 +147,7 @@ supported-adapter registry, `files.py` resolves the repository and runs inventor
 `tools.py` owns the pinned tool lock and extraction, `ratchet.py` owns baseline decisions and pruning,
 `clones.py` measures jscpd clones, `python_tests.py` and `covrun.py` run tests under coverage,
 `python_crap.py` joins coverage with `ast` complexity, `crap.py` scores both languages’ measurements,
-`python_mutation.py` mutates changed
+`mutation.py` mutates changed
 functions and refuses a change whose tests survive, `variant_dispatch.py` refuses a
 vocabulary listed in two places and a format guessed by trial, `elisp_tests.py` and
 `elisp/qg-elisp-child.el` run an ERT suite with Edebug coverage, `elisp_crap.py` and
@@ -1329,7 +1329,7 @@ including when a call and a definition share a line. They normalise body tokens 
 syntax, preserving control forms and operators.
 
 `scope = "changed"` compares definitions in selected changed files by their path, qualified name
-and their reader's structural representation. Python shares this selection with `python_mutation`
+and their reader's structural representation. Python shares this selection with `mutation`
 and compares the `ast.dump` of the definition, with decorators included. This selects a deletion
 inside a function and skips a moved unchanged definition. PTW-SU, SCC and LTC judge added functions
 (a new qualified name). A relocated or rewritten call or value reference still counts for
@@ -1491,27 +1491,59 @@ table:
     Declare this vocabulary once, in one table, and read every per-variant difference through it.
 
 
+### Mutation testing
+
+The `mutation` adapter measures changed Python, Emacs Lisp, and shell functions. It replaces
+`python_mutation`. Policies using the old identifier receive the unknown-adapter error.
+
+    [checks.elisp-mutation]
+    adapter = "mutation"
+    tier = 1
+    enforcement = "enforced"
+    scope = "changed"
+    base = "HEAD"
+    requires = "elisp-tests"
+
+Use `requires` to name an earlier test check. Emacs Lisp uses the required `elisp_tests`
+check's ERT suite and load paths. Shell runs the required test check's suite, including suites in
+another language such as Python. A declared shell suite supplies direct references under the
+same rule as `shape`. A cross-language suite can establish that it reaches a shell function
+in a separate copy with a function-entry probe. A shell function no test reaches is a finding.
+
+All three languages use the changed-definition selection shared with `shape`. The gate compares
+definitions by path, qualified name and the language reader's structural representation. It
+selects new and changed definitions, including definitions changed by deletion. It excludes
+test files and unchanged definitions moved within a file. A function may produce zero mutants
+without a finding. Each mutant replaces one source span in a fresh repository copy.
+
+#### Emacs Lisp operators
+
+The batch Emacs reader locates operators and literals in the original source. It swaps
+`<`/`<=`, `>`/`>=`, `=`/`/=` and `and`/`or`. It wraps `(eq ...)` in `not`
+or removes `not` from `(not (eq ...))`. Other unary `not` calls are replaced by their operand.
+The reader swaps `t` and `nil` in returned positions and increments integer literals.
+
+#### Shell operators
+
+The pinned shfmt Bash parser supplies spans for test operators, conditional commands, negation
+and exit calls. The adapter swaps `-eq`/`-ne`, `-lt`/`-le`, `=`/`!=`, and
+`-z`/`-n` in tests, swaps `&&`/`||`, drops `!`, and swaps `exit 0`/`exit 1`.
+
 ### Python mutation
 
     [checks.mutation]
-    adapter = "python_mutation"
+    adapter = "mutation"
     tier = 1
     enforcement = "enforced"
     scope = "changed"                     # only changed
     base = "HEAD"                         # required; the diff base
     test_runner = "unittest"              # optional; use "pytest" for pytest tests
     mutant_seconds = 10                   # optional; one mutant's test run
-    function_mutants = 3                  # this repository's policy
+    function_mutants = 3                  # optional; maximum per function
     run_seconds = 300                     # optional; the whole check
 
-`python_mutation` refuses a change whose tests survive a mutation of a function the diff adds or
-changes. It uses the changed-definition selection shared with `shape` under `scope = "changed"`,
-which supplies CPF's changed definitions and the added definitions for the shape rules.
-In the selected files the diff touches, it evaluates each production function or method whose
-definition is new or differs from the base definition at the same path and qualified name.
-Definitions are compared after `ast.dump`, decorators included, so a moved unchanged function is
-not selected and a deletion inside a function selects it. Test files are never mutated. A function
-with no mutants is not reported merely for that; a function no test names is a finding (see below).
+Python compares definitions with `ast.dump`, including decorators. A changed function
+with no matching tests receives a finding.
 
 For each selected function, in source order, the adapter generates these mutants from a fixed
 operator set:
@@ -1528,9 +1560,8 @@ operator set:
 
 The operator label in a finding is the new spelling (`!=`, `>=`, `or`, `return False`, `n+1`,
 `empty string`, ...), except that negation is `not` and deletion is `delete`. One table holds each
-operator's complement and its display text. Each mutant is produced by applying the change to the
-module's syntax tree and printing it with `ast.unparse`, then compiled with
-`compile(source, PATH, "exec")`; a mutant that does not compile is not generated. Messages keep
+operator's complement and its display text. Python checks that each source splice parses as the
+intended AST and compiles with `compile(source, PATH, "exec")`. Messages keep
 the original line numbers and show the changed expression (`ast.unparse` of the changed node)
 substituted into the original source line it came from. Lines are split only on `\n`, and the
 target's span uses its UTF-8 byte offsets, so non-ASCII text, a form feed, or a Unicode line
@@ -1542,7 +1573,7 @@ ordered by source position (line, then column), not counting a suppressed candid
 An equivalent mutant is not generated, and the JSON records it with outcome `not generated` and the
 rule that suppressed it:
 
-* `unparsed source unchanged`: `ast.unparse` of the mutated module equals the original's;
+* `unparsed source unchanged`: the edit leaves the syntax tree unchanged;
 * `does not compile`: the mutated source fails `compile`, so the mutant is not counted as killed;
 * `self-comparison`: both sides are the same plain name or the same constant, as in `x == x`;
 * `constant statement`: a statement that is a bare constant, or a string that is not the first
@@ -1554,19 +1585,20 @@ rule that suppressed it:
 There is no suppression list and no baseline: a surviving mutant is answered with a test or by
 fixing a generation rule here.
 
-The test files for a function are the Python files under the test directory a `python_tests`
-check discovers whose parsed source names the function or imports the function's module in any form:
+The test files for a function are the Python files the required `python_tests` check discovers whose parsed source names the function or imports the function's module in any form:
 `import pkg.mod`, `import pkg.mod as m`, `from pkg import mod`, `from pkg.mod import name` and
 `from pkg.mod import *` all select it. Module names are relative to `python_import_roots`.
-The test suite must make its packages importable inside the isolated copy. When the policy
-configures no `python_tests` check, every
-selected test-shaped Python file is considered. A function no such file names is a finding with
+In unittest mode, the copied repository root is added to the isolated interpreter's import path.
+A suite with imports from other directories must make those packages importable. With no `requires`,
+mutation uses the configured `python_tests` checks. With no such check it considers every
+selected test-shaped Python file. A function no such file names is a finding with
 `no test names it`: it has no tests, and mutation testing cannot show its tests can fail. Each
 mutant is written to a copy of the repository in a temporary directory; the working tree is never
 written. The mutant run, and the baseline run of the unmutated copy, get a fresh allowlisted
 environment: `PATH`, `LANG` and `LC_ALL` from the gate's own environment, the `QG_PYTHON` and
-`PYTHONDONTWRITEBYTECODE` values `_test_environment` adds, and `PWD`, `HOME` and `TMPDIR` set to
-directories inside the copy. Every `PATH` entry is resolved with `os.path.realpath` and written as
+`PYTHONDONTWRITEBYTECODE` values the gate adds, and its resolved `QG_TOOLS_DIR`.
+`PWD` points to the copied repository, and `HOME` and `TMPDIR` point to private directories
+alongside it. Temporary test repositories can then use their own configuration discovery. Every `PATH` entry is resolved with `os.path.realpath` and written as
 its absolute path, with an empty entry resolved as the gate's current directory; an entry inside
 the source repository is replaced by the same relative path inside the copy. No other allowlisted
 value is a path the gate does not set itself, and no
@@ -1574,8 +1606,8 @@ other variable is inherited, so no inherited path or relative traversal can reac
 tree. An unmutated baseline is required for every changed function that has tests, including
 functions without generated mutants. A baseline failure in this environment is a check error naming
 the failing test. By default, the selected test files run against the original for each changed
-function and against each mutant, using separate copies and the bounded runner as
-`python3 -I -B -m unittest discover -s DIR -p FILE`, one file at a time.
+function and against each mutant, using separate copies. The bounded runner starts
+`unittest discover -s DIR -p FILE` in isolated Python, one file at a time.
 
 Use `test_runner = "pytest"` to run ordinary pytest test functions and fixtures. Install pytest
 in the same Python environment that runs the gate. This mode considers `test_*.py` and
@@ -1628,7 +1660,7 @@ that did not run as `not run (over budget)`. An invalid `base` is a check error.
 
 A surviving mutant is one finding, value `1` against threshold `0`, with the exact message:
 
-    python-mutation: FILE:LINE FUNCTION survives OPERATOR (CHANGED EXPRESSION IN ITS ORIGINAL LINE); tests run: FILES. Add a test that fails on this change, or fix the generation rule if the mutant cannot change behaviour.
+    mutation: FILE:LINE FUNCTION survives OPERATOR (CHANGED EXPRESSION IN ITS ORIGINAL LINE); tests run: FILES. Add a test that fails on this change, or fix the generation rule if the mutant cannot change behaviour.
 
 The parenthetical substitutes the changed expression between the prefix of its first source line
 and the suffix of its last. A deletion shows `deleted: ` followed by the statement's exact source
@@ -1649,14 +1681,14 @@ For example, a weak test that only asserts the result is one of the possible str
 
 reports the complement that takes the same branch for `1`:
 
-    check: mutation: python-mutation: pkg/app.py:2 classify survives <= (if value <= 0:); tests run: tests/test_app.py. Add a test that fails on this change, or fix the generation rule if the mutant cannot change behaviour.: value 1 exceeds threshold 0 at pkg/app.py:1-3
+    check: mutation: mutation: pkg/app.py:2 classify survives <= (if value <= 0:); tests run: tests/test_app.py. Add a test that fails on this change, or fix the generation rule if the mutant cannot change behaviour.: value 1 exceeds threshold 0 at pkg/app.py:1-3
 
 The finding's `measurement` carries `subject` (`FILE:FUNCTION`), `file`, `function`, `operator`,
 `line`, `mutated`, `outcome` and `tests`. The check's JSON `measurement` carries every mutant in
 `mutants`, each with those fields plus `rule` (the suppressed rule, otherwise null), and the
 `functions` count, the `test_files` considered and the `base` commit. Outcomes are `killed`,
 `survived`, `timed out`, `not generated` and `not run (over budget)`. The metric version is
-`python-mutation/1`.
+`mutation/1`.
 
 ### Emacs Lisp CRAP
 
@@ -2085,7 +2117,7 @@ reports the affected input and exits 2 with no result on stdout.
 
 ### Locations
 
-The `python_crap`, `python_mutation`, `variant_dispatch`, `elisp_crap` and `clones` adapters provide
+The `python_crap`, `mutation`, `variant_dispatch`, `elisp_crap` and `clones` adapters provide
 complete locations: respectively the entire function range (including Python decorators), the mutated
 function's range, every owner range of a vocabulary and a trial reader's caller, and both ranges of
 every clone in a fingerprint group.
@@ -2381,7 +2413,7 @@ and the allowed keys. The complete shape is:
     clone_similarity = 0.95               # optional; 0.5-1.0; this is the default
 
     [checks.mutation]
-    adapter = "python_mutation"
+    adapter = "mutation"
     tier = 1
     enforcement = "enforced"
     scope = "changed"                     # only changed
@@ -2482,10 +2514,10 @@ Notes:
   `threshold` of the `python_crap` or `elisp_crap` check `crap_check` names. `QG_DIFF_BASE` replaces `base` in
   both scopes, and the check's measurement names the commit it judged and whether `QG_DIFF_BASE`
   or the policy key named it.
-* A `python_mutation` check takes no `baseline` key: every finding is enforced. `scope` is
+* A `mutation` check enforces every finding and accepts no `baseline` key. `scope` is
   `changed`; `base` is required. `mutant_seconds` (default 10), `function_mutants` (default 20)
   and `run_seconds` (default 300) are positive integers. Its files come from the classes that list
-  it, minus test files; its test files are what the policy's `python_tests` checks select.
+  it, excluding test files. `requires` names the test check that covers those files.
 * A `variant_dispatch` check supports a reasoned `baseline` for `tree` scope. `scope` is
   `tree` (the default) or `changed`; `base` defaults to `HEAD` and is used with `changed`.
 * A `verification` check may name a `baseline` path, which must exist; without one it accepts no
@@ -2697,11 +2729,16 @@ baseline, policy, protected-path, prune and identity rules.
 
 ## Mutation-testing the gate
 
-The regular gate and CI runs on push and pull request omit mutation testing. During debt-cleanup
-sessions, run `make mutation` locally or manually dispatch the CI workflow to run its mutation
-job. Record surviving mutants as backlog items.
+This repository runs mutation testing through `make mutation` locally or through the manually
+dispatched CI mutation job. Its shipped policy contains no mutation checks, so `make check`
+runs no mutants. Record surviving mutants as backlog items.
 
-`make mutation` runs the gate's own complete unittest suite against isolated copies of its code.
+`make mutation` runs Python decision mutations and uses the `mutation` adapter for the Emacs Lisp
+and shell hook classes. For the native classes it compares against the empty Git tree and tries
+up to three mutants per function. Emacs Lisp runs the configured ERT suite. The shell hooks run
+`tests/test_pre_push.py`. Any surviving mutant or execution error fails the command.
+
+For Python, the harness runs the gate's own complete unittest suite against isolated copies of its code.
 It freezes the source and tests once. The probe is the only unmutated run of the complete suite: it
 is instrumented so each declared target records a "reached" event naming its decision and the current
 test; the marker file records only reached events. The probe must pass with no errors, skipped tests,

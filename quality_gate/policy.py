@@ -56,6 +56,7 @@ class AdapterName:
     LINT = "lint"
     MODULE_GRAPH = "module_graph"
     MODULE_TREE = "module_tree"
+    MUTATION = "mutation"
     NAMES = "names"
     PYTHON_CRAP = "python_crap"
     PYTHON_TESTS = "python_tests"
@@ -229,7 +230,8 @@ class ParsedSpec:
     diff_reference: str | None = None
 
 
-type PolicyParser = Callable[[dict[str, object], Path, Path, str], ParsedSpec]
+type RawTable = dict[str, object]
+type PolicyParser = Callable[[RawTable, Path, Path, str], ParsedSpec]
 
 
 class PolicyAdapter(Protocol):

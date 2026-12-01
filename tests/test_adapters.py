@@ -16,8 +16,8 @@ from types import SimpleNamespace
 from unittest import mock
 
 from support import (
-    GATE, FixtureCase, baseline_text, fixture_check, fixture_config, report_rows, report_value,
-    stub_check_result, with_clones,
+    GATE, FixtureCase, baseline_text, fixture_check, fixture_config, fixture_context,
+    report_rows, report_value, stub_check_result, with_clones,
 )
 from test_python_tests import tests_config
 
@@ -28,9 +28,11 @@ from quality_gate import (
     adapters,
     checks,
     clones,
+    command,
     compat_shims,
     elisp_crap,
     elisp_lang,
+    elisp_tests,
     files,
     gate_result,
     lint,
@@ -962,6 +964,52 @@ class CheckDependencyTests(unittest.TestCase):
             descriptor.required_checks("tests", self.earlier()), ("tests",)
         )
         self.assertEqual(descriptor.required_checks(None, self.earlier()), ())
+
+    def test_mutation_dependencies_keep_only_the_explicit_suite(self) -> None:
+        descriptor = adapters.adapter_for(policy.AdapterName.MUTATION)
+        assert descriptor is not None
+        required = adapters.AdapterDescriptor.required_checks(descriptor, "unit", self.earlier())
+        self.assertEqual(required, ("unit",))
+        self.assertEqual(adapters.AdapterDescriptor.required_checks(descriptor, None, self.earlier()), ())
+
+
+class MutationAdapterTests(unittest.TestCase):
+    def test_suite_paths_include_only_the_required_matching_language_suite(self) -> None:
+        ert = elisp_tests.ElispTestsSpec("tests/suite.el", (), "emacs", 10)
+        required = (fixture_check("unit", "python_tests"), fixture_check("ert", "elisp_tests", ert))
+        context = fixture_context()
+        self.assertEqual(adapters._mutation_suite_paths(context, "lisp", required), {"tests/suite.el"})
+        self.assertEqual(adapters._mutation_suite_paths(context, "python", required), set())
+        self.assertEqual(adapters._mutation_suite_paths(context, "bash", required), set())
+
+    def test_command_mutation_arguments_expand_files_and_pinned_tools(self) -> None:
+        with mock.patch.object(adapters, "tool_binary", return_value=Path("/pinned/shfmt")) as binary:
+            arguments = tuple(adapters._mutation_command_argument("{tool:shfmt}", []))
+        self.assertEqual(arguments, ("/pinned/shfmt",))
+        binary.assert_called_once_with("shfmt")
+        self.assertEqual(
+            tuple(adapters._mutation_command_argument("{files}", ["test.sh", "-odd.sh"])),
+            ("test.sh", "./-odd.sh"),
+        )
+        self.assertEqual(tuple(adapters._mutation_command_argument("--plain", [])), ("--plain",))
+
+    def test_required_mutation_command_rejects_an_unsupported_runner(self) -> None:
+        check = fixture_check("unsupported", "elisp_tests")
+        with self.assertRaisesRegex(policy.GateError, "check unsupported:.*has no mutation runner"):
+            adapters._required_mutation_command(fixture_context(), check, [])
+
+    def test_required_mutation_command_preserves_the_test_adapter_arguments(self) -> None:
+        context = fixture_context()
+        shell = fixture_check("shell", "command", command.CommandSpec(("sh", "{files}"), 5, None, None))
+        arguments = adapters._required_mutation_command(context, shell, ["suite.sh"])
+        self.assertEqual(arguments, ("sh", "suite.sh"))
+        unit = parse_spec(
+            {"run": ["{python}", "-m", "unittest"], "tests_pattern": r"^Ran (\d+) tests?"},
+            Path("quality-gate.toml"), "checks.unit",
+        )
+        check = fixture_check("unit", "python_tests", unit)
+        arguments = adapters._required_mutation_command(context, check, [])
+        self.assertEqual(arguments, (sys.executable, "-I", "-B", "-m", "unittest"))
 
 
 class PythonTestsAdapterTests(FixtureCase):

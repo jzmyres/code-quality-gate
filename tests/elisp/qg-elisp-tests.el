@@ -10,6 +10,8 @@
 (require 'qg-elisp-child)
 (require 'qg-elisp-complexity)
 (require 'qg-elisp-lint)
+(require 'qg-elisp-mutation)
+(require 'qg-elisp-swallowed)
 (require 'qg-env-surface)
 
 (defconst qg-elisp-tests--rules
@@ -535,6 +537,72 @@ gate's instrumentation."
                         [10 "alpha"] [10 "beta"] [10 "tail"] [11 "alpha"]
                         [11 "beta"] [11 "alpha"] [12 "payload"] [12 "recovery"] [13 "scoped"]
                         [14 "alpha"] [14 "quasi"] [15 "inline"]]))))))
+
+(defun qg-elisp-tests--mutation-edits (reader &rest source)
+  "Call READER on a definition composed of SOURCE fragments."
+  (with-temp-buffer
+    (emacs-lisp-mode)
+    (apply #'insert source)
+    (goto-char (point-min))
+    (let* ((symbols-with-pos-enabled t)
+           (form (read-positioning-symbols (current-buffer))))
+      (funcall reader (car form)))))
+
+(defun qg-elisp-tests--mutation-replacements (edits)
+  "Read the operator and replacement text from mutation EDITS."
+  (mapcar (lambda (edit) (list (aref edit 4) (aref edit 5))) edits))
+
+(ert-deftest qg-elisp-mutation-spells-operators-with-original-spans ()
+  (let ((edits (qg-elisp-tests--mutation-edits
+                #'qg-elisp-mutation-definition
+                "(defun example (item)\n"
+                "  \"Café.\"\n"
+                "  (let ((value -2))\n"
+                "    (list (< item value) (<= item value) (> item value) (>= item value)\n"
+                "          (= item value) (/= item value) (eq item value) (not (eq item value))\n"
+                "          (and item value) (or item value) (not item) '(not 7))\n"
+                "    (if item t nil)))\n")))
+    (should (equal
+             (qg-elisp-tests--mutation-replacements edits)
+             '(("n+1" "-1") ("<=" "<=") ("<" "<") (">=" ">=") (">" ">")
+               ("/=" "/=") ("=" "=") ("not eq" "(not (eq item value))") ("eq" "(eq item value)")
+               ("or" "or") ("and" "and") ("drop not" "item") ("nil" "nil") ("t" "t"))))
+    (should (equal (car edits) [3 15 3 17 "n+1" "-1"]))))
+
+(ert-deftest qg-elisp-mutation-walks-executable-forms-and-returned-values ()
+  (let ((edits (qg-elisp-tests--mutation-edits
+                #'qg-elisp-mutation-definition
+                "(defun example (name)\n"
+                "  (identity 4)\n"
+                "  (setq other t temp 8)\n"
+                "  (when name nil)\n"
+                "  (unless name (not (not name)))\n"
+                "  (function (lambda () 9))\n"
+                "  (defun nested () 10)\n"
+                "  (let* ((saved 6))\n"
+                "    (progn (list nil) (cond (name (setq other nil temp t)) (t name)))))\n")))
+    (should (equal (qg-elisp-tests--mutation-replacements edits)
+                   '(("n+1" "5") ("n+1" "9") ("drop not" "(not name)")
+                     ("drop not" "name") ("n+1" "7") ("nil" "nil"))))))
+
+(ert-deftest qg-elisp-mutation-does-not-treat-atoms-and-improper-lists-as-calls ()
+  (let ((edits (qg-elisp-tests--mutation-edits
+                #'qg-elisp-mutation-definition
+                "(defun example ()\n"
+                "  (let ((plain) spread) (a . b))\n"
+                "  (not (eq 2 3))\n"
+                "  ())\n")))
+    (should (equal (qg-elisp-tests--mutation-replacements edits)
+                   '(("eq" "(eq 2 3)") ("n+1" "3") ("n+1" "4"))))))
+
+(ert-deftest qg-elisp-binding-body-retains-the-first-statement ()
+  (should (equal (qg-elisp-swallowed-binding-body '(shadow ((name 1)) (first) (second)))
+                 '(1 (first) (second)))))
+
+(ert-deftest qg-elisp-generality-selects-the-special-form-reader ()
+  (should (eq (qg-elisp-generality-form-reader 'function) #'ignore))
+  (should (eq (qg-elisp-generality-form-reader 'cond) #'qg-elisp-generality-cond-body))
+  (should-not (qg-elisp-generality-form-reader 'identity)))
 
 (provide 'qg-elisp-tests)
 (ert-run-tests-batch-and-exit t)
