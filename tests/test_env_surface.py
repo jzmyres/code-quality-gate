@@ -10,10 +10,22 @@ import subprocess
 import unittest
 from unittest import mock
 
-from support import BASE_CONFIG, GATE, FixtureCase, baseline_text, output
+from support import (
+    BASE_CONFIG,
+    GATE,
+    FixtureCase,
+    baseline_text,
+    output,
+    report_object,
+    report_rows,
+    report_text,
+    report_value,
+    syntax_node,
+)
 
 from quality_gate import adapters, env_surface, policy, runner, shell_lang
 from quality_gate.adapters import load_config
+from quality_gate.ratchet import FindingResult
 
 
 FIXTURES = GATE / "tests" / "fixtures" / "env_surface"
@@ -58,13 +70,13 @@ reason = "selected shell fixture"
             "check: env_surface", {}, self.base, inventory_files=["a.py"],
         )
 
-    def inventory(self, expected: int):
+    def inventory(self, expected: int) -> dict[str, object]:
         self.git("add", "-A")
         result, report = self.run_json("--only", "env_surface", env=self.default_tool_env())
         self.assertEqual(result.returncode, expected, output(result))
         return self.check_by_id(report, "env_surface")
 
-    def assert_rows(self, path, source, expected):
+    def assert_rows(self, path: str, source: str, expected: list[tuple[int, str | None, str]]) -> None:
         self.add_file(path, source)
         rows, errors = env_surface.measure(self.repo, [path])
         self.assertEqual(errors, [])
@@ -73,7 +85,7 @@ reason = "selected shell fixture"
             for line, name, access in expected
         ])
 
-    def test_env_surface_python_constructs(self):
+    def test_env_surface_python_constructs(self) -> None:
         self.assert_rows("a.py", fixture_source("python"), [
             (5, "SUBSCRIPT", "read"),
             (6, "GET", "read"),
@@ -106,7 +118,7 @@ reason = "selected shell fixture"
             (34, None, "computed"),
         ])
 
-    def test_env_surface_scoped_imports(self):
+    def test_env_surface_scoped_imports(self) -> None:
         source = """\
 import os
 def uses_alias():
@@ -126,60 +138,66 @@ class Example:
             (11, "CLASS", "read"),
         ])
 
-    def test_env_surface_imports_stop_at_scope_boundaries(self):
+    def test_env_surface_imports_stop_at_scope_boundaries(self) -> None:
         imports = env_surface.PythonImports([])
-        imports.visit_Import(ast.parse("import os, subprocess as sp").body[0])
-        imports.visit_ImportFrom(ast.parse("from os import environ as env").body[0])
-        imports.visit_FunctionDef(ast.parse("def local(): import os as hidden").body[0])
+        imports.visit_Import(syntax_node(ast.parse("import os, subprocess as sp").body[0], ast.Import))
+        imports.visit_ImportFrom(
+            syntax_node(ast.parse("from os import environ as env").body[0], ast.ImportFrom)
+        )
+        imports.visit_FunctionDef(
+            syntax_node(ast.parse("def local(): import os as hidden").body[0], ast.FunctionDef)
+        )
         self.assertEqual(imports.names, {"os": "os", "sp": "subprocess", "env": "os.environ"})
 
-    def test_env_surface_function_and_class_headers_use_outer_imports(self):
+    def test_env_surface_function_and_class_headers_use_outer_imports(self) -> None:
         tree = ast.parse(
             'import os\n'
             'def example(os=os.getenv("DEFAULT")): os.getenv("SHADOWED")\n'
             'class Example(os.getenv("BASE")): import os; os.getenv("BODY")\n'
         )
         reader = env_surface.PythonReader(tree, "a.py")
-        reader.visit_FunctionDef(tree.body[1])
-        reader.visit_ClassDef(tree.body[2])
+        reader.visit_FunctionDef(syntax_node(tree.body[1], ast.FunctionDef))
+        reader.visit_ClassDef(syntax_node(tree.body[2], ast.ClassDef))
         self.assertEqual([row.name for row in reader.findings], ["DEFAULT", "BASE", "BODY"])
 
-    def test_env_surface_subscript_and_membership_consume_the_mapping(self):
+    def test_env_surface_subscript_and_membership_consume_the_mapping(self) -> None:
         tree = ast.parse('import os\n"FIRST" in os.environ in values\nos.environ["SECOND"]')
         reader = env_surface.PythonReader(tree, "a.py")
-        reader.visit_Compare(tree.body[1].value)
-        reader.visit_Subscript(tree.body[2].value)
+        reader.visit_Compare(syntax_node(syntax_node(tree.body[1], ast.Expr).value, ast.Compare))
+        reader.visit_Subscript(syntax_node(syntax_node(tree.body[2], ast.Expr).value, ast.Subscript))
         self.assertEqual([row.name for row in reader.findings], ["FIRST", "SECOND"])
 
-    def test_env_surface_inherited_copy_is_consumed_only_for_child_environment(self):
+    def test_env_surface_inherited_copy_is_consumed_only_for_child_environment(self) -> None:
         tree = ast.parse(
             'import os, subprocess\n'
             'subprocess.run([], env=os.environ.copy())\n'
             'os.environ.copy()\n'
         )
         reader = env_surface.PythonReader(tree, "a.py")
-        child, standalone = (statement.value for statement in tree.body[1:])
+        child, standalone = (
+            syntax_node(syntax_node(node, ast.Expr).value, ast.Call) for node in tree.body[1:]
+        )
         self.assertTrue(reader.is_copy(standalone))
         self.assertFalse(reader.is_copy(ast.parse('os.environ.copy(1)', mode="eval").body))
         self.assertTrue(reader.inherited(child.keywords[0].value))
         self.assertFalse(reader.inherited(ast.Name(id="other")))
         reader.visit_Call(child)
-        reader.environment_method(standalone, standalone.func)
+        reader.environment_method(standalone, syntax_node(standalone.func, ast.Attribute))
         self.assertEqual(reader.findings, [env_surface.Finding(None, "a.py", 3, "computed")])
 
-    def test_env_surface_mapping_reports_literal_and_computed_keys(self):
+    def test_env_surface_mapping_reports_literal_and_computed_keys(self) -> None:
         tree = ast.parse(
             'import os\n{**os.environ, "CHILD": "value", key: "value"}\n'
             '[("PAIR", "value"), dynamic_pair]'
         )
         reader = env_surface.PythonReader(tree, "a.py")
-        reader.dict_writes(tree.body[1].value, inherited=True)
-        reader.pair_writes(tree.body[2].value)
+        reader.dict_writes(syntax_node(syntax_node(tree.body[1], ast.Expr).value, ast.Dict), inherited=True)
+        reader.pair_writes(syntax_node(syntax_node(tree.body[2], ast.Expr).value, ast.List))
         self.assertEqual([(row.name, row.access) for row in reader.findings], [
             ("CHILD", "write"), (None, "computed"), ("PAIR", "write"), (None, "computed"),
         ])
 
-    def test_env_surface_elisp_constructs(self):
+    def test_env_surface_elisp_constructs(self) -> None:
         self.assert_rows("example.el", fixture_source("elisp"), [
             (2, "GET", "read"),
             (3, "SET", "write"),
@@ -204,15 +222,15 @@ class Example:
             (19, None, "computed"),
         ])
 
-    def test_env_surface_star_os_import_fails_at_import(self):
+    def test_env_surface_star_os_import_fails_at_import(self) -> None:
         self.configure('[{name = "X", owner = "fixture"}]')
         self.add_file("a.py", '\nfrom os import *\ngetenv("X")\n')
         check = self.inventory(1)
-        self.assertEqual(check["measurement"]["findings"], [
+        self.assertEqual(report_rows(check, "measurement", "findings"), [
             {"name": None, "path": "a.py", "line": 2, "access": "computed"},
         ])
 
-    def test_env_surface_local_mapping_alias_preserves_literal_names(self):
+    def test_env_surface_local_mapping_alias_preserves_literal_names(self) -> None:
         tree = ast.parse(
             'import os as platform\n'
             'def local():\n'
@@ -222,30 +240,31 @@ class Example:
             '    env["WRITE"] = "value"\n'
         )
         reader = env_surface.PythonReader(tree, "a.py")
-        local, alias = tree.body[1].body[:2]
-        reader.visit_Assign(local)
-        reader.visit_AnnAssign(alias)
+        body = syntax_node(tree.body[1], ast.FunctionDef).body
+        local, alias = body[:2]
+        reader.visit_Assign(syntax_node(local, ast.Assign))
+        reader.visit_AnnAssign(syntax_node(alias, ast.AnnAssign))
         self.assertEqual(reader.findings, [])
-        for statement in tree.body[1].body[2:]:
+        for statement in body[2:]:
             reader.visit(statement)
         self.assertEqual(reader.findings, [
             env_surface.Finding("READ", "a.py", 5, "read"),
             env_surface.Finding("WRITE", "a.py", 6, "write"),
         ])
 
-    def test_env_surface_star_import_visitor_ignores_non_os_imports(self):
+    def test_env_surface_star_import_visitor_ignores_non_os_imports(self) -> None:
         tree = ast.parse("from pathlib import *\nfrom .os import *\nfrom os import *")
         reader = env_surface.PythonReader(tree, "a.py")
         for node in tree.body:
-            reader.visit_ImportFrom(node)
+            reader.visit_ImportFrom(syntax_node(node, ast.ImportFrom))
         self.assertEqual(reader.findings, [env_surface.Finding(None, "a.py", 3, "computed")])
 
-    def test_env_surface_python_shebang(self):
+    def test_env_surface_python_shebang(self) -> None:
         self.assert_rows("script", '#!/usr/bin/env -S python3 -I\nimport os\nos.getenv("HOME")\n', [
             (3, "HOME", "read"),
         ])
 
-    def test_env_surface_adapter_applies_parsed_policy_to_selected_classes(self):
+    def test_env_surface_adapter_applies_parsed_policy_to_selected_classes(self) -> None:
         self.configure('[{name = "HOME", owner = "POSIX"}]')
         self.add_file("a.py", 'import os\nos.getenv("HOME")\n')
         config = load_config(self.repo)
@@ -262,29 +281,30 @@ class Example:
         )
         result = adapters._run_env_surface(context)
         self.assertEqual(result.outcome, "pass")
-        self.assertEqual(result.measurement["findings"], [
+        self.assertEqual(report_value(result.measurement, "findings"), [
             {"name": "HOME", "path": "a.py", "line": 2, "access": "read"},
         ])
 
-    def test_env_surface_allowed_names_remain_in_report(self):
+    def test_env_surface_allowed_names_remain_in_report(self) -> None:
         self.configure('[{name = "HOME", owner = "POSIX"}, {prefix = "XDG_", owner = "XDG"}]')
         self.add_file("a.py", 'import os\nos.getenv("HOME")\nos.putenv("XDG_CACHE_HOME", "/cache")\n')
         check = self.inventory(0)
         self.assertEqual(check["outcome"], "pass")
-        self.assertEqual(check["measurement"]["findings"], [
+        self.assertEqual(report_rows(check, "measurement", "findings"), [
             {"name": "HOME", "path": "a.py", "line": 2, "access": "read"},
             {"name": "XDG_CACHE_HOME", "path": "a.py", "line": 3, "access": "write"},
         ])
 
-    def test_env_surface_accepts_an_occurrence_at_the_baseline_bound(self):
+    def test_env_surface_accepts_an_occurrence_at_the_baseline_bound(self) -> None:
         context = self.baseline_context('import os\nos.getenv("LEGACY_OPTION")\n')
         result = adapters._run_env_surface(context)
         self.assertTrue(result.satisfied)
         finding, = result.findings
+        assert isinstance(finding, FindingResult)
         self.assertTrue(finding.covered_by_baseline)
         self.assertEqual((finding.value, finding.bound), (1, 1))
 
-    def test_env_surface_rejects_an_occurrence_beyond_the_baseline_bound(self):
+    def test_env_surface_rejects_an_occurrence_beyond_the_baseline_bound(self) -> None:
         access = 'os.getenv("LEGACY_OPTION")\n'
         context = self.baseline_context("import os\n" + access)
         self.add_file("a.py", "import os\n" + access * 2)
@@ -294,38 +314,41 @@ class Example:
         self.assertFalse(result.satisfied)
         self.assertEqual(len(result.findings), 1)
         finding, = result.findings
+        assert isinstance(finding, FindingResult)
         self.assertTrue(finding.blocking)
         self.assertEqual((finding.value, finding.bound), (2, 1))
-        self.assertEqual((finding.measurement["path"], finding.measurement["name"]),
-                         ("a.py", "LEGACY_OPTION"))
+        self.assertEqual(
+            (report_value(finding.measurement, "path"), report_value(finding.measurement, "name")),
+            ("a.py", "LEGACY_OPTION"),
+        )
         self.assertIn("at a.py:2", stderr.getvalue())
 
-    def test_env_surface_reports_a_read_error_with_a_baseline(self):
+    def test_env_surface_reports_a_read_error_with_a_baseline(self) -> None:
         context = self.baseline_context('import os\nos.getenv("LEGACY_OPTION")\n')
         (self.repo / "a.py").unlink()
         with contextlib.redirect_stderr(io.StringIO()) as stderr:
             result = adapters._run_env_surface(context)
         self.assertEqual((result.outcome, result.execution), ("error", "error"))
-        self.assertIn("cannot read a.py:", result.diagnostics.error)
+        self.assertIn("cannot read a.py:", result.diagnostics.error or "")
         self.assertIn(result.diagnostics.error, stderr.getvalue())
 
-    def test_env_surface_unapproved_name_fails(self):
+    def test_env_surface_unapproved_name_fails(self) -> None:
         self.configure('[{name = "HOME", owner = "POSIX"}]')
         self.add_file("a.py", 'import os\nos.getenv("OTHER")\n')
         check = self.inventory(1)
         self.assertEqual(check["outcome"], "fail")
-        self.assertEqual(check["measurement"]["findings"][0]["name"], "OTHER")
+        self.assertEqual(report_rows(check, "measurement", "findings")[0]["name"], "OTHER")
 
-    def test_env_surface_computed_fails(self):
+    def test_env_surface_computed_fails(self) -> None:
         self.configure('[{name = "HOME", owner = "POSIX"}]')
         self.add_file("a.py", "import os\nos.getenv(key)\n")
         check = self.inventory(1)
         self.assertEqual(check["outcome"], "fail")
-        self.assertEqual(check["measurement"]["findings"], [
+        self.assertEqual(report_rows(check, "measurement", "findings"), [
             {"name": None, "path": "a.py", "line": 2, "access": "computed"},
         ])
 
-    def test_env_surface_shell_constructs(self):
+    def test_env_surface_shell_constructs(self) -> None:
         self.configure(shell=True)
         cases = (
             ("shell-export", [(1, "EXPORTED", "write"), (1, "DECLARED_ONLY", "write")]),
@@ -344,21 +367,21 @@ class Example:
                 self.add_file(path, fixture_source(name))
                 check = self.inventory(1)
                 self.git("rm", "-f", path)
-                self.assertEqual(check["measurement"]["findings"], [
+                self.assertEqual(report_rows(check, "measurement", "findings"), [
                     {"name": variable, "path": path, "line": line, "access": access}
                     for line, variable, access in expected
                 ])
 
-    def test_env_surface_shell_assignments_cover_the_measured_set(self):
+    def test_env_surface_shell_assignments_cover_the_measured_set(self) -> None:
         self.configure(shell=True)
         path = "read.sh"
         self.add_file("assignment.sh", fixture_source("shell-assignment"))
         self.add_file(path, fixture_source("shell-shared-read"))
-        self.assertEqual(self.inventory(1)["measurement"]["findings"], [
+        self.assertEqual(report_rows(self.inventory(1), "measurement", "findings"), [
             {"name": "REMOTE_VALUE", "path": path, "line": 1, "access": "read"},
         ])
 
-    def test_shell_environment_command_operands(self):
+    def test_shell_environment_command_operands(self) -> None:
         path = "commands.sh"
         content = (
             b'read -p "prompt" -r INPUT "$dynamic_name"\n'
@@ -366,11 +389,11 @@ class Example:
             b'env "CHILD=$value" command IGNORED=ok\n'
         )
         tree = adapters.GRAPH_SHELL_PARSER(content, path)
-        read, printenv, env = [statement["Cmd"] for statement in tree["Stmts"]]
+        read, printenv, env = [report_object(statement, "Cmd") for statement in report_rows(tree, "Stmts")]
         environment = shell_lang._ShellEnvironment(shell_lang._ShellFields(path, content), set(), [], [])
-        environment.read_assignments(read["Args"][1:])
-        environment.environment_command(b"printenv", printenv["Args"][1:], printenv)
-        environment.environment_command(b"env", env["Args"][1:], env)
+        environment.read_assignments(report_rows(read, "Args")[1:])
+        environment.environment_command(b"printenv", report_rows(printenv, "Args")[1:], printenv)
+        environment.environment_command(b"env", report_rows(env, "Args")[1:], env)
         self.assertEqual(environment.assigned, {"INPUT", "CHILD"})
         self.assertEqual(environment.accesses, [
             env_surface.Finding(None, path, 2, "computed"),
@@ -378,28 +401,29 @@ class Example:
             env_surface.Finding("CHILD", path, 3, "write"),
         ])
 
-    def test_shell_driver_diagnoses_invalid_assignment_fields(self):
+    def test_shell_driver_diagnoses_invalid_assignment_fields(self) -> None:
         broken, valid = "broken.sh", "valid.sh"
         content = b"export EXPORTED=value\n"
         self.add_file(broken, content.decode())
         self.add_file(valid, content.decode())
         valid_tree = adapters.GRAPH_SHELL_PARSER(content, valid)
         broken_tree = adapters.GRAPH_SHELL_PARSER(content, broken)
-        broken_tree["Stmts"][0]["Cmd"]["Args"][0]["Naked"] = "false"
+        statement = report_rows(broken_tree, "Stmts")[0]
+        report_rows(statement, "Cmd", "Args")[0]["Naked"] = "false"
         rows, errors = shell_lang.measure_env_surface(
             self.repo, [broken, valid], parse_shell=mock.Mock(side_effect=[broken_tree, valid_tree]),
         )
         self.assertEqual(rows, [env_surface.Finding("EXPORTED", valid, 1, "write")])
         self.assertEqual(errors, ["cannot read broken.sh: shfmt JSON field Naked must be bool"])
 
-    def test_env_surface_shell_unparsable_names_the_file(self):
+    def test_env_surface_shell_unparsable_names_the_file(self) -> None:
         self.configure(shell=True)
         self.add_file("broken.sh", fixture_source("shell-broken"))
         check = self.inventory(1)
-        self.assertIn("broken.sh", check["reason"])
-        self.assertIn("shfmt parse failed", check["reason"])
+        self.assertIn("broken.sh", report_text(check, "reason"))
+        self.assertIn("shfmt parse failed", report_text(check, "reason"))
 
-    def test_env_surface_shell_schema_error_names_the_field(self):
+    def test_env_surface_shell_schema_error_names_the_field(self) -> None:
         self.configure(shell=True)
         self.add_file("sample.sh", "echo $EXTERNAL\n")
         config = load_config(self.repo)
@@ -420,19 +444,19 @@ class Example:
         ):
             checked = adapters._run_env_surface(context)
         self.assertEqual(checked.outcome, "fail")
-        self.assertIn("sample.sh", checked.reason)
-        self.assertIn("field Param.Value", checked.reason)
+        self.assertIn("sample.sh", checked.reason or "")
+        self.assertIn("field Param.Value", checked.reason or "")
 
-    def test_env_surface_missing_driver_fails(self):
+    def test_env_surface_missing_driver_fails(self) -> None:
         self.configure('[{name = "HOME", owner = "POSIX"}]')
         self.write_config(self.config_path.read_text().replace('pattern = "*.py"', 'pattern = "a.*"'))
         self.add_file("a.py", 'import os\nos.getenv("HOME")\n')
         self.add_file("a.unknown", "data\n")
         check = self.inventory(1)
-        self.assertIn("a.unknown", check["reason"])
-        self.assertEqual(check["measurement"]["findings"][0]["name"], "HOME")
+        self.assertIn("a.unknown", report_text(check, "reason"))
+        self.assertEqual(report_rows(check, "measurement", "findings")[0]["name"], "HOME")
 
-    def test_env_surface_missing_emacs_fails_with_path(self):
+    def test_env_surface_missing_emacs_fails_with_path(self) -> None:
         self.add_file("example.el", '(getenv "HOME")')
         with mock.patch.dict(os.environ, {"PATH": ""}):
             rows, errors = env_surface.measure(self.repo, ["example.el"])
@@ -441,7 +465,7 @@ class Example:
         self.assertIn("example.el", errors[0])
         self.assertIn("emacs", errors[0])
 
-    def test_env_surface_reader_errors_name_files(self):
+    def test_env_surface_reader_errors_name_files(self) -> None:
         self.add_file("broken.py", "def incomplete(")
         self.add_file("broken.el", "(getenv")
         self.add_file("valid.el", '(getenv "OK")')
@@ -451,7 +475,7 @@ class Example:
         self.assertIn("broken.py", errors[0])
         self.assertIn("broken.el", errors[1])
 
-    def test_env_surface_rejects_invalid_allow_entries_at_policy_load(self):
+    def test_env_surface_rejects_invalid_allow_entries_at_policy_load(self) -> None:
         for entry, error in (
             ('{name = "HOME"}', r"allow\[0\]\.owner"),
             ('{name = "HOME", owner = " "}', r"allow\[0\]\.owner"),
@@ -463,18 +487,19 @@ class Example:
                 with self.assertRaisesRegex(policy.GateError, error):
                     load_config(self.repo)
 
-    def test_env_surface_measures_gate_package_without_policy(self):
+    def test_env_surface_measures_gate_package_without_policy(self) -> None:
         files = [path.relative_to(GATE).as_posix() for path in (GATE / "quality_gate").rglob("*")
                  if path.suffix in (".py", ".el")]
         rows, errors = env_surface.measure(GATE, files)
         self.assertEqual(errors, [])
         self.assertIn("QG_PYTHON", {row.name for row in rows})
 
-    def test_self_policy_enforces_elisp_environment_surface(self):
+    def test_self_policy_enforces_elisp_environment_surface(self) -> None:
         tracked = subprocess.check_output(
             ["git", "ls-files", "--cached", "--others", "--exclude-standard", "-z"], cwd=GATE,
         )
-        paths = os.fsdecode(tracked).split("\0")[:-1]
+        paths = [path for path in os.fsdecode(tracked).split("\0")[:-1]
+                 if (GATE / path).exists() or (GATE / path).is_symlink()]
         elisp_paths = sorted(path for path in paths if path.endswith(".el"))
         self.assertTrue(elisp_paths)
 
@@ -510,13 +535,13 @@ class Example:
         self.assertEqual(check["outcome"], "fail")
         for name, expected in ((allowed_name, allowed), ("OTHER", forbidden)):
             actual = {
-                (row["path"], row["line"]) for row in check["measurement"]["findings"]
+                (row["path"], row["line"]) for row in report_rows(check, "measurement", "findings")
                 if row["name"] == name and row["access"] == "read"
             }
             self.assertSetEqual(expected, actual, f"findings for {name}")
         self.assertEqual(forbidden, {
-            (row["measurement"]["path"], row["measurement"]["line"])
-            for row in check["findings"] if row["blocking"]
+            (report_value(row, "measurement", "path"), report_value(row, "measurement", "line"))
+            for row in report_rows(check, "findings") if row["blocking"]
         })
 
 

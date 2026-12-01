@@ -16,25 +16,43 @@ import json
 import re
 import sys
 from pathlib import Path
+from typing import TypedDict
 
 
-def evaluate(
-    job: dict[str, object],
-) -> dict[str, list[list[str | None]]]:
-    text = str(job["text"])
-    patterns = job["patterns"]
-    assert isinstance(patterns, dict)
+class PatternJob(TypedDict):
+    text: str
+    patterns: dict[str, str]
+
+
+def _named_patterns(patterns: dict[object, object], path: Path) -> dict[str, str]:
+    validated = {}
+    for name, pattern in patterns.items():
+        if not isinstance(name, str) or not isinstance(pattern, str):
+            raise ValueError(f"{path}: expected text and named regular expressions")
+        validated[name] = pattern
+    return validated
+
+
+def _read_job(path: Path) -> PatternJob:
+    document: object = json.loads(path.read_text(encoding="utf-8"))
+    match document:
+        case {"text": str(text), "patterns": dict() as patterns}:
+            return {"text": text, "patterns": _named_patterns(patterns, path)}
+    raise ValueError(f"{path}: expected text and named regular expressions")
+
+
+def evaluate(job: PatternJob) -> dict[str, list[list[str | None]]]:
     return {
         name: [
             list(match.groups())
-            for match in re.finditer(pattern, text, re.MULTILINE)
+            for match in re.finditer(pattern, job["text"], re.MULTILINE)
         ]
-        for name, pattern in patterns.items()
+        for name, pattern in job["patterns"].items()
     }
 
 
 def _run(argv: list[str]) -> int:
-    job = json.loads(Path(argv[1]).read_text(encoding="utf-8"))
+    job = _read_job(Path(argv[1]))
     print(json.dumps(evaluate(job), ensure_ascii=False))
     return 0
 

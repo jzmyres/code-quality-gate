@@ -1,4 +1,4 @@
-"""Tests for the python_shape adapter: its five rules, keys, scope and messages.
+"""Tests for the shape adapter on Python: its five rules, keys, scope and messages.
 
 COMPLEX_BASE has complexity seven from a for, three ifs, an elif and
 a while. CPF_FRAGMENT splits it into a complexity-three function and
@@ -45,9 +45,10 @@ import tokenize
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
 from unittest import mock
 
+from support import report_array, report_rows, report_text
+from support import fixture_check, fixture_config, fixture_context, report_value, shape_function, syntax_node
 from support import (
     BASE_CONFIG,
     GATE,
@@ -58,57 +59,50 @@ from support import (
     output,
 )
 
-from quality_gate import policy, python_shape
+from quality_gate.gate_result import AdapterContext
+from quality_gate.languages import CallSite, FileIndex, FunctionShape
+from quality_gate.ratchet import Finding
+from quality_gate import adapters, policy, python_lang, shape
 from quality_gate.files import SHEBANG_LIMIT, DiffBase, is_python_blob
-from quality_gate.python_shape import (
-    CallSite,
+from quality_gate.shape import (
     Diff,
-    FileIndex,
-    ShapeFunction,
     ShapeInput,
     ShapeSpec,
     _added_functions,
     _added_lines,
     _after_path,
-    _arguments,
     _base_complexities,
-    _before_complexities,
-    _body_value,
     _chain_edges,
     _clone_finding,
     _clone_pairs,
-    _collect_definitions,
     _cpf_findings,
     _cpf_targets,
     _crap_limit,
     _diff_lines,
-    _file_index,
     _findings,
-    _forwarded,
     _hunks,
-    _inside_test,
     _longest_common_run,
-    _measured_paths,
-    _normalised_tokens,
-    _own_names,
-    _references,
-    _scan_files,
-    _shape_input,
-    _test_functions,
-    _token_text,
+    _ltc_findings,
+    _ptw_findings,
+    _scc_findings,
+    _shape_inputs,
+    _scoped_paths,
+    _source_kinds,
     _touched,
     _tree_selection,
     _uncalled_findings,
     _uses,
-    _wrapper,
-    _wrapper_call,
 )
 from quality_gate.adapters import load_config
+from quality_gate.python_lang import (
+    _arguments, _body_value, _collect_definitions, _file_index, _forwarded, _inside_test, _normalised_tokens,
+    _own_names, _references, _test_functions, _token_text, _wrapper, _wrapper_call, ShapeFunction,
+)
 
 
 SHAPE_TABLE = (
     "\n[checks.shape]\n"
-    'adapter = "python_shape"\n'
+    'adapter = "shape"\n'
     "tier = 1\n"
     'enforcement = "enforced"\n'
     'scope = "changed"\n'
@@ -768,7 +762,7 @@ class ShapeCase(FixtureCase):
 
     def run_shape(
         self, env: dict[str, str] | None = None
-    ) -> tuple[Any, dict[str, Any], dict[str, Any]]:
+    ) -> tuple[subprocess.CompletedProcess[str], dict[str, object], dict[str, object]]:
         result, document = self.run_json("--only", "shape", env=env)
         return result, document, self.check_by_id(document, "shape")
 
@@ -779,15 +773,17 @@ class ShapeCase(FixtureCase):
             "source": "base",
         }
 
-    def rejected(self) -> dict[str, Any]:
+    def rejected(self) -> dict[str, object]:
         """Run the check and return the single finding it must report."""
         result, document, check = self.run_shape()
         self.assertEqual(result.returncode, 1, output(result))
         self.assertEqual(document["decision"], "rejected")
-        self.assertEqual(len(check["findings"]), 1, check["findings"])
-        return check["findings"][0]
+        self.assertEqual(len(report_array(check, "findings")), 1, check["findings"])
+        findings: object = check["findings"]
+        assert isinstance(findings, list) and isinstance(findings[0], dict)
+        return findings[0]
 
-    def accepted(self) -> dict[str, Any]:
+    def accepted(self) -> dict[str, object]:
         result, _document, check = self.run_shape()
         self.assertEqual(result.returncode, 0, output(result))
         self.assertEqual(check["outcome"], "pass")
@@ -796,7 +792,7 @@ class ShapeCase(FixtureCase):
 
     def errored(
         self, env: dict[str, str] | None = None
-    ) -> tuple[dict[str, Any], dict[str, Any]]:
+    ) -> tuple[dict[str, object], dict[str, object]]:
         result, document, check = self.run_shape(env)
         self.assertEqual(result.returncode, 2, output(result))
         self.assertEqual(document["decision"], "error")
@@ -809,20 +805,20 @@ class RuleTests(ShapeCase):
         self.base_commit({"pkg/app.py": COMPLEX_BASE})
         self.commit({"pkg/app.py": CPF_FRAGMENT})
         finding = self.rejected()
-        self.assertIn("CPF pkg/app.py:process CC 7 -> 3", finding["subject"])
-        self.assertIn("helper pkg/app.py:_step (1 call site, no direct test", finding["subject"])
-        self.assertIn("limit 6 CC", finding["subject"])
-        self.assertEqual(finding["measurement"]["rule"], "CPF")
-        self.assertEqual(finding["measurement"]["cc_before"], 7)
-        self.assertEqual(finding["measurement"]["cc_after"], 3)
-        self.assertEqual(finding["measurement"]["limit"], 6)
+        self.assertIn("CPF pkg/app.py:process CC 7 -> 3", report_text(finding, "subject"))
+        self.assertIn("helper pkg/app.py:_step (1 call site, no direct test", report_text(finding, "subject"))
+        self.assertIn("limit 6 CC", report_text(finding, "subject"))
+        self.assertEqual(report_value(finding, "measurement", "rule"), "CPF")
+        self.assertEqual(report_value(finding, "measurement", "cc_before"), 7)
+        self.assertEqual(report_value(finding, "measurement", "cc_after"), 3)
+        self.assertEqual(report_value(finding, "measurement", "limit"), 6)
         self.assertEqual(finding["location"], "pkg/app.py:1-7")
 
     def test_the_qf12_split_with_tested_helpers_passes(self) -> None:
         self.base_commit({"pkg/app.py": COMPLEX_BASE})
         self.commit({"pkg/app.py": CPF_FRAGMENT, "tests/test_app.py": QF12_TEST})
         check = self.accepted()
-        self.assertEqual(check["measurement"]["added"], 2)
+        self.assertEqual(report_value(check, "measurement", "added"), 2)
 
     def test_a_pass_through_wrapper_with_one_untested_call_site_fails(self) -> None:
         self.base_commit({"pkg/app.py": PTW_BASE})
@@ -833,19 +829,19 @@ class RuleTests(ShapeCase):
         finding = self.rejected()
         subject = finding["subject"]
         self.assertTrue(
-            subject.startswith("PTW-SU pkg/app.py:render_json -> json.dumps"), subject
+            report_text(subject).startswith("PTW-SU pkg/app.py:render_json -> json.dumps"), subject
         )
-        self.assertIn("forwards data, 2 constants, 1 call site, no direct test", subject)
-        self.assertIn("limit 1 call site with no direct test", subject)
-        self.assertEqual(finding["measurement"]["forwarded"], ["data"])
-        self.assertEqual(finding["measurement"]["constants"], 2)
+        self.assertIn("forwards data, 2 constants, 1 call site, no direct test", report_text(subject))
+        self.assertIn("limit 1 call site with no direct test", report_text(subject))
+        self.assertEqual(report_value(finding, "measurement", "forwarded"), ["data"])
+        self.assertEqual(report_value(finding, "measurement", "constants"), 2)
         self.assertEqual(finding["location"], "pkg/app.py:8-9")
 
     def test_a_wrapper_whose_body_is_more_than_one_statement_passes(self) -> None:
         self.base_commit({"pkg/app.py": PTW_BASE})
         self.commit({"pkg/app.py": PTW_MORE_THAN_ONE_STATEMENT})
         check = self.accepted()
-        self.assertEqual(check["measurement"]["added"], 1)
+        self.assertEqual(report_value(check, "measurement", "added"), 1)
 
     def test_a_wrapper_whose_callee_is_its_own_parameter_passes(self) -> None:
         self.base_commit({"pkg/app.py": PTW_BASE})
@@ -885,32 +881,32 @@ class RuleTests(ShapeCase):
         self.commit({"pkg/chain.py": chain_module(6)})
         finding = self.rejected()
         subject = finding["subject"]
-        self.assertTrue(subject.startswith("SCC chain depth 7: "), subject)
-        self.assertIn("pkg/chain.py:run -> pkg/chain.py:_chain_1", subject)
-        self.assertIn("pkg/chain.py:_chain_6", subject)
-        self.assertIn("limit 6; expected at most 6 consecutive single-caller", subject)
-        self.assertEqual(finding["measurement"]["chain_depth"], 7)
-        self.assertEqual(finding["measurement"]["limit"], 6)
-        self.assertEqual(len(finding["locations"]), 7)
+        self.assertTrue(report_text(subject).startswith("SCC chain depth 7: "), subject)
+        self.assertIn("pkg/chain.py:run -> pkg/chain.py:_chain_1", report_text(subject))
+        self.assertIn("pkg/chain.py:_chain_6", report_text(subject))
+        self.assertIn("limit 6; expected at most 6 consecutive single-caller", report_text(subject))
+        self.assertEqual(report_value(finding, "measurement", "chain_depth"), 7)
+        self.assertEqual(report_value(finding, "measurement", "limit"), 6)
+        self.assertEqual(len(report_array(finding, "locations")), 7)
 
     def test_a_chain_at_the_limit_passes(self) -> None:
         self.base_commit({"pkg/chain.py": "VALUE = 0\n"})
         self.commit({"pkg/chain.py": chain_module(5)})
         check = self.accepted()
-        self.assertEqual(check["measurement"]["added"], 6)
+        self.assertEqual(report_value(check, "measurement", "added"), 6)
 
     def test_a_shattered_duplicate_fails(self) -> None:
         self.base_commit({"pkg/app.py": "VALUE = 0\n"})
         self.commit({"pkg/app.py": LTC_DUPLICATE})
         finding = self.rejected()
         self.assertIn(
-            "LTC pkg/app.py:chip_class <-> pkg/app.py:lane_class", finding["subject"]
+            "LTC pkg/app.py:chip_class <-> pkg/app.py:lane_class", report_text(finding, "subject")
         )
-        self.assertIn("34 normalised tokens, similarity 1.00", finding["subject"])
-        self.assertIn("limit 30-49 tokens at similarity 0.95", finding["subject"])
-        self.assertEqual(finding["measurement"]["longest"], 34)
-        self.assertEqual(finding["measurement"]["ratio"], 1.0)
-        self.assertEqual(len(finding["locations"]), 2)
+        self.assertIn("34 normalised tokens, similarity 1.00", report_text(finding, "subject"))
+        self.assertIn("limit 30-49 tokens at similarity 0.95", report_text(finding, "subject"))
+        self.assertEqual(report_value(finding, "measurement", "longest"), 34)
+        self.assertEqual(report_value(finding, "measurement", "ratio"), 1.0)
+        self.assertEqual(len(report_array(finding, "locations")), 2)
 
     def test_a_clone_pair_is_reported_in_source_order(self) -> None:
         self.base_commit({"pkg/app.py": "VALUE = 0\n"})
@@ -918,34 +914,34 @@ class RuleTests(ShapeCase):
         finding = self.rejected()
         self.assertIn(
             "LTC pkg/app.py:lane_class <-> pkg/app.py:chip_class",
-            finding["subject"],
+            report_text(finding, "subject"),
         )
-        self.assertEqual(finding["measurement"]["first"], "pkg/app.py:lane_class")
-        self.assertEqual(finding["measurement"]["second"], "pkg/app.py:chip_class")
+        self.assertEqual(report_value(finding, "measurement", "first"), "pkg/app.py:lane_class")
+        self.assertEqual(report_value(finding, "measurement", "second"), "pkg/app.py:chip_class")
 
     def test_a_near_duplicate_at_lower_similarity_passes(self) -> None:
         self.base_commit({"pkg/app.py": "VALUE = 0\n"})
         self.commit({"pkg/app.py": LTC_NEAR_MISS})
         check = self.accepted()
-        self.assertEqual(check["measurement"]["added"], 2)
+        self.assertEqual(report_value(check, "measurement", "added"), 2)
 
     def test_a_duplicate_below_the_token_minimum_passes(self) -> None:
         self.base_commit({"pkg/app.py": "VALUE = 0\n"})
         self.commit({"pkg/app.py": LTC_BELOW_MINIMUM})
         check = self.accepted()
-        self.assertEqual(check["measurement"]["added"], 2)
+        self.assertEqual(report_value(check, "measurement", "added"), 2)
 
     def test_a_duplicate_above_the_token_cap_passes(self) -> None:
         self.base_commit({"pkg/app.py": "VALUE = 0\n"})
         self.commit({"pkg/app.py": LTC_ABOVE_CAP})
         check = self.accepted()
-        self.assertEqual(check["measurement"]["added"], 2)
+        self.assertEqual(report_value(check, "measurement", "added"), 2)
 
     def test_a_duplicate_of_its_own_ancestor_passes(self) -> None:
         self.base_commit({"pkg/app.py": "VALUE = 0\n"})
         self.commit({"pkg/app.py": LTC_ANCESTOR})
         check = self.accepted()
-        self.assertEqual(check["measurement"]["added"], 2)
+        self.assertEqual(report_value(check, "measurement", "added"), 2)
 
     def test_a_table_driven_refactor_passes(self) -> None:
         self.base_commit({"pkg/app.py": TABLE_BASE})
@@ -959,7 +955,7 @@ class RuleTests(ShapeCase):
             "tests/test_app.py": DECISION_TEST,
         })
         check = self.accepted()
-        self.assertEqual(check["measurement"]["added"], 2)
+        self.assertEqual(report_value(check, "measurement", "added"), 2)
 
     def test_the_same_split_with_a_second_caller_passes(self) -> None:
         self.base_commit({"pkg/app.py": COMPLEX_BASE})
@@ -980,12 +976,12 @@ class SingleUseMethodTests(ShapeCase):
         self.commit({"pkg/app.py": SINGLE_USE_METHODS})
         result, _document, check = self.run_shape()
         self.assertEqual(result.returncode, 1, output(result))
-        subjects = [finding["subject"] for finding in check["findings"]]
+        subjects = [finding["subject"] for finding in report_rows(check, "findings")]
         self.assertEqual(len(subjects), 2, subjects)
         for name in ("Registry.required", "Registry.dependency"):
             self.assertTrue(
                 any(
-                    subject.startswith(f"CPF pkg/app.py:{name} ")
+                    report_text(subject).startswith(f"CPF pkg/app.py:{name} ")
                     for subject in subjects
                 ),
                 subjects,
@@ -1003,8 +999,8 @@ class SingleUseMethodTests(ShapeCase):
 class UncalledTests(ShapeCase):
     """An added or newly orphaned function needs an outside call or direct test."""
 
-    def uncalled_subjects(self, check: dict[str, Any]) -> list[str]:
-        return [finding["subject"] for finding in check["findings"]]
+    def uncalled_subjects(self, check: dict[str, object]) -> list[str]:
+        return [report_text(finding, "subject") for finding in report_rows(check, "findings")]
 
     def assert_uncalled(self, name: str) -> None:
         result, _document, check = self.run_shape()
@@ -1112,8 +1108,13 @@ class UncalledTests(ShapeCase):
                     self.assertEqual(document["decision"], "rejected")
                     check = self.check_by_id(document, "shape")
                     actual = [
-                        (f'{item["measurement"]["file"]}:{item["measurement"]["name"]}', item)
-                        for item in check["findings"] if item["measurement"]["rule"] == "UNCALLED"
+                        (
+                            f"{report_text(item, 'measurement', 'file')}:"
+                            f"{report_text(item, 'measurement', 'name')}",
+                            item,
+                        )
+                        for item in report_rows(check, "findings")
+                        if report_value(item, "measurement", "rule") == "UNCALLED"
                     ]
                     self.assertCountEqual([identity for identity, _ in actual], identities, output(result))
                     for identity, item in actual:
@@ -1123,12 +1124,12 @@ class UncalledTests(ShapeCase):
                         self.assertEqual(
                             item["locations"], [{"path": path, "start_line": start, "end_line": end}],
                         )
-                    self.assertEqual(check["measurement"]["functions"], len(identities))
-                    self.assertEqual(check["measurement"]["added"], 0)
+                    self.assertEqual(report_value(check, "measurement", "functions"), len(identities))
+                    self.assertEqual(report_value(check, "measurement", "added"), 0)
                     base = self.policy_base()
                     if override:
                         base["source"] = "--diff-base"
-                    self.assertEqual(check["measurement"]["base"], base)
+                    self.assertEqual(report_value(check, "measurement", "base"), base)
 
     def test_a_dispatch_table_of_uncalled_functions_is_refused(self) -> None:
         self.base_commit({"pkg/app.py": DISPATCH_BASE})
@@ -1146,9 +1147,9 @@ class UncalledTests(ShapeCase):
                 1,
                 subjects,
             )
-        finding = check["findings"][0]
+        finding = report_array(check, "findings")[0]
         self.assertEqual(
-            finding["measurement"],
+            report_value(finding, "measurement"),
             {
                 "rule": "UNCALLED",
                 "file": "pkg/app.py",
@@ -1160,7 +1161,7 @@ class UncalledTests(ShapeCase):
         self.assertIn(
             "expected a direct test, a call by name, or the decision kept as "
             "data in its one owner",
-            finding["subject"],
+            report_text(finding, "subject"),
         )
 
     def test_a_direct_test_naming_each_table_entry_passes(self) -> None:
@@ -1169,13 +1170,13 @@ class UncalledTests(ShapeCase):
             "pkg/app.py": DISPATCH_TABLE, "tests/test_app.py": DISPATCH_TEST,
         })
         check = self.accepted()
-        self.assertEqual(check["measurement"]["added"], 3)
+        self.assertEqual(report_value(check, "measurement", "added"), 3)
 
     def test_a_function_called_once_by_name_is_not_uncalled(self) -> None:
         self.base_commit({"pkg/app.py": CALLED_BASE})
         self.commit({"pkg/app.py": CALLED_BY_NAME})
         check = self.accepted()
-        self.assertEqual(check["measurement"]["added"], 1)
+        self.assertEqual(report_value(check, "measurement", "added"), 1)
 
     def test_a_function_only_passed_as_a_keyword_is_uncalled(self) -> None:
         self.base_commit({"pkg/app.py": KEY_BASE})
@@ -1233,13 +1234,13 @@ class UncalledTests(ShapeCase):
             "pkg/app.py": KEY_PASSED, "tests/test_app.py": KEY_TEST,
         })
         check = self.accepted()
-        self.assertEqual(check["measurement"]["added"], 1)
+        self.assertEqual(report_value(check, "measurement", "added"), 1)
 
     def test_an_edited_existing_function_is_not_added(self) -> None:
         self.base_commit({"pkg/app.py": EDITED_BASE})
         self.commit({"pkg/app.py": EDITED})
         check = self.accepted()
-        self.assertEqual(check["measurement"]["added"], 0)
+        self.assertEqual(report_value(check, "measurement", "added"), 0)
 
 
 class DiffBaseTests(ShapeCase):
@@ -1260,13 +1261,13 @@ class DiffBaseTests(ShapeCase):
         self.commit({"pkg/app.py": CPF_FRAGMENT})
         result, _document, check = self.run_shape(env={"QG_DIFF_BASE": base})
         self.assertEqual(result.returncode, 1, output(result))
-        self.assertEqual(len(check["findings"]), 1, check["findings"])
-        subject = check["findings"][0]["subject"]
-        self.assertIn("CPF pkg/app.py:process CC 7 -> 3", subject)
-        self.assertIn("helper pkg/app.py:_step", subject)
+        self.assertEqual(len(report_array(check, "findings")), 1, check["findings"])
+        subject = report_text(report_rows(check, "findings")[0], "subject")
+        self.assertIn("CPF pkg/app.py:process CC 7 -> 3", report_text(subject))
+        self.assertIn("helper pkg/app.py:_step", report_text(subject))
         assert_base_measurement(self, check, base, "QG_DIFF_BASE")
 
-    def test_hidden_worktree_edits_keep_the_judged_lines(self):
+    def test_hidden_worktree_edits_keep_the_judged_lines(self) -> None:
         self.base_commit({"pkg/app.py": COMPLEX_BASE})
         base = self.override_base()
         self.git("update-index", "--assume-unchanged", "pkg/app.py")
@@ -1290,7 +1291,7 @@ class DiffBaseTests(ShapeCase):
                 check = self.check_by_id(document, "shape")
                 self.assertEqual(result.returncode, 0, output(result))
                 self.assertEqual(check["outcome"], "pass")
-                self.assertEqual(check["measurement"]["functions"], 0)
+                self.assertEqual(report_value(check, "measurement", "functions"), 0)
                 assert_base_measurement(self, check, head, source)
                 self.assertIn(f"check: shape: judged {head}: no changed definitions", result.stderr)
 
@@ -1298,16 +1299,16 @@ class DiffBaseTests(ShapeCase):
         self.base_commit({"pkg/app.py": COMPLEX_BASE})
         self.git("update-index", "--assume-unchanged", "pkg/app.py")
         self.add_file("pkg/app.py", CPF_FRAGMENT)
-        self.assertIn("CPF pkg/app.py:process CC 7 -> 3", self.rejected()["subject"])
+        self.assertIn("CPF pkg/app.py:process CC 7 -> 3", report_text(self.rejected(), "subject"))
 
     def test_a_dirty_head_with_only_a_deleted_document_passes(self) -> None:
         self.add_file("notes.md", "# delete this\n")
         self.base_commit()
         (self.repo / "notes.md").unlink()
         check = self.accepted()
-        self.assertEqual(check["measurement"]["functions"], 0)
+        self.assertEqual(report_value(check, "measurement", "functions"), 0)
 
-    def test_an_advisory_shape_check_with_a_policy_alias_for_clean_head_is_unmeasured(self):
+    def test_an_advisory_shape_check_with_a_policy_alias_for_clean_head_is_unmeasured(self) -> None:
         self.write_config(shape_config(table=SHAPE_TABLE.replace(
             'base = "HEAD^"', 'base = "judged"'
         ).replace('enforcement = "enforced"', 'enforcement = "advisory"')))
@@ -1320,7 +1321,7 @@ class DiffBaseTests(ShapeCase):
         self.assertFalse(check["satisfied"])
         self.assertIn("check: failed (shape)", result.stderr)
 
-    def test_full_check_rejects_an_unmeasured_commit_and_judges_an_explicit_base(self):
+    def test_full_check_rejects_an_unmeasured_commit_and_judges_an_explicit_base(self) -> None:
         config = _add_check_to_class(shape_config(table=SHAPE_TABLE.replace(
             'base = "HEAD^"', 'base = "HEAD"'
         )), "python", "crap")
@@ -1354,7 +1355,9 @@ class DiffBaseTests(ShapeCase):
         self.assertEqual(result.returncode, 1, output(result))
         self.assertEqual(document["decision"], "rejected")
         assert_base_measurement(self, check, base, "--diff-base")
-        self.assertIn("CPF pkg/app.py:process CC 7 -> 3", check["findings"][0]["subject"])
+        self.assertIn(
+            "CPF pkg/app.py:process CC 7 -> 3", report_text(report_rows(check, "findings")[0], "subject")
+        )
 
     def test_the_same_split_with_a_test_naming_the_helper_passes(self) -> None:
         self.base_commit({"pkg/app.py": COMPLEX_BASE})
@@ -1369,14 +1372,14 @@ class DiffBaseTests(ShapeCase):
         self.base_commit({"pkg/app.py": COMPLEX_BASE})
         self.commit({"pkg/app.py": CPF_FRAGMENT})
         document, _check = self.errored(env={"QG_DIFF_BASE": ""})
-        self.assertIn("QG_DIFF_BASE", document["error"])
+        self.assertIn("QG_DIFF_BASE", report_text(document, "error"))
 
     def test_an_unresolvable_value_is_a_configuration_error_naming_it(self) -> None:
         self.base_commit({"pkg/app.py": COMPLEX_BASE})
         self.commit({"pkg/app.py": CPF_FRAGMENT})
         document, _check = self.errored(env={"QG_DIFF_BASE": "no-such-revision"})
-        self.assertIn("QG_DIFF_BASE", document["error"])
-        self.assertIn("no-such-revision", document["error"])
+        self.assertIn("QG_DIFF_BASE", report_text(document, "error"))
+        self.assertIn("no-such-revision", report_text(document, "error"))
 
 
 class ScopeTests(ShapeCase):
@@ -1397,10 +1400,10 @@ class ScopeTests(ShapeCase):
         self.commit({"notes.md": "# the chain is untouched\n"})
         finding = self.rejected()
         self.assertTrue(
-            finding["subject"].startswith("SCC chain depth 7: "),
+            report_text(finding, "subject").startswith("SCC chain depth 7: "),
             finding["subject"],
         )
-        self.assertEqual(finding["measurement"]["chain_depth"], 7)
+        self.assertEqual(report_value(finding, "measurement", "chain_depth"), 7)
 
     def test_a_changed_scope_run_without_a_python_change_passes(self) -> None:
         self.base_commit()
@@ -1435,8 +1438,8 @@ class ScopeTests(ShapeCase):
             "    return total\n"
         )})
         check = self.accepted()
-        self.assertEqual(check["measurement"]["functions"], 1)
-        self.assertEqual(check["measurement"]["added"], 0)
+        self.assertEqual(report_value(check, "measurement", "functions"), 1)
+        self.assertEqual(report_value(check, "measurement", "added"), 0)
 
     def test_changed_scope_ignores_a_moved_unchanged_function(self) -> None:
         both = (
@@ -1477,8 +1480,8 @@ class ScopeTests(ShapeCase):
             "tests/test_app.py": self.names_test("after"),
         })
         check = self.accepted()
-        self.assertEqual(check["measurement"]["functions"], 1)
-        self.assertEqual(check["measurement"]["added"], 1)
+        self.assertEqual(report_value(check, "measurement", "functions"), 1)
+        self.assertEqual(report_value(check, "measurement", "added"), 1)
 
     def test_changed_scope_selects_a_decorator_change(self) -> None:
         self.base_commit({"pkg/app.py": (
@@ -1500,8 +1503,8 @@ class ScopeTests(ShapeCase):
             "tests/test_app.py": self.names_test("decorated"),
         })
         check = self.accepted()
-        self.assertEqual(check["measurement"]["functions"], 1)
-        self.assertEqual(check["measurement"]["added"], 0)
+        self.assertEqual(report_value(check, "measurement", "functions"), 1)
+        self.assertEqual(report_value(check, "measurement", "added"), 0)
 
     def test_changed_scope_selects_a_nested_function_change(self) -> None:
         self.base_commit({"pkg/app.py": (
@@ -1522,8 +1525,8 @@ class ScopeTests(ShapeCase):
             "tests/test_app.py": self.names_test("outer"),
         })
         check = self.accepted()
-        self.assertEqual(check["measurement"]["functions"], 2)
-        self.assertEqual(check["measurement"]["added"], 0)
+        self.assertEqual(report_value(check, "measurement", "functions"), 2)
+        self.assertEqual(report_value(check, "measurement", "added"), 0)
 
     def test_changed_scope_judges_only_the_added_functions(self) -> None:
         """Change every function in the chain without adding any of them."""
@@ -1580,8 +1583,8 @@ class CallSiteTests(ShapeCase):
         self.base_commit({"pkg/app.py": PTW_BASE, "pkg/helper": self.HELPER})
         self.commit({"pkg/app.py": PTW_WRAPPED, "pkg/helper": self.HELPER})
         finding = self.rejected()
-        self.assertEqual(finding["measurement"]["call_sites"], 1)
-        self.assertEqual(finding["measurement"]["rule"], "PTW-SU")
+        self.assertEqual(report_value(finding, "measurement", "call_sites"), 1)
+        self.assertEqual(report_value(finding, "measurement", "rule"), "PTW-SU")
 
 
 class InputTests(ShapeCase):
@@ -1591,21 +1594,21 @@ class InputTests(ShapeCase):
         self.add_file('pkg/odd"name.py', "VALUE = 2\n")
         self.commit_all("change")
         document, _check = self.errored()
-        self.assertIn("quoted path", document["error"])
+        self.assertIn("quoted path", report_text(document, "error"))
 
     def test_an_unparsable_changed_file_is_an_error_not_a_skip(self) -> None:
         self.base_commit()
         self.commit({"pkg/broken.py": "def broken(:\n"})
         document, _check = self.errored()
-        self.assertIn("cannot parse pkg/broken.py", document["error"])
+        self.assertIn("cannot parse pkg/broken.py", report_text(document, "error"))
 
 
 class KeyTests(ShapeCase):
-    def run_config(self, extra: str = "", table: str = SHAPE_TABLE) -> Any:
+    def run_config(self, extra: str = "", table: str = SHAPE_TABLE) -> subprocess.CompletedProcess[str]:
         self.write_config(shape_config(extra=extra, table=table))
         return self.run_qg("check", "--only", "shape")
 
-    def assert_config_error(self, result: Any, needle: str) -> None:
+    def assert_config_error(self, result: subprocess.CompletedProcess[str], needle: str) -> None:
         self.assertEqual(result.returncode, 2, output(result))
         self.assertIn(needle, output(result))
 
@@ -1668,6 +1671,7 @@ class KeyTests(ShapeCase):
 
     def test_the_policy_keys_are_parsed_with_their_defaults(self) -> None:
         spec = load_config(self.repo).checks["shape"].spec
+        assert isinstance(spec, ShapeSpec)
         self.assertEqual(
             (spec.scope, spec.base, spec.max_chain, spec.clone_min_tokens,
              spec.clone_similarity, spec.crap_check),
@@ -1675,29 +1679,12 @@ class KeyTests(ShapeCase):
         )
 
 
-def function_node(source: str) -> Any:
+def function_node(source: str) -> ast.FunctionDef:
     """The first function definition of a source snippet."""
-    return ast.parse(source).body[0]
+    return syntax_node(ast.parse(source).body[0], ast.FunctionDef)
 
 
 SHAPE_SPEC = ShapeSpec("changed", "HEAD", 6, 30, 0.95, "crap")
-
-
-def shape_function(
-    source: str, *, cc: int = 1, path: str = "pkg/app.py"
-) -> ShapeFunction:
-    """One shape function built from a source snippet."""
-    node = function_node(source)
-    return ShapeFunction(
-        identity=f"{path}:{node.name}",
-        path=path,
-        name=node.name,
-        node=node,
-        start_line=node.lineno,
-        end_line=node.end_lineno or node.lineno,
-        cc=cc,
-        final_name=node.name,
-    )
 
 
 CPF_HELPER_SOURCE = {
@@ -1752,9 +1739,9 @@ class ProductionCallerTests(unittest.TestCase):
 
     def cpf_findings(
         self, method: bool, production: int, test_kind: str
-    ) -> list[Any]:
+    ) -> list[Finding]:
         helper = self.helper(method)
-        indexes = [
+        indexes: list[FileIndex[FunctionShape]] = [
             _file_index(
                 "pkg/caller.py", self.caller_source(method, production)
             )
@@ -1813,6 +1800,7 @@ class HelperTests(unittest.TestCase):
         wrapper = _wrapper(function_node(
             "def f(data, flag):\n    return g(data, flag, 2)\n"
         ))
+        assert wrapper is not None
         self.assertEqual(wrapper.callee, "g")
         self.assertEqual(wrapper.forwarded, ("data", "flag"))
         self.assertEqual(wrapper.constants, 1)
@@ -1822,7 +1810,7 @@ class HelperTests(unittest.TestCase):
 
     def test_forwarded_values_are_the_own_names_and_constants(self) -> None:
         def values(source: str) -> list[ast.AST]:
-            return ast.parse(source).body[0].value.args
+            return list(syntax_node(ast.parse(source, mode="eval").body, ast.Call).args)
 
         self.assertEqual(
             _forwarded(values("f(data, flag, 2)"), ["data", "flag"], 1),
@@ -1835,8 +1823,8 @@ class HelperTests(unittest.TestCase):
         self.assertIsNone(_forwarded(values("f(data, flag)"), ["data"], 0))
 
     def test_a_test_class_keeps_a_walk_inside_a_test(self) -> None:
-        suite = ast.parse("class SpecialTests:\n    pass\n").body[0]
-        other = ast.parse("class Helper:\n    pass\n").body[0]
+        suite = syntax_node(ast.parse("class SpecialTests:\n    pass\n").body[0], ast.ClassDef)
+        other = syntax_node(ast.parse("class Helper:\n    pass\n").body[0], ast.ClassDef)
         function = function_node("def plain(a):\n    return a\n")
         self.assertTrue(_inside_test(suite, False))
         self.assertTrue(_inside_test(other, True))
@@ -1879,35 +1867,35 @@ class HelperTests(unittest.TestCase):
         )
 
     def test_arguments_include_keyword_values_and_reject_unpacking(self) -> None:
-        call = ast.parse("f(data, flag=2)").body[0].value
+        call = syntax_node(ast.parse("f(data, flag=2)", mode="eval").body, ast.Call)
         values = _arguments(call)
+        assert values is not None
         self.assertEqual([ast.unparse(value) for value in values], ["data", "2"])
         self.assertIsNone(
-            _arguments(ast.parse("f(data, **options)").body[0].value)
+            _arguments(syntax_node(ast.parse("f(data, **options)", mode="eval").body, ast.Call))
         )
 
     def test_wrapper_call_needs_a_named_callee_and_no_unpacking(self) -> None:
         wrapper = _wrapper_call(
-            ast.parse("f(data, 2)").body[0].value, ["data"]
+            syntax_node(ast.parse("f(data, 2)", mode="eval").body, ast.Call), ["data"]
         )
+        assert wrapper is not None
         self.assertEqual(
             (wrapper.callee, wrapper.forwarded, wrapper.constants),
             ("f", ("data",), 1),
         )
         self.assertIsNone(_wrapper_call(
-            ast.parse("f(data, **options)").body[0].value, ["data"]
+            syntax_node(ast.parse("f(data, **options)", mode="eval").body, ast.Call), ["data"]
         ))
         self.assertIsNone(_wrapper_call(
-            ast.parse("f(data)").body[0].value, ["f"]
+            syntax_node(ast.parse("f(data)", mode="eval").body, ast.Call), ["f"]
         ))
 
     def test_crap_limit_returns_the_named_threshold(self) -> None:
-        config = SimpleNamespace(checks={
-            "crap": SimpleNamespace(adapter="python_crap", threshold=4.5),
-        })
+        config = fixture_config(checks={"crap": fixture_check("crap", "python_crap", threshold=4.5)})
         self.assertEqual(_crap_limit(config, SHAPE_SPEC), 4.5)
         with self.assertRaises(policy.GateError):
-            _crap_limit(SimpleNamespace(checks={}), SHAPE_SPEC)
+            _crap_limit(fixture_config(), SHAPE_SPEC)
 
     def test_uses_filters_call_sites_and_collects_test_names(self) -> None:
         site = CallSite(
@@ -1916,7 +1904,7 @@ class HelperTests(unittest.TestCase):
         other = CallSite(
             "other", "other", "pkg/helper.py", 4, "main"
         )
-        indexes = [
+        indexes: list[FileIndex[FunctionShape]] = [
             FileIndex((), (site, other), frozenset({"render_json"})),
             FileIndex((), (), frozenset({"helper"})),
         ]
@@ -1926,18 +1914,10 @@ class HelperTests(unittest.TestCase):
 
     def test_measured_paths_keep_production_files_in_scope(self) -> None:
         diff = Diff(frozenset({"pkg/app.py"}), {}, frozenset())
-        context = SimpleNamespace(config=None, check=None, files=[], classes={})
-        selected = (["pkg/app.py", "tests/test_app.py", "pkg/other.py"], {})
-        with mock.patch("quality_gate.python_shape._select_files", return_value=selected):
-            self.assertEqual(
-                _measured_paths(context, SHAPE_SPEC, diff),
-                ["pkg/app.py"],
-            )
-            tree_spec = ShapeSpec("tree", "HEAD", 6, 30, 0.95, "crap")
-            self.assertEqual(
-                _measured_paths(context, tree_spec, diff),
-                ["pkg/app.py", "pkg/other.py"],
-            )
+        production = ["pkg/app.py", "pkg/other.py"]
+        self.assertEqual(_scoped_paths(production, SHAPE_SPEC, diff), ["pkg/app.py"])
+        tree_spec = ShapeSpec("tree", "HEAD", 6, 30, 0.95, "crap")
+        self.assertEqual(_scoped_paths(production, tree_spec, diff), production)
 
     def test_touched_compares_tree_whole_files_and_added_lines(self) -> None:
         function = shape_function("def f():\n    return 1\n")
@@ -2028,6 +2008,16 @@ class HelperTests(unittest.TestCase):
         )
         self.assertEqual(_longest_common_run(("a", "b"), ("c", "d")), 0)
 
+    def test_rules_accept_a_directly_tested_small_function(self) -> None:
+        function = shape_function("def call(value):\n    return handler(value)\n")
+        facts = ShapeInput(
+            (function,), {}, (function,), (function,), (), {}, frozenset({"call"}), SHAPE_SPEC, 6,
+        )
+        self.assertEqual(_ptw_findings(facts), [])
+        self.assertEqual(_scc_findings(facts), [])
+        self.assertEqual(_ltc_findings(facts), [])
+        self.assertEqual(function.signature_line, 1)
+
     def test_clone_pairs_follow_source_order(self) -> None:
         functions: list[ShapeFunction] = []
         _collect_definitions(
@@ -2042,7 +2032,7 @@ class HelperTests(unittest.TestCase):
             ).body,
             "", "pkg/z.py", functions,
         )
-        tokens = {function.identity: ("ID", "ID") for function in functions}
+        tokens: dict[str, tuple[str, ...]] = {function.identity: ("ID", "ID") for function in functions}
         self.assertEqual(
             _clone_pairs(tuple(reversed(functions)), tokens, 2),
             [(functions[0].identity, functions[1].identity)],
@@ -2083,7 +2073,7 @@ class HelperTests(unittest.TestCase):
         )
         findings = _uncalled_findings(shape)
         self.assertEqual(
-            [item.measurement["name"] for item in findings],
+            [report_value(item.measurement, "name") for item in findings],
             ["recursive", "lonely"],
         )
         self.assertEqual(findings[0].value, 1)
@@ -2092,8 +2082,8 @@ class HelperTests(unittest.TestCase):
         before = SimpleNamespace(subject="b")
         after = SimpleNamespace(subject="a")
         rules = (lambda shape: [before], lambda shape: [after])
-        with mock.patch("quality_gate.python_shape.RULES", rules):
-            self.assertEqual(_findings(None), [after, before])
+        with mock.patch("quality_gate.shape.RULES", rules):
+            self.assertEqual(_findings(mock.Mock()), [after, before])
 
 
 class HelperInputTests(ShapeCase):
@@ -2112,9 +2102,11 @@ class HelperInputTests(ShapeCase):
 
     def test_before_complexities_reads_the_base_tree(self) -> None:
         self.base_commit({"pkg/app.py": COMPLEX_BASE})
-        before = _before_complexities(
-            self.repo, "HEAD", ["pkg/app.py", "pkg/new.py"]
+        inputs = shape._BaseSources(self.repo, "HEAD")
+        previous = python_lang.measure_shape_facts(
+            self.repo, {"pkg/app.py": inputs.blob("pkg/app.py")},
         )
+        before = _base_complexities(shape._definitions(previous, ["pkg/app.py", "pkg/new.py"]))
         self.assertEqual(before["pkg/app.py"], {"pkg/app.py:process": 7})
         self.assertEqual(before["pkg/new.py"], {})
 
@@ -2156,17 +2148,18 @@ class HelperInputTests(ShapeCase):
         )
         self.add_file("pkg/shell", "#!/bin/sh\nrender_json()\n")
         self.add_file("pkg/command", "render_json()\n")
-        context = SimpleNamespace(
+        context = fixture_context(
             root=self.repo,
-            files=["pkg/app.py"],
+            config=load_config(self.repo), classes={},
             inventory_files=["pkg/app.py", "pkg/helper", "pkg/shell", "pkg/command"],
         )
-        indexes = _scan_files(context, context.files, {"pkg/app.py", "pkg/command"})
-        self.assertEqual(set(indexes), {"pkg/helper", "pkg/command"})
+        kinds = _source_kinds(context, {"pkg/app.py", "pkg/command"})
+        self.assertEqual(kinds, dict.fromkeys(("pkg/app.py", "pkg/helper", "pkg/command"), "python")
+                         | {"pkg/shell": "bash"})
 
-    def shape_context(self, paths: list[str]) -> SimpleNamespace:
+    def shape_context(self, paths: list[str]) -> AdapterContext:
         config = load_config(self.repo)
-        return SimpleNamespace(
+        return fixture_context(
             root=self.repo, config=config, check=config.checks["shape"],
             files=paths, inventory_files=paths, classes=dict.fromkeys(paths, "python"),
         )
@@ -2182,23 +2175,25 @@ class HelperInputTests(ShapeCase):
         self.add_file(path, after)
         context = self.shape_context([path, path, other, other])
         base = DiffBase(self.git("rev-parse", "HEAD").stdout.strip(), "base")
-        with mock.patch.object(python_shape, "_parse_tree", wraps=python_shape._parse_tree) as parse:
-            shape = _shape_input(context, SHAPE_SPEC, 6, base)
+        with mock.patch.object(python_lang, "_parse_tree", wraps=python_lang._parse_tree) as parse:
+            measured, = _shape_inputs(
+                context, SHAPE_SPEC, 6, base, adapters._shape_driver, adapters._shape_suites,
+            )
         self.assertCountEqual(
             parse.call_args_list, [
                 mock.call(path, before), mock.call(path, after), mock.call(other, other_source),
             ],
         )
         self.assertEqual(
-            [function.name for function in shape.added], ["second"]
+            [function.name for function in measured.added], ["second"]
         )
         self.assertEqual(
-            [function.name for function in shape.candidates], ["second"]
+            [function.name for function in measured.candidates], ["second"]
         )
-        self.assertEqual([function.name for function in shape.functions], ["second"])
-        self.assertEqual([function.name for function in shape.orphans], ["first"])
-        self.assertEqual(set(shape.calls), {"second"})
-        self.assertEqual(shape.tests, frozenset())
+        self.assertEqual([function.name for function in measured.functions], ["second"])
+        self.assertEqual([function.name for function in measured.orphans], ["first"])
+        self.assertEqual(set(measured.calls), {"second"})
+        self.assertEqual(measured.tests, frozenset())
 
     def test_orphan_invalid_deleted_base_source_names_the_path(self) -> None:
         path = "pkg/broken.py"
@@ -2206,7 +2201,9 @@ class HelperInputTests(ShapeCase):
         self.git("rm", "--", path)
         base = DiffBase(self.git("rev-parse", "HEAD").stdout.strip(), "base")
         with self.assertRaisesRegex(policy.GateError, r"cannot parse pkg/broken\.py"):
-            _shape_input(self.shape_context([]), SHAPE_SPEC, 6, base)
+            _shape_inputs(
+                self.shape_context([]), SHAPE_SPEC, 6, base, adapters._shape_driver, adapters._shape_suites,
+            )
 
     def test_orphan_deleted_base_source_exhausts_index_recursion(self) -> None:
         path = "pkg/deep.py"
@@ -2216,7 +2213,9 @@ class HelperInputTests(ShapeCase):
         self.git("rm", "--", path)
         base = DiffBase(self.git("rev-parse", "HEAD").stdout.strip(), "base")
         with self.assertRaisesRegex(policy.GateError, r"pkg/deep\.py.*recursion"):
-            _shape_input(self.shape_context([]), SHAPE_SPEC, 6, base)
+            _shape_inputs(
+                self.shape_context([]), SHAPE_SPEC, 6, base, adapters._shape_driver, adapters._shape_suites,
+            )
 
     def test_orphan_definition_comparison_recursion_names_the_path(self) -> None:
         path = "pkg/app.py"
@@ -2225,7 +2224,10 @@ class HelperInputTests(ShapeCase):
         base = DiffBase(self.git("rev-parse", "HEAD").stdout.strip(), "base")
         with mock.patch.object(ast, "dump", side_effect=RecursionError("definition recursion")):
             with self.assertRaisesRegex(policy.GateError, r"pkg/app\.py.*recursion"):
-                _shape_input(self.shape_context([path]), SHAPE_SPEC, 6, base)
+                _shape_inputs(
+                    self.shape_context([path]), SHAPE_SPEC, 6, base,
+                    adapters._shape_driver, adapters._shape_suites,
+                )
 
     def test_orphan_base_blob_classification_uses_the_bounded_shebang(self) -> None:
         prefix = b"#!/usr/bin/env "
@@ -2244,19 +2246,17 @@ class HelperInputTests(ShapeCase):
             "pkg/legacy": "#!/usr/bin/env python3\nlegacy_call()\n",
             "pkg/shell": '#!/bin/sh\ncase "$1" in\nesac\n',
         })
-        sources = python_shape._BaseSources(self.repo, "HEAD")
-        rules = load_config(self.repo).rules
-        for path, name in (("pkg/policy", "policy_call"), ("pkg/legacy", "legacy_call")):
-            with self.subTest(path=path):
-                index = sources.python_index(path, rules, {"python"})
-                self.assertIsNotNone(index)
-                self.assertEqual([site.name for site in index.calls], [name])
-        for path in ("pkg/shell", "pkg/link.py", "pkg/missing.py"):
-            with self.subTest(path=path):
-                self.assertIsNone(sources.python_index(path, rules, {"python"}))
+        sources = shape._BaseSources(self.repo, "HEAD")
+        paths = {"pkg/policy", "pkg/legacy", "pkg/shell", "pkg/link.py", "pkg/missing.py"}
+        groups = shape._base_inputs(sources, paths, self.shape_context([]), {"python"}, {})
+        indexes = python_lang.measure_shape_facts(self.repo, groups["python"])
+        self.assertEqual({path: [site.name for site in index.calls] for path, index in indexes.items()},
+                         {"pkg/policy": ["policy_call"], "pkg/legacy": ["legacy_call"]})
+        self.assertEqual(set(groups["bash"]), {"pkg/shell"})
 
 
 SHIPPED_POLICY = (GATE / "quality-gate.toml").read_text(encoding="utf-8")
+
 SHIPPED_FIXTURE_MODULES = """\
 [modules.gate]
 files = ["qg.py", "quality_gate/mod.py", "quality_gate/elisp/helper.el", "scripts/pre-push"]
@@ -2336,13 +2336,17 @@ class ShippedPolicyTests(FixtureCase):
         config = load_config(self.repo)
         check = config.checks["lint"]
         self.assertEqual((check.adapter, check.layer, check.threshold), ("lint", "detail", 0))
-        self.assertEqual(check.spec.load_path, ("quality_gate/elisp",))
+        from quality_gate.lint import LintSpec
+
+        spec = check.spec
+        assert isinstance(spec, LintSpec)
+        self.assertEqual(spec.load_path, ("quality_gate/elisp",))
         self.assertEqual({name for name, cls in config.classes.items() if "lint" in cls.checks},
                          {"entry", "python", "test", "elisp", "elisp-suite"})
 
     def run_shipped_shape(
         self, env: dict[str, str] | None = None
-    ) -> tuple[Any, dict[str, Any], dict[str, Any]]:
+    ) -> tuple[subprocess.CompletedProcess[str], dict[str, object], dict[str, object]]:
         result = self.run_qg_process(
             "check", "--json", "--only", "shape", env=self.default_tool_env() | (env or {}),
         )
@@ -2350,8 +2354,8 @@ class ShippedPolicyTests(FixtureCase):
         contract = self.check_by_id(document, "module-contracts")
         self.assertEqual(contract["outcome"], "pass", output(result))
         self.assertIsNotNone(contract["budget_seconds"])
-        self.assertNotIn("history", {check["id"] for check in document["checks"]})
-        self.assertEqual(document["history"]["status"], "measured")
+        self.assertNotIn("history", {check["id"] for check in report_rows(document, "checks")})
+        self.assertEqual(report_value(document, "history", "status"), "measured")
         return result, document, self.check_by_id(document, "shape")
 
     def add_wrapper(self) -> str:
@@ -2365,10 +2369,12 @@ class ShippedPolicyTests(FixtureCase):
             env={"QG_DIFF_BASE": base}
         )
         self.assertEqual(result.returncode, 1, output(result))
-        subjects = [item["subject"] for item in check["findings"]]
+        subjects = [item["subject"] for item in report_rows(check, "findings")]
         self.assertEqual(len(subjects), 1, subjects)
-        self.assertTrue(subjects[0].startswith("PTW-SU quality_gate/mod.py:render "), subjects)
-        self.assertEqual(check["measurement"]["base"], {"commit": base, "source": "QG_DIFF_BASE"})
+        self.assertTrue(report_text(subjects[0]).startswith("PTW-SU quality_gate/mod.py:render "), subjects)
+        self.assertEqual(
+            report_value(check, "measurement", "base"), {"commit": base, "source": "QG_DIFF_BASE"}
+        )
 
     def test_shipped_shape_findings_export_by_file(self) -> None:
         base = self.add_wrapper()
@@ -2453,7 +2459,11 @@ class MutationTests(ShapeCase):
 
     def mutated_gate(self, rule: str) -> Path:
         gate = self.fixture_gate()
-        module = gate / "quality_gate" / "python_shape.py"
+        reader_guards = {
+            "PTW-SU every parameter forwarded", "PTW-SU zero parameters",
+            "PTW-SU callee is a parameter", "PTW-SU one statement",
+        }
+        module = gate / "quality_gate" / ("python_lang.py" if rule in reader_guards else "shape.py")
         source = module.read_text(encoding="utf-8")
         old, new = MUTATIONS[rule]
         self.assertEqual(source.count(old), 1, f"{rule}: target is not unique")

@@ -12,18 +12,20 @@ from quality_gate.policy import UnsupportedError
 
 
 class ShellSyntaxTests(TestCase):
-    def setUp(self):
+    def setUp(self) -> None:
         self.parse = adapters._parse_shell
         self.binary = support.GATE / "tools" / "bin" / "shfmt"
         self.lookup = self.enterContext(
             mock.patch.object(adapters, "tool_binary", return_value=self.binary),
         )
-        self.run = self.enterContext(mock.patch.object(adapters, "run"))
+        self.shfmt_run = self.enterContext(mock.patch.object(adapters, "run"))
 
-    def test_passes_filename_and_unmodified_bytes_to_pinned_shfmt(self):
+    def test_passes_filename_and_unmodified_bytes_to_pinned_shfmt(self) -> None:
         content = b"printf '\xc3\xa9'\r\n"
 
-        def read_stdin(argv, *, stdin, budget_seconds, capture_limit):
+        def read_stdin(
+            argv: list[str], *, stdin: bytes, budget_seconds: int, capture_limit: None,
+        ) -> runner.RunResult:
             self.assertEqual(stdin, content)
             self.assertEqual(argv, [
                 str(self.binary), "--to-json", "-ln=bash", "--filename", "my script.sh",
@@ -32,39 +34,39 @@ class ShellSyntaxTests(TestCase):
             self.assertIsNone(capture_limit)
             return runner.RunResult((), "completed", 0, stdout=b'{"Stmts": []}')
 
-        self.run.side_effect = read_stdin
+        self.shfmt_run.side_effect = read_stdin
         self.assertEqual(self.parse(content, "my script.sh", lambda node: {"Stmts": list}), {"Stmts": []})
         self.lookup.assert_called_once_with("shfmt")
-        self.run.assert_called_once()
+        self.shfmt_run.assert_called_once()
 
-    def test_missing_field_names_file_and_field(self):
-        self.run.return_value = runner.RunResult((), "completed", 0, stdout=b'{"Last": [{"Hash": {}}]}')
+    def test_missing_field_names_file_and_field(self) -> None:
+        self.shfmt_run.return_value = runner.RunResult((), "completed", 0, stdout=b'{"Last": [{"Hash": {}}]}')
         with self.assertRaisesRegex(ValueError, r"broken\.sh: shfmt JSON missing field Hash\.Line"):
             self.parse(b"#\n", "broken.sh", lambda node: {"Hash.Line": int} if "Hash" in node else {})
 
-    def test_wrong_field_type_names_file_and_field(self):
-        self.run.return_value = runner.RunResult((), "completed", 0, stdout=b'{"Hash": {"Line": "1"}}')
+    def test_wrong_field_type_names_file_and_field(self) -> None:
+        self.shfmt_run.return_value = runner.RunResult((), "completed", 0, stdout=b'{"Hash": {"Line": "1"}}')
         with self.assertRaisesRegex(ValueError, r"broken\.sh: shfmt JSON field Hash\.Line must be int"):
             self.parse(b"#\n", "broken.sh", lambda node: {"Hash.Line": int} if "Hash" in node else {})
 
-    def test_unparsable_file_names_file(self):
-        self.run.return_value = runner.RunResult(
+    def test_unparsable_file_names_file(self) -> None:
+        self.shfmt_run.return_value = runner.RunResult(
             (), "completed", 1, stderr=b"1:1: if must be followed by a statement\n",
         )
         with self.assertRaisesRegex(ValueError, r"broken\.sh: shfmt parse failed: .*if must be followed"):
             self.parse(b"if\n", "broken.sh", lambda node: {})
 
-    def test_runner_timeout_names_file(self):
-        self.run.return_value = runner.RunResult((), "budget", None)
+    def test_runner_timeout_names_file(self) -> None:
+        self.shfmt_run.return_value = runner.RunResult((), "budget", None)
         with self.assertRaisesRegex(ValueError, r"slow\.sh: shfmt deadline exceeded"):
             self.parse(b"true\n", "slow.sh", lambda node: {})
 
-    def test_runner_error_names_file(self):
-        self.run.return_value = runner.RunResult((), "error", None, error="cannot start fixture")
+    def test_runner_error_names_file(self) -> None:
+        self.shfmt_run.return_value = runner.RunResult((), "error", None, error="cannot start fixture")
         with self.assertRaisesRegex(ValueError, r"broken\.sh: cannot run shfmt: cannot start fixture"):
             self.parse(b"true\n", "broken.sh", lambda node: {})
 
-    def test_runner_feeds_bytes_to_child_stdin(self):
+    def test_runner_feeds_bytes_to_child_stdin(self) -> None:
         with TemporaryDirectory() as directory:
             binary = Path(directory) / "shfmt"
             binary.write_text(
@@ -73,38 +75,38 @@ class ShellSyntaxTests(TestCase):
             )
             binary.chmod(0o700)
             self.lookup.return_value = binary
-            self.run.side_effect = runner.run
+            self.shfmt_run.side_effect = runner.run
             self.assertEqual(self.parse(b'{"Stmts": []}', "stdin.sh", lambda node: {}), {"Stmts": []})
 
-    def test_expired_check_never_launches_shfmt(self):
+    def test_expired_check_never_launches_shfmt(self) -> None:
         with runner.check_deadline("comments", time.monotonic() - 2, 1):
             with self.assertRaisesRegex(ValueError, r"late\.sh: shfmt deadline exceeded"):
                 self.parse(b"true\n", "late.sh", lambda node: {})
         self.lookup.assert_not_called()
-        self.run.assert_not_called()
+        self.shfmt_run.assert_not_called()
 
-    def test_lookup_spends_deadline_before_launch(self):
+    def test_lookup_spends_deadline_before_launch(self) -> None:
         with mock.patch.object(adapters, "remaining_budget", side_effect=[1, 0]):
             with self.assertRaisesRegex(ValueError, r"late\.sh: shfmt deadline exceeded"):
                 self.parse(b"true\n", "late.sh", lambda node: {})
-        self.run.assert_not_called()
+        self.shfmt_run.assert_not_called()
 
-    def test_missing_pinned_tool_fails_before_invocation(self):
+    def test_missing_pinned_tool_fails_before_invocation(self) -> None:
         self.lookup.side_effect = UnsupportedError("pinned shfmt is missing")
         with self.assertRaisesRegex(ValueError, r"script\.sh: cannot run shfmt: pinned shfmt is missing"):
             self.parse(b"true\n", "script.sh", lambda node: {})
-        self.run.assert_not_called()
+        self.shfmt_run.assert_not_called()
 
-    def test_invalid_json_names_file(self):
+    def test_invalid_json_names_file(self) -> None:
         for payload, detail in ((b"{", "invalid shfmt JSON"), (b"[]", "tree must be an object")):
             with self.subTest(payload=payload):
-                self.run.return_value = runner.RunResult((), "completed", 0, stdout=payload)
+                self.shfmt_run.return_value = runner.RunResult((), "completed", 0, stdout=payload)
                 with self.assertRaisesRegex(ValueError, rf"script\.sh: .*{detail}"):
                     self.parse(b"true\n", "script.sh", lambda node: {})
 
 
 class ShellCommentSchemaTests(TestCase):
-    def test_declares_position_for_comments_and_text_only_when_present(self):
+    def test_declares_position_for_comments_and_text_only_when_present(self) -> None:
         from quality_gate.shell_lang import _shell_comment_fields
 
         self.assertEqual(_shell_comment_fields({"Text": "# in a string"}), {})

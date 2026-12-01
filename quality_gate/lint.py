@@ -8,7 +8,9 @@ from pathlib import Path
 
 from . import ratchet, static_findings
 from .files import MeasurementUnavailableError, partition_languages, source_languages
-from .gate_result import AdapterContext, _adapter_selection, _baseline_entries, _finish_ratchet, _tests_result
+from .gate_result import (
+    AdapterContext, CheckResult, _adapter_selection, _baseline_entries, _finish_ratchet, _tests_result,
+)
 from .policy import BaselineEntry, GateError
 
 
@@ -28,7 +30,7 @@ class Diagnostic:
 
 
 class LintToolError(GateError):
-    def __init__(self, tool: str, files: list[str], reason: str):
+    def __init__(self, tool: str, files: list[str], reason: str) -> None:
         super().__init__(f"{tool} for {', '.join(files)}: {reason}")
 
 
@@ -37,8 +39,12 @@ def _occurrence(row: Diagnostic) -> static_findings.Occurrence:
     return static_findings.Occurrence(row.path, (row.rule, row.message), (location,), asdict(row))
 
 
-def _collect(
-    root: Path, spec: LintSpec, sources: Mapping[str, str | None], driver_for: Callable,
+type DiagnosticDriver[Spec] = Callable[[Path, list[str], Spec], list[Diagnostic]]
+
+
+def _collect[Spec](
+    root: Path, spec: Spec, sources: Mapping[str, str | None],
+    driver_for: Callable[[str | None], DiagnosticDriver[Spec]],
 ) -> tuple[list[Diagnostic], dict[str, str]]:
     diagnostics: list[Diagnostic] = []
     unavailable: dict[str, str] = {}
@@ -52,7 +58,7 @@ def _collect(
     return sorted(diagnostics), unavailable
 
 
-def _report(prefix: str, diagnostics: list[Diagnostic], unavailable: dict[str, str]) -> dict:
+def _report(prefix: str, diagnostics: list[Diagnostic], unavailable: dict[str, str]) -> dict[str, object]:
     for row in diagnostics:
         print(f"{prefix}: {row.path}:{row.line}: {row.rule}: {row.message}", file=sys.stderr)
     for reason in sorted(set(unavailable.values())):
@@ -73,8 +79,11 @@ def _baseline_domain(entries: list[BaselineEntry], unavailable: dict[str, str]) 
     ))
 
 
-def run(context: AdapterContext, *, driver_for: Callable) -> object:
+def run(
+    context: AdapterContext, *, driver_for: Callable[[str | None], DiagnosticDriver[LintSpec]],
+) -> CheckResult:
     spec, start, selected, _ = _adapter_selection(context)
+    assert isinstance(spec, LintSpec)
     try:
         sources = source_languages(context.root, selected, context.config, context.classes)
         diagnostics, unavailable = _collect(context.root, spec, sources, driver_for)

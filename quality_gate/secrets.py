@@ -13,15 +13,16 @@ import warnings
 import zlib
 from array import array
 from collections import Counter, defaultdict
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from functools import cached_property
 from itertools import batched, chain
 from pathlib import Path
-from typing import Any
+from typing import TypeGuard
 
 from . import digest_fields
-from .json_input import load_json
+from .json_input import load_json as load_json
+from .runner import RunResult
 
 _MAX_FILES_PER_INVOCATION = 24
 _FINDINGS_EXIT = 3
@@ -48,7 +49,9 @@ _DIGEST_FIELD_REDACTION = re.compile(r"((?:(?!REDACTED)[\t -~])+)REDACTED((?:(?!
 _OpenParent = Callable[[Path, str], int]
 _DigestSpan = tuple[int, int, str]
 _Coordinate = tuple[str, str, int, int, int, int]
-_ReportRun = Callable[..., Any]
+type _GitRun = Callable[[tuple[str, ...], dict[str, str], int], RunResult | None]
+type _ScanRun = Callable[[list[str]], RunResult]
+type _ReportRun = Callable[[Iterable[str], tuple[str, ...]], RunResult]
 
 
 @dataclass(frozen=True)
@@ -136,17 +139,14 @@ def _scanner_argv(binary: Path) -> list[str]:
 
 
 def scan(
-    binary: Path, root: Path, directory: Path, selected: Iterable[str], budget: float,
-    *, open_parent: _OpenParent, run: Callable[..., Any],
-) -> Any:
+    binary: Path, root: Path, directory: Path, selected: Iterable[str],
+    *, open_parent: _OpenParent, run: _ScanRun,
+) -> RunResult:
     paths = sorted(_snapshot(root, directory, selected, open_parent))
     argv = [*_scanner_argv(binary), "--verbose", "--legacy-print", "--"]
     failed = None
     for targets in batched(paths or ["."], _MAX_FILES_PER_INVOCATION):
-        child = run(
-            [*argv, *targets], cwd=directory, env={},
-            budget_seconds=budget, capture_limit=None,
-        )
+        child = run([*argv, *targets])
         sys.stderr.buffer.write(child.stdout)
         sys.stderr.buffer.write(child.stderr)
         sys.stderr.buffer.flush()
@@ -157,7 +157,7 @@ def scan(
     return failed or child
 
 
-def _pointer_value(value: Any, pointer: tuple[str, ...]) -> Any:
+def _pointer_value(value: object, pointer: tuple[str, ...]) -> object:
     for part in pointer:
         if isinstance(value, dict):
             value = value.get(part)
@@ -268,7 +268,7 @@ def _checked_blob(content: bytes | None, payload: GitPayload) -> tuple[bytes, st
 
 
 class _GitPayloadReader:
-    def __init__(self, command: _ReportRun) -> None:
+    def __init__(self, command: _GitRun) -> None:
         self.command = command
         self.env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
         self.env.update(
@@ -277,7 +277,7 @@ class _GitPayloadReader:
         )
 
     def _read(self, *args: str, limit: int = 8192, status: int = 0) -> bytes | None:
-        child = self.command(*args, env=self.env, capture_limit=limit)
+        child = self.command(args, self.env, limit)
         if (child is None or child.execution != "completed" or child.returncode != status
                 or child.output_truncated or child.stderr):
             return None
@@ -373,11 +373,20 @@ def _verified_records(
     return records
 
 
-def _finding_bounds(finding: dict[str, Any], record: _Record) -> tuple[int, int, int] | None:
+def _metadata[Metadata](finding: Mapping[str, object], field: str, expected: type[Metadata]) -> Metadata:
+    value = finding[field]
+    if not isinstance(value, expected):
+        raise ValueError(f"Betterleaks report has invalid {field}")
+    return value
+
+
+def _finding_bounds(finding: Mapping[str, object], record: _Record) -> tuple[int, int, int] | None:
     """Betterleaks v1.10.1 can start mid-line, making its start column a lower bound."""
-    line = finding["StartLine"]
-    start, end = finding["StartColumn"] - 1, finding["EndColumn"]
-    if not (line == finding["EndLine"] and 1 <= line <= len(record.starts) and 0 <= start < end):
+    line = _metadata(finding, "StartLine", int)
+    start, end = _metadata(finding, "StartColumn", int) - 1, _metadata(finding, "EndColumn", int)
+    if not (
+        line == _metadata(finding, "EndLine", int) and 1 <= line <= len(record.starts) and 0 <= start < end
+    ):
         return None
     line_start = record.starts[line - 1]
     line_end = record.starts[line] - 1 if line < len(record.starts) else len(record.content)
@@ -386,7 +395,7 @@ def _finding_bounds(finding: dict[str, Any], record: _Record) -> tuple[int, int,
     return line_start + start, line_end, end - start
 
 
-def _match_prefix(finding: dict[str, Any], *, python: bool) -> bytes | None:
+def _match_prefix(finding: Mapping[str, object], *, python: bool) -> bytes | None:
     template = finding.get("Match")
     if finding.get("Secret") != "REDACTED" or not isinstance(template, str):
         return None
@@ -423,12 +432,12 @@ def _digest_start(record: _Record, line: int, bounds: tuple[int, int, int], pref
     return first if first is not None and first - len(prefix) >= start else None
 
 
-def _matched_digest(finding: dict[str, Any], record: _Record) -> _DigestSpan | None:
+def _matched_digest(finding: Mapping[str, object], record: _Record) -> _DigestSpan | None:
     bounds = _finding_bounds(finding, record)
     prefix = _match_prefix(finding, python=record.python)
     if bounds is None or prefix is None:
         return None
-    first = _digest_start(record, finding["StartLine"], bounds, prefix)
+    first = _digest_start(record, _metadata(finding, "StartLine", int), bounds, prefix)
     if first is None:
         return None
     last = first + _DIGEST_WIDTH
@@ -560,7 +569,7 @@ def _named_dictionaries(
     record: _Record, tree: ast.Module, names: set[str],
 ) -> dict[str, dict[str, _DigestSpan]]:
     writes = Counter(_written_name(node) for node in ast.walk(tree))
-    dictionaries = {}
+    dictionaries: dict[str, dict[str, _DigestSpan]] = {}
     if "*" in writes:
         return dictionaries
     for statement in tree.body:
@@ -586,7 +595,7 @@ def _proven_python_spans(record: _Record, spans: Iterable[_DigestSpan]) -> Itera
             yield span
 
 
-def _raw_attachment_matches(finding: dict[str, Any], path: str) -> bool:
+def _raw_attachment_matches(finding: Mapping[str, object], path: str) -> bool:
     attributes = finding.get("Attributes")
     return (
         isinstance(attributes, dict)
@@ -596,13 +605,13 @@ def _raw_attachment_matches(finding: dict[str, Any], path: str) -> bool:
     )
 
 
-def _raw_file_match(finding: dict[str, Any], path: str) -> bool:
+def _raw_file_match(finding: Mapping[str, object], path: str) -> bool:
     return _raw_attachment_matches(finding, path) and not any(
         finding.get(field) for field in ("Tags", "ComponentSets", "SymlinkFile")
     )
 
 
-def _direct_generic_match(finding: dict[str, Any], path: str) -> bool:
+def _direct_generic_match(finding: Mapping[str, object], path: str) -> bool:
     return (
         finding.keys() == _RAW_FINDING_FIELDS
         and finding["Tags"] == []
@@ -612,15 +621,17 @@ def _direct_generic_match(finding: dict[str, Any], path: str) -> bool:
     )
 
 
-def _raw_provenance_match(finding: dict[str, Any], path: str, *, python: bool) -> bool:
+def _raw_provenance_match(finding: Mapping[str, object], path: str, *, python: bool) -> bool:
     return (
-        finding["RuleID"] == "generic-api-key" and "\ufffd" not in path and _raw_file_match(finding, path)
+        _metadata(finding, "RuleID", str) == "generic-api-key"
+        and "\ufffd" not in path
+        and _raw_file_match(finding, path)
         and (not python or _direct_generic_match(finding, path))
     )
 
 
-def _candidate_span(finding: dict[str, Any], records: dict[str, _Record]) -> _DigestSpan | None:
-    path = finding["File"]
+def _candidate_span(finding: Mapping[str, object], records: dict[str, _Record]) -> _DigestSpan | None:
+    path = _metadata(finding, "File", str)
     record = records.get(path)
     if record is None or not _raw_provenance_match(finding, path, python=record.python):
         return None
@@ -634,17 +645,17 @@ def _proven_record_rows(record: _Record, rows: dict[_DigestSpan, list[int]]) -> 
             yield from rows[span]
 
 
-def _verified_finding_rows(findings: list[dict[str, Any]], records: dict[str, _Record]) -> set[int]:
+def _verified_finding_rows(findings: Sequence[Mapping[str, object]], records: dict[str, _Record]) -> set[int]:
     candidates: dict[str, dict[_DigestSpan, list[int]]] = {}
     for index, finding in enumerate(findings):
         span = _candidate_span(finding, records)
-        path = finding["File"]
+        path = _metadata(finding, "File", str)
         if span is not None and span[2] in records[path].pointers:
             candidates.setdefault(path, {}).setdefault(span, []).append(index)
     return {index for path, rows in candidates.items() for index in _proven_record_rows(records[path], rows)}
 
 
-def _decode_report(child: Any) -> list[Any]:
+def _decode_report(child: RunResult) -> list[object]:
     if child.output_truncated:
         raise ValueError("Betterleaks report was truncated")
     try:
@@ -656,42 +667,53 @@ def _decode_report(child: Any) -> list[Any]:
     return findings
 
 
-def _has_integer_coordinates(finding: dict[str, Any]) -> bool:
+def _has_integer_coordinates(finding: Mapping[str, object]) -> bool:
     return all(type(finding.get(field)) is int for field in _POSITION_FIELDS)
 
 
-def _finding_metadata(finding: Any) -> bool:
+def _finding_metadata(finding: object) -> TypeGuard[dict[str, object]]:
     return isinstance(finding, dict) and all(
         isinstance(finding.get(field), str) and finding[field] for field in ("RuleID", "File")
     ) and _has_integer_coordinates(finding)
 
 
-def _report(child: Any) -> list[dict[str, Any]]:
+def _report(child: RunResult) -> Sequence[Mapping[str, object]]:
     if child.returncode not in (0, _FINDINGS_EXIT):
         raise ValueError(f"Betterleaks scan failed with exit {child.returncode}")
     findings = _decode_report(child)
-    if not all(_finding_metadata(finding) for finding in findings):
-        raise ValueError("Betterleaks report is missing finding metadata or coordinates")
-    return findings
+    rows = []
+    for finding in findings:
+        if not _finding_metadata(finding):
+            raise ValueError("Betterleaks report is missing finding metadata or coordinates")
+        rows.append(finding)
+    return rows
 
 
-def _coordinate(finding: dict[str, Any]) -> _Coordinate:
+def _coordinate(finding: Mapping[str, object]) -> _Coordinate:
     return (
-        finding["File"], finding["RuleID"], finding["StartLine"], finding["EndLine"],
-        finding["StartColumn"], finding["EndColumn"],
+        _metadata(finding, "File", str),
+        _metadata(finding, "RuleID", str),
+        _metadata(finding, "StartLine", int),
+        _metadata(finding, "EndLine", int),
+        _metadata(finding, "StartColumn", int),
+        _metadata(finding, "EndColumn", int),
     )
 
 
-def _by_coordinate(findings: list[dict[str, Any]]) -> dict[_Coordinate, list[dict[str, Any]]]:
-    coordinates = defaultdict(list)
+def _by_coordinate(
+    findings: Sequence[Mapping[str, object]],
+) -> dict[_Coordinate, list[Mapping[str, object]]]:
+    coordinates: defaultdict[_Coordinate, list[Mapping[str, object]]] = defaultdict(list)
     for finding in findings:
         coordinates[_coordinate(finding)].append(finding)
     return coordinates
 
 
-def _direct_report(paths: list[str], run_report: _ReportRun, archive_depth: int) -> list[dict[str, Any]]:
+def _direct_report(
+    paths: list[str], run_report: _ReportRun, archive_depth: int
+) -> Sequence[Mapping[str, object]]:
     """Replay the same captured paths without secondary decoding."""
-    child = run_report(paths, f"--max-archive-depth={archive_depth}", "--max-decode-depth=0")
+    child = run_report(paths, (f"--max-archive-depth={archive_depth}", "--max-decode-depth=0"))
     if child.execution != "completed":
         return []
     try:
@@ -701,29 +723,38 @@ def _direct_report(paths: list[str], run_report: _ReportRun, archive_depth: int)
 
 
 def _same_unique_row(
-    row: dict[str, Any], baseline: dict[_Coordinate, list[dict[str, Any]]],
-    direct: dict[_Coordinate, list[dict[str, Any]]],
+    row: Mapping[str, object], baseline: dict[_Coordinate, list[Mapping[str, object]]],
+    direct: dict[_Coordinate, list[Mapping[str, object]]],
 ) -> bool:
     key = _coordinate(row)
     return baseline[key] == direct.get(key) == [row]
 
 
 def _unique_direct_rows(
-    findings: list[dict[str, Any]], candidates: set[int], run_report: _ReportRun, *, archive_depth: int,
+    findings: Sequence[Mapping[str, object]],
+    candidates: set[int],
+    run_report: _ReportRun,
+    *,
+    archive_depth: int,
 ) -> set[int]:
     if not candidates:
         return set()
     baseline = _by_coordinate(findings)
-    paths = sorted({findings[index]["File"] for index in candidates})
+    paths = sorted({_metadata(findings[index], "File", str) for index in candidates})
     direct = _by_coordinate(_direct_report(paths, run_report, archive_depth))
     return {index for index in candidates if _same_unique_row(findings[index], baseline, direct)}
 
 
 def _replayed_candidates(
-    findings: list[dict[str, Any]], records: dict[str, _Record], candidates: set[int], run_report: _ReportRun,
+    findings: Sequence[Mapping[str, object]],
+    records: dict[str, _Record],
+    candidates: set[int],
+    run_report: _ReportRun,
 ) -> set[int]:
-    archives = {index for index in candidates if records[findings[index]["File"]].gzip is not None}
-    python = {index for index in candidates if records[findings[index]["File"]].python}
+    archives = {
+        index for index in candidates if records[_metadata(findings[index], "File", str)].gzip is not None
+    }
+    python = {index for index in candidates if records[_metadata(findings[index], "File", str)].python}
     return (
         (candidates - archives - python)
         | _unique_direct_rows(findings, archives, run_report, archive_depth=1)
@@ -731,14 +762,14 @@ def _replayed_candidates(
     )
 
 
-def _digest_field_row(row: dict[str, Any], path: str) -> bool:
+def _digest_field_row(row: Mapping[str, object], path: str) -> bool:
     return (
-        row["RuleID"] in _DIGEST_FIELD_RULES and "\ufffd" not in path
+        _metadata(row, "RuleID", str) in _DIGEST_FIELD_RULES and "\ufffd" not in path
         and _raw_file_match(row, path) and _direct_generic_match(row, path)
     )
 
 
-def _digest_field_template(row: dict[str, Any]) -> tuple[bytes, bytes] | None:
+def _digest_field_template(row: Mapping[str, object]) -> tuple[bytes, bytes] | None:
     template = row.get("Match")
     if row.get("Secret") != "REDACTED" or not isinstance(template, str):
         return None
@@ -763,7 +794,7 @@ def _literal_digest_position(
 
 
 def _digest_field_span(
-    row: dict[str, Any], record: _Record, widths: frozenset[int],
+    row: Mapping[str, object], record: _Record, widths: frozenset[int],
 ) -> digest_fields.Span | None:
     template, bounds = _digest_field_template(row), _finding_bounds(row, record)
     if template is None or bounds is None:
@@ -773,7 +804,7 @@ def _digest_field_span(
     value_width = width - len(prefix) - len(suffix)
     if value_width not in widths:
         return None
-    line_start = record.starts[row["StartLine"] - 1]
+    line_start = record.starts[_metadata(row, "StartLine", int) - 1]
     start = _literal_digest_position(record.content, line_start, stop, minimum, prefix, suffix, value_width)
     if start is None:
         return None
@@ -807,7 +838,7 @@ def _matched_digest_fields(
 
 
 def _record_digest_field_rows(
-    path: str, record: _Record, findings: list[dict[str, Any]], indexes: list[int],
+    path: str, record: _Record, findings: Sequence[Mapping[str, object]], indexes: list[int],
     declarations: tuple[digest_fields.Declaration, ...],
 ) -> set[int]:
     widths = frozenset(digest_fields.HEX_WIDTHS[item.algorithm] for item in declarations)
@@ -825,12 +856,12 @@ def _record_digest_field_rows(
 
 
 def _digest_field_candidates(
-    findings: list[dict[str, Any]], directory: Path,
+    findings: Sequence[Mapping[str, object]], directory: Path,
     declarations: dict[str, tuple[digest_fields.Declaration, ...]],
 ) -> set[int]:
     by_path = defaultdict(list)
     for index, row in enumerate(findings):
-        path = row["File"]
+        path = _metadata(row, "File", str)
         if path in declarations and _digest_field_row(row, path):
             by_path[path].append(index)
     candidates = set()
@@ -841,11 +872,11 @@ def _digest_field_candidates(
 
 
 def _verified_digest_field_rows(
-    findings: list[dict[str, Any]], directory: Path, run_report: _ReportRun,
+    findings: Sequence[Mapping[str, object]], directory: Path, run_report: _ReportRun,
     declarations: dict[str, tuple[digest_fields.Declaration, ...]],
 ) -> set[int]:
     candidates = _digest_field_candidates(findings, directory, declarations)
-    archives = {index for index in candidates if findings[index]["File"].endswith(".json.gz")}
+    archives = {index for index in candidates if _metadata(findings[index], "File", str).endswith(".json.gz")}
     return (
         _unique_direct_rows(findings, candidates - archives, run_report, archive_depth=0)
         | _unique_direct_rows(findings, archives, run_report, archive_depth=1)
@@ -862,7 +893,7 @@ def _digest_field_declarations(
     }
 
 
-def _print_unresolved(findings: list[dict[str, Any]], verified: set[int]) -> int:
+def _print_unresolved(findings: Sequence[Mapping[str, object]], verified: set[int]) -> int:
     for index, finding in enumerate(findings):
         if index in verified:
             continue
@@ -875,8 +906,8 @@ def _print_unresolved(findings: list[dict[str, Any]], verified: set[int]) -> int
 
 
 def _report_findings(
-    child: Any, records: dict[str, _Record], run_report: _ReportRun, *,
-    findings: list[dict[str, Any]] | None = None, field_rows: Iterable[int] = (),
+    child: RunResult, records: dict[str, _Record], run_report: _ReportRun, *,
+    findings: Sequence[Mapping[str, object]] | None = None, field_rows: Iterable[int] = (),
 ) -> tuple[int, int]:
     if findings is None:
         findings = _report(child)
@@ -887,17 +918,17 @@ def _report_findings(
 
 @dataclass(frozen=True)
 class VerifiedScan:
-    child: Any
+    child: RunResult
     unresolved: int
     verified: int
     declared_digest_fields: tuple[_Coordinate, ...] = ()
 
 
 def scan_verified(
-    binary: Path, root: Path, directory: Path, selected: Iterable[str], budget: float,
+    binary: Path, root: Path, directory: Path, selected: Iterable[str],
     declarations: tuple[Provenance, ...], *,
-    tracked: set[str], open_parent: _OpenParent, run: Callable[..., Any],
-    git_run: _ReportRun | None = None,
+    tracked: set[str], open_parent: _OpenParent, run: _ScanRun,
+    git_run: _GitRun | None = None,
     field_declarations: tuple[digest_fields.Declaration, ...] = (),
 ) -> VerifiedScan:
     paths = _snapshot(root, directory, selected, open_parent)
@@ -911,11 +942,8 @@ def scan_verified(
         "--report-format=json", "--report-path=-",
     ]
 
-    def run_report(targets: Iterable[str], *flags: str) -> Any:
-        return run(
-            [*argv, *flags, "--", *targets], cwd=directory, env={}, budget_seconds=budget,
-            capture_limit=None,
-        )
+    def run_report(targets: Iterable[str], flags: tuple[str, ...]) -> RunResult:
+        return run([*argv, *flags, "--", *targets])
 
     fields = _digest_field_declarations(paths, tracked, field_declarations) if field_declarations else {}
     return _scan_reports(directory, sorted(paths) or ["."], pinned, run_report, fields)
@@ -927,9 +955,9 @@ def _scan_reports(
 ) -> VerifiedScan:
     unresolved = verified = 0
     reports_by_exit = {}
-    digest_locations = []
+    digest_locations: list[_Coordinate] = []
     for targets in batched(paths, _MAX_FILES_PER_INVOCATION):
-        child = run_report(targets)
+        child = run_report(targets, ())
         safe_child = replace(child, stdout=b"", stderr=b"", output_tail=b"", output_bytes=0)
         if child.execution != "completed":
             return VerifiedScan(safe_child, unresolved, verified, tuple(sorted(digest_locations)))

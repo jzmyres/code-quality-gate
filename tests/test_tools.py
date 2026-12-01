@@ -21,8 +21,10 @@ import unittest
 import zipfile
 from collections.abc import Callable
 from pathlib import Path
+from typing import Literal, TypedDict
 from unittest import mock
 
+from support import report_text
 from support import BASE_CONFIG, GATE, RUFF_VERSION, FixtureCase, output
 
 from quality_gate import tools as gate_tools
@@ -56,7 +58,13 @@ def restore_owner_write(directory: Path) -> None:
         path.chmod(stat.S_IMODE(mode) | stat.S_IWUSR)
 
 
-def child_permissions(base: Path) -> dict[str, object]:
+class _ChildPermissions(TypedDict, total=False):
+    user: int
+    group: int
+    extra_groups: list[int]
+
+
+def child_permissions(base: Path) -> _ChildPermissions:
     """Run the import child without root's bypass of the payload's modes."""
     if os.geteuid() != 0:
         return {}
@@ -229,7 +237,7 @@ class ToolsTests(FixtureCase):
         compressed = ctypes.create_string_buffer(zstd.ZSTD_compressBound(len(raw)))
         size = zstd.ZSTD_compress(compressed, len(compressed), raw, len(raw), 1)
         self.assertLessEqual(size, len(compressed))
-        return compressed[:size]
+        return compressed.raw[:size]
 
     def make_conda(
         self, members: dict[str, bytes], extra: str | zipfile.ZipInfo | None = None
@@ -242,14 +250,10 @@ class ToolsTests(FixtureCase):
                 archive.writestr(extra, b"extra member")
         return path
 
-    def conda_lock(self, package: Path, **overrides: str) -> Path:
-        fields = {
-            "digest": self.sha256(package),
-            "payload": payload_digest(self.base / "expected"),
-        }
-        fields.update(overrides)
+    def conda_lock(self, package: Path) -> Path:
         return self.write_lock(
-            package.as_uri(), binary="bin/example", archive_format="conda", **fields
+            package.as_uri(), self.sha256(package), binary="bin/example", archive_format="conda",
+            payload=payload_digest(self.base / "expected"),
         )
 
     def sha256(self, path: Path) -> str:
@@ -267,7 +271,6 @@ class ToolsTests(FixtureCase):
         url: str,
         digest: str,
         *,
-        version: str = VERSION,
         binary: str = "jscpd",
         archive_format: str | None = None,
         path: Path | None = None,
@@ -277,7 +280,7 @@ class ToolsTests(FixtureCase):
         lock = path or (self.base / "lock.toml")
         lines = [
             "[jscpd]",
-            f'version = "{version}"',
+            f'version = "{VERSION}"',
             f"url = {json.dumps(url)}",
             f'sha256 = "{digest}"',
         ]
@@ -324,7 +327,7 @@ class ToolsTests(FixtureCase):
 
     def fetch(
         self, lock: Path, tools: Path, *extra: str
-    ) -> object:
+    ) -> subprocess.CompletedProcess[str]:
         return self.run_qg(
             "tools",
             "fetch",
@@ -391,7 +394,7 @@ class ToolsTests(FixtureCase):
         self.assert_not_installed(tools)
 
     def extract_refused(
-        self, extractor, archive: Path, message: str, outside: Path
+        self, extractor: Callable[[Path, Path, Tool], None], archive: Path, message: str, outside: Path
     ) -> None:
         destination = self.base / "destination"
         destination.mkdir(exist_ok=True)
@@ -412,7 +415,7 @@ class ToolsTests(FixtureCase):
         self.assertFalse(outside.exists())
         self.assertEqual(list(destination.rglob("*")), [])
 
-    def fetch_ok(self, archive: Path) -> tuple[Path, object]:
+    def fetch_ok(self, archive: Path) -> tuple[Path, subprocess.CompletedProcess[str]]:
         lock = self.write_lock(
             archive.as_uri(),
             self.sha256(archive),
@@ -704,7 +707,7 @@ class ToolsTests(FixtureCase):
         tools = self.base / "tools"
         chmod = os.chmod
 
-        def fail_on_build(path: object, mode: int) -> None:
+        def fail_on_build(path: str | os.PathLike[str], mode: int) -> None:
             if Path(path).name == "build":
                 raise PermissionError("denied")
             chmod(path, mode)
@@ -915,10 +918,13 @@ class ToolsTests(FixtureCase):
         lock = self.check_lock(self.seed_check_install(tools))
         open_path = os.open
 
-        def search_only(path, flags, *args, **kwargs):
+        def search_only(
+            path: str | bytes | os.PathLike[str] | os.PathLike[bytes], flags: int,
+            mode: int = 0o777, *, dir_fd: int | None = None,
+        ) -> int:
             if path == ancestor.name and os.geteuid() == 0 and not flags & os.O_PATH:
                 raise PermissionError("search-only directory")
-            return open_path(path, flags, *args, **kwargs)
+            return open_path(path, flags, mode, dir_fd=dir_fd)
 
         ancestor.chmod(0o100)
         try:
@@ -1008,10 +1014,13 @@ class ToolsTests(FixtureCase):
         lock = self.check_lock(directory)
         open_path = os.open
 
-        def denied(path, flags, *args, **kwargs):
-            if path == directory.name and kwargs.get("dir_fd") is not None:
+        def denied(
+            path: str | bytes | os.PathLike[str] | os.PathLike[bytes], flags: int,
+            mode: int = 0o777, *, dir_fd: int | None = None,
+        ) -> int:
+            if path == directory.name and dir_fd is not None:
                 raise PermissionError("install access denied")
-            return open_path(path, flags, *args, **kwargs)
+            return open_path(path, flags, mode, dir_fd=dir_fd)
 
         with mock.patch.object(os, "open", side_effect=denied):
             result = self.check_install(lock, tools)
@@ -1099,12 +1108,15 @@ class ToolsTests(FixtureCase):
         lock = self.check_lock(directory)
         open_path = os.open
 
-        def replace_before_open(name, flags, *args, **kwargs):
-            if name == path.name and kwargs.get("dir_fd") is not None:
+        def replace_before_open(
+            name: str | bytes | os.PathLike[str] | os.PathLike[bytes], flags: int,
+            mode: int = 0o777, *, dir_fd: int | None = None,
+        ) -> int:
+            if name == path.name and dir_fd is not None:
                 self.assertTrue(flags & os.O_NONBLOCK)
                 path.unlink()
                 replace(path)
-            return open_path(name, flags, *args, **kwargs)
+            return open_path(name, flags, mode, dir_fd=dir_fd)
 
         with mock.patch.object(os, "open", side_effect=replace_before_open):
             result = self.check_install(lock, tools)
@@ -1264,7 +1276,7 @@ class ToolsTests(FixtureCase):
         tools = self.base / "tools"
         scandir = os.scandir
 
-        def unreadable(path: object) -> object:
+        def unreadable(path: str | os.PathLike[str] | int) -> os._ScandirIterator[str]:
             if isinstance(path, (str, os.PathLike)) and Path(path).name == "build":
                 raise PermissionError("Permission denied")
             return scandir(path)
@@ -1339,7 +1351,9 @@ class ToolsTests(FixtureCase):
         extractall = tarfile.TarFile.extractall
         calls = []
 
-        def observe(archive, path, *, members, filter):
+        def observe(
+            archive: tarfile.TarFile, path: Path, *, members: list[tarfile.TarInfo], filter: Literal["data"],
+        ) -> None:
             calls.append((path, [member.name for member in members], filter))
             return extractall(archive, path, members=members, filter=filter)
 
@@ -1874,13 +1888,13 @@ class ToolsTests(FixtureCase):
 
 class ToolUseVerificationTests(FixtureCase):
     def unsupported_check(
-        self, result: object, document: dict, *needles: str
-    ) -> dict:
+        self, result: subprocess.CompletedProcess[str], document: dict[str, object], *needles: str
+    ) -> dict[str, object]:
         self.assertEqual(result.returncode, 1, output(result))
         check = self.check_by_id(document, "smoke")
         self.assertEqual(check["outcome"], "unsupported")
         for needle in needles:
-            self.assertIn(needle, check["reason"])
+            self.assertIn(needle, report_text(check, "reason"))
         return check
 
     def ruff_tool(self) -> tuple[Path, Path, Path, Path, str]:
@@ -1928,7 +1942,7 @@ class ToolUseVerificationTests(FixtureCase):
         destination = binary.parent
         scandir = os.scandir
 
-        def unreadable(path: object) -> object:
+        def unreadable(path: str | os.PathLike[str]) -> os._ScandirIterator[str]:
             if Path(path) == destination:
                 raise PermissionError("Permission denied")
             return scandir(path)

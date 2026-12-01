@@ -9,10 +9,24 @@ import tempfile
 import time
 import tomllib
 import unittest
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
+from typing import NotRequired, TypedDict, Unpack
 from unittest import mock
 
-from support import BASE_CONFIG, GATE, FixtureCase, baseline_text, output, with_clones
+from support import (
+    BASE_CONFIG,
+    GATE,
+    FixtureCase,
+    baseline_text,
+    output,
+    report_array,
+    report_object,
+    report_rows,
+    report_text,
+    report_value,
+    with_clones,
+)
 
 from quality_gate import adapters, checks, elisp_lang, files, module_graph, runner
 from quality_gate.files import DiffBaseOverride, validate_inventory
@@ -77,6 +91,33 @@ run = ["true", "{files}"]
 
 """
 
+type _Report = dict[str, object]
+type _Process = subprocess.CompletedProcess[str]
+
+
+class _DependencyOptions(TypedDict):
+    driver_for: Callable[[str | None], module_graph.EdgeDriver]
+    elisp: NotRequired[module_graph.ElispGraphRows | None]
+    shell_modules: NotRequired[Sequence[str]]
+    parse_shell: NotRequired[Callable[[bytes, str], dict[str, object]] | None]
+    python_import_roots: NotRequired[tuple[str, ...]]
+    partial: NotRequired[module_graph.DependencyEvidence | None]
+    evidence_dir: NotRequired[Path | None]
+    budget: NotRequired[int]
+
+
+def _expire_after[**Arguments, Result](
+    operation: Callable[Arguments, Result],
+) -> Callable[Arguments, Result]:
+    def expire(*args: Arguments.args, **kwargs: Arguments.kwargs) -> Result:
+        result = operation(*args, **kwargs)
+        deadline = runner._check_deadline.get()
+        assert deadline is not None
+        deadline.started -= deadline.seconds
+        return result
+
+    return expire
+
 
 def capability(*paths: str, name: str = "run-library", owner: str = "library") -> str:
     return f'\n[capabilities.{name}]\nowner = "{owner}"\nentry_points = {json.dumps(paths)}\n'
@@ -137,7 +178,7 @@ allowed_dependencies = []
         self.add_file(source, statement)
         result, document = self.run_json("--only", "module-contracts")
         self.assertEqual(result.returncode, 1, output(result))
-        finding, = self.check_by_id(document, "module-contracts")["findings"]
+        finding, = report_rows(self.check_by_id(document, "module-contracts"), "findings")
         self.assertEqual(finding["failed_conditions"], ["dependency-not-allowed"])
         expected = module_graph.Edge(source, "quality_gate/python_lang.py", line)
         self.assertEqual(finding["edge"], expected.to_json())
@@ -162,10 +203,10 @@ allowed_dependencies = []
                               'import_module(f".{name}", __package__)\n')
         result, document = self.run_json("--only", "module-contracts")
         self.assertEqual(result.returncode, 1, output(result))
-        finding, = self.check_by_id(document, "module-contracts")["findings"]
+        finding, = report_rows(self.check_by_id(document, "module-contracts"), "findings")
         self.assertEqual((finding["rule"], finding["file"], finding["line"]),
                          ("module-extraction", source, 3))
-        self.assertIn("dynamic import not measured", finding["message"])
+        self.assertIn("dynamic import not measured", report_text(finding, "message"))
 
     def test_crap_measurement_modules_cannot_import_finding(self) -> None:
         languages = ("quality_gate/python_crap.py", "quality_gate/elisp_crap.py")
@@ -177,7 +218,9 @@ allowed_dependencies = []
             languages, "quality_gate/test_results.py", "TestRecord", "FindingResult",
         )
 
-    def assert_finding_import_refused(self, languages, shared, protocol, finding) -> None:
+    def assert_finding_import_refused(
+        self, languages: tuple[str, ...], shared: str, protocol: str, finding: str
+    ) -> None:
         (self.repo / "a.py").unlink()
         ratchet = "quality_gate/ratchet.py"
         paths = (*languages, ratchet, shared)
@@ -214,11 +257,16 @@ allowed_dependencies = []
         self.assertEqual(result.returncode, 1, output(result))
         contract = self.check_by_id(document, "module-contracts")
         refusals = {
-            finding["edge"]["source"]: finding["failed_conditions"]
-            for finding in contract["findings"]
+            report_value(finding, "edge", "source"): finding["failed_conditions"]
+            for finding in report_rows(contract, "findings")
         }
         self.assertEqual(refusals, {path: ["dependency-not-allowed"] for path in languages})
-        self.assertTrue(all(finding["edge"]["target"] == ratchet for finding in contract["findings"]))
+        self.assertTrue(
+            all(
+                report_value(finding, "edge", "target") == ratchet
+                for finding in report_rows(contract, "findings")
+            )
+        )
 
 
 class ModuleContractTests(FixtureCase):
@@ -233,17 +281,28 @@ class ModuleContractTests(FixtureCase):
         self.write_config(CONTRACT_CONFIG)
         self.git("add", "-A")
 
-    def contract(self, code: int, *args: str, stage: bool = True, env: dict[str, str] | None = None):
+    def contract(
+        self, code: int, *args: str, stage: bool = True, env: dict[str, str] | None = None
+    ) -> tuple[_Process, _Report, _Report]:
         if stage:
             self.git("add", "-A")
         result, document = self.run_json(*args, env=env)
         self.assertEqual(result.returncode, code, output(result))
         self.assertEqual(
-            [row["id"] for row in document["checks"][:3]], ["inventory", "hygiene", "module-contracts"],
+            [report_value(row, "id") for row in report_array(document, "checks")[:3]],
+            ["inventory", "hygiene", "module-contracts"],
         )
         return result, document, self.check_by_id(document, "module-contracts")
 
-    def assert_interface(self, result, finding, *, target, failed, permitted=ENTRY_POINTS):
+    def assert_interface(
+        self,
+        result: _Process,
+        finding: _Report,
+        *,
+        target: str,
+        failed: list[str],
+        permitted: list[str] = ENTRY_POINTS,
+    ) -> None:
         self.assertEqual(finding, {
             "rule": "module-interface",
             "edge": {"source": "app/main.py", "line": 2, "target": target, "kind": "import"},
@@ -258,7 +317,7 @@ class ModuleContractTests(FixtureCase):
 
     def test_accepts_intra_module_private_and_cross_module_public_edges(self) -> None:
         _, _, check = self.contract(0)
-        self.assertEqual(check["findings"], [])
+        self.assertEqual(report_rows(check, "findings"), [])
         self.assertEqual(check["budget_seconds"], 600)
 
     def test_rejects_forbidden_src_layout_import(self) -> None:
@@ -269,7 +328,7 @@ class ModuleContractTests(FixtureCase):
         config = NO_ALLOWANCE.replace("library/", "src/pkg/runtime/")
         self.write_config('python_import_roots = ["src"]\n' + config)
         result, _, check = self.contract(1)
-        finding, = check["findings"]
+        finding, = report_rows(check, "findings")
         self.assert_interface(
             result, finding, target=target,
             failed=["dependency-not-allowed"], permitted=[target, "src/pkg/runtime/z.py"],
@@ -350,8 +409,8 @@ class ModuleContractTests(FixtureCase):
         self.write_config(NO_ALLOWANCE)
         _, document, check = self.contract(1, "--only", "module-contracts")
         self.assertEqual(document["selected"], ["module-contracts"])
-        self.assertEqual(len(document["checks"]), 3)
-        self.assertEqual(check["findings"][0]["failed_conditions"], ["dependency-not-allowed"])
+        self.assertEqual(len(report_rows(document, "checks")), 3)
+        self.assertEqual(report_rows(check, "findings")[0]["failed_conditions"], ["dependency-not-allowed"])
 
     def test_extraction_uses_the_resolved_ownership_map(self) -> None:
         config = load_config(self.repo)
@@ -380,7 +439,7 @@ class ModuleContractTests(FixtureCase):
         self.assertCountEqual(context.files, owners)
         languages.assert_called_once_with(self.repo, sorted(owners), config, classes)
         self.assertEqual(result.findings, [])
-        self.assertEqual(result.measurement["modules"], sorted(owners))
+        self.assertEqual(report_value(result.measurement, "modules"), sorted(owners))
 
     def test_edge_kind_is_part_of_deduplication_and_ordering(self) -> None:
         config = load_config(self.repo)
@@ -396,7 +455,9 @@ class ModuleContractTests(FixtureCase):
         findings = module_graph.interface_findings(config.modules, owners, edges)
         self.assertEqual([finding["edge"] for finding in findings], [imported.to_json(), path_load.to_json()])
 
-    def assert_capability_finding(self, result, finding, *, source, line, target, kind) -> None:
+    def assert_capability_finding(
+        self, result: _Process, finding: _Report, *, source: str, line: int, target: str, kind: str
+    ) -> None:
         message = "capability 'run-library' can only be invoked by its owner 'library'"
         self.assertEqual(finding, {
             "rule": "capability-owner", "file": source, "line": line, "capability": "run-library",
@@ -416,7 +477,7 @@ class ModuleContractTests(FixtureCase):
             with self.subTest(call=call):
                 self.add_file("app/main.py", f"{statement}\n\n{call}\n")
                 result, _, check = self.contract(1)
-                finding, = check["findings"]
+                finding, = report_rows(check, "findings")
                 self.assert_capability_finding(result, finding, source="app/main.py", line=3,
                                                target=target, kind="path-load")
 
@@ -425,7 +486,7 @@ class ModuleContractTests(FixtureCase):
         self.write_config(CONTRACT_CONFIG + capability(target))
         self.add_file("app/main.py", 'import runpy\nrunpy.run_path("../library/private.py")\n')
         result, _, check = self.contract(1)
-        interface, ownership = check["findings"]
+        interface, ownership = report_rows(check, "findings")
         self.assertEqual(interface["rule"], "module-interface")
         self.assertEqual(interface["failed_conditions"], ["target-not-entry-point"])
         self.assertEqual(interface["edge"], ownership["edge"])
@@ -443,7 +504,7 @@ class ModuleContractTests(FixtureCase):
                 result, document, check = self.contract(1, *args)
                 if "--base" in args:
                     self.assertEqual(document["changed_paths"], [])
-                finding, = check["findings"]
+                finding, = report_rows(check, "findings")
                 self.assert_capability_finding(result, finding, source="app/main.py", line=2,
                                                target=target, kind="path-load")
 
@@ -455,7 +516,7 @@ class ModuleContractTests(FixtureCase):
         self.add_file("app/main.py", 'import library.api\nimport runpy\nrunpy.run_path("../library/z.py")\n'
                       'path = "../library/api.py"\nrunpy.run_path(path)\n')
         _, _, check = self.contract(0)
-        self.assertEqual(check["findings"], [])
+        self.assertEqual(report_rows(check, "findings"), [])
 
     def test_multiple_capability_paths_and_shared_paths_produce_distinct_findings(self) -> None:
         self.write_config(CONTRACT_CONFIG + capability("library/z.py", name="also-run")
@@ -463,13 +524,17 @@ class ModuleContractTests(FixtureCase):
         self.add_file("app/main.py", 'import runpy\nrunpy.run_path("../library/z.py")\n'
                       'runpy.run_path("../library/api.py")\n')
         _, _, check = self.contract(1)
-        self.assertEqual([
-            (row["line"], row["edge"]["target"], row["capability"]) for row in check["findings"]
-        ], [
-            (2, "library/z.py", "also-run"),
-            (2, "library/z.py", "run-library"),
-            (3, "library/api.py", "run-library"),
-        ])
+        self.assertEqual(
+            [
+                (row["line"], report_value(row, "edge", "target"), row["capability"])
+                for row in report_rows(check, "findings")
+            ],
+            [
+                (2, "library/z.py", "also-run"),
+                (2, "library/z.py", "run-library"),
+                (3, "library/api.py", "run-library"),
+            ],
+        )
 
     def test_capability_finding_order_and_deduplication_include_edge_kind_and_capability(self) -> None:
         self.write_config(CONTRACT_CONFIG + capability("library/z.py", "library/api.py")
@@ -493,21 +558,30 @@ class ModuleContractTests(FixtureCase):
         ]
         for calls in (edges, list(reversed(edges))):
             findings = module_graph.capability_findings(config.capabilities, owners, calls)
-            self.assertEqual([
-                (row["file"], row["line"], row["edge"]["target"], row["edge"]["kind"], row["capability"])
-                for row in findings
-            ], expected)
+            self.assertEqual(
+                [
+                    (
+                        row["file"],
+                        row["line"],
+                        report_value(row, "edge", "target"),
+                        report_value(row, "edge", "kind"),
+                        row["capability"],
+                    )
+                    for row in findings
+                ],
+                expected,
+            )
 
     def test_rejects_an_allowed_dependency_on_a_private_file(self) -> None:
         self.add_file("app/main.py", "import app.helper\nimport library.private\n")
         result, _, check = self.contract(1)
-        finding, = check["findings"]
+        finding, = report_rows(check, "findings")
         self.assert_interface(result, finding, target="library/private.py", failed=["target-not-entry-point"])
 
     def test_rejects_a_public_target_without_a_dependency_allowance(self) -> None:
         self.write_config(NO_ALLOWANCE)
         result, _, check = self.contract(1, "--only", "smoke")
-        finding, = check["findings"]
+        finding, = report_rows(check, "findings")
         self.assert_interface(result, finding, target="library/api.py", failed=["dependency-not-allowed"])
 
     def test_reports_both_failures_and_empty_entry_points(self) -> None:
@@ -515,28 +589,30 @@ class ModuleContractTests(FixtureCase):
             'entry_points = ["library/z.py", "library/api.py"]', "entry_points = []",
         ))
         result, _, check = self.contract(1)
-        finding, = check["findings"]
+        finding, = report_rows(check, "findings")
         self.assert_interface(result, finding, target="library/api.py", permitted=[],
                               failed=["dependency-not-allowed", "target-not-entry-point"])
 
     def test_preserves_distinct_edges_when_the_diagnostic_tail_truncates(self) -> None:
         self.add_file("app/main.py", "import library.private, library.private\n" * 45)
         result, _, check = self.contract(1)
-        self.assertTrue(check["diagnostics"]["output_truncated"])
-        self.assertNotIn("app/main.py:1 ->", check["diagnostics"]["output_tail"])
+        self.assertTrue(report_value(check, "diagnostics", "output_truncated"))
+        self.assertNotIn("app/main.py:1 ->", report_text(check, "diagnostics", "output_tail"))
         self.assertIn("app/main.py:1 ->", result.stderr)
-        self.assertEqual([row["edge"]["line"] for row in check["findings"]], list(range(1, 46)))
+        self.assertEqual(
+            [report_value(row, "edge", "line") for row in report_rows(check, "findings")], list(range(1, 46))
+        )
         self.assertTrue(all(
-            row["failed_conditions"] == ["target-not-entry-point"] for row in check["findings"]
+            row["failed_conditions"] == ["target-not-entry-point"] for row in report_rows(check, "findings")
         ))
 
-    def assert_map_failure(self, *, stage=True):
+    def assert_map_failure(self, *, stage: bool = True) -> tuple[_Process, list[_Report]]:
         with mock.patch.object(adapters, "_extract_graph") as extract:
             result, document, check = self.contract(1, stage=stage)
         extract.assert_not_called()
         self.assertTrue(self.check_by_id(document, "inventory")["satisfied"])
         self.assertIsNone(check["budget_seconds"])
-        return result, check["findings"]
+        return result, report_rows(check, "findings")
 
     def test_staged_code_outside_modules_fails_independently_of_inventory(self) -> None:
         self.add_file("orphan.py", "value = 0\n")
@@ -562,8 +638,8 @@ class ModuleContractTests(FixtureCase):
         path = "orphan\udcff.py"
         self.add_file(path, "value = 0\n")
         _, _, check = self.contract(1)
-        self.assertEqual(check["findings"][0]["file"], path)
-        self.assertIn(r"orphan\udcff.py", check["diagnostics"]["output_tail"])
+        self.assertEqual(report_rows(check, "findings")[0]["file"], path)
+        self.assertIn(r"orphan\udcff.py", report_text(check, "diagnostics", "output_tail"))
 
     def test_distinct_owners_are_reported_in_sorted_order(self) -> None:
         self.write_config(CONTRACT_CONFIG.replace(
@@ -601,7 +677,7 @@ class ModuleContractTests(FixtureCase):
             "library/z.py": "library",
         })
         _, _, check = self.contract(0, stage=False)
-        self.assertEqual(check["findings"], [])
+        self.assertEqual(report_rows(check, "findings"), [])
 
     def test_residual_preserves_unused_patterns_and_explicit_overlap(self) -> None:
         self.add_file("fallback/api.py", "value = 0\n")
@@ -639,7 +715,7 @@ class ModuleContractTests(FixtureCase):
         self.commit_all()
         _, document, check = self.contract(1, "--only", "module-contracts", "--base", "HEAD")
         self.assertEqual(document["changed_paths"], [])
-        private_target, undeclared_dependency, capability_owner = check["findings"]
+        private_target, undeclared_dependency, capability_owner = report_rows(check, "findings")
         self.assertEqual(private_target["rule"], "module-interface")
         self.assertEqual(private_target["failed_conditions"], ["target-not-entry-point"])
         self.assertEqual(private_target["target_module"], "fallback")
@@ -747,7 +823,7 @@ class ModuleContractTests(FixtureCase):
         with mock.patch.object(adapters, "_extract_graph") as extract:
             _, _, check = self.contract(0)
         extract.assert_not_called()
-        self.assertEqual(check["findings"], [])
+        self.assertEqual(report_rows(check, "findings"), [])
         self.assertIsNone(check["budget_seconds"])
 
     def test_single_module_has_no_extraction(self) -> None:
@@ -767,7 +843,7 @@ class ModuleContractTests(FixtureCase):
                 _, _, check = self.contract(0)
                 expected = {path: path.split("/")[0] if config == CONTRACT_CONFIG else "fixture"
                             for path in paths}
-                self.assertEqual(check.get("measurement", {}).get("owners"), expected)
+                self.assertEqual(report_object(check.get("measurement", {})).get("owners"), expected)
 
     def test_base_rejects_a_map_only_change_and_a_committed_violation_without_a_diff(self) -> None:
         self.commit_all()
@@ -776,7 +852,7 @@ class ModuleContractTests(FixtureCase):
             with self.subTest(changed=expected):
                 result, document, check = self.contract(1, "--base", "HEAD")
                 self.assertEqual(document["changed_paths"], expected)
-                self.assert_interface(result, check["findings"][0], target="library/api.py",
+                self.assert_interface(result, report_rows(check, "findings")[0], target="library/api.py",
                                       failed=["dependency-not-allowed"])
                 if expected:
                     self.commit_all()
@@ -790,7 +866,7 @@ class ModuleContractTests(FixtureCase):
         self.add_file("app/main.py", "import app.helper\nimport library.api\n")
         result, document, check = self.contract(1, "--policy-from", trusted)
         self.assertEqual(document["decision"], "blocked")
-        self.assert_interface(result, check["findings"][0], target="library/api.py",
+        self.assert_interface(result, report_rows(check, "findings")[0], target="library/api.py",
                               failed=["dependency-not-allowed"])
         self.contract(0, "--policy-from", trusted, "--allow-protected", "quality-gate.toml")
 
@@ -815,10 +891,10 @@ class ModuleContractTests(FixtureCase):
         extract.assert_not_called()
         self.assertIn("module-contracts: skipped because inventory failed", result.stderr)
         self.assertEqual(check["caused_by"], ["inventory"])
-        self.assertIn("inventory", check["reason"])
-        self.assertEqual(check["findings"], [])
+        self.assertIn("inventory", report_text(check, "reason"))
+        self.assertEqual(report_rows(check, "findings"), [])
         self.assertIsNone(check["budget_seconds"])
-        self.assertNotIn("owners", check.get("measurement", {}))
+        self.assertNotIn("owners", report_object(check.get("measurement", {})))
 
     def test_worklist_runs_its_configured_check_without_contracts(self) -> None:
         self.write_config(with_clones() + CONTRACT_CHECK + CONTRACT_MAP)
@@ -834,9 +910,9 @@ class ModuleContractTests(FixtureCase):
     def test_python_extraction_failure_blocks(self) -> None:
         self.add_file("app/main.py", "import (\n")
         result, _, check = self.contract(1)
-        finding, = check["findings"]
+        finding, = report_rows(check, "findings")
         self.assertEqual(finding["rule"], "module-extraction")
-        self.assertIn("app/main.py: expected readable, valid Python source", finding["message"])
+        self.assertIn("app/main.py: expected readable, valid Python source", report_text(finding, "message"))
         self.assertIn(finding["message"], result.stderr)
 
     def configure_shell(self, source: str) -> None:
@@ -856,7 +932,7 @@ reason = "Shell source"
             _, _, check = self.contract(1, env=self.default_tool_env())
         self.assertEqual([call.args[0][-1] for call in run.call_args_list],
                          ["app/use.sh"] * 3 + ["library/private.sh"] * 3)
-        finding, = check["findings"]
+        finding, = report_rows(check, "findings")
         self.assertEqual(finding["edge"], {
             "source": "app/use.sh", "target": "library/private.sh", "line": 1, "kind": "source",
         })
@@ -879,7 +955,7 @@ reason = "Shell source"
                 target = "library/private.sh"
                 self.allow_library_target(target)
                 result, _, check = self.contract(1, env=self.default_tool_env())
-                finding, = check["findings"]
+                finding, = report_rows(check, "findings")
                 self.assert_capability_finding(result, finding, source="app/use.sh", line=2,
                                                target=target, kind=kind)
 
@@ -897,7 +973,7 @@ reason = "Lisp source"
     def test_elisp_require_uses_the_same_interface_rules(self) -> None:
         self.configure_elisp("(require 'fixture)\n")
         result, _, check = self.contract(1)
-        finding, = check["findings"]
+        finding, = report_rows(check, "findings")
         self.assertEqual(finding["edge"], {
             "source": "app/use.el", "target": "library/fixture.el", "line": 1, "kind": "require",
         })
@@ -909,7 +985,7 @@ reason = "Lisp source"
         target = "library/fixture.el"
         self.allow_library_target(target)
         result, _, check = self.contract(1)
-        finding, = check["findings"]
+        finding, = report_rows(check, "findings")
         self.assert_capability_finding(
             result, finding, source="app/use.el", line=2, target=target, kind="require",
         )
@@ -925,7 +1001,7 @@ reason = "Lisp source"
             with self.subTest(stage=stage):
                 self.configure_elisp(source)
                 result, _, check = self.contract(1)
-                finding, = check["findings"]
+                finding, = report_rows(check, "findings")
                 self.assertEqual(finding["rule"], "module-extraction")
                 self.assertEqual(
                     (finding["file"], finding["line"], finding["stage"]), ("app/use.el", line, stage),
@@ -948,7 +1024,7 @@ reason = "Lisp source"
         python_message = (
             "app/main.py: expected readable, valid Python source, got invalid syntax (main.py, line 1)"
         )
-        self.assertEqual(check["findings"], [
+        self.assertEqual(report_rows(check, "findings"), [
             {"rule": "module-extraction", "file": "app/use.el", "line": 2, "kind": "reader-error",
              "stage": "reader", "message": reader_message},
             {"rule": "module-extraction", "stage": "module graph dependencies", "message": python_message},
@@ -962,22 +1038,22 @@ reason = "Lisp source"
     def test_elisp_outside_record_is_nonblocking(self) -> None:
         self.configure_elisp("(require (intern \"fixture\"))\n")
         _, _, check = self.contract(0)
-        self.assertEqual(check["findings"], [])
+        self.assertEqual(report_rows(check, "findings"), [])
 
     def test_emacs_launch_failure_blocks(self) -> None:
         self.configure_elisp("(provide 'use)\n")
         offline = runner.RunResult((), "error", None, error="offline")
         with mock.patch.object(elisp_lang, "run", return_value=offline):
             _, _, check = self.contract(1)
-        finding, = check["findings"]
+        finding, = report_rows(check, "findings")
         self.assertEqual(finding["rule"], "module-extraction")
         self.assertIn("cannot read Emacs Lisp module graph for app/use.el, library/fixture.el: offline",
-                      finding["message"])
+                      report_text(finding, "message"))
 
     def test_invalid_emacs_report_blocks(self) -> None:
         self.configure_elisp("(provide 'use)\n")
 
-        def invalid_report(argv, **_):
+        def invalid_report(argv: list[str] | tuple[str, ...], **_: object) -> runner.RunResult:
             Path(argv[-1]).write_text(json.dumps({
                 "app/use.el": [{"kind": "require", "line": 1, "target": "absent.el"}],
                 "library/fixture.el": [],
@@ -986,7 +1062,10 @@ reason = "Lisp source"
 
         with mock.patch.object(elisp_lang, "run", side_effect=invalid_report):
             _, _, check = self.contract(1)
-        self.assertIn("app/use.el: invalid Emacs reader record", check["findings"][0]["message"])
+        self.assertIn(
+            "app/use.el: invalid Emacs reader record",
+            report_text(report_rows(check, "findings")[0], "message"),
+        )
 
     def test_multi_module_run_allocates_and_uses_the_contract_deadline(self) -> None:
         with mock.patch.object(checks, "check_deadline", wraps=runner.check_deadline) as deadline, \
@@ -999,20 +1078,20 @@ reason = "Lisp source"
     def test_expiry_during_graph_or_edge_evaluation_blocks(self) -> None:
         for function, stage in (("dependencies", "module graph dependencies"),
                                 ("interface_findings", "module interface evaluation")):
-            original = getattr(module_graph, function)
-
-            def expire(*args, original=original, **kwargs):
-                graph = original(*args, **kwargs)
-                deadline = runner._check_deadline.get()
-                deadline.started -= deadline.seconds
-                return graph
-
-            with self.subTest(stage=stage), mock.patch.object(module_graph, function, side_effect=expire):
+            if function == "dependencies":
+                expire: Callable[..., object] = _expire_after(module_graph.dependencies)
+            else:
+                expire = _expire_after(module_graph.interface_findings)
+            with self.subTest(stage=stage), mock.patch.object(
+                module_graph, function, side_effect=expire,
+            ):
                 _, _, check = self.contract(1)
                 self.assertEqual(check["budget_seconds"], 600)
                 self.assertEqual(check["execution"], "budget")
-                self.assertEqual(check["findings"][-1]["stage"], stage)
-                self.assertIn("deadline: 600 seconds", check["findings"][-1]["message"])
+                self.assertEqual(report_rows(check, "findings")[-1]["stage"], stage)
+                self.assertIn(
+                    "deadline: 600 seconds", report_text(report_rows(check, "findings")[-1], "message")
+                )
 
     def test_enclosing_run_timeout_preserves_error_path(self) -> None:
         with mock.patch.object(checks, "_run_limit", return_value=0.2), \
@@ -1022,7 +1101,7 @@ reason = "Lisp source"
             result, document = self.run_json()
         self.assertEqual(result.returncode, 2, output(result))
         self.assertEqual(document["decision"], "error")
-        self.assertIn("during module-contracts: module graph dependencies", document["error"])
+        self.assertIn("during module-contracts: module graph dependencies", report_text(document, "error"))
 
     def add_scan_check(self) -> None:
         config = self.read_file("quality-gate.toml").replace(
@@ -1049,12 +1128,15 @@ reason = "Lisp source"
         _, _, check = self.contract(1, env=self.default_tool_env())
         resolved = {5: "library/private.sh", 6: "library/private.sh", 11: literal, 12: literal}
         self.assertEqual(
-            [row["edge"] for row in check["findings"]],
+            [row["edge"] for row in report_rows(check, "findings")],
             [{"source": "app/use.sh", "target": target, "line": line, "kind": "source"}
              for line, target in resolved.items()],
         )
         self.assertEqual(
-            [(row["file"], row["line"], row["kind"]) for row in check["measurement"]["unresolved"]],
+            [
+                (row["file"], row["line"], row["kind"])
+                for row in report_rows(check, "measurement", "unresolved")
+            ],
             [("app/use.sh", line, "source") for line in (1, 2, 4, 7, 8, 9, 10)],
         )
 
@@ -1065,11 +1147,11 @@ reason = "Lisp source"
                 self.configure_elisp("\n" + contents + "\n")
                 self.allow_library_target(target)
                 result, _, check = self.contract(1, "--full")
-                finding, = check["findings"]
+                finding, = report_rows(check, "findings")
                 self.assert_capability_finding(
                     result, finding, source="app/use.el", line=2, target=target, kind="path-load",
                 )
-                self.assertIn(finding["edge"], check["measurement"]["edges"])
+                self.assertIn(finding["edge"], report_rows(check, "measurement", "edges"))
 
     def test_refused_or_failed_extraction_is_retried(self) -> None:
         self.configure_elisp("(\n")
@@ -1081,7 +1163,7 @@ reason = "Lisp source"
         with mock.patch.object(module_graph, "dependencies", wraps=module_graph.dependencies) as extract:
             result, document, contract = self.contract(1, *args)
         self.assertEqual(extract.call_count, 3, result.stderr)
-        refusal, = contract["measurement"]["reader_refusals"]
+        refusal, = report_rows(contract, "measurement", "reader_refusals")
         for call in extract.call_args_list:
             self.assertEqual([path for path, language in call.args[1].items() if language == "lisp"],
                              ["app/use.el", "library/fixture.el"])
@@ -1089,11 +1171,11 @@ reason = "Lisp source"
         for identifier in ("graph", "tree"):
             check = self.check_by_id(document, identifier)
             self.assertTrue(check["satisfied"])
-            self.assertEqual(check["measurement"]["reader_refusals"], [refusal])
+            self.assertEqual(report_rows(check, "measurement", "reader_refusals"), [refusal])
         eligible = ["app/helper.py", "app/main.py", "app/use.el", "library/api.py",
                     "library/fixture.el", "library/private.py", "library/z.py"]
         scan = self.check_by_id(document, "scan")
-        self.assertEqual(scan["diagnostics"]["argv"][1:], eligible)
+        self.assertEqual(report_array(scan, "diagnostics", "argv")[1:], eligible)
 
         self.add_file("app/use.el", "")
         self.add_file("app/main.py", "run_path\n")
@@ -1101,27 +1183,32 @@ reason = "Lisp source"
         self.add_file("library/api.py", "value = 4\n")
         original = module_graph.dependencies
         with mock.patch.object(module_graph, "dependencies") as extract:
-            def fail_once(*args, **kwargs):
+            def fail_once(
+                root: Path, sources: Mapping[str, str | None] | list[str],
+                **kwargs: Unpack[_DependencyOptions],
+            ) -> module_graph.Extraction:
                 if extract.call_count == 1:
                     raise ValueError("injected extraction failure")
-                return original(*args, **kwargs)
+                return original(root, sources, **kwargs)
 
             extract.side_effect = fail_once
             result, document, contract = self.contract(1, *args)
         self.assertEqual(extract.call_count, 2, result.stderr)
         self.assertEqual(contract["execution"], "error")
-        self.assertIn("injected extraction failure", contract["findings"][-1]["message"])
+        self.assertIn(
+            "injected extraction failure", report_text(report_rows(contract, "findings")[-1], "message")
+        )
         self.assertEqual(contract["measurement"], {
             "owners": {path: path.split("/")[0] for path in eligible},
         })
         scan = self.check_by_id(document, "scan")
-        self.assertEqual(scan["diagnostics"]["argv"][1:], eligible)
+        self.assertEqual(report_array(scan, "diagnostics", "argv")[1:], eligible)
         reports = []
         for identifier in ("graph", "tree"):
             check = self.check_by_id(document, identifier)
-            unresolved, = check["measurement"]["unresolved"]
+            unresolved, = report_rows(check, "measurement", "unresolved")
             self.assertEqual(unresolved["operand"], "run_path")
-            reports.append(check["measurement"])
+            reports.append(report_object(check, "measurement"))
         for key in ("modules", "edges", "unresolved", "reader_refusals", "providers"):
             self.assertEqual(reports[0][key], reports[1][key], key)
         location = "app/main.py:1: unresolved path load run_path"
@@ -1138,14 +1225,14 @@ reason = "Lisp source"
             _, document, contract = self.contract(0, "--base", "HEAD", "--only", "graph", "tree", "scan")
         extract.assert_called_once()
         scan = self.check_by_id(document, "scan")
-        self.assertEqual(scan["diagnostics"]["argv"][1:], [
+        self.assertEqual(report_array(scan, "diagnostics", "argv")[1:], [
             "app/helper.py", "app/main.py", "app/use.el", "library/api.py",
             "library/fixture.el", "library/private.py", "library/z.py",
         ])
         for identifier in ("graph", "tree"):
-            report = self.check_by_id(document, identifier)["measurement"]
+            report = report_object(self.check_by_id(document, identifier), "measurement")
             self.assertNotIn("owners", report)
-            for key, value in contract["measurement"].items():
+            for key, value in report_object(contract, "measurement").items():
                 if key != "owners":
                     self.assertEqual(report[key], value, f"{identifier}.{key}")
 
@@ -1159,14 +1246,14 @@ reason = "Lisp source"
             result, document, contract = self.contract(1, "--base", "HEAD", "--only", "graph", "tree", "scan")
         self.assertEqual(extract.call_count, 3, result.stderr)
         self.assertEqual(contract["execution"], "error")
-        refusal, = contract["measurement"]["reader_refusals"]
+        refusal, = report_rows(contract, "measurement", "reader_refusals")
         self.assertEqual((refusal["file"], refusal["line"], refusal["stage"]), ("app/use.el", 2, "reader"))
-        self.assertIn("library/api.py", contract["findings"][-1]["message"])
+        self.assertIn("library/api.py", report_text(report_rows(contract, "findings")[-1], "message"))
         for identifier in ("graph", "tree"):
             check = self.check_by_id(document, identifier)
             self.assertEqual(check["outcome"], "error")
-            self.assertEqual(check["measurement"]["reader_refusals"], [refusal])
-            self.assertNotIn("edges", check["measurement"])
+            self.assertEqual(report_rows(check, "measurement", "reader_refusals"), [refusal])
+            self.assertNotIn("edges", report_object(check, "measurement"))
             self.assertEqual(check["resolved_baseline_entries"], [])
 
 
@@ -1183,30 +1270,32 @@ class SharedSurfaceTests(FixtureCase):
         self.write_config(self.config)
         self.commit_all()
 
-    def contract(self, code: int, *args: str, env: dict[str, str] | None = None):
+    def contract(
+        self, code: int, *args: str, env: dict[str, str] | None = None
+    ) -> tuple[_Process, _Report, list[_Report]]:
         result, document = self.run_json(*args, env=env)
         self.assertEqual(result.returncode, code, output(result))
-        return result, document, self.check_by_id(document, "module-contracts")["findings"]
+        return result, document, report_rows(self.check_by_id(document, "module-contracts"), "findings")
 
-    def assert_shared_entry_point(self, *args: str, env: dict[str, str] | None = None):
+    def assert_shared_entry_point(self, *args: str, env: dict[str, str] | None = None) -> _Report:
         result, document, findings = self.contract(1, *args, env=env)
         finding, = findings
         self.assertEqual(finding["rule"], "shared-entry-point")
         self.assertEqual(finding["file"], "app/main.py")
         self.assertEqual(finding["module"], "app")
         self.assertEqual(finding["protected_path"], "README.md")
-        for message in (finding["message"], "app/main.py", "README.md", "in module app"):
+        for message in (report_text(finding, "message"), "app/main.py", "README.md", "in module app"):
             self.assertIn(message, result.stderr)
         return document
 
     def change_feature(self) -> None:
         self.add_file("app/main.py", "import library.api\nvalue = 2\n")
 
-    def assert_command_error(self, message: str, *args: str, env: dict[str, str] | None = None):
+    def assert_command_error(self, message: str, *args: str, env: dict[str, str] | None = None) -> _Process:
         result, document = self.run_json(*args, env=env)
         self.assertEqual(result.returncode, 2, output(result))
         self.assertEqual(document["decision"], "error")
-        self.assertIn(message, document["error"])
+        self.assertIn(message, report_text(document, "error"))
         self.assertIn(message, result.stderr)
         return result
 
@@ -1245,7 +1334,7 @@ class SharedSurfaceTests(FixtureCase):
         self.contract(0, "--base", "HEAD")
         self.add_file(protected, "# changed\n")
         _, document, findings = self.contract(1, "--base", "HEAD")
-        self.assertCountEqual(document["changed_paths"], [protected, feature])
+        self.assertCountEqual(report_array(document, "changed_paths"), [protected, feature])
         self.assertEqual(
             [(row["rule"], row["module"], row["file"], row["protected_path"]) for row in findings],
             [("shared-entry-point", "app", feature, protected)],
@@ -1272,16 +1361,18 @@ class SharedSurfaceTests(FixtureCase):
                 extract.assert_not_called()
                 inventory = self.check_by_id(document, "inventory")
                 self.assertFalse(inventory["satisfied"])
-                self.assertIn("pattern '*.md'): matches no file", inventory["diagnostics"]["output_tail"])
+                self.assertIn(
+                    "pattern '*.md'): matches no file", report_text(inventory, "diagnostics", "output_tail")
+                )
                 contracts = self.check_by_id(document, "module-contracts")
-                self.assertEqual(contracts["measurement"]["owners"]["app/main.py"], "app")
+                self.assertEqual(report_value(contracts, "measurement", "owners", "app/main.py"), "app")
 
     def test_inventory_enumeration_error_skips_graph_checks_and_reports_no_pairs(self) -> None:
         self.change_feature()
         self.add_file("README.md", "# changed\n")
         error = "could not enumerate inventory entries"
 
-        def fail_first_enumeration(_root):
+        def fail_first_enumeration(_root: Path) -> object:
             if enumerate_entries.call_count == 1:
                 raise GateError(error)
             return mock.DEFAULT
@@ -1305,7 +1396,7 @@ class SharedSurfaceTests(FixtureCase):
         inventory = self.check_by_id(document, "inventory")
         self.assertFalse(inventory["satisfied"])
         self.assertEqual(inventory["execution"], "error")
-        self.assertIn(error, inventory["diagnostics"]["output_tail"])
+        self.assertIn(error, report_text(inventory, "diagnostics", "output_tail"))
         ownership.assert_not_called()
         extract.assert_not_called()
         self.assertEqual(findings, [])
@@ -1343,7 +1434,7 @@ class SharedSurfaceTests(FixtureCase):
         self.add_file("README.md", "# changed\n")
         document = self.assert_shared_entry_point()
         inventory = self.check_by_id(document, "inventory")
-        self.assertIn("app/main.py: unclassified", inventory["diagnostics"]["output_tail"])
+        self.assertIn("app/main.py: unclassified", report_text(inventory, "diagnostics", "output_tail"))
 
     def test_pairs_are_ordered_and_protected_code_is_excluded_as_a_feature(self) -> None:
         self.write_config(self.config.replace('["README.md"]', '["library/z.py", "README.md"]'))
@@ -1444,7 +1535,7 @@ class SharedSurfaceTests(FixtureCase):
         self.add_file("unknown.txt", "")
         original = files._git
 
-        def unreadable_diff(root, args, operation):
+        def unreadable_diff(root: Path, args: list[str], operation: str) -> bytes:
             if args[0] == "diff":
                 raise GateError(f"{operation} failed: unreadable diff")
             return original(root, args, operation)
@@ -1512,10 +1603,10 @@ class SharedSurfaceTests(FixtureCase):
             "expected a regular file in diff base",
             "got gitlink 'vendor.md'",
         ):
-            self.assertIn(fragment, error)
+            self.assertIn(fragment, report_text(error))
             self.assertIn(fragment, result.stderr)
         prefix = f"{self.config_path}: modules.app.protected_paths[0]:"
-        self.assertTrue(error.startswith(prefix), error)
+        self.assertTrue(report_text(error).startswith(prefix), error)
         self.assertIn(error, result.stderr.splitlines())
 
     def test_opted_out_policy_does_not_validate_paths_against_a_base(self) -> None:

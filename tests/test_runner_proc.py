@@ -1,7 +1,6 @@
 """Tests for the runner's process-record reads, kept in one small file."""
 from __future__ import annotations
 
-import importlib
 import subprocess
 import sys
 import tempfile
@@ -14,7 +13,7 @@ from support import GATE
 from test_runner import _detached_child_program, _kill_and_reap, _run_detached
 
 sys.path.insert(0, str(GATE))
-runner = importlib.import_module("quality_gate.runner")
+from quality_gate import runner
 
 
 class ProcRecordTests(unittest.TestCase):

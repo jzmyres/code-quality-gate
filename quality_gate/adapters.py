@@ -8,23 +8,35 @@ extras it trusts, its baseline and budget handling, and its per-process setup.
 from __future__ import annotations
 
 import ast
+import itertools
 import json
 import keyword
 import re
 import sys
 import time
 from collections import ChainMap
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
+from datetime import date
 from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Any, Callable
+from typing import (
+    Callable,
+    Literal,
+    NotRequired,
+    Protocol,
+    TypeGuard,
+    TypedDict,
+    Unpack,
+    overload,
+    runtime_checkable,
+)
 
 from . import (
     change_cost,
     clones,
-    command,
+    command as command,
     comments,
     compat_shims,
     crap,
@@ -48,16 +60,18 @@ from . import (
     python_crap,
     python_lang,
     python_mutation,
-    python_shape,
     python_tests,
+    python_types,
     ratchet,
     secrets,
+    shape,
     shell_lang,
     shell_syntax,
     source_chars,
     speculative_generality,
     static_findings,
     swallowed_errors,
+    type_check,
     variant_dispatch,
     verification,
 )
@@ -68,11 +82,12 @@ from .files import (
     _select_files,
     enumerate_entries,
     run_git,
-    source_languages,
+    source_languages as source_languages,
 )
 from .gate_result import (
+    CheckResult,
     FAIL,
-    AdapterContext,
+    AdapterContext as AdapterContext,
     _adapter_selection,
     _baseline_entries,
     _check_result,
@@ -80,15 +95,16 @@ from .gate_result import (
     _finish_ratchet,
     _ratchet_error,
 )
-from .module_graph import DependencyEvidence, GraphCache
+from .module_graph import DependencyEvidence as DependencyEvidence, GraphCache as GraphCache
 from .policy import (
     _STRING,
     COMMON_CHECK_KEYS,
     RATCHET_BUDGET_SECONDS,
+    CheckDef,
     Config,
-    ConfigError,
+    ConfigError as ConfigError,
     GateError,
-    ParsedSpec,
+    ParsedSpec as ParsedSpec,
     UnsupportedError,
     _baseline,
     _check_keys,
@@ -105,12 +121,12 @@ from .policy import (
     _validate_module_path,
 )
 from .runner import (
-    Diagnostics, RunResult, RunTimeoutError, execution_outcome, mark_step, remaining_budget, run,
+    Diagnostics, RunResult, RunTimeoutError, execution_outcome, mark_step, remaining_budget, run as run,
 )
 from .tools import tool_binary
 
 
-def _default_budget(_spec: Any) -> int:
+def _default_budget(_spec: object) -> int:
     return RATCHET_BUDGET_SECONDS
 
 
@@ -120,8 +136,8 @@ class AdapterDescriptor:
 
     name: str
     keys: tuple[str, ...]
-    parse: Callable[[dict[str, Any], Path, Path, str], ParsedSpec] | None
-    run: Callable[[AdapterContext], Any] | None
+    parse: Callable[[dict[str, object], Path, Path, str], ParsedSpec] | None
+    run: Callable[[AdapterContext], CheckResult] | None
     location_coverage: str = "none"
     display: Callable[[float], str] = ratchet._number
     subject_noun: str = ""
@@ -130,7 +146,7 @@ class AdapterDescriptor:
     extras: tuple[str, ...] = ()
     requires_adapter: str | None = None
     requires_tests: bool = False
-    budget: Callable[[Any], int] = _default_budget
+    budget: Callable[[object], int] = _default_budget
     entry_direction: Callable[[str, str], str] | None = None
     parse_candidate_inputs: bool = False
     no_tests_hint: str = ""
@@ -146,7 +162,7 @@ class AdapterDescriptor:
         return self.default_direction or configured
 
     def required_checks(
-        self, requires: str | None, earlier: list[Any]
+        self, requires: str | None, earlier: list[CheckDef]
     ) -> tuple[str, ...]:
         """The earlier check ids a check of this adapter depends on."""
         if not self.requires_tests:
@@ -200,7 +216,7 @@ def _python_declared_path_loads(
             yield path, "path-load", target
 
 
-def _elisp_edge_rows(root: Path, path: str) -> list[dict]:
+def _elisp_edge_rows(root: Path, path: str) -> list[dict[str, object]]:
     with TemporaryDirectory(prefix="qg-change-elisp-") as directory:
         manifest = Path(directory) / "files.json"
         report = Path(directory) / "result.json"
@@ -212,14 +228,20 @@ def _elisp_edge_rows(root: Path, path: str) -> list[dict]:
         return elisp_lang._graph_elisp_report(report, [path], set())[path]
 
 
-def _elisp_outgoing_edges(root: Path, path: str) -> Iterator[tuple]:
+type _ElispEdge = tuple[str, str, tuple[int, ...], object] | tuple[str, str, str, bool, bool, object]
+
+
+def _elisp_outgoing_edges(root: Path, path: str) -> Iterator[_ElispEdge]:
     for row in _elisp_edge_rows(root, path):
         match row:
-            case {"kind": "feature-lookup", "feature-key": key}:
-                yield path, "require", tuple(key), row.get("deferred", False)
-            case {"kind": "filename-lookup", "form": form, "name": name, "exact": exact, "append": append}:
+            case {"kind": "feature-lookup"}:
+                yield path, "require", elisp_lang._feature_key(row), row.get("deferred", False)
+            case {"kind": "filename-lookup", "form": str() as form, "name": str() as name,
+                  "exact": bool() as exact, "append": bool() as append}:
                 yield path, form, name, exact, append, row.get("deferred", False)
-            case {"kind": "reader-error" | "outside", "message": reason} if row.get("form") != "provide":
+            case {"kind": "reader-error" | "outside", "message": str() as reason} if (
+                row.get("form") != "provide"
+            ):
                 raise ValueError(reason)
 
 
@@ -231,7 +253,9 @@ def _shell_outgoing_edges(root: Path, path: str) -> Iterator[tuple[str, str, str
         yield path, call.kind, call.path
 
 
-def _environment_occurrences(result: tuple[list[env_surface.Finding], list[str]]) -> Iterator[tuple]:
+def _environment_occurrences(
+    result: tuple[list[env_surface.Finding], list[str]],
+) -> Iterator[tuple[str, str, str | None]]:
     rows, errors = result
     if errors:
         raise GateError(errors[0])
@@ -240,27 +264,29 @@ def _environment_occurrences(result: tuple[list[env_surface.Finding], list[str]]
             yield row.access, row.path, row.name if row.access == "read" else row.signature
 
 
-def _python_environment_reads(root: Path, path: str) -> Iterator[tuple]:
+def _python_environment_reads(root: Path, path: str) -> Iterator[tuple[str, str, str | None]]:
     return _environment_occurrences((env_surface._python_findings(root, path), []))
 
 
-def _elisp_environment_reads(root: Path, path: str) -> Iterator[tuple]:
+def _elisp_environment_reads(root: Path, path: str) -> Iterator[tuple[str, str, str | None]]:
     result = env_surface._elisp_findings(root, [path], "emacs", RATCHET_BUDGET_SECONDS)
     return _environment_occurrences(result)
 
 
-def _shell_environment_reads(root: Path, path: str) -> Iterator[tuple]:
+def _shell_environment_reads(root: Path, path: str) -> Iterator[tuple[str, str, str | None]]:
     return _environment_occurrences(shell_lang.measure_env_surface(root, [path], parse_shell=_parse_shell))
 
 
 def _parse_shell(
-    content: bytes, filename: str, required_fields: Callable, *, verify_reproduction: bool = False,
-) -> dict[str, Any]:
+    content: bytes, filename: str, required_fields: Callable[[dict[str, object]], dict[str, type]],
+    *, verify_reproduction: bool = False,
+) -> dict[str, object]:
     mark_step(f"shfmt parsing {filename}")
     try:
         return shell_syntax.parse(
             content, filename, required_fields,
-            tool_binary=tool_binary, run=run, execution_outcome=execution_outcome,
+            tool_binary=tool_binary, execution_outcome=execution_outcome,
+            run=lambda argv, stdin, budget: run(argv, stdin=stdin, budget_seconds=budget, capture_limit=None),
             remaining_budget=remaining_budget, verify_reproduction=verify_reproduction,
         )
     except RunTimeoutError:
@@ -273,40 +299,72 @@ GRAPH_SHELL_PARSER = partial(_parse_shell, required_fields=lambda _node: {}, ver
 
 
 def _python_variant_shapes(root: Path, paths: list[str]) -> languages.VariantShapes:
-    sources = ((path, variant_dispatch._read_source(root, path)) for path in paths)
+    sources = ((path, python_lang._read_source(root, path)) for path in paths)
     return python_lang.measure_variant_shapes(sources)
+
+
+def _python_shape_facts(
+    root: Path, sources: Mapping[str, bytes | None], _suites: frozenset[str],
+    _settings: languages.ElispCrapSpec | None,
+) -> dict[str, languages.FileIndex[languages.FunctionShape]]:
+    return dict(python_lang.measure_shape_facts(root, sources))
 
 
 LANGUAGE_DRIVERS = {
     languages.LISP: languages.Language(
-        elisp_lang.measure_comments, elisp_lang.measure_edges,
-        elisp_crap._measure, elisp_tests._ert_records, elisp_lang.measure_swallowed_errors,
-        elisp_lang.measure_compat_shims, elisp_lang.measure_speculative_generality,
+        elisp_lang.measure_comments,
+        elisp_lang.measure_edges,
+        elisp_crap._measure,
+        elisp_tests._ert_records,
+        elisp_lang.measure_swallowed_errors,
+        elisp_lang.measure_compat_shims,
+        elisp_lang.measure_speculative_generality,
         domain_model=elisp_lang.measure_domain_model,
-        definitions=_elisp_definitions, outgoing_edges=_elisp_outgoing_edges,
-        environment_reads=_elisp_environment_reads, variant_shapes=elisp_lang.measure_variant_shapes,
+        definitions=_elisp_definitions,
+        outgoing_edges=_elisp_outgoing_edges,
+        environment_reads=_elisp_environment_reads,
+        variant_shapes=elisp_lang.measure_variant_shapes,
         lint=elisp_lint.measure,
-        suite=languages.SuiteDriver("elisp_tests", elisp_tests.probe_suite),
+        suite=languages.SuiteDriver(
+            "elisp_tests", elisp_tests.probe_suite
+        ),
         names=elisp_lang.measure_names,
+        shape_facts=elisp_lang.measure_shape_facts,
     ),
     languages.BASH: languages.Language(
-        shell_lang.measure_comments, shell_lang.measure_edges, None, None,
+        shell_lang.measure_comments,
+        shell_lang.measure_edges,
+        None,
+        None,
         shell_lang.measure_swallowed_errors,
-        shell_lang.measure_compat_shims, shell_lang.measure_speculative_generality,
+        shell_lang.measure_compat_shims,
+        shell_lang.measure_speculative_generality,
         env_surface=shell_lang.measure_env_surface,
-        outgoing_edges=_shell_outgoing_edges, environment_reads=_shell_environment_reads,
+        outgoing_edges=_shell_outgoing_edges,
+        environment_reads=_shell_environment_reads,
         variant_shapes=partial(shell_lang.measure_variant_shapes, parse_shell=GRAPH_SHELL_PARSER),
+        shape_facts=partial(shell_lang.measure_shape_facts, parse_shell=GRAPH_SHELL_PARSER),
     ),
     languages.PYTHON: languages.Language(
-        python_lang.measure_comments, python_lang.measure_edges,
-        python_crap._measure_records, python_tests._result_report, python_lang.measure_swallowed_errors,
-        python_lang.measure_compat_shims, python_lang.measure_speculative_generality,
+        python_lang.measure_comments,
+        python_lang.measure_edges,
+        python_crap._measure_records,
+        python_tests._result_report,
+        python_lang.measure_swallowed_errors,
+        python_lang.measure_compat_shims,
+        python_lang.measure_speculative_generality,
         domain_model=python_lang.measure_domain_model,
-        definitions=_python_definitions, outgoing_edges=_python_outgoing_edges,
-        environment_reads=_python_environment_reads, variant_shapes=_python_variant_shapes,
+        definitions=_python_definitions,
+        outgoing_edges=_python_outgoing_edges,
+        environment_reads=_python_environment_reads,
+        variant_shapes=_python_variant_shapes,
         lint=lambda root, files, spec: python_lang.measure_lint(root, files, spec),
-        suite=languages.SuiteDriver("python_tests", python_tests.probe_suite),
+        suite=languages.SuiteDriver(
+            "python_tests", python_tests.probe_suite
+        ),
         names=python_lang.measure_names,
+        shape_facts=_python_shape_facts,
+        types=python_types.measure,
     ),
 }
 
@@ -314,36 +372,140 @@ _CONFIG_FORMAT_DRIVERS = {
     languages.MAKE: languages.Language(comments.measure_make, None, None, None, None),
     languages.TOML: languages.Language(comments.measure_toml, None, None, None, None),
 }
-_language_driver = partial(languages.measurement, ChainMap(LANGUAGE_DRIVERS, _CONFIG_FORMAT_DRIVERS))
-_edge_driver = partial(_language_driver, "module_edges")
-_comment_driver = partial(_language_driver, "comments")
-_swallowed_driver = partial(_language_driver, "swallowed_errors")
-_shim_driver = partial(_language_driver, "compat_shims")
-_generality_driver = partial(_language_driver, "speculative_generality")
-_domain_model_driver = partial(_language_driver, "domain_model")
+_DRIVER_REGISTRY = ChainMap(LANGUAGE_DRIVERS, _CONFIG_FORMAT_DRIVERS)
+_language_driver = partial(languages.measurement, _DRIVER_REGISTRY)
+
+
+def _driver_lookup[Driver](
+    kind: str, select: Callable[[languages.Language], Driver | None],
+) -> Callable[[str | None], Driver]:
+    return partial(languages.driver, _DRIVER_REGISTRY, kind, select=select)
+
+
+_edge_driver = _driver_lookup("module_edges", lambda driver: driver.module_edges)
+_comment_driver = _driver_lookup("comments", lambda driver: driver.comments)
+_swallowed_driver = _driver_lookup("swallowed_errors", lambda driver: driver.swallowed_errors)
+_shim_driver = _driver_lookup("compat_shims", lambda driver: driver.compat_shims)
+_generality_driver = _driver_lookup("speculative_generality", lambda driver: driver.speculative_generality)
+_domain_model_driver = _driver_lookup("domain_model", lambda driver: driver.domain_model)
+_lint_driver = _driver_lookup("lint", lambda driver: driver.lint)
+_types_driver = _driver_lookup("types", lambda driver: driver.types)
+_names_driver = _driver_lookup("names", lambda driver: driver.names)
+_environment_driver = _driver_lookup("env_surface", lambda driver: driver.env_surface)
+_variant_shapes_driver = _driver_lookup("variant_shapes", lambda driver: driver.variant_shapes)
 measure_history = history.measure
 
 
+def _source_driver(kind: str, language: str | None) -> languages.SourceDriver:
+    match kind:
+        case change_cost.DEFINITIONS:
+            return languages.driver(_DRIVER_REGISTRY, kind, language, lambda driver: driver.definitions)
+        case change_cost.OUTGOING_EDGES:
+            return languages.driver(_DRIVER_REGISTRY, kind, language, lambda driver: driver.outgoing_edges)
+        case change_cost.ENVIRONMENT_READS:
+            return languages.driver(_DRIVER_REGISTRY, kind, language, lambda driver: driver.environment_reads)
+    raise languages._unavailable(kind, language)
+
+
 def measure_change_cost(root: Path, base: str, head: str | None) -> change_cost.Cost:
-    return change_cost.measure(root, base, head, driver_for=_language_driver)
+    return change_cost.measure(root, base, head, driver_for=_source_driver)
 
 
-def _variant_driver(language: str | None) -> Callable | None:
-    return _language_driver("variant_shapes", language) if language in LANGUAGE_DRIVERS else None
+def _variant_driver(language: str | None) -> Callable[[Path, list[str]], languages.VariantShapes] | None:
+    return _variant_shapes_driver(language) if language in LANGUAGE_DRIVERS else None
 
 
-def _measure_language(kind: str, language: str, *args: Any) -> Any:
+_shape_driver = _driver_lookup("shape_facts", lambda record: record.shape_facts)
+
+
+def _language_suite_checks(context: AdapterContext, language: str) -> list[CheckDef]:
+    registered = LANGUAGE_DRIVERS.get(language)
+    if registered is None or registered.suite is None:
+        return []
+    adapter = registered.suite.adapter
+    return [check for check in context.config.checks.values() if check.adapter == adapter]
+
+
+def _shape_suites(context: AdapterContext, language: str) -> frozenset[str]:
+    checks = _language_suite_checks(context, language)
+    if language == languages.LISP:
+        return _elisp_shape_suites(checks)
+    if language == languages.BASH:
+        selected = [
+            _select_files(context.config, check, context.inventory_files, context.classes)[0]
+            for check in checks
+        ]
+        return frozenset(itertools.chain.from_iterable(selected))
+    return frozenset()
+
+
+def _elisp_shape_suites(checks: list[CheckDef]) -> frozenset[str]:
+    return frozenset(
+        spec.suite for check in checks if isinstance(spec := check.spec, elisp_tests.ElispTestsSpec)
+    )
+
+
+@overload
+def _measure_language(
+    kind: Literal["suite_translation"], language: Literal["python"], report: Path | None, /,
+) -> python_tests.UnittestEvidence: ...
+
+
+@overload
+def _measure_language(
+    kind: Literal["suite_translation"], language: Literal["lisp"], rows: list[elisp_tests.ErtResult], /,
+) -> list[elisp_tests.TestRecord]: ...
+
+
+@overload
+def _measure_language(
+    kind: Literal["crap"], language: Literal["python"], root: Path, files: list[str], evidence: Path,
+    settings: str, /,
+) -> tuple[list[crap.Measurement], list[str]]: ...
+
+
+@overload
+def _measure_language(
+    kind: Literal["crap"], language: Literal["lisp"], root: Path, definitions: list[elisp_crap._Definition],
+    evidence: list[elisp_crap._EdebugDefinition], /,
+) -> list[crap.Measurement]: ...
+
+
+def _measure_language(kind: str, language: str, *args: object) -> object:
     return _language_driver(kind, language)(*args)
+
+
+def _python_translation(report: Path | None) -> python_tests.UnittestEvidence:
+    return _measure_language("suite_translation", "python", report)
+
+
+def _elisp_translation(rows: list[elisp_tests.ErtResult]) -> list[elisp_tests.TestRecord]:
+    return _measure_language("suite_translation", "lisp", rows)
+
+
+def _python_complexity(
+    root: Path, files: list[str], evidence: Path, settings: str,
+) -> tuple[list[crap.Measurement], list[str]]:
+    return _measure_language("crap", "python", root, files, evidence, settings)
+
+
+def _elisp_complexity(
+    root: Path, definitions: list[elisp_crap._Definition], evidence: list[elisp_crap._EdebugDefinition],
+) -> list[crap.Measurement]:
+    return _measure_language("crap", "lisp", root, definitions, evidence)
 
 
 _suite_spec = partial(ParsedSpec, metric_version="test-count/1", evidence=("tests",))
 
 
-def _parse_suite(parse: Callable, raw: dict[str, Any], root: Path, path: Path, key: str) -> ParsedSpec:
+def _parse_suite(
+    parse: Callable[[dict[str, object], Path, Path, str], object],
+    raw: dict[str, object], root: Path, path: Path, key: str,
+) -> ParsedSpec:
     return _suite_spec(parse(raw, root, path, key))
 
 
-def _module_graph_spec(raw: dict[str, Any], _root: Path, path: Path, key: str) -> ParsedSpec:
+def _module_graph_spec(raw: dict[str, object], _root: Path, path: Path, key: str) -> ParsedSpec:
     classes = _string_list(raw, "classes", path, f"{key}.classes")
     if not classes:
         raise _config_error(path, f"{key}.classes", "at least one inventory class", "an empty list")
@@ -353,14 +515,16 @@ def _module_graph_spec(raw: dict[str, Any], _root: Path, path: Path, key: str) -
     return ParsedSpec(spec, "module-graph/1", ("static",), threshold=0)
 
 
-def _module_tree_spec(raw: dict[str, Any], root: Path, path: Path, key: str) -> ParsedSpec:
+def _module_tree_spec(raw: dict[str, object], root: Path, path: Path, key: str) -> ParsedSpec:
     if raw.get("direction") == "min":
         raise _config_error(path, f"{key}.direction", "'max'", "'min'")
     return ParsedSpec(None, "module-tree/1", ("static",), threshold=0,
                       baseline=_baseline(raw, root, path, key))
 
 
-def _graph_finding(subject: str, edges: tuple[module_graph.Edge, ...], **measurement: Any) -> ratchet.Finding:
+def _graph_finding(
+    subject: str, edges: tuple[module_graph.Edge, ...], **measurement: object
+) -> ratchet.Finding:
     locations = tuple(ratchet.Location(edge.source, edge.line, edge.line) for edge in edges)
     return ratchet.Finding(subject, 1, ", ".join(map(str, locations)), measurement, locations)
 
@@ -409,7 +573,19 @@ def _graph_candidates(context: AdapterContext, spec: module_graph.GraphSpec) -> 
 
 bounded_graph_report = module_graph.bounded_report
 
-def _graph_languages(context: AdapterContext, candidates: list[str]) -> dict[str, str]:
+
+@dataclass(frozen=True)
+class _ContractGraphInputs:
+    root: Path
+    config: Config
+    classes: InventoryClasses
+    evidence_dir: Path
+    graph_cache: GraphCache | None
+    files: list[str]
+    inventory_files: list[str]
+
+
+def _graph_languages(context: AdapterContext | _ContractGraphInputs, candidates: list[str]) -> dict[str, str]:
     if context.graph_cache is not None:
         errors = context.graph_cache.classification_errors
         blocked = errors.keys() & candidates
@@ -425,7 +601,7 @@ def _require_graph_budget() -> None:
 
 
 def _extract_graph(
-    context: AdapterContext, sources: dict[str, str], partial: DependencyEvidence,
+    context: AdapterContext | _ContractGraphInputs, sources: dict[str, str], partial: DependencyEvidence,
 ) -> module_graph.Extraction:
     roots = context.config.python_import_roots
     key = tuple(sorted(sources.items())), roots
@@ -446,27 +622,27 @@ def _extract_graph(
 
 
 def module_ownership(
-    config: Any, files: list[str], classes: InventoryClasses,
-) -> tuple[dict[str, str], list[dict]]:
+    config: Config, files: list[str], classes: InventoryClasses,
+) -> tuple[dict[str, str], list[dict[str, object]]]:
     return module_graph.resolve_ownership(
         config.modules, files, classes.code_paths, config.capabilities.items(),
     )
 
 
 def extract_contract_graph(
-    root: Path, config: Any, owners: dict[str, str], classes: InventoryClasses, evidence_dir: Path,
+    root: Path, config: Config, owners: dict[str, str], classes: InventoryClasses, evidence_dir: Path,
     partial: DependencyEvidence, *, inventory_files: list[str], graph_cache: GraphCache | None,
 ) -> module_graph.Extraction:
-    context = AdapterContext(
-        root, config, None, sorted(owners), classes, "module-contracts", {}, evidence_dir,
-        inventory_files=inventory_files, graph_cache=graph_cache,
+    context = _ContractGraphInputs(
+        root, config, classes, evidence_dir, graph_cache, sorted(owners), inventory_files,
     )
     return _extract_graph(context, _graph_languages(context, context.files), partial)
 
 
 def module_contract_findings(
-    config: Any, owners: dict[str, str], graph: module_graph.Extraction, tracked_code_paths: frozenset[str],
-) -> list[dict]:
+    config: Config, owners: dict[str, str], graph: module_graph.Extraction,
+    tracked_code_paths: frozenset[str],
+) -> list[dict[str, object]]:
     findings = module_graph.interface_findings(config.modules, owners, graph.edges)
     if config.capabilities:
         findings.extend(module_graph.capability_findings(config.capabilities, owners, graph.edges))
@@ -475,24 +651,22 @@ def module_contract_findings(
     return findings
 
 
-def _print_graph_diagnostics(context: AdapterContext, rows: list[dict]) -> None:
+def _print_graph_diagnostics(context: AdapterContext, rows: list[dict[str, object]]) -> None:
     for row in rows:
         print(f"{context.prefix}: {row['file']}:{row['line']}: {row['message']}", file=sys.stderr)
 
 
-def _report_graph_diagnostics(
-    context: AdapterContext, graph: module_graph.Extraction, report: dict,
-) -> None:
+def _report_graph_diagnostics(context: AdapterContext, graph: module_graph.Extraction) -> None:
     cache = context.graph_cache
     if cache is None or id(graph) not in cache.diagnosed:
-        _print_graph_diagnostics(context, report.get("outside_extractor", []))
+        _print_graph_diagnostics(context, graph.evidence.diagnostics())
         if cache is not None and not graph.evidence.reader_refusals:
             cache.diagnosed.add(id(graph))
 
 
 def _graph_error(
     context: AdapterContext, start: float, error: Exception, partial: DependencyEvidence,
-) -> Any:
+) -> CheckResult:
     result = _ratchet_error(context.check, start, context.prefix, error)
     if partial.reader_refusals:
         result.measurement = partial.report()
@@ -500,20 +674,22 @@ def _graph_error(
     return result
 
 
-def _run_module_graph(context: AdapterContext) -> Any:
+def _run_module_graph(context: AdapterContext) -> CheckResult:
     start = time.monotonic()
     check = context.check
+    spec = check.spec
+    assert isinstance(spec, module_graph.GraphSpec)
     partial = DependencyEvidence(python_import_roots=context.config.python_import_roots)
     try:
-        languages = _graph_languages(context, _graph_candidates(context, check.spec))
-        graph = _extract_graph(context, languages, partial)
-        test_sources = frozenset(path for path in graph.modules if python_shape._is_test_path(path))
+        source_kinds = _graph_languages(context, _graph_candidates(context, spec))
+        graph = _extract_graph(context, source_kinds, partial)
+        test_sources = frozenset(path for path in graph.modules if languages._is_test_path(path))
         measurement, cycles, suite_edges, program_edges = module_graph.measure_graph(
-            graph, check.spec, test_sources=test_sources,
+            graph, spec, test_sources=test_sources,
         )
     except (GateError, ValueError, RecursionError) as error:
         return _graph_error(context, start, error, partial)
-    _report_graph_diagnostics(context, graph, measurement)
+    _report_graph_diagnostics(context, graph)
     findings = _graph_findings(cycles, suite_edges, program_edges)
     return _finish_ratchet(
         check, findings, [], context.prefix, start, ratchet.Domain.all(),
@@ -521,7 +697,7 @@ def _run_module_graph(context: AdapterContext) -> Any:
     )
 
 
-def _run_module_tree(context: AdapterContext) -> Any:
+def _run_module_tree(context: AdapterContext) -> CheckResult:
     start = time.monotonic()
     partial = DependencyEvidence(python_import_roots=context.config.python_import_roots)
     languages = {}
@@ -534,7 +710,7 @@ def _run_module_tree(context: AdapterContext) -> Any:
     except (GateError, ValueError, RecursionError) as error:
         result = _graph_error(context, start, error, partial)
     else:
-        _report_graph_diagnostics(context, graph, measurement)
+        _report_graph_diagnostics(context, graph)
         result = _finish_module_tree(context, start, graph, measurement, cycles, entries)
     reason = context.selection.reason if context.selection is not None else "full run"
     result.report_fields["selection"] = CheckSelection(dict.fromkeys(languages, reason), {}, reason).report()
@@ -550,9 +726,9 @@ def _tree_cycle_finding(edges: tuple[module_graph.Edge, ...]) -> ratchet.Finding
 
 
 def _finish_module_tree(
-    context: AdapterContext, start: float, graph: module_graph.Extraction, measurement: dict,
+    context: AdapterContext, start: float, graph: module_graph.Extraction, measurement: dict[str, object],
     cycles: list[tuple[module_graph.Edge, ...]], entries: list[ratchet.BaselineEntry],
-) -> Any:
+) -> CheckResult:
     refusals = graph.evidence.reader_refusals
     findings = [_tree_cycle_finding(edges) for edges in cycles]
     domain = (ratchet.Domain.of_subjects([finding.subject for finding in findings])
@@ -575,7 +751,7 @@ class AllowEntry:
         return name == self.name
 
 
-def _env_allow_entry(raw: Any, path: Path, key: str) -> AllowEntry:
+def _env_allow_entry(raw: object, path: Path, key: str) -> AllowEntry:
     if not isinstance(raw, dict):
         raise _config_error(path, key, "an allowlist table", _describe(raw))
     _check_keys(raw, ("name", "prefix", "owner"), path, key)
@@ -589,7 +765,7 @@ def _env_allow_entry(raw: Any, path: Path, key: str) -> AllowEntry:
     )
 
 
-def _env_surface_spec(raw: dict[str, Any], root: Path, path: Path, key: str) -> ParsedSpec:
+def _env_surface_spec(raw: dict[str, object], root: Path, path: Path, key: str) -> ParsedSpec:
     """Parse an allowlist, defaulting to no allowed names."""
     entries = raw.get("allow", [])
     if not isinstance(entries, list):
@@ -620,9 +796,9 @@ def _env_problems(findings: list[env_surface.Finding], allow: tuple[AllowEntry, 
 
 def _source_occurrences(
     context: AdapterContext, start: float, errors: list[str],
-    measurement: dict[str, Any], rows: Iterable[static_findings.Occurrence], family: str,
+    measurement: dict[str, object], rows: Iterable[static_findings.Occurrence], family: str,
     *, unmeasured: frozenset[str] = frozenset(),
-) -> Any:
+) -> CheckResult:
     if errors:
         return _ratchet_error(context.check, start, context.prefix, GateError("\n".join(errors)))
     try:
@@ -643,7 +819,7 @@ def _source_occurrences(
 def _env_occurrence(row: env_surface.Finding) -> static_findings.Occurrence:
     location = ratchet.Location(row.path, row.line, row.line)
     identity = (row.access, row.name, row.signature)
-    return static_findings.Occurrence(row.path, identity, (location,), row.report())
+    return static_findings.Occurrence(row.path, identity, (location,), dict(row.report()))
 
 
 def _env_failure_reason(errors: list[str], violations: int) -> str | None:
@@ -653,11 +829,16 @@ def _env_failure_reason(errors: list[str], violations: int) -> str | None:
     return "\n".join(messages) or None
 
 
-def _run_env_surface(context: AdapterContext) -> Any:
+def _is_environment_allowlist(value: object) -> TypeGuard[tuple[AllowEntry, ...]]:
+    return isinstance(value, tuple) and all(isinstance(entry, AllowEntry) for entry in value)
+
+
+def _run_env_surface(context: AdapterContext) -> CheckResult:
     """Report the complete inventory and fail on unapproved access or unread files."""
     allow, start, selected, _classes = _adapter_selection(context)
+    assert _is_environment_allowlist(allow)
     findings, errors = _measure_environment(context, selected)
-    measurement = {"findings": [row.report() for row in findings]}
+    measurement: dict[str, object] = {"findings": [row.report() for row in findings]}
     if context.check.baseline is not None:
         occurrences = (_env_occurrence(row) for row in _env_violations(findings, allow))
         return _source_occurrences(context, start, errors, measurement, occurrences, "environment")
@@ -680,18 +861,18 @@ def _measure_environment(
         return [], [str(error).replace("cannot read shebang of ", "cannot read ", 1)]
     shell = [path for path, language in sources.items() if language == languages.BASH]
     other = [path for path, language in sources.items() if language != languages.BASH]
-    shell_driver = _language_driver("env_surface", languages.BASH)
-    rows = shell_driver(context.root, shell, parse_shell=_parse_shell)
+    shell_driver = _environment_driver(languages.BASH)
+    rows = shell_driver(context.root, shell, _parse_shell)
     return env_surface.measure(context.root, other, shell=rows)
 
 
-def _comments_spec(raw: dict[str, Any], root: Path, path: Path, key: str) -> ParsedSpec:
+def _comments_spec(raw: dict[str, object], root: Path, path: Path, key: str) -> ParsedSpec:
     return ParsedSpec(None, "comments/1", ("static",), threshold=0, baseline=_baseline(raw, root, path, key))
 
 
 def _comment_occurrence(row: comments.Finding) -> static_findings.Occurrence:
     location = ratchet.Location(row.path, row.line, row.line)
-    return static_findings.Occurrence(row.path, row.signature, (location,), row.report())
+    return static_findings.Occurrence(row.path, row.signature, (location,), dict(row.report()))
 
 
 def _comments_problems(findings: list[comments.Finding], errors: list[comments.ReadError]) -> list[str]:
@@ -702,8 +883,8 @@ def _comments_problems(findings: list[comments.Finding], errors: list[comments.R
 
 
 def _comment_diagnostics(
-    context: AdapterContext, start: float, measurement: dict[str, Any], problems: list[str],
-) -> Any:
+    context: AdapterContext, start: float, measurement: dict[str, object], problems: list[str],
+) -> CheckResult:
     for problem in problems:
         print(f"{context.prefix}: {problem}", file=sys.stderr)
     reason = "\n".join(problems) or None
@@ -711,13 +892,13 @@ def _comment_diagnostics(
                          measurement=measurement)
 
 
-def _run_comments(context: AdapterContext) -> Any:
+def _run_comments(context: AdapterContext) -> CheckResult:
     _spec, start, selected, _classes = _adapter_selection(context)
     languages = source_languages(context.root, selected, context.config, context.classes)
     findings, errors = comments.measure(
         context.root, selected, languages, _parse_shell, remaining_budget, driver_for=_comment_driver,
     )
-    measurement = {"findings": [row.report() for row in findings]}
+    measurement: dict[str, object] = {"findings": [row.report() for row in findings]}
     if context.check.baseline is None:
         return _comment_diagnostics(context, start, measurement, _comments_problems(findings, errors))
     return _source_occurrences(
@@ -726,7 +907,7 @@ def _run_comments(context: AdapterContext) -> Any:
     )
 
 
-def _swallowed_errors_spec(raw: dict[str, Any], root: Path, path: Path, key: str) -> ParsedSpec:
+def _swallowed_errors_spec(raw: dict[str, object], root: Path, path: Path, key: str) -> ParsedSpec:
     return ParsedSpec(None, "swallowed-errors/1", ("static",), threshold=0,
                       baseline=_baseline(raw, root, path, key))
 
@@ -734,15 +915,15 @@ def _swallowed_errors_spec(raw: dict[str, Any], root: Path, path: Path, key: str
 def _swallowed_occurrence(row: swallowed_errors.Finding) -> static_findings.Occurrence:
     location = ratchet.Location(row.path, row.line, row.line)
     identity = (row.language, row.construct, row.signature)
-    return static_findings.Occurrence(row.path, identity, (location,), row.report())
+    return static_findings.Occurrence(row.path, identity, (location,), dict(row.report()))
 
 
-def _run_swallowed_errors(context: AdapterContext) -> Any:
+def _run_swallowed_errors(context: AdapterContext) -> CheckResult:
     _spec, start, selected, _classes = _adapter_selection(context)
     languages = source_languages(context.root, selected, context.config, context.classes)
     source = comments.CommentSource(context.root, _parse_shell, remaining_budget, "emacs", 30)
     findings, errors = swallowed_errors.measure(source, languages, driver_for=_swallowed_driver)
-    measurement = {"findings": [row.report() for row in findings]}
+    measurement: dict[str, object] = {"findings": [row.report() for row in findings]}
     problems = [error.text for error in errors]
     if context.check.baseline is None:
         problems.extend(map(swallowed_errors.Finding.diagnostic, findings))
@@ -753,17 +934,17 @@ def _run_swallowed_errors(context: AdapterContext) -> Any:
     )
 
 
-def _compat_shims_spec(raw: dict[str, Any], root: Path, path: Path, key: str) -> ParsedSpec:
+def _compat_shims_spec(raw: dict[str, object], root: Path, path: Path, key: str) -> ParsedSpec:
     return ParsedSpec(None, "compat-shims/1", ("static",), threshold=0,
                       baseline=_baseline(raw, root, path, key))
 
 
 def _shim_occurrence(row: compat_shims.Finding) -> static_findings.Occurrence:
     location = ratchet.Location(row.path, row.line, row.line)
-    return static_findings.Occurrence(row.path, (row.alias, row.target), (location,), row.report())
+    return static_findings.Occurrence(row.path, (row.alias, row.target), (location,), dict(row.report()))
 
 
-def _run_compat_shims(context: AdapterContext) -> Any:
+def _run_compat_shims(context: AdapterContext) -> CheckResult:
     _spec, start, selected, _classes = _adapter_selection(context)
     languages = source_languages(context.root, selected, context.config, context.classes)
     source = compat_shims.Source(
@@ -776,8 +957,8 @@ def _run_compat_shims(context: AdapterContext) -> Any:
 def _shim_result(
     context: AdapterContext, start: float, findings: list[compat_shims.Finding],
     errors: list[comments.ReadError],
-) -> Any:
-    measurement = {"findings": [row.report() for row in findings]}
+) -> CheckResult:
+    measurement: dict[str, object] = {"findings": [row.report() for row in findings]}
     if errors or context.check.baseline is None:
         return _comment_diagnostics(context, start, measurement, _shim_problems(findings, errors))
     return _source_occurrences(
@@ -791,7 +972,7 @@ def _shim_problems(
     return [error.text for error in errors] + [row.diagnostic() for row in findings]
 
 
-def _speculative_generality_spec(raw: dict[str, Any], root: Path, path: Path, key: str) -> ParsedSpec:
+def _speculative_generality_spec(raw: dict[str, object], root: Path, path: Path, key: str) -> ParsedSpec:
     public = _optional_string_list(raw, "public_entry_points", path, f"{key}.public_entry_points")
     settings = _optional_string_list(raw, "settings_files", path, f"{key}.settings_files")
     for entry in public:
@@ -811,7 +992,7 @@ def _generality_occurrence(row: speculative_generality.Finding) -> static_findin
     definition = row.definition
     location = ratchet.Location(definition.path, definition.line, definition.line)
     return static_findings.Occurrence(
-        definition.path, (row.kind, definition.name, row.subject), (location,), row.report(),
+        definition.path, (row.kind, definition.name, row.subject), (location,), dict(row.report()),
     )
 
 
@@ -828,8 +1009,9 @@ def _generality_unmeasured(rows: list[speculative_generality.Unmeasured]) -> fro
     )
 
 
-def _run_speculative_generality(context: AdapterContext) -> Any:
+def _run_speculative_generality(context: AdapterContext) -> CheckResult:
     policy, start, selected, _classes = _adapter_selection(context)
+    assert isinstance(policy, speculative_generality.Policy)
     languages = source_languages(context.root, selected, context.config, context.classes)
     source = speculative_generality.Source(
         context.root, _parse_shell, remaining_budget, "emacs", 30, context.config.python_import_roots, policy,
@@ -839,19 +1021,15 @@ def _run_speculative_generality(context: AdapterContext) -> Any:
     problems = [error.text for error in result.errors]
     if problems or context.check.baseline is None:
         return _comment_diagnostics(
-            context, start, measurement, problems + [row.diagnostic() for row in result.findings],
+            context, start, dict(measurement), problems + [row.diagnostic() for row in result.findings],
         )
     return _source_occurrences(
-        context, start, [], measurement, map(_generality_occurrence, result.findings),
+        context, start, [], dict(measurement), map(_generality_occurrence, result.findings),
         _GENERALITY_FAMILY, unmeasured=_generality_unmeasured(result.unmeasured),
     )
 
 
-def _domain_model_spec(_raw: dict[str, Any], _root: Path, _path: Path, _key: str) -> ParsedSpec:
-    return ParsedSpec(None, "domain-model/1", ("static",))
-
-
-def _run_domain_model(context: AdapterContext) -> Any:
+def _run_domain_model(context: AdapterContext) -> CheckResult:
     _spec, start, selected, _classes = _adapter_selection(context)
     source = comments.CommentSource(context.root, _parse_shell, remaining_budget, "emacs", 30)
     languages = source_languages(context.root, selected, context.config, context.classes)
@@ -862,8 +1040,8 @@ def _run_domain_model(context: AdapterContext) -> Any:
         )))
     rows = list(map(domain_model.Finding.to_json, findings))
     counts = dict.fromkeys((domain_model.DATA_CLUMP, domain_model.PRIMITIVE_HEAVY_SIGNATURE), 0)
-    for row in rows:
-        counts[row["kind"]] += 1
+    for finding, row in zip(findings, rows, strict=True):
+        counts[finding.kind] += 1
         print(f"{context.prefix}: {row['message']}", file=sys.stderr)
     measurement = {"counts": counts, "not_measured": unavailable}
     outcome, reason = ("fail", f"{len(rows)} domain model findings") if rows else ("pass", None)
@@ -899,7 +1077,7 @@ def _read_pointer(pointer: str, path: Path, where: str, *, python: bool) -> tupl
     return parts
 
 
-def _provenance_digest(row: dict[str, Any], field: str, path: Path, where: str) -> str:
+def _provenance_digest(row: dict[str, object], field: str, path: Path, where: str) -> str:
     key = f"{where}.{field}"
     digest = _string(row, field, path, key)
     if not re.fullmatch(r"[0-9a-f]{64}", digest):
@@ -907,7 +1085,7 @@ def _provenance_digest(row: dict[str, Any], field: str, path: Path, where: str) 
     return digest
 
 
-def _gzip_digests(row: dict[str, Any], record: str, path: Path, where: str) -> secrets.GzipDigests | None:
+def _gzip_digests(row: dict[str, object], record: str, path: Path, where: str) -> secrets.GzipDigests | None:
     if record.endswith(".json.gz"):
         compressed, decoded = (_provenance_digest(row, field, path, where) for field in _GZIP_DIGEST_FIELDS)
         return secrets.GzipDigests(compressed, decoded)
@@ -916,7 +1094,7 @@ def _gzip_digests(row: dict[str, Any], record: str, path: Path, where: str) -> s
     return None
 
 
-def _git_payload(raw: dict[str, Any], path: Path, where: str) -> secrets.GitPayload:
+def _git_payload(raw: dict[str, object], path: Path, where: str) -> secrets.GitPayload:
     _check_keys(raw, _GIT_PAYLOAD_FIELDS, path, where)
     name, commit, blob = (
         _string(raw, field, path, f"{where}.{field}") for field in _GIT_PAYLOAD_FIELDS[:3]
@@ -931,7 +1109,7 @@ def _git_payload(raw: dict[str, Any], path: Path, where: str) -> secrets.GitPayl
     return secrets.GitPayload(name, commit, blob, size)
 
 
-def _gzip_payload(raw: dict[str, Any], path: Path, where: str) -> secrets.GzipPayload:
+def _gzip_payload(raw: dict[str, object], path: Path, where: str) -> secrets.GzipPayload:
     _check_keys(raw, _GZIP_PAYLOAD_FIELDS, path, where)
     name = _string(raw, "path", path, f"{where}.path")
     _validate_exact_path(path, f"{where}.path", name)
@@ -944,7 +1122,7 @@ def _gzip_payload(raw: dict[str, Any], path: Path, where: str) -> secrets.GzipPa
 
 
 def _provenance_payload(
-    row: dict[str, Any], path: Path, where: str, *, python: bool,
+    row: dict[str, object], path: Path, where: str, *, python: bool,
 ) -> secrets.Payload:
     value = row.get("payload")
     key = f"{where}.payload"
@@ -959,7 +1137,7 @@ def _provenance_payload(
     return name
 
 
-def _parse_provenance(row: Any, path: Path, where: str) -> secrets.Provenance:
+def _parse_provenance(row: object, path: Path, where: str) -> secrets.Provenance:
     if not isinstance(row, dict):
         raise _config_error(path, where, "a table", type(row).__name__)
     _check_keys(row, (*_PROVENANCE_FIELDS, *_GZIP_DIGEST_FIELDS), path, where)
@@ -979,7 +1157,7 @@ def _parse_provenance(row: Any, path: Path, where: str) -> secrets.Provenance:
     return secrets.Provenance(record, pointer, payload, digest, _gzip_digests(row, record, path, where))
 
 
-def _secrets_provenance(raw: dict[str, Any], path: Path, key: str) -> tuple[secrets.Provenance, ...]:
+def _secrets_provenance(raw: dict[str, object], path: Path, key: str) -> tuple[secrets.Provenance, ...]:
     name = f"{key}.sha256_provenance"
     rows = raw.get("sha256_provenance", [])
     if not isinstance(rows, list):
@@ -1000,7 +1178,7 @@ def _secrets_provenance(raw: dict[str, Any], path: Path, key: str) -> tuple[secr
 _DIGEST_FIELD_KEY = "digest_fields"
 
 
-def _digest_field_paths(row: dict[str, Any], path: Path, where: str) -> tuple[str, ...]:
+def _digest_field_paths(row: dict[str, object], path: Path, where: str) -> tuple[str, ...]:
     field = f"{where}.paths"
     patterns = _string_list(row, "paths", path, field)
     if not patterns:
@@ -1010,7 +1188,7 @@ def _digest_field_paths(row: dict[str, Any], path: Path, where: str) -> tuple[st
     return patterns
 
 
-def _digest_field_pointer(row: dict[str, Any], path: Path, where: str) -> tuple[str, ...]:
+def _digest_field_pointer(row: dict[str, object], path: Path, where: str) -> tuple[str, ...]:
     field = f"{where}.pointer"
     pointer = _string_list(row, "pointer", path, field)
     if not pointer or pointer == ("**",) or "**" in pointer[1:] or pointer[-1] == "*":
@@ -1020,7 +1198,7 @@ def _digest_field_pointer(row: dict[str, Any], path: Path, where: str) -> tuple[
     return pointer
 
 
-def _digest_field_declaration(row: Any, path: Path, where: str) -> digest_fields.Declaration:
+def _digest_field_declaration(row: object, path: Path, where: str) -> digest_fields.Declaration:
     if not isinstance(row, dict):
         raise _config_error(path, where, "a table", type(row).__name__)
     _check_keys(row, ("paths", "pointer", "algorithm", "writer", "reason"), path, where)
@@ -1037,7 +1215,9 @@ def _digest_field_declaration(row: Any, path: Path, where: str) -> digest_fields
     )
 
 
-def _digest_field_specs(raw: dict[str, Any], path: Path, key: str) -> tuple[digest_fields.Declaration, ...]:
+def _digest_field_specs(
+    raw: dict[str, object], path: Path, key: str,
+) -> tuple[digest_fields.Declaration, ...]:
     name = f"{key}.{_DIGEST_FIELD_KEY}"
     rows = raw.get(_DIGEST_FIELD_KEY, [])
     if not isinstance(rows, list):
@@ -1051,7 +1231,7 @@ class _SecretsSpec:
     digest_fields: tuple[digest_fields.Declaration, ...]
 
 
-def _secrets_spec(raw: dict[str, Any], _root: Path, path: Path, key: str) -> ParsedSpec:
+def _secrets_spec(raw: dict[str, object], _root: Path, path: Path, key: str) -> ParsedSpec:
     for removed in _REMOVED_SECRET_KEYS:
         if removed in raw:
             raise ConfigError(f"{path}: {key}.{removed}: removed from the gate")
@@ -1059,7 +1239,7 @@ def _secrets_spec(raw: dict[str, Any], _root: Path, path: Path, key: str) -> Par
     return ParsedSpec(spec, "secrets/1", ("static",))
 
 
-def _secrets_result(context: AdapterContext, start: float, child: RunResult, budget: int) -> Any:
+def _secrets_result(context: AdapterContext, start: float, child: RunResult, budget: int) -> CheckResult:
     passed = child.execution == "completed" and child.returncode == 0
     reason = None if passed else child.error or f"Betterleaks exited {child.returncode}"
     return _check_result(
@@ -1073,8 +1253,8 @@ def _redacted_locations(coordinates: tuple[secrets._Coordinate, ...]) -> list[di
     return [dict(zip(fields, coordinate, strict=True)) for coordinate in coordinates]
 
 
-def _scanner_measurement(scan: secrets.VerifiedScan, spec: _SecretsSpec) -> dict[str, Any]:
-    measurement: dict[str, Any] = {"verified_sha256_provenance": scan.verified}
+def _scanner_measurement(scan: secrets.VerifiedScan, spec: _SecretsSpec) -> dict[str, object]:
+    measurement: dict[str, object] = {"verified_sha256_provenance": scan.verified}
     if spec.digest_fields:
         measurement["verified_digest_fields"] = len(scan.declared_digest_fields)
         measurement["digest_field_locations"] = _redacted_locations(scan.declared_digest_fields)
@@ -1083,7 +1263,7 @@ def _scanner_measurement(scan: secrets.VerifiedScan, spec: _SecretsSpec) -> dict
 
 def _verified_secrets_result(
     context: AdapterContext, start: float, scan: secrets.VerifiedScan, budget: int, spec: _SecretsSpec,
-) -> Any:
+) -> CheckResult:
     child = scan.child
     reason = child.error
     if child.execution == "completed" and scan.unresolved:
@@ -1104,7 +1284,7 @@ def _secrets_paths(root: Path) -> tuple[list[str], set[str]]:
 
 
 def _secrets_git_command(
-    root: Path, budget: float, *args: str, env: dict[str, str], capture_limit: int,
+    root: Path, budget: float, args: tuple[str, ...], env: dict[str, str], capture_limit: int,
 ) -> RunResult | None:
     remaining = remaining_budget(budget)
     if remaining <= 0:
@@ -1123,27 +1303,31 @@ def _trusted_proof_spec(context: AdapterContext) -> _SecretsSpec | None:
     if not context.config.trusted_policy:
         return None
     spec = context.check.spec
+    assert isinstance(spec, _SecretsSpec)
     if not context.config.policy_from_trusted_directory:
         spec = _SecretsSpec(spec.digests, ())
     return spec if spec.digests or spec.digest_fields else None
 
 
-def _scan_secrets(context: AdapterContext, binary: Path, directory: Path, start: float, budget: int) -> Any:
+def _scan_secrets(
+    context: AdapterContext, binary: Path, directory: Path, start: float, budget: int,
+) -> CheckResult:
     root = context.root.resolve()
     selected, tracked = _secrets_paths(root)
     spec = _trusted_proof_spec(context)
+    launch = partial(run, cwd=directory, env={}, budget_seconds=budget, capture_limit=None)
     if spec is not None:
         verified = secrets.scan_verified(
-            binary, root, directory, selected, budget, spec.digests,
-            tracked=tracked, open_parent=_parent_fd, run=run,
+            binary, root, directory, selected, spec.digests,
+            tracked=tracked, open_parent=_parent_fd, run=launch,
             git_run=partial(_secrets_git_command, root, budget), field_declarations=spec.digest_fields,
         )
         return _verified_secrets_result(context, start, verified, budget, spec)
-    child = secrets.scan(binary, root, directory, selected, budget, open_parent=_parent_fd, run=run)
+    child = secrets.scan(binary, root, directory, selected, open_parent=_parent_fd, run=launch)
     return _secrets_result(context, start, child, budget)
 
 
-def _run_secrets(context: AdapterContext) -> Any:
+def _run_secrets(context: AdapterContext) -> CheckResult:
     start = time.monotonic()
     try:
         mark_step("verifying Betterleaks")
@@ -1164,8 +1348,21 @@ def _run_secrets(context: AdapterContext) -> Any:
         )
 
 
-def _spec_budget(spec: Any) -> int:
+@runtime_checkable
+class _BudgetedSpec(Protocol):
+    @property
+    def budget_seconds(self) -> int:
+        ...
+
+
+def _spec_budget(spec: object) -> int:
+    assert isinstance(spec, _BudgetedSpec)
     return spec.budget_seconds
+
+
+def _mutation_budget(spec: object) -> int:
+    assert isinstance(spec, python_mutation.MutationSpec)
+    return python_mutation._budget(spec)
 
 
 ADAPTERS: dict[str, AdapterDescriptor] = {}
@@ -1206,7 +1403,7 @@ def remove_adapter(name: str) -> None:
 def adapter_for(name: str | AdapterDescriptor | None) -> AdapterDescriptor | None:
     if isinstance(name, AdapterDescriptor):
         return name
-    return ADAPTERS.get(name)
+    return ADAPTERS.get(name) if name is not None else None
 
 
 def _selection_can_skip_adapter(context: AdapterContext, rule: profile.ProfileRule) -> bool:
@@ -1214,14 +1411,18 @@ def _selection_can_skip_adapter(context: AdapterContext, rule: profile.ProfileRu
     if rule.repository_wide or rule.driver in ("suite_translation", "suite"):
         return False
     if check.adapter == policy.AdapterName.COMMAND:
-        return any(map(command.is_files_argument, check.spec.run))
+        spec = check.spec
+        assert isinstance(spec, command.CommandSpec)
+        return any(map(command.is_files_argument, spec.run))
     if check.adapter == policy.AdapterName.ELISP_CRAP:
         return _has_elisp_crap_evidence(context)
     return True
 
 
 def _has_elisp_crap_evidence(context: AdapterContext) -> bool:
-    suite = context.prior.get(context.check.spec.requires)
+    spec = context.check.spec
+    assert isinstance(spec, elisp_crap.ElispCrapSpec)
+    suite = context.prior.get(spec.requires)
     return suite is not None and suite.outcome == "pass" and suite.adapter_data is not None
 
 
@@ -1259,13 +1460,29 @@ def _config_from_data(
     return profile.validate(candidate_root, config, LANGUAGE_DRIVERS)
 
 
+class _RatchetOptions(TypedDict):
+    threshold: float
+    enforcement: str
+    prefix: str
+    domain: ratchet.Domain
+    today: NotRequired[date | None]
+    direction: NotRequired[str]
+
+
+class _BaselineOptions(TypedDict):
+    check_id: str
+    metric_version: str
+    allowed_extras: NotRequired[tuple[str, ...]]
+    direction: NotRequired[str]
+
+
 def evaluate(findings: list[ratchet.Finding], entries: list[ratchet.BaselineEntry], *,
-             adapter: str | AdapterDescriptor, **options: Any) -> ratchet.RatchetResult:
+             adapter: str | AdapterDescriptor, **options: Unpack[_RatchetOptions]) -> ratchet.RatchetResult:
     return ratchet.evaluate(findings, entries, adapter=adapter, descriptor=adapter_for(adapter), **options)
 
 
 def load_baseline(path: Path, *, adapter: str | AdapterDescriptor | None = None,
-                  **options: Any) -> list[ratchet.BaselineEntry]:
+                  **options: Unpack[_BaselineOptions]) -> list[ratchet.BaselineEntry]:
     return ratchet.load_baseline(path, descriptor=adapter_for(adapter), **options)
 
 
@@ -1273,7 +1490,7 @@ def adapter_names() -> tuple[str, ...]:
     return tuple(ADAPTERS)
 
 
-def _command_with_baseline_spec(raw: dict[str, Any], root: Path, path: Path, key: str) -> ParsedSpec:
+def _command_with_baseline_spec(raw: dict[str, object], root: Path, path: Path, key: str) -> ParsedSpec:
     parsed = command._command_spec(raw, root, path, key)
     baseline = _baseline(raw, root, path, key)
     if baseline is None:
@@ -1283,7 +1500,7 @@ def _command_with_baseline_spec(raw: dict[str, Any], root: Path, path: Path, key
     return replace(parsed, threshold=0, baseline=baseline)
 
 
-def _run_command_with_baseline(context: AdapterContext) -> Any:
+def _run_command_with_baseline(context: AdapterContext) -> CheckResult:
     check = context.check
     if check.baseline is None:
         return command._run_command(context)
@@ -1348,7 +1565,7 @@ register_adapter(AdapterDescriptor(
     ("run", "tests_pattern", "skipped_pattern", "budget_seconds"),
     partial(_parse_suite, lambda raw, *location: python_tests._parse_python_tests(raw, *location[1:])),
     partial(python_tests._run_python_tests,
-            translate=partial(_measure_language, "suite_translation", languages.PYTHON)),
+            translate=_python_translation),
     budget=_spec_budget,
     runs_suite=True,
     layer="no_debt",
@@ -1358,7 +1575,7 @@ register_adapter(AdapterDescriptor(
     ("suite", "load_path", "emacs", "budget_seconds"),
     lambda raw, root, path, key: _suite_spec(elisp_tests.parse_spec(raw, root, path, key)),
     partial(elisp_tests.run_tests,
-            translate=partial(_measure_language, "suite_translation", languages.LISP)),
+            translate=_elisp_translation),
     budget=_spec_budget,
     parse_candidate_inputs=True,
     runs_suite=True,
@@ -1379,7 +1596,7 @@ register_adapter(AdapterDescriptor(
     lambda raw, root, path, key: ParsedSpec(
         lint.LintSpec(*elisp_tests._common_spec(raw, root, path, key)), "lint/1", ("static",), threshold=0,
     ),
-    partial(lint.run, driver_for=partial(_language_driver, "lint")),
+    partial(lint.run, driver_for=_lint_driver),
     location_coverage="complete",
     default_direction="max",
     budget=_spec_budget,
@@ -1388,11 +1605,28 @@ register_adapter(AdapterDescriptor(
     layer="detail",
 ))
 register_adapter(AdapterDescriptor(
+    policy.AdapterName.TYPES,
+    ("budget_seconds",),
+    lambda raw, _root, path, key: ParsedSpec(
+        type_check.TypesSpec(policy._integer(
+            raw, "budget_seconds", path, f"{key}.budget_seconds",
+            minimum=1, default=policy.DEFAULT_TESTS_BUDGET_SECONDS,
+        )),
+        "types/1", ("static",), threshold=0,
+    ),
+    partial(type_check.run, driver_for=_types_driver),
+    location_coverage="complete",
+    default_direction="max",
+    budget=_spec_budget,
+    runs_suite=False,
+    layer="interface",
+))
+register_adapter(AdapterDescriptor(
     policy.AdapterName.PYTHON_CRAP,
     ("requires", "threshold", "baseline"),
     python_crap._python_crap_spec,
     partial(python_crap._run_python_crap,
-            measure=partial(_measure_language, "crap", languages.PYTHON)),
+            measure=_python_complexity),
     location_coverage="complete",
     display=crap.display,
     requires_adapter="python_tests",
@@ -1400,13 +1634,13 @@ register_adapter(AdapterDescriptor(
     layer="detail",
 ))
 register_adapter(AdapterDescriptor(
-    "python_shape",
+    policy.AdapterName.SHAPE,
     (
         "scope", "base", "max_chain", "clone_min_tokens", "clone_similarity",
         "crap_check",
     ),
-    python_shape._python_shape_spec,
-    python_shape._run_python_shape,
+    shape._shape_spec,
+    partial(shape._run_shape, driver_for=_shape_driver, suites_for=_shape_suites),
     location_coverage="complete",
     runs_suite=False,
     layer="shape",
@@ -1417,7 +1651,7 @@ register_adapter(AdapterDescriptor(
     python_mutation._python_mutation_spec,
     python_mutation._run_python_mutation,
     location_coverage="complete",
-    budget=python_mutation._budget,
+    budget=_mutation_budget,
     runs_suite=True,
     layer="detail",
 ))
@@ -1445,7 +1679,7 @@ register_adapter(AdapterDescriptor(
     ("requires", "threshold", "baseline", "decision_rules"),
     elisp_crap._elisp_crap_spec,
     partial(elisp_crap.run_crap,
-            measure=partial(_measure_language, "crap", languages.LISP)),
+            measure=_elisp_complexity),
     location_coverage="complete",
     display=crap.display,
     requires_adapter="elisp_tests",
@@ -1534,7 +1768,7 @@ register_adapter(AdapterDescriptor(
     lambda context: names.run(
         context,
         source=comments.CommentSource(context.root, _parse_shell, remaining_budget, "emacs", 30),
-        driver_for=partial(_language_driver, "names"),
+        driver_for=_names_driver,
     ),
     location_coverage="complete",
     default_direction="max",
@@ -1544,7 +1778,7 @@ register_adapter(AdapterDescriptor(
 register_adapter(AdapterDescriptor(
     "domain_model",
     (),
-    _domain_model_spec,
+    lambda *_: ParsedSpec(None, "domain-model/1", ("static",)),
     _run_domain_model,
     location_coverage="complete",
     runs_suite=False,

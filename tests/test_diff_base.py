@@ -1,19 +1,25 @@
 """One gate run resolves QG_DIFF_BASE once and shares that commit."""
 from __future__ import annotations
 
+import subprocess
 import unittest
-from typing import Any
+from pathlib import Path
 from unittest import mock
 
+from support import report_rows, report_value
 from support import (
     BASE_CONFIG,
     FixtureCase,
     _add_check_to_class,
     baseline_text,
     output,
+    report_text,
 )
 
 from quality_gate import checks, files
+from quality_gate.gate_result import CheckResult
+from quality_gate.policy import CheckDef, Config
+from quality_gate.module_graph import GraphCache
 
 
 SOURCE_BASELINE = "quality-gate-source-chars.toml"
@@ -42,7 +48,7 @@ SHAPE_CHECKS = (
     'requires = "tests"\n'
     "threshold = 6\n"
     "\n[checks.shape]\n"
-    'adapter = "python_shape"\n'
+    'adapter = "shape"\n'
     "tier = 1\n"
     'enforcement = "enforced"\n'
     'scope = "changed"\n'
@@ -111,16 +117,20 @@ class OneResolutionTests(FixtureCase):
         )
         self.commit_all("change")
 
-    def run_all(self, env: dict[str, str] | None = None) -> Any:
+    def run_all(
+        self, env: dict[str, str] | None = None
+    ) -> tuple[subprocess.CompletedProcess[str], dict[str, object]]:
         return self.run_json(
             "--only", "source-chars", "shape", env=env
         )
 
-    def measurements(self, document: dict[str, Any]) -> list[dict[str, str]]:
-        return [
-            self.check_by_id(document, identifier)["measurement"]["base"]
-            for identifier in ("source-chars", "shape")
-        ]
+    def measurements(self, document: dict[str, object]) -> list[dict[str, str]]:
+        measurements = []
+        for identifier in ("source-chars", "shape"):
+            base: object = report_value(self.check_by_id(document, identifier), "measurement", "base")
+            assert isinstance(base, dict) and all(isinstance(value, str) for value in base.values())
+            measurements.append(base)
+        return measurements
 
     def test_a_run_with_both_diffing_adapters_resolves_the_variable_once(self) -> None:
         original = files._verified_commit
@@ -135,7 +145,7 @@ class OneResolutionTests(FixtureCase):
             {self.base_commit},
         )
 
-    def test_full_diff_base_wins_and_evaluates_tiers(self):
+    def test_full_diff_base_wins_and_evaluates_tiers(self) -> None:
         result, document = self.run_json(
             "--full", "--diff-base", self.base_commit,
             env=self.default_tool_env() | {"QG_DIFF_BASE": "invalid", "QG_AGENT": "0"},
@@ -147,30 +157,34 @@ class OneResolutionTests(FixtureCase):
         self.assertEqual(document["diff_base"], expected)
         self.assertEqual(self.measurements(document), [expected, expected])
         self.assertTrue(document["obligations"])
-        self.assertTrue(all(row["status"] != "not_evaluated" for row in document["obligations"]))
+        self.assertTrue(all(row["status"] != "not_evaluated" for row in report_rows(document, "obligations")))
 
-    def test_partial_keeps_a_separate_targeted_reference(self):
+    def test_partial_keeps_a_separate_targeted_reference(self) -> None:
         result, document = self.run_json(
             "--only", "source-chars", "--base", "HEAD", "--diff-base", self.base_commit,
         )
         self.assertEqual(result.returncode, 1, output(result))
         self.assertEqual(document["scope"], "partial")
         self.assertEqual(document["resolved_base"], self.git("rev-parse", "HEAD").stdout.strip())
-        self.assertEqual(document["diff_base"]["commit"], self.base_commit)
-        self.assertTrue(all(row["status"] == "not_evaluated" for row in document["obligations"]))
+        self.assertEqual(report_value(document, "diff_base", "commit"), self.base_commit)
+        self.assertTrue(all(row["status"] == "not_evaluated" for row in report_rows(document, "obligations")))
         for options in (("--only", "shape"), ("--base", "HEAD")):
             with self.subTest(options=options):
                 result, document = self.run_json("--full", *options)
                 self.assertEqual(result.returncode, 2, output(result))
                 self.assertEqual(document["scope"], "full")
-                self.assertIn("cannot be combined", document["error"])
+                self.assertIn("cannot be combined", report_text(document, "error"))
 
-    def test_policy_diff_base_is_pinned_before_dispatch(self):
+    def test_policy_diff_base_is_pinned_before_dispatch(self) -> None:
         self.git("branch", "judged", self.base_commit)
         self.write_config(combined_config().replace('base = "HEAD"', 'base = "judged"'))
         dispatch = checks._run_selected_check
 
-        def move_reference(root, config, check, *args):
+        def move_reference(
+            root: Path, config: Config, check: CheckDef,
+            *args: *tuple[list[str], dict[str, str], Path, dict[str, CheckResult],
+                          files.DiffBaseOverride, int, GraphCache],
+        ) -> CheckResult:
             if check.id == "source-chars":
                 files.run_git(root, ["branch", "-f", "judged", "HEAD"], "move fixture's judged branch")
             return dispatch(root, config, check, *args)
@@ -191,7 +205,7 @@ class OneResolutionTests(FixtureCase):
         self.assertEqual(document["decision"], "error")
         self.assertIn(
             f"{files.DIFF_BASE_ENV} {tree!r}: expected an existing commit",
-            document["error"],
+            report_text(document, "error"),
         )
 
     def test_an_existing_blob_is_not_a_base_commit(self) -> None:
@@ -201,14 +215,14 @@ class OneResolutionTests(FixtureCase):
         self.assertEqual(document["decision"], "error")
         self.assertIn(
             f"{files.DIFF_BASE_ENV} {blob!r}: expected an existing commit",
-            document["error"],
+            report_text(document, "error"),
         )
 
     def test_a_branch_that_moves_after_resolution_keeps_one_commit(self) -> None:
         self.git("branch", "moving", self.base_commit)
         original = files._verified_commit
 
-        def verify_then_move(root: Any, value: str) -> Any:
+        def verify_then_move(root: Path, value: str) -> tuple[str | None, str]:
             commit, problem = original(root, value)
             if value == "moving":
                 files.run_git(root, ["branch", "-f", "moving", "HEAD"], "move fixture's branch")

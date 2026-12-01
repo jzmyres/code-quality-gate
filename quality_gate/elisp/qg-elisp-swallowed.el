@@ -150,6 +150,16 @@ The body readers serve the generality and swallowed-error checks respectively.")
   (require 'ert)
   (ert-deftest qg-swallowed-reader-coverage ()
     "Exercise the batch reader under the shipped suite's instrumentation."
+    (should (equal (qg-elisp-swallowed--body '(let ((value (read-value))) (use value)))
+                   '((read-value) (use value))))
+    (should (equal (qg-elisp-swallowed--body '(let* (value) (work) value))
+                   '(nil (work) value)))
+    (should (equal (qg-elisp-swallowed--case-body
+                    '(condition-case failure (work) (error (recover failure))))
+                   '((work) (recover failure))))
+    (should (equal (qg-elisp-swallowed--case-body
+                    '(condition-case nil (work) (error) (quit (clean-up) (stop))))
+                   '((work) (clean-up) (stop))))
     (let ((source (make-temp-file "qg-swallowed-"))
           (manifest (make-temp-file "qg-swallowed-manifest-")))
       (unwind-protect

@@ -10,17 +10,19 @@ from __future__ import annotations
 import ast
 import copy
 import json
-import os
+import os as os
 import shutil
 import signal
-import subprocess
+import subprocess as subprocess
 import sys
 import tempfile
 import time
 import unittest
+from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING, NotRequired, TypedDict
 
 
 @dataclass(frozen=True)
@@ -54,8 +56,8 @@ DECISIONS = (
         "language_measurement_missing",
         "quality_gate/languages.py",
         "measurement",
-        "comparison",
-        "driver is None",
+        "negate",
+        "not callable(driver)",
         "A missing language measurement must be reported as unmeasured.",
     ),
     Decision(
@@ -335,7 +337,7 @@ DECISIONS = (
         "quality_gate/gate_result.py",
         "_map_validate_header",
         "comparison",
-        'document.get("scope") in MAP_SCOPES',
+        'scope in MAP_SCOPES',
         "A repository map requires a recognized check-result scope.",
     ),
     Decision(
@@ -461,9 +463,9 @@ def _function(tree: ast.Module, decision: Decision) -> ast.FunctionDef | ast.Asy
     return node
 
 
-def _nodes(function: ast.FunctionDef | ast.AsyncFunctionDef):
+def _nodes(function: ast.FunctionDef | ast.AsyncFunctionDef) -> Iterator[ast.AST]:
     """Do not accidentally select a node in a nested function or class."""
-    pending = list(reversed(function.body))
+    pending: list[ast.AST] = list(reversed(function.body))
     while pending:
         node = pending.pop()
         yield node
@@ -509,18 +511,22 @@ def _offset(source: str, line: int, column: int) -> int:
     return sum(len(item) for item in lines[: line - 1]) + len(prefix)
 
 
-def _target_match(source: str, decision: Decision) -> tuple[ast.AST, str]:
+def _target_match(source: str, decision: Decision) -> tuple[ast.stmt | ast.expr, str]:
     try:
         tree = ast.parse(source, filename=decision.module)
     except SyntaxError as error:
         raise MutationError(f"{decision.name}: cannot parse {decision.module}: {error}") from error
     function = _function(tree, decision)
-    matches = [
-        (node, _replacement(node, decision))
-        for node in _nodes(function)
-        if ast.get_source_segment(source, node) == decision.target
-    ]
-    matches = [(node, replacement) for node, replacement in matches if replacement is not None]
+    matches: list[tuple[ast.stmt | ast.expr, str]] = []
+    for node in _nodes(function):
+        if (
+            not isinstance(node, (ast.stmt, ast.expr))
+            or ast.get_source_segment(source, node) != decision.target
+        ):
+            continue
+        replacement = _replacement(node, decision)
+        if replacement is not None:
+            matches.append((node, replacement))
     if len(matches) != 1:
         raise MutationError(
             f"{decision.name}: {decision.function}: expected one applicable "
@@ -531,6 +537,7 @@ def _target_match(source: str, decision: Decision) -> tuple[ast.AST, str]:
 
 def mutate(source: str, decision: Decision) -> str:
     node, replacement = _target_match(source, decision)
+    assert node.end_lineno is not None and node.end_col_offset is not None
     start = _offset(source, node.lineno, node.col_offset)
     end = _offset(source, node.end_lineno, node.end_col_offset)
     changed = source[:start] + replacement + source[end:]
@@ -545,6 +552,7 @@ def _reached_edits(source: str, decisions: tuple[Decision, ...]) -> list[tuple[i
     edits = []
     for decision in decisions:
         node, _replacement = _target_match(source, decision)
+        assert node.end_lineno is not None and node.end_col_offset is not None
         start = _offset(source, node.lineno, node.col_offset)
         end = _offset(source, node.end_lineno, node.end_col_offset)
         name = repr(decision.name)
@@ -573,8 +581,10 @@ def _instrument(
             and isinstance(node.value, ast.Constant)
             and isinstance(node.value.value, str)
         ):
+            assert node.end_lineno is not None
             prefix = node.end_lineno
         elif isinstance(node, ast.ImportFrom) and node.module == "__future__":
+            assert node.end_lineno is not None
             prefix = node.end_lineno
         else:
             break
@@ -620,19 +630,27 @@ def _prepare(source_root: Path, decisions: tuple[Decision, ...]) -> list[tuple[D
 _CURRENT_TEST_ENV = "QG_MUTATION_TEST"
 
 
-class _TestResult(unittest.TextTestResult):
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)
+if TYPE_CHECKING:
+    from unittest.runner import _TextTestStream
+
+    _TextResult = unittest.TextTestResult[_TextTestStream]
+else:
+    _TextResult = unittest.TextTestResult
+
+
+class _TestResult(_TextResult):
+    def __init__(self, stream: _TextTestStream, descriptions: bool, verbosity: int) -> None:
+        super().__init__(stream, descriptions, verbosity)
         self.ids: list[str] = []
         self.previous_tests: list[str | None] = []
 
-    def startTest(self, test):
+    def startTest(self, test: unittest.TestCase) -> None:
         self.ids.append(test.id())
         self.previous_tests.append(os.environ.get(_CURRENT_TEST_ENV))
         os.environ[_CURRENT_TEST_ENV] = test.id()
         super().startTest(test)
 
-    def stopTest(self, test):
+    def stopTest(self, test: unittest.TestCase) -> None:
         super().stopTest(test)
         previous = self.previous_tests.pop()
         if previous is None:
@@ -642,7 +660,7 @@ class _TestResult(unittest.TextTestResult):
 
 
 def _filter_suite(suite: unittest.TestSuite, selected: set[str]) -> unittest.TestSuite:
-    kept = []
+    kept: list[unittest.TestSuite | unittest.TestCase] = []
     for test in suite:
         if isinstance(test, unittest.TestSuite):
             child = _filter_suite(test, selected)
@@ -667,6 +685,7 @@ def _suite(
     if selected is not None:
         suite = _filter_suite(suite, set(selected))
     result = unittest.TextTestRunner(resultclass=_TestResult, verbosity=1, failfast=failfast).run(suite)
+    assert isinstance(result, _TestResult)
     report = {
         "ids": result.ids,
         "failures": [test.id() for test, _ in result.failures],
@@ -688,7 +707,7 @@ def _run_suite(
     *,
     selected: tuple[str, ...] | None = None,
     failfast: bool = False,
-) -> tuple[str, dict, str]:
+) -> tuple[str, dict[str, list[str]], str]:
     result_path = work / "suite.json"
     command = [
         sys.executable,
@@ -731,7 +750,7 @@ def _run_suite(
     except OSError as error:
         return "error", {}, f"cannot execute suite: {error}"
     try:
-        result = json.loads(result_path.read_text(encoding="utf-8"))
+        raw: object = json.loads(result_path.read_text(encoding="utf-8"))
         fields = (
             "ids",
             "failures",
@@ -740,11 +759,14 @@ def _run_suite(
             "expected_failures",
             "unexpected_successes",
         )
-        if not isinstance(result, dict) or any(
-            not isinstance(result.get(key), list) or not all(isinstance(item, str) for item in result[key])
-            for key in fields
-        ):
+        if not isinstance(raw, dict):
             raise ValueError("invalid suite report")
+        result: dict[str, list[str]] = {}
+        for key in fields:
+            items: object = raw.get(key)
+            if not isinstance(items, list) or not all(isinstance(item, str) for item in items):
+                raise ValueError("invalid suite report")
+            result[key] = items
     except (OSError, UnicodeError, ValueError) as error:
         return "error", {}, f"missing or invalid suite report: {error}; exit {process.returncode}; {tail}"
     if process.returncode not in (0, 1) or bool(process.returncode) != bool(
@@ -768,25 +790,31 @@ def _copy(source_root: Path, destination: Path) -> None:
     )
 
 
-def _marker_events(marker: Path, token: str) -> list[dict]:
+class _MarkerEvent(TypedDict):
+    detail: str
+    test: NotRequired[str]
+
+
+def _marker_events(marker: Path, token: str) -> list[_MarkerEvent]:
     try:
         lines = marker.read_text(encoding="utf-8").splitlines()
     except (OSError, UnicodeError):
         return []
-    events = []
+    events: list[_MarkerEvent] = []
     for line in lines:
         try:
-            event = json.loads(line)
+            event: object = json.loads(line)
         except ValueError:
             continue
         if (
             isinstance(event, dict)
             and event.get("token") == token
             and event.get("event") == "reached"
-            and isinstance(event.get("detail"), str)
-            and isinstance(event.get("test", ""), str)
         ):
-            events.append(event)
+            detail: object = event.get("detail")
+            test: object = event.get("test", "")
+            if isinstance(detail, str) and isinstance(test, str):
+                events.append({"detail": detail, "test": test})
     return events
 
 
@@ -820,11 +848,11 @@ def _probe(
 
 
 def _probe_hits(
-    events: list[dict], decisions: tuple[Decision, ...], ordered_ids: list[str]
+    events: list[_MarkerEvent], decisions: tuple[Decision, ...], ordered_ids: list[str]
 ) -> _Probe:
     names = {decision.name for decision in decisions}
     selections: dict[str, list[str]] = {decision.name: [] for decision in decisions}
-    seen = {decision.name: set() for decision in decisions}
+    seen: dict[str, set[str]] = {decision.name: set() for decision in decisions}
     unattributed: set[str] = set()
     for event in events:
         name = event["detail"]
@@ -884,7 +912,7 @@ def _import_check(root: Path, module: str, timeout: float) -> str | None:
     return None
 
 
-def _nonpassing_ids(order: list[str], result: dict) -> list[str]:
+def _nonpassing_ids(order: list[str], result: dict[str, list[str]]) -> list[str]:
     failed = set(result["failures"]) | set(result["errors"]) | set(result["unexpected_successes"])
     return [
         test
@@ -1061,7 +1089,7 @@ def run_mutations(
                 flush=True,
             )
 
-            def execute(pair):
+            def execute(pair: tuple[int, tuple[Decision, str]]) -> Outcome:
                 index, item = pair
                 return _one(
                     pristine,

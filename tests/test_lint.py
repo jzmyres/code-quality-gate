@@ -1,7 +1,7 @@
 """Exercise the unified lint check against the tools used by the shipped policy."""
 from __future__ import annotations
 
-from support import BASE_CONFIG, FixtureCase, baseline_text, output
+from support import BASE_CONFIG, GATE, FixtureCase, baseline_text, output
 
 from quality_gate.adapters import load_config
 from quality_gate.policy import ConfigError
@@ -31,7 +31,7 @@ enforcement = "enforced"
 """
 
 
-def config(options=""):
+def config(options: str = "") -> str:
     return BASE_CONFIG.replace(
         'checks = ["smoke"]', 'checks = ["smoke", "lint"]',
     ) + LINT_CONFIG + options + """
@@ -65,35 +65,63 @@ class LintTests(FixtureCase):
         self.write_config(config())
 
     def test_matches_legacy_lint_diagnostics(self) -> None:
+        from support import report_rows, report_value
+
         self.add_file("a.py", "import os\n")
         result, document = self.run_json(env=self.default_tool_env())
         self.assertEqual(result.returncode, 1, output(result))
         check = self.check_by_id(document, "lint")
         self.assertEqual(check["outcome"], "fail")
         self.assertEqual(
-            [(row["path"], row["line"], row["rule"]) for row in check["measurement"]["diagnostics"]],
-            [("a.py", 1, "F401"), ("lint-sample.el", 9, "checkdoc"),
-             ("lint-sample.el", 10, "byte-compile")],
+            [
+                (row["path"], row["line"], row["rule"])
+                for row in report_rows(check, "measurement", "diagnostics")
+            ],
+            [("a.py", 1, "F401"), ("lint-sample.el", 9, "checkdoc"), ("lint-sample.el", 10, "byte-compile")],
         )
-        self.assertEqual(check["measurement"]["not_measured"], [
+        self.assertEqual(report_value(check, "measurement", "not_measured"), [
             {"path": "sample.sh", "reason": "bash: lint not measured"},
         ])
 
+    def test_shipped_ruff_requires_function_annotations(self) -> None:
+        from support import report_rows
+
+        self.add_file("ruff.toml", (GATE / "ruff.toml").read_bytes())
+        (self.repo / "lint-sample.el").unlink()
+        (self.repo / "sample.sh").unlink()
+        self.write_config(
+            BASE_CONFIG.replace('checks = ["smoke"]', 'checks = ["smoke", "lint"]') + LINT_CONFIG
+        )
+        self.add_file("a.py", "def greet(person):\n    return person\n")
+        result, document = self.run_json("--only", "lint", env=self.default_tool_env())
+        self.assertEqual(result.returncode, 1, output(result))
+        check = self.check_by_id(document, "lint")
+        rules = {
+            row["rule"] for row in report_rows(check, "measurement", "diagnostics") if row["path"] == "a.py"
+        }
+        self.assertEqual(rules, {"ANN001", "ANN201"})
+
     def test_clean_tools_pass_with_shell_reported_as_unmeasured(self) -> None:
+        from support import report_value
+
         self.add_file("lint-sample.el", LISP_SOURCE.replace('value"', 'value."')
                       .replace("lint-sample-missing-value)", "42)"))
         result, document = self.run_json(env=self.default_tool_env())
         self.assertEqual(result.returncode, 0, output(result))
         check = self.check_by_id(document, "lint")
-        self.assertEqual(check["measurement"]["diagnostics"], [])
+        self.assertEqual(report_value(check, "measurement", "diagnostics"), [])
         self.assertIn("bash: lint not measured", result.stderr)
 
     def test_baseline_covers_a_diagnostic_after_it_moves(self) -> None:
+        from support import report_array, report_rows, report_value
+
         self.add_file("a.py", "import os\n")
         result, document = self.run_json(env=self.default_tool_env())
         self.assertEqual(result.returncode, 1, output(result))
         findings = self.check_by_id(document, "lint")["findings"]
-        entries = [{"subject": row["subject"], "reason": "existing lint diagnostic"} for row in findings]
+        entries = [
+            {"subject": row["subject"], "reason": "existing lint diagnostic"} for row in report_rows(findings)
+        ]
         self.add_file("lint-baseline.toml", baseline_text(entries, check="lint", metric_version="lint/1"))
         self.write_config(config('baseline = "lint-baseline.toml"\n'))
         loaded = load_config(self.repo, parse_candidate_inputs=False)
@@ -102,11 +130,13 @@ class LintTests(FixtureCase):
         result, document = self.run_json(env=self.default_tool_env())
         check = self.check_by_id(document, "lint")
         self.assertEqual(result.returncode, 0, output(result))
-        self.assertEqual(check["measurement"]["diagnostics"][0]["line"], 2)
-        self.assertEqual(len(check["findings"]), 3)
-        self.assertTrue(all(row["covered_by_baseline"] for row in check["findings"]))
+        self.assertEqual(report_value(report_array(check, "measurement", "diagnostics")[0], "line"), 2)
+        self.assertEqual(len(report_array(check, "findings")), 3)
+        self.assertTrue(all(row["covered_by_baseline"] for row in report_rows(check, "findings")))
 
     def test_missing_and_failing_ruff_name_the_tool_and_file(self) -> None:
+        from support import report_text
+
         for env in ({"QG_TOOLS_DIR": str(self.base / "missing")}, self.default_tool_env()):
             with self.subTest(env=env):
                 self.add_file("ruff.toml", "invalid configuration\n")
@@ -114,7 +144,7 @@ class LintTests(FixtureCase):
                 self.assertEqual(result.returncode, 1, output(result))
                 check = self.check_by_id(document, "lint")
                 self.assertEqual(check["outcome"], "fail")
-                self.assertIn("Ruff for a.py", check["reason"])
+                self.assertIn("Ruff for a.py", report_text(check, "reason"))
 
     def test_removed_elisp_adapters_get_the_unknown_adapter_error(self) -> None:
         for adapter in ("elisp_compile", "elisp_checkdoc"):
@@ -125,9 +155,11 @@ class LintTests(FixtureCase):
                     load_config(self.repo)
 
     def test_missing_selection_names_detected_languages(self) -> None:
+        from support import report_text
+
         self.write_config(config().replace('checks = ["smoke", "lint"]', 'checks = ["smoke"]'))
         result, document = self.run_json()
         self.assertEqual(result.returncode, 1, output(result))
         check = self.check_by_id(document, "lint")
         self.assertEqual(check["outcome"], "fail")
-        self.assertIn("no files selected", check["reason"])
+        self.assertIn("no files selected", report_text(check, "reason"))

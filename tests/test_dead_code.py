@@ -5,7 +5,17 @@ import ast
 import unittest
 from dataclasses import replace
 
-from support import BASE_CONFIG, DEAD_CODE_CHECK, FixtureCase, _add_check_to_class, output
+from support import (
+    BASE_CONFIG,
+    DEAD_CODE_CHECK,
+    FixtureCase,
+    _add_check_to_class,
+    output,
+    report_object,
+    report_rows,
+    report_text,
+    report_value,
+)
 
 from quality_gate import dead_code, files, policy
 from quality_gate.adapters import AdapterContext
@@ -28,7 +38,7 @@ REFLECTIVE_CONSUMER = 'import a\n\ndef dispatch(name):\n    return getattr(a, na
 
 
 class DeadCodeTest(FixtureCase):
-    def check(self, status: int, *args: str) -> dict:
+    def check(self, status: int, *args: str) -> dict[str, object]:
         result, report = self.run_json(*args)
         self.assertEqual(result.returncode, status, output(result))
         return self.check_by_id(report, CHECK)
@@ -44,7 +54,7 @@ class DeadCodeTest(FixtureCase):
         check = self.check_by_id(report, CHECK)
         self.assertEqual(check["outcome"], "unsupported")
         self.assertFalse(check["satisfied"])
-        self.assertEqual(check["measurement"]["measured_definitions"], 0)
+        self.assertEqual(report_value(check, "measurement", "measured_definitions"), 0)
 
     def test_reports_unused_function_without_reporting_used_function(self) -> None:
         self.write_config(CONFIG)
@@ -60,8 +70,8 @@ print(_used())
         self.commit_all()
 
         check = self.check(1)
-        self.assertEqual(check["measurement"]["measured_definitions"], 2)
-        self.assertEqual([row["subject"] for row in check["findings"]], ["a.py:_unused"])
+        self.assertEqual(report_value(check, "measurement", "measured_definitions"), 2)
+        self.assertEqual([row["subject"] for row in report_rows(check, "findings")], ["a.py:_unused"])
 
     def test_static_consumers_are_measured_alongside_module_reflection(self) -> None:
         self.write_config(CONFIG)
@@ -81,7 +91,7 @@ print(_used())
         self.commit_all()
 
         check = self.check(0)
-        measurement = check["measurement"]
+        measurement = report_object(check, "measurement")
         self.assertEqual(measurement["measured_definitions"], 2)
         self.assertEqual(measurement["ambiguous_definitions"], {
             "a.py:_hidden": ["possible indirect module namespace access"],
@@ -96,11 +106,13 @@ print(_used())
         self.add_file("scratch.py", "from a import _second\nassert callable(_second)\n")
 
         check = self.check(1)
-        self.assertEqual([row["subject"] for row in check["findings"]], ["a.py:_first", "a.py:_second"])
-        self.assertEqual(check["findings"][0]["locations"], [
+        self.assertEqual(
+            [row["subject"] for row in report_rows(check, "findings")], ["a.py:_first", "a.py:_second"]
+        )
+        self.assertEqual(report_rows(check, "findings")[0]["locations"], [
             {"path": "a.py", "start_line": 1, "end_line": 2},
         ])
-        self.assertEqual(check["measurement"]["test_files_excluded"], 1)
+        self.assertEqual(report_value(check, "measurement", "test_files_excluded"), 1)
 
     def test_production_callback_and_transitive_cross_file_attribute_preserve_functions(self) -> None:
         self.write_config(CONFIG)
@@ -117,7 +129,7 @@ callbacks = [_dispatch]
         self.commit_all()
 
         check = self.check(0)
-        self.assertEqual(check["measurement"]["measured_definitions"], 3)
+        self.assertEqual(report_value(check, "measurement", "measured_definitions"), 3)
         self.assertEqual(check["findings"], [])
 
     def test_computed_namespace_lookup_retains_baseline_debt(self) -> None:
@@ -133,12 +145,12 @@ def dispatch(name):
         self.commit_all()
 
         check = self.check(1)
-        self.assertIn("consumer evidence is unresolved", check["reason"])
+        self.assertIn("consumer evidence is unresolved", report_text(check, "reason"))
         self.assertEqual(check["findings"], [])
         self.assertEqual(check["unmeasured_baseline_entries"], ["a.py:_hidden"])
         self.assertEqual(check["resolved_baseline_entries"], [])
-        self.assertIn("a.py:_hidden", check["measurement"]["ambiguous_definitions"])
-        self.assertEqual(check["measurement"]["namespace_access"], {"runtime.py": ["getattr"]})
+        self.assertIn("a.py:_hidden", report_object(check, "measurement", "ambiguous_definitions"))
+        self.assertEqual(report_value(check, "measurement", "namespace_access"), {"runtime.py": ["getattr"]})
 
     def test_native_only_requires_reason_and_preserves_production_references(self) -> None:
         self.add_file("native/device.py", 'from a import _bridge\n\ndef _driver():\n    return _bridge()\n')
@@ -148,7 +160,9 @@ def dispatch(name):
 
         check = self.check(0)
         self.assertEqual(check["findings"], [])
-        self.assertEqual(check["measurement"]["native_only_paths"], {"native/device.py": ["Device backend"]})
+        self.assertEqual(
+            report_value(check, "measurement", "native_only_paths"), {"native/device.py": ["Device backend"]}
+        )
 
         self.write_config(CONFIG + 'native_only = [{ pattern = "native/*.py" }]\n')
         bad = self.run_qg("check", "--json")
@@ -169,8 +183,8 @@ register(importlib.import_module("a"))
 
         check = self.check(1)
         self.assertEqual(check["findings"], [])
-        self.assertIn("a.py:_hidden", check["measurement"]["ambiguous_definitions"])
-        self.assertEqual(check["measurement"]["namespace_access"], {
+        self.assertIn("a.py:_hidden", report_object(check, "measurement", "ambiguous_definitions"))
+        self.assertEqual(report_value(check, "measurement", "namespace_access"), {
             "runtime.py": ["module escaped as commands", "module escaped as import_module"],
         })
 
@@ -190,8 +204,8 @@ def run():
         self.commit_all()
 
         check = self.check(1)
-        self.assertEqual([row["subject"] for row in check["findings"]], ["a.py:run._unused"])
-        self.assertEqual(check["measurement"]["outside_supported_definition_syntax"], 2)
+        self.assertEqual([row["subject"] for row in report_rows(check, "findings")], ["a.py:run._unused"])
+        self.assertEqual(report_value(check, "measurement", "outside_supported_definition_syntax"), 2)
 
     def test_locals_reflection_preserves_nested_definition(self) -> None:
         self.write_config(CONFIG)
@@ -205,7 +219,9 @@ def run(name):
         self.commit_all()
 
         check = self.check(1)
-        self.assertEqual(check["measurement"]["ambiguous_definitions"], {"a.py:run._service": ["locals"]})
+        self.assertEqual(
+            report_value(check, "measurement", "ambiguous_definitions"), {"a.py:run._service": ["locals"]}
+        )
 
     def test_removed_definition_resolves_baseline_debt(self) -> None:
         self.write_config(CONFIG + 'baseline = "dead.toml"\n')
@@ -214,7 +230,7 @@ def run(name):
         self.add_file("b.py", 'def _used():\n    return "another source"\n\nprint(_used())\n')
         self.commit_all()
         check = self.check(0)
-        self.assertEqual(check["findings"][0]["subject"], "a.py:_hidden")
+        self.assertEqual(report_rows(check, "findings")[0]["subject"], "a.py:_hidden")
 
         self.git("rm", "--cached", "a.py")
         incomplete = self.check(0)
@@ -232,7 +248,7 @@ def run(name):
         self.commit_all()
 
         check = self.check(2)
-        self.assertIn("cannot parse a.py", check["reason"])
+        self.assertIn("cannot parse a.py", report_text(check, "reason"))
 
     def test_tracked_manifest_can_reference_private_entry(self) -> None:
         self.write_config(CONFIG)
@@ -244,7 +260,7 @@ def run(name):
 
         check = self.check(0)
         self.assertEqual(check["findings"], [])
-        self.assertEqual(check["measurement"]["other_consumer_files"], 1)
+        self.assertEqual(report_value(check, "measurement", "other_consumer_files"), 1)
 
     def test_unmeasured_baseline_keeps_elimination_active_until_resolved(self) -> None:
         self.write_config(BASELINED_CONFIG)
@@ -284,11 +300,11 @@ def run(name):
         )
         result = dead_code._run_dead_code(context)
         self.assertTrue(result.configuration_error)
-        self.assertIn("expected at least one selected tracked production Python source", result.reason)
+        self.assertIn("expected at least one selected tracked production Python source", result.reason or "")
 
 
 class ReferenceSymbolTests(FixtureCase):
-    def test_record_symbol_separates_reflection_from_ordinary_attribute_calls(self):
+    def test_record_symbol_separates_reflection_from_ordinary_attribute_calls(self) -> None:
         references = dead_code.References()
         for expression in ("subject.eval", "subject.f_locals", "_private", "globals"):
             references.record_symbol(ast.parse(expression, mode="eval").body, False)

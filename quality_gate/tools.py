@@ -23,10 +23,10 @@ import urllib.error
 import urllib.request
 import zipfile
 import zlib
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
-from typing import Any, BinaryIO
+from typing import IO, TypeVar
 
 from .json_input import load_json
 from .payload import PayloadError, payload_digest
@@ -66,7 +66,7 @@ def _default_lock_path() -> Path:
 
 
 @contextlib.contextmanager
-def lock_override(path: Path | None, tools: dict[str, Tool] | None = None):
+def lock_override(path: Path | None, tools: dict[str, Tool] | None = None) -> Iterator[None]:
     """Use PATH and its captured tool definitions for the duration of the block."""
     global _LOCK_OVERRIDE, _LOCK_TOOLS
     previous = _LOCK_OVERRIDE
@@ -97,7 +97,7 @@ def _safe_relative_binary(value: str) -> bool:
     return all(part not in ("", ".", "..") for part in value.split("/"))
 
 
-def _lock_version(lock: Path, name: str, raw: dict[str, Any]) -> str:
+def _lock_version(lock: Path, name: str, raw: dict[str, object]) -> str:
     version = _string(raw, "version", lock, f"{name}.version")
     if TOOL_COMPONENT.fullmatch(version) is None:
         raise _tool_error(
@@ -110,7 +110,7 @@ def _lock_version(lock: Path, name: str, raw: dict[str, Any]) -> str:
 
 
 def _lock_hex_digest(
-    lock: Path, name: str, raw: dict[str, Any], key: str
+    lock: Path, name: str, raw: dict[str, object], key: str
 ) -> str:
     digest = _string(raw, key, lock, f"{name}.{key}")
     if len(digest) != 64 or any(
@@ -125,15 +125,15 @@ def _lock_hex_digest(
     return digest
 
 
-def _lock_digest(lock: Path, name: str, raw: dict[str, Any]) -> str:
+def _lock_digest(lock: Path, name: str, raw: dict[str, object]) -> str:
     return _lock_hex_digest(lock, name, raw, "sha256")
 
 
-def _lock_payload_digest(lock: Path, name: str, raw: dict[str, Any]) -> str:
+def _lock_payload_digest(lock: Path, name: str, raw: dict[str, object]) -> str:
     return _lock_hex_digest(lock, name, raw, "payload_sha256")
 
 
-def _lock_binary(lock: Path, name: str, raw: dict[str, Any]) -> str:
+def _lock_binary(lock: Path, name: str, raw: dict[str, object]) -> str:
     binary = _string(raw, "binary", lock, f"{name}.binary")
     if not _safe_relative_binary(binary):
         raise _tool_error(
@@ -145,9 +145,9 @@ def _lock_binary(lock: Path, name: str, raw: dict[str, Any]) -> str:
     return binary
 
 
-def _lock_format(lock: Path, name: str, raw: dict[str, Any]) -> str:
+def _lock_format(lock: Path, name: str, raw: dict[str, object]) -> str:
     archive_format = raw.get("format", "tar")
-    if archive_format not in ARCHIVE_FORMATS:
+    if not isinstance(archive_format, str) or archive_format not in ARCHIVE_FORMATS:
         raise _tool_error(
             lock,
             f"{name}.format",
@@ -157,7 +157,7 @@ def _lock_format(lock: Path, name: str, raw: dict[str, Any]) -> str:
     return archive_format
 
 
-def _parse_tool(lock: Path, name: str, raw: Any) -> Tool:
+def _parse_tool(lock: Path, name: str, raw: object) -> Tool:
     if not isinstance(raw, dict):
         raise _tool_error(lock, name, "a table", _describe(raw))
     for key in raw:
@@ -327,14 +327,14 @@ _MEMBER_RULES = {
 
 _ROOT_PATHS = (PurePosixPath("."), PurePosixPath("./"))
 
-_TAR_MEMBER_KINDS = (
+_TAR_MEMBER_KINDS: tuple[tuple[Callable[[tarfile.TarInfo], bool], _MemberRule], ...] = (
     (lambda member: member.issym(), _MEMBER_RULES["link"]),
     (lambda member: member.islnk(), _MEMBER_RULES["link"]),
     (lambda member: member.isdir(), _MEMBER_RULES["directory"]),
     (lambda member: member.isreg(), _MEMBER_RULES["regular"]),
 )
 
-_WHEEL_MEMBER_KINDS = (
+_WHEEL_MEMBER_KINDS: tuple[tuple[Callable[[zipfile.ZipInfo], bool], _MemberRule], ...] = (
     (
         lambda member: stat.S_ISLNK(member.external_attr >> 16),
         _MEMBER_RULES["link"],
@@ -361,8 +361,11 @@ def _member_rule(rule: _MemberRule, name: str, tool: Tool) -> _MemberRule:
     return rule
 
 
+_ArchiveMember = TypeVar("_ArchiveMember")
+
+
 def _member_kind(
-    member: Any, kinds: tuple[tuple[Any, _MemberRule], ...]
+    member: _ArchiveMember, kinds: tuple[tuple[Callable[[_ArchiveMember], bool], _MemberRule], ...]
 ) -> _MemberRule:
     return next(
         (rule for matches, rule in kinds if matches(member)),
@@ -382,7 +385,7 @@ def _member_path(
 
 
 def _write_member(
-    target: Path, source: Any, mode: int, missing: str
+    target: Path, source: IO[bytes] | None, mode: int, missing: str
 ) -> None:
     if source is None:
         raise GateError(missing)
@@ -477,47 +480,43 @@ class _ZstdBuffer(ctypes.Structure):
 def _zstd_library() -> ctypes.CDLL:
     library = ctypes.CDLL("libzstd.so.1")
     buffer_pointer = ctypes.POINTER(_ZstdBuffer)
-    signatures = (
-        (library.ZSTD_createDStream, ctypes.c_void_p, []),
-        (library.ZSTD_freeDStream, ctypes.c_size_t, [ctypes.c_void_p]),
-        (
-            library.ZSTD_decompressStream,
-            ctypes.c_size_t,
-            [ctypes.c_void_p, buffer_pointer, buffer_pointer],
-        ),
-        (library.ZSTD_isError, ctypes.c_uint, [ctypes.c_size_t]),
-        (library.ZSTD_getErrorName, ctypes.c_char_p, [ctypes.c_size_t]),
-    )
-    for function, result, arguments in signatures:
-        function.restype = result
-        function.argtypes = arguments
+    library.ZSTD_createDStream.restype = ctypes.c_void_p
+    library.ZSTD_createDStream.argtypes = []
+    library.ZSTD_freeDStream.restype = ctypes.c_size_t
+    library.ZSTD_freeDStream.argtypes = [ctypes.c_void_p]
+    library.ZSTD_decompressStream.restype = ctypes.c_size_t
+    library.ZSTD_decompressStream.argtypes = [ctypes.c_void_p, buffer_pointer, buffer_pointer]
+    library.ZSTD_isError.restype = ctypes.c_uint
+    library.ZSTD_isError.argtypes = [ctypes.c_size_t]
+    library.ZSTD_getErrorName.restype = ctypes.c_char_p
+    library.ZSTD_getErrorName.argtypes = [ctypes.c_size_t]
     return library
 
 
 def _zstd_chunk(
-    library: ctypes.CDLL, context: int, chunk: bytes, target: BinaryIO,
-    buffer: ctypes.Array,
+    library: ctypes.CDLL, context: int, chunk: bytes, target: IO[bytes],
+    buffer: ctypes.Array[ctypes.c_char],
 ) -> int:
     source = ctypes.create_string_buffer(chunk)
     incoming = _ZstdBuffer(ctypes.addressof(source), len(chunk), 0)
     outgoing = _ZstdBuffer(ctypes.addressof(buffer), len(buffer), 0)
     while True:
         outgoing.position = 0
-        remaining = library.ZSTD_decompressStream(
+        remaining: int = library.ZSTD_decompressStream(
             context, ctypes.byref(outgoing), ctypes.byref(incoming),
         )
         if library.ZSTD_isError(remaining):
             raise ValueError(library.ZSTD_getErrorName(remaining).decode("ascii"))
-        target.write(buffer[:outgoing.position])
+        target.write(buffer.raw[:outgoing.position])
         if incoming.position == incoming.size and (
             remaining == 0 or outgoing.position < outgoing.size
         ):
             return remaining
 
 
-def _decompress_zstd(source: BinaryIO, target: BinaryIO) -> None:
+def _decompress_zstd(source: IO[bytes], target: IO[bytes]) -> None:
     library = _zstd_library()
-    context = library.ZSTD_createDStream()
+    context: int | None = library.ZSTD_createDStream()
     if not context:
         raise ValueError("cannot allocate a Zstandard decoder")
     try:

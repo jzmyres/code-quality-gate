@@ -12,12 +12,28 @@ from contextlib import suppress
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any, Callable
+from typing import Protocol
 
 from .policy import BaselineEntry as BaselineEntry
-from .policy import GateError, UnsupportedError, _describe, _unique
+from .policy import GateError as GateError, PolicyAdapter, UnsupportedError, _describe, _unique
 
 RUN_DATE: ContextVar[datetime.date | None] = ContextVar("qg_ratchet_date", default=None)
+
+
+class _RatchetDescriptor(Protocol):
+    @property
+    def subject_noun(self) -> str:
+        ...
+
+    @property
+    def failure_wording(self) -> str:
+        ...
+
+    def display(self, value: float, /) -> str:
+        ...
+
+    def direction_for_subject(self, subject: str, configured: str) -> str:
+        ...
 
 
 @dataclass(frozen=True)
@@ -26,7 +42,7 @@ class Location:
     start_line: int
     end_line: int
 
-    def to_json(self) -> dict[str, Any]:
+    def to_json(self) -> dict[str, object]:
         return {"path": self.path, "start_line": self.start_line, "end_line": self.end_line}
 
     def __str__(self) -> str:
@@ -40,7 +56,7 @@ class Finding:
     subject: str
     value: float
     location: str
-    measurement: dict[str, Any] | None = None
+    measurement: dict[str, object] | None = None
     locations: tuple[Location, ...] | None = None
     kind: str = "metric"
 
@@ -98,15 +114,15 @@ class FindingResult:
     covered_by_baseline: bool = False
     expired: bool = False
     error: str | None = None
-    measurement: dict[str, Any] | None = None
+    measurement: dict[str, object] | None = None
     locations: tuple[Location, ...] | None = None
     direction: str = "max"
 
     baseline_expires: datetime.date | None = None
     kind: str = "metric"
 
-    def to_json(self) -> dict[str, Any]:
-        result: dict[str, Any] = {
+    def to_json(self) -> dict[str, object]:
+        result: dict[str, object] = {
             "subject": self.subject,
             "value": self.value,
             "bound": self.bound,
@@ -139,7 +155,7 @@ class RatchetResult:
     satisfied: bool
     exceptions: bool
     direction: str = "max"
-    adapter: str = "metric"
+    adapter: str | PolicyAdapter = "metric"
 
 
 @dataclass
@@ -180,7 +196,7 @@ def _date_value(value: object) -> datetime.date | None:
     return None
 
 
-def _read_baseline(path: Path) -> dict[str, Any]:
+def _read_baseline(path: Path) -> dict[str, object]:
     try:
         with path.open("rb") as stream:
             return tomllib.load(stream)
@@ -191,7 +207,7 @@ def _read_baseline(path: Path) -> dict[str, Any]:
 
 
 def _check_header(
-    path: Path, baseline: dict[str, Any], check_id: str, metric_version: str
+    path: Path, baseline: dict[str, object], check_id: str, metric_version: str
 ) -> None:
     expected = {"check": check_id, "metric_version": metric_version}
     for key, want in expected.items():
@@ -209,13 +225,13 @@ def _check_header(
 
 
 def _validate_extra(
-    path: Path, where: str, name: str, value: Any
-) -> None:
+    path: Path, where: str, name: str, value: object
+) -> list[str]:
     if (
         isinstance(value, list)
         and all(isinstance(item, str) for item in value)
     ):
-        return
+        return value
     raise _baseline_error(
         path,
         f"{where}.{name}",
@@ -227,16 +243,16 @@ def _validate_extra(
 def _extras(
     path: Path,
     where: str,
-    raw: dict[str, Any],
+    raw: dict[str, object],
     allowed_extras: tuple[str, ...],
-) -> dict[str, Any]:
-    extras = {key: raw[key] for key in allowed_extras if key in raw}
-    for name, value in extras.items():
-        _validate_extra(path, where, name, value)
-    return extras
+) -> dict[str, list[str]]:
+    return {
+        name: _validate_extra(path, where, name, raw[name])
+        for name in allowed_extras if name in raw
+    }
 
 
-def _entry_subject(path: Path, where: str, raw: dict[str, Any]) -> str:
+def _entry_subject(path: Path, where: str, raw: dict[str, object]) -> str:
     subject = raw.get("subject")
     if isinstance(subject, str) and subject.strip():
         return subject
@@ -248,7 +264,7 @@ def _entry_subject(path: Path, where: str, raw: dict[str, Any]) -> str:
     )
 
 
-def _entry_bound(path: Path, where: str, raw: dict[str, Any]) -> float:
+def _entry_bound(path: Path, where: str, raw: dict[str, object]) -> float:
     bound = raw.get("bound")
     if (
         not isinstance(bound, bool)
@@ -264,7 +280,7 @@ def _entry_bound(path: Path, where: str, raw: dict[str, Any]) -> float:
     )
 
 
-def _entry_reason(path: Path, where: str, raw: dict[str, Any]) -> str:
+def _entry_reason(path: Path, where: str, raw: dict[str, object]) -> str:
     reason = raw.get("reason", "")
     if isinstance(reason, str):
         return reason
@@ -274,7 +290,7 @@ def _entry_reason(path: Path, where: str, raw: dict[str, Any]) -> str:
 
 
 def _entry_expires(
-    path: Path, where: str, raw: dict[str, Any]
+    path: Path, where: str, raw: dict[str, object]
 ) -> datetime.date | None:
     if "expires" not in raw:
         return None
@@ -289,21 +305,13 @@ def _entry_expires(
     )
 
 
-_BASELINE_ENTRY_FIELDS: tuple[
-    tuple[str, Callable[[Path, str, dict[str, Any]], Any]], ...
-] = (
-    ("subject", _entry_subject),
-    ("bound", _entry_bound),
-    ("reason", _entry_reason),
-    ("expires", _entry_expires),
-)
-_BASELINE_ENTRY_KEYS = tuple(key for key, _reader in _BASELINE_ENTRY_FIELDS)
+_BASELINE_ENTRY_KEYS = ("subject", "bound", "reason", "expires")
 
 
 def _parse_baseline_entry(
     path: Path,
     where: str,
-    raw: Any,
+    raw: object,
     allowed_extras: tuple[str, ...],
 ) -> BaselineEntry:
     if not isinstance(raw, dict):
@@ -317,14 +325,11 @@ def _parse_baseline_entry(
                 f"a known key ({', '.join(allowed)})",
                 "unknown key",
             )
-    values: dict[str, Any] = {}
-    for key, reader in _BASELINE_ENTRY_FIELDS:
-        values[key] = reader(path, where, raw)
     return BaselineEntry(
-        values["subject"],
-        values["bound"],
-        values["reason"],
-        values["expires"],
+        _entry_subject(path, where, raw),
+        _entry_bound(path, where, raw),
+        _entry_reason(path, where, raw),
+        _entry_expires(path, where, raw),
         _extras(path, where, raw, allowed_extras),
     )
 
@@ -335,7 +340,7 @@ def load_baseline(
     check_id: str,
     metric_version: str,
     allowed_extras: tuple[str, ...] = (),
-    descriptor: Any = None,
+    descriptor: _RatchetDescriptor | None = None,
     direction: str = "max",
 ) -> list[BaselineEntry]:
     baseline = _read_baseline(path)
@@ -382,7 +387,7 @@ def _number(value: float | int) -> str:
     return repr(value)
 
 
-def _toml_list(value: list[Any]) -> str:
+def _toml_list(value: list[object]) -> str:
     if not all(isinstance(item, str) for item in value):
         raise GateError(
             f"cannot write baseline value of type {type(value).__name__}"
@@ -390,34 +395,21 @@ def _toml_list(value: list[Any]) -> str:
     return _toml_json(value)
 
 
-def _toml_json(value: str | list[str]) -> str:
+def _toml_json(value: str | bool | list[object]) -> str:
     return json.dumps(value, ensure_ascii=False).replace("\x7f", "\\u007f")
 
 
-_TOML_FORMATS: tuple[
-    tuple[type | tuple[type, ...], Callable[[Any], str]], ...
-] = (
-    (list, _toml_list),
-    (bool, json.dumps),
-    (
-        (int, float),
-        lambda value: (
-            _require_finite(
-                value, "cannot write a non-finite baseline value", GateError
-            ),
-            _number(value),
-        )[1],
-    ),
-    (datetime.datetime, datetime.datetime.isoformat),
-    (datetime.date, datetime.date.isoformat),
-    (str, _toml_json),
-)
-
-
 def _toml_value(value: object) -> str:
-    for types, formatter in _TOML_FORMATS:
-        if isinstance(value, types):
-            return formatter(value)
+    match value:
+        case list():
+            return _toml_list(value)
+        case bool() | str():
+            return _toml_json(value)
+        case int() | float():
+            _require_finite(value, "cannot write a non-finite baseline value", GateError)
+            return _number(value)
+        case datetime.date():
+            return value.isoformat()
     raise GateError(f"cannot write baseline value of type {type(value).__name__}")
 
 
@@ -470,20 +462,20 @@ def write_baseline(
     return text.encode("utf-8")
 
 
-def _subject_label(subject: str, descriptor: Any, has_entry: bool) -> str:
+def _subject_label(subject: str, descriptor: _RatchetDescriptor | None, has_entry: bool) -> str:
     if descriptor is None or not descriptor.subject_noun:
         return subject
     label = f"{descriptor.subject_noun} {subject}"
     return label if has_entry else f"new {label}"
 
 
-def _display_number(value: float, descriptor: Any) -> str:
+def _display_number(value: float, descriptor: _RatchetDescriptor | None) -> str:
     if descriptor is not None:
         return descriptor.display(value)
     return _number(value)
 
 
-def subject_direction(descriptor: Any, direction: str, subject: str) -> str:
+def subject_direction(descriptor: _RatchetDescriptor | None, direction: str, subject: str) -> str:
     if descriptor is None:
         return direction
     return descriptor.direction_for_subject(subject, direction)
@@ -534,7 +526,7 @@ def _min_detail(
     entry: BaselineEntry | None,
     expired: bool,
     threshold: float,
-    descriptor: Any,
+    descriptor: _RatchetDescriptor | None,
 ) -> str:
     value = _display_number(finding.value, descriptor)
     if entry is None:
@@ -551,7 +543,7 @@ def _metric_detail(
     entry: BaselineEntry | None,
     expired: bool,
     threshold: float,
-    descriptor: Any,
+    descriptor: _RatchetDescriptor | None,
     direction: str,
 ) -> str:
     if direction == "min":
@@ -574,7 +566,7 @@ def _format_failure(
     entry: BaselineEntry | None,
     expired: bool,
     threshold: float,
-    descriptor: Any,
+    descriptor: _RatchetDescriptor | None,
     direction: str = "max",
 ) -> str:
     label = _subject_label(finding.subject, descriptor, entry is not None)
@@ -781,7 +773,7 @@ def _verdict_failure(
     passes: bool,
     empty_reason_subjects: set[str],
     threshold: float,
-    descriptor: Any,
+    descriptor: _RatchetDescriptor | None,
     direction: str,
     prefix: str,
 ) -> str | None:
@@ -805,7 +797,7 @@ def _max_verdict(
     threshold: float,
     enforcement: str,
     prefix: str,
-    descriptor: Any,
+    descriptor: _RatchetDescriptor | None,
 ) -> _Verdict:
     outside = _outside(finding.value, threshold, "max")
     valid = _valid_entry(entry, finding.value, "max", expired)
@@ -851,7 +843,7 @@ def _min_verdict(
     threshold: float,
     enforcement: str,
     prefix: str,
-    descriptor: Any,
+    descriptor: _RatchetDescriptor | None,
 ) -> _Verdict:
     valid = _valid_entry(entry, finding.value, "min", expired)
     blocking = (not valid) and enforcement == "enforced"
@@ -893,7 +885,7 @@ def _evaluate_finding(
     threshold: float,
     enforcement: str,
     prefix: str,
-    descriptor: Any,
+    descriptor: _RatchetDescriptor | None,
     direction: str,
 ) -> _Verdict:
     direction = subject_direction(descriptor, direction, finding.subject)
@@ -969,7 +961,7 @@ def _evaluate_all(
     threshold: float,
     enforcement: str,
     prefix: str,
-    descriptor: Any,
+    descriptor: _RatchetDescriptor | None,
     direction: str,
     failures: list[str],
     raw_failure: bool,
@@ -1022,11 +1014,11 @@ def evaluate(
     threshold: float,
     enforcement: str,
     prefix: str,
-    adapter: Any,
+    adapter: str | PolicyAdapter,
     domain: Domain,
     today: datetime.date | None = None,
     direction: str = "max",
-    descriptor: Any = None,
+    descriptor: _RatchetDescriptor | None = None,
 ) -> RatchetResult:
     today = today or RUN_DATE.get() or datetime.date.today()
     _finite_inputs(findings, entries, threshold, prefix)
@@ -1128,8 +1120,8 @@ def _needs_recording(finding: FindingResult) -> bool:
     )
 
 
-def _recorded_extras(finding: FindingResult, extras: tuple[str, ...]) -> dict[str, Any]:
-    fields = {}
+def _recorded_extras(finding: FindingResult, extras: tuple[str, ...]) -> dict[str, list[str]]:
+    fields: dict[str, list[str]] = {}
     for name in extras:
         if name == "files" and finding.locations:
             fields[name] = sorted({location.path for location in finding.locations})

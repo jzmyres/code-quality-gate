@@ -4,36 +4,50 @@ from __future__ import annotations
 import ast
 import contextlib
 import dataclasses
-import importlib
 import io
+import inspect
 import sys
 import tempfile
 import unittest
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from support import GATE, FixtureCase, baseline_text, stub_check_result, with_clones
+from support import (
+    GATE, FixtureCase, baseline_text, fixture_check, fixture_config, report_rows, report_value,
+    stub_check_result, with_clones,
+)
 from test_python_tests import tests_config
 
 import hashlib
 import json
 
-from quality_gate import files, lint, python_crap, python_lang, trust, worklist
+from quality_gate import (
+    adapters,
+    checks,
+    clones,
+    compat_shims,
+    elisp_crap,
+    files,
+    gate_result,
+    lint,
+    policy,
+    python_crap,
+    python_lang,
+    ratchet,
+    static_findings,
+    swallowed_errors,
+    trust,
+    worklist,
+)
 from quality_gate.python_tests import _parse_python_tests
 from quality_gate.runner import Diagnostics, RunResult
 from quality_gate.adapters import load_config
 from quality_gate.adapters import evaluate, load_baseline
 
 sys.path.insert(0, str(GATE))
-adapters = importlib.import_module("quality_gate.adapters")
-checks = importlib.import_module("quality_gate.checks")
-gate_result = importlib.import_module("quality_gate.gate_result")
-policy = importlib.import_module("quality_gate.policy")
-ratchet = importlib.import_module("quality_gate.ratchet")
-
-
 @dataclasses.dataclass(frozen=True)
 class StubSpec:
     count: int
@@ -53,10 +67,12 @@ def parse_stub(
     )
 
 
-def run_stub(context: adapters.AdapterContext) -> checks.CheckResult:
+def run_stub(context: adapters.AdapterContext) -> gate_result.CheckResult:
     check = context.check
+    spec = check.spec
+    assert isinstance(spec, StubSpec)
     return stub_check_result(
-        check, 600, tests_ran=check.spec.count, tests_skipped=0
+        check, 600, tests_ran=spec.count, tests_skipped=0
     )
 
 
@@ -201,7 +217,7 @@ def parse_coverage_bridge(
     return adapters.ParsedSpec(StubSpec(1), "stub/1", ("tests",), requires=requires)
 
 
-def _package_imports(tree: ast.AST):
+def _package_imports(tree: ast.AST) -> Iterator[str]:
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             names = [alias.name for alias in node.names]
@@ -226,7 +242,7 @@ class ArchitectureTests(unittest.TestCase):
     def test_core_imports_only_core_modules(self) -> None:
         core = {
             "__init__", "adapters", "checks", "cli", "codecharta", "files", "gate_result",
-            "json_input", "output_patterns", "payload", "policy", "ratchet", "regexrun",
+            "graph_evidence", "json_input", "output_patterns", "payload", "policy", "ratchet", "regexrun",
             "runner", "static_findings", "tools", "trust", "worklist",
         }
         for module in sorted(core | {"qg"}):
@@ -255,7 +271,7 @@ class GitPayloadCommandTests(unittest.TestCase):
                 child = RunResult(("git",), "completed", code, stderr=b"fixture Git diagnostic")
                 with mock.patch.object(adapters, "run", return_value=child) as launch:
                     command = partial(
-                        adapters._secrets_git_command, GATE, 60, *args, env={}, capture_limit=8192,
+                        adapters._secrets_git_command, GATE, 60, args, {}, 8192,
                     )
                     if expected:
                         self.assertIs(command(), child)
@@ -266,13 +282,16 @@ class GitPayloadCommandTests(unittest.TestCase):
 
 
 class PolicyAdapterBoundaryTests(FixtureCase):
-    def run_adapter(self, config, identifier, classes, prior=None):
+    def run_adapter(
+        self, config: policy.Config, identifier: str, classes: dict[str, str],
+        prior: dict[str, gate_result.CheckResult] | None = None,
+    ) -> gate_result.CheckResult:
         return checks.run_check(
             self.repo, config, config.checks[identifier], list(classes), classes,
             prefix=identifier, evidence_dir=self.repo, prior=prior,
         )
 
-    def test_swallowed_error_runner_reports_the_selected_file(self):
+    def test_swallowed_error_runner_reports_the_selected_file(self) -> None:
         name = "swallowed_errors"
         self.write_config(STUB_CONFIG.replace('adapter = "stub"', f'adapter = "{name}"')
                           .replace("count = 4", ""))
@@ -288,7 +307,7 @@ class PolicyAdapterBoundaryTests(FixtureCase):
         self.assertEqual(result.outcome, "fail")
         self.assertEqual(result.reason, "a.py:3: python: bare except: pass")
 
-    def test_domain_model_runner_counts_findings_for_selected_files(self):
+    def test_domain_model_runner_counts_findings_for_selected_files(self) -> None:
         self.write_config(STUB_CONFIG.replace('adapter = "stub"', 'adapter = "domain_model"')
                           .replace('enforcement = "enforced"', 'enforcement = "advisory"')
                           .replace("count = 4", ""))
@@ -305,11 +324,15 @@ class PolicyAdapterBoundaryTests(FixtureCase):
             result = adapters._run_domain_model(context)
         self.assertTrue(result.is_satisfied())
         self.assertEqual(result.outcome, "fail")
-        self.assertEqual(result.measurement["counts"], {"data_clump": 0, "primitive_heavy_signature": 1})
-        self.assertEqual([row["subject"] for row in result.findings], ["a.py:render"])
+        self.assertEqual(
+            report_value(result.measurement, "counts"), {"data_clump": 0, "primitive_heavy_signature": 1}
+        )
+        self.assertEqual(
+            [row["subject"] for row in report_rows(result.to_json(), "findings")], ["a.py:render"]
+        )
         self.assertIn("a.py:1 render", diagnostics.getvalue())
 
-    def test_generality_runner_reports_a_baseline_read_error(self):
+    def test_generality_runner_reports_a_baseline_read_error(self) -> None:
         config_text = STUB_CONFIG.replace('adapter = "stub"', 'adapter = "speculative_generality"')
         self.write_config(config_text.replace("count = 4", 'baseline = "baseline.toml"'))
         path = "a.py"
@@ -326,9 +349,9 @@ class PolicyAdapterBoundaryTests(FixtureCase):
         with contextlib.redirect_stderr(io.StringIO()):
             result = adapters._run_speculative_generality(context)
         self.assertFalse(result.satisfied)
-        self.assertIn("baseline.toml", result.reason)
+        self.assertIn("baseline.toml", result.reason or "")
 
-    def crap_policy(self):
+    def crap_policy(self) -> policy.Config:
         text = COVERAGE_CONFIG.split("[checks.elisp-suite]")[0].replace(
             'checks = ["python-measure", "elisp-measure"]',
             'checks = ["python-measure", "other-measure", "verify"]',
@@ -367,7 +390,9 @@ requires = "python-suite"
 """)
         return load_config(self.repo)
 
-    def crap_evidence(self, config, suites):
+    def crap_evidence(
+        self, config: policy.Config, suites: Iterable[str]
+    ) -> dict[str, gate_result.CheckResult]:
         coverage_config = self.add_file("coverage.ini", "fixture settings")
         prior = {}
         for suite in suites:
@@ -375,15 +400,15 @@ requires = "python-suite"
             prior[suite] = stub_check_result(
                 config.checks[suite], 600, tests_ran=1, tests_skipped=0,
                 evidence_path=evidence,
-                adapter_data={"coverage_config": coverage_config, "coverage_settings": suite},
+                adapter_data=gate_result.CoverageEvidence(evidence, coverage_config, suite),
             )
         return prior
 
-    def coverage_double(self, analyses):
-        def coverage(config_file):
+    def coverage_double(self, analyses: Mapping[str, dict[str, list[int]]]) -> SimpleNamespace:
+        def coverage(config_file: str) -> SimpleNamespace:
             excluded_by_path = analyses[config_file]
 
-            def analyse(filename):
+            def analyse(filename: str) -> tuple[str, list[int], list[int], list[int], str]:
                 path = Path(filename).relative_to(self.repo).as_posix()
                 excluded = excluded_by_path[path]
                 statements = sorted({1, 2, 3, 4} - set(excluded))
@@ -397,21 +422,27 @@ requires = "python-suite"
         return SimpleNamespace(Coverage=coverage, CoverageException=RuntimeError)
 
     @contextlib.contextmanager
-    def fake_coverage(self, analyses):
+    def fake_coverage(self, analyses: Mapping[str, dict[str, list[int]]]) -> Iterator[None]:
         with (
             mock.patch.object(python_crap, "import_coverage", return_value=self.coverage_double(analyses)),
             mock.patch.object(python_crap, "coverage_config_data", side_effect=lambda settings, _: settings),
         ):
             yield
 
-    def assert_exclusion_map(self, actual, expected, label):
+    def assert_exclusion_map(
+        self, actual: dict[str, tuple[int, ...]] | None, expected: Mapping[str, tuple[int, ...]], label: str,
+    ) -> None:
         self.assertIsNotNone(actual, label)
+        assert actual is not None
         self.assertEqual(set(actual), set(expected), label)
         for path, lines in expected.items():
             self.assertTupleEqual(actual[path], lines, f"{label} {path}")
 
-    def assert_no_cover_findings(self, result, expected):
-        findings = [row for row in result.findings if row.subject.endswith(":no-cover")]
+    def assert_no_cover_findings(
+        self, result: gate_result.CheckResult, expected: Mapping[str, tuple[int, ...]],
+    ) -> None:
+        findings = [row for row in result.findings
+                    if isinstance(row, ratchet.FindingResult) and row.subject.endswith(":no-cover")]
         subjects = {f"exclusions:{path}:no-cover": path for path in expected}
         self.assertCountEqual([row.subject for row in findings], subjects)
         for row in findings:
@@ -420,11 +451,11 @@ requires = "python-suite"
             self.assertEqual(row.value, len(lines), path)
             self.assertEqual(row.location, f"{path}:{lines[0]}" if lines else path, path)
             self.assertEqual(
-                [(item.path, item.start_line, item.end_line) for item in row.locations],
+                [(item.path, item.start_line, item.end_line) for item in (row.locations or ())],
                 [(path, line, line) for line in lines], path,
             )
 
-    def test_crap_and_verification_use_coverage_owned_exclusions(self):
+    def test_crap_and_verification_use_coverage_owned_exclusions(self) -> None:
         config = self.crap_policy()
         source = (
             "def example(flag):\n    if flag:\n        return 1\n    return 0\n"
@@ -440,28 +471,31 @@ requires = "python-suite"
         }
         selections = {"python-measure": {"left", "python"}, "other-measure": {"right", "python"}}
         prior = self.crap_evidence(config, analyses)
-        expected_union = {}
+        expected_union: dict[str, set[int]] = {}
         with self.fake_coverage(analyses):
             for identifier, selected in selections.items():
                 result = self.run_adapter(config, identifier, classes, prior)
-                analysis = analyses[config.checks[identifier].spec.requires]
+                spec = config.checks[identifier].spec
+                assert isinstance(spec, python_crap.PythonCrapSpec)
+                analysis = analyses[spec.requires]
                 expected = {
                     path: tuple(sorted(owned & set(analysis[path])))
                     for path, owned in ownership.items() if owned and classes[path] in selected
                 }
                 self.assert_exclusion_map(result.excluded_lines, expected, identifier)
                 self.assertNotIn("excluded_lines", result.to_json(), identifier)
-                for path, lines in expected.items():
-                    expected_union.setdefault(path, set()).update(lines)
+                for path, excluded in expected.items():
+                    expected_union.setdefault(path, set()).update(excluded)
                 prior[identifier] = result
         failing = prior["python-measure"]
         self.assertEqual(failing.outcome, "fail", failing.reason)
-        self.assertTrue(all(item.measurement and item.locations for item in failing.findings))
+        self.assertTrue(all(isinstance(item, ratchet.FindingResult) and item.measurement and item.locations
+                            for item in failing.findings))
         stripped = {
             identifier: dataclasses.replace(
                 prior[identifier],
                 findings=[dataclasses.replace(row, measurement=None, locations=None)
-                          for row in prior[identifier].findings],
+                          for row in prior[identifier].findings if isinstance(row, ratchet.FindingResult)],
             )
             for identifier in selections
         }
@@ -477,11 +511,13 @@ requires = "python-suite"
             with self.subTest(detail=detail):
                 result = self.run_adapter(config, "verify", classes, prior_results)
                 self.assertEqual(result.outcome, "error", result.reason)
-                self.assertIn(f"python-measure {detail}", result.reason)
+                self.assertIn(f"python-measure {detail}", result.reason or "")
 
-    def test_crap_discards_partial_analysis(self):
+    def test_crap_discards_partial_analysis(self) -> None:
         source = "def example(flag):\n    if flag:\n        return 1\n    return 0\n"
-        analyses = {"python-suite": {"first.py": [3], "second.py": [2, 3, 4]}}
+        analyses: dict[str, dict[str, list[int]]] = {
+            "python-suite": {"first.py": [3], "second.py": [2, 3, 4]}
+        }
         files = list(analyses["python-suite"])
         for path in files:
             self.add_file(path, source)
@@ -493,11 +529,11 @@ requires = "python-suite"
         self.assertEqual(measurement.findings, [])
         self.assertIsNone(measurement.excluded_lines)
 
-    def test_verification_accepts_an_empty_map_or_no_crap_checks(self):
+    def test_verification_accepts_an_empty_map_or_no_crap_checks(self) -> None:
         config = self.crap_policy()
         classes = {"empty.py": "python"}
         self.add_file("empty.py", "# No measured subjects\n")
-        analyses = {"python-suite": {}, "other-suite": {}}
+        analyses: dict[str, dict[str, list[int]]] = {"python-suite": {}, "other-suite": {}}
         prior = self.crap_evidence(config, analyses)
         with self.fake_coverage(analyses):
             for identifier in ("python-measure", "other-measure"):
@@ -517,13 +553,13 @@ requires = "python-suite"
         self.assertIsNotNone(measured.ratchet, measured.reason)
         self.assert_no_cover_findings(measured, {})
 
-    def assert_declarations(self, actual, expected):
+    def assert_declarations(self, actual: Mapping[str, str], expected: Mapping[str, str]) -> None:
         self.assertEqual(set(actual), set(expected))
         self.assertEqual(list(actual), list(expected), "baseline declaration order")
         for identifier, value in expected.items():
             self.assertEqual(actual[identifier], value, identifier)
 
-    def write_debt_policy(self, source, names):
+    def write_debt_policy(self, source: str, names: Mapping[str, str]) -> bytes:
         text = FLOOR_CONFIG.split("[checks.floor]")[0]
         declaration = FLOOR_CONFIG[FLOOR_CONFIG.index("[checks.floor]"):]
         for identifier, spelling in names.items():
@@ -535,13 +571,13 @@ requires = "python-suite"
         self.config_path.write_bytes(raw)
         return raw
 
-    def debt_report(self, revision):
+    def debt_report(self, revision: str | None) -> tuple[int, str, str]:
         stdout, stderr = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
             code = worklist.command_debt(self.repo, revision, True)
         return code, stdout.getvalue(), stderr.getvalue()
 
-    def test_missing_policy_preserves_each_callers_diagnostic(self):
+    def test_missing_policy_preserves_each_callers_diagnostic(self) -> None:
         self.config_path.unlink()
         with self.assertRaises(FileNotFoundError) as read_error:
             self.config_path.read_bytes()
@@ -557,7 +593,7 @@ requires = "python-suite"
             f"debt: {self.config_path}: expected a readable configuration file, got {read_error.exception}\n",
         )
 
-    def test_unreadable_policy_preserves_the_shared_diagnostic(self):
+    def test_unreadable_policy_preserves_the_shared_diagnostic(self) -> None:
         self.config_path.unlink()
         self.config_path.mkdir()
         with self.assertRaises(IsADirectoryError) as read_error:
@@ -570,7 +606,10 @@ requires = "python-suite"
         self.assertEqual((code, stdout), (2, ""), stderr)
         self.assertEqual(stderr, f"debt: {expected}\n")
 
-    def assert_debt_delegation(self, revision, raw, label, names, reader_calls):
+    def assert_debt_delegation(
+        self, revision: str | None, raw: bytes, label: str, names: Mapping[str, str],
+        reader_calls: Sequence[tuple[object, ...]],
+    ) -> None:
         with (
             mock.patch.object(policy, "read_policy", wraps=policy.read_policy) as reader,
             mock.patch.object(policy, "decode_policy", wraps=policy.decode_policy) as decode,
@@ -578,7 +617,7 @@ requires = "python-suite"
         ):
             code, stdout, stderr = self.debt_report(revision)
         self.assertEqual(code, 0, stderr)
-        reader.assert_has_calls(reader_calls)
+        self.assertEqual(reader.call_args_list, reader_calls)
         self.assertEqual(reader.call_count, len(reader_calls))
         decode.assert_called_once_with(raw, label)
         discover.assert_called_once()
@@ -586,7 +625,7 @@ requires = "python-suite"
         self.assertEqual([row["id"] for row in rows], list(names))
         self.assert_declarations({row["id"]: row["baseline"] for row in rows}, names)
 
-    def test_policy_sources_share_decoding_and_preserve_baseline_declarations(self):
+    def test_policy_sources_share_decoding_and_preserve_baseline_declarations(self) -> None:
         revision_names = {"floor": "./rev//z.toml", "rev-only": "rev/./a.toml"}
         revision_raw = self.write_debt_policy("requested revision", revision_names)
         self.commit_all()
@@ -632,7 +671,7 @@ requires = "python-suite"
             self.assert_debt_delegation(sha, revision_raw, f"{sha} ({sha}):quality-gate.toml",
                                         revision_names, [])
 
-    def test_effective_policy_keeps_the_digest_of_the_bytes_decoded(self):
+    def test_effective_policy_keeps_the_digest_of_the_bytes_decoded(self) -> None:
         trusted_raw = self.write_debt_policy("trusted source", {"floor": "./trusted//z.toml"})
         self.add_file("tools.lock.toml", "")
         self.commit_all()
@@ -640,7 +679,7 @@ requires = "python-suite"
         working_raw = self.write_debt_policy("working tree", {"floor": "./current//z.toml"})
         decode = policy.decode_policy
 
-        def replace_after_decode(raw, label):
+        def replace_after_decode(raw: bytes, label: str) -> policy.DecodedPolicy:
             decoded = decode(raw, label)
             self.config_path.write_bytes(working_raw + b"\n# changed after decoding\n")
             return decoded
@@ -657,7 +696,7 @@ requires = "python-suite"
                     self.addCleanup(prepared.close)
                     self.assertEqual(prepared.config.policy_sha256, hashlib.sha256(effective).hexdigest())
 
-    def test_raw_baselines_leave_malformed_declarations_to_validation(self):
+    def test_raw_baselines_leave_malformed_declarations_to_validation(self) -> None:
         names = {"floor": "./baselines//floor.toml"}
         raw = self.write_debt_policy("raw declarations", names)
         raw = raw.replace(b"[checks.floor]", b"[checks]\nscalar = false\n\n[checks.floor]")
@@ -675,7 +714,7 @@ requires = "python-suite"
             with self.assertRaisesRegex(policy.ConfigError, r"checks\.invalid\.baseline"):
                 load_config(self.repo)
 
-    def test_invalid_policy_bytes_report_the_selected_source(self):
+    def test_invalid_policy_bytes_report_the_selected_source(self) -> None:
         for raw in (b"\xff", b"[invalid"):
             with self.subTest(raw=raw):
                 self.config_path.write_bytes(raw)
@@ -685,10 +724,10 @@ requires = "python-suite"
                 with self.assertRaises(policy.ConfigError) as invalid:
                     load_config(self.repo)
                 self.assertIn(f"{self.config_path}: expected valid TOML", str(invalid.exception))
-                with self.assertRaises(policy.UsageError) as invalid:
+                with self.assertRaises(policy.UsageError) as usage:
                     trust.prepare_trust(self.repo, str(trusted_root), [])
                 self.assertIn(
-                    f"{self.config_path} at {trusted_root}: expected valid TOML", str(invalid.exception),
+                    f"{self.config_path} at {trusted_root}: expected valid TOML", str(usage.exception),
                 )
                 labels = {None: str(self.config_path), sha: f"{sha} ({sha}):quality-gate.toml"}
                 for revision, label in labels.items():
@@ -696,7 +735,7 @@ requires = "python-suite"
                     self.assertEqual((code, stdout), (2, ""), stderr)
                     self.assertIn(f"{label}: expected valid TOML", stderr)
 
-    def test_lint_uses_the_registered_driver(self):
+    def test_lint_uses_the_registered_driver(self) -> None:
         self.write_config(STUB_CONFIG.replace('adapter = "stub"', 'adapter = "lint"')
                           .replace("count = 4", ""))
         config = load_config(self.repo)
@@ -707,11 +746,11 @@ requires = "python-suite"
             result = self.run_adapter(config, "stub", {"a.py": "python"})
         driver.assert_called_once_with(self.repo, ["a.py"], config.checks["stub"].spec)
         self.assertEqual(result.outcome, "fail")
-        self.assertEqual(result.measurement["diagnostics"], [
+        self.assertEqual(report_value(result.measurement, "diagnostics"), [
             {"path": "a.py", "line": 3, "rule": "fixture", "message": "a diagnostic"},
         ])
 
-    def test_lint_refuses_invalid_ruff_json(self):
+    def test_lint_refuses_invalid_ruff_json(self) -> None:
         spec = lint.LintSpec((), "emacs", 20)
         for payload, reason in (
             (b"", "Expecting value"),
@@ -732,17 +771,19 @@ requires = "python-suite"
 class AdapterRegistrationTests(unittest.TestCase):
     def test_lint_registration(self) -> None:
         descriptor = adapters.ADAPTERS["lint"]
+        assert descriptor.parse is not None
         parsed = descriptor.parse({}, GATE, GATE / "quality-gate.toml", "checks.lint")
         self.assertEqual(descriptor.layer, "detail")
         self.assertEqual(parsed.threshold, 0)
         self.assertIn("baseline", descriptor.keys)
         self.assertFalse(descriptor.runs_suite)
+        self.assertEqual(descriptor.location_coverage, "complete")
         self.assertTrue({"elisp_compile", "elisp_checkdoc"}.isdisjoint(adapters.ADAPTERS))
 
     def test_domain_model_registration(self) -> None:
         descriptor = adapters.ADAPTERS["domain_model"]
-        self.assertIs(descriptor.parse, adapters._domain_model_spec)
-        parsed = adapters._domain_model_spec({}, GATE, GATE / "quality-gate.toml", "checks.domain_model")
+        assert descriptor.parse is not None
+        parsed = descriptor.parse({}, GATE, GATE / "quality-gate.toml", "checks.domain_model")
         self.assertEqual(descriptor.layer, "shape")
         self.assertEqual(parsed.metric_version, "domain-model/1")
         self.assertEqual(parsed.evidence, ("static",))
@@ -765,7 +806,7 @@ class AdapterRegistrationTests(unittest.TestCase):
                 self.assertEqual(descriptor.direction_for_subject("sample.py", "min"), "max")
 
     def test_shim_occurrence_uses_names_and_preserves_location(self) -> None:
-        row = adapters.compat_shims.Finding("source.py", 3, "new", "old")
+        row = compat_shims.Finding("source.py", 3, "new", "old")
         occurrence = adapters._shim_occurrence(row)
         moved = adapters._shim_occurrence(dataclasses.replace(row, line=8))
         self.assertEqual(occurrence.identity, ("new", "old"))
@@ -774,12 +815,12 @@ class AdapterRegistrationTests(unittest.TestCase):
         self.assertEqual(row.diagnostic(), "source.py:3: new aliases old")
 
     def test_swallowed_occurrence_carries_location_and_stable_identity(self) -> None:
-        row = adapters.swallowed_errors.Finding("a.py", 3, "python", "bare except: pass", "handler")
+        row = swallowed_errors.Finding("a.py", 3, "python", "bare except: pass", "handler")
         occurrence = adapters._swallowed_occurrence(row)
         moved = adapters._swallowed_occurrence(dataclasses.replace(row, line=8))
-        self.assertEqual(occurrence, adapters.static_findings.Occurrence(
+        self.assertEqual(occurrence, static_findings.Occurrence(
             "a.py", ("python", "bare except: pass", "handler"), (ratchet.Location("a.py", 3, 3),),
-            row.report(),
+            dict(row.report()),
         ))
         self.assertEqual(occurrence.identity, moved.identity)
 
@@ -796,6 +837,7 @@ class AdapterRegistrationTests(unittest.TestCase):
                 )
                 self.assertIs(adapters.register_adapter(descriptor), descriptor)
                 self.assertIs(adapters.adapter_for(descriptor.name), descriptor)
+                self.assertEqual(descriptor.default_direction, default)
                 for configured in ("max", "min"):
                     self.assertEqual(
                         descriptor.direction_for_subject("any-subject", configured),
@@ -810,6 +852,11 @@ class AdapterRegistrationTests(unittest.TestCase):
                     self.assertIs(adapters.register_adapter(descriptor), descriptor)
                     self.assertIs(adapters.adapter_for(descriptor.name), descriptor)
             self.assertEqual(adapters.adapter_names(), tuple(item.name for item in descriptors))
+        self.assertEqual(adapters.ADAPTERS["command"].no_tests_hint, " (no tests_pattern)")
+        self.assertTrue(adapters.ADAPTERS["elisp_tests"].parse_candidate_inputs)
+        self.assertEqual(adapters.ADAPTERS["python_crap"].requires_adapter, "python_tests")
+        self.assertEqual(adapters.ADAPTERS["clones"].failure_wording, "occurrences")
+        self.assertEqual(adapters.ADAPTERS["clones"].subject_noun, "clone")
 
     def assert_rejected(self, descriptor: adapters.AdapterDescriptor, field: str) -> None:
         before = tuple(adapters.ADAPTERS.items())
@@ -840,7 +887,9 @@ class AdapterRegistrationTests(unittest.TestCase):
         ]
         for field, value in cases:
             with self.subTest(field=field, value=value):
-                self.assert_rejected(dataclasses.replace(descriptor, **{field: value}), field)
+                invalid = dataclasses.replace(descriptor)
+                object.__setattr__(invalid, field, value)
+                self.assert_rejected(invalid, field)
 
     def test_registration_leaves_the_budget_provider_unevaluated(self) -> None:
         def budget(spec: StubSpec) -> int:
@@ -855,20 +904,15 @@ class AdapterRegistrationTests(unittest.TestCase):
 
 
 class CheckDependencyTests(unittest.TestCase):
-    def earlier(self) -> list[SimpleNamespace]:
+    def earlier(self) -> list[policy.CheckDef]:
         return [
-            SimpleNamespace(
-                id="lint", adapter="command", evidence=("static",)
-            ),
-            SimpleNamespace(
-                id="unit", adapter="python_tests", evidence=("tests",)
-            ),
-            SimpleNamespace(
-                id="crap", adapter="python_crap", evidence=("crap",)
-            ),
-            SimpleNamespace(
-                id="acceptance", adapter="python_tests", evidence=("tests",)
-            ),
+            dataclasses.replace(fixture_check(name, adapter), evidence=(evidence,))
+            for name, adapter, evidence in (
+                ("lint", "command", "static"),
+                ("unit", "python_tests", "tests"),
+                ("crap", "python_crap", "crap"),
+                ("acceptance", "python_tests", "tests"),
+            )
         ]
 
     def descriptor(self, *, requires_tests: bool) -> adapters.AdapterDescriptor:
@@ -920,8 +964,8 @@ class PythonTestsAdapterTests(FixtureCase):
                 prefix="check: tests", evidence_dir=evidence_dir,
             )
         self.assertEqual((result.outcome, result.execution), ("error", "error"))
-        self.assertIn("cannot create coverage data directory", result.reason)
-        self.assertIn(str(evidence_dir / "data"), result.reason)
+        self.assertIn("cannot create coverage data directory", result.reason or "")
+        self.assertIn(str(evidence_dir / "data"), result.reason or "")
 
 
 class StubAdapterTests(unittest.TestCase):
@@ -939,21 +983,37 @@ class StubAdapterTests(unittest.TestCase):
 
     def test_adapter_context_requires_keyword_inventory(self) -> None:
         config = self.config(STUB_CONFIG)
-        args = (self.root, config, config.checks["stub"], ["a.py"], {}, "stub", {}, self.root)
-        with self.assertRaisesRegex(TypeError, "keyword-only argument: 'inventory_files'"):
-            adapters.AdapterContext(*args)
+        args: tuple[object, ...] = (
+            self.root,
+            config,
+            config.checks["stub"],
+            ["a.py"],
+            {},
+            "stub",
+            {},
+            self.root,
+        )
+        with self.assertRaisesRegex(TypeError, "inventory_files"):
+            inspect.signature(adapters.AdapterContext).bind(*args)
 
     def test_elisp_crap_uses_the_longest_inventory_path_for_baseline_subjects(self) -> None:
         selected_path = "lisp/calc.el"
         unselected_path = "lisp/calc.el:variant.el"
         context = adapters.AdapterContext(
-            self.root, None, None, [selected_path], {}, "elisp-crap", {}, self.root,
+            self.root,
+            fixture_config(self.root),
+            fixture_check(),
+            [selected_path],
+            {},
+            "elisp-crap",
+            {},
+            self.root,
             inventory_files=[selected_path, unselected_path],
         )
         selected = f"{selected_path}:compute"
         unselected = f"{unselected_path}:compute"
         entries = [ratchet.BaselineEntry(subject, 1, "reviewed") for subject in (selected, unselected)]
-        domain = adapters.elisp_crap._domain(context, [selected_path], entries)
+        domain = elisp_crap._domain(context, [selected_path], entries)
         self.assertEqual(domain.subjects, (selected,))
 
     def test_clone_baseline_sees_inventory_outside_the_planned_inputs(self) -> None:
@@ -967,9 +1027,9 @@ class StubAdapterTests(unittest.TestCase):
         config = self.config(with_clones())
         check = config.checks["clones"]
         classes = {"a.py": "python", "README.md": "doc"}
-        measurement = adapters.clones.CloneMeasurement([], Diagnostics(), "completed")
+        measurement = clones.CloneMeasurement([], Diagnostics(), "completed")
         with (
-            mock.patch.object(adapters.clones, "measure_clones", return_value=measurement) as measure,
+            mock.patch.object(clones, "measure_clones", return_value=measurement) as measure,
             contextlib.redirect_stdout(io.StringIO()),
             contextlib.redirect_stderr(io.StringIO()),
         ):
@@ -1009,9 +1069,9 @@ class StubAdapterTests(unittest.TestCase):
                     )
                 self.assertEqual(result.outcome, "pass", result.reason)
                 expected = "a.py" if argument == "{files}" else argument
-                self.assertEqual(result.diagnostics.argv[-1], expected)
+                self.assertEqual((result.diagnostics.argv or [])[-1], expected)
                 if argument == "{files}":
-                    self.assertIn("no files selected", empty.reason)
+                    self.assertIn("no files selected", empty.reason or "")
                 else:
                     self.assertEqual(empty.outcome, "pass", empty.reason)
 
@@ -1077,7 +1137,7 @@ class StubAdapterTests(unittest.TestCase):
         self.assertTrue(verification.is_satisfied())
         self.assertIn(
             "tests:stub:executed",
-            [finding.subject for finding in verification.findings],
+            [row["subject"] for row in report_rows(verification.to_json(), "findings")],
         )
 
     def test_built_in_adapter_without_a_baseline_accepts_no_entries(self) -> None:

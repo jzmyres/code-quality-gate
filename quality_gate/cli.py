@@ -7,8 +7,9 @@ import io
 import json
 import os
 import sys
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Never
 
 from . import checks, codecharta
 from .adapters import ADAPTERS, load_config
@@ -21,8 +22,7 @@ from .files import (
     resolve_repo,
     resolve_scope,
 )
-from .gate_result import ERROR, REJECTED, error_document, repository_map
-from .json_input import load_json
+from .gate_result import add_scope, error_document, read_repository_map
 from .policy import LAYER_ORDER, CheckDef, Config, GateError, UsageError
 from .tools import (
     _default_lock_path,
@@ -88,7 +88,7 @@ def _refuse_in_agent_sandbox(config: Config, only_ids: list[str] | None) -> None
 class _Parser(argparse.ArgumentParser):
     """An argument parser whose errors are UsageError, not SystemExit."""
 
-    def error(self, message: str) -> None:
+    def error(self, message: str) -> Never:
         raise UsageError(f"{self.prog}: {message}")
 
 
@@ -208,6 +208,55 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+@dataclass(frozen=True)
+class _Options:
+    repo: str | None = None
+    command: str = ""
+    list_class: str | None = None
+    policy_from: str | None = None
+    allow_protected: list[str] = field(default_factory=list)
+    tools_command: str = ""
+    lock: str | None = None
+    check: bool = False
+    name: str = ""
+    base: str | None = None
+    full: bool = False
+    diff_base: str | None = None
+    ledger: str | None = None
+    json: bool = False
+    only: list[str] | None = None
+    prune: list[str] = field(default_factory=list)
+    record: str | None = None
+    reason: str | None = None
+    check_ids: list[str] = field(default_factory=list)
+    revision: str | None = None
+    result: str = ""
+    output: str | None = None
+    codecharta: bool = False
+
+    def check_scope(self) -> CheckScope | None:
+        if self.command != "check":
+            return None
+        return requested_scope(full=self.full, only=self.only, base=self.base, prune=bool(self.prune))
+
+
+@dataclass
+class _Invocation:
+    scope: CheckScope | None = None
+    loaded_digest: str | None = None
+
+
+def _read_options(raw: list[str]) -> tuple[_Options, UsageError | None]:
+    """Argparse validates the values, including defaults for unselected subcommands."""
+    namespace = argparse.Namespace()
+    error = None
+    try:
+        build_parser().parse_args(raw, namespace=namespace)
+    except UsageError as problem:
+        error = problem
+    return _Options(**vars(namespace)), error
+
+
 def _repo_hint(raw: list[str]) -> Path | None:
     for index, argument in enumerate(raw):
         if argument == "--repo" and index + 1 < len(raw):
@@ -221,16 +270,15 @@ def _print_error_document(
     root: Path | None,
     message: str,
     raw: list[str],
-    options: dict[str, Any],
+    options: _Options,
+    invocation: _Invocation,
 ) -> None:
-    if options.get("command") == "map":
-        return
     root = root if root is not None else _repo_hint(raw)
     policy = root / "quality-gate.toml" if root is not None else None
-    document = error_document(policy, message, loaded_digest=options.get("loaded_digest"))
-    scope = _error_check_scope(options)
+    document = error_document(policy, message, loaded_digest=invocation.loaded_digest)
+    scope = invocation.scope or options.check_scope()
     if scope is not None:
-        document.update(scope.report())
+        add_scope(document, scope)
     print(
         json.dumps(
             document,
@@ -250,13 +298,13 @@ def _reject_nul(raw: list[str]) -> None:
         )
 
 
-def _run_builtin(root: Path, config: Any, args: Any) -> int:
+def _run_builtin(root: Path, config: Config, args: _Options) -> int:
     if args.command == "inventory":
         return command_inventory(root, config, args.list_class)
     return command_hygiene(root, config)
 
 
-def _dispatch(root: Path, config: Any, args: Any) -> int:
+def _dispatch(root: Path, config: Config, args: _Options, scope: CheckScope | None) -> int:
     if args.command in STANDALONE_BUILTINS:
         return _run_builtin(root, config, args)
     if args.command == "worklist":
@@ -268,16 +316,16 @@ def _dispatch(root: Path, config: Any, args: Any) -> int:
         json_output=args.json,
         prune_ids=args.prune,
         only_ids=args.only,
-        scope=args.scope,
+        scope=scope,
         ledger_path=args.ledger,
-        record=(args.record, args.reason) if args.record is not None else None,
+        record=(args.record, args.reason) if args.record is not None and args.reason is not None else None,
     )
 
 
-def _run_tools(args: Any) -> int:
+def _run_tools(args: _Options) -> int:
     lock = (
         Path(args.lock).expanduser()
-        if getattr(args, "lock", None)
+        if args.lock
         else _default_lock_path()
     )
     if args.tools_command == "fetch":
@@ -285,15 +333,11 @@ def _run_tools(args: Any) -> int:
     return command_tools_path(lock, args.name)
 
 
-def _map_json(args: argparse.Namespace) -> tuple[str, dict[str, int]]:
+def _map_json(args: _Options) -> tuple[str, dict[str, int]]:
     source = Path(args.result)
-    omitted = {}
+    omitted: dict[str, int] = {}
     try:
-        document = load_json(source.read_text(encoding="utf-8"))
-        decision = document["decision"]
-        if decision not in checks.DECISION_MESSAGES and decision not in ("blocked", ERROR, REJECTED):
-            raise ValueError("invalid decision")
-        projection = repository_map(document)
+        projection = read_repository_map(source, checks.DECISION_MESSAGES)
         if args.codecharta:
             projection, omitted = codecharta.export(projection, source.stem)
         snapshot = json.dumps(projection, indent=2, allow_nan=False, ensure_ascii=not args.codecharta)
@@ -309,7 +353,7 @@ def _write_map(path: str, snapshot: str) -> None:
         raise UsageError(f"map: cannot write {path}: {error}") from error
 
 
-def _run_map(args: argparse.Namespace) -> int:
+def _run_map(args: _Options) -> int:
     if args.codecharta and args.output is None:
         raise UsageError("map: --codecharta requires --output")
     snapshot, omitted = _map_json(args)
@@ -323,13 +367,14 @@ def _run_map(args: argparse.Namespace) -> int:
     return 0
 
 
-def _run_trusted_check(root: Path, args: Any) -> int:
+def _run_trusted_check(root: Path, args: _Options, invocation: _Invocation) -> int:
     if args.prune:
         raise UsageError(
             "qg.py: --prune: cannot be combined with --policy-from"
         )
+    assert args.policy_from is not None
     trust = prepare_trust(root, args.policy_from, args.allow_protected)
-    args.loaded_digest = trust.config.policy_sha256
+    invocation.loaded_digest = trust.config.policy_sha256
     try:
         _refuse_in_agent_sandbox(trust.config, args.only)
     except UsageError:
@@ -342,14 +387,15 @@ def _run_trusted_check(root: Path, args: Any) -> int:
         prune_ids=args.prune,
         only_ids=args.only,
         trust=trust,
-        scope=args.scope,
+        scope=invocation.scope,
         ledger_path=args.ledger,
     )
 
 
-def _run_trusted_inventory(root: Path, args: Any) -> int:
+def _run_trusted_inventory(root: Path, args: _Options, invocation: _Invocation) -> int:
+    assert args.policy_from is not None
     trust = prepare_trust(root, args.policy_from, args.allow_protected)
-    args.loaded_digest = trust.config.policy_sha256
+    invocation.loaded_digest = trust.config.policy_sha256
     try:
         if trust.report_blocked():
             return 1
@@ -370,22 +416,22 @@ _TRUSTED_COMMANDS = {
 }
 
 
-def _reject_affected_prune(args: Any) -> None:
-    if getattr(args, "base", None) is not None and args.prune:
+def _reject_affected_prune(args: _Options) -> None:
+    if args.base is not None and args.prune:
         raise UsageError("qg.py: --base: cannot be combined with --prune")
 
 
-def _requested_check_scope(args: Any) -> None:
-    if args.command != "check":
+def _requested_check_scope(args: _Options, invocation: _Invocation) -> None:
+    invocation.scope = args.check_scope()
+    if invocation.scope is None:
         return
-    args.scope = requested_scope(full=args.full, only=args.only, base=args.base, prune=bool(args.prune))
     _validate_record_options(args)
     if args.full and (args.only is not None or args.base is not None):
         raise UsageError("qg.py: --full: cannot be combined with --only or --base")
     _reject_partial_options(args)
 
 
-def _validate_record_options(args: Any) -> None:
+def _validate_record_options(args: _Options) -> None:
     if args.record is None:
         if args.reason is not None:
             raise UsageError("qg.py: --reason: requires --record")
@@ -397,7 +443,7 @@ def _validate_record_options(args: Any) -> None:
         raise UsageError("qg.py: --record: requires a non-empty --reason")
 
 
-def _reject_record_conflicts(args: Any) -> None:
+def _reject_record_conflicts(args: _Options) -> None:
     if args.record not in LAYER_ORDER:
         raise UsageError(
             f"qg.py: --record: unknown layer {args.record!r}; expected {', '.join(LAYER_ORDER)}"
@@ -413,7 +459,7 @@ def _reject_record_conflicts(args: Any) -> None:
             raise UsageError(f"qg.py: --record: cannot be combined with {flag}")
 
 
-def _reject_partial_options(args: Any) -> None:
+def _reject_partial_options(args: _Options) -> None:
     _reject_affected_prune(args)
     if not args.only:
         return
@@ -423,61 +469,58 @@ def _reject_partial_options(args: Any) -> None:
         raise UsageError("qg.py: --only: cannot be combined with --policy-from")
 
 
-def _run_gate(root: Path, args: Any) -> int:
+def _run_gate(root: Path, args: _Options, invocation: _Invocation) -> int:
     trusted = _TRUSTED_COMMANDS.get(args.command)
     if trusted is not None and args.policy_from is not None:
-        return trusted(root, args)
-    if getattr(args, "allow_protected", None):
+        return trusted(root, args, invocation)
+    if args.allow_protected:
         raise UsageError(
             "qg.py: --allow-protected: expected --policy-from"
         )
     if args.command == "debt":
         return command_debt(root, args.revision, args.json)
     config = load_config(root)
-    args.loaded_digest = config.policy_sha256
+    invocation.loaded_digest = config.policy_sha256
     load_tools(_default_lock_path())
-    return _dispatch(root, config, args)
-
-
-def _error_check_scope(options: dict[str, Any]) -> CheckScope | None:
-    scope = options.get("scope")
-    if scope is not None or options.get("command") != "check":
-        return scope
-    return requested_scope(
-        full=options.get("full", False), only=options.get("only"), base=options.get("base"),
-        prune=bool(options.get("prune")),
-    )
+    return _dispatch(root, config, args, invocation.scope)
 
 
 def _report_cli_error(
-    error: GateError, root: Path | None, args: argparse.Namespace, raw: list[str],
+    error: GateError, root: Path | None, args: _Options, raw: list[str], invocation: _Invocation,
 ) -> int:
-    options = vars(args)
-    if not isinstance(error, UsageError) and options.get("command") != "check":
+    if not isinstance(error, UsageError) and args.command != "check":
         raise error
-    if "--json" in raw:
-        _print_error_document(root, str(error), raw, options)
-    print(error, *getattr(error, "__notes__", ()), sep="\n", file=sys.stderr)
+    if "--json" in raw and args.command != "map":
+        _print_error_document(root, str(error), raw, args, invocation)
+    notes: tuple[str, ...] = tuple(vars(error).get("__notes__", ()))
+    print(error, *notes, sep="\n", file=sys.stderr)
     return error.exit_code
+
+
+def _run_standalone(args: _Options) -> int:
+    if args.command == "tools":
+        return _run_tools(args)
+    return _run_map(args)
 
 
 def _main(raw: list[str]) -> int:
     root: Path | None = None
-    args = argparse.Namespace()
+    args = _Options()
+    invocation = _Invocation()
     try:
         _reject_nul(raw)
-        build_parser().parse_args(raw, namespace=args)
-        if args.command == "tools":
-            return _run_tools(args)
-        if args.command == "map":
-            return _run_map(args)
-        _requested_check_scope(args)
+        args, error = _read_options(raw)
+        if error is not None:
+            raise error
+        if args.command in {"tools", "map"}:
+            return _run_standalone(args)
+        _requested_check_scope(args, invocation)
         root = resolve_repo(args.repo)
-        if args.command == "check":
-            resolve_scope(root, args.scope, args.base, args.diff_base)
-        return _run_gate(root, args)
+        if invocation.scope is not None:
+            resolve_scope(root, invocation.scope, args.base, args.diff_base)
+        return _run_gate(root, args, invocation)
     except GateError as error:
-        return _report_cli_error(error, root, args, raw)
+        return _report_cli_error(error, root, args, raw, invocation)
 
 
 def main(argv: list[str] | None = None) -> int:

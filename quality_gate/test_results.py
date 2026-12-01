@@ -8,25 +8,29 @@ import sys
 import tempfile
 import time
 from collections import Counter
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from enum import StrEnum
 from pathlib import Path
-from typing import Any
+from typing import Literal, NotRequired, Protocol, TypedDict, runtime_checkable
 
 from .files import MeasurementUnavailableError
 from .gate_result import (
+    AdapterContext,
+    CheckResult,
+    CoverageEvidence as CoverageEvidence,
     _check_result,
     _combined_reason,
     _finish_test_result,
+    _TimedSpec,
     _merge_temporary_reason,
     _tests_result,
 )
 from .json_input import load_json
-from .policy import UsageError
+from .policy import CheckDef, UsageError
 from .ratchet import FindingResult
-from .resources import Boundary, Sampler
-from .runner import RunResult, execution_outcome
+from .resources import Boundary, MemorySummary, Sampler, TestMemory
+from .runner import Diagnostics, RunResult, execution_outcome
 from .tools import _make_directories_writable
 
 TEMPORARY_PATH_LIMIT = 10
@@ -142,14 +146,26 @@ def _suite_probe_error(child: RunResult) -> str:
             or f"{child.execution}, exit {child.returncode}")
 
 
+def _suite_text_fields(value: object, field: str) -> dict[str, str]:
+    if not isinstance(value, dict) or not all(
+        isinstance(name, str) and isinstance(text, str) for name, text in value.items()
+    ):
+        raise ValueError(f"{field}: expected an object with string values")
+    return value
+
+
 def read_suite_evidence(report: Path, child: RunResult) -> SuiteEvidence:
     if (child.execution, child.returncode) != ("completed", 0):
         raise MeasurementUnavailableError(f"suite could not start or complete: {_suite_probe_error(child)}")
     try:
         document = load_json(report.read_text(encoding="utf-8"))
+        if not isinstance(document, dict):
+            raise ValueError("expected a suite evidence object")
+        outcomes = _suite_text_fields(document["outcomes"], "outcomes")
         return SuiteEvidence(
-            document["tests"], {name: Outcome(status) for name, status in document["outcomes"].items()},
-            document["collection_errors"],
+            _suite_text_fields(document["tests"], "tests"),
+            {name: Outcome(status) for name, status in outcomes.items()},
+            _suite_text_fields(document["collection_errors"], "collection_errors"),
         )
     except (KeyError, TypeError, AttributeError, OSError, ValueError) as error:
         raise MeasurementUnavailableError(f"invalid suite evidence: {error}") from error
@@ -171,6 +187,12 @@ class TestRecord:
     worker_pid: int | None = None
 
 
+class _CountFields(TypedDict, total=False):
+    measurement: Mapping[str, object]
+    tests_ran: int
+    tests_skipped: int
+
+
 @dataclass(frozen=True)
 class Counts:
     ran: int
@@ -180,8 +202,8 @@ class Counts:
     def executed(self) -> int:
         return self.ran - self.skipped
 
-    def fields(self) -> dict[str, Any]:
-        return dict(measurement={"tests": self.executed}, tests_ran=self.ran, tests_skipped=self.skipped)
+    def fields(self) -> _CountFields:
+        return {"measurement": {"tests": self.executed}, "tests_ran": self.ran, "tests_skipped": self.skipped}
 
 
 def count_outcomes(records: Sequence[TestRecord]) -> Counter[Outcome]:
@@ -209,11 +231,31 @@ def _findings(
     ]
 
 
-def _native_row(record: TestRecord, sampler: Sampler | None) -> dict[str, Any]:
+class _NativeRow(TestMemory):
+    position: int | None
+    id: str
+    outcome: str
+    duration_seconds: float | None
+    worker_pid: int | None
+    started_at: float | None
+    ended_at: float | None
+    expected: NotRequired[bool]
+    condition: NotRequired[str | None]
+
+
+class _ResourceSummary(MemorySummary):
+    slowest_tests: list[_NativeRow]
+    highest_memory_tests: list[_NativeRow]
+
+
+type _ResourceField = Literal["duration_seconds", "peak_rss_mib"]
+
+
+def _native_row(record: TestRecord, sampler: Sampler | None) -> _NativeRow:
     worker_pid, started_at, ended_at = record.boundary or (record.worker_pid, None, None)
     if sampler is not None:
         record = replace(record, **sampler.test_memory(worker_pid, started_at, ended_at))
-    row = {
+    row: _NativeRow = {
         "position": record.position, "id": record.name,
         "outcome": record.native_outcome, "duration_seconds": record.duration,
         "worker_pid": worker_pid,
@@ -228,27 +270,27 @@ def _native_row(record: TestRecord, sampler: Sampler | None) -> dict[str, Any]:
     return row
 
 
-def _native_rows(records: Sequence[TestRecord], sampler: Sampler | None) -> list[dict[str, Any]]:
+def _native_rows(records: Sequence[TestRecord], sampler: Sampler | None) -> list[_NativeRow]:
     return [_native_row(record, sampler) for record in records if record.position is not None]
 
 
-def _top_tests(rows: list[dict], field: str) -> list[dict]:
-    measured = (row for row in rows if row[field] is not None)
-    return sorted(measured, key=lambda row: (-row[field], row["position"]))[:10]
+def _top_tests(rows: list[_NativeRow], field: _ResourceField) -> list[_NativeRow]:
+    measured = [(-amount, row["position"], row) for row in rows if (amount := row[field]) is not None]
+    return [row for _, _, row in sorted(measured, key=lambda item: (item[0], item[1]))[:10]]
 
 
-def _resource_line(label: str, rows: list[dict], field: str, unit: str) -> str:
+def _resource_line(label: str, rows: list[_NativeRow], field: _ResourceField, unit: str) -> str:
     values = ", ".join(f"{json.dumps(row['id'])} ({row[field]:.3f}{unit})" for row in rows[:3])
     return f"{label}: {values or 'not measured'}"
 
 
-def _peak_memory_text(summary: dict) -> str:
+def _peak_memory_text(summary: MemorySummary) -> str:
     if summary["peak_pss_mib"] is None:
         return f"peak memory not measured ({summary['memory_reason']})"
     return f"peak {summary['peak_pss_mib']:.0f} MiB PSS, {summary['processes_at_peak_pss']} processes"
 
 
-def _suite_summary_text(result: Any) -> str:
+def _suite_summary_text(result: CheckResult) -> str:
     count = (result.measurement or {}).get("tests")
     tests = "test count unavailable" if count is None else f"{count} tests"
     tool = result.tool or {}
@@ -256,21 +298,22 @@ def _suite_summary_text(result: Any) -> str:
     return f"{tests}{version}, {result.duration_seconds:.2f}s"
 
 
-def _print_resources(prefix: str, result: Any, summary: dict) -> None:
+def _print_resources(prefix: str, result: CheckResult, summary: _ResourceSummary) -> None:
     stream = sys.stdout if result.outcome == "pass" else sys.stderr
     outcome = {"pass": "passed", "fail": "failed"}.get(result.outcome, result.outcome)
     print(
         f"{prefix}: {outcome} ({_suite_summary_text(result)}, {_peak_memory_text(summary)})",
         file=stream, flush=True,
     )
-    for label, key, field, unit in (
-        ("slowest tests", "slowest_tests", "duration_seconds", "s"),
-        ("highest-memory tests", "highest_memory_tests", "peak_rss_mib", " MiB RSS"),
-    ):
-        print(f"{prefix}: {_resource_line(label, summary[key], field, unit)}", file=stream, flush=True)
+    slowest = _resource_line("slowest tests", summary["slowest_tests"], "duration_seconds", "s")
+    largest = _resource_line(
+        "highest-memory tests", summary["highest_memory_tests"], "peak_rss_mib", " MiB RSS",
+    )
+    for row in (slowest, largest):
+        print(f"{prefix}: {row}", file=stream, flush=True)
 
 
-def _run_resources(rows: list[dict], sampler: Sampler, sharded: bool) -> dict:
+def _run_resources(rows: list[_NativeRow], sampler: Sampler, sharded: bool) -> MemorySummary:
     pids = {row["worker_pid"] for row in rows if row["worker_pid"] is not None}
     if sharded:
         return sampler.summary(pids | sampler.direct_workers)
@@ -279,13 +322,20 @@ def _run_resources(rows: list[dict], sampler: Sampler, sharded: bool) -> dict:
     return sampler.summary(pids or None)
 
 
+def _reported_native_rows(value: object) -> list[_NativeRow]:
+    assert isinstance(value, list)
+    return value
+
+
 def report_resources(
-    context: Any, result: Any, sampler: Sampler, *, sharded: bool = False,
-) -> Any:
-    rows = result.report_fields.get("test_results", [])
-    summary = _run_resources(rows, sampler, sharded)
-    summary["slowest_tests"] = _top_tests(rows, "duration_seconds")
-    summary["highest_memory_tests"] = _top_tests(rows, "peak_rss_mib")
+    context: AdapterContext, result: CheckResult, sampler: Sampler, *, sharded: bool = False,
+) -> CheckResult:
+    rows = _reported_native_rows(result.report_fields.get("test_results", []))
+    summary: _ResourceSummary = {
+        **_run_resources(rows, sampler, sharded),
+        "slowest_tests": _top_tests(rows, "duration_seconds"),
+        "highest_memory_tests": _top_tests(rows, "peak_rss_mib"),
+    }
     result.report_fields["test_resources"] = summary
     path = context.evidence_dir / "test-resources.json"
     try:
@@ -320,16 +370,35 @@ def _ert_reason(counts: Counts, outcomes: Counter[Outcome], failures: list[TestR
     return None
 
 
+class _SuiteContext(Protocol):
+    @property
+    def check(self) -> CheckDef:
+        ...
+
+    @property
+    def prefix(self) -> str:
+        ...
+
+
+@runtime_checkable
+class _ElispSuite(Protocol):
+    @property
+    def suite(self) -> str:
+        ...
+
+
 def finish_ert(
-    context: Any, start: float, child: Any, records: list[TestRecord],
-    evidence: Path, definitions: list, version: str, temporary_reason: str | None,
+    context: _SuiteContext, start: float, child: RunResult, records: list[TestRecord],
+    evidence: Path, definitions: Sequence[Mapping[str, object]], version: str, temporary_reason: str | None,
     *, sampler: Sampler | None = None,
-) -> Any:
+) -> CheckResult:
     outcomes = count_outcomes(records)
     counts = Counts(len(records), outcomes[Outcome.SKIPPED])
     failures = _failures(records)
     reason = _ert_reason(counts, outcomes, failures)
     spec = context.check.spec
+    assert isinstance(spec, _ElispSuite)
+    assert isinstance(spec, _TimedSpec)
     result = _check_result(
         context.check, start, "fail" if reason else "pass", reason=reason,
         diagnostics=child.diagnostics(), budget_seconds=spec.budget_seconds, evidence_path=evidence,
@@ -343,11 +412,8 @@ def finish_ert(
     return result
 
 
-@dataclass(frozen=True)
-class CoverageEvidence:
-    path: Path
-    configuration: Path
-    settings: str
+type PythonSummary = tuple[int | None, int | None, str | None, CheckResult | None]
+type UnittestEvidence = tuple[list[TestRecord] | None, str | None]
 
 
 def _python_summary_reason(
@@ -367,28 +433,31 @@ def _python_exit_reason(returncode: int | None, counts: Counts | None) -> str | 
 
 
 def _python_summary_result(
-    context: Any, child: Any, start: float, summary: tuple,
-) -> Any:
+    context: _SuiteContext, child: RunResult, start: float, summary: PythonSummary,
+) -> CheckResult:
     ran, skipped, count_error, failure = summary
     if failure is not None:
         return failure
-    counts = None if None in (ran, skipped) else Counts(ran, skipped)
+    counts = Counts(ran, skipped) if ran is not None and skipped is not None else None
     reason, outcome = _python_summary_reason(child.returncode, count_error, counts)
-    fields = counts.fields() if counts is not None else {}
+    fields: _CountFields = counts.fields() if counts is not None else {}
     check = context.check
+    spec = check.spec
+    assert isinstance(spec, _TimedSpec)
     if reason is not None:
         return _tests_result(
-            check, check.spec, start, context.prefix, reason, outcome=outcome,
-            diagnostics=child.diagnostics(), report=False, **fields,
+            check, spec, start, context.prefix, reason, outcome=outcome,
+            diagnostics=child.diagnostics(), report=False, measurement=fields.get("measurement"),
+            tests_ran=fields.get("tests_ran"), tests_skipped=fields.get("tests_skipped"),
         )
     return _check_result(
-        check, start, "pass", budget_seconds=check.spec.budget_seconds,
+        check, start, "pass", budget_seconds=spec.budget_seconds,
         diagnostics=child.diagnostics(), **fields,
     )
 
 
 def _unittest_report_error(
-    report: Path | None, child: Any, failures: list[Any], error: str | None,
+    report: Path | None, child: RunResult, failures: list[FindingResult], error: str | None,
 ) -> str | None:
     if child.returncode == 0 and failures:
         subjects = ", ".join(finding.subject for finding in failures)
@@ -397,8 +466,8 @@ def _unittest_report_error(
 
 
 def _attach_unittest_report(
-    result: Any, child: Any, report: Path | None,
-    records: list[TestRecord] | None, findings: list[Any], error: str | None,
+    result: CheckResult, child: RunResult, report: Path | None,
+    records: list[TestRecord] | None, findings: list[FindingResult], error: str | None,
     sampler: Sampler | None,
 ) -> None:
     if records is not None:
@@ -410,33 +479,36 @@ def _attach_unittest_report(
 
 
 def _with_coverage(
-    result: Any, start: float, temporary_reason: str | None, report_error: str | None,
-    collect_coverage: Callable,
-) -> Any:
+    result: CheckResult, start: float, temporary_reason: str | None, report_error: str | None,
+    collect_coverage: Callable[[], CoverageEvidence | CheckResult],
+) -> CheckResult:
     if result.outcome != "pass" or temporary_reason is not None or report_error is not None:
         return result
     coverage = collect_coverage()
     if not isinstance(coverage, CoverageEvidence):
         return coverage
     result.evidence_path = coverage.path
-    result.adapter_data = {"coverage_config": coverage.configuration, "coverage_settings": coverage.settings}
+    result.adapter_data = coverage
     result.duration_seconds = time.monotonic() - start
     return result
 
 
-def translate(driver: Callable, evidence: Any) -> Any:
+def translate[Native, Evidence](driver: Callable[[Native], Evidence], evidence: Native) -> Evidence:
     """Translate native suite evidence through its registered driver."""
     return driver(evidence)
 
 
 def finish_python(
-    context: Any, start: float, child: Any, report: Path | None, temporary_reason: str | None,
-    *, translator: Callable, read_summary: Callable, collect_coverage: Callable,
+    context: _SuiteContext, start: float, child: RunResult, report: Path | None, temporary_reason: str | None,
+    *, translator: Callable[[Path | None], UnittestEvidence], read_summary: Callable[[], PythonSummary],
+    collect_coverage: Callable[[], CoverageEvidence | CheckResult],
     sampler: Sampler | None = None,
-) -> Any:
+) -> CheckResult:
     combined = child.combined_text
+    spec = context.check.spec
+    assert isinstance(spec, _TimedSpec)
     failure = python_execution_failure(
-        context.check, context.check.spec, child, child.diagnostics(), context.prefix, start,
+        context.check, spec, child, child.diagnostics(), context.prefix, start,
     )
     if failure is not None:
         return _finish_test_result(failure, temporary_reason, context.prefix, combined)
@@ -444,7 +516,7 @@ def finish_python(
         records, error = translate(translator, report)
     except MeasurementUnavailableError as unavailable:
         result = _tests_result(
-            context.check, context.check.spec, start, context.prefix, str(unavailable),
+            context.check, spec, start, context.prefix, str(unavailable),
             outcome="unsupported", report=False,
         )
         return _finish_test_result(result, temporary_reason, context.prefix, combined)
@@ -459,13 +531,13 @@ def finish_python(
 
 
 def python_execution_failure(
-    check: Any,
-    spec: Any,
-    run_result: Any,
-    diagnostics: Any,
+    check: CheckDef,
+    spec: _TimedSpec,
+    run_result: RunResult,
+    diagnostics: Diagnostics,
     prefix: str,
     start: float,
-) -> Any:
+) -> CheckResult | None:
     outcome = execution_outcome(run_result.execution)
     if outcome.error:
         reason = run_result.error or "cannot run command"
@@ -492,6 +564,7 @@ def python_execution_failure(
             report=False,
         )
     if outcome.signal:
+        assert run_result.returncode is not None
         return _tests_result(
             check,
             spec,

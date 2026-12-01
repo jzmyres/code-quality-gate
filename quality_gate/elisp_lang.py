@@ -4,21 +4,24 @@ from __future__ import annotations
 import json
 import subprocess
 from collections import Counter, defaultdict
-from collections.abc import Iterator
-from dataclasses import dataclass
+from collections.abc import Iterator, Mapping, Sequence
+from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Any
 
 from . import compat_shims, domain_model, elisp_batch, swallowed_errors
 from . import names as naming
 from . import speculative_generality as generality
 from .comments import CommentSource, Finding, ReadError, _allowed, _shebang_words, read_files
-from .json_input import load_json
-from .languages import Owner, VariantShapes, has_letter
-from .module_graph import Edge, GraphSource, _unresolved
-from .runner import execution_outcome, mark_step, run
+from .elisp_rules import DEFAULT_RULES
+from .json_input import array, field as json_field, load_json, optional_field
+from .languages import (
+    CallSite, ElispCrapSpec, FileIndex, FunctionShape, NativeFunction, Owner, VariantShapes, Wrapper,
+    has_letter, is_native_test_path,
+)
+from .module_graph import Edge, ElispGraphRows, GraphSource, _unresolved
+from .runner import RunResult, execution_outcome, mark_step, run
 
 
 _ELISP_SCAN = r"""
@@ -124,7 +127,13 @@ def _elisp_sections(
     return sections
 
 
-def _elisp_exempt_lines(rows: list, name: str, positions: list, emacs_script: bool) -> set[int]:
+type _CommentRow = tuple[int, str, str]
+type _CommentPositions = tuple[int, int, int | None, int | None]
+
+
+def _elisp_exempt_lines(
+    rows: list[_CommentRow], name: str, positions: _CommentPositions, emacs_script: bool
+) -> set[int]:
     last, first_code, commentary, code = positions
     physical_lines = {line: physical for line, _, physical in rows}
     eligible = {"header": 2 if emacs_script else 1, "footer": last}
@@ -135,13 +144,22 @@ def _elisp_exempt_lines(rows: list, name: str, positions: list, emacs_script: bo
     }
 
 
-def _elisp_reports(root: Path, files: list[str], emacs: str, budget: int) -> list:
+@dataclass(frozen=True)
+class _CommentReport:
+    path: str
+    comments: list[_CommentRow]
+    positions: _CommentPositions
+    shebang: str | None
+
+
+def _elisp_reports(root: Path, files: list[str], emacs: str, budget: int) -> list[_CommentReport | ReadError]:
     with TemporaryDirectory(prefix="qg-comments-") as temporary:
         manifest = Path(temporary) / "files.json"
         manifest.write_text(json.dumps(files, ensure_ascii=False), encoding="utf-8")
         command = [*elisp_batch.batch_command(emacs, Path("lisp-mnt"), _ELISP_SCAN), str(manifest)]
         result = subprocess.run(command, cwd=root, timeout=budget, capture_output=True, check=True)
-    return json.loads(result.stdout)
+    document: object = json.loads(result.stdout)
+    return [_elisp_comment_report(row) for row in array(document, "Emacs comment report")]
 
 
 def _emacs_script(shebang: str) -> bool:
@@ -155,10 +173,34 @@ def _emacs_script(shebang: str) -> bool:
     return name == "emacs"
 
 
-def _elisp_rows(path: str, report: list) -> list[Finding]:
-    rows, *positions, shebang = report
+def _comment_row(row: object) -> _CommentRow:
+    match row:
+        case [int() as line, str() as text, str() as physical]:
+            return line, text, physical
+        case _:
+            raise ValueError("invalid Emacs comment row")
+
+
+def _elisp_comment_report(report: object) -> _CommentReport | ReadError:
+    match report:
+        case [str(path), [list(comments), int(last), int(first), commentary, code, shebang], None]:
+            label = f"{path}: invalid Emacs comment report"
+            positions = (
+                last, first, optional_field(commentary, int, label), optional_field(code, int, label),
+            )
+            return _CommentReport(path, [_comment_row(row) for row in comments], positions,
+                                  optional_field(shebang, str, label))
+        case [str(path), _, str(error)]:
+            return ReadError(path, f"cannot read {path}: {error}")
+        case [str(path), _, None]:
+            raise ValueError(f"{path}: invalid Emacs comment report")
+    raise ValueError("invalid Emacs comment file report")
+
+
+def _elisp_rows(report: _CommentReport) -> list[Finding]:
+    path, rows, shebang = report.path, report.comments, report.shebang
     emacs_script = _emacs_script(shebang or "")
-    exempt = _elisp_exempt_lines(rows, Path(path).name, positions, emacs_script)
+    exempt = _elisp_exempt_lines(rows, Path(path).name, report.positions, emacs_script)
     findings = [Finding.from_text(path, line, text) for line, text, _ in rows if line not in exempt]
     if shebang and not emacs_script:
         findings.insert(0, Finding.from_text(path, 1, shebang.removeprefix("\ufeff")))
@@ -174,11 +216,11 @@ def _elisp_findings(
         return [], [ReadError(path, f"cannot read {path}: {error}") for path in files]
 
     findings, errors = [], []
-    for path, report, error in reports:
-        if error is None:
-            findings.extend(_elisp_rows(path, report))
+    for report in reports:
+        if isinstance(report, ReadError):
+            errors.append(report)
         else:
-            errors.append(ReadError(path, f"cannot read {path}: {error}"))
+            findings.extend(_elisp_rows(report))
     return findings, errors
 
 
@@ -202,18 +244,42 @@ def _form_batch(context: CommentSource, files: list[str], helper: Path | None, f
     return result.stdout
 
 
-def _form_reports(report_bytes: bytes, files: list[str]) -> dict[str, tuple]:
-    reports = {path: (rows, error) for path, rows, error in json.loads(report_bytes)}
+type _FormReports = Mapping[str, tuple[Sequence[object] | None, str | None]]
+
+
+def _form_reports(report_bytes: bytes, files: list[str]) -> _FormReports:
+    document: object = json.loads(report_bytes)
+    reports: dict[str, tuple[list[object] | None, str | None]] = {}
+    for row in array(document, "Emacs reader report"):
+        match row:
+            case [str() as path, list() as rows, None]:
+                reports[path] = (rows, None)
+            case [str() as path, None, str() as error]:
+                reports[path] = (None, error)
+            case _:
+                raise ValueError("invalid Emacs reader file report")
     if reports.keys() != set(files):
         raise ValueError("expected an Emacs reader report for each selected file")
     return reports
 
 
-def _elisp_names_file(reports: dict[str, tuple], _source: Path, path: str) -> list[naming.Binding]:
+def _form_rows(reports: _FormReports, path: str) -> Sequence[object]:
     rows, error = reports[path]
     if error is not None:
         raise ValueError(error)
-    return [naming.Binding(path, line, name, global_symbol) for line, name, global_symbol in rows]
+    assert rows is not None
+    return rows
+
+
+def _elisp_names_file(reports: _FormReports, _source: Path, path: str) -> list[naming.Binding]:
+    findings = []
+    for row in _form_rows(reports, path):
+        match row:
+            case [int() as line, str() as name, bool() as global_symbol]:
+                findings.append(naming.Binding(path, line, name, global_symbol))
+            case _:
+                raise ValueError("invalid Emacs names row")
+    return findings
 
 
 def measure_names(
@@ -227,14 +293,15 @@ def measure_names(
     return read_files(context.root, files, partial(_elisp_names_file, reports))
 
 
-def _swallowed_file(reports: dict[str, tuple], _source: Path, path: str) -> list[swallowed_errors.Finding]:
-    rows, error = reports[path]
-    if error is not None:
-        raise ValueError(error)
-    return [
-        swallowed_errors.Finding(path, line, "lisp", construct, signature)
-        for line, construct, signature in rows
-    ]
+def _swallowed_file(reports: _FormReports, _source: Path, path: str) -> list[swallowed_errors.Finding]:
+    findings = []
+    for row in _form_rows(reports, path):
+        match row:
+            case [int() as line, str() as construct, str() as signature]:
+                findings.append(swallowed_errors.Finding(path, line, "lisp", construct, signature))
+            case _:
+                raise ValueError("invalid Emacs swallowed error row")
+    return findings
 
 
 def measure_swallowed_errors(
@@ -251,13 +318,16 @@ def measure_swallowed_errors(
 
 
 def _elisp_shim_file(
-    reports: dict[str, tuple], _source: Path, path: str,
+    reports: _FormReports, _source: Path, path: str,
 ) -> list[tuple[compat_shims.Finding, str]]:
-    rows, error = reports[path]
-    if error is not None:
-        raise ValueError(error)
-    return [(compat_shims.Finding(path, line, alias, target), status)
-            for line, alias, target, status in rows]
+    findings = []
+    for row in _form_rows(reports, path):
+        match row:
+            case [int() as line, str() as alias, str() as target, str() as status]:
+                findings.append((compat_shims.Finding(path, line, alias, target), status))
+            case _:
+                raise ValueError("invalid Emacs compatibility shim row")
+    return findings
 
 
 def measure_compat_shims(
@@ -283,12 +353,12 @@ def measure_compat_shims(
     return findings, errors
 
 
-def _elisp_feature_key(record: dict) -> bool:
+def _elisp_feature_key(record: Mapping[str, object]) -> bool:
     key = record.get("feature-key")
     return isinstance(key, list) and all(type(code) is int and 0 <= code < 2**22 for code in key)
 
 
-def _valid_elisp_payload(record: dict, modules: set[str], *, single: bool) -> bool:
+def _valid_elisp_payload(record: Mapping[str, object], modules: set[str], *, single: bool) -> bool:
     match record:
         case {"kind": "require" | "path-load", "target": str() as target}:
             return target in modules
@@ -309,21 +379,24 @@ def _valid_elisp_payload(record: dict, modules: set[str], *, single: bool) -> bo
     return False
 
 
-def _graph_elisp_records(records: Any, path: str, modules: set[str]) -> list[dict]:
+def _graph_elisp_records(records: object, path: str, modules: set[str]) -> list[dict[str, object]]:
     if not isinstance(records, list):
         raise ValueError(f"{path}: expected a list of Emacs reader records")
     single = len(records) == 1
+    rows = []
     for index, record in enumerate(records):
         match record:
-            case {"line": int() as line} if (
-                type(line) is int and line > 0 and _valid_elisp_payload(record, modules, single=single)
+            case dict() as row if (
+                type(line := row.get("line")) is int and line > 0
+                and _valid_elisp_payload(row, modules, single=single)
             ):
-                continue
-        raise ValueError(f"{path}: invalid Emacs reader record at index {index}")
-    return records
+                rows.append(row)
+            case _:
+                raise ValueError(f"{path}: invalid Emacs reader record at index {index}")
+    return rows
 
 
-def _graph_elisp_report(report: Path, files: list[str], modules: set[str]) -> dict[str, list[dict]]:
+def _graph_elisp_report(report: Path, files: list[str], modules: set[str]) -> ElispGraphRows:
     document = load_json(report.read_text(encoding="utf-8"))
     if not isinstance(document, dict) or document.keys() != set(files):
         raise ValueError("expected an Emacs reader report for each selected file")
@@ -332,7 +405,7 @@ def _graph_elisp_report(report: Path, files: list[str], modules: set[str]) -> di
 
 def _read_graph_elisp(
     graph: GraphSource, files: list[str],
-) -> dict[str, list[dict]]:
+) -> ElispGraphRows:
     try:
         with TemporaryDirectory(prefix="qg-module-graph-", dir=graph.evidence_dir) as directory:
             manifest = Path(directory) / "files.json"
@@ -352,19 +425,34 @@ def _read_graph_elisp(
         raise ValueError(f"cannot read Emacs Lisp module graph for {', '.join(files)}: {error}") from error
 
 
-def _elisp_records(elisp: dict[str, list[dict]], *kinds: str) -> Iterator[tuple[str, dict]]:
+def _elisp_records(elisp: ElispGraphRows, *kinds: str) -> Iterator[tuple[str, dict[str, object]]]:
     sources = sorted(elisp)
     return (
         (source, row) for kind in kinds for source in sources for row in elisp[source] if row["kind"] == kind
     )
 
 
-def _elisp_filename_candidates(row: dict, modules: set[str]) -> set[str]:
-    names = ((row["name"], row["exact"]), (row["name"] + ".el", row["append"]))
+def _text(row: Mapping[str, object], key: str) -> str:
+    return json_field(row[key], str, key)
+
+
+def _line(row: Mapping[str, object]) -> int:
+    return json_field(row["line"], int, "line")
+
+
+def _feature_key(row: Mapping[str, object]) -> tuple[int, ...]:
+    return tuple(json_field(code, int, "feature key") for code in array(row["feature-key"], "feature key"))
+
+
+def _elisp_filename_candidates(row: dict[str, object], modules: set[str]) -> set[str]:
+    name = _text(row, "name")
+    names = ((name, row["exact"]), (name + ".el", row["append"]))
     return {name for name, allowed in names if allowed and name in modules}
 
 
-def _elisp_binding(row: dict, head: str, candidates: set[str], missing: str, ambiguous: str) -> dict:
+def _elisp_binding(
+    row: dict[str, object], head: str, candidates: set[str], missing: str, ambiguous: str
+) -> dict[str, object]:
     if len(candidates) == 1:
         kind = "path-load"
         if head == "require":
@@ -377,30 +465,32 @@ def _elisp_binding(row: dict, head: str, candidates: set[str], missing: str, amb
     }
 
 
-def _elisp_lookup(row: dict, modules: set[str], providers: dict[tuple[int, ...], set[str]]) -> dict:
+def _elisp_lookup(
+    row: dict[str, object], modules: set[str], providers: dict[tuple[int, ...], set[str]]
+) -> dict[str, object]:
     if row["kind"] == "feature-lookup":
         return _elisp_binding(
-            row, "require", providers.get(tuple(row["feature-key"]), set()),
+            row, "require", providers.get(_feature_key(row), set()),
             "has no measured provider", "has multiple measured providers",
         )
     if row["kind"] == "filename-lookup":
         return _elisp_binding(
-            row, row["form"], _elisp_filename_candidates(row, modules),
+            row, _text(row, "form"), _elisp_filename_candidates(row, modules),
             "has no measured target", "matches multiple measured files",
         )
     return _elisp_display_row(row)
 
 
-def _elisp_providers(sources: dict[str, list[dict]]) -> dict[tuple[int, ...], set[str]]:
+def _elisp_providers(sources: ElispGraphRows) -> dict[tuple[int, ...], set[str]]:
     providers: dict[tuple[int, ...], set[str]] = defaultdict(set)
     for path, rows in sources.items():
         for row in rows:
             if row["kind"] in {"provider", "binding"}:
-                providers[tuple(row["feature-key"])].add(path)
+                providers[_feature_key(row)].add(path)
     return providers
 
 
-def bind_elisp(sources: dict[str, list[dict]], modules: set[str]) -> dict[str, list[dict]]:
+def bind_elisp(sources: ElispGraphRows, modules: set[str]) -> ElispGraphRows:
     providers = _elisp_providers(sources)
     return {
         path: [_elisp_lookup(row, modules, providers) for row in rows if row["kind"] != "binding"]
@@ -408,18 +498,18 @@ def bind_elisp(sources: dict[str, list[dict]], modules: set[str]) -> dict[str, l
     }
 
 
-def _elisp_display_row(row: dict) -> dict:
+def _elisp_display_row(row: dict[str, object]) -> dict[str, object]:
     return {name: value for name, value in row.items() if name != "feature-key"}
 
 
-def elisp_reader_errors(elisp: dict[str, list[dict]]) -> list[dict]:
+def elisp_reader_errors(elisp: ElispGraphRows) -> list[dict[str, object]]:
     return [
         {"file": source, **{key: row[key] for key in ("line", "kind", "stage", "message")}}
         for source, row in _elisp_records(elisp, "reader-error")
     ]
 
 
-def measure_edges(graph: GraphSource, sources: list[str], prepared: dict | None) -> Iterator[Edge]:
+def measure_edges(graph: GraphSource, sources: list[str], prepared: ElispGraphRows | None) -> Iterator[Edge]:
     if not sources:
         return
     elisp = _read_graph_elisp(graph, sources) if prepared is None else prepared
@@ -427,24 +517,32 @@ def measure_edges(graph: GraphSource, sources: list[str], prepared: dict | None)
     evidence.reader_refusals.extend(elisp_reader_errors(elisp))
     for source, row in _elisp_records(elisp, "outside"):
         evidence.unresolved.append(
-            _unresolved(source, row["line"], row["form"], row["operand"], row["reason"], row["message"]),
+            _unresolved(source, _line(row), _text(row, "form"), _text(row, "operand"),
+                        _text(row, "reason"), _text(row, "message")),
         )
     evidence.providers.extend(
         {"file": source, "line": row["line"], "feature": row["feature"]}
         for source, row in _elisp_records(elisp, "provider")
     )
     for source, row in _elisp_records(elisp, "require", "deferred-require", "path-load"):
-        yield Edge(source, row["target"], row["line"], row["kind"])
+        yield Edge(source, _text(row, "target"), _line(row), _text(row, "kind"))
 
 
-def _generality_elisp_file(reports: dict[str, tuple], _source: Path, path: str) -> list[tuple]:
-    rows, error = reports[path]
-    if error is not None:
-        raise ValueError(error)
-    return [(path, *row) for row in rows]
+type _GeneralityRow = tuple[str, int, str, tuple[object, ...]]
 
 
-def _generality_elisp_reports(context: CommentSource, files: list[str]) -> dict[str, tuple]:
+def _generality_elisp_file(reports: _FormReports, _source: Path, path: str) -> list[_GeneralityRow]:
+    rows = []
+    for row in _form_rows(reports, path):
+        match row:
+            case [int() as line, str() as kind, *arguments]:
+                rows.append((path, line, kind, tuple(arguments)))
+            case _:
+                raise ValueError("invalid Emacs generality row")
+    return rows
+
+
+def _generality_elisp_reports(context: CommentSource, files: list[str]) -> _FormReports:
     try:
         report_bytes = _form_batch(
             context, files, _ELISP_HELPERS / "qg-elisp-generality.el", "(qg-elisp-generality-main)",
@@ -459,29 +557,34 @@ def measure_domain_model(
 ) -> tuple[list[domain_model.Signature], list[ReadError]]:
     reports = _generality_elisp_reports(context, files)
     events, errors = read_files(context.root, files, partial(_generality_elisp_file, reports))
-    functions = _elisp_group(events)["function"]
+    functions = _elisp_group(events).functions
     return [
         domain_model.Signature(
             domain_model.Function(path, line, name),
-            tuple(param[0] for param in parameters if param and param[1] != "&aux"),
+            tuple(param[0] for param in parameters if param is not None and param[1] != "&aux"),
         )
         for path, line, name, parameters in functions
     ], errors
 
 
-def _elisp_key_arguments(names: dict, values: list, keywords: list) -> dict | None:
+def _elisp_key_arguments(
+    names: dict[str, str], values: list[str | None], keywords: list[str | None]
+) -> dict[str, str | None] | None:
     if len(values) % 2 or None in keywords[::2]:
         return None
-    bound = {}
+    bound: dict[str, str | None] = {}
     for keyword, value in zip(keywords[::2], values[1::2], strict=True):
-        if keyword in names:
+        if keyword is not None and keyword in names:
             bound.setdefault(names[keyword], value)
     return bound
 
 
-def _elisp_key_names(parameters: list) -> dict:
-    return {key: name for name, mode, *keys in parameters if mode == "&key"
-            for key in (keys or [f":{name}"])}
+def _elisp_key_names(parameters: list[_Parameter]) -> dict[str, str]:
+    names = {}
+    for name, mode, *keys in parameters:
+        if mode == "&key":
+            names.update(dict.fromkeys(keys or [f":{name}"], name))
+    return names
 
 
 _ELISP_REQUIRED_MODE = "required"
@@ -489,50 +592,169 @@ _ELISP_PARAMETER_DEFAULTS = {_ELISP_REQUIRED_MODE: False, "&optional": True, "&k
 _ELISP_POSITIONAL_MODES = frozenset(_ELISP_PARAMETER_DEFAULTS) - {"&key"}
 
 
-def _elisp_arguments(parameters: list, values: list, keywords: list) -> dict | None:
-    if None in parameters:
-        return None
-    positional = [name for name, mode, *_ in parameters if mode in _ELISP_POSITIONAL_MODES]
-    required = sum(param[1] == _ELISP_REQUIRED_MODE for param in parameters)
-    if len(values) < required:
-        return None
-    bound = dict(zip(positional, values, strict=False))
-    rest = len(positional)
-    return _elisp_bind_tail(parameters, values[rest:], keywords[rest:], bound)
+@dataclass(frozen=True)
+class _ElispSignature:
+    positional: list[str]
+    required: int
+    keys: dict[str, str]
+    accepts_rest: bool
+
+    @classmethod
+    def read(cls, parameters: list[_Parameter | None]) -> _ElispSignature | None:
+        concrete: list[_Parameter] = []
+        positional: list[str] = []
+        modes: list[str] = []
+        for parameter in parameters:
+            if parameter is None:
+                return None
+            name, mode, *_keys = parameter
+            concrete.append(parameter)
+            modes.append(mode)
+            if mode in _ELISP_POSITIONAL_MODES:
+                positional.append(name)
+        return cls(positional, modes.count(_ELISP_REQUIRED_MODE), _elisp_key_names(concrete),
+                   bool({"&rest", "&body"}.intersection(modes)))
 
 
-def _elisp_bind_tail(parameters: list, values: list, keywords: list, bound: dict) -> dict | None:
-    keys = _elisp_key_names(parameters)
-    if keys:
-        additional = _elisp_key_arguments(keys, values, keywords)
+def _elisp_arguments(
+    signature: _ElispSignature, values: list[str | None], keywords: list[str | None],
+) -> dict[str, str | None] | None:
+    if len(values) < signature.required:
+        return None
+    bound = dict(zip(signature.positional, values, strict=False))
+    rest = len(signature.positional)
+    return _elisp_bind_tail(signature, values[rest:], keywords[rest:], bound)
+
+
+def _elisp_bind_tail(
+    signature: _ElispSignature,
+    values: list[str | None],
+    keywords: list[str | None],
+    bound: dict[str, str | None],
+) -> dict[str, str | None] | None:
+    if signature.keys:
+        additional = _elisp_key_arguments(signature.keys, values, keywords)
         return None if additional is None else bound | additional
-    if values and not any(param[1] in ("&rest", "&body") for param in parameters):
+    if values and not signature.accepts_rest:
         return None
     return bound
 
 
-def _generality_elisp_functions(events: list) -> dict:
-    functions = defaultdict(list)
+type _Parameter = tuple[str, str, *tuple[str, ...]]
+type _Functions = dict[str, list[tuple[generality.Calls, _ElispSignature | None]]]
+type _FunctionEvent = tuple[str, int, str, list[_Parameter | None]]
+type _CallEvent = tuple[str, int, str, list[str | None], list[str | None]]
+type _NameEvent = tuple[str, int, str]
+type _OptionalTextEvent = tuple[str, int, str, str | None]
+type _TextEvent = tuple[str, int, str, str]
+type _NamesEvent = tuple[str, int, list[str]]
+type _SubclassEvent = tuple[str, int, str, list[str]]
+
+
+@dataclass
+class _GeneralityEvents:
+    functions: list[_FunctionEvent] = field(default_factory=list)
+    calls: list[_CallEvent] = field(default_factory=list)
+    unpacked: list[_NameEvent] = field(default_factory=list)
+    computed: list[_NamesEvent] = field(default_factory=list)
+    custom: list[_OptionalTextEvent] = field(default_factory=list)
+    write: list[_OptionalTextEvent] = field(default_factory=list)
+    binding: list[_OptionalTextEvent] = field(default_factory=list)
+    lookup: list[_TextEvent] = field(default_factory=list)
+    literal_lookup: list[_NameEvent] = field(default_factory=list)
+    abstraction: list[_TextEvent] = field(default_factory=list)
+    method: list[_TextEvent] = field(default_factory=list)
+    subclass: list[_SubclassEvent] = field(default_factory=list)
+
+
+def _parameter(value: object) -> _Parameter | None:
+    if value is None:
+        return None
+    match value:
+        case [str() as name, str() as mode, *keys]:
+            return name, mode, *(json_field(key, str, "parameter keyword") for key in keys)
+        case _:
+            raise ValueError("invalid Emacs parameter")
+
+
+def _optional_text(value: object) -> str | None:
+    return None if value is None else json_field(value, str, "Emacs form value")
+
+
+def _elisp_optional_texts(values: list[object]) -> list[str | None]:
+    return [_optional_text(value) for value in values]
+
+
+def _elisp_invocation(events: _GeneralityEvents, row: _GeneralityRow) -> None:
+    path, line, kind, arguments = row
+    match kind, arguments:
+        case "function", [str() as name, list() as parameters]:
+            events.functions.append((path, line, name, [_parameter(parameter) for parameter in parameters]))
+        case "call", [str() as name, list() as values, list() as keywords]:
+            events.calls.append((path, line, name, _elisp_optional_texts(values),
+                                 _elisp_optional_texts(keywords)))
+        case _:
+            _elisp_declaration(events, row)
+
+
+def _elisp_text_list(value: object, label: str) -> list[str]:
+    return [json_field(item, str, label) for item in array(value, label)]
+
+
+def _elisp_declaration(events: _GeneralityEvents, row: _GeneralityRow) -> None:
+    path, line, kind, arguments = row
+    match kind, arguments:
+        case "subclass", [str() as name, list() as bases]:
+            events.subclass.append((path, line, name, _elisp_text_list(bases, kind)))
+        case "computed", [list() as targets]:
+            events.computed.append((path, line, _elisp_text_list(targets, kind)))
+
+
+def _elisp_group(rows: list[_GeneralityRow]) -> _GeneralityEvents:
+    events = _GeneralityEvents()
+    optional_text = {"custom": events.custom, "write": events.write, "binding": events.binding}
+    names = {"unpacked": events.unpacked, "literal_lookup": events.literal_lookup}
+    texts = {"lookup": events.lookup, "abstraction": events.abstraction, "method": events.method}
+    for row in rows:
+        path, line, kind, arguments = row
+        match kind, arguments:
+            case _, [str() as name] if kind in names:
+                names[kind].append((path, line, name))
+            case _, [str() as name, value] if kind in optional_text:
+                optional_text[kind].append((path, line, name, _optional_text(value)))
+            case _, [str() as name, str() as text] if kind in texts:
+                texts[kind].append((path, line, name, text))
+            case _:
+                _elisp_invocation(events, row)
+    return events
+
+
+def _generality_elisp_functions(events: list[_FunctionEvent]) -> _Functions:
+    functions: _Functions = defaultdict(list)
     for path, line, name, parameters in events:
         defaults = {param[0]: _ELISP_PARAMETER_DEFAULTS[param[1]] for param in parameters
                     if param and param[1] in _ELISP_PARAMETER_DEFAULTS}
         info = generality.Calls(generality.Definition(path, line, name), defaults)
-        functions[name].append((info, parameters))
+        functions[name].append((info, _ElispSignature.read(parameters)))
     return functions
 
 
-def _generality_elisp_bind(events: list, functions: dict) -> None:
+def _generality_elisp_bind(events: list[_CallEvent], functions: _Functions) -> None:
     for _path, _line, name, values, keywords in events:
-        definitions = functions.get(name, ())
-        for info, parameters in definitions:
-            bound = _elisp_arguments(parameters, values, keywords) if len(definitions) == 1 else None
+        definitions = functions.get(name, [])
+        for info, signature in definitions:
+            bound = None
+            if signature is not None and len(definitions) == 1:
+                bound = _elisp_arguments(signature, values, keywords)
             if bound is None:
                 info.unresolved = "unresolved argument binding"
             else:
                 info.arguments.append(bound)
 
 
-def _generality_elisp_computed(events: list, functions: dict, result: generality.Measurement) -> None:
+def _generality_elisp_computed(
+    events: list[_NamesEvent], functions: _Functions, result: generality.Measurement
+) -> None:
     for path, line, names in events:
         targets = functions.keys() & set(names)
         if not targets:
@@ -542,68 +764,67 @@ def _generality_elisp_computed(events: list, functions: dict, result: generality
                 info.unresolved = "computed call target"
 
 
-def _generality_elisp_calls(events: dict, policy: generality.Policy, result: generality.Measurement) -> None:
-    functions = _generality_elisp_functions(events["function"])
-    _generality_elisp_bind(events["call"], functions)
-    for _path, _line, name in events["unpacked"]:
-        for info, _ in functions.get(name, ()):
+def _generality_elisp_calls(
+    events: _GeneralityEvents, policy: generality.Policy, result: generality.Measurement
+) -> None:
+    functions = _generality_elisp_functions(events.functions)
+    _generality_elisp_bind(events.calls, functions)
+    for _path, _line, name in events.unpacked:
+        for info, _ in functions.get(name, []):
             info.unresolved = "unpacked arguments"
-    _generality_elisp_computed(events["computed"], functions, result)
+    _generality_elisp_computed(events.computed, functions, result)
     for definitions in functions.values():
         for info, _ in definitions:
             info.collect(policy, result)
 
 
-def _elisp_group(rows: list) -> defaultdict[str, list]:
-    events = defaultdict(list)
-    for path, line, kind, *fields in rows:
-        events[kind].append((path, line, *fields))
-    return events
-
-
 @dataclass
 class _GeneralityElispData:
-    writes: dict
-    bindings: Counter
-    lookups: set
-    implementations: Counter
+    writes: defaultdict[str, set[str | None]]
+    bindings: Counter[str]
+    lookups: set[tuple[str, str]]
+    implementations: Counter[tuple[str, str]]
 
     @classmethod
-    def from_events(cls, events: dict, settings: dict):
-        writes = defaultdict(set)
-        for _path, _line, name, value in (*events["write"], *settings["write"]):
+    def from_events(cls, events: _GeneralityEvents, settings: _GeneralityEvents) -> _GeneralityElispData:
+        writes: defaultdict[str, set[str | None]] = defaultdict(set)
+        for _path, _line, name, value in (*events.write, *settings.write):
             writes[name].add(value)
-        bindings = Counter(name for _path, _line, name, _kind in events["binding"])
-        lookups = {(name, kind) for _path, _line, name, kind in events["lookup"]}
+        bindings = Counter(name for _path, _line, name, _kind in events.binding)
+        lookups = {(name, kind) for _path, _line, name, kind in events.lookup}
         return cls(writes, bindings, lookups, _elisp_implementation_counts(events))
 
     def unchanged(self, name: str, default: str | None) -> bool:
         return self.writes[name] <= ({default} if default is not None else set())
 
-    def singleton(self, name: str, table: str) -> bool:
+    def singleton(self, name: str, table: str | None) -> bool:
         return (name, table) in self.lookups and self.bindings[name] == 1
 
 
-def _elisp_implementation_counts(events: dict) -> Counter:
-    methods = {(name, signature) for _path, _line, name, signature in events["method"]}
+def _elisp_implementation_counts(events: _GeneralityEvents) -> Counter[tuple[str, str]]:
+    methods = {(name, signature) for _path, _line, name, signature in events.method}
     implementations = Counter(("generic", name) for name, _signature in methods)
-    for _path, _line, name, bases in events["subclass"]:
+    for _path, _line, name, bases in events.subclass:
         implementations.update(("class", base) for base in set(bases) - {name})
     return implementations
 
 
-def _generality_elisp_data(events: dict, evidence: _GeneralityElispData) -> Iterator[generality.Finding]:
-    for path, line, name, default in events["custom"]:
+def _generality_elisp_data(
+    events: _GeneralityEvents, evidence: _GeneralityElispData
+) -> Iterator[generality.Finding]:
+    for path, line, name, default in events.custom:
         if evidence.unchanged(name, default):
             yield generality.Finding(generality.Definition(path, line, name), "unchanged_defcustom")
-    for path, line, family, name in events["abstraction"]:
+    for path, line, family, name in events.abstraction:
         if evidence.implementations[family, name] == 1:
             yield generality.Finding(generality.Definition(path, line, name), "single_implementation")
 
 
-def _generality_elisp_tables(events: dict, evidence: _GeneralityElispData) -> Iterator[generality.Finding]:
-    tables = {generality.Definition(path, line, name) for path, line, name in events["literal_lookup"]}
-    for path, line, name, table in events["binding"]:
+def _generality_elisp_tables(
+    events: _GeneralityEvents, evidence: _GeneralityElispData
+) -> Iterator[generality.Finding]:
+    tables = {generality.Definition(path, line, name) for path, line, name in events.literal_lookup}
+    for path, line, name, table in events.binding:
         if evidence.singleton(name, table):
             tables.add(generality.Definition(path, line, name))
     for definition in tables:
@@ -631,11 +852,22 @@ def _elisp_variant_literals(sets: list[list[str]]) -> frozenset[str]:
     return frozenset().union(*(words for words in vocabularies if len(words) > 1))
 
 
-def _elisp_variant_owners(path: str, rows: list) -> Iterator[Owner]:
-    for name, kind, start, end, sets in rows:
-        literals = _elisp_variant_literals(sets)
-        if literals:
-            yield Owner(path, name, kind, start, end, literals)
+def _elisp_variant_owners(path: str, rows: Sequence[object]) -> Iterator[Owner]:
+    for row in rows:
+        match row:
+            case [str() as name, str() as kind, int() as start, int() as end, list() as sets]:
+                values = [_elisp_text_list(array(group, "variant set"), "variant literal") for group in sets]
+                literals = _elisp_variant_literals(values)
+                if literals:
+                    yield Owner(path, name, kind, start, end, literals)
+            case _:
+                raise ValueError(f"{path}: invalid Emacs variant row")
+
+
+def _elisp_shape_output(child: RunResult) -> bytes:
+    if (child.execution, child.returncode) != ("completed", 0):
+        raise ValueError(child.error or child.stderr_text.strip() or f"Emacs reader: {child.execution}")
+    return child.stdout
 
 
 def measure_variant_shapes(root: Path, paths: list[str]) -> VariantShapes:
@@ -645,11 +877,81 @@ def measure_variant_shapes(root: Path, paths: list[str]) -> VariantShapes:
         mark_step("Emacs Lisp variant shapes")
         command = elisp_batch.batch_command("emacs", None, elisp_batch.VARIANT_READER)
         child = run([*command, str(manifest)], cwd=root, budget_seconds=30, capture_limit=None)
-    if (child.execution, child.returncode) != ("completed", 0):
-        raise ValueError(child.error or child.stderr_text.strip() or f"Emacs reader: {child.execution}")
-    owners = []
-    for path, rows, error in json.loads(child.stdout):
+    owners: list[Owner] = []
+    for path, (rows, error) in _form_reports(_elisp_shape_output(child), paths).items():
         if error:
             raise ValueError(f"{path}: {error}")
-        owners.extend(_elisp_variant_owners(path, rows))
+        owners.extend(_elisp_variant_owners(path, rows or ()))
     return VariantShapes(owners)
+
+
+def _elisp_shape_manifest(
+    root: Path, sources: Mapping[str, bytes | None], directory: Path,
+) -> list[tuple[str, str]]:
+    entries = []
+    for path, content in sources.items():
+        source = root / path
+        if content is not None:
+            source = directory / "base" / path
+            source.parent.mkdir(parents=True, exist_ok=True)
+            source.write_bytes(content)
+        entries.append((path, str(source)))
+    return entries
+
+
+def _elisp_shape_wrapper(row: object) -> Wrapper | None:
+    match row:
+        case None:
+            return None
+        case [str(callee), list(parameters), int(constants)]:
+            names = tuple(json_field(name, str, "forwarded parameter") for name in parameters)
+            return Wrapper(callee, names, constants)
+    raise ValueError("invalid Emacs wrapper report")
+
+
+def _elisp_shape_function(path: str, row: object) -> NativeFunction:
+    match row:
+        case [str(name), int(start), int(end), int(cc), str(definition), list(tokens), forwarding]:
+            return NativeFunction(path, name, start, end, cc, definition,
+                                  tuple(json_field(token, str, "shape token") for token in tokens),
+                                  _elisp_shape_wrapper(forwarding))
+    raise ValueError(f"{path}: invalid Emacs function shape report")
+
+
+def _elisp_shape_call(path: str, row: object) -> CallSite:
+    match row:
+        case [str(name), int(line), owner]:
+            relative_owner = json_field(owner, str, "call owner") if owner is not None else None
+            return CallSite(name, name, path, line, f"{path}:{relative_owner}" if relative_owner else None)
+    raise ValueError(f"{path}: invalid Emacs call site")
+
+
+def _elisp_shape_index(report: object, suites: frozenset[str]) -> tuple[str, FileIndex[FunctionShape]]:
+    match report:
+        case [str(path), list(rows), list(calls), list(tests), None | ""]:
+            return path, FileIndex(
+                tuple(_elisp_shape_function(path, row) for row in rows),
+                tuple(_elisp_shape_call(path, call) for call in calls),
+                frozenset(_elisp_text_list(tests, "test reference")),
+                is_native_test_path(path, suites),
+            )
+        case [str(path), _, _, _, str(error)]:
+            raise ValueError(f"{path}: {error}")
+    raise ValueError("invalid Emacs function shape file report")
+
+
+def measure_shape_facts(
+    root: Path, sources: Mapping[str, bytes | None], suites: frozenset[str], settings: ElispCrapSpec | None,
+) -> dict[str, FileIndex[FunctionShape]]:
+    with TemporaryDirectory(prefix="qg-elisp-shape-") as temporary:
+        directory = Path(temporary)
+        manifest = directory / "files.json"
+        entries = _elisp_shape_manifest(root, sources, directory)
+        rules = settings.decision_rules if settings is not None else DEFAULT_RULES
+        manifest.write_text(json.dumps({"sources": entries, "rules": list(rules.items())}), encoding="utf-8")
+        mark_step("Emacs Lisp function shapes")
+        helper = Path(__file__).with_name("elisp") / "qg-elisp-complexity.el"
+        command = elisp_batch.batch_command("emacs", helper, elisp_batch.SHAPE_READER)
+        child = run([*command, str(manifest)], cwd=root, budget_seconds=30, capture_limit=None)
+    rows = array(load_json(_elisp_shape_output(child).decode("utf-8")), "Emacs function shape reports")
+    return dict(_elisp_shape_index(row, suites) for row in rows)

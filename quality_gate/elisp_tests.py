@@ -12,14 +12,16 @@ from collections.abc import Callable
 from dataclasses import asdict, dataclass, replace
 from itertools import zip_longest
 from pathlib import Path
-from typing import Any
+from typing import NotRequired, TypeGuard, TypedDict
 
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from quality_gate import resources, test_results
 from quality_gate.files import MeasurementUnavailableError, _select_files
-from quality_gate.gate_result import _check_result, _finish_test_result, _tests_result
+from quality_gate.gate_result import (
+    AdapterContext, CheckResult, _check_result, _finish_test_result, _tests_result,
+)
 from quality_gate.json_input import load_json
 from quality_gate.policy import (
     DEFAULT_TESTS_BUDGET_SECONDS,
@@ -29,7 +31,9 @@ from quality_gate.policy import (
     _optional_string_list,
     _string,
 )
-from quality_gate.runner import Diagnostics, RunResult, default_workers, execution_outcome, mark_step, run
+from quality_gate.runner import (
+    Diagnostics, RunResult, default_workers, execution_outcome, mark_step, run as run,
+)
 from quality_gate.test_results import (
     _finish_temporary,
     _remove_temporary_directory,
@@ -65,7 +69,7 @@ def _version_excerpt(version: str) -> str:
     return version[:_VERSION_TEXT_LIMIT] + ("..." if len(version) > _VERSION_TEXT_LIMIT else "")
 
 
-def _version_probe_reason(child: Any, emacs: str) -> str | None:
+def _version_probe_reason(child: RunResult, emacs: str) -> str | None:
     if child.execution != "completed" or child.returncode != 0:
         shown = _version_excerpt(child.error or child.combined_text)
         return (f"expected Emacs command {emacs!r} to report its version, got "
@@ -77,7 +81,7 @@ def _version_probe_reason(child: Any, emacs: str) -> str | None:
     return None
 
 
-def _version_reason(child: Any, emacs: str, minimum: str) -> str | None:
+def _version_reason(child: RunResult, emacs: str, minimum: str) -> str | None:
     failure = _version_probe_reason(child, emacs)
     if failure is not None:
         return failure
@@ -91,17 +95,16 @@ def _version_reason(child: Any, emacs: str, minimum: str) -> str | None:
     return None
 
 
-def probe_version(context: Any) -> tuple[str | None, Any]:
+def probe_version(context: AdapterContext, emacs: str) -> tuple[str | None, CheckResult | None]:
     """Return the accepted Emacs version or a preflight failure before loading measured code."""
     start = time.monotonic()
-    spec = context.check.spec
-    if not hasattr(spec, "emacs"):
-        spec = context.config.checks[spec.requires].spec
-    budget = context.check.descriptor.budget(context.check.spec)
+    descriptor = context.check.descriptor
+    assert descriptor is not None
+    budget = descriptor.budget(context.check.spec)
     mark_step("Emacs version check")
-    child = run([spec.emacs, "-Q", "--batch", "--eval", "(princ emacs-version)"],
+    child = run([emacs, "-Q", "--batch", "--eval", "(princ emacs-version)"],
                 cwd=context.root, budget_seconds=budget)
-    reason = _version_reason(child, spec.emacs, ELISP_MINIMUM_VERSION)
+    reason = _version_reason(child, emacs, ELISP_MINIMUM_VERSION)
     if reason is None:
         return child.combined_text.strip(), None
     print(f"{context.prefix}: {reason}", file=sys.stderr)
@@ -110,7 +113,7 @@ def probe_version(context: Any) -> tuple[str | None, Any]:
                                diagnostics=child.diagnostics())
 
 
-def _validate_report_version(document: Any, version: str) -> None:
+def _validate_report_version(document: object, version: str) -> None:
     if isinstance(document, dict) and "emacs_version" in document:
         reported = document["emacs_version"]
         if reported != version:
@@ -144,7 +147,7 @@ def _relative_path(root: Path | None, value: str, path: Path, key: str, kind: st
 
 
 def _common_spec(
-    raw: dict[str, Any], root: Path | None, path: Path, key: str
+    raw: dict[str, object], root: Path | None, path: Path, key: str
 ) -> tuple[tuple[str, ...], str, int]:
     load_path = _optional_string_list(raw, "load_path", path, f"{key}.load_path")
     for index, directory in enumerate(load_path):
@@ -157,7 +160,7 @@ def _common_spec(
     return load_path, emacs, budget
 
 
-def parse_spec(raw: dict[str, Any], root: Path | None, path: Path, key: str) -> ElispTestsSpec:
+def parse_spec(raw: dict[str, object], root: Path | None, path: Path, key: str) -> ElispTestsSpec:
     suite = _string(raw, "suite", path, f"{key}.suite")
     _relative_path(root, suite, path, f"{key}.suite", "regular file")
     return ElispTestsSpec(suite, *_common_spec(raw, root, path, key))
@@ -184,7 +187,43 @@ def _stage(directory: Path, index: int, workers: int, ready: Path) -> None:
     stage.write_text(text, encoding="utf-8")
 
 
-def _ert_records(rows: list[dict]) -> list[test_results.TestRecord]:
+class ErtResult(TypedDict):
+    position: int
+    id: str
+    outcome: str
+    expected: bool
+    duration_seconds: int | float
+    worker_pid: object
+    started_at: object
+    ended_at: object
+    condition: NotRequired[str]
+
+
+class ErtDefinition(TypedDict):
+    symbol: str
+    file: str
+    position: int
+    stop_points: int
+    reached: int
+    visits: NotRequired[list[int]]
+
+
+class _ErtReport(TypedDict):
+    emacs_version: object
+    selected: int
+    passed: int
+    failed: int
+    skipped: int
+    selected_ids: list[str]
+    test_results: list[ErtResult]
+    definitions: list[ErtDefinition]
+
+
+type TestRecord = test_results.TestRecord
+type ErtTranslator = Callable[[list[ErtResult]], list[TestRecord]]
+
+
+def _ert_records(rows: list[ErtResult]) -> list[test_results.TestRecord]:
     return [_ert_record(row) for row in rows]
 
 
@@ -195,7 +234,7 @@ class _Shards:
     selected: list[str]
     directory: Path
     temporary: Path
-    translate: Callable = _ert_records
+    translate: ErtTranslator = _ert_records
 
     @property
     def ready(self) -> Path:
@@ -218,7 +257,7 @@ def _write_status(workdir: Path, status: int | str) -> None:
     staged.rename(workdir / "exit.json")
 
 
-def _launch(shards: _Shards, index: int, workers: int) -> subprocess.Popen | None:
+def _launch(shards: _Shards, index: int, workers: int) -> subprocess.Popen[bytes] | None:
     workdir = shards.workdir(index)
     workdir.mkdir()
     try:
@@ -238,12 +277,12 @@ def _selected_worker_count(path: Path, limit: int) -> int | None:
         workers = load_json(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
         return None
-    if not _count(workers) or not 1 <= workers <= limit:
+    if not isinstance(workers, int) or not _count(workers) or not 1 <= workers <= limit:
         raise ValueError(f"expected worker count 1 through {limit}, got {workers!r}")
     return workers
 
 
-def _record_exits(shards: _Shards, pending: dict[int, subprocess.Popen]) -> None:
+def _record_exits(shards: _Shards, pending: dict[int, subprocess.Popen[bytes]]) -> None:
     for index, process in list(pending.items()):
         status = process.poll()
         if status is not None:
@@ -251,7 +290,7 @@ def _record_exits(shards: _Shards, pending: dict[int, subprocess.Popen]) -> None
             del pending[index]
 
 
-def _launch_followers(shards: _Shards, pending: dict[int, subprocess.Popen], workers: int) -> None:
+def _launch_followers(shards: _Shards, pending: dict[int, subprocess.Popen[bytes]], workers: int) -> None:
     for index in range(1, workers):
         child = _launch(shards, index, workers)
         if child is not None:
@@ -284,36 +323,39 @@ def _run_shards(shards: _Shards, limit: int) -> RunResult:
                budget_seconds=shards.spec.budget_seconds)
 
 
-def _count(value: Any) -> bool:
+def _count(value: object) -> TypeGuard[int]:
     return isinstance(value, int) and not isinstance(value, bool) and value >= 0
 
 
-def _definition_shape(item: Any) -> bool:
+def _definition_shape(item: object) -> TypeGuard[dict[str, object]]:
     return isinstance(item, dict) and set(item) == {"symbol", "file", "position", "stop_points", "reached"}
 
 
-def _definition_names(item: dict[str, Any]) -> bool:
+def _definition_names(item: dict[str, object]) -> bool:
     return isinstance(item["symbol"], str) and isinstance(item["file"], str) and bool(item["file"])
 
 
-def _definition_file(item: dict[str, Any], selected: list[str]) -> bool:
-    filename = Path(item["file"])
+def _definition_file(item: dict[str, object], selected: list[str]) -> bool:
+    file = item["file"]
+    assert isinstance(file, str)
+    filename = Path(file)
     if filename.is_absolute() or ".." in filename.parts:
         return False
-    return item["file"] in selected
+    return file in selected
 
 
-def _definition_counts(item: dict[str, Any]) -> bool:
-    return (all(_count(item[key]) for key in ("position", "stop_points", "reached"))
-            and item["position"] > 0 and item["reached"] <= item["stop_points"])
+def _definition_counts(item: dict[str, object]) -> bool:
+    position, stop_points, reached = item["position"], item["stop_points"], item["reached"]
+    return (_count(position) and _count(stop_points) and _count(reached)
+            and position > 0 and reached <= stop_points)
 
 
-def _definition(item: Any, selected: list[str]) -> bool:
+def _definition(item: object, selected: list[str]) -> bool:
     return (_definition_shape(item) and _definition_names(item)
             and _definition_file(item, selected) and _definition_counts(item))
 
 
-def _validate_shape(document: Any) -> None:
+def _validate_shape(document: object) -> TypeGuard[dict[str, object]]:
     if not isinstance(document, dict):
         raise ValueError("a JSON object")
     keys = {
@@ -322,14 +364,15 @@ def _validate_shape(document: Any) -> None:
     }
     if set(document) != keys:
         raise ValueError(f"keys {sorted(keys)}, got {sorted(document)}")
+    return True
 
 
-def _validate_counts(document: dict[str, Any]) -> None:
+def _validate_counts(document: dict[str, object]) -> None:
     if not all(_count(document[key]) for key in ("selected", "passed", "failed", "skipped")):
         raise ValueError("non-negative integer test counts")
 
 
-def _result_keys(row: Any, label: str) -> None:
+def _result_keys(row: object, label: str) -> TypeGuard[dict[str, object]]:
     keys = {
         "position", "id", "outcome", "expected", "duration_seconds",
         "worker_pid", "started_at", "ended_at",
@@ -340,27 +383,31 @@ def _result_keys(row: Any, label: str) -> None:
         keys.add("condition")
     if set(row) != keys:
         raise ValueError(f"{label}: expected result keys {sorted(keys)}, got {sorted(row)}")
+    return True
 
 
-def _result_duration(duration: Any) -> bool:
-    return type(duration) in (int, float) and 0 <= duration <= sys.float_info.max
+def _result_duration(duration: object) -> bool:
+    return (isinstance(duration, (int, float)) and type(duration) in (int, float)
+            and 0 <= duration <= sys.float_info.max)
 
 
-def _validate_unexpected_result(row: dict, label: str) -> None:
+def _validate_unexpected_result(row: dict[str, object], label: str) -> None:
     condition = row["condition"]
     if row["outcome"] == "ert-test-skipped" or not isinstance(condition, str) or not condition:
         raise ValueError(f"{label}: invalid unexpected result condition")
 
 
-def _validate_result(row: Any, position: int, name: str) -> None:
+def _validate_result(row: object, position: int, name: str) -> TypeGuard[ErtResult]:
     label = f"ERT selection position {position} ({name!r})"
-    _result_keys(row, label)
+    if not _result_keys(row, label):
+        raise AssertionError("validation returned without a verdict")
     if type(row["position"]) is not int or (row["position"], row["id"]) != (position, name):
         raise ValueError(f"{label}: got position {row['position']!r} and ID {row['id']!r}")
     _validate_result_outcome(row, label)
+    return True
 
 
-def _validate_result_outcome(row: dict, label: str) -> None:
+def _validate_result_outcome(row: dict[str, object], label: str) -> None:
     outcome = row["outcome"]
     if not isinstance(outcome, str) or outcome not in _ERT_OUTCOMES:
         raise ValueError(f"{label}: invalid native outcome {outcome!r}")
@@ -370,7 +417,7 @@ def _validate_result_outcome(row: dict, label: str) -> None:
         _validate_unexpected_result(row, label)
 
 
-def _ert_record(row: dict) -> test_results.TestRecord:
+def _ert_record(row: ErtResult) -> test_results.TestRecord:
     try:
         interval = resources.boundary(row["worker_pid"], row["started_at"], row["ended_at"])
     except ValueError as error:
@@ -384,15 +431,16 @@ def _ert_record(row: dict) -> test_results.TestRecord:
     )
 
 
-def _validate_selected_ids(ids: list) -> None:
+def _validate_selected_ids(ids: list[object]) -> TypeGuard[list[str]]:
     seen = set()
     for position, name in enumerate(ids):
         if not isinstance(name, str) or not name or name in seen:
             raise ValueError(f"ERT selection position {position}: invalid or duplicate selected ID {name!r}")
         seen.add(name)
+    return True
 
 
-def _validate_rows(ids: list, rows: list, positions: range) -> None:
+def _validate_rows(ids: list[str], rows: list[object], positions: range) -> TypeGuard[list[ErtResult]]:
     for offset, position in enumerate(positions):
         name = ids[position]
         if offset >= len(rows):
@@ -402,16 +450,19 @@ def _validate_rows(ids: list, rows: list, positions: range) -> None:
     if len(rows) > len(positions):
         raise ValueError(f"unexpected ERT result beyond {len(positions)} assigned rows: "
                          f"{rows[len(positions)]!r}")
+    return True
 
 
-def _compare_selection(expected: list, actual: list) -> None:
+def _compare_selection(expected: list[str], actual: list[str]) -> None:
     for position, (first, current) in enumerate(zip_longest(expected, actual)):
         if first != current:
             raise ValueError(f"ERT selection differs at position {position}: "
                              f"expected {first!r} from child 0, got {current!r}")
 
 
-def _validate_result_totals(document: dict[str, Any], selected: int, rows: list, translate: Callable) -> None:
+def _validate_result_totals(
+    document: dict[str, object], selected: int, rows: list[ErtResult], translate: ErtTranslator
+) -> None:
     counts = test_results.ert_native_counts(test_results.translate(translate, rows))
     native_counts = {key: document[key] for key in counts}
     if (selected, counts) != (document["selected"], native_counts):
@@ -421,16 +472,24 @@ def _validate_result_totals(document: dict[str, Any], selected: int, rows: list,
 
 
 def _validate_results(
-    document: dict[str, Any], index: int, workers: int, expected: list | None, translate: Callable,
+    document: dict[str, object],
+    index: int,
+    workers: int,
+    expected: list[str] | None,
+    translate: ErtTranslator,
 ) -> None:
-    ids, rows = document["selected_ids"], document["test_results"]
-    if not isinstance(ids, list) or not isinstance(rows, list):
-        raise ValueError("expected selected_ids and test_results arrays")
-    _validate_selected_ids(ids)
+    match document:
+        case {"selected_ids": list(ids), "test_results": list(rows)}:
+            pass
+        case _:
+            raise ValueError("expected selected_ids and test_results arrays")
+    if not _validate_selected_ids(ids):
+        raise AssertionError("validation returned without a verdict")
     if expected is not None:
         _compare_selection(expected, ids)
     positions = range(index, len(ids), workers)
-    _validate_rows(ids, rows, positions)
+    if not _validate_rows(ids, rows, positions):
+        raise AssertionError("validation returned without a verdict")
     _validate_result_totals(document, len(positions), rows, translate)
 
 
@@ -438,12 +497,12 @@ def _reached(visits: list[int]) -> int:
     return sum(count > 0 for count in visits)
 
 
-def _valid_visits(item: dict, visits: Any) -> bool:
+def _valid_visits(item: dict[str, object], visits: object) -> bool:
     return (isinstance(visits, list) and len(visits) == item["stop_points"]
             and all(map(_count, visits)) and _reached(visits) == item["reached"])
 
 
-def _definition_report(item: Any, selected: list[str], workers: int) -> bool:
+def _definition_report(item: object, selected: list[str], workers: int) -> bool:
     if workers == 1 or not isinstance(item, dict):
         return _definition(item, selected)
     fields = item.copy()
@@ -451,7 +510,7 @@ def _definition_report(item: Any, selected: list[str], workers: int) -> bool:
     return _definition(fields, selected) and _valid_visits(fields, visits)
 
 
-def _validate_definitions(document: dict[str, Any], selected: list[str], workers: int) -> None:
+def _validate_definitions(document: dict[str, object], selected: list[str], workers: int) -> None:
     definitions = document["definitions"]
     if not isinstance(definitions, list):
         raise ValueError("a list of valid instrumented definitions")
@@ -462,42 +521,56 @@ def _validate_definitions(document: dict[str, Any], selected: list[str], workers
 
 
 def validate_document(
-    document: Any, selected: list[str], index: int = 0, workers: int = 1,
-    expected: list | None = None, *, translate: Callable = _ert_records,
-) -> dict[str, Any]:
+    document: object, selected: list[str], index: int = 0, workers: int = 1,
+    expected: list[str] | None = None, *, translate: ErtTranslator = _ert_records,
+) -> _ErtReport:
     """Validate a child measurement, raising ValueError on malformed evidence."""
-    _validate_shape(document)
-    _validate_counts(document)
-    _validate_results(document, index, workers, expected, translate)
-    _validate_definitions(document, selected, workers)
+    if not _valid_document(document, selected, index, workers, expected, translate):
+        raise AssertionError("validation returned without a verdict")
     return document
 
 
-def _error_document(document: Any) -> bool:
+def _valid_document(
+    document: object, selected: list[str], index: int, workers: int,
+    expected: list[str] | None, translate: ErtTranslator,
+) -> TypeGuard[_ErtReport]:
+    if not _validate_shape(document):
+        raise AssertionError("validation returned without a verdict")
+    _validate_counts(document)
+    _validate_results(document, index, workers, expected, translate)
+    _validate_definitions(document, selected, workers)
+    return True
+
+
+class _ErrorReport(TypedDict):
+    error: str
+
+
+def _error_document(document: object) -> TypeGuard[_ErrorReport]:
     if not isinstance(document, dict) or set(document) != {"error"}:
         return False
     error = document["error"]
     return isinstance(error, str) and bool(error)
 
 
-def _read_document(path: Path) -> Any:
+def _read_document(path: Path) -> object:
     try:
         return load_json(path.read_text(encoding="utf-8"))
     except (OSError, ValueError, RecursionError) as error:
         raise ValueError(f"a JSON result document, got {error}") from error
 
 
-def _definition_location(item: dict) -> tuple:
+def _definition_location(item: ErtDefinition) -> tuple[str, int, str]:
     return item["file"], item["position"], item["symbol"]
 
 
-def _definition_signature(item: dict | None) -> tuple | None:
+def _definition_signature(item: ErtDefinition | None) -> tuple[str, int, str, int] | None:
     if item is not None:
         return (*_definition_location(item), item["stop_points"])
     return None
 
 
-def _sum_definitions(first: list[dict], current: list[dict]) -> None:
+def _sum_definitions(first: list[ErtDefinition], current: list[ErtDefinition]) -> None:
     expected = sorted(first, key=_definition_location)
     actual = sorted(current, key=_definition_location)
     for previous, definition in zip_longest(expected, actual):
@@ -505,14 +578,17 @@ def _sum_definitions(first: list[dict], current: list[dict]) -> None:
         if before != after:
             raise ValueError("instrumented definitions differ: "
                              f"expected {before!r} from child 0, got {after!r}")
+        assert previous is not None and definition is not None
         previous["visits"] = [a + b for a, b in zip(previous["visits"], definition["visits"], strict=True)]
 
 
-def _merge_documents(documents: list[dict]) -> dict:
+def _merge_documents(documents: list[_ErtReport]) -> _ErtReport:
     merged = documents[0]
     for document in documents[1:]:
-        for key in ("selected", "passed", "failed", "skipped"):
-            merged[key] += document[key]
+        merged["selected"] += document["selected"]
+        merged["passed"] += document["passed"]
+        merged["failed"] += document["failed"]
+        merged["skipped"] += document["skipped"]
         merged["test_results"].extend(document["test_results"])
     merged["test_results"].sort(key=lambda row: row["position"])
     for definition in merged["definitions"]:
@@ -532,8 +608,9 @@ def _same_file(first: Path, second: Path) -> bool:
         return False
 
 
-def _suite_collision(context: Any, selected: list[str], start: float) -> Any:
+def _suite_collision(context: AdapterContext, selected: list[str], start: float) -> CheckResult | None:
     spec = context.check.spec
+    assert isinstance(spec, ElispTestsSpec)
     suite = context.root / spec.suite
     for name in selected:
         if _same_file(context.root / name, suite):
@@ -575,12 +652,13 @@ def _require_child_execution(child: RunResult, command: str) -> None:
     if execution.budget:
         raise _ChildProcessError("Emacs exceeded its budget", "fail")
     if execution.signal:
+        assert child.returncode is not None
         raise _ChildProcessError(f"Emacs terminated by signal {-child.returncode}")
     if execution.error:
         raise _ChildProcessError(f"expected Emacs command {command!r}, got {child.error}")
 
 
-def _read_child_document(path: Path, child: RunResult, version: str) -> Any:
+def _read_child_document(path: Path, child: RunResult, version: str) -> object:
     try:
         document = _read_document(path)
     except ValueError as error:
@@ -594,25 +672,29 @@ def _read_child_document(path: Path, child: RunResult, version: str) -> Any:
 
 
 def _child_document(
-    shards: _Shards, index: int, workers: int, version: str, child: RunResult, first: dict | None,
-) -> dict:
+    shards: _Shards, index: int, workers: int, version: str, child: RunResult, first: _ErtReport | None,
+) -> _ErtReport:
     _require_child_execution(child, shards.spec.emacs)
     document = _read_child_document(shards.workdir(index) / "result.json", child, version)
     if _error_document(document):
         raise _ChildProcessError(f"child exit {child.returncode}: {document['error']}", "fail")
     if child.returncode:
         raise _ChildProcessError(f"expected child exit 0 with a result, got exit {child.returncode}", "fail")
-    validate_document(
+    validated = validate_document(
         document, shards.selected, index, workers, first["selected_ids"] if first else None,
         translate=shards.translate,
     )
     if first is not None:
-        _sum_definitions(first["definitions"], document["definitions"])
-    return document
+        _sum_definitions(first["definitions"], validated["definitions"])
+    return validated
 
 
-def _inspect_child(shards: _Shards, index: int, workers: int, version: str,
-                   group: RunResult, first: dict | None) -> tuple[dict | None, tuple | None]:
+type _ShardFailure = tuple[int, str, str, RunResult]
+
+
+def _inspect_child(
+    shards: _Shards, index: int, workers: int, version: str, group: RunResult, first: _ErtReport | None
+) -> tuple[_ErtReport | None, _ShardFailure | None]:
     child = group
     try:
         child = _child_status(shards, index, group)
@@ -633,7 +715,7 @@ def _validate_worker_count(limit: int, reported: int | None, selected: list[str]
         raise ValueError(f"expected child 0 to report a worker count of {expected}, got {reported!r}")
 
 
-def _group_failures(group: RunResult) -> list[tuple]:
+def _group_failures(group: RunResult) -> list[_ShardFailure]:
     execution = execution_outcome(group.execution)
     if execution.budget:
         return [(0, "Emacs exceeded its budget", "fail", group)]
@@ -643,16 +725,19 @@ def _group_failures(group: RunResult) -> list[tuple]:
     return []
 
 
-def _shard_reports(shards: _Shards, limit: int, version: str, group: RunResult) -> tuple[list[dict], list]:
+def _shard_reports(
+    shards: _Shards, limit: int, version: str, group: RunResult
+) -> tuple[list[_ErtReport], list[_ShardFailure]]:
     reported_workers = _selected_worker_count(shards.ready, limit)
     workers = reported_workers or 1
-    documents = {}
-    failures = []
+    documents: dict[int, _ErtReport] = {}
+    failures: list[_ShardFailure] = []
     for index in range(workers):
         document, failure = _inspect_child(shards, index, workers, version, group, documents.get(0))
         if failure is not None:
             failures.append(failure)
         else:
+            assert document is not None
             documents[index] = document
     if not failures:
         _validate_worker_count(limit, reported_workers, documents[0]["selected_ids"])
@@ -660,8 +745,10 @@ def _shard_reports(shards: _Shards, limit: int, version: str, group: RunResult) 
     return list(documents.values()), failures
 
 
-def _finish_shards(context: Any, start: float, shards: _Shards, group: RunResult,
-                   limit: int, version: str, temporary_reason: str | None, sampler: resources.Sampler) -> Any:
+def _finish_shards(
+    context: AdapterContext, start: float, shards: _Shards, group: RunResult,
+    limit: int, version: str, temporary_reason: str | None, sampler: resources.Sampler,
+) -> CheckResult:
     mark_step("Emacs result validation")
     try:
         documents, failures = _shard_reports(shards, limit, version, group)
@@ -681,10 +768,12 @@ def _finish_shards(context: Any, start: float, shards: _Shards, group: RunResult
     evidence = shards.directory / "result.json"
     evidence.write_text(json.dumps(document, sort_keys=True, separators=(",", ":"), allow_nan=False),
                         encoding="utf-8")
+    reported_version = document["emacs_version"]
+    assert isinstance(reported_version, str)
     return test_results.finish_ert(
         context, start, _child_status(shards, 0, group),
         test_results.translate(shards.translate, document["test_results"]),
-        evidence, document["definitions"], document["emacs_version"], temporary_reason,
+        evidence, document["definitions"], reported_version, temporary_reason,
         sampler=sampler,
     )
 
@@ -704,7 +793,7 @@ def _finish_shard_temporary(directory: Path) -> str | None:
     return "; ".join(reasons) or None
 
 
-def run_tests(context: Any, *, translate: Callable = _ert_records) -> Any:
+def run_tests(context: AdapterContext, *, translate: ErtTranslator = _ert_records) -> CheckResult:
     """Run the configured suite and return its check result and evidence."""
     sampler = resources.Sampler()
     result = _run_suite(context, sampler, translate)
@@ -713,11 +802,14 @@ def run_tests(context: Any, *, translate: Callable = _ert_records) -> Any:
     )
 
 
-def _run_suite(context: Any, sampler: resources.Sampler, translate: Callable) -> Any:
+def _run_suite(context: AdapterContext, sampler: resources.Sampler, translate: ErtTranslator) -> CheckResult:
     start = time.monotonic()
-    version, failure = probe_version(context)
+    spec = context.check.spec
+    assert isinstance(spec, ElispTestsSpec)
+    version, failure = probe_version(context, spec.emacs)
     if failure is not None:
         return failure
+    assert version is not None
     selected, _classes = _select_files(context.config, context.check, context.files, context.classes)
     collision = _suite_collision(context, selected, start)
     if collision is not None:
@@ -727,11 +819,11 @@ def _run_suite(context: Any, sampler: resources.Sampler, translate: Callable) ->
     except OSError as error:
         reason = str(error)
         return _tests_result(
-            context.check, context.check.spec, start, context.prefix, reason, outcome="error",
+            context.check, spec, start, context.prefix, reason, outcome="error",
             execution="error", diagnostics=Diagnostics(error=reason), configuration_error=True,
         )
     temporary = _temporary_test_directory()
-    shards = _Shards(context.check.spec, context.root, selected, context.evidence_dir, temporary, translate)
+    shards = _Shards(spec, context.root, selected, context.evidence_dir, temporary, translate)
     mark_step("Emacs test command")
     try:
         with sampler:
@@ -831,8 +923,9 @@ _SUITE_PROBE = r"""
 """
 
 def probe_suite(
-    root: Path, spec: ElispTestsSpec, directory: Path, selection: dict[str, str] | None,
+    root: Path, spec: object, directory: Path, selection: dict[str, str] | None,
 ) -> test_results.SuiteEvidence:
+    assert isinstance(spec, ElispTestsSpec)
     report = directory / "result.json"
     stage = directory / "stage.el"
     _stage(directory, 0, 1, report)

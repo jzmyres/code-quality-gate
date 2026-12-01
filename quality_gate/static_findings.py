@@ -6,7 +6,6 @@ import json
 from collections import defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass
-from typing import Any
 
 from .ratchet import Finding, Location
 
@@ -14,9 +13,9 @@ from .ratchet import Finding, Location
 @dataclass(frozen=True)
 class Occurrence:
     path: str
-    identity: Any
+    identity: object
     locations: tuple[Location, ...]
-    detail: dict[str, Any]
+    detail: dict[str, object]
 
     def subject(self, family: str) -> str:
         encoded = json.dumps(self.identity, sort_keys=True, ensure_ascii=True).encode()

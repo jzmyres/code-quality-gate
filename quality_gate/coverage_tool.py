@@ -11,6 +11,7 @@ import errno
 import os
 import stat
 import sys
+from importlib import import_module
 from pathlib import Path
 from types import ModuleType
 
@@ -81,7 +82,8 @@ def coverage_config_data(settings: str, data_file: Path) -> str:
         _analysis_list(parser.get("report", "exclude_lines")),
     )
     config.post_process()
-    return ":data:" + config.serialize()
+    serialized: str = config.serialize()
+    return ":data:" + serialized
 
 
 def coverage_config_path(data_dir: Path) -> Path:
@@ -163,7 +165,7 @@ def import_coverage() -> ModuleType:
     if location not in sys.path:
         sys.path.insert(0, location)
     try:
-        import coverage
+        coverage = import_module("coverage")
     except ImportError as error:
         raise UnsupportedError(
             f"coverage at {installation} cannot be imported: {error}; "
@@ -178,21 +180,20 @@ def registry_dir(data_dir: Path) -> Path:
     return data_dir / REGISTRY_NAME
 
 
-def _valid_dataset_name(name: object) -> bool:
+def _valid_dataset_name(name: str) -> bool:
     return (
-        isinstance(name, str)
-        and bool(name)
+        bool(name)
         and Path(name).name == name
     )
 
 
 def _registry_dataset(path: Path, document: object) -> str:
-    dataset = document.get("dataset") if isinstance(document, dict) else None
+    dataset: object = document.get("dataset") if isinstance(document, dict) else None
     if dataset is None:
         raise UnsupportedError(
             f"coverage registry record {path} has no usable dataset"
         )
-    if not _valid_dataset_name(dataset):
+    if not isinstance(dataset, str) or not _valid_dataset_name(dataset):
         raise UnsupportedError(
             f"coverage registry record {path} names an unsafe dataset "
             f"{dataset!r}"

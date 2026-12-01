@@ -10,47 +10,77 @@ import importlib
 import io
 import json
 import sys
+import tempfile
 import time
 import tomllib
 import unittest
 from collections import Counter
+from collections.abc import Mapping
+from pathlib import Path
 from types import SimpleNamespace
+from typing import NotRequired, TypedDict, Unpack
 from unittest import mock
 
+from support import report_array, report_field, report_object
 from support import (
     BASE_CONFIG,
     GATE,
+    RunOptions,
     FixtureCase,
     baseline_text,
     output,
     sarif_report,
     with_clones,
 )
-from support import PYTHON_TEST_HEADER, stub_check_result
+from support import PYTHON_TEST_HEADER, report_rows, report_text, report_value, stub_check_result
 from test_python_crap import crap_config
 from quality_gate.adapters import load_config
+from quality_gate.files import CheckSelection, DiffBaseOverride
+from quality_gate.gate_result import AdapterContext, CheckResult, RunDocument
+from quality_gate.json_input import array, mapping
+from quality_gate.module_graph import GraphCache
+from quality_gate.policy import CheckDef, Config, ParsedSpec
+from quality_gate import runner
+from quality_gate.runner import RunResult
 
 sys.path.insert(0, str(GATE))
 adapters = importlib.import_module("quality_gate.adapters")
 files = importlib.import_module("quality_gate.files")
-runner = importlib.import_module("quality_gate.runner")
 cli = importlib.import_module("quality_gate.cli")
 policy = importlib.import_module("quality_gate.policy")
 checks = importlib.import_module("quality_gate.checks")
 gate_result = importlib.import_module("quality_gate.gate_result")
 
 
-def _parse_chain(raw, root, path, full_key):
+type _Record = dict[str, object]
+type _SelectedCheckTail = tuple[
+    list[str], dict[str, str], Path, dict[str, CheckResult], DiffBaseOverride, int, GraphCache,
+]
+type _SelectedCheckArgs = tuple[Path, Config, CheckDef, *_SelectedCheckTail]
+
+
+class _CheckOptions(TypedDict):
+    prefix: str
+    evidence_dir: Path
+    prior: NotRequired[dict[str, CheckResult] | None]
+    base_override: NotRequired[DiffBaseOverride | None]
+    selection: NotRequired[CheckSelection | None]
+    graph_cache: NotRequired[GraphCache | None]
+
+
+def _parse_chain(raw: dict[str, object], root: Path, path: Path, full_key: str) -> ParsedSpec:
     requires = policy._string(raw, "requires", path, f"{full_key}.requires")
-    return adapters.ParsedSpec(
+    return ParsedSpec(
         SimpleNamespace(requires=requires), "chain/1", ("static",),
         requires=requires,
     )
 
 
-def _run_chain(context):
-    result = stub_check_result(context.check, 60)
-    required = context.check.spec.requires
+def _run_chain(context: AdapterContext) -> CheckResult:
+    result: CheckResult = stub_check_result(context.check, 60)
+    spec = context.check.spec
+    assert isinstance(spec, SimpleNamespace)
+    required: str = spec.requires
     if not context.prior[required].is_satisfied():
         result.outcome = "unsupported"
         result.reason = f"{required} did not pass"
@@ -92,9 +122,9 @@ def _chain_block(identifier: str, requires: str) -> str:
     ])
 
 
-def _parse_test_chain(raw, root, path, full_key):
+def _parse_test_chain(raw: dict[str, object], root: Path, path: Path, full_key: str) -> ParsedSpec:
     requires = policy._string(raw, "requires", path, f"{full_key}.requires")
-    return adapters.ParsedSpec(
+    return ParsedSpec(
         SimpleNamespace(requires=requires), "chain/1", ("tests",),
         requires=requires,
     )
@@ -209,24 +239,24 @@ class ResultTests(FixtureCase):
             "output_tail",
             "output_truncated",
         ):
-            self.assertIn(key, diagnostics)
-        self.assertEqual(diagnostics["exit_code"], 0)
-        self.assertIsNone(diagnostics["signal"])
-        self.assertIsInstance(diagnostics["output_bytes"], int)
-        self.assertIsInstance(diagnostics["output_tail"], str)
+            self.assertIn(key, report_object(diagnostics))
+        self.assertEqual(report_value(diagnostics, "exit_code"), 0)
+        self.assertIsNone(report_value(diagnostics, "signal"))
+        self.assertIsInstance(report_value(diagnostics, "output_bytes"), int)
+        self.assertIsInstance(report_value(diagnostics, "output_tail"), str)
         self.assertEqual(check["measurement"], {"tests": 1})
         for name in ("inventory", "hygiene"):
             builtin = self.check_by_id(document, name)
             self.assertEqual(builtin["kind"], name)
             self.assertEqual(builtin["outcome"], "pass")
             self.assertTrue(builtin["satisfied"])
-        obligation = document["obligations"][0]
-        self.assertIsNone(obligation["caused_by"])
-        self.assertEqual(obligation["class"], "python")
-        self.assertEqual(obligation["tier"], 1)
-        self.assertEqual(obligation["status"], "satisfied")
-        self.assertEqual(obligation["checks"], ["smoke"])
-        self.assertEqual(obligation["required"], ["tests"])
+        obligation = report_array(document, "obligations")[0]
+        self.assertIsNone(report_value(obligation, "caused_by"))
+        self.assertEqual(report_value(obligation, "class"), "python")
+        self.assertEqual(report_value(obligation, "tier"), 1)
+        self.assertEqual(report_value(obligation, "status"), "satisfied")
+        self.assertEqual(report_value(obligation, "checks"), ["smoke"])
+        self.assertEqual(report_value(obligation, "required"), ["tests"])
 
     def test_dirty_tracks_a_changed_tree(self) -> None:
         self.commit_all()
@@ -261,10 +291,10 @@ class ResultTests(FixtureCase):
         check = self.check_by_id(document, "smoke")
         self.assertEqual(check["evidence"], ["static"])
         self.assertTrue(check["satisfied"])
-        obligation = document["obligations"][0]
-        self.assertEqual(obligation["status"], "unsatisfied")
-        self.assertEqual(obligation["checks"], [])
-        self.assertIsNone(obligation["caused_by"])
+        obligation = report_array(document, "obligations")[0]
+        self.assertEqual(report_value(obligation, "status"), "unsatisfied")
+        self.assertEqual(report_value(obligation, "checks"), [])
+        self.assertIsNone(report_value(obligation, "caused_by"))
         self.assertIn(
             "check: failed (obligation python tier 1)", result.stderr
         )
@@ -314,9 +344,9 @@ class ResultTests(FixtureCase):
         check = self.check_by_id(document, "clones")
         self.assertEqual(check["outcome"], "fail")
         self.assertTrue(check["satisfied"])
-        self.assertIn("ratchet findings", check["reason"])
-        self.assertEqual(len(check["findings"]), 1)
-        finding = check["findings"][0]
+        self.assertIn("ratchet findings", report_text(check, "reason"))
+        self.assertEqual(len(report_array(check, "findings")), 1)
+        finding = report_rows(check, "findings")[0]
         for key in (
             "subject",
             "value",
@@ -328,14 +358,14 @@ class ResultTests(FixtureCase):
             "location",
         ):
             self.assertIn(key, finding)
-        self.assertTrue(finding["covered_by_baseline"])
-        self.assertEqual(finding["subject"], "fp1")
-        self.assertEqual(finding["value"], 1)
-        self.assertEqual(finding["bound"], 1)
-        self.assertEqual(finding["threshold"], 0)
-        self.assertEqual(finding["baseline_reason"], "deliberate mirror")
-        self.assertFalse(finding["blocking"])
-        self.assertIn("a.py:1-8", finding["location"])
+        self.assertTrue(report_value(finding, "covered_by_baseline"))
+        self.assertEqual(report_value(finding, "subject"), "fp1")
+        self.assertEqual(report_value(finding, "value"), 1)
+        self.assertEqual(report_value(finding, "bound"), 1)
+        self.assertEqual(report_value(finding, "threshold"), 0)
+        self.assertEqual(report_value(finding, "baseline_reason"), "deliberate mirror")
+        self.assertFalse(report_value(finding, "blocking"))
+        self.assertIn("a.py:1-8", report_text(finding, "location"))
 
     def test_policy_error_with_json_is_one_error_document(self) -> None:
         self.write_config(BASE_CONFIG.replace("schema = 2\n", ""))
@@ -344,7 +374,7 @@ class ResultTests(FixtureCase):
         document = self.parse_json(result)
         self.assertEqual(document["decision"], "error")
         self.assertEqual(document["checks"], [])
-        self.assertIn("schema", document["error"])
+        self.assertIn("schema", report_text(document, "error"))
         self.assertIn("schema", result.stderr)
 
     def test_unknown_option_with_json_is_one_error_document(self) -> None:
@@ -355,7 +385,7 @@ class ResultTests(FixtureCase):
         self.assertEqual(document["decision"], "error")
         self.assertEqual(document["checks"], [])
         self.assertEqual(document["obligations"], [])
-        self.assertIn("unrecognized arguments", document["error"])
+        self.assertIn("unrecognized arguments", report_text(document, "error"))
         self.assertIn("unrecognized arguments", result.stderr)
 
     def test_usage_error_with_repo_equals_still_finds_policy(self) -> None:
@@ -460,15 +490,15 @@ allowed_dependencies = []
 """
 
     @property
-    def ledger_path(self):
+    def ledger_path(self) -> Path:
         return self.base / "evidence.jsonl"
 
-    def gate_arguments(self, args, repo, include_repo):
+    def gate_arguments(self, args: tuple[str, ...], repo: Path | None, include_repo: bool) -> list[str]:
         if args[0] == "check" and "--ledger" not in args:
             args = (*args, "--ledger", str(self.ledger_path))
         return super().gate_arguments(args, repo, include_repo)
 
-    def read_ledger(self, *streams):
+    def read_ledger(self, *streams: str) -> _Record:
         for stream in streams:
             self.assertNotIn("qg-ledger: ", stream)
             self.assertNotIn('"run_id":', stream)
@@ -476,12 +506,12 @@ allowed_dependencies = []
         lines = self.ledger_path.read_text(encoding="utf-8").splitlines()
         self.ledger_count += 1
         self.assertEqual(len(lines), self.ledger_count)
-        record = json.loads(lines[-1])
+        record = mapping(json.loads(lines[-1]), "ledger record")
         self.assertEqual(record["schema"], 1)
         self.assertTrue(record["run_id"])
         return record
 
-    def expected_ids(self, *, only=None, policy_text=None):
+    def expected_ids(self, *, only: list[str] | None = None, policy_text: str | None = None) -> set[str]:
         declared = tomllib.loads(policy_text or self.read_file("quality-gate.toml"))["checks"]
         builtins = {"inventory", "hygiene"}
         if "module-contracts" in declared:
@@ -497,8 +527,8 @@ allowed_dependencies = []
                 pending.append(declared[identifier]["requires"])
         return expected
 
-    def assert_ids(self, record, expected):
-        counts = Counter(row["id"] for row in record["checks"])
+    def assert_ids(self, record: _Record, expected: set[str]) -> None:
+        counts = Counter(report_text(row, "id") for row in report_rows(record, "checks"))
         missing = sorted(expected - counts.keys())
         extra = sorted(counts.keys() - expected)
         repeated = {name: count for name, count in counts.items() if count > 1}
@@ -506,19 +536,24 @@ allowed_dependencies = []
             missing or extra or repeated, f"missing={missing}, extra={extra}, repeated={repeated}",
         )
 
-    def assert_json_evidence(self, result, document, record):
+    def assert_json_evidence(
+        self, result: subprocess.CompletedProcess[str], document: _Record, record: _Record,
+    ) -> None:
         self.assertEqual(record["exit_status"], result.returncode)
         for key in ("decision", "gate_version", "policy_sha256"):
             self.assertEqual(record[key], document[key], key)
         self.assertEqual(
             record["exemptions"],
             [{"class": row["class"], "tier": row["tier"]}
-             for row in document["obligations"] if row["status"] == "exempted"],
+             for row in report_rows(document, "obligations") if row["status"] == "exempted"],
         )
         self.assertTrue(record["complete"])
         self.assertIsNone(record["termination"])
-        self.assertEqual([row["id"] for row in record["checks"]], [row["id"] for row in document["checks"]])
-        for row, check in zip(record["checks"], document["checks"], strict=True):
+        self.assertEqual(
+            [row["id"] for row in report_rows(record, "checks")],
+            [row["id"] for row in report_rows(document, "checks")],
+        )
+        for row, check in zip(report_rows(record, "checks"), report_rows(document, "checks"), strict=True):
             with self.subTest(check=check["id"]):
                 for key in (
                     "adapter", "metric_version", "execution", "outcome", "satisfied",
@@ -527,18 +562,18 @@ allowed_dependencies = []
                     self.assertEqual(row[key], check[key], key)
                 selected = check.get("selection")
                 self.assertEqual(row["selection"], None if selected is None else {
-                    key: list(selected[key]) for key in ("selected", "left_out")
+                    key: list(mapping(report_value(selected, key), key)) for key in ("selected", "left_out")
                 })
                 self.assertTrue({"argv", "diagnostics", "reason"}.isdisjoint(row))
 
-    def assert_identity(self, record, dirty=False):
+    def assert_identity(self, record: _Record, dirty: bool | None = False) -> None:
         revision = self.git("rev-parse", "--verify", "HEAD^{commit}").stdout.strip()
         identity = {"revision": revision, "dirty": dirty}
         self.assertEqual(record["start"], identity)
         self.assertEqual(record["end"], identity)
         self.assertEqual(record["attribution_revision"], revision if dirty is False else None)
 
-    def assert_result_identity(self, document, record):
+    def assert_result_identity(self, document: _Record, record: _Record) -> None:
         revision = self.git("rev-parse", "HEAD").stdout.strip()
         status = subprocess.run(
             ["git", "--no-optional-locks", "status", "--porcelain"],
@@ -547,17 +582,19 @@ allowed_dependencies = []
         dirty = bool(status.stdout.strip())
         self.assertEqual({"revision": document["revision"], "dirty": document["dirty"]},
                          {"revision": revision, "dirty": dirty})
-        if record["end"]["revision"] is not None:
-            self.assertEqual(record["end"]["revision"], revision)
+        if report_value(record, "end", "revision") is not None:
+            self.assertEqual(report_value(record, "end", "revision"), revision)
 
-    def assert_json_ledger(self, result, document, *, status=0):
+    def assert_json_ledger(
+        self, result: subprocess.CompletedProcess[str], document: _Record, *, status: int = 0,
+    ) -> _Record:
         self.assertEqual(result.returncode, status, output(result))
         record = self.read_ledger(result.stdout, result.stderr)
         self.assert_ids(record, self.expected_ids())
         self.assert_json_evidence(result, document, record)
         return record
 
-    def assert_identity_run(self, *args, dirty):
+    def assert_identity_run(self, *args: str, dirty: bool | None) -> _Record:
         result, document = self.run_json(*args)
         record = self.read_ledger(result.stdout, result.stderr)
         self.assertEqual(result.returncode, 0, output(result))
@@ -566,7 +603,7 @@ allowed_dependencies = []
         self.assert_result_identity(document, record)
         return record
 
-    def test_empty_targeted_diff_keeps_runtime_and_records_real_execution(self):
+    def test_empty_targeted_diff_keeps_runtime_and_records_real_execution(self) -> None:
         argv = ["{python}", str(GATE / "quality_gate" / "test_shards.py"), "-s", "tests"]
         self.write_config(_policy_with(("smoke", "suite", "lint"), [rf"""
 [checks.suite]
@@ -604,19 +641,19 @@ class Discovery(unittest.TestCase):
         for identifier in ("suite", "lint"):
             row = self.check_by_id(record, identifier)
             self.assertEqual((row["execution"], row["outcome"]), ("completed", "fail"))
-            self.assertGreater(row["duration_seconds"], 0)
+            self.assertGreater(report_field(row, float, "duration_seconds"), 0)
         suite = self.check_by_id(document, "suite")
-        row, = suite["test_results"]
+        row, = report_rows(suite, "test_results")
         self.assertEqual(row["id"], "test_discovery.Discovery.test_runtime")
-        self.assertGreaterEqual(row["duration_seconds"], 0.35)
-        self.assertGreater(row["peak_rss_mib"], 0)
-        self.assertGreater(row["samples"], 0)
+        self.assertGreaterEqual(report_field(row, float, "duration_seconds"), 0.35)
+        self.assertGreater(report_field(row, float, "peak_rss_mib"), 0)
+        self.assertGreater(report_field(row, int, "samples"), 0)
         ledger_suite = self.check_by_id(record, "suite")
         self.assertEqual(ledger_suite["test_results"], suite["test_results"])
         summary = suite["test_resources"]
         self.assertEqual(ledger_suite["test_resources"], summary)
-        self.assertEqual(summary["slowest_tests"], [row])
-        self.assertEqual(summary["highest_memory_tests"], [row])
+        self.assertEqual(report_value(summary, "slowest_tests"), [row])
+        self.assertEqual(report_value(summary, "highest_memory_tests"), [row])
         self.assertRegex(
             result.stderr, r"check: suite: failed \(1 tests, [\d.]+s, peak \d+ MiB PSS, \d+ processes\)",
         )
@@ -624,7 +661,7 @@ class Discovery(unittest.TestCase):
         self.assertIn(f'highest-memory tests: "{row["id"]}"', result.stderr)
         self.assertNotIn("test_results", self.check_by_id(record, "lint"))
 
-    def test_git_visible_dirty_inputs_are_ineligible(self):
+    def test_git_visible_dirty_inputs_are_ineligible(self) -> None:
         self.commit_all()
         self.git("config", "status.showUntrackedFiles", "no")
         for state in ("staged", "unstaged", "untracked"):
@@ -634,11 +671,11 @@ class Discovery(unittest.TestCase):
                 if state == "staged":
                     self.git("add", path)
                 record = self.assert_identity_run("--base", "HEAD", dirty=True)
-                self.assertIn(path, record["changed_paths"])
+                self.assertIn(path, array(record["changed_paths"], "changed paths"))
                 if state != "untracked":
                     self.git("restore", "--source=HEAD", "--staged", "--worktree", path)
 
-    def test_submodule_dirt_is_ineligible_with_ignore_all(self):
+    def test_submodule_dirt_is_ineligible_with_ignore_all(self) -> None:
         source = self.base / "submodule-source"
         source.mkdir()
         for args in (("init", "-q"), ("commit", "-q", "--allow-empty", "-m", "fixture submodule")):
@@ -661,7 +698,7 @@ reason = "Submodule configuration"
         self.assertEqual(self.git("status", "--porcelain").stdout, "")
         self.assert_identity_run(dirty=True)
 
-    def test_index_flags_make_apparently_clean_inputs_unknown(self):
+    def test_index_flags_make_apparently_clean_inputs_unknown(self) -> None:
         self.commit_all()
         for flag in ("assume-unchanged", "skip-worktree"):
             with self.subTest(flag=flag):
@@ -672,7 +709,7 @@ reason = "Submodule configuration"
                 self.git("update-index", f"--no-{flag}", "a.py")
                 self.git("restore", "a.py")
 
-    def test_identity_git_failures_reach_result_and_ledger(self):
+    def test_identity_git_failures_reach_result_and_ledger(self) -> None:
         self.commit_all()
         launch = files.run
         cases = (
@@ -693,8 +730,11 @@ reason = "Submodule configuration"
                 diagnostic = f"fatal: injected {phase} reading {command}"
                 calls = 0
 
-                def fail_identity(argv, command=command, argument=argument, failure_at=failure_at,
-                                  diagnostic=diagnostic, **kwargs):
+                def fail_identity(
+                    argv: list[str], command: str = command, argument: str = argument,
+                    failure_at: int | None = failure_at, diagnostic: str = diagnostic,
+                    **kwargs: Unpack[RunOptions],
+                ) -> RunResult:
                     nonlocal calls
                     root, *arguments = argv[argv.index("-C") + 1:]
                     strict_status = argument == "--porcelain" and "--untracked-files=all" in arguments
@@ -703,7 +743,8 @@ reason = "Submodule configuration"
                         calls += 1
                         if failure_at is None or calls == failure_at:
                             return runner.RunResult(tuple(argv), "completed", 128, stderr=diagnostic.encode())
-                    return launch(argv, **kwargs)
+                    child: RunResult = launch(argv, **kwargs)
+                    return child
 
                 options = ("--ledger", str(self.ledger_path)) if failure_at is not None else ()
                 with (
@@ -713,7 +754,7 @@ reason = "Submodule configuration"
                     result, report = self.run_json("--full", *options)
                 self.assertEqual(result.returncode, 1, output(result))
                 self.assertEqual((report["scope"], report["decision"]), ("full", "error"))
-                self.assertIn(diagnostic, report["error"])
+                self.assertIn(diagnostic, report_text(report, "error"))
                 self.assertIn(diagnostic, result.stderr)
                 self.assertEqual(calls, failure_at or 1)
                 if failure_at is not None:
@@ -725,7 +766,7 @@ reason = "Submodule configuration"
                     self.assertEqual(record["end"], {"revision": None, "dirty": None})
                     self.assertIsNone(record["attribution_revision"])
 
-    def test_status_failure_on_noncommit_head_is_a_gate_error(self):
+    def test_status_failure_on_noncommit_head_is_a_gate_error(self) -> None:
         self.commit_all()
         blob = self.git("rev-parse", "HEAD:a.py").stdout.strip()
         self.add_file(".git/HEAD", f"{blob}\n")
@@ -733,12 +774,12 @@ reason = "Submodule configuration"
         failed, targeted = self.run_json()
         self.assertNotEqual(failed.returncode, 0, output(failed))
         self.assertEqual(targeted["scope"], "targeted")
-        self.assertIn("merge-base failed", targeted["error"])
+        self.assertIn("merge-base failed", report_text(targeted, "error"))
         result, document = self.run_json("--full")
         record = self.read_ledger(result.stdout, result.stderr)
         self.assertEqual(result.returncode, 1, output(result))
         self.assertEqual(document["decision"], "error")
-        self.assertIn("git status failed", document["error"])
+        self.assertIn("git status failed", report_text(document, "error"))
         argv = files.git_argv(
             self.repo, "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none",
         )
@@ -748,14 +789,14 @@ reason = "Submodule configuration"
         )
         self.assertEqual(status.returncode, 128, output(status))
         self.assertTrue(status.stderr.strip())
-        self.assertIn(status.stderr.strip(), document["error"])
+        self.assertIn(status.stderr.strip(), report_text(document, "error"))
         self.assertEqual(record["checks"], [])
         self.assertEqual(record["decision"], "error")
-        self.assertIsNone(record["start"]["revision"])
-        self.assertIsNone(record["end"]["revision"])
+        self.assertIsNone(report_value(record, "start", "revision"))
+        self.assertIsNone(report_value(record, "end", "revision"))
         self.assertIsNone(record["attribution_revision"])
 
-    def test_clean_full_text_and_json_rerun_with_enabled_builtin_and_exemption(self):
+    def test_clean_full_text_and_json_rerun_with_enabled_builtin_and_exemption(self) -> None:
         self.write_config(BASE_CONFIG + self.module_policy + """
 [[not_applicable]]
 class = "python"
@@ -774,14 +815,15 @@ reason = "fixture exemption"
             self.assertEqual(record["scope"], "full")
             self.assertIsNone(record["resolved_base"])
             self.assertEqual(
-                self.check_by_id(record, "module-contracts")["resolved_base"], record["start"]["revision"],
+                self.check_by_id(record, "module-contracts")["resolved_base"],
+                report_value(record, "start", "revision"),
             )
             self.assertEqual(record["exemptions"], [{"class": "python", "tier": 1}])
         self.assertIn("check: passed", text_result.stdout)
         self.assertNotEqual(first["run_id"], second["run_id"])
         self.assert_json_evidence(result, document, second)
 
-    def test_dirty_only_run_records_prerequisites_and_the_policy_bytes_used(self):
+    def test_dirty_only_run_records_prerequisites_and_the_policy_bytes_used(self) -> None:
         original = _policy_with(("smoke", "first", "last", "unselected"), [
             _chain_block("first", "smoke"), _chain_block("last", "first"),
             _command_block("unselected", "raise SystemExit(8)"),
@@ -791,9 +833,10 @@ reason = "fixture exemption"
         self.add_file("a.py", "print('dirty')\n")
         execute = checks._run_selected_check
 
-        def replace_policy(*args, **kwargs):
+        def replace_policy(*args: *_SelectedCheckArgs) -> CheckResult:
             self.write_config(original + "\n# replaced during execution\n")
-            return execute(*args, **kwargs)
+            result: CheckResult = execute(*args)
+            return result
 
         with (
             mock.patch.dict(adapters.ADAPTERS, {CHAIN_STUB.name: CHAIN_STUB}),
@@ -809,7 +852,7 @@ reason = "fixture exemption"
         self.assertEqual(record["selected"], ["smoke", "first", "last"])
         self.assertEqual(record["policy_sha256"], hashlib.sha256(original.encode()).hexdigest())
 
-    def test_trusted_targeted_uses_merge_base_and_records_final_trust_decision(self):
+    def test_trusted_targeted_uses_merge_base_and_records_final_trust_decision(self) -> None:
         self.write_config(_policy_with(("smoke", "lint"), ["""
 [checks.lint]
 adapter = "command"
@@ -837,7 +880,8 @@ run = ["python3", "-c", "print('lint')", "{files}"]
         self.assertEqual((lint["execution"], lint["outcome"]), ("completed", "pass"))
         self.assertIsNone(lint["selection"])
         self.assertIn(
-            "lint: command runtime dependencies have no measurement contract", first["widening_reasons"],
+            "lint: command runtime dependencies have no measurement contract",
+            array(first["widening_reasons"], "widening_reasons"),
         )
         with mock.patch.object(files, "run", wraps=files.run) as probes:
             result, document = self.run_json(*options)
@@ -870,7 +914,7 @@ run = ["python3", "-c", "print('lint')", "{files}"]
             self.assertEqual(record["base"], "other")
             self.assertEqual(record["resolved_base"], merge_base)
 
-    def test_baseline_covered_failure_preserves_its_subject_ranges_and_expiry(self):
+    def test_baseline_covered_failure_preserves_its_subject_ranges_and_expiry(self) -> None:
         self.write_config(with_clones())
         self.add_file("b.py", "print('b')\n")
         self.add_file("quality-gate-clones.toml", baseline_text([{
@@ -881,26 +925,26 @@ run = ["python3", "-c", "print('lint')", "{files}"]
         env = self.install_fake_jscpd(sarif_report([("fp1", ranges)]))
         result, document = self.run_json(env=env)
         record = self.assert_json_ledger(result, document)
-        self.assertIsNone(record["start"]["revision"])
-        self.assertIsNone(record["end"]["revision"])
+        self.assertIsNone(report_value(record, "start", "revision"))
+        self.assertIsNone(report_value(record, "end", "revision"))
         self.assertIsNone(record["attribution_revision"])
         self.assertEqual(record["decision"], "accepted_with_exceptions")
         row = self.check_by_id(record, "clones")
         self.assertEqual((row["outcome"], row["satisfied"]), ("fail", True))
-        self.assertEqual(len(row["findings"]), 1)
-        finding = row["findings"][0]
-        original = self.check_by_id(document, "clones")["findings"][0]
+        self.assertEqual(len(report_array(row, "findings")), 1)
+        finding = report_rows(row, "findings")[0]
+        original = report_rows(self.check_by_id(document, "clones"), "findings")[0]
         for key in ("subject", "locations", "covered_by_baseline", "expired", "blocking"):
             self.assertEqual(finding[key], original[key], key)
-        self.assertEqual(finding["subject"], "fp1")
-        self.assertTrue(finding["covered_by_baseline"])
-        self.assertFalse(finding["expired"])
-        self.assertEqual(finding["baseline_expires"], "2099-01-01")
-        self.assertEqual(finding["locations"], [
+        self.assertEqual(report_value(finding, "subject"), "fp1")
+        self.assertTrue(report_value(finding, "covered_by_baseline"))
+        self.assertFalse(report_value(finding, "expired"))
+        self.assertEqual(report_value(finding, "baseline_expires"), "2099-01-01")
+        self.assertEqual(report_value(finding, "locations"), [
             {"path": path, "start_line": start, "end_line": end} for path, start, end in ranges
         ])
 
-    def test_adapter_and_builtin_findings_retain_available_locations(self):
+    def test_adapter_and_builtin_findings_retain_available_locations(self) -> None:
         self.write_config(_policy_with(("smoke", "comments"), ["""
 [checks.comments]
 adapter = "comments"
@@ -912,7 +956,7 @@ enforcement = "enforced"
         result, document = self.run_json()
         record = self.assert_json_ledger(result, document, status=1)
         findings = self.check_by_id(record, "module-contracts")["findings"]
-        self.assertEqual({row["rule"]: row["locations"] for row in findings}, {
+        self.assertEqual({row["rule"]: row["locations"] for row in report_rows(findings)}, {
             "unused-pattern": None,
             "uncovered-file": [{"path": "a.py", "start_line": None, "end_line": None}],
         })
@@ -921,7 +965,7 @@ enforcement = "enforced"
         self.assertIn("private comment marker", result.stderr)
         self.assertNotIn("private comment marker", json.dumps(record))
 
-    def test_interruption_keeps_completed_checks_and_times_only_the_active_attempt(self):
+    def test_interruption_keeps_completed_checks_and_times_only_the_active_attempt(self) -> None:
         self.write_config(_policy_with(("smoke", "abort", "unreached"), [
             _command_block("abort", "pass"), _command_block("unreached", "pass"),
         ]))
@@ -929,13 +973,17 @@ enforcement = "enforced"
         execute = checks.run_check
         initial = self.git("rev-parse", "HEAD").stdout.strip()
 
-        def interrupt(root, config, check, *args, **kwargs):
+        def interrupt(
+            root: Path, config: Config, check: CheckDef, *args: *tuple[list[str], dict[str, str]],
+            **kwargs: Unpack[_CheckOptions],
+        ) -> CheckResult:
             if check.id == "abort":
                 files.run_git(root, ["commit", "--allow-empty", "-m", "move HEAD during check"],
                               "move fixture's HEAD")
                 time.sleep(0.02)
                 raise policy.GateError("injected interruption")
-            return execute(root, config, check, *args, **kwargs)
+            result: CheckResult = execute(root, config, check, *args, **kwargs)
+            return result
 
         with mock.patch.object(checks, "run_check", side_effect=interrupt):
             result, document = self.run_json()
@@ -953,18 +1001,18 @@ enforcement = "enforced"
         self.assertIsNone(record["attribution_revision"])
         completed = self.check_by_id(record, "smoke")
         self.assertEqual((completed["execution"], completed["outcome"]), ("completed", "pass"))
-        self.assertGreater(completed["duration_seconds"], 0)
+        self.assertGreater(report_field(completed, float, "duration_seconds"), 0)
         attempt = self.check_by_id(record, "abort")
         self.assertEqual(attempt["execution"], "interrupted")
         self.assertEqual(attempt["termination"], "GateError")
         self.assertIsNone(attempt["outcome"])
         self.assertIsNone(attempt["satisfied"])
-        self.assertGreaterEqual(attempt["duration_seconds"], 0.02)
+        self.assertGreaterEqual(report_field(attempt, float, "duration_seconds"), 0.02)
 
-    def test_cleanup_failure_preserves_all_results(self):
+    def test_cleanup_failure_preserves_all_results(self) -> None:
         remove_directory = checks._remove_run_directory
 
-        def fail_cleanup(directory):
+        def fail_cleanup(directory: tempfile.TemporaryDirectory[str]) -> None:
             self.addCleanup(directory.cleanup)
             with mock.patch.object(directory, "cleanup", side_effect=OSError("denied")):
                 remove_directory(directory)
@@ -973,17 +1021,17 @@ enforcement = "enforced"
             result, document = self.run_json(env={"TMPDIR": str(self.base)})
         record = self.read_ledger(result.stdout, result.stderr)
         self.assertEqual(result.returncode, 2, output(result))
-        self.assertIn("cannot remove the run directory", document["error"])
+        self.assertIn("cannot remove the run directory", report_text(document, "error"))
         self.assert_ids(record, self.expected_ids())
         self.assertFalse(record["complete"])
         self.assertEqual(record["termination"], "RunCleanupError")
         self.assertEqual(record["exit_status"], 2)
-        self.assertTrue(all(row["outcome"] == "pass" for row in record["checks"]))
+        self.assertTrue(all(row["outcome"] == "pass" for row in report_rows(record, "checks")))
 
-    def test_preflight_refusal_has_no_ledger(self):
+    def test_preflight_refusal_has_no_ledger(self) -> None:
         refused, document = self.run_json("--only", "missing")
         self.assertEqual(refused.returncode, 2, output(refused))
-        self.assertIn("unknown check", document["error"])
+        self.assertIn("unknown check", report_text(document, "error"))
         self.assertFalse(self.ledger_path.exists())
         successful, document = self.run_json("--only", "smoke")
         self.assertEqual(successful.returncode, 0, output(successful))
@@ -991,7 +1039,7 @@ enforcement = "enforced"
         self.assert_ids(record, self.expected_ids(only=["smoke"]))
         self.assert_json_evidence(successful, document, record)
 
-    def test_builtin_ids_are_reserved_by_the_policy_loader(self):
+    def test_builtin_ids_are_reserved_by_the_policy_loader(self) -> None:
         for identifier in ("inventory", "hygiene", "module-contracts"):
             with self.subTest(identifier=identifier):
                 self.write_config(_policy_with(("smoke", identifier), [_command_block(identifier, "pass")]))
@@ -1007,7 +1055,7 @@ enforcement = "enforced"
         self.assert_ids(record, self.expected_ids())
         self.assert_json_evidence(result, document, record)
 
-    def test_unwritable_ledger_path_preserves_the_gate_exit_status(self):
+    def test_unwritable_ledger_path_preserves_the_gate_exit_status(self) -> None:
         self.ledger_path.mkdir()
         prefix = f"check: cannot write the gate ledger to {self.ledger_path}:"
         for args in ((), ("--json",)):
@@ -1019,7 +1067,7 @@ enforcement = "enforced"
                 self.assertIn(os.strerror(errno.EISDIR), message)
         result, document = self.run_json()
         self.assertEqual(result.returncode, 2, output(result))
-        self.assertTrue(document["error"].startswith(prefix), document["error"])
+        self.assertTrue(report_text(document, "error").startswith(prefix), document["error"])
         self.assertEqual(result.stderr.splitlines()[-1], document["error"])
         self.ledger_path.rmdir()
         successful, document = self.run_json()
@@ -1027,7 +1075,7 @@ enforcement = "enforced"
         self.assert_ids(record, self.expected_ids())
         self.assert_json_evidence(successful, document, record)
 
-    def merged_check(self, *args, status=0):
+    def merged_check(self, *args: str, status: int = 0) -> str:
         argv = self.gate_arguments(("check", *args), repo=None, include_repo=True)
         log = subprocess.run(
             [sys.executable, "-I", "-B", str(self.fixture_runner()), *argv],
@@ -1036,7 +1084,7 @@ enforcement = "enforced"
         self.assertEqual(log.returncode, status, log.stdout)
         return log.stdout
 
-    def test_partial_verdict_follows_obligations_notice(self):
+    def test_partial_verdict_follows_obligations_notice(self) -> None:
         notice = 'check: obligations not evaluated ("python" tier 1)'
         verdict = "check: partial run passed (3 checks)"
         for args in ((), ("--json",)):
@@ -1046,14 +1094,14 @@ enforcement = "enforced"
                 record = self.read_ledger(log)
                 self.assert_ids(record, self.expected_ids(only=["smoke"]))
 
-    def test_ledger_precedes_the_verdict_on_success(self):
+    def test_ledger_precedes_the_verdict_on_success(self) -> None:
         report = checks._print_check_report
 
-        def verify_ledger(*args):
+        def verify_ledger(*args: *tuple[RunDocument, list[CheckResult], list[str]]) -> None:
             record = self.read_ledger()
             self.assert_ids(record, self.expected_ids())
             self.assertEqual((record["decision"], record["exit_status"]), ("accepted", 0))
-            return report(*args)
+            report(*args)
 
         with mock.patch.object(checks, "_print_check_report", side_effect=verify_ledger):
             result, document = self.run_json()
@@ -1061,7 +1109,7 @@ enforcement = "enforced"
         self.assertEqual(document["decision"], "accepted")
         self.assertEqual(result.stderr.splitlines()[-1], "check: passed (3 checks)")
 
-    def test_rejected_verdict_is_last_in_the_merged_log(self):
+    def test_rejected_verdict_is_last_in_the_merged_log(self) -> None:
         config = _policy_with(("smoke", "reject", "skipped"), [
             _command_block("reject", "raise SystemExit(1)"),
             _ledger_command_block("skipped", "raise SystemExit(9)", "{files}"),
@@ -1077,7 +1125,7 @@ enforcement = "enforced"
                 self.assert_ids(record, self.expected_ids())
                 self.assertEqual((record["decision"], record["exit_status"]), ("rejected", 1))
 
-    def test_unterminated_tool_output_still_leaves_one_parseable_record(self):
+    def test_unterminated_tool_output_still_leaves_one_parseable_record(self) -> None:
         self.write_config(_policy_with(("smoke", "diagnostic"), [
             _command_block(
                 "diagnostic", "import sys; sys.stderr.write('fixture diagnostic'); sys.exit(1)",
@@ -1089,7 +1137,7 @@ enforcement = "enforced"
         self.assert_ids(record, self.expected_ids())
         self.assertNotIn("fixture diagnostic", json.dumps(record))
 
-    def test_failed_ledger_write_preserves_an_unwind(self):
+    def test_failed_ledger_write_preserves_an_unwind(self) -> None:
         error = policy.GateError("original check error")
         self.ledger_path.mkdir()
         with mock.patch.object(checks, "run_check", side_effect=error):
@@ -1101,7 +1149,7 @@ enforcement = "enforced"
         self.assertIn(os.strerror(errno.EISDIR), message)
         self.assertEqual(result.stderr.splitlines()[-1], message)
 
-    def test_failed_git_sample_preserves_an_unwind_and_its_ledger(self):
+    def test_failed_git_sample_preserves_an_unwind_and_its_ledger(self) -> None:
         self.commit_all()
         error = policy.GateError("original check error")
         diagnostic = "fatal: cannot sample the endpoint"
@@ -1124,7 +1172,7 @@ enforcement = "enforced"
         self.assertIsNone(record["attribution_revision"])
 
 
-    def test_authorized_trusted_run_uses_the_candidate_policy_digest(self):
+    def test_authorized_trusted_run_uses_the_candidate_policy_digest(self) -> None:
         self.add_file("tools.lock.toml", "")
         self.commit_all()
         trusted = self.trusted_directory("HEAD")
@@ -1138,7 +1186,7 @@ enforcement = "enforced"
         self.assertEqual(document["decision"], "accepted")
         self.assertEqual(record["policy_sha256"], hashlib.sha256(candidate.encode()).hexdigest())
 
-    def test_no_flag_ignores_former_destination_and_takes_one_sample(self):
+    def test_no_flag_ignores_former_destination_and_takes_one_sample(self) -> None:
         former = self.repo / ".git" / "qg-ledger.jsonl"
         former.mkdir()
         identity = gate_result.consumer_identity
@@ -1156,14 +1204,14 @@ enforcement = "enforced"
         append.assert_not_called()
         self.assertTrue(former.is_dir())
 
-    def test_git_inspections_preserve_index_bytes_after_a_tracked_mtime_change(self):
+    def test_git_inspections_preserve_index_bytes_after_a_tracked_mtime_change(self) -> None:
         self.commit_all()
         tracked = self.repo / "a.py"
         info = tracked.stat()
         os.utime(tracked, ns=(info.st_atime_ns, info.st_mtime_ns - 10_000_000_000))
         git_dir = self.repo / ".git"
 
-        def snapshot():
+        def snapshot() -> dict[str, bytes | None]:
             return {str(path.relative_to(git_dir)): None if path.is_dir() else path.read_bytes()
                     for path in git_dir.rglob("*")}
 
@@ -1181,14 +1229,14 @@ enforcement = "enforced"
         self.assertTrue(any(argv[-2:] == ["status", "--porcelain"] for argv in calls))
         for argv in calls:
             self.assertEqual(argv[:2], ["git", "--no-optional-locks"], argv)
-        for check in document["checks"][:2]:
-            argv = check["diagnostics"]["argv"]
+        for check in report_array(document, "checks")[:2]:
+            argv = report_value(check, "diagnostics", "argv")
             if argv is not None:
                 self.assertIn(argv, calls)
         self.assertEqual(self.git("status", "--porcelain").stdout, "")
         self.assertNotEqual((git_dir / "index").read_bytes(), before["index"], "fixture must force a refresh")
 
-    def test_configured_and_builtin_rows_follow_fixture_order(self):
+    def test_configured_and_builtin_rows_follow_fixture_order(self) -> None:
         text = _policy_with(("smoke", "later", "last", "outside", "comments"), [
             _chain_block("later", "smoke"), _chain_block("last", "later"),
             _command_block("outside", "raise SystemExit(1)"),
@@ -1202,7 +1250,7 @@ enforcement = "enforced"
         record = self.read_ledger(result.stdout, result.stderr)
         expected_order = ["inventory", "hygiene", "module-contracts", "smoke", "later", "last", "comments"]
         self.assert_ids(record, set(expected_order))
-        self.assertEqual([row["id"] for row in record["checks"]], expected_order)
+        self.assertEqual([row["id"] for row in report_rows(record, "checks")], expected_order)
         self.assertEqual(result.returncode, 1, output(result))
         self.assert_json_evidence(result, document, record)
         self.assertEqual(record["scope"], "partial")
@@ -1217,23 +1265,23 @@ enforcement = "enforced"
             "enforcement", "location_coverage", "resolved_baseline_entries", "unmeasured_baseline_entries",
             "resolved_base", "selection", "findings",
         }
-        for row, rendered in zip(record["checks"], document["checks"], strict=True):
+        for row, rendered in zip(report_rows(record, "checks"), report_rows(document, "checks"), strict=True):
             with self.subTest(check=row["id"]):
                 self.assertCountEqual(row, expected_fields, "missing or extra evidence fields")
                 for field in ("resolved_baseline_entries", "unmeasured_baseline_entries"):
                     self.assertEqual(row[field], rendered[field], field)
                 if row["id"] == "comments":
-                    source, = rendered["measurement"]["findings"]
+                    source, = report_rows(rendered, "measurement", "findings")
                     self.assertEqual(row["findings"], [{"locations": [{
                         "path": source["path"], "start_line": source["line"], "end_line": source["line"],
                     }]}])
                 else:
                     self.assertEqual(row["findings"], rendered["findings"])
-        finding, = self.check_by_id(record, "comments")["findings"]
+        finding, = report_rows(self.check_by_id(record, "comments"), "findings")
         self.assertEqual(finding, {"locations": [{"path": "a.py", "start_line": 2, "end_line": 2}]})
         self.assertNotIn("private fixture marker", json.dumps(record))
 
-    def test_module_tree_ledger_preserves_occurrences_and_locations_by_subject(self):
+    def test_module_tree_ledger_preserves_occurrences_and_locations_by_subject(self) -> None:
         self.write_config(BASE_CONFIG + """
 [checks.module-tree]
 adapter = "module_tree"
@@ -1268,12 +1316,12 @@ enforcement = "enforced"
                 "locations": [{"path": source, "start_line": line, "end_line": line} for line in lines],
             }
         for findings in (reported, persisted):
-            self.assertEqual([row["subject"] for row in findings], list(expected))
-            for finding in findings:
+            self.assertEqual([row["subject"] for row in report_rows(findings)], list(expected))
+            for finding in report_rows(findings):
                 self.assertEqual({key: finding[key] for key in ("measurement", "locations")},
-                                 expected[finding["subject"]], finding["subject"])
+                                 expected[report_text(finding, "subject")], finding["subject"])
 
-    def test_shared_override_is_taken_from_the_scheduler(self):
+    def test_shared_override_is_taken_from_the_scheduler(self) -> None:
         self.write_config(BASE_CONFIG + self.module_policy)
         self.commit_all()
         head = self.git("rev-parse", "HEAD").stdout.strip()
@@ -1284,28 +1332,30 @@ enforcement = "enforced"
         self.assertIsNone(record["resolved_base"])
         self.assertEqual(record["diff_base"], {"commit": head, "source": "--diff-base"})
         self.assertEqual(document["scope"], "full")
-        self.assertEqual([row["status"] for row in document["obligations"]], ["satisfied"])
+        self.assertEqual([row["status"] for row in report_rows(document, "obligations")], ["satisfied"])
         self.assertEqual(self.check_by_id(record, "module-contracts")["resolved_base"], head)
 
-    def test_dispatch_unwind_preserves_the_observed_prefix(self):
+    def test_dispatch_unwind_preserves_the_observed_prefix(self) -> None:
         self.write_config(_policy_with(("smoke", "abort", "later"), [
             _command_block("abort", "pass"), _command_block("later", "pass"),
         ]))
         observed = []
         execute = checks._run_selected_check
 
-        def interrupt(root, config, check, *args):
+        def interrupt(root: Path, config: Config, check: CheckDef, *args: *_SelectedCheckTail) -> CheckResult:
             observed.append(check.id)
             if len(observed) == 2:
                 raise policy.GateError("active dispatch")
-            return execute(root, config, check, *args)
+            result: CheckResult = execute(root, config, check, *args)
+            return result
 
         with mock.patch.object(checks, "_run_selected_check", side_effect=interrupt):
             result, document = self.run_json()
         record = self.read_ledger(result.stdout, result.stderr)
         self.assertEqual(document["error"], "active dispatch")
         self.assertEqual(observed, ["smoke", "abort"])
-        prefix, active = record["checks"][:-1], record["checks"][-1]
+        rows = report_rows(record, "checks")
+        prefix, active = rows[:-1], rows[-1]
         self.assertEqual([row["id"] for row in prefix], ["inventory", "hygiene", *observed[:-1]])
         self.assertEqual([row["execution"] for row in prefix], ["completed"] * len(prefix))
         self.assertEqual(active["id"], observed[-1])
@@ -1313,9 +1363,9 @@ enforcement = "enforced"
         self.assertIsNone(active["outcome"])
         self.assertIsNone(active["satisfied"])
         self.assertEqual(active["termination"], "GateError")
-        self.assertNotIn("later", {row["id"] for row in record["checks"]})
+        self.assertNotIn("later", {row["id"] for row in report_rows(record, "checks")})
 
-    def test_trust_drift_is_finalized_before_ordered_publication(self):
+    def test_trust_drift_is_finalized_before_ordered_publication(self) -> None:
         policy_path = self.repo / "quality-gate.toml"
         self.add_file("tools.lock.toml", "")
         self.commit_all()
@@ -1323,24 +1373,25 @@ enforcement = "enforced"
         decoded = policy_path.read_bytes()
         original = checks._run_selected_check
 
-        def edit_policy(*args, **kwargs):
+        def edit_policy(*args: *_SelectedCheckArgs) -> CheckResult:
             policy_path.write_bytes(decoded + b"\n# drift\n")
-            return original(*args, **kwargs)
+            result: CheckResult = original(*args)
+            return result
 
         class OrderedStream(io.StringIO):
-            def write(self, value):
+            def write(self, value: str) -> int:
                 observations.append((self, "write", value))
                 return super().write(value)
 
-            def flush(self):
+            def flush(self) -> None:
                 observations.append((self, "flush", None))
                 return super().flush()
 
-        observations = []
+        observations: list[tuple[io.StringIO | None, str, str | Mapping[str, object] | None]] = []
         stdout, stderr = OrderedStream(), OrderedStream()
         append = gate_result.append_ledger
 
-        def observe_append(*args):
+        def observe_append(*args: *tuple[Path, str, Mapping[str, object]]) -> None:
             observations.append((None, "append", args[-1]))
             append(*args)
 
@@ -1372,7 +1423,7 @@ enforcement = "enforced"
 
 
 class LedgerBoundaryTests(FixtureCase):
-    def test_preflight_never_calls_writer(self):
+    def test_preflight_never_calls_writer(self) -> None:
         path = self.base / "evidence.jsonl"
         with mock.patch.object(gate_result, "append_ledger", create=True) as append:
             for previous in (None, b'{"schema":1}\n'):
@@ -1381,12 +1432,12 @@ class LedgerBoundaryTests(FixtureCase):
                 for options in (("--only", "missing"), ("--base", "missing"), ("--prune", "missing")):
                     result, document = self.run_json("--ledger", str(path), *options)
                     self.assertEqual(result.returncode, 2, output(result))
-                    self.assertIn("missing", document["error"])
-                    self.assertNotIn("unrecognized arguments", document["error"])
+                    self.assertIn("missing", report_text(document, "error"))
+                    self.assertNotIn("unrecognized arguments", report_text(document, "error"))
                     append.assert_not_called()
                     self.assertEqual(path.read_bytes() if path.exists() else None, previous)
 
-    def test_refused_first_publication_leaves_destination_absent(self):
+    def test_refused_first_publication_leaves_destination_absent(self) -> None:
         path = self.base / "evidence.jsonl"
         error = PermissionError(errno.EACCES, os.strerror(errno.EACCES))
         with mock.patch.object(os, "link", side_effect=error) as publish:
@@ -1394,11 +1445,11 @@ class LedgerBoundaryTests(FixtureCase):
         publish.assert_called_once()
         self.assertFalse(path.exists())
         self.assertEqual(result.returncode, 2, output(result))
-        self.assertIn("../evidence.jsonl", document["error"])
-        self.assertIn(os.strerror(errno.EACCES), document["error"])
+        self.assertIn("../evidence.jsonl", report_text(document, "error"))
+        self.assertIn(os.strerror(errno.EACCES), report_text(document, "error"))
         self.assertNotIn("check: passed", result.stderr)
 
-    def test_short_write_leaves_partial_tail_and_later_appends_refuse_it(self):
+    def test_short_write_leaves_partial_tail_and_later_appends_refuse_it(self) -> None:
         path = self.base / "evidence.jsonl"
         args = ("--ledger", str(path))
         before, _ = self.run_json(*args)
@@ -1406,27 +1457,27 @@ class LedgerBoundaryTests(FixtureCase):
         original = path.read_bytes()
         write = os.write
 
-        def short_write(fd, output_bytes):
+        def short_write(fd: int, output_bytes: bytes) -> int:
             return write(fd, output_bytes[:5])
 
         with mock.patch.object(gate_result.os, "write", side_effect=short_write):
             result, document = self.run_json(*args)
         self.assertEqual(result.returncode, 2, output(result))
-        self.assertIn("short ledger write", document["error"])
-        self.assertIn(str(path), document["error"])
+        self.assertIn("short ledger write", report_text(document, "error"))
+        self.assertIn(str(path), report_text(document, "error"))
         self.assertNotIn("check: passed", result.stderr)
         self.assertEqual(path.read_bytes(), original + b'{"sch')
         result, document = self.run_json(*args)
         self.assertEqual(result.returncode, 2, output(result))
-        self.assertIn("incomplete record", document["error"])
+        self.assertIn("incomplete record", report_text(document, "error"))
         self.assertEqual(path.read_bytes(), original + b'{"sch')
 
-    def test_first_record_race_appends_to_the_destination_published_by_another_writer(self):
+    def test_first_record_race_appends_to_the_destination_published_by_another_writer(self) -> None:
         path = self.base / "evidence.jsonl"
         first = b'{"schema":1,"run_id":"another"}\n'
         link = os.link
 
-        def publish_after_another_writer(source, destination):
+        def publish_after_another_writer(source: Path, destination: Path) -> None:
             path.write_bytes(first)
             link(source, destination)
 
@@ -1437,7 +1488,7 @@ class LedgerBoundaryTests(FixtureCase):
         self.assertEqual(previous, first)
         self.assertEqual(json.loads(appended)["decision"], document["decision"])
 
-    def test_unhandled_unwind_keeps_a_null_status(self):
+    def test_unhandled_unwind_keeps_a_null_status(self) -> None:
         path = self.base / "evidence.jsonl"
         config = load_config(self.repo)
         error = RuntimeError("unhandled dispatch")
@@ -1454,7 +1505,7 @@ class LedgerBoundaryTests(FixtureCase):
         self.assertEqual(record["termination"], "RuntimeError")
         self.assertFalse(record["complete"])
 
-    def test_invalid_path_objects_and_missing_parents_are_refused(self):
+    def test_invalid_path_objects_and_missing_parents_are_refused(self) -> None:
         link = self.base / "dangling"
         missing = self.base / "target"
         link.symlink_to(missing)
@@ -1465,14 +1516,14 @@ class LedgerBoundaryTests(FixtureCase):
             with self.subTest(path=path):
                 result, document = self.run_json("--ledger", str(path))
                 self.assertEqual(result.returncode, 2, output(result))
-                self.assertIn(str(path), document["error"])
+                self.assertIn(str(path), report_text(document, "error"))
                 self.assertNotIn("check: passed", result.stderr)
         self.assertTrue(link.is_symlink())
         self.assertFalse(missing.exists())
         self.assertTrue(fifo.is_fifo())
         self.assertFalse(absent.parent.exists())
 
-    def test_relative_destination_uses_invocation_directory(self):
+    def test_relative_destination_uses_invocation_directory(self) -> None:
         cwd = self.base / "invocation"
         cwd.mkdir()
         result = self.run_qg("check", "--json", "--ledger", "evidence.jsonl", cwd=cwd, repo=self.repo)
@@ -1483,15 +1534,16 @@ class LedgerBoundaryTests(FixtureCase):
         self.assertEqual(json.loads(lines[0])["decision"], document["decision"])
         self.assertFalse((self.repo / "evidence.jsonl").exists())
 
-    def test_builtin_error_argv_comes_from_the_failed_probe(self):
+    def test_builtin_error_argv_comes_from_the_failed_probe(self) -> None:
         run = files.run
         failed = []
 
-        def refuse_deleted(argv, **kwargs):
+        def refuse_deleted(argv: list[str], **kwargs: Unpack[RunOptions]) -> RunResult:
             if "--deleted" in argv:
                 failed.append(argv)
                 return runner.RunResult(tuple(argv), "completed", 1, stderr=b"fixture git refusal")
-            return run(argv, **kwargs)
+            result: RunResult = run(argv, **kwargs)
+            return result
 
         with mock.patch.object(files, "run", side_effect=refuse_deleted):
             result, document = self.run_json()
@@ -1499,7 +1551,7 @@ class LedgerBoundaryTests(FixtureCase):
         self.assertEqual(len(failed), 2)
         for identifier, argv in zip(("inventory", "hygiene"), failed, strict=True):
             check = self.check_by_id(document, identifier)
-            self.assertEqual(check["diagnostics"]["argv"], argv)
+            self.assertEqual(report_value(check, "diagnostics", "argv"), argv)
             self.assertEqual(argv[1], "--no-optional-locks")
 
 
@@ -1524,7 +1576,7 @@ class FailureCauseTests(FixtureCase):
             "        self.assertTrue(False)\n",
         )
 
-    def run_with_test_chain(self):
+    def run_with_test_chain(self) -> tuple[subprocess.CompletedProcess[str], dict[str, object]]:
         with mock.patch.dict(
             adapters.ADAPTERS, {TEST_CHAIN_STUB.name: TEST_CHAIN_STUB}
         ):
@@ -1569,7 +1621,7 @@ class FailureCauseTests(FixtureCase):
             self.check_by_id(document, "crap")["caused_by"], ["tests"]
         )
         obligation = next(
-            item for item in document["obligations"]
+            item for item in report_rows(document, "obligations")
             if item["class"] == "python"
         )
         self.assertEqual(obligation["status"], "unsatisfied")
@@ -1641,7 +1693,7 @@ class FailureCauseTests(FixtureCase):
             self.check_by_id(document, "verification")["caused_by"], ["tests"]
         )
         obligation = next(
-            item for item in document["obligations"]
+            item for item in report_rows(document, "obligations")
             if item["class"] == "python"
         )
         self.assertEqual(obligation["caused_by"], ["tests"])
@@ -1669,7 +1721,7 @@ class FailureCauseTests(FixtureCase):
             self.check_by_id(document, "dependent")["caused_by"], ["root"]
         )
         obligation = next(
-            item for item in document["obligations"]
+            item for item in report_rows(document, "obligations")
             if item["class"] == "python"
         )
         self.assertEqual(obligation["caused_by"], ["root"])
@@ -1695,7 +1747,7 @@ class FailureCauseTests(FixtureCase):
         )
         self.assertNotIn("obligation python tier 1 because", result.stderr)
         obligation = next(
-            item for item in document["obligations"]
+            item for item in report_rows(document, "obligations")
             if item["class"] == "python"
         )
         self.assertIsNone(obligation["caused_by"])
@@ -1744,7 +1796,7 @@ class FailureCauseTests(FixtureCase):
             result.stderr,
         )
         obligations = [
-            item for item in document["obligations"]
+            item for item in report_rows(document, "obligations")
             if item["class"] == "python"
         ]
         self.assertEqual(len(obligations), 1)
@@ -1782,7 +1834,7 @@ class FailureCauseTests(FixtureCase):
             ["a", "d"],
         )
         obligation = next(
-            item for item in document["obligations"]
+            item for item in report_rows(document, "obligations")
             if item["class"] == "python"
         )
         self.assertEqual(obligation["caused_by"], ["a", "d"])

@@ -8,7 +8,6 @@ from dataclasses import dataclass, field
 from fnmatch import fnmatchcase
 from functools import partial
 from itertools import pairwise
-from typing import Any
 
 from .json_input import load_json
 
@@ -82,22 +81,24 @@ def _markers(source_bytes: bytes, spans: set[Span]) -> tuple[bytearray, dict[str
     return marked, markers
 
 
-def _paired_children(original: Any, marked: Any) -> Iterable[tuple[str, Any, Any]]:
+def _paired_children(original: object, marked: object) -> Iterable[tuple[str, object, object]]:
     if original == marked:
         return
     match original, marked:
         case dict() as before, dict() as after if before.keys() == after.keys():
-            yield from ((key, before[key], after[key]) for key in before)
+            for key in before:
+                assert isinstance(key, str)
+                yield key, before[key], after[key]
         case list() as before, list() as after if len(before) == len(after):
             for index, (old, new) in enumerate(zip(before, after, strict=True)):
                 yield str(index), old, new
 
 
 def _bound_markers(
-    original: Any, marked: Any, source_bytes: bytes, markers: dict[str, Span],
+    original: object, marked: object, source_bytes: bytes, markers: dict[str, Span],
 ) -> dict[Span, Pointer]:
-    bound = {}
-    pending = [((), original, marked)]
+    bound: dict[Span, Pointer] = {}
+    pending: list[tuple[Pointer, object, object]] = [((), original, marked)]
     while pending:
         pointer, old, new = pending.pop()
         span = markers.get(new) if isinstance(new, str) else None
@@ -107,7 +108,9 @@ def _bound_markers(
     return bound
 
 
-def _marked_fields(parse: Callable[[str], Any], source_bytes: bytes, spans: set[Span]) -> dict[Span, Pointer]:
+def _marked_fields(
+    parse: Callable[[str], object], source_bytes: bytes, spans: set[Span],
+) -> dict[Span, Pointer]:
     """Require a marked span to be the entire parsed scalar at the same pointer."""
     try:
         marked, markers = _markers(source_bytes, spans)
@@ -252,7 +255,7 @@ def _yaml_fields(source_bytes: bytes, spans: set[Span]) -> dict[Span, Pointer]:
 
 
 _JSON_FIELDS = partial(_marked_fields, load_json)
-_RECORD_READERS = {
+_RECORD_READERS: dict[str, Callable[[bytes, set[Span]], dict[Span, Pointer]] | None] = {
     "json": _JSON_FIELDS,
     "json.gz": _JSON_FIELDS,
     "toml": partial(_marked_fields, tomllib.loads),

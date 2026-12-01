@@ -10,14 +10,18 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
-from types import SimpleNamespace
-from typing import Any
+from types import SimpleNamespace, TracebackType
+from typing import Unpack
 from unittest import mock
 
+from support import report_field, report_array, report_text, report_value
+from support import fixture_check, fixture_config, fixture_context, report_rows, syntax_node
+from support import RunOptions
 from support import BASE_CONFIG, FixtureCase, _add_check_to_class, output
 
-from quality_gate import module_graph, python_mutation
+from quality_gate import module_graph, python_lang, python_mutation, shape
 from quality_gate.files import DiffBase
+from quality_gate.policy import ClassDef
 from quality_gate.runner import RunResult
 
 
@@ -31,7 +35,7 @@ TEST_CHECK = (
 )
 
 
-def mutation_config(*, tests_check: bool = True, **values: Any) -> str:
+def mutation_config(*, tests_check: bool = True, **values: str | int | bool) -> str:
     text = _add_check_to_class(BASE_CONFIG, "python", "mutation")
     if tests_check:
         text = _add_check_to_class(text, "python", "tests")
@@ -134,23 +138,23 @@ class MutationCase(FixtureCase):
 
     def run_mutation(
         self, env: dict[str, str] | None = None,
-    ) -> tuple[subprocess.CompletedProcess[str], dict[str, Any], dict[str, Any]]:
+    ) -> tuple[subprocess.CompletedProcess[str], dict[str, object], dict[str, object]]:
         result, document = self.run_json("--only", "mutation", env=env)
         return result, document, self.check_by_id(document, "mutation")
 
-    def mutants(self, check: dict[str, Any]) -> list[dict[str, Any]]:
-        return check["measurement"]["mutants"]
+    def mutants(self, check: dict[str, object]) -> list[dict[str, object]]:
+        return report_rows(check, "measurement", "mutants")
 
     def assert_function_was_mutated(
-        self, result: subprocess.CompletedProcess[str], check: dict[str, Any]
+        self, result: subprocess.CompletedProcess[str], check: dict[str, object]
     ) -> None:
         self.assertTrue(self.mutants(check), output(result))
         self.assertFalse(any(
-            "no test names it" in finding["subject"]
-            for finding in check["findings"]
+            "no test names it" in report_text(finding, "subject")
+            for finding in report_rows(check, "findings")
         ), check["findings"])
 
-    def assert_check_error(self) -> dict[str, Any]:
+    def assert_check_error(self) -> dict[str, object]:
         result, document, check = self.run_mutation()
         self.assertEqual(result.returncode, 2, output(result))
         self.assertEqual(document["decision"], "error")
@@ -158,17 +162,17 @@ class MutationCase(FixtureCase):
         return check
 
     def assert_over_budget(
-        self, result: subprocess.CompletedProcess[str], check: dict[str, Any]
+        self, result: subprocess.CompletedProcess[str], check: dict[str, object]
     ) -> None:
         self.assertNotEqual(result.returncode, 0, output(result))
         self.assertTrue(any(
-            "over budget" in finding["subject"]
-            for finding in check["findings"]
+            "over budget" in report_text(finding, "subject")
+            for finding in report_rows(check, "findings")
         ), check["findings"])
 
     def assert_unlisted_baseline_error(
         self, source: str, test_source: str
-    ) -> dict[str, Any]:
+    ) -> dict[str, object]:
         self.base_commit()
         self.commit({
             "pkg/app.py": source,
@@ -180,8 +184,8 @@ class MutationCase(FixtureCase):
         self.assertEqual(result.returncode, 2, output(result))
         self.assertEqual(document["decision"], "error")
         self.assertEqual(check["outcome"], "error")
-        self.assertIn("test_reads_unlisted_variable", check["reason"])
-        self.assertIn("allowlisted", check["reason"])
+        self.assertIn("test_reads_unlisted_variable", report_text(check, "reason"))
+        self.assertIn("allowlisted", report_text(check, "reason"))
         return check
 
 
@@ -212,7 +216,7 @@ class OperatorTests(MutationCase):
             self.assertIn(record["outcome"], {
                 "killed", "survived", "timed out", "not generated",
             })
-            self.assertTrue(record["line"] >= 1)
+            self.assertTrue(report_field(record, int, "line") >= 1)
             self.assertEqual(record["tests"], ["tests/test_app.py"])
             self.assertTrue(record["mutated"])
 
@@ -294,10 +298,10 @@ class NamingTests(unittest.TestCase):
 
 
 class EquivalenceTests(MutationCase):
-    def records_by_function(self, check: dict[str, Any]) -> dict[str, list[dict[str, Any]]]:
-        records: dict[str, list[dict[str, Any]]] = {}
+    def records_by_function(self, check: dict[str, object]) -> dict[str, list[dict[str, object]]]:
+        records: dict[str, list[dict[str, object]]] = {}
         for record in self.mutants(check):
-            records.setdefault(record["function"], []).append(record)
+            records.setdefault(report_text(record, "function"), []).append(record)
         return records
 
     def test_each_equivalence_rule_suppresses_its_mutant(self) -> None:
@@ -412,8 +416,8 @@ def documented():
 
 
 class EquivalenceAndSelectionTests(MutationCase):
-    def records_for(self, source: str) -> list[Any]:
-        function = ast.parse(source).body[0]
+    def records_for(self, source: str) -> list[python_mutation.Mutation]:
+        function = syntax_node(ast.parse(source).body[0], ast.FunctionDef)
         return python_mutation._mutations(function, source, 100)
 
     def test_a_call_compared_with_itself_is_generated(self) -> None:
@@ -468,8 +472,8 @@ class EquivalenceAndSelectionTests(MutationCase):
             "from pkg.app import *\n": True,
             "from pkg import other\n": False,
         }
-        node = ast.parse("def classify(value):\n    return value\n").body[0]
-        function = python_mutation.python_shape.ShapeFunction(
+        node = syntax_node(ast.parse("def classify(value):\n    return value\n").body[0], ast.FunctionDef)
+        function = python_lang.ShapeFunction(
             "pkg/app.py:classify", "pkg/app.py", "classify", node, 1, 2, 1,
             "classify",
         )
@@ -528,7 +532,7 @@ class SelectionTests(MutationCase):
         result, _document, check = self.run_mutation()
         self.assert_function_was_mutated(result, check)
         self.assertEqual(
-            {tuple(record["tests"]) for record in self.mutants(check)},
+            {tuple(report_array(record, "tests")) for record in self.mutants(check)},
             {("tests/test_src_layout.py",)},
         )
         self.assertIn("killed", {record["outcome"] for record in self.mutants(check)})
@@ -538,13 +542,16 @@ class SelectionTests(MutationCase):
         self.base_commit({"vendor/pkg/app.py": "value = 1\n"})
         self.commit({"src/pkg/app.py": CLASSIFY})
         check = self.assert_check_error()
-        self.assertIn("ambiguous Python module 'pkg.app': src/pkg/app.py, vendor/pkg/app.py", check["reason"])
+        self.assertIn(
+            "ambiguous Python module 'pkg.app': src/pkg/app.py, vendor/pkg/app.py",
+            report_text(check, "reason"),
+        )
 
     def assert_discovered_test_file(self, expected: str) -> None:
         result, _document, check = self.run_mutation()
         self.assertEqual(result.returncode, 0, output(result))
         self.assertEqual(check["outcome"], "pass")
-        self.assertEqual(check["measurement"]["test_files"], [expected])
+        self.assertEqual(report_value(check, "measurement", "test_files"), [expected])
 
     def test_a_weak_test_reports_a_survivor(self) -> None:
         self.base_commit()
@@ -556,18 +563,18 @@ class SelectionTests(MutationCase):
         self.assertEqual(result.returncode, 1, output(result))
         self.assertEqual(document["decision"], "rejected")
         survived = [
-            finding for finding in check["findings"]
-            if "survives" in finding["subject"]
+            finding for finding in report_rows(check, "findings")
+            if "survives" in report_text(finding, "subject")
         ]
         self.assertTrue(survived, check["findings"])
         subject = survived[0]["subject"]
-        self.assertIn("python-mutation: pkg/app.py:", subject)
-        self.assertIn("classify survives", subject)
-        self.assertIn("tests run: tests/test_app.py", subject)
+        self.assertIn("python-mutation: pkg/app.py:", report_text(subject))
+        self.assertIn("classify survives", report_text(subject))
+        self.assertIn("tests run: tests/test_app.py", report_text(subject))
         self.assertIn(
             "Add a test that fails on this change, or fix the generation rule "
             "if the mutant cannot change behaviour.",
-            subject,
+            report_text(subject),
         )
         self.assertTrue(any(
             record["outcome"] == "survived"
@@ -635,8 +642,8 @@ class SelectionTests(MutationCase):
         result, _document, check = self.run_mutation()
         self.assertEqual(result.returncode, 1, output(result))
         self.assertTrue(any(
-            "no test names it" in finding["subject"]
-            for finding in check["findings"]
+            "no test names it" in report_text(finding, "subject")
+            for finding in report_rows(check, "findings")
         ), check["findings"])
 
     def test_an_unchanged_function_is_not_mutated(self) -> None:
@@ -705,7 +712,7 @@ class SelectionTests(MutationCase):
         result, _document, check = self.run_mutation()
         self.assertIn("measurement", check, output(result))
         self.assert_function_was_mutated(result, check)
-        self.assertEqual(check["measurement"]["test_files"], ["tests/test_app.py"])
+        self.assertEqual(report_value(check, "measurement", "test_files"), ["tests/test_app.py"])
 
 
 DELETION_BASE = """\
@@ -817,7 +824,7 @@ def outer(value):
 
 
 class ChangedSelectionTests(MutationCase):
-    def selected(self) -> tuple[Any, Any, dict[str, Any]]:
+    def selected(self) -> tuple[subprocess.CompletedProcess[str], dict[str, object], dict[str, object]]:
         return self.run_mutation()
 
     def test_a_deletion_only_change_selects_the_function(self) -> None:
@@ -839,7 +846,7 @@ class ChangedSelectionTests(MutationCase):
         self.commit({"pkg/app.py": MOVE_CHANGE})
         result, _document, check = self.selected()
         self.assertEqual(self.mutants(check), [])
-        self.assertEqual(check["measurement"]["functions"], 0)
+        self.assertEqual(report_value(check, "measurement", "functions"), 0)
         self.assertEqual(result.returncode, 0, output(result))
 
     def test_a_rename_changes_the_function(self) -> None:
@@ -952,10 +959,10 @@ class BudgetTests(MutationCase):
         self.assertLess(elapsed, 6, elapsed)
         self.assertNotEqual(result.returncode, 0, output(result))
         subjects = [
-            finding["subject"] for finding in check["findings"]
+            finding["subject"] for finding in report_rows(check, "findings")
         ]
         self.assertEqual(
-            sum("over budget" in subject for subject in subjects), 2,
+            sum("over budget" in report_text(subject) for subject in subjects), 2,
             subjects,
         )
 
@@ -967,7 +974,12 @@ class BudgetTests(MutationCase):
             "tests/test_app.py": WEAK_CLASSIFY,
         })
 
-        def slow_generation(*_args: Any) -> list[Any]:
+        def slow_generation(
+            _function: ast.FunctionDef | ast.AsyncFunctionDef,
+            _source: str,
+            _limit: int,
+            _path: str = "<mutation>",
+        ) -> list[python_mutation.Mutation]:
             time.sleep(1.2)
             return []
 
@@ -976,9 +988,9 @@ class BudgetTests(MutationCase):
         ):
             result, _document, check = self.run_mutation()
         self.assertNotEqual(result.returncode, 0, output(result))
-        subjects = [finding["subject"] for finding in check["findings"]]
+        subjects = [finding["subject"] for finding in report_rows(check, "findings")]
         self.assertTrue(
-            any("over budget" in subject for subject in subjects), subjects
+            any("over budget" in report_text(subject) for subject in subjects), subjects
         )
 
     def test_a_cutoff_records_every_generated_mutant(self) -> None:
@@ -1001,8 +1013,8 @@ class BudgetTests(MutationCase):
             records,
         )
         self.assertTrue(any(
-            "over budget" in finding["subject"]
-            for finding in check["findings"]
+            "over budget" in report_text(finding, "subject")
+            for finding in report_rows(check, "findings")
         ), check["findings"])
 
     def test_an_invalid_base_is_a_check_error(self) -> None:
@@ -1013,7 +1025,9 @@ class BudgetTests(MutationCase):
             "tests/test_app.py": STRONG_CLASSIFY,
         })
         check = self.assert_check_error()
-        self.assertNotIn("pass", check.get("outcome"))
+        outcome = check.get("outcome")
+        assert isinstance(outcome, str)
+        self.assertNotIn("pass", outcome)
 
     def test_a_delayed_final_descendant_cleanup_is_over_budget(self) -> None:
         self.write_config(mutation_config(
@@ -1027,9 +1041,9 @@ class BudgetTests(MutationCase):
         real_run = python_mutation.run
         calls = {"count": 0}
 
-        def delayed(*args: Any, **options: Any) -> RunResult:
+        def delayed(argv: list[str] | tuple[str, ...], **options: Unpack[RunOptions]) -> RunResult:
             calls["count"] += 1
-            result = real_run(*args, **options)
+            result = real_run(argv, **options)
             if calls["count"] == 2:
                 time.sleep(1.2)
             return result
@@ -1052,19 +1066,26 @@ class BudgetTests(MutationCase):
         real = tempfile.TemporaryDirectory
 
         class Delayed:
-            def __init__(self, *args: Any, **options: Any) -> None:
-                self.directory = real(*args, **options)
+            def __init__(self, suffix: str | None = None, prefix: str | None = None,
+                         dir: str | Path | None = None, *, ignore_cleanup_errors: bool = False,
+                         delete: bool = True) -> None:
+                self.directory = real(
+                    suffix, prefix, dir, ignore_cleanup_errors=ignore_cleanup_errors, delete=delete
+                )
 
-            def __getattr__(self, name: str) -> Any:
+            def __getattr__(self, name: str) -> object:
                 return getattr(self.directory, name)
 
             def __enter__(self) -> str:
                 return self.directory.__enter__()
 
-            def __exit__(self, *exc: Any) -> Any:
+            def __exit__(
+                self, exception_type: type[BaseException] | None, exception: BaseException | None,
+                traceback: TracebackType | None,
+            ) -> None:
                 name = self.directory.name
                 try:
-                    return self.directory.__exit__(*exc)
+                    self.directory.__exit__(exception_type, exception, traceback)
                 finally:
                     if Path(name).name.startswith("qg-mutation-"):
                         time.sleep(1.2)
@@ -1088,15 +1109,15 @@ class FindingTests(MutationCase):
             "fails on this change, or fix the generation rule if the mutant "
             "cannot change behaviour."
         )
-        self.assertIn(expected, [finding["subject"] for finding in check["findings"]])
+        self.assertIn(expected, [finding["subject"] for finding in report_rows(check, "findings")])
         finding = next(
-            finding for finding in check["findings"]
+            finding for finding in report_rows(check, "findings")
             if finding["subject"] == expected
         )
         self.assertEqual(finding["value"], 1)
         self.assertEqual(finding["threshold"], 0)
-        self.assertEqual(finding["measurement"]["rule"], "SURVIVED")
-        self.assertEqual(finding["measurement"]["subject"], "pkg/app.py:classify")
+        self.assertEqual(report_value(finding, "measurement", "rule"), "SURVIVED")
+        self.assertEqual(report_value(finding, "measurement", "subject"), "pkg/app.py:classify")
 
     def test_the_json_carries_every_mutant_with_its_outcome(self) -> None:
         self.write_config(mutation_config(function_mutants=100))
@@ -1484,8 +1505,8 @@ def process(value):
 class GeneratorTests(unittest.TestCase):
     def generated(
         self, source: str, limit: int = 100,
-    ) -> tuple[ast.FunctionDef, list[Any]]:
-        function = ast.parse(source).body[0]
+    ) -> tuple[ast.FunctionDef, list[python_mutation.Mutation]]:
+        function = syntax_node(ast.parse(source).body[0], ast.FunctionDef)
         records = python_mutation._mutations(function, source, limit)
         return function, records
 
@@ -1597,7 +1618,7 @@ class GeneratorTests(unittest.TestCase):
     def test_a_parenthesized_multi_line_decorator_is_removed_with_its_function(
         self,
     ) -> None:
-        function = ast.parse(PARENTHESIZED_DECORATOR).body[0]
+        function = syntax_node(ast.parse(PARENTHESIZED_DECORATOR).body[0], ast.FunctionDef)
         records = python_mutation._mutations(
             function, PARENTHESIZED_DECORATOR, 100
         )
@@ -1612,7 +1633,7 @@ class GeneratorTests(unittest.TestCase):
         compile(removed[0].mutated_source, "pkg/app.py", "exec")
 
     def test_a_mutant_that_does_not_compile_is_not_generated(self) -> None:
-        function = ast.parse(NONLOCAL).body[0]
+        function = syntax_node(ast.parse(NONLOCAL).body[0], ast.FunctionDef)
         records = python_mutation._mutations(function, NONLOCAL, 1)
         deletion = next(
             record for record in records if record.operator == "delete"
@@ -1629,9 +1650,9 @@ class ContractTests(unittest.TestCase):
 
     def function(
         self, source: str, path: str = "pkg/app.py",
-    ) -> Any:
-        node = ast.parse(source).body[0]
-        return python_mutation.python_shape.ShapeFunction(
+    ) -> python_lang.ShapeFunction:
+        node = syntax_node(ast.parse(source).body[0], ast.FunctionDef)
+        return python_lang.ShapeFunction(
             f"{path}:{node.name}", path, node.name, node, node.lineno,
             node.end_lineno or node.lineno, 1, node.name,
         )
@@ -1643,7 +1664,9 @@ class ContractTests(unittest.TestCase):
         (source_root / "pkg/app.py").write_text(source, encoding="utf-8")
         return source_root, work_root
 
-    def work_mutation(self) -> tuple[str, Any, Any]:
+    def work_mutation(
+        self,
+    ) -> tuple[str, python_lang.ShapeFunction, python_mutation.Mutation]:
         source = "def work():\n    return 1\n"
         function = self.function(source)
         mutation = next(
@@ -1653,10 +1676,12 @@ class ContractTests(unittest.TestCase):
         )
         return source, function, mutation
 
-    def work_ast_change(self) -> tuple[Any, ...]:
+    def work_ast_change(self) -> tuple[
+        ast.Module, ast.FunctionDef, int, dict[int, tuple[ast.AST, str]], python_mutation._Change,
+    ]:
         source = "def work():\n    return 1\n"
         module = ast.parse(source)
-        function = module.body[0]
+        function = syntax_node(module.body[0], ast.FunctionDef)
         index = python_mutation._function_index(module, function)
         parents = python_mutation._parents(function)
         change = next(
@@ -1667,26 +1692,26 @@ class ContractTests(unittest.TestCase):
 
     def test_self_comparison_needs_a_plain_name_or_a_constant(self) -> None:
         self.assertTrue(python_mutation._self_comparison(
-            ast.parse("value", mode="eval").body,
-            ast.parse("value", mode="eval").body,
+            syntax_node(ast.parse("value", mode="eval").body, ast.Name),
+            syntax_node(ast.parse("value", mode="eval").body, ast.Name),
         ))
         self.assertTrue(python_mutation._self_comparison(
             ast.Constant(value=1), ast.Constant(value=1)
         ))
         self.assertFalse(python_mutation._self_comparison(
-            ast.parse("next(it)", mode="eval").body,
-            ast.parse("next(it)", mode="eval").body,
+            syntax_node(ast.parse("next(it)", mode="eval").body, ast.Call),
+            syntax_node(ast.parse("next(it)", mode="eval").body, ast.Call),
         ))
 
     def test_negation_wraps_the_test(self) -> None:
         change = python_mutation._negation(
-            ast.parse("flag", mode="eval").body
+            syntax_node(ast.parse("flag", mode="eval").body, ast.Name)
         )
         self.assertEqual(change.operator, "not")
         self.assertEqual(change.replacement, "not (flag)")
 
     def test_signed_constant_and_its_change(self) -> None:
-        signed = ast.parse("-1", mode="eval").body
+        signed = syntax_node(ast.parse("-1", mode="eval").body, ast.UnaryOp)
         self.assertEqual(python_mutation._signed_constant(signed), -1)
         self.assertIsNone(python_mutation._signed_constant(
             ast.parse("1", mode="eval").body
@@ -1699,20 +1724,20 @@ class ContractTests(unittest.TestCase):
 
     def test_node_changes_adds_a_delete_for_a_statement(self) -> None:
         change = python_mutation._node_changes(
-            ast.parse("value = 1").body[0]
+            syntax_node(ast.parse("value = 1").body[0], ast.Assign)
         )[0]
         self.assertEqual(change.operator, "delete")
         self.assertTrue(change.delete)
 
     def test_skip_children_stops_at_definitions_and_signed_literals(self) -> None:
         self.assertTrue(python_mutation._skip_children(
-            ast.parse("def inner():\n    pass\n").body[0]
+            syntax_node(ast.parse("def inner():\n    pass\n").body[0], ast.FunctionDef)
         ))
         self.assertTrue(python_mutation._skip_children(
-            ast.parse("-1", mode="eval").body
+            syntax_node(ast.parse("-1", mode="eval").body, ast.UnaryOp)
         ))
         self.assertFalse(python_mutation._skip_children(
-            ast.parse("value = 1").body[0]
+            syntax_node(ast.parse("value = 1").body[0], ast.Assign)
         ))
 
     def test_walk_keeps_source_order_and_skips_a_nested_body(self) -> None:
@@ -1723,7 +1748,7 @@ class ContractTests(unittest.TestCase):
             "        hidden = 2\n"
             "    return first\n"
         )
-        function = ast.parse(source).body[0]
+        function = syntax_node(ast.parse(source).body[0], ast.FunctionDef)
         walked = list(python_mutation._walk(function))
         self.assertTrue(any(
             isinstance(node, ast.FunctionDef) for node in walked
@@ -1739,7 +1764,7 @@ class ContractTests(unittest.TestCase):
             "    value = {1: 2, 3: 4}\n"
             "    return value\n"
         )
-        function = ast.parse(source).body[0]
+        function = syntax_node(ast.parse(source).body[0], ast.FunctionDef)
         positions = [
             (change.target.lineno, change.target.col_offset)
             for change in python_mutation._raw_changes(function)
@@ -1757,13 +1782,13 @@ class ContractTests(unittest.TestCase):
         self.assertEqual(python_mutation._child_nodes("text"), [])
 
     def test_is_function_only_statement_needs_one_statement(self) -> None:
-        one = ast.parse("def only(value):\n    return value\n").body[0]
+        one = syntax_node(ast.parse("def only(value):\n    return value\n").body[0], ast.FunctionDef)
         self.assertTrue(python_mutation._is_function_only_statement(
             one, one.body[0], python_mutation._parents(one)
         ))
-        two = ast.parse(
+        two = syntax_node(ast.parse(
             "def pair(value):\n    value = 1\n    return value\n"
-        ).body[0]
+        ).body[0], ast.FunctionDef)
         self.assertFalse(python_mutation._is_function_only_statement(
             two, two.body[0], python_mutation._parents(two)
         ))
@@ -1775,9 +1800,10 @@ class ContractTests(unittest.TestCase):
             "    'later'\n"
             "    return 1\n"
         )
-        function = ast.parse(source).body[0]
+        function = syntax_node(ast.parse(source).body[0], ast.FunctionDef)
         parents = python_mutation._parents(function)
-        first, later = function.body[0], function.body[1]
+        first = syntax_node(function.body[0], ast.Expr)
+        later = syntax_node(function.body[1], ast.Expr)
         self.assertIs(python_mutation._statement(first, parents), first)
         self.assertIs(python_mutation._statement(first.value, parents), first)
         self.assertTrue(
@@ -1792,7 +1818,7 @@ class ContractTests(unittest.TestCase):
 
     def test_suppression_names_each_rule(self) -> None:
         source = "def empty():\n    0\n"
-        function = ast.parse(source).body[0]
+        function = syntax_node(ast.parse(source).body[0], ast.FunctionDef)
         parents = python_mutation._parents(function)
         delete = python_mutation._node_changes(function.body[0])[0]
         self.assertEqual(
@@ -1805,7 +1831,7 @@ class ContractTests(unittest.TestCase):
         self.assertEqual(
             python_mutation._suppression(function, rule, parents), "a rule"
         )
-        only = ast.parse("def only():\n    return 1\n").body[0]
+        only = syntax_node(ast.parse("def only():\n    return 1\n").body[0], ast.FunctionDef)
         only_parents = python_mutation._parents(only)
         only_delete = python_mutation._node_changes(only.body[0])[0]
         self.assertEqual(
@@ -1816,7 +1842,7 @@ class ContractTests(unittest.TestCase):
     def test_ast_mutated_replaces_the_target(self) -> None:
         source = "def only():\n    return 1\n"
         module = ast.parse(source)
-        function = module.body[0]
+        function = syntax_node(module.body[0], ast.FunctionDef)
         index = python_mutation._function_index(module, function)
         self.assertEqual(index, 1)
         change = python_mutation._raw_changes(function)[0]
@@ -1831,7 +1857,7 @@ class ContractTests(unittest.TestCase):
             "    return 1\n"
         )
         module = ast.parse(source)
-        function = module.body[0]
+        function = syntax_node(module.body[0], ast.FunctionDef)
         index = python_mutation._function_index(module, function)
         original = ast.unparse(module)
         delete = next(
@@ -1878,13 +1904,13 @@ class ContractTests(unittest.TestCase):
     def test_imported_from_and_imported_modules_build_names(self) -> None:
         self.assertEqual(
             python_mutation._imported_from(
-                ast.parse("from pkg import app").body[0]
+                syntax_node(ast.parse("from pkg import app").body[0], ast.ImportFrom)
             ),
             {"pkg", "pkg.app"},
         )
         modules: set[str] = set()
         python_mutation._imported_modules(
-            ast.parse("import pkg.app").body[0], modules
+            syntax_node(ast.parse("import pkg.app").body[0], ast.Import), modules
         )
         self.assertEqual(modules, {"pkg.app"})
 
@@ -1939,35 +1965,29 @@ class ContractTests(unittest.TestCase):
         source = (
             "def first():\n    return 1\n\n\ndef second():\n    return 2\n"
         )
-        previous = python_mutation.python_shape._file_index(
-            "pkg/app.py", "def first():\n    return 1\n"
-        )
-        before = {"pkg/app.py": {
-            function.identity: function for function in previous.functions
-        }}
-        diff = python_mutation.python_shape.Diff(
-            frozenset({"pkg/app.py"}), {}, frozenset()
-        )
+        path = "pkg/app.py"
+        historical = mock.Mock(paths={path})
+        historical.blob.return_value = b"def first():\n    return 1\n"
+        diff = shape.Diff(frozenset({path}), {}, frozenset())
         spec = python_mutation.MutationSpec("changed", "HEAD", 10, 20, 10)
-        with mock.patch.multiple(
-            python_mutation.python_shape,
-            _diff_lines=mock.Mock(return_value=diff),
-            _measured_paths=mock.Mock(return_value=["pkg/app.py"]),
-            _read_source=mock.Mock(return_value=source),
-            _base_functions=mock.Mock(return_value=before),
+        with (
+            mock.patch.object(shape, "_diff_lines", return_value=diff),
+            mock.patch.object(shape, "_BaseSources", return_value=historical),
+            mock.patch.object(python_mutation, "_select_files", return_value=([path], ["python"])),
+            mock.patch.object(python_lang, "_read_source", return_value=source),
         ):
             found = python_mutation._changed_functions(
-                SimpleNamespace(root=Path(".")), spec, DiffBase("HEAD", "base")
+                fixture_context(), spec, DiffBase("HEAD", "base")
             )
         self.assertEqual([function.name for function in found], ["second"])
 
     def test_selected_test_files_reads_python_tests_checks(self) -> None:
-        check = SimpleNamespace(id="tests", adapter="python_tests")
-        config = SimpleNamespace(checks={"tests": check}, classes={
-            "python": SimpleNamespace(checks=("mutation",)),
-            "test": SimpleNamespace(checks=("tests",)),
+        check = fixture_check("tests", "python_tests")
+        config = fixture_config(checks={"tests": check}, classes={
+            "python": ClassDef("python", True, "Code", ("mutation",)),
+            "test": ClassDef("test", True, "Tests", ("tests",)),
         })
-        context = SimpleNamespace(
+        context = fixture_context(
             config=config,
             files=["pkg/app.py"],
             inventory_files=["pkg/app.py", "tests/test_app.py"],
@@ -1979,16 +1999,16 @@ class ContractTests(unittest.TestCase):
         )
 
     def test_test_discovery_pairs_the_directory_and_pattern(self) -> None:
-        check = SimpleNamespace(
-            adapter="python_tests",
+        check = fixture_check(
+            "tests", "python_tests",
             spec=SimpleNamespace(run=(
                 "python", "-m", "unittest", "discover", "-s", "tests",
                 "-p", "check_*.py",
             )),
         )
-        context = SimpleNamespace(
-            config=SimpleNamespace(checks={
-                "other": SimpleNamespace(adapter="command"),
+        context = fixture_context(
+            config=fixture_config(checks={
+                "other": fixture_check("other"),
                 "tests": check,
             })
         )
@@ -2009,7 +2029,7 @@ class ContractTests(unittest.TestCase):
         ))
 
     def test_fallback_test_paths_keeps_test_shaped_files(self) -> None:
-        context = SimpleNamespace(
+        context = fixture_context(
             files=["pkg/app.py"],
             inventory_files=["pkg/app.py", "tests/test_app.py", "tests/helper.py"],
         )
@@ -2023,14 +2043,14 @@ class ContractTests(unittest.TestCase):
             )
 
     def test_fallback_uses_the_configured_pattern_without_a_directory(self) -> None:
-        check = SimpleNamespace(
-            adapter="python_tests",
+        check = fixture_check(
+            "tests", "python_tests",
             spec=SimpleNamespace(run=(
                 "python", "-m", "unittest", "discover", "-p", "check_*.py",
             )),
         )
-        context = SimpleNamespace(
-            config=SimpleNamespace(checks={"tests": check}),
+        context = fixture_context(
+            config=fixture_config(checks={"tests": check}),
             files=["pkg/check_app.py"],
             inventory_files=["pkg/check_app.py", "tests/test_app.py", "tests/check_app.py"],
         )
@@ -2042,16 +2062,16 @@ class ContractTests(unittest.TestCase):
             )
 
     def test_test_file_paths_keeps_python_files_sorted(self) -> None:
-        check = SimpleNamespace(
-            adapter="python_tests",
+        check = fixture_check(
+            "tests", "python_tests",
             spec=SimpleNamespace(run=("-s", "checks", "-p", "check*")),
         )
-        context = SimpleNamespace(
+        context = fixture_context(
             files=["pkg/app.py"],
             inventory_files=[
                 "pkg/app.py", "checks/check_b.py", "checks/check_helper.txt", "checks/check_a.py",
             ],
-            config=SimpleNamespace(checks={"tests": check}),
+            config=fixture_config(checks={"tests": check}),
         )
         self.assertEqual(
             python_mutation._test_file_paths(context),
@@ -2289,7 +2309,7 @@ class ContractTests(unittest.TestCase):
     def test_mutation_tools_dir_generated_mutants_stop_at_the_cutoff(self) -> None:
         source, function, mutation = self.work_mutation()
         spec = python_mutation.MutationSpec("changed", "HEAD", 10, 20, 10)
-        records: list[Any] = []
+        records: list[python_mutation.MutationRecord] = []
         copies = python_mutation._Copies(Path("."), Path("."))
         with mock.patch.object(
             python_mutation, "_run_mutant",
@@ -2385,10 +2405,12 @@ class ContractTests(unittest.TestCase):
 
     def test_unittest_measure_runs_an_original_for_each_function(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
-            context = SimpleNamespace(root=Path(directory))
+            context = fixture_context(root=Path(directory))
             source = "def empty():\n    0\n\ndef other():\n    0\n"
-            functions = list(python_mutation.python_shape._file_index("pkg/app.py", source).functions)
-            tests = {function.identity: ("tests/test_app.py",) for function in functions}
+            functions = list(python_lang._file_index("pkg/app.py", source).functions)
+            tests: dict[str, tuple[str, ...]] = {
+                function.identity: ("tests/test_app.py",) for function in functions
+            }
             with (
                 mock.patch.object(python_mutation, "_source_for", return_value=source),
                 mock.patch.object(python_mutation, "_baseline", return_value=True) as baseline,
@@ -2405,10 +2427,8 @@ class ContractTests(unittest.TestCase):
 
     def test_the_entry_point_reports_a_configuration_error(self) -> None:
         spec = python_mutation.MutationSpec("changed", "no-such", 10, 20, 10)
-        check = SimpleNamespace(spec=spec)
-        context = SimpleNamespace(
-            root=Path("."), check=check, base_override=None, prefix="check"
-        )
+        check = fixture_check("mutation", "python_mutation", spec)
+        context = fixture_context(check=check)
         stub = SimpleNamespace(configuration_error=False, budget_seconds=None)
         with mock.patch.object(
             python_mutation, "diff_base",
@@ -2423,8 +2443,8 @@ class ContractTests(unittest.TestCase):
 
     def test_mutation_result_records_the_run_budget(self) -> None:
         spec = python_mutation.MutationSpec("changed", "HEAD", 10, 20, 10)
-        check = SimpleNamespace(spec=spec)
-        context = SimpleNamespace(prefix="check", check=check)
+        check = fixture_check("mutation", "python_mutation", spec)
+        context = fixture_context(check=check)
         measured = python_mutation.Domain.of_files(
             ["pkg/app.py"], "the measured production files"
         )
@@ -2450,11 +2470,15 @@ class AdapterUnitTests(unittest.TestCase):
             "checks.mutation",
         )
         spec = parsed.spec
+        assert isinstance(spec, python_mutation.MutationSpec)
         self.assertEqual(spec.scope, "changed")
         self.assertEqual(spec.mutant_seconds, 10)
         self.assertEqual(spec.function_mutants, 20)
         self.assertEqual(spec.run_seconds, 300)
         self.assertEqual(python_mutation._budget(spec), 300)
+        from quality_gate import adapters
+
+        self.assertEqual(adapters._mutation_budget(spec), 300)
         self.assertEqual(parsed.threshold, 0)
 
     def test_the_check_entry_point_is_callable(self) -> None:
@@ -2462,7 +2486,7 @@ class AdapterUnitTests(unittest.TestCase):
 
     def test_the_generator_respects_its_limit(self) -> None:
         source = "def many():\n    return (1, 2, 3)\n"
-        function = ast.parse(source).body[0]
+        function = syntax_node(ast.parse(source).body[0], ast.FunctionDef)
         records = python_mutation._mutations(function, source, 2)
         generated = [
             record for record in records if record.rule is None
@@ -2497,29 +2521,32 @@ class AdapterUnitTests(unittest.TestCase):
 
     def test_each_change_builder_produces_its_operator(self) -> None:
         comparisons = python_mutation._comparison_changes(
-            ast.parse("a == b").body[0].value
+            syntax_node(ast.parse("a == b", mode="eval").body, ast.Compare)
         )
         self.assertEqual([change.operator for change in comparisons], ["!="])
         booleans = python_mutation._boolean_changes(
-            ast.parse("a and b").body[0].value
+            syntax_node(ast.parse("a and b", mode="eval").body, ast.BoolOp)
         )
         self.assertEqual([change.operator for change in booleans], ["or"])
         conditions = python_mutation._condition_changes(
-            ast.parse("if a:\n    pass\n").body[0]
+            syntax_node(ast.parse("if a:\n    pass\n").body[0], ast.If)
         )
         self.assertEqual([change.operator for change in conditions], ["not"])
         comprehensions = python_mutation._comprehension_changes(
-            ast.parse("[x for x in y if x]").body[0].value.generators[0]
+            syntax_node(ast.parse("[x for x in y if x]", mode="eval").body, ast.ListComp).generators[0]
         )
         self.assertEqual(
             [change.operator for change in comprehensions], ["not"]
         )
         returns = python_mutation._return_changes(
-            ast.parse("def f():\n    return 1\n").body[0].body[0]
+            syntax_node(
+                syntax_node(ast.parse("def f():\n    return 1\n").body[0], ast.FunctionDef).body[0],
+                ast.Return,
+            )
         )
         self.assertEqual([change.operator for change in returns], ["return None"])
         constants = python_mutation._constant_changes(
-            ast.parse("1").body[0].value
+            syntax_node(ast.parse("1", mode="eval").body, ast.Constant)
         )
         self.assertEqual([change.operator for change in constants], ["n+1"])
 
@@ -2590,7 +2617,7 @@ class BaselineTests(MutationCase):
             "tests/test_app.py": FAILING_TEST,
         })
         check = self.assert_check_error()
-        self.assertIn("original tests do not pass", check["reason"])
+        self.assertIn("original tests do not pass", report_text(check, "reason"))
 
     def test_a_suppressed_only_function_still_runs_the_baseline(self) -> None:
         self.assert_unlisted_baseline_error(

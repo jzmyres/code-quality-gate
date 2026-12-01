@@ -7,6 +7,7 @@ import sys
 import tempfile
 import time
 import unittest
+from support import report_field
 from pathlib import Path
 from unittest import mock
 
@@ -18,14 +19,14 @@ _ALLOCATE = "memory = bytearray(64 * 1024**2); time.sleep(0.6)"
 
 
 class ResourceTests(unittest.TestCase):
-    def test_boundary_requires_a_positive_integer_worker_pid(self):
+    def test_boundary_requires_a_positive_integer_worker_pid(self) -> None:
         for value in ("123", True, 0, -1):
             with self.subTest(value=value):
                 with self.assertRaises(ValueError) as raised:
                     resources.boundary(value, 1.0, 2.0)
                 self.assertIn(f"worker_pid: expected a positive int, got {value!r}", str(raised.exception))
 
-    def test_boundary_requires_a_finite_nonnegative_start(self):
+    def test_boundary_requires_a_finite_nonnegative_start(self) -> None:
         for value in ("1.0", None, -1.0, float("inf"), float("nan")):
             with self.subTest(value=value):
                 with self.assertRaises(ValueError) as raised:
@@ -34,7 +35,7 @@ class ResourceTests(unittest.TestCase):
                     f"started_at: expected a finite time >= 0, got {value!r}", str(raised.exception),
                 )
 
-    def test_boundary_requires_a_finite_end_at_or_after_the_start(self):
+    def test_boundary_requires_a_finite_end_at_or_after_the_start(self) -> None:
         for value in ("2.0", None, 0.5, float("inf"), float("nan")):
             with self.subTest(value=value):
                 with self.assertRaises(ValueError) as raised:
@@ -44,13 +45,13 @@ class ResourceTests(unittest.TestCase):
                     str(raised.exception),
                 )
 
-    def test_boundary_accepts_equal_start_and_end(self):
+    def test_boundary_accepts_equal_start_and_end(self) -> None:
         interval = resources.boundary(123, 0, 0)
         self.assertEqual(interval, resources.Boundary(123, 0.0, 0.0))
         self.assertIs(type(interval.started_at), float)
         self.assertIs(type(interval.ended_at), float)
 
-    def test_sample_attributes_one_snapshot_to_the_suite_and_its_worker(self):
+    def test_sample_attributes_one_snapshot_to_the_suite_and_its_worker(self) -> None:
         launcher_pid = os.getpid()
         root_pid, worker_pid, exited_pid = range(launcher_pid + 1, launcher_pid + 4)
         with tempfile.TemporaryDirectory() as directory:
@@ -81,7 +82,7 @@ class ResourceTests(unittest.TestCase):
             "peak_rss_mib": 2.0, "samples": 1, "memory_reason": None,
         })
 
-    def test_worker_reports_peak_rss_or_the_reason_memory_is_unavailable(self):
+    def test_worker_reports_peak_rss_or_the_reason_memory_is_unavailable(self) -> None:
         sampler = Sampler()
         sampler._samples[101] = [(1.0, 3072), (2.0, 2048)]
         self.assertEqual(sampler._worker(101), {
@@ -95,7 +96,7 @@ class ResourceTests(unittest.TestCase):
             "worker_pid": 101, "peak_rss_mib": None, "memory_reason": sampler.error,
         })
 
-    def test_run_and_test_measure_a_real_allocation(self):
+    def test_run_and_test_measure_a_real_allocation(self) -> None:
         with Sampler() as sampler:
             started = time.time()
             with subprocess.Popen(
@@ -106,14 +107,14 @@ class ResourceTests(unittest.TestCase):
 
         run = sampler.summary({worker.pid})
         for metric in ("peak_pss_mib", "peak_rss_mib"):
-            self.assertIsNotNone(run[metric], run["memory_reason"])
-            self.assertAlmostEqual(run[metric], 64, delta=64 * 0.2)
+            self.assertIsNotNone(run[metric], run["memory_reason"] or "")
+            self.assertAlmostEqual(report_field(run, float, metric), 64, delta=64 * 0.2)
         self.assertEqual(run["processes_at_peak_pss"], 1)
         test = sampler.test_memory(worker.pid, started, ended)
         self.assertGreaterEqual(test["samples"], 4)
-        self.assertAlmostEqual(test["peak_rss_mib"], 64, delta=64 * 0.2)
+        self.assertAlmostEqual(report_field(test, float, "peak_rss_mib"), 64, delta=64 * 0.2)
 
-    def test_worker_includes_memory_of_grandchild(self):
+    def test_worker_includes_memory_of_grandchild(self) -> None:
         program = (
             "import subprocess, sys; subprocess.run("
             f"[sys.executable, '-S', '-c', {'import time; ' + _ALLOCATE!r}], check=True)"
@@ -125,12 +126,14 @@ class ResourceTests(unittest.TestCase):
             ended = time.time()
 
         run = sampler.summary({worker.pid})
-        self.assertEqual(run["processes_at_peak_rss"], 2, run["memory_reason"])
-        self.assertAlmostEqual(run["workers"][0]["peak_rss_mib"], 72, delta=72 * 0.2)
+        self.assertEqual(run["processes_at_peak_rss"], 2, run["memory_reason"] or "")
+        self.assertAlmostEqual(report_field(run["workers"][0], float, "peak_rss_mib"), 72, delta=72 * 0.2)
         test = sampler.test_memory(worker.pid, started, ended)
-        self.assertAlmostEqual(test["peak_rss_mib"], run["peak_rss_mib"], delta=1)
+        self.assertAlmostEqual(
+            report_field(test, float, "peak_rss_mib"), report_field(run, float, "peak_rss_mib"), delta=1
+        )
 
-    def test_unreadable_proc_reports_the_reason_without_a_memory_value(self):
+    def test_unreadable_proc_reports_the_reason_without_a_memory_value(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             with Sampler(Path(directory)) as sampler:
                 pass
@@ -139,7 +142,7 @@ class ResourceTests(unittest.TestCase):
         self.assertIsNone(run["peak_pss_mib"])
         self.assertIsNone(run["peak_rss_mib"])
         self.assertIsNone(run["processes_at_peak_rss"])
-        self.assertIn("/children", run["memory_reason"])
+        self.assertIn("/children", run["memory_reason"] or "")
         self.assertEqual(run["workers"], [{
             "worker_pid": 123, "peak_rss_mib": None, "memory_reason": run["memory_reason"],
         }])
@@ -147,24 +150,24 @@ class ResourceTests(unittest.TestCase):
             "peak_rss_mib": None, "samples": 0, "memory_reason": run["memory_reason"],
         })
 
-    def test_sub_interval_test_has_no_imputed_memory(self):
+    def test_sub_interval_test_has_no_imputed_memory(self) -> None:
         self.assertEqual(Sampler().test_memory(123, 1, 1.05), {
             "peak_rss_mib": None, "samples": 0,
             "memory_reason": "test shorter than one sample interval with no sample",
         })
 
-    def test_missing_sample_reasons_distinguish_unavailable_and_unsampled_boundaries(self):
+    def test_missing_sample_reasons_distinguish_unavailable_and_unsampled_boundaries(self) -> None:
         self.assertEqual(resources._missing_test_sample(None, 2), "test boundary unavailable")
         self.assertEqual(resources._missing_test_sample(1, 2), "no worker sample in the test interval")
 
-    def test_interval_includes_both_boundaries_and_only_the_selected_worker(self):
+    def test_interval_includes_both_boundaries_and_only_the_selected_worker(self) -> None:
         sampler = Sampler()
         sampler._samples[123] = [(0.9, 900), (1, 500), (1.5, 600), (2, 700), (2.1, 800)]
         sampler._samples[456] = [(1.5, 1000)]
         self.assertEqual(sampler._interval_rss(123, 1, 2), [500, 600, 700])
         self.assertEqual(sampler._interval_rss(123, 1, None), [])
 
-    def test_live_roots_require_a_session_leader_with_the_original_pid_and_birth(self):
+    def test_live_roots_require_a_session_leader_with_the_original_pid_and_birth(self) -> None:
         sampler = Sampler()
         process = resources._Process
         parent = os.getpid()
@@ -173,7 +176,7 @@ class ResourceTests(unittest.TestCase):
         later = {100: process(parent, 100, 3), 102: process(101, 102, 4)}
         self.assertEqual(sampler._live_roots(later, {102}), set())
 
-    def test_adopted_processes_belong_to_the_live_group_or_were_seen_with_the_same_birth(self):
+    def test_adopted_processes_belong_to_the_live_group_or_were_seen_with_the_same_birth(self) -> None:
         sampler = Sampler()
         sampler._known = {101: 2, 103: 3}
         process = resources._Process
@@ -185,7 +188,7 @@ class ResourceTests(unittest.TestCase):
         }
         self.assertEqual(sampler._adopted(processes, {100}), {100, 101, 102})
 
-    def test_identify_workers_requires_the_worker_argument_and_a_suite_parent(self):
+    def test_identify_workers_requires_the_worker_argument_and_a_suite_parent(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             sampler = Sampler(Path(directory))
             sampler.worker_argument = b"--worker"
@@ -199,7 +202,7 @@ class ResourceTests(unittest.TestCase):
             sampler._identify_workers(processes, list(processes), {100})
             self.assertEqual(sampler.direct_workers, {101})
 
-    def test_read_memory_omits_processes_that_disappeared_after_the_snapshot(self):
+    def test_read_memory_omits_processes_that_disappeared_after_the_snapshot(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             sampler = Sampler(Path(directory))
             path = sampler.proc / "100"
@@ -209,14 +212,14 @@ class ResourceTests(unittest.TestCase):
             processes = {pid: resources._Process(1, 100, pid) for pid in (100, 101)}
             self.assertEqual(sampler._read_memory(processes, [100, 101]), {100: (64, 128)})
 
-    def test_exited_process_can_lose_its_address_space_before_its_stat_file(self):
+    def test_exited_process_can_lose_its_address_space_before_its_stat_file(self) -> None:
         with mock.patch.object(resources, "_kib", side_effect=ProcessLookupError(errno.ESRCH, "exited")):
             self.assertIsNone(resources._memory(Path("/proc/123"), mock.Mock()))
 
-    def test_unreadable_smaps_withholds_rss_as_well_as_pss(self):
+    def test_unreadable_smaps_withholds_rss_as_well_as_pss(self) -> None:
         read_kib = resources._kib
 
-        def denied(path, field):
+        def denied(path: Path, field: str) -> int:
             if path.name == "smaps_rollup":
                 raise PermissionError(f"{path}: permission denied")
             return read_kib(path, field)
@@ -230,7 +233,7 @@ class ResourceTests(unittest.TestCase):
             end = time.time()
 
         run = sampler.summary({worker.pid})
-        self.assertIn(f"{worker.pid}/smaps_rollup: permission denied", run["memory_reason"])
+        self.assertIn(f"{worker.pid}/smaps_rollup: permission denied", run["memory_reason"] or "")
         self.assertIsNone(run["peak_pss_mib"])
         self.assertIsNone(run["peak_rss_mib"])
         self.assertIsNone(run["workers"][0]["peak_rss_mib"])

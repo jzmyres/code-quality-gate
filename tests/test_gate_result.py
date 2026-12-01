@@ -11,6 +11,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from support import report_array
 from support import GATE
 
 sys.path.insert(0, str(GATE))
@@ -44,7 +45,7 @@ class ChangeCostReportingTests(unittest.TestCase):
 
 class RepoMapProjectionTests(unittest.TestCase):
     def test_missing_graph_checks_report_outcomes_and_keep_measured_edges(self) -> None:
-        document = {**gate_result.error_document(None, "fixture"), "scope": "full"}
+        document: dict[str, object] = {**gate_result.error_document(None, "fixture"), "scope": "full"}
         skipped = {
             "id": "graph", "adapter": "module_graph", "execution": "not_run", "outcome": "unsupported",
             "satisfied": False, "reason": "driver unavailable", "findings": [],
@@ -68,7 +69,7 @@ class RepoMapProjectionTests(unittest.TestCase):
         })
 
         edge = {"source": "a.py", "target": "b.py", "line": 1, "kind": "import"}
-        document["checks"].append({
+        report_array(document, "checks").append({
             **finished, "id": "module-contracts", "adapter": "module-contracts",
             "outcome": "fail", "satisfied": False, "measurement": {"edges": [edge]},
         })
@@ -98,8 +99,8 @@ class RepoMapProjectionTests(unittest.TestCase):
 
 
 class RepoMapHistoryTests(unittest.TestCase):
-    def result(self) -> dict:
-        document = {**gate_result.error_document(None, "fixture"), "scope": "full"}
+    def result(self) -> dict[str, object]:
+        document: dict[str, object] = {**gate_result.error_document(None, "fixture"), "scope": "full"}
         check = {"execution": "completed", "outcome": "pass", "satisfied": True,
                  "reason": None, "findings": []}
         document["checks"] = [{
@@ -152,7 +153,7 @@ class RepoMapHistoryTests(unittest.TestCase):
             with self.subTest(file_churn=bool(file_churn)):
                 document = self.result()
                 document["history"] = {
-                    "status": "measured", "files": {"a.py": churn, **file_churn},
+                    "status": "measured", "files": {"a.py": churn} | file_churn,
                     "functions": function_rows, "coupling": [],
                 }
 
@@ -192,7 +193,7 @@ class RepoMapHistoryTests(unittest.TestCase):
 class NotMeasuredTests(unittest.TestCase):
     def test_not_measured_is_unsatisfied_even_for_an_advisory_check(self) -> None:
         check = policy.CheckDef(
-            id="shape", adapter="python_shape", tier=1, enforcement="advisory",
+            id="shape", adapter="shape", tier=1, enforcement="advisory",
             metric_version="python-shape/1", evidence=("duplication",), spec=None,
             threshold=0, baseline=None,
         )
@@ -434,7 +435,7 @@ class LedgerProjectionTests(unittest.TestCase):
 
     def test_ratchet_evidence_projects_nested_measurements_and_partial_locations(self) -> None:
         edge = {"source": "a.py", "target": "b.py", "line": 4, "kind": "import"}
-        evidence = {
+        evidence: dict[str, object] = {
             "cycle": [edge | {"argv": ["secret"]}],
             "edge": edge | {"reason": "secret"},
             "limit": {"max_tokens": 40, "reason": "secret"},

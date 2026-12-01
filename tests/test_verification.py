@@ -4,10 +4,14 @@ from __future__ import annotations
 import json
 import os
 import re
+import subprocess
 import sys
 import unittest
 from pathlib import Path
 
+from support import report_array, report_field
+from support import report_object
+from support import report_rows, report_text, report_value
 from support import (
     PYTHON_COMMON_RULE_LINES,
     PYTHON_TEST_HEADER,
@@ -32,14 +36,24 @@ def noqa_source(count: int) -> str:
     )
 
 
+def _field[Value](value: object, expected: type[Value]) -> Value:
+    assert isinstance(value, expected), value
+    return value
+
+
+def _rows[Item](value: object, expected: type[Item]) -> list[Item]:
+    assert isinstance(value, list) and all(isinstance(item, expected) for item in value), value
+    return value
+
+
 class FindingMixin:
     def finding(
         self, check: dict[str, object], subject: str
     ) -> dict[str, object]:
-        for item in check["findings"]:
+        for item in _rows(check["findings"], dict):
             if item["subject"] == subject:
                 return item
-        self.fail(f"no finding {subject!r} in {check['findings']!r}")
+        raise AssertionError(f"no finding {subject!r} in {check['findings']!r}")
 
 
 def verification_config(
@@ -355,7 +369,7 @@ class VerificationTests(FindingMixin, FixtureCase):
 
     def run_verification(
         self, *args: str
-    ) -> tuple[object, dict[str, object], dict[str, object]]:
+    ) -> tuple[subprocess.CompletedProcess[str], dict[str, object], dict[str, object]]:
         result, document = self.run_json(
             *args, env=self.default_tool_env()
         )
@@ -363,7 +377,7 @@ class VerificationTests(FindingMixin, FixtureCase):
 
     def failed_verification(
         self, *args: str
-    ) -> tuple[object, dict[str, object], dict[str, object]]:
+    ) -> tuple[subprocess.CompletedProcess[str], dict[str, object], dict[str, object]]:
         result, document, check = self.run_verification(*args)
         self.assertEqual(result.returncode, 1, output(result))
         self.assertEqual(document["decision"], "rejected")
@@ -411,13 +425,13 @@ class VerificationTests(FindingMixin, FixtureCase):
         self.assertEqual(result.returncode, 1, output(result))
         producer = self.check_by_id(document, "tests")
         self.assertEqual(producer["outcome"], "unsupported")
-        self.assertIn("tests_pattern", producer["reason"])
-        self.assertIn("did not match", producer["reason"])
+        self.assertIn("tests_pattern", report_text(producer, "reason"))
+        self.assertIn("did not match", report_text(producer, "reason"))
         self.assertNotIn("measurement", producer)
         self.assertEqual(check["outcome"], "unsupported")
         self.assertEqual(check["findings"], [])
         self.assertNotIn("measurement", check)
-        self.assertIn("test counts unreliable: tests did not pass", check["reason"])
+        self.assertIn("test counts unreliable: tests did not pass", _field(check["reason"], str))
 
     def test_deleted_test_lowers_executed_below_its_floor(self) -> None:
         self.add_tests(2)
@@ -516,7 +530,7 @@ class VerificationTests(FindingMixin, FixtureCase):
         self.assertFalse(
             [
                 item
-                for item in check["findings"]
+                for item in _rows(check["findings"], dict)
                 if item["subject"] == "exclusions:tests/test_sample.py:no-cover"
             ]
         )
@@ -576,9 +590,9 @@ class VerificationTests(FindingMixin, FixtureCase):
         )
         result, document, check = self.run_verification()
         excluded = sorted({
-            line
-            for finding in self.check_by_id(document, "crap")["findings"]
-            for line in finding.get("measurement", {}).get("excluded_lines", [])
+            report_field(line, int)
+            for finding in report_rows(self.check_by_id(document, "crap"), "findings")
+            for line in report_array(report_object(finding.get("measurement", {})).get("excluded_lines", []))
         })
         finding = self.finding(check, "exclusions:pkg/blocks.py:no-cover")
         self.assertEqual(finding["value"], len(excluded))
@@ -606,7 +620,7 @@ class VerificationTests(FindingMixin, FixtureCase):
         self.assertFalse(
             [
                 item
-                for item in check["findings"]
+                for item in _rows(check["findings"], dict)
                 if item["subject"] == "exclusions:lib/hidden.py:noqa"
             ]
         )
@@ -628,7 +642,7 @@ class VerificationTests(FindingMixin, FixtureCase):
         self.assertFalse(
             [
                 item
-                for item in check["findings"]
+                for item in _rows(check["findings"], dict)
                 if item["subject"] == "exclusions:pkg/windowed.pyw:noqa"
             ]
         )
@@ -680,7 +694,7 @@ class VerificationTests(FindingMixin, FixtureCase):
         result, _document, check = self.run_verification()
         self.assertEqual(result.returncode, 1, output(result))
         self.assertEqual(check["outcome"], "error")
-        self.assertIn("crap reported no measurement", check["reason"])
+        self.assertIn("crap reported no measurement", _field(check["reason"], str))
 
     def test_two_crap_checks_count_an_excluded_line_once(self) -> None:
         self.enable_crap(verification_with_two_crap_config())
@@ -702,9 +716,7 @@ class VerificationTests(FindingMixin, FixtureCase):
                 crap = self.check_by_id(document, identifier)
                 self.assertEqual(crap["outcome"], "pass")
                 self.assertEqual(
-                    self.finding(crap, "pkg/mod.py:covered")["measurement"][
-                        "excluded_lines"
-                    ],
+                    _field(self.finding(crap, "pkg/mod.py:covered")["measurement"], dict)["excluded_lines"],
                     [3],
                 )
         finding = self.finding(check, "exclusions:pkg/mod.py:no-cover")
@@ -721,7 +733,7 @@ class VerificationTests(FindingMixin, FixtureCase):
         )
         self.assertEqual(result.returncode, 1, output(result))
         self.assertEqual(self.check_by_id(document, "crap")["outcome"], "pass")
-        identifiers = [item["id"] for item in document["checks"]]
+        identifiers = [item["id"] for item in _rows(document["checks"], dict)]
         self.assertEqual(
             [
                 identifier
@@ -743,8 +755,8 @@ class VerificationTests(FindingMixin, FixtureCase):
         self.assertFalse(
             [
                 item
-                for item in check["findings"]
-                if item["subject"].endswith(":no-cover")
+                for item in _rows(check["findings"], dict)
+                if _field(item["subject"], str).endswith(":no-cover")
             ]
         )
 
@@ -755,6 +767,7 @@ class VerificationTests(FindingMixin, FixtureCase):
             for finding in measure_exclusions("pkg/mod.py", source)
         }
         finding = findings["noqa"]
+        assert finding.locations is not None
         self.assertEqual(finding.value, 1)
         self.assertEqual(
             [
@@ -831,7 +844,7 @@ class VerificationTests(FindingMixin, FixtureCase):
         self.assertFalse(
             [
                 item["subject"]
-                for item in check["findings"]
+                for item in _rows(check["findings"], dict)
                 if "harness.sh" in item["subject"]
             ],
             output(result),
@@ -846,7 +859,7 @@ class VerificationTests(FindingMixin, FixtureCase):
             '#!/bin/sh\n""":"\nexit 0\n":"""\nimport os  # noqa: F401\n',
         )
         result, _document, check = self.run_verification()
-        subjects = {item["subject"] for item in check["findings"]}
+        subjects = {item["subject"] for item in _rows(check["findings"], dict)}
         self.assertNotIn("exclusions:pkg/polyglot.py:noqa", subjects)
         self.assertEqual(result.returncode, 0, output(result))
 
@@ -867,7 +880,7 @@ class VerificationTests(FindingMixin, FixtureCase):
         self.assertFalse(
             [
                 item["subject"]
-                for item in check["findings"]
+                for item in _rows(check["findings"], dict)
                 if "configure" in item["subject"] or "windowed" in item["subject"]
             ],
             output(result),
@@ -888,7 +901,7 @@ class VerificationTests(FindingMixin, FixtureCase):
         result, _document, check = self.run_verification()
         self.assertEqual(result.returncode, 1, output(result))
         self.assertEqual(check["outcome"], "error")
-        self.assertIn("cannot read pkg/unreadable.py", check["reason"])
+        self.assertIn("cannot read pkg/unreadable.py", _field(check["reason"], str))
         self.assertIn("cannot read pkg/unreadable.py", result.stderr)
 
     def test_an_unreadable_selected_symlink_target_is_a_shebang_error(self) -> None:
@@ -905,7 +918,7 @@ class VerificationTests(FindingMixin, FixtureCase):
         result, _document, check = self.run_verification()
         self.assertEqual(result.returncode, 1, output(result))
         self.assertEqual(check["outcome"], "error")
-        self.assertIn("cannot read shebang of program", check["reason"])
+        self.assertIn("cannot read shebang of program", _field(check["reason"], str))
         self.assertIn("cannot read shebang of program", result.stderr)
 
     def test_added_noqa_comment_fails(self) -> None:
@@ -952,8 +965,8 @@ class VerificationTests(FindingMixin, FixtureCase):
         self.add_file("pkg/mod.py", "# ruff: noqa\nVALUE_0 = 0\nVALUE_1 = 1\n")
         result, document, check = self.failed_verification("--prune", "verification")
         self.assertEqual(self.finding(check, "exclusions:pkg/mod.py:file-suppression")["value"], 1)
-        self.assertIn("exclusions:pkg/mod.py:noqa", check["resolved_baseline_entries"])
-        self.assertFalse(document["prune"]["performed"])
+        self.assertIn("exclusions:pkg/mod.py:noqa", _rows(check["resolved_baseline_entries"], str))
+        self.assertFalse(_field(document["prune"], dict)["performed"])
         self.assertEqual(self.read_file(BASELINE), original_baseline)
         self.assertIn("# ruff: noqa", result.stderr)
 
@@ -979,7 +992,7 @@ class VerificationTests(FindingMixin, FixtureCase):
         finding = self.finding(check, "exclusions:pkg/mod.py:file-suppression")
         self.assertEqual(finding["value"], 5)
         self.assertEqual(
-            [location["start_line"] for location in finding["locations"]],
+            [location["start_line"] for location in _rows(finding["locations"], dict)],
             [1, 2, 3, 3, 4],
         )
         self.assertIn("# ruff: NoQa", result.stderr)
@@ -1031,8 +1044,9 @@ class VerificationTests(FindingMixin, FixtureCase):
         self.add_file("pkg/mod.py", "VALUE = 1\n")
         result, document, check = self.run_verification("--prune", "verification")
         self.assertEqual(result.returncode, 0, output(result))
-        self.assertIn("exclusions:pkg/mod.py:file-suppression", check["resolved_baseline_entries"])
-        self.assertTrue(document["prune"]["performed"])
+        resolved = _rows(check["resolved_baseline_entries"], str)
+        self.assertIn("exclusions:pkg/mod.py:file-suppression", resolved)
+        self.assertTrue(_field(document["prune"], dict)["performed"])
         self.assertNotIn('subject = "exclusions:pkg/mod.py:file-suppression"', self.read_file(BASELINE))
 
     def test_file_suppression_requires_a_nonempty_baseline_reason(self) -> None:
@@ -1057,7 +1071,7 @@ class VerificationTests(FindingMixin, FixtureCase):
         )
         self.assertEqual(result.returncode, 0, output(result))
         self.assertEqual(check["outcome"], "pass")
-        self.assertTrue(document["prune"]["performed"])
+        self.assertTrue(_field(document["prune"], dict)["performed"])
         text = self.read_file(BASELINE)
         self.assertIn('subject = "tests:tests:executed"', text)
         self.assertIn("bound = 2", text)
@@ -1084,7 +1098,7 @@ class VerificationTests(FindingMixin, FixtureCase):
         self.assertEqual(result.returncode, 0, output(result))
         self.assertTrue(check["satisfied"], output(result))
         self.assertEqual(document["decision"], "accepted_with_exceptions")
-        self.assertTrue(document["prune"]["performed"])
+        self.assertTrue(_field(document["prune"], dict)["performed"])
         text = self.read_file(BASELINE)
         self.assertIn('subject = "exclusions:pkg/mod.py:noqa"', text)
         self.assertIn("bound = 1", text)
@@ -1143,7 +1157,7 @@ reason = "source"
         self.empty_verification_baseline()
         result, _document, check = self.run_verification()
         self.assertEqual(check["outcome"], "unsupported")
-        self.assertIn("no test adapter check to measure", check["reason"])
+        self.assertIn("no test adapter check to measure", _field(check["reason"], str))
         self.assertIn("no test adapter check to measure", result.stderr)
 
 
@@ -1162,14 +1176,14 @@ class MultiplePruneTests(FixtureCase):
         )
         self.assertEqual(result.returncode, 0, output(result))
         self.assert_both_bounds(2)
-        self.assertEqual(document["prune"]["requested"], ["verification", "second"])
-        self.assertTrue(document["prune"]["performed"])
+        self.assertEqual(report_value(document, "prune", "requested"), ["verification", "second"])
+        self.assertTrue(_field(document["prune"], dict)["performed"])
 
     def test_prune_all_tightens_every_baseline(self) -> None:
         result, document = self.run_json("--prune", "all", env=self.default_tool_env())
         self.assertEqual(result.returncode, 0, output(result))
-        self.assertEqual(document["prune"]["requested"], ["all"])
-        self.assertTrue(document["prune"]["performed"])
+        self.assertEqual(report_value(document, "prune", "requested"), ["all"])
+        self.assertTrue(_field(document["prune"], dict)["performed"])
         self.assert_both_bounds(2)
 
     def test_failing_check_refuses_all_requested_prunes(self) -> None:
@@ -1178,7 +1192,7 @@ class MultiplePruneTests(FixtureCase):
         result, document = self.run_json("--prune", "all", env=self.default_tool_env())
         self.assertEqual(result.returncode, 1, output(result))
         self.assertEqual(document["decision"], "rejected")
-        self.assertFalse(document["prune"]["performed"])
+        self.assertFalse(_field(document["prune"], dict)["performed"])
         self.assertIn("second: prune refused", result.stderr)
         self.assertEqual([self.read_file(BASELINE), self.read_file("second.toml")], before)
 
@@ -1189,7 +1203,7 @@ class MultiplePruneTests(FixtureCase):
         )
         self.assertEqual(result.returncode, 2, output(result))
         self.assertIn("unknown check 'missing'", result.stderr)
-        self.assertEqual(document["prune"]["requested"], ["verification", "missing"])
+        self.assertEqual(report_value(document, "prune", "requested"), ["verification", "missing"])
         self.assertEqual(self.read_file(BASELINE), before)
 
     def test_repeated_prune_refuses_a_failing_check_before_either_write(self) -> None:
@@ -1199,7 +1213,7 @@ class MultiplePruneTests(FixtureCase):
             "--prune", "verification", "--prune", "second", env=self.default_tool_env()
         )
         self.assertEqual(result.returncode, 1, output(result))
-        self.assertFalse(document["prune"]["performed"])
+        self.assertFalse(_field(document["prune"], dict)["performed"])
         self.assertEqual([self.read_file(BASELINE), self.read_file("second.toml")], before)
 
     def test_all_refuses_a_failing_check_without_a_baseline(self) -> None:
@@ -1211,7 +1225,7 @@ class MultiplePruneTests(FixtureCase):
         before = self.read_file(BASELINE)
         result, document = self.run_json("--prune", "all", env=self.default_tool_env())
         self.assertEqual(result.returncode, 1, output(result))
-        self.assertFalse(document["prune"]["performed"])
+        self.assertFalse(_field(document["prune"], dict)["performed"])
         self.assertIn("fails: prune refused", result.stderr)
         self.assertEqual(self.read_file(BASELINE), before)
 
@@ -1221,7 +1235,7 @@ class MultiplePruneTests(FixtureCase):
             env=self.default_tool_env(),
         )
         self.assertEqual(result.returncode, 0, output(result))
-        self.assertTrue(document["prune"]["performed"])
+        self.assertTrue(_field(document["prune"], dict)["performed"])
         self.assertEqual(result.stderr.count("baseline updated at"), 2)
         self.assert_both_bounds(2)
 
@@ -1253,7 +1267,7 @@ class VerificationTrustTests(FindingMixin, TrustCase):
         finding = self.finding(check, "exclusions:pkg/mod.py:file-suppression")
         self.assertEqual((finding["value"], finding["bound"]), (1, None))
         self.assertTrue(finding["blocking"])
-        self.assertIn("exclusions:pkg/mod.py:noqa", check["resolved_baseline_entries"])
+        self.assertIn("exclusions:pkg/mod.py:noqa", _rows(check["resolved_baseline_entries"], str))
 
     def test_candidate_test_cannot_lower_merged_verification_floor(self) -> None:
         forged = verification_baseline([executed_entry(1)])
@@ -1275,8 +1289,8 @@ class VerificationTrustTests(FindingMixin, TrustCase):
         self.assertEqual(result.returncode, 0, output(result))
         self.assertEqual(document["decision"], "accepted")
         self.assertTrue(self.check_by_id(document, "verification")["satisfied"])
-        identity = document["trust"]["identity_before"]
-        self.assertEqual(identity, document["trust"]["identity_after"])
+        identity = _field(document["trust"], dict)["identity_before"]
+        self.assertEqual(identity, _field(document["trust"], dict)["identity_after"])
         self.assertIn("baseline " + BASELINE, identity["effective_inputs"])
 
     def test_authorized_baseline_rewrite_and_restore_keeps_snapshot(self) -> None:
@@ -1310,8 +1324,8 @@ class VerificationTrustTests(FindingMixin, TrustCase):
         check = self.check_by_id(document, "verification")
         self.assertEqual(self.finding(check, "tests:tests:executed")["bound"], 2)
         self.assertEqual(
-            document["trust"]["identity_before"],
-            document["trust"]["identity_after"],
+            _field(document["trust"], dict)["identity_before"],
+            _field(document["trust"], dict)["identity_after"],
         )
 
     def test_authorized_policy_new_baseline_is_snapshotted(self) -> None:
@@ -1334,13 +1348,13 @@ class VerificationTrustTests(FindingMixin, TrustCase):
             env=self.default_tool_env(),
         )
         self.assertEqual(result.returncode, 2, output(result))
-        self.assertIn(new_baseline, document["error"])
+        self.assertIn(new_baseline, _field(document["error"], str))
         check = self.check_by_id(document, "verification")
         finding = self.finding(check, "tests:tests:executed")
         self.assertEqual((finding["value"], finding["bound"]), (1, 2))
         self.assertIn(
             "baseline " + new_baseline,
-            document["trust"]["identity_before"]["effective_inputs"],
+            _field(_field(document["trust"], dict)["identity_before"], dict)["effective_inputs"],
         )
 
     def test_authorized_policy_refuses_a_new_baseline_fifo(self) -> None:
@@ -1470,7 +1484,7 @@ class VerificationTrustTests(FindingMixin, TrustCase):
         entry = self.protected(document, BASELINE)
         self.assertEqual(entry["status"], "blocked")
         self.assertEqual(
-            set(entry["ignored_entries"]),
+            set(_rows(entry["ignored_entries"], str)),
             {
                 "tests:tests:executed",
                 "exclusions:pkg/mod.py:noqa",

@@ -4,9 +4,20 @@ from __future__ import annotations
 import json
 import os
 import shlex
+import subprocess
 import tomllib
 
-from support import FixtureCase, baseline_text, output
+from support import (
+    FixtureCase,
+    baseline_text,
+    output,
+    report_array,
+    report_field,
+    report_object,
+    report_rows,
+    report_text,
+    report_value,
+)
 from test_elisp_tests import MODULE, SUITE, config
 from test_trust import TrustCase
 
@@ -102,8 +113,8 @@ reason = "additional source"
 '''
 
 
-def by_subject(check: dict) -> dict:
-    return {item["subject"]: item for item in check["findings"]}
+def by_subject(check: dict[str, object]) -> dict[str, dict[str, object]]:
+    return {report_text(item, "subject"): item for item in report_rows(check, "findings")}
 
 
 class ElispCrapTests(FixtureCase):
@@ -118,7 +129,9 @@ class ElispCrapTests(FixtureCase):
         )
         self.write_config(crap_config())
 
-    def run_crap(self, *args: str):
+    def run_crap(
+        self, *args: str
+    ) -> tuple[subprocess.CompletedProcess[str], dict[str, object], dict[str, object]]:
         result, document = self.run_json(*args)
         return result, document, self.check_by_id(document, "crap")
 
@@ -140,7 +153,7 @@ class ElispCrapTests(FixtureCase):
         self.assertEqual(set(findings), {f"src/core.el:{name}" for name in EXPECTED_COMPLEXITY})
         for name, expected in EXPECTED_COMPLEXITY.items():
             with self.subTest(name=name):
-                self.assertEqual(findings[f"src/core.el:{name}"]["measurement"]["cc"], expected)
+                self.assertEqual(report_value(findings[f"src/core.el:{name}"], "measurement", "cc"), expected)
         self.assertEqual(check["metric_version"], "elisp-edebug/1")
         self.assertEqual(findings["src/core.el:branches"]["location"], "src/core.el:3")
 
@@ -152,7 +165,9 @@ class ElispCrapTests(FixtureCase):
         self.write_config(crap_config(threshold=100))
         result, _document, check = self.run_crap()
         self.assertEqual(result.returncode, 0, output(result))
-        self.assertEqual([item["measurement"]["cc"] for item in check["findings"]], [2, 2, 2])
+        self.assertEqual(
+            [report_value(item, "measurement", "cc") for item in report_rows(check, "findings")], [2, 2, 2]
+        )
         self.write_config(crap_config(threshold=100) + '''
 [checks.crap.decision_rules]
 branch = ["if", "when", "unless", "while", "dolist", "dotimes", "cl-dolist", "cl-dotimes",
@@ -163,7 +178,7 @@ branch = ["if", "when", "unless", "while", "dolist", "dotimes", "cl-dolist", "cl
         findings = by_subject(check)
         for name, expected in (("zero", 2), ("once", 3), ("twice", 4)):
             with self.subTest(name=name):
-                self.assertEqual(findings[f"src/core.el:{name}"]["measurement"]["cc"], expected)
+                self.assertEqual(report_value(findings[f"src/core.el:{name}"], "measurement", "cc"), expected)
 
     def test_policy_replaces_each_family_and_auxiliary_symbols(self) -> None:
         """Count the base 1, branch 1, operands 2, cond 1, bindings 2,
@@ -192,7 +207,7 @@ catch_all = ["otherwise"]
 ''')
         result, _document, check = self.run_crap()
         self.assertEqual(result.returncode, 0, output(result))
-        self.assertEqual(by_subject(check)["src/core.el:fixture"]["measurement"]["cc"], 13)
+        self.assertEqual(report_value(by_subject(check)["src/core.el:fixture"], "measurement", "cc"), 13)
 
     def test_empty_rule_lists_disable_decisions_and_catchall_exemption(self) -> None:
         self.add_file("src/core.el", "(defun fixture (x)\n"
@@ -207,7 +222,7 @@ catch_all = []
 ''')
         result, _document, check = self.run_crap()
         self.assertEqual(result.returncode, 0, output(result))
-        self.assertEqual(by_subject(check)["src/core.el:fixture"]["measurement"]["cc"], 5)
+        self.assertEqual(report_value(by_subject(check)["src/core.el:fixture"], "measurement", "cc"), 5)
 
     def test_duplicate_rule_names_report_the_key_and_first_duplicate_index(self) -> None:
         for family in ("branch", "loop_clauses", "catch_all"):
@@ -237,18 +252,22 @@ catch_all = []
         reached, never, partial = (
             findings[f"src/core.el:{name}"] for name in ("reached", "never", "partial")
         )
-        self.assertEqual(reached["measurement"]["cc"], 3)
+        self.assertEqual(report_value(reached, "measurement", "cc"), 3)
         self.assertEqual(reached["value"], 3)
         self.assertEqual(never["value"], 12)
-        measurement = partial["measurement"]
-        self.assertGreater(measurement["hits"], 0)
-        self.assertLess(measurement["hits"], measurement["points"])
-        self.assertEqual(partial["value"], 9 * (1 - measurement["hits"] / measurement["points"]) ** 3 + 3)
+        measurement = report_object(partial, "measurement")
+        self.assertGreater(report_field(measurement, int, "hits"), 0)
+        self.assertLess(report_field(measurement, int, "hits"), report_field(measurement, int, "points"))
+        self.assertEqual(
+            partial["value"],
+            9 * (1 - report_field(measurement, int, "hits") / report_field(measurement, int, "points")) ** 3
+            + 3,
+        )
         entries = self.check_by_id(document, "legacy-tests")["definitions"]
-        outer = findings["src/core.el:outer"]["measurement"]
-        function = next(item for item in entries if item["symbol"] == "outer")
-        self.assertGreater(outer["points"], function["stop_points"])
-        self.assertEqual(outer["hits"], outer["points"])
+        outer = report_object(findings["src/core.el:outer"], "measurement")
+        function = next(item for item in report_array(entries) if report_value(item, "symbol") == "outer")
+        self.assertGreater(report_field(outer, int, "points"), report_field(function, int, "stop_points"))
+        self.assertEqual(report_field(outer, int, "hits"), report_field(outer, int, "points"))
 
     def test_adjacent_definitions_have_exclusive_end_positions(self) -> None:
         self.add_file("src/core.el", "(defun first () (+ 1 2))(defun second () (+ 3 4))\n")
@@ -256,8 +275,8 @@ catch_all = []
         result, _document, check = self.run_crap()
         self.assertEqual(result.returncode, 0, output(result))
         findings = by_subject(check)
-        self.assertEqual(findings["src/core.el:first"]["measurement"]["hits"], 0)
-        second = findings["src/core.el:second"]["measurement"]
+        self.assertEqual(report_value(findings["src/core.el:first"], "measurement", "hits"), 0)
+        second = report_object(findings["src/core.el:second"], "measurement")
         self.assertEqual(second["hits"], second["points"])
 
     def test_attribution_never_crosses_files(self) -> None:
@@ -268,8 +287,8 @@ catch_all = []
         result, _document, check = self.run_crap()
         self.assertEqual(result.returncode, 0, output(result))
         findings = by_subject(check)
-        self.assertEqual(findings["src/first.el:alpha"]["measurement"]["hits"], 0)
-        second = findings["src/second.el:bravo"]["measurement"]
+        self.assertEqual(report_value(findings["src/first.el:alpha"], "measurement", "hits"), 0)
+        second = report_object(findings["src/second.el:bravo"], "measurement")
         self.assertEqual(second["hits"], second["points"])
 
     def test_attribution_matches_an_instrumented_alias_to_the_selected_file(self) -> None:
@@ -294,10 +313,12 @@ reason = "another path to the instrumented file"
                     result, document, check = self.run_crap()
                     self.assertEqual(result.returncode, 0, output(result))
                     evidence = self.check_by_id(document, "legacy-tests")["definitions"]
-                    self.assertEqual({item["file"] for item in evidence}, {"src/alias.el"})
-                    used = by_subject(check)["src/core.el:sample-used"]["measurement"]
-                    self.assertGreater(used["points"], 0)
-                    self.assertGreater(used["hits"], 0)
+                    self.assertEqual(
+                        {report_value(item, "file") for item in report_array(evidence)}, {"src/alias.el"}
+                    )
+                    used = report_object(by_subject(check)["src/core.el:sample-used"], "measurement")
+                    self.assertGreater(report_field(used, int, "points"), 0)
+                    self.assertGreater(report_field(used, int, "hits"), 0)
                 finally:
                     alias.unlink()
 
@@ -345,8 +366,8 @@ reason = "another path to the instrumented file"
                 self.assertEqual(by_subject(check)["src/core.el:never"]["covered_by_baseline"], code == 0)
         result, document, check = self.run_crap("--prune", "crap")
         self.assertEqual(result.returncode, 0, output(result))
-        self.assertTrue(document["prune"]["performed"])
-        self.assertIn("src/core.el:removed", check["resolved_baseline_entries"])
+        self.assertTrue(report_value(document, "prune", "performed"))
+        self.assertIn("src/core.el:removed", report_array(check, "resolved_baseline_entries"))
         entries = tomllib.loads(self.read_file("crap.toml"))["entry"]
         self.assertEqual([(item["subject"], item["bound"]) for item in entries], [("src/core.el:never", 12)])
 
@@ -393,13 +414,13 @@ checks = ["crap"]
         result, document = self.run_json()
         check = self.check_by_id(document, "crap")
         self.assertIn("no files selected", result.stderr)
-        self.assertIn("zero inputs is not a pass", check["reason"])
+        self.assertIn("zero inputs is not a pass", report_text(check, "reason"))
         self.assertEqual((result.returncode, check["outcome"]), (1, "fail"), output(result))
         self.add_file("tests/suite.el", simple_suite("(should nil)"))
         result, _document, check = self.run_crap()
         self.assertEqual(result.returncode, 1, output(result))
         self.assertEqual(check["outcome"], "unsupported")
-        self.assertIn("coverage unreliable: legacy-tests did not pass", check["reason"])
+        self.assertIn("coverage unreliable: legacy-tests did not pass", report_text(check, "reason"))
 
     def test_missing_instrumentation_is_configuration_error(self) -> None:
         self.add_file("other/uncovered.el", "(defun other () 1)\n")
@@ -488,8 +509,8 @@ checks = ["crap"]
         result, _document, check = self.run_crap()
         self.assertEqual(result.returncode, 1, output(result))
         self.assertEqual(check["outcome"], "error")
-        self.assertIn("expected a complexity JSON result", check["reason"])
-        self.assertIn("duplicate name 'definitions'", check["reason"])
+        self.assertIn("expected a complexity JSON result", report_text(check, "reason"))
+        self.assertIn("duplicate name 'definitions'", report_text(check, "reason"))
         self.assertEqual(check["findings"], [])
 
     def test_suite_runs_only_once(self) -> None:

@@ -68,8 +68,8 @@ PROFILE = {
     AdapterName.NAMES: ProfileRule(True, 0, "names"),
     AdapterName.PYTHON_CRAP: ProfileRule(True, 6, "crap", languages.PYTHON),
     "python_mutation": ProfileRule(False, language=languages.PYTHON),
-    "python_shape": ProfileRule(
-        True, 0, language=languages.PYTHON,
+    AdapterName.SHAPE: ProfileRule(
+        True, 0, "shape_facts",
         limits=(("max_chain", 6), ("clone_min_tokens", 30), ("clone_similarity", 0.95)),
     ),
     AdapterName.PYTHON_TESTS: ProfileRule(True, driver="suite_translation", language=languages.PYTHON),
@@ -77,6 +77,7 @@ PROFILE = {
     AdapterName.SOURCE_CHARS: ProfileRule(True, 0),
     "speculative_generality": ProfileRule(True, 0, "speculative_generality"),
     "swallowed_errors": ProfileRule(True, 0, "swallowed_errors"),
+    AdapterName.TYPES: ProfileRule(True, 0, "types", languages.PYTHON),
     AdapterName.VARIANT_DISPATCH: ProfileRule(True, 0, "variant_shapes"),
     AdapterName.VERIFICATION: ProfileRule(True, 0, language=languages.PYTHON),
 }
@@ -90,7 +91,9 @@ def _threshold_error(
 
 def _validate_thresholds(config: Config, check: CheckDef, rule: ProfileRule) -> None:
     threshold = check.threshold
-    direction = check.descriptor.default_direction or check.direction
+    descriptor = check.descriptor
+    assert descriptor is not None
+    direction = descriptor.default_direction or check.direction
     assert rule.threshold is not None
     if threshold is None or threshold > rule.threshold or direction != "max":
         raise _threshold_error(

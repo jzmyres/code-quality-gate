@@ -3,7 +3,18 @@ from __future__ import annotations
 
 import json
 
-from support import PYTHON_COMMON_RULE_LINES, PYTHON_TEST_HEADER, FixtureCase, baseline_text, output
+from support import (
+    PYTHON_COMMON_RULE_LINES,
+    PYTHON_TEST_HEADER,
+    FixtureCase,
+    baseline_text,
+    output,
+    report_array,
+    report_object,
+    report_rows,
+    report_text,
+    report_value,
+)
 
 MAP_CONFIG = """\
 schema = 2
@@ -96,7 +107,7 @@ class RepoMapTests(FixtureCase):
                       "    def test_ok(self):\n        self.assertTrue(True)\n")
         self.commit_all()
 
-    def snapshot(self, *options: str) -> tuple[dict, dict]:
+    def snapshot(self, *options: str) -> tuple[dict[str, object], dict[str, object]]:
         result = self.run_qg("check", "--json", *options, env=self.default_tool_env())
         document = self.parse_json(result)
         source = self.base / "result.json"
@@ -107,7 +118,16 @@ class RepoMapTests(FixtureCase):
         )
         self.assertEqual(mapped.returncode, 0, output(mapped))
         self.assertEqual(mapped.stdout, "")
-        return document, json.loads(destination.read_text(encoding="utf-8"))
+        return document, report_object(json.loads(destination.read_text(encoding="utf-8")))
+
+    def test_saved_result_rejects_an_unknown_decision(self) -> None:
+        from quality_gate.checks import DECISION_MESSAGES
+        from quality_gate.gate_result import read_repository_map
+
+        source = self.base / "result.json"
+        source.write_text('{"decision": "unknown"}', encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "invalid decision"):
+            read_repository_map(source, DECISION_MESSAGES)
 
     def test_full_run_preserves_measured_function_and_scope(self) -> None:
         document, snapshot = self.snapshot("--full")
@@ -117,26 +137,31 @@ class RepoMapTests(FixtureCase):
         self.assertEqual(snapshot["policy_sha256"], document["policy_sha256"])
         self.assertEqual(snapshot["decision"], document["decision"])
         self.assertEqual(snapshot["failed_checks"], [])
-        files = snapshot["modules"][0]["files"]
+        files = report_rows(report_rows(snapshot, "modules")[0], "files")
         source = next(file for file in files if file["path"] == "pkg/a:literal.py")
-        function = next(fn for fn in source["functions"] if fn["subject"] == "pkg/a:literal.py:choose")
-        score = function["crap"]["crap"]
-        self.assertEqual(score["measurement"]["cc"], 1)
-        self.assertEqual(score["measurement"]["coverage"], 0)
+        function = next(
+            fn for fn in report_rows(source, "functions") if fn["subject"] == "pkg/a:literal.py:choose"
+        )
+        score = report_object(function, "crap", "crap")
+        self.assertEqual(report_value(score, "measurement", "cc"), 1)
+        self.assertEqual(report_value(score, "measurement", "coverage"), 0)
         self.assertEqual(score["value"], 2)
-        baseline = source["baseline_entries"]["items"][0]
-        self.assertEqual(baseline["finding"]["baseline_reason"], "<baseline>&\nreason")
-        self.assertEqual(source["clone_groups"]["status"], "not measured")
-        self.assertEqual(function["findings"]["crap"]["items"][0]["location"]["path"], "pkg/a:literal.py")
+        baseline = report_rows(source, "baseline_entries", "items")[0]
+        self.assertEqual(report_value(baseline, "finding", "baseline_reason"), "<baseline>&\nreason")
+        self.assertEqual(report_value(source, "clone_groups", "status"), "not measured")
+        self.assertEqual(
+            report_value(report_rows(function, "findings", "crap", "items")[0], "location", "path"),
+            "pkg/a:literal.py",
+        )
         self.assertEqual(snapshot["active_layer"], "detail")
         tree = self.check_by_id(document, "tree")
-        self.assertEqual(tree["measurement"]["edges"], [])
+        self.assertEqual(report_value(tree, "measurement", "edges"), [])
         self.assertEqual(snapshot["module_graph_edges"], [])
         self.assertEqual(snapshot["unresolved_edges"], [
-            {"check": "tree", "edge": tree["measurement"]["unresolved"][0]},
+            {"check": "tree", "edge": report_array(tree, "measurement", "unresolved")[0]},
         ])
-        self.assertEqual(source["findings"]["tree"], {"status": "measured", "items": []})
-        module, = snapshot["modules"]
+        self.assertEqual(report_value(source, "findings", "tree"), {"status": "measured", "items": []})
+        module, = report_rows(snapshot, "modules")
         self.assertEqual(module["name"], "unassigned")
         for overlay in ("ownership", "layer_debt"):
             self.assertEqual(module[overlay], {
@@ -149,9 +174,9 @@ class RepoMapTests(FixtureCase):
         self.commit_all()
 
         _, snapshot = self.snapshot("--full")
-        modules = snapshot["modules"]
+        modules = report_rows(snapshot, "modules")
         self.assertEqual({
-            node["name"]: [file["path"] for file in node["files"]] for node in modules
+            node["name"]: [file["path"] for file in report_rows(node, "files")] for node in modules
         }, {
             "application": ["pkg/a:literal.py"],
             "library": ["pkg/loader.py"],
@@ -171,8 +196,8 @@ class RepoMapTests(FixtureCase):
         self.assertEqual(snapshot["scope"], "targeted")
         self.assertEqual(snapshot["result_scope"], document["scope"])
         self.assertEqual(snapshot["diff_base"], document["diff_base"])
-        self.assertIn({"check": "crap", "reason": "not selected"}, snapshot["not_run"])
-        self.assertIn({"check": "tree", "reason": "not selected"}, snapshot["not_run"])
+        self.assertIn({"check": "crap", "reason": "not selected"}, report_rows(snapshot, "not_run"))
+        self.assertIn({"check": "tree", "reason": "not selected"}, report_rows(snapshot, "not_run"))
         self.assertEqual(snapshot["module_graph_edges"], {
             "status": "not measured", "reason": "no graph checks in the saved result",
         })
@@ -183,42 +208,56 @@ class RepoMapTests(FixtureCase):
         _, snapshot = self.snapshot("--base", "main")
         self.assertEqual(snapshot["scope"], "targeted")
         self.assertEqual(snapshot["result_scope"], "targeted")
-        unknown = next(row for row in snapshot["not_measured"] if row["check"] == "crap")
-        file = next(file for file in snapshot["modules"][0]["files"] if file["path"] == "pkg/a:literal.py")
-        self.assertEqual(file["crap"]["crap"], {"status": "not measured", "reason": unknown["reason"]})
+        unknown = next(row for row in report_rows(snapshot, "not_measured") if row["check"] == "crap")
+        file = next(
+            file
+            for file in report_rows(report_rows(snapshot, "modules")[0], "files")
+            if file["path"] == "pkg/a:literal.py"
+        )
+        self.assertEqual(
+            report_value(file, "crap", "crap"), {"status": "not measured", "reason": unknown["reason"]}
+        )
 
     def test_partial_measurement_keeps_scores_for_measured_functions(self) -> None:
         self.add_file("pkg/excluded.py", "def excluded():  # pragma: no cover\n    pass\n")
         self.commit_all()
         document, snapshot = self.snapshot("--full")
-        self.assertIn("crap", snapshot["failed_checks"])
+        self.assertIn("crap", report_array(snapshot, "failed_checks"))
         crap = self.check_by_id(document, "crap")
         self.assertEqual(crap["findings"], [])
-        scores = {row["subject"]: row for row in crap["measurement"]["function_measurements"]}
+        scores = {row["subject"]: row for row in report_rows(crap, "measurement", "function_measurements")}
         self.assertIn("pkg/a:literal.py:choose", scores)
         self.assertNotIn("pkg/excluded.py:excluded", scores)
-        files = {node["path"]: node for node in snapshot["modules"][0]["files"]}
-        self.assertEqual(files["pkg/a:literal.py"]["crap"]["crap"]["status"], "measured")
-        self.assertEqual(files["pkg/excluded.py"]["crap"]["crap"]["status"], "not measured")
+        files = {
+            report_text(node, "path"): node
+            for node in report_rows(report_rows(snapshot, "modules")[0], "files")
+        }
+        self.assertEqual(report_value(files["pkg/a:literal.py"], "crap", "crap", "status"), "measured")
+        self.assertEqual(report_value(files["pkg/excluded.py"], "crap", "crap", "status"), "not measured")
 
     def test_older_crap_and_clone_rows_are_restored_from_structured_locations(self) -> None:
         result = self.run_qg("check", "--json", "--full", env=self.default_tool_env())
         document = self.parse_json(result)
         crap = self.check_by_id(document, "crap")
-        crap["measurement"].pop("function_measurements")
+        report_object(crap, "measurement").pop("function_measurements")
         clone = {
             "subject": "fixture-group",
             "locations": [{"path": "pkg/a:literal.py", "start_line": 1, "end_line": 2},
                           {"path": "pkg/loader.py", "start_line": 1, "end_line": 1}],
         }
-        document["checks"].append({**crap, "adapter": "clones", "id": "clones", "findings": [clone]})
+        report_array(document, "checks").append(
+            {**crap, "adapter": "clones", "id": "clones", "findings": [clone]}
+        )
         source = self.base / "earlier.json"
         source.write_text(json.dumps(document), encoding="utf-8")
         mapped = self.run_qg("map", str(source))
         self.assertEqual(mapped.returncode, 0, output(mapped))
         snapshot = self.parse_json(mapped)
         self.assertEqual(snapshot["clone_groups"], [{"check": "clones", "finding": clone}])
-        files = {node["path"]: node for node in snapshot["modules"][0]["files"]}
-        node = files["pkg/a:literal.py"]["functions"][-1]
-        self.assertEqual(node["crap"]["crap"]["measurement"]["coverage"], 0)
-        self.assertEqual(node["clone_groups"]["items"][0]["finding"], clone)
+        files = {
+            report_text(node, "path"): node
+            for node in report_rows(report_rows(snapshot, "modules")[0], "files")
+        }
+        node = report_rows(files["pkg/a:literal.py"], "functions")[-1]
+        self.assertEqual(report_value(node, "crap", "crap", "measurement", "coverage"), 0)
+        self.assertEqual(report_rows(node, "clone_groups", "items")[0]["finding"], clone)

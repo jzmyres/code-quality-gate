@@ -4,16 +4,17 @@ from __future__ import annotations
 import os
 import sys
 import time
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
-from typing import Any
 
-from .files import DiffBaseOverride, MeasurementUnavailableError, path_stamp, run_git, worktree_blob
+from .files import (
+    DiffBaseOverride, MeasurementUnavailableError, path_stamp, run_git as run_git, worktree_blob,
+)
 from .gate_result import AdapterContext, CheckResult, _check_result, _not_measured
 from .languages import Language, SuiteDriver
-from .policy import Config, GateError, decode_policy
+from .policy import Config, GateError as GateError, PolicyAdapter, decode_policy
 from .runner import mark_step
 from .test_results import Outcome, SuiteEvidence
 
@@ -22,13 +23,16 @@ from .test_results import Outcome, SuiteEvidence
 class Suite:
     name: str
     driver: SuiteDriver
-    spec: Any
+    spec: object
 
     def probe(self, root: Path, selection: dict[str, str] | None = None) -> SuiteEvidence:
         mark_step(f"fails-first {self.name}: {'discovery' if selection is None else 'replay'}")
         with TemporaryDirectory(prefix="qg-test-probe-") as work:
             try:
-                return self.driver.probe(root, self.spec, Path(work), selection)
+                evidence = self.driver.probe(root, self.spec, Path(work), selection)
+                if not isinstance(evidence, SuiteEvidence):
+                    raise ValueError("expected native suite evidence")
+                return evidence
             except (OSError, GateError, ValueError) as error:
                 raise MeasurementUnavailableError(f"suite {self.name}: {error}") from error
 
@@ -43,20 +47,45 @@ def _checkout(root: Path, base: str, target: Path) -> None:
             f"checkout of base {base}", env=env)
 
 
-def _base_suites(root: Path, drivers: dict[str, SuiteDriver], adapters: Mapping[str, Any]) -> list[Suite]:
-    policy_path = root / "quality-gate.toml"
+@dataclass(frozen=True)
+class _SuiteDeclaration:
+    name: str
+    adapter: str
+    fields: dict[str, object]
+
+
+def _suite_declaration(name: str, check: object) -> _SuiteDeclaration:
+    if not isinstance(check, dict):
+        raise ValueError(f"checks.{name}: expected a table")
+    adapter = check["adapter"]
+    if not isinstance(adapter, str):
+        raise ValueError(f"checks.{name}.adapter: expected text")
+    return _SuiteDeclaration(name, adapter, check)
+
+
+def _base_suite_declarations(policy_path: Path) -> Iterator[_SuiteDeclaration]:
     if not policy_path.exists():
-        return []
-    raw = decode_policy(policy_path.read_bytes(), policy_path).document
+        return
+    raw = decode_policy(policy_path.read_bytes(), str(policy_path)).document
     checks = raw.get("checks", {})
     if not isinstance(checks, dict):
         raise MeasurementUnavailableError("expected a table of base suite declarations")
-    suites = []
     for name, check in checks.items():
-        driver = drivers.get(check["adapter"])
+        yield _suite_declaration(name, check)
+
+
+def _base_suites(
+    root: Path, drivers: dict[str, SuiteDriver], adapters: Mapping[str, PolicyAdapter]
+) -> list[Suite]:
+    policy_path = root / "quality-gate.toml"
+    suites = []
+    for declaration in _base_suite_declarations(policy_path):
+        driver = drivers.get(declaration.adapter)
         if driver is not None:
-            spec = adapters[driver.adapter].parse(check, root, policy_path, f"checks.{name}").spec
-            suites.append(Suite(name, driver, spec))
+            parse = adapters[driver.adapter].parse
+            assert parse is not None
+            spec = parse(declaration.fields, root, policy_path, f"checks.{declaration.name}").spec
+            suites.append(Suite(declaration.name, driver, spec))
     return suites
 
 
@@ -76,7 +105,7 @@ def _characterizations(root: Path, base: str) -> dict[str, str]:
     )
     if log.output_truncated:
         raise MeasurementUnavailableError("incomplete characterization trailer history")
-    commits = {}
+    commits: dict[str, str] = {}
     for row in log.stdout_text.split("\0"):
         commit, _, trailers = row.partition("\n")
         for name in trailers.splitlines():
@@ -120,7 +149,7 @@ def _overlay(source: Path, target: Path, relative: str) -> None:
 class Evidence:
     count: int = 0
     red: list[str] = field(default_factory=list)
-    findings: list[dict] = field(default_factory=list)
+    findings: list[dict[str, object]] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
 
     def record(self, name: str, file: str, outcome: Outcome | None) -> None:
@@ -155,7 +184,7 @@ def _test_outcome(replay: SuiteEvidence, name: str, file: str) -> Outcome | None
     return None
 
 
-def _finding(name: str, file: str, commit: str | None = None) -> dict:
+def _finding(name: str, file: str, commit: str | None = None) -> dict[str, object]:
     return {
         "subject": name, "file": file, "blocking": commit is None,
         **({"status": "exempted", "commit": commit} if commit is not None else {"status": "passed_on_base"}),
@@ -194,7 +223,7 @@ def _replay_new(
 @dataclass(frozen=True)
 class SuitePolicy:
     drivers: dict[str, SuiteDriver]
-    adapters: Mapping[str, Any]
+    adapters: Mapping[str, PolicyAdapter]
 
     def configured(self, config: Config) -> tuple[list[Suite], list[str]]:
         suites, unsupported = [], []
@@ -236,7 +265,7 @@ def _verdict(context: AdapterContext, start: float, evidence: Evidence) -> Check
     return _check_result(context.check, start, "pass")
 
 
-def _print_findings(prefix: str, findings: list[dict]) -> None:
+def _print_findings(prefix: str, findings: list[dict[str, object]]) -> None:
     for finding in findings:
         message = (f"{finding['subject']} passed on the base" if finding["blocking"] else
                    f"{finding['subject']} exempted by {finding['commit']}")
@@ -265,7 +294,7 @@ def _report(
 
 
 def run(
-    context: AdapterContext, *, registry: Mapping[str, Language], adapters: Mapping[str, Any],
+    context: AdapterContext, *, registry: Mapping[str, Language], adapters: Mapping[str, PolicyAdapter],
 ) -> CheckResult:
     start = time.monotonic()
     choice = context.base_override or DiffBaseOverride()

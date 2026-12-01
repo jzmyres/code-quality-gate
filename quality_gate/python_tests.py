@@ -8,13 +8,13 @@ import shutil
 import sys
 import time
 import unittest
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
-from typing import Any
+from typing import TypedDict, TypeGuard
 
-from . import output_patterns, policy, resources, test_results, test_shards
+from . import output_patterns, policy, resources, test_results, test_shards as test_shards
 from .coverage_tool import (
     combine_coverage,
     coverage_config_path,
@@ -23,20 +23,26 @@ from .coverage_tool import (
     write_coverage_config,
 )
 from .files import MeasurementUnavailableError
-from .gate_result import CheckResult, _tests_result
+from .gate_result import (
+    AdapterContext, CheckResult, _tests_result,
+)
 from .json_input import load_json
 from .policy import (
     DEFAULT_TESTS_BUDGET_SECONDS,
     CheckDef,
-    GateError,
+    GateError as GateError,
     UnsupportedError,
     UsageError,
     _config_error,
     _integer,
 )
-from .runner import Diagnostics, RunResult, default_workers, mark_step, run
+from .runner import Diagnostics, RunResult, default_workers, mark_step, run as run
 from .test_results import _finish_temporary, _temporary_reason, _temporary_test_directory
 from .tools import installed_tool
+
+
+type SuiteEvidence = test_results.SuiteEvidence
+type UnittestEvidence = test_results.UnittestEvidence
 
 
 @dataclass(frozen=True)
@@ -50,7 +56,7 @@ class PythonTestsSpec:
 
 
 def _parse_python_tests(
-    raw: dict[str, Any], path: Path, full_key: str
+    raw: dict[str, object], path: Path, full_key: str
 ) -> PythonTestsSpec:
     run = policy._argv_list(raw, "run", path, f"{full_key}.run")
     if not run:
@@ -130,9 +136,9 @@ def _uses_shard_runner(root: Path, command: tuple[str, ...]) -> bool:
 
 def _refuse_worker_options(arguments: tuple[str, ...]) -> None:
     for argument, following in zip(arguments, (*arguments[1:], None), strict=False):
-        option, equals, value = argument.partition("=")
+        option, equals, inline = argument.partition("=")
         if option in ("-j", "--workers"):
-            value = value if equals else following
+            value = inline if equals else following
         elif argument.startswith("-j"):
             option, value = "-j", argument[2:]
         else:
@@ -154,10 +160,17 @@ def _test_command(
     return (*argv, "--result-report", str(report), "--workers", str(default_workers())), report
 
 
-def _read_result_report(path: Path) -> dict:
+class _UnittestReport(TypedDict):
+    ids: list[str]
+    records: list[list[object]]
+    fixtures: list[Sequence[str]]
+
+
+def _read_result_report(path: Path) -> _UnittestReport:
     try:
         document = load_json(path.read_text(encoding="utf-8"))
-        _validate_result_document(document)
+        if not _validate_result_document(document):
+            raise ValueError("expected only the ids, records and fixtures keys")
     except FileNotFoundError as error:
         raise ValueError(f"{path}: test result report is missing") from error
     except (OSError, ValueError, RecursionError, test_shards.ShardError) as error:
@@ -165,13 +178,14 @@ def _read_result_report(path: Path) -> dict:
     return document
 
 
-def _validate_result_document(document: Any) -> None:
+def _validate_result_document(document: object) -> TypeGuard[_UnittestReport]:
     if not isinstance(document, dict) or set(document) != {"ids", "records", "fixtures"}:
-        raise ValueError("expected only the ids, records and fixtures keys")
+        return False
     ids = document["ids"]
     if not test_shards._valid_ids(ids):
         raise ValueError("expected a discovery ID list of strings")
     test_shards._validate_records(ids, range(len(ids)), document["records"], document["fixtures"])
+    return True
 
 
 def _unittest_outcome(native: str) -> str:
@@ -195,34 +209,39 @@ def _unittest_record(
                                    position, boundary=boundary, worker_pid=worker_pid)
 
 
-def _fixture_worker(worker_pid, started_at, ended_at) -> int:
+def _fixture_worker(worker_pid: object, started_at: object, ended_at: object) -> int:
     resources.validate_worker_pid(worker_pid)
     for field, value in (("started_at", started_at), ("ended_at", ended_at)):
         if value is not None:
             raise ValueError(f"{field}: expected null for a fixture-prevented test, got {value!r}")
+    assert isinstance(worker_pid, int)
     return worker_pid
 
 
-def _unittest_terminal_record(native: list) -> test_results.TestRecord:
-    position, name, outcome, events, duration, fixture, worker_pid, started_at, ended_at = native
+def _unittest_terminal_record(native: list[object]) -> test_results.TestRecord:
+    position = test_shards._record_position(native)
+    _, name, outcome, events, duration, fixture, worker_pid, started_at, ended_at = native
+    assert isinstance(name, str) and isinstance(outcome, str)
     try:
         if fixture is not None:
             pid = _fixture_worker(worker_pid, started_at, ended_at)
-            return _unittest_record(name, outcome, duration, "", position, worker_pid=pid)
+            return _unittest_record(name, outcome, None, "", position, worker_pid=pid)
         interval = resources.boundary(worker_pid, started_at, ended_at)
     except ValueError as error:
         raise ValueError(f"position {position + 1} ({name!r}): {error}") from error
+    assert test_shards._valid_events(events, test_shards.EVENT_OUTCOMES)
+    assert type(duration) is int or type(duration) is float
     return _unittest_record(name, outcome, duration, "\n".join(event[2] for event in events),
                             position, interval)
 
 
-def _unittest_records(document: dict) -> list[test_results.TestRecord]:
+def _unittest_records(document: _UnittestReport) -> list[test_results.TestRecord]:
     records = [_unittest_terminal_record(native) for native in document["records"]]
     records.extend(_unittest_record(name, native, None, text) for name, native, text in document["fixtures"])
     return records
 
 
-def _result_report(path: Path | None) -> tuple[list[test_results.TestRecord] | None, str | None]:
+def _result_report(path: Path | None) -> test_results.UnittestEvidence:
     if path is None:
         return None, None
     try:
@@ -237,15 +256,13 @@ def _result_report(path: Path | None) -> tuple[list[test_results.TestRecord] | N
 
 def _tests_summary(
     check: CheckDef,
-    spec: Any,
+    spec: PythonTestsSpec,
     start: float,
     prefix: str,
     combined: str,
     diagnostics: Diagnostics,
     deadline: float,
-) -> tuple[
-    int | None, int | None, str | None, Any | None
-]:
+) -> test_results.PythonSummary:
     matches, evaluation = output_patterns._pattern_matches(
         output_patterns._command_patterns(spec),
         combined,
@@ -305,14 +322,14 @@ def _test_environment(python_prefix: list[str]) -> dict[str, str]:
 
 def _combine_tests_evidence(
     check: CheckDef,
-    spec: Any,
+    spec: PythonTestsSpec,
     start: float,
     prefix: str,
     settings: str,
     data_dir: Path,
     combined_file: Path,
     diagnostics: Diagnostics,
-) -> Any | None:
+) -> CheckResult | None:
     try:
         mark_step("coverage combination")
         combine_coverage(data_dir, combined_file, settings)
@@ -333,11 +350,11 @@ def _combine_tests_evidence(
 def _tests_setup(
     root: Path,
     check: CheckDef,
-    spec: Any,
+    spec: PythonTestsSpec,
     start: float,
     prefix: str,
     evidence_dir: Path,
-) -> tuple[Path, list[str]] | Any:
+) -> tuple[Path, list[str]] | CheckResult:
     data_dir = evidence_dir / "data"
     try:
         data_dir.mkdir()
@@ -378,14 +395,14 @@ def _tests_setup(
 
 def _tests_evidence(
     check: CheckDef,
-    spec: Any,
+    spec: PythonTestsSpec,
     start: float,
     prefix: str,
     evidence_dir: Path,
     root: Path,
     data_dir: Path,
     diagnostics: Diagnostics,
-) -> test_results.CoverageEvidence | Any:
+) -> test_results.CoverageEvidence | CheckResult:
     from .coverage_tool import _coverage_config_problem
 
     settings = coverage_config_text(root)
@@ -421,15 +438,19 @@ def _tests_evidence(
     return test_results.CoverageEvidence(combined_file, config_file, settings)
 
 
-def _run_python_tests(context: Any, *, translate: Callable = _result_report) -> Any:
+type _Translator = Callable[[Path | None], test_results.UnittestEvidence]
+
+
+def _run_python_tests(context: AdapterContext, *, translate: _Translator) -> CheckResult:
     sampler = resources.Sampler()
     result = _run_suite(context, sampler, translate)
     return test_results.report_resources(context, result, sampler)
 
 
-def _run_suite(context: Any, sampler: resources.Sampler, translate: Callable) -> Any:
+def _run_suite(context: AdapterContext, sampler: resources.Sampler, translate: _Translator) -> CheckResult:
     root, check, prefix = context.root, context.check, context.prefix
     spec = check.spec
+    assert isinstance(spec, PythonTestsSpec)
     start = time.monotonic()
     deadline = start + spec.budget_seconds
     evidence_dir = context.evidence_dir
@@ -472,21 +493,23 @@ def _run_suite(context: Any, sampler: resources.Sampler, translate: Callable) ->
     )
 
 
-def _finish_python_tests(context: Any, child: RunResult, start: float, deadline: float,
+def _finish_python_tests(context: AdapterContext, child: RunResult, start: float, deadline: float,
                          data_dir: Path, report: Path | None, temporary_reason: str | None,
                          sampler: resources.Sampler | None = None, *,
-                         translate: Callable = _result_report) -> Any:
+                         translate: _Translator = _result_report) -> CheckResult:
     check, prefix = context.check, context.prefix
+    spec = check.spec
+    assert isinstance(spec, PythonTestsSpec)
     diagnostics = child.diagnostics()
     return test_results.finish_python(
         context, start, child, report, temporary_reason,
         sampler=sampler,
         translator=translate,
         read_summary=partial(
-            _tests_summary, check, check.spec, start, prefix, child.combined_text, diagnostics, deadline,
+            _tests_summary, check, spec, start, prefix, child.combined_text, diagnostics, deadline,
         ),
         collect_coverage=lambda: _tests_evidence(
-            check, check.spec, start, prefix, context.evidence_dir,
+            check, spec, start, prefix, context.evidence_dir,
             context.root, data_dir, diagnostics,
         ),
     )
@@ -529,8 +552,9 @@ def _probe_command(root: Path, argv: tuple[str, ...]) -> tuple[str, str, tuple[s
 
 
 def probe_suite(
-    root: Path, spec: PythonTestsSpec, directory: Path, selection: dict[str, str] | None,
+    root: Path, spec: object, directory: Path, selection: dict[str, str] | None,
 ) -> test_results.SuiteEvidence:
+    assert isinstance(spec, PythonTestsSpec)
     executable, kind, arguments = _probe_command(root, spec.run)
     script = Path(__file__).resolve().with_name("suite_probe.py")
     report = directory / "result.json"

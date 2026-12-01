@@ -6,15 +6,17 @@ import json
 import sys
 import tempfile
 import unittest
+from collections.abc import Callable
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
-from typing import Any
+from typing import Unpack
 from unittest import mock
 
-from support import output
+from support import report_value
+from support import RunOptions, output, report_text, report_strings, shape_function
 from test_python_mutation import MutationCase, mutation_config
 
-from quality_gate import pytest_mutation_run, python_mutation
+from quality_gate import pytest_mutation_run, python_lang, python_mutation
 from quality_gate.policy import GateError
 from quality_gate.runner import RunResult
 
@@ -24,9 +26,9 @@ IMPORT = "from pkg.app import flag\n"
 
 
 class PytestMutationCase(MutationCase):
-    def prepare(self, tests: str, *, app: str = APP, **options: object) -> None:
+    def prepare(self, tests: str, *, app: str = APP, **options: str | int | bool) -> None:
         self.write_config(mutation_config(
-            test_runner="pytest", function_mutants=1, **options,
+            tests_check=True, test_runner="pytest", function_mutants=1, **options,
         ).replace('"unittest", "discover", "-s", "tests"', '"pytest", "tests"'))
         self.base_commit()
         self.commit({
@@ -36,8 +38,8 @@ class PytestMutationCase(MutationCase):
 
     def assert_pytest_error(self, stage: str, detail: str) -> None:
         check = self.assert_check_error()
-        self.assertIn(f"pytest {stage}", check["reason"])
-        self.assertIn(detail, check["reason"])
+        self.assertIn(f"pytest {stage}", report_text(check, "reason"))
+        self.assertIn(detail, report_text(check, "reason"))
 
 
 class PytestMutationTests(PytestMutationCase):
@@ -160,7 +162,7 @@ class PytestMutationTests(PytestMutationCase):
         })
         result, _document, check = self.run_mutation()
         self.assertEqual(result.returncode, 0, output(result))
-        self.assertEqual(check["measurement"]["test_files"], ["tests/test_app.py"])
+        self.assertEqual(report_value(check, "measurement", "test_files"), ["tests/test_app.py"])
         self.assertEqual(
             [(row["subject"], row["tests"]) for row in self.mutants(check) if row["outcome"] == "killed"],
             [("src/pkg/app.py:flag", ["tests/test_app.py"])],
@@ -170,10 +172,11 @@ class PytestMutationTests(PytestMutationCase):
         self.prepare("def test_flag():\n    assert flag()\n", mutant_seconds=2)
         real_run = python_mutation.run
 
-        def time_out_mutant(argv, *, cwd, **kwargs):
-            if cwd.name == "copy-0001":
+        def time_out_mutant(argv: list[str], **kwargs: Unpack[RunOptions]) -> RunResult:
+            cwd = kwargs.get("cwd")
+            if isinstance(cwd, Path) and cwd.name == "copy-0001":
                 return RunResult(tuple(argv), "budget", None, timed_out=True)
-            return real_run(argv, cwd=cwd, **kwargs)
+            return real_run(argv, **kwargs)
 
         with mock.patch.object(python_mutation, "run", side_effect=time_out_mutant):
             self.assert_pytest_error("mutant run", "timed out after 2 s")
@@ -185,9 +188,9 @@ class PreferredCohortTests(PytestMutationCase):
 
     def stage(
         self, preferred: str, fallback: str, *, app: str = APP,
-        original: str = "def flag():\n    return False\n", **options: object,
+        original: str = "def flag():\n    return False\n", **options: str | int | bool,
     ) -> None:
-        self.write_config(mutation_config(test_runner="pytest", **options))
+        self.write_config(mutation_config(tests_check=True, test_runner="pytest", **options))
         self.base_commit({"pkg/app.py": original, "pkg/other.py": APP})
         self.commit({"pkg/app.py": app, self.preferred_file: preferred, self.fallback_file: fallback})
 
@@ -207,7 +210,8 @@ class PreferredCohortTests(PytestMutationCase):
                 result, _document, check = self.run_mutation()
                 self.assertEqual(result.returncode, 0, output(result))
                 self.assertEqual(
-                    check["measurement"]["test_files"], [self.preferred_file, self.fallback_file],
+                    report_value(check, "measurement", "test_files"),
+                    [self.preferred_file, self.fallback_file],
                 )
                 self.assertEqual(self.evaluated(check), [("killed", [self.preferred_file])])
 
@@ -277,7 +281,7 @@ class PreferredCohortTests(PytestMutationCase):
         self.assertEqual(attempts, [("original tests", preferred)])
         self.assertTrue(self.mutants(check))
         self.assertEqual(
-            [(row["outcome"], row["tests"]) for row in self.mutants(check)],
+            [(report_text(row, "outcome"), report_strings(row, "tests")) for row in self.mutants(check)],
             [("not generated", preferred)] * len(self.mutants(check)),
         )
 
@@ -323,15 +327,17 @@ class PreferredCohortTests(PytestMutationCase):
         preferred = [self.preferred_file]
         self.assertEqual(self.attempts(runs), [("original tests", preferred), ("mutant run", preferred)])
 
-    def record_passing_attempts(self) -> tuple[dict[str, Any], list[tuple[str, list[str]]]]:
+    def record_passing_attempts(self) -> tuple[dict[str, object], list[tuple[str, list[str]]]]:
         with mock.patch.object(python_mutation, "_run_pytest", wraps=python_mutation._run_pytest) as runs:
             result, _document, check = self.run_mutation()
         self.assertEqual(result.returncode, 0, output(result))
         return check, self.attempts(runs)
 
-    def evaluated(self, check: dict[str, Any]) -> list[tuple[str, list[str]]]:
+    def evaluated(self, check: dict[str, object]) -> list[tuple[str, list[str]]]:
         return [
-            (row["outcome"], row["tests"]) for row in self.mutants(check) if row["outcome"] != "not generated"
+            (report_text(row, "outcome"), report_strings(row, "tests"))
+            for row in self.mutants(check)
+            if row["outcome"] != "not generated"
         ]
 
     def attempts(self, runs: mock.Mock) -> list[tuple[str, list[str]]]:
@@ -393,7 +399,7 @@ class OriginalReuseTests(PytestMutationCase):
         copy_roots = [call.args[1] for call in runs.call_args_list]
         self.assertEqual(len(copy_roots), len(set(copy_roots)))
         attempts = [(call.kwargs["stage"], call.args[5], call.args[2]) for call in runs.call_args_list]
-        killed = [row["subject"] for row in self.mutants(check) if row["outcome"] == "killed"]
+        killed = [report_text(row, "subject") for row in self.mutants(check) if row["outcome"] == "killed"]
         return attempts, killed
 
 
@@ -401,8 +407,8 @@ class ReceiptTests(PytestMutationCase):
     def test_mutant_does_not_launch_after_copy_exhausts_budget(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            function = SimpleNamespace(path="app.py")
-            mutation = SimpleNamespace(mutated_source="VALUE = 1\n")
+            function = shape_function(APP, path="app.py")
+            mutation = python_mutation.Mutation("fixture", 1, 0, 1, 0, "", 0, mutated_source="VALUE = 1\n")
             spec = python_mutation.MutationSpec("changed", "HEAD", 10, 1, 10, "pytest")
             with (
                 mock.patch.object(python_mutation, "_remaining", side_effect=[1, 0]),
@@ -426,7 +432,7 @@ class ReceiptTests(PytestMutationCase):
         node = "tests/app_test.py::test_flag"
         invocations = []
 
-        def complete(argv, *, cwd, **_kwargs):
+        def complete(argv: list[str], *, cwd: Path, **_kwargs: object) -> RunResult:
             invocations.append(cwd.name)
             assertions = [node] if cwd.name != "copy-0000" else []
             return self.write_receipt(argv, [node], assertions)
@@ -439,14 +445,14 @@ class ReceiptTests(PytestMutationCase):
     def test_cache_requires_a_successful_original_for_the_exact_order(self) -> None:
         copies = python_mutation._Copies(self.base, self.base / "snapshot")
         spec = python_mutation.MutationSpec("changed", "HEAD", 10, 1, 10, "pytest")
-        function = SimpleNamespace(path="pkg/app.py")
+        function = shape_function(APP)
         cohort = ("tests/test_first.py", "tests/test_second.py")
         reverse = cohort[::-1]
         receipt = python_mutation._PytestEvidence(("one",), ("one",), ())
         other = python_mutation._PytestEvidence(("two",), ("two",), ())
         copies_used = [0]
 
-        def original(tests):
+        def original(tests: tuple[str, ...]) -> bool | python_mutation._PytestEvidence:
             return python_mutation._original_baseline(
                 function, tests, self.base, copies, copies_used, spec, 0, self.base,
             )
@@ -467,7 +473,7 @@ class ReceiptTests(PytestMutationCase):
         self.prepare("def test_flag():\n    assert flag()\n")
         real_copy = python_mutation._copy_tree
 
-        def copy_then_change(source, destination):
+        def copy_then_change(source: Path, destination: Path) -> Path:
             copied = real_copy(source, destination)
             (source / "pkg/app.py").write_bytes(APP.replace("\n", "\r\n").encode())
             return copied
@@ -477,7 +483,7 @@ class ReceiptTests(PytestMutationCase):
             mock.patch.object(python_mutation, "_run_pytest") as run_pytest,
         ):
             check = self.assert_check_error()
-        self.assertIn("measured source changed while copying pkg/app.py", check["reason"])
+        self.assertIn("measured source changed while copying pkg/app.py", report_text(check, "reason"))
         run_pytest.assert_not_called()
 
     def test_measured_source_changed_before_copy_refuses(self) -> None:
@@ -490,7 +496,7 @@ class ReceiptTests(PytestMutationCase):
         self.prepare("def test_flag():\n    assert flag()\n")
         real_copy = python_mutation._copy_tree
 
-        def change_then_copy(source, destination):
+        def change_then_copy(source: Path, destination: Path) -> Path:
             if destination.name == "original-source":
                 path = source / relative
                 path.write_bytes(path.read_bytes().replace(b"\n", b"\r\n"))
@@ -503,7 +509,7 @@ class ReceiptTests(PytestMutationCase):
             ) as run_pytest,
         ):
             check = self.assert_check_error()
-        self.assertIn(f"selected source differs from snapshot: {relative}", check["reason"])
+        self.assertIn(f"selected source differs from snapshot: {relative}", report_text(check, "reason"))
         run_pytest.assert_not_called()
 
     def test_verified_receipts_drive_pytest_fallback(self) -> None:
@@ -515,7 +521,7 @@ class ReceiptTests(PytestMutationCase):
         invocations = []
         real_baseline = python_mutation._baseline
 
-        def complete(argv, *, cwd, **_kwargs):
+        def complete(argv: list[str], *, cwd: Path, **_kwargs: object) -> RunResult:
             files = argv[8:]
             invocations.append(files)
             nodes = [f"{file}::test_flag" for file in files]
@@ -527,8 +533,14 @@ class ReceiptTests(PytestMutationCase):
         killed = self.mutants(check)[-1]
         self.assertEqual((killed["outcome"], killed["tests"]), ("killed", full))
 
-        def cutoff(function, tests, *args):
-            return real_baseline(function, tests, *args) if list(tests) == preferred else False
+        def cutoff(
+            function: python_lang.ShapeFunction, tests: tuple[str, ...],
+            root: Path, copies: python_mutation._Copies, number: int,
+            spec: python_mutation.MutationSpec, start: float, tools_dir: Path,
+        ) -> bool | python_mutation._PytestEvidence:
+            if list(tests) != preferred:
+                return False
+            return real_baseline(function, tests, root, copies, number, spec, start, tools_dir)
 
         invocations.clear()
         with (
@@ -540,7 +552,7 @@ class ReceiptTests(PytestMutationCase):
         self.assertEqual(invocations, [preferred, preferred])
         self.assertEqual(self.mutants(check)[-1]["tests"], preferred)
 
-    def passing_receipts(self, complete) -> dict[str, Any]:
+    def passing_receipts(self, complete: Callable[..., RunResult]) -> dict[str, object]:
         with mock.patch.object(python_mutation, "run", side_effect=complete):
             result, _document, check = self.run_mutation()
         self.assertEqual(result.returncode, 0, output(result))
@@ -556,7 +568,7 @@ class ReceiptTests(PytestMutationCase):
     def test_receipt_validation_rejects_unsound_results(self) -> None:
         report = self.base / "report.json"
         valid = {"collected": ["selected"], "executed": ["selected"], "assertions": [], "errors": []}
-        cases = (
+        cases: tuple[tuple[dict[str, object], int, str], ...] = (
             ({"executed": "not a list"}, 0, "invalid executed"),
             ({"collected": ["selected", "selected"]}, 0, "duplicate collected"),
             ({"errors": ["collection error"]}, 0, "collection error"),
@@ -584,7 +596,7 @@ class ReceiptTests(PytestMutationCase):
             python_mutation._pytest_result(RunResult((), "signal", -15), report, "pytest", 4, False)
 
     def test_mutant_outcome_requires_identical_cohort(self) -> None:
-        function = SimpleNamespace(identity="pkg/app.py:flag")
+        function = shape_function(APP)
         collected = ("one", "two")
         executed = ("one",)
         baseline = python_mutation._PytestEvidence(collected, executed, ())
@@ -604,7 +616,10 @@ class ReceiptTests(PytestMutationCase):
 
 
 class HookEvidenceTests(unittest.TestCase):
-    def report(self, evidence, item, when, exception, *, failed=False, skipped=False):
+    def report(
+        self, evidence: pytest_mutation_run.Evidence, item: pytest_mutation_run._TestItem,
+        when: str, exception: BaseException | None, *, failed: bool = False, skipped: bool = False,
+    ) -> None:
         hook = evidence.pytest_runtest_makereport(
             item, SimpleNamespace(excinfo=SimpleNamespace(value=exception)),
         )
@@ -732,7 +747,9 @@ class HookEvidenceTests(unittest.TestCase):
                 pytest_mutation_run._import_path(copy, original, ["src"])
 
 
-def load_tests(loader, standard_tests, _pattern):
+def load_tests(
+    loader: unittest.TestLoader, standard_tests: unittest.TestSuite, _pattern: str | None,
+) -> unittest.TestSuite:
     if importlib.util.find_spec("pytest") is not None:
         return standard_tests
     return unittest.TestSuite(

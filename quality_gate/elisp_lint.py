@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
-from typing import Any, Literal
+from typing import Literal, TypedDict, TypeGuard
 
 from .elisp_batch import batch_command
 from .elisp_tests import (
@@ -16,6 +16,20 @@ from .runner import RunResult, mark_step, run
 LintMode = Literal["compile", "checkdoc"]
 
 
+class _Issue(TypedDict):
+    file: str
+    line: int
+    message: str
+
+
+class _Report(TypedDict):
+    emacs_version: str
+    mode: LintMode
+    files: list[str]
+    failed: list[str]
+    issues: list[_Issue]
+
+
 def _command(spec: LintSpec, mode: LintMode, files: list[str], output: Path, report: Path) -> list[str]:
     names = " ".join(_lisp_string(name) for name in files)
     extra = _lisp_string(str(output)) + " " if mode == "compile" else ""
@@ -24,43 +38,41 @@ def _command(spec: LintSpec, mode: LintMode, files: list[str], output: Path, rep
     return batch_command(spec.emacs, helper, form, spec.load_path)
 
 
-def _issue_location(issue: dict[str, Any], files: list[str]) -> bool:
+def _issue_location(issue: dict[str, object], files: list[str]) -> bool:
     line = issue["line"]
     return issue["file"] in files and isinstance(line, int) and not isinstance(line, bool) and line > 0
 
 
-def _issue_valid(issue: Any, files: list[str]) -> bool:
+def _issue_valid(issue: object, files: list[str]) -> TypeGuard[_Issue]:
     if not isinstance(issue, dict) or set(issue) != {"file", "line", "message"}:
         return False
     return _issue_location(issue, files) and isinstance(issue["message"], str) and bool(issue["message"])
 
 
-def _document_header(document: Any, files: list[str], mode: LintMode) -> bool:
+def _document_header(document: dict[str, object], files: list[str], mode: LintMode) -> bool:
     keys = {"emacs_version", "mode", "files", "failed", "issues"}
-    if not isinstance(document, dict) or set(document) != keys:
+    return set(document) == keys and document["mode"] == mode and files == document["files"]
+
+
+def _document_valid(document: object, files: list[str], mode: LintMode) -> TypeGuard[_Report]:
+    if not isinstance(document, dict) or not _document_header(document, files, mode):
         return False
-    return document["mode"] == mode and document["files"] == files
-
-
-def _document_valid(document: Any, files: list[str], mode: LintMode) -> bool:
-    if not _document_header(document, files, mode):
+    failed, issues = document["failed"], document["issues"]
+    if not isinstance(failed, list) or not isinstance(issues, list):
         return False
-    if not isinstance(document["failed"], list) or not isinstance(document["issues"], list):
-        return False
-    return _content_valid(document, files, mode)
+    return _content_valid(failed, issues, files, mode)
 
 
-def _failed_valid(failed: list[Any], files: list[str]) -> bool:
+def _failed_valid(failed: list[object], files: list[str]) -> bool:
     return all(isinstance(name, str) and name in files for name in failed)
 
 
-def _content_valid(document: dict[str, Any], files: list[str], mode: LintMode) -> bool:
-    failed, issues = document["failed"], document["issues"]
+def _content_valid(failed: list[object], issues: list[object], files: list[str], mode: LintMode) -> bool:
     return (_failed_valid(failed, files) and all(_issue_valid(issue, files) for issue in issues)
             and not (issues if mode == "compile" else failed))
 
 
-def _read_document(path: Path, files: list[str], mode: LintMode, version: str) -> dict[str, Any]:
+def _read_document(path: Path, files: list[str], mode: LintMode, version: str) -> _Report:
     try:
         document = load_json(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeError, ValueError) as error:

@@ -17,6 +17,7 @@ from pathlib import Path
 from unittest import mock
 
 from support import GATE
+from typing import Never
 
 sys.path.insert(0, str(GATE))
 shards = importlib.import_module("quality_gate.test_shards")
@@ -40,7 +41,7 @@ EXPECTED = {
 class ShardsTests(unittest.TestCase):
     maxDiff = None
 
-    def setUp(self):
+    def setUp(self) -> None:
         temporary = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.root = temporary / "fixture"
         tests = self.root / "tests"
@@ -53,7 +54,9 @@ class ShardsTests(unittest.TestCase):
         self.script.symlink_to(SCRIPT)
         self.temporary = temporary
 
-    def _covered_run(self, name, command, invocations):
+    def _covered_run(
+        self, name: str, command: list[str], invocations: int,
+    ) -> tuple[subprocess.CompletedProcess[str], dict[str, list[int]]]:
         data_dir = self.temporary / name
         prefix = python_tests.coverage_prefix(self.root, data_dir)
         result = subprocess.run(
@@ -71,7 +74,7 @@ class ShardsTests(unittest.TestCase):
         }
         return result, lines
 
-    def _adapter_counts(self, result):
+    def _adapter_counts(self, result: subprocess.CompletedProcess[str]) -> tuple[int | None, int | None]:
         spec = python_tests._parse_python_tests(
             {
                 "run": ["{python}", str(self.script), "-s", "tests"],
@@ -88,7 +91,7 @@ class ShardsTests(unittest.TestCase):
         self.assertIsNone(failure)
         return ran, skipped
 
-    def test_shards_coverage_and_adapter_counts_equal_serial(self):
+    def test_shards_coverage_and_adapter_counts_equal_serial(self) -> None:
         serial, expected_lines = self._covered_run(
             "serial", ["-m", "unittest", "discover", "-s", "tests"], 1,
         )
@@ -112,7 +115,7 @@ class ShardsTests(unittest.TestCase):
                 self.assertIn("AssertionError:", report)
                 self.assertNotIn("999", report)
 
-    def test_shards_outcomes_are_equal_per_id(self):
+    def test_shards_outcomes_are_equal_per_id(self) -> None:
         self.enterContext(mock.patch.dict(sys.modules))
         self.enterContext(mock.patch.object(sys, "path", sys.path.copy()))
         environment = self.enterContext(mock.patch.dict(os.environ))
@@ -122,7 +125,7 @@ class ShardsTests(unittest.TestCase):
         ids = []
         start_test = unittest.TextTestResult.startTest
 
-        def record_start(result, test):
+        def record_start(result: unittest.TextTestResult, test: unittest.TestCase) -> None:
             ids.append(test.id())
             start_test(result, test)
 
@@ -153,7 +156,7 @@ class ShardsTests(unittest.TestCase):
                     [position, name, EXPECTED[name]] for position, name in enumerate(ids)
                 ])
 
-    def test_shards_discovery_difference_names_position_and_ids(self):
+    def test_shards_discovery_difference_names_position_and_ids(self) -> None:
         with self.assertRaisesRegex(shards.ShardError, r"worker 2.*position 2.*'case.b'.*'case.c'"):
             shards.validate_reports(
                 ["case.a", "case.b"],
@@ -161,7 +164,7 @@ class ShardsTests(unittest.TestCase):
             )
         self.assertIn("<end of discovery>", shards._discovery_difference(["case.a"], [], 1))
 
-    def test_shards_main_refuses_a_mismatched_or_incomplete_report(self):
+    def test_shards_main_refuses_a_mismatched_or_incomplete_report(self) -> None:
         tests = [unittest.FunctionTestCase(lambda: None)]
         expected = tests[0].id()
         for actual, diagnostic in ((["wrong.id"], "position 1"), ([expected], "missing")):
@@ -177,21 +180,23 @@ class ShardsTests(unittest.TestCase):
                 self.assertIn(expected, error.getvalue())
                 self.assertEqual(output.getvalue(), "")
 
-    def test_shards_missing_duplicate_and_unexpected_records_name_ids(self):
+    def test_shards_missing_duplicate_and_unexpected_records_name_ids(self) -> None:
         ids = ["case.a", "case.b"]
-        records = [[position, "case.a", "passed", [], 0.0, None, 123, 1.0, 1.0] for position in (0, 0, 2)]
+        records: list[list[object]] = [
+            [position, "case.a", "passed", [], 0.0, None, 123, 1.0, 1.0] for position in (0, 0, 2)
+        ]
         diagnostic = r"missing position 2.*case.b.*unexpected position 3.*duplicated position 1.*case.a"
         with self.assertRaisesRegex(shards.ShardError, diagnostic):
             shards.validate_reports(ids, [{"ids": ids, "records": records}])
 
-    def test_shards_refuse_terminal_records_without_boundaries(self):
+    def test_shards_refuse_terminal_records_without_boundaries(self) -> None:
         ids = ["case.a"]
         record = [0, "case.a", "passed", [["case.a", "passed", ""]], 0.0, None]
         diagnostic = r"position 1 \('case\.a'\): invalid terminal record shape"
         with self.assertRaisesRegex(shards.ShardError, diagnostic):
             shards.validate_reports(ids, [{"ids": ids, "records": [record]}])
 
-    def test_shards_reject_starts_inconsistent_with_terminal_records(self):
+    def test_shards_reject_starts_inconsistent_with_terminal_records(self) -> None:
         case = unittest.FunctionTestCase(lambda: None)
         ids = [case.id()]
         report = shards._execute([case], ids)
@@ -200,8 +205,8 @@ class ShardsTests(unittest.TestCase):
                 with self.assertRaisesRegex(shards.ShardError, f"{defect}.*{re.escape(ids[0])}"):
                     shards._validate_records(ids, range(1), report["records"], [], started=starts)
 
-    def test_ordinary_runner_records_discovery_failure_without_omitting_other_cases(self):
-        failed = unittest.loader._FailedTest("missing", ImportError("missing fixture"))
+    def test_ordinary_runner_records_discovery_failure_without_omitting_other_cases(self) -> None:
+        failed = shards._failed_test(unittest.loader)("missing", ImportError("missing fixture"))
         regular = unittest.FunctionTestCase(lambda: None)
         tests = [regular, failed]
         ids = [case.id() for case in tests]
@@ -210,7 +215,7 @@ class ShardsTests(unittest.TestCase):
         self.assertEqual([row[:3] for row in report["records"]],
                          [[0, ids[0], "passed"], [1, ids[1], "error"]])
 
-    def test_runner_rejects_the_removed_affected_protocol(self):
+    def test_runner_rejects_the_removed_affected_protocol(self) -> None:
         plan = self.temporary / "discovery.json"
         plan.write_text(json.dumps({"argv": ["-s", "tests", "-j", "2"]}), encoding="utf-8")
         argv = [sys.executable, "-B", str(self.script), "--affected", str(plan)]
@@ -219,7 +224,7 @@ class ShardsTests(unittest.TestCase):
         self.assertIn("usage:", result.stderr)
         self.assertFalse(plan.with_suffix(".result.jsonl").exists())
 
-    def test_shards_assign_shares_keeps_modules_and_classes_together(self):
+    def test_shards_assign_shares_keeps_modules_and_classes_together(self) -> None:
         self.enterContext(mock.patch.dict(sys.modules))
         self.enterContext(mock.patch.object(sys, "path", sys.path.copy()))
         tests = shards._discover(str(self.root / "tests"), "test*.py")
@@ -233,17 +238,17 @@ class ShardsTests(unittest.TestCase):
                 parameters = [pos for pos in share if type(tests[pos]).__module__ == "test_parameters"]
                 self.assertIn(len(parameters), (0, 4))
 
-    def test_shards_fixture_setup_and_subtest_outcomes(self):
+    def test_shards_fixture_setup_and_subtest_outcomes(self) -> None:
         class Blocked(unittest.TestCase):
             @classmethod
-            def setUpClass(cls):
+            def setUpClass(cls) -> Never:
                 raise unittest.SkipTest("fixture skip")
 
-            def runTest(self):
+            def runTest(self) -> None:
                 self.fail("fixture setup skipped")
 
         class Subtests(unittest.TestCase):
-            def runTest(self):
+            def runTest(self) -> None:
                 with self.subTest(value=1):
                     self.fail("one")
                 with self.subTest(value=2):
@@ -259,17 +264,17 @@ class ShardsTests(unittest.TestCase):
         self.assertIn("Ran 1 test in 0.000s", output.getvalue())
         self.assertIn("FAILED (failures=2, skipped=1)", output.getvalue())
 
-    def test_shards_store_null_fixture_durations_and_invoked_subtest_evidence(self):
+    def test_shards_store_null_fixture_durations_and_invoked_subtest_evidence(self) -> None:
         class Fixture(unittest.TestCase):
             @classmethod
-            def setUpClass(cls):
+            def setUpClass(cls) -> Never:
                 raise unittest.SkipTest("fixture prevents invocation")
 
-            def runTest(self):
+            def runTest(self) -> None:
                 self.fail("unreachable")
 
         class Mixed(unittest.TestCase):
-            def runTest(self):
+            def runTest(self) -> None:
                 with self.subTest(number=1):
                     pass
                 with self.subTest(number=2):
@@ -293,7 +298,7 @@ class ShardsTests(unittest.TestCase):
             (" (number=1)", "passed"), (" (number=2)", "skipped"),
         ])
 
-    def test_result_report_includes_failures_and_fixture_events(self):
+    def test_result_report_includes_failures_and_fixture_events(self) -> None:
         (self.root / "tests" / "test_report.py").write_text(
             "import unittest\n"
             "class Blocked(unittest.TestCase):\n"
@@ -332,7 +337,7 @@ class ShardsTests(unittest.TestCase):
                 self.assertIn("failures=3, errors=2, skipped=2, unexpected successes=1", result.stdout)
                 path.unlink()
 
-    def _run_local_report_fixture(self, path):
+    def _run_local_report_fixture(self, path: Path) -> tuple[int, str, str]:
         self.enterContext(mock.patch.dict(sys.modules))
         self.enterContext(mock.patch.object(sys, "path", sys.path.copy()))
         with (
@@ -343,9 +348,10 @@ class ShardsTests(unittest.TestCase):
                 "-s", str(self.root / "tests"), "-p", "test_skips.py", "-j", "1",
                 "--result-report", str(path),
             ])
+        assert isinstance(status, int)
         return status, stdout.getvalue(), stderr.getvalue()
 
-    def test_result_report_includes_invoked_skips_on_pass(self):
+    def test_result_report_includes_invoked_skips_on_pass(self) -> None:
         path = self.temporary / "passed.json"
         status, _, error = self._run_local_report_fixture(path)
         self.assertEqual(status, 0, error)
@@ -353,7 +359,7 @@ class ShardsTests(unittest.TestCase):
         self.assertEqual([row[2] for row in report["records"]], ["skipped", "skipped"])
         self.assertTrue(all(row[4] >= 0 for row in report["records"]))
 
-    def test_result_report_write_error_names_path(self):
+    def test_result_report_write_error_names_path(self) -> None:
         path = self.temporary / "missing" / "failed.json"
         status, output, error = self._run_local_report_fixture(path)
         self.assertEqual(status, 1)
@@ -361,7 +367,7 @@ class ShardsTests(unittest.TestCase):
         self.assertIn("cannot write", error)
         self.assertIn("OK (skipped=2)", output)
 
-    def test_result_report_discovery_error_names_path(self):
+    def test_result_report_discovery_error_names_path(self) -> None:
         path = self.temporary / "failed.json"
         missing = self.root / "missing"
         with contextlib.redirect_stderr(io.StringIO()) as stderr:
@@ -372,7 +378,7 @@ class ShardsTests(unittest.TestCase):
         self.assertIn(str(path), stderr.getvalue())
         self.assertFalse(path.exists())
 
-    def test_no_result_report_option_leaves_output_and_status_unchanged(self):
+    def test_no_result_report_option_leaves_output_and_status_unchanged(self) -> None:
         path = self.temporary / "failed.json"
         plain = self._run_fixture("test_output.py", 1)
         self.assertEqual(list(self.temporary.rglob("*.json")), [])
@@ -384,10 +390,10 @@ class ShardsTests(unittest.TestCase):
             re.sub(r" in \d+\.\d+s", "", plain.stdout),
         )
 
-    def test_explicit_workers_are_used(self):
+    def test_explicit_workers_are_used(self) -> None:
         self.assertEqual(shards._options(["-s", "tests", "--workers", "8"]).workers, 8)
 
-    def test_standalone_parent_requires_workers(self):
+    def test_standalone_parent_requires_workers(self) -> None:
         result = subprocess.run(
             [sys.executable, "-I", str(self.script), "-s", "tests"],
             cwd=self.root, text=True, capture_output=True, timeout=15,
@@ -396,7 +402,7 @@ class ShardsTests(unittest.TestCase):
         self.assertIn("usage:", result.stderr)
         self.assertIn("error: --workers is required", result.stderr)
 
-    def test_shards_success_and_refusals(self):
+    def test_shards_success_and_refusals(self) -> None:
         self.enterContext(mock.patch.dict(sys.modules))
         self.enterContext(mock.patch.object(sys, "path", sys.path.copy()))
         argv = ["-s", str(self.root / "tests"), "-p", "test_skips.py", "-j", "1"]
@@ -414,13 +420,30 @@ class ShardsTests(unittest.TestCase):
         )
         self.assertIn("--workers: expected an integer >= 1, got 0", error.getvalue())
 
-    def test_shards_worker_prefix_rejects_invalid_input(self):
+    def test_shards_worker_prefix_rejects_invalid_input(self) -> None:
         for value in ("none", "[]", '["python", 1]'):
             with mock.patch.dict(os.environ, {"QG_PYTHON": value}):
                 with self.assertRaisesRegex(shards.ShardError, "QG_PYTHON: expected.*got"):
                     shards._worker_prefix()
 
-    def test_shards_worker_reports_launch_exit_and_read_failures(self):
+    def test_worker_plan_validates_discovery_ids_and_assignments(self) -> None:
+        path = self.temporary / "plan.json"
+        plan = {"ids": ["case.one", "case.two"], "shares": [[0], [1]]}
+        path.write_text(json.dumps(plan), encoding="utf-8")
+        self.assertEqual(shards._read_worker_plan(path), plan)
+        bad_plans: tuple[object, ...] = (
+            [],
+            {"ids": [0], "shares": [[0]]},
+            {"ids": ["case.one"], "shares": [0]},
+            {"ids": ["case.one"], "shares": [[True]]},
+        )
+        for bad_plan in bad_plans:
+            with self.subTest(plan=bad_plan):
+                path.write_text(json.dumps(bad_plan), encoding="utf-8")
+                with self.assertRaisesRegex(shards.ShardError, "plan.json: expected discovery IDs"):
+                    shards._read_worker_plan(path)
+
+    def test_shards_worker_reports_launch_exit_and_read_failures(self) -> None:
         log = self.temporary / "worker.log"
         path = self.temporary / "worker.json"
         with self.assertRaisesRegex(shards.ShardError, "absent-interpreter.*expected to start"):
@@ -437,7 +460,7 @@ class ShardsTests(unittest.TestCase):
         shards._stop_worker(process)
         process.kill.assert_called_once()
 
-    def test_corrupt_worker_journal_preserves_exit_and_names_report(self):
+    def test_corrupt_worker_journal_preserves_exit_and_names_report(self) -> None:
         log = self.temporary / "worker.log"
         path = self.temporary / "worker.json"
         log.write_text("worker diagnostic", encoding="utf-8")
@@ -459,7 +482,9 @@ class ShardsTests(unittest.TestCase):
                 if status:
                     self.assertIn(f"got {status}", str(caught.exception))
 
-    def _run_fixture(self, pattern, workers=None, *report_args):
+    def _run_fixture(
+        self, pattern: str, workers: int | None = None, *report_args: str,
+    ) -> subprocess.CompletedProcess[str]:
         argv = [sys.executable, "-I", "-B", "-X", "faulthandler"]
         if workers is None:
             argv.extend(["-m", "unittest", "discover"])
@@ -472,13 +497,13 @@ class ShardsTests(unittest.TestCase):
             cwd=self.root, env=environment, text=True, capture_output=True, timeout=15,
         )
 
-    def test_shards_inherit_serial_warning_filters(self):
+    def test_shards_inherit_serial_warning_filters(self) -> None:
         self._assert_serial_success("review_warn.py", "Ran 1 test in")
 
-    def test_shards_keep_all_instances_with_the_same_id(self):
+    def test_shards_keep_all_instances_with_the_same_id(self) -> None:
         self._assert_serial_success("review_duplicate.py", "Ran 3 tests in")
 
-    def _assert_serial_success(self, pattern, summary):
+    def _assert_serial_success(self, pattern: str, summary: str) -> None:
         for workers in (None, 1, 2):
             with self.subTest(workers=workers):
                 result = self._run_fixture(pattern, workers)
@@ -487,7 +512,7 @@ class ShardsTests(unittest.TestCase):
                 self.assertIn(summary, report)
                 self.assertIn("OK", report)
 
-    def test_shards_refuse_suites_with_custom_execution(self):
+    def test_shards_refuse_suites_with_custom_execution(self) -> None:
         suites = (("review_custom_run", "ResourceSuite"), ("review_custom_call", "CallableSuite"))
         for filename, name in suites:
             pattern = f"{filename}.py"
@@ -501,7 +526,7 @@ class ShardsTests(unittest.TestCase):
                     self.assertIn("expected standard unittest suite execution", result.stderr)
                     self.assertNotIn("Ran ", result.stdout)
 
-    def test_shards_import_errors_do_not_merge_unrelated_shares(self):
+    def test_shards_import_errors_do_not_merge_unrelated_shares(self) -> None:
         pattern = "review_group_*.py"
         serial, lines = self._covered_run("group-serial", ["-m", "unittest", "discover",
                                                          "-s", "tests", "-p", pattern], 1)
@@ -515,7 +540,7 @@ class ShardsTests(unittest.TestCase):
             self.assertIn("Ran 4 tests in", report)
             self.assertIn("FAILED (errors=2)", report)
 
-    def test_shards_crashes_report_outstanding_tests_and_tail(self):
+    def test_shards_crashes_report_outstanding_tests_and_tail(self) -> None:
         serial = self._run_fixture("review_crash.py")
         inline = self._run_fixture("review_crash.py", 1)
         self.assertLess(serial.returncode, 0, serial.stderr)
@@ -535,13 +560,13 @@ class ShardsTests(unittest.TestCase):
         self.assertNotIn("fixture stdout 00", parallel.stderr)
         self.assertIn("Fatal Python error: Segmentation fault", parallel.stderr)
 
-    def test_shards_missing_worker_record_includes_log(self):
+    def test_shards_missing_worker_record_includes_log(self) -> None:
         result = self._run_fixture("review_missing.py", 2)
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertIn("missing position 1 ('review_missing.MissingCase.test_unreported')", result.stderr)
         self.assertIn("fixture returned without reporting a test", result.stderr)
 
-    def test_shards_empty_discovery_matches_serial(self):
+    def test_shards_empty_discovery_matches_serial(self) -> None:
         self.enterContext(mock.patch.object(sys, "path", sys.path.copy()))
         argv = ["-s", str(self.root / "tests"), "-p", "no_matches_*.py", "-j", "1"]
         with contextlib.redirect_stdout(io.StringIO()) as output:

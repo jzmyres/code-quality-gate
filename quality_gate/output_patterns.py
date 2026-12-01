@@ -7,9 +7,9 @@ import sys
 import tempfile
 import time
 from pathlib import Path
-from typing import Any
+from typing import Protocol
 
-from .json_input import load_json
+from .json_input import array, load_json, mapping, optional_field
 from .policy import _config_error, _string
 from .runner import RunResult, mark_step, run
 
@@ -17,8 +17,25 @@ from .runner import RunResult, mark_step, run
 REGEX_RUNNER = Path(__file__).with_name("regexrun.py")
 
 
+class _SummaryPatterns(Protocol):
+    @property
+    def tests_pattern(self) -> str | None:
+        ...
+
+    @property
+    def skipped_pattern(self) -> str | None:
+        ...
+
+    @property
+    def skipped_pattern_re(self) -> re.Pattern[str] | None:
+        ...
+
+
+type PatternMatches = dict[str, list[list[str | None]]]
+
+
 def _one_group_pattern(
-    raw: dict[str, Any], key: str, path: Path, full_key: str
+    raw: dict[str, object], key: str, path: Path, full_key: str
 ) -> tuple[str | None, re.Pattern[str] | None]:
     if key not in raw:
         return None, None
@@ -43,7 +60,7 @@ def _one_group_pattern(
 
 
 def _test_patterns(
-    raw: dict[str, Any], path: Path, full_key: str
+    raw: dict[str, object], path: Path, full_key: str
 ) -> tuple[
     str | None,
     re.Pattern[str] | None,
@@ -66,13 +83,11 @@ def _test_patterns(
     return tests_text, tests_re, skipped_text, skipped_re
 
 
-def _command_patterns(spec: Any) -> dict[str, str]:
+def _command_patterns(spec: _SummaryPatterns, must_match: str | None = None) -> dict[str, str]:
     patterns: dict[str, str] = {}
-    for name in ("tests", "skipped"):
-        value = getattr(spec, f"{name}_pattern", None)
+    for name, value in (("tests", spec.tests_pattern), ("skipped", spec.skipped_pattern)):
         if value is not None:
             patterns[name] = value
-    must_match = getattr(spec, "must_match", None)
     if must_match is not None:
         patterns["must_match"] = must_match
     return patterns
@@ -80,7 +95,7 @@ def _command_patterns(spec: Any) -> dict[str, str]:
 
 def _pattern_matches(
     patterns: dict[str, str], text: str, budget_seconds: float
-) -> tuple[dict[str, Any] | None, RunResult | None]:
+) -> tuple[PatternMatches | None, RunResult | None]:
     deadline = time.monotonic() + max(0.0, budget_seconds)
     with tempfile.TemporaryDirectory(prefix="qg-regex-") as temporary:
         job = Path(temporary) / "job.json"
@@ -95,9 +110,20 @@ def _pattern_matches(
         return None, result
     try:
         mark_step("output matching analysis")
-        return load_json(result.stdout_text), result
+        return _read_pattern_matches(result.stdout_text), result
     except ValueError:
         return None, result
+
+
+def _read_pattern_matches(text: str) -> PatternMatches:
+    document = mapping(load_json(text), "pattern matches")
+    return {
+        name: [
+            [optional_field(group, str, name) for group in array(groups, name)]
+            for groups in array(matches, name)
+        ]
+        for name, matches in document.items()
+    }
 
 
 def _write_pattern_job(job: Path, patterns: dict[str, str], text: str) -> None:
@@ -120,7 +146,7 @@ def _capture_count(
 
 
 def _skipped_from_matches(
-    spec: Any, matches: list[list[str | None]]
+    spec: _SummaryPatterns, matches: list[list[str | None]]
 ) -> tuple[int | None, str | None]:
     if spec.skipped_pattern_re is None or not matches:
         return 0, None
@@ -137,7 +163,7 @@ def _skipped_from_matches(
 
 
 def summarize_matches(
-    spec: Any,
+    spec: _SummaryPatterns,
     tests_matches: list[list[str | None]],
     skipped_matches: list[list[str | None]],
 ) -> tuple[int | None, int | None, str | None]:
@@ -155,14 +181,17 @@ def summarize_matches(
             f"ambiguous test summary: tests_pattern {spec.tests_pattern!r} "
             f"matched {len(tests_matches)} times",
         )
+    assert spec.tests_pattern is not None
     ran, error = _capture_count(
         tests_matches[0][0], spec.tests_pattern, "tests"
     )
     if error is not None:
         return None, None, error
+    assert ran is not None
     skipped, error = _skipped_from_matches(spec, skipped_matches)
     if error is not None:
         return None, None, error
+    assert skipped is not None
     if skipped > ran:
         return (
             None,

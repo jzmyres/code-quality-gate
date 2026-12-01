@@ -14,12 +14,12 @@ import sys
 import tempfile
 import time
 import uuid
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any
+from types import FrameType
 
-from . import gate_result
+from . import gate_result as gate_result
 from .adapters import (
     AdapterDescriptor,
     DependencyEvidence,
@@ -46,18 +46,19 @@ from .files import (
     _split_nul,
     _untracked_files,
     changed_paths,
-    hygiene_result,
+    hygiene_result as hygiene_result,
     read_regular,
-    requested_scope,
+    requested_scope as requested_scope,
     resolve_diff_base,
-    resolve_scope,
+    resolve_scope as resolve_scope,
     source_languages,
     validate_inventory,
 )
+from .json_input import mapping
 from .gate_result import (
     NOT_APPLICABLE,
     AdapterContext,
-    CheckResult,
+    CheckResult as CheckResult,
     _budget_detail,
     _check_result,
     _tail_diagnostics,
@@ -70,7 +71,7 @@ from .policy import (
     CheckDef,
     Config,
     ConfigError,
-    GateError,
+    GateError as GateError,
     UsageError,
     _policy_order,
     _required,
@@ -80,9 +81,11 @@ from .ratchet import (
     BaselineEntry,
     pruned_entries,
     recorded_entries,
-    write_baseline,
+    write_baseline as write_baseline,
 )
 from .trust import (
+    RevisionPolicyError,
+    Trust,
     first_parent,
     layer_diff_base,
     read_revision_config,
@@ -199,7 +202,7 @@ def run_check(
     return result
 
 
-def _check_budget(check: CheckDef) -> float:
+def _check_budget(check: CheckDef) -> int:
     return _check_descriptor(check).budget(check.spec)
 
 
@@ -250,7 +253,7 @@ def _run_inventory(
     except GateError as error:
         message = f"inventory: {error}"
         print(message, file=sys.stderr)
-        argv = getattr(error, "argv", None)
+        argv = error.argv if isinstance(error, GitInspectionError) else None
         return 1, [], {}, [message], "error", time.monotonic() - start, argv
     if violations:
         messages = [f"inventory: {violation}" for violation in violations]
@@ -263,7 +266,7 @@ def _run_inventory(
 
 def _prune_option_error(
     config: Config, requested: list[str], message: str
-) -> tuple[int, dict[str, Any]]:
+) -> tuple[int, gate_result.RunDocument]:
     print(message, file=sys.stderr)
     return 2, gate_result.error_document(
         config.path,
@@ -290,8 +293,11 @@ def _run_limit(selected_checks: Iterable[CheckDef], *, contract_extraction: bool
     )
 
 
-def _arm_run_limit(limit: float) -> Any:
-    def handler(_signum: int, _frame: Any) -> None:
+_SignalHandler = Callable[[int, FrameType | None], object] | int | None
+
+
+def _arm_run_limit(limit: float) -> _SignalHandler:
+    def handler(_signum: int, _frame: FrameType | None) -> None:
         raise RunTimeoutError(limit, RUN_ALLOWANCE_SECONDS)
 
     previous = signal.signal(signal.SIGALRM, handler)
@@ -299,16 +305,16 @@ def _arm_run_limit(limit: float) -> Any:
     return previous
 
 
-def _disarm_run_limit(previous: Any) -> None:
+def _disarm_run_limit(previous: _SignalHandler) -> None:
     signal.setitimer(signal.ITIMER_REAL, 0.0)
     signal.signal(signal.SIGALRM, previous)
 
 
-def _run_cleanup_message(directory: Any, error: OSError) -> str:
+def _run_cleanup_message(directory: tempfile.TemporaryDirectory[str], error: OSError) -> str:
     return f"check: cannot remove the run directory {directory.name}: {error}"
 
 
-def _remove_run_directory(directory: Any, *, report: bool = False) -> None:
+def _remove_run_directory(directory: tempfile.TemporaryDirectory[str], *, report: bool = False) -> None:
     try:
         directory.cleanup()
     except OSError as error:
@@ -319,10 +325,13 @@ def _remove_run_directory(directory: Any, *, report: bool = False) -> None:
             raise RunCleanupError(message) from error
 
 
-def _contract_message(finding: dict) -> str:
+def _contract_message(finding: dict[str, object]) -> str:
     if finding["rule"] == "module-interface":
         edge = finding["edge"]
-        failed = ", ".join(finding["failed_conditions"])
+        conditions = finding["failed_conditions"]
+        assert isinstance(edge, dict) and isinstance(conditions, list)
+        assert all(isinstance(condition, str) for condition in conditions)
+        failed = ", ".join(conditions)
         permitted = json.dumps(finding["permitted_entry_points"], ensure_ascii=False)
         return (
             f"module-interface: {edge['source']}:{edge['line']} -> {edge['target']} ({edge['kind']}), "
@@ -339,8 +348,8 @@ def _require_contract_budget() -> None:
 
 
 def _contract_extraction_error(
-    error: Exception, deadline: CheckDeadline, partial: DependencyEvidence, findings: list[dict],
-) -> tuple[dict | None, str]:
+    error: Exception, deadline: CheckDeadline, partial: DependencyEvidence, findings: list[dict[str, object]],
+) -> tuple[dict[str, object] | None, str]:
     message = str(error)
     execution = "error"
     if remaining_budget(deadline.seconds) <= 0:
@@ -352,8 +361,8 @@ def _contract_extraction_error(
 
 def _extract_module_contracts(
     root: Path, config: Config, owners: dict[str, str], classes: InventoryClasses, evidence_dir: Path,
-    findings: list[dict], *, inventory_files: list[str], graph_cache: GraphCache | None,
-) -> tuple[dict | None, str]:
+    findings: list[dict[str, object]], *, inventory_files: list[str], graph_cache: GraphCache | None,
+) -> tuple[dict[str, object] | None, str]:
     start = time.monotonic()
     budget = RATCHET_BUDGET_SECONDS
     partial = DependencyEvidence(python_import_roots=config.python_import_roots)
@@ -429,7 +438,7 @@ def _shared_changed_paths(
 
 def _shared_entry_point_findings(
     config: Config, owners: dict[str, str], changed: set[str] | frozenset[str],
-) -> list[dict]:
+) -> list[dict[str, object]]:
     protected = {path for module in config.modules.values() for path in module.protected_paths}
     edited_protected = sorted(protected.intersection(changed))
     features = sorted((changed - protected).intersection(owners))
@@ -455,8 +464,8 @@ def _inventory_blocked_contracts(
 
 def _record_contract_ownership(
     config: Config, owners: dict[str, str] | None, changed: set[str] | frozenset[str],
-    measurement: dict | None, findings: list[dict],
-) -> dict | None:
+    measurement: dict[str, object] | None, findings: list[dict[str, object]],
+) -> dict[str, object] | None:
     if owners is None:
         return measurement
     findings.extend(_shared_entry_point_findings(config, owners, changed))
@@ -469,7 +478,7 @@ def _run_module_contracts(
 ) -> CheckResult:
     print("check: module-contracts", flush=True)
     start = time.monotonic()
-    findings: list[dict] = []
+    findings: list[dict[str, object]] = []
     execution = "completed"
     measurement = None
     budget = None
@@ -510,11 +519,11 @@ class LedgerRun:
     run_id: str | None = None
     selected: list[str] | None = None
     scope: CheckScope = field(default_factory=requested_scope)
-    start: dict[str, Any] = field(default_factory=gate_result.unknown_identity)
-    interrupted: dict[str, Any] | None = None
+    start: gate_result.ConsumerIdentity = field(default_factory=gate_result.unknown_identity)
+    interrupted: dict[str, object] | None = None
 
     @contextlib.contextmanager
-    def dispatch(self, identifier: str, check: CheckDef | None):
+    def dispatch(self, identifier: str, check: CheckDef | None) -> Iterator[None]:
         started = time.monotonic()
         try:
             yield
@@ -541,7 +550,9 @@ def _begin_ledger(
     ledger.start = gate_result.consumer_identity(root, strict=True)
 
 
-def _dispatch_attempt(ledger: LedgerRun | None, identifier: str, check: CheckDef | None = None):
+def _dispatch_attempt(
+    ledger: LedgerRun | None, identifier: str, check: CheckDef | None = None,
+) -> contextlib.AbstractContextManager[None]:
     return ledger.dispatch(identifier, check) if ledger is not None else contextlib.nullcontext()
 
 
@@ -711,7 +722,7 @@ def _write_pruned(
     return True, None
 
 
-def _prune_refusal(prune_id: str, requested: list[str]) -> dict[str, Any]:
+def _prune_refusal(prune_id: str, requested: list[str]) -> gate_result.PruneReport:
     reason = "the check did not pass; nothing written"
     print(
         f"check: {prune_id}: prune refused because the check did not "
@@ -735,7 +746,7 @@ def _prune_allowed(results: list[CheckResult], target: CheckResult) -> bool:
     )
 
 
-def _prune_active_layer(document: dict[str, Any]) -> str | None:
+def _prune_active_layer(document: gate_result.RunDocument) -> str | None:
     active = {document["active_layer"], document["layer_order"]["active_layer"]}
     return next((name for name in LAYER_ORDER if name in active), None)
 
@@ -770,7 +781,7 @@ def _waiting_prunes(
 def _write_active_prunes(
     config: Config, results: list[CheckResult], requested: list[str],
     targets: list[str], waiting: list[str], active: str | None, writes: list[bool],
-) -> dict[str, Any]:
+) -> gate_result.PruneReport:
     if waiting:
         message = f"{', '.join(waiting)} wait for active layer {active}"
         print(f"check: prune: {message}")
@@ -782,7 +793,7 @@ def _write_active_prunes(
 def _perform_prune(
     config: Config, requested: list[str], results: list[CheckResult], writes: list[bool],
     active: str | None, previous_layers: dict[str, str],
-) -> dict[str, Any]:
+) -> gate_result.PruneReport:
     failure = _first_measurement_failure(results)
     if failure is not None:
         return _prune_refusal(failure.id, requested)
@@ -799,7 +810,7 @@ def _perform_prune(
 def _write_prune_set(
     requested: list[str], plan: list[tuple[CheckDef, Path, list[BaselineEntry]]],
     writes: list[bool],
-) -> dict[str, Any]:
+) -> gate_result.PruneReport:
     for check, destination, entries in plan:
         performed, reason = _write_pruned(check, destination, entries, writes)
         if not performed:
@@ -814,7 +825,7 @@ def _write_prune_set(
 
 def _prune_targets_refusal(
     results: list[CheckResult], ids: list[str], requested: list[str]
-) -> dict[str, Any] | None:
+) -> gate_result.PruneReport | None:
     if "all" in requested:
         failure = _first_unsatisfied(results)
         if failure is not None:
@@ -876,7 +887,7 @@ def _failed_check_ids(results: list[CheckResult]) -> list[str]:
 
 
 def _failure_entries(
-    results: list[CheckResult], obligations: list[dict[str, Any]]
+    results: list[CheckResult], obligations: list[gate_result.Obligation]
 ) -> list[tuple[str, list[str] | None]]:
     """Every reported failure, with its root checks or null when it is a root."""
     by_id = {result.id: result for result in results}
@@ -893,7 +904,7 @@ def _failure_entries(
 
 
 def _rejection_lines(
-    results: list[CheckResult], obligations: list[dict[str, Any]], *, layer_failed: bool = False,
+    results: list[CheckResult], obligations: list[gate_result.Obligation], *, layer_failed: bool = False,
 ) -> list[str]:
     """A consequences line when there is one, then the rejection summary."""
     entries = _failure_entries(results, obligations)
@@ -924,14 +935,16 @@ def _result_document(
     config: Config,
     decision: str,
     results: list[CheckResult],
-    obligations: list[dict[str, Any]],
-    prune: dict[str, Any],
+    obligations: list[gate_result.Obligation],
+    prune: gate_result.PruneReport,
     selected: list[str] | None = None,
-) -> dict[str, Any]:
-    document = {
+) -> gate_result.RunDocument:
+    identity = gate_result.consumer_identity(root)
+    document: gate_result.RunDocument = {
         "schema": 3,
         "gate_version": gate_result.gate_version(),
-        **gate_result.consumer_identity(root),
+        "revision": identity["revision"],
+        "dirty": identity["dirty"],
         "policy_sha256": config.policy_sha256,
         "decision": decision,
         "checks": [result.to_json() for result in results],
@@ -1023,7 +1036,7 @@ DECISION_MESSAGES = {
 }
 
 
-def _print_unevaluated_obligations(obligations: list[dict[str, Any]]) -> None:
+def _print_unevaluated_obligations(obligations: list[gate_result.Obligation]) -> None:
     unevaluated = [
         f"{json.dumps(item['class'])} tier {item['tier']}"
         for item in obligations
@@ -1033,7 +1046,7 @@ def _print_unevaluated_obligations(obligations: list[dict[str, Any]]) -> None:
         print(f"check: obligations not evaluated ({', '.join(unevaluated)})", flush=True)
 
 
-def _print_layer_order(document: dict[str, Any]) -> bool:
+def _print_layer_order(document: gate_result.RunDocument) -> bool:
     order = document["layer_order"]
     for removed in order["removed_checks"]:
         print(f"check: layer order removed check: {removed}", file=sys.stderr)
@@ -1044,8 +1057,8 @@ def _print_layer_order(document: dict[str, Any]) -> bool:
     return _order_refused(order)
 
 
-def _print_failing_layers(document: dict[str, Any]) -> None:
-    failing = [row["name"] for row in document["layers"] if row["failing"]]
+def _print_failing_layers(document: gate_result.RunDocument) -> None:
+    failing = [str(row["name"]) for row in document["layers"] if row["failing"]]
     if len(failing) > 1:
         first, *later = failing
         print(f"check: first failing layer {first}; findings in {', '.join(later)} wait for {first}",
@@ -1062,7 +1075,7 @@ def _print_pass_summary(decision: str, results: list[CheckResult]) -> None:
 
 
 def _print_check_report(
-    document: dict[str, Any], results: list[CheckResult], notices: list[str],
+    document: gate_result.RunDocument, results: list[CheckResult], notices: list[str],
 ) -> None:
     decision = document["decision"]
     obligations = document["obligations"]
@@ -1080,7 +1093,7 @@ def _print_check_report(
         _print_pass_summary(decision, results)
 
 
-def _decision_exit_code(decision: str, prune_ids: list[str], prune: dict[str, Any]) -> int:
+def _decision_exit_code(decision: str, prune_ids: list[str], prune: gate_result.PruneReport) -> int:
     if decision == "error":
         return 2
     if decision not in DECISION_MESSAGES:
@@ -1090,7 +1103,7 @@ def _decision_exit_code(decision: str, prune_ids: list[str], prune: dict[str, An
 
 def _check_decision(
     results: list[CheckResult],
-    obligations: list[dict[str, Any]],
+    obligations: list[gate_result.Obligation],
     partial: bool,
 ) -> tuple[str, str | None]:
     for result in results:
@@ -1106,6 +1119,7 @@ _FULL_MEASUREMENT_REASONS = {
     AdapterName.PYTHON_TESTS: "Python suite runtime dependencies have no measurement contract",
     AdapterName.ELISP_TESTS: "ERT suite runtime dependencies have no measurement contract",
     AdapterName.LINT: "lint configuration and Emacs load inputs require the full batch",
+    AdapterName.TYPES: "mypy requires the full Python batch and its imports",
     AdapterName.CLONES: "the pinned detector requires the complete clone corpus",
 }
 
@@ -1124,8 +1138,9 @@ def _bounded_graph_result(result: CheckResult, scope: CheckScope) -> None:
         result.measurement = bounded_graph_report(measurement)
     selection = result.report_fields.get("selection")
     if selection:
-        selection["selected_count"] = len(selection["selected"])
-        selection["selected"] = {}
+        report = mapping(selection, "selection")
+        report["selected_count"] = len(mapping(report["selected"], "selected"))
+        report["selected"] = {}
 
 
 def _bounded_results(results: list[CheckResult], scope: CheckScope) -> None:
@@ -1140,11 +1155,11 @@ def _bounded_results(results: list[CheckResult], scope: CheckScope) -> None:
 def _finalize_check(
     root: Path, config: Config, results: list[CheckResult],
     prune_ids: list[str], selected: list[str] | None, scope: CheckScope,
-) -> tuple[int, dict[str, Any]]:
+) -> tuple[int, gate_result.RunDocument]:
     partial = selected is not None
     _assign_causes(config, results)
     obligations = gate_result.obligations(config, results, partial=partial)
-    prune_document = {"requested": prune_ids, "performed": False, "reason": None}
+    prune_document: gate_result.PruneReport = {"requested": prune_ids, "performed": False, "reason": None}
     decision, configuration_error = _check_decision(results, obligations, partial)
     exit_code = _decision_exit_code(decision, [], prune_document)
     if scope.name == "targeted":
@@ -1154,7 +1169,7 @@ def _finalize_check(
     )
     if configuration_error is not None:
         document["error"] = configuration_error
-    document.update(scope.report())
+    gate_result.add_scope(document, scope)
     return exit_code, document
 
 
@@ -1194,7 +1209,7 @@ def _run_builtins(
 def _check_command(
     root: Path, config: Config, prune_ids: list[str], selected: list[str] | None,
     scope: CheckScope, results: list[CheckResult], ledger: LedgerRun | None,
-) -> tuple[int, dict[str, Any]]:
+) -> tuple[int, gate_result.RunDocument]:
     files, classes, code = _run_builtins(root, config, results, ledger)
     configured = None if selected is None else [name for name in selected if name in config.checks]
     _run_policy_checks(
@@ -1205,7 +1220,7 @@ def _check_command(
 
 
 @contextlib.contextmanager
-def _check_trust(trust: Any):
+def _check_trust(trust: Trust | None) -> Iterator[None]:
     if trust is None:
         yield
         return
@@ -1221,19 +1236,12 @@ def _check_trust(trust: Any):
         trust.close()
 
 
-def _check_output(json_output: bool):
+def _check_output(json_output: bool) -> contextlib.AbstractContextManager[object]:
     return contextlib.redirect_stdout(sys.stderr) if json_output else contextlib.nullcontext()
 
 
 def _check_diff_reference(check: CheckDef | None) -> str | None:
-    if check is None:
-        return None
-    if (
-        check.adapter in {AdapterName.SOURCE_CHARS, AdapterName.VARIANT_DISPATCH}
-        and check.spec.scope != "changed"
-    ):
-        return None
-    return getattr(check.spec, "base", None)
+    return check.diff_reference if check is not None else None
 
 
 def _policy_diff_references(config: Config, selected: list[str] | None) -> Iterable[str]:
@@ -1289,7 +1297,7 @@ def revision_advisories(root: Path, sha: str, config: Config) -> list[CheckResul
 def _order_result(
     status: str, *, base: DiffBase | None = None, active: gate_result.LayerDebt | None = None,
     reason: str | None = None, refusals: list[str] | None = None,
-) -> dict[str, Any]:
+) -> gate_result.LayerOrderReport:
     return {
         "status": status, "base": base.measurement() if base is not None else None,
         "active_layer": active.name if active is not None else None,
@@ -1297,13 +1305,13 @@ def _order_result(
     }
 
 
-def _order_refused(order: dict[str, Any]) -> bool:
+def _order_refused(order: gate_result.LayerOrderReport) -> bool:
     return order["status"] == "fail" or (order["status"] == "not_measured" and order["base"] is not None)
 
 
 def _compare_layer_order(
     root: Path, base: DiffBase, config: Config, baselines: gate_result.Baselines, *, prune: bool,
-) -> dict[str, Any]:
+) -> gate_result.LayerOrderReport:
     if not revision_has_policy(root, base.commit):
         return _order_result("pass", base=base)
     removed: dict[str, str] = {}
@@ -1316,7 +1324,8 @@ def _compare_layer_order(
         bounds = gate_result.compare_layer_bounds(previous, stored, config, baselines)
         order = _judge_base_bounds(root, base, previous, stored, bounds, prune=prune)
     except GateError as error:
-        removed = getattr(error, "removed_checks", removed)
+        if isinstance(error, RevisionPolicyError):
+            removed = error.removed_checks
         order = _order_result("not_measured", base=base, reason=str(error))
     order["removed_checks"] = [
         f"{name} (adapter {adapter} no longer registered)" for name, adapter in removed.items()
@@ -1327,7 +1336,7 @@ def _compare_layer_order(
 def _judge_base_bounds(
     root: Path, base: DiffBase, previous: Config, stored: gate_result.Baselines,
     bounds: tuple[list[gate_result.Reduction], list[str]], *, prune: bool,
-) -> dict[str, Any]:
+) -> gate_result.LayerOrderReport:
     reductions, growth = bounds
     if not reductions and not prune:
         return _order_result("fail" if growth else "pass", base=base, refusals=growth)
@@ -1347,7 +1356,7 @@ def _base_baseline_layers(rows: tuple[gate_result.LayerDebt, ...]) -> dict[str, 
 def _judge_layer_changes(
     base: DiffBase, reductions: list[gate_result.Reduction], growth: list[str],
     rows: tuple[gate_result.LayerDebt, ...], *, prune: bool,
-) -> dict[str, Any]:
+) -> gate_result.LayerOrderReport:
     active = gate_result.active_layer(rows)
     blocked = growth + gate_result.layer_refusals(reductions, rows)
     if blocked:
@@ -1367,7 +1376,7 @@ def _has_debt_checks(config: Config) -> bool:
 def _layer_order(
     root: Path, config: Config, baselines: gate_result.Baselines | None, choice: DiffBaseOverride,
     *, prune: bool,
-) -> dict[str, Any]:
+) -> gate_result.LayerOrderReport:
     base, unavailable = layer_diff_base(root, choice)
     if base is None:
         if _has_debt_checks(config):
@@ -1381,11 +1390,11 @@ def _layer_order(
 def _run_check_engine(
     root: Path, config: Config, requested: list[str], only_ids: list[str] | None,
     scope: CheckScope, json_output: bool, ledger: LedgerRun | None, results: list[CheckResult],
-) -> tuple[int, dict[str, Any]]:
+) -> tuple[int, gate_result.RunDocument]:
     problem = _prune_request_problem(config, requested)
     if problem is not None:
         code, document = _prune_option_error(config, requested, problem)
-        document.update(scope.report())
+        gate_result.add_scope(document, scope)
         return code, document
     selected = _selected_check_ids(config, only_ids)
     scope.judged.pin(root, _policy_diff_references(config, selected))
@@ -1409,18 +1418,20 @@ def _run_check_engine(
 def _check_with_layers(
     root: Path, config: Config, requested: list[str], selected: list[str] | None, scope: CheckScope,
     results: list[CheckResult], ledger: LedgerRun | None,
-) -> tuple[int, dict[str, Any]]:
+) -> tuple[int, gate_result.RunDocument]:
     baselines = None
     with contextlib.suppress(GateError):
         baselines = gate_result.baseline_entries(config)
     order = _layer_order(root, config, baselines, scope.judged, prune=bool(requested))
     code, document = _check_command(root, config, requested, selected, scope, results, ledger)
     rows = gate_result.layer_ledger(config, baselines or {}, results)
-    document.update(gate_result.layer_report(rows), layer_order=order)
+    gate_result.add_layer_report(document, rows)
+    document["layer_order"] = order
     if code == 2:
         return code, document
     if scope.judged.error is not None and order["status"] == "not_measured":
-        document.update(decision="error", error=order["reason"])
+        document["decision"] = "error"
+        document["error"] = order["reason"]
         return 2, document
     if _order_refused(order):
         document["decision"] = "rejected"
@@ -1429,8 +1440,8 @@ def _check_with_layers(
 
 
 def _append_check_evidence(
-    config: Config, ledger: LedgerRun, results: list[CheckResult], document: dict[str, Any],
-    end: dict[str, Any], status: int | None, termination: str | None = None,
+    config: Config, ledger: LedgerRun, results: list[CheckResult], document: gate_result.RunDocument,
+    end: gate_result.ConsumerIdentity, status: int | None, termination: str | None = None,
 ) -> None:
     assert ledger.run_id is not None
     version = document["gate_version"] if "gate_version" in document else gate_result.gate_version()
@@ -1443,7 +1454,7 @@ def _append_check_evidence(
     gate_result.append_ledger(ledger.destination, ledger.supplied, record)
 
 
-def _unwind_identity(root: Path, error: BaseException) -> dict[str, Any]:
+def _unwind_identity(root: Path, error: BaseException) -> gate_result.ConsumerIdentity:
     if not isinstance(error, GitInspectionError):
         try:
             return gate_result.consumer_identity(root, strict=True)
@@ -1454,7 +1465,7 @@ def _unwind_identity(root: Path, error: BaseException) -> dict[str, Any]:
 
 def _append_during_unwind(
     root: Path, config: Config, ledger: LedgerRun | None, results: list[CheckResult],
-    document: dict[str, Any], error: BaseException,
+    document: gate_result.RunDocument, error: BaseException,
 ) -> None:
     if ledger is None or ledger.run_id is None:
         return
@@ -1469,7 +1480,7 @@ def _append_during_unwind(
 
 
 def _publish_check(
-    document: dict[str, Any], results: list[CheckResult], notices: list[str], json_output: bool,
+    document: gate_result.RunDocument, results: list[CheckResult], notices: list[str], json_output: bool,
 ) -> None:
     sys.stdout.flush()
     sys.stderr.flush()
@@ -1486,7 +1497,7 @@ def _publish_check(
             _print_record_report(document.get("record"))
 
 
-def _print_record_report(record: dict[str, Any] | None) -> None:
+def _print_record_report(record: gate_result.RecordReport | None) -> None:
     if record is None:
         return
     for identifier, count in record["entries"].items():
@@ -1508,9 +1519,9 @@ def _check_scope(
 def _execute_check_run(
     root: Path, config: Config, requested: list[str], only_ids: list[str] | None,
     scope: CheckScope, json_output: bool, ledger: LedgerRun | None, results: list[CheckResult],
-    trust: Any, notices: list[str],
-) -> tuple[int, dict[str, Any]]:
-    document: dict[str, Any] = {}
+    trust: Trust | None, notices: list[str],
+) -> tuple[int, gate_result.RunDocument]:
+    document: gate_result.RunDocument = {}
     try:
         with _check_trust(trust):
             active = trust.activate() if trust is not None else contextlib.nullcontext()
@@ -1528,8 +1539,8 @@ def _execute_check_run(
 
 def _sample_ledger_end(
     root: Path, config: Config, ledger: LedgerRun | None,
-    results: list[CheckResult], document: dict[str, Any],
-) -> dict[str, Any] | None:
+    results: list[CheckResult], document: gate_result.RunDocument,
+) -> gate_result.ConsumerIdentity | None:
     if ledger is None or ledger.run_id is None:
         return None
     try:
@@ -1541,7 +1552,7 @@ def _sample_ledger_end(
 
 def _finish_prune(
     config: Config, requested: list[str], results: list[CheckResult],
-    document: dict[str, Any], code: int, json_output: bool,
+    document: gate_result.RunDocument, code: int, json_output: bool,
     ledger: LedgerRun | None, writes: list[bool],
 ) -> int:
     if not requested or not results:
@@ -1563,12 +1574,12 @@ def _finish_prune(
 
 
 def _pruned_result(
-    config: Config, requested: list[str], results: list[CheckResult], document: dict[str, Any],
-    prune: dict[str, Any], writes: list[bool],
+    config: Config, requested: list[str], results: list[CheckResult], document: gate_result.RunDocument,
+    prune: gate_result.PruneReport, writes: list[bool],
 ) -> int:
     if any(writes):
         rows = gate_result.layer_ledger(config, gate_result.baseline_entries(config), results)
-        document.update(gate_result.layer_report(rows))
+        gate_result.add_layer_report(document, rows)
     if prune["performed"] and prune["reason"] is not None:
         return 2
     return _decision_exit_code(document["decision"], requested, prune)
@@ -1582,8 +1593,10 @@ def _prepare_baseline_ledger(ledger: LedgerRun | None) -> None:
 def _record_ratchet(check: CheckDef, result: CheckResult, reason: str) -> list[BaselineEntry]:
     if result.ratchet is None:
         raise GateError(f"{check.id}: missing ratchet measurement")
+    descriptor = check.descriptor
+    assert descriptor is not None
     try:
-        return recorded_entries(result.ratchet, reason, extras=check.descriptor.extras)
+        return recorded_entries(result.ratchet, reason, extras=descriptor.extras)
     except GateError as error:
         raise GateError(f"{check.id}: {error}") from error
 
@@ -1659,10 +1672,10 @@ def _publish_recorded(plan: list[tuple[Path, Path, Path, bytes]]) -> None:
 
 def _finish_record(
     config: Config, request: tuple[str, str], results: list[CheckResult],
-    document: dict[str, Any], code: int, ledger: LedgerRun | None, writes: list[bool],
+    document: gate_result.RunDocument, code: int, ledger: LedgerRun | None, writes: list[bool],
 ) -> int:
     layer, reason = request
-    record: dict[str, Any] = {"layer": layer, "entries": {}, "reason": None}
+    record: gate_result.RecordReport = {"layer": layer, "entries": {}, "reason": None}
     document["record"] = record
     _prepare_baseline_ledger(ledger)
     if code == 2:
@@ -1682,8 +1695,8 @@ def _finish_record(
 
 
 def _finish_ledger(
-    config: Config, ledger: LedgerRun, results: list[CheckResult], document: dict[str, Any],
-    end: dict[str, Any], code: int, writes: list[bool],
+    config: Config, ledger: LedgerRun, results: list[CheckResult], document: gate_result.RunDocument,
+    end: gate_result.ConsumerIdentity, code: int, writes: list[bool],
 ) -> int:
     if any(writes):
         end["dirty"] = True
@@ -1694,7 +1707,8 @@ def _finish_ledger(
             raise
         if "record" not in document:
             document["prune"]["performed"] = True
-        document.update(decision="error", error=str(error))
+        document["decision"] = "error"
+        document["error"] = str(error)
         return error.exit_code
     return code
 
@@ -1706,7 +1720,7 @@ def command_check(
     json_output: bool = False,
     prune_ids: list[str] | None = None,
     only_ids: list[str] | None = None,
-    trust: Any = None,
+    trust: Trust | None = None,
     scope: CheckScope | None = None,
     ledger_path: str | None = None,
     record: tuple[str, str] | None = None,

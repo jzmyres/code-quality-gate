@@ -1,8 +1,11 @@
 """Tests for the source-character lint adapter and its ratcheted findings."""
 from __future__ import annotations
 
-from typing import Any
+import subprocess
 
+
+from support import report_text, report_value
+from support import report_rows
 from support import (
     BASE_CONFIG,
     FixtureCase,
@@ -13,6 +16,7 @@ from support import (
 )
 
 from quality_gate.policy import GateError
+from quality_gate.ratchet import Finding
 from quality_gate.source_chars import measure_source_chars
 
 
@@ -34,13 +38,13 @@ def source_chars_config(*, extra: str = "") -> str:
     )
 
 
-def source_chars_baseline(entries: list[dict[str, Any]]) -> str:
+def source_chars_baseline(entries: list[dict[str, object]]) -> str:
     return baseline_text(
         entries, check="source-chars", metric_version=METRIC_VERSION
     )
 
 
-def character_entry(subject: str, bound: int = 1) -> dict[str, Any]:
+def character_entry(subject: str, bound: int = 1) -> dict[str, object]:
     return {
         "subject": subject,
         "bound": bound,
@@ -49,7 +53,7 @@ def character_entry(subject: str, bound: int = 1) -> dict[str, Any]:
 
 
 class MeasurementTests(FixtureCase):
-    def findings_for(self, source_bytes: bytes) -> list[Any]:
+    def findings_for(self, source_bytes: bytes) -> list[Finding]:
         self.add_file("pkg/mod.py", source_bytes)
         return measure_source_chars(self.repo, ["pkg/mod.py"])
 
@@ -90,8 +94,8 @@ class MeasurementTests(FixtureCase):
                         ],
                     },
                 )
-                self.assertEqual(finding.locations[0].path, "pkg/mod.py")
-                self.assertEqual(finding.locations[0].start_line, 2)
+                self.assertEqual((finding.locations or ())[0].path, "pkg/mod.py")
+                self.assertEqual((finding.locations or ())[0].start_line, 2)
 
     def test_repeated_code_points_are_one_counted_finding(self) -> None:
         findings = self.findings_for(b"\x00a\x00\n")
@@ -100,10 +104,10 @@ class MeasurementTests(FixtureCase):
         self.assertEqual(finding.value, 2)
         self.assertEqual(finding.location, "pkg/mod.py:1:1")
         self.assertEqual(
-            [item["column"] for item in finding.measurement["occurrences"]],
+            [item["column"] for item in report_rows(finding.measurement, "occurrences")],
             [1, 3],
         )
-        self.assertEqual(len(finding.locations), 2)
+        self.assertEqual(len(finding.locations or ()), 2)
 
     def test_rejected_range_boundaries_are_exact(self) -> None:
         rejected = ("\u0080", "\u009f", "\u202a", "\u2069")
@@ -139,9 +143,9 @@ class MeasurementTests(FixtureCase):
         self.assertEqual(finding.subject, "pkg/mod.py:decode")
         self.assertEqual(finding.value, 1)
         self.assertEqual(finding.location, "pkg/mod.py:byte 9")
-        self.assertEqual(finding.measurement["byte_offset"], 9)
-        self.assertEqual(finding.measurement["line"], 2)
-        self.assertEqual(finding.measurement["column"], 5)
+        self.assertEqual(report_value(finding.measurement, "byte_offset"), 9)
+        self.assertEqual(report_value(finding.measurement, "line"), 2)
+        self.assertEqual(report_value(finding.measurement, "column"), 5)
 
     def test_undecodable_file_scans_ascii_controls_only(self) -> None:
         findings = self.findings_for(b"\x00\x85\xff\n")
@@ -149,8 +153,8 @@ class MeasurementTests(FixtureCase):
             [finding.subject for finding in findings],
             ["pkg/mod.py:U+0000", "pkg/mod.py:decode"],
         )
-        self.assertEqual(findings[0].measurement["column"], 1)
-        self.assertEqual(findings[1].measurement["byte_offset"], 1)
+        self.assertEqual(report_value(findings[0].measurement, "column"), 1)
+        self.assertEqual(report_value(findings[1].measurement, "byte_offset"), 1)
 
     def test_unreadable_file_is_an_error_not_a_pass(self) -> None:
         with self.assertRaises(GateError):
@@ -184,14 +188,14 @@ class SourceCharsCheckTests(FixtureCase):
 
     def run_source_check(
         self, env: dict[str, str] | None = None
-    ) -> tuple[Any, dict[str, Any], dict[str, Any]]:
+    ) -> tuple[subprocess.CompletedProcess[str], dict[str, object], dict[str, object]]:
         result, document = self.run_json(env=env)
         return result, document, self.check_by_id(document, "source-chars")
 
     def finding(
-        self, check: dict[str, Any], subject: str
-    ) -> dict[str, Any]:
-        for item in check["findings"]:
+        self, check: dict[str, object], subject: str
+    ) -> dict[str, object]:
+        for item in report_rows(check, "findings"):
             if item["subject"] == subject:
                 return item
         self.fail(f"no finding {subject!r} in {check['findings']!r}")
@@ -204,7 +208,7 @@ class SourceCharsCheckTests(FixtureCase):
         self.assertEqual(check["outcome"], "fail")
         finding = self.finding(check, "pkg/mod.py:U+0000")
         self.assertEqual(finding["location"], "pkg/mod.py:1:10")
-        self.assertEqual(finding["measurement"]["codepoint"], "U+0000")
+        self.assertEqual(report_value(finding, "measurement", "codepoint"), "U+0000")
 
     def test_fixed_allow_and_deny_tables_are_accepted(self) -> None:
         self.write_config(
@@ -286,7 +290,7 @@ class SourceCharsCheckTests(FixtureCase):
         self.assertEqual(result.returncode, 1, output(result))
         self.assertEqual(check["outcome"], "fail")
         self.assertEqual(
-            [item["subject"] for item in check["findings"]],
+            [item["subject"] for item in report_rows(check, "findings")],
             ["pkg/link.py:not-scanned"],
         )
         self.assertEqual(document["decision"], "rejected")
@@ -330,31 +334,19 @@ class SourceCharsCheckTests(FixtureCase):
         self.commit_all()
         self.add_file("pkg/tracked.py", b"VALUE = 1\x00\n")
         self.add_file("pkg/untracked.py", b"VALUE = 2\x1b\n")
-        self.write_config(
-            source_chars_config(
-                extra='scope = "changed"\nbase = "HEAD"\n'
-                "include_untracked = false\n"
-            )
-        )
-        result, _document, check = self.run_source_check()
-        self.assertEqual(result.returncode, 1, output(result))
-        self.assertEqual(
-            [item["subject"] for item in check["findings"]],
-            ["pkg/tracked.py:U+0000"],
-        )
-
-        self.write_config(
-            source_chars_config(
-                extra='scope = "changed"\nbase = "HEAD"\n'
-                "include_untracked = true\n"
-            )
-        )
-        result, _document, check = self.run_source_check()
-        self.assertEqual(result.returncode, 1, output(result))
-        self.assertEqual(
-            [item["subject"] for item in check["findings"]],
-            ["pkg/tracked.py:U+0000", "pkg/untracked.py:U+001B"],
-        )
+        expected = {
+            "false": ["pkg/tracked.py:U+0000"],
+            "true": ["pkg/tracked.py:U+0000", "pkg/untracked.py:U+001B"],
+        }
+        for include_untracked, subjects in expected.items():
+            with self.subTest(include_untracked=include_untracked):
+                self.write_config(source_chars_config(
+                    extra='scope = "changed"\nbase = "HEAD"\n'
+                    f"include_untracked = {include_untracked}\n",
+                ))
+                result, _document, check = self.run_source_check()
+                self.assertEqual(result.returncode, 1, output(result))
+                self.assertEqual([item["subject"] for item in report_rows(check, "findings")], subjects)
 
     def committed_change(self) -> str:
         """A base commit without the change, then a commit that adds one NUL."""
@@ -371,7 +363,7 @@ class SourceCharsCheckTests(FixtureCase):
     def test_the_override_base_judges_a_change_the_policy_base_hides(self) -> None:
         base = self.committed_change()
         head = self.git("rev-parse", "HEAD").stdout.strip()
-        cases = (
+        cases: tuple[tuple[dict[str, str] | None, str, str, int, list[str]], ...] = (
             (None, head, "base", 0, []),
             ({"QG_DIFF_BASE": base}, base, "QG_DIFF_BASE", 1, ["pkg/mod.py:U+0000"]),
         )
@@ -380,7 +372,7 @@ class SourceCharsCheckTests(FixtureCase):
                 result, _document, check = self.run_source_check(env=env)
                 self.assertEqual(result.returncode, code, output(result))
                 self.assertEqual(
-                    [item["subject"] for item in check["findings"]], subjects
+                    [item["subject"] for item in report_rows(check, "findings")], subjects
                 )
                 assert_base_measurement(self, check, commit, source)
 
@@ -393,7 +385,7 @@ class SourceCharsCheckTests(FixtureCase):
                 )
                 self.assertEqual(result.returncode, 2, output(result))
                 self.assertEqual(document["decision"], "error")
-                self.assertIn("QG_DIFF_BASE", document["error"])
+                self.assertIn("QG_DIFF_BASE", report_text(document, "error"))
                 self.assertEqual(check["outcome"], "error")
 
     def test_malformed_baseline_is_an_error_not_a_pass(self) -> None:
@@ -402,4 +394,4 @@ class SourceCharsCheckTests(FixtureCase):
         self.assertEqual(result.returncode, 1, output(result))
         self.assertEqual(document["decision"], "rejected")
         self.assertEqual(check["outcome"], "error")
-        self.assertIn("invalid baseline", check["reason"])
+        self.assertIn("invalid baseline", report_text(check, "reason"))

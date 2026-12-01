@@ -8,17 +8,19 @@ import time
 import tokenize
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
 
 from .files import _select_files, source_languages
 from .gate_result import (
+    AdapterContext,
     CheckResult,
     _baseline_entries,
     _evaluate_ratchet,
     _ratchet_error,
     _ratchet_result,
 )
-from .policy import CheckDef, Config, GateError, ParsedSpec, _baseline, _string, _test_check_dependencies
+from .policy import (
+    BaselineEntry, CheckDef, Config, GateError, ParsedSpec, _baseline, _string, _test_check_dependencies,
+)
 from .ratchet import Domain, Finding, Location
 from .runner import Diagnostics, mark_step
 
@@ -29,7 +31,7 @@ class VerificationSpec:
 
 
 def _verification_spec(
-    raw: dict[str, Any], root: Path, path: Path, full_key: str
+    raw: dict[str, object], root: Path, path: Path, full_key: str
 ) -> ParsedSpec:
     requires: str | None = None
     if "requires" in raw:
@@ -243,7 +245,7 @@ def measure_verification(
 
 
 def _recorded_test_counts(
-    result: Any,
+    result: CheckResult,
 ) -> tuple[int, int] | None:
     if result.tests_ran is None or result.tests_skipped is None:
         return None
@@ -251,7 +253,7 @@ def _recorded_test_counts(
 
 
 def _missing_test_count(
-    identifier: str, result: Any
+    identifier: str, result: CheckResult
 ) -> str | None:
     if _recorded_test_counts(result) is None:
         return (
@@ -262,7 +264,7 @@ def _missing_test_count(
 
 
 def _count_problem(
-    identifier: str, result: Any | None
+    identifier: str, result: CheckResult | None
 ) -> str | None:
     if result is None:
         return f"test counts unreliable: {identifier} did not run"
@@ -272,9 +274,11 @@ def _count_problem(
 
 
 def _verification_counts(
-    check: CheckDef, prior: dict[str, Any]
+    check: CheckDef, prior: dict[str, CheckResult]
 ) -> tuple[list[tuple[str, int, int]] | None, str | None]:
-    identifiers = _test_check_dependencies(check.spec.requires, prior.values())
+    spec = check.spec
+    assert isinstance(spec, VerificationSpec)
+    identifiers = _test_check_dependencies(spec.requires, prior.values())
     if not identifiers:
         return None, "no test adapter check to measure"
     counts: list[tuple[str, int, int]] = []
@@ -290,7 +294,7 @@ def _verification_counts(
     return counts, None
 
 
-def _verification_domain(findings: list[Any]) -> Domain:
+def _verification_domain(findings: list[Finding]) -> Domain:
     return Domain.of_subjects(
         [finding.subject for finding in findings],
         "the measured Python files and test checks",
@@ -302,10 +306,10 @@ def _verification_findings(
     check: CheckDef,
     files: list[str],
     no_cover: _CrapExclusions,
-    prior: dict[str, Any],
+    prior: dict[str, CheckResult],
     start: float,
     prefix: str,
-) -> Any:
+) -> list[Finding] | CheckResult:
     mark_step("verification test counts")
     counts, problem = _verification_counts(check, prior)
     if problem is not None:
@@ -331,10 +335,10 @@ def _verification_measurement(
     check: CheckDef,
     files: list[str],
     classes: dict[str, str],
-    prior: dict[str, Any],
+    prior: dict[str, CheckResult],
     start: float,
     prefix: str,
-) -> Any:
+) -> list[Finding] | CheckResult:
     mark_step("file selection")
     selected, _names = _select_files(config, check, files, classes)
     mark_step("Python file selection")
@@ -351,7 +355,7 @@ def _verification_measurement(
 
 def _verification_entries(
     check: CheckDef, start: float, prefix: str
-) -> tuple[list[Any] | None, Any | None]:
+) -> tuple[list[BaselineEntry], None] | tuple[None, CheckResult]:
     try:
         mark_step("baseline loading")
         return (_baseline_entries(check), None)
@@ -361,22 +365,22 @@ def _verification_entries(
 
 def _verification_ratchet(
     check: CheckDef,
-    findings: list[Any],
+    findings: list[Finding],
     prefix: str,
     start: float,
-) -> Any:
+) -> CheckResult:
     entries, failure = _verification_entries(check, start, prefix)
     if failure is not None:
         return failure
     assert entries is not None
     mark_step("verification domain analysis")
     domain = _verification_domain(findings)
-    ratchet, failure = _evaluate_ratchet(
+    ratchet, reason = _evaluate_ratchet(
         findings, entries, check, prefix, domain
     )
     if ratchet is None:
         return _ratchet_result(
-            check, start, failure or "error", reason=failure
+            check, start, reason or "error", reason=reason
         )
     result = _ratchet_result(
         check, start, ratchet.outcome, ratchet=ratchet
@@ -389,7 +393,7 @@ def _verification_ratchet(
     return result
 
 
-def _run_verification(context: Any) -> Any:
+def _run_verification(context: AdapterContext) -> CheckResult:
     root, config, check = context.root, context.config, context.check
     selected_files, file_classes = context.files, context.classes
     prefix, prior = context.prefix, context.prior

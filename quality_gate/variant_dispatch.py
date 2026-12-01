@@ -17,17 +17,18 @@ from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
 
 from . import static_findings
 from .files import (
     DiffBase, _select_files, diff_base, is_python_program, partition_languages, source_languages,
 )
-from .gate_result import _baseline_entries, _evaluate_ratchet, _ratchet_error, _ratchet_result
-from .languages import PYTHON, Owner, Trial
-from .policy import ConfigError, GateError, ParsedSpec, _baseline, _optional_string
-from .python_shape import SCOPES, _diff_lines, _touched
-from .python_shape import _read_source as _read_source
+from .gate_result import (
+    AdapterContext, CheckResult, _baseline_entries, _evaluate_ratchet, _ratchet_error, _ratchet_result,
+)
+from .languages import PYTHON, Owner as Owner, Trial, VariantShapes
+from .policy import CheckDef, ConfigError, GateError, ParsedSpec, _baseline, _optional_string
+from .shape import CHANGED_SCOPE, SCOPES, TREE_SCOPE, Diff, _diff_lines, _touched
+from .python_lang import _read_source as _read_source
 from .ratchet import Domain, Finding, Location
 from .runner import mark_step
 
@@ -53,22 +54,29 @@ class Candidate:
     owners: tuple[Owner, ...]
 
 
+_ShapeDriver = Callable[[Path, list[str]], VariantShapes]
+_ShapeDrivers = Callable[[str | None], _ShapeDriver | None]
+
+
 def _variant_dispatch_spec(
-    raw: dict[str, Any], root: Path, path: Path, full_key: str
+    raw: dict[str, object], root: Path, path: Path, full_key: str
 ) -> ParsedSpec:
-    scope = _optional_string(raw, "scope", "tree", path, full_key)
+    scope = _optional_string(raw, "scope", TREE_SCOPE, path, full_key)
     if scope not in SCOPES:
         raise ConfigError(
-            f"{path}: {full_key}.scope: expected one of changed, tree; "
+            f"{path}: {full_key}.scope: expected one of {', '.join(SCOPES)}; "
             f"got {scope!r}"
         )
     spec = VariantSpec(
         scope, _optional_string(raw, "base", "HEAD", path, full_key)
     )
     baseline = _baseline(raw, root, path, full_key)
-    if baseline is not None and scope != "tree":
+    if baseline is not None and scope != TREE_SCOPE:
         raise ConfigError(f"{path}: {full_key}.baseline: expected scope = 'tree'")
-    return ParsedSpec(spec, METRIC_VERSION, ("static",), threshold=0, baseline=baseline)
+    return ParsedSpec(
+        spec, METRIC_VERSION, ("static",), threshold=0, baseline=baseline,
+        diff_reference=spec.base if scope == CHANGED_SCOPE else None,
+    )
 
 
 def _linked_pairs(owners: list[Owner]) -> list[tuple[int, int]]:
@@ -182,7 +190,7 @@ def _candidate_findings(
 
 
 def _changed_candidates(
-    spec: VariantSpec, diff: Any, candidates: list[Candidate]
+    spec: VariantSpec, diff: Diff, candidates: list[Candidate]
 ) -> list[Candidate]:
     return [
         candidate for candidate in candidates
@@ -190,7 +198,7 @@ def _changed_candidates(
     ]
 
 
-def _selected_languages(context: Any, paths: list[str]) -> dict[str, str | None]:
+def _selected_languages(context: AdapterContext, paths: list[str]) -> dict[str, str | None]:
     """Keep Python suffix and shebang selection independent of inventory settings."""
     classified = source_languages(context.root, paths, context.config, context.classes)
     for path, language in classified.items():
@@ -202,9 +210,10 @@ def _selected_languages(context: Any, paths: list[str]) -> dict[str, str | None]
 
 
 def _measure(
-    context: Any, driver_for: Callable,
+    context: AdapterContext, driver_for: _ShapeDrivers,
 ) -> tuple[list[Candidate], int, DiffBase | None]:
     spec = context.check.spec
+    assert isinstance(spec, VariantSpec)
     diff = None
     base = None
     if spec.scope == "changed":
@@ -231,16 +240,15 @@ def _measure(
     return candidates, len(owners), base
 
 
-def _variant_occurrence(finding: Finding) -> static_findings.Occurrence:
+def _variant_occurrence(candidate: Candidate) -> static_findings.Occurrence:
+    finding = candidate.finding
     detail = finding.measurement or {}
     locations = finding.locations or ()
-    owners = detail.get("owners")
-    if owners is None:
-        identity = detail
-    else:
+    identity: object = detail
+    if "owners" in detail:
         identity = sorted(
-            (row["path"], row["name"], row["kind"], tuple(row["literals"]))
-            for row in owners
+            (owner.path, owner.name, owner.kind, tuple(sorted(owner.literals)))
+            for owner in candidate.owners
         )
     return static_findings.Occurrence(locations[0].path, identity, locations, detail)
 
@@ -248,7 +256,7 @@ def _variant_occurrence(finding: Finding) -> static_findings.Occurrence:
 def _finding_domain(candidates: list[Candidate], *, tree_baseline: bool) -> tuple[list[Finding], Domain]:
     findings = [candidate.finding for candidate in candidates]
     if tree_baseline:
-        occurrences = (_variant_occurrence(row) for row in findings)
+        occurrences = map(_variant_occurrence, candidates)
         return static_findings.aggregate("variant", occurrences), Domain.all()
     subjects = [finding.subject for finding in findings]
     findings.sort(key=lambda finding: finding.subject)
@@ -256,17 +264,19 @@ def _finding_domain(candidates: list[Candidate], *, tree_baseline: bool) -> tupl
 
 
 def _finish(
-    context: Any, check: Any, start: float, measured: tuple[Any, int, Any]
-) -> Any:
+    context: AdapterContext, check: CheckDef, start: float,
+    measured: tuple[list[Candidate], int, DiffBase | None],
+) -> CheckResult:
     candidates, count, base = measured
     findings, domain = _finding_domain(candidates, tree_baseline=check.baseline is not None)
     ratchet, failure = _evaluate_ratchet(
         findings, _baseline_entries(check), check, context.prefix, domain
     )
-    measurement: dict[str, Any] = {"owners": count}
+    measurement: dict[str, object] = {"owners": count}
     if base is not None:
         measurement["base"] = base.measurement()
     if ratchet is None:
+        assert failure is not None
         return _ratchet_result(
             check, start, failure, reason=failure, measurement=measurement
         )
@@ -281,7 +291,7 @@ def _finish(
     )
 
 
-def _run_variant_dispatch(context: Any, *, driver_for: Callable) -> Any:
+def _run_variant_dispatch(context: AdapterContext, *, driver_for: _ShapeDrivers) -> CheckResult:
     check = context.check
     start = time.monotonic()
     try:

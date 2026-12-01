@@ -11,8 +11,9 @@ from pathlib import Path
 from typing import TypeVar
 
 from .change_cost import GIT_DIFF_OPTIONS, NUL_OUTPUT
-from .files import GitInspectionError, git_argv, run_git
+from .files import GitInspectionError, git_argv, run_git as run_git
 from .gate_result import CRAP_ADAPTERS, CheckResult
+from .json_input import array, field as json_field, mapping
 from .policy import HistorySpec
 from .runner import mark_step
 
@@ -81,7 +82,7 @@ def _parse_log(log_bytes: bytes, limit: int) -> list[Commit]:
     return commits
 
 
-def _file_churn(commits: list[Commit]) -> dict:
+def _file_churn(commits: list[Commit]) -> dict[str, dict[str, int]]:
     files: dict[str, Churn] = {}
     for commit in commits:
         for path, counts in commit.files.items():
@@ -102,13 +103,13 @@ def _eligible_commits(commits: list[Commit], maximum: int) -> list[Commit]:
     return [commit for commit in commits if len(commit.files) <= maximum]
 
 
-def _coupling(commits: list[Commit], spec: HistorySpec) -> tuple[list[dict], int]:
+def _coupling(commits: list[Commit], spec: HistorySpec) -> tuple[list[dict[str, str | int]], int]:
     eligible = _eligible_commits(commits, spec.max_changeset_size)
     revisions: Counter[str] = Counter()
     for commit in eligible:
         revisions.update(commit.files.keys())
     shared = _shared_revisions(eligible, revisions, spec.min_revs)
-    pairs = []
+    pairs: list[dict[str, str | int]] = []
     for (left, right), count in sorted(shared.items()):
         if count < spec.min_shared_revs:
             continue
@@ -190,7 +191,7 @@ def _parse_patches(patch_bytes: bytes) -> dict[str, Patch]:
     header, *blocks = patch_bytes.split(b"\ndiff --git ")
     if header.strip():
         raise ValueError("invalid unified diff")
-    files = {}
+    files: dict[str, Patch] = {}
     for block in blocks:
         _, _, body = block.partition(b"\n--- ")
         if body:
@@ -242,11 +243,20 @@ class FunctionHistory:
     start: int
     end: int
     churn: Churn = field(default_factory=Churn)
-    stopped: dict | None = None
+    stopped: dict[str, str | None] | None = None
 
-    def report(self) -> dict:
+    def report(self) -> dict[str, object]:
         return {"path": self.path, "subject": self.subject, "start_line": self.start_line,
                 "end_line": self.end_line, **asdict(self.churn), "stopped": self.stopped}
+
+
+def _read_subject(value: object) -> FunctionHistory:
+    row = mapping(value, "function measurement")
+    path = json_field(row["path"], str, "path")
+    subject = json_field(row["subject"], str, "subject")
+    start = json_field(row["start_line"], int, "start_line")
+    end = json_field(row["end_line"], int, "end_line")
+    return FunctionHistory(path, subject, start, end, start, end)
 
 
 def _subjects(results: Iterable[CheckResult]) -> dict[str, list[FunctionHistory]]:
@@ -254,15 +264,13 @@ def _subjects(results: Iterable[CheckResult]) -> dict[str, list[FunctionHistory]
     for check in results:
         if check.adapter not in CRAP_ADAPTERS or check.measurement is None:
             continue
-        for row in check.measurement.get("function_measurements", []):
-            path, subject = row["path"], row["subject"]
-            start, end = row["start_line"], row["end_line"]
-            key = (path, start, end, subject)
-            subjects[key] = FunctionHistory(path, subject, start, end, start, end)
+        for value in array(check.measurement.get("function_measurements", []), "function measurements"):
+            row = _read_subject(value)
+            subjects[row.path, row.start_line, row.end_line, row.subject] = row
     files: dict[str, list[FunctionHistory]] = {}
     for key in sorted(subjects):
-        row = subjects[key]
-        files.setdefault(row.path, []).append(row)
+        entry = subjects[key]
+        files.setdefault(entry.path, []).append(entry)
     return files
 
 
@@ -402,7 +410,9 @@ def _walk_history(root: Path, commits: list[Commit], subjects: dict[str, list[Fu
         _walk_commit(commit, patch, subjects)
 
 
-def _function_churn(root: Path, commits: list[Commit], results: Iterable[CheckResult]) -> list[dict]:
+def _function_churn(
+    root: Path, commits: list[Commit], results: Iterable[CheckResult],
+) -> list[dict[str, object]]:
     subjects = _subjects(results)
     if not subjects:
         return []
@@ -411,7 +421,9 @@ def _function_churn(root: Path, commits: list[Commit], results: Iterable[CheckRe
     return [row.report() for rows in subjects.values() for row in rows]
 
 
-def _measure(root: Path, spec: HistorySpec, revision: str, results: Iterable[CheckResult]) -> dict:
+def _measure(
+    root: Path, spec: HistorySpec, revision: str, results: Iterable[CheckResult],
+) -> dict[str, object]:
     args = [*LOG, f"--max-count={spec.commits}", revision, "--"]
     commits = _git_output(root, args, lambda log_bytes: _parse_log(log_bytes, spec.commits))
     coupling, skipped = _coupling(commits, spec)
@@ -428,7 +440,7 @@ def _measure(root: Path, spec: HistorySpec, revision: str, results: Iterable[Che
 
 def measure(
     root: Path, spec: HistorySpec | None, revision: str | None, results: Iterable[CheckResult],
-) -> dict:
+) -> dict[str, object]:
     """Report churn for the measured revision and the available CRAP function ranges."""
     if spec is None:
         return {"status": "not measured", "reason": "the policy declares no [history]"}

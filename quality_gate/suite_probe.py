@@ -6,16 +6,20 @@ import inspect
 import json
 import sys
 import unittest
+from collections.abc import Callable
+from importlib import import_module
 from pathlib import Path
-from typing import Any
+from types import ModuleType
+from typing import Protocol, TypedDict
 
 
-def _load_shard_runner():
+def _load_shard_runner() -> ModuleType:
     path = Path(__file__).with_name("test_shards.py")
     spec = importlib.util.spec_from_file_location("_qg_suite_test_shards", path)
     if spec is None or spec.loader is None:
         raise ImportError(f"cannot load the shard runner at {path}")
     module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
     spec.loader.exec_module(module)
     return module
 
@@ -24,6 +28,8 @@ test_shards = _load_shard_runner()
 
 
 class _UnittestProgram(unittest.TestProgram):
+    test: unittest.TestSuite
+
     def runTests(self) -> None:
         """Leave the native loader's suite available for selection."""
         return None
@@ -31,8 +37,9 @@ class _UnittestProgram(unittest.TestProgram):
 
 def _unittest_discovery(kind: str, arguments: list[str]) -> list[unittest.TestCase]:
     if kind == "shards":
-        options = test_shards.build_parser().parse_args(arguments)
-        return test_shards._discover(options.start, options.pattern)
+        options = test_shards.read_options(test_shards.build_parser(), arguments)
+        discover: Callable[[str, str], list[unittest.TestCase]] = test_shards._discover
+        return discover(options.start, options.pattern)
     program = _UnittestProgram(module=None, argv=["unittest", *arguments], exit=False)
     return list(test_shards._flatten(program.test))
 
@@ -42,7 +49,8 @@ def _relative_source(path: str | Path) -> str:
 
 
 def _unittest_source(case: unittest.TestCase) -> str:
-    owner = case._testFunc if isinstance(case, unittest.FunctionTestCase) else type(case)
+    owner = vars(case).get("_testFunc") if isinstance(case, unittest.FunctionTestCase) else type(case)
+    assert callable(owner)
     source = inspect.getsourcefile(inspect.unwrap(owner))
     if source is None:
         raise ValueError(f"no defining source file for {case.id()}")
@@ -62,10 +70,15 @@ def _failed_module_path(name: str) -> str:
 def _unittest_collection(
     cases: list[unittest.TestCase], ids: list[str],
 ) -> tuple[dict[str, str], dict[str, str]]:
-    files, errors = {}, {}
+    files: dict[str, str] = {}
+    errors: dict[str, str] = {}
+    failed_test = vars(unittest.loader).get("_FailedTest")
+    assert isinstance(failed_test, type)
     for case, name in zip(cases, ids, strict=True):
-        if isinstance(case, unittest.loader._FailedTest):
-            errors[_failed_module_path(case._testMethodName)] = str(case._exception)
+        if isinstance(case, failed_test):
+            module: str = vars(case).get("_testMethodName", "")
+            failure: object = vars(case).get("_exception")
+            errors[_failed_module_path(module)] = str(failure)
             continue
         source = _unittest_source(case)
         if files.setdefault(name, source) != source:
@@ -73,7 +86,7 @@ def _unittest_collection(
     return files, errors
 
 
-def _unittest_replay_outcomes(records: list[list]) -> dict[str, str]:
+def _unittest_replay_outcomes(records: list[list[object]]) -> dict[str, str]:
     statuses = {
         "blocked": "not run",
         "error": "errored",
@@ -83,8 +96,9 @@ def _unittest_replay_outcomes(records: list[list]) -> dict[str, str]:
         "unexpected success": "failed",
     }
     priority = {"failed": 0, "errored": 0, "not run": 1, "skipped": 1, "passed": 2}
-    outcomes = {}
+    outcomes: dict[str, str] = {}
     for _, name, native, *_ in records:
+        assert isinstance(name, str) and isinstance(native, str)
         status = statuses.get(native, native)
         previous = outcomes.setdefault(name, status)
         if priority[status] > priority[previous]:
@@ -101,11 +115,17 @@ def _unittest_replay(
     return _unittest_replay_outcomes(result["records"]), errors
 
 
-def _unittest_probe(kind: str, arguments: list[str], selection: dict[str, str] | None) -> dict:
+class _ProbeReport(TypedDict):
+    tests: dict[str, str]
+    outcomes: dict[str, str]
+    collection_errors: dict[str, str]
+
+
+def _unittest_probe(kind: str, arguments: list[str], selection: dict[str, str] | None) -> _ProbeReport:
     cases = _unittest_discovery(kind, arguments)
     ids = [case.id() for case in cases]
     files, errors = _unittest_collection(cases, ids)
-    outcomes = {}
+    outcomes: dict[str, str] = {}
     if selection:
         selected = {name for name, path in selection.items() if files.get(name) == path}
         outcomes, fixture_errors = _unittest_replay(cases, ids, selected)
@@ -113,40 +133,68 @@ def _unittest_probe(kind: str, arguments: list[str], selection: dict[str, str] |
     return {"tests": files, "outcomes": outcomes, "collection_errors": errors}
 
 
+class _PytestItem(Protocol):
+    nodeid: str
+    path: Path
+
+
+class _PytestConfig(Protocol):
+    option: object
+
+
+class _PytestSession(Protocol):
+    config: _PytestConfig
+    items: list[_PytestItem]
+
+
+class _PytestCollectionReport(Protocol):
+    nodeid: str
+    failed: bool
+    longreprtext: str
+
+
+class _PytestTestReport(Protocol):
+    nodeid: str
+    failed: bool
+    when: str
+    skipped: bool
+    outcome: str
+
+
 class _PytestProbe:
-    def __init__(self, selection: dict[str, str] | None):
+    def __init__(self, selection: dict[str, str] | None) -> None:
         self.selection = selection
         self.files: dict[str, str] = {}
         self.outcomes: dict[str, str] = {}
         self.errors: dict[str, str] = {}
 
-    def pytest_collection_finish(self, session: Any) -> None:
+    def pytest_collection_finish(self, session: _PytestSession) -> None:
         self.files = {item.nodeid: _relative_source(item.path) for item in session.items}
         if len(self.files) != len(session.items):
             raise ValueError("duplicate pytest IDs")
-        if self.selection is not None:
+        selection = self.selection
+        if selection is not None:
             session.items[:] = [
-                item for item in session.items if self.selection.get(item.nodeid) == self.files[item.nodeid]
+                item for item in session.items if selection.get(item.nodeid) == self.files[item.nodeid]
             ]
 
-    def pytest_sessionstart(self, session: Any) -> None:
-        if getattr(session.config.option, "numprocesses", None):
+    def pytest_sessionstart(self, session: _PytestSession) -> None:
+        if vars(session.config.option).get("numprocesses"):
             raise ValueError("pytest worker processes cannot share the fails-first selection")
 
-    def pytest_collectreport(self, report: Any) -> None:
+    def pytest_collectreport(self, report: _PytestCollectionReport) -> None:
         if report.failed:
             self.errors[report.nodeid] = report.longreprtext
 
-    def pytest_runtest_logreport(self, report: Any) -> None:
+    def pytest_runtest_logreport(self, report: _PytestTestReport) -> None:
         if report.failed:
             self.outcomes[report.nodeid] = "failed" if report.when == "call" else "errored"
         elif report.when == "call" or report.skipped:
             self.outcomes.setdefault(report.nodeid, report.outcome)
 
 
-def _pytest_probe(arguments: list[str], selection: dict[str, str] | None) -> dict:
-    import pytest
-
+def _pytest_probe(arguments: list[str], selection: dict[str, str] | None) -> _ProbeReport:
+    pytest = import_module("pytest")
     probe = _PytestProbe(selection)
     mode = "--collect-only" if selection is None else "--continue-on-collection-errors"
     status = pytest.main([*arguments, mode, "--maxfail=0", "-p", "no:cacheprovider"], plugins=[probe])

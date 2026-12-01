@@ -14,7 +14,7 @@ from support import GATE
 
 from quality_gate import (
     adapters, comments, elisp_crap, elisp_lang, elisp_tests, languages, module_graph,
-    python_crap, python_lang, runner, shell_lang, test_results,
+    python_crap, python_lang, runner, shape, shell_lang, test_results,
 )
 from quality_gate.files import MeasurementUnavailableError
 
@@ -72,14 +72,29 @@ class LanguageRegistryTests(unittest.TestCase):
         with mock.patch.dict(adapters.LANGUAGE_DRIVERS, {"python": python, "lisp": lisp}):
             python_result = python_crap.measure_crap(
                 Path("."), [], Path("coverage"), "",
-                measure=partial(adapters._measure_language, "crap", "python"),
+                measure=adapters._python_complexity,
             )
             lisp_result = elisp_crap._analyse(
-                Path("."), [], [], measure=partial(adapters._measure_language, "crap", "lisp"),
+                Path("."), [], [], measure=adapters._elisp_complexity,
             )
         self.assertEqual(python_result.failures, ["python: CRAP not measured"])
         self.assertEqual(lisp_result.failures, ["lisp: CRAP not measured"])
         self.assertEqual((python_result.findings, lisp_result.findings), ([], []))
+
+    def test_shape_descriptor_uses_the_shared_spec_and_rules(self) -> None:
+        descriptor = adapters.ADAPTERS["shape"]
+        self.assertIs(descriptor.parse, shape._shape_spec)
+        run = descriptor.run
+        self.assertIsInstance(run, partial)
+        assert isinstance(run, partial)
+        self.assertIs(run.func, shape._run_shape)
+        self.assertEqual(run.keywords["driver_for"], adapters._shape_driver)
+
+    def test_missing_shape_driver_is_unmeasured(self) -> None:
+        shell = replace(adapters.LANGUAGE_DRIVERS[languages.BASH], shape_facts=None)
+        with mock.patch.dict(adapters.LANGUAGE_DRIVERS, {languages.BASH: shell}):
+            with self.assertRaisesRegex(MeasurementUnavailableError, "bash: shape facts not measured"):
+                adapters._shape_driver(languages.BASH)
 
     def test_suite_translation_refuses_an_unavailable_measurement(self) -> None:
         with self.assertRaisesRegex(MeasurementUnavailableError, "bash: suite translation not measured"):
@@ -94,11 +109,17 @@ class LanguageRegistryTests(unittest.TestCase):
         with mock.patch.dict(adapters.LANGUAGE_DRIVERS, {"python": record}):
             result = test_results.finish_python(
                 context, time.monotonic(), child, None, None,
-                translator=partial(adapters._measure_language, "suite_translation", "python"),
+                translator=adapters._python_translation,
                 read_summary=read_summary, collect_coverage=collect_coverage,
             )
         self.assertEqual(result.outcome, "unsupported")
         self.assertEqual(result.reason, "python: suite translation not measured")
+        elisp = replace(adapters.LANGUAGE_DRIVERS[languages.LISP], suite_translation=None)
+        with (
+            mock.patch.dict(adapters.LANGUAGE_DRIVERS, {languages.LISP: elisp}),
+            self.assertRaisesRegex(MeasurementUnavailableError, "lisp: suite translation not measured"),
+        ):
+            adapters._elisp_translation([])
         read_summary.assert_not_called()
         collect_coverage.assert_not_called()
 
@@ -120,12 +141,28 @@ class LanguageRegistryTests(unittest.TestCase):
                     if language == languages.PYTHON else implementation.measure_variant_shapes
                 )
                 self.assertIs(variants, expected)
+                facts = adapters._shape_driver(language)
+                if isinstance(facts, partial):
+                    self.assertIs(facts.keywords["parse_shell"], adapters.GRAPH_SHELL_PARSER)
+                    facts = facts.func
+                expected_facts = (
+                    adapters._python_shape_facts
+                    if language == languages.PYTHON else implementation.measure_shape_facts
+                )
+                self.assertIs(facts, expected_facts)
         self.assertIs(adapters._language_driver("crap", "python"), python_crap._measure_records)
         self.assertIs(adapters._language_driver("suite_translation", "lisp"), elisp_tests._ert_records)
+        rows: list[elisp_tests.ErtResult] = [{
+            "position": 0, "id": "passing", "outcome": "ert-test-passed", "expected": True,
+            "duration_seconds": 0.25, "worker_pid": 123, "started_at": 1.0, "ended_at": 1.25,
+        }]
+        translated, = adapters._elisp_translation(rows)
+        self.assertEqual((translated.name, translated.duration), ("passing", 0.25))
 
     def test_suite_parser_preserves_spec_and_metric(self) -> None:
         parse = mock.Mock()
-        raw, root, path, key = {}, Path("."), Path("quality-gate.toml"), "checks.suite"
+        raw: dict[str, object] = {}
+        root, path, key = Path("."), Path("quality-gate.toml"), "checks.suite"
         result = adapters._parse_suite(parse, raw, root, path, key)
         parse.assert_called_once_with(raw, root, path, key)
         self.assertIs(result.spec, parse.return_value)

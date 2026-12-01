@@ -5,11 +5,18 @@ import json
 import os
 import shlex
 import subprocess
+import unittest
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
+from typing import Unpack
 from unittest import mock
 
 from support import (
     GATE,
+    assert_sampled_test,
+    assert_unreadable_cgroup,
+    unreadable_cgroup,
+    RunOptions,
     FixtureCase,
     assert_gate_temporary_directory,
     assert_temporary_failure,
@@ -17,11 +24,13 @@ from support import (
     baseline_text,
     long_temporary_directory,
     output,
+    report_field, report_object, report_rows, report_text, report_value,
 )
 
-from quality_gate import adapters
+from quality_gate import adapters, policy
 from quality_gate import elisp_tests as collector
 from quality_gate import runner as gate_runner
+from quality_gate.gate_result import AdapterContext, CheckResult
 
 
 MODULE = """\
@@ -38,15 +47,25 @@ SUITE = """\
 (ert-deftest sample-two () (should (= (sample-used 4) 5)))
 (ert-run-tests-batch-and-exit t)
 """
-REPORT_VERSION_MISMATCHES = ("29.3", "garbage", "9" * 45000, "30.1 ", "30.01", None, 42, [], {})
-PASSING_RESULT = {
+REPORT_VERSION_MISMATCHES: tuple[object, ...] = (
+    "29.3",
+    "garbage",
+    "9" * 45000,
+    "30.1 ",
+    "30.01",
+    None,
+    42,
+    [],
+    {},
+)
+PASSING_RESULT: collector.ErtResult = {
     "position": 0, "id": "passing", "outcome": "ert-test-passed", "expected": True,
     "duration_seconds": 0.125, "worker_pid": 123, "started_at": 1.0, "ended_at": 1.125,
 }
 
 
-def assert_report_version_mismatch(case, check, version):
-    reason = check["reason"]
+def assert_report_version_mismatch(case: unittest.TestCase, check: object, version: object) -> None:
+    reason = report_text(check, "reason")
     case.assertIn("expected Emacs version 30.1 from preflight", reason)
     shown = str(version)[:128] + ("..." if len(str(version)) > 128 else "")
     case.assertIn(repr(shown), reason)
@@ -112,20 +131,31 @@ reason = "ignore rules"
 '''
 
 
-def _evidence_consumer_parse(raw, root, path, full_key):
-    from types import SimpleNamespace
-    return adapters.ParsedSpec(SimpleNamespace(requires=raw["requires"]), "fixture/1", (),
-                               requires=raw["requires"])
+class _EvidenceConsumer:
+    def __init__(self, requires: str) -> None:
+        self.requires = requires
 
 
-def _evidence_consumer_run(context):
+def _evidence_consumer_parse(
+    raw: dict[str, object], root: Path, path: Path, full_key: str
+) -> policy.ParsedSpec:
+    requires = policy._string(raw, "requires", path, f"{full_key}.requires")
+    return policy.ParsedSpec(_EvidenceConsumer(requires), "fixture/1", (), requires=requires)
+
+
+def _evidence_consumer_run(context: AdapterContext) -> CheckResult:
     import time
     from quality_gate.gate_result import _check_result
     check, prior = context.check, context.prior
-    evidence = prior[check.spec.requires].evidence_path
-    document = json.loads(evidence.read_text(encoding="utf-8"))
-    return _check_result(check, time.monotonic(), "pass",
-                         measurement={"evidence": document})
+    spec = check.spec
+    assert isinstance(spec, _EvidenceConsumer)
+    evidence = prior[spec.requires].evidence_path
+    assert evidence is not None
+    document: object = json.loads(evidence.read_text(encoding="utf-8"))
+    return _check_result(check, time.monotonic(), "pass", measurement={"evidence": document})
+
+
+type _ErtRun = tuple[subprocess.CompletedProcess[str], dict[str, object]]
 
 
 def executed_entry(bound: int) -> dict[str, object]:
@@ -144,11 +174,11 @@ class ElispTests(FixtureCase):
         self.add_file("tests/suite.el", SUITE)
         self.write_config(config())
 
-    def run_check(self):
+    def run_check(self) -> _ErtRun:
         result, document = self.run_json()
         return result, self.check_by_id(document, "legacy-tests")
 
-    def assert_outcome(self, expected: str, *needles: str):
+    def assert_outcome(self, expected: str, *needles: str) -> _ErtRun:
         result, check = self.run_check()
         self.assertEqual(result.returncode, 0 if expected == "pass" else 1, output(result))
         self.assertEqual(check["outcome"], expected, output(result))
@@ -156,14 +186,16 @@ class ElispTests(FixtureCase):
             self.assertIn(needle, result.stderr)
         return result, check
 
-    def use_workers(self, count: int, *, edit_reports=None) -> None:
+    def use_workers(self, count: int, *, edit_reports: Callable[[Path], None] | None = None) -> None:
         run = collector.run
 
-        def run_with_coverage(argv, **options):
+        def run_with_coverage(argv: list[str], **options: Unpack[RunOptions]) -> gate_runner.RunResult:
             if argv[-1] == str(Path(collector.__file__).resolve()):
                 result = run([*self.python_prefix(), argv[-1]], **options)
                 if edit_reports is not None:
-                    _, _, _, directory, _, _ = json.loads(options["stdin"])
+                    request = options["stdin"]
+                    assert request is not None
+                    _, _, _, directory, _, _ = json.loads(request)
                     edit_reports(Path(directory))
                 return result
             return run(argv, **options)
@@ -171,7 +203,9 @@ class ElispTests(FixtureCase):
         self.enterContext(mock.patch.object(collector, "default_workers", return_value=count))
         self.enterContext(mock.patch.object(collector, "run", side_effect=run_with_coverage))
 
-    def add_shard_suite(self, names, *, bodies=None, selector=None):
+    def add_shard_suite(
+        self, names: Sequence[str], *, bodies: Mapping[str, str] | None = None, selector: str | None = None,
+    ) -> None:
         runs = self.base / "runs"
         runs.mkdir()
         log = json.dumps(str(runs / "%d"))
@@ -189,7 +223,7 @@ class ElispTests(FixtureCase):
              f"(ert-run-tests-batch-and-exit {selector})", ""],
         ))
 
-    def shard_runs(self):
+    def shard_runs(self) -> list[tuple[str, str, Path]]:
         rows = [line.split(maxsplit=2) for path in (self.base / "runs").iterdir()
                 for line in path.read_text().splitlines()]
         return [(name, pid, Path(directory)) for name, pid, directory in rows]
@@ -203,19 +237,20 @@ class ElispTests(FixtureCase):
         document = merge.call_args.args[0][0]
         self.assertEqual([document[key] for key in ("selected", "passed", "failed", "skipped")], [7, 6, 0, 1])
         self.assertEqual(check["measurement"], {"tests": 6})
-        self.assertEqual([(row["position"], row["id"]) for row in check["test_results"]],
+        self.assertEqual([(row["position"], row["id"]) for row in report_rows(check, "test_results")],
                          list(enumerate(names)))
-        self.assertEqual([row["outcome"] for row in check["test_results"]].count("ert-test-skipped"), 1)
+        self.assertEqual(
+            [row["outcome"] for row in report_rows(check, "test_results")].count("ert-test-skipped"), 1
+        )
         runs = self.shard_runs()
         self.assertCountEqual([name for name, _, _ in runs], names)
-        self.assertEqual({row["id"]: row["worker_pid"] for row in check["test_results"]},
+        self.assertEqual({row["id"]: row["worker_pid"] for row in report_rows(check, "test_results")},
                          {name: int(pid) for name, pid, _ in runs})
-        row = check["test_results"][0]
-        self.assertGreater(row["samples"], 0)
-        self.assertGreaterEqual(row["ended_at"] - row["started_at"], 0.35)
-        summary = check["test_resources"]
-        self.assertEqual(summary["slowest_tests"][0], row)
-        self.assertEqual({worker["worker_pid"] for worker in summary["workers"]},
+        row = report_rows(check, "test_results")[0]
+        assert_sampled_test(self, row)
+        summary = report_object(check, "test_resources")
+        self.assertEqual(report_rows(summary, "slowest_tests")[0], row)
+        self.assertEqual({worker["worker_pid"] for worker in report_rows(summary, "workers")},
                          {int(pid) for _, pid, _ in runs})
         groups = {pid: [name for name, process, _ in runs if process == pid] for _, pid, _ in runs}
         self.assertCountEqual([tuple(group) for group in groups.values()],
@@ -234,7 +269,7 @@ class ElispTests(FixtureCase):
         self.assertNotIn("test_results", check)
 
     def test_child_result_count_must_match_its_share(self) -> None:
-        def edit_reports(directory):
+        def edit_reports(directory: Path) -> None:
             path = directory / "child-1" / "result.json"
             report = json.loads(path.read_text(encoding="utf-8"))
             report.update(selected=2, passed=2)
@@ -243,10 +278,10 @@ class ElispTests(FixtureCase):
         self.use_workers(2, edit_reports=edit_reports)
         _result, check = self.assert_outcome("unsupported")
         self.assertIn("child 1: result.json: expected a valid result, got "
-                      "ERT result counts disagree with native totals", check["reason"])
+                      "ERT result counts disagree with native totals", report_text(check, "reason"))
 
     def test_child_missing_position_is_unsupported(self) -> None:
-        def edit_reports(directory):
+        def edit_reports(directory: Path) -> None:
             path = directory / "child-1" / "result.json"
             report = json.loads(path.read_text(encoding="utf-8"))
             report["test_results"].clear()
@@ -255,10 +290,10 @@ class ElispTests(FixtureCase):
         self.use_workers(2, edit_reports=edit_reports)
         _result, check = self.assert_outcome("unsupported")
         self.assertIn("child 1: result.json: expected a valid result, got "
-                      "ERT selection position 1 ('sample-two'): missing result", check["reason"])
+                      "ERT selection position 1 ('sample-two'): missing result", report_text(check, "reason"))
 
     def test_child_worker_count_must_match_the_parent(self) -> None:
-        def edit_reports(directory):
+        def edit_reports(directory: Path) -> None:
             first_path = directory / "child-0" / "result.json"
             first = json.loads(first_path.read_text(encoding="utf-8"))
             second = json.loads((directory / "child-1" / "result.json").read_text(encoding="utf-8"))
@@ -270,10 +305,12 @@ class ElispTests(FixtureCase):
 
         self.use_workers(2, edit_reports=edit_reports)
         _result, check = self.assert_outcome("unsupported")
-        self.assertIn("child 0: expected child 0 to report a worker count of 2, got 1", check["reason"])
+        self.assertIn(
+            "child 0: expected child 0 to report a worker count of 2, got 1", report_text(check, "reason")
+        )
 
     def test_child_instrumented_definitions_must_match(self) -> None:
-        def edit_reports(directory):
+        def edit_reports(directory: Path) -> None:
             path = directory / "child-1" / "result.json"
             report = json.loads(path.read_text(encoding="utf-8"))
             report["definitions"].clear()
@@ -282,24 +319,26 @@ class ElispTests(FixtureCase):
         self.use_workers(2, edit_reports=edit_reports)
         _result, check = self.assert_outcome("unsupported")
         self.assertIn("child 1: result.json: expected a valid result, got "
-                      "instrumented definitions differ", check["reason"])
+                      "instrumented definitions differ", report_text(check, "reason"))
 
     def test_stop_point_visits_are_summed_across_two_children(self) -> None:
         self.use_workers(2)
         self.add_file("src/core.el", "(defun sample-once () (+ 1 2))\n")
         names = ["case-one", "case-two"]
         self.add_shard_suite(names, bodies=dict.fromkeys(names, "(should (= (sample-once) 3))"))
-        original = getattr(collector, "_reached", None)
+        original = collector._reached
         visited = []
 
-        def collect(counts):
+        def collect(counts: list[int]) -> int:
             visited.append(list(counts))
             return original(counts)
 
         with mock.patch.object(collector, "_reached", side_effect=collect, create=True):
             _result, check = self.assert_outcome("pass")
-        definition, = check["definitions"]
-        self.assertIn([2] * definition["stop_points"], visited)
+        definition, = report_rows(check, "definitions")
+        points = definition["stop_points"]
+        assert isinstance(points, int)
+        self.assertIn([2] * points, visited)
         self.assertEqual(definition["reached"], definition["stop_points"])
         self.assertEqual(len({pid for _, pid, _ in self.shard_runs()}), 2)
 
@@ -308,7 +347,7 @@ class ElispTests(FixtureCase):
         self.add_shard_suite(["case-passing", "case-broken"],
                              bodies={"case-broken": '(ert-fail "fixture shard failure")'})
         _result, check = self.assert_outcome("fail", "case-broken", "fixture shard failure")
-        self.assertEqual([finding["subject"] for finding in check["findings"]], ["case-broken"])
+        self.assertEqual([finding["subject"] for finding in report_rows(check, "findings")], ["case-broken"])
         self.assertEqual(len({pid for _, pid, _ in self.shard_runs()}), 2)
 
     def test_worker_count_is_capped_at_the_selection_size(self) -> None:
@@ -318,35 +357,25 @@ class ElispTests(FixtureCase):
         self.assertEqual(len(list((self.base / "runs").iterdir())), 2)
 
     def test_cgroup_read_error_names_the_file(self) -> None:
-        membership = self.base / "cgroup-membership"
-        membership.write_text("0::/\n", encoding="utf-8")
-        cpu_max = self.base / "cpu.max"
-        cpu_max.mkdir()
-        with (
-            mock.patch.object(gate_runner, "CGROUP_ROOT", self.base),
-            mock.patch.object(gate_runner, "CGROUP_MEMBERSHIP", membership),
-        ):
-            result, check = self.run_check()
-        self.assertEqual(result.returncode, 2, output(result))
-        self.assertEqual((check["execution"], check["outcome"]), ("error", "error"))
-        self.assertIn(str(cpu_max), check["reason"])
-        self.assertIn("content unavailable", check["reason"])
+        with unreadable_cgroup(self.base) as cpu_max:
+            result, document = self.run_json()
+        assert_unreadable_cgroup(self, result, document, "legacy-tests", cpu_max)
 
     def test_pass_definitions_and_version(self) -> None:
         result, check = self.assert_outcome("pass")
         self.assertEqual(check["measurement"], {"tests": 2})
-        self.assertEqual(check["findings"], [])
-        definitions = check["definitions"]
+        self.assertEqual(report_rows(check, "findings"), [])
+        definitions = report_rows(check, "definitions")
         functions = {item["symbol"]: item for item in definitions}
         used, unused = functions["sample-used"], functions["sample-unused"]
-        self.assertGreater(used["stop_points"], 0)
+        self.assertGreater(report_field(used, int, "stop_points"), 0)
         self.assertEqual(used["reached"], used["stop_points"])
-        self.assertGreater(unused["stop_points"], 0)
+        self.assertGreater(report_field(unused, int, "stop_points"), 0)
         self.assertEqual(unused["reached"], 0)
         lambdas = [item for item in definitions if item["symbol"] not in {"sample-used", "sample-unused"}]
         self.assertEqual(len(lambdas), 1, definitions)
-        self.assertGreater(lambdas[0]["position"], used["position"])
-        self.assertLess(lambdas[0]["position"], unused["position"])
+        self.assertGreater(report_field(lambdas[0], int, "position"), report_field(used, int, "position"))
+        self.assertLess(report_field(lambdas[0], int, "position"), report_field(unused, int, "position"))
         self.assertTrue(all(item["file"] == "src/core.el" for item in definitions))
         version = subprocess.run(["emacs", "-Q", "--batch", "--eval", "(princ emacs-version)"],
                                  check=True, capture_output=True, text=True).stdout
@@ -372,11 +401,11 @@ requires = "legacy-tests"
         document = self.parse_json(result)
         self.assertEqual(result.returncode, 0, output(result))
         measured = self.check_by_id(document, "legacy-tests")
-        evidence = self.check_by_id(document, "consumer")["measurement"]["evidence"]
-        self.assertEqual(evidence["selected"], 2)
-        self.assertTrue(evidence["definitions"])
-        self.assertEqual(evidence["definitions"], measured["definitions"])
-        self.assertEqual(evidence["emacs_version"], measured["tool"]["version"])
+        evidence = report_value(self.check_by_id(document, "consumer"), "measurement", "evidence")
+        self.assertEqual(report_value(evidence, "selected"), 2)
+        self.assertTrue(report_value(evidence, "definitions"))
+        self.assertEqual(report_value(evidence, "definitions"), measured["definitions"])
+        self.assertEqual(report_value(evidence, "emacs_version"), report_value(measured, "tool", "version"))
 
     def test_a_temporary_file_left_by_the_suite_fails(self) -> None:
         self.add_file("tests/suite.el", "(require 'ert)\n"
@@ -385,7 +414,7 @@ requires = "legacy-tests"
         _result, check = self.assert_outcome(
             "fail", "1 entry (1 path) left in the suite's TMPDIR:", "qg-left-"
         )
-        self.assertIn("qg-left-", check["reason"])
+        self.assertIn("qg-left-", report_text(check, "reason"))
 
     def test_a_temporary_file_removed_by_the_suite_passes(self) -> None:
         self.add_file("tests/suite.el", "(require 'ert)\n"
@@ -405,8 +434,8 @@ requires = "legacy-tests"
             "fail", "deliberate",
             "1 entry (1 path) left in the suite's TMPDIR:", "qg-left-",
         )
-        self.assertIn("deliberate", check["reason"])
-        self.assertIn("qg-left-", check["reason"])
+        self.assertIn("deliberate", report_text(check, "reason"))
+        self.assertIn("qg-left-", report_text(check, "reason"))
 
     def test_a_read_only_temporary_tree_fails_and_is_removed(self) -> None:
         marker = self.base / "read-only-tmpdir"
@@ -464,17 +493,21 @@ requires = "legacy-tests"
                       "(ert-deftest redefinition () (should (= (redefined) 2)))\n"
                       "(ert-run-tests-batch-and-exit t)\n")
         _result, check = self.assert_outcome("pass")
-        definitions = sorted(check["definitions"], key=lambda item: item["position"])
+        definitions = sorted(
+            report_rows(check, "definitions"), key=lambda item: report_field(item, int, "position")
+        )
         self.assertEqual([item["symbol"] for item in definitions], ["redefined", "redefined"])
-        self.assertLess(definitions[0]["position"], definitions[1]["position"])
+        self.assertLess(
+            report_field(definitions[0], int, "position"), report_field(definitions[1], int, "position")
+        )
         self.assertEqual(definitions[0]["reached"], 0)
-        self.assertGreater(definitions[1]["reached"], 0)
+        self.assertGreater(report_field(definitions[1], int, "reached"), 0)
 
     def test_failure_names_test_and_ert_condition(self) -> None:
         self.add_file("tests/suite.el", "(require 'ert)\n(ert-deftest broken () (should (= 1 2)))\n"
                       "(ert-run-tests-batch-and-exit t)\n")
         _result, check = self.assert_outcome("fail", "broken", "ert-test-failed", "(= 1 2)")
-        tail = check["diagnostics"]["output_tail"]
+        tail = report_text(check, "diagnostics", "output_tail")
         self.assertIn("broken", tail)
         self.assertIn("(= 1 2)", tail)
 
@@ -484,7 +517,7 @@ requires = "legacy-tests"
                       "(ert-deftest surprising () :expected-result :failed (should t))\n"
                       "(ert-run-tests-batch-and-exit t)\n")
         _result, check = self.assert_outcome("fail", "failing", "surprising", "(= 1 2)")
-        self.assertEqual(check["findings"], [{
+        self.assertEqual(report_rows(check, "findings"), [{
             "subject": symbol, "value": 1, "threshold": 0, "blocking": True,
             "bound": None, "baseline_reason": None, "covered_by_baseline": False,
             "expired": False, "location": "tests/suite.el", "locations": None,
@@ -500,12 +533,12 @@ requires = "legacy-tests"
                               f"(ert-deftest quitting () {spec}(signal 'quit nil))\n"
                               "(ert-run-tests-batch-and-exit t)\n")
                 _result, check = self.assert_outcome("fail", reason)
-                subjects = [finding["subject"] for finding in check["findings"]]
+                subjects = [finding["subject"] for finding in report_rows(check, "findings")]
                 self.assertEqual(subjects, [] if expected else ["quitting"])
-                row, = check["test_results"]
+                row, = report_rows(check, "test_results")
                 self.assertEqual(row["outcome"], "ert-test-quit")
                 self.assertEqual(row["expected"], expected)
-                self.assertGreaterEqual(row["duration_seconds"], 0)
+                self.assertGreaterEqual(report_field(row, float, "duration_seconds"), 0)
 
     def test_emacs_signal_preserves_execution_diagnostics(self) -> None:
         self.add_file("tests/suite.el", "(require 'ert)\n"
@@ -513,7 +546,7 @@ requires = "legacy-tests"
                       "(ert-run-tests-batch-and-exit t)\n")
         _result, check = self.assert_outcome("unsupported", "Emacs terminated by signal 9")
         self.assertEqual(check["execution"], "signal")
-        self.assertEqual(check["diagnostics"]["signal"], 9)
+        self.assertEqual(report_value(check, "diagnostics", "signal"), 9)
         self.assertNotIn("test_results", check)
 
     def test_no_tests_and_all_skipped_fail(self) -> None:
@@ -526,7 +559,7 @@ requires = "legacy-tests"
             with self.subTest(total=total):
                 self.add_file("tests/suite.el", "(require 'ert)\n" + suite + "\n")
                 _, check = self.assert_outcome("fail")
-                self.assertEqual(check["reason"],
+                self.assertEqual(report_text(check, "reason"),
                                  f"no test executed: {total} ran, {total} skipped; zero tests is not a pass")
 
     def test_expected_failures_and_unexpected_passes_follow_ert(self) -> None:
@@ -606,7 +639,7 @@ enforcement = "enforced"
         for name, refusal in expected.items():
             with self.subTest(check=name):
                 check = self.check_by_id(document, name)
-                self.assertEqual((check["outcome"], check["reason"]), refusal, output(result))
+                self.assertEqual((check["outcome"], report_text(check, "reason")), refusal, output(result))
         self.assertEqual(log.read_text().splitlines(),
                          ["-Q --batch --eval (princ emacs-version)"] * 3)
 
@@ -623,7 +656,7 @@ enforcement = "enforced"
                         check = self.check_by_id(document, name)
                         outcome = "fail" if name == "lint" else "unsupported"
                         self.assertEqual(check["outcome"], outcome, output(result))
-                        reason = check["reason"]
+                        reason = report_text(check, "reason")
                         self.assertIn(str(wrapper), reason)
                         shown = version[:128] + ("..." if len(version) > 128 else "")
                         self.assertIn(repr(shown), reason)
@@ -639,7 +672,7 @@ enforcement = "enforced"
         self.assertEqual(result.returncode, 1, output(result))
         for name in ("legacy-tests", "crap", "lint"):
             check = self.check_by_id(document, name)
-            reason = check["reason"]
+            reason = report_text(check, "reason")
             with self.subTest(check=name):
                 self.assertIn(shown, reason)
                 outcome = "fail" if name == "lint" else "unsupported"
@@ -649,8 +682,8 @@ enforcement = "enforced"
                 if name == "lint":
                     self.assertIn("Emacs for src/core.el", reason)
                 else:
-                    self.assertEqual(check["diagnostics"]["output_truncated"], truncated)
-                    self.assertEqual(check["diagnostics"]["exit_code"], exit_code)
+                    self.assertEqual(report_value(check, "diagnostics", "output_truncated"), truncated)
+                    self.assertEqual(report_value(check, "diagnostics", "exit_code"), exit_code)
 
     def test_truncated_emacs_version_is_unsupported_before_any_measurement(self) -> None:
         """Isolate the truncation flag with a captured prefix that fits the version bound."""
@@ -741,7 +774,7 @@ enforcement = "enforced"
     def test_result_row_requires_each_boundary_key(self) -> None:
         for key in ("worker_pid", "started_at", "ended_at"):
             with self.subTest(key=key):
-                row = PASSING_RESULT.copy()
+                row: dict[str, object] = dict(PASSING_RESULT)
                 del row[key]
                 with self.assertRaisesRegex(ValueError, rf"ERT selection position 0 \('passing'\).*{key}"):
                     collector._validate_result(row, 0, "passing")
@@ -770,7 +803,7 @@ enforcement = "enforced"
                 self.assert_outcome("unsupported", "expected", "got")
 
     def test_invalid_json_measurements_are_unsupported(self) -> None:
-        valid = {"emacs_version": "30.1", "selected": 1, "passed": 1, "failed": 0,
+        valid: collector._ErtReport = {"emacs_version": "30.1", "selected": 1, "passed": 1, "failed": 0,
                  "skipped": 0, "selected_ids": ["passing"],
                  "test_results": [PASSING_RESULT], "definitions": []}
         documents = [
@@ -806,7 +839,7 @@ enforcement = "enforced"
                 self.add_file("tests/suite.el", SUITE + f"(defun json-encode (_object) {encoded})\n")
                 _result, check = self.assert_outcome("unsupported", "result.json", "expected", "got")
                 self.assertNotIn("test_results", check)
-                self.assertEqual(check["diagnostics"]["exit_code"], 0)
+                self.assertEqual(report_value(check, "diagnostics", "exit_code"), 0)
 
     def test_duplicate_test_count_is_unsupported(self) -> None:
         report = ('{"emacs_version":"30.1","selected":1,"passed":1,"failed":1,"failed":0,'
@@ -859,7 +892,7 @@ enforcement = "enforced"
                       "(ert-run-tests-batch-and-exit t)\n")
         _result, check = self.assert_outcome("pass")
         self.assertEqual(check["measurement"], {"tests": 1})
-        self.assertEqual(check["definitions"], [])
+        self.assertEqual(report_rows(check, "definitions"), [])
 
     def test_load_path_and_load_file_context(self) -> None:
         self.add_file("lib/dependency.el", "(defun dependency-function () t)\n(provide 'dependency)\n")
@@ -871,7 +904,9 @@ enforcement = "enforced"
         self.assert_outcome("fail", "src/core.el", "dependency")
         self.write_config(config('load_path = ["lib"]', extra_rules=rules))
         _result, check = self.assert_outcome("pass")
-        self.assertNotIn("dependency-function", [item["symbol"] for item in check["definitions"]])
+        self.assertNotIn(
+            "dependency-function", [item["symbol"] for item in report_rows(check, "definitions")]
+        )
 
     def test_load_path_order_and_quoted_file_names(self) -> None:
         (self.repo / "src/core.el").unlink()
@@ -886,9 +921,9 @@ enforcement = "enforced"
         text = text.replace('suite = "tests/suite.el"', 'suite = ' + json.dumps('tests/suite "one".el'))
         self.write_config(text)
         _result, check = self.assert_outcome("pass")
-        self.assertEqual(check["definitions"][0]["file"], 'src/module "one".el')
+        self.assertEqual(report_rows(check, "definitions")[0]["file"], 'src/module "one".el')
 
-    def verify_ert(self, entries: list[dict[str, object]]):
+    def verify_ert(self, entries: list[dict[str, object]]) -> _ErtRun:
         text = config().replace(
             'checks = ["legacy-tests"]',
             'checks = ["legacy-tests", "verification"]',
@@ -902,7 +937,7 @@ enforcement = "enforced"
         return result, self.check_by_id(document, "verification")
 
     def finding(self, check: dict[str, object], subject: str) -> dict[str, object]:
-        return next(item for item in check["findings"] if item["subject"] == subject)
+        return next(item for item in report_rows(check, "findings") if item["subject"] == subject)
 
     def test_verification_consumes_ert_counts(self) -> None:
         result, check = self.verify_ert([executed_entry(2)])
@@ -910,7 +945,7 @@ enforcement = "enforced"
         self.assertEqual(check["outcome"], "pass")
         self.assertEqual(self.finding(check, "tests:legacy-tests:executed")["value"], 2)
         self.assertEqual(
-            sorted(item["subject"] for item in check["findings"]),
+            sorted(item["subject"] for item in report_rows(check, "findings")),
             ["tests:legacy-tests:executed", "tests:legacy-tests:skipped"],
         )
 
@@ -961,9 +996,9 @@ enforcement = "enforced"
                       "(should (= (qg-elisp-child--before 0) 0))))\n"
                       "(ert-run-tests-batch-and-exit t)\n")
         _result, check = self.assert_outcome("pass")
-        definitions = {item["symbol"]: item for item in check["definitions"]}
+        definitions = {item["symbol"]: item for item in report_rows(check, "definitions")}
         self.assertIn("qg-elisp-child--before", definitions)
-        self.assertGreater(definitions["qg-elisp-child--before"]["reached"], 0)
+        self.assertGreater(report_field(definitions["qg-elisp-child--before"], int, "reached"), 0)
 
     def test_bad_configuration_names_check_key_and_expected_actual(self) -> None:
         cases = [

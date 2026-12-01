@@ -10,13 +10,19 @@ import shutil
 import subprocess
 import sys
 import unittest
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from support import BASE_CONFIG, GATE, PYTHON_COMMON_RULE_LINES, FixtureCase, output
+from support import (
+    BASE_CONFIG, GATE, PYTHON_COMMON_RULE_LINES, FixtureCase, RunOptions, output,
+    report_array, report_field, report_rows, report_text,
+)
 
 from quality_gate import adapters, python_tests
+from quality_gate.runner import RunResult
+from typing import Never, Unpack
 
 
 SHARDS = GATE / "quality_gate" / "test_shards.py"
@@ -82,6 +88,7 @@ NATIVE_UNITTEST = """\
 import json
 import sys
 import unittest
+from collections.abc import Callable, Iterable, Iterator, Sequence
 
 class NativeResult(unittest.TestResult):
     def __init__(self, cases):
@@ -115,6 +122,7 @@ print(json.dumps([result.results[pos] for pos in range(len(cases))]))
 
 PYTHON_CASES = """\
 import unittest
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from pathlib import Path
 
 with Path("discovery.log").open("a", encoding="utf-8") as stream:
@@ -175,14 +183,16 @@ ERT_SUITE = """\
 """
 
 
-def python_policy(argv, *, adapter="python_tests", skipped_pattern=None):
+def python_policy(
+    argv: list[str], *, adapter: str = "python_tests", skipped_pattern: str | None = None
+) -> str:
     skipped_line = "" if skipped_pattern is None else f"skipped_pattern = {json.dumps(skipped_pattern)}"
     check = PYTHON_POLICY.format(adapter=adapter, run=json.dumps(argv), skipped_line=skipped_line)
     return "\n".join([check, *PYTHON_COMMON_RULE_LINES])
 
 
 class TestEvidenceTests(FixtureCase):
-    def assert_occurrences(self, expected, actual):
+    def assert_occurrences(self, expected: Iterable[object], actual: Iterable[object]) -> None:
         differences = [
             f"occurrence {position}: expected {want!r}, got {got!r}"
             for position, (want, got) in enumerate(itertools.zip_longest(expected, actual))
@@ -190,7 +200,7 @@ class TestEvidenceTests(FixtureCase):
         ]
         self.assertEqual(differences, [])
 
-    def gate_rows(self, identifier, *args, status=0):
+    def gate_rows(self, identifier: str, *args: str, status: int = 0) -> dict[str, object]:
         ledger = self.base / "ledger.jsonl"
         env = {**self.default_tool_env(), "QG_AGENT": "0"}
         result, document = self.run_json("--only", identifier, "--ledger", str(ledger), *args, env=env)
@@ -201,7 +211,7 @@ class TestEvidenceTests(FixtureCase):
         self.assertEqual(check.get("test_results"), entry.get("test_results"))
         return check
 
-    def setup_python(self):
+    def setup_python(self) -> None:
         (self.repo / "a.py").unlink()
         self.add_file("tests/test_repeat.py", PYTHON_CASES + PYTHON_HOOK)
         self.add_file("tests/test_other.py", PYTHON_CASES)
@@ -210,16 +220,16 @@ class TestEvidenceTests(FixtureCase):
         self.write_config(python_policy(argv))
         self.commit_all()
 
-    def native_unittest(self):
+    def native_unittest(self) -> list[list[object]]:
         self.add_file("native.py", NATIVE_UNITTEST)
         result = subprocess.run([sys.executable, "-B", "native.py"], cwd=self.repo, check=True,
                                 capture_output=True, text=True)
         (self.repo / "native.py").unlink()
-        expected = json.loads(result.stdout)
+        expected = [report_array(row) for row in report_array(json.loads(result.stdout))]
         self.assert_work(expected, discoveries=1)
         return expected
 
-    def assert_work(self, expected, *, discoveries):
+    def assert_work(self, expected: Sequence[Sequence[object]], *, discoveries: int) -> None:
         for filename, lines in (
             ("calls.log", [row[1] for row in expected]),
             ("discovery.log", ["test_other", "test_repeat"] * discoveries),
@@ -228,7 +238,7 @@ class TestEvidenceTests(FixtureCase):
             self.assertCountEqual(path.read_text(encoding="utf-8").splitlines(), lines)
             path.unlink()
 
-    def test_unittest_direct_and_partial_report_native_occurrences(self):
+    def test_unittest_direct_and_partial_report_native_occurrences(self) -> None:
         self.setup_python()
         expected = self.native_unittest()
         report_path = self.base / "result.json"
@@ -245,13 +255,13 @@ class TestEvidenceTests(FixtureCase):
         for scope in ((), ("--base", "HEAD")):
             with self.subTest(scope=scope):
                 check = self.gate_rows("tests", *scope)
-                rows = check["test_results"]
+                rows = report_rows(check, "test_results")
                 keys = ("position", "id", "outcome")
                 self.assert_occurrences(expected, [[row[key] for key in keys] for row in rows])
-                self.assertTrue(all(row["duration_seconds"] >= 0 for row in rows))
+                self.assertTrue(all(report_field(row, float, "duration_seconds") >= 0 for row in rows))
                 self.assert_work(expected, discoveries=3)
 
-    def test_ert_matches_native_completions_from_the_child_run(self):
+    def test_ert_matches_native_completions_from_the_child_run(self) -> None:
         self.assertIsNotNone(shutil.which("emacs"))
         self.add_file("src/core.el", ERT_MODULE)
         self.write_config(ERT_POLICY)
@@ -265,7 +275,7 @@ class TestEvidenceTests(FixtureCase):
                 check = self.gate_rows("legacy-tests", *scope)
                 self.assert_native_ert_results(check, native)
 
-    def assert_native_ert_results(self, check, native):
+    def assert_native_ert_results(self, check: dict[str, object], native: Path) -> None:
         records = [json.loads(line) for line in native.read_text(encoding="utf-8").splitlines()]
         native.unlink()
         selected = ["fixture-pass", "fixture-skip", "fixture-expected"]
@@ -277,12 +287,14 @@ class TestEvidenceTests(FixtureCase):
         expected = sorted((row for _, row in completions), key=lambda row: row[0])
         self.assert_occurrences(list(enumerate(selected)), [tuple(row[:2]) for row in expected])
         keys = ("position", "id", "outcome", "duration_seconds")
-        rows = check["test_results"]
+        rows = report_rows(check, "test_results")
         self.assert_occurrences(expected, [[row[key] for key in keys] for row in rows])
         self.assertTrue(all(row["expected"] for row in rows))
         self.assertEqual(check["measurement"], {"tests": 2})
 
-    def replace_python_report(self, run, defect, command, **kwargs):
+    def replace_python_report(
+        self, run: Callable[..., RunResult], defect: str, command: list[str], **kwargs: Unpack[RunOptions],
+    ) -> RunResult:
         child = run(command, **kwargs)
         if "--result-report" not in command:
             return child
@@ -296,7 +308,7 @@ class TestEvidenceTests(FixtureCase):
             path.write_text(json.dumps(report), encoding="utf-8")
         return child
 
-    def test_completed_shard_command_requires_valid_evidence(self):
+    def test_completed_shard_command_requires_valid_evidence(self) -> None:
         self.setup_python()
         name = "test_other.Repeated.test_pass"
         for defect in ("absent", "missing", "duplicated", "wrong-id", "duration"):
@@ -307,20 +319,20 @@ class TestEvidenceTests(FixtureCase):
                     side_effect=functools.partial(self.replace_python_report, run, defect),
                 ):
                     check = self.gate_rows("tests", status=1)
-                self.assertIn("test-results.json", check["reason"])
+                self.assertIn("test-results.json", report_text(check, "reason"))
                 if defect != "absent":
-                    self.assertIn(name, check["reason"])
+                    self.assertIn(name, report_text(check, "reason"))
                 self.assertNotIn("test_results", check)
                 (self.repo / "calls.log").unlink()
                 (self.repo / "discovery.log").unlink()
 
-    def test_exit_zero_with_native_failure_evidence_is_rejected(self):
+    def test_exit_zero_with_native_failure_evidence_is_rejected(self) -> None:
         self.setup_python()
         failing = PYTHON_CASES.replace("        pass", "        self.fail('native')")
         self.add_file("tests/test_other.py", failing)
         run = python_tests.run
 
-        def force_exit_zero(command, **kwargs):
+        def force_exit_zero(command: list[str], **kwargs: Unpack[RunOptions]) -> RunResult:
             child = run(command, **kwargs)
             if "--result-report" in command:
                 self.assertEqual(child.returncode, 1, child.combined_text)
@@ -330,37 +342,37 @@ class TestEvidenceTests(FixtureCase):
         with mock.patch.object(python_tests, "run", side_effect=force_exit_zero):
             check = self.gate_rows("tests", status=1)
         name = "test_other.Repeated.test_pass"
-        self.assertIn("command exited 0 with failing unittest evidence", check["reason"])
-        self.assertEqual([finding["subject"] for finding in check["findings"]], [name])
-        self.assertEqual(check["test_results"][0]["outcome"], "failure")
+        self.assertIn("command exited 0 with failing unittest evidence", report_text(check, "reason"))
+        self.assertEqual([finding["subject"] for finding in report_rows(check, "findings")], [name])
+        self.assertEqual(report_rows(check, "test_results")[0]["outcome"], "failure")
 
-    def test_summary_coverage_and_temporary_failures_keep_valid_rows(self):
+    def test_summary_coverage_and_temporary_failures_keep_valid_rows(self) -> None:
         self.setup_python()
         config = self.read_file("quality-gate.toml")
         self.write_config(config.replace("Ran ", "Unmatched "))
         check = self.gate_rows("tests", status=1)
-        self.assertIn("did not match", check["reason"])
-        self.assertEqual(len(check["test_results"]), 5)
+        self.assertIn("did not match", report_text(check, "reason"))
+        self.assertEqual(len(report_rows(check, "test_results")), 5)
         self.write_config(config)
         self.clear_work_logs()
         error = python_tests.GateError("broken")
         with mock.patch.object(python_tests, "combine_coverage", side_effect=error):
             check = self.gate_rows("tests", status=1)
-        self.assertIn("coverage combination failed", check["reason"])
-        self.assertEqual(len(check["test_results"]), 5)
+        self.assertIn("coverage combination failed", report_text(check, "reason"))
+        self.assertEqual(len(report_rows(check, "test_results")), 5)
         self.clear_work_logs()
         self.add_file("tests/test_other.py", PYTHON_CASES.replace(
             "        pass", "        import tempfile\n        tempfile.mkdtemp()",
         ))
         check = self.gate_rows("tests", status=1)
-        self.assertIn("suite's TMPDIR", check["reason"])
-        self.assertEqual(len(check["test_results"]), 5)
+        self.assertIn("suite's TMPDIR", report_text(check, "reason"))
+        self.assertEqual(len(report_rows(check, "test_results")), 5)
 
-    def clear_work_logs(self):
+    def clear_work_logs(self) -> None:
         for filename in ("calls.log", "discovery.log"):
             (self.repo / filename).unlink()
 
-    def test_opaque_commands_keep_only_their_configured_aggregate_counts(self):
+    def test_opaque_commands_keep_only_their_configured_aggregate_counts(self) -> None:
         self.setup_python()
         argv = ["{python}", "-m", "unittest", "discover", "-s", "tests"]
         self.write_config(python_policy(argv, skipped_pattern=r"skipped=(\d+)"))
@@ -375,7 +387,7 @@ class TestEvidenceTests(FixtureCase):
         self.assertNotIn("test_results", check)
 
     @staticmethod
-    def corrupt_report(records, defect):
+    def corrupt_report(records: list[list[object]], defect: str) -> None:
         if defect == "missing":
             del records[0]
         elif defect == "duplicated":
@@ -385,7 +397,7 @@ class TestEvidenceTests(FixtureCase):
         else:
             records[0][4] = None
 
-    def test_partial_base_preserves_the_configured_workers(self):
+    def test_partial_base_preserves_the_configured_workers(self) -> None:
         self.setup_python()
         with (
             mock.patch.object(python_tests, "run", wraps=python_tests.run) as launch,
@@ -401,19 +413,19 @@ class TestEvidenceTests(FixtureCase):
 
 
 class CallbackTimingTests(unittest.TestCase):
-    def test_start_and_stop_boundaries_exclude_bookkeeping_and_event_collection(self):
+    def test_start_and_stop_boundaries_exclude_bookkeeping_and_event_collection(self) -> None:
         current_time = 0.0
 
-        def advance(_result, _test):
+        def advance(_result: unittest.TestResult, _test: unittest.TestCase) -> None:
             nonlocal current_time
             current_time += 10.0
 
-        def emit(event, _value):
+        def emit(event: str, _value: object) -> None:
             nonlocal current_time
             if event == "started":
                 current_time += 20.0
 
-        def skip():
+        def skip() -> Never:
             nonlocal current_time
             current_time += 0.125
             raise unittest.SkipTest("invoked")
@@ -421,7 +433,7 @@ class CallbackTimingTests(unittest.TestCase):
         test = unittest.FunctionTestCase(skip)
         native_events = shards.ShardResult.events
 
-        def harvest(result, test):
+        def harvest(result: shards.ShardResult, test: unittest.TestCase) -> Iterator[shards.CaseEvent]:
             advance(result, test)
             yield from native_events(result, test)
 
@@ -431,7 +443,9 @@ class CallbackTimingTests(unittest.TestCase):
             mock.patch.object(unittest.TextTestResult, "startTest", advance),
             mock.patch.object(shards.ShardResult, "events", harvest),
         ):
-            result = shards.ShardResult(io.StringIO(), True, 0, ids=[test.id()], observe=emit)
+            result = shards.ShardResult(
+                mock.Mock(wraps=io.StringIO()), True, 0, ids=[test.id()], observe=emit
+            )
             result.scheduled_test = test
             result.position = 0
             test(result)

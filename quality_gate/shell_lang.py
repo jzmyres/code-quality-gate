@@ -1,31 +1,38 @@
 """Measure shell comments, swallowed errors, and module dependencies."""
 from __future__ import annotations
 
+import json
 import re
 import shutil
-from collections.abc import Callable, Iterator, Sequence
-from dataclasses import dataclass
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
-from typing import Any
 
 from . import comments, compat_shims, env_surface, speculative_generality, swallowed_errors
 from .comments import Finding, _allowed
-from .languages import KIND_FUNCTION, KIND_TABLE, Owner, VariantShapes, has_letter
-from .module_graph import Edge, GraphSource, _measured_path, _unresolved
+from .languages import (
+    KIND_FUNCTION, KIND_TABLE, CallSite, ElispCrapSpec, FileIndex, FunctionShape, NativeFunction, Owner,
+    VariantShapes, Wrapper, has_letter, is_native_test_path,
+)
+from .module_graph import Edge, ElispGraphRows, GraphSource, _measured_path, _unresolved
 
 
-def _shell_comment_fields(node: dict[str, Any]) -> dict[str, type]:
+type ShellNode = dict[str, object]
+type ShellParser = Callable[[bytes, str], ShellNode]
+
+
+def _shell_comment_fields(node: ShellNode) -> dict[str, type]:
     if "Hash" not in node:
         return {}
-    fields = {"Hash.Line": int}
+    fields: dict[str, type] = {"Hash.Line": int}
     if "Text" in node:
         fields["Text"] = str
     return fields
 
 
-def _shell_comment_nodes(tree: dict[str, Any]) -> Iterator[dict[str, Any]]:
-    pending = [tree]
+def _shell_comment_nodes(tree: ShellNode) -> Iterator[ShellNode]:
+    pending: list[object] = [tree]
     while pending:
         node = pending.pop()
         if isinstance(node, list):
@@ -37,14 +44,15 @@ def _shell_comment_nodes(tree: dict[str, Any]) -> Iterator[dict[str, Any]]:
 
 
 def _shell_findings(
-    source: Path, path: str, parse_shell: Callable[..., dict[str, Any]],
+    source: Path, path: str, parse_shell: comments.ShellCommentParser,
 ) -> list[Finding]:
     content = source.read_bytes()
     tree = parse_shell(content, path, _shell_comment_fields)
     findings = []
     for node in _shell_comment_nodes(tree):
-        line = node["Hash"]["Line"]
-        text = "#" + node.get("Text", "")
+        fields = _ShellFields(path, content)
+        line = fields.read(node, "Hash.Line", int)
+        text = "#" + fields.read(node, "Text", str) if "Text" in node else "#"
         if not (line == 1 and content.startswith(b"#!") and _allowed("shebang", text)):
             findings.append(Finding.from_text(path, line, text))
     return findings
@@ -70,7 +78,7 @@ _SHELL_SINGLE_QUOTE = "SglQuoted"
 _SHELL_DOUBLE_QUOTE = "DblQuoted"
 
 
-_SHELL_SCHEMA = {
+_SHELL_SCHEMA: dict[str, dict[str, list[str] | str | type]] = {
     "File": {"Stmts": ["Stmt"]},
     "Stmt": {"Cmd": "", "Redirs": ["Redirect"]},
     "CallExpr": {"Assigns": ["Assign"], "Args": ["Word"]},
@@ -117,7 +125,7 @@ _SHELL_SCHEMA = {
     "ExtGlob": {},
 }
 
-_SHELL_OPTIONAL_FIELDS = {
+_SHELL_OPTIONAL_FIELDS: dict[tuple[str, str], object] = {
     ("File", "Stmts"): [],
     ("Stmt", "Cmd"): None,
     ("Stmt", "Negated"): False,
@@ -172,26 +180,41 @@ class _ShellFields:
     def error(self, detail: str) -> ValueError:
         return ValueError(f"{self.source}: shfmt JSON {detail}")
 
-    def missing(self, field: str, kind: str) -> Any:
-        key = kind, field
-        if key in _SHELL_OPTIONAL_FIELDS:
-            return _SHELL_OPTIONAL_FIELDS[key]
-        raise self.error(f"missing field {field}")
-
-    def read(self, node: dict, field: str, expected: type, kind: str = "") -> Any:
+    def value(self, node: ShellNode, field: str, expected: type, kind: str = "") -> object:
         parent, _, key = field.rpartition(".")
         if parent:
-            node = self.read(node, parent, dict)
+            node = self.node(node, parent)
         try:
             value = node[key]
         except KeyError:
-            return self.missing(field, kind)
-        return self.checked(value, field, expected)
-
-    def checked(self, value: Any, field: str, expected: type) -> Any:
+            if (kind, field) in _SHELL_OPTIONAL_FIELDS:
+                return _SHELL_OPTIONAL_FIELDS[kind, field]
+            raise self.error(f"missing field {field}") from None
         if type(value) is not expected:
             raise self.error(f"field {field} must be {expected.__name__}")
-        if expected is list and any(type(child) is not dict for child in value):
+        return value
+
+    def read[Scalar: (str, int, bool)](
+        self, node: ShellNode, field: str, expected: type[Scalar], kind: str = "",
+    ) -> Scalar:
+        value = self.value(node, field, expected, kind)
+        assert isinstance(value, expected)
+        return value
+
+    def optional_node(self, node: ShellNode, field: str, kind: str) -> ShellNode | None:
+        value = self.value(node, field, dict, kind)
+        assert value is None or isinstance(value, dict)
+        return value
+
+    def node(self, node: ShellNode, field: str) -> ShellNode:
+        value = self.value(node, field, dict)
+        assert isinstance(value, dict)
+        return value
+
+    def nodes(self, node: ShellNode, field: str, kind: str = "") -> list[ShellNode]:
+        value = self.value(node, field, list, kind)
+        assert isinstance(value, list)
+        if any(type(child) is not dict for child in value):
             raise self.error(f"field {field} must contain objects")
         return value
 
@@ -221,12 +244,12 @@ _SHELL_DIRECTORY_PATH = re.compile(
 _SHELL_LITERAL_LOCATIONS = {"Pos", "End", "ValuePos", "ValueEnd"}
 _SHELL_SUBTREE_LOCATIONS = _SHELL_LITERAL_LOCATIONS | {"Position", "Left", "Right", "Rbrace"}
 _SHELL_INTERPRETERS = {b"bash", b"sh"}
-_ShellWord = tuple[list[dict], bytes]
+_ShellWord = tuple[list[ShellNode], bytes]
 
 
 def _read_shell(
-    root: Path, sources: Sequence[str], parse_shell: Callable[[bytes, str], dict] | None,
-) -> dict[str, tuple[_ShellFields, dict]]:
+    root: Path, sources: Sequence[str], parse_shell: ShellParser | None,
+) -> dict[str, tuple[_ShellFields, ShellNode]]:
     scripts = {}
     for source in sources:
         if parse_shell is None:
@@ -239,15 +262,15 @@ def _read_shell(
     return scripts
 
 
-def _shell_word(word: dict, fields: _ShellFields) -> _ShellWord:
-    parts = fields.read(word, "Parts", list)
+def _shell_word(word: ShellNode, fields: _ShellFields) -> _ShellWord:
+    parts = fields.nodes(word, "Parts")
     start = fields.read(word, "Pos.Offset", int)
     end = fields.read(word, "End.Offset", int)
     spelling = fields.content[start:end] if 0 <= start < end <= len(fields.content) else b""
     return parts, spelling
 
 
-def _shell_literal(part: dict, spelling: bytes, fields: _ShellFields) -> bool:
+def _shell_literal(part: ShellNode, spelling: bytes, fields: _ShellFields) -> bool:
     return (
         fields.read(part, "Type", str) == _SHELL_LITERAL
         and not part.keys() - _SHELL_LITERAL_LOCATIONS - {"Type", "Value"}
@@ -260,32 +283,37 @@ def _shell_plain_word(word: _ShellWord, fields: _ShellFields) -> bool:
     return len(parts) == 1 and _shell_literal(parts[0], spelling, fields)
 
 
-def _shell_subtree_value(actual: Any, expected: Any, fields: _ShellFields) -> bool:
+def _shell_subtree_value(actual: object, expected: object, fields: _ShellFields) -> bool:
     if isinstance(expected, dict):
+        assert isinstance(actual, dict)
         return _shell_subtree(actual, expected, fields)
     if isinstance(expected, list):
+        assert isinstance(actual, list)
         return len(actual) == len(expected) and all(
             _shell_subtree(node, shape, fields) for node, shape in zip(actual, expected, strict=True)
         )
     return actual == expected
 
 
-def _shell_subtree(actual: dict, expected: dict, fields: _ShellFields) -> bool:
+def _shell_subtree(actual: ShellNode, expected: ShellNode, fields: _ShellFields) -> bool:
     """Match syntax fields, treating Dollar as a location only on ParamExp."""
     locations = _SHELL_SUBTREE_LOCATIONS | ({"Dollar"} if "Param" in expected else set())
     return actual.keys() - locations == expected.keys() and all(
-        _shell_subtree_value(fields.read(actual, key, type(value)), value, fields)
+        _shell_subtree_value(
+            fields.nodes(actual, key) if isinstance(value, list) else fields.value(actual, key, type(value)),
+            value, fields,
+        )
         for key, value in expected.items()
     )
 
 
 def _shell_directory_target(
-    parts: list[dict], prefix: bytes, tail: bytes, fields: _ShellFields,
+    parts: list[ShellNode], prefix: bytes, tail: bytes, fields: _ShellFields,
 ) -> str | None:
     if len(parts) != 2:
         return None
     quote, literal = parts
-    expected = {"Type": _SHELL_DOUBLE_QUOTE, "Parts": [_SHELL_DIRECTORY_PARTS[prefix]]}
+    expected: ShellNode = {"Type": _SHELL_DOUBLE_QUOTE, "Parts": [_SHELL_DIRECTORY_PARTS[prefix]]}
     if _shell_subtree(quote, expected, fields) and _shell_literal(literal, tail, fields):
         return "." + tail.decode("ascii")
     return None
@@ -354,12 +382,12 @@ def _unproved_quoted_byte(value: bytes, index: int, byte: int) -> bool:
     return byte in b'`"$'
 
 
-def _source_literal(part: dict, proof: _SourceWordProof, fields: _ShellFields) -> bytes | None:
+def _source_literal(part: ShellNode, proof: _SourceWordProof, fields: _ShellFields) -> bytes | None:
     value = fields.read(part, "Value", str).encode()
     return value if proof.literal(value, quoted=False) else None
 
 
-def _source_single_quote(part: dict, proof: _SourceWordProof, fields: _ShellFields) -> bytes | None:
+def _source_single_quote(part: ShellNode, proof: _SourceWordProof, fields: _ShellFields) -> bytes | None:
     if fields.read(part, "Dollar", bool, _SHELL_SINGLE_QUOTE):
         return None
     value = fields.read(part, "Value", str, _SHELL_SINGLE_QUOTE).encode()
@@ -368,7 +396,9 @@ def _source_single_quote(part: dict, proof: _SourceWordProof, fields: _ShellFiel
     return None
 
 
-def _source_quoted_literals(parts: list[dict], proof: _SourceWordProof, fields: _ShellFields) -> bytes | None:
+def _source_quoted_literals(
+    parts: list[ShellNode], proof: _SourceWordProof, fields: _ShellFields
+) -> bytes | None:
     values = []
     for part in parts:
         if fields.read(part, "Type", str) != _SHELL_LITERAL:
@@ -380,16 +410,16 @@ def _source_quoted_literals(parts: list[dict], proof: _SourceWordProof, fields: 
     return b"".join(values)
 
 
-def _source_double_quote(part: dict, proof: _SourceWordProof, fields: _ShellFields) -> bytes | None:
+def _source_double_quote(part: ShellNode, proof: _SourceWordProof, fields: _ShellFields) -> bytes | None:
     if fields.read(part, "Dollar", bool, _SHELL_DOUBLE_QUOTE) or not proof.take(b'"', continuations=True):
         return None
-    value = _source_quoted_literals(fields.read(part, "Parts", list, _SHELL_DOUBLE_QUOTE), proof, fields)
+    value = _source_quoted_literals(fields.nodes(part, "Parts", _SHELL_DOUBLE_QUOTE), proof, fields)
     if value is not None and proof.take(b'"', continuations=True):
         return value
     return None
 
 
-def _source_word_part(part: dict, proof: _SourceWordProof, fields: _ShellFields) -> bytes | None:
+def _source_word_part(part: ShellNode, proof: _SourceWordProof, fields: _ShellFields) -> bytes | None:
     kind = fields.read(part, "Type", str)
     if kind == _SHELL_LITERAL:
         return _source_literal(part, proof, fields)
@@ -400,7 +430,7 @@ def _source_word_part(part: dict, proof: _SourceWordProof, fields: _ShellFields)
     return None
 
 
-def _source_word_bytes(parts: list[dict], proof: _SourceWordProof, fields: _ShellFields) -> bytes | None:
+def _source_word_bytes(parts: list[ShellNode], proof: _SourceWordProof, fields: _ShellFields) -> bytes | None:
     values = []
     for part in parts:
         value = _source_word_part(part, proof, fields)
@@ -479,18 +509,18 @@ def _shell_dependency(words: list[_ShellWord], fields: _ShellFields) -> _ShellDe
 
 
 def _shell_children(
-    node: dict, kind: str, schema: dict[str, list[str] | str | type], fields: _ShellFields,
-) -> Iterator[tuple[dict, str]]:
+    node: ShellNode, kind: str, schema: dict[str, list[str] | str | type], fields: _ShellFields,
+) -> Iterator[tuple[ShellNode, str]]:
     for name, role in schema.items():
         if isinstance(role, list):
-            yield from ((child, role[0]) for child in fields.read(node, name, list, kind))
+            yield from ((child, role[0]) for child in fields.nodes(node, name, kind))
         elif isinstance(role, type):
-            fields.read(node, name, role, kind)
-        elif (child := fields.read(node, name, dict, kind)) is not None:
+            fields.value(node, name, role, kind)
+        elif (child := fields.optional_node(node, name, kind)) is not None:
             yield child, role
 
 
-def _shell_nodes(tree: dict, fields: _ShellFields) -> Iterator[tuple[dict, str]]:
+def _shell_nodes(tree: ShellNode, fields: _ShellFields) -> Iterator[tuple[ShellNode, str]]:
     pending = [(tree, "")]
     while pending:
         node, kind = pending.pop()
@@ -529,12 +559,12 @@ class _ShellEnvironment:
     inferred: list[env_surface.Finding]
     accesses: list[env_surface.Finding]
 
-    def record(self, name: str | None, node: dict, access: str, operation: str) -> None:
+    def record(self, name: str | None, node: ShellNode, access: str, operation: str) -> None:
         line = self.fields.read(node, "Pos.Line", int)
         row = env_surface.Finding(name, self.fields.source, line, access, operation)
         (self.inferred if operation == "expansion" else self.accesses).append(row)
 
-    def assignment(self, node: dict, operation: str | None) -> None:
+    def assignment(self, node: ShellNode, operation: str | None) -> None:
         name, assigned = _assignment_name(node, self.fields)
         if _SHELL_NAME.fullmatch(name) is None:
             return
@@ -543,25 +573,25 @@ class _ShellEnvironment:
         if operation:
             self.record(name, node, "write", operation)
 
-    def declaration(self, node: dict) -> None:
+    def declaration(self, node: ShellNode) -> None:
         fields = self.fields
         variant = fields.read(node, "Variant.Value", str)
-        options, operands = _declaration_arguments(fields.read(node, "Args", list, "DeclClause"), fields)
+        options, operands = _declaration_arguments(fields.nodes(node, "Args", "DeclClause"), fields)
         if b"p" in options or (variant == "export" and b"f" in options):
             return
         operation = variant if _declaration_exports(variant, options) else None
         for arg in operands:
             self.assignment(arg, operation)
 
-    def call(self, node: dict) -> None:
+    def call(self, node: ShellNode) -> None:
         fields = self.fields
-        args = fields.read(node, "Args", list, "CallExpr")
-        for assignment in fields.read(node, "Assigns", list, "CallExpr"):
+        args = fields.nodes(node, "Args", "CallExpr")
+        for assignment in fields.nodes(node, "Assigns", "CallExpr"):
             self.assignment(assignment, "prefix assignment" if args else None)
         if args:
             self.command(args, node)
 
-    def command(self, args: list[dict], node: dict) -> None:
+    def command(self, args: list[ShellNode], node: ShellNode) -> None:
         decoded = _source_word(_shell_word(args[0], self.fields), self.fields, head=True) or b""
         command = decoded.rsplit(b"/", 1)[-1]
         if decoded == b"read":
@@ -569,19 +599,19 @@ class _ShellEnvironment:
         elif command in {b"env", b"printenv"}:
             self.environment_command(command, args[1:], node)
 
-    def read_assignments(self, args: list[dict]) -> None:
+    def read_assignments(self, args: list[ShellNode]) -> None:
         fields = self.fields
         for arg in _shell_operands(args, fields, b"read"):
             name = _operand_literal(arg, fields).decode()
             if _SHELL_NAME.fullmatch(name):
                 self.assigned.add(name)
 
-    def expansion(self, node: dict) -> None:
+    def expansion(self, node: ShellNode) -> None:
         name = self.fields.read(node, "Param.Value", str)
         if _SHELL_NAME.fullmatch(name) and name not in _BASH_VARIABLES:
             self.record(name, node, "read", "expansion")
 
-    def environment_command(self, command: bytes, args: list[dict], node: dict) -> None:
+    def environment_command(self, command: bytes, args: list[ShellNode], node: ShellNode) -> None:
         operation = command.decode()
         if not args:
             self.record(None, node, "computed", operation)
@@ -607,11 +637,11 @@ def _literal_assignment(word: _ShellWord, literal: bytes | None) -> str | None:
     return match[1].decode() if match else None
 
 
-def _assignment_name(node: dict, fields: _ShellFields) -> tuple[str, bool]:
+def _assignment_name(node: ShellNode, fields: _ShellFields) -> tuple[str, bool]:
     naked = fields.read(node, "Naked", bool, "Assign")
     if "Name" in node or not naked:
         return fields.read(node, "Name.Value", str), not naked
-    value = fields.read(node, "Value", dict)
+    value = fields.node(node, "Value")
     word = _shell_word(value, fields)
     literal = _source_word(word, fields)
     if literal is None:
@@ -621,16 +651,16 @@ def _assignment_name(node: dict, fields: _ShellFields) -> tuple[str, bool]:
     return name, bool(equals)
 
 
-def _declaration_option(arg: dict, fields: _ShellFields) -> bytes | None:
+def _declaration_option(arg: ShellNode, fields: _ShellFields) -> bytes | None:
     if "Name" in arg or "Value" not in arg:
         return None
-    value = fields.read(arg, "Value", dict)
+    value = fields.node(arg, "Value")
     literal = _operand_literal(value, fields)
     return literal if literal.startswith((b"-", b"+")) else None
 
 
-def _declaration_arguments(args: list[dict], fields: _ShellFields) -> tuple[bytes, list[dict]]:
-    options = []
+def _declaration_arguments(args: list[ShellNode], fields: _ShellFields) -> tuple[bytes, list[ShellNode]]:
+    options: list[bytes] = []
     for index, arg in enumerate(args):
         option = _declaration_option(arg, fields)
         if option is None:
@@ -645,8 +675,8 @@ def _declaration_exports(variant: str, options: bytes) -> bool:
     if variant == "export":
         return True
     if variant in {"declare", "typeset"}:
-        export_flags = re.findall(rb"[+-][^+-]*x[^+-]*", options)
-        return (export_flags or [b""])[-1].startswith(b"-")
+        export_flags = re.compile(rb"[+-][^+-]*x[^+-]*").findall(options)
+        return bool(export_flags) and export_flags[-1].startswith(b"-")
     return False
 
 
@@ -657,11 +687,11 @@ _SHELL_OPERAND_OPTIONS = {
 }
 
 
-def _operand_literal(arg: dict, fields: _ShellFields) -> bytes:
+def _operand_literal(arg: ShellNode, fields: _ShellFields) -> bytes:
     return _source_word(_shell_word(arg, fields), fields) or b""
 
 
-def _shell_operands(args: list[dict], fields: _ShellFields, command: bytes) -> Iterator[dict]:
+def _shell_operands(args: list[ShellNode], fields: _ShellFields, command: bytes) -> Iterator[ShellNode]:
     remaining = iter(args)
     for arg in remaining:
         literal = _operand_literal(arg, fields)
@@ -675,7 +705,7 @@ def _shell_operands(args: list[dict], fields: _ShellFields, command: bytes) -> I
     yield from remaining
 
 
-def _shell_environment(fields: _ShellFields, tree: dict) -> _ShellEnvironment:
+def _shell_environment(fields: _ShellFields, tree: ShellNode) -> _ShellEnvironment:
     environment = _ShellEnvironment(fields, set(), [], [])
     for node, kind in _shell_nodes(tree, fields):
         if kind == "CallExpr":
@@ -690,7 +720,7 @@ def _shell_environment(fields: _ShellFields, tree: dict) -> _ShellEnvironment:
 
 
 def measure_env_surface(
-    root: Path, files: list[str], *, parse_shell: Callable,
+    root: Path, files: list[str], parse_shell: comments.ShellCommentParser,
 ) -> tuple[list[env_surface.Finding], list[str]]:
     findings, inferred, errors = [], [], []
     assigned: set[str] = set()
@@ -710,19 +740,19 @@ def measure_env_surface(
 
 
 def _shell_dependencies(
-    shell: dict[str, tuple[_ShellFields, dict]],
+    shell: dict[str, tuple[_ShellFields, ShellNode]],
 ) -> Iterator[tuple[str, int, _ShellDependency]]:
     for fields, tree in shell.values():
         for node, kind in _shell_nodes(tree, fields):
             if kind != "CallExpr":
                 continue
             line = fields.read(node, "Pos.Line", int)
-            args = fields.read(node, "Args", list, "CallExpr")
+            args = fields.nodes(node, "Args", "CallExpr")
             if dependency := _shell_dependency([_shell_word(word, fields) for word in args], fields):
                 yield fields.source, line, dependency
 
 
-def measure_edges(graph: GraphSource, sources: list[str], _prepared: dict | None) -> Iterator[Edge]:
+def measure_edges(graph: GraphSource, sources: list[str], _prepared: ElispGraphRows | None) -> Iterator[Edge]:
     scripts = _read_shell(graph.root, sources, graph.parse_shell)
     for source, line, call in _shell_dependencies(scripts):
         path = call.path
@@ -741,20 +771,20 @@ def measure_edges(graph: GraphSource, sources: list[str], _prepared: dict | None
         ))
 
 
-def _shell_fallback(node: dict, fields: _ShellFields) -> bytes | None:
-    right = fields.read(node, "Y", dict)
+def _shell_fallback(node: ShellNode, fields: _ShellFields) -> bytes | None:
+    right = fields.node(node, "Y")
     if fields.read(right, "Negated", bool, "Stmt"):
         return None
-    command = fields.read(right, "Cmd", dict, "Stmt")
+    command = fields.optional_node(right, "Cmd", "Stmt")
     if command is None or fields.read(command, "Type", str) != "CallExpr":
         return None
-    args = fields.read(command, "Args", list, "CallExpr")
+    args = fields.nodes(command, "Args", "CallExpr")
     if len(args) == 1:
         return _source_word(_shell_word(args[0], fields), fields, head=True)
     return None
 
 
-def _shell_swallowed_rows(fields: _ShellFields, tree: dict) -> Iterator[swallowed_errors.Finding]:
+def _shell_swallowed_rows(fields: _ShellFields, tree: ShellNode) -> Iterator[swallowed_errors.Finding]:
     for node, kind in _shell_nodes(tree, fields):
         if kind != "BinaryCmd" or fields.read(node, "Op", str) != "||":
             continue
@@ -793,34 +823,34 @@ _BASH_BUILTINS = frozenset("""
 """.split())
 
 
-def _simple_shell_command(statement: dict, fields: _ShellFields) -> dict | None:
-    if fields.read(statement, "Redirs", list, "Stmt") or any(
+def _simple_shell_command(statement: ShellNode, fields: _ShellFields) -> ShellNode | None:
+    if fields.nodes(statement, "Redirs", "Stmt") or any(
         statement.get(flag) for flag in ("Negated", "Background", "Coprocess")
     ):
         return None
-    return fields.read(statement, "Cmd", dict, "Stmt")
+    return fields.optional_node(statement, "Cmd", "Stmt")
 
 
-def _shell_forward_call(body: dict, fields: _ShellFields) -> dict | None:
+def _shell_forward_call(body: ShellNode, fields: _ShellFields) -> ShellNode | None:
     group = _simple_shell_command(body, fields)
     if group is None:
         return None
     kind = fields.read(group, "Type", str)
     if "Stmts" not in _SHELL_SCHEMA[kind]:
         return None
-    statements = fields.read(group, "Stmts", list, kind)
+    statements = fields.nodes(group, "Stmts", kind)
     if len(statements) == 1:
         return _simple_shell_command(statements[0], fields)
     return None
 
 
-def _shell_call_args(call: dict | None, fields: _ShellFields) -> list[dict]:
-    if call is None or call.get("Type") != "CallExpr" or fields.read(call, "Assigns", list, "CallExpr"):
+def _shell_call_args(call: ShellNode | None, fields: _ShellFields) -> list[ShellNode]:
+    if call is None or call.get("Type") != "CallExpr" or fields.nodes(call, "Assigns", "CallExpr"):
         return []
-    return fields.read(call, "Args", list, "CallExpr")
+    return fields.nodes(call, "Args", "CallExpr")
 
 
-def _shell_forward_target(body: dict, fields: _ShellFields) -> tuple[str, bool] | None:
+def _shell_forward_target(body: ShellNode, fields: _ShellFields) -> tuple[str, bool] | None:
     args = _shell_call_args(_shell_forward_call(body, fields), fields)
     if len(args) != 2 or _shell_word(args[1], fields)[1] != b'"$@"':
         return None
@@ -835,11 +865,11 @@ def _shell_shim_rows(
     content = source.read_bytes()
     tree = context.parse_shell(content, path, lambda _node: {})
     fields = _ShellFields(path, content)
-    rows = []
+    rows: list[tuple[str, compat_shims.Finding | None, bool]] = []
     for node, kind in _shell_nodes(tree, fields):
         if kind == "FuncDecl":
             alias = fields.read(node, "Name.Value", str)
-            forward = _shell_forward_target(fields.read(node, "Body", dict), fields)
+            forward = _shell_forward_target(fields.node(node, "Body"), fields)
             if forward is None:
                 rows.append((alias, None, False))
                 continue
@@ -895,18 +925,21 @@ def measure_speculative_generality(
     )
 
 
-def _variant_shell_literal(word: dict, fields: _ShellFields) -> str | None:
+def _variant_shell_literal(word: ShellNode, fields: _ShellFields) -> str | None:
     value = _source_word(_shell_word(word, fields), fields)
-    return None if value is None else value.decode()
+    if value is None:
+        return None
+    literal = value.decode()
+    return literal if has_letter(literal) else None
 
 
-def _variant_shell_subject(word: dict, fields: _ShellFields) -> str | None:
-    parts = fields.read(word, "Parts", list)
+def _variant_shell_subject(word: ShellNode, fields: _ShellFields) -> str | None:
+    parts = fields.nodes(word, "Parts")
     match parts:
-        case [{"Type": "DblQuoted", "Parts": inner}]:
+        case [{"Type": "DblQuoted", "Parts": list() as inner}]:
             parts = inner
     match parts:
-        case [{"Type": "ParamExp", "Param": {"Value": name}, **syntax}]:
+        case [{"Type": "ParamExp", "Param": {"Value": str() as name}, **syntax}]:
             if syntax.keys() <= _VARIANT_PARAMETER_FIELDS:
                 return name
     return None
@@ -916,16 +949,21 @@ _VARIANT_PARAMETER_FIELDS = _SHELL_LITERAL_LOCATIONS | {"Dollar", "Rbrace", "Sho
 _VARIANT_TEST_OPS = {"=", "==", "!="}
 
 
-def _variant_shell_test(command: dict, fields: _ShellFields) -> tuple[dict, dict] | None:
+def _variant_shell_test(command: ShellNode, fields: _ShellFields) -> tuple[ShellNode, ShellNode] | None:
     match command:
-        case {"Type": "TestClause", "X": {"Type": "BinaryTest", "Op": op, "X": left, "Y": right}}:
+        case {
+            "Type": "TestClause",
+            "X": {"Type": "BinaryTest", "Op": op, "X": dict() as left, "Y": dict() as right},
+        }:
             return (left, right) if op in _VARIANT_TEST_OPS else None
-        case {"Type": "CallExpr", "Args": args}:
-            return _variant_shell_test_args(args, fields)
+        case {"Type": "CallExpr", "Args": _}:
+            return _variant_shell_test_args(fields.nodes(command, "Args"), fields)
     return None
 
 
-def _variant_shell_test_args(args: list[dict], fields: _ShellFields) -> tuple[dict, dict] | None:
+def _variant_shell_test_args(
+    args: list[ShellNode], fields: _ShellFields
+) -> tuple[ShellNode, ShellNode] | None:
     words = [_shell_word(arg, fields)[1] for arg in args]
     match words:
         case [b"[", _, op, _, b"]"] | [b"test", _, op, _]:
@@ -934,9 +972,9 @@ def _variant_shell_test_args(args: list[dict], fields: _ShellFields) -> tuple[di
     return None
 
 
-def _variant_shell_comparison(clause: dict, fields: _ShellFields) -> tuple[str, str] | None:
+def _variant_shell_comparison(clause: ShellNode, fields: _ShellFields) -> tuple[str, str] | None:
     match clause.get("Cond"):
-        case [{"Cmd": command}]:
+        case [{"Cmd": dict() as command}]:
             operands = _variant_shell_test(command, fields)
             if operands:
                 left, right = operands
@@ -948,35 +986,34 @@ def _variant_shell_comparison(clause: dict, fields: _ShellFields) -> tuple[str, 
     return None
 
 
-def _variant_shell_if(clause: dict, fields: _ShellFields) -> set[str]:
+def _variant_shell_if(clause: ShellNode, fields: _ShellFields) -> set[str]:
     subjects: dict[str, set[str]] = {}
     while clause.get("Cond"):
         comparison = _variant_shell_comparison(clause, fields)
         if comparison:
             subject, value = comparison
-            if has_letter(value):
-                subjects.setdefault(subject, set()).add(value)
-        clause = clause.get("Else", {})
+            subjects.setdefault(subject, set()).add(value)
+        clause = fields.node(clause, "Else") if "Else" in clause else {}
     return set().union(*(values for values in subjects.values() if len(values) > 1))
 
 
-def _variant_shell_case(clause: dict, fields: _ShellFields) -> set[str]:
-    subject = fields.read(clause, "Word", dict)
+def _variant_shell_case(clause: ShellNode, fields: _ShellFields) -> set[str]:
+    subject = fields.node(clause, "Word")
     if _variant_shell_subject(subject, fields) is None:
         return set()
     literals: set[str] = set()
-    for item in fields.read(clause, "Items", list, "CaseClause"):
-        for word in fields.read(item, "Patterns", list):
+    for item in fields.nodes(clause, "Items", "CaseClause"):
+        for word in fields.nodes(item, "Patterns"):
             value = _variant_shell_literal(word, fields)
-            if value is not None and has_letter(value):
+            if value is not None:
                 literals.add(value)
     return literals
 
 
-def _variant_shell_keys(array: dict, fields: _ShellFields) -> frozenset[str]:
+def _variant_shell_keys(array: ShellNode, fields: _ShellFields) -> frozenset[str]:
     keys = set()
-    for element in fields.read(array, "Elems", list, "ArrayExpr"):
-        index = fields.read(element, "Index", dict, "ArrayElem")
+    for element in fields.nodes(array, "Elems", "ArrayExpr"):
+        index = fields.optional_node(element, "Index", "ArrayElem")
         if index is None or index.get("Type") != "Word":
             return frozenset()
         key = _variant_shell_literal(index, fields)
@@ -987,36 +1024,38 @@ def _variant_shell_keys(array: dict, fields: _ShellFields) -> frozenset[str]:
     return frozenset(keys)
 
 
-def _variant_shell_declarations(tree: dict, fields: _ShellFields) -> Iterator[dict]:
-    for statement in fields.read(tree, "Stmts", list, "File"):
-        command = fields.read(statement, "Cmd", dict, "Stmt")
+def _variant_shell_declarations(tree: ShellNode, fields: _ShellFields) -> Iterator[ShellNode]:
+    for statement in fields.nodes(tree, "Stmts", "File"):
+        command = fields.optional_node(statement, "Cmd", "Stmt")
         match command:
             case {
-                "Type": "DeclClause", "Variant": {"Value": "declare" | "typeset" | "readonly"}, "Args": args,
+                "Type": "DeclClause", "Variant": {"Value": "declare" | "typeset" | "readonly"}, "Args": _,
             }:
+                assert command is not None
+                args = fields.nodes(command, "Args")
                 if any(_variant_shell_array_option(arg, fields) for arg in args):
                     yield from args
 
 
-def _variant_shell_array_option(arg: dict, fields: _ShellFields) -> bool:
-    return bool(arg.get("Naked")) and _variant_shell_literal(arg["Value"], fields) == "-A"
+def _variant_shell_array_option(arg: ShellNode, fields: _ShellFields) -> bool:
+    return bool(arg.get("Naked")) and _variant_shell_literal(fields.node(arg, "Value"), fields) == "-A"
 
 
-def _variant_shell_tables(tree: dict, fields: _ShellFields) -> Iterator[Owner]:
+def _variant_shell_tables(tree: ShellNode, fields: _ShellFields) -> Iterator[Owner]:
     for arg in _variant_shell_declarations(tree, fields):
-        if "Array" in arg and len(keys := _variant_shell_keys(arg["Array"], fields)) > 1:
-            yield _variant_shell_owner(fields, arg, arg["Name"]["Value"], KIND_TABLE, keys)
+        if "Array" in arg and len(keys := _variant_shell_keys(fields.node(arg, "Array"), fields)) > 1:
+            yield _variant_shell_owner(fields, arg, fields.read(arg, "Name.Value", str), KIND_TABLE, keys)
 
 
 def _variant_shell_owner(
-    fields: _ShellFields, node: dict, name: str, kind: str, literals: frozenset[str],
+    fields: _ShellFields, node: ShellNode, name: str, kind: str, literals: frozenset[str],
 ) -> Owner:
     return Owner(fields.source, name, kind, fields.read(node, "Pos.Line", int),
                  fields.read(node, "End.Line", int), literals)
 
 
 def _variant_shell_scope(
-    node: dict, kind: str, fields: _ShellFields, owners: list[Owner], literals: set[str],
+    node: ShellNode, kind: str, fields: _ShellFields, owners: list[Owner], literals: set[str],
 ) -> None:
     if kind == "FuncDecl":
         _variant_shell_function(node, fields, owners)
@@ -1028,26 +1067,26 @@ def _variant_shell_scope(
         _variant_shell_scope(child, role or fields.read(child, "Type", str), fields, owners, literals)
 
 
-def _variant_shell_function(node: dict, fields: _ShellFields, owners: list[Owner]) -> None:
+def _variant_shell_function(node: ShellNode, fields: _ShellFields, owners: list[Owner]) -> None:
     local: set[str] = set()
-    _variant_shell_scope(node["Body"], "Stmt", fields, owners, local)
+    _variant_shell_scope(fields.node(node, "Body"), "Stmt", fields, owners, local)
     if local:
         owners.append(_variant_shell_owner(
-            fields, node, node["Name"]["Value"], KIND_FUNCTION, frozenset(local),
+            fields, node, fields.read(node, "Name.Value", str), KIND_FUNCTION, frozenset(local),
         ))
 
 
 _VARIANT_SHELL_BRANCHES = {"CaseClause": _variant_shell_case, "IfClause": _variant_shell_if}
 
 
-def _variant_shell_branch_literals(node: dict, kind: str, fields: _ShellFields) -> set[str]:
+def _variant_shell_branch_literals(node: ShellNode, kind: str, fields: _ShellFields) -> set[str]:
     reader = _VARIANT_SHELL_BRANCHES.get(kind)
     if reader is not None and len(values := reader(node, fields)) > 1:
         return values
     return set()
 
 
-def measure_variant_shapes(root: Path, paths: list[str], *, parse_shell: Callable) -> VariantShapes:
+def measure_variant_shapes(root: Path, paths: list[str], *, parse_shell: ShellParser) -> VariantShapes:
     owners: list[Owner] = []
     for fields, tree in _read_shell(root, paths, parse_shell).values():
         owners.extend(_variant_shell_tables(tree, fields))
@@ -1056,3 +1095,197 @@ def measure_variant_shapes(root: Path, paths: list[str], *, parse_shell: Callabl
         if literals:
             owners.append(_variant_shell_owner(fields, tree, "<module>", KIND_FUNCTION, frozenset(literals)))
     return VariantShapes(owners)
+
+
+_SHELL_DECISIONS = {"IfClause", "WhileClause", "ForClause"}
+_SHELL_TOKEN_NODES = {"Stmt", "Word", "CallExpr"}
+_SHELL_POSITIONAL = re.compile(rb'"\$(?:([1-9])|\{([1-9][0-9]*)\})"')
+
+
+def _shell_structure(value: object) -> object:
+    if isinstance(value, list):
+        return [_shell_structure(child) for child in value]
+    if isinstance(value, dict):
+        return _shell_structural_fields(value)
+    return value
+
+
+def _shell_structural_fields(value: dict[str, object]) -> dict[str, object]:
+    return {
+        name: _shell_structure(item) for name, item in value.items()
+        if name not in {"Comments", "Last"} and not _shell_location(item)
+    }
+
+
+def _shell_location(value: object) -> bool:
+    return isinstance(value, dict) and value.keys() == {"Offset", "Line", "Col"}
+
+
+def _shell_literal_token(node: ShellNode, kind: str, fields: _ShellFields) -> str | None:
+    if kind == _SHELL_SINGLE_QUOTE:
+        return "S"
+    if kind == _SHELL_LITERAL:
+        value = fields.read(node, "Value", str)
+        return "N" if value.isdecimal() else "ID"
+    return None
+
+
+def _shell_child_types(node: ShellNode, kind: str, fields: _ShellFields) -> Iterator[tuple[ShellNode, str]]:
+    for child, role in _shell_children(node, kind, _SHELL_SCHEMA[kind], fields):
+        yield child, role or fields.read(child, "Type", str)
+
+
+def _shell_token_head(node: ShellNode, kind: str, fields: _ShellFields) -> Iterator[str]:
+    if kind not in _SHELL_TOKEN_NODES:
+        yield kind
+    if node.get("Op"):
+        yield fields.read(node, "Op", str)
+
+
+def _shell_body_tokens(node: ShellNode, kind: str, fields: _ShellFields) -> Iterator[str]:
+    literal = _shell_literal_token(node, kind, fields)
+    if literal is not None:
+        yield literal
+        return
+    yield from _shell_token_head(node, kind, fields)
+    for child, child_kind in _shell_child_types(node, kind, fields):
+        yield from _shell_body_tokens(child, child_kind, fields)
+    if kind == "Stmt":
+        yield ";"
+
+
+def _shell_decisions(node: ShellNode, kind: str, fields: _ShellFields) -> int:
+    match kind:
+        case "ElseClause":
+            return int(bool(node.get("Cond")))
+        case "BinaryCmd":
+            return int(node.get("Op") in {"&&", "||"})
+        case "CaseClause":
+            items = fields.nodes(node, "Items", kind)
+            return len(items) - int(bool(items and _shell_catch_all(items[-1], fields)))
+    return int(kind in _SHELL_DECISIONS)
+
+
+def _shell_catch_all(item: ShellNode, fields: _ShellFields) -> bool:
+    patterns = fields.nodes(item, "Patterns", "CaseItem")
+    return any(_shell_word(word, fields)[1] == b"*" for word in patterns)
+
+
+def _shell_forwarded_position(spelling: bytes) -> str | None:
+    if spelling == b'"$@"':
+        return "$@"
+    if match := _SHELL_POSITIONAL.fullmatch(spelling):
+        return "$" + (match[1] or match[2]).decode()
+    return None
+
+
+def _shell_all_forwarded(positional: list[str]) -> bool:
+    required = {f"${index}" for index in range(1, len(positional) + 1)}
+    return positional == ["$@"] or (bool(positional) and set(positional) == required)
+
+
+def _shell_forwarded(args: list[ShellNode], fields: _ShellFields) -> tuple[tuple[str, ...], int] | None:
+    positional = []
+    constants = 0
+    for arg in args:
+        word = _shell_word(arg, fields)
+        if (position := _shell_forwarded_position(word[1])) is not None:
+            positional.append(position)
+        elif _source_word(word, fields) is not None:
+            constants += 1
+        else:
+            return None
+    if _shell_all_forwarded(positional):
+        return tuple(positional), constants
+    return None
+
+
+def _shell_shape_wrapper(body: ShellNode, fields: _ShellFields) -> Wrapper | None:
+    args = _shell_call_args(_shell_forward_call(body, fields), fields)
+    if len(args) > 1:
+        target = _source_word(_shell_word(args[0], fields), fields, head=True)
+        if target and (forwarding := _shell_forwarded(args[1:], fields)) is not None:
+            forwarded, constants = forwarding
+            return Wrapper(target.decode("utf-8", "replace"), forwarded, constants)
+    return None
+
+
+def _shell_callback_call(command: bytes | None, argc: int, *, suite: bool) -> bool:
+    if command == b"trap":
+        return argc > 2
+    return suite and command == b"run" and argc > 1
+
+
+def _shell_callback_name(arg: ShellNode, fields: _ShellFields) -> str | None:
+    target = _source_word(_shell_word(arg, fields), fields)
+    if target is not None and _SHELL_NAME.fullmatch(name := target.decode("utf-8", "replace")):
+        return name
+    return None
+
+
+def _shell_shape_call(
+    node: ShellNode, fields: _ShellFields, owner: str | None, *, suite: bool,
+) -> Iterator[CallSite]:
+    args = fields.nodes(node, "Args", "CallExpr")
+    if not args:
+        return
+    command = _source_word(_shell_word(args[0], fields), fields, head=True)
+    line = fields.read(node, "Pos.Line", int)
+    if command:
+        name = command.decode("utf-8", "replace")
+        yield CallSite(name, name, fields.source, line, owner)
+    if _shell_callback_call(command, len(args), suite=suite):
+        if (callback := _shell_callback_name(args[1], fields)) is not None:
+            yield CallSite(callback, callback, fields.source, line, owner)
+
+
+def _shell_shape_function(node: ShellNode, fields: _ShellFields, cc: int) -> NativeFunction:
+    body = fields.node(node, "Body")
+    name = fields.read(node, "Name.Value", str)
+    return NativeFunction(
+        fields.source, name, fields.read(node, "Pos.Line", int), fields.read(node, "End.Line", int),
+        1 + cc, json.dumps(_shell_structure(node), sort_keys=True),
+        tuple(_shell_body_tokens(body, "Stmt", fields)), _shell_shape_wrapper(body, fields),
+    )
+
+
+@dataclass
+class _ShellShape:
+    fields: _ShellFields
+    suite: bool
+    functions: list[NativeFunction] = field(default_factory=list)
+    calls: list[CallSite] = field(default_factory=list)
+
+    def walk(self, node: ShellNode, kind: str, owner: str | None = None) -> int:
+        if kind == "FuncDecl":
+            name = self.fields.read(node, "Name.Value", str)
+            body = self.fields.node(node, "Body")
+            cc = self.walk(body, "Stmt", f"{self.fields.source}:{name}")
+            self.functions.append(_shell_shape_function(node, self.fields, cc))
+            return 0
+        if kind == "CallExpr":
+            self.calls.extend(_shell_shape_call(node, self.fields, owner, suite=self.suite))
+        if kind not in _SHELL_SCHEMA:
+            raise self.fields.error(f"unsupported field Type value {kind!r}")
+        return _shell_decisions(node, kind, self.fields) + sum(
+            self.walk(child, child_kind, owner)
+            for child, child_kind in _shell_child_types(node, kind, self.fields)
+        )
+
+
+def measure_shape_facts(
+    root: Path, sources: Mapping[str, bytes | None], suites: frozenset[str],
+    _settings: ElispCrapSpec | None, *,
+    parse_shell: ShellParser,
+) -> dict[str, FileIndex[FunctionShape]]:
+    indexes: dict[str, FileIndex[FunctionShape]] = {}
+    for path, content in sources.items():
+        if content is None:
+            content = (root / path).read_bytes()
+        shell = _ShellShape(_ShellFields(path, content), path in suites)
+        shell.walk(parse_shell(content, path), "File")
+        tests = frozenset(site.name for site in shell.calls) if path in suites else frozenset()
+        indexes[path] = FileIndex(
+            tuple(shell.functions), tuple(shell.calls), tests, is_native_test_path(path, suites),
+        )
+    return indexes

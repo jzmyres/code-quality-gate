@@ -17,27 +17,31 @@ import shutil
 import sys
 import tempfile
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
 from fnmatch import fnmatchcase
+from functools import singledispatch
 from pathlib import Path, PurePosixPath
-from typing import Any
+from typing import Protocol, TypedDict, runtime_checkable
 
-from . import module_graph, python_shape
+from . import module_graph, python_lang, shape
 from .files import DiffBase, _select_files, diff_base
-from .gate_result import CheckResult, _evaluate_ratchet, _ratchet_error, _ratchet_result
+from .gate_result import AdapterContext, CheckResult, _evaluate_ratchet, _ratchet_error, _ratchet_result
 from .json_input import load_json
+from .languages import _is_test_path
 from .policy import (
     DEFAULT_PYTHON_IMPORT_ROOTS,
+    CheckDef,
     ConfigError,
-    GateError,
+    GateError as GateError,
     ParsedSpec,
     _integer,
     _optional_string,
     _string,
 )
-from .ratchet import Domain, Finding, Location
-from .runner import RunResult, execution_outcome, mark_step, run
+from .python_crap import _is_docstring
+from .ratchet import Domain as Domain, Finding, Location
+from .runner import RunResult, execution_outcome, mark_step, run as run
 from .tools import _tools_dir
 
 METRIC_VERSION = "python-mutation/1"
@@ -64,7 +68,7 @@ def _budget(spec: MutationSpec) -> int:
 
 
 def _python_mutation_spec(
-    raw: dict[str, Any], root: Path, path: Path, full_key: str
+    raw: dict[str, object], root: Path, path: Path, full_key: str
 ) -> ParsedSpec:
     """Parse the changed-scope base and the three mutation budgets."""
     scope = _optional_string(raw, "scope", "changed", path, full_key)
@@ -94,7 +98,7 @@ def _python_mutation_spec(
         ),
         test_runner,
     )
-    return ParsedSpec(spec, METRIC_VERSION, ("static",), threshold=0)
+    return ParsedSpec(spec, METRIC_VERSION, ("static",), threshold=0, diff_reference=spec.base)
 
 
 @dataclass(frozen=True)
@@ -119,7 +123,7 @@ class Mutation:
 @dataclass(frozen=True)
 class _Change:
     operator: str
-    target: ast.AST
+    target: ast.stmt | ast.expr
     replacement: str
     replacement_node: ast.AST | None = None
     delete: bool = False
@@ -150,6 +154,12 @@ def _self_comparison(left: ast.AST, right: ast.AST) -> bool:
     return False
 
 
+@singledispatch
+def _expression_changes(node: ast.AST) -> list[_Change]:
+    return []
+
+
+@_expression_changes.register
 def _comparison_changes(node: ast.Compare) -> list[_Change]:
     changes = []
     for position, operator in enumerate(node.ops):
@@ -171,6 +181,7 @@ def _comparison_changes(node: ast.Compare) -> list[_Change]:
     return changes
 
 
+@_expression_changes.register
 def _boolean_changes(node: ast.BoolOp) -> list[_Change]:
     flipped = ast.Or if isinstance(node.op, ast.And) else ast.And
     changed = copy.deepcopy(node)
@@ -179,25 +190,28 @@ def _boolean_changes(node: ast.BoolOp) -> list[_Change]:
     return [_Change(name, node, ast.unparse(changed), changed)]
 
 
-def _negation(target: ast.AST) -> _Change:
+def _negation(target: ast.expr) -> _Change:
     changed = ast.UnaryOp(op=ast.Not(), operand=copy.deepcopy(target))
     return _Change("not", target, f"not ({ast.unparse(target)})", changed)
 
 
+@_expression_changes.register
 def _condition_changes(node: ast.If | ast.While | ast.IfExp) -> list[_Change]:
     return [_negation(node.test)]
 
 
+@_expression_changes.register
 def _comprehension_changes(node: ast.comprehension) -> list[_Change]:
     return [_negation(test) for test in node.ifs]
 
 
+@_expression_changes.register
 def _return_changes(node: ast.Return) -> list[_Change]:
     value = node.value
     if value is None:
-        changed = ast.Return(value=ast.Constant(value=None))
+        changed_return = ast.Return(value=ast.Constant(value=None))
         return [_Change(
-            "return None", node, "return None", changed, rule="return None"
+            "return None", node, "return None", changed_return, rule="return None"
         )]
     if isinstance(value, ast.Constant) and isinstance(value.value, bool):
         changed = ast.Constant(value=not value.value)
@@ -229,6 +243,7 @@ def _signed_constant(node: ast.AST) -> int | None:
     return None
 
 
+@_expression_changes.register
 def _signed_constant_changes(node: ast.UnaryOp) -> list[_Change]:
     """A minus before an integer is one constant, so -1 becomes 0."""
     signed = _signed_constant(node)
@@ -240,6 +255,7 @@ def _signed_constant_changes(node: ast.UnaryOp) -> list[_Change]:
     ]
 
 
+@_expression_changes.register
 def _constant_changes(node: ast.Constant) -> list[_Change]:
     if isinstance(node.value, bool) or node.value is None:
         return []
@@ -252,28 +268,9 @@ def _constant_changes(node: ast.Constant) -> list[_Change]:
     return []
 
 
-_CHANGE_BUILDERS = (
-    (ast.Compare, _comparison_changes),
-    (ast.BoolOp, _boolean_changes),
-    (ast.If, _condition_changes),
-    (ast.While, _condition_changes),
-    (ast.IfExp, _condition_changes),
-    (ast.comprehension, _comprehension_changes),
-    (ast.Return, _return_changes),
-    (ast.UnaryOp, _signed_constant_changes),
-    (ast.Constant, _constant_changes),
-)
-
-
 def _node_changes(node: ast.AST) -> list[_Change]:
-    changes = (
-        [_Change("delete", node, "", delete=True)]
-        if isinstance(node, ast.stmt) else []
-    )
-    for wanted, build in _CHANGE_BUILDERS:
-        if isinstance(node, wanted):
-            changes.extend(build(node))
-    return changes
+    changes = [_Change("delete", node, "", delete=True)] if isinstance(node, ast.stmt) else []
+    return changes + _expression_changes(node)
 
 
 def _skip_children(node: ast.AST) -> bool:
@@ -283,9 +280,9 @@ def _skip_children(node: ast.AST) -> bool:
     ) or _signed_constant(node) is not None
 
 
-def _walk(function: ast.FunctionDef | ast.AsyncFunctionDef):
+def _walk(function: ast.FunctionDef | ast.AsyncFunctionDef) -> Iterator[ast.AST]:
     """The function's own nodes in source order, not a nested definition's."""
-    pending = list(reversed(function.body))
+    pending: list[ast.AST] = list(reversed(function.body))
     while pending:
         node = pending.pop()
         yield node
@@ -294,7 +291,7 @@ def _walk(function: ast.FunctionDef | ast.AsyncFunctionDef):
         pending.extend(reversed(list(ast.iter_child_nodes(node))))
 
 
-def _raw_changes(function: ast.FunctionDef | ast.AsyncFunctionDef):
+def _raw_changes(function: ast.FunctionDef | ast.AsyncFunctionDef) -> list[_Change]:
     """Every candidate change, ordered by the source position it targets."""
     indexes = {id(node): index for index, node in enumerate(ast.walk(function))}
     changes = [
@@ -308,7 +305,7 @@ def _raw_changes(function: ast.FunctionDef | ast.AsyncFunctionDef):
     )
 
 
-def _child_nodes(value: Any) -> list[ast.AST]:
+def _child_nodes(value: object) -> list[ast.AST]:
     if isinstance(value, list):
         return [child for child in value if isinstance(child, ast.AST)]
     return [value] if isinstance(value, ast.AST) else []
@@ -348,7 +345,7 @@ def _is_function_only_statement(
         return False
     statements = [
         item for item in function.body
-        if not python_shape._is_docstring(item)
+        if not _is_docstring(item)
     ]
     return statements == [target]
 
@@ -418,10 +415,8 @@ def _function_index(
     )
     return next(
         index for index, node in enumerate(ast.walk(module))
-        if (
-            type(node), getattr(node, "lineno", None),
-            getattr(node, "col_offset", None), getattr(node, "name", None),
-        ) == wanted
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+        and (type(node), node.lineno, node.col_offset, node.name) == wanted
     )
 
 
@@ -467,6 +462,7 @@ def _mutated_line(change: _Change, source: str) -> str:
         end_column = target.end_col_offset if target.end_lineno == target.lineno else None
         first = statement[target.col_offset:end_column].decode("utf-8")
         return f"deleted: {first}"
+    assert change.replacement_node is not None
     replacement = ast.unparse(change.replacement_node).encode("utf-8")
     start = target.lineno
     end = target.end_lineno or start
@@ -528,6 +524,7 @@ def _mutations(
     module = ast.parse(source)
     function_index = _function_index(module, function)
     module_function = list(ast.walk(module))[function_index]
+    assert isinstance(module_function, (ast.FunctionDef, ast.AsyncFunctionDef))
     parents = _parents(module_function)
     original = ast.unparse(module)
     found: list[Mutation] = []
@@ -546,26 +543,30 @@ def _mutations(
 
 
 def _changed_functions(
-    context: Any, spec: MutationSpec, base: DiffBase, *,
+    context: AdapterContext, spec: MutationSpec, base: DiffBase, *,
     read_source: Callable[[Path, str], str] | None = None,
-) -> list[python_shape.ShapeFunction]:
-    diff = python_shape._diff_lines(context.root, base.commit)
-    paths = python_shape._measured_paths(context, spec, diff)
-    read = read_source or python_shape._read_source
+) -> list[python_lang.ShapeFunction]:
+    diff = shape._diff_lines(context.root, base.commit)
+    selected, _classes = _select_files(context.config, context.check, context.files, context.classes)
+    paths = shape._scoped_paths([path for path in selected if not _is_test_path(path)], spec, diff)
+    read = read_source or python_lang._read_source
     indexes = {
-        relative: python_shape._file_index(relative, read(context.root, relative))
+        relative: python_lang._file_index(relative, read(context.root, relative))
         for relative in paths
     }
-    before = python_shape._base_functions(
-        context.root, base.commit, sorted(diff.paths.intersection(paths))
-    )
+    historical = shape._BaseSources(context.root, base.commit)
+    contents = {
+        path: historical.blob(path) for path in sorted(diff.paths.intersection(paths, historical.paths))
+    }
+    previous = python_lang.measure_shape_facts(context.root, contents)
+    before = shape._definitions(previous, paths)
     return sorted(
-        python_shape._changed_functions(indexes, before),
+        shape._changed_functions(indexes, before),
         key=lambda function: (function.path, function.start_line),
     )
 
 
-def _selected_test_files(context: Any) -> list[str]:
+def _selected_test_files(context: AdapterContext) -> list[str]:
     selected: list[str] = []
     for check in context.config.checks.values():
         if check.adapter == "python_tests":
@@ -590,19 +591,27 @@ def _discover_pattern(run: tuple[str, ...]) -> str:
     return _DEFAULT_TEST_PATTERN
 
 
-def _test_discovery(context: Any) -> list[tuple[str, str]]:
+@runtime_checkable
+class _SuiteCommand(Protocol):
+    @property
+    def run(self) -> tuple[str, ...]:
+        ...
+
+
+def _test_discovery(context: AdapterContext) -> list[tuple[str, str]]:
     discovery = []
     for check in context.config.checks.values():
         if check.adapter != "python_tests":
             continue
-        run = getattr(check.spec, "run", ())
+        spec = check.spec
+        run = spec.run if isinstance(spec, _SuiteCommand) else ()
         discovery.append((_discover_directory(run), _discover_pattern(run)))
     return discovery
 
 
 def _in_test_directory(relative: str, directory: str) -> bool:
     if directory in ("", "."):
-        return python_shape._is_test_path(relative)
+        return _is_test_path(relative)
     return relative == directory or relative.startswith(directory + "/")
 
 
@@ -615,11 +624,11 @@ def _matches_discovery(relative: str, discovery: list[tuple[str, str]]) -> bool:
     )
 
 
-def _fallback_test_paths(context: Any) -> list[str]:
+def _fallback_test_paths(context: AdapterContext) -> list[str]:
     selected = _selected_test_files(context) or context.inventory_files
     return [
         relative for relative in selected
-        if python_shape._is_test_path(relative)
+        if _is_test_path(relative)
     ]
 
 
@@ -632,13 +641,13 @@ def _matching_test_paths(
     )
 
 
-def _pytest_test_file_paths(context: Any) -> list[str]:
+def _pytest_test_file_paths(context: AdapterContext) -> list[str]:
     return _matching_test_paths(
         _fallback_test_paths(context), [("", "test_*.py"), ("", "*_test.py")],
     )
 
 
-def _test_file_paths(context: Any) -> list[str]:
+def _test_file_paths(context: AdapterContext) -> list[str]:
     discovery = _test_discovery(context)
     directory_rules = [
         (directory, pattern) for directory, pattern in discovery if directory
@@ -675,7 +684,7 @@ def _test_references(
     relative: str, source: str,
 ) -> tuple[set[str], set[str]]:
     """The names a test file mentions and the modules it imports."""
-    tree = python_shape._parse_tree(relative, source)
+    tree = python_lang._parse_tree(relative, source)
     names: set[str] = set()
     modules: set[str] = set()
     for node in ast.walk(tree):
@@ -689,9 +698,9 @@ def _test_references(
 
 
 def _tests_by_function(
-    root: Path, functions: list[python_shape.ShapeFunction],
+    root: Path, functions: list[python_lang.ShapeFunction],
     test_files: list[str], module_names: dict[str, frozenset[str]], *,
-    read_source: Callable[[Path, str], str] = python_shape._read_source,
+    read_source: Callable[[Path, str], str] = python_lang._read_source,
 ) -> dict[str, tuple[str, ...]]:
     references = {
         relative: _test_references(relative, read_source(root, relative))
@@ -738,7 +747,7 @@ def _qualify_test_paths(paths: set[str], local: str, imported: str) -> Iterable[
 
 def _bound_test_references(relative: str, source: str) -> set[str]:
     """Qualify explicit uses through a binding with one import path in this file."""
-    nodes = list(ast.walk(python_shape._parse_tree(relative, source)))
+    nodes = list(ast.walk(python_lang._parse_tree(relative, source)))
     paths = _test_load_paths(nodes)
     imports: dict[str, set[str]] = {}
     for local, imported in _test_import_bindings(nodes):
@@ -760,7 +769,7 @@ def _reference_rank(
 
 
 def _preferred_test_cohort(
-    function: python_shape.ShapeFunction, tests: tuple[str, ...], references: dict[str, set[str]],
+    function: python_lang.ShapeFunction, tests: tuple[str, ...], references: dict[str, set[str]],
     modules: frozenset[str], names: set[str],
 ) -> tuple[str, ...]:
     ranks = {test: _reference_rank(references[test], modules, names, function.name) for test in tests}
@@ -772,7 +781,7 @@ def _preferred_test_cohort(
 
 
 def _preferred_pytest_tests(
-    functions: list[python_shape.ShapeFunction], tests: dict[str, tuple[str, ...]],
+    functions: list[python_lang.ShapeFunction], tests: dict[str, tuple[str, ...]],
     root: Path, module_names: dict[str, frozenset[str]], *,
     read_source: Callable[[Path, str], str],
 ) -> dict[str, tuple[str, ...]]:
@@ -901,7 +910,7 @@ class _PytestEvidence:
     assertions: tuple[str, ...]
 
 
-def _pytest_names(receipt: dict[str, Any], key: str) -> tuple[str, ...]:
+def _pytest_names(receipt: Mapping[str, object], key: str) -> tuple[str, ...]:
     values = receipt.get(key)
     if not isinstance(values, list) or not all(isinstance(value, str) for value in values):
         raise ValueError(f"invalid {key} in pytest evidence")
@@ -1019,7 +1028,7 @@ def _measurement_copies(
     return _Copies(work, source)
 
 
-def _passed(result: Any) -> bool:
+def _passed(result: RunResult) -> bool:
     return (
         execution_outcome(result.execution).completed
         and result.returncode == 0
@@ -1027,7 +1036,7 @@ def _passed(result: Any) -> bool:
 
 
 def _baseline_passed(
-    function: python_shape.ShapeFunction, result: RunResult,
+    function: python_lang.ShapeFunction, result: RunResult,
     allowance: float, mutant_seconds: int,
 ) -> bool:
     """Whether the baseline passed, was cut by the budget, or was an error."""
@@ -1051,7 +1060,7 @@ def _baseline_passed(
 
 
 def _baseline(
-    function: python_shape.ShapeFunction, tests: tuple[str, ...],
+    function: python_lang.ShapeFunction, tests: tuple[str, ...],
     root: Path, copies: _Copies, number: int, spec: MutationSpec, start: float,
     tools_dir: Path,
 ) -> bool | _PytestEvidence:
@@ -1074,7 +1083,7 @@ def _baseline(
 
 
 def _pytest_baseline(
-    function: python_shape.ShapeFunction, tests: tuple[str, ...], root: Path, copy_root: Path,
+    function: python_lang.ShapeFunction, tests: tuple[str, ...], root: Path, copy_root: Path,
     allowance: float, spec: MutationSpec, start: float, tools_dir: Path,
 ) -> bool | _PytestEvidence:
     evidence = _run_pytest(
@@ -1093,7 +1102,7 @@ def _pytest_baseline(
 
 
 def _original_baseline(
-    function: python_shape.ShapeFunction, tests: tuple[str, ...],
+    function: python_lang.ShapeFunction, tests: tuple[str, ...],
     root: Path, copies: _Copies, numbers: list[int], spec: MutationSpec, start: float,
     tools_dir: Path,
 ) -> bool | _PytestEvidence:
@@ -1109,7 +1118,7 @@ def _original_baseline(
     return baseline
 
 
-def _outcome(result: Any, function: python_shape.ShapeFunction) -> str:
+def _outcome(result: RunResult, function: python_lang.ShapeFunction) -> str:
     execution = execution_outcome(result.execution)
     if execution.budget:
         return "timed out"
@@ -1121,10 +1130,22 @@ def _outcome(result: Any, function: python_shape.ShapeFunction) -> str:
     return "survived" if result.returncode == 0 else "killed"
 
 
+class MutationRecord(TypedDict):
+    subject: str
+    file: str
+    function: str
+    operator: str
+    line: int
+    mutated: str
+    outcome: str
+    rule: str | None
+    tests: list[str]
+
+
 def _record(
-    function: python_shape.ShapeFunction, mutation: Mutation,
+    function: python_lang.ShapeFunction, mutation: Mutation,
     tests: tuple[str, ...], outcome: str,
-) -> dict[str, Any]:
+) -> MutationRecord:
     return {
         "subject": function.identity,
         "file": function.path,
@@ -1139,7 +1160,7 @@ def _record(
 
 
 def _survived_finding(
-    function: python_shape.ShapeFunction, mutation: Mutation,
+    function: python_lang.ShapeFunction, mutation: Mutation,
     tests: tuple[str, ...],
 ) -> Finding:
     subject = (
@@ -1151,12 +1172,12 @@ def _survived_finding(
     measurement = _record(function, mutation, tests, "survived")
     measurement["rule"] = "SURVIVED"
     return Finding(
-        subject, 1, function.identity, measurement,
+        subject, 1, function.identity, dict(measurement),
         (Location(function.path, function.start_line, function.end_line),),
     )
 
 
-def _no_test_finding(function: python_shape.ShapeFunction) -> Finding:
+def _no_test_finding(function: python_lang.ShapeFunction) -> Finding:
     subject = (
         f"python-mutation: {function.path}:{function.start_line} "
         f"{function.name}: no test names it; tests run: none. Add a test that "
@@ -1168,13 +1189,13 @@ def _no_test_finding(function: python_shape.ShapeFunction) -> Finding:
         "tests": [],
     }
     return Finding(
-        subject, 1, function.identity, measurement,
+        subject, 1, function.identity, dict(measurement),
         (Location(function.path, function.start_line, function.end_line),),
     )
 
 
 def _over_budget_finding(
-    function: python_shape.ShapeFunction, spec: MutationSpec,
+    function: python_lang.ShapeFunction, spec: MutationSpec,
 ) -> Finding:
     subject = (
         f"python-mutation: {function.path}:{function.start_line} "
@@ -1187,7 +1208,7 @@ def _over_budget_finding(
         "tests": [],
     }
     return Finding(
-        subject, 1, function.identity, measurement,
+        subject, 1, function.identity, dict(measurement),
         (Location(function.path, function.start_line, function.end_line),),
     )
 
@@ -1197,9 +1218,9 @@ def _remaining(start: float, spec: MutationSpec) -> float:
 
 
 def _suppressed_records(
-    function: python_shape.ShapeFunction, mutations: list[Mutation],
+    function: python_lang.ShapeFunction, mutations: list[Mutation],
     tests: tuple[str, ...],
-) -> list[dict[str, Any]]:
+) -> list[MutationRecord]:
     return [
         _record(function, mutation, tests, "not generated")
         for mutation in mutations if mutation.rule is not None
@@ -1211,9 +1232,9 @@ def _generated_mutations(mutations: list[Mutation]) -> list[Mutation]:
 
 
 def _not_run_records(
-    function: python_shape.ShapeFunction, mutations: list[Mutation],
+    function: python_lang.ShapeFunction, mutations: list[Mutation],
     tests: tuple[str, ...],
-) -> list[dict[str, Any]]:
+) -> list[MutationRecord]:
     return [
         _record(function, mutation, tests, "not run (over budget)")
         for mutation in mutations
@@ -1221,7 +1242,7 @@ def _not_run_records(
 
 
 def _run_mutant(
-    function: python_shape.ShapeFunction, mutation: Mutation,
+    function: python_lang.ShapeFunction, mutation: Mutation,
     tests: tuple[str, ...], spec: MutationSpec,
     start: float, root: Path, copies: _Copies, numbers: list[int], tools_dir: Path,
     baseline: bool | _PytestEvidence = True,
@@ -1254,7 +1275,7 @@ def _run_mutant(
 
 
 def _pytest_outcome(
-    function: python_shape.ShapeFunction, baseline: bool | _PytestEvidence,
+    function: python_lang.ShapeFunction, baseline: bool | _PytestEvidence,
     evidence: _PytestEvidence | None,
 ) -> str:
     assert isinstance(baseline, _PytestEvidence)
@@ -1269,7 +1290,7 @@ def _pytest_outcome(
 
 
 def _run_with_fallback(
-    function: python_shape.ShapeFunction, mutation: Mutation,
+    function: python_lang.ShapeFunction, mutation: Mutation,
     tests: tuple[str, ...], spec: MutationSpec, start: float,
     root: Path, copies: _Copies, numbers: list[int], tools_dir: Path,
     baseline: bool | _PytestEvidence, fallback: tuple[str, ...],
@@ -1289,12 +1310,12 @@ def _run_with_fallback(
 
 
 def _run_generated(
-    function: python_shape.ShapeFunction, mutations: list[Mutation],
+    function: python_lang.ShapeFunction, mutations: list[Mutation],
     tests: tuple[str, ...], spec: MutationSpec,
     start: float, root: Path, copies: _Copies, numbers: list[int],
-    records: list[dict[str, Any]], tools_dir: Path,
+    records: list[MutationRecord], tools_dir: Path,
     baseline: bool | _PytestEvidence = True, *, fallback: tuple[str, ...] = (),
-) -> tuple[list[dict[str, Any]], list[Finding], bool]:
+) -> tuple[list[MutationRecord], list[Finding], bool]:
     findings: list[Finding] = []
     for position, mutation in enumerate(mutations):
         if _remaining(start, spec) <= 0:
@@ -1318,11 +1339,11 @@ def _run_generated(
 
 
 def _run_function(
-    function: python_shape.ShapeFunction, tests: tuple[str, ...],
+    function: python_lang.ShapeFunction, tests: tuple[str, ...],
     source: str, spec: MutationSpec, start: float,
     root: Path, copies: _Copies, numbers: list[int], tools_dir: Path, *,
     preferred: tuple[str, ...] = (),
-) -> tuple[list[dict[str, Any]], list[Finding], bool]:
+) -> tuple[list[MutationRecord], list[Finding], bool]:
     if _remaining(start, spec) <= 0:
         return [], [], False
     mutations = _mutations(
@@ -1349,16 +1370,16 @@ def _source_for(
     if source is None:
         if snapshot != root and (snapshot / relative).read_bytes() != (root / relative).read_bytes():
             raise GateError(f"python-mutation: measured source changed while copying {relative}")
-        source = python_shape._read_source(snapshot, relative)
+        source = python_lang._read_source(snapshot, relative)
         sources[relative] = source
     return source
 
 
 def _unfinished_after_cleanup(
-    functions: list[python_shape.ShapeFunction],
-    unfinished: list[python_shape.ShapeFunction],
+    functions: list[python_lang.ShapeFunction],
+    unfinished: list[python_lang.ShapeFunction],
     start: float, spec: MutationSpec,
-) -> list[python_shape.ShapeFunction]:
+) -> list[python_lang.ShapeFunction]:
     """The unfinished functions, adding the last when the final cleanup overran."""
     if unfinished:
         return unfinished
@@ -1370,13 +1391,13 @@ def _unfinished_after_cleanup(
 
 
 def _measure(
-    context: Any, spec: MutationSpec, functions: list[python_shape.ShapeFunction],
+    context: AdapterContext, spec: MutationSpec, functions: list[python_lang.ShapeFunction],
     tests: dict[str, tuple[str, ...]], start: float, *,
     preferred: dict[str, tuple[str, ...]], selected: dict[str, bytes],
-) -> tuple[list[dict[str, Any]], list[Finding], list[python_shape.ShapeFunction]]:
-    records: list[dict[str, Any]] = []
+) -> tuple[list[MutationRecord], list[Finding], list[python_lang.ShapeFunction]]:
+    records: list[MutationRecord] = []
     findings: list[Finding] = []
-    unfinished: list[python_shape.ShapeFunction] = []
+    unfinished: list[python_lang.ShapeFunction] = []
     sources: dict[str, str] = {}
     tools_dir = _tools_dir().resolve()
     with tempfile.TemporaryDirectory(prefix="qg-mutation-") as temporary:
@@ -1410,15 +1431,16 @@ def _measure(
 
 
 def _mutation_result(
-    context: Any, check: Any, start: float,
-    functions: list[python_shape.ShapeFunction],
-    records: list[dict[str, Any]], test_files: list[str], base: DiffBase,
+    context: AdapterContext, check: CheckDef, start: float,
+    functions: list[python_lang.ShapeFunction],
+    records: list[MutationRecord], test_files: list[str], base: DiffBase,
     measured: Domain, findings: list[Finding],
 ) -> CheckResult:
     ratchet, failure = _evaluate_ratchet(
         findings, [], check, context.prefix, measured
     )
     if ratchet is None:
+        assert failure is not None
         result = _ratchet_result(check, start, failure, reason=failure)
     else:
         if ratchet.satisfied:
@@ -1436,22 +1458,26 @@ def _mutation_result(
                 "base": base.measurement(),
             },
         )
-    result.budget_seconds = check.spec.run_seconds
+    spec = check.spec
+    assert isinstance(spec, MutationSpec)
+    result.budget_seconds = spec.run_seconds
     return result
 
 
-def _run_python_mutation(context: Any) -> CheckResult:
+def _run_python_mutation(context: AdapterContext) -> CheckResult:
     check = context.check
+    original_spec = check.spec
+    assert isinstance(original_spec, MutationSpec)
     start = time.monotonic()
     try:
         base = diff_base(
-            context.root, check.spec.base, resolved=context.base_override
+            context.root, original_spec.base, resolved=context.base_override
         )
         mark_step("python-mutation selection")
-        is_pytest = check.spec.test_runner == "pytest"
+        is_pytest = original_spec.test_runner == "pytest"
         selected = _SelectedSources()
         read_source = selected.read
-        functions = _changed_functions(context, check.spec, base, read_source=read_source)
+        functions = _changed_functions(context, original_spec, base, read_source=read_source)
         test_files = _pytest_test_file_paths(context) if is_pytest else _test_file_paths(context)
         imports = module_graph.PythonImports.from_repository(context.root, context.config.python_import_roots)
         module_names = imports.identities(context.inventory_files)
@@ -1463,18 +1489,18 @@ def _run_python_mutation(context: Any) -> CheckResult:
             if is_pytest else {}
         )
         mark_step("python-mutation execution")
-        spec = replace(check.spec, import_roots=context.config.python_import_roots)
+        spec = replace(original_spec, import_roots=context.config.python_import_roots)
         records, findings, unfinished = _measure(
             context, spec, functions, tests, start, preferred=preferred, selected=selected.contents,
         )
         findings.extend(
-            _over_budget_finding(function, check.spec)
+            _over_budget_finding(function, original_spec)
             for function in unfinished
         )
     except (GateError, OSError, ValueError) as error:
         result = _ratchet_error(check, start, context.prefix, error)
         result.configuration_error = True
-        result.budget_seconds = check.spec.run_seconds
+        result.budget_seconds = original_spec.run_seconds
         return result
     mark_step("python-mutation rules")
     measured = Domain.of_files(

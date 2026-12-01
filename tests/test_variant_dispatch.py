@@ -2,11 +2,20 @@
 from __future__ import annotations
 
 import ast
+import subprocess
 import unittest
-from types import SimpleNamespace
-from typing import Any
 from unittest import mock
 
+from support import report_value
+from support import (
+    fixture_check,
+    fixture_context,
+    report_object,
+    report_rows,
+    report_text,
+    stub_check_result,
+    syntax_node,
+)
 from support import (
     BASE_CONFIG,
     FixtureCase,
@@ -16,6 +25,9 @@ from support import (
 
 from quality_gate import elisp_lang, python_lang, ratchet, shell_lang, variant_dispatch
 from quality_gate.adapters import GRAPH_SHELL_PARSER, _variant_driver, load_config
+from quality_gate.files import DiffBase
+from quality_gate.gate_result import CheckResult
+from quality_gate.shape import Diff
 from quality_gate.runner import RunResult
 
 
@@ -448,29 +460,29 @@ class VariantCase(FixtureCase):
 
     def run_variant(
         self, env: dict[str, str] | None = None
-    ) -> tuple[Any, dict[str, Any], dict[str, Any]]:
+    ) -> tuple[subprocess.CompletedProcess[str], dict[str, object], dict[str, object]]:
         result, document = self.run_json(
             "--only", VARIANT_CHECK, env=env
         )
         return result, document, self.check_by_id(document, VARIANT_CHECK)
 
-    def rejected(self) -> list[dict[str, Any]]:
+    def rejected(self) -> list[dict[str, object]]:
         result, _document, check = self.run_variant()
         self.assertEqual(result.returncode, 1, output(result))
-        return check["findings"]
+        return report_rows(check, "findings")
 
-    def accepted(self) -> dict[str, Any]:
+    def accepted(self) -> dict[str, object]:
         result, _document, check = self.run_variant()
         self.assertEqual(result.returncode, 0, output(result))
         self.assertEqual(check["findings"], [])
         return check
 
-    def assert_check_error(self, needle: str) -> dict[str, Any]:
+    def assert_check_error(self, needle: str) -> dict[str, object]:
         result, document, check = self.run_variant()
         self.assertEqual(result.returncode, 2, output(result))
         self.assertEqual(document["decision"], "error")
         self.assertEqual(check["outcome"], "error")
-        self.assertIn(needle, document["error"])
+        self.assertIn(needle, report_text(document, "error"))
         return document
 
     def base_commit(self, files: dict[str, str]) -> None:
@@ -485,17 +497,17 @@ class VariantCase(FixtureCase):
 
 
 class ComparisonTests(VariantCase):
-    def test_two_functions_that_compare_the_same_literals_are_a_finding(self):
+    def test_two_functions_that_compare_the_same_literals_are_a_finding(self) -> None:
         self.add_file("pkg/app.py", PY_COMPARE)
         findings = self.rejected()
         self.assertEqual(len(findings), 1, findings)
-        self.assertEqual(findings[0]["measurement"]["literals"], ["alpha", "beta"])
+        self.assertEqual(report_value(findings[0], "measurement", "literals"), ["alpha", "beta"])
 
-    def test_one_function_is_not_a_finding(self):
+    def test_one_function_is_not_a_finding(self) -> None:
         self.add_file("pkg/app.py", PY_COMPARE_ONE)
         self.accepted()
 
-    def test_the_exact_message(self):
+    def test_the_exact_message(self) -> None:
         self.add_file("pkg/app.py", PY_COMPARE)
         finding = self.rejected()[0]
         self.assertEqual(
@@ -506,7 +518,7 @@ class ComparisonTests(VariantCase):
             "per-variant difference through it.",
         )
         self.assertEqual(
-            finding["measurement"]["owners"],
+            report_value(finding, "measurement", "owners"),
             [
                 {
                     "path": "pkg/app.py",
@@ -525,13 +537,13 @@ class ComparisonTests(VariantCase):
             ],
         )
 
-    def test_exactly_one_shared_literal_is_not_a_finding(self):
+    def test_exactly_one_shared_literal_is_not_a_finding(self) -> None:
         self.add_file("pkg/app.py", PY_COMPARE_ONE_LITERAL)
         self.accepted()
 
 
 class AssertionTests(VariantCase):
-    def test_expected_results_do_not_own_dispatch_literals(self):
+    def test_expected_results_do_not_own_dispatch_literals(self) -> None:
         self.add_file("app.py", PY_LABEL_RESULT)
         self.add_file("test_app.py", PY_ASSERT_RESULTS)
         self.add_file("observer.py", PY_ASSERT_RESULTS.replace(
@@ -543,7 +555,7 @@ class AssertionTests(VariantCase):
         ))
         self.accepted()
 
-    def test_nested_and_exception_driven_dispatch_keep_their_literals(self):
+    def test_nested_and_exception_driven_dispatch_keep_their_literals(self) -> None:
         self.add_file("app.py", PY_LABEL_RESULT)
         for dispatch in (
             PY_ASSERT_DISPATCH, PY_ASSERT_BRANCH, PY_ASSERT_HANDLER,
@@ -554,126 +566,126 @@ class AssertionTests(VariantCase):
                 findings = self.rejected()
                 self.assertEqual(len(findings), 1)
                 measurement = findings[0]["measurement"]
-                self.assertEqual(measurement["literals"], ["alpha", "beta"])
+                self.assertEqual(report_value(measurement, "literals"), ["alpha", "beta"])
                 self.assertEqual(
-                    [owner["name"] for owner in measurement["owners"]],
+                    [owner["name"] for owner in report_rows(measurement, "owners")],
                     ["label_result", "choose_label"],
                 )
 
 
 class InDisplayTests(VariantCase):
-    def test_two_functions_that_test_the_same_display_are_a_finding(self):
+    def test_two_functions_that_test_the_same_display_are_a_finding(self) -> None:
         self.add_file("pkg/app.py", PY_IN)
         findings = self.rejected()
-        self.assertEqual(findings[0]["measurement"]["literals"], ["alpha", "beta"])
+        self.assertEqual(report_value(findings[0], "measurement", "literals"), ["alpha", "beta"])
 
-    def test_one_function_is_not_a_finding(self):
+    def test_one_function_is_not_a_finding(self) -> None:
         self.add_file("pkg/app.py", PY_IN_ONE)
         self.accepted()
 
 
 class MatchTests(VariantCase):
-    def test_two_functions_with_case_literals_are_a_finding(self):
+    def test_two_functions_with_case_literals_are_a_finding(self) -> None:
         self.add_file("pkg/app.py", PY_MATCH)
         self.assertEqual(len(self.rejected()), 1)
 
-    def test_one_function_is_not_a_finding(self):
+    def test_one_function_is_not_a_finding(self) -> None:
         self.add_file("pkg/app.py", PY_MATCH_ONE)
         self.accepted()
 
 
 class InlineDictTests(VariantCase):
-    def test_two_functions_with_inline_dicts_are_a_finding(self):
+    def test_two_functions_with_inline_dicts_are_a_finding(self) -> None:
         self.add_file("pkg/app.py", PY_DICT)
         self.assertEqual(len(self.rejected()), 1)
 
-    def test_one_function_is_not_a_finding(self):
+    def test_one_function_is_not_a_finding(self) -> None:
         self.add_file("pkg/app.py", PY_DICT_ONE)
         self.accepted()
 
-    def test_a_mixed_key_dict_contributes_its_two_string_keys(self):
+    def test_a_mixed_key_dict_contributes_its_two_string_keys(self) -> None:
         self.add_file("pkg/app.py", PY_MIXED_DICT)
         finding = self.rejected()[0]
         self.assertEqual(
-            finding["measurement"]["literals"], ["alpha", "beta"]
+            report_value(finding, "measurement", "literals"), ["alpha", "beta"]
         )
 
-    def test_a_mixed_key_dict_with_one_string_key_contributes_nothing(self):
+    def test_a_mixed_key_dict_with_one_string_key_contributes_nothing(self) -> None:
         self.add_file("pkg/app.py", PY_MIXED_DICT_ONE)
         self.accepted()
 
 
 class ConstantSubjectTests(VariantCase):
-    def test_a_constant_is_not_a_subject_of_a_membership_display(self):
+    def test_a_constant_is_not_a_subject_of_a_membership_display(self) -> None:
         self.add_file("pkg/app.py", PY_CONSTANT_IN_DISPLAY)
         self.accepted()
 
-    def test_a_constant_against_a_constant_is_not_a_subject(self):
+    def test_a_constant_against_a_constant_is_not_a_subject(self) -> None:
         self.add_file("pkg/app.py", PY_CONSTANT_COMPARE)
         self.accepted()
 
 
 class DeclaredTableTests(VariantCase):
-    def test_two_dict_tables_are_a_finding(self):
+    def test_two_dict_tables_are_a_finding(self) -> None:
         self.add_file("pkg/app.py", TABLE_DICT)
         self.assertEqual(len(self.rejected()), 1)
 
-    def test_two_tuple_tables_are_a_finding(self):
+    def test_two_tuple_tables_are_a_finding(self) -> None:
         self.add_file("pkg/app.py", TABLE_TUPLE)
         self.assertEqual(len(self.rejected()), 1)
 
-    def test_two_list_tables_are_a_finding(self):
+    def test_two_list_tables_are_a_finding(self) -> None:
         self.add_file("pkg/app.py", TABLE_LIST)
         self.assertEqual(len(self.rejected()), 1)
 
-    def test_two_set_tables_are_a_finding(self):
+    def test_two_set_tables_are_a_finding(self) -> None:
         self.add_file("pkg/app.py", TABLE_SET)
         self.assertEqual(len(self.rejected()), 1)
 
-    def test_two_frozenset_tables_are_a_finding(self):
+    def test_two_frozenset_tables_are_a_finding(self) -> None:
         self.add_file("pkg/app.py", TABLE_FROZENSET)
         self.assertEqual(len(self.rejected()), 1)
 
-    def test_one_dict_table_is_not_a_finding(self):
+    def test_one_dict_table_is_not_a_finding(self) -> None:
         self.add_file("pkg/app.py", TABLE_DICT_ONE)
         self.accepted()
 
-    def test_one_tuple_table_is_not_a_finding(self):
+    def test_one_tuple_table_is_not_a_finding(self) -> None:
         self.add_file("pkg/app.py", TABLE_TUPLE_ONE)
         self.accepted()
 
-    def test_a_table_and_a_function_are_a_finding(self):
+    def test_a_table_and_a_function_are_a_finding(self) -> None:
         self.add_file("pkg/app.py", TABLE_AND_FUNCTION)
         finding = self.rejected()[0]
-        kinds = [owner["kind"] for owner in finding["measurement"]["owners"]]
+        kinds = [owner["kind"] for owner in report_rows(finding, "measurement", "owners")]
         self.assertEqual(kinds, ["table", "function"])
 
 
 class LispDispatchTests(VariantCase):
-    def setUp(self):
+    def setUp(self) -> None:
         super().setUp()
         self.write_config(variant_config(extra=LANGUAGE_RULE.format(suffix="el")))
 
-    def test_repeated_branches(self):
+    def test_repeated_branches(self) -> None:
         self.add_file(
             "dispatch.el",
             "(defun first (kind) (cond ((eq kind 'alpha) 1) ((eq kind 'beta) 2)))\n"
             "(defun second (kind) (pcase kind ('alpha 3) ('beta 4)))\n",
         )
         finding = self.rejected()[0]
-        self.assertEqual(finding["measurement"]["literals"], ["alpha", "beta"])
+        self.assertEqual(report_value(finding, "measurement", "literals"), ["alpha", "beta"])
 
-    def test_shared_table(self):
+    def test_shared_table(self) -> None:
         self.add_file(
             "dispatch.el",
             "(defconst variants '((alpha 1 3) (beta 2 4)))\n"
             "(defun first (kind) (cadr (assq kind variants)))\n"
             "(defun second (kind) (caddr (assq kind variants)))\n",
         )
-        self.assertEqual(self.accepted()["measurement"]["owners"], 1)
+        self.assertEqual(report_value(self.accepted(), "measurement", "owners"), 1)
 
 
-    def test_cl_case_and_if_when_chain(self):
+    def test_cl_case_and_if_when_chain(self) -> None:
         self.add_file(
             "dispatch.el",
             "(defun first (kind)\n"
@@ -682,9 +694,9 @@ class LispDispatchTests(VariantCase):
             "  (if (equal \"alpha\" kind) 3 (when (eq kind 'beta) 4)))\n",
         )
         finding = self.rejected()[0]
-        self.assertEqual(finding["measurement"]["literals"], ["alpha", "beta"])
+        self.assertEqual(report_value(finding, "measurement", "literals"), ["alpha", "beta"])
 
-    def test_changed_lisp_owner_links_to_python(self):
+    def test_changed_lisp_owner_links_to_python(self) -> None:
         self.write_config(variant_config(
             scope="changed", base="HEAD^", extra=LANGUAGE_RULE.format(suffix="el"),
         ))
@@ -697,24 +709,24 @@ class LispDispatchTests(VariantCase):
         })
         finding = self.rejected()[0]
         self.assertEqual(
-            [owner["path"] for owner in finding["measurement"]["owners"]],
+            [owner["path"] for owner in report_rows(finding, "measurement", "owners")],
             ["dispatch.el", "pkg/app.py"],
         )
 
-    def test_constant_lisp_subjects_are_ignored(self):
+    def test_constant_lisp_subjects_are_ignored(self) -> None:
         self.add_file(
             "dispatch.el",
             "(defun first (kind) (pcase kind ('alpha 1) ('beta 2)))\n"
             "(defun second () (cl-case 'alpha (alpha 3) (beta 4)))\n"
             "(defun third () (cond ((eq '(kind) 'alpha) 5) ((eq '(kind) 'beta) 6)))\n",
         )
-        self.assertEqual(self.accepted()["measurement"]["owners"], 1)
+        self.assertEqual(report_value(self.accepted(), "measurement", "owners"), 1)
 
-    def test_lisp_reader_failure_is_a_check_error(self):
+    def test_lisp_reader_failure_is_a_check_error(self) -> None:
         self.add_file("dispatch.el", "(defun broken (kind)")
         self.assert_check_error("dispatch.el")
 
-    def test_lisp_batch_process_failure_is_a_check_error(self):
+    def test_lisp_batch_process_failure_is_a_check_error(self) -> None:
         self.add_file("dispatch.el", "(defun first (kind) kind)\n")
         failure = RunResult((), "error", None, error="Emacs could not start")
         with mock.patch.object(elisp_lang, "run", return_value=failure):
@@ -722,14 +734,16 @@ class LispDispatchTests(VariantCase):
 
 
 class ShellDispatchTests(VariantCase):
-    def setUp(self):
+    def setUp(self) -> None:
         super().setUp()
         self.write_config(variant_config(extra=LANGUAGE_RULE.format(suffix="sh")))
 
-    def run_variant(self, env=None):
+    def run_variant(
+        self, env: dict[str, str] | None = None
+    ) -> tuple[subprocess.CompletedProcess[str], dict[str, object], dict[str, object]]:
         return super().run_variant(self.default_tool_env() if env is None else env)
 
-    def test_shell_branch_readers_group_literals_by_subject(self):
+    def test_shell_branch_readers_group_literals_by_subject(self) -> None:
         source = (
             b'case "$kind" in north|south|west*) :;; esac\n'
             b'case fixed in north|south) :;; esac\n'
@@ -738,13 +752,15 @@ class ShellDispatchTests(VariantCase):
         )
         path = "dispatch.sh"
         tree = GRAPH_SHELL_PARSER(source, path)
-        variable_case, literal_case, chain = [statement["Cmd"] for statement in tree["Stmts"]]
+        variable_case, literal_case, chain = [
+            report_object(statement, "Cmd") for statement in report_rows(tree, "Stmts")
+        ]
         fields = shell_lang._ShellFields(path, source)
         self.assertEqual(shell_lang._variant_shell_case(variable_case, fields), {"north", "south"})
         self.assertEqual(shell_lang._variant_shell_case(literal_case, fields), set())
         self.assertEqual(shell_lang._variant_shell_if(chain, fields), {"east", "west"})
 
-    def test_repeated_branches(self):
+    def test_repeated_branches(self) -> None:
         self.add_file(
             "run.sh",
             'first() { case "$1" in alpha) echo 1;; beta) echo 2;; esac; }\n'
@@ -752,26 +768,26 @@ class ShellDispatchTests(VariantCase):
             'elif [[ "$1" == beta ]]; then echo 4; fi; }\n',
         )
         finding = self.rejected()[0]
-        self.assertEqual(finding["measurement"]["literals"], ["alpha", "beta"])
+        self.assertEqual(report_value(finding, "measurement", "literals"), ["alpha", "beta"])
 
-    def test_shared_table(self):
+    def test_shared_table(self) -> None:
         self.add_file(
             "run.sh",
             'declare -A variants=([alpha]="1 3" [beta]="2 4")\n'
             'first() { echo "${variants[$1]%% *}"; }\n'
             'second() { echo "${variants[$1]##* }"; }\n',
         )
-        self.assertEqual(self.accepted()["measurement"]["owners"], 1)
+        self.assertEqual(report_value(self.accepted(), "measurement", "owners"), 1)
 
-    def test_shell_tables_with_unkeyed_or_computed_elements_are_ignored(self):
+    def test_shell_tables_with_unkeyed_or_computed_elements_are_ignored(self) -> None:
         self.add_file(
             "run.sh",
             'declare -A unkeyed=([alpha]=1 [beta]=2 value)\n'
             'declare -A computed=([alpha]=1 [beta]=2 ["$key"]=3)\n',
         )
-        self.assertEqual(self.accepted()["measurement"]["owners"], 0)
+        self.assertEqual(report_value(self.accepted(), "measurement", "owners"), 0)
 
-    def test_shell_patterns_and_unrelated_tests_do_not_form_a_vocabulary(self):
+    def test_shell_patterns_and_unrelated_tests_do_not_form_a_vocabulary(self) -> None:
         self.add_file(
             "run.sh",
             'first() { case "$kind" in alpha|beta) :;; esac; }\n'
@@ -779,25 +795,25 @@ class ShellDispatchTests(VariantCase):
             'third() { if test "$kind" = alpha; then :; '
             'elif test "$other" = beta; then :; fi; }\n',
         )
-        self.assertEqual(self.accepted()["measurement"]["owners"], 1)
+        self.assertEqual(report_value(self.accepted(), "measurement", "owners"), 1)
 
-    def test_shell_reader_failure_is_a_check_error(self):
+    def test_shell_reader_failure_is_a_check_error(self) -> None:
         self.add_file("run.sh", 'case "$kind" in alpha) :;;')
         self.assert_check_error("run.sh: shfmt parse failed")
 
 
 class GroupTests(VariantCase):
-    def test_three_owners_linked_through_two_pairs_are_one_finding(self):
+    def test_three_owners_linked_through_two_pairs_are_one_finding(self) -> None:
         self.add_file("pkg/app.py", THREE_OWNERS)
         findings = self.rejected()
         self.assertEqual(len(findings), 1, findings)
         self.assertEqual(
-            findings[0]["measurement"]["literals"],
+            report_value(findings[0], "measurement", "literals"),
             ["alpha", "beta", "delta", "gamma"],
         )
-        self.assertEqual(len(findings[0]["measurement"]["owners"]), 3)
+        self.assertEqual(len(report_rows(findings[0], "measurement", "owners")), 3)
 
-    def test_numeric_and_empty_string_literals_are_not_a_vocabulary(self):
+    def test_numeric_and_empty_string_literals_are_not_a_vocabulary(self) -> None:
         self.add_file("pkg/app.py", PY_NUMBERS)
         self.accepted()
 
@@ -807,41 +823,41 @@ class ChangedScopeTests(VariantCase):
         super().setUp()
         self.write_config(variant_config(scope="changed", base="HEAD^"))
 
-    def test_a_changed_function_owner_reports_the_finding(self):
+    def test_a_changed_function_owner_reports_the_finding(self) -> None:
         self.base_commit({"pkg/app.py": PY_COMPARE_ONE})
         self.change({"pkg/app.py": PY_COMPARE})
         findings = self.rejected()
         self.assertEqual(len(findings), 1, findings)
-        self.assertEqual(len(findings[0]["measurement"]["owners"]), 2)
+        self.assertEqual(len(report_rows(findings[0], "measurement", "owners")), 2)
 
-    def test_a_changed_table_owner_reports_the_finding(self):
+    def test_a_changed_table_owner_reports_the_finding(self) -> None:
         self.base_commit({"pkg/app.py": TABLE_AND_FUNCTION})
         self.change({
             "pkg/app.py": TABLE_AND_FUNCTION + '\nOTHER = ("alpha", "beta")\n'
         })
         findings = self.rejected()
         names = [
-            owner["name"] for owner in findings[0]["measurement"]["owners"]
+            owner["name"] for owner in report_rows(findings[0], "measurement", "owners")
         ]
         self.assertIn("OTHER", names)
 
-    def test_unchanged_owners_are_not_reported(self):
+    def test_unchanged_owners_are_not_reported(self) -> None:
         self.base_commit({"pkg/app.py": PY_COMPARE})
         self.change({"notes.md": "# nothing changed\n"})
         self.accepted()
 
-    def test_an_invalid_base_is_a_check_error(self):
+    def test_an_invalid_base_is_a_check_error(self) -> None:
         self.write_config(variant_config(
             scope="changed", base="no-such-revision"
         ))
         self.assert_check_error("no-such-revision")
 
-    def test_the_measurement_names_the_base(self):
+    def test_the_measurement_names_the_base(self) -> None:
         self.base_commit({"pkg/app.py": PY_COMPARE_ONE})
         self.change({"pkg/app.py": PY_COMPARE})
         _result, _document, check = self.run_variant()
         self.assertEqual(
-            check["measurement"]["base"],
+            report_value(check, "measurement", "base"),
             {
                 "commit": self.git("rev-parse", "HEAD^").stdout.strip(),
                 "source": "base",
@@ -850,17 +866,17 @@ class ChangedScopeTests(VariantCase):
 
 
 class InputTests(VariantCase):
-    def test_an_unparsable_python_file_is_a_check_error(self):
+    def test_an_unparsable_python_file_is_a_check_error(self) -> None:
         self.add_file("pkg/broken.py", "def broken(:\n")
         self.assert_check_error("cannot parse pkg/broken.py")
 
 
 class SpecTests(VariantCase):
-    def test_the_adapter_declares_its_parse_and_run_functions(self):
+    def test_the_adapter_declares_its_parse_and_run_functions(self) -> None:
         self.assertTrue(callable(variant_dispatch._variant_dispatch_spec))
         self.assertTrue(callable(variant_dispatch._run_variant_dispatch))
 
-    def test_the_policy_keys_are_parsed_with_their_defaults(self):
+    def test_the_policy_keys_are_parsed_with_their_defaults(self) -> None:
         parsed = variant_dispatch._variant_dispatch_spec(
             {}, self.repo, self.repo / "quality-gate.toml",
             "checks.variant-dispatch",
@@ -881,19 +897,14 @@ class SpecTests(VariantCase):
             changed.spec, variant_dispatch.VariantSpec("changed", "main")
         )
         spec = load_config(self.repo).checks[VARIANT_CHECK].spec
+        assert isinstance(spec, variant_dispatch.VariantSpec)
         self.assertEqual((spec.scope, spec.base), ("tree", "HEAD"))
 
-    def test_the_run_hook_reports_a_one_finding_fixture(self):
+    def test_the_run_hook_reports_a_one_finding_fixture(self) -> None:
         self.add_file("pkg/app.py", PY_COMPARE)
         config = load_config(self.repo)
-        context = SimpleNamespace(
-            root=self.repo,
-            config=config,
-            check=config.checks[VARIANT_CHECK],
-            files=None,
-            classes=None,
-            base_override=None,
-            prefix="pkg",
+        context = fixture_context(
+            root=self.repo, config=config, check=config.checks[VARIANT_CHECK], prefix="pkg",
         )
         with mock.patch(
             "quality_gate.variant_dispatch._select_files",
@@ -907,24 +918,24 @@ class SpecTests(VariantCase):
         self.assertEqual(document["metric_version"], "variant-dispatch/1")
         self.assertEqual(document["outcome"], "fail")
         self.assertEqual(document["measurement"], {"owners": 2})
-        self.assertEqual(len(document["findings"]), 1)
-        self.assertIn("VSD variant-dispatch:", document["findings"][0]["subject"])
+        self.assertEqual(len(report_rows(document, "findings")), 1)
+        self.assertIn("VSD variant-dispatch:", report_text(report_rows(document, "findings")[0], "subject"))
 
-    def test_invalid_scope_is_a_configuration_error(self):
+    def test_invalid_scope_is_a_configuration_error(self) -> None:
         self.write_config(variant_config(scope="repository"))
         result = self.run_qg("check", "--only", VARIANT_CHECK)
         self.assertEqual(result.returncode, 2, output(result))
         self.assertIn("checks.variant-dispatch.scope", output(result))
         self.assertIn("changed, tree", output(result))
 
-    def test_changed_scope_refuses_a_baseline(self):
+    def test_changed_scope_refuses_a_baseline(self) -> None:
         self.add_file("variants.toml", 'check = "variant-dispatch"\nmetric_version = "variant-dispatch/1"\n')
         self.write_config(variant_config(scope="changed", extra='baseline = "variants.toml"\n'))
         result = self.run_qg("check", "--only", VARIANT_CHECK)
         self.assertEqual(result.returncode, 2, output(result))
         self.assertIn("checks.variant-dispatch.baseline: expected scope = 'tree'", result.stderr)
 
-    def test_an_unknown_key_is_a_configuration_error(self):
+    def test_an_unknown_key_is_a_configuration_error(self) -> None:
         self.write_config(variant_config(extra="min_places = 2\n"))
         result = self.run_qg("check", "--only", VARIANT_CHECK)
         self.assertEqual(result.returncode, 2, output(result))
@@ -932,21 +943,21 @@ class SpecTests(VariantCase):
 
 
 class FinishTests(unittest.TestCase):
-    def measured(self) -> tuple[list[Any], int, Any]:
+    def measured(self) -> tuple[list[variant_dispatch.Candidate], int, DiffBase]:
         candidates = [
             variant_dispatch.Candidate(
-                SimpleNamespace(subject=subject), ()
+                ratchet.Finding(subject, 1, "a.py:1"), ()
             )
             for subject in ("second", "first")
         ]
-        base = SimpleNamespace(
-            measurement=lambda: {"commit": "abc", "source": "base"}
-        )
+        base = DiffBase("abc", "base")
         return candidates, 3, base
 
-    def run_finish(self, evaluated: tuple[Any, Any]) -> tuple[Any, Any, Any, Any]:
+    def run_finish(
+        self, evaluated: tuple[ratchet.RatchetResult | None, str | None],
+    ) -> tuple[CheckResult, CheckResult, mock.MagicMock, mock.MagicMock]:
         candidates, count, base = self.measured()
-        result = SimpleNamespace(outcome="sentinel")
+        result = stub_check_result(fixture_check(), 60)
         with mock.patch(
             "quality_gate.variant_dispatch._evaluate_ratchet",
             return_value=evaluated,
@@ -954,15 +965,15 @@ class FinishTests(unittest.TestCase):
             "quality_gate.variant_dispatch._ratchet_result", return_value=result
         ) as finish:
             returned = variant_dispatch._finish(
-                SimpleNamespace(prefix="pkg"), SimpleNamespace(baseline=None, effective_baseline=None), 1.0,
+                fixture_context(prefix="pkg"), fixture_check(), 1.0,
                 (candidates, count, base),
             )
         return returned, result, evaluate, finish
 
-    def test_finish_sorts_findings_and_reports_the_owner_count(self):
-        ratchet = SimpleNamespace(satisfied=True, outcome="pass")
+    def test_finish_sorts_findings_and_reports_the_owner_count(self) -> None:
+        result_row = ratchet.RatchetResult([], [], [], [], {}, "pass", True, False)
         returned, result, evaluate, finish = self.run_finish(
-            (ratchet, None)
+            (result_row, None)
         )
         self.assertIs(returned, result)
         self.assertEqual(
@@ -978,7 +989,7 @@ class FinishTests(unittest.TestCase):
         )
         self.assertEqual(finish.call_args.args[2], "pass")
 
-    def test_finish_returns_the_ratchet_failure_as_the_reason(self):
+    def test_finish_returns_the_ratchet_failure_as_the_reason(self) -> None:
         returned, result, _evaluate, finish = self.run_finish(
             (None, "measured reason")
         )
@@ -988,7 +999,7 @@ class FinishTests(unittest.TestCase):
 
 
 class HelperTests(VariantCase):
-    def test_an_annotated_and_a_plain_assignment_are_declared_tables(self):
+    def test_an_annotated_and_a_plain_assignment_are_declared_tables(self) -> None:
         tree = ast.parse(
             'TABLE = ("alpha", "beta")\n'
             'OTHER: tuple = ("alpha", "gamma")\n'
@@ -1002,41 +1013,41 @@ class HelperTests(VariantCase):
         )
         self.assertEqual(python_lang._table_names(tree.body[2]), ["VALUE"])
         self.assertEqual(
-            python_lang._declared_literals(tree.body[1].value),
+            python_lang._declared_literals(syntax_node(tree.body[1], ast.AnnAssign).value),
             frozenset({"alpha", "gamma"}),
         )
 
-    def test_a_dict_with_a_non_string_key_is_not_a_table(self):
+    def test_a_dict_with_a_non_string_key_is_not_a_table(self) -> None:
         for source in ('{1: "a", "b": 2}', '{"a": 1}', '{"a": 1, **other}'):
             with self.subTest(source=source):
                 self.assertIsNone(
                     python_lang._declared_literals(
-                        ast.parse(source).body[0].value
+                        ast.parse(source, mode="eval").body
                     )
                 )
 
-    def test_a_nested_display_contributes_its_string_elements(self):
-        display = ast.parse(
-            '(("alpha", lambda member: member), ("beta", 1))'
-        ).body[0].value
+    def test_a_nested_display_contributes_its_string_elements(self) -> None:
+        display = syntax_node(
+            ast.parse('(("alpha", lambda member: member), ("beta", 1))', mode="eval").body, ast.Tuple
+        )
         self.assertEqual(
             python_lang._word_display(display, 2),
             frozenset({"alpha", "beta"}),
         )
 
-    def test_display_words_read_nested_displays_and_strings_only(self):
-        display = ast.parse(
-            "('alpha', ('beta', [1, {'gamma'}]), b'delta')"
-        ).body[0].value
+    def test_display_words_read_nested_displays_and_strings_only(self) -> None:
+        display = syntax_node(
+            ast.parse("('alpha', ('beta', [1, {'gamma'}]), b'delta')", mode="eval").body, ast.Tuple
+        )
         self.assertEqual(
             python_lang._display_words(display),
             ["alpha", "beta", "gamma"],
         )
 
-    def test_a_display_compared_with_an_expression_is_its_own_set(self):
+    def test_a_display_compared_with_an_expression_is_its_own_set(self) -> None:
         subjects: dict[str, set[str]] = {}
         displays: list[frozenset[str]] = []
-        compare = ast.parse('load() in ("alpha", "beta")').body[0].value
+        compare = syntax_node(ast.parse('load() in ("alpha", "beta")', mode="eval").body, ast.Compare)
         python_lang._compare_literals(compare, subjects, displays)
         self.assertEqual(subjects, {})
         self.assertEqual(displays, [frozenset({"alpha", "beta"})])
@@ -1045,21 +1056,21 @@ class HelperTests(VariantCase):
             frozenset({"alpha", "beta"}),
         )
 
-    def test_a_case_pattern_with_an_as_name_keeps_its_literal(self):
+    def test_a_case_pattern_with_an_as_name_keeps_its_literal(self) -> None:
         tree = ast.parse("match kind:\n    case \"alpha\" as name:\n        pass\n")
-        pattern = tree.body[0].cases[0].pattern
+        pattern = syntax_node(tree.body[0], ast.Match).cases[0].pattern
         self.assertEqual(
             python_lang._pattern_literals(pattern), {"alpha"}
         )
 
-    def test_the_literal_handlers_read_their_node_kinds(self):
+    def test_the_literal_handlers_read_their_node_kinds(self) -> None:
         subjects: dict[str, set[str]] = {}
         displays: list[frozenset[str]] = []
-        compare = ast.parse('kind == "alpha"').body[0].value
-        match = ast.parse(
+        compare = syntax_node(ast.parse('kind == "alpha"', mode="eval").body, ast.Compare)
+        match = syntax_node(ast.parse(
             'match kind:\n    case "beta":\n        pass\n'
-        ).body[0]
-        selection = ast.parse('{"gamma": 1, "delta": 2}[kind]').body[0].value
+        ).body[0], ast.Match)
+        selection = syntax_node(ast.parse('{"gamma": 1, "delta": 2}[kind]', mode="eval").body, ast.Subscript)
         python_lang._compare_literals(compare, subjects, displays)
         python_lang._match_into(match, subjects, displays)
         python_lang._selection_into(selection, subjects, displays)
@@ -1067,7 +1078,7 @@ class HelperTests(VariantCase):
 
 
 class ReaderHelperTests(VariantCase):
-    def test_python_reader_pieces(self):
+    def test_python_reader_pieces(self) -> None:
         source = (
             'TABLE = ("alpha", "beta")\n'
             "\n"
@@ -1080,31 +1091,33 @@ class ReaderHelperTests(VariantCase):
             "    return 0\n"
         )
         tree = ast.parse(source)
-        first = tree.body[1]
+        first = syntax_node(tree.body[1], ast.FunctionDef)
         self.assertEqual(
             python_lang._function_literals(first),
             frozenset({"alpha", "beta"}),
         )
-        selection = ast.parse('{"alpha": 1, "beta": 2}[kind]').body[0].value
+        selection = syntax_node(ast.parse('{"alpha": 1, "beta": 2}[kind]', mode="eval").body, ast.Subscript)
         display, key = python_lang._selection_parts(selection)
+        assert display is not None and key is not None
         self.assertEqual(ast.unparse(display), '{\'alpha\': 1, \'beta\': 2}')
         self.assertEqual(ast.unparse(key), "kind")
-        call = ast.parse('{"alpha": 1}.get(kind)').body[0].value
+        call = syntax_node(ast.parse('{"alpha": 1}.get(kind)', mode="eval").body, ast.Call)
         display, key = python_lang._selection_parts(call)
+        assert display is not None and key is not None
         self.assertEqual(ast.unparse(display), "{'alpha': 1}")
         self.assertEqual(ast.unparse(key), "kind")
         self.assertEqual(python_lang._selection_parts(ast.Name(id="x")),
                          (None, None))
-        compare = ast.parse('kind in ("alpha", "beta")').body[0].value
+        compare = syntax_node(ast.parse('kind in ("alpha", "beta")', mode="eval").body, ast.Compare)
         subjects: dict[str, set[str]] = {}
         displays: list[frozenset[str]] = []
         self.assertTrue(python_lang._display_sets(
             compare.left, compare.comparators[0], subjects, displays
         ))
         self.assertEqual(subjects[ast.dump(compare.left)], {"alpha", "beta"})
-        pattern = ast.parse(
+        pattern = syntax_node(ast.parse(
             'match kind:\n    case "alpha" | "beta":\n        pass\n'
-        ).body[0].cases[0].pattern
+        ).body[0], ast.Match).cases[0].pattern
         self.assertEqual(
             python_lang._or_pattern_literals(pattern),
             {"alpha", "beta"},
@@ -1115,7 +1128,7 @@ class ReaderHelperTests(VariantCase):
             [("TABLE", "table"), ("first", "function")],
         )
 
-    def test_owner_collection_qualifies_functions_through_classes(self):
+    def test_owner_collection_qualifies_functions_through_classes(self) -> None:
         source = (
             "def top(kind):\n"
             '    if kind == "alpha":\n'
@@ -1160,8 +1173,8 @@ class ReaderHelperTests(VariantCase):
         self.assertEqual(owners[0].literals, frozenset({"alpha", "beta"}))
 
 
-    def test_vocabulary_grouping_and_findings(self):
-        def owner(name: str, literals: set[str]) -> Any:
+    def test_vocabulary_grouping_and_findings(self) -> None:
+        def owner(name: str, literals: set[str]) -> variant_dispatch.Owner:
             return variant_dispatch.Owner(
                 "pkg/app.py", name, "function", 1, 2, frozenset(literals)
             )
@@ -1190,12 +1203,12 @@ class ReaderHelperTests(VariantCase):
         with mock.patch.object(variant_dispatch, "_touched", return_value=True):
             self.assertEqual(
                 len(variant_dispatch._changed_candidates(
-                    spec, object(), candidates
+                    spec, Diff(frozenset(), {}, frozenset()), candidates
                 )),
                 1,
             )
 
-    def test_trial_reader_pieces(self):
+    def test_trial_reader_pieces(self) -> None:
         tree = ast.parse(TRIAL_OR)
         functions = python_lang._module_functions(tree)
         self.assertEqual(
@@ -1211,7 +1224,7 @@ class ReaderHelperTests(VariantCase):
         load = functions["load"]
         self.assertEqual(
             len(python_lang._or_chain(
-                load.body[0].value, functions
+                syntax_node(syntax_node(load.body[0], ast.Return).value, ast.BoolOp), functions
             )),
             1,
         )
@@ -1225,16 +1238,13 @@ class ReaderHelperTests(VariantCase):
         guard_tree = ast.parse(TRIAL_GUARD)
         guard_functions = python_lang._module_functions(guard_tree)
         guard_load = guard_functions["load"]
-        guard = guard_load.body[1]
+        guard = syntax_node(guard_load.body[1], ast.If)
         self.assertEqual(
             python_lang._guard_name(guard.test), "result"
         )
-        self.assertEqual(
-            python_lang._assigned_call(
-                guard_load.body[0], guard_functions
-            )[0],
-            "result",
-        )
+        assignment = python_lang._assigned_call(guard_load.body[0], guard_functions)
+        assert assignment is not None
+        self.assertEqual(assignment[0], "result")
         self.assertEqual(
             len(python_lang._chains(
                 guard_load.body, guard_functions
@@ -1254,7 +1264,7 @@ class ReaderHelperTests(VariantCase):
         self.assertEqual((span.name, span.start_line), ("load", 12))
         first = functions["read_json"]
         second = functions["read_csv"]
-        argument = ast.parse("read_json(value)").body[0].value.args[0]
+        argument = syntax_node(ast.parse("read_json(value)", mode="eval").body, ast.Call).args[0]
         self.assertIsNotNone(python_lang._trial_shape(
             span, first, second, argument, frozenset({"json", "csv"})
         ))
@@ -1269,16 +1279,16 @@ class ReaderHelperTests(VariantCase):
             [],
         )
 
-    def test_trial_flow_helpers(self):
+    def test_trial_flow_helpers(self) -> None:
         tree = ast.parse(
             "def f(flag):\n    if flag:\n        return 1\n    return 0\n"
         )
-        function = tree.body[0]
+        function = syntax_node(tree.body[0], ast.FunctionDef)
         self.assertEqual(
             [block[0].lineno for block in python_lang._blocks(function)],
             [2, 3],
         )
-        body = function.body[0].body
+        body = syntax_node(function.body[0], ast.If).body
         self.assertIs(python_lang._statement_list(body), body)
         self.assertIsNone(python_lang._statement_list([]))
         self.assertIsNone(
@@ -1311,7 +1321,7 @@ class ReaderHelperTests(VariantCase):
         try_load = try_functions["load"]
         self.assertEqual(
             len(python_lang._try_chain(
-                try_load.body[0], try_functions
+                syntax_node(try_load.body[0], ast.Try), try_functions
             )),
             1,
         )
@@ -1337,9 +1347,9 @@ class ReaderHelperTests(VariantCase):
             first, argument, first, argument
         ))
         guard_body = python_lang._guard_body(guard_load.body[1])
-        self.assertIs(guard_body, guard_load.body[1].body[0])
+        self.assertIs(guard_body, syntax_node(guard_load.body[1], ast.If).body[0])
         self.assertIsNone(python_lang._guard_body(
-            ast.parse("if flag:\n    pass\nelse:\n    pass\n").body[0]
+            syntax_node(ast.parse("if flag:\n    pass\nelse:\n    pass\n").body[0], ast.If)
         ))
         self.assertEqual(
             python_lang._guard_assignment(
@@ -1353,16 +1363,15 @@ class ReaderHelperTests(VariantCase):
             guard_load.body, 1, guard_functions
         ))
         fallback = python_lang._guard_fallback(
-            guard_load.body[1].body[0], "result", guard_functions
+            syntax_node(guard_load.body[1], ast.If).body[0], "result", guard_functions
         )
-        self.assertEqual(
-            fallback,
-            python_lang._assigned_call(
-                guard_load.body[1].body[0], guard_functions
-            )[1],
+        assigned = python_lang._assigned_call(
+            syntax_node(guard_load.body[1], ast.If).body[0], guard_functions
         )
+        assert assigned is not None
+        self.assertEqual(fallback, assigned[1])
         self.assertIsNone(python_lang._guard_fallback(
-            guard_load.body[1].body[0], "other", guard_functions
+            syntax_node(guard_load.body[1], ast.If).body[0], "other", guard_functions
         ))
         self.assertTrue(python_lang._returns_name(
             guard_load.body[2], "result"
@@ -1372,15 +1381,16 @@ class ReaderHelperTests(VariantCase):
         ))
         self.assertIsNone(python_lang._single_return([], try_functions))
         self.assertEqual(
-            python_lang._single_return(
-                try_load.body[0].body, try_functions
-            ),
+            python_lang._single_return(syntax_node(try_load.body[0], ast.Try).body, try_functions),
             python_lang._module_call(
-                try_load.body[0].body[0].value, try_functions
+                syntax_node(
+                    syntax_node(syntax_node(try_load.body[0], ast.Try).body[0], ast.Return).value, ast.Call
+                ),
+                try_functions,
             ),
         )
-        bare_return = ast.parse("def load():\n    return\n").body[0]
-        other_statement = ast.parse("def load():\n    pass\n").body[0]
+        bare_return = syntax_node(ast.parse("def load():\n    return\n").body[0], ast.FunctionDef)
+        other_statement = syntax_node(ast.parse("def load():\n    pass\n").body[0], ast.FunctionDef)
         self.assertIsNone(
             python_lang._single_return(bare_return.body, try_functions)
         )
@@ -1396,24 +1406,16 @@ class ReaderHelperTests(VariantCase):
             chain,
         )
         handler = python_lang._single_handler(try_load.body[0])
-        self.assertIs(handler, try_load.body[0].handlers[0])
+        self.assertIs(handler, syntax_node(try_load.body[0], ast.Try).handlers[0])
         self.assertIsNone(python_lang._single_handler(
-            ast.parse("if flag:\n    pass\n").body[0]
+            syntax_node(ast.parse("if flag:\n    pass\n").body[0], ast.If)
         ))
 
 
-    def test_the_adapter_measure_step(self):
+    def test_the_adapter_measure_step(self) -> None:
         self.add_file("pkg/app.py", PY_COMPARE_ONE)
-        context = SimpleNamespace(
-            root=self.repo,
-            check=SimpleNamespace(
-                spec=variant_dispatch.VariantSpec("tree", "HEAD")
-            ),
-            config=load_config(self.repo),
-            files=None,
-            classes=None,
-            base_override=None,
-        )
+        config = load_config(self.repo)
+        context = fixture_context(root=self.repo, check=config.checks[VARIANT_CHECK], config=config)
         with mock.patch(
             "quality_gate.variant_dispatch._select_files",
             return_value=(["pkg/app.py"], []),
@@ -1441,19 +1443,19 @@ class TrialTests(VariantCase):
             "trying each.",
         )
 
-    def test_f_or_g_is_a_finding(self):
+    def test_f_or_g_is_a_finding(self) -> None:
         self.assert_trial(TRIAL_OR)
 
-    def test_assignment_then_none_guard_is_a_finding(self):
+    def test_assignment_then_none_guard_is_a_finding(self) -> None:
         self.assert_trial(TRIAL_GUARD)
 
-    def test_assignment_then_not_guard_is_a_finding(self):
+    def test_assignment_then_not_guard_is_a_finding(self) -> None:
         self.assert_trial(TRIAL_NOT)
 
-    def test_try_then_handler_is_a_finding(self):
+    def test_try_then_handler_is_a_finding(self) -> None:
         self.assert_trial(TRIAL_TRY)
 
-    def test_the_harness_guard_shape_is_a_finding(self):
+    def test_the_harness_guard_shape_is_a_finding(self) -> None:
         self.assert_trial(
             TRIAL_HARNESS,
             argument="records",
@@ -1461,23 +1463,23 @@ class TrialTests(VariantCase):
             second="codex_run_values",
         )
 
-    def test_a_discarded_or_chain_is_not_a_finding(self):
+    def test_a_discarded_or_chain_is_not_a_finding(self) -> None:
         self.add_file("pkg/app.py", TRIAL_OR_DISCARDED)
         self.accepted()
 
-    def test_a_discarded_guard_chain_is_not_a_finding(self):
+    def test_a_discarded_guard_chain_is_not_a_finding(self) -> None:
         self.add_file("pkg/app.py", TRIAL_GUARD_DISCARDED)
         self.accepted()
 
-    def test_a_discarded_try_chain_is_not_a_finding(self):
+    def test_a_discarded_try_chain_is_not_a_finding(self) -> None:
         self.add_file("pkg/app.py", TRIAL_TRY_DISCARDED)
         self.accepted()
 
-    def test_an_overwritten_guard_is_not_a_finding(self):
+    def test_an_overwritten_guard_is_not_a_finding(self) -> None:
         self.add_file("pkg/app.py", TRIAL_GUARD_TWO)
         self.accepted()
 
-    def test_a_guard_body_of_two_statements_is_not_a_finding(self):
+    def test_a_guard_body_of_two_statements_is_not_a_finding(self) -> None:
         self.add_file(
             "pkg/app.py",
             TRIAL_HEADER
@@ -1490,19 +1492,19 @@ class TrialTests(VariantCase):
         )
         self.accepted()
 
-    def test_a_guard_with_an_else_is_not_a_finding(self):
+    def test_a_guard_with_an_else_is_not_a_finding(self) -> None:
         self.add_file("pkg/app.py", TRIAL_GUARD_ELSE)
         self.accepted()
 
-    def test_statements_that_are_not_consecutive_are_not_a_finding(self):
+    def test_statements_that_are_not_consecutive_are_not_a_finding(self) -> None:
         self.add_file("pkg/app.py", TRIAL_NOT_CONSECUTIVE)
         self.accepted()
 
-    def test_an_overwritten_try_handler_is_not_a_finding(self):
+    def test_an_overwritten_try_handler_is_not_a_finding(self) -> None:
         self.add_file("pkg/app.py", TRIAL_OVERWRITTEN_TRY)
         self.accepted()
 
-    def test_an_or_chain_of_three_calls_is_not_a_finding(self):
+    def test_an_or_chain_of_three_calls_is_not_a_finding(self) -> None:
         self.add_file(
             "pkg/app.py",
             TRIAL_HEADER
@@ -1511,7 +1513,7 @@ class TrialTests(VariantCase):
         )
         self.accepted()
 
-    def test_a_table_without_the_name_token_is_not_a_finding(self):
+    def test_a_table_without_the_name_token_is_not_a_finding(self) -> None:
         self.add_file(
             "pkg/app.py", TRIAL_OR.replace(
                 'FORMATS = ("json", "csv")', 'FORMATS = ("alpha", "beta")'
@@ -1519,7 +1521,7 @@ class TrialTests(VariantCase):
         )
         self.accepted()
 
-    def test_different_return_annotations_are_not_a_finding(self):
+    def test_different_return_annotations_are_not_a_finding(self) -> None:
         self.add_file(
             "pkg/app.py", TRIAL_OR.replace(
                 "def read_csv(value) -> str:", "def read_csv(value) -> int:"
@@ -1527,7 +1529,7 @@ class TrialTests(VariantCase):
         )
         self.accepted()
 
-    def test_different_first_arguments_are_not_a_finding(self):
+    def test_different_first_arguments_are_not_a_finding(self) -> None:
         self.add_file(
             "pkg/app.py", TRIAL_OR.replace(
                 "read_json(value) or read_csv(value)",
@@ -1542,28 +1544,35 @@ if __name__ == "__main__":
 
 
 class VariantSubjectTests(unittest.TestCase):
-    def test_vocabulary_baseline_identity_survives_line_shifts(self):
-        def owner(name, line):
+    def test_vocabulary_baseline_identity_survives_line_shifts(self) -> None:
+        def owner(name: str, line: int) -> variant_dispatch.Owner:
             return variant_dispatch.Owner("a.py", name, "function", line, line + 3, frozenset({"one", "two"}))
 
-        original = variant_dispatch._vsd_finding([owner("read", 4), owner("write", 22)])
-        shifted = variant_dispatch._vsd_finding([owner("read", 10), owner("write", 28)])
-        renamed = variant_dispatch._vsd_finding([owner("read", 10), owner("update", 28)])
-        original_row = variant_dispatch._variant_occurrence(original)
-        shifted_row = variant_dispatch._variant_occurrence(shifted)
-        renamed_row = variant_dispatch._variant_occurrence(renamed)
+        def candidate(
+            first: variant_dispatch.Owner, second: variant_dispatch.Owner,
+        ) -> variant_dispatch.Candidate:
+            return variant_dispatch.Candidate(variant_dispatch._vsd_finding([first, second]), (first, second))
+
+        original_row = variant_dispatch._variant_occurrence(candidate(owner("read", 4), owner("write", 22)))
+        shifted_row = variant_dispatch._variant_occurrence(candidate(owner("read", 10), owner("write", 28)))
+        renamed_row = variant_dispatch._variant_occurrence(candidate(owner("read", 10), owner("update", 28)))
         self.assertEqual(original_row.subject("variant"), shifted_row.subject("variant"))
         self.assertNotEqual(original_row.subject("variant"), renamed_row.subject("variant"))
 
-    def test_trial_baseline_domain_groups_equivalent_access_with_distinct_spans(self):
-        def trial(line):
+    def test_trial_baseline_domain_groups_equivalent_access_with_distinct_spans(self) -> None:
+        def trial(line: int) -> variant_dispatch.Candidate:
             where = ratchet.Location("a.py", line, line + 2)
-            detail = {"caller": "load", "first": "load_json", "second": "load_yaml", "argument": "path"}
+            detail: dict[str, object] = {
+                "caller": "load",
+                "first": "load_json",
+                "second": "load_yaml",
+                "argument": "path",
+            }
             finding = ratchet.Finding("human-facing trial", 1, str(where), detail, (where,))
             return variant_dispatch.Candidate(finding, ())
 
         findings, domain = variant_dispatch._finding_domain([trial(2), trial(12)], tree_baseline=True)
         item, = findings
         self.assertEqual(item.value, 2)
-        self.assertEqual(tuple(row.start_line for row in item.locations), (2, 12))
+        self.assertEqual(tuple(row.start_line for row in (item.locations or ())), (2, 12))
         self.assertTrue(domain.contains(item.subject))

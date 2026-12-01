@@ -15,8 +15,12 @@ import tomllib
 import types
 import unittest
 from pathlib import Path
+from typing import NotRequired, TypedDict, TypeGuard
 from unittest import mock
 
+from quality_gate.policy import CheckDef
+
+from support import report_field, report_rows, report_text, report_value
 from support import (
     GATE,
     PYTHON_COMMON_RULE_LINES,
@@ -30,6 +34,45 @@ from support import (
 sys.path.insert(0, str(GATE))
 python_crap = importlib.import_module("quality_gate.python_crap")
 gate_result = importlib.import_module("quality_gate.gate_result")
+
+
+class _CrapMeasurement(TypedDict):
+    cc: int
+    executed: int
+    statements: int
+    excluded_lines: list[int]
+
+
+class _CrapFinding(TypedDict):
+    subject: str
+    value: float
+    bound: float | None
+    baseline_reason: str | None
+    blocking: bool
+    covered_by_baseline: bool
+    measurement: NotRequired[_CrapMeasurement]
+
+
+def _crap_measurement(value: object) -> TypeGuard[_CrapMeasurement]:
+    return (
+        isinstance(value, dict)
+        and all(isinstance(value.get(key), int) for key in ("cc", "executed", "statements"))
+        and isinstance(lines := value.get("excluded_lines"), list)
+        and all(isinstance(line, int) for line in lines)
+    )
+
+
+def _crap_finding(value: object) -> TypeGuard[_CrapFinding]:
+    return (
+        isinstance(value, dict)
+        and isinstance(value.get("subject"), str)
+        and isinstance(value.get("value"), (int, float))
+        and isinstance(value["bound"], (int, float, type(None)))
+        and isinstance(value["baseline_reason"], (str, type(None)))
+        and isinstance(value.get("blocking"), bool)
+        and isinstance(value.get("covered_by_baseline"), bool)
+        and ("measurement" not in value or _crap_measurement(value["measurement"]))
+    )
 
 
 def crap_config(
@@ -124,17 +167,20 @@ class PythonCrapTests(FixtureCase):
 
     def run_crap(
         self, *, env: dict[str, str] | None = None
-    ) -> tuple[object, dict[str, object], dict[str, object]]:
+    ) -> tuple[subprocess.CompletedProcess[str], dict[str, object], dict[str, object]]:
         result, document = self.run_json(
             env=env or self.default_tool_env()
         )
         return result, document, self.check_by_id(document, "crap")
 
-    def findings(self, check: dict[str, object]) -> dict[str, dict[str, object]]:
-        return {
-            finding["subject"]: finding
-            for finding in check["findings"]
-        }
+    def findings(self, check: dict[str, object]) -> dict[str, _CrapFinding]:
+        rows = check["findings"]
+        assert isinstance(rows, list)
+        findings = {}
+        for row in rows:
+            assert _crap_finding(row), row
+            findings[row["subject"]] = row
+        return findings
 
     def test_evidence_is_removed_with_the_run_directory(self) -> None:
         self.add_file("pkg/one.py", "def one():\n    return 1\n")
@@ -475,7 +521,9 @@ class PythonCrapTests(FixtureCase):
         self.assertEqual(check["outcome"], "error")
         self.assertEqual(check["execution"], "error")
         self.assertIn("cannot parse pkg/broken.py", result.stderr)
-        self.assertIn("cannot parse", check["reason"])
+        reason = check["reason"]
+        assert isinstance(reason, str)
+        self.assertIn("cannot parse", reason)
 
     def test_duplicate_identity_fails(self) -> None:
         self.add_default_test()
@@ -980,7 +1028,7 @@ class CoverageConfigurationAttackTests(FixtureCase):
 
     def run_attack(
         self, *, tamper: bool
-    ) -> tuple[object, dict[str, object]]:
+    ) -> tuple[subprocess.CompletedProcess[str], dict[str, object]]:
         self.add_covering_test(tamper)
         self.commit_all()
         directory = str(self.trusted_directory(
@@ -994,11 +1042,11 @@ class CoverageConfigurationAttackTests(FixtureCase):
         check = self.check_by_id(document, "crap")
         finding = next(
             item
-            for item in check["findings"]
+            for item in report_rows(check, "findings")
             if item["subject"] == "pkg/risky.py:risky"
         )
-        self.assertAlmostEqual(finding["value"], 343 / 81 + 3, places=12)
-        self.assertEqual(finding["measurement"]["excluded_lines"], [])
+        self.assertAlmostEqual(report_field(finding, float, "value"), 343 / 81 + 3, places=12)
+        self.assertEqual(report_value(finding, "measurement", "excluded_lines"), [])
 
     def test_untouched_run_scores_exactly_as_before(self) -> None:
         result, document = self.run_attack(tamper=False)
@@ -1014,7 +1062,7 @@ class CoverageConfigurationAttackTests(FixtureCase):
         )
         tests = self.check_by_id(document, "tests")
         self.assertEqual(tests["outcome"], "error")
-        self.assertIn("coverage.ini", tests["reason"])
+        self.assertIn("coverage.ini", report_text(tests, "reason"))
         crap = self.check_by_id(document, "crap")
         self.assertEqual(crap["outcome"], "unsupported")
         self.assertEqual(crap["findings"], [])
@@ -1057,11 +1105,11 @@ class CoverageConfigurationAttackTests(FixtureCase):
                 self.assertEqual(result.returncode, 2, output(result))
                 self.assertEqual(document["decision"], "error")
                 self.assertEqual(check["execution"], "error")
-                self.assertIn("coverage.ini", check["reason"])
-                self.assertIn("expected a regular file", check["reason"])
-                self.assertIn(kind, check["reason"])
+                self.assertIn("coverage.ini", report_text(check, "reason"))
+                self.assertIn("expected a regular file", report_text(check, "reason"))
+                self.assertIn(kind, report_text(check, "reason"))
                 self.assertIn(check["reason"], result.stderr)
-                self.assertLess(check["duration_seconds"], 1.0)
+                self.assertLess(report_field(check, float, "duration_seconds"), 1.0)
                 self.assertLess(elapsed, 8.0)
 
     def test_settings_stay_canonical_after_validation(self) -> None:
@@ -1129,7 +1177,7 @@ class CoverageConfigurationAttackTests(FixtureCase):
                 with self.subTest(root=source):
                     self.assert_root_rule_matches_parsers(Path(source), coverage)
 
-    def assert_root_rule_matches_parsers(self, root: Path, coverage: object) -> None:
+    def assert_root_rule_matches_parsers(self, root: Path, coverage: types.ModuleType) -> None:
         """Construct each refused setting independently with parseable LF continuations."""
         from quality_gate.coverage_tool import _analysis_list, coverage_config_text
         from quality_gate.policy import UsageError
@@ -1179,10 +1227,10 @@ class CoverageConfigurationAttackTests(FixtureCase):
         self.assertEqual(document["decision"], "rejected")
         check = self.check_by_id(document, "tests")
         self.assertEqual(check["outcome"], "unsupported")
-        self.assertEqual(check["diagnostics"]["exit_code"], 0)
-        self.assertIn("coverage combination failed", check["reason"])
-        self.assertIn("payload digest mismatch", check["reason"])
-        self.assertIn(str(disposable), check["reason"])
+        self.assertEqual(report_value(check, "diagnostics", "exit_code"), 0)
+        self.assertIn("coverage combination failed", report_text(check, "reason"))
+        self.assertIn("payload digest mismatch", report_text(check, "reason"))
+        self.assertIn(str(disposable), report_text(check, "reason"))
         self.assertIn(check["reason"], result.stderr)
         self.assertNotIn("Traceback", result.stderr)
         self.assertEqual(self.check_by_id(document, "crap")["findings"], [])
@@ -1199,12 +1247,12 @@ class CoverageConfigurationAttackTests(FixtureCase):
         check = self.check_by_id(document, "tests")
         self.assertEqual(check["outcome"], "error")
         self.assertEqual(check["execution"], "error")
-        self.assertIn(repr(str(self.repo)), check["reason"])
+        self.assertIn(repr(str(self.repo)), report_text(check, "reason"))
         offending = "$" if "$" in character else character
-        self.assertIn(f"character {offending!r}", check["reason"])
-        self.assertIn("coverage's 'source' setting cannot represent it", check["reason"])
+        self.assertIn(f"character {offending!r}", report_text(check, "reason"))
+        self.assertIn("coverage's 'source' setting cannot represent it", report_text(check, "reason"))
         self.assertIn(check["reason"], result.stderr)
-        self.assertIsNone(check["diagnostics"]["argv"])
+        self.assertIsNone(report_value(check, "diagnostics", "argv"))
         self.assertFalse((self.repo / "coverage-started").exists())
         self.assertEqual(self.check_by_id(document, "crap")["findings"], [])
 
@@ -1260,20 +1308,20 @@ class CoverageConfigurationAttackTests(FixtureCase):
 
 
 class CrapRunTests(unittest.TestCase):
-    def check(self) -> object:
-        return python_crap.CheckDef(
+    def check(self) -> CheckDef:
+        return CheckDef(
             id="crap",
             adapter="python_crap",
             tier=1,
             enforcement="enforced",
             metric_version="python-lines/1",
             evidence=("tests", "crap"),
-            spec=None,
+            spec=python_crap.PythonCrapSpec("tests"),
             threshold=6,
             baseline=None,
         )
 
-    def context(self) -> object:
+    def context(self) -> types.SimpleNamespace:
         return types.SimpleNamespace(
             root=Path("."),
             check=self.check(),
@@ -1300,7 +1348,7 @@ class CrapRunTests(unittest.TestCase):
     def test_run_reports_unreliable_coverage(self) -> None:
         context = self.context()
         selection = (
-            types.SimpleNamespace(requires="tests"),
+            context.check.spec,
             0.0,
             ["pkg/example.py"],
             ["python"],
@@ -1322,7 +1370,7 @@ class CrapRunTests(unittest.TestCase):
         failure = gate_result._ratchet_result(
             context.check, 0.0, "fail", reason="first"
         )
-        selection = (None, 0.0, ["pkg/example.py"], ["python"])
+        selection = (context.check.spec, 0.0, ["pkg/example.py"], ["python"])
         with mock.patch.object(
             python_crap, "_adapter_selection", return_value=selection
         ), mock.patch.object(
@@ -1363,7 +1411,8 @@ class CrapRunTests(unittest.TestCase):
 
 class CyclomaticComplexityTests(unittest.TestCase):
     def complexity(self, source: str) -> int:
-        return python_crap.cyclomatic_complexity(ast.parse(source))
+        complexity: int = python_crap.cyclomatic_complexity(ast.parse(source))
+        return complexity
 
     def test_any_and_all_displays_count_each_element_after_the_first(self) -> None:
         cases = {
@@ -1565,14 +1614,16 @@ class CyclomaticComplexityTests(unittest.TestCase):
 
     def test_call_counters_recognise_their_nodes(self) -> None:
         def call(source: str) -> ast.Call:
-            return ast.parse(source).body[0].value
+            expression = ast.parse(source, mode="eval").body
+            assert isinstance(expression, ast.Call)
+            return expression
 
         self.assertEqual(
             python_crap._any_all_operands(call("any((a, b))")), 1
         )
         self.assertEqual(
             python_crap._display_selection(
-                ast.parse("('a', 'b')[index]").body[0].value
+                ast.parse("('a', 'b')[index]", mode="eval").body
             ),
             1,
         )
@@ -1587,7 +1638,7 @@ class CyclomaticComplexityTests(unittest.TestCase):
         )
         self.assertEqual(
             python_crap._literal_flags(
-                ast.parse("'-'").body[0].value
+                ast.parse("'-'", mode="eval").body
             ),
             (True, True),
         )
@@ -1602,7 +1653,7 @@ class CyclomaticComplexityTests(unittest.TestCase):
         )
         self.assertEqual(
             python_crap._repetition(
-                ast.parse("'-' * bool(rows)").body[0].value
+                ast.parse("'-' * bool(rows)", mode="eval").body
             ),
             1,
         )
@@ -1629,9 +1680,10 @@ class BooleanTableTests(unittest.TestCase):
                 "pkg/example.py", source
             )
         }
-        return found[name]
+        complexity: int = found[name]
+        return complexity
 
-    def test_a_module_table_keyed_by_booleans_counts_each_key_after_the_first(self):
+    def test_a_module_table_keyed_by_booleans_counts_each_key_after_the_first(self) -> None:
         cases = {
             "TABLE = {True: 1, False: 2}\n"
             "def choose(flag):\n"
@@ -1644,7 +1696,7 @@ class BooleanTableTests(unittest.TestCase):
             with self.subTest(source=source):
                 self.assertEqual(self.complexity(source, "choose"), expected)
 
-    def test_a_function_local_table_keyed_by_booleans_counts_the_same(self):
+    def test_a_function_local_table_keyed_by_booleans_counts_the_same(self) -> None:
         cases = {
             "def choose(flag):\n"
             "    table = {True: 1, False: 2}\n"
@@ -1657,7 +1709,7 @@ class BooleanTableTests(unittest.TestCase):
             with self.subTest(source=source):
                 self.assertEqual(self.complexity(source, "choose"), expected)
 
-    def test_mixed_tuple_keys_count_their_boolean_positions(self):
+    def test_mixed_tuple_keys_count_their_boolean_positions(self) -> None:
         cases = {
             "TABLE = {(True, 'a'): 1, (False, 'b'): 2}\n"
             "def choose(key):\n"
@@ -1682,7 +1734,7 @@ class BooleanTableTests(unittest.TestCase):
             with self.subTest(source=source):
                 self.assertEqual(self.complexity(source, "choose"), expected)
 
-    def test_mixed_tuple_keys_count_with_get_and_a_default(self):
+    def test_mixed_tuple_keys_count_with_get_and_a_default(self) -> None:
         cases = {
             "TABLE = {(True, 'a'): 1, (False, 'b'): 2}\n"
             "def choose(key):\n"
@@ -1706,7 +1758,7 @@ class BooleanTableTests(unittest.TestCase):
             with self.subTest(source=source):
                 self.assertEqual(self.complexity(source, "choose"), expected)
 
-    def test_a_named_table_read_with_get_counts_its_keys_and_a_default(self):
+    def test_a_named_table_read_with_get_counts_its_keys_and_a_default(self) -> None:
         source = "TABLE = {True: 1, False: 2}\n"
         cases = {
             "def choose(flag):\n    return TABLE.get(flag)\n": 2,
@@ -1716,7 +1768,7 @@ class BooleanTableTests(unittest.TestCase):
             with self.subTest(body=body):
                 self.assertEqual(self.complexity(source + body, "choose"), expected)
 
-    def test_a_constant_key_adds_nothing(self):
+    def test_a_constant_key_adds_nothing(self) -> None:
         source = (
             "TABLE = {True: 1, False: 2}\n"
             "def choose():\n"
@@ -1724,7 +1776,7 @@ class BooleanTableTests(unittest.TestCase):
         )
         self.assertEqual(self.complexity(source, "choose"), 1)
 
-    def test_a_string_keyed_named_table_adds_nothing(self):
+    def test_a_string_keyed_named_table_adds_nothing(self) -> None:
         source = (
             'NAMES = {"alpha": 1, "beta": 2}\n'
             "def choose(name):\n"
@@ -1732,7 +1784,7 @@ class BooleanTableTests(unittest.TestCase):
         )
         self.assertEqual(self.complexity(source, "choose"), 1)
 
-    def test_assignment_targets_cover_each_binding_form(self):
+    def test_assignment_targets_cover_each_binding_form(self) -> None:
         tree = ast.parse("a = 1\nb: int = 2\nc: int\nd += 1\n")
         self.assertEqual(
             [name.id for name in python_crap._assignment_targets(tree.body[0])],
@@ -1742,24 +1794,24 @@ class BooleanTableTests(unittest.TestCase):
             [name.id for name in python_crap._assignment_targets(tree.body[1])],
             ["b"],
         )
-        self.assertEqual(
-            python_crap._assignment_targets(tree.body[2]), [tree.body[2].target]
-        )
+        declaration = tree.body[2]
+        assert isinstance(declaration, ast.AnnAssign)
+        self.assertEqual(python_crap._assignment_targets(declaration), [declaration.target])
         self.assertEqual(python_crap._assignment_targets(tree.body[3]), [])
 
-    def test_boolean_keys_accept_booleans_and_tuples_of_them_only(self):
+    def test_boolean_keys_accept_booleans_and_tuples_of_them_only(self) -> None:
         for source in ("True", "False", "(True, False)", "(False, False, True)"):
             with self.subTest(source=source):
                 self.assertTrue(
-                    python_crap._boolean_key(ast.parse(source).body[0].value)
+                    python_crap._boolean_key(ast.parse(source, mode="eval").body)
                 )
         for source in ("1", '"True"', "()", "(True, 1)", "[]"):
             with self.subTest(source=source):
                 self.assertFalse(
-                    python_crap._boolean_key(ast.parse(source).body[0].value)
+                    python_crap._boolean_key(ast.parse(source, mode="eval").body)
                 )
 
-    def test_an_annotation_without_a_value_is_not_a_boolean_table(self):
+    def test_an_annotation_without_a_value_is_not_a_boolean_table(self) -> None:
         source = (
             "TABLE: dict\n"
             "def choose(flag):\n"
@@ -1767,16 +1819,16 @@ class BooleanTableTests(unittest.TestCase):
         )
         self.assertEqual(self.complexity(source, "choose"), 1)
 
-    def test_the_named_selection_counters_read_the_name_table(self):
+    def test_the_named_selection_counters_read_the_name_table(self) -> None:
         tables = {"table": 3}
-        selection = ast.parse("table[key]").body[0].value
-        call = ast.parse("table.get(key, 0)").body[0].value
+        selection = ast.parse("table[key]", mode="eval").body
+        call = ast.parse("table.get(key, 0)", mode="eval").body
         self.assertEqual(
             python_crap._named_selection(selection, tables), 2
         )
         self.assertEqual(python_crap._named_get(call, tables), 3)
 
-    def test_a_local_in_another_function_does_not_hide_the_module_table(self):
+    def test_a_local_in_another_function_does_not_hide_the_module_table(self) -> None:
         selections = ", ".join(["TABLE[flag]"] * 6)
         source = (
             "TABLE = {True: 1, False: 2}\n"
@@ -1788,7 +1840,7 @@ class BooleanTableTests(unittest.TestCase):
         )
         self.assertEqual(self.complexity(source, "choose"), 7)
 
-    def test_a_parameter_reusing_the_module_table_name_counts_it(self):
+    def test_a_parameter_reusing_the_module_table_name_counts_it(self) -> None:
         selections = ", ".join(["TABLE[flag]"] * 6)
         source = (
             "TABLE = {True: 1, False: 2}\n"
@@ -1797,7 +1849,7 @@ class BooleanTableTests(unittest.TestCase):
         )
         self.assertEqual(self.complexity(source, "choose"), 7)
 
-    def test_a_comprehension_target_counts_the_module_table(self):
+    def test_a_comprehension_target_counts_the_module_table(self) -> None:
         selections = ", ".join(["TABLE[flag]"] * 6)
         source = (
             "TABLE = {True: 1, False: 2}\n"
@@ -1807,7 +1859,7 @@ class BooleanTableTests(unittest.TestCase):
         )
         self.assertEqual(self.complexity(source, "choose"), 9)
 
-    def test_a_comprehension_first_iterable_counts_the_module_table(self):
+    def test_a_comprehension_first_iterable_counts_the_module_table(self) -> None:
         selections = ", ".join(["TABLE[flag]"] * 5)
         source = (
             "TABLE = {True: 1, False: 2}\n"
@@ -1817,7 +1869,7 @@ class BooleanTableTests(unittest.TestCase):
         )
         self.assertEqual(self.complexity(source, "choose"), 8)
 
-    def test_a_lambda_parameter_reusing_the_module_table_name_counts_it(self):
+    def test_a_lambda_parameter_reusing_the_module_table_name_counts_it(self) -> None:
         selections = ", ".join(["TABLE[flag]"] * 6)
         source = (
             "TABLE = {True: 1, False: 2}\n"
@@ -1826,7 +1878,7 @@ class BooleanTableTests(unittest.TestCase):
         )
         self.assertEqual(self.complexity(source, "choose"), 7)
 
-    def test_a_lambda_default_counts_the_module_table(self):
+    def test_a_lambda_default_counts_the_module_table(self) -> None:
         selections = ", ".join(["TABLE[flag]"] * 6)
         source = (
             "TABLE = {True: 1, False: 2}\n"
@@ -1835,7 +1887,7 @@ class BooleanTableTests(unittest.TestCase):
         )
         self.assertEqual(self.complexity(source, "choose"), 7)
 
-    def test_a_nested_function_default_counts_the_module_table(self):
+    def test_a_nested_function_default_counts_the_module_table(self) -> None:
         selections = ", ".join(["TABLE[flag]"] * 6)
         source = (
             "TABLE = {True: 1, False: 2}\n"
@@ -1846,7 +1898,7 @@ class BooleanTableTests(unittest.TestCase):
         )
         self.assertEqual(self.complexity(source, "choose"), 7)
 
-    def test_two_lambdas_on_one_line_each_count_the_module_table(self):
+    def test_two_lambdas_on_one_line_each_count_the_module_table(self) -> None:
         source = (
             "TABLE = {True: 1, False: 2}\n"
             "def choose(flag):\n"
@@ -1854,7 +1906,7 @@ class BooleanTableTests(unittest.TestCase):
         )
         self.assertEqual(self.complexity(source, "choose"), 3)
 
-    def test_two_lambdas_on_one_line_with_defaults_count_the_module_table(self):
+    def test_two_lambdas_on_one_line_with_defaults_count_the_module_table(self) -> None:
         source = (
             "TABLE = {True: 1, False: 2}\n"
             "def choose(flag):\n"
@@ -1863,7 +1915,7 @@ class BooleanTableTests(unittest.TestCase):
         )
         self.assertEqual(self.complexity(source, "choose"), 3)
 
-    def test_a_global_declaration_reads_the_module_table(self):
+    def test_a_global_declaration_reads_the_module_table(self) -> None:
         source = (
             "TABLE = {True: 1, False: 2}\n"
             "def choose(flag):\n"
@@ -1872,7 +1924,7 @@ class BooleanTableTests(unittest.TestCase):
         )
         self.assertEqual(self.complexity(source, "choose"), 2)
 
-    def test_a_nonlocal_table_counts_by_name(self):
+    def test_a_nonlocal_table_counts_by_name(self) -> None:
         source = (
             "TABLE = {True: 1, False: 2}\n"
             "def outer():\n"
@@ -1884,7 +1936,7 @@ class BooleanTableTests(unittest.TestCase):
         )
         self.assertEqual(self.complexity(source, "outer"), 3)
 
-    def test_a_class_body_table_is_not_a_module_table(self):
+    def test_a_class_body_table_is_not_a_module_table(self) -> None:
         source = (
             "TABLE = {True: 1, False: 2}\n"
             "class Table:\n"
@@ -1896,7 +1948,7 @@ class BooleanTableTests(unittest.TestCase):
         self.assertEqual(self.complexity(source, "<module>"), 2)
         self.assertEqual(self.complexity(source, "choose"), 2)
 
-    def test_a_nested_function_binding_counts_in_its_enclosing_function(self):
+    def test_a_nested_function_binding_counts_in_its_enclosing_function(self) -> None:
         source = (
             "TABLE = {True: 1, False: 2}\n"
             "def outer(flag):\n"
@@ -1913,7 +1965,7 @@ class BooleanTableTests(unittest.TestCase):
         self.assertEqual(self.complexity(source, "outer"), 5)
         self.assertEqual(self.complexity(source, "shadowed"), 3)
 
-    def test_a_binding_never_lowers_the_module_table(self):
+    def test_a_binding_never_lowers_the_module_table(self) -> None:
         selections = ", ".join(["TABLE[flag]"] * 6)
         reads = ", ".join(["TABLE.get(flag)"] * 6)
         cases = {
@@ -1962,7 +2014,7 @@ class BooleanTableTests(unittest.TestCase):
             with self.subTest(label=label):
                 self.assertEqual(self.complexity(source, "choose"), expected)
 
-    def test_a_name_rebound_to_something_else_is_not_counted(self):
+    def test_a_name_rebound_to_something_else_is_not_counted(self) -> None:
         cases = {
             "TABLE = {True: 1, False: 2}\n"
             "TABLE = {}\n"

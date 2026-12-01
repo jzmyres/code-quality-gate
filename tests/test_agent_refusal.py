@@ -5,10 +5,12 @@ import os
 import tempfile
 import time
 import unittest
+import inspect
 from dataclasses import replace
 from pathlib import Path
 from unittest import mock
 
+from support import report_text
 from support import PYTHON_TEST_HEADER, FixtureCase, output
 from test_python_crap import crap_config
 
@@ -125,8 +127,8 @@ class AgentRefusalTests(FixtureCase):
     def test_a_json_run_writes_one_error_document_and_refuses(self) -> None:
         result, document = self.run_json(env=AGENT)
         self.assertEqual(result.returncode, 2, output(result))
-        self.assertIn("refused inside an agent sandbox", document["error"])
-        self.assertIn("crap (python_crap)", document["error"])
+        self.assertIn("refused inside an agent sandbox", report_text(document, "error"))
+        self.assertIn("crap (python_crap)", report_text(document, "error"))
         self.assertEqual(document["decision"], "error")
         self.assertFalse(self.marker("tests-ran"))
 
@@ -207,9 +209,9 @@ class AgentHelperTests(unittest.TestCase):
     def test_the_refusal_names_the_refused_checks_and_the_allowed_ones(self) -> None:
         selected = cli._agent_selected_checks(self.config, ["crap"])
         message = cli._agent_refusal(self.config, selected)
-        self.assertIn("crap (python_crap)", message)
-        self.assertIn("tests (python_tests)", message)
-        self.assertIn("allowed here: lint", message)
+        self.assertIn("crap (python_crap)", message or "")
+        self.assertIn("tests (python_tests)", message or "")
+        self.assertIn("allowed here: lint", message or "")
 
     def test_a_static_selection_is_not_refused(self) -> None:
         selected = cli._agent_selected_checks(self.config, ["lint"])
@@ -243,9 +245,9 @@ class SuiteAdapterRegistryTests(unittest.TestCase):
         with mock.patch.dict(adapters.ADAPTERS), self.assertRaisesRegex(
             TypeError, "runs_suite"
         ):
-            adapters.register_adapter(adapters.AdapterDescriptor(
+            inspect.signature(adapters.AdapterDescriptor).bind(
                 "missing-suite-flag", command.keys, command.parse, command.run,
-            ))
+            )
 
 
 if __name__ == "__main__":

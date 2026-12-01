@@ -1,13 +1,15 @@
 """Exercise review-only change cost through committed Git fixtures."""
 from unittest import mock
 
+from support import report_value
+from support import report_object, report_text
 from support import BASE_CONFIG, TOOLS_LOCK, FixtureCase
 
 from quality_gate import adapters, change_cost, checks, module_graph, python_lang
 
 
 class ChangeCostTests(FixtureCase):
-    def test_reports_the_added_definition_import_key_and_environment_read(self):
+    def test_reports_the_added_definition_import_key_and_environment_read(self) -> None:
         config = BASE_CONFIG + "\n[hygiene]\nmax_bytes = 100000\n"
         self.write_config(config)
         self.add_file("a.py", "import os\n")
@@ -39,7 +41,7 @@ class ChangeCostTests(FixtureCase):
              "policy_keys_added=1, environment_reads_added=1"],
         )
 
-    def test_omits_change_cost_without_a_base(self):
+    def test_omits_change_cost_without_a_base(self) -> None:
         self.commit_all()
         run, result = self.run_json("--full")
         self.assertEqual(run.returncode, 0, run.stderr)
@@ -48,7 +50,7 @@ class ChangeCostTests(FixtureCase):
         _, with_base = self.run_json("--full", "--diff-base", "HEAD")
         self.assertIn("change_cost", with_base)
 
-    def test_missing_language_driver_marks_source_counts_unavailable(self):
+    def test_missing_language_driver_marks_source_counts_unavailable(self) -> None:
         self.write_config(BASE_CONFIG.replace('"*.py"', '"*.py", "*.js"', 1)
                           + '[[rule]]\npattern = "*.js"\nclass = "python"\nreason = "fixture"\n')
         self.commit_all()
@@ -57,16 +59,16 @@ class ChangeCostTests(FixtureCase):
 
         run, result = self.run_json("--full", "--diff-base", "HEAD^")
         self.assertEqual(run.returncode, 0, run.stderr)
-        cost = result["change_cost"]
-        self.assertEqual(cost["lines_added"], 1)
-        self.assertEqual(cost["files_added"], 1)
+        cost = report_object(result, "change_cost")
+        self.assertEqual(report_value(cost, "lines_added"), 1)
+        self.assertEqual(report_value(cost, "files_added"), 1)
         for field in ("definitions", "import_edges", "environment_reads"):
-            added = cost[f"{field}_added"]
+            added = report_object(cost, f"{field}_added")
             self.assertEqual(added["status"], "not measured")
-            self.assertIn("unsupported.js", added["reason"])
+            self.assertIn("unsupported.js", report_text(added, "reason"))
             self.assertEqual(cost[f"{field}_removed"], added)
 
-    def test_change_cost_never_extracts_a_repository_graph_or_reads_untouched_source(self):
+    def test_change_cost_never_extracts_a_repository_graph_or_reads_untouched_source(self) -> None:
         self.add_file("untouched.py", "not valid Python !\n")
         self.add_file("changed.py", "pass\n")
         self.commit_all()
@@ -92,7 +94,7 @@ class ChangeCostTests(FixtureCase):
         self.assertEqual(code, 0)
         self.assertEqual(document["change_cost"]["import_edges_added"], 1)
 
-    def test_first_and_last_owned_file_and_repin_count_in_both_directions(self):
+    def test_first_and_last_owned_file_and_repin_count_in_both_directions(self) -> None:
         config = BASE_CONFIG + """
 [modules.old]
 files = ["old*.py"]
@@ -122,12 +124,12 @@ allowed_dependencies = []
 
         run, result = self.run_json("--full", "--diff-base", "HEAD^")
         self.assertEqual(run.returncode, 0, run.stderr)
-        cost = result["change_cost"]
-        self.assertEqual((cost["files_added"], cost["files_removed"]), (2, 1))
+        cost = report_object(result, "change_cost")
+        self.assertEqual((report_value(cost, "files_added"), report_value(cost, "files_removed")), (2, 1))
         for field in ("modules", "tool_pins", "import_edges"):
             self.assertEqual((cost[f"{field}_added"], cost[f"{field}_removed"]), (1, 1))
 
-    def test_elisp_reads_declared_targets_without_a_provider_snapshot(self):
+    def test_elisp_reads_declared_targets_without_a_provider_snapshot(self) -> None:
         config = BASE_CONFIG + '[[rule]]\npattern = "*.el"\nclass = "python"\nreason = "fixture"\n'
         self.write_config(config)
         self.add_file("program.el", "(provide 'program)\n")
@@ -139,11 +141,11 @@ allowed_dependencies = []
 
         run, result = self.run_json("--full", "--diff-base", "HEAD^")
         self.assertEqual(run.returncode, 0, run.stderr)
-        cost = result["change_cost"]
+        cost = report_object(result, "change_cost")
         for field in ("definitions", "import_edges", "environment_reads"):
             self.assertEqual((cost[f"{field}_added"], cost[f"{field}_removed"]), (1, 0))
 
-    def test_python_drivers_report_qualified_definitions_and_declared_targets(self):
+    def test_python_drivers_report_qualified_definitions_and_declared_targets(self) -> None:
         path = "pkg/reader.py"
         self.add_file(path, "import importlib\nimport os\nfrom . import local\n"
                             "class Reader:\n"
@@ -159,14 +161,14 @@ allowed_dependencies = []
             ("read", path, "KEY"),
         ])
 
-    def test_python_dynamic_import_requires_a_package_for_relative_names(self):
+    def test_python_dynamic_import_requires_a_package_for_relative_names(self) -> None:
         path = "reader.py"
         self.add_file(path, "import importlib\nimportlib.import_module('.peer', __package__)\n")
         facts = python_lang._extract_python(self.repo, path)
         with self.assertRaisesRegex(ValueError, "relative dynamic import has no package"):
             list(adapters._python_declared_dynamic_imports(self.repo, path, facts.dynamic_imports))
 
-    def test_python_path_load_counts_literal_targets_and_rejects_computed_ones(self):
+    def test_python_path_load_counts_literal_targets_and_rejects_computed_ones(self) -> None:
         path = "reader.py"
         self.add_file(path, 'import runpy\nrunpy.run_path("settings.py")\n')
         facts = python_lang._extract_python(self.repo, path)
@@ -178,7 +180,7 @@ allowed_dependencies = []
         with self.assertRaisesRegex(ValueError, "path-load target is computed"):
             list(adapters._python_declared_path_loads(path, facts.references))
 
-    def test_elisp_drivers_distinguish_filename_loads_and_environment_writes(self):
+    def test_elisp_drivers_distinguish_filename_loads_and_environment_writes(self) -> None:
         path = "reader.el"
         self.add_file(path, '(load "settings")\n'
                             '(defun read-key () (getenv "KEY"))\n'
@@ -191,7 +193,7 @@ allowed_dependencies = []
             ("read", path, "KEY"),
         ])
 
-    def test_shell_drivers_report_literal_loads_and_reject_computed_targets(self):
+    def test_shell_drivers_report_literal_loads_and_reject_computed_targets(self) -> None:
         path = "reader.sh"
         self.add_file(path, '#!/bin/sh\n. ./settings.sh\nprintf "%s" "$KEY"\n')
         self.assertEqual(list(adapters._shell_outgoing_edges(self.repo, path)), [
@@ -204,7 +206,7 @@ allowed_dependencies = []
         with self.assertRaisesRegex(ValueError, "computed|dynamic|literal|expansion"):
             list(adapters._shell_outgoing_edges(self.repo, path))
 
-    def test_binary_lines_do_not_prevent_other_counts_and_missing_head_has_reasons(self):
+    def test_binary_lines_do_not_prevent_other_counts_and_missing_head_has_reasons(self) -> None:
         self.commit_all()
         self.add_file("data.bin", b"\x00\x01")
         self.commit_all()
@@ -214,14 +216,14 @@ allowed_dependencies = []
         cost = adapters.measure_change_cost(self.repo, "HEAD^", "HEAD")
         self.assertEqual(cost["files_added"], 1)
         self.assertEqual(cost["lines_added"], cost["lines_removed"])
-        self.assertEqual(cost["lines_added"]["status"], "not measured")
+        self.assertEqual(report_text(cost, "lines_added", "status"), "not measured")
         missing = adapters.measure_change_cost(self.repo, "HEAD^", None)
         self.assertEqual(set(missing), set(cost))
-        self.assertEqual(set(row["reason"] for row in missing.values()), {
+        self.assertEqual(set(report_text(row, "reason") for row in missing.values()), {
             "the candidate revision is unavailable",
         })
 
-    def test_policy_and_tool_deltas_when_files_are_removed(self):
+    def test_policy_and_tool_deltas_when_files_are_removed(self) -> None:
         self.add_file("tools.lock.toml", TOOLS_LOCK.read_bytes())
         self.commit_all()
         for path in ("quality-gate.toml", "tools.lock.toml"):
@@ -241,9 +243,9 @@ allowed_dependencies = []
         self.assertEqual(change_cost._modules(before, after, paths), (0, 0))
         self.assertEqual(change_cost._policy_change(before, after),
                          (0, len(set(change_cost._policy_keys(before.policy_data)))))
-        self.assertEqual(change_cost._tool_change(before, after), (0, len(before.tool_pins())))
+        self.assertEqual(change_cost._tool_change(before, after), (0, len(tuple(before.tool_pins()))))
 
-    def test_source_deltas_preserve_known_counts_when_environment_access_is_computed(self):
+    def test_source_deltas_preserve_known_counts_when_environment_access_is_computed(self) -> None:
         self.add_file("reader.py", "import os\n")
         self.commit_all()
         self.add_file("reader.py", "import os\nfrom sys import argv\nos.getenv(argv[1])\n")
@@ -251,9 +253,9 @@ allowed_dependencies = []
         before = change_cost.Endpoint(self.repo, "HEAD^", self.base / "before", {"reader.py": "100644"})
         after = change_cost.Endpoint(self.repo, "HEAD", self.base / "after", {"reader.py": "100644"})
 
-        edges = change_cost._source_change(before, after, "outgoing_edges", adapters._language_driver)
+        edges = change_cost._source_change(before, after, "outgoing_edges", adapters._source_driver)
         self.assertEqual(edges, (1, 0))
         with self.assertRaisesRegex(
             change_cost.MeasurementUnavailableError, "reader.py.*computed environment",
         ):
-            change_cost._environment_change(before, after, adapters._language_driver)
+            change_cost._environment_change(before, after, adapters._source_driver)

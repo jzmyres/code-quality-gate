@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import ast
+from support import syntax_node
 import os
 import sys
 import tempfile
@@ -16,7 +17,7 @@ from quality_gate import python_mutation
 
 class MessageTests(unittest.TestCase):
     def generated(self, source: str) -> list[python_mutation.Mutation]:
-        function = ast.parse(source).body[0]
+        function = syntax_node(ast.parse(source).body[0], ast.FunctionDef)
         return python_mutation._mutations(function, source, 100)
 
     def test_a_non_ascii_prefix_is_shown_with_its_bytes(self) -> None:
@@ -98,7 +99,7 @@ class MessageTests(unittest.TestCase):
             "    )\n"
             '    return "éé" if x == 1 else text\n'
         )
-        function = ast.parse(source).body[0]
+        function = syntax_node(ast.parse(source).body[0], ast.FunctionDef)
         changes = python_mutation._raw_changes(function)
         records = python_mutation._mutations(function, source, 100)
         self.assertEqual(len(records), len(changes))
@@ -108,10 +109,10 @@ class MessageTests(unittest.TestCase):
                 if change.delete:
                     segment = ast.get_source_segment(source, change.target)
                     self.assertEqual(
-                        record.mutated_line, "deleted: " + segment.split("\n", 1)[0]
+                        record.mutated_line, "deleted: " + (segment or "").split("\n", 1)[0]
                     )
                     continue
-                replacement = ast.unparse(change.replacement_node)
+                replacement = ast.unparse(syntax_node(change.replacement_node, ast.AST))
                 self.assertEqual(
                     record.mutated_line.count(replacement), 1,
                     record.mutated_line,
@@ -119,7 +120,7 @@ class MessageTests(unittest.TestCase):
 
     def test_mutated_line_uses_the_change_span(self) -> None:
         source = "def work():\n    return 1\n"
-        function = ast.parse(source).body[0]
+        function = syntax_node(ast.parse(source).body[0], ast.FunctionDef)
         change = next(
             item for item in python_mutation._raw_changes(function)
             if item.operator == "n+1"

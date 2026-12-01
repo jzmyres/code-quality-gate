@@ -47,7 +47,7 @@ required_tiers = [1]          # optional; must contain 1
 [classes.python]
 code = true
 description = "Python programs"
-checks = ["lint", "clones", "tests", "crap"]
+checks = ["lint", "types", "clones", "tests", "crap"]
 
 [classes.config]
 code = false
@@ -65,6 +65,12 @@ enforcement = "enforced"
 # baseline = "quality-gate-lint.toml"
 # load_path = ["lisp", "emacs/lisp"]  # optional repository-relative directories
 # emacs = "emacs"                     # optional command or path
+# budget_seconds = 900                # optional
+
+[checks.types]
+adapter = "types"
+tier = 1
+enforcement = "enforced"
 # budget_seconds = 900                # optional
 
 [checks.clones]
@@ -191,11 +197,17 @@ Rules:
   cohort. Pytest originals and mutants run in fresh copies from the same snapshot. Source bytes used
   for selection must match the snapshot. `mutant_seconds`
   bounds each child invocation, and `run_seconds` includes both cohorts, copying and cleanup.
-* `python_shape` requires `base` and `crap_check`, and has no `baseline` key. `scope`
-  is `changed` or `tree`; `crap_check` names a `python_crap` check whose `threshold`
+* `shape` replaces the `python_shape` adapter identifier. It requires `base` and `crap_check`
+  and has no `baseline` key. `scope` is `changed` or `tree`. `crap_check` names a `python_crap`
+  or `elisp_crap` check whose `threshold`
   is CPF's limit; `max_chain` is an integer of at least 1; `clone_min_tokens` is 20-49;
   `clone_similarity` is a finite number in [0.5, 1.0]. An unknown or invalid value is a
   configuration error, never a skipped rule.
+  The registry provides Python facts through `ast`, Emacs Lisp facts through the batch Emacs
+  reader and shell facts through pinned shfmt. Python test functions and Emacs Lisp
+  `ert-deftest` bodies supply direct-test references. Shell uses the suites declared by the
+  policy's shell test class. With no registered shell test-suite driver, shell functions have
+  no direct test. The metric version is `python-shape/1`.
   With `scope = "changed"`, a policy base that resolves to HEAD on a clean tree leaves
   the check unmeasured when the caller supplies neither `--diff-base` nor `QG_DIFF_BASE`.
   The result has `execution: "not_run"`, `outcome: "unsupported"`, `satisfied: false`,
@@ -236,6 +248,15 @@ Rules:
 * Lint's `measurement.diagnostics` lists the `path`, `line`, `rule` and
   `message` of each diagnostic. `measurement.not_measured` lists inputs
   without a driver, including shell paths with reason `bash: lint not measured`.
+* `types` belongs to the `interface` layer and measures Python with pinned mypy
+  1.18.2 in strict mode. The gate loads only the four verified tool packages
+  into isolated Python. The threshold is zero and the adapter accepts no baseline.
+  Its measurement uses the same diagnostic and unmeasured fields as lint, with the
+  mypy error code in `rule`. Calls to `typing.cast` use rule `cast`. Calls to `getattr`
+  or `hasattr` with a string-literal attribute name use rule `dynamic-attribute`.
+  Bash and Emacs Lisp are reported as `types not measured`.
+  A launch or parse failure names mypy and the input paths. At the next gate pin
+  bump, Python consumers must add an enforced `types` check to their Python classes.
 * The `elisp_compile` and `elisp_checkdoc` adapters were removed. Policies
   that use them fail to load with the standard unknown-adapter error.
   Check IDs are consumer-chosen. Use an entry with `adapter = "lint"`,
@@ -296,12 +317,13 @@ without a language condition apply to every consumer.
 | `names` | Yes | Python, Emacs Lisp | 0 |
 | `python_crap` | Yes | Python | 6 |
 | `python_mutation` | No | Python | — |
-| `python_shape` | Yes | Python | 0 findings, `max_chain` at most 6, `clone_min_tokens` at most 30, `clone_similarity` at most 0.95 |
+| `shape` | Yes | Python, Emacs Lisp, Bash | 0 findings, `max_chain` at most 6, `clone_min_tokens` at most 30, `clone_similarity` at most 0.95 |
 | `python_tests` | Yes | Python | — |
 | `secrets` | Yes | Repository | — |
 | `source_chars` | Yes | All | 0 |
 | `speculative_generality` | Yes | Python, Emacs Lisp, Bash | 0 |
 | `swallowed_errors` | Yes | Python, Emacs Lisp, Bash | 0 |
+| `types` | Yes | Python | 0 |
 | `variant_dispatch` | Yes | Python, Emacs Lisp, Bash | 0 |
 | `verification` | Yes | Python | 0 |
 
@@ -729,10 +751,11 @@ The same `tests` evidence identifies producers for verification and its
 | `python_tests` | `tests` |
 | `elisp_tests` | `tests` |
 | `lint` | `static` |
+| `types` | `static` |
 | `names` | `static` |
 | `clones` | `duplication` |
 | `python_crap` | `crap` |
-| `python_shape` | `duplication` |
+| `shape` | `duplication` |
 | `module_graph` | `static` |
 | `module_tree` | `static` |
 | `env_surface` | `static` |

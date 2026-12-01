@@ -13,7 +13,7 @@ import re
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import TypeVar
 
 from .files import (
     DiffBase,
@@ -23,7 +23,9 @@ from .files import (
     live_diff_paths,
     read_regular,
 )
-from .gate_result import _baseline_entries, _configuration_error, _finish_ratchet, _ratchet_error
+from .gate_result import (
+    AdapterContext, CheckResult, _baseline_entries, _configuration_error, _finish_ratchet, _ratchet_error,
+)
 from .policy import (
     ConfigError,
     GateError,
@@ -65,7 +67,7 @@ class SourceCharsSpec:
 
 
 def _source_chars_spec(
-    raw: dict[str, Any], root: Path, path: Path, full_key: str
+    raw: dict[str, object], root: Path, path: Path, full_key: str
 ) -> ParsedSpec:
     _names(raw, "allow", ALLOW_NAMES, path, full_key)
     _names(raw, "deny", DENY_NAMES, path, full_key)
@@ -81,6 +83,7 @@ def _source_chars_spec(
         ("static",),
         threshold=0,
         baseline=baseline,
+        diff_reference=spec.base if spec.scope == "changed" else None,
     )
 
 
@@ -98,8 +101,11 @@ def _line_starts(text: str | bytes) -> list[int]:
     return [-1] + [index for index, value in enumerate(text) if value == newline]
 
 
+_EncodedText = TypeVar("_EncodedText", str, bytes)
+
+
 def _rejected_findings(
-    relative: str, text: str | bytes, pattern: re.Pattern[Any]
+    relative: str, text: _EncodedText, pattern: re.Pattern[_EncodedText]
 ) -> list[Finding]:
     """One finding per rejected code point, counting every occurrence."""
     starts = _line_starts(text)
@@ -231,9 +237,10 @@ def _changed_files(root: Path, spec: SourceCharsSpec, base: DiffBase) -> list[st
 
 
 def _source_chars_measurement(
-    context: Any,
+    context: AdapterContext,
 ) -> tuple[list[str], list[Finding], DiffBase | None]:
     spec = context.check.spec
+    assert isinstance(spec, SourceCharsSpec)
     mark_step("file selection")
     selected = _select_files(
         context.config, context.check, context.files, context.classes
@@ -242,7 +249,7 @@ def _source_chars_measurement(
     if spec.scope == "changed":
         base = diff_base(
             context.root, spec.base,
-            resolved=getattr(context, "base_override", None),
+            resolved=context.base_override,
         )
         changed = set(_changed_files(context.root, spec, base))
         selected = [relative for relative in selected if relative in changed]
@@ -250,7 +257,7 @@ def _source_chars_measurement(
     return selected, measure_source_chars(context.root, selected), base
 
 
-def _run_source_chars(context: Any) -> Any:
+def _run_source_chars(context: AdapterContext) -> CheckResult:
     check = context.check
     start = time.monotonic()
     try:

@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from support import GATE, FixtureCase
+from support import GATE, FixtureCase, report_array, report_object, report_rows, report_text
 from quality_gate import files, runner
 
 
@@ -18,7 +18,7 @@ WORKFLOW = GATE / ".github" / "workflows" / "check.yml"
 STEP = "Resolve the judged change"
 
 
-def load_workflow(path: Path) -> dict:
+def load_workflow(path: Path) -> dict[str, object]:
     parsed = subprocess.check_output(
         [
             "perl", "-MCPAN::Meta::YAML", "-MJSON::PP", "-e",
@@ -29,14 +29,14 @@ def load_workflow(path: Path) -> dict:
         ],
         timeout=15,
     )
-    return json.loads(parsed)
+    return report_object(json.loads(parsed))
 
 
 def workflow_script() -> str:
     """Read the base step with the test's own user in place of the workflow user."""
-    steps = load_workflow(WORKFLOW)["jobs"]["check"]["steps"]
+    steps = report_rows(load_workflow(WORKFLOW), "jobs", "check", "steps")
     step = next(step for step in steps if step.get("name") == STEP)
-    return step["run"].replace("runuser -u gate -- ", "")
+    return report_text(step, "run").replace("runuser -u gate -- ", "")
 
 
 class ResolveChangeStepTests(FixtureCase):
@@ -173,13 +173,13 @@ class ResolveChangeStepTests(FixtureCase):
                 self.assertIsNone(written)
                 self.assertIn("no base commit for pull_request", result.stderr)
 
-    def test_the_base_checkout_contains_the_event_commit(self):
+    def test_the_base_checkout_contains_the_event_commit(self) -> None:
         self.commit({"README.md": "# candidate\n"}, "candidate changes a file")
-        steps = load_workflow(WORKFLOW)["jobs"]["check"]["steps"]
+        steps = report_rows(load_workflow(WORKFLOW), "jobs", "check", "steps")
         extract = next(step for step in steps if step.get("name") == "Extract the base checkout")
         env_file = self.base / "extract-env"
         result = subprocess.run(
-            ["bash", "-eo", "pipefail", "-c", extract["run"].replace("runuser -u gate -- ", "")],
+            ["bash", "-eo", "pipefail", "-c", report_text(extract, "run").replace("runuser -u gate -- ", "")],
             cwd=self.repo, capture_output=True, text=True, timeout=15,
             env=self.env({
                 "GITHUB_ENV": str(env_file),
@@ -232,23 +232,23 @@ def _tracked_full_entries() -> dict[str, str]:
                 if _GATE_CHECK.search(recipe):
                     entries[f"{path}:{name}"] = recipe
         elif path.endswith((".yml", ".yaml")):
-            for job in load_workflow(GATE / path)["jobs"].values():
-                for step in job.get("steps", []):
-                    script = step.get("run", "")
+            for job in report_object(load_workflow(GATE / path), "jobs").values():
+                for step in report_rows(report_object(job).get("steps", [])):
+                    script = report_text(step.get("run", ""))
                     if _GATE_CHECK.search(script) or _MAKE_CHECK.search(script):
                         entries[f"{path}:{step['name']}"] = script
     return entries
 
 
 class FullVerificationEntryTests(FixtureCase):
-    def test_tracked_discovery_preserves_git_diagnostics(self):
+    def test_tracked_discovery_preserves_git_diagnostics(self) -> None:
         diagnostic = "fatal: injected workflow discovery failure"
         child = runner.RunResult(("git",), "completed", 128, stderr=diagnostic.encode())
         with mock.patch.object(files, "run", return_value=child):
             with self.assertRaisesRegex(files.GitInspectionError, diagnostic):
                 _tracked_full_entries()
 
-    def _capture_invocation(self, entry: str, recipe: str, *make_args: str) -> list[dict]:
+    def _capture_invocation(self, entry: str, recipe: str, *make_args: str) -> list[dict[str, object]]:
         gate = self.base / "python3"
         gate.write_text(
             f"#!{sys.executable}\n"
@@ -281,9 +281,11 @@ class FullVerificationEntryTests(FixtureCase):
             capture_output=True, text=True, timeout=15,
         )
         self.assertEqual(result.returncode, 0, f"{entry}: {result.stdout}{result.stderr}")
-        return [json.loads(line) for line in result.stdout.splitlines() if line.startswith("{")]
+        return [
+            report_object(json.loads(line)) for line in result.stdout.splitlines() if line.startswith("{")
+        ]
 
-    def test_make_check_passes_the_optional_diff_base(self):
+    def test_make_check_passes_the_optional_diff_base(self) -> None:
         argv = ["-I", "qg.py", "check", "--full"]
         [default] = self._capture_invocation("Makefile:check", "")
         [explicit] = self._capture_invocation("Makefile:check", "", "DIFF_BASE=HEAD^{commit}")
@@ -292,20 +294,20 @@ class FullVerificationEntryTests(FixtureCase):
         self.assertFalse(default["diff_base_exported"])
         self.assertFalse(explicit["diff_base_exported"])
 
-    def test_pull_request_invokes_the_base_program_and_policy(self):
+    def test_pull_request_invokes_the_base_program_and_policy(self) -> None:
         workflow = load_workflow(WORKFLOW)
-        self.assertIn("pull_request", workflow["on"])
-        steps = workflow["jobs"]["check"]["steps"]
+        self.assertIn("pull_request", report_object(workflow, "on"))
+        steps = report_rows(workflow, "jobs", "check", "steps")
         trusted_step = next(step for step in steps if step.get("name") == "Run the gate")
         self.assertEqual(trusted_step["if"], "github.event_name != 'workflow_dispatch'")
-        [invocation] = self._capture_invocation("Run the gate", trusted_step["run"])
+        [invocation] = self._capture_invocation("Run the gate", report_text(trusted_step, "run"))
         base = self.base / "trusted checkout"
         self.assertEqual(invocation["argv"], [
             "-I", "-B", str(base / "qg.py"), "--repo", str(self.repo),
             "check", "--full", "--policy-from", str(base),
         ])
 
-    def test_tracked_full_verification_entries_capture_explicit_full(self):
+    def test_tracked_full_verification_entries_capture_explicit_full(self) -> None:
         discovered = _tracked_full_entries()
         missing = sorted(_FULL_ENTRIES - discovered.keys())
         extra = sorted(discovered.keys() - _FULL_ENTRIES)
@@ -318,8 +320,10 @@ class FullVerificationEntryTests(FixtureCase):
                 captured = self._capture_invocation(entry, discovered[entry])
                 self.assertTrue(captured, f"{entry}: gate invocation did not resolve")
                 for row in captured:
-                    self.assertIn("--full", row["argv"], f"{entry}: missing --full in {row['argv']}")
-                    self.assertIn("check", row["argv"], entry)
+                    self.assertIn(
+                        "--full", report_array(row, "argv"), f"{entry}: missing --full in {row['argv']}"
+                    )
+                    self.assertIn("check", report_array(row, "argv"), entry)
                     self.assertEqual(row["base"], "fixture-event-base")
                     if entry.startswith(".github/workflows/"):
                         self.assertEqual(row["user"], "gate")

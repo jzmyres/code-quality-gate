@@ -5,11 +5,13 @@ import re
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import TypedDict, Unpack
 
 from . import output_patterns, policy
 from .files import _class_text
-from .gate_result import _adapter_selection, _check_result, _tests_result
+from .gate_result import (
+    AdapterContext, CheckResult, _adapter_selection, _check_result, _tests_result,
+)
 from .policy import (
     DEFAULT_BUDGET_SECONDS,
     CheckDef,
@@ -37,7 +39,7 @@ class CommandSpec:
 
 
 def _command_spec(
-    raw: dict[str, Any], root: Path, path: Path, full_key: str
+    raw: dict[str, object], root: Path, path: Path, full_key: str
 ) -> ParsedSpec:
     spec = _parse_command(raw, path, full_key)
     evidence = ("tests",) if spec.tests_pattern is not None else ("static",)
@@ -45,7 +47,7 @@ def _command_spec(
 
 
 def _parse_command(
-    raw: dict[str, Any], path: Path, full_key: str
+    raw: dict[str, object], path: Path, full_key: str
 ) -> CommandSpec:
     run = policy._argv_list(raw, "run", path, f"{full_key}.run")
     if not run:
@@ -98,9 +100,8 @@ _TOOL_ARGUMENT = re.compile(r"\{tool:(?P<name>[^{}]+)\}")
 
 
 def _expand_run(
-    check: CheckDef, files: list[str]
+    spec: CommandSpec, files: list[str]
 ) -> tuple[list[str], str | None]:
-    spec = check.spec
     file_arguments = [_file_argument(name) for name in files]
     expanded: list[str] = []
     for argument in spec.run:
@@ -118,27 +119,41 @@ def _expand_run(
     return expanded, None
 
 
+_TestCounts = TypedDict("_TestCounts", {
+    "measurement": dict[str, int],
+    "tests_ran": int,
+    "tests_skipped": int,
+}, total=False)
+
+
+class _FailureFields(_TestCounts, total=False):
+    outcome: str
+    execution: str
+    diagnostics: Diagnostics
+    combined: str
+
+
 def _command_failure(
     check: CheckDef,
-    spec: Any,
+    spec: CommandSpec,
     start: float,
     prefix: str,
     reason: str,
-    **fields: Any,
-) -> Any:
+    **fields: Unpack[_FailureFields],
+) -> CheckResult:
     return _tests_result(check, spec, start, prefix, reason, **fields)
 
 
 def _expanded_or_failure(
     check: CheckDef,
-    spec: Any,
+    spec: CommandSpec,
     selected: list[str],
     prefix: str,
     start: float,
-) -> tuple[list[str] | None, Any | None]:
+) -> tuple[list[str] | None, CheckResult | None]:
     try:
         mark_step("command preparation")
-        expanded, unsupported = _expand_run(check, selected)
+        expanded, unsupported = _expand_run(spec, selected)
     except UsageError as error:
         return None, _command_failure(
             check,
@@ -166,12 +181,12 @@ def _expanded_or_failure(
 
 def _termination_failure(
     check: CheckDef,
-    spec: Any,
+    spec: CommandSpec,
     start: float,
     prefix: str,
     result: RunResult,
     diagnostics: Diagnostics,
-) -> Any | None:
+) -> CheckResult | None:
     combined = result.combined_text
     outcome = execution_outcome(result.execution)
     if outcome.error:
@@ -197,6 +212,7 @@ def _termination_failure(
             combined=combined,
         )
     if outcome.signal:
+        assert result.returncode is not None
         return _command_failure(
             check,
             spec,
@@ -222,12 +238,12 @@ def _termination_failure(
 
 def _pattern_failure(
     check: CheckDef,
-    spec: Any,
+    spec: CommandSpec,
     start: float,
     prefix: str,
     diagnostics: Diagnostics,
     evaluation: RunResult | None,
-) -> Any:
+) -> CheckResult:
     if evaluation is not None and evaluation.execution == "budget":
         return _command_failure(
             check,
@@ -252,13 +268,13 @@ def _pattern_failure(
 
 def _command_test_fields(
     check: CheckDef,
-    spec: Any,
+    spec: CommandSpec,
     start: float,
     prefix: str,
-    matches: dict[str, Any],
+    matches: output_patterns.PatternMatches,
     diagnostics: Diagnostics,
     combined: str,
-) -> tuple[dict[str, Any], Any | None]:
+) -> tuple[_TestCounts, CheckResult | None]:
     if spec.tests_pattern_re is None:
         return {}, None
     mark_step("test count analysis")
@@ -299,26 +315,27 @@ def _command_test_fields(
 
 def _command_evidence(
     check: CheckDef,
-    spec: Any,
+    spec: CommandSpec,
     start: float,
     prefix: str,
     result: RunResult,
     diagnostics: Diagnostics,
     deadline: float,
-) -> Any:
+) -> CheckResult:
     combined = result.combined_text
-    patterns = output_patterns._command_patterns(spec)
-    matches: dict[str, Any] = {}
+    patterns = output_patterns._command_patterns(spec, spec.must_match)
+    matches: output_patterns.PatternMatches = {}
     if patterns:
-        matches, evaluation = output_patterns._pattern_matches(
+        matched, evaluation = output_patterns._pattern_matches(
             patterns,
             combined,
             max(0.0, deadline - time.monotonic()),
         )
-        if matches is None:
+        if matched is None:
             return _pattern_failure(
                 check, spec, start, prefix, diagnostics, evaluation
             )
+        matches = matched
     fields, failure = _command_test_fields(
         check, spec, start, prefix, matches, diagnostics, combined
     )
@@ -350,9 +367,10 @@ def _command_evidence(
     return outcome
 
 
-def _run_command(context: Any) -> Any:
+def _run_command(context: AdapterContext) -> CheckResult:
     root, check, prefix = context.root, context.check, context.prefix
     spec, start, selected, names = _adapter_selection(context)
+    assert isinstance(spec, CommandSpec)
     if any(map(is_files_argument, spec.run)) and not selected:
         return _command_failure(
             check,

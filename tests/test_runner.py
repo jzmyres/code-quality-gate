@@ -5,6 +5,7 @@ import contextlib
 import importlib
 import io
 import os
+import selectors
 import signal
 import subprocess
 import sys
@@ -13,10 +14,12 @@ import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from contextlib import AbstractContextManager
+from typing import IO
 from unittest import mock
 
 from support import GATE
+from quality_gate.runner import RunResult
 
 sys.path.insert(0, str(GATE))
 runner = importlib.import_module("quality_gate.runner")
@@ -127,8 +130,8 @@ def _detached_child_program(pid_file: Path) -> str:
     )
 
 def _run_detached(
-    program: str, pid_file: Path, patch: Any,
-) -> tuple[runner.RunResult, int]:
+    program: str, pid_file: Path, patch: AbstractContextManager[object],
+) -> tuple[RunResult, int]:
     with patch:
         result = runner.run(
             [sys.executable, "-c", program], budget_seconds=5
@@ -139,7 +142,7 @@ def _run_detached(
 
 
 class WorkerCountTests(unittest.TestCase):
-    def setUp(self):
+    def setUp(self) -> None:
         self.cgroup_root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.cgroup_membership = self.cgroup_root / "self-cgroup"
         self.cgroup_membership.write_text("0::/user.slice/gate.scope\n", encoding="utf-8")
@@ -151,7 +154,7 @@ class WorkerCountTests(unittest.TestCase):
         self.enterContext(mock.patch.object(runner.os, "cpu_count", return_value=16))
         self.enterContext(mock.patch.object(runner.os, "sched_getaffinity", return_value=set(range(12))))
 
-    def test_default_workers_respect_quota_and_affinity(self):
+    def test_default_workers_respect_quota_and_affinity(self) -> None:
         for content, expected in (
             ("300000 100000", 3), ("150000 100000", 2), ("max 100000", 12),
             ("10000 100000", 1), ("1300000 100000", 12),
@@ -160,38 +163,38 @@ class WorkerCountTests(unittest.TestCase):
                 self.cpu_max.write_text(content + "\n", encoding="utf-8")
                 self.assertEqual(runner.default_workers(), expected)
 
-    def test_default_workers_without_cgroup_v2(self):
+    def test_default_workers_without_cgroup_v2(self) -> None:
         self.cgroup_membership.write_text("2:cpu:/user.slice/gate.scope\n", encoding="utf-8")
         self.cpu_max.write_text("300000 100000\n", encoding="utf-8")
         self.assertEqual(runner.default_workers(), 12)
 
-    def test_default_workers_without_cpu_max(self):
+    def test_default_workers_without_cpu_max(self) -> None:
         self.assertEqual(runner.default_workers(), 12)
 
-    def test_default_workers_inherit_parent_quota_without_child_quota(self):
+    def test_default_workers_inherit_parent_quota_without_child_quota(self) -> None:
         self.parent_cpu_max.write_text("300000 100000\n", encoding="utf-8")
         self.assertEqual(runner.default_workers(), 3)
 
-    def test_default_workers_use_tighter_of_parent_and_child_quotas(self):
+    def test_default_workers_use_tighter_of_parent_and_child_quotas(self) -> None:
         for parent, child in ((600000, 200000), (200000, 600000)):
             with self.subTest(parent=parent, child=child):
                 self.parent_cpu_max.write_text(f"{parent} 100000\n", encoding="utf-8")
                 self.cpu_max.write_text(f"{child} 100000\n", encoding="utf-8")
                 self.assertEqual(runner.default_workers(), 2)
 
-    def test_default_workers_walk_to_cgroup_root(self):
+    def test_default_workers_walk_to_cgroup_root(self) -> None:
         (self.cgroup_root / "cpu.max").write_text("100000 100000\n", encoding="utf-8")
         self.parent_cpu_max.write_text("max 100000\n", encoding="utf-8")
         self.cpu_max.write_text("200000 100000\n", encoding="utf-8")
         self.assertEqual(runner.default_workers(), 1)
 
-    def test_default_workers_reject_missing_cgroup_directory(self):
+    def test_default_workers_reject_missing_cgroup_directory(self) -> None:
         self.cgroup_membership.write_text("0::/user.slice/missing.scope\n", encoding="utf-8")
         with self.assertRaises(OSError) as raised:
             runner.default_workers()
         self.assertIn(str(self.cgroup_root / "user.slice/missing.scope"), str(raised.exception))
 
-    def test_default_workers_reject_invalid_ancestor_cpu_max(self):
+    def test_default_workers_reject_invalid_ancestor_cpu_max(self) -> None:
         self.cpu_max.write_text("100000 100000\n", encoding="utf-8")
         content = b"invalid\n"
         self.parent_cpu_max.write_bytes(content)
@@ -200,14 +203,14 @@ class WorkerCountTests(unittest.TestCase):
         self.assertIn(str(self.parent_cpu_max), str(raised.exception))
         self.assertIn(repr(content), str(raised.exception))
 
-    def test_default_workers_reject_unreadable_ancestor_cpu_max(self):
+    def test_default_workers_reject_unreadable_ancestor_cpu_max(self) -> None:
         self.parent_cpu_max.mkdir()
         with self.assertRaises(OSError) as raised:
             runner.default_workers()
         self.assertIn(str(self.parent_cpu_max), str(raised.exception))
         self.assertIn("content unavailable", str(raised.exception))
 
-    def test_default_workers_reject_invalid_cpu_max(self):
+    def test_default_workers_reject_invalid_cpu_max(self) -> None:
         for content in (b"invalid\n", b"300000 0\n", b"max nope\n", b"\xff 100000\n"):
             with self.subTest(content=content):
                 self.cpu_max.write_bytes(content)
@@ -216,7 +219,7 @@ class WorkerCountTests(unittest.TestCase):
                 self.assertIn(str(self.cpu_max), str(raised.exception))
                 self.assertIn(repr(content), str(raised.exception))
 
-    def test_default_workers_reject_unreadable_cpu_max(self):
+    def test_default_workers_reject_unreadable_cpu_max(self) -> None:
         self.cpu_max.write_text("300000 100000\n", encoding="utf-8")
         with mock.patch.object(Path, "read_bytes", side_effect=PermissionError("permission denied")):
             with self.assertRaises(OSError) as raised:
@@ -285,7 +288,7 @@ class ReadChunkTests(unittest.TestCase):
         scan_times = []
         key = SimpleNamespace(fd=12, data="stdout")
 
-        def select(_timeout):
+        def select(_timeout: float | None) -> list[tuple[SimpleNamespace, int]]:
             nonlocal now
             now = next(ticks)
             return [(key, 1)]
@@ -442,35 +445,37 @@ class ChildProcessTests(unittest.TestCase):
         gate_pid = str(os.getpid())
         direct = ""
         draining = False
-        original_spawn = runner._spawn
+        original_popen = runner._popen
         original_close = runner._close
         original_fields = runner._proc_fields
 
-        def spawn(*args):
+        def popen(
+            argv: tuple[str, ...], cwd: os.PathLike[str] | str | None, env: dict[str, str] | None, stdin: int,
+        ) -> subprocess.Popen[bytes]:
             nonlocal direct, draining
-            process, failure = original_spawn(*args)
-            if process is not None:
-                direct = str(process.pid)
-                draining = True
-            return process, failure
+            process: subprocess.Popen[bytes] = original_popen(argv, cwd, env, stdin)
+            direct = str(process.pid)
+            draining = True
+            return process
 
-        def close(*args):
+        def close(selector: selectors.BaseSelector, streams: dict[str, IO[bytes]]) -> None:
             nonlocal draining
             draining = False
-            original_close(*args)
+            original_close(selector, streams)
 
-        def listing(path):
+        def listing(path: str) -> list[str]:
             if draining and path == "/proc":
                 return [direct, known, unreadable, first, second]
             return [*os.listdir(path), known] if path == "/proc" else os.listdir(path)
 
-        def fields(path):
+        def fields(path: str) -> list[str] | None:
             name = Path(path).parent.name
             if name == unreadable:
                 raise PermissionError("synthetic unreadable process record")
             if name in (direct, known, first, second):
                 return ["Z", gate_pid]
-            return original_fields(path)
+            fields: list[str] | None = original_fields(path)
+            return fields
 
         runner_os = mock.Mock(wraps=os)
         runner_os.WNOHANG = os.WNOHANG
@@ -478,7 +483,7 @@ class ChildProcessTests(unittest.TestCase):
         runner_os.waitpid.side_effect = ChildProcessError
         with (
             mock.patch.object(runner, "os", runner_os),
-            mock.patch.object(runner, "_spawn", side_effect=spawn),
+            mock.patch.object(runner, "_popen", side_effect=popen),
             mock.patch.object(runner, "_close", side_effect=close),
             mock.patch.object(runner, "_proc_fields", side_effect=fields),
         ):
@@ -595,7 +600,7 @@ class ChildProcessTests(unittest.TestCase):
             runner, "_stop_adopted", return_value=runner.DESCENDANT_ERROR
         ), contextlib.redirect_stderr(captured):
             runner._finish_interrupted(error, process, set())
-        notes = getattr(error, "__notes__", [])
+        notes = error.__notes__
         self.assertTrue(any(
             runner.CLEANUP_ERROR in note for note in notes
         ), notes)
@@ -684,7 +689,7 @@ class RunInterruptTests(unittest.TestCase):
 class InterruptCleanupTests(unittest.TestCase):
     """An interrupt returns within the cleanup deadline, whatever liveness says."""
 
-    def _interrupted(self, patch: Any) -> tuple[float, int]:
+    def _interrupted(self, patch: AbstractContextManager[object]) -> tuple[float, int]:
         """Interrupt one real child under PATCH, and return its time and pid."""
         with tempfile.TemporaryDirectory() as directory:
             pid_file = Path(directory) / "pid"
@@ -702,7 +707,7 @@ class InterruptCleanupTests(unittest.TestCase):
                 time.sleep(0.01)
         return elapsed, pid
 
-    def _assert_bounded_and_reaped(self, patch: Any) -> None:
+    def _assert_bounded_and_reaped(self, patch: AbstractContextManager[object]) -> None:
         elapsed, pid = self._interrupted(patch)
         self.assertLess(elapsed, runner.CLEANUP_SECONDS + 3.0)
         self.assertFalse(_zombie(pid))
@@ -740,7 +745,7 @@ class UnconfirmedCleanupTests(unittest.TestCase):
             pid = int(pid_file.read_text(encoding="utf-8"))
         self.assertIn(f"process group {pid}", captured.getvalue())
         self.assertIn(runner.CLEANUP_ERROR, captured.getvalue())
-        notes = getattr(error, "__notes__", [])
+        notes = error.__notes__
         self.assertTrue(
             any(
                 f"process group {pid}" in note
@@ -759,7 +764,8 @@ class UnconfirmedCleanupTests(unittest.TestCase):
             signals_before_reap[:] = [
                 call.args[1] for call in signal_group.call_args_list if call.args[0] == process.pid
             ]
-            return real_reap(process)
+            reaped: bool = real_reap(process)
+            return reaped
 
         with (
             mock.patch.object(runner, "_group_alive", return_value=True),

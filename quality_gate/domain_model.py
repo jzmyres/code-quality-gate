@@ -5,7 +5,7 @@ from collections import defaultdict
 from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass
 
-from .comments import CommentSource, ReadError
+from .comments import CommentDriver, CommentSource, ReadError
 from .files import MeasurementUnavailableError, partition_languages
 from .ratchet import Location
 
@@ -33,7 +33,7 @@ class Finding:
     parameters: tuple[str, ...]
     functions: tuple[Function, ...]
 
-    def to_json(self) -> dict:
+    def to_json(self) -> dict[str, object]:
         parameters = ", ".join(self.parameters)
         sites = ", ".join(f"{fn.path}:{fn.line} {fn.name}" for fn in self.functions)
         label = self.kind.replace("_", " ")
@@ -73,9 +73,11 @@ def measure(
     source: CommentSource,
     languages: Mapping[str, str | None],
     *,
-    driver_for: Callable[[str | None], Callable],
+    driver_for: Callable[[str | None], CommentDriver[CommentSource, Signature]],
 ) -> tuple[list[Finding], list[dict[str, str]], list[ReadError]]:
-    signatures, unavailable, errors = [], [], []
+    signatures: list[Signature] = []
+    unavailable: list[dict[str, str]] = []
+    errors: list[ReadError] = []
     for language, paths in partition_languages(languages).items():
         try:
             driver = driver_for(language)

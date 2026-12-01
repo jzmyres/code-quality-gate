@@ -23,10 +23,11 @@ import signal
 import subprocess
 import sys
 import time
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from tempfile import TemporaryFile
-from typing import Any
+from typing import IO
 
 from .policy import UsageError
 
@@ -47,7 +48,7 @@ _PR_SET_CHILD_SUBREAPER = 36
 _PIPE_READ = 65536
 
 
-def _cpu_max_cores(content):
+def _cpu_max_cores(content: bytes) -> int | None:
     quota, period = content.split()
     if not period.isdigit() or not (period_us := int(period)):
         raise ValueError
@@ -58,7 +59,7 @@ def _cpu_max_cores(content):
     return (int(quota) + period_us - 1) // period_us
 
 
-def _cgroup_directory(root, membership):
+def _cgroup_directory(root: Path, membership: Path) -> Path | None:
     for line in membership.read_text(encoding="utf-8").splitlines():
         if not line.startswith("0::"):
             continue
@@ -70,7 +71,7 @@ def _cgroup_directory(root, membership):
     return None
 
 
-def _read_cpu_max(path):
+def _read_cpu_max(path: Path) -> int | None:
     try:
         content = path.read_bytes()
     except FileNotFoundError:
@@ -83,7 +84,7 @@ def _read_cpu_max(path):
         raise OSError(f"{path}: expected a CPU quota and positive period, got {content!r}") from error
 
 
-def _cgroup_cpu_quota(root, membership):
+def _cgroup_cpu_quota(root: Path, membership: Path) -> int | None:
     directory = _cgroup_directory(root, membership)
     if directory is None:
         return None
@@ -134,7 +135,7 @@ class RunTimeoutError(UsageError):
 
 
 @contextlib.contextmanager
-def check_deadline(check: str, started: float, seconds: float):
+def check_deadline(check: str, started: float, seconds: float) -> Iterator[CheckDeadline]:
     """Set the current check, its deadline and the starting step name."""
     scope = CheckDeadline(check, started, seconds)
     token = _check_deadline.set(scope)
@@ -170,8 +171,8 @@ class Diagnostics:
     output_truncated: bool = False
     error: str | None = None
 
-    def to_json(self) -> dict[str, Any]:
-        document: dict[str, Any] = {
+    def to_json(self) -> dict[str, object]:
+        document: dict[str, object] = {
             "argv": self.argv,
             "exit_code": self.exit_code,
             "signal": self.signal,
@@ -538,14 +539,14 @@ def _read_chunk(fd: int) -> bytes | None:
 
 
 def _read_ready(
-    events: list[tuple[Any, int]],
+    events: list[tuple[selectors.SelectorKey, int]],
     selector: selectors.BaseSelector,
-    streams: dict[str, Any],
+    streams: dict[str, IO[bytes]],
     capture: _Capture,
 ) -> None:
     for key, _mask in events:
         fd = key.fd
-        name = key.data
+        name: str = key.data
         stream = streams[name]
         chunk = _read_chunk(fd)
         if chunk:
@@ -566,7 +567,7 @@ def _finished(process: subprocess.Popen[bytes], selector: selectors.BaseSelector
 def _drain(
     process: subprocess.Popen[bytes],
     selector: selectors.BaseSelector,
-    streams: dict[str, Any],
+    streams: dict[str, IO[bytes]],
     capture: _Capture,
     deadline: float,
     grace_seconds: float,
@@ -592,7 +593,7 @@ def _drain(
     return state.execution
 
 
-def _close(selector: selectors.BaseSelector, streams: dict[str, Any]) -> None:
+def _close(selector: selectors.BaseSelector, streams: dict[str, IO[bytes]]) -> None:
     selector.close()
     for stream in streams.values():
         with contextlib.suppress(OSError):
@@ -797,7 +798,7 @@ def run(
         group_gone = _reap(process)
         adopted_error = _stop_adopted(known)
         returncode = process.poll()
-        execution, error, timed_out = _execution_fields(
+        execution, cleanup_detail, timed_out = _execution_fields(
             execution, returncode, _cleanup_error(group_gone, adopted_error)
         )
         return RunResult(
@@ -810,7 +811,7 @@ def run(
             output_tail=bytes(capture.tail),
             output_truncated=capture.truncated,
             duration_seconds=time.monotonic() - started,
-            error=error,
+            error=cleanup_detail,
             timed_out=timed_out,
         )
     except BaseException as error:

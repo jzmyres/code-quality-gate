@@ -5,10 +5,15 @@ import importlib
 import json
 import sys
 import unittest
+from collections.abc import Callable
 from pathlib import Path
 
+from support import report_rows
 from support import BASE_CONFIG, GATE, FixtureCase, output, with_clones
 from quality_gate.adapters import load_config
+from quality_gate.command import CommandSpec
+from quality_gate.python_tests import PythonTestsSpec
+from quality_gate.policy import Config
 
 sys.path.insert(0, str(GATE))
 policy = importlib.import_module("quality_gate.policy")
@@ -355,7 +360,7 @@ allowed_dependencies = []
         self.assertEqual(document["decision"], "rejected")
         obligation = next(
             item
-            for item in document["obligations"]
+            for item in report_rows(document, "obligations")
             if item["class"] == "python" and item["tier"] == 2
         )
         self.assertEqual(obligation["status"], "unsatisfied")
@@ -373,7 +378,7 @@ allowed_dependencies = []
         self.assertEqual(result.returncode, 0, output(result))
         obligation = next(
             item
-            for item in document["obligations"]
+            for item in report_rows(document, "obligations")
             if item["class"] == "python" and item["tier"] == 2
         )
         self.assertEqual(obligation["status"], "exempted")
@@ -571,7 +576,7 @@ allowed_dependencies = []
 
     def test_scalar_reader_messages_match_the_pre_table_readers(self) -> None:
         path = Path("/policy.toml")
-        cases = (
+        cases: tuple[tuple[Callable[..., object], dict[str, object], dict[str, object], str], ...] = (
             (policy._integer, {}, {},
              "/policy.toml: value: expected an integer, got missing"),
             (policy._integer, {"value": "x"}, {},
@@ -662,10 +667,10 @@ allowed_dependencies = []
         class StringSubclass(str):
             pass
 
-        class ListSubclass(list):
+        class ListSubclass(list[object]):
             pass
 
-        class DictSubclass(dict):
+        class DictSubclass(dict[str, object]):
             pass
 
         path = Path("/policy.toml")
@@ -825,13 +830,14 @@ allowed_dependencies = []
             with self.subTest(check=identifier):
                 self.assertIsNone(config.checks[identifier].baseline)
 
-    def assert_default_shard_workers(self, config: policy.Config) -> None:
+    def assert_default_shard_workers(self, config: Config) -> None:
         parser = shards.build_parser()
         for identifier, check in config.checks.items():
-            run = getattr(check.spec, "run", ())
+            spec = check.spec
+            run = spec.run if isinstance(spec, (PythonTestsSpec, CommandSpec)) else ()
             for position, arg in enumerate(run):
                 if Path(arg).parts[-2:] == ("quality_gate", "test_shards.py"):
-                    options = parser.parse_args(run[position + 1:])
+                    options = shards.read_options(parser, run[position + 1:])
                     self.assertEqual(options.workers, parser.get_default("workers"), identifier)
                     break
 

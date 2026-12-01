@@ -102,7 +102,13 @@
   (should (eq (qg-elisp-complexity--rule 'if)
               'qg-elisp-complexity--branch))
   (should (eq (qg-elisp-complexity--rule 'and)
-              'qg-elisp-complexity--operands)))
+              'qg-elisp-complexity--operands))
+  (dolist (entry '((if-let . qg-elisp-complexity--bindings)
+                   (cond . qg-elisp-complexity--cond)
+                   (condition-case . qg-elisp-complexity--handlers)
+                   (pcase . qg-elisp-complexity--case)
+                   (cl-loop . qg-elisp-complexity--loop)))
+    (should (eq (qg-elisp-complexity--rule (car entry)) (cdr entry)))))
 
 (ert-deftest qg-elisp-tests-complexity-file ()
   "Read definitions from a file and write their complexities."
@@ -206,6 +212,14 @@
 This suite exercises the complexity, child and lint helpers in one
 batch process.  Tests call the loaded definitions to preserve the
 gate's instrumentation."
+  (let* ((first (make-ert-test :name 'first :body #'ignore))
+         (second (make-ert-test :name 'second :body #'ignore))
+         (positions (qg-elisp-child--positions (list first second)))
+         (qg-elisp-child--assignment (list positions 1 2)))
+    (should (qg-elisp-child--assigned-p second))
+    (should-not (qg-elisp-child--assigned-p first))
+    (should-not (qg-elisp-child--assigned-p
+                 (make-ert-test :name 'outside :body #'ignore))))
   (let ((directory (qg-elisp-tests--temporary-directory)))
     (unwind-protect
         (progn
@@ -445,6 +459,11 @@ gate's instrumentation."
 
 (ert-deftest qg-env-surface-reports-mutations-once ()
   "Inventory distinct read and write sites in the same forms."
+  (should (equal (qg-env-surface--other-value-names
+                  '(cons "MODE=checked" process-environment))
+                 '("MODE")))
+  (should (equal (qg-env-surface--other-value-names 'unknown)
+                 '(nil)))
   (with-temp-buffer
     (set-syntax-table emacs-lisp-mode-syntax-table)
     (insert "(progn\n"

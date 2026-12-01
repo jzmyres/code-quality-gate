@@ -11,12 +11,19 @@ from tempfile import TemporaryDirectory
 from typing import Hashable
 
 from . import languages, module_graph, policy
-from .files import MeasurementUnavailableError, _split_nul, matching_rules, run_git, source_language
+from .files import (
+    MeasurementUnavailableError as MeasurementUnavailableError,
+    _split_nul,
+    matching_rules,
+    run_git as run_git,
+    source_language,
+)
 from .tools import load_tools
 
 Cost = dict[str, int | dict[str, str]]
 Counts = tuple[int, int]
-DriverLookup = Callable[[str, str | None], Callable]
+SourceDriver = Callable[[Path, str], Iterable[Hashable]]
+DriverLookup = Callable[[str, str | None], SourceDriver]
 
 _POLICY = "quality-gate.toml"
 _LOCK = "tools.lock.toml"
@@ -56,7 +63,7 @@ class Endpoint:
         return run_git(self.repo, ["show", f"{self.revision}:{path}"], f"change cost of {path}").stdout
 
     @cached_property
-    def policy_data(self) -> dict:
+    def policy_data(self) -> dict[str, object]:
         mode = self.modes.get(_POLICY)
         if mode is None:
             raw = run_git(self.repo, ["ls-tree", self.revision, "--", _POLICY], "change-cost policy").stdout
@@ -74,9 +81,8 @@ class Endpoint:
 
     @cached_property
     def source_policy(self) -> SourcePolicy:
-        code = self.policy_data.get("code", {})
         path = Path(_POLICY)
-        policy._read_scalar(path, "code", code, policy._TABLE)
+        code = policy._read_scalar(path, "code", self.policy_data.get("code", {}), policy._TABLE)
         return SourcePolicy(
             policy._optional_string_list(code, "patterns", path, "code.patterns"),
             policy._optional_string_list(code, "shebangs", path, "code.shebangs"),
@@ -111,7 +117,7 @@ class Endpoint:
                 raise MeasurementUnavailableError(f"{path}: {reason}") from error
 
     @cached_property
-    def module_map(self) -> dict:
+    def module_map(self) -> dict[str, policy.ModuleDef]:
         if "modules" in self.policy_data:
             return policy._parse_modules(self.policy_data, Path(_POLICY))
         return {}
@@ -120,9 +126,18 @@ class Endpoint:
         if not self.module_map:
             return set()
         rules = policy._parse_rules(self.policy_data, Path(_POLICY))
-        classes = self.policy_data.get("classes", {})
-        code_rules = tuple(rule for rule in rules if classes.get(rule.class_name, {}).get("code") is True)
-        paths = frozenset(path for path in self.tree_paths if matching_rules(path, code_rules))
+        classes = policy._read_scalar(
+            Path(_POLICY), "classes", self.policy_data.get("classes", {}), policy._TABLE,
+        )
+        code_rules = []
+        for rule in rules:
+            row = policy._read_scalar(
+                Path(_POLICY), f"classes.{rule.class_name}", classes.get(rule.class_name, {}), policy._TABLE,
+            )
+            if row.get("code") is True:
+                code_rules.append(rule)
+        patterns = tuple(code_rules)
+        paths = frozenset(path for path in self.tree_paths if matching_rules(path, patterns))
         owners, _ = module_graph.resolve_ownership(self.module_map, paths, paths)
         return set(owners.values())
 
@@ -134,7 +149,7 @@ class Endpoint:
         return load_tools(self.stage_blob(_LOCK)).values()
 
 
-def _policy_keys(table: dict, prefix: tuple[str | int, ...] = ()) -> Iterator[Hashable]:
+def _policy_keys(table: dict[str, object], prefix: tuple[str | int, ...] = ()) -> Iterator[Hashable]:
     for key, value in table.items():
         path = (*prefix, key)
         yield path
@@ -188,13 +203,19 @@ def _tool_change(before: Endpoint, after: Endpoint) -> Counts:
     return _compare(before.tool_pins(), after.tool_pins())
 
 
+DEFINITIONS = "definitions"
+OUTGOING_EDGES = "outgoing_edges"
+ENVIRONMENT_READS = "environment_reads"
+
 _FIELDS = (
-    "lines", "definitions", "files", "modules", "import_edges", "policy_keys",
-    "cli_options", "environment_reads", "tool_pins",
+    "lines", DEFINITIONS, "files", "modules", "import_edges", "policy_keys",
+    "cli_options", ENVIRONMENT_READS, "tool_pins",
 )
 
 
 def _record(report: Cost, name: str, measure: Callable[[], Counts]) -> None:
+    added: int | dict[str, str]
+    removed: int | dict[str, str]
     try:
         added, removed = measure()
     except Exception as error:
@@ -210,11 +231,13 @@ def _source_change(before: Endpoint, after: Endpoint, kind: str, driver_for: Dri
 
 
 def _environment_change(before: Endpoint, after: Endpoint, driver_for: DriverLookup) -> Counts:
-    old = Counter(before.source_items("environment_reads", driver_for))
-    new = Counter(after.source_items("environment_reads", driver_for))
+    old = Counter(before.source_items(ENVIRONMENT_READS, driver_for))
+    new = Counter(after.source_items(ENVIRONMENT_READS, driver_for))
     added, removed = new - old, old - new
-    computed = min((path for access, path, _ in added.keys() | removed.keys() if access == "computed"),
-                   default=None)
+    computed = min((
+        row[1] for row in added.keys() | removed.keys()
+        if isinstance(row, tuple) and row[0] == "computed" and isinstance(row[1], str)
+    ), default=None)
     if computed is not None:
         raise MeasurementUnavailableError(f"{computed}: a changed computed environment access may be a read")
     return added.total(), removed.total()
@@ -227,14 +250,14 @@ def _measure_diff(
     before = Endpoint(root, base, stage / "before", {row.path: row.old_mode for row in paths})
     after = Endpoint(root, head, stage / "after", {row.path: row.new_mode for row in paths})
     files = _files(paths)
-    measures = {
+    measures: dict[str, Callable[[], Counts]] = {
         "lines": lambda: _lines(root, base, head),
-        "definitions": lambda: _source_change(before, after, "definitions", driver_for),
+        DEFINITIONS: lambda: _source_change(before, after, DEFINITIONS, driver_for),
         "files": lambda: files,
         "modules": partial(_modules, before, after, paths),
-        "import_edges": lambda: _source_change(before, after, "outgoing_edges", driver_for),
+        "import_edges": lambda: _source_change(before, after, OUTGOING_EDGES, driver_for),
         "policy_keys": partial(_policy_change, before, after),
-        "environment_reads": partial(_environment_change, before, after, driver_for),
+        ENVIRONMENT_READS: partial(_environment_change, before, after, driver_for),
         "tool_pins": partial(_tool_change, before, after),
     }
     unavailable = {"status": "not measured", "reason": "no language-neutral CLI option driver"}

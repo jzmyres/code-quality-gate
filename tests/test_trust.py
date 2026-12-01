@@ -13,7 +13,6 @@ import unittest
 import zlib
 from dataclasses import replace
 from pathlib import Path
-from types import SimpleNamespace
 from unittest import mock
 
 from support import (
@@ -24,6 +23,7 @@ from support import (
     _add_check_to_class,
     baseline_text,
     output,
+    fixture_check, report_object, report_rows, report_text, report_value,
     sarif_report,
     with_clones,
 )
@@ -31,9 +31,10 @@ from test_adapters import FLOOR_CONFIG, FLOOR_STUB
 from test_elisp_tests import MODULE, SUITE, config as elisp_tests_config
 from test_python_crap import crap_config
 
-from quality_gate import adapters, ratchet, trust
+from quality_gate import adapters, elisp_tests, ratchet, trust
 from quality_gate.adapters import load_config
 from quality_gate.files import DiffBase, DiffBaseOverride
+from quality_gate.lint import LintSpec
 from quality_gate.policy import UsageError
 from quality_gate.trust import prepare_trust
 from quality_gate.adapters import evaluate
@@ -87,9 +88,9 @@ baseline = "absent-baseline.toml"
         result, document = self.run_json("--only", "smoke", "--diff-base", "HEAD^")
         self.assertEqual(result.returncode, 0, output(result))
         comparison = document["layer_order"]
-        self.assertEqual(comparison["status"], "pass")
-        self.assertEqual(comparison["active_layer"], "architecture")
-        self.assertEqual(comparison["removed_checks"], [
+        self.assertEqual(report_value(comparison, "status"), "pass")
+        self.assertEqual(report_value(comparison, "active_layer"), "architecture")
+        self.assertEqual(report_value(comparison, "removed_checks"), [
             "historical-check (adapter unavailable_adapter no longer registered)",
         ])
 
@@ -108,9 +109,9 @@ enforcement = "enforced"
         result, document = self.run_json("--only", "smoke", "--diff-base", "HEAD^")
         self.assertEqual(result.returncode, 1, output(result))
         comparison = document["layer_order"]
-        self.assertEqual(comparison["status"], "not_measured")
-        self.assertIn("checks.smoke.tier", comparison["reason"])
-        self.assertEqual(comparison["removed_checks"], [
+        self.assertEqual(report_value(comparison, "status"), "not_measured")
+        self.assertIn("checks.smoke.tier", report_text(comparison, "reason"))
+        self.assertEqual(report_value(comparison, "removed_checks"), [
             "historical-check (adapter unavailable_adapter no longer registered)",
         ])
         self.assertEqual(self.check_by_id(document, "smoke")["outcome"], "pass")
@@ -132,14 +133,14 @@ enforcement = "enforced"
     def test_layer_diff_base_uses_explicit_commit_or_dirty_head(self) -> None:
         base, reason = trust.layer_diff_base(self.repo, DiffBaseOverride())
         self.assertIsNone(base)
-        self.assertIn("HEAD does not name a Git commit", reason)
+        self.assertIn("HEAD does not name a Git commit", reason or "")
         self.commit_all()
         sha = self.git("rev-parse", "HEAD").stdout.strip()
         supplied = DiffBase(sha, "--diff-base")
         self.assertEqual(trust.layer_diff_base(self.repo, DiffBaseOverride(base=supplied)), (supplied, None))
         base, reason = trust.layer_diff_base(self.repo, DiffBaseOverride())
         self.assertIsNone(base)
-        self.assertIn("clean tree", reason)
+        self.assertIn("clean tree", reason or "")
         self.add_file("a.py", "changed = True\n")
         self.assertEqual(trust.layer_diff_base(self.repo, DiffBaseOverride()), (DiffBase(sha, "base"), None))
 
@@ -224,9 +225,7 @@ class TrustCase(FixtureCase):
     def protected(
         self, document: dict[str, object], path: str
     ) -> dict[str, object]:
-        trust = document["trust"]
-        assert isinstance(trust, dict)
-        for item in trust["protected"]:
+        for item in report_rows(document, "trust", "protected"):
             if item["path"] == path:
                 return item
         self.fail(f"no protected entry {path!r}")
@@ -339,7 +338,7 @@ class TrustCase(FixtureCase):
     ) -> object:
         check = self.check_by_id(document, name)
         finding = next(
-            item for item in check["findings"]
+            item for item in report_rows(check, "findings")
             if item["subject"] == subject
         )
         return finding["bound"]
@@ -689,12 +688,7 @@ class MissingBaselineTrustTests(TrustCase):
     ) -> None:
         source = trust._TrustedTree(self.base / "empty-trusted")
         (self.base / "empty-trusted").mkdir()
-        check = SimpleNamespace(
-            id="clones",
-            adapter="clones",
-            metric_version="jscpd-clone-occurrences/1",
-            direction="max",
-        )
+        check = replace(fixture_check("clones", "clones"), metric_version="jscpd-clone-occurrences/1")
         with self.assertRaises(trust.UsageError) as raised:
             trust._rev_entries(
                 self.base, source, "quality-gate-clones.toml", check
@@ -798,6 +792,7 @@ class StubFloorTrustTests(TrustCase):
 
     def assert_floor_retained(self, prepared: trust.Trust) -> None:
         entries = prepared.config.checks["floor"].effective_baseline
+        assert entries is not None
         self.assertEqual(
             [(entry.subject, entry.bound, entry.direction) for entry in entries],
             [("floor-subject", 4, "min")],
@@ -840,11 +835,12 @@ class StubFloorTrustTests(TrustCase):
         self.assertEqual(check.direction, "max")
         self.assert_floor_retained(prepared)
         entries = check.effective_baseline
+        assert entries is not None
         for value, satisfied in ((3, False), (4, True), (5, True)):
             with self.subTest(value=value):
                 result = evaluate(
                     [ratchet.Finding("floor-subject", value, "file:1", kind="floor")],
-                    entries,
+                    list(entries),
                     threshold=0,
                     enforcement="enforced",
                     prefix="check: floor",
@@ -905,7 +901,7 @@ class EffectiveScopeTrustTests(TrustCase):
         self.assertEqual(result.returncode, 1, output(result))
         self.assertEqual(document["decision"], "blocked")
         self.assertEqual(self.protected(document, "quality-gate.toml")["status"], "blocked")
-        protected = document["trust"]["identity_before"]["protected"]
+        protected = report_object(document, 'trust', 'identity_before', 'protected')
         self.assertNotIn(self.baseline, protected)
         self.assertNotIn(self.protected_setting, protected)
 
@@ -933,10 +929,10 @@ class EffectiveScopeTrustTests(TrustCase):
             "--allow-protected", self.protected_setting,
         )
         self.assertEqual(result.returncode, 0, output(result))
-        receipt = document["trust"]
-        before = receipt["identity_before"]["protected"]
-        self.assertEqual(before, receipt["identity_after"]["protected"])
-        self.assertEqual(set(before), {entry["path"] for entry in receipt["protected"]})
+        receipt = report_object(document, "trust")
+        before = report_object(receipt, 'identity_before', 'protected')
+        self.assertEqual(before, report_object(receipt, 'identity_after', 'protected'))
+        self.assertEqual(set(before), {entry["path"] for entry in report_rows(receipt, "protected")})
         for path in (self.baseline, self.protected_setting):
             entry = self.protected(document, path)
             self.assertEqual(entry["status"], "authorized")
@@ -944,7 +940,7 @@ class EffectiveScopeTrustTests(TrustCase):
                 "rev_sha256": None,
                 "candidate_sha256": hashlib.sha256((self.repo / path).read_bytes()).hexdigest(),
             })
-            self.assertEqual(entry["candidate_sha256"], before[path]["candidate_sha256"])
+            self.assertEqual(entry["candidate_sha256"], report_value(before, path, "candidate_sha256"))
 
     def test_previously_tracked_identical_bytes_need_only_policy_grant(self) -> None:
         self.write_scope_files()
@@ -970,7 +966,7 @@ class EffectiveScopeTrustTests(TrustCase):
         self.add_file(late, 'mode = "late"\n')
         code, document = prepared.finish(0, {"decision": "accepted"})
         self.assertEqual((code, document["decision"]), (2, "error"))
-        self.assertIn(f"protected input {late} changed during the run", document["error"])
+        self.assertIn(f"protected input {late} changed during the run", report_text(document, "error"))
 
     def test_precheck_identity_rejects_changes_since_disposition_was_read(self) -> None:
         self.write_scope_files()
@@ -978,7 +974,7 @@ class EffectiveScopeTrustTests(TrustCase):
         self.declare_effective_scope()
         capture = trust._capture_identity
 
-        def add_effective_glob_match(prepared):
+        def add_effective_glob_match(prepared: trust.Trust) -> trust._Identity:
             self.add_file("runtime/precheck.toml", 'mode = "precheck"\n')
             return capture(prepared)
 
@@ -1000,7 +996,7 @@ class PolicyTrustTests(TrustCase):
         result, document = self.trust_json(revision)
         self.assertEqual(result.returncode, 1, output(result))
         self.assertEqual(
-            document["trust"]["identity_before"]["tools"]["legacy"]["version"],
+            report_value(document, 'trust', 'identity_before', 'tools', 'legacy', 'version'),
             "1",
         )
         self.assertEqual(
@@ -1040,7 +1036,7 @@ class PolicyTrustTests(TrustCase):
         self.assertEqual(check["outcome"], "fail")
         finding = next(
             item
-            for item in check["findings"]
+            for item in report_rows(check, "findings")
             if item["subject"] == "pkg/new.py:three"
         )
         self.assertEqual(finding["threshold"], 6.0)
@@ -1049,7 +1045,7 @@ class PolicyTrustTests(TrustCase):
         )
         authorized_finding = next(
             item
-            for item in self.check_by_id(authorized_document, "crap")["findings"]
+            for item in report_rows(self.check_by_id(authorized_document, "crap"), "findings")
             if item["subject"] == "pkg/new.py:three"
         )
         self.assertEqual(authorized_finding["threshold"], 100.0)
@@ -1083,7 +1079,7 @@ class PolicyTrustTests(TrustCase):
         revision = self.directory_revision()
         check = self.attacked_check(revision, "crap")
         finding = next(
-            item for item in check["findings"]
+            item for item in report_rows(check, "findings")
             if item["subject"] == "pkg/new.py:three"
         )
         self.assertEqual(finding["value"], 12)
@@ -1306,8 +1302,10 @@ class RenamedSuiteTrustTests(TrustCase):
             self.repo, self.directory, ["quality-gate.toml"]
         )
         self.addCleanup(prepared.close)
+        spec = prepared.config.checks["legacy-tests"].spec
+        assert isinstance(spec, elisp_tests.ElispTestsSpec)
         self.assertEqual(
-            prepared.config.checks["legacy-tests"].spec.suite,
+            spec.suite,
             self.NEW_SUITE,
         )
         entry = next(
@@ -1389,7 +1387,7 @@ class RenamedSuiteTrustTests(TrustCase):
                     if not authorized:
                         allowed = trusted_suite
                         status = "blocked" if allowed else None
-                        names = (
+                        names: str | None = (
                             "quality-gate.toml" if allowed else self.OLD_SUITE
                         )
                     else:
@@ -1452,12 +1450,12 @@ class DirectoryTrustTests(TrustCase):
         result, document = self.trust_json(directory, env=env)
         self.assertEqual(result.returncode, 1, output(result))
         self.assertEqual(document["decision"], "rejected")
-        self.assertEqual(document["trust"]["path"], directory)
-        self.assertRegex(document["trust"]["digest"], r"^[0-9a-f]{64}$")
+        self.assertEqual(report_value(document, 'trust', 'path'), directory)
+        self.assertRegex(report_text(document, 'trust', 'digest'), r"^[0-9a-f]{64}$")
         repeat, repeat_document = self.trust_json(directory, env=env)
         self.assertEqual(
-            repeat_document["trust"]["digest"],
-            document["trust"]["digest"],
+            report_text(repeat_document, 'trust', 'digest'),
+            report_text(document, 'trust', 'digest'),
             output(repeat),
         )
 
@@ -1568,11 +1566,11 @@ class DirectoryTrustTests(TrustCase):
 
 class IdentityDecisionTests(unittest.TestCase):
     def test_trust_identity_comparison_detects_only_changed_gate_and_tool_files(self) -> None:
-        before = {
+        before: trust._Identity = {
             "tools": {"ruff": {"payload_sha256": "old"}},
             "gate": {"files": {"qg.py": "old", "unchanged.py": "same"}},
         }
-        after = {
+        after: trust._Identity = {
             "tools": {"ruff": {"payload_sha256": "new"}},
             "gate": {"files": {"qg.py": "new", "unchanged.py": "same"}},
         }
@@ -1667,8 +1665,14 @@ baseline = "quality-gate-source-chars.toml"
         )
         expected = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
         for snapshot in ("identity_before", "identity_after"):
-            inputs = document["trust"][snapshot]["effective_inputs"]
+            inputs = report_object(document, 'trust', snapshot, 'effective_inputs')
             self.assertEqual(inputs["baseline quality-gate-source-chars.toml"], expected)
+
+    def check_gate_identity(self) -> tuple[subprocess.CompletedProcess[str], dict[str, object]]:
+        revision = self.directory_revision()
+        with mock.patch.object(self, "fixture_runner", return_value=self.gate / "qg.py"):
+            result = self.run_qg_process("check", "--json", "--policy-from", revision)
+        return result, self.parse_json(result)
 
     def gate_identity_with_files(
         self, paths: tuple[str, ...], content: bytes
@@ -1677,14 +1681,9 @@ baseline = "quality-gate-source-chars.toml"
             path = self.gate / relative
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(content)
-        revision = self.directory_revision()
-        self.fixture_runner = lambda: self.gate / "qg.py"
-        result = self.run_qg_process(
-            "check", "--json", "--policy-from", revision
-        )
-        document = self.parse_json(result)
+        result, document = self.check_gate_identity()
         self.assertEqual(result.returncode, 0, output(result))
-        return document["trust"]
+        return report_object(document, "trust")
 
     def test_gate_new_extension_files_appear_in_identity_with_digests(self) -> None:
         content = b"echo helper\n"
@@ -1696,7 +1695,7 @@ baseline = "quality-gate-source-chars.toml"
         )
         identity = self.gate_identity_with_files(paths, content)
         for snapshot in ("identity_before", "identity_after"):
-            files = identity[snapshot]["gate"]["files"]
+            files = report_object(identity, snapshot, 'gate', 'files')
             for relative in paths:
                 with self.subTest(snapshot=snapshot, path=relative):
                     self.assertIn(relative, files)
@@ -1711,7 +1710,7 @@ baseline = "quality-gate-source-chars.toml"
         ), b"interpreter cache\n")
         for snapshot in ("identity_before", "identity_after"):
             with self.subTest(snapshot=snapshot):
-                self.assertEqual(identity[snapshot]["gate"], before)
+                self.assertEqual(report_value(identity, snapshot, 'gate'), before)
 
     def test_gate_elisp_helper_changed_during_check_is_an_identity_error(self) -> None:
         helper = self.gate / "quality_gate/elisp/qg-elisp-child.el"
@@ -1722,17 +1721,12 @@ baseline = "quality-gate-source-chars.toml"
             'run = ["python3", "-c", "print(1)"]',
             f'run = [{json.dumps(sys.executable)}, "-c", {json.dumps(writer)}]',
         ))
-        revision = self.directory_revision()
-        self.fixture_runner = lambda: self.gate / "qg.py"
-        result = self.run_qg_process(
-            "check", "--json", "--policy-from", revision
-        )
-        document = self.parse_json(result)
+        result, document = self.check_gate_identity()
         self.assertEqual(result.returncode, 2, output(result))
         self.assertEqual(document["decision"], "error")
-        self.assertIn("gate file quality_gate/elisp/qg-elisp-child.el", document["error"])
-        before = document["trust"]["identity_before"]["gate"]["files"]
-        after = document["trust"]["identity_after"]["gate"]["files"]
+        self.assertIn("gate file quality_gate/elisp/qg-elisp-child.el", report_text(document, "error"))
+        before = report_object(document, 'trust', 'identity_before', 'gate', 'files')
+        after = report_object(document, 'trust', 'identity_after', 'gate', 'files')
         self.assertNotEqual(before["quality_gate/elisp/qg-elisp-child.el"],
                             after["quality_gate/elisp/qg-elisp-child.el"])
 
@@ -1769,8 +1763,8 @@ baseline = "quality-gate-source-chars.toml"
         self.assertEqual(result.returncode, 0, output(result))
         self.assertEqual(self.check_by_id(document, "tool")["outcome"], "pass")
         self.assertEqual(
-            document["trust"]["identity_before"],
-            document["trust"]["identity_after"],
+            report_value(document, 'trust', 'identity_before'),
+            report_value(document, 'trust', 'identity_after'),
         )
 
     def test_effective_tool_lock_changed_during_the_run_is_error(self) -> None:
@@ -1794,10 +1788,10 @@ baseline = "quality-gate-source-chars.toml"
         result, document = self.trust_json(revision, env=self.attack_env())
         self.assertEqual(result.returncode, 2, output(result))
         self.assertEqual(document["decision"], "error")
-        self.assertIn("effective input tool lock", document["error"])
-        self.assertIn("tools.lock.toml", document["error"])
-        before = document["trust"]["identity_before"]["effective_inputs"]
-        after = document["trust"]["identity_after"]["effective_inputs"]
+        self.assertIn("effective input tool lock", report_text(document, "error"))
+        self.assertIn("tools.lock.toml", report_text(document, "error"))
+        before = report_object(document, 'trust', 'identity_before', 'effective_inputs')
+        after = report_object(document, 'trust', 'identity_after', 'effective_inputs')
         self.assertNotEqual(
             before["tool lock tools.lock.toml"], after["tool lock tools.lock.toml"]
         )
@@ -1820,16 +1814,12 @@ baseline = "quality-gate-source-chars.toml"
         result, document = self.trust_json(revision)
         self.assertEqual(result.returncode, 2, output(result))
         self.assertEqual(document["decision"], "error")
-        self.assertIn("ruff.toml", document["error"])
-        self.assertIn("changed during the run", document["error"])
-        trust = document["trust"]
+        self.assertIn("ruff.toml", report_text(document, "error"))
+        self.assertIn("changed during the run", report_text(document, "error"))
+        trust = report_object(document, "trust")
         self.assertNotEqual(
-            trust["identity_before"]["protected"]["ruff.toml"][
-                "candidate_sha256"
-            ],
-            trust["identity_after"]["protected"]["ruff.toml"][
-                "candidate_sha256"
-            ],
+            report_value(trust, 'identity_before', 'protected', 'ruff.toml', 'candidate_sha256'),
+            report_value(trust, 'identity_after', 'protected', 'ruff.toml', 'candidate_sha256'),
         )
 
     def test_protected_file_created_during_the_run_is_error(self) -> None:
@@ -1851,13 +1841,13 @@ baseline = "quality-gate-source-chars.toml"
         result, document = self.trust_json(revision)
         self.assertEqual(result.returncode, 2, output(result))
         self.assertEqual(document["decision"], "error")
-        self.assertIn("generated/new.txt", document["error"])
-        trust = document["trust"]
+        self.assertIn("generated/new.txt", report_text(document, "error"))
+        trust = report_object(document, "trust")
         self.assertNotIn(
-            "generated/new.txt", trust["identity_before"]["protected"]
+            "generated/new.txt", report_object(trust, 'identity_before', 'protected')
         )
         self.assertIn(
-            "generated/new.txt", trust["identity_after"]["protected"]
+            "generated/new.txt", report_object(trust, 'identity_after', 'protected')
         )
 
     def test_gate_inside_candidate_is_refused(self) -> None:
@@ -1891,13 +1881,13 @@ baseline = "quality-gate-source-chars.toml"
         result, document = self.trust_json(revision)
         self.assertEqual(result.returncode, 0, output(result))
         self.assertEqual(document["schema"], 4)
-        trust = document["trust"]
+        trust = report_object(document, "trust")
         self.assertEqual(trust["path"], revision)
         self.assertNotIn("policy_from", trust)
-        paths = {item["path"] for item in trust["protected"]}
+        paths = {item["path"] for item in report_rows(trust, "protected")}
         self.assertIn("quality-gate.toml", paths)
         self.assertIn("tools.lock.toml", paths)
-        for item in trust["protected"]:
+        for item in report_rows(trust, "protected"):
             self.assertTrue(
                 {"path", "rev_sha256", "candidate_sha256", "status"}
                 <= set(item)
@@ -1906,10 +1896,10 @@ baseline = "quality-gate-source-chars.toml"
             trust["identity_before"], trust["identity_after"]
         )
         self.assertEqual(
-            trust["identity_before"]["revision"], revision
+            report_value(trust, 'identity_before', 'revision'), revision
         )
-        self.assertIn("tools", trust["identity_before"])
-        self.assertIn("gate", trust["identity_before"])
+        self.assertIn("tools", report_object(trust, "identity_before"))
+        self.assertIn("gate", report_object(trust, "identity_before"))
 
     def test_candidate_tools_lock_change_is_blocked(self) -> None:
         lock = (self.gate / "tools.lock.toml").read_text(encoding="utf-8")
@@ -2007,14 +1997,16 @@ class RepositoryPolicyTests(TrustCase):
         env = self.default_tool_env()
         result, document = self.run_json(env=env)
         self.assertEqual(result.returncode, 1, output(result))
-        finding, = self.check_by_id(document, "lint")["findings"]
+        finding, = report_rows(self.check_by_id(document, "lint"), "findings")
         self.add_file(baseline, baseline_text(
             [{"subject": finding["subject"], "reason": "candidate allowance"}],
             check="lint", metric_version="lint/1",
         ))
         trusted_root = Path(revision)
         parsed = load_config(trusted_root, candidate_root=self.repo).checks["lint"]
-        self.assertEqual(parsed.spec.load_path, ("candidate-lisp",))
+        spec = parsed.spec
+        assert isinstance(spec, LintSpec)
+        self.assertEqual(spec.load_path, ("candidate-lisp",))
         self.assertEqual(parsed.baseline, trusted_root / baseline)
 
         result, document = self.trust_json(revision, env=env)
@@ -2022,7 +2014,7 @@ class RepositoryPolicyTests(TrustCase):
         self.assertEqual(self.protected(document, baseline)["status"], "blocked")
         lint = self.check_by_id(document, "lint")
         self.assertEqual(lint["outcome"], "fail")
-        trusted_finding, = lint["findings"]
+        trusted_finding, = report_rows(lint, "findings")
         self.assertEqual(trusted_finding["subject"], finding["subject"])
         self.assertFalse(trusted_finding["covered_by_baseline"])
 

@@ -94,7 +94,7 @@ class InProcessRunQGTests(FixtureCase):
         elapsed = re.compile(r", \d+\.\d+s\)")
         ledger_path = self.base / "evidence.jsonl"
 
-        def read_ledger(result: subprocess.CompletedProcess[str], mode: str) -> tuple[str, dict]:
+        def read_ledger(result: subprocess.CompletedProcess[str], mode: str) -> tuple[str, dict[str, object]]:
             for stream in (result.stdout, result.stderr):
                 self.assertNotIn("qg-ledger: ", stream, mode)
                 self.assertNotIn('"run_id":', stream, mode)

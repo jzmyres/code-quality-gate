@@ -2,7 +2,7 @@ target-version = "py312"
 line-length = 110
 
 [lint]
-select = ["E", "F", "W", "B", "N", "RUF100", "PLR0124"]
+select = ["E", "F", "W", "B", "N", "ANN", "RUF100", "PLR0124"]
 
 [lint.pep8-naming]
 extend-ignore-names = [

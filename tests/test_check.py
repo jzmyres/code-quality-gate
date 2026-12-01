@@ -12,10 +12,14 @@ import sys
 import tempfile
 import time
 import unittest
+import weakref
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
+from support import report_field
+from support import report_value
+from support import report_array, report_rows, report_text
 from support import (
     BASE_CONFIG,
     GATE,
@@ -28,6 +32,8 @@ from support import (
     with_clones,
 )
 from test_python_crap import crap_config
+from quality_gate.gate_result import AdapterContext, CheckResult
+from quality_gate.policy import ParsedSpec
 
 sys.path.insert(0, str(GATE))
 adapters = importlib.import_module("quality_gate.adapters")
@@ -44,7 +50,7 @@ class _SleepSpec:
         self.budget_seconds = budget_seconds
 
 
-def _parse_sleep(raw, root, path, full_key):
+def _parse_sleep(raw: dict[str, object], root: Path, path: Path, full_key: str) -> ParsedSpec:
     baseline = None
     if "baseline" in raw:
         baseline = root / policy._string(
@@ -55,7 +61,7 @@ def _parse_sleep(raw, root, path, full_key):
         threshold = policy._number(
             raw, "threshold", path, f"{full_key}.threshold"
         )
-    return adapters.ParsedSpec(
+    return ParsedSpec(
         _SleepSpec(
             policy._integer(raw, "sleep_seconds", path, f"{full_key}.sleep_seconds"),
             policy._integer(raw, "budget_seconds", path, f"{full_key}.budget_seconds"),
@@ -67,12 +73,14 @@ def _parse_sleep(raw, root, path, full_key):
     )
 
 
-def _run_sleep(context):
+def _run_sleep(context: AdapterContext) -> CheckResult:
     check = context.check
-    time.sleep(check.spec.sleep_seconds)
+    spec = check.spec
+    assert isinstance(spec, _SleepSpec)
+    time.sleep(spec.sleep_seconds)
     return stub_check_result(
         check,
-        check.spec.budget_seconds,
+        spec.budget_seconds,
         measurement={"tests": 1},
         tests_ran=1,
         tests_skipped=0,
@@ -89,15 +97,15 @@ SLEEP_STUB = adapters.AdapterDescriptor(
 )
 
 
-def _parse_requires(raw, root, path, full_key):
+def _parse_requires(raw: dict[str, object], root: Path, path: Path, full_key: str) -> ParsedSpec:
     required = policy._string(raw, "requires", path, f"{full_key}.requires")
-    return adapters.ParsedSpec(
+    return ParsedSpec(
         SimpleNamespace(requires=required), "requires/1", ("static",),
         requires=required,
     )
 
 
-def _run_requires(context):
+def _run_requires(context: AdapterContext) -> CheckResult:
     return stub_check_result(context.check, 60)
 
 
@@ -131,7 +139,7 @@ def _prerequisite_config() -> str:
     )
 
 
-def _sleep_config(entries):
+def _sleep_config(entries: list[tuple[str, int, int]]) -> str:
     names = ", ".join(json.dumps(name) for name, _sleep, _budget in entries)
     lines = [
         "schema = 2",
@@ -196,14 +204,16 @@ def _run_directories(root: Path) -> list[Path]:
     ]
 
 
-def _failing_run_directory_cleanup():
+def _failing_run_directory_cleanup() -> contextlib.AbstractContextManager[object]:
     original = tempfile.TemporaryDirectory.cleanup
 
-    def cleanup(directory):
+    def cleanup(directory: tempfile.TemporaryDirectory[str]) -> None:
         if Path(directory.name).name.startswith("qg-run-"):
-            directory._finalizer.detach()
+            finalizer: object = vars(directory)["_finalizer"]
+            assert isinstance(finalizer, weakref.finalize)
+            finalizer.detach()
             raise OSError("denied")
-        return original(directory)
+        original(directory)
 
     return mock.patch.object(tempfile.TemporaryDirectory, "cleanup", cleanup)
 
@@ -281,11 +291,11 @@ class CheckTests(FixtureCase):
         check = self.check_by_id(document, "clones")
         self.assertEqual(check["outcome"], "fail")
         self.assertFalse(check["satisfied"])
-        self.assertEqual(len(check["findings"]), 1)
-        finding = check["findings"][0]
-        self.assertEqual(finding["subject"], "fp1")
-        self.assertIsNone(finding["bound"])
-        self.assertTrue(finding["blocking"])
+        self.assertEqual(len(report_array(check, "findings")), 1)
+        finding = report_array(check, "findings")[0]
+        self.assertEqual(report_value(finding, "subject"), "fp1")
+        self.assertIsNone(report_value(finding, "bound"))
+        self.assertTrue(report_value(finding, "blocking"))
 
     def test_prune_exit_rejects_refusal_even_when_the_gate_was_accepted(self) -> None:
         self.assertEqual(checks._decision_exit_code("accepted", "clones", {"performed": False}), 1)
@@ -393,7 +403,7 @@ class CheckTests(FixtureCase):
         _result, document = self.run_json()
         inventory = self.check_by_id(document, "inventory")
         self.assertEqual(inventory["outcome"], "fail")
-        self.assertIn("unclassified", inventory["reason"])
+        self.assertIn("unclassified", report_text(inventory, "reason"))
         self.assertNotIn("selected", document)
 
     def test_in_process_diagnostics_keep_the_last_four_kib(self) -> None:
@@ -423,7 +433,7 @@ class CheckTests(FixtureCase):
 
 
 class PartialRunTests(FixtureCase):
-    def assert_unevaluated_python_tier(self, document: dict, text: str) -> None:
+    def assert_unevaluated_python_tier(self, document: dict[str, object], text: str) -> None:
         self.assertEqual(document["obligations"], [{
             "class": "python", "tier": 1, "status": "not_evaluated", "required": ["tests"],
             "checks": [], "caused_by": None, "reason": "partial run",
@@ -448,7 +458,7 @@ class PartialRunTests(FixtureCase):
             self.assertEqual(result.returncode, 0, output(result))
             expected = [(name, 1) for name in names]
             self.assertEqual(
-                [(row["class"], row["tier"]) for row in document["obligations"]], expected,
+                [(row["class"], row["tier"]) for row in report_rows(document, "obligations")], expected,
             )
             lines = [line for line in result.stderr.splitlines() if line.startswith(prefix)]
             pairs = ", ".join(f"{json.dumps(name)} tier {tier}" for name, tier in expected)
@@ -569,7 +579,7 @@ class RunDirectoryTests(FixtureCase):
         self.temporary_root = self.base / "tmp"
         self.temporary_root.mkdir()
 
-    def run_with_temporary(self, *args: str):
+    def run_with_temporary(self, *args: str) -> subprocess.CompletedProcess[str]:
         return self.run_qg(
             *args, env={"TMPDIR": str(self.temporary_root)}
         )
@@ -611,9 +621,9 @@ class RunDirectoryTests(FixtureCase):
         crap = self.check_by_id(document, "crap")
         self.assertEqual(crap["outcome"], "pass")
         finding = {
-            item["subject"]: item for item in crap["findings"]
+            item["subject"]: item for item in report_rows(crap, "findings")
         }["pkg/one.py:one"]
-        self.assertGreater(finding["measurement"]["executed"], 0)
+        self.assertGreater(report_field(finding, int, "measurement", "executed"), 0)
         self.assertEqual(_run_directories(self.temporary_root), [])
 
     def test_a_failed_removal_is_an_error(self) -> None:
@@ -639,7 +649,9 @@ class RunLimitTests(FixtureCase):
             code = cli.main(["--repo", str(self.repo), *args])
         return code, stdout.getvalue(), stderr.getvalue()
 
-    def assert_run_limit(self, entries, limit, step, allowance) -> None:
+    def assert_run_limit(
+        self, entries: list[tuple[str, int, int]], limit: int, step: str, allowance: int,
+    ) -> None:
         self.write_config(_sleep_config(entries))
         started = time.monotonic()
         with mock.patch.object(checks, "RUN_ALLOWANCE_SECONDS", allowance):

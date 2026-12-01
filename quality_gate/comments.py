@@ -5,11 +5,26 @@ import hashlib
 import re
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
-from pathlib import Path
-from typing import Any
+from pathlib import Path, PurePath
 
 from .files import MeasurementUnavailableError, partition_languages
-from .languages import comment_language
+
+
+MAKE = "make"
+TOML = "toml"
+
+
+def comment_language(path: str, language: str | None) -> str | None:
+    if language is not None:
+        return language
+    name = PurePath(path).name.lower()
+    if name in {"makefile", "gnumakefile"} or name.endswith(".mk"):
+        return MAKE
+    if name.endswith(".toml"):
+        return TOML
+    return None
+
+
 
 
 @dataclass(frozen=True)
@@ -24,7 +39,7 @@ class Finding:
         signature = hashlib.sha256(text.encode("utf-8")).hexdigest()
         return cls(path, line, text[:60], signature)
 
-    def report(self) -> dict[str, Any]:
+    def report(self) -> dict[str, str | int]:
         return {"path": self.path, "line": self.line, "text": self.text}
 
 
@@ -52,13 +67,21 @@ def _shebang_words(line: str) -> list[str]:
     return line[2:].split() if _allowed("shebang", line) else []
 
 
+type ShellCommentParser = Callable[
+    [bytes, str, Callable[[dict[str, object]], dict[str, type]]], dict[str, object]
+]
+
+
 @dataclass(frozen=True)
 class CommentSource:
     root: Path
-    parse_shell: Callable[..., dict[str, Any]]
+    parse_shell: ShellCommentParser
     remaining_budget: Callable[[float], float]
     emacs: str
     budget: int
+
+
+type CommentDriver[Source, Row] = Callable[[Source, list[str]], tuple[list[Row], list[ReadError]]]
 
 
 def _python_findings(
@@ -68,10 +91,10 @@ def _python_findings(
     return read(source, path)
 
 
-def read_files(
-    root: Path, files: list[str], read: Callable[[Path, str], list[Finding]],
+def read_files[Item](
+    root: Path, files: list[str], read: Callable[[Path, str], list[Item]],
     errors: tuple[type[Exception], ...] = (OSError, ValueError),
-) -> tuple[list[Finding], list[ReadError]]:
+) -> tuple[list[Item], list[ReadError]]:
     findings, failures = [], []
     for path in files:
         try:
@@ -236,12 +259,15 @@ def _unmeasured(path: str, language: str | None, error: MeasurementUnavailableEr
 
 def measure(
     root: Path, files: list[str], languages: Mapping[str, str | None],
-    parse_shell: Callable[..., dict[str, Any]], remaining_budget: Callable[[float], float],
-    emacs: str = "emacs", budget: int = 30, *, driver_for: Callable[[str | None], Callable],
+    parse_shell: ShellCommentParser,
+    remaining_budget: Callable[[float], float],
+    emacs: str = "emacs", budget: int = 30, *,
+    driver_for: Callable[[str | None], CommentDriver[CommentSource, Finding]],
 ) -> tuple[list[Finding], list[ReadError]]:
     """Report forbidden comments and files that could not be analyzed."""
     source = CommentSource(root, parse_shell, remaining_budget, emacs, budget)
-    findings, errors = [], []
+    findings: list[Finding] = []
+    errors: list[ReadError] = []
     selected = {path: comment_language(path, languages.get(path)) for path in sorted(set(files))}
     for language, paths in partition_languages(selected).items():
         try:

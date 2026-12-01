@@ -70,7 +70,7 @@ in how each one invokes the gate.
 
 | Consumer | Language | `[code]` | Classes, then checks | How it runs the gate |
 | --- | --- | --- | --- | --- |
-| This repository | Python, with Emacs Lisp helpers and a Git hook | `*.py`, `*.sh`, `*.el`; shebangs `sh`, `bash`, `python*` | `entry`, `python`, `test`, `hooks`, `elisp`, `elisp-suite`, `config`, `build`, `doc`; `lint`, `clones`, `tests` (`python_tests`), `crap` (`python_crap`), `shape` (`python_shape`), `variant-dispatch` (`variant_dispatch`), `verification`, `elisp-tests`, `elisp-crap`, `secrets`, `dead-code` (`dead_code`) | `make check` runs `python3 -I qg.py check --full`. CI judges pushes and pull requests with the base commit's gate and policy. |
+| This repository | Python, with Emacs Lisp helpers and a Git hook | `*.py`, `*.sh`, `*.el`; shebangs `sh`, `bash`, `python*` | `entry`, `python`, `test`, `hooks`, `elisp`, `elisp-suite`, `config`, `build`, `doc`; `lint`, `clones`, `tests` (`python_tests`), `crap` (`python_crap`), `shape`, `variant-dispatch` (`variant_dispatch`), `verification`, `elisp-tests`, `elisp-crap`, `secrets`, `dead-code` (`dead_code`) | `make check` runs `python3 -I qg.py check --full`. CI judges pushes and pull requests with the base commit's gate and policy. |
 | A shell and Python agent harness | Shell and Python | `*.py`, `*.sh`; shebangs `sh`, `bash`, `python*` | `python`, `test`, `shell-tested`, `shell-sourced`, `shell-probe`, `config`, `build`, `doc`, `gate`; command checks for Ruff, ShellCheck and JSON, `clones`, `tests` (`python_tests`), `crap` (`python_crap`), `verification` | A runner gates each candidate with `--policy-from` the last landed commit |
 | An Emacs Lisp editor configuration | Emacs Lisp, with shell helpers | Emacs Lisp sources and their shell helpers | `modules`, `tools`, `suites`, `startup`, `shell`, `config`, `data`, `docs`, `fixture`, `gate`; `emacs-tests`, `tooling-tests` (`elisp_tests`), `emacs-crap`, `tooling-crap` (`elisp_crap`), byte compilation, Checkdoc, `shellcheck` (`command`) | Ran beside its own older gate, recording parity first |
 
@@ -90,7 +90,8 @@ to the policy judging the current tree. A layer-order comparison can load a poli
 the profile and reports `not_measured` if its configuration or historical inputs fail to load.
 When upgrading the gate pin, add an enforced `secrets` check to every consumer policy and install
 the pinned Betterleaks scanner. Consumers with Python also need an enforced `dead_code` check
-assigned to their production Python classes. Consumers with Python or Emacs Lisp must configure
+assigned to their production Python classes and an enforced `types` check assigned to their Python
+classes. Consumers with Python or Emacs Lisp must configure
 the [naming policy](#source-names) and assign an enforced `names` check to their source classes.
 The editor repository's next pin bump must satisfy these requirements and the rest of the profile.
 
@@ -1074,6 +1075,25 @@ The `elisp_compile` and `elisp_checkdoc` adapters were removed. A policy that us
 fails to load with the standard unknown-adapter error. Choose a check ID for the `lint` adapter,
 list it in the affected classes, and move the Emacs `load_path` to that check's table.
 
+The gate's own Ruff configuration selects the `ANN` rules, including `ANN401`, for function
+and method parameters and returns. The self policy uses no lint baseline or per-file ignores.
+
+### Python types
+
+    [checks.types]
+    adapter = "types"
+    tier = 1
+    enforcement = "enforced"
+
+Add this check and list it in your Python classes at your next gate pin bump. The standard
+profile requires it for Python. It belongs to the `interface` layer, has threshold zero, and
+accepts no baseline. The Python driver runs pinned mypy with `--strict` and reports each error's
+path, line, code and message. A launch or output error fails the check and names mypy and the input
+files. The driver reports calls to `typing.cast` with code `cast` and calls to `getattr` and
+`hasattr` with a string-literal attribute name with code `dynamic-attribute`. Parse unchecked
+inputs into typed records where they enter the program. Emacs Lisp and shell report
+`types not measured`.
+
 ### Python CRAP
 
     [checks.crap]
@@ -1166,23 +1186,23 @@ Each finding carries `measurement`: `cc`, `statements`, `executed` and `excluded
 excluded by `# pragma: no cover` inside the measured span). An added pragma is therefore visible in
 `check --json`. The metric version is `python-lines/1`.
 
-### Python function shape
+### Function shape
 
     [checks.shape]
-    adapter = "python_shape"
+    adapter = "shape"
     tier = 1
     enforcement = "enforced"
     scope = "changed"                     # changed or tree
     base = "HEAD"                         # required; the diff base
-    crap_check = "crap"                   # required; the id of a python_crap check
+    crap_check = "crap"                   # required; the id of a python_crap or elisp_crap check
     max_chain = 6                         # optional; this is the default
     clone_min_tokens = 30                 # optional; 20-49; this is the default
     clone_similarity = 0.95               # optional; 0.5-1.0; this is the default
 
-`python_shape` refuses a change that meets a CRAP threshold by fragmenting a function or shattering
-a duplicate. One parse of the selected production files feeds five structural rules, and every
-finding is enforced with no `baseline` key and no suppression: the check's threshold is `0` and each
-finding has value `1`, so any finding fails the check. The five rules are:
+The `shape` adapter replaces `python_shape`. It refuses a change that meets a CRAP threshold by
+fragmenting a function or shattering a duplicate. The registered Python, Emacs Lisp and shell
+readers supply facts to five shared structural rules. Every finding has value `1` against a
+threshold of `0`. The adapter accepts no `baseline` key.
 
 * **CPF**, CRAP-payoff fragmentation and an untested single-use helper. A function present before
   and after in a changed file has complexity above the CRAP limit before and at most it after, and
@@ -1190,7 +1210,7 @@ finding has value `1`, so any finding fails the check. The five rules are:
   references. An added method, or an added function whose only call site is in another module, with
   exactly one production caller and no direct test also fails as a single-use helper. Only call
   sites outside test files are production callers: a call from a test file neither makes a helper
-  single-use nor prevents it from being reported, a test still counts only by naming the function,
+  single-use nor prevents it from being reported, a direct-test reference still requires the test to name the function,
   and a function called only from test files is not single-use (the UNCALLED rule decides it). The
   CRAP limit is the `threshold` of the check named by `crap_check`, so the limit has one source.
 * **PTW-SU**, pass-through wrapper, single-use, untested. An added function's body, after an
@@ -1217,32 +1237,47 @@ finding has value `1`, so any finding fails the check. The five rules are:
   in its one owner. Its known limit is the one the other rules share: a call by an unrelated name that
   happens to be spelled the same counts as a call, as it does for the other rules.
 
-A test file is a path with a `tests/` component, a name that starts with `test_` or a `*_test.py` name. Test
-files are excluded from every rule's scope, and a function is a "direct test" of a name only when a
-test function (a `test*` function, or one inside a `Test*`, `*Test` or `*Tests` class) names it.
+Each language supplies function spans, complexity, calls, bodies and direct-test references.
 
-`scope = "changed"` shares its changed-definition selection with `python_mutation`. A definition
-in a selected changed file qualifies if it is new or differs from the base definition at the same
-path and qualified name, compared after `ast.dump` with decorators included. This selects a
-deletion inside a function and skips a moved unchanged definition. PTW-SU, SCC and LTC judge
-added functions (a new qualified name). UNCALLED checks those added functions and surviving
-selected production definitions whose last outside production call was removed. It matches each
-surviving definition to the same path and qualified name in the resolved Git base and uses each
-revision's own definition span. A relocated or rewritten call still counts when the current Python
-AST matches the called name.
-`scope = "tree"` evaluates every function of the selected production files, so an untouched function
-can fail SCC, LTC or UNCALLED there. CPF is not a tree property, so it compares against `base` in
-both scopes (a clean tree with `base = "HEAD"` has no CPF finding). Current call evidence includes
-inventoried files selected by the shape check's policy and files recognized as Python by their
-`.py` suffix or shebang. This includes inventoried untracked sources. Historical call evidence
-uses the resolved Git base's regular blobs at changed or deleted paths. The current policy and
-Python recognition by the base path's suffix or blob's shebang each qualify a historical caller.
-Both revisions exclude test-file calls from production evidence. A missing or invalid input is
+* Python uses `ast` and the Python CRAP complexity counter. Test evidence comes from paths with
+  a `tests/` component, a name starting with `test_` or a name ending with `_test.py`. A direct
+  test reference is a name or attribute in a `test*` function or a method in a `Test*`, `*Test`
+  or `*Tests` class.
+* Emacs Lisp uses the batch Emacs reader for `defun`, `cl-defun` and `defmacro` and the Elisp CRAP
+  decision counter. A symbol named by the body of an `ert-deftest` is a direct test reference.
+  Configured ERT suites and conventional test paths supply test evidence, and calls inside
+  `ert-deftest` are excluded from production call counts. A wrapper consists of one call after
+  an optional docstring, forwards each parameter once, and may pass constants as well.
+* Shell uses the pinned shfmt Bash parser for function declarations, calls, and token runs.
+  Complexity counts branches, loops, conditional command operators and non-default case arms.
+  A one-command wrapper can forward `"$@"` or consecutive quoted positional parameters.
+  Shell direct-test references come from suites declared by the policy's shell test class.
+  With no registered shell test-suite driver, shell functions have no direct test.
+
+Test files contribute no candidate definitions or production calls. Calls and test references are
+matched by name within one language. The native readers normalise body tokens using their own
+syntax, preserving control forms and operators.
+
+`scope = "changed"` compares definitions in selected changed files by their path, qualified name
+and their reader's structural representation. Python shares this selection with `python_mutation`
+and compares the `ast.dump` of the definition, with decorators included. This selects a deletion
+inside a function and skips a moved unchanged definition. PTW-SU, SCC and LTC judge added functions
+(a new qualified name). UNCALLED also checks surviving definitions whose last outside production
+call was removed and points to each current definition. A relocated or rewritten call still
+counts when the current reader matches the called name.
+
+`scope = "tree"` evaluates every function of the selected production files. CPF compares against
+`base` in both scopes. Current call evidence includes inventoried files selected by policy and
+sources recognised by suffix or shebang, including inventoried untracked sources. Historical call
+evidence comes from regular Git blobs at changed or deleted paths, using the current policy and the
+base blob's suffix or shebang.
+
+A missing or invalid input is
 a configuration error, never a skipped rule: unknown keys,
 a `scope` other than `changed` or `tree`, a missing or non-existent `base`, `max_chain` below 1,
 `clone_min_tokens` outside 20-49,
-`clone_similarity` outside 0.5-1.0, and a `crap_check` naming no check or a check that is not a
-`python_crap` check are all rejected. A required Python source that cannot be read, decoded or
+`clone_similarity` outside 0.5-1.0, and a `crap_check` naming no check or a check other than
+`python_crap` or `elisp_crap` are all rejected. A required source that cannot be read, decoded or
 parsed raises an error naming the path. A path Git still quotes in the patch also raises an error.
 
 The shapes the rules accept are deliberate. A single-use helper with a direct test passes CPF and
@@ -1265,12 +1300,11 @@ The `measurement` carries the measured values per rule: `rule`, `file`, `name`, 
 `call_sites`, `direct_test`, `callee`, `forwarded`, `constants`, `cc_before`, `cc_after`, `limit`,
 `chain_depth`, `chain`, `longest`, `ratio` and `tokens`. The check reports
 `{"functions": N, "added": M}` in its measurement, so a run shows how much it measured. The metric
-version is `python-shape/1`. The adapter itself is 54 functions and scores at most CC 6; no
-function of it scores above CRAP 6 measured over its test module, and its own change passes every
-rule at `scope = "changed"`.
+version is `python-shape/1`.
 
-This repository's own `quality-gate.toml` enables `python_shape` in the `python` class. Its
-`base = "HEAD"` judges a local check's uncommitted change. A landing runs
+This repository's own `quality-gate.toml` uses the adapter for Python in the `shape` check
+with `scope = "changed"`, and for Emacs Lisp and shell in the `native-shape` check with
+`scope = "tree"`. The base defaults to the policy's `HEAD` for local changes. A landing runs
 `make check DIFF_BASE=REV`, with `REV` set to the main commit it lands on, so shape judges the
 landed changes in a clean checkout. When the policy supplies the base and it resolves to HEAD
 on a clean tree, the shape check reports that it was not measured and the gate rejects the run.
@@ -1388,7 +1422,7 @@ table:
     run_seconds = 300                     # optional; the whole check
 
 `python_mutation` refuses a change whose tests survive a mutation of a function the diff adds or
-changes. It uses the changed-definition selection shared with `python_shape` under `scope = "changed"`,
+changes. It uses the changed-definition selection shared with `shape` under `scope = "changed"`,
 which supplies CPF's changed definitions and the added definitions for the shape rules.
 In the selected files the diff touches, it evaluates each production function or method whose
 definition is new or differs from the base definition at the same path and qualified name.
@@ -1662,6 +1696,11 @@ The archive SHA-256 and size match conda-forge's published package record. On 20
 `tools fetch --check` passed on the resulting install. The archive digest establishes the version
 because this build prints `(devel)` for `--version`. Debian package support has been removed.
 
+- The Python types check pins mypy 1.18.2, the newest release whose runtime dependencies all
+  have pure-Python wheels. The driver runs `python3 -I` with the verified directories for mypy,
+  mypy_extensions, pathspec and typing_extensions on its import path. A later upgrade needs
+  per-interpreter pins for `librt`, which mypy requires beginning with 1.19.
+
 Every later use of a tool recomputes the install's payload digest before the tool runs or is imported:
 Ruff and jscpd binaries, and the coverage package for collection and analysis. The coverage adapter
 passes the effective lock's coverage version and payload digest to `covrun.py`, which verifies the
@@ -1895,7 +1934,7 @@ The gate uses the same order for every repository.
 1. **Elimination** (`dead_code`). Deleting unused code shrinks everything the later layers measure.
 2. **Architecture** (`module_contracts`, `module_graph`, `module_tree`). Module boundaries decide where code lives.
 3. **Interface** (`variant_dispatch`, `env_surface`, `clones`, `names`). This layer measures variants, inputs, duplication and names.
-4. **Shape** (`python_shape`, `speculative_generality`, `domain_model`). Function boundaries and signatures determine the units measured by detail checks.
+4. **Shape** (`shape`, `speculative_generality`, `domain_model`). Function boundaries and signatures determine the units measured by detail checks.
 5. **Detail** (CRAP, verification, comments, source characters, Emacs lint and the other debt-capable adapters). These checks measure the code left after the earlier fixes.
 
 When `dead_code` selects Python source files and measures zero definitions, it reports
@@ -2264,12 +2303,12 @@ and the allowed keys. The complete shape is:
     baseline = "quality-gate-crap.toml"   # optional; must name an existing file
 
     [checks.shape]
-    adapter = "python_shape"
+    adapter = "shape"
     tier = 1
     enforcement = "enforced"
     scope = "changed"                     # optional; changed or tree
     base = "HEAD"                         # required; the diff base
-    crap_check = "crap"                   # required; the id of a python_crap check
+    crap_check = "crap"                   # required; the id of a python_crap or elisp_crap check
     max_chain = 6                         # optional; this is the default
     clone_min_tokens = 30                 # optional; 20-49; this is the default
     clone_similarity = 0.95               # optional; 0.5-1.0; this is the default
@@ -2369,11 +2408,11 @@ Notes:
 * An `elisp_crap` check needs `requires`, naming an earlier `elisp_tests` check, and may name a
   `baseline` path, which must exist; without one it accepts no baseline entries. Its `threshold`
   defaults to 6 and must be finite. Every selected file's class must list both checks.
-* A `python_shape` check takes no `baseline` key: every finding is enforced. It requires `base`
+* A `shape` check takes no `baseline` key: every finding is enforced. It requires `base`
   and `crap_check`, and accepts `scope` (`changed` or `tree`, default `changed`), `max_chain`
   (default 6), `clone_min_tokens` (20-49, default 30) and `clone_similarity` (0.5-1.0, default
   0.95). Its files come from the classes that list it, minus test files, and CPF's limit is the
-  `threshold` of the `python_crap` check `crap_check` names. `QG_DIFF_BASE` replaces `base` in
+  `threshold` of the `python_crap` or `elisp_crap` check `crap_check` names. `QG_DIFF_BASE` replaces `base` in
   both scopes, and the check's measurement names the commit it judged and whether `QG_DIFF_BASE`
   or the policy key named it.
 * A `python_mutation` check takes no `baseline` key: every finding is enforced. `scope` is

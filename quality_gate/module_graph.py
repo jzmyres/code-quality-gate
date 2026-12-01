@@ -6,15 +6,20 @@ import symtable
 import tokenize
 from collections import defaultdict, deque
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from fnmatch import fnmatchcase
 from operator import itemgetter
 from pathlib import Path
-from typing import Any
+from typing import TypedDict
 
 from . import languages
 from .files import MeasurementUnavailableError, partition_languages
-from .policy import GateError, RATCHET_BUDGET_SECONDS
+from .graph_evidence import (
+    DependencyEvidence as DependencyEvidence, Edge as Edge, EdgeDriver as EdgeDriver,
+    ElispGraphRows as ElispGraphRows, Extraction as Extraction, GraphCache as GraphCache,
+    GraphSource as GraphSource,
+)
+from .policy import CapabilityDef, ModuleDef, RATCHET_BUDGET_SECONDS
 from .runner import mark_step
 
 
@@ -25,19 +30,31 @@ class GraphSpec:
     programs: tuple[str, ...] = ()
 
 
-@dataclass(frozen=True, order=True)
-class Edge:
-    source: str
-    target: str
-    line: int
-    kind: str = "import"
+class _FileRow(TypedDict):
+    path: str
+    language: str | None
 
-    def to_json(self) -> dict[str, str | int]:
-        return {"source": self.source, "target": self.target, "line": self.line, "kind": self.kind}
+
+class _TreeRow(TypedDict):
+    path: str
+    directories: list[_TreeRow]
+    files: list[_FileRow]
+
+
+class _DirectoryCycle(TypedDict):
+    component: list[str]
+    edges: list[dict[str, str | int]]
+
+
+class _DirectoryRollup(TypedDict):
+    depth: int
+    directories: list[str]
+    cycles: list[_DirectoryCycle]
+    edges: list[dict[str, object]]
 
 
 def _pattern_owners(
-    modules: dict[str, Any], code_paths: frozenset[str], findings: list[dict],
+    modules: Mapping[str, ModuleDef], code_paths: frozenset[str], findings: list[dict[str, object]],
 ) -> dict[str, list[str]]:
     matches: dict[str, list[str]] = {path: [] for path in sorted(code_paths)}
     for name, module in sorted(modules.items()):
@@ -69,7 +86,7 @@ def _entry_point_reason(path: str, name: str, files: set[str], matches: dict[str
 
 def _entry_point_findings(
     key: str, owner: str, paths: tuple[str, ...], present: set[str], matches: dict[str, list[str]],
-) -> Iterator[dict]:
+) -> Iterator[dict[str, object]]:
     for index, path in enumerate(paths):
         if reason := _entry_point_reason(path, owner, present, matches):
             item = f"{key}.entry_points[{index}]"
@@ -77,7 +94,7 @@ def _entry_point_findings(
                    "reason": reason, "message": f"{item}: {path}: {reason}"}
 
 
-def _assign_residual_ownership(modules: dict[str, Any], matches: dict[str, list[str]]) -> None:
+def _assign_residual_ownership(modules: Mapping[str, ModuleDef], matches: dict[str, list[str]]) -> None:
     for name, module in modules.items():
         if not module.residual:
             continue
@@ -88,10 +105,10 @@ def _assign_residual_ownership(modules: dict[str, Any], matches: dict[str, list[
 
 
 def resolve_ownership(
-    modules: dict[str, Any], files: Iterable[str], code_paths: frozenset[str],
-    capabilities: Iterable[tuple[str, Any]] = (),
-) -> tuple[dict[str, str], list[dict]]:
-    findings: list[dict] = []
+    modules: Mapping[str, ModuleDef], files: Iterable[str], code_paths: frozenset[str],
+    capabilities: Iterable[tuple[str, CapabilityDef]] = (),
+) -> tuple[dict[str, str], list[dict[str, object]]]:
+    findings: list[dict[str, object]] = []
     matches = _pattern_owners(modules, code_paths, findings)
     _assign_residual_ownership(modules, matches)
     ownership = {}
@@ -107,7 +124,7 @@ def resolve_ownership(
     present = set(files)
     for name, module in sorted(modules.items()):
         findings.extend(_entry_point_findings(f"modules.{name}", name, module.entry_points, present, matches))
-    for name, capability in sorted(capabilities):
+    for name, capability in sorted(capabilities, key=itemgetter(0)):
         findings.extend(_entry_point_findings(
             f"capabilities.{name}", capability.owner, capability.entry_points, present, matches,
         ))
@@ -115,7 +132,7 @@ def resolve_ownership(
 
 
 def _failed_interface_conditions(
-    modules: dict[str, Any], source: str, target: str, path: str,
+    modules: Mapping[str, ModuleDef], source: str, target: str, path: str,
 ) -> list[str]:
     failed = []
     if target not in modules[source].allowed_dependencies:
@@ -132,9 +149,9 @@ def _ordered_distinct_edges(edges: Iterable[Edge]) -> Iterator[Edge]:
 
 
 def interface_findings(
-    modules: dict[str, Any], owners: dict[str, str], edges: Iterable[Edge],
-) -> list[dict]:
-    findings = []
+    modules: Mapping[str, ModuleDef], owners: dict[str, str], edges: Iterable[Edge],
+) -> list[dict[str, object]]:
+    findings: list[dict[str, object]] = []
     for edge in _ordered_distinct_edges(edges):
         source, target = owners[edge.source], owners[edge.target]
         if source == target:
@@ -152,7 +169,7 @@ def interface_findings(
 _CAPABILITY_CALL_KINDS = frozenset(("path-load", "require", "deferred-require", "source", "execute"))
 
 
-def _capabilities_by_target(capabilities: dict[str, Any]) -> dict[str, list[tuple[str, str]]]:
+def _capabilities_by_target(capabilities: Mapping[str, CapabilityDef]) -> dict[str, list[tuple[str, str]]]:
     by_target: dict[str, list[tuple[str, str]]] = defaultdict(list)
     for name, capability in sorted(capabilities.items()):
         for path in capability.entry_points:
@@ -161,8 +178,8 @@ def _capabilities_by_target(capabilities: dict[str, Any]) -> dict[str, list[tupl
 
 
 def capability_findings(
-    capabilities: dict[str, Any], owners: dict[str, str], edges: Iterable[Edge],
-) -> Iterator[dict]:
+    capabilities: Mapping[str, CapabilityDef], owners: dict[str, str], edges: Iterable[Edge],
+) -> Iterator[dict[str, object]]:
     by_target = _capabilities_by_target(capabilities)
     calls = (edge for edge in edges if edge.kind in _CAPABILITY_CALL_KINDS)
     for edge in _ordered_distinct_edges(calls):
@@ -178,7 +195,7 @@ def capability_findings(
 
 def multi_module_findings(
     owners: dict[str, str], edges: Iterable[Edge], tracked_code_paths: frozenset[str],
-) -> list[dict]:
+) -> list[dict[str, object]]:
     dependents: dict[str, set[str]] = {}
     for edge in edges:
         if edge.target in tracked_code_paths:
@@ -202,7 +219,7 @@ def _measured_path(root: Path, source: str, paths: dict[str, str], operand: str)
 
 def _unresolved(
     file: str, line: int, kind: str, operand: str | None, reason: str, message: str,
-) -> dict:
+) -> dict[str, object]:
     return {"file": file, "line": line, "kind": kind, "operand": operand,
             "reason": reason, "message": message}
 
@@ -210,8 +227,6 @@ def _unresolved(
 Outgoing = dict[str, dict[str, Edge]]
 Incoming = dict[str, set[str]]
 Cycle = tuple[list[str], tuple[Edge, ...]]
-
-
 def _adjacency(modules: list[str], edges: list[Edge]) -> tuple[Outgoing, Incoming]:
     outgoing: Outgoing = {module: {} for module in modules}
     incoming: Incoming = {module: set() for module in modules}
@@ -306,79 +321,9 @@ def _program_dependencies(edges: list[Edge], programs: set[str], test_sources: f
     return [edge for edge in edges if edge.target in programs and edge.source not in exempt_sources]
 
 
-_LOCATED_ORDER = itemgetter("file", "line")
-
-
-def _outside_diagnostics(rows: list[dict]) -> list[dict]:
-    return [
-        {key: row[key] for key in ("file", "line", "message")}
-        for row in sorted(rows, key=_LOCATED_ORDER)
-    ]
-
-
-@dataclass
-class DependencyEvidence:
-    unresolved: list[dict] = field(default_factory=list)
-    reader_refusals: list[dict] = field(default_factory=list)
-    providers: list[dict] = field(default_factory=list)
-    python_import_roots: tuple[str, ...] = (".",)
-
-    def report(self) -> dict:
-        roots = list(self.python_import_roots) if self.python_import_roots != (".",) else []
-        report = {
-            "unresolved": [row.copy() for row in sorted(self.unresolved, key=_LOCATED_ORDER)],
-            "reader_refusals": [row.copy() for row in self.reader_refusals],
-            "providers": [row.copy() for row in self.providers],
-            "python_import_roots": roots,
-        }
-        outside = _outside_diagnostics([*self.unresolved, *self.reader_refusals])
-        if outside:
-            report["outside_extractor"] = outside
-        return report
-
-
-@dataclass(frozen=True)
-class Extraction:
-    """Extracted evidence in occurrence order, before report and finding projections."""
-
-    modules: list[str]
-    edges: list[Edge]
-    evidence: DependencyEvidence
-
-    def report(self) -> dict:
-        return {
-            "modules": self.modules.copy(),
-            "edges": [edge.to_json() for edge in sorted(self.edges)],
-            **self.evidence.report(),
-        }
-
-
-GraphKey = tuple[tuple[tuple[str, str], ...], tuple[str, ...]]
-
-
-@dataclass(frozen=True)
-class GraphSource:
-    root: Path
-    modules: list[str]
-    paths: dict[str, str]
-    evidence: DependencyEvidence
-    parse_shell: Callable[[bytes, str], dict] | None
-    evidence_dir: Path | None
-    budget: int
-
-
-@dataclass
-class GraphCache:
-    completed: dict[GraphKey, Extraction] = field(default_factory=dict)
-    diagnosed: set[int] = field(default_factory=set)
-    classification_errors: dict[str, GateError] = field(default_factory=dict)
-
-    def clear(self) -> None:
-        self.completed.clear()
-        self.diagnosed.clear()
-
-
-def _graph_report(extraction: Extraction, outgoing: Outgoing, incoming: Incoming, findings: int) -> dict:
+def _graph_report(
+    extraction: Extraction, outgoing: Outgoing, incoming: Incoming, findings: int,
+) -> dict[str, object]:
     return {
         **extraction.report(),
         "fan_in": {module: len(incoming[module]) for module in extraction.modules},
@@ -389,10 +334,10 @@ def _graph_report(extraction: Extraction, outgoing: Outgoing, incoming: Incoming
 
 
 def _measure_edges(
-    graph: GraphSource, groups: dict[str | None, list[str]], prepared: Mapping[str, dict],
-    driver_for: Callable[[str | None], Callable],
+    graph: GraphSource, groups: dict[str | None, list[str]], prepared: Mapping[str, ElispGraphRows],
+    driver_for: Callable[[str | None], EdgeDriver],
 ) -> list[Edge]:
-    edges = []
+    edges: list[Edge] = []
     for language in dict.fromkeys((languages.LISP, languages.BASH, languages.PYTHON, *groups)):
         sources = groups.get(language, [])
         try:
@@ -402,18 +347,18 @@ def _measure_edges(
                 raise
         else:
             mark_step("module graph dependencies")
-            edges.extend(measure(graph, sources, prepared.get(language)))
+            edges.extend(measure(graph, sources, prepared.get(language) if language is not None else None))
     mark_step("module graph dependencies")
     return edges
 
 
 def dependencies(
     root: Path, sources: Mapping[str, str | None] | list[str], *,
-    elisp: dict[str, list[dict]] | None = None, shell_modules: Sequence[str] = (),
-    parse_shell: Callable[[bytes, str], dict] | None = None,
+    elisp: ElispGraphRows | None = None, shell_modules: Sequence[str] = (),
+    parse_shell: Callable[[bytes, str], dict[str, object]] | None = None,
     python_import_roots: tuple[str, ...] = (".",),
     partial: DependencyEvidence | None = None, evidence_dir: Path | None = None,
-    budget: int = RATCHET_BUDGET_SECONDS, driver_for: Callable[[str | None], Callable],
+    budget: int = RATCHET_BUDGET_SECONDS, driver_for: Callable[[str | None], EdgeDriver],
 ) -> Extraction:
     if isinstance(sources, list):
         sources = (
@@ -436,11 +381,11 @@ def dependencies(
 
 def measure(
     root: Path, python_modules: list[str], spec: GraphSpec, *,
-    elisp: dict[str, list[dict]] | None = None, shell_modules: Sequence[str] = (),
-    parse_shell: Callable[[bytes, str], dict] | None = None,
+    elisp: ElispGraphRows | None = None, shell_modules: Sequence[str] = (),
+    parse_shell: Callable[[bytes, str], dict[str, object]] | None = None,
     test_sources: frozenset[str] = frozenset(),
-    python_import_roots: tuple[str, ...] = (".",), driver_for: Callable[[str | None], Callable],
-) -> tuple[dict, list[Cycle], list[Edge], list[Edge]]:
+    python_import_roots: tuple[str, ...] = (".",), driver_for: Callable[[str | None], EdgeDriver],
+) -> tuple[dict[str, object], list[Cycle], list[Edge], list[Edge]]:
     extraction = dependencies(
         root, python_modules, elisp=elisp, shell_modules=shell_modules, parse_shell=parse_shell,
         python_import_roots=python_import_roots, driver_for=driver_for,
@@ -450,7 +395,7 @@ def measure(
 
 def measure_graph(
     extraction: Extraction, spec: GraphSpec, *, test_sources: frozenset[str] = frozenset(),
-) -> tuple[dict, list[Cycle], list[Edge], list[Edge]]:
+) -> tuple[dict[str, object], list[Cycle], list[Edge], list[Edge]]:
     edges = _legacy_edges(extraction.edges)
     modules = extraction.modules
     outgoing, incoming = _adjacency(modules, edges)
@@ -476,11 +421,11 @@ def _legacy_edges(edges: list[Edge]) -> list[Edge]:
     return [representatives[coordinate] for coordinate in sorted(representatives)]
 
 
-def _directory(path: str) -> dict:
+def _directory(path: str) -> _TreeRow:
     return {"path": path, "directories": [], "files": []}
 
 
-def _module_tree(modules: list[str], languages: dict[str, str | None]) -> dict:
+def _module_tree(modules: list[str], languages: Mapping[str, str | None]) -> _TreeRow:
     root = _directory(".")
     directories = {".": root}
     for file in sorted(modules):
@@ -505,23 +450,27 @@ def _internal_group(source: str, target: str, membership: dict[str, int]) -> boo
     return source in membership and membership[source] == membership.get(target)
 
 
-def _directory_groups(pairs: list[tuple[str, str, Edge]]) -> dict[tuple[str, str], list[dict]]:
+def _directory_groups(
+    pairs: list[tuple[str, str, Edge]],
+) -> dict[tuple[str, str], list[dict[str, str | int]]]:
     groups = defaultdict(list)
     for source, target, edge in pairs:
         groups[source, target].append(edge.to_json())
     return groups
 
 
-def _directory_cycles(components: list[list[str]], pairs: list[tuple[str, str, Edge]]) -> list[dict]:
+def _directory_cycles(
+    components: list[list[str]], pairs: list[tuple[str, str, Edge]],
+) -> list[_DirectoryCycle]:
     membership = _cycle_membership(components)
-    cycles = [{"component": component, "edges": []} for component in components]
+    cycles: list[_DirectoryCycle] = [{"component": component, "edges": []} for component in components]
     for source, target, edge in pairs:
         if source != target and _internal_group(source, target, membership):
             cycles[membership[source]]["edges"].append(edge.to_json())
     return cycles
 
 
-def _directory_rollup(depth: int, parents: dict[str, tuple[str, ...]], edges: list[Edge]) -> dict:
+def _directory_rollup(depth: int, parents: dict[str, tuple[str, ...]], edges: list[Edge]) -> _DirectoryRollup:
     ancestors = {path: Path(*parts[:depth]).as_posix() for path, parts in parents.items()}
     directories = sorted(set(ancestors.values()))
     pairs = [(ancestors[edge.source], ancestors[edge.target], edge) for edge in edges]
@@ -545,8 +494,8 @@ def _file_cycles(edges: list[Edge], components: list[list[str]]) -> list[tuple[E
 
 
 def measure_tree(
-    extraction: Extraction, languages: dict[str, str | None],
-) -> tuple[dict, list[tuple[Edge, ...]]]:
+    extraction: Extraction, languages: Mapping[str, str | None],
+) -> tuple[dict[str, object], list[tuple[Edge, ...]]]:
     modules = extraction.modules
     edges = sorted(extraction.edges)
     outgoing, incoming = _adjacency(modules, edges)
@@ -565,7 +514,9 @@ _GRAPH_COUNTS = {"modules": "module_count", "edges": "edge_count", "providers": 
 _GRAPH_TOTALS = ("fan_in", "fan_out")
 
 
-def _bounded_rollup(row: dict) -> dict:
+def _bounded_rollup(row: object) -> dict[str, object]:
+    if not isinstance(row, dict):
+        raise TypeError("expected a directory rollup")
     return {
         "depth": row["depth"],
         "directory_count": len(row["directories"]),
@@ -574,21 +525,38 @@ def _bounded_rollup(row: dict) -> dict:
     }
 
 
-def _graph_counts(report: dict) -> dict:
-    counts = {count: len(report[field]) for field, count in _GRAPH_COUNTS.items()}
-    counts.update({name + "_total": sum(report[name].values()) for name in _GRAPH_TOTALS if name in report})
+def _bounded_rollups(rows: object) -> list[dict[str, object]]:
+    if not isinstance(rows, list):
+        raise TypeError("expected directory rollup list")
+    return [_bounded_rollup(row) for row in rows]
+
+
+def _graph_counts(report: Mapping[str, object]) -> dict[str, object]:
+    counts: dict[str, object] = {}
+    for key, count in _GRAPH_COUNTS.items():
+        rows = report[key]
+        if not isinstance(rows, list):
+            raise TypeError(f"expected graph {key} list")
+        counts[count] = len(rows)
+    for name in sorted(set(_GRAPH_TOTALS).intersection(report)):
+        totals = report[name]
+        if not isinstance(totals, dict):
+            raise TypeError(f"expected graph {name} counts")
+        counts[name + "_total"] = sum(totals.values())
     return counts
 
 
-def bounded_report(report: dict) -> dict:
+def bounded_report(report: Mapping[str, object]) -> Mapping[str, object]:
     """Project the current graph's aggregates and diagnostic evidence."""
     if "modules" not in report:
         return report
     detailed = {*_GRAPH_COUNTS, *_GRAPH_TOTALS, "tree", "directory_rollups"}
-    summary = {key: value for key, value in report.items() if key not in detailed}
+    summary = dict(report)
+    for key in detailed:
+        summary.pop(key, None)
     summary.update(_graph_counts(report))
     if "directory_rollups" in report:
-        summary["directory_rollups"] = [_bounded_rollup(row) for row in report["directory_rollups"]]
+        summary["directory_rollups"] = _bounded_rollups(report["directory_rollups"])
     return summary
 
 

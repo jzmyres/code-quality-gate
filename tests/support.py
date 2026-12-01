@@ -4,6 +4,7 @@ The test process and the gate entry point can both run under covrun.
 """
 from __future__ import annotations
 
+import ast
 import contextlib
 import io
 import json
@@ -16,9 +17,17 @@ import sys
 import tempfile
 import traceback
 import unittest
+from collections.abc import Iterator, Mapping, Sequence
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, NotRequired, TypedDict, Unpack
 from unittest import mock
+
+if TYPE_CHECKING:
+    from quality_gate.gate_result import AdapterContext, CheckResult, _CheckFields
+    from quality_gate.languages import Language
+    from quality_gate.python_lang import ShapeFunction
+    from quality_gate.policy import CheckDef, ClassDef, Config
+
 
 GATE = Path(__file__).resolve().parent.parent
 QG = GATE / "qg.py"
@@ -27,6 +36,15 @@ RUFF_VERSION = "0.17.0"
 TOOLS_LOCK = GATE / "tools.lock.toml"
 if str(GATE) not in sys.path:
     sys.path.insert(0, str(GATE))
+
+
+class RunOptions(TypedDict):
+    budget_seconds: float
+    cwd: NotRequired[os.PathLike[str] | str | None]
+    env: NotRequired[dict[str, str] | None]
+    stdin: NotRequired[bytes | None]
+    capture_limit: NotRequired[int | None]
+    grace_seconds: NotRequired[float]
 
 
 class UncheckedGitLaunchError(AssertionError):
@@ -236,7 +254,7 @@ def with_clones(
 
 
 def baseline_text(
-    entries: list[dict[str, Any]],
+    entries: Sequence[Mapping[str, object]],
     *,
     check: str = "clones",
     metric_version: str = "jscpd-clone-occurrences/1",
@@ -255,18 +273,20 @@ def baseline_text(
         if "expires" in entry:
             lines.append(f'expires = {entry["expires"]}')
         if "files" in entry:
-            files = ", ".join(f'"{item}"' for item in entry["files"])
+            paths = entry["files"]
+            assert isinstance(paths, (list, tuple))
+            files = ", ".join(f'"{item}"' for item in paths)
             lines.append(f"files = [{files}]")
         lines.append(f'reason = "{entry.get("reason", "")}"')
         lines.append("")
     return "\n".join(lines)
 
 
-def sarif_report(clones: list[tuple[str, list[tuple[str, int, int]]]]) -> dict[str, Any]:
+def sarif_report(clones: list[tuple[str, list[tuple[str, int, int]]]]) -> dict[str, object]:
     results = []
     for fingerprint, locations in clones:
         first = locations[0]
-        result: dict[str, Any] = {
+        result: dict[str, object] = {
             "partialFingerprints": {"jscpdCloneHash/v1": fingerprint},
             "locations": [sarif_location(first)],
         }
@@ -286,7 +306,7 @@ def sarif_report(clones: list[tuple[str, list[tuple[str, int, int]]]]) -> dict[s
     }
 
 
-def sarif_location(location: tuple[str, int, int]) -> dict[str, Any]:
+def sarif_location(location: tuple[str, int, int]) -> dict[str, object]:
     uri, start, end = location
     return {
         "physicalLocation": {
@@ -336,7 +356,7 @@ class FixtureCase(unittest.TestCase):
         self.write_config()
 
     @staticmethod
-    def adapter_policy(_root, config, _drivers):
+    def adapter_policy(_root: Path | None, config: Config, _drivers: Mapping[str, Language]) -> Config:
         """Adapter tests declare only the checks they exercise."""
         return config
 
@@ -397,9 +417,9 @@ class FixtureCase(unittest.TestCase):
         self.git("add", "-A")
         self.git("commit", "-q", "-m", message)
 
-    def parse_json(self, result: subprocess.CompletedProcess[str]) -> dict[str, Any]:
+    def parse_json(self, result: subprocess.CompletedProcess[str]) -> dict[str, object]:
         try:
-            return json.loads(result.stdout)
+            return report_object(json.loads(result.stdout))
         except json.JSONDecodeError as error:
             self.fail(
                 f"stdout is not one JSON document: {error}: "
@@ -407,9 +427,9 @@ class FixtureCase(unittest.TestCase):
             )
 
     def check_by_id(
-        self, document: dict[str, Any], identifier: str
-    ) -> dict[str, Any]:
-        for check in document["checks"]:
+        self, document: dict[str, object], identifier: str
+    ) -> dict[str, object]:
+        for check in report_rows(document, "checks"):
             if check["id"] == identifier:
                 return check
         self.fail(f"no check {identifier!r} in {document['checks']!r}")
@@ -418,11 +438,11 @@ class FixtureCase(unittest.TestCase):
         self,
         *args: str,
         env: dict[str, str] | None = None,
-    ) -> tuple[subprocess.CompletedProcess[str], dict[str, Any]]:
+    ) -> tuple[subprocess.CompletedProcess[str], dict[str, object]]:
         result = self.run_qg("check", "--json", *args, env=env)
         return result, self.parse_json(result)
 
-    def run_evidence_check(self) -> tuple[subprocess.CompletedProcess[str], dict[str, Any]]:
+    def run_evidence_check(self) -> tuple[subprocess.CompletedProcess[str], dict[str, object]]:
         """Run real adapters with fatal resource warnings and record the run directory."""
         paths = self.base / "evidence-paths.jsonl"
         runner = self.base / "evidence-runner.py"
@@ -492,7 +512,10 @@ class FixtureCase(unittest.TestCase):
         """The gate's coverage prefix when QG_PYTHON exports one."""
         configured = os.environ.get("QG_PYTHON")
         if configured:
-            return json.loads(configured)
+            from quality_gate.json_input import array, field
+
+            value: object = json.loads(configured)
+            return [field(part, str, "QG_PYTHON") for part in array(value, "QG_PYTHON")]
         return [sys.executable, "-I"]
 
     def fixture_gate(self) -> Path:
@@ -593,10 +616,12 @@ class FixtureCase(unittest.TestCase):
                         with tools.lock_override(self.gate / "tools.lock.toml"):
                             code = cli.main(argv)
                 except SystemExit as error:
-                    code = error.code if error.code is not None else 0
-                    if not isinstance(code, int):
-                        print(code, file=sys.stderr)
+                    status = error.code
+                    if status is not None and not isinstance(status, int):
+                        print(status, file=sys.stderr)
                         code = 1
+                    else:
+                        code = status or 0
                 except UncheckedGitLaunchError:
                     raise
                 except Exception:
@@ -638,13 +663,13 @@ class FixtureCase(unittest.TestCase):
 
     def install_fake_jscpd(
         self,
-        sarif: dict[str, Any] | None = None,
+        sarif: Mapping[str, object] | None = None,
         *,
         exit_code: int = 0,
         report: bool = True,
         error: str = "",
         args_file: Path | None = None,
-        json_report: dict[str, Any] | None = None,
+        json_report: Mapping[str, object] | None = None,
         signal_number: int | None = None,
     ) -> dict[str, str]:
         tools = self.base / "tools"
@@ -758,27 +783,128 @@ class FixtureCase(unittest.TestCase):
         return {"PATH": f"{bin_dir}:{os.environ['PATH']}"}
 
 
+def shape_function(
+    source: str, *, cc: int = 1, path: str = "pkg/app.py"
+) -> ShapeFunction:
+    """One shape function built from a source snippet."""
+    from quality_gate.python_lang import ShapeFunction
+
+    node = syntax_node(ast.parse(source).body[0], ast.FunctionDef)
+    return ShapeFunction(
+        identity=f"{path}:{node.name}",
+        path=path,
+        name=node.name,
+        node=node,
+        start_line=node.lineno,
+        end_line=node.end_lineno or node.lineno,
+        cc=cc,
+        final_name=node.name,
+    )
+
+
+@contextlib.contextmanager
+def unreadable_cgroup(base: Path) -> Iterator[Path]:
+    from quality_gate import runner
+
+    membership = base / "cgroup-membership"
+    membership.write_text("0::/\n", encoding="utf-8")
+    cpu_max = base / "cpu.max"
+    cpu_max.mkdir()
+    with (
+        mock.patch.object(runner, "CGROUP_ROOT", base),
+        mock.patch.object(runner, "CGROUP_MEMBERSHIP", membership),
+    ):
+        yield cpu_max
+
+
+def assert_unreadable_cgroup(
+    case: FixtureCase, result: subprocess.CompletedProcess[str], document: dict[str, object],
+    check_id: str, cpu_max: Path,
+) -> None:
+    case.assertEqual(result.returncode, 2, output(result))
+    check = case.check_by_id(document, check_id)
+    case.assertEqual((check["execution"], check["outcome"]), ("error", "error"))
+    reason = report_text(check, "reason")
+    case.assertIn(str(cpu_max), reason)
+    case.assertIn("content unavailable", reason)
+
+
+def assert_sampled_test(case: unittest.TestCase, row: dict[str, object]) -> None:
+    case.assertGreater(report_field(row, int, "samples"), 0)
+    elapsed = report_field(row, float, "ended_at") - report_field(row, float, "started_at")
+    case.assertGreaterEqual(elapsed, 0.35)
+
+
+def report_value(record: object, *keys: str) -> object:
+    from quality_gate.json_input import mapping
+
+    for key in keys:
+        record = mapping(record, key)[key]
+    return record
+
+
+def report_object(record: object, *keys: str) -> dict[str, object]:
+    from quality_gate.json_input import mapping
+
+    return mapping(report_value(record, *keys), ".".join(keys))
+
+
+def report_array(record: object, *keys: str) -> list[object]:
+    from quality_gate.json_input import array
+
+    return array(report_value(record, *keys), ".".join(keys))
+
+
+def report_strings(record: object, *keys: str) -> list[str]:
+    return [report_text(value) for value in report_array(record, *keys)]
+
+
+def report_rows(record: object, *keys: str) -> list[dict[str, object]]:
+    from quality_gate.json_input import array, mapping
+
+    name = ".".join(keys)
+    return [mapping(row, name) for row in array(report_value(record, *keys), name)]
+
+
+def report_text(record: object, *keys: str) -> str:
+    return report_field(record, str, *keys)
+
+
+def report_field[Item](record: object, expected: type[Item], *keys: str) -> Item:
+    from quality_gate.json_input import field
+
+    return field(report_value(record, *keys), expected, ".".join(keys))
+
+
+def syntax_node[Node: ast.AST](value: ast.AST | None, expected: type[Node]) -> Node:
+    if not isinstance(value, expected):
+        raise AssertionError(f"expected {expected.__name__}, got {type(value).__name__}")
+    return value
+
+
 def output(result: subprocess.CompletedProcess[str]) -> str:
     return result.stdout + result.stderr
 
 
 def assert_base_measurement(
     case: unittest.TestCase,
-    check: dict[str, Any],
+    check: Mapping[str, object],
     commit: str,
     source: str,
 ) -> None:
     """The check's measurement names the commit it judged and what named it."""
-    case.assertEqual(
-        check["measurement"]["base"], {"commit": commit, "source": source}
-    )
+    measurement = check["measurement"]
+    assert isinstance(measurement, dict)
+    case.assertEqual(measurement["base"], {"commit": commit, "source": source})
 
 
 def assert_temporary_failure(
-    case: unittest.TestCase, check: dict[str, Any], marker: Path, needle: str
+    case: unittest.TestCase, check: Mapping[str, object], marker: Path, needle: str
 ) -> None:
     """The leftover failed the check and the gate removed its directory."""
-    case.assertIn(needle, check["reason"])
+    reason = check["reason"]
+    assert isinstance(reason, str)
+    case.assertIn(needle, reason)
     case.assertFalse(Path(marker.read_text(encoding="utf-8")).exists())
 
 
@@ -810,7 +936,7 @@ def assert_gate_temporary_directory(
 def assert_temporary_listing_error(
     case: unittest.TestCase,
     result: subprocess.CompletedProcess[str],
-    document: dict[str, Any],
+    document: Mapping[str, object],
     marker: Path,
 ) -> None:
     """An unreadable subtree made the gate fail closed, naming its path."""
@@ -818,17 +944,52 @@ def assert_temporary_listing_error(
     case.assertEqual(document["decision"], "error")
     suite_tmpdir = Path(marker.read_text(encoding="utf-8"))
     unreadable = suite_tmpdir / "unreadable"
-    case.assertIn("cannot list the temporary directory", document["error"])
-    case.assertIn(str(suite_tmpdir), document["error"])
-    case.assertIn(str(unreadable), document["error"])
+    error = document["error"]
+    assert isinstance(error, str)
+    case.assertIn("cannot list the temporary directory", error)
+    case.assertIn(str(suite_tmpdir), error)
+    case.assertIn(str(unreadable), error)
     case.assertFalse(suite_tmpdir.exists())
 
 
-def stub_check_result(check: Any, budget_seconds: int, **fields: Any) -> Any:
-    """The passing CheckResult a stub adapter returns for CHECK."""
-    from quality_gate import checks
+def fixture_check(name: str = "fixture", adapter: str = "command", spec: object = None,
+                  *, threshold: float = 0) -> CheckDef:
+    from quality_gate.policy import CheckDef
 
-    return checks.CheckResult(
+    return CheckDef(name, adapter, 1, "enforced", "fixture/1", (), spec, threshold, None)
+
+
+def fixture_config(
+    root: Path = Path("."), *, checks: dict[str, CheckDef] | None = None,
+    classes: dict[str, ClassDef] | None = None,
+) -> Config:
+    from quality_gate.policy import Config
+
+    return Config(
+        root / "quality-gate.toml", root, 2, ("*.py",), ("python*",), classes or {}, (), 10485760,
+        checks or {}, (1,), (), {}, False, {}, "",
+    )
+
+
+def fixture_context(
+    *, root: Path = Path("."), check: CheckDef | None = None, config: Config | None = None,
+    files: list[str] | None = None, inventory_files: list[str] | None = None,
+    classes: dict[str, str] | None = None, prefix: str = "check",
+) -> AdapterContext:
+    from quality_gate.gate_result import AdapterContext
+
+    return AdapterContext(
+        root, config if config is not None else fixture_config(root),
+        check if check is not None else fixture_check(), files or [], classes or {}, prefix, {}, root,
+        inventory_files=inventory_files if inventory_files is not None else files or [],
+    )
+
+
+def stub_check_result(check: CheckDef, budget_seconds: int, **fields: Unpack[_CheckFields]) -> CheckResult:
+    """The passing CheckResult a stub adapter returns for CHECK."""
+    from quality_gate.gate_result import CheckResult
+
+    return CheckResult(
         id=check.id,
         kind="check",
         tier=check.tier,

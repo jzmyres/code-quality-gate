@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import json
 
-from support import FixtureCase, output
+from support import FixtureCase, output, report_array
 
 from quality_gate import gate_result
 
@@ -75,7 +75,7 @@ class RepoMapCliTests(FixtureCase):
                              include_repo=False, cwd=self.base)
         self.assertEqual(result.returncode, 2, output(result))
         self.assertEqual(result.stdout, "")
-        self.assertIn(repr(document["changed_paths"][0]), result.stderr)
+        self.assertIn(repr(report_array(document, "changed_paths")[0]), result.stderr)
         self.assertEqual(destination.read_text(encoding="utf-8"), "previous export")
 
 

@@ -3,9 +3,10 @@
 import ast
 import unittest
 from pathlib import Path
-from types import SimpleNamespace
 from unittest import mock
 
+from support import report_rows, report_text, report_value
+from support import syntax_node
 from support import BASE_CONFIG, GATE, FixtureCase, baseline_text, output
 
 from quality_gate import elisp_lang, python_lang, speculative_generality as generality
@@ -22,11 +23,11 @@ enforcement = "enforced"
 
 
 class SpeculativeGeneralityTests(FixtureCase):
-    def setUp(self):
+    def setUp(self) -> None:
         super().setUp()
         self.write_config(CONFIG)
 
-    def measure(self, code):
+    def measure(self, code: int) -> dict[str, object]:
         self.git("add", "-A")
         result, report = self.run_json("--only", CHECK, env=self.default_tool_env())
         if result.returncode != code:
@@ -35,37 +36,45 @@ class SpeculativeGeneralityTests(FixtureCase):
         self.assertEqual(check["satisfied"], code == 0)
         return check
 
-    def assert_finding(self, path, source, kind, definition, subject=""):
+    def assert_unmeasured(self, reasons: dict[str, str]) -> None:
+        measurement = report_value(self.measure(0), "measurement")
+        self.assertEqual(report_value(measurement, "findings"), [])
+        self.assertEqual(
+            {row["definition"]: row["reason"] for row in report_rows(measurement, "not_measured")},
+            reasons,
+        )
+
+    def assert_finding(self, path: str, source: str, kind: str, definition: str, subject: str = "") -> None:
         self.add_file(path, source)
         check = self.measure(1)
         row = {"path": path, "line": 2, "kind": kind, "definition": definition}
         if subject:
             row["subject"] = subject
-        self.assertEqual(check["measurement"]["findings"], [row])
+        self.assertEqual(report_value(check, "measurement", "findings"), [row])
         for part in (f"{path}:2", kind, definition, subject):
-            self.assertIn(part, check["reason"])
+            self.assertIn(part, report_text(check, "reason"))
 
-    def test_python_constant_across_files(self):
+    def test_python_constant_across_files(self) -> None:
         self.add_file("sample_calls.py", "import sample as lib\nlib.render(width=3)\n")
         self.assert_finding("sample.py", "\ndef render(width): pass\nrender(3)\n",
                             "constant_argument", "render", "width")
 
-    def test_python_unused_keyword_default(self):
+    def test_python_unused_keyword_default(self) -> None:
         self.assert_finding("sample.py", "\ndef render(*, width=3): pass\nrender()\n",
                             "unused_default", "render", "width")
 
-    def test_python_single_entry_lookup(self):
+    def test_python_single_entry_lookup(self) -> None:
         self.assert_finding("sample.py", '\nhandlers = {"x": print}\nhandlers.get("x")\n',
                             "single_entry_dispatch", "handlers")
 
-    def test_python_single_implementation(self):
+    def test_python_single_implementation(self) -> None:
         for header in ("from abc import ABC as Parent; import abc",
                        "from typing import Protocol as Parent", "Parent = object"):
             with self.subTest(header=header):
                 source = f"{header}\nclass Base(Parent): pass\nclass Only(Base): pass\n"
                 self.assert_finding("sample.py", source, "single_implementation", "Base")
 
-    def test_python_protocol_structural_implementation(self):
+    def test_python_protocol_structural_implementation(self) -> None:
         source = """from typing import Protocol
 class Renderer(Protocol):
     def render(self): ...
@@ -79,9 +88,9 @@ class Two:
     def render(self): pass
 another: Renderer = Two()
 """)
-        self.assertEqual(self.measure(0)["measurement"]["findings"], [])
+        self.assertEqual(report_value(self.measure(0), "measurement", "findings"), [])
 
-    def test_python_near_misses(self):
+    def test_python_near_misses(self) -> None:
         self.add_file("sample.py", """
 def render(width, /, *, depth=1): pass
 render(3)
@@ -94,9 +103,9 @@ handlers["x"]
 metadata = {"x": 1}
 metadata["y"] = 2
 """)
-        self.assertEqual(self.measure(0)["measurement"]["findings"], [])
+        self.assertEqual(report_value(self.measure(0), "measurement", "findings"), [])
 
-    def test_python_unmeasured(self):
+    def test_python_unmeasured(self) -> None:
         self.write_config(
             CONFIG + 'public_entry_points = ["sample.py:public", "sample.py:PublicType"]\n'
         )
@@ -113,18 +122,18 @@ spread(*items)
 named(**options)
 invalid()
 """)
-        measurement = self.measure(0)["measurement"]
-        self.assertEqual(measurement["findings"], [])
-        self.assertEqual({row["definition"]: row["reason"] for row in measurement["not_measured"]}, {
-            "PublicType": "policy-listed public entry point",
-            "unused": "no resolved call sites",
-            "public": "policy-listed public entry point",
-            "spread": "unpacked arguments",
-            "named": "unpacked arguments",
-            "invalid": "unresolved argument binding",
-        })
+        self.assert_unmeasured(
+            {
+                "PublicType": "policy-listed public entry point",
+                "unused": "no resolved call sites",
+                "public": "policy-listed public entry point",
+                "spread": "unpacked arguments",
+                "named": "unpacked arguments",
+                "invalid": "unresolved argument binding",
+            },
+        )
 
-    def test_python_scopes_and_methods(self):
+    def test_python_scopes_and_methods(self) -> None:
         self.add_file("sample_impl.py", """
 class Renderer:
     async def render(self, value, /, *args, color=None, **options): pass
@@ -154,9 +163,9 @@ mapped = {item: item for item in seen}
 flattened = [item for group in (seen,) for item in group]
 converted = lambda item: bool(item)
 """)
-        self.assertEqual(self.measure(0)["measurement"]["findings"], [])
+        self.assertEqual(report_value(self.measure(0), "measurement", "findings"), [])
 
-    def test_python_computed_target_and_nonliteral_argument(self):
+    def test_python_computed_target_and_nonliteral_argument(self) -> None:
         self.add_file("sample.py", """
 def spread(value=1): pass
 def render(value): pass
@@ -167,11 +176,15 @@ render(size())
 handlers = {"x": print}
 "x" in handlers
 """)
-        measurement = self.measure(1)["measurement"]
-        self.assertEqual([row["kind"] for row in measurement["findings"]], ["single_entry_dispatch"])
-        self.assertEqual([row["reason"] for row in measurement["not_measured"]], ["computed call target"])
+        measurement = report_value(self.measure(1), "measurement")
+        self.assertEqual(
+            [row["kind"] for row in report_rows(measurement, "findings")], ["single_entry_dispatch"]
+        )
+        self.assertEqual(
+            [row["reason"] for row in report_rows(measurement, "not_measured")], ["computed call target"]
+        )
 
-    def test_python_global_and_nonlocal_calls(self):
+    def test_python_global_and_nonlocal_calls(self) -> None:
         self.add_file("sample.py", """
 def render(argument): pass
 def outer():
@@ -183,21 +196,21 @@ def outer():
     call()
 outer()
 """)
-        self.assertEqual(self.measure(0)["measurement"]["findings"], [])
+        self.assertEqual(report_value(self.measure(0), "measurement", "findings"), [])
 
-    def test_elisp_constant_across_files(self):
+    def test_elisp_constant_across_files(self) -> None:
         self.add_file("sample-calls.el", "(funcall #'sample-render 3)\n")
         self.assert_finding("sample.el", "\n(defun sample-render (width) width)\n(sample-render 3)\n",
                             "constant_argument", "sample-render", "width")
 
-    def test_elisp_optional_and_keyword_defaults(self):
+    def test_elisp_optional_and_keyword_defaults(self) -> None:
         for declaration in ("defun sample-render (&optional width)",
                             "cl-defun sample-render (&key (width 3))"):
             with self.subTest(declaration=declaration):
                 self.assert_finding("sample.el", f"\n({declaration} width)\n(sample-render)\n",
                                     "unused_default", "sample-render", "width")
 
-    def add_settings(self, source):
+    def add_settings(self, source: str) -> None:
         self.write_config(CONFIG + """
 settings_files = ["custom.conf"]
 
@@ -208,20 +221,20 @@ reason = "Settings read explicitly by the check"
 """)
         self.add_file("custom.conf", source)
 
-    def test_elisp_defcustom_given_only_default(self):
+    def test_elisp_defcustom_given_only_default(self) -> None:
         self.add_file("sample-calls.el", "(setq-default sample-width 3)\n")
         self.add_settings("(custom-set-variables '(sample-width 3))\n")
         self.assert_finding("sample.el", '\n(defcustom sample-width 3 "Width.")\n',
                             "unchanged_defcustom", "sample-width")
 
-    def test_elisp_single_entry_lookup(self):
+    def test_elisp_single_entry_lookup(self) -> None:
         for value, lookup in (("'((x . message))", "(assq 'x sample-table)"),
                               ("'(:x message)", "(plist-get sample-table :x)")):
             with self.subTest(lookup=lookup):
                 self.assert_finding("sample.el", f"\n(defvar sample-table {value})\n{lookup}\n",
                                     "single_entry_dispatch", "sample-table")
 
-    def test_elisp_single_implementation(self):
+    def test_elisp_single_implementation(self) -> None:
         for definitions in ("(cl-defgeneric sample-render (value))\n"
                             "(cl-defmethod sample-render ((value string)) value)",
                             "(defclass sample-base () ())\n(defclass sample-leaf (sample-base) ())"):
@@ -229,7 +242,7 @@ reason = "Settings read explicitly by the check"
                 self.assert_finding("sample.el", "\n" + definitions + "\n", "single_implementation",
                                     "sample-render" if "generic" in definitions else "sample-base")
 
-    def test_elisp_near_misses_and_settings_file(self):
+    def test_elisp_near_misses_and_settings_file(self) -> None:
         self.add_settings("(customize-set-variable 'sample-width 4)\n")
         self.add_file("sample.el", """
 (cl-defun sample-render (width &key depth) (list width depth))
@@ -247,9 +260,9 @@ reason = "Settings read explicitly by the check"
 (defvar sample-table '((a . 1) (b . 2)))
 (assq 'a sample-table)
 """)
-        self.assertEqual(self.measure(0)["measurement"]["findings"], [])
+        self.assertEqual(report_value(self.measure(0), "measurement", "findings"), [])
 
-    def test_elisp_unmeasured(self):
+    def test_elisp_unmeasured(self) -> None:
         self.write_config(CONFIG + 'public_entry_points = ["sample.el:sample-public"]\n')
         self.add_file("sample.el", """
 (defun sample-unused (&optional width) width)
@@ -262,16 +275,16 @@ reason = "Settings read explicitly by the check"
 (apply (if flag #'sample-apply #'message) args)
 (funcall (if flag #'sample-funcall #'message) 3)
 """)
-        measurement = self.measure(0)["measurement"]
-        self.assertEqual(measurement["findings"], [])
-        self.assertEqual({row["definition"]: row["reason"] for row in measurement["not_measured"]}, {
-            "sample-unused": "no resolved call sites",
-            "sample-public": "policy-listed public entry point",
-            "sample-apply": "computed call target",
-            "sample-funcall": "computed call target",
-        })
+        self.assert_unmeasured(
+            {
+                "sample-unused": "no resolved call sites",
+                "sample-public": "policy-listed public entry point",
+                "sample-apply": "computed call target",
+                "sample-funcall": "computed call target",
+            },
+        )
 
-    def test_elisp_literal_apply_and_lookup(self):
+    def test_elisp_literal_apply_and_lookup(self) -> None:
         self.assert_finding("sample.el", """
 (cl-defun sample-render (&key ((:size width) 3)) width)
 (apply #'sample-render (list :size 4))
@@ -280,7 +293,7 @@ reason = "Settings read explicitly by the check"
 (let ((table '((x . 1)))) (assq 'x table) (assq 'x table))
 """, "single_entry_dispatch", "table")
 
-    def test_elisp_bound_computed_target_and_unknown_arguments(self):
+    def test_elisp_bound_computed_target_and_unknown_arguments(self) -> None:
         self.add_file("sample.el", """
 (defun sample-spread (&optional width) width)
 (defun sample-apply (&optional width) width)
@@ -298,33 +311,33 @@ reason = "Settings read explicitly by the check"
 (apply #'sample-apply args)
 (funcall (get-function))
 """)
-        measurement = self.measure(0)["measurement"]
-        self.assertEqual(measurement["findings"], [])
-        self.assertEqual({row["definition"]: row["reason"] for row in measurement["not_measured"]}, {
-            "sample-spread": "computed call target",
-            "sample-apply": "unpacked arguments",
-            "sample-key": "unresolved argument binding",
-            "sample-unknown": "unresolved argument binding",
-            "sample-required": "unresolved argument binding",
-            "sample-destructure": "unresolved argument binding",
-            "<call>": "computed call target",
-        })
+        self.assert_unmeasured(
+            {
+                "sample-spread": "computed call target",
+                "sample-apply": "unpacked arguments",
+                "sample-key": "unresolved argument binding",
+                "sample-unknown": "unresolved argument binding",
+                "sample-required": "unresolved argument binding",
+                "sample-destructure": "unresolved argument binding",
+                "<call>": "computed call target",
+            },
+        )
 
-    def test_shell_not_measured(self):
+    def test_shell_not_measured(self) -> None:
         self.add_file("sample.sh", "sample() { printf '%s' 1; }\n")
-        measurement = self.measure(0)["measurement"]
-        self.assertEqual(measurement["findings"], [])
-        self.assertEqual(measurement["not_measured"], [
+        measurement = report_value(self.measure(0), "measurement")
+        self.assertEqual(report_value(measurement, "findings"), [])
+        self.assertEqual(report_value(measurement, "not_measured"), [
             {"path": "sample.sh", "reason": "bash: speculative generality not measured"},
         ])
 
-    def test_baseline_survives_line_movement(self):
+    def test_baseline_survives_line_movement(self) -> None:
         self.write_config(CONFIG + 'baseline = "baseline.toml"\n')
         options = {"check": CHECK, "metric_version": "speculative-generality/1"}
         self.add_file("baseline.toml", baseline_text([], **options))
         path = "sample.py"
         self.add_file(path, "def render(width): pass\nrender(3)\n")
-        finding, = self.measure(1)["findings"]
+        finding, = report_rows(self.measure(1), "findings")
         self.add_file("baseline.toml", baseline_text([
             {"subject": finding["subject"], "bound": 1, "reason": "Existing argument"},
         ], **options))
@@ -335,15 +348,17 @@ reason = "Settings read explicitly by the check"
         self.assertEqual(check["unmeasured_baseline_entries"], [finding["subject"]])
         self.assertEqual(check["resolved_baseline_entries"], [])
 
-    def test_unreadable_input_is_a_check_failure(self):
+    def test_unreadable_input_is_a_check_failure(self) -> None:
         self.add_file("sample.py", "def incomplete(")
-        self.assertIn("cannot read sample.py", self.measure(1)["reason"])
+        self.assertIn("cannot read sample.py", report_text(self.measure(1), "reason"))
 
 
 class PythonGeneralityIndexTests(unittest.TestCase):
-    def setUp(self):
+    def setUp(self) -> None:
         self.path = "sample.py"
-        self.index = python_lang._GeneralityPython(SimpleNamespace(root=GATE, python_import_roots=()))
+        self.index = python_lang._GeneralityPython(
+            generality.Source(GATE, mock.Mock(), lambda budget: budget, "emacs", 30, (), generality.Policy())
+        )
         self.tree = ast.parse("""
 from typing import Protocol
 class Renderer(Protocol): pass
@@ -357,36 +372,41 @@ handlers = {"draw": render}
 """)
         self.index.register_module(self.path, self.tree)
         self.scope = self.index.scope
-        self.renderer, self.canvas, _annotation, self.render, self.paint = self.tree.body[1:6]
-        self.draw, = self.canvas.body
+        self.renderer = syntax_node(self.tree.body[1], ast.ClassDef)
+        self.canvas = syntax_node(self.tree.body[2], ast.ClassDef)
+        self.render = syntax_node(self.tree.body[4], ast.FunctionDef)
+        self.paint = syntax_node(self.tree.body[5], ast.FunctionDef)
+        method, = self.canvas.body
+        self.draw = syntax_node(method, ast.FunctionDef)
         self.policy = generality.Policy()
         self.result = generality.Measurement()
         self.index.collect(self.policy, self.result)
 
-    def test_lexical_scope_skips_class_bindings(self):
+    def test_lexical_scope_skips_class_bindings(self) -> None:
         method_scope = self.index.scopes[self.draw]
         self.assertIs(method_scope.lexical_parent(), self.scope)
         receiver = self.index._parameter_type(method_scope, self.draw.args.args[0], frozenset())
+        assert isinstance(receiver, python_lang._GeneralityInstance)
         self.assertIs(receiver.cls, self.canvas)
 
-    def test_attribute_resolves_a_bound_method(self):
-        attribute = ast.parse("canvas.draw", mode="eval").body
+    def test_attribute_resolves_a_bound_method(self) -> None:
+        attribute = syntax_node(ast.parse("canvas.draw", mode="eval").body, ast.Attribute)
         self.assertIs(self.index._attribute(self.scope, attribute, frozenset()), self.draw)
         self.assertIs(self.index._resolve_node(self.scope, attribute, frozenset()), self.draw)
         self.assertFalse(self.index._unbound_method(self.scope, self.draw, attribute))
         signature = self.index._call_signature(self.scope, self.draw, attribute)
         self.assertEqual(tuple(signature.parameters), ("color",))
 
-    def test_indexes_functions_and_scope_declarations(self):
-        outer = ast.parse("""
+    def test_indexes_functions_and_scope_declarations(self) -> None:
+        outer = syntax_node(ast.parse("""
 def outer():
     saved = 0
     def inner(callback):
         global render
         nonlocal saved
-""").body[0]
+""").body[0], ast.FunctionDef)
         self.index._visit_function(outer)
-        node = outer.body[1]
+        node = syntax_node(outer.body[1], ast.FunctionDef)
         scope = self.index.scopes[node]
         self.assertIn("callback", scope.bindings)
         self.assertEqual(scope.globals, {"render"})
@@ -400,32 +420,34 @@ def outer():
         self.assertEqual(scope.globals, {"render", "paint"})
         self.assertEqual(scope.nonlocals, {"saved", "pending"})
 
-    def test_expression_scopes_keep_local_shadowing(self):
-        comprehension = ast.parse("[render(1) for render in handlers]", mode="eval").body
+    def test_expression_scopes_keep_local_shadowing(self) -> None:
+        comprehension = syntax_node(
+            ast.parse("[render(1) for render in handlers]", mode="eval").body, ast.ListComp
+        )
         self.index._visit_comprehension(comprehension)
-        lambda_node = ast.parse("lambda render: render(2)", mode="eval").body
+        lambda_node = syntax_node(ast.parse("lambda render: render(2)", mode="eval").body, ast.Lambda)
         self.index.visit_Lambda(lambda_node)
-        call = ast.parse("render(3)", mode="eval").body
+        call = syntax_node(ast.parse("render(3)", mode="eval").body, ast.Call)
         self.index._visit_use(call)
         nested, delayed, top = self.index.expressions[-3:]
-        self.assertIsNone(self.index.resolve(nested[0], nested[1].func))
-        self.assertIsNone(self.index.resolve(delayed[0], delayed[1].func))
+        self.assertIsNone(self.index.resolve(nested[0], syntax_node(nested[1], ast.Call).func))
+        self.assertIsNone(self.index.resolve(delayed[0], syntax_node(delayed[1], ast.Call).func))
         self.assertEqual(top, (self.scope, call))
         self.index.visit_Name(ast.Name(id="render", ctx=ast.Del()))
         self.assertIsNone(self.scope.lookup("render")[1])
 
-    def test_collects_bindings_and_lookup_sites(self):
+    def test_collects_bindings_and_lookup_sites(self) -> None:
         calls = self.index.calls[self.render]
         self.assertEqual(calls.missing_calls(), "no resolved call sites")
-        call = ast.parse("render(3)", mode="eval").body
+        call = syntax_node(ast.parse("render(3)", mode="eval").body, ast.Call)
         self.index._record_arguments(self.scope, call, self.render)
         self.assertEqual(calls.arguments, [{"width": "3"}])
         self.assertEqual(calls.missing_calls(), "")
-        another = ast.parse("render(width=4)", mode="eval").body
+        another = syntax_node(ast.parse("render(width=4)", mode="eval").body, ast.Call)
         result = generality.Measurement()
         self.index._record_call(self.scope, another, result)
         self.assertEqual(self.index.calls[self.render].arguments[-1], {"width": "4"})
-        lookup = ast.parse("handlers['draw']", mode="eval").body
+        lookup = syntax_node(ast.parse("handlers['draw']", mode="eval").body, ast.Subscript)
         self.index._table_lookup(self.scope, lookup)
         table, = self.index.lookups
         self.assertEqual(table.name, "handlers")
@@ -437,9 +459,10 @@ def outer():
         self.assertEqual(self.index.lookups, {table})
         self.assertEqual(self.index.calls[self.render].arguments, [{"width": "3"}, {"width": "4"}])
 
-    def test_computed_calls_invalidate_each_possible_target(self):
-        call = ast.parse("target(*items)", mode="eval").body
+    def test_computed_calls_invalidate_each_possible_target(self) -> None:
+        call = syntax_node(ast.parse("target(*items)", mode="eval").body, ast.Call)
         target = self.index.resolve(self.scope, call.func)
+        assert isinstance(target, ast.IfExp)
         self.assertEqual(set(self.index._possible_targets(self.scope, target, set())),
                          {self.render, self.paint})
         result = generality.Measurement()
@@ -448,7 +471,7 @@ def outer():
             self.assertEqual(self.index.calls[definition].unresolved, "computed call target")
         self.assertEqual(result.unmeasured, [])
 
-    def test_counts_typed_implementations(self):
+    def test_counts_typed_implementations(self) -> None:
         self.assertTrue(self.index._protocol(self.renderer))
         self.assertFalse(self.index._protocol(self.canvas))
         self.assertEqual(list(self.index._typed_implementations()), [(self.renderer, self.canvas)])
@@ -462,8 +485,11 @@ def outer():
 
 
 class ElispGeneralityReaderTests(unittest.TestCase):
-    def test_reader_errors_name_every_requested_file(self):
-        source = SimpleNamespace(root=GATE, policy=generality.Policy(settings_files=("settings",)))
+    def test_reader_errors_name_every_requested_file(self) -> None:
+        source = generality.Source(
+            GATE, mock.Mock(), lambda budget: budget, "emacs", 30, (),
+            generality.Policy(settings_files=("settings",)),
+        )
         paths = ["sample.el"]
         result = generality.Measurement()
         with mock.patch.object(elisp_lang, "_form_batch", side_effect=ValueError("invalid report")):
@@ -473,7 +499,7 @@ class ElispGeneralityReaderTests(unittest.TestCase):
             ("settings", "cannot read settings: invalid report"),
         ])
 
-    def test_file_reader_and_data_join(self):
+    def test_file_reader_and_data_join(self) -> None:
         source, settings = "sample.el", "settings"
         reports = {
             source: ([(1, "binding", "table", "alist"), (2, "lookup", "table", "alist")], None),

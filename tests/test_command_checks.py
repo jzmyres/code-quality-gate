@@ -3,10 +3,12 @@ from __future__ import annotations
 
 import importlib
 import json
+import subprocess
 import sys
 import time
 import unittest
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest import mock
 
 from support import (
@@ -15,9 +17,14 @@ from support import (
     FixtureCase,
     _add_check_to_class,
     output,
+    report_array,
+    report_field,
+    report_object,
+    report_text,
+    report_value,
 )
 
-from quality_gate import adapters, gate_result
+from quality_gate import adapters, gate_result, tools
 
 sys.path.insert(0, str(GATE))
 regexrun = importlib.import_module("quality_gate.regexrun")
@@ -73,7 +80,7 @@ def with_command(
 class CommandCheckTests(FixtureCase):
     def failed_lint(
         self, *, env: dict[str, str] | None = None
-    ) -> tuple[object, dict[str, object]]:
+    ) -> tuple[subprocess.CompletedProcess[str], dict[str, object]]:
         result, document = self.run_json(env=env)
         self.assertEqual(result.returncode, 1, output(result))
         return result, self.check_by_id(document, "lint")
@@ -124,7 +131,7 @@ class CommandCheckTests(FixtureCase):
         self.assertEqual(check["outcome"], "fail")
         self.assertEqual(check["execution"], "budget")
         self.assertEqual(check["budget_seconds"], 1)
-        self.assertGreaterEqual(check["duration_seconds"], 0)
+        self.assertGreaterEqual(report_field(check, float, "duration_seconds"), 0)
         self.assertIn("exceeded its 1 second budget", result.stderr)
 
     def test_continuous_output_is_stopped_at_the_check_deadline(self) -> None:
@@ -140,9 +147,9 @@ class CommandCheckTests(FixtureCase):
         result, check = self.failed_lint()
         self.assertEqual(check["outcome"], "fail")
         self.assertEqual(check["execution"], "budget")
-        self.assertGreater(check["diagnostics"]["output_bytes"], 1024 * 1024)
-        self.assertIn("deadline:", check["reason"])
-        self.assertIn("elapsed:", check["reason"])
+        self.assertGreater(report_field(check, int, "diagnostics", "output_bytes"), 1024 * 1024)
+        self.assertIn("deadline:", report_text(check, "reason"))
+        self.assertIn("elapsed:", report_text(check, "reason"))
         self.assertLess(time.monotonic() - started, 3.0, result.stderr[-1000:])
 
     def test_must_match_passes_on_combined_output(self) -> None:
@@ -192,9 +199,11 @@ class CommandCheckTests(FixtureCase):
             self.repo, config, check, [], {}, "check: lint", {}, self.base,
             inventory_files=[],
         )
-        result = check.descriptor.run(context)
+        descriptor = adapters.ADAPTERS[check.adapter]
+        assert descriptor.run is not None
+        result = descriptor.run(context)
         self.assertEqual(result.outcome, "fail")
-        self.assertIn("no files selected (classes: python)", result.reason)
+        self.assertIn("no files selected (classes: python)", result.reason or "")
         self.assertIsNone(result.diagnostics.argv)
 
     def test_unknown_tool_is_unsupported(self) -> None:
@@ -207,9 +216,10 @@ class CommandCheckTests(FixtureCase):
     def test_unknown_tool_reason_names_the_lock_and_pinned_tools(self) -> None:
         self.write_config(with_command('["{tool:mystery}"]'))
         result, check = self.failed_lint()
+        lock = GATE / 'tools.lock.toml'
+        pinned = ', '.join(sorted(tools.load_tools(lock)))
         reason = (
-            f"{GATE / 'tools.lock.toml'}: unknown tool 'mystery' "
-            "(pinned tools: betterleaks, coverage, jscpd, ruff, shfmt); "
+            f"{lock}: unknown tool 'mystery' (pinned tools: {pinned}); "
             "run 'python3 -I qg.py tools fetch'"
         )
         self.assertEqual(check["reason"], reason)
@@ -268,8 +278,8 @@ class CommandCheckTests(FixtureCase):
         check = self.check_by_id(document, "lint")
         self.assertEqual(check["evidence"], ["tests"])
         self.assertEqual(check["measurement"], {"tests": 2})
-        obligation = document["obligations"][0]
-        self.assertIn("lint", obligation["checks"])
+        obligation = report_array(document, "obligations")[0]
+        self.assertIn("lint", report_array(obligation, "checks"))
 
     def test_command_with_zero_executed_tests_fails(self) -> None:
         run = json.dumps(
@@ -336,12 +346,12 @@ class CommandCheckTests(FixtureCase):
         )
         self.write_config(with_command(run))
         result, check = self.failed_lint()
-        diagnostics = check["diagnostics"]
+        diagnostics = report_object(check, "diagnostics")
         self.assertEqual(diagnostics["exit_code"], 7)
         self.assertIsNone(diagnostics["signal"])
         self.assertEqual(diagnostics["output_tail"], "bad output\n")
-        self.assertIn("-c", diagnostics["argv"])
-        self.assertIn("bad output", diagnostics["argv"][-1])
+        self.assertIn("-c", report_array(diagnostics, "argv"))
+        self.assertIn("bad output", report_field(report_array(diagnostics, "argv")[-1], str))
         self.assertEqual(diagnostics["output_bytes"], len(b"bad output\n"))
         self.assertFalse(diagnostics["output_truncated"])
 
@@ -353,7 +363,7 @@ class CommandCheckTests(FixtureCase):
         self.assertEqual(check["outcome"], "error")
         self.assertEqual(check["execution"], "error")
         self.assertIn("cannot run command", result.stderr)
-        self.assertIn("cannot run command", check["diagnostics"]["error"])
+        self.assertIn("cannot run command", report_text(check, "diagnostics", "error"))
 
     def test_signal_is_reported_as_signal(self) -> None:
         run = json.dumps(
@@ -366,8 +376,8 @@ class CommandCheckTests(FixtureCase):
         self.write_config(with_command(run))
         result, check = self.failed_lint()
         self.assertEqual(check["execution"], "signal")
-        self.assertIsNone(check["diagnostics"]["exit_code"])
-        self.assertEqual(check["diagnostics"]["signal"], 15)
+        self.assertIsNone(report_value(check, "diagnostics", "exit_code"))
+        self.assertEqual(report_value(check, "diagnostics", "signal"), 15)
 
     def wait_for_process_death(self, pid: int) -> None:
         """Wait until the grandchild stops running.
@@ -459,7 +469,7 @@ class CommandCheckTests(FixtureCase):
         self.write_config(with_command('["{tool:mystery}"]'))
         _result, check = self.failed_lint()
         self.assertEqual(check["outcome"], "unsupported")
-        self.assertIn("unknown tool 'mystery'", check["reason"])
+        self.assertIn("unknown tool 'mystery'", report_text(check, "reason"))
 
     def test_output_over_one_mib_is_capped_and_counted(self) -> None:
         run = json.dumps(
@@ -473,10 +483,10 @@ class CommandCheckTests(FixtureCase):
         result, document = self.run_json()
         self.assertEqual(result.returncode, 0, output(result))
         check = self.check_by_id(document, "lint")
-        diagnostics = check["diagnostics"]
-        self.assertGreater(diagnostics["output_bytes"], 1024 * 1024)
+        diagnostics = report_object(check, "diagnostics")
+        self.assertGreater(report_field(diagnostics, int, "output_bytes"), 1024 * 1024)
         self.assertTrue(diagnostics["output_truncated"])
-        self.assertLessEqual(len(diagnostics["output_tail"].encode()), 4096)
+        self.assertLessEqual(len(report_text(diagnostics, "output_tail").encode()), 4096)
 
     def test_output_tail_truncation_is_reported_below_capture_limit(self) -> None:
         stdout = b"start" + b"x" * 7407 + b"end"
@@ -487,12 +497,22 @@ class CommandCheckTests(FixtureCase):
         result, document = self.run_json()
         self.assertEqual(result.returncode, 0, output(result))
         diagnostics = self.check_by_id(document, "lint")["diagnostics"]
-        self.assertEqual(diagnostics["output_bytes"], 7415)
-        self.assertEqual(diagnostics["output_tail"], stdout[-4096:].decode("ascii"))
-        self.assertTrue(diagnostics["output_truncated"])
+        self.assertEqual(report_value(diagnostics, "output_bytes"), 7415)
+        self.assertEqual(report_value(diagnostics, "output_tail"), stdout[-4096:].decode("ascii"))
+        self.assertTrue(report_value(diagnostics, "output_truncated"))
 
 
 class RegexRunnerTests(unittest.TestCase):
+    def test_read_job_validates_named_patterns(self) -> None:
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "job.json"
+            job = {"text": "sample", "patterns": {"one": "(sample)"}}
+            path.write_text(json.dumps(job), encoding="utf-8")
+            self.assertEqual(regexrun._read_job(path), job)
+            path.write_text('{"text": "sample", "patterns": {"one": 1}}', encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "job.json: expected text and named regular expressions"):
+                regexrun._read_job(path)
+
     def test_ambiguous_or_non_json_matching_results_are_refused(self) -> None:
         for text in ('{"tests": [], "tests": [["1"]]}', '{"tests": NaN}',
                      '{"tests": Infinity}', '{"tests": -Infinity}'):

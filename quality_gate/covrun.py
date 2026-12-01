@@ -26,7 +26,10 @@ import json
 import os
 import sys
 import uuid
+from collections.abc import Callable
+from importlib import import_module
 from pathlib import Path
+from types import ModuleType
 
 sys.dont_write_bytecode = True
 
@@ -53,7 +56,7 @@ def _usage() -> int:
     )
 
 
-def _payload_verifier():
+def _payload_verifier() -> ModuleType:
     path = Path(__file__).with_name("payload.py")
     spec = importlib.util.spec_from_file_location("_qg_payload_digest", path)
     if spec is None or spec.loader is None:
@@ -72,9 +75,11 @@ def _verify_coverage(
     coverage_dir: Path, version: str, payload_sha256: str
 ) -> None:
     verifier = _payload_verifier()
+    digest: Callable[[Path], str] = verifier.payload_digest
+    payload_error: type[Exception] = verifier.PayloadError
     try:
-        actual = verifier.payload_digest(coverage_dir)
-    except verifier.PayloadError as error:
+        actual = digest(coverage_dir)
+    except payload_error as error:
         raise _RunError(
             f"coverage {version}: payload tree at {coverage_dir} is invalid: "
             f"{error}; expected {payload_sha256}, got invalid; "
@@ -110,16 +115,23 @@ def _register(registry: Path, dataset: str, program: str) -> None:
     temporary.replace(registry / f"{invocation}.json")
 
 
-def _coverage_main(coverage_dir: Path):
+_CoverageMain = Callable[[list[str]], int | None]
+
+
+def _coverage_main(coverage_dir: Path) -> tuple[_CoverageMain, None] | tuple[None, str]:
     sys.dont_write_bytecode = True
     try:
-        from coverage.cmdline import main as coverage_main
+        module = import_module("coverage.cmdline")
+        coverage_main: object = vars(module).get("main")
+        if not callable(coverage_main):
+            raise ImportError("coverage.cmdline.main is unavailable")
     except ImportError as error:
         return None, (
             f"cannot import coverage from {coverage_dir}: {error}; "
             "run 'python3 -I qg.py tools fetch'"
         )
-    return coverage_main, None
+    entry: _CoverageMain = coverage_main
+    return entry, None
 
 
 def _run_dataset(
@@ -127,9 +139,9 @@ def _run_dataset(
     source_root: Path,
     config_file: Path,
     registry: Path,
-    coverage_main,
+    coverage_main: _CoverageMain,
     command: list[str],
-) -> int:
+) -> int | None:
     dataset = f".coverage.{uuid.uuid4().hex}"
     _register(registry, dataset, _program(command))
     data_file = data_dir / dataset
@@ -169,7 +181,7 @@ def _prepared(
     return data_dir, source_root, coverage_dir, config_file, registry, command
 
 
-def _run(argv: list[str]) -> int:
+def _run(argv: list[str]) -> int | None:
     """Run coverage with the gate-owned metric settings.
 
     The metric measures lines only. The consumer's configuration cannot
@@ -194,10 +206,10 @@ def _run(argv: list[str]) -> int:
     os.environ["COVERAGE_CORE"] = "sysmon"
     os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
 
-    coverage_main, error = _coverage_main(coverage_dir)
-    if error is not None:
-        return _fail(error)
-    assert coverage_main is not None
+    entry = _coverage_main(coverage_dir)
+    if entry[0] is None:
+        return _fail(entry[1])
+    coverage_main, _ = entry
     return _run_dataset(
         data_dir,
         source_root,

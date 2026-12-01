@@ -17,11 +17,16 @@ import sys
 import tempfile
 import time
 import unittest
+from collections.abc import Callable, Iterator
 from pathlib import Path
+from types import ModuleType
 from unittest import mock
 
 from support import (
     GATE,
+    assert_sampled_test,
+    assert_unreadable_cgroup,
+    unreadable_cgroup,
     PYTHON_COMMON_RULE_LINES,
     PYTHON_TEST_HEADER,
     FixtureCase,
@@ -32,7 +37,15 @@ from support import (
     copy_tree_writable,
     long_temporary_directory,
     output,
+    report_array,
+    report_object,
+    report_text,
+    report_rows,
 )
+
+from quality_gate import output_patterns, python_tests, regexrun, test_results
+from quality_gate.gate_result import AdapterContext, CheckResult, CoverageEvidence
+from quality_gate.resources import Sampler
 
 sys.path.insert(0, str(GATE))
 checks = importlib.import_module("quality_gate.checks")
@@ -40,15 +53,11 @@ coverage_tool = importlib.import_module("quality_gate.coverage_tool")
 covrun = importlib.import_module("quality_gate.covrun")
 gate_tools = importlib.import_module("quality_gate.tools")
 policy = importlib.import_module("quality_gate.policy")
-test_results = importlib.import_module("quality_gate.test_results")
-python_tests = importlib.import_module("quality_gate.python_tests")
-output_patterns = importlib.import_module("quality_gate.output_patterns")
-regexrun = importlib.import_module("quality_gate.regexrun")
 runner = importlib.import_module("quality_gate.runner")
 
 
 def assert_tests_pass(
-    case: unittest.TestCase,
+    case: FixtureCase,
     result: subprocess.CompletedProcess[str],
     document: dict[str, object],
     expected: int,
@@ -166,12 +175,12 @@ class PythonTestsTests(FixtureCase):
 
     def run_tests(
         self, *, env: dict[str, str] | None = None
-    ) -> tuple[object, dict[str, object]]:
+    ) -> tuple[subprocess.CompletedProcess[str], dict[str, object]]:
         return self.run_json(env=env or self.default_tool_env())
 
     def failed_tests(
         self, *needles: str
-    ) -> tuple[object, dict[str, object]]:
+    ) -> tuple[subprocess.CompletedProcess[str], dict[str, object]]:
         result, document = self.run_tests()
         self.assertEqual(result.returncode, 1, output(result))
         check = self.check_by_id(document, "tests")
@@ -184,7 +193,7 @@ class PythonTestsTests(FixtureCase):
         self,
         *needles: str,
         env: dict[str, str] | None = None,
-    ) -> tuple[object, dict[str, object]]:
+    ) -> tuple[subprocess.CompletedProcess[str], dict[str, object]]:
         result, document = self.run_tests(env=env)
         self.assertEqual(result.returncode, 1, output(result))
         check = self.check_by_id(document, "tests")
@@ -210,13 +219,15 @@ class PythonTestsTests(FixtureCase):
     def test_shard_fixture_reports_resources_and_writes_evidence(self) -> None:
         self.use_shard_runner()
         self.add_test("test_sample", "    def test_slow(self):\n        __import__('time').sleep(0.35)\n")
-        reported_rows = []
+        reported_rows: list[dict[str, object]] = []
         publish = test_results.report_resources
 
-        def capture(context, result, sampler, **kwargs):
-            result = publish(context, result, sampler, **kwargs)
+        def capture(
+            context: AdapterContext, result: CheckResult, sampler: Sampler, *, sharded: bool = False,
+        ) -> CheckResult:
+            result = publish(context, result, sampler, sharded=sharded)
             path = context.evidence_dir / "test-resources.json"
-            reported_rows.extend(json.loads(path.read_text(encoding="utf-8")))
+            reported_rows.extend(report_rows(json.loads(path.read_text(encoding="utf-8"))))
             return result
 
         with mock.patch.object(test_results, "report_resources", side_effect=capture):
@@ -224,33 +235,34 @@ class PythonTestsTests(FixtureCase):
         check = assert_tests_pass(self, result, document, 1)
         self.assertEqual(reported_rows, check["test_results"])
         row, = reported_rows
-        self.assertGreater(row["samples"], 0)
-        self.assertGreaterEqual(row["ended_at"] - row["started_at"], 0.35)
-        summary = check["test_resources"]
+        assert_sampled_test(self, row)
+        summary = report_object(check, "test_resources")
         self.assertEqual(summary["slowest_tests"], [row])
         self.assertEqual(summary["highest_memory_tests"], [row])
-        self.assertIn(row["worker_pid"], {worker["worker_pid"] for worker in summary["workers"]})
+        self.assertIn(row["worker_pid"], {worker["worker_pid"] for worker in report_rows(summary, "workers")})
         self.assertRegex(result.stderr, r"passed \(1 tests, [\d.]+s, peak \d+ MiB PSS, \d+ processes\)")
 
     def test_resource_evidence_write_failure_fails_the_check(self) -> None:
         self.use_shard_runner()
         self.add_test("test_sample", "    def test_pass(self):\n        pass\n")
         publish = test_results.report_resources
-        paths = []
+        paths: list[Path] = []
 
-        def block_write(context, *args, **kwargs):
+        def block_write(
+            context: AdapterContext, result: CheckResult, sampler: Sampler, *, sharded: bool = False,
+        ) -> CheckResult:
             path = context.evidence_dir / "test-resources.json"
             path.mkdir()
             paths.append(path)
-            return publish(context, *args, **kwargs)
+            return publish(context, result, sampler, sharded=sharded)
 
         with mock.patch.object(test_results, "report_resources", side_effect=block_write):
             result, document = self.run_json("--full", env=self.default_tool_env())
         self.assertEqual(result.returncode, 1, output(result))
         check = self.check_by_id(document, "tests")
         self.assertEqual(check["outcome"], "fail")
-        self.assertIn(str(paths[0]), check["reason"])
-        self.assertIn(os.strerror(errno.EISDIR), check["reason"])
+        self.assertIn(str(paths[0]), report_text(check, "reason"))
+        self.assertIn(os.strerror(errno.EISDIR), report_text(check, "reason"))
         self.assertEqual(check["measurement"], {"tests": 1})
         self.assertIn("test_resources", check)
         self.assertIn("check: tests: failed (1 tests", result.stderr)
@@ -266,11 +278,12 @@ class PythonTestsTests(FixtureCase):
                 result, document = self.run_json("--full", env=self.default_tool_env())
                 check = assert_tests_pass(self, result, document, 1)
                 self.assertEqual(document["scope"], "full")
-                diagnostics = check["diagnostics"]
+                diagnostics = report_object(check, "diagnostics")
                 self.assertIn(
-                    "test_selected (selected.Sample.test_selected) ... ok", diagnostics["output_tail"],
+                    "test_selected (selected.Sample.test_selected) ... ok",
+                    report_text(diagnostics, "output_tail"),
                 )
-                self.assertEqual(diagnostics["argv"][-len(argv):], argv)
+                self.assertEqual(report_array(diagnostics, "argv")[-len(argv):], argv)
 
     def test_a_crashing_suite_fails_with_its_exit_status(self) -> None:
         self.add_test(
@@ -292,7 +305,7 @@ class PythonTestsTests(FixtureCase):
         _result, check = self.failed_tests(
             "1 entry (1 path) left in the suite's TMPDIR:", "qg-left-"
         )
-        self.assertIn("qg-left-", check["reason"])
+        self.assertIn("qg-left-", report_text(check, "reason"))
 
     def test_a_temporary_file_removed_by_the_suite_passes(self) -> None:
         self.add_test(
@@ -320,8 +333,8 @@ class PythonTestsTests(FixtureCase):
             "1 entry (1 path) left in the suite's TMPDIR:",
             "qg-left-",
         )
-        self.assertIn("command exited 1", check["reason"])
-        self.assertIn("qg-left-", check["reason"])
+        self.assertIn("command exited 1", report_text(check, "reason"))
+        self.assertIn("qg-left-", report_text(check, "reason"))
 
     def test_a_read_only_temporary_tree_fails_and_is_removed(self) -> None:
         marker = self.base / "read-only-tmpdir"
@@ -486,6 +499,7 @@ class PythonTestsTests(FixtureCase):
         self.add_file(source, """\
 import sys
 import unittest
+from collections.abc import Iterator
 
 from quality_gate import ORIGIN
 
@@ -495,6 +509,7 @@ class PackageOrigin(unittest.TestCase):
         self.assertTrue(sys.flags.isolated)
 """)
         spec = load_config(self.repo).checks["tests"].spec
+        assert isinstance(spec, python_tests.PythonTestsSpec)
         directory = self.base / "probe"
         directory.mkdir()
         selected = {"test_origin.PackageOrigin.test_origin": source}
@@ -566,26 +581,15 @@ class PackageOrigin(unittest.TestCase):
         self.use_shard_runner("missing")
         self.add_test("test_unused", "    def test_passes(self):\n        pass\n")
         _result, check = self.failed_tests("command exited 1", "expected an importable test directory")
-        self.assertIn("test-results.json: test result report is missing", check["reason"])
+        self.assertIn("test-results.json: test result report is missing", report_text(check, "reason"))
         self.assertEqual(check["findings"], [])
 
     def test_shard_cgroup_read_error_names_the_file(self) -> None:
         self.use_shard_runner()
         self.add_test("test_unused", "    def test_passes(self):\n        pass\n")
-        membership = self.base / "cgroup-membership"
-        membership.write_text("0::/\n", encoding="utf-8")
-        cpu_max = self.base / "cpu.max"
-        cpu_max.mkdir()
-        with (
-            mock.patch.object(runner, "CGROUP_ROOT", self.base),
-            mock.patch.object(runner, "CGROUP_MEMBERSHIP", membership),
-        ):
+        with unreadable_cgroup(self.base) as cpu_max:
             result, document = self.run_tests()
-        self.assertEqual(result.returncode, 2, output(result))
-        check = self.check_by_id(document, "tests")
-        self.assertEqual((check["execution"], check["outcome"]), ("error", "error"))
-        self.assertIn(str(cpu_max), check["reason"])
-        self.assertIn("content unavailable", check["reason"])
+        assert_unreadable_cgroup(self, result, document, "tests", cpu_max)
 
     def test_failed_command_without_summary_has_no_measurement(self) -> None:
         self.add_file(
@@ -681,7 +685,7 @@ class PackageOrigin(unittest.TestCase):
             "                       env=os.environ.copy())\n"
         )
         _result, check = self.unsupported_tests("abrupt_child.py", "is missing")
-        self.assertIn("coverage combination failed", check["reason"])
+        self.assertIn("coverage combination failed", report_text(check, "reason"))
 
     def test_unmatched_tests_pattern_is_unsupported(self) -> None:
         self.write_config(tests_config(tests_pattern=r"NEVER (\d+)"))
@@ -692,7 +696,7 @@ class PackageOrigin(unittest.TestCase):
         _result, check = self.unsupported_tests(
             "tests_pattern", "did not match"
         )
-        self.assertIn("did not match", check["reason"])
+        self.assertIn("did not match", report_text(check, "reason"))
 
     def test_missing_coverage_is_unsupported(self) -> None:
         self.add_test(
@@ -704,7 +708,7 @@ class PackageOrigin(unittest.TestCase):
             "tools fetch",
             env={"QG_TOOLS_DIR": str(self.base / "empty-tools")},
         )
-        self.assertIn("not installed", check["reason"])
+        self.assertIn("not installed", report_text(check, "reason"))
 
     def test_full_gate_leaves_the_coverage_install_byte_identical(self) -> None:
         source = coverage_tool.coverage_installation()
@@ -818,6 +822,21 @@ class CovrunTests(unittest.TestCase):
                 )
             self.assertEqual(code, 2)
             self.assertIn("coverage is not installed", stderr.getvalue())
+
+        module = ModuleType("coverage.cmdline")
+        with (
+            mock.patch.object(covrun, "import_module", return_value=module),
+            mock.patch.object(sys, "dont_write_bytecode", True),
+        ):
+            entry, reason = covrun._coverage_main(self.coverage_dir)
+            main = mock.Mock(return_value=0)
+            vars(module)["main"] = main
+            available, available_reason = covrun._coverage_main(self.coverage_dir)
+        self.assertIsNone(entry)
+        self.assertIn(str(self.coverage_dir), reason or "")
+        self.assertIn("coverage.cmdline.main is unavailable", reason or "")
+        self.assertIs(available, main)
+        self.assertIsNone(available_reason)
 
     def setUp(self) -> None:
         self._temporary = tempfile.TemporaryDirectory(prefix="qg-covrun-")
@@ -1145,7 +1164,7 @@ class CoverageRegistryTests(unittest.TestCase):
         program: str = "prog.py",
         text: str | None = None,
     ) -> Path:
-        path = self.registry / "abc.json"
+        path: Path = self.registry / "abc.json"
         path.write_text(
             text
             if text is not None
@@ -1253,13 +1272,13 @@ class PythonTestsCheckHelperTests(unittest.TestCase):
             baseline=None,
         )
 
-    def finish_suite(self, combined: str, root: Path, data_dir: Path):
+    def finish_suite(self, combined: str, root: Path, data_dir: Path) -> CheckResult:
         context = mock.Mock(root=root, check=self.check, prefix="check: tests", evidence_dir=data_dir.parent)
         child = runner.RunResult(argv=(), execution="completed", returncode=0, stdout=combined.encode())
         start = time.monotonic()
         return python_tests._finish_python_tests(context, child, start, start + 60, data_dir, None, None)
 
-    def counts(self, combined: str):
+    def counts(self, combined: str) -> CheckResult:
         data_dir = self.result_report_path().parent
         evidence = test_results.CoverageEvidence(data_dir / ".coverage", data_dir / "coverage.ini", "")
         with mock.patch.object(python_tests, "_tests_evidence", return_value=evidence):
@@ -1274,7 +1293,7 @@ class PythonTestsCheckHelperTests(unittest.TestCase):
         self.assertIn(str(path), str(raised.exception))
         self.assertIn(defect, str(raised.exception))
 
-    def result_report_document(self, *, ended_at: float = 1.25) -> dict:
+    def result_report_document(self, *, ended_at: float = 1.25) -> dict[str, object]:
         return {
             "ids": ["case.test"],
             "records": [
@@ -1305,8 +1324,8 @@ class PythonTestsCheckHelperTests(unittest.TestCase):
         path.write_text(json.dumps(document), encoding="utf-8")
         records, reason = python_tests._result_report(path)
         self.assertIsNone(records)
-        self.assertIn(f"{path}: invalid test result report: position 1 ('case.test')", reason)
-        self.assertIn("ended_at: expected a finite time >= started_at (1.0), got 0.5", reason)
+        self.assertIn(f"{path}: invalid test result report: position 1 ('case.test')", reason or "")
+        self.assertIn("ended_at: expected a finite time >= started_at (1.0), got 0.5", reason or "")
 
     def test_result_report_refuses_invalid_fixture_boundary_metadata(self) -> None:
         path = self.result_report_path()
@@ -1321,7 +1340,7 @@ class PythonTestsCheckHelperTests(unittest.TestCase):
                 path.write_text(json.dumps(document), encoding="utf-8")
                 records, reason = python_tests._result_report(path)
                 self.assertIsNone(records)
-                self.assertIn(f"position 1 ('case.Example.test'): {field}:", reason)
+                self.assertIn(f"position 1 ('case.Example.test'): {field}:", reason or "")
 
     def test_result_report_refuses_missing_file(self) -> None:
         self.assert_report_refused(self.result_report_path(), "missing")
@@ -1383,15 +1402,17 @@ class PythonTestsCheckHelperTests(unittest.TestCase):
                 (directory / name).write_text("", encoding="utf-8")
             walk = os.walk
 
-            def reversed_walk(*args: object, **options: object):
-                for current, directories, files in walk(*args, **options):
+            def reversed_walk(
+                top: str | os.PathLike[str], *, onerror: Callable[[OSError], None],
+            ) -> Iterator[tuple[str, list[str], list[str]]]:
+                for current, directories, files in walk(top, onerror=onerror):
                     yield (
                         current,
                         sorted(directories, reverse=True),
                         sorted(files, reverse=True),
                     )
 
-            with mock.patch.object(test_results.os, "walk", side_effect=reversed_walk):
+            with mock.patch.object(os, "walk", side_effect=reversed_walk):
                 paths = test_results._temporary_paths(directory)
         self.assertEqual(paths, sorted(names))
         self.assertEqual(
@@ -1425,14 +1446,14 @@ class PythonTestsCheckHelperTests(unittest.TestCase):
             setup = python_tests._tests_setup(
                 Path("/repo"), self.check, self.spec, 0.0, "check: tests", evidence_dir
             )
-        assert not isinstance(setup, checks.CheckResult)
+        assert not isinstance(setup, CheckResult)
         data_dir, python_prefix = setup
         self.assertTrue(data_dir.is_dir())
         self.assertEqual(data_dir, evidence_dir / "data")
         self.assertEqual(python_prefix, ["prefix"])
         prefix.assert_called_once_with(Path("/repo"), data_dir)
 
-    def setup_failure(self, error: Exception) -> checks.CheckResult:
+    def setup_failure(self, error: Exception) -> CheckResult:
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         with mock.patch.object(
@@ -1442,7 +1463,7 @@ class PythonTestsCheckHelperTests(unittest.TestCase):
                 Path("/repo"), self.check, self.spec, 0.0, "check: tests",
                 Path(temporary.name),
             )
-        assert isinstance(setup, checks.CheckResult)
+        assert isinstance(setup, CheckResult)
         return setup
 
     def test_setup_reports_an_unsupported_coverage_install(self) -> None:
@@ -1507,16 +1528,16 @@ class PythonTestsCheckHelperTests(unittest.TestCase):
                     mock.patch.object(python_tests, "_read_result_report") as read_report,
                     contextlib.redirect_stderr(io.StringIO()),
                 ):
-                    result = python_tests._run_python_tests(context)
+                    result = python_tests._run_python_tests(context, translate=python_tests._result_report)
                 read_report.assert_not_called()
             assert result is not None
             self.assertEqual(result.outcome, outcome)
             self.assertEqual(result.execution, execution)
             self.assertEqual(result.findings, [])
-            self.assertTrue(result.reason.startswith(reason))
+            self.assertTrue((result.reason or "").startswith(reason))
             if execution == "budget":
-                self.assertIn("deadline:", result.reason)
-                self.assertIn("elapsed:", result.reason)
+                self.assertIn("deadline:", result.reason or "")
+                self.assertIn("elapsed:", result.reason or "")
 
     def test_execution_failure_ignores_a_completed_run(self) -> None:
         run_result = runner.RunResult(
@@ -1563,7 +1584,9 @@ class PythonTestsCheckHelperTests(unittest.TestCase):
                 context, child, start, start + 60, report.parent, report, None,
             )
         self.assertEqual(result.outcome, "unsupported")
-        self.assertTrue(result.reason.startswith("command exited 1; ambiguous test summary"), result.reason)
+        self.assertTrue(
+            (result.reason or "").startswith("command exited 1; ambiguous test summary"), result.reason
+        )
         self.assertEqual(result.report_fields["test_results"], [])
 
     def test_counts_rejects_zero_executed_tests(self) -> None:
@@ -1604,9 +1627,11 @@ class PythonTestsCheckHelperTests(unittest.TestCase):
             result.evidence_path,
             evidence_dir / "combined" / ".coverage",
         )
-        self.assertEqual(result.adapter_data["coverage_config"], data_dir / "coverage.ini")
+        coverage = result.adapter_data
+        assert isinstance(coverage, CoverageEvidence)
+        self.assertEqual(coverage.configuration, data_dir / "coverage.ini")
         self.assertEqual(
-            result.adapter_data["coverage_settings"], coverage_tool.coverage_config_text(data_dir)
+            coverage.settings, coverage_tool.coverage_config_text(data_dir)
         )
 
 
@@ -1641,13 +1666,13 @@ class TestSummaryTests(unittest.TestCase):
         )
 
     def test_summary_counts_skipped_and_reports_errors(self) -> None:
-        ran, skipped, error = self.summarize(
-            self.spec(), "Ran 3 tests in 0.01s\nskipped=1"
-        )
+        spec = self.spec()
+        self.assertIsNotNone(spec.skipped_pattern_re)
+        ran, skipped, error = self.summarize(spec, "Ran 3 tests in 0.01s\nskipped=1")
         self.assertEqual((ran, skipped, error), (3, 1, None))
         ran, skipped, error = self.summarize(self.spec(), "no summary")
         self.assertEqual((ran, skipped), (None, None))
-        self.assertIn("did not match", error)
+        self.assertIn("did not match", error or "")
 
     def test_non_integer_counts_are_rejected(self) -> None:
         ran, skipped, error = self.summarize(
@@ -1655,23 +1680,23 @@ class TestSummaryTests(unittest.TestCase):
             "Ran many tests in 0.01s",
         )
         self.assertEqual((ran, skipped), (None, None))
-        self.assertIn("tests_pattern", error)
-        self.assertIn("not a test count", error)
+        self.assertIn("tests_pattern", error or "")
+        self.assertIn("not a test count", error or "")
 
         ran, skipped, error = self.summarize(
             self.spec(skipped_pattern=r"skipped=([A-Za-z]+)"),
             "Ran 1 test in 0.01s\nskipped=many",
         )
         self.assertEqual((ran, skipped), (None, None))
-        self.assertIn("skipped_pattern", error)
-        self.assertIn("not a test count", error)
+        self.assertIn("skipped_pattern", error or "")
+        self.assertIn("not a test count", error or "")
 
     def test_ambiguous_skipped_summary_is_rejected(self) -> None:
         ran, skipped, error = self.summarize(
             self.spec(), "Ran 2 tests in 0.1s\nskipped=0\nskipped=1"
         )
         self.assertEqual((ran, skipped), (None, None))
-        self.assertIn("ambiguous skipped summary", error)
+        self.assertIn("ambiguous skipped summary", error or "")
 
     def test_negative_counts_are_rejected(self) -> None:
         ran, skipped, error = self.summarize(
@@ -1679,13 +1704,13 @@ class TestSummaryTests(unittest.TestCase):
             "Ran 2 tests in 0.1s\nskipped=-1",
         )
         self.assertEqual((ran, skipped), (None, None))
-        self.assertIn("not a test count", error)
+        self.assertIn("not a test count", error or "")
         ran, skipped, error = self.summarize(
             self.spec(tests_pattern=r"^Ran (-?[0-9]+) tests? in"),
             "Ran -1 test in 0.1s",
         )
         self.assertEqual((ran, skipped), (None, None))
-        self.assertIn("not a test count", error)
+        self.assertIn("not a test count", error or "")
 
     def test_an_absent_optional_capture_is_zero(self) -> None:
         ran, skipped, error = self.summarize(

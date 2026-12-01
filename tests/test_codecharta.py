@@ -5,9 +5,9 @@ import json
 import unittest
 
 from quality_gate import codecharta, gate_result
-from support import FixtureCase, output
+from support import FixtureCase, output, report_object, report_rows, report_text, report_value
 
-MINIMAL = {
+MINIMAL: dict[str, object] = {
     "meta": {"projectName": "Hello", "apiVersion": "2.1", "checksum": "a27742273fea0f455807fa68b3462052"},
     "files": [{
         "id": "164ddff4bb1345e1", "name": "root", "type": "Folder", "children": [
@@ -38,7 +38,7 @@ MINIMAL = {
 MISSING = {"status": "not measured", "reason": "fixture has no measurement"}
 
 
-def measured(**fields) -> dict:
+def measured(**fields: object) -> dict[str, object]:
     return {"status": "measured", **fields}
 
 
@@ -61,12 +61,13 @@ class CodeChartaExportTests(FixtureCase):
 
 class CodeChartaTests(unittest.TestCase):
     def test_documented_ids_and_checksum(self) -> None:
-        root, = MINIMAL["files"]
+        root, = report_rows(MINIMAL, "files")
         self.assertEqual(codecharta.node_id("Folder", "/"), root["id"])
-        for file in root["children"]:
-            self.assertEqual(codecharta.node_id("File", "/" + file["name"]), file["id"])
+        for file in report_rows(root, "children"):
+            self.assertEqual(codecharta.node_id("File", "/" + report_text(file, "name")), file["id"])
         self.assertEqual(
-            codecharta.checksum(MINIMAL["files"], MINIMAL["lenses"]), MINIMAL["meta"]["checksum"],
+            codecharta.checksum(report_rows(MINIMAL, "files"), report_object(MINIMAL, "lenses")),
+            report_value(MINIMAL, "meta", "checksum"),
         )
         self.assertEqual(codecharta.node_id("File", "/cafe\u0301.py"), codecharta.node_id("File", "/café.py"))
         self.assertEqual(codecharta.checksum([{"name": "é"}], {}), "68e45a9efa4293d7dff7df96abac2a76")
@@ -105,30 +106,36 @@ class CodeChartaTests(unittest.TestCase):
         }
 
         document, omitted = codecharta.export(snapshot, "fixture")
-        self.assertEqual(document["meta"], {
-            "projectName": "fixture", "apiVersion": "2.1",
-            "checksum": codecharta.checksum(document["files"], document["lenses"]),
-        })
-        root, = document["files"]
-        folder, = root["children"]
-        hello, helper = folder["children"]
+        self.assertEqual(
+            document["meta"],
+            {
+                "projectName": "fixture",
+                "apiVersion": "2.1",
+                "checksum": codecharta.checksum(
+                    report_rows(document, "files"), report_object(document, "lenses")
+                ),
+            },
+        )
+        root, = report_rows(document, "files")
+        folder, = report_rows(root, "children")
+        hello, helper = report_rows(folder, "children")
         self.assertEqual(root, {"id": "164ddff4bb1345e1", "name": "root", "type": "Folder", "children": [
             {"id": codecharta.node_id("Folder", "/src"), "name": "src", "type": "Folder", "children": [
                 {"id": codecharta.node_id("File", "/src/hello.ts"), "name": "hello.ts", "type": "File"},
                 {"id": codecharta.node_id("File", "/src/helper.ts"), "name": "helper.ts", "type": "File"},
             ]},
         ]})
-        metrics = document["lenses"]["metrics"]
+        metrics = report_object(document, "lenses", "metrics")
         self.assertEqual(metrics["attributes"], {
             hello["id"]: {"crap": 11, "complexity": 8, "coverage": 0.4, "function_count": 2,
                           "findings.lint": 2, "churn.revisions": 2, "churn.added": 10,
                           "churn.deleted": 0, "hotspot": 16},
             helper["id"]: {"findings.lint": 0},
         })
-        names = metrics["attributes"][hello["id"]]
+        names = report_object(metrics, "attributes", report_text(hello, "id"))
         self.assertEqual(metrics["attributeTypes"], {name: "relative" if name == "coverage" else "absolute"
                                                      for name in names})
-        self.assertEqual(document["lenses"]["dependency"], {
+        self.assertEqual(report_value(document, "lenses", "dependency"), {
             "edges": [{"fromId": hello["id"], "toId": helper["id"], "attributes": {
                 "module_graph": 2, "history": 5,
             }}],
@@ -139,7 +146,13 @@ class CodeChartaTests(unittest.TestCase):
     def test_invalid_paths_are_refused_with_their_display_spelling(self) -> None:
         for path in ("a/invalid\udcff.py", "a//b.py", "/a.py", "a.py/", ""):
             with self.subTest(path=path):
-                file = {"path": path, "functions": [], "findings": {}, "churn": MISSING, "hotspot": MISSING}
+                file: dict[str, object] = {
+                    "path": path,
+                    "functions": [],
+                    "findings": {},
+                    "churn": MISSING,
+                    "hotspot": MISSING,
+                }
                 snapshot = {
                     "modules": [{"name": "code", "files": [file]}], "edges": [], "unresolved_edges": [],
                 }
@@ -149,17 +162,26 @@ class CodeChartaTests(unittest.TestCase):
 
     def test_unicode_names_are_displayed_and_canonical_collisions_are_refused(self) -> None:
         path = "cafe\u0301/niño.py"
-        file = {"path": path, "functions": [], "findings": {}, "churn": MISSING, "hotspot": MISSING}
-        snapshot = {"modules": [{"name": "code", "files": [file]}], "edges": [], "unresolved_edges": []}
+        file: dict[str, object] = {
+            "path": path,
+            "functions": [],
+            "findings": {},
+            "churn": MISSING,
+            "hotspot": MISSING,
+        }
+        files = [file]
+        snapshot = {"modules": [{"name": "code", "files": files}], "edges": [], "unresolved_edges": []}
 
         document, _ = codecharta.export(snapshot, "fixture")
 
-        folder, = document["files"][0]["children"]
-        child, = folder["children"]
+        folder, = report_rows(report_rows(document, "files")[0], "children")
+        child, = report_rows(folder, "children")
         self.assertEqual((folder["name"], child["name"]), tuple(path.split("/")))
         self.assertEqual(child["id"], codecharta.node_id("File", "/café/niño.py"))
-        self.assertEqual(document["lenses"]["metrics"], {"attributes": {}, "attributeTypes": {}})
-        snapshot["modules"][0]["files"].append({**file, "path": "café/new.py"})
+        self.assertEqual(
+            report_value(document, "lenses", "metrics"), {"attributes": {}, "attributeTypes": {}}
+        )
+        files.append({**file, "path": "café/new.py"})
         with self.assertRaisesRegex(ValueError, "shares a CodeCharta node ID"):
             codecharta.export(snapshot, "fixture")
 

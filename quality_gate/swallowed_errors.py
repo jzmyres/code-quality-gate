@@ -4,7 +4,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 
-from .comments import CommentSource, ReadError
+from .comments import CommentDriver, CommentSource, ReadError
 from .files import MeasurementUnavailableError, partition_languages
 
 
@@ -28,7 +28,7 @@ class Finding:
 
 def measure(
     source: CommentSource, languages: Mapping[str, str | None],
-    *, driver_for: Callable[[str | None], Callable],
+    *, driver_for: Callable[[str | None], CommentDriver[CommentSource, Finding]],
 ) -> tuple[list[Finding], list[ReadError]]:
     findings, errors = [], []
     for language, paths in partition_languages(languages).items():
@@ -39,7 +39,8 @@ def measure(
 
 
 def _measure_language(
-    source: CommentSource, language: str | None, paths: list[str], driver_for: Callable,
+    source: CommentSource, language: str | None, paths: list[str],
+    driver_for: Callable[[str | None], CommentDriver[CommentSource, Finding]],
 ) -> tuple[list[Finding], list[ReadError]]:
     try:
         driver = driver_for(language)

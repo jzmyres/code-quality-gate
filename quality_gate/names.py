@@ -7,7 +7,7 @@ from dataclasses import asdict, dataclass
 from pathlib import PurePosixPath
 
 from . import ratchet, static_findings
-from .comments import CommentSource
+from .comments import CommentDriver, CommentSource
 from .files import MeasurementUnavailableError, partition_languages, source_languages
 from .gate_result import AdapterContext, CheckResult, _adapter_selection, _finish_ratchet, _ratchet_error
 from .policy import GateError, NamesPolicy
@@ -70,9 +70,12 @@ def _findings(bindings: list[Binding], policy: NamesPolicy) -> list[Finding]:
 
 
 def _collect(
-    source: CommentSource, groups: dict[str | None, list[str]], driver_for: Callable,
+    source: CommentSource, groups: dict[str | None, list[str]],
+    driver_for: Callable[[str | None], CommentDriver[CommentSource, Binding]],
 ) -> tuple[list[Binding], dict[str, str], list[str]]:
-    bindings, unavailable, errors = [], {}, []
+    bindings: list[Binding] = []
+    unavailable: dict[str, str] = {}
+    errors: list[str] = []
     for language, paths in groups.items():
         try:
             driver = driver_for(language)
@@ -85,7 +88,10 @@ def _collect(
     return bindings, unavailable, errors
 
 
-def run(context: AdapterContext, *, source: CommentSource, driver_for: Callable) -> CheckResult:
+def run(
+    context: AdapterContext, *, source: CommentSource,
+    driver_for: Callable[[str | None], CommentDriver[CommentSource, Binding]],
+) -> CheckResult:
     _, start, selected, _ = _adapter_selection(context)
     policy = context.config.names
     assert policy is not None

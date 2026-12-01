@@ -12,6 +12,8 @@ from unittest import mock
 
 from support import BASE_CONFIG, GATE, FixtureCase, output
 from quality_gate.adapters import load_config
+from quality_gate.files import GitFile, _InventoryValidator
+from quality_gate.policy import Config
 
 sys.path.insert(0, str(GATE))
 files = importlib.import_module("quality_gate.files")
@@ -297,10 +299,10 @@ class InventoryTests(FixtureCase):
         )
 
     def inventory_validator(
-        self, config: object, entries: list[files.GitFile] | None = None
-    ) -> files._InventoryValidator:
+        self, config: Config, entries: list[GitFile] | None = None
+    ) -> _InventoryValidator:
         entries = [] if entries is None else entries
-        return files._InventoryValidator(
+        return _InventoryValidator(
             self.repo,
             config,
             entries,
@@ -480,6 +482,7 @@ class InventoryTests(FixtureCase):
             'reason = "a shell script"\n'
         )
         self.add_file("script", "#!/bin/sh\necho hi\n")
+        self.assertEqual(load_config(self.repo).code_shebangs, ())
         result = self.run_qg("inventory")
         self.assertEqual(result.returncode, 0, output(result))
 
@@ -1224,7 +1227,7 @@ if __name__ == "__main__":
 
 
 class ExactWorktreeLinkTests(FixtureCase):
-    def test_read_link_uses_the_link_spelling_and_refuses_symlink_parents(self):
+    def test_read_link_uses_the_link_spelling_and_refuses_symlink_parents(self) -> None:
         from quality_gate import files
 
         (self.repo / "link").symlink_to("missing")

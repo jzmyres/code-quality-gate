@@ -4,15 +4,16 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
 
 from .policy import DEFAULT_CRAP_THRESHOLD, ParsedSpec, _baseline, _number, _string
-from .ratchet import Domain, Finding, Location
+from .ratchet import Domain as Domain
+from .ratchet import Finding as Finding
+from .ratchet import Location
 
 
-def _crap_spec(
-    raw: dict[str, Any], root: Path, path: Path, full_key: str,
-    spec_type: Any, version: str,
+def _crap_spec[Spec](
+    raw: dict[str, object], root: Path, path: Path, full_key: str,
+    spec_type: Callable[[str], Spec], version: str,
 ) -> ParsedSpec:
     requires = _string(raw, "requires", path, f"{full_key}.requires")
     baseline = _baseline(raw, root, path, full_key)
@@ -58,7 +59,7 @@ class Measurement:
     points: int
     hits: int
     reporting: Reporting
-    extra_fields: dict[str, Any] = field(default_factory=dict)
+    extra_fields: dict[str, object] = field(default_factory=dict)
 
 
 @dataclass
@@ -67,20 +68,21 @@ class Scores:
     failures: list[str]
 
 
-def report(findings: list[Finding]) -> dict[str, Any]:
+def report(findings: list[Finding]) -> dict[str, object]:
     return {"functions": len(findings), "function_measurements": [_function_row(item) for item in findings]}
 
 
-def partial_report(findings: list[Finding]) -> dict[str, Any] | None:
+def partial_report(findings: list[Finding]) -> dict[str, object] | None:
     return report(findings) if findings else None
 
 
-def _function_row(finding: Finding) -> dict[str, Any]:
+def _function_row(finding: Finding) -> dict[str, object]:
     assert finding.locations is not None and finding.measurement is not None
     counts = finding.measurement
     hits, points = (counts["executed"], counts["statements"]) if "executed" in counts else (
         counts["hits"], counts["points"]
     )
+    assert isinstance(hits, int) and isinstance(points, int)
     return {
         "subject": finding.subject, "value": finding.value, **finding.locations[0].to_json(),
         "measurement": {**counts, "coverage": hits / points},
@@ -92,7 +94,7 @@ def _location(record: Measurement) -> str:
     return start if record.reporting.line_only else f"{start}-{record.end_line}"
 
 
-def measure(driver: Callable, *args: Any) -> Any:
+def measure[Measured, *Arguments](driver: Callable[[*Arguments], Measured], *args: *Arguments) -> Measured:
     """Get a language's raw complexity and coverage measurements."""
     return driver(*args)
 

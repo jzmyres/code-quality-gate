@@ -34,3 +34,35 @@ url = "https://github.com/betterleaks/betterleaks/releases/download/v1.10.1/bett
 sha256 = "c174b42d7aa60caf58c0c3e555c0e4bed01fe6b0d99a412bce777b5af4ce913e"
 payload_sha256 = "38fdb70ab9d7e4b90c359ae8dce71c4c03fe5c294b20604861d7128033d0eea0"
 binary = "betterleaks"
+
+[mypy]
+version = "1.18.2"
+url = "https://files.pythonhosted.org/packages/87/e3/be76d87158ebafa0309946c4a73831974d4d6ab4f4ef40c3b53a385a66fd/mypy-1.18.2-py3-none-any.whl"
+sha256 = "22a1748707dd62b58d2ae53562ffc4d7f8bcc727e8ac7cbc69c053ddc874d47e"
+payload_sha256 = "b1d0f62c1addfca421da5d33484114a47a5016a9eb1434c926920e060b204ffd"
+format = "wheel"
+binary = "mypy/__main__.py"
+
+[mypy_extensions]
+version = "1.2.0"
+url = "https://files.pythonhosted.org/packages/b5/99/7b1adac7e97ce7bbda34792dc6e9b2f5cc5cffd1875883f78a818b2a2687/mypy_extensions-1.2.0-py3-none-any.whl"
+sha256 = "993e7a20aa5671eb41a7132cf555af30062da99729601601b9a8382b11cae768"
+payload_sha256 = "1409819fb3703975733c5223808d43a32a6ee635e58efda26d52a607f7f21305"
+format = "wheel"
+binary = "mypy_extensions.py"
+
+[pathspec]
+version = "1.1.1"
+url = "https://files.pythonhosted.org/packages/f1/d9/7fb5aa316bc299258e68c73ba3bddbc499654a07f151cba08f6153988714/pathspec-1.1.1-py3-none-any.whl"
+sha256 = "a00ce642f577bf7f473932318056212bc4f8bfdf53128c78bbd5af0b9b20b189"
+payload_sha256 = "34eb73c99fe464589f1940559cf8aebe7ea39a4f069dd435328a431fe19fa3ae"
+format = "wheel"
+binary = "pathspec/__init__.py"
+
+[typing_extensions]
+version = "4.16.0"
+url = "https://files.pythonhosted.org/packages/49/d3/b8441a820a491ddfc024b0b0cf0393375b75ea13866d9c66727e54c2fc80/typing_extensions-4.16.0-py3-none-any.whl"
+sha256 = "481caa481374e813c1b176ada14e97f1f67a4539ce9cfeb3f350d78d6370c2e8"
+payload_sha256 = "319b0d6cc9a3163281e51a1f63d47422816e245c5b8329d5c0ed794266d8d7f0"
+format = "wheel"
+binary = "typing_extensions.py"

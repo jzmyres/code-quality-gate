@@ -4,7 +4,19 @@ from __future__ import annotations
 from types import SimpleNamespace
 from unittest import mock
 
-from support import BASE_CONFIG, PYTHON_TEST_HEADER, FixtureCase, output
+from support import report_rows
+from support import (
+    BASE_CONFIG,
+    PYTHON_TEST_HEADER,
+    FixtureCase,
+    fixture_check,
+    output,
+    report_array,
+    report_object,
+    report_text,
+    report_value,
+    stub_check_result,
+)
 
 from quality_gate import history
 
@@ -88,23 +100,27 @@ class Sample(unittest.TestCase):
 
         self.assertEqual(result.returncode, 0, output(result))
         measured = document["history"]
-        self.assertEqual(measured["status"], "measured")
-        self.assertNotIn("history", {check["id"] for check in document["checks"]})
-        self.assertEqual(measured["range"], {
+        self.assertEqual(report_value(measured, "status"), "measured")
+        self.assertNotIn("history", {check["id"] for check in report_rows(document, "checks")})
+        self.assertEqual(report_value(measured, "range"), {
             "newest": document["revision"], "oldest": oldest, "commits": 5,
         })
-        self.assertFalse(measured["follow_renames"])
-        self.assertEqual(measured["files"]["pkg/sample.py"], {"revisions": 4, "added": 11, "deleted": 1})
-        self.assertEqual(measured["files"]["pkg/other.py"], {"revisions": 4, "added": 4, "deleted": 4})
-        functions = {row["subject"]: row for row in measured["functions"]}
+        self.assertFalse(report_value(measured, "follow_renames"))
+        self.assertEqual(
+            report_value(measured, "files", "pkg/sample.py"), {"revisions": 4, "added": 11, "deleted": 1}
+        )
+        self.assertEqual(
+            report_value(measured, "files", "pkg/other.py"), {"revisions": 4, "added": 4, "deleted": 4}
+        )
+        functions = {row["subject"]: row for row in report_rows(measured, "functions")}
         choose = functions["pkg/sample.py:choose"]
         stable_row = functions["pkg/sample.py:stable"]
         self.assertEqual((choose["revisions"], choose["added"], choose["deleted"]), (2, 3, 1))
         self.assertEqual((stable_row["revisions"], stable_row["added"], stable_row["deleted"]), (1, 2, 0))
         self.assertEqual(stable_row["stopped"], {"commit": oldest, "reason": "range replaced whole"})
-        self.assertEqual(measured["skipped_large_changesets"], 1)
+        self.assertEqual(report_value(measured, "skipped_large_changesets"), 1)
         expected_degree = 200 * 2 // (3 + 3)
-        self.assertEqual(measured["coupling"], [{
+        self.assertEqual(report_value(measured, "coupling"), [{
             "left": "pkg/other.py", "right": "pkg/sample.py",
             "shared_revisions": 2, "degree": expected_degree,
         }])
@@ -127,9 +143,15 @@ class Sample(unittest.TestCase):
 
         self.assertEqual(result.returncode, 0, output(result))
         measurement = document["history"]
-        self.assertEqual(measurement["range"], {"newest": document["revision"], "oldest": root, "commits": 3})
-        self.assertEqual(measurement["files"]["README.md"], {"revisions": 2, "added": 2, "deleted": 1})
-        self.assertEqual(measurement["files"]["binary.md"], {"revisions": 2, "added": 0, "deleted": 0})
+        self.assertEqual(
+            report_value(measurement, "range"), {"newest": document["revision"], "oldest": root, "commits": 3}
+        )
+        self.assertEqual(
+            report_value(measurement, "files", "README.md"), {"revisions": 2, "added": 2, "deleted": 1}
+        )
+        self.assertEqual(
+            report_value(measurement, "files", "binary.md"), {"revisions": 2, "added": 0, "deleted": 0}
+        )
 
     def test_shallow_checkout_reports_only_the_available_commits(self) -> None:
         self.write_config(BASE_CONFIG + HISTORY)
@@ -145,8 +167,10 @@ class Sample(unittest.TestCase):
 
         self.assertEqual(result.returncode, 0, output(result))
         report = document["history"]
-        self.assertEqual(report["range"], {"newest": document["revision"], "oldest": oldest, "commits": 2})
-        self.assertEqual(report["files"]["a.py"], {"revisions": 2, "added": 2, "deleted": 1})
+        self.assertEqual(
+            report_value(report, "range"), {"newest": document["revision"], "oldest": oldest, "commits": 2}
+        )
+        self.assertEqual(report_value(report, "files", "a.py"), {"revisions": 2, "added": 2, "deleted": 1})
 
     def test_cut_and_pasted_function_keeps_its_original_lineage(self) -> None:
         path = "moved source.py"
@@ -162,8 +186,8 @@ class Sample(unittest.TestCase):
         self.git("switch", "main")
         self.git("merge", "--no-ff", "--no-edit", "move")
         row = {"path": path, "subject": f"{path}:visit", "start_line": 11, "end_line": 12}
-        results = [SimpleNamespace(
-            adapter="python_crap", measurement={"function_measurements": [row]},
+        results = [stub_check_result(
+            fixture_check(adapter="python_crap"), 60, measurement={"function_measurements": [row]},
         )]
         evidence = history.run_git(self.repo, [*history.LOG, "-3", "HEAD", "--"], "fixture log").stdout
         commits = history._parse_log(evidence, 3)
@@ -173,7 +197,7 @@ class Sample(unittest.TestCase):
         self.assertEqual(measured["revisions"], 2)
         self.assertEqual(measured["added"], 3)
         self.assertEqual(measured["deleted"], 1)
-        self.assertEqual(measured["stopped"]["commit"], commits[-1].sha)
+        self.assertEqual(report_value(measured, "stopped", "commit"), commits[-1].sha)
 
     def test_hunks_preserve_literal_paths_and_reject_corrupt_line_counts(self) -> None:
         patch = (
@@ -214,13 +238,13 @@ class Sample(unittest.TestCase):
         history._walk_patch(row, history.Patch([deletion], True), "deleted")
         self.assertEqual(row.stopped, {"commit": "deleted", "reason": "file deleted"})
 
-    def assert_failed_history_log(self):
+    def assert_failed_history_log(self) -> dict[str, object]:
         result, document = self.run_json("--only", "smoke")
 
         self.assertEqual(result.returncode, 0, output(result))
-        report = document["history"]
+        report = report_object(document, "history")
         self.assertEqual(report["status"], "not measured")
-        self.assertIn("git log --numstat --no-renames", report["reason"])
+        self.assertIn("git log --numstat --no-renames", report_text(report, "reason"))
         self.assertNotIn("files", report)
         return report
 
@@ -235,8 +259,8 @@ class Sample(unittest.TestCase):
                 history, "run_git", return_value=SimpleNamespace(stdout=malformed),
             ):
                 report = self.assert_failed_history_log()
-                self.assertIn("invalid output", report["reason"])
-                self.assertIn("--numstat", report["command"])
+                self.assertIn("invalid output", report_text(report, "reason"))
+                self.assertIn("--numstat", report_array(report, "command"))
 
     def test_absent_history_is_reported(self) -> None:
         self.commit_all()
@@ -260,11 +284,11 @@ enforcement = "advisory"
         result, document = self.run_json("--only", "secrets")
 
         self.assertEqual(result.returncode, 2, output(result))
-        self.assertIn("checks.secrets.enforcement", document["error"])
+        self.assertIn("checks.secrets.enforcement", report_text(document, "error"))
 
     def test_unborn_head_reports_the_failed_git_log_command(self) -> None:
         self.write_config(BASE_CONFIG + HISTORY)
 
         report = self.assert_failed_history_log()
 
-        self.assertIn("HEAD", report["command"])
+        self.assertIn("HEAD", report_array(report, "command"))

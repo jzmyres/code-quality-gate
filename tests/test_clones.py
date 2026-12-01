@@ -3,13 +3,18 @@ from __future__ import annotations
 
 import importlib
 import json
+import subprocess
 import sys
 import tempfile
 import tomllib
 import unittest
+from collections.abc import Mapping
 from pathlib import Path
 from unittest import mock
+from typing import TypedDict
 
+from support import report_text, report_value
+from support import report_object, report_rows
 from support import (
     GATE,
     FixtureCase,
@@ -89,6 +94,15 @@ summarize_files "$@"
 """
 
 
+class _FakeJscpd(TypedDict, total=False):
+    exit_code: int
+    report: bool
+    error: str
+    args_file: Path | None
+    json_report: Mapping[str, object] | None
+    signal_number: int | None
+
+
 class CloneGateTests(FixtureCase):
     def clone_env(
         self,
@@ -98,7 +112,7 @@ class CloneGateTests(FixtureCase):
         classes: str = '["python"]',
         min_tokens: int = 50,
         baseline: str = "quality-gate-clones.toml",
-        fake: dict[str, object] | None = None,
+        fake: _FakeJscpd | None = None,
     ) -> dict[str, str]:
         self.add_file("b.py", "print('b')\n")
         self.write_config(
@@ -110,7 +124,7 @@ class CloneGateTests(FixtureCase):
         )
         self.add_file(baseline, baseline_text(entries or []))
         return self.install_fake_jscpd(
-            sarif_report(clones), **(fake or {})
+            sarif_report(clones), **(fake if fake is not None else _FakeJscpd())
         )
 
     def mirror_entries(
@@ -159,7 +173,7 @@ class CloneGateTests(FixtureCase):
             self.read_file("quality-gate-clones.toml")
         )["entry"]
         self.assertEqual(len(entries), 1)
-        entry = entries[0]
+        entry = report_rows(entries)[0]
         self.assertEqual(entry["subject"], fingerprint)
         self.assertEqual(entry["bound"], 1)
         self.assertEqual(entry["reason"], reason)
@@ -269,7 +283,7 @@ class CloneGateTests(FixtureCase):
 
     def run_resolved(
         self, entry: dict[str, object]
-    ) -> tuple[object, dict[str, object]]:
+    ) -> tuple[subprocess.CompletedProcess[str], dict[str, object]]:
         env = self.clone_env([], [entry])
         result, document = self.run_json(env=env)
         self.assertEqual(result.returncode, 0, output(result))
@@ -332,7 +346,7 @@ class CloneGateTests(FixtureCase):
         self.assertIn("baseline entry with a reason", text)
         check = self.check_by_id(document, "clones")
         self.assertEqual(check["outcome"], "error")
-        self.assertIn("first.py:4", check["reason"])
+        self.assertIn("first.py:4", report_text(check, "reason"))
 
     def test_one_ignore_directive_fails_without_clones(self) -> None:
         env = self.clone_env([])
@@ -398,8 +412,8 @@ class CloneGateTests(FixtureCase):
         check = self.check_by_id(document, "clones")
         self.assertEqual(check["outcome"], "fail")
         self.assertEqual(check["execution"], "signal")
-        self.assertEqual(check["diagnostics"]["signal"], 15)
-        self.assertIn("terminated by signal", check["reason"])
+        self.assertEqual(report_value(check, "diagnostics", "signal"), 15)
+        self.assertIn("terminated by signal", report_text(check, "reason"))
 
     def test_unsupported_clone_carries_the_structured_reason(self) -> None:
         env = self.clone_env([], fake={})
@@ -409,7 +423,7 @@ class CloneGateTests(FixtureCase):
         self.assertEqual(result.returncode, 1, output(result))
         check = self.check_by_id(document, "clones")
         self.assertEqual(check["outcome"], "unsupported")
-        self.assertIn("no completed jscpd run", check["reason"])
+        self.assertIn("no completed jscpd run", report_text(check, "reason"))
 
     def test_jscpd_nonzero_exit_fails(self) -> None:
         env = self.clone_env(
@@ -556,7 +570,8 @@ class CloneGateTests(FixtureCase):
         ]
         for report, needle in cases:
             with self.subTest(report=report):
-                env = self.clone_env([], fake={"json_report": report})
+                fake: _FakeJscpd = {"json_report": report_object(report)}
+                env = self.clone_env([], fake=fake)
                 self.unsupported_clone(env, needle)
 
     def test_invalid_sarif_is_unsupported(self) -> None:
@@ -711,9 +726,9 @@ class CloneGateTests(FixtureCase):
         result, document = self.run_json("--prune", "clones", env=env)
         self.assertEqual(result.returncode, 1, output(result))
         self.assertEqual(document["decision"], "rejected")
-        self.assertEqual(document["prune"]["requested"], ["clones"])
-        self.assertFalse(document["prune"]["performed"])
-        self.assertIn("did not pass", document["prune"]["reason"])
+        self.assertEqual(report_value(document, "prune", "requested"), ["clones"])
+        self.assertFalse(report_value(document, "prune", "performed"))
+        self.assertIn("did not pass", report_text(document, "prune", "reason"))
         check = self.check_by_id(document, "clones")
         self.assertFalse(check["satisfied"])
 

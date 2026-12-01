@@ -9,9 +9,13 @@ import shutil
 import subprocess
 import time
 import unittest
+from collections.abc import Callable
 from pathlib import Path
 from unittest import mock
 
+from support import report_field, report_text
+from support import report_array, report_value
+from support import report_rows
 from support import (
     BASE_CONFIG, GATE, FixtureCase, PYTHON_TEST_HEADER, baseline_text, output,
     with_clones,
@@ -24,6 +28,8 @@ from test_verification import (
 from quality_gate import adapters, checks, policy, worklist
 from test_check import SLEEP_STUB
 from quality_gate.adapters import load_config
+from quality_gate.gate_result import AdapterContext, CheckResult, _check_result
+from typing import Never
 
 
 ALPHA = """def alpha(value):
@@ -203,23 +209,28 @@ def commit_revision(case: FixtureCase, message: str) -> str:
     return case.git("rev-parse", "HEAD").stdout.strip()
 
 
-def _bridge_parse(raw, root, path, full_key):
-    from types import SimpleNamespace
-    return adapters.ParsedSpec(SimpleNamespace(requires=raw["requires"]), "bridge/1",
-                               ("tests",), requires=raw["requires"])
+class _BridgeSpec:
+    def __init__(self, requires: str) -> None:
+        self.requires = requires
 
 
-def _bridge_run(context):
+def _bridge_parse(raw: dict[str, object], root: Path, path: Path, full_key: str) -> policy.ParsedSpec:
+    required = policy._string(raw, "requires", path, f"{full_key}.requires")
+    return policy.ParsedSpec(_BridgeSpec(required), "bridge/1", ("tests",), requires=required)
+
+
+def _bridge_run(context: AdapterContext) -> CheckResult:
     check, prior = context.check, context.prior
-    from quality_gate.gate_result import _check_result
-    required = prior[check.spec.requires]
+    spec = check.spec
+    assert isinstance(spec, _BridgeSpec)
+    required = prior[spec.requires]
     return _check_result(check, time.monotonic(), required.outcome,
                          tests_ran=required.tests_ran, tests_skipped=required.tests_skipped)
 
 
-def _no_threshold_parse(raw, root, path, full_key):
+def _no_threshold_parse(raw: dict[str, object], root: Path, path: Path, full_key: str) -> policy.ParsedSpec:
     from types import SimpleNamespace
-    baseline = Path(raw["baseline"])
+    baseline = Path(policy._string(raw, "baseline", path, f"{full_key}.baseline"))
     if not baseline.is_absolute():
         baseline = root / baseline
     return adapters.ParsedSpec(
@@ -227,7 +238,7 @@ def _no_threshold_parse(raw, root, path, full_key):
     )
 
 
-def _no_threshold_run(_context):
+def _no_threshold_run(_context: AdapterContext) -> Never:
     raise AssertionError("debt started a check")
 
 
@@ -239,7 +250,7 @@ NO_THRESHOLD = adapters.AdapterDescriptor(
 
 def run_worklist(
     case: FixtureCase, *args: str, env: dict[str, str] | None = None
-):
+) -> subprocess.CompletedProcess[str]:
     return case.run_qg(
         "worklist", *args, env=env or case.default_tool_env()
     )
@@ -247,16 +258,20 @@ def run_worklist(
 
 def run_debt(
     case: FixtureCase, *args: str, env: dict[str, str] | None = None
-):
+) -> subprocess.CompletedProcess[str]:
     return case.run_qg("debt", *args, env=env or case.default_tool_env())
 
 
-def documented_json(case: FixtureCase, command, section: str):
+def documented_json(
+    case: FixtureCase, command: Callable[[FixtureCase, str], subprocess.CompletedProcess[str]], section: str,
+) -> tuple[dict[str, object], dict[str, object]]:
     schema = (GATE / "docs/SCHEMA.md").read_text(encoding="utf-8")
-    example = json.loads(
+    decoded: object = json.loads(
         schema.split(f"## Result: `{section} --json`", 1)[1]
         .split("```json\n", 1)[1].split("```", 1)[0]
     )
+    assert isinstance(decoded, dict)
+    example: dict[str, object] = decoded
     result = command(case, "--json")
     case.assertEqual(result.returncode, 0, output(result))
     document = case.parse_json(result)
@@ -315,22 +330,22 @@ class WorklistOrderTests(FixtureCase):
         document = self.parse_json(result)
         self.assertEqual(document["schema"], 1)
         self.assertEqual(document["notes"], [])
-        rows = document["rows"]
+        rows = report_rows(document, "rows")
         self.assertEqual(
             [row["subject"] for row in rows],
             ["pkg/alpha.py:alpha", "pkg/beta.py:beta"],
         )
-        self.assertEqual(rows[0]["check"], "crap")
-        self.assertEqual(rows[0]["churn"], 2)
-        self.assertEqual(rows[0]["bound"], 25)
-        self.assertEqual(rows[0]["value"], 20.0)
-        self.assertEqual(rows[0]["churn_x_value"], 40.0)
-        self.assertTrue(rows[0]["location"].startswith("pkg/alpha.py:"))
-        self.assertEqual(rows[1]["churn"], 3)
-        self.assertEqual(rows[1]["bound"], 15)
-        self.assertEqual(rows[1]["value"], 12.0)
-        self.assertEqual(rows[1]["churn_x_value"], 36.0)
-        self.assertTrue(rows[1]["location"].startswith("pkg/beta.py:"))
+        self.assertEqual(report_value(rows[0], "check"), "crap")
+        self.assertEqual(report_value(rows[0], "churn"), 2)
+        self.assertEqual(report_value(rows[0], "bound"), 25)
+        self.assertEqual(report_value(rows[0], "value"), 20.0)
+        self.assertEqual(report_value(rows[0], "churn_x_value"), 40.0)
+        self.assertTrue(report_text(rows[0], "location").startswith("pkg/alpha.py:"))
+        self.assertEqual(report_value(rows[1], "churn"), 3)
+        self.assertEqual(report_value(rows[1], "bound"), 15)
+        self.assertEqual(report_value(rows[1], "value"), 12.0)
+        self.assertEqual(report_value(rows[1], "churn_x_value"), 36.0)
+        self.assertTrue(report_text(rows[1], "location").startswith("pkg/beta.py:"))
 
     def test_equal_displayed_products_are_sorted_by_their_actual_values(self) -> None:
         (self.repo / "pkg/alpha.py").unlink()
@@ -355,12 +370,14 @@ class WorklistOrderTests(FixtureCase):
         self.commit_all("fractional scores")
         result = run_worklist(self, "--json", "crap")
         self.assertEqual(result.returncode, 0, output(result))
-        rows = self.parse_json(result)["rows"]
+        rows = report_rows(self.parse_json(result), "rows")
         self.assertEqual([row["subject"] for row in rows], [
             "pkg/fractions.py:bigger", "pkg/fractions.py:smaller",
         ])
-        self.assertGreater(rows[0]["churn_x_value"], rows[1]["churn_x_value"])
-        self.assertEqual(f"{rows[0]['churn_x_value']:.1f}", f"{rows[1]['churn_x_value']:.1f}")
+        self.assertGreater(
+            report_field(rows[0], float, "churn_x_value"), report_field(rows[1], float, "churn_x_value")
+        )
+        self.assertEqual(f"{report_value(rows[0], "churn_x_value"):.1f}", f"{rows[1]['churn_x_value']:.1f}")
 
     def test_a_worklist_run_leaves_no_run_directory(self) -> None:
         result, root = run_worklist_with_tmpdir(self, "--json", "crap")
@@ -379,14 +396,14 @@ class WorklistElispTests(FixtureCase):
         result = run_worklist(self, "--json")
         self.assertEqual(result.returncode, 0, output(result))
         document = self.parse_json(result)
-        rows = document["rows"]
+        rows = report_rows(document, "rows")
         self.assertEqual(len(rows), 1)
-        self.assertEqual(rows[0]["check"], "elisp-crap")
-        self.assertEqual(rows[0]["subject"], "src/core.el:alpha-elisp")
-        self.assertEqual(rows[0]["churn"], 1)
-        self.assertEqual(rows[0]["bound"], 15)
-        self.assertEqual(rows[0]["value"], 12.0)
-        self.assertEqual(rows[0]["churn_x_value"], 12.0)
+        self.assertEqual(report_value(rows[0], "check"), "elisp-crap")
+        self.assertEqual(report_value(rows[0], "subject"), "src/core.el:alpha-elisp")
+        self.assertEqual(report_value(rows[0], "churn"), 1)
+        self.assertEqual(report_value(rows[0], "bound"), 15)
+        self.assertEqual(report_value(rows[0], "value"), 12.0)
+        self.assertEqual(report_value(rows[0], "churn_x_value"), 12.0)
 
 
 class WorklistNoteTests(FixtureCase):
@@ -416,7 +433,7 @@ class WorklistNoteTests(FixtureCase):
         self.assertEqual(document["rows"], [])
         notes = {
             (note["subject"], note["reason"]): note
-            for note in document["notes"]
+            for note in report_rows(document, "notes")
         }
         self.assertIn(
             ("pkg/alpha.py:removed", "no longer exists"), notes
@@ -445,8 +462,8 @@ class WorklistNoteTests(FixtureCase):
         check, document = self.run_json(env=self.default_tool_env())
         self.assertEqual(check.returncode, 0, output(check))
         crap = self.check_by_id(document, "crap")
-        self.assertIn("other/existing.py:ghost", crap["unmeasured_baseline_entries"])
-        self.assertIn("pkg/alpha.py:removed", crap["resolved_baseline_entries"])
+        self.assertIn("other/existing.py:ghost", report_array(crap, "unmeasured_baseline_entries"))
+        self.assertIn("pkg/alpha.py:removed", report_array(crap, "resolved_baseline_entries"))
         result = run_worklist(self, "--json", "crap")
         self.assertEqual(result.returncode, 0, output(result))
         self.assertEqual(self.parse_json(result)["notes"], [
@@ -561,7 +578,7 @@ class WorklistChurnTests(FixtureCase):
             self.commit_all(f"plain {number}")
         result = run_worklist(self, "--json", "crap")
         self.assertEqual(result.returncode, 0, output(result))
-        rows = self.parse_json(result)["rows"]
+        rows = report_rows(self.parse_json(result), "rows")
         self.assertEqual(len(rows), 2)
         plain, bracketed = rows
         self.assertEqual((plain["subject"], plain["churn"], plain["churn_x_value"]),
@@ -599,7 +616,7 @@ class WorklistChurnTests(FixtureCase):
             self.assertEqual(result.stdout, "")
         else:
             self.assertEqual(result.returncode, 0, output(result))
-            self.assertEqual(self.parse_json(result)["rows"][0]["churn"], touches)
+            self.assertEqual(report_value(report_array(self.parse_json(result), "rows")[0], "churn"), touches)
 
 
 class WorklistEmptyHistoryTests(FixtureCase):
@@ -645,7 +662,7 @@ class WorklistArgumentTests(FixtureCase):
         self.assertEqual(result.returncode, 0, output(result))
         report = self.parse_json(result)
         self.assertIsNone(report["active_layer"])
-        self.assertEqual([row["debt"] for row in report["layers"]], [0] * 5)
+        self.assertEqual([row["debt"] for row in report_rows(report, "layers")], [0] * 5)
         for key in ("rows", "slack", "notes", "advisory_findings"):
             self.assertEqual(report[key], [])
 
@@ -695,8 +712,8 @@ class WorklistMinimumTests(FixtureCase):
         self.assertEqual(check.returncode, 0, output(check))
         result = run_worklist(self, "--json", "verification")
         self.assertEqual(result.returncode, 0, output(result))
-        slack = self.parse_json(result)["slack"]
-        self.assertEqual({item["subject"]: item["value"] for item in slack}, {
+        slack = report_rows(self.parse_json(result), "slack")
+        self.assertEqual({report_value(item, "subject"): item["value"] for item in slack}, {
             "tests:tests:executed": 3, "tests:second-tests:executed": 3,
         })
 
@@ -710,7 +727,7 @@ class WorklistMinimumTests(FixtureCase):
         result = run_worklist(self, "--json", "verification")
         self.assertEqual(result.returncode, 0, output(result))
         self.assertNotIn("check: second-tests", result.stderr)
-        self.assertEqual(self.parse_json(result)["slack"][0]["value"], 3)
+        self.assertEqual(report_value(report_array(self.parse_json(result), "slack")[0], "value"), 3)
 
     def test_a_selected_producer_also_runs_its_own_prerequisite(self) -> None:
         descriptor = adapters.AdapterDescriptor(
@@ -729,7 +746,7 @@ class WorklistMinimumTests(FixtureCase):
         with mock.patch.dict(adapters.ADAPTERS, {"bridge": descriptor}):
             result = run_worklist(self, "--json", "verification")
         self.assertEqual(result.returncode, 0, output(result))
-        self.assertEqual(self.parse_json(result)["slack"][0]["value"], 3)
+        self.assertEqual(report_value(report_array(self.parse_json(result), "slack")[0], "value"), 3)
         self.assertIn("check: tests (python_tests)", result.stderr)
         self.assertIn("check: bridge (bridge)", result.stderr)
 
@@ -746,9 +763,11 @@ class WorklistMinimumTests(FixtureCase):
             "check": "verification", "subject": "tests:tests:executed",
             "bound": 1, "value": 3, "slack": 2,
         }])
-        self.assertEqual(document["rows"][0]["subject"], "exclusions:pkg/mod.py:noqa")
-        self.assertEqual(document["rows"][0]["bound"], 2)
-        self.assertEqual(document["rows"][0]["value"], 1)
+        self.assertEqual(
+            report_value(report_array(document, "rows")[0], "subject"), "exclusions:pkg/mod.py:noqa"
+        )
+        self.assertEqual(report_value(report_array(document, "rows")[0], "bound"), 2)
+        self.assertEqual(report_value(report_array(document, "rows")[0], "value"), 1)
 
     def test_unmeasured_minimum_is_a_note_without_fabricated_slack(self) -> None:
         missing = {"subject": "tests:missing:executed", "bound": 5, "reason": "old producer"}
@@ -760,7 +779,7 @@ class WorklistMinimumTests(FixtureCase):
         result = run_worklist(self, "--json", "verification")
         self.assertEqual(result.returncode, 0, output(result))
         document = self.parse_json(result)
-        self.assertEqual(len(document["slack"]), 1)
+        self.assertEqual(len(report_array(document, "slack")), 1)
         self.assertEqual(document["notes"], [{
             "check": "verification", "subject": "tests:missing:executed", "reason": "not measured",
         }])
@@ -777,8 +796,8 @@ class WorklistJsonTests(FixtureCase):
         machine = run_worklist(self, "--json")
         self.assertEqual(machine.returncode, 0, output(machine))
         document = self.parse_json(machine)
-        self.assertEqual(len(document["rows"]), 2)
-        for row in document["rows"]:
+        self.assertEqual(len(report_array(document, "rows")), 2)
+        for row in report_rows(document, "rows"):
             line = (
                 f"{row['churn']:>5} {row['bound']:>7.1f} "
                 f"{row['value']:>7.1f} {row['churn_x_value']:>12.1f}  "
@@ -825,17 +844,19 @@ class WorklistSchemaTests(FixtureCase):
         document, example = documented_json(self, run_worklist, "worklist")
         for name in ("rows", "slack"):
             self.assertTrue(document[name], name)
-            for item in document[name]:
+            for item in report_rows(document, name):
                 with self.subTest(array=name, subject=item["subject"]):
-                    self.assertEqual(set(item), set(example[name][0]))
-        self.assertEqual([row["subject"] for row in document["rows"]], ["pkg/alpha.py:alpha"])
-        self.assertEqual([item["subject"] for item in document["slack"]], ["tests:tests:executed"])
-        documented_notes = {note["reason"]: set(note) for note in example["notes"]}
-        self.assertEqual({note["reason"] for note in document["notes"]}, set(documented_notes))
-        for note in document["notes"]:
+                    self.assertEqual(set(item), set(report_rows(example, name)[0]))
+        self.assertEqual([row["subject"] for row in report_rows(document, "rows")], ["pkg/alpha.py:alpha"])
+        self.assertEqual(
+            [item["subject"] for item in report_rows(document, "slack")], ["tests:tests:executed"]
+        )
+        documented_notes = {note["reason"]: set(note) for note in report_rows(example, "notes")}
+        self.assertEqual({note["reason"] for note in report_rows(document, "notes")}, set(documented_notes))
+        for note in report_rows(document, "notes"):
             with self.subTest(reason=note["reason"]):
                 self.assertEqual(set(note), documented_notes[note["reason"]])
-        self.assertEqual({note["subject"]: note["reason"] for note in document["notes"]}, {
+        self.assertEqual({note["subject"]: note["reason"] for note in report_rows(document, "notes")}, {
             "other/existing.py:ghost": "unmeasured",
             "tests:missing:executed": "not measured",
             "pkg/alpha.py:removed": "no longer exists",
@@ -929,14 +950,14 @@ class DebtSelectionTests(FixtureCase):
     def test_crap_counts_only_the_entries_above_its_threshold(self) -> None:
         result = run_debt(self, "--json")
         self.assertEqual(result.returncode, 0, output(result))
-        check = self.parse_json(result)["checks"][0]
-        self.assertEqual(check["entries"], 2)
-        self.assertEqual(check["debt"], 1)
+        check = report_rows(self.parse_json(result), "checks")[0]
+        self.assertEqual(report_value(check, "entries"), 2)
+        self.assertEqual(report_value(check, "debt"), 1)
         self.assertEqual(
-            [row["subject"] for row in check["rows"]],
+            [row["subject"] for row in report_rows(check, "rows")],
             ["pkg/alpha.py:above"],
         )
-        self.assertEqual(check["rows"][0]["threshold"], 6)
+        self.assertEqual(report_rows(check, "rows")[0]["threshold"], 6)
 
     def test_human_report_has_one_line_per_baseline_and_a_total(self) -> None:
         result = run_debt(self)
@@ -969,14 +990,14 @@ class DebtMultipleBaselineTests(FixtureCase):
         result = run_debt(self, "--json")
         self.assertEqual(result.returncode, 0, output(result))
         document = self.parse_json(result)
-        self.assertEqual([check["id"] for check in document["checks"]],
+        self.assertEqual([check["id"] for check in report_rows(document, "checks")],
                          ["crap", "clones"])
-        crap, clones = document["checks"]
+        crap, clones = report_rows(document, "checks")
         self.assertEqual((crap["entries"], crap["debt"]), (2, 1))
-        self.assertEqual([row["subject"] for row in crap["rows"]],
+        self.assertEqual([row["subject"] for row in report_rows(crap, "rows")],
                          ["pkg/alpha.py:above"])
         self.assertEqual((clones["entries"], clones["debt"]), (2, 2))
-        self.assertEqual([row["subject"] for row in clones["rows"]],
+        self.assertEqual([row["subject"] for row in report_rows(clones, "rows")],
                          ["first", "second"])
         self.assertEqual(document["debt"], 3)
 
@@ -996,10 +1017,10 @@ class DebtCloneTests(FixtureCase):
         result = run_debt(self, "--json")
         self.assertEqual(result.returncode, 0, output(result))
         document = self.parse_json(result)
-        check = document["checks"][0]
-        self.assertEqual((check["id"], check["entries"], check["debt"]),
+        check = report_rows(document, "checks")[0]
+        self.assertEqual((report_value(check, "id"), check["entries"], check["debt"]),
                          ("clones", 2, 2))
-        self.assertEqual([row["threshold"] for row in check["rows"]], [0, 0])
+        self.assertEqual([row["threshold"] for row in report_rows(check, "rows")], [0, 0])
         self.assertEqual(document["debt"], 2)
 
 
@@ -1019,8 +1040,8 @@ class DebtFloorTests(FixtureCase):
     def test_a_verification_minimum_counts_no_debt(self) -> None:
         result = run_debt(self, "--json")
         self.assertEqual(result.returncode, 0, output(result))
-        check = self.parse_json(result)["checks"][0]
-        self.assertEqual((check["entries"], check["debt"], check["rows"]),
+        check = report_rows(self.parse_json(result), "checks")[0]
+        self.assertEqual((report_value(check, "entries"), check["debt"], check["rows"]),
                          (1, 0, []))
 
 
@@ -1043,11 +1064,11 @@ class DebtNoThresholdTests(FixtureCase):
         with mock.patch.dict(adapters.ADAPTERS, {NO_THRESHOLD.name: NO_THRESHOLD}):
             result = run_debt(self, "--json")
         self.assertEqual(result.returncode, 0, output(result))
-        check = self.parse_json(result)["checks"][0]
-        self.assertEqual((check["entries"], check["debt"]), (2, 2))
-        self.assertEqual([row["threshold"] for row in check["rows"]], [None, None])
+        check = report_rows(self.parse_json(result), "checks")[0]
+        self.assertEqual((report_value(check, "entries"), check["debt"]), (2, 2))
+        self.assertEqual([row["threshold"] for row in report_rows(check, "rows")], [None, None])
         self.assertEqual(
-            [row["subject"] for row in check["rows"]],
+            [row["subject"] for row in report_rows(check, "rows")],
             ["pkg/low.py:low", "pkg/high.py:high"],
         )
 
@@ -1073,7 +1094,7 @@ class DebtRevisionTests(FixtureCase):
         old_document = self.parse_json(old)
         self.assertEqual(old_document["revision"], self.old)
         self.assertEqual(
-            [row["subject"] for row in old_document["checks"][0]["rows"]],
+            [row["subject"] for row in report_rows(report_rows(old_document, "checks")[0], "rows")],
             ["pkg/alpha.py:old"],
         )
         current = run_debt(self, "--json")
@@ -1081,11 +1102,11 @@ class DebtRevisionTests(FixtureCase):
         current_document = self.parse_json(current)
         self.assertIsNone(current_document["revision"])
         self.assertEqual(
-            [row["subject"] for row in current_document["checks"][0]["rows"]],
+            [row["subject"] for row in report_rows(report_rows(current_document, "checks")[0], "rows")],
             ["pkg/alpha.py:new"],
         )
 
-    def _started(self, *args: str):
+    def _started(self, *args: str) -> tuple[subprocess.CompletedProcess[str], list[list[str]]]:
         with mock.patch.object(
             subprocess, "Popen", wraps=subprocess.Popen
         ) as started:
@@ -1121,7 +1142,7 @@ class DebtCommittedInputTests(FixtureCase):
         check = self.check_by_id(self.parse_json(result), "elisp-crap")
         self.assertEqual((check["entries"], check["debt"]), (1, 1))
         self.assertEqual(
-            [row["subject"] for row in check["rows"]],
+            [row["subject"] for row in report_rows(check, "rows")],
             ["src/core.el:alpha-elisp"],
         )
 
@@ -1236,7 +1257,7 @@ class DebtStagingFailureTests(FixtureCase):
         for leftover in recorded.read_text(encoding="utf-8").splitlines():
             shutil.rmtree(leftover, ignore_errors=True)
 
-    def _assert_usage_error(self, result) -> None:
+    def _assert_usage_error(self, result: subprocess.CompletedProcess[str]) -> None:
         self.assertEqual(result.returncode, 2, output(result))
         self.assertEqual(result.stdout, "")
         self.assertIn("staging area", result.stderr)
@@ -1325,8 +1346,8 @@ class DebtBaselineSpellingTests(FixtureCase):
                     with self.subTest(mode=args):
                         result = run_debt(self, "--json", *args)
                         self.assertEqual(result.returncode, 0, output(result))
-                        check = self.parse_json(result)["checks"][0]
-                        self.assertEqual(check["baseline"], baseline)
+                        check = report_rows(self.parse_json(result), "checks")[0]
+                        self.assertEqual(report_value(check, "baseline"), baseline)
 
 
 class DebtFailureTests(FixtureCase):
@@ -1383,10 +1404,10 @@ class DebtSchemaTests(FixtureCase):
     def test_json_matches_the_documented_shape(self) -> None:
         document, example = documented_json(self, run_debt, "debt")
         self.assertTrue(document["checks"])
-        for check in document["checks"]:
-            self.assertEqual(set(check), set(example["checks"][0]))
-            for row in check["rows"]:
-                self.assertEqual(set(row), set(example["checks"][0]["rows"][0]))
+        for check in report_rows(document, "checks"):
+            self.assertEqual(set(check), set(report_rows(example, "checks")[0]))
+            for row in report_rows(check, "rows"):
+                self.assertEqual(set(row), set(report_rows(report_rows(example, "checks")[0], "rows")[0]))
 
 
 class DebtEmptyTests(FixtureCase):
@@ -1395,7 +1416,7 @@ class DebtEmptyTests(FixtureCase):
         self.assertEqual(machine.returncode, 0, output(machine))
         report = self.parse_json(machine)
         self.assertIsNone(report["active_layer"])
-        self.assertEqual([row["debt"] for row in report["layers"]], [0] * 5)
+        self.assertEqual([row["debt"] for row in report_rows(report, "layers")], [0] * 5)
         self.assertEqual((report["schema"], report["revision"], report["checks"], report["debt"]),
                          (1, None, [], 0))
         human = run_debt(self)
@@ -1410,23 +1431,23 @@ class DebtPolicyReadTests(FixtureCase):
 
     def test_the_policy_is_read_once_and_its_entries_survive_its_removal(self) -> None:
         policy_path = self.repo / "quality-gate.toml"
-        original_open = Path.open
+        original_read = Path.read_bytes
         opened: list[Path] = []
 
-        def open_once(path, *args, **kwargs):
-            stream = original_open(path, *args, **kwargs)
+        def read_once(path: Path) -> bytes:
+            payload = original_read(path)
             if path == policy_path:
                 opened.append(path)
                 policy_path.unlink()
-            return stream
+            return payload
 
-        with mock.patch.object(Path, "open", open_once):
+        with mock.patch.object(Path, "read_bytes", read_once):
             result = run_debt(self, "--json")
         self.assertEqual(result.returncode, 0, output(result))
         self.assertEqual(len(opened), 1)
-        check = self.parse_json(result)["checks"][0]
+        check = report_rows(self.parse_json(result), "checks")[0]
         self.assertEqual(
-            [row["subject"] for row in check["rows"]],
+            [row["subject"] for row in report_rows(check, "rows")],
             ["pkg/alpha.py:above"],
         )
 

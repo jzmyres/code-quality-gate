@@ -10,7 +10,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Any
+from typing import TypeGuard
 
 from .elisp_batch import batch_command
 
@@ -23,7 +23,7 @@ class Finding:
     access: str
     signature: str | None = field(default=None, compare=False, repr=False)
 
-    def report(self) -> dict[str, Any]:
+    def report(self) -> dict[str, str | int | None]:
         return {"name": self.name, "path": self.path, "line": self.line, "access": self.access}
 
 
@@ -151,19 +151,21 @@ class PythonReader(ast.NodeVisitor):
         name = value if isinstance(value, str) else None
         kind = access if name is not None else "computed"
         signature = _access_signature(node, key, access)
-        self.findings.append(Finding(name, self.path, node.lineno, kind, signature))
+        line: object = vars(node).get("lineno")
+        assert isinstance(line, int)
+        self.findings.append(Finding(name, self.path, line, kind, signature))
 
-    def visit(self, node: ast.AST) -> Any:
+    def visit(self, node: ast.AST) -> None:
         if node not in self.consumed and self.environ(node):
             self.record(node, None, "read")
-        return super().visit(node)
+        super().visit(node)
 
     def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
         if not node.level and node.module == "os" and node.names[0].name == "*":
             self.record(node, None, "read")
 
     def visit_Assign(self, node: ast.Assign | ast.AnnAssign) -> None:
-        if self.environ(node.value):
+        if node.value is not None and self.environ(node.value):
             targets = node.targets if isinstance(node, ast.Assign) else [node.target]
             for target in targets:
                 if isinstance(target, ast.Name):
@@ -192,7 +194,9 @@ class PythonReader(ast.NodeVisitor):
             self.consumed.add(value)
             return True
         if self.is_copy(value):
-            self.consumed.add(value.func.value)
+            method = value.func
+            assert isinstance(method, ast.Attribute)
+            self.consumed.add(method.value)
             return True
         return False
 
@@ -220,7 +224,7 @@ class PythonReader(ast.NodeVisitor):
         else:
             self.record(call, None, "write")
 
-    def is_copy(self, node: ast.expr) -> bool:
+    def is_copy(self, node: ast.expr) -> TypeGuard[ast.Call]:
         return (
             isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
             and node.func.attr == "copy" and self.environ(node.func.value)

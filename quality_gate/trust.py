@@ -16,9 +16,12 @@ import posixpath
 import stat
 import sys
 import tempfile
+from collections.abc import Iterator, Mapping
+from contextlib import AbstractContextManager
 from dataclasses import asdict, dataclass, field, replace
+from datetime import date
 from pathlib import Path, PurePosixPath
-from typing import Any, cast
+from typing import TypedDict
 
 from . import policy
 from . import tools as tools_module
@@ -26,8 +29,9 @@ from .adapters import _config_from_data, adapter_for, load_config
 from .files import (
     DiffBase, DiffBaseOverride, GitInspectionError, _git, _split_nul, _type_name, run_git,
 )
+from .gate_result import RunDocument
 from .payload import PayloadError
-from .policy import Config, GateError, UsageError
+from .policy import CheckDef, Config, GateError, UsageError as UsageError
 from .ratchet import BaselineEntry, load_baseline, tighter_bound
 from .tools import Tool, _default_lock_path, _tool_payload_digest, _tools_dir, load_tools
 
@@ -49,8 +53,8 @@ class ProtectedInput:
     def identity(self) -> dict[str, str | None]:
         return {"rev_sha256": self.rev_sha256, "candidate_sha256": self.candidate_sha256}
 
-    def to_json(self) -> dict[str, Any]:
-        document: dict[str, Any] = {
+    def to_json(self) -> dict[str, object]:
+        document: dict[str, object] = {
             "path": self.path,
             **self.identity(),
             "status": self.status,
@@ -97,17 +101,17 @@ class Trust:
     temporary: list[tempfile.TemporaryDirectory[str]] = field(
         default_factory=list
     )
-    identity_before: dict[str, Any] | None = None
-    identity_after: dict[str, Any] | None = None
+    identity_before: _Identity | None = None
+    identity_after: _Identity | None = None
 
-    def activate(self):
+    def activate(self) -> AbstractContextManager[None]:
         return tools_module.lock_override(self.lock_path, self.lock_tools)
 
     def close(self) -> None:
         for directory in reversed(self.temporary):
             directory.cleanup()
 
-    def to_json(self) -> dict[str, Any]:
+    def to_json(self) -> dict[str, object]:
         return {
             "path": str(self.trusted),
             "digest": self.reader.digest(),
@@ -132,8 +136,8 @@ class Trust:
         return bool(notices)
 
     def finish(
-        self, code: int, document: dict[str, Any], *, notices: list[str] | None = None,
-    ) -> tuple[int, dict[str, Any]]:
+        self, code: int, document: RunDocument, *, notices: list[str] | None = None,
+    ) -> tuple[int, RunDocument]:
         after = _capture_identity(self)
         problems = _identity_problems(self.identity_before or {}, after)
         self.identity_after = after
@@ -472,7 +476,7 @@ def _entries_from_bytes(
     temporary: Path,
     tag: str,
     raw: bytes,
-    check: Any,
+    check: CheckDef,
 ) -> list[BaselineEntry]:
     name = hashlib.sha256(f"{tag}\0{check.id}".encode()).hexdigest()[:16]
     path = temporary / f"{name}.toml"
@@ -493,7 +497,7 @@ def _rev_entries(
     temporary: Path,
     source: _TrustedTree,
     relative: str,
-    check: Any,
+    check: CheckDef,
 ) -> list[BaselineEntry]:
     raw = source.read(relative)
     if raw is None:
@@ -511,7 +515,7 @@ def _rev_entries(
 
 
 def _candidate_entries(
-    temporary: Path, raw: bytes, relative: str, check: Any
+    temporary: Path, raw: bytes, relative: str, check: CheckDef
 ) -> tuple[list[BaselineEntry], bool]:
     try:
         return _entries_from_bytes(temporary, "candidate", raw, check), False
@@ -524,8 +528,8 @@ def _candidate_entries(
 
 
 def _tighter_expiry(
-    revision: Any, candidate: Any
-) -> Any:
+    revision: date | None, candidate: date | None,
+) -> date | None:
     if candidate is None or (revision is not None and revision <= candidate):
         return revision
     return candidate
@@ -547,7 +551,7 @@ def _merge_entry(
 def _merge_revision_entry(
     entry: BaselineEntry,
     remaining: dict[str, BaselineEntry],
-    check: Any,
+    _check: CheckDef | None,
 ) -> tuple[list[BaselineEntry], list[str], bool]:
     chosen = remaining.pop(entry.subject, None)
     direction = entry.direction
@@ -564,7 +568,7 @@ def _merge_revision_entry(
 def _merge_entries(
     revision: list[BaselineEntry],
     candidate: list[BaselineEntry],
-    check: Any = None,
+    check: CheckDef | None = None,
 ) -> tuple[list[BaselineEntry], tuple[str, ...], bool]:
     remaining = {entry.subject: entry for entry in candidate}
     merged: list[BaselineEntry] = []
@@ -581,11 +585,12 @@ def _merge_entries(
     return merged, tuple(ignored), tightened
 
 
-def _check_baseline_name(check: Any, config_root: Path) -> str | None:
-    if check.baseline is None:
+def _check_baseline_name(check: CheckDef, config_root: Path) -> str | None:
+    baseline: Path | None = check.baseline
+    if baseline is None:
         return None
     try:
-        return check.baseline.relative_to(config_root).as_posix()
+        return baseline.relative_to(config_root).as_posix()
     except ValueError:
         return None
 
@@ -604,7 +609,7 @@ def _merged_baseline(
     temporary: Path,
     source: _TrustedTree,
     relative: str,
-    check: Any,
+    check: CheckDef,
     item: _Input,
     raw: bytes,
 ) -> tuple[list[BaselineEntry], str, tuple[str, ...]]:
@@ -612,6 +617,7 @@ def _merged_baseline(
     candidate_entries, invalid = _candidate_entries(
         temporary, raw, relative, check
     )
+    ignored: tuple[str, ...]
     if invalid:
         merged, ignored, tightened = revision_entries, (), False
     else:
@@ -626,7 +632,7 @@ def _merged_baseline(
 
 
 def _required_candidate_entries(
-    temporary: Path, raw: bytes, relative: str, check: Any
+    temporary: Path, raw: bytes, relative: str, check: CheckDef
 ) -> list[BaselineEntry]:
     try:
         return _entries_from_bytes(temporary, "authorized", raw, check)
@@ -660,7 +666,7 @@ def _apply_baselines(
 ) -> tuple[Config, dict[str, str], dict[str, tuple[str, ...]]]:
     rev_names = _baseline_names(rev_config)
     _baseline_names(config)
-    checks: dict[str, Any] = {}
+    checks: dict[str, CheckDef] = {}
     statuses: dict[str, str] = {}
     ignored_entries: dict[str, tuple[str, ...]] = {}
     for name, check in config.checks.items():
@@ -722,6 +728,24 @@ def _effective_lock(
     return path, _declared_status(item, allowed)
 
 
+class _GateIdentity(TypedDict, total=False):
+    digest: str
+    files: dict[str, str]
+
+
+class _ToolIdentity(TypedDict, total=False):
+    version: str
+    payload_sha256: str | None
+
+
+class _Identity(TypedDict, total=False):
+    revision: str
+    protected: dict[str, dict[str, str | None]]
+    effective_inputs: dict[str, str | None]
+    tools: dict[str, _ToolIdentity]
+    gate: _GateIdentity
+
+
 def _gate_files(root: Path) -> list[Path]:
     package = root / "quality_gate"
     return [root / "qg.py", *sorted(
@@ -730,15 +754,13 @@ def _gate_files(root: Path) -> list[Path]:
     )]
 
 
-def _gate_identity(root: Path) -> dict[str, Any]:
+def _gate_identity(root: Path) -> _GateIdentity:
     files: dict[str, str] = {}
     for path in _gate_files(root):
         if not path.is_file():
             continue
         try:
-            files[path.relative_to(root).as_posix()] = _sha256(
-                path.read_bytes()
-            )
+            files[path.relative_to(root).as_posix()] = hashlib.sha256(path.read_bytes()).hexdigest()
         except OSError:
             files[path.relative_to(root).as_posix()] = "unreadable"
     encoded = "".join(
@@ -750,7 +772,7 @@ def _gate_identity(root: Path) -> dict[str, Any]:
     }
 
 
-def _tool_digest(tool: Any) -> str | None:
+def _tool_digest(tool: Tool) -> str | None:
     directory = _tools_dir() / f"{tool.name}-{tool.version}"
     if not directory.is_dir():
         return None
@@ -760,7 +782,7 @@ def _tool_digest(tool: Any) -> str | None:
         return "invalid"
 
 
-def _tool_identity(tools: dict[str, Tool]) -> dict[str, Any]:
+def _tool_identity(tools: dict[str, Tool]) -> dict[str, _ToolIdentity]:
     return {
         name: {
             "version": tool.version,
@@ -786,7 +808,7 @@ def _file_identity_sha256(path: Path) -> str | None:
         return "refused"
 
 
-def _object_sha256(value: Any) -> str:
+def _object_sha256(value: object) -> str:
     encoded = json.dumps(
         value,
         sort_keys=True,
@@ -832,7 +854,7 @@ def _tree_protected_identity(
     }
 
 
-def _capture_identity(trust: Trust) -> dict[str, Any]:
+def _capture_identity(trust: Trust) -> _Identity:
     scope = _protected_scope(trust.root, trust.reader, trust.rev_config, trust.config)
     return {
         "revision": trust.revision,
@@ -843,32 +865,9 @@ def _capture_identity(trust: Trust) -> dict[str, Any]:
     }
 
 
-def _protected_problems(
-    before: dict[str, Any],
-    after: dict[str, Any],
-) -> list[str]:
-    old = before.get("protected", {})
-    new = after.get("protected", {})
-    return [
-        f"protected input {name} changed during the run"
-        for name in sorted(set(old) | set(new))
-        if old.get(name) != new.get(name)
-    ]
-
-
 def _section_problems(
-    before: dict[str, Any],
-    after: dict[str, Any],
-    section: str,
-    what: str,
-    *,
-    files: bool = False,
+    old: Mapping[str, object], new: Mapping[str, object], what: str,
 ) -> list[str]:
-    old = before.get(section, {})
-    new = after.get(section, {})
-    if files:
-        old = old.get("files", {})
-        new = new.get("files", {})
     return [
         f"{what} {name} changed during the run"
         for name in sorted(set(old) | set(new))
@@ -876,19 +875,20 @@ def _section_problems(
     ]
 
 
-def _identity_problems(
-    before: dict[str, Any],
-    after: dict[str, Any],
-) -> list[str]:
-    protected = _protected_problems(before, after)
-    effective = _section_problems(
-        before, after, "effective_inputs", "effective input"
-    )
-    tools = _section_problems(before, after, "tools", "tool payload")
-    gate = _section_problems(
-        before, after, "gate", "gate file", files=True
-    )
-    return protected + effective + tools + gate
+def _identity_problems(before: _Identity, after: _Identity) -> list[str]:
+    old_gate, new_gate = before.get("gate"), after.get("gate")
+    return [
+        *_section_problems(before.get("protected", {}), after.get("protected", {}), "protected input"),
+        *_section_problems(
+            before.get("effective_inputs", {}), after.get("effective_inputs", {}), "effective input"
+        ),
+        *_section_problems(before.get("tools", {}), after.get("tools", {}), "tool payload"),
+        *_section_problems(
+            old_gate.get("files", {}) if old_gate else {},
+            new_gate.get("files", {}) if new_gate else {},
+            "gate file",
+        ),
+    ]
 
 
 def _refuse_inside(root: Path) -> None:
@@ -993,9 +993,9 @@ def _prepare_source(
         trusted=source.root,
         temporary=temporary,
     )
-    prepared = {"protected": {item.path: item.identity() for item in protected}}
+    prepared = {item.path: item.identity() for item in protected}
     before = _capture_identity(trust)
-    if problems := _protected_problems(prepared, before):
+    if problems := _section_problems(prepared, before.get("protected", {}), "protected input"):
         raise UsageError("; ".join(problems))
     trust.identity_before = before
     return trust
@@ -1111,7 +1111,7 @@ def _drop_unregistered_checks(decoded: policy.DecodedPolicy) -> dict[str, str]:
 
 
 class RevisionPolicyError(UsageError):
-    def __init__(self, reason: str, removed_checks: dict[str, str]):
+    def __init__(self, reason: str, removed_checks: dict[str, str]) -> None:
         super().__init__(reason)
         self.removed_checks = removed_checks
 
@@ -1135,10 +1135,11 @@ def read_revision_config(
     decoded_policy = policy.decode_policy(raw, f"{label}:{POLICY_NAME}")
     removed = _drop_unregistered_checks(decoded_policy) if historical else {}
     names = policy.raw_baselines(decoded_policy)
-    checks = cast(dict[str, Any], decoded_policy.document.get("checks", {}))
+    checks = decoded_policy.document.get("checks")
     try:
         for name, baseline in names.items():
-            checks[name]["baseline"] = _stage_baseline(root, sha, label, temporary, baseline)
+            assert isinstance(checks, dict) and isinstance(check := checks[name], dict)
+            check["baseline"] = _stage_baseline(root, sha, label, temporary, baseline)
         config = _config_from_data(
             temporary, root / POLICY_NAME, decoded_policy, candidate_root=candidate_root,
             parse_candidate_inputs=candidate_root is not None,
@@ -1162,7 +1163,7 @@ def _resolve_revision(root: Path, revision: str) -> str:
 
 
 @contextlib.contextmanager
-def revision_staging_area():
+def revision_staging_area() -> Iterator[Path]:
     """A temporary staging area whose creation and removal are usage errors."""
     try:
         directory = tempfile.TemporaryDirectory(prefix="qg-debt-")
@@ -1183,7 +1184,7 @@ def revision_staging_area():
 
 
 @contextlib.contextmanager
-def revision_tree(root: Path, sha: str):
+def revision_tree(root: Path, sha: str) -> Iterator[Path]:
     """Materialize tracked inputs in an independent checkout for advisory measurement."""
     with revision_staging_area() as temporary:
         checkout = temporary / "repo"

@@ -83,7 +83,7 @@ class Measurement:
         if not self.definition_is_public(policy, row.definition, ((row.kind, row.subject),)):
             self.findings.append(row)
 
-    def report(self) -> dict:
+    def report(self) -> dict[str, list[dict[str, str | int]]]:
         return {
             "findings": [row.report() for row in sorted(self.findings)],
             "not_measured": [row.report() for row in sorted(
@@ -93,7 +93,8 @@ class Measurement:
 
 
 def measure(
-    source: Source, languages: Mapping[str, str | None], *, driver_for: Callable[[str | None], Callable],
+    source: Source, languages: Mapping[str, str | None], *,
+    driver_for: Callable[[str | None], Callable[[Source, list[str], Measurement], None]],
 ) -> Measurement:
     result = Measurement()
     batches = partition_languages(languages)

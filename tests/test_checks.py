@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from support import report_text
 from support import BASE_CONFIG, FixtureCase, output
 
 
@@ -14,5 +15,5 @@ class ModuleDirectoryCheckTests(FixtureCase):
         self.assertEqual(inventory["outcome"], "fail")
         self.assertIn(
             "a.py: code file outside declared module directories ('src')",
-            inventory["reason"],
+            report_text(inventory, "reason"),
         )

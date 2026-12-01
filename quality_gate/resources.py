@@ -6,11 +6,11 @@ import errno
 import os
 import sys
 import threading
-import time
+import time as time
 from collections import defaultdict
 from operator import itemgetter
 from pathlib import Path
-from typing import NamedTuple
+from typing import NamedTuple, TypedDict, TypeGuard
 
 INTERVAL_SECONDS = 0.1
 _PROC = Path("/proc")
@@ -29,23 +29,51 @@ class Boundary(NamedTuple):
     ended_at: float
 
 
-def validate_worker_pid(pid: object) -> None:
+TestMemory = TypedDict("TestMemory", {
+    "peak_rss_mib": float | None,
+    "samples": int,
+    "memory_reason": str | None,
+})
+
+
+class _WorkerMemory(TypedDict):
+    worker_pid: int
+    peak_rss_mib: float | None
+    memory_reason: str | None
+
+
+MemorySummary = TypedDict("MemorySummary", {
+    "peak_pss_mib": float | None,
+    "peak_rss_mib": float | None,
+    "processes_at_peak_pss": int | None,
+    "processes_at_peak_rss": int | None,
+    "memory_reason": str | None,
+    "workers": list[_WorkerMemory],
+})
+
+
+def _worker_pid(pid: object) -> int:
     if type(pid) is not int or pid <= 0:
         raise ValueError(f"worker_pid: expected a positive int, got {pid!r}")
+    return pid
 
 
-def _valid_time(value: object, minimum: float) -> bool:
-    return type(value) in (int, float) and minimum <= value <= sys.float_info.max
+def validate_worker_pid(pid: object) -> None:
+    _worker_pid(pid)
 
 
-def boundary(pid, start, end) -> Boundary:
+def _valid_time(value: object, minimum: float) -> TypeGuard[int | float]:
+    return (type(value) is int or type(value) is float) and minimum <= value <= sys.float_info.max
+
+
+def boundary(pid: object, start: object, end: object) -> Boundary:
     """Validate a worker PID and the wall-clock interval of an invoked test."""
-    validate_worker_pid(pid)
+    worker_pid = _worker_pid(pid)
     if not _valid_time(start, 0):
         raise ValueError(f"started_at: expected a finite time >= 0, got {start!r}")
     if not _valid_time(end, start):
         raise ValueError(f"ended_at: expected a finite time >= started_at ({start!r}), got {end!r}")
-    return Boundary(pid, float(start), float(end))
+    return Boundary(worker_pid, float(start), float(end))
 
 
 def _process(directory: Path) -> _Process | None:
@@ -131,7 +159,7 @@ def _missing_test_sample(start: float | None, end: float | None) -> str:
 
 
 class _SamplingThread(threading.Thread):
-    def __init__(self, sampler: Sampler):
+    def __init__(self, sampler: Sampler) -> None:
         super().__init__(name="qg-resources", daemon=True)
         self.sampler = sampler
         self.stop_requested = threading.Event()
@@ -151,14 +179,14 @@ class _SamplingThread(threading.Thread):
 class Sampler:
     """Record the session leader launched by this thread and its descendants."""
 
-    def __init__(self, proc: Path = _PROC):
+    def __init__(self, proc: Path = _PROC) -> None:
         self.proc = proc
         self.error: str | None = None
         self._roots: dict[int, int] = {}
         self.worker_argument: bytes | None = None
         self.direct_workers: set[int] = set()
         self._known: dict[int, int] = {}
-        self._samples: dict[int, list[tuple[float, int]]] = defaultdict(list)
+        self._samples: dict[int | None, list[tuple[float, int]]] = defaultdict(list)
         self._peak_pss = (-1, 0)
         self._peak_rss = (-1, 0)
         self._thread: _SamplingThread | None = None
@@ -179,7 +207,7 @@ class Sampler:
             self.error = str(error)
         return self
 
-    def __exit__(self, *_):
+    def __exit__(self, *_: object) -> None:
         if self._thread is not None:
             self._thread.stop_requested.set()
             if self._thread.ident is not None:
@@ -250,7 +278,9 @@ class Sampler:
             rss for timestamp, rss in self._samples.get(pid, ()) if start <= timestamp <= end
         ]
 
-    def test_memory(self, pid: int | None, start: float | None, end: float | None) -> dict:
+    def test_memory(
+        self, pid: int | None, start: float | None, end: float | None,
+    ) -> TestMemory:
         values = self._interval_rss(pid, start, end)
         reason = self.error
         if reason is None and not values:
@@ -261,7 +291,11 @@ class Sampler:
             "memory_reason": reason,
         }
 
-    def summary(self, pids: set[int] | None = None) -> dict:
+    def summary(self, pids: set[int] | None = None) -> MemorySummary:
+        pss: int | None
+        pss_count: int | None
+        rss: int | None
+        rss_count: int | None
         pss, pss_count = self._peak_pss
         rss, rss_count = self._peak_rss
         reason = None
@@ -278,7 +312,7 @@ class Sampler:
             "workers": [self._worker(pid) for pid in sorted(workers)],
         }
 
-    def _worker(self, pid: int) -> dict:
+    def _worker(self, pid: int) -> _WorkerMemory:
         samples = self._samples.get(pid, ())
         reason = self.error or ("no worker sample" if not samples else None)
         return {

@@ -6,7 +6,6 @@ import json
 import sys
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
 
 from . import gate_result, policy
 from .adapters import _config_from_data
@@ -47,7 +46,7 @@ class Row:
     def product(self) -> float:
         return self.churn * self.value
 
-    def to_json(self) -> dict[str, Any]:
+    def to_json(self) -> dict[str, object]:
         return {
             "check": self.check,
             "subject": self.subject,
@@ -66,8 +65,8 @@ class Note:
     reason: str
     file: str | None = None
 
-    def to_json(self) -> dict[str, Any]:
-        document: dict[str, Any] = {
+    def to_json(self) -> dict[str, object]:
+        document: dict[str, object] = {
             "check": self.check,
             "subject": self.subject,
             "reason": self.reason,
@@ -88,7 +87,7 @@ class Slack:
     def amount(self) -> float:
         return self.value - self.bound
 
-    def to_json(self) -> dict[str, Any]:
+    def to_json(self) -> dict[str, object]:
         return {
             "check": self.check,
             "subject": self.subject,
@@ -290,7 +289,7 @@ def _slack_for_check(check: CheckDef, result: CheckResult) -> tuple[list[Slack],
     return _slack_for_entries(check.id, ratchet)
 
 
-def _slack_for_entries(check_id: str, ratchet: Any) -> tuple[list[Slack], list[Note]]:
+def _slack_for_entries(check_id: str, ratchet: RatchetResult) -> tuple[list[Slack], list[Note]]:
     slack: list[Slack] = []
     notes: list[Note] = []
     for entry in _minimum_entries(ratchet.entries):
@@ -306,7 +305,9 @@ def _minimum_entries(entries: list[BaselineEntry]) -> list[BaselineEntry]:
     return [entry for entry in entries if entry.direction == "min"]
 
 
-def _slack_entry(check_id: str, entry: BaselineEntry, ratchet: Any) -> tuple[Slack | None, Note | None]:
+def _slack_entry(
+    check_id: str, entry: BaselineEntry, ratchet: RatchetResult,
+) -> tuple[Slack | None, Note | None]:
     value = ratchet.measured.get(entry.subject)
     if value is None:
         if entry.subject in ratchet.resolved:
@@ -334,9 +335,9 @@ class Worklist:
     rows: list[Row]
     slack: list[Slack]
     notes: list[Note]
-    advisory: list[dict[str, Any]]
+    advisory: list[dict[str, object]]
 
-    def to_json(self) -> dict[str, Any]:
+    def to_json(self) -> dict[str, object]:
         return {**_document(self.rows, self.slack, self.notes), "advisory_findings": self.advisory}
 
 
@@ -370,7 +371,7 @@ def _worklist_report(
 
 def _worklist_advisories(
     selected: list[CheckDef], measured: dict[str, CheckResult],
-) -> list[dict[str, Any]]:
+) -> list[dict[str, object]]:
     return [
         {"check": check.id, **finding}
         for check in selected if check.enforcement == "advisory"
@@ -420,7 +421,7 @@ def _print_notes(notes: list[Note]) -> None:
         print(f"  {note.check}: {note.subject}: {_note_text(note)}")
 
 
-def _document(rows: list[Row], slack: list[Slack], notes: list[Note]) -> dict[str, Any]:
+def _document(rows: list[Row], slack: list[Slack], notes: list[Note]) -> dict[str, object]:
     return {
         "schema": 1,
         "rows": [row.to_json() for row in rows],
@@ -429,13 +430,13 @@ def _document(rows: list[Row], slack: list[Slack], notes: list[Note]) -> dict[st
     }
 
 
-def _print_active_layer(status: dict[str, Any]) -> None:
+def _print_active_layer(status: gate_result.LayerReport) -> None:
     print(f"active layer: {status['active_layer'] or 'none'}")
 
 
 def _default_worklist(
     root: Path, config: Config,
-) -> tuple[list[CheckDef], list[CheckResult], dict[str, Any]]:
+) -> tuple[list[CheckDef], list[CheckResult], gate_result.LayerReport]:
     baselines = gate_result.baseline_entries(config)
     measured: dict[str, CheckResult] = {}
     rows = gate_result.layer_ledger(config, baselines, [])
@@ -461,11 +462,13 @@ def _active_worklist_checks(config: Config, active: gate_result.LayerDebt | None
 
 def _worklist_output(
     root: Path, config: Config, check_ids: list[str],
-) -> tuple[int, Worklist | None, dict[str, Any]]:
+) -> tuple[int, Worklist | None, gate_result.LayerReport]:
     _require_distinct("worklist", check_ids)
     try:
         if check_ids:
-            selected, measured, status = [_requested_check(config, name) for name in check_ids], [], {}
+            selected = [_requested_check(config, name) for name in check_ids]
+            measured: list[CheckResult] = []
+            status: gate_result.LayerReport = {}
         else:
             selected, measured, status = _default_worklist(root, config)
         return 0, _worklist_report(root, config, selected, measured), status
@@ -501,7 +504,7 @@ class DebtRow:
     threshold: float | None
     reason: str
 
-    def to_json(self) -> dict[str, Any]:
+    def to_json(self) -> dict[str, object]:
         return {
             "subject": self.subject,
             "bound": self.bound,
@@ -521,7 +524,7 @@ class CheckDebt:
     def debt(self) -> int:
         return len(self.rows)
 
-    def to_json(self) -> dict[str, Any]:
+    def to_json(self) -> dict[str, object]:
         return {
             "id": self.id,
             "baseline": self.baseline,
@@ -573,7 +576,7 @@ def _print_debt_report(reports: list[CheckDebt]) -> None:
 
 def _debt_document(
     revision: str | None, reports: list[CheckDebt]
-) -> dict[str, Any]:
+) -> dict[str, object]:
     return {
         "schema": 1,
         "revision": revision,

@@ -4,16 +4,23 @@ from __future__ import annotations
 import json
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+
+from .json_input import mapping
+from .runner import ExecutionOutcome, RunResult
 
 
-def _check_fields(node: dict[str, Any], fields: dict[str, type], filename: str) -> dict[str, Any]:
+type ShellRunner = Callable[[list[str], bytes, int], RunResult]
+
+
+def _check_fields(
+    node: dict[str, object], fields: dict[str, type], filename: str,
+) -> dict[str, object]:
     for field, expected in fields.items():
-        value: Any = node
+        value: object = node
         try:
             for key in field.split("."):
-                value = value[key]
-        except (KeyError, TypeError) as error:
+                value = mapping(value, key)[key]
+        except (KeyError, ValueError) as error:
             raise ValueError(f"{filename}: shfmt JSON missing field {field}") from error
         if type(value) is not expected:
             raise ValueError(f"{filename}: shfmt JSON field {field} must be {expected.__name__}")
@@ -21,10 +28,10 @@ def _check_fields(node: dict[str, Any], fields: dict[str, type], filename: str) 
 
 
 def _decode_tree(
-    output: bytes, filename: str, required_fields: Callable[[dict[str, Any]], dict[str, type]],
-) -> dict[str, Any]:
+    output: bytes, filename: str, required_fields: Callable[[dict[str, object]], dict[str, type]],
+) -> dict[str, object]:
     try:
-        tree = json.loads(
+        tree: object = json.loads(
             output, object_hook=lambda node: _check_fields(node, required_fields(node), filename),
         )
     except (json.JSONDecodeError, UnicodeError, RecursionError) as error:
@@ -39,7 +46,9 @@ def _require_time(filename: str, remaining: float) -> None:
         raise ValueError(f"{filename}: shfmt deadline exceeded")
 
 
-def _output(result: Any, filename: str, execution_outcome: Callable[[str], Any], failure: str) -> bytes:
+def _output(
+    result: RunResult, filename: str, execution_outcome: Callable[[str], ExecutionOutcome], failure: str,
+) -> bytes:
     outcome = execution_outcome(result.execution)
     if outcome.budget:
         _require_time(filename, 0)
@@ -52,18 +61,18 @@ def _output(result: Any, filename: str, execution_outcome: Callable[[str], Any],
 
 
 def parse(
-    content: bytes, filename: str, required_fields: Callable[[dict[str, Any]], dict[str, type]],
-    *, tool_binary: Callable[[str], Path], run: Callable[..., Any],
-    execution_outcome: Callable[[str], Any], remaining_budget: Callable[[float], float],
+    content: bytes, filename: str, required_fields: Callable[[dict[str, object]], dict[str, type]],
+    *, tool_binary: Callable[[str], Path], run: ShellRunner,
+    execution_outcome: Callable[[str], ExecutionOutcome], remaining_budget: Callable[[float], float],
     budget: int = 30, verify_reproduction: bool = False,
-) -> dict[str, Any]:
+) -> dict[str, object]:
     """Parse bytes and validate the caller's required dotted fields for each object."""
 
     def invoke(input_bytes: bytes, *flags: str, failure: str = "shfmt parse failed") -> bytes:
         _require_time(filename, remaining_budget(budget))
         result = run(
             [str(binary), *flags, "-ln=bash", "--filename", filename],
-            stdin=input_bytes, budget_seconds=budget, capture_limit=None,
+            input_bytes, budget,
         )
         _require_time(filename, remaining_budget(budget))
         return _output(result, filename, execution_outcome, failure)

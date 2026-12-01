@@ -4,21 +4,14 @@ from __future__ import annotations
 import contextlib
 import dataclasses
 import datetime
-import importlib
 import io
 import json
-import sys
 import tempfile
 import unittest
 from pathlib import Path
 
-from support import GATE
+from quality_gate import adapters, policy, ratchet
 from quality_gate.adapters import evaluate, load_baseline
-
-sys.path.insert(0, str(GATE))
-ratchet = importlib.import_module("quality_gate.ratchet")
-policy = importlib.import_module("quality_gate.policy")
-adapters = importlib.import_module("quality_gate.adapters")
 
 
 class RatchetTests(unittest.TestCase):
@@ -28,11 +21,11 @@ class RatchetTests(unittest.TestCase):
         entries: list[tuple[str, float, str, object]],
         *,
         threshold: float = 0,
-        domain=None,
+        domain: ratchet.Domain | None = None,
         today: datetime.date | None = None,
         direction: str = "max",
-        adapter: str = "metric",
-    ):
+        adapter: str | adapters.AdapterDescriptor = "metric",
+    ) -> tuple[ratchet.RatchetResult, str, str]:
         output = io.StringIO()
         errors = io.StringIO()
         with contextlib.redirect_stdout(output), contextlib.redirect_stderr(errors):
@@ -66,7 +59,7 @@ class RatchetTests(unittest.TestCase):
         self.assertIn("file:1", errors)
 
     def test_renamed_clone_descriptor_preserves_failure_wording(self) -> None:
-        original = adapters.adapter_for("clones")
+        original = adapters.ADAPTERS["clones"]
         renamed = dataclasses.replace(original, name="repeated-code")
         adapters.register_adapter(renamed)
         self.addCleanup(adapters.remove_adapter, renamed.name)
@@ -362,19 +355,27 @@ class RatchetTests(unittest.TestCase):
             {"tests:tests:executed": 7, "exclusions:a.py:noqa": 1},
         )
 
+    def evaluate_invalid_value(self, value: object) -> None:
+        finding = ratchet.Finding("subject", 1, "file:1")
+        object.__setattr__(finding, "value", value)
+        evaluate(
+            [finding], [], threshold=0, enforcement="enforced",
+            prefix="check: metric", adapter="metric", domain=ratchet.Domain.all(),
+        )
+
     def test_non_numeric_measured_value_is_unsupported(self) -> None:
         for value in (True, "1"):
             with self.subTest(value=value):
                 with self.assertRaisesRegex(
                     policy.UnsupportedError, "metric: subject: expected a measured number for bound"
                 ):
-                    self.decide([("subject", value)], [])
+                    self.evaluate_invalid_value(value)
 
     def test_non_finite_measured_value_is_unsupported(self) -> None:
         for value in (float("inf"), float("-inf"), float("nan")):
             with self.subTest(value=value):
                 with self.assertRaises(policy.UnsupportedError):
-                    self.decide([("subject", value)], [])
+                    self.evaluate_invalid_value(value)
 
     def test_non_finite_baseline_bound_is_unsupported(self) -> None:
         for value in (float("inf"), float("-inf"), float("nan")):
@@ -424,7 +425,7 @@ class BaselineFileTests(unittest.TestCase):
             (float("nan"), "nan"),
             (10**400, str(10**400)),
         )
-        display = adapters.adapter_for("command").display
+        display = adapters.ADAPTERS["command"].display
         for value, expected in cases:
             with self.subTest(value=repr(value)[:20]):
                 self.assertEqual(ratchet._number(value), expected)
@@ -549,9 +550,9 @@ class BaselineFileTests(unittest.TestCase):
 
 
 class BaselineExtrasTests(unittest.TestCase):
-    def load_extras(self, extra_lines: str):
+    def load_extras(self, extra_lines: str) -> list[policy.BaselineEntry]:
         descriptor = dataclasses.replace(
-            adapters.adapter_for("clones"), extras=("tags", "files")
+            adapters.ADAPTERS["clones"], extras=("tags", "files")
         )
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "baseline.toml"

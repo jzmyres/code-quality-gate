@@ -3,14 +3,13 @@ from __future__ import annotations
 
 import hashlib
 import math
-import operator
 import tomllib
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, replace
 from dataclasses import field as dataclass_field
 from datetime import date
 from pathlib import Path
-from typing import Any, Callable, TypeVar
+from typing import Callable, Generic, Protocol, TypeGuard, TypeVar
 
 STANDALONE_BUILTINS = ("inventory", "hygiene")
 RATCHET_BUDGET_SECONDS = 600
@@ -58,7 +57,9 @@ class AdapterName:
     NAMES = "names"
     PYTHON_CRAP = "python_crap"
     PYTHON_TESTS = "python_tests"
+    SHAPE = "shape"
     SOURCE_CHARS = "source_chars"
+    TYPES = "types"
     VARIANT_DISPATCH = "variant_dispatch"
     VERIFICATION = "verification"
 
@@ -105,7 +106,7 @@ class BaselineEntry:
     bound: float
     reason: str
     expires: date | None = None
-    extras: dict[str, Any] = dataclass_field(default_factory=dict)
+    extras: dict[str, list[str]] = dataclass_field(default_factory=dict)
     direction: str = "max"
 
 
@@ -124,7 +125,8 @@ class CheckDef:
     effective_baseline: tuple[BaselineEntry, ...] | None = None
     required: tuple[str, ...] = ()
     layer: str | None = None
-    descriptor: Any = dataclass_field(default=None, repr=False, compare=False)
+    descriptor: PolicyAdapter | None = dataclass_field(default=None, repr=False, compare=False)
+    diff_reference: str | None = None
 
 
 @dataclass(frozen=True)
@@ -204,16 +206,95 @@ class Config:
 class ParsedSpec:
     """One check's parsed adapter specification and its shared properties."""
 
-    spec: Any
+    spec: object
     metric_version: str
     evidence: tuple[str, ...]
     threshold: float | None = None
     baseline: Path | None = None
     requires: str | None = None
+    diff_reference: str | None = None
+
+
+type PolicyParser = Callable[[dict[str, object], Path, Path, str], ParsedSpec]
+
+
+class PolicyAdapter(Protocol):
+    @property
+    def name(self) -> str:
+        ...
+
+    @property
+    def parse(self) -> PolicyParser | None:
+        ...
+
+    @property
+    def parse_candidate_inputs(self) -> bool:
+        ...
+
+    @property
+    def layer(self) -> str | None:
+        ...
+
+    @property
+    def requires_adapter(self) -> str | None:
+        ...
+
+    @property
+    def requires_tests(self) -> bool:
+        ...
+
+    @property
+    def no_tests_hint(self) -> str:
+        ...
+
+    @property
+    def extras(self) -> tuple[str, ...]:
+        ...
+
+    @property
+    def default_direction(self) -> str | None:
+        ...
+
+    @property
+    def location_coverage(self) -> str:
+        ...
+
+    @property
+    def subject_noun(self) -> str:
+        ...
+
+    @property
+    def failure_wording(self) -> str:
+        ...
+
+    def display(self, value: float, /) -> str:
+        ...
+
+    def budget(self, spec: object, /) -> int:
+        ...
+
+    def direction_for_subject(self, subject: str, configured: str) -> str:
+        ...
+
+    def allowed_keys(self) -> tuple[str, ...]:
+        ...
+
+    def required_checks(self, requires: str | None, earlier: list[CheckDef]) -> tuple[str, ...]:
+        ...
+
+
+class _CandidatePolicyAdapter(Protocol):
+    @property
+    def parse(self) -> Callable[[dict[str, object], Path | None, Path, str], ParsedSpec] | None:
+        ...
+
+
+def _parses_candidate_inputs(descriptor: PolicyAdapter) -> TypeGuard[_CandidatePolicyAdapter]:
+    return descriptor.parse_candidate_inputs
 
 
 def _baseline(
-    raw: dict[str, Any], root: Path, path: Path, full_key: str
+    raw: dict[str, object], root: Path, path: Path, full_key: str
 ) -> Path | None:
     if "baseline" not in raw:
         return None
@@ -241,9 +322,12 @@ def _describe(value: object) -> str:
 _Location = TypeVar("_Location", Path, str)
 
 
+_Key = TypeVar("_Key")
+
+
 def _unique(
-    seen: set[Any],
-    key: Any,
+    seen: set[_Key],
+    key: _Key,
     path: _Location,
     where: str,
     expected: str,
@@ -256,7 +340,7 @@ def _unique(
 
 
 def _check_keys(
-    table: dict[str, Any], allowed: tuple[str, ...], path: Path, full_key: str
+    table: dict[str, object], allowed: tuple[str, ...], path: Path, full_key: str
 ) -> None:
     for key in table:
         if key in allowed:
@@ -268,145 +352,122 @@ def _check_keys(
         )
 
 
-def _identity(value: Any) -> Any:
+_Value = TypeVar("_Value")
+_ReadValue = TypeVar("_ReadValue", covariant=True)
+
+
+def _identity(value: _Value) -> _Value:
     return value
 
 
 @dataclass(frozen=True)
-class _ValueRule:
+class _ValueRule(Generic[_ReadValue]):
     expected: str
-    checks: tuple[tuple[str, Any, str], ...]
-    minimum: int | float | None = None
-    maximum: int | float | None = None
-    item: "_ValueRule | None" = None
-    exclude: tuple[type, ...] = ()
-    convert: Any = _identity
+    read: Callable[[Path | str, str, object], _ReadValue]
 
 
-_STRING_ITEM = _ValueRule(
-    "a string", (("type", (str,), "a string"),)
-)
+def _typed_value(
+    path: Path | str, key: str, value: object, kind: type[_Value], expected: str,
+) -> _Value:
+    if not isinstance(value, kind):
+        raise _config_error(path, key, expected, _describe(value))
+    return value
+
+
+def _text_value(path: Path | str, key: str, value: object, *, allow_empty: bool) -> str:
+    text = _typed_value(path, key, value, str, "a string")
+    if not allow_empty and not text.strip():
+        raise _config_error(path, key, "a non-empty string", _describe(value))
+    return text
+
+
+def _typed_list(
+    path: Path | str, key: str, value: object, rule: _ValueRule[_Value],
+) -> tuple[_Value, ...]:
+    if not isinstance(value, list):
+        raise _config_error(path, key, f"a list of {rule.expected}", _describe(value))
+    return tuple(rule.read(path, f"{key}[{index}]", item) for index, item in enumerate(value))
+
+
+def _integer_value(
+    path: Path | str, key: str, value: object, minimum: int | float, maximum: int | float,
+    below: str, above: str,
+) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise _config_error(path, key, "an integer", _describe(value))
+    if value < minimum:
+        raise _config_error(path, key, below, str(value))
+    if value > maximum:
+        raise _config_error(path, key, above, str(value))
+    return value
+
+
+def _number_value(path: Path | str, key: str, value: object, minimum: float) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        raise _config_error(path, key, "a finite number", _describe(value))
+    if value < minimum:
+        raise _config_error(path, key, f"a finite number >= {minimum}", str(value))
+    return float(value)
+
+
+def _tier_value(
+    path: Path | str, key: str, value: object, below: str, above: str,
+) -> int:
+    return _integer_value(path, key, value, 1, 4, below, above)
+
+
+_STRING_ITEM = _ValueRule("strings", lambda path, key, value: _text_value(path, key, value, allow_empty=True))
 _STRING = _ValueRule(
-    "a non-empty string",
-    (
-        ("type", (str,), "a string"),
-        ("reject", operator.methodcaller("strip"), "a non-empty string"),
-    ),
+    "a non-empty string", lambda path, key, value: _text_value(path, key, value, allow_empty=False),
 )
-_STRING_ALLOW_EMPTY = _ValueRule(
-    "a non-empty string", (("type", (str,), "a string"),)
-)
+_STRING_ALLOW_EMPTY = _ValueRule("a non-empty string", _STRING_ITEM.read)
 _STRING_LIST = _ValueRule(
-    "a list of strings",
-    (("type", (list,), "a list of strings"),),
-    item=_STRING_ITEM,
-    convert=tuple,
+    "a list of strings", lambda path, key, value: _typed_list(path, key, value, _STRING_ITEM),
 )
-_BOOLEAN = _ValueRule("a boolean", (("type", (bool,), "a boolean"),))
-_TABLE = _ValueRule("a table", (("type", (dict,), "a table"),))
-_INTEGER = _ValueRule(
-    "an integer",
-    (
-        ("type", (int,), "an integer"),
-        ("bound", ("minimum", operator.lt), "an integer >= {bound}"),
-        ("bound", ("maximum", operator.gt), "an integer <= {bound}"),
-    ),
-    minimum=-math.inf,
-    maximum=math.inf,
-    exclude=(bool,),
+_BOOLEAN = _ValueRule(
+    "a boolean", lambda path, key, value: _typed_value(path, key, value, bool, "a boolean"),
+)
+_TABLE: _ValueRule[dict[str, object]] = _ValueRule(
+    "a table", lambda path, key, value: _typed_value(path, key, value, dict, "a table"),
 )
 _TIER = _ValueRule(
     "an integer",
-    (
-        ("type", (int,), "an integer"),
-        ("bound", ("minimum", operator.lt), "an integer >= 1"),
-        ("bound", ("maximum", operator.gt), "an integer <= 4"),
-    ),
-    minimum=1,
-    maximum=4,
-    exclude=(bool,),
+    lambda path, key, value: _tier_value(path, key, value, "an integer >= 1", "an integer <= 4"),
 )
-_NUMBER = _ValueRule(
-    "a number",
-    (
-        ("type", (int, float), "a finite number"),
-        ("reject", math.isfinite, "a finite number"),
-        ("bound", ("minimum", operator.lt), "a finite number >= {bound}"),
-    ),
-    minimum=-math.inf,
-    maximum=math.inf,
-    exclude=(bool,),
-    convert=float,
+_TIER_RANGE = "an integer from 1 to 4"
+_INTEGER_ITEM = _ValueRule(
+    "integers", lambda path, key, value: _tier_value(path, key, value, _TIER_RANGE, _TIER_RANGE),
 )
 _INTEGER_LIST = _ValueRule(
-    "a list of integers",
-    (("type", (list,), "a list of integers"),),
-    item=_ValueRule(
-        "an integer",
-        (
-            ("type", (int,), "an integer"),
-            ("bound", ("minimum", operator.lt), "an integer from 1 to 4"),
-            ("bound", ("maximum", operator.gt), "an integer from 1 to 4"),
-        ),
-        minimum=1,
-        maximum=4,
-        exclude=(bool,),
-    ),
-    convert=tuple,
+    "a list of integers", lambda path, key, value: _typed_list(path, key, value, _INTEGER_ITEM),
 )
 
 
 def _read_scalar(
-    path: Path | str,
-    full_key: str,
-    value: Any,
-    rule: _ValueRule,
-) -> Any:
-    for kind, parameter, expected in rule.checks:
-        match kind:
-            case "type" if not all(
-                (isinstance(value, parameter), not isinstance(value, rule.exclude))
-            ):
-                raise _config_error(path, full_key, expected, _describe(value))
-            case "reject" if not parameter(value):
-                raise _config_error(path, full_key, expected, _describe(value))
-            case "bound" if parameter[1](value, getattr(rule, parameter[0])):
-                bound = getattr(rule, parameter[0])
-                raise _config_error(
-                    path, full_key, expected.format(bound=bound), str(value)
-                )
-    return rule.convert(value)
+    path: Path | str, full_key: str, value: object, rule: _ValueRule[_Value],
+) -> _Value:
+    return rule.read(path, full_key, value)
 
 
 def _read_value(
-    parent: dict[str, Any],
+    parent: dict[str, object],
     key: str,
     path: Path,
     full_key: str,
-    rule: _ValueRule,
+    rule: _ValueRule[_Value],
     *,
-    default: Any = None,
-) -> Any:
+    default: _Value | None = None,
+) -> _Value:
     if key not in parent:
         if default is not None:
             return default
         raise _config_error(path, full_key, rule.expected, "missing")
-    value = parent[key]
-    if rule.item is not None:
-        if not isinstance(value, list):
-            raise _config_error(path, full_key, rule.expected, _describe(value))
-        return rule.convert(
-            [
-                _read_scalar(path, f"{full_key}[{index}]", item, rule.item)
-                for index, item in enumerate(value)
-            ]
-        )
-    return _read_scalar(path, full_key, value, rule)
+    return _read_scalar(path, full_key, parent[key], rule)
 
 
 def _optional_table(
-    parent: dict[str, Any], key: str, path: Path, full_key: str
-) -> dict[str, Any] | None:
+    parent: dict[str, object], key: str, path: Path, full_key: str
+) -> dict[str, object] | None:
     if key not in parent:
         return None
     value = parent[key]
@@ -416,7 +477,7 @@ def _optional_table(
 
 
 def _string(
-    parent: dict[str, Any],
+    parent: dict[str, object],
     key: str,
     path: Path,
     full_key: str,
@@ -428,13 +489,13 @@ def _string(
 
 
 def _string_list(
-    parent: dict[str, Any], key: str, path: Path, full_key: str
+    parent: dict[str, object], key: str, path: Path, full_key: str
 ) -> tuple[str, ...]:
     return _read_value(parent, key, path, full_key, _STRING_LIST)
 
 
 def _optional_string_list(
-    parent: dict[str, Any], key: str, path: Path, full_key: str
+    parent: dict[str, object], key: str, path: Path, full_key: str
 ) -> tuple[str, ...]:
     if key not in parent:
         return ()
@@ -447,7 +508,7 @@ def _validate_module_path(path: Path, item: str, value: str) -> None:
 
 
 def _validate_module_item(
-    path: Path, item: str, field: str, value: str, modules: dict[str, Any],
+    path: Path, item: str, field: str, value: str, modules: dict[str, object],
 ) -> None:
     if field == "allowed_dependencies":
         if value not in modules:
@@ -457,7 +518,7 @@ def _validate_module_item(
 
 
 def _module_values(
-    raw: dict[str, Any], name: str, field: str, path: Path, modules: dict[str, Any],
+    raw: dict[str, object], name: str, field: str, path: Path, modules: dict[str, object],
 ) -> tuple[str, ...]:
     key = f"modules.{name}.{field}"
     values = _string_list(raw, field, path, key)
@@ -478,7 +539,7 @@ def _validate_exact_path(path: Path, item: str, value: str) -> None:
 
 
 def _module_file_patterns(
-    raw: dict[str, Any], name: str, path: Path, modules: dict[str, Any], *, residual: bool,
+    raw: dict[str, object], name: str, path: Path, modules: dict[str, object], *, residual: bool,
 ) -> tuple[str, ...]:
     if not residual:
         return _module_values(raw, name, "files", path, modules)
@@ -489,7 +550,7 @@ def _module_file_patterns(
     return patterns
 
 
-def _parse_modules(document: dict[str, Any], path: Path) -> dict[str, ModuleDef]:
+def _parse_modules(document: dict[str, object], path: Path) -> dict[str, ModuleDef]:
     raw_modules = _read_value(document, "modules", path, "[modules]", _TABLE)
     fields = ("files", "entry_points", "allowed_dependencies", "protected_paths", "residual")
     protected: set[str] = set()
@@ -522,7 +583,7 @@ def _parse_modules(document: dict[str, Any], path: Path) -> dict[str, ModuleDef]
     return modules
 
 
-def _capability_entry_points(raw: dict[str, Any], path: Path, key: str) -> tuple[str, ...]:
+def _capability_entry_points(raw: dict[str, object], path: Path, key: str) -> tuple[str, ...]:
     values = _string_list(raw, "entry_points", path, key)
     if not values:
         raise _config_error(path, key, "a non-empty list of exact paths", "an empty list")
@@ -535,7 +596,7 @@ def _capability_entry_points(raw: dict[str, Any], path: Path, key: str) -> tuple
 
 
 def _parse_capabilities(
-    document: dict[str, Any], path: Path, modules: dict[str, ModuleDef], module_contracts: bool,
+    document: dict[str, object], path: Path, modules: dict[str, ModuleDef], module_contracts: bool,
 ) -> dict[str, CapabilityDef]:
     declarations = _read_value(document, "capabilities", path, "capabilities", _TABLE, default={})
     if declarations and not module_contracts:
@@ -555,7 +616,7 @@ def _parse_capabilities(
 
 
 def _scope(
-    raw: dict[str, Any], path: Path, full_key: str, default: str
+    raw: dict[str, object], path: Path, full_key: str, default: str
 ) -> str:
     if "scope" not in raw:
         return default
@@ -569,7 +630,7 @@ def _scope(
 
 
 def _names(
-    raw: dict[str, Any],
+    raw: dict[str, object],
     key: str,
     expected: tuple[str, ...],
     path: Path,
@@ -586,7 +647,7 @@ def _names(
 
 
 def _optional_string(
-    parent: dict[str, Any], key: str, default: str, path: Path, full_key: str
+    parent: dict[str, object], key: str, default: str, path: Path, full_key: str
 ) -> str:
     if key not in parent:
         return default
@@ -594,7 +655,7 @@ def _optional_string(
 
 
 def _optional_boolean(
-    parent: dict[str, Any], key: str, default: bool, path: Path, full_key: str
+    parent: dict[str, object], key: str, default: bool, path: Path, full_key: str
 ) -> bool:
     if key not in parent:
         return default
@@ -602,7 +663,7 @@ def _optional_boolean(
 
 
 def _integer(
-    parent: dict[str, Any],
+    parent: dict[str, object],
     key: str,
     path: Path,
     full_key: str,
@@ -611,16 +672,19 @@ def _integer(
     minimum: int | None = None,
     maximum: int | None = None,
 ) -> int:
-    rule = replace(
-        _INTEGER,
-        minimum=minimum if minimum is not None else _INTEGER.minimum,
-        maximum=maximum if maximum is not None else _INTEGER.maximum,
+    lower = minimum if minimum is not None else -math.inf
+    upper = maximum if maximum is not None else math.inf
+    rule = _ValueRule(
+        "an integer",
+        lambda location, field, value: _integer_value(
+            location, field, value, lower, upper, f"an integer >= {lower}", f"an integer <= {upper}",
+        ),
     )
     return _read_value(parent, key, path, full_key, rule, default=default)
 
 
 def _number(
-    parent: dict[str, Any],
+    parent: dict[str, object],
     key: str,
     path: Path,
     full_key: str,
@@ -628,20 +692,21 @@ def _number(
     default: float | None = None,
     minimum: float | None = None,
 ) -> float:
-    rule = replace(
-        _NUMBER, minimum=minimum if minimum is not None else _NUMBER.minimum
+    lower = minimum if minimum is not None else -math.inf
+    rule = _ValueRule(
+        "a number", lambda location, field, value: _number_value(location, field, value, lower),
     )
     return _read_value(parent, key, path, full_key, rule, default=default)
 
 
 def _integer_list(
-    parent: dict[str, Any], key: str, path: Path, full_key: str
+    parent: dict[str, object], key: str, path: Path, full_key: str
 ) -> tuple[int, ...]:
     return _read_value(parent, key, path, full_key, _INTEGER_LIST)
 
 
 def _parse_classes(
-    document: dict[str, Any], path: Path
+    document: dict[str, object], path: Path
 ) -> dict[str, ClassDef]:
     classes_raw = _read_value(document, "classes", path, "classes", _TABLE)
     classes: dict[str, ClassDef] = {}
@@ -660,7 +725,7 @@ def _parse_classes(
     return classes
 
 
-def _parse_rules(document: dict[str, Any], path: Path) -> tuple[Rule, ...]:
+def _parse_rules(document: dict[str, object], path: Path) -> tuple[Rule, ...]:
     raw_rules = document.get("rule", [])
     if not isinstance(raw_rules, list):
         raise _config_error(path, "rule", "an array of tables", _describe(raw_rules))
@@ -686,7 +751,7 @@ def _parse_rules(document: dict[str, Any], path: Path) -> tuple[Rule, ...]:
 
 
 def _argv_list(
-    parent: dict[str, Any], key: str, path: Path, full_key: str
+    parent: dict[str, object], key: str, path: Path, full_key: str
 ) -> tuple[str, ...]:
     values = _string_list(parent, key, path, full_key)
     for index, value in enumerate(values):
@@ -700,9 +765,19 @@ def _argv_list(
     return values
 
 
+class _TestEvidence(Protocol):
+    @property
+    def id(self) -> str:
+        ...
+
+    @property
+    def evidence(self) -> tuple[str, ...]:
+        ...
+
+
 def _test_check_dependencies(
     requires: str | None,
-    earlier: Iterable[Any],
+    earlier: Iterable[_TestEvidence],
 ) -> list[str]:
     """The configured test check, or every earlier check producing tests."""
     if requires is not None:
@@ -722,7 +797,7 @@ def _policy_order(config: Config, needed: set[str]) -> list[str]:
 
 
 def _parse_direction(
-    raw: dict[str, Any], path: Path, full_key: str
+    raw: dict[str, object], path: Path, full_key: str
 ) -> str:
     if "direction" not in raw:
         return "max"
@@ -738,7 +813,7 @@ def _parse_direction(
 
 
 def _requires_match(
-    descriptor: Any, required: CheckDef | None
+    descriptor: PolicyAdapter, required: CheckDef | None
 ) -> bool:
     if required is None:
         return False
@@ -754,7 +829,7 @@ def _validate_requires(
     name: str,
     requires: str | None,
     path: Path,
-    descriptor: Any,
+    descriptor: PolicyAdapter,
 ) -> None:
     if requires is None:
         return
@@ -770,6 +845,7 @@ def _validate_requires(
     if descriptor.requires_tests:
         expected = "the id of an earlier check that produces tests"
         if required is not None:
+            assert required.descriptor is not None
             actual += (
                 " that produces no tests"
                 f"{required.descriptor.no_tests_hint}"
@@ -783,8 +859,8 @@ def _validate_requires(
 
 
 def _check_header(
-    raw: dict[str, Any], path: Path, full_key: str, adapters: Mapping[str, Any],
-) -> tuple[Any, int, str]:
+    raw: dict[str, object], path: Path, full_key: str, adapters: Mapping[str, PolicyAdapter],
+) -> tuple[PolicyAdapter, int, str]:
     adapter = _string(raw, "adapter", path, f"{full_key}.adapter")
     descriptor = adapters.get(adapter)
     if descriptor is None or descriptor.parse is None:
@@ -809,18 +885,18 @@ def _check_header(
     return descriptor, tier, enforcement
 
 
-def _command_layer(raw: dict[str, Any], path: Path, key: str, enforcement: str) -> str | None:
-    if "baseline" not in raw and enforcement == "enforced" and "layer" not in raw:
+def _command_layer(raw: dict[str, object], path: Path, key: str, enforcement: str) -> str | None:
+    if not {"baseline", "layer"}.intersection(raw) and enforcement == "enforced":
         return None
     layer = raw.get("layer")
-    if layer not in LAYER_ORDER:
+    if not isinstance(layer, str) or layer not in LAYER_ORDER:
         actual = repr(layer) if "layer" in raw else "missing"
         raise _config_error(path, f"{key}.layer", f"one of {', '.join(LAYER_ORDER)}", actual)
     return layer
 
 
 def _check_layer(
-    raw: dict[str, Any], path: Path, key: str, declared: str | None, enforcement: str,
+    raw: dict[str, object], path: Path, key: str, declared: str | None, enforcement: str,
 ) -> str | None:
     if declared == "configured":
         return _command_layer(raw, path, key, enforcement)
@@ -836,23 +912,28 @@ def _check_layer(
 
 
 def _parse_check_inputs(
-    raw: dict[str, Any], root: Path, candidate: Path | None, path: Path, key: str, descriptor: Any,
+    raw: dict[str, object], root: Path, candidate: Path | None, path: Path, key: str,
+    descriptor: PolicyAdapter,
 ) -> ParsedSpec:
-    if descriptor.parse_candidate_inputs:
-        parts = descriptor.parse(raw, candidate, path, key)
+    if _parses_candidate_inputs(descriptor):
+        parse_candidate = descriptor.parse
+        assert parse_candidate is not None
+        parts = parse_candidate(raw, candidate, path, key)
         return replace(parts, baseline=_baseline(raw, root, path, key))
-    return descriptor.parse(raw, root, path, key)
+    parse = descriptor.parse
+    assert parse is not None
+    return parse(raw, root, path, key)
 
 
 def _parse_check(
     name: str,
-    raw: Any,
+    raw: object,
     root: Path,
     path: Path,
     checks: dict[str, CheckDef],
     candidate_root: Path,
     parse_candidate_inputs: bool,
-    adapters: Mapping[str, Any],
+    adapters: Mapping[str, PolicyAdapter],
 ) -> CheckDef:
     full_key = f"checks.{name}"
     if not name.strip():
@@ -880,6 +961,7 @@ def _parse_check(
         required=required,
         layer=layer,
         descriptor=descriptor,
+        diff_reference=parts.diff_reference,
     )
     _validate_requires(checks, name, parts.requires, path, descriptor)
     return check
@@ -904,7 +986,7 @@ def _validate_crap_before_verification(
             )
 
 
-def _reject_builtin_check(name: str, raw: Any, path: Path) -> None:
+def _reject_builtin_check(name: str, raw: object, path: Path) -> None:
     configured = f"configured check {name!r} conflicts with built-in check {name!r}"
     if name in STANDALONE_BUILTINS:
         raise ConfigError(f"{path}: checks.{name}: {configured}")
@@ -917,8 +999,8 @@ def _reject_builtin_check(name: str, raw: Any, path: Path) -> None:
 
 
 def _parse_checks(
-    document: dict[str, Any], root: Path, path: Path, *,
-    adapters: Mapping[str, Any], validate_headers: bool = True,
+    document: dict[str, object], root: Path, path: Path, *,
+    adapters: Mapping[str, PolicyAdapter], validate_headers: bool = True,
     candidate_root: Path | None = None, parse_candidate_inputs: bool = True,
 ) -> tuple[dict[str, CheckDef], str | None]:
     raw_checks = _optional_table(document, "checks", path, "checks")
@@ -938,7 +1020,7 @@ def _parse_checks(
     return checks, shared_base
 
 
-def _validate_module_contract_check(checks: dict[str, Any], path: Path) -> str | None:
+def _validate_module_contract_check(checks: dict[str, object], path: Path) -> str | None:
     key = f"checks.{MODULE_CONTRACTS_ID}"
     raw = _read_value(checks, MODULE_CONTRACTS_ID, path, key, _TABLE)
     _check_keys(raw, ("adapter", "tier", "enforcement", "shared_base"), path, key)
@@ -961,7 +1043,7 @@ def _validate_module_contract_check(checks: dict[str, Any], path: Path) -> str |
 
 
 def _header_string(
-    document: dict[str, Any], key: str, path: Path, expected: str
+    document: dict[str, object], key: str, path: Path, expected: str
 ) -> str:
     value = document.get(key)
     if not isinstance(value, str) or not value.strip():
@@ -1059,7 +1141,7 @@ def _validate_baselines(
 
 
 def _parse_levels(
-    document: dict[str, Any], path: Path
+    document: dict[str, object], path: Path
 ) -> tuple[int, ...]:
     levels = _optional_table(document, "levels", path, "levels")
     if levels is None:
@@ -1078,28 +1160,15 @@ def _parse_levels(
     return required
 
 
-@dataclass(frozen=True)
-class _FieldRule:
-    key: str
-    rule: _ValueRule
-    known_class: bool = False
-
-
-_NOT_APPLICABLE_FIELDS = (
-    _FieldRule("class", _STRING, True),
-    _FieldRule("tier", _TIER),
-    _FieldRule("reason", _STRING),
-)
-_NOT_APPLICABLE_KEYS = tuple(field.key for field in _NOT_APPLICABLE_FIELDS)
-_NOT_APPLICABLE_LIST = _ValueRule(
+_NOT_APPLICABLE_KEYS = ("class", "tier", "reason")
+_NOT_APPLICABLE_LIST: _ValueRule[list[object]] = _ValueRule(
     "an array of tables",
-    (("type", (list,), "an array of tables"),),
-    convert=tuple,
+    lambda path, key, value: _typed_value(path, key, value, list, "an array of tables"),
 )
 
 
 def _parse_not_applicable(
-    document: dict[str, Any], classes: dict[str, ClassDef], path: Path
+    document: dict[str, object], classes: dict[str, ClassDef], path: Path
 ) -> tuple[NotApplicable, ...]:
     raw_entries = _read_value(
         document,
@@ -1111,26 +1180,19 @@ def _parse_not_applicable(
     )
     entries: list[NotApplicable] = []
     seen: set[tuple[str, int]] = set()
-    for index, raw in enumerate(raw_entries):
+    for index, row in enumerate(raw_entries):
         full_key = f"not_applicable[{index}]"
-        _read_scalar(path, full_key, raw, _TABLE)
+        raw = _read_scalar(path, full_key, row, _TABLE)
         _check_keys(raw, _NOT_APPLICABLE_KEYS, path, full_key)
-        values: dict[str, Any] = {}
-        for field in _NOT_APPLICABLE_FIELDS:
-            value = _read_value(
-                raw, field.key, path, f"{full_key}.{field.key}", field.rule
+        class_name = _string(raw, "class", path, f"{full_key}.class")
+        if class_name not in classes:
+            known = ", ".join(sorted(classes)) or "none"
+            raise _config_error(
+                path, f"{full_key}.class", f"a configured class ({known})",
+                f"unknown class {class_name!r}",
             )
-            if field.known_class and value not in classes:
-                known = ", ".join(sorted(classes)) or "none"
-                raise _config_error(
-                    path,
-                    f"{full_key}.{field.key}",
-                    f"a configured class ({known})",
-                    f"unknown class {value!r}",
-                )
-            values[field.key] = value
-        class_name = values["class"]
-        tier = values["tier"]
+        tier = _read_value(raw, "tier", path, f"{full_key}.tier", _TIER)
+        reason = _string(raw, "reason", path, f"{full_key}.reason")
         _unique(
             seen,
             (class_name, tier),
@@ -1140,11 +1202,11 @@ def _parse_not_applicable(
             f"duplicate {class_name!r} tier {tier}",
             _config_error,
         )
-        entries.append(NotApplicable(class_name, tier, values["reason"]))
+        entries.append(NotApplicable(class_name, tier, reason))
     return tuple(entries)
 
 
-def _declared_schema(document: dict[str, Any], path: Path) -> int:
+def _declared_schema(document: dict[str, object], path: Path) -> int:
     if "schema" not in document:
         raise _config_error(path, "schema", str(SUPPORTED_SCHEMA), "missing")
     declared_schema = document["schema"]
@@ -1160,7 +1222,7 @@ def _declared_schema(document: dict[str, Any], path: Path) -> int:
 
 
 def _reasoned_path_patterns(
-    parent: dict[str, Any], path: Path, key: str, label: str
+    parent: dict[str, object], path: Path, key: str, label: str
 ) -> tuple[PublicationTree, ...]:
     trees = []
     patterns: set[str] = set()
@@ -1174,7 +1236,7 @@ def _reasoned_path_patterns(
 
 
 def _parse_hygiene(
-    document: dict[str, Any], path: Path
+    document: dict[str, object], path: Path
 ) -> tuple[int, tuple[PublicationTree, ...], tuple[str, ...]]:
     hygiene = _optional_table(document, "hygiene", path, "hygiene") or {}
     _check_keys(hygiene, ("max_bytes", "publication_trees", "forbidden_paths"), path, "hygiene")
@@ -1194,7 +1256,7 @@ def _parse_hygiene(
     return max_bytes, trees, forbidden
 
 
-def _parse_protect(document: dict[str, Any], path: Path) -> tuple[str, ...]:
+def _parse_protect(document: dict[str, object], path: Path) -> tuple[str, ...]:
     protect = _optional_table(document, "protect", path, "protect")
     if protect is None:
         return ()
@@ -1209,7 +1271,7 @@ def _validate_module_directory(path: Path, key: str, directory: object) -> None:
         raise _config_error(path, key, "a repository-relative directory path", repr(directory))
 
 
-def _parse_module_dirs(document: dict[str, Any], path: Path) -> tuple[str, ...] | None:
+def _parse_module_dirs(document: dict[str, object], path: Path) -> tuple[str, ...] | None:
     if "module_dirs" not in document:
         return None
     directories = document["module_dirs"]
@@ -1223,7 +1285,7 @@ def _parse_module_dirs(document: dict[str, Any], path: Path) -> tuple[str, ...] 
     return tuple(directories)
 
 
-def _parse_python_import_roots(document: dict[str, Any], path: Path) -> tuple[str, ...]:
+def _parse_python_import_roots(document: dict[str, object], path: Path) -> tuple[str, ...]:
     key = "python_import_roots"
     if key not in document:
         return DEFAULT_PYTHON_IMPORT_ROOTS
@@ -1239,7 +1301,9 @@ def _parse_python_import_roots(document: dict[str, Any], path: Path) -> tuple[st
     return roots
 
 
-def _table_rows(document: dict[str, Any], path: Path, name: str, label: str):
+def _table_rows(
+    document: dict[str, object], path: Path, name: str, label: str,
+) -> Iterator[tuple[str, dict[str, object]]]:
     raw = document.get(name, [])
     if not isinstance(raw, list):
         raise _config_error(path, label, "an array of tables", _describe(raw))
@@ -1248,7 +1312,7 @@ def _table_rows(document: dict[str, Any], path: Path, name: str, label: str):
         yield key, _read_scalar(path, key, row, _TABLE)
 
 
-def _parse_history(document: dict[str, Any], path: Path) -> HistorySpec | None:
+def _parse_history(document: dict[str, object], path: Path) -> HistorySpec | None:
     if "history" not in document:
         return None
     raw = _read_value(document, "history", path, "history", _TABLE)
@@ -1272,7 +1336,7 @@ def _parse_history(document: dict[str, Any], path: Path) -> HistorySpec | None:
 
 
 def _parse_names(
-    document: dict[str, Any], path: Path, checks: dict[str, CheckDef],
+    document: dict[str, object], path: Path, checks: dict[str, CheckDef],
 ) -> NamesPolicy | None:
     table = _optional_table(document, "names", path, "names")
     if table is None:
@@ -1288,7 +1352,7 @@ def _parse_names(
 
 def _config_from_data(
     root: Path, path: Path, decoded: DecodedPolicy, *,
-    adapters: Mapping[str, Any], validate_headers: bool = True,
+    adapters: Mapping[str, PolicyAdapter], validate_headers: bool = True,
     candidate_root: Path | None = None, parse_candidate_inputs: bool = True,
 ) -> Config:
     document = decoded.document
@@ -1312,7 +1376,7 @@ def _config_from_data(
     not_applicable = _parse_not_applicable(document, classes, path)
     protect_paths = _parse_protect(document, path)
     module_dirs = _parse_module_dirs(document, path)
-    module_contracts = MODULE_CONTRACTS_ID in document.get("checks", {})
+    module_contracts = MODULE_CONTRACTS_ID in (_optional_table(document, "checks", path, "checks") or {})
     modules = (
         _parse_modules(document, path) if module_contracts or "modules" in document else {}
     )
@@ -1347,7 +1411,7 @@ def _config_from_data(
 
 @dataclass(frozen=True)
 class DecodedPolicy:
-    document: dict[str, Any]
+    document: dict[str, object]
     sha256: str
 
 
@@ -1385,7 +1449,7 @@ def read_policy(path: Path) -> DecodedPolicy:
     return decode_policy(raw, str(path))
 
 
-def load_config(root: Path, *, adapters: Mapping[str, Any], validate_headers: bool = True,
+def load_config(root: Path, *, adapters: Mapping[str, PolicyAdapter], validate_headers: bool = True,
                 candidate_root: Path | None = None,
                 parse_candidate_inputs: bool = True) -> Config:
     path = root / "quality-gate.toml"

@@ -10,15 +10,18 @@ from __future__ import annotations
 
 import ast
 import sys
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any, Callable
+from typing import Protocol
 
 from . import crap
 from .coverage_tool import coverage_config_data, import_coverage
 from .files import MeasurementUnavailableError, _class_text
 from .gate_result import (
+    AdapterContext,
     CheckResult,
+    CoverageEvidence,
     _adapter_selection,
     _finish_crap_ratchet,
     _ratchet_error,
@@ -35,7 +38,7 @@ class PythonCrapSpec:
 
 
 def _python_crap_spec(
-    raw: dict[str, Any], root: Path, path: Path, full_key: str
+    raw: dict[str, object], root: Path, path: Path, full_key: str
 ) -> ParsedSpec:
     return crap._crap_spec(raw, root, path, full_key, PythonCrapSpec, "python-lines/1")
 
@@ -73,10 +76,10 @@ class MeasuredFunction:
 
 @dataclass
 class CrapMeasurement:
-    findings: list[Any]
+    findings: list[crap.Finding]
     failures: list[str]
     excluded_lines: dict[str, tuple[int, ...]] | None
-    partial_report: dict[str, Any] | None = None
+    partial_report: dict[str, object] | None = None
 
 
 _REPORTING = crap.Reporting("statements", "executed", "no coverage statements in the measured span")
@@ -159,7 +162,7 @@ def _getattr_default(node: ast.Call) -> int:
 
 
 def _dict_get(node: ast.Call) -> int:
-    display = getattr(node.func, "value", None)
+    display = node.func.value if isinstance(node.func, ast.Attribute) else None
     if not isinstance(display, ast.Dict) or _called_name(node) != "get":
         return 0
     positions = _tuple_boolean_positions(display)
@@ -171,7 +174,7 @@ def _dict_get(node: ast.Call) -> int:
     return keys + int(len(node.args) >= 2)
 
 
-def _boolean_key(node: ast.AST) -> bool:
+def _boolean_key(node: ast.AST | None) -> bool:
     if isinstance(node, ast.Constant):
         return isinstance(node.value, bool)
     if isinstance(node, ast.Tuple) and node.elts:
@@ -192,7 +195,7 @@ def _boolean_keys(node: ast.AST) -> int | None:
     return len(node.keys)
 
 
-def _tuple_width(keys: list[ast.AST | None]) -> int | None:
+def _tuple_width(keys: Sequence[ast.expr | None]) -> int | None:
     width: int | None = None
     for key in keys:
         elts = key.elts if isinstance(key, ast.Tuple) else None
@@ -205,13 +208,13 @@ def _tuple_width(keys: list[ast.AST | None]) -> int | None:
 
 
 def _boolean_positions(
-    keys: list[ast.AST | None], width: int
+    keys: Sequence[ast.expr | None], width: int
 ) -> int:
     count = 0
     for index in range(width):
         if all(
-            isinstance(key.elts[index], ast.Constant)
-            and isinstance(key.elts[index].value, bool)
+            isinstance(element := key.elts[index], ast.Constant)
+            and isinstance(element.value, bool)
             for key in keys
             if isinstance(key, ast.Tuple)
         ):
@@ -236,7 +239,7 @@ def _table_selection_count(node: ast.AST) -> int | None:
     if not isinstance(node, ast.Dict):
         return None
     positions = _tuple_boolean_positions(node)
-    return None if positions in (None, 0) else positions + 1
+    return positions + 1 if positions else None
 
 
 def _assignment_targets(statement: ast.AST) -> list[ast.Name]:
@@ -254,7 +257,7 @@ def _assignment_targets(statement: ast.AST) -> list[ast.Name]:
 
 
 def _record_boolean_table(
-    statement: ast.AST,
+    statement: ast.Assign | ast.AnnAssign,
     tables: dict[str, int],
     valid: set[int],
     invalid: set[str],
@@ -283,7 +286,7 @@ _SCOPES = (
 )
 
 
-def _scope_walk(node: ast.AST):
+def _scope_walk(node: ast.AST) -> Iterator[ast.AST]:
     """A node and its own scope, without a nested function, class or comprehension."""
     yield node
     if isinstance(node, _SCOPES):
@@ -297,7 +300,7 @@ def _collect_boolean_tables(
     tables: dict[str, int],
     valid: set[int],
     invalid: set[str],
-    walk: Any,
+    walk: Callable[[ast.AST], Iterator[ast.AST]],
 ) -> None:
     for child in walk(node):
         if isinstance(child, (ast.Assign, ast.AnnAssign)):
@@ -305,7 +308,7 @@ def _collect_boolean_tables(
 
 
 def _record_rebindings(
-    node: ast.AST, valid: set[int], invalid: set[str], walk: Any
+    node: ast.AST, valid: set[int], invalid: set[str], walk: Callable[[ast.AST], Iterator[ast.AST]]
 ) -> None:
     for child in walk(node):
         if (
@@ -317,7 +320,7 @@ def _record_rebindings(
 
 
 def _boolean_tables(
-    source: ast.AST | list[ast.AST], *, scoped: bool = False
+    source: ast.AST | Sequence[ast.AST], *, scoped: bool = False
 ) -> dict[str, int]:
     """The names bound in one scope to a dict display keyed by booleans."""
     roots = [source] if isinstance(source, ast.AST) else source
@@ -404,44 +407,45 @@ def _match_case(node: ast.match_case) -> int:
     return 1
 
 
-CC_RULES: tuple[
-    tuple[type[ast.AST], Callable[[Any], int]], ...
-] = (
-    (ast.If, lambda node: 1),
-    (ast.IfExp, lambda node: 1),
-    (ast.For, lambda node: 1),
-    (ast.AsyncFor, lambda node: 1),
-    (ast.While, lambda node: 1),
-    (ast.comprehension, _comprehension),
-    (ast.ExceptHandler, lambda node: 1),
-    (ast.match_case, _match_case),
-    (ast.BoolOp, _bool_operands),
-    (ast.Call, _any_all_operands),
-    (ast.Call, _getattr_default),
-    (ast.Call, _dict_get),
-    (ast.Call, _loop_call),
-    (ast.Call, _next_default),
-    (ast.Subscript, _display_selection),
-    (ast.BinOp, _repetition),
+def _counter[Node: ast.AST, *Arguments](
+    kind: type[Node], count: Callable[[Node, *Arguments], int],
+) -> Callable[[ast.AST, *Arguments], int]:
+    def measure(node: ast.AST, *args: *Arguments) -> int:
+        return count(node, *args) if isinstance(node, kind) else 0
+
+    return measure
+
+
+CC_RULES = (
+    _counter(ast.If, lambda node: 1),
+    _counter(ast.IfExp, lambda node: 1),
+    _counter(ast.For, lambda node: 1),
+    _counter(ast.AsyncFor, lambda node: 1),
+    _counter(ast.While, lambda node: 1),
+    _counter(ast.comprehension, _comprehension),
+    _counter(ast.ExceptHandler, lambda node: 1),
+    _counter(ast.match_case, _match_case),
+    _counter(ast.BoolOp, _bool_operands),
+    _counter(ast.Call, _any_all_operands),
+    _counter(ast.Call, _getattr_default),
+    _counter(ast.Call, _dict_get),
+    _counter(ast.Call, _loop_call),
+    _counter(ast.Call, _next_default),
+    _counter(ast.Subscript, _display_selection),
+    _counter(ast.BinOp, _repetition),
 )
 
-_BOUND_RULES: tuple[
-    tuple[type[ast.AST], Callable[[Any, dict[str, int]], int]], ...
-] = (
-    (ast.Subscript, _named_selection),
-    (ast.Call, _named_get),
+_BOUND_RULES = (
+    _counter(ast.Subscript, _named_selection),
+    _counter(ast.Call, _named_get),
 )
 
 
-def _count_rules(nodes: Any, tables: dict[str, int]) -> int:
+def _count_rules(nodes: Iterable[ast.AST], tables: dict[str, int]) -> int:
     total = 1
     for child in nodes:
-        for kind, counter in CC_RULES:
-            if isinstance(child, kind):
-                total += counter(child)
-        for kind, counter in _BOUND_RULES:
-            if isinstance(child, kind):
-                total += counter(child, tables)
+        total += sum(counter(child) for counter in CC_RULES)
+        total += sum(counter(child, tables) for counter in _BOUND_RULES)
     return total
 
 
@@ -578,7 +582,7 @@ def _function_complexity(
 
 
 def _collect_functions(
-    nodes: list[ast.AST],
+    nodes: Sequence[ast.AST],
     prefix: str,
     path: str,
     found: list[MeasuredFunction],
@@ -641,7 +645,7 @@ def _argument_annotations(arguments: ast.arguments) -> list[ast.AST]:
 
 def _outside_children(node: ast.AST) -> list[ast.AST]:
     if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-        children = [*node.decorator_list]
+        children: list[ast.AST] = [*node.decorator_list]
         children.extend(_argument_defaults(node.args))
         children.extend(_argument_annotations(node.args))
         if node.returns is not None:
@@ -667,7 +671,7 @@ def _is_docstring(node: ast.AST) -> bool:
     )
 
 
-def _walk_outside(node: ast.AST):
+def _walk_outside(node: ast.AST) -> Iterator[ast.AST]:
     if _is_docstring(node):
         return
     yield node
@@ -685,8 +689,8 @@ def _outside_nodes(tree: ast.Module) -> list[ast.AST]:
 def _node_lines(nodes: list[ast.AST]) -> list[int]:
     lines: set[int] = set()
     for node in nodes:
-        line = getattr(node, "lineno", 0)
-        if line > 0:
+        line: object = vars(node).get("lineno")
+        if isinstance(line, int) and line > 0:
             lines.add(line)
     return sorted(lines)
 
@@ -694,8 +698,8 @@ def _node_lines(nodes: list[ast.AST]) -> list[int]:
 def _last_end_line(nodes: list[ast.AST], default: int) -> int:
     ends: list[int] = []
     for node in nodes:
-        node_end = getattr(node, "end_lineno", None)
-        if node_end is not None:
+        node_end: object = vars(node).get("end_lineno")
+        if isinstance(node_end, int):
             ends.append(node_end)
     if not ends:
         return default
@@ -887,7 +891,18 @@ def _measure_one(
     return _coverage_measurement(function, len(lines), excluded_lines, executed)
 
 
-def _executed_lines(cover: Any, filename: str) -> list[int]:
+class _CoverageData(Protocol):
+    def lines(self, filename: str) -> list[int] | None:
+        ...
+
+
+class _Coverage(Protocol):
+    load: Callable[[], None]
+    get_data: Callable[[], _CoverageData]
+    analysis2: Callable[[str], tuple[str, list[int], list[int], list[int], str]]
+
+
+def _executed_lines(cover: _Coverage, filename: str) -> list[int]:
     lines = cover.get_data().lines(filename)
     return lines if lines is not None else []
 
@@ -925,7 +940,7 @@ def definition_identities(root: Path, selected: list[str]) -> list[str]:
 
 
 def _analyse_file(
-    cover: Any, root: Path, relative: str, functions: list[MeasuredFunction],
+    cover: _Coverage, root: Path, relative: str, functions: list[MeasuredFunction],
 ) -> list[crap.Measurement]:
     if not functions:
         return []
@@ -942,7 +957,7 @@ def _analyse_coverage(
     if not evidence.is_file():
         raise GateError(f"combined coverage data is missing at {evidence}")
     coverage = import_coverage()
-    cover = coverage.Coverage(
+    cover: _Coverage = coverage.Coverage(
         config_file=coverage_config_data(settings, evidence)
     )
     records: list[crap.Measurement] = []
@@ -970,8 +985,15 @@ def _measure_records(
 def _excluded_lines_by_file(records: list[crap.Measurement]) -> dict[str, tuple[int, ...]]:
     excluded_by_file: dict[str, set[int]] = {}
     for record in records:
-        excluded_by_file.setdefault(record.path, set()).update(record.extra_fields["excluded_lines"])
+        lines = record.extra_fields["excluded_lines"]
+        assert isinstance(lines, (tuple, list))
+        excluded_by_file.setdefault(record.path, set()).update(
+            line for line in lines if isinstance(line, int)
+        )
     return {path: tuple(sorted(lines)) for path, lines in excluded_by_file.items()}
+
+
+type CrapDriver = Callable[[Path, list[str], Path, str], tuple[list[crap.Measurement], list[str]]]
 
 
 def measure_crap(
@@ -979,7 +1001,7 @@ def measure_crap(
     selected: list[str],
     evidence: Path,
     settings: str,
-    *, measure: Callable = _measure_records,
+    *, measure: CrapDriver = _measure_records,
 ) -> CrapMeasurement:
     """Measure every function and outside-function subject in SELECTED."""
     try:
@@ -998,19 +1020,18 @@ def _file_present(path: Path | None) -> bool:
     return path is not None and path.is_file()
 
 
-def _crap_missing_evidence(required: Any) -> str | None:
+def _crap_missing_evidence(required: CheckResult) -> str | None:
     if not _file_present(required.evidence_path):
         return "combined coverage data"
-    evidence_fields = required.adapter_data or {}
-    if (not _file_present(evidence_fields.get("coverage_config"))
-            or evidence_fields.get("coverage_settings") is None):
+    evidence = required.adapter_data
+    if not isinstance(evidence, CoverageEvidence) or not evidence.configuration.is_file():
         return "gate coverage configuration"
     return None
 
 
 def _crap_required(
-    prior: dict[str, Any],
-    spec: Any,
+    prior: dict[str, CheckResult],
+    spec: PythonCrapSpec,
     prefix: str,
 ) -> tuple[Path | None, str | None, Diagnostics | None, str | None]:
     required = prior.get(spec.requires)
@@ -1019,7 +1040,8 @@ def _crap_required(
     else:
         missing = _crap_missing_evidence(required)
         if missing is None:
-            return required.evidence_path, required.adapter_data["coverage_settings"], None, None
+            assert isinstance(required.adapter_data, CoverageEvidence)
+            return required.evidence_path, required.adapter_data.settings, None, None
         message = (
             f"coverage unreliable: {spec.requires} produced no {missing}"
         )
@@ -1035,9 +1057,11 @@ def _crap_measure(
     check: CheckDef,
     start: float,
     prefix: str,
-    measure: Callable = _measure_records,
+    measure: CrapDriver = _measure_records,
 ) -> tuple[CrapMeasurement | None, CheckResult | None]:
     mark_step("CRAP analysis")
+    assert evidence_path is not None
+    assert settings is not None
     try:
         measurement = measure_crap(
             root,
@@ -1074,10 +1098,11 @@ def _crap_measure(
     )
 
 
-def _run_python_crap(context: Any, *, measure: Callable = _measure_records) -> CheckResult:
+def _run_python_crap(context: AdapterContext, *, measure: CrapDriver = _measure_records) -> CheckResult:
     root, check = context.root, context.check
     prefix, prior = context.prefix, context.prior
-    spec, start, selected, names = _adapter_selection(context)
+    _, start, selected, names = _adapter_selection(context)
+    spec = check.spec
     if not selected:
         reason = (
             f"no files selected (classes: {_class_text(names)}); "
@@ -1086,6 +1111,7 @@ def _run_python_crap(context: Any, *, measure: Callable = _measure_records) -> C
         print(f"{prefix}: {reason}", file=sys.stderr)
         return _ratchet_result(check, start, "fail", reason=reason)
 
+    assert isinstance(spec, PythonCrapSpec)
     mark_step("coverage evidence validation")
     evidence_path, settings, failure_diagnostics, message = _crap_required(
         prior, spec, prefix

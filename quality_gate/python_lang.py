@@ -3,36 +3,40 @@ from __future__ import annotations
 
 import ast
 import builtins
+import importlib.util
 import io
+import keyword
 import os.path
+import runpy
 import sys
 import symtable
 import tokenize
 from collections import Counter, defaultdict
-from collections.abc import Callable, Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import cache, partial
 from importlib import import_module
-from importlib._bootstrap_external import _get_supported_file_loaders
 from importlib.machinery import (
     BuiltinImporter, FileFinder, FrozenImporter, ModuleSpec, PathFinder, all_suffixes,
 )
-from importlib.util import resolve_name, spec_from_file_location
 from inspect import Parameter, Signature, signature
 from pathlib import Path
-from runpy import run_path
-from typing import Any
+from typing import Protocol, runtime_checkable
 
 from . import comments, compat_shims, domain_model, module_graph, names, swallowed_errors
 from . import speculative_generality as generality
 from .comments import Finding, _allowed
 from .json_input import load_json
-from .languages import KIND_FUNCTION, KIND_TABLE, Owner, Trial, VariantShapes, has_letter
+from .languages import (
+    KIND_FUNCTION, KIND_TABLE, CallSite, FileIndex, Owner, Trial, VariantShapes, Wrapper,
+    _is_test_path, has_letter,
+)
 from .lint import Diagnostic, LintSpec, LintToolError
-from .python_crap import _called_name, _function_identity, _literal_flags, _start_line
-from .python_shape import _parse_tree
+from .python_crap import (
+    _called_name, _function_identity, _is_docstring, _literal_flags, _start_line, cyclomatic_complexity,
+)
 from .module_graph import (
-    Edge, GraphSource, PythonImports, _callee_parts, _measured_path, _unresolved,
+    Edge, ElispGraphRows, GraphSource, PythonImports, _callee_parts, _measured_path, _unresolved,
 )
 from .policy import GateError
 from .runner import RunResult, mark_step, run
@@ -100,6 +104,11 @@ def measure_comments(
     return comments.read_files(context.root, files, read, errors)
 
 
+_Function = ast.FunctionDef | ast.AsyncFunctionDef
+_GraphRow = dict[str, object]
+_SeenBinding = tuple["_GeneralityScope", int]
+
+
 def _bound_name(node: ast.AST) -> str | None:
     match node:
         case ast.Name(id=name, ctx=ast.Store()) | ast.arg(arg=name):
@@ -127,11 +136,14 @@ def _python_names(source: Path, path: str) -> list[names.Binding]:
     with tokenize.open(source) as stream:
         tree = ast.parse(stream.read(), filename=path)
     loop_targets = _loop_targets(tree)
-    return [
-        names.Binding(path, node.lineno, name)
-        for node in ast.walk(tree)
-        if node not in loop_targets and (name := _bound_name(node)) is not None
-    ]
+    found: list[names.Binding] = []
+    for node in ast.walk(tree):
+        if node in loop_targets or (name := _bound_name(node)) is None:
+            continue
+        assert isinstance(node, (ast.stmt, ast.expr, ast.arg, ast.excepthandler,
+                                 ast.pattern, ast.type_param, ast.alias))
+        found.append(names.Binding(path, node.lineno, name))
+    return found
 
 
 def measure_names(
@@ -145,8 +157,10 @@ def measure_names(
 _BROAD_EXCEPTIONS = {"Exception", "BaseException"}
 
 
-def _broad_exception(node: ast.expr) -> bool:
+def _broad_exception(node: ast.expr | None) -> bool:
     match node:
+        case None:
+            return True
         case ast.Name(id=name) | ast.Attribute(value=ast.Name(id="builtins"), attr=name):
             return name in _BROAD_EXCEPTIONS
         case ast.Tuple(elts=items):
@@ -167,13 +181,13 @@ def _discard_statement(statement: ast.stmt) -> str | None:
 
 def _swallowed_handler(path: str, handler: ast.ExceptHandler) -> swallowed_errors.Finding | None:
     exception = handler.type
-    if exception is not None and not _broad_exception(exception):
+    if not _broad_exception(exception):
         return None
     body = [_discard_statement(statement) for statement in handler.body]
     if None in body:
         return None
     clause = "bare except" if exception is None else f"except {ast.unparse(exception)}"
-    construct = f"{clause}: {'; '.join(body)}"
+    construct = f"{clause}: {'; '.join(map(str, body))}"
     return swallowed_errors.Finding(path, handler.lineno, "python", construct, ast.dump(handler))
 
 
@@ -252,18 +266,27 @@ def measure_domain_model(
     )
 
 
+@runtime_checkable
+class _SpecFinder(Protocol):
+    _get_spec: Callable[[str, Sequence[str]], ModuleSpec]
+
+
 def _repository_finder() -> Callable[[str, Sequence[str]], ModuleSpec]:
     """Use CPython's ordered lookup with a directory cache for this extraction.
 
     The returned finder collects fixed namespace portions from the supplied paths.
     """
-    loaders = _get_supported_file_loaders()
+    bootstrap = import_module("importlib._bootstrap_external")
+    get_loaders: Callable[[], list[tuple[type, list[str]]]] = bootstrap._get_supported_file_loaders
+    loaders = get_loaders()
 
     class RepositoryFinder(PathFinder):
         _path_importer_cache = staticmethod(cache(
             lambda path: FileFinder(path, *loaders)
         ))
 
+    if not isinstance(RepositoryFinder, _SpecFinder):
+        raise AttributeError("PathFinder._get_spec is unavailable")
     return RepositoryFinder._get_spec
 
 
@@ -330,8 +353,8 @@ def _import_origins(
 
 
 _PATH_LOADERS = {
-    "runpy.run_path": (signature(run_path), "path_name"),
-    "importlib.util.spec_from_file_location": (signature(spec_from_file_location), "location"),
+    "runpy.run_path": (signature(runpy.run_path), "path_name"),
+    "importlib.util.spec_from_file_location": (signature(importlib.util.spec_from_file_location), "location"),
 }
 _LOADER_NAMES = {target.rsplit(".", 1)[1] for target in _PATH_LOADERS}
 _LOADER_MODULES = {target.rsplit(".", 1)[0] for target in _PATH_LOADERS}
@@ -350,7 +373,7 @@ def _assigned_loader_symbols(table: symtable.SymbolTable) -> Iterator[tuple[str,
                 yield head, f"{head!r} has another binding in {scope.get_type()} scope"
 
 
-def _loader_writes(nodes: list[ast.AST]) -> set[str]:
+def _loader_writes(nodes: Sequence[ast.AST]) -> set[str]:
     written = {
         node.id for node in nodes
         if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del))
@@ -363,7 +386,7 @@ def _imported_heads(imports: list[ast.Import | ast.ImportFrom]) -> Counter[str]:
 
 
 def _loader_binding_refusals(
-    table: symtable.SymbolTable, nodes: list[ast.AST], imports: list[ast.Import | ast.ImportFrom],
+    table: symtable.SymbolTable, nodes: Sequence[ast.AST], imports: list[ast.Import | ast.ImportFrom],
 ) -> dict[str, str]:
     imported = _imported_heads(imports)
     if imported["*"]:
@@ -525,7 +548,7 @@ def _loader_reference_refusal(
 
 def _path_loads(
     discovery: _PythonDiscovery, source: str, paths: dict[str, str], facts: _PythonSource,
-    shadow_modules: dict[str, str], outside: list[dict],
+    shadow_modules: dict[str, str], outside: list[_GraphRow],
 ) -> Iterator[Edge]:
     positions = facts.positions
     import_refusals = _loader_import_refusals(discovery, source, facts.refusals, shadow_modules, positions)
@@ -538,13 +561,14 @@ def _path_loads(
             if module is not None:
                 yield Edge(source, module, reference.node.lineno, "path-load")
                 continue
+        assert reason is not None and reference.node.end_lineno is not None
         outside.append(_unresolved(
             source, reference.node.end_lineno, "path-load", target, reason,
             f"unresolved path load {target}: {reason}",
         ))
 
 
-def _from_loader_diagnostics(source: str, imports: list[ast.Import | ast.ImportFrom]) -> Iterator[dict]:
+def _from_loader_diagnostics(source: str, imports: list[ast.Import | ast.ImportFrom]) -> Iterator[_GraphRow]:
     reason = "a from import does not bind the loader module"
     return (
         _unresolved(source, node.lineno, "path-load", alias.name, reason,
@@ -573,13 +597,13 @@ def _dynamic_import_base(
         return _relative_base(imports, source, module, len(name) - len(module))
     package_name = _string_literal(package)
     if package_name is not None:
-        return resolve_name(name, package_name), imports.directories(source)
+        return importlib.util.resolve_name(name, package_name), imports.directories(source)
     raise ValueError("relative import requires __package__ or a literal package name")
 
 
 def _dynamic_import_edges(
     discovery: _PythonDiscovery, source: str, calls: list[ast.Call], paths: dict[str, str],
-    refusals: list[dict],
+    refusals: list[_GraphRow],
 ) -> Iterator[Edge]:
     for call in calls:
         try:
@@ -619,7 +643,7 @@ def _extract_python(root: Path, source: str) -> _PythonSource:
 
 def _python_edges(
     imports: PythonImports, python_modules: list[str], literal_paths: dict[str, str],
-    shadow_modules: dict[str, str], outside: list[dict], refusals: list[dict],
+    shadow_modules: dict[str, str], outside: list[_GraphRow], refusals: list[_GraphRow],
 ) -> Iterator[Edge]:
     imports.identities(python_modules)
     discovery = _PythonDiscovery(imports, _repository_finder())
@@ -639,7 +663,7 @@ def _python_edges(
         )
 
 
-def measure_edges(graph: GraphSource, sources: list[str], _prepared: dict | None) -> Iterator[Edge]:
+def measure_edges(graph: GraphSource, sources: list[str], _prepared: ElispGraphRows | None) -> Iterator[Edge]:
     imports = PythonImports.from_repository(graph.root, graph.evidence.python_import_roots)
     return _python_edges(imports, sources, graph.paths, _measured_loader_shadows(graph.modules),
                          graph.evidence.unresolved, graph.evidence.reader_refusals)
@@ -769,7 +793,7 @@ def _shim_python_bindings(
     path: str, tree: ast.Module,
 ) -> tuple[dict[str, _ShimBinding], list[tuple[compat_shims.Finding, _ShimBinding]]]:
     names: dict[str, _ShimBinding] = {}
-    candidates = []
+    candidates: list[tuple[compat_shims.Finding, _ShimBinding]] = []
     exported = _exported_shim_names(tree)
     for statement in tree.body:
         if isinstance(statement, ast.ImportFrom):
@@ -895,6 +919,7 @@ class _GeneralityScope:
     def qualified(self, name: str) -> str:
         if self.owner is None:
             return name
+        assert self.parent is not None
         return self.parent.qualified(f"{self.owner.name}.{name}")
 
     def module(self) -> _GeneralityScope:
@@ -933,8 +958,8 @@ class _GeneralityImport:
 
 def _generality_positional(args: ast.arguments) -> list[Parameter]:
     positional = [*args.posonlyargs, *args.args]
-    kinds = [Parameter.POSITIONAL_ONLY] * len(args.posonlyargs)
-    kinds += [Parameter.POSITIONAL_OR_KEYWORD] * len(args.args)
+    kinds = [Parameter.POSITIONAL_ONLY if index < len(args.posonlyargs) else Parameter.POSITIONAL_OR_KEYWORD
+             for index in range(len(positional))]
     defaults = [Parameter.empty] * (len(positional) - len(args.defaults)) + args.defaults
     return [
         Parameter(arg.arg, kind, default=default)
@@ -970,24 +995,26 @@ def _generality_literal(node: ast.expr) -> str | None:
 
 
 class _GeneralityPython(ast.NodeVisitor):
-    def __init__(self, context: generality.Source):
+    def __init__(self, context: generality.Source) -> None:
         self.imports = PythonImports(context.root, context.python_import_roots)
         self.discovery = _PythonDiscovery(self.imports, _repository_finder())
-        self.modules = {}
-        self.scopes = {}
-        self.positions = {}
-        self.functions = {}
-        self.classes = {}
-        self.tables = {}
-        self.expressions = []
-        self.annotations = []
+        self.modules: dict[str, _GeneralityScope] = {}
+        self.scopes: dict[_Function | ast.ClassDef, _GeneralityScope] = {}
+        self.positions: dict[_Function | ast.ClassDef, _GeneralityScope] = {}
+        self.functions: dict[_Function, Signature] = {}
+        self.classes: dict[ast.ClassDef, _GeneralityScope] = {}
+        self.tables: dict[ast.Dict, generality.Definition] = {}
+        self.expressions: list[tuple[_GeneralityScope, ast.expr]] = []
+        self.annotations: list[tuple[_GeneralityScope, ast.AnnAssign]] = []
 
     def register_module(self, path: str, tree: ast.Module) -> None:
         self.scope = _GeneralityScope(path)
         self.modules[str(self.imports.root / path)] = self.scope
         self.visit(tree)
 
-    def _visit_scope(self, node, body, arguments=()) -> None:
+    def _visit_scope(
+        self, node: _Function | ast.ClassDef, body: list[ast.stmt], arguments: Sequence[ast.arg] = (),
+    ) -> None:
         previous = self.scope
         self.scope = self.scopes[node] = _GeneralityScope(previous.path, previous, node)
         for arg in arguments:
@@ -996,7 +1023,7 @@ class _GeneralityPython(ast.NodeVisitor):
             self.visit(statement)
         self.scope = previous
 
-    def _visit_function(self, node) -> None:
+    def _visit_function(self, node: _Function) -> None:
         self.scope.bindings[node.name].append(node)
         self.positions[node] = self.scope
         args = node.args
@@ -1034,7 +1061,9 @@ class _GeneralityPython(ast.NodeVisitor):
         self.visit(node.body)
         self.scope = previous
 
-    def _visit_comprehension(self, node) -> None:
+    def _visit_comprehension(
+        self, node: ast.ListComp | ast.SetComp | ast.DictComp | ast.GeneratorExp,
+    ) -> None:
         previous = self.scope
         self.visit(node.generators[0].iter)
         self.scope = _GeneralityScope(previous.path, previous)
@@ -1058,7 +1087,7 @@ class _GeneralityPython(ast.NodeVisitor):
         if isinstance(node.ctx, (ast.Store, ast.Del)):
             self.scope.bindings[node.id].append(None)
 
-    def _visit_assignment(self, targets, value) -> None:
+    def _visit_assignment(self, targets: list[ast.expr], value: ast.expr | None) -> None:
         for target in targets:
             if isinstance(target, ast.Name):
                 self.scope.bindings[target.id].append(value)
@@ -1093,7 +1122,7 @@ class _GeneralityPython(ast.NodeVisitor):
                     _GeneralityImport(module, tuple(directories), item.name),
                 )
 
-    def _visit_use(self, node) -> None:
+    def _visit_use(self, node: ast.expr) -> None:
         self.expressions.append((self.scope, node))
         self.generic_visit(node)
 
@@ -1102,18 +1131,20 @@ class _GeneralityPython(ast.NodeVisitor):
     visit_Compare = _visit_use
 
     @staticmethod
-    def definition(scope: _GeneralityScope, node: ast.AST, name: str) -> generality.Definition:
+    def definition(scope: _GeneralityScope, node: ast.stmt | ast.expr, name: str) -> generality.Definition:
         return generality.Definition(scope.path, node.lineno, scope.qualified(name))
 
-    def _imported(self, binding: _GeneralityImport, seen: frozenset) -> object:
+    def _imported(self, binding: _GeneralityImport, seen: frozenset[_SeenBinding]) -> object:
         origin = self.discovery.origin(binding.module, binding.directories)
-        scope = self.modules.get(origin)
+        scope = self.modules.get(origin) if origin is not None else None
         if scope is None or not binding.name:
             return binding
         _, value = scope.lookup(binding.name)
         return self.resolve(scope, value, seen) if value is not None else binding
 
-    def _attribute(self, scope: _GeneralityScope, node: ast.Attribute, seen: frozenset) -> object:
+    def _attribute(
+        self, scope: _GeneralityScope, node: ast.Attribute, seen: frozenset[_SeenBinding],
+    ) -> object:
         owner = self.resolve(scope, node.value, seen)
         if isinstance(owner, _GeneralityImport):
             module = f"{owner.module}.{owner.name}" if owner.name else owner.module
@@ -1126,32 +1157,36 @@ class _GeneralityPython(ast.NodeVisitor):
                 return self.resolve(self.scopes[owner], bindings[0], seen)
         return None
 
-    def _parameter_type(self, scope: _GeneralityScope, arg: ast.arg, seen: frozenset) -> object:
+    def _parameter_type(self, scope: _GeneralityScope, arg: ast.arg, seen: frozenset[_SeenBinding]) -> object:
         function = scope.owner
-        owner = scope.parent.owner
+        parent = scope.parent
+        assert parent is not None and isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef))
+        owner = parent.owner
         args = [*function.args.posonlyargs, *function.args.args]
         if isinstance(owner, ast.ClassDef) and args and arg is args[0] and not self._static(function):
             return _GeneralityInstance(owner)
-        return self._instance(scope.parent, arg.annotation, seen)
+        return self._instance(parent, arg.annotation, seen)
 
-    def _instance(self, scope: _GeneralityScope, expression: object, seen: frozenset) -> object:
+    def _instance(self, scope: _GeneralityScope, expression: object, seen: frozenset[_SeenBinding]) -> object:
         expression = expression.value if isinstance(expression, ast.Subscript) else expression
         resolved = self.resolve(scope, expression, seen)
         return _GeneralityInstance(resolved) if isinstance(resolved, ast.ClassDef) else None
 
     @staticmethod
-    def _static(function) -> bool:
+    def _static(function: _Function) -> bool:
         return any(
             _callee_parts(decorator)[-1:] == ("staticmethod",) for decorator in function.decorator_list
         )
 
-    def resolve(self, scope: _GeneralityScope, node: object, seen: frozenset = frozenset()) -> object:
+    def resolve(
+        self, scope: _GeneralityScope, node: object, seen: frozenset[_SeenBinding] = frozenset(),
+    ) -> object:
         key = (scope, id(node))
         if key in seen:
             return None
         return self._resolve_node(scope, node, seen | {key})
 
-    def _resolve_node(self, scope: _GeneralityScope, node: object, seen: frozenset) -> object:
+    def _resolve_node(self, scope: _GeneralityScope, node: object, seen: frozenset[_SeenBinding]) -> object:
         match node:
             case ast.Name(id=name):
                 owner, value = scope.lookup(name)
@@ -1166,7 +1201,7 @@ class _GeneralityPython(ast.NodeVisitor):
                 return self._instance(scope, target, seen)
         return node
 
-    def _table_lookup(self, scope: _GeneralityScope, node) -> None:
+    def _table_lookup(self, scope: _GeneralityScope, node: ast.expr) -> None:
         match node:
             case ast.Subscript(value=table, ctx=ast.Load()):
                 self._record_table(scope, table)
@@ -1182,7 +1217,7 @@ class _GeneralityPython(ast.NodeVisitor):
         if isinstance(literal, ast.Dict) and len(literal.keys) == 1 and literal.keys[0] is not None:
             self.lookups.add(self.tables.get(literal) or self.definition(scope, literal, "<dict literal>"))
 
-    def _call_signature(self, scope: _GeneralityScope, target, expression) -> Signature:
+    def _call_signature(self, scope: _GeneralityScope, target: _Function, expression: ast.expr) -> Signature:
         declared = self.functions[target]
         if not isinstance(self.positions[target].owner, ast.ClassDef) or self._static(target):
             return declared
@@ -1190,7 +1225,7 @@ class _GeneralityPython(ast.NodeVisitor):
             return declared
         return declared.replace(parameters=list(declared.parameters.values())[1:])
 
-    def _unbound_method(self, scope: _GeneralityScope, target, expression) -> bool:
+    def _unbound_method(self, scope: _GeneralityScope, target: _Function, expression: ast.expr) -> bool:
         if not isinstance(expression, ast.Attribute):
             return False
         receiver = self.resolve(scope, expression.value)
@@ -1198,29 +1233,33 @@ class _GeneralityPython(ast.NodeVisitor):
             _callee_parts(decorator)[-1:] == ("classmethod",) for decorator in target.decorator_list
         )
 
-    def _call_definition(self, target):
-        if not isinstance(target, ast.ClassDef):
-            return target
-        methods = self.scopes[target].bindings.get("__init__", [])
-        return methods[0] if len(methods) == 1 else None
+    def _call_definition(self, target: object) -> _Function | None:
+        if isinstance(target, ast.ClassDef):
+            methods = self.scopes[target].bindings.get("__init__", [])
+            target = methods[0] if len(methods) == 1 else None
+        return target if isinstance(target, (ast.FunctionDef, ast.AsyncFunctionDef)) else None
 
     def _record_call(self, scope: _GeneralityScope, call: ast.Call, result: generality.Measurement) -> None:
         target = self.resolve(scope, call.func)
         if isinstance(target, ast.IfExp):
             self._computed_call(scope, target, result, call)
-        elif (definition := self._call_definition(target)) in self.calls:
+            return
+        definition = self._call_definition(target)
+        if definition in self.calls:
+            assert definition is not None
             self._record_arguments(scope, call, definition)
         elif _generality_unpacked(call) and not _callee_parts(call.func):
             result.unavailable(self.definition(scope, call, "<call>"), "computed call target")
 
-    def _record_arguments(self, scope, call, definition) -> None:
+    def _record_arguments(self, scope: _GeneralityScope, call: ast.Call, definition: _Function) -> None:
         info = self.calls[definition]
         if _generality_unpacked(call):
             info.unresolved = "unpacked arguments"
             return
         signature = self._call_signature(scope, definition, call.func)
         try:
-            bound = signature.bind(*call.args, **{kw.arg: kw.value for kw in call.keywords})
+            keywords = {str(kw.arg): kw.value for kw in call.keywords}
+            bound = signature.bind(*call.args, **keywords)
         except TypeError:
             info.unresolved = "unresolved argument binding"
             return
@@ -1229,7 +1268,9 @@ class _GeneralityPython(ast.NodeVisitor):
             if name in info.defaults
         })
 
-    def _possible_targets(self, scope, expression, seen: set):
+    def _possible_targets(
+        self, scope: _GeneralityScope, expression: ast.expr, seen: set[object],
+    ) -> Iterator[_Function]:
         target = self.resolve(scope, expression)
         if target in seen:
             return
@@ -1237,17 +1278,19 @@ class _GeneralityPython(ast.NodeVisitor):
         if isinstance(target, ast.IfExp):
             yield from self._possible_targets(scope, target.body, seen)
             yield from self._possible_targets(scope, target.orelse, seen)
-        elif (definition := self._call_definition(target)) in self.calls:
+        elif (definition := self._call_definition(target)) is not None and definition in self.calls:
             yield definition
 
-    def _computed_call(self, scope, expression, result, call) -> None:
+    def _computed_call(
+        self, scope: _GeneralityScope, expression: ast.IfExp, result: generality.Measurement, call: ast.Call,
+    ) -> None:
         targets = tuple(self._possible_targets(scope, expression, set()))
         for target in targets:
             self.calls[target].unresolved = "computed call target"
         if not targets:
             result.unavailable(self.definition(scope, call, "<call>"), "computed call target")
 
-    def _base_class(self, scope, expression):
+    def _base_class(self, scope: _GeneralityScope, expression: ast.expr) -> object:
         if isinstance(expression, ast.Subscript):
             expression = expression.value
         return self.resolve(scope, expression)
@@ -1257,7 +1300,7 @@ class _GeneralityPython(ast.NodeVisitor):
             _generality_protocol(self._base_class(self.classes[cls], base)) for base in cls.bases
         )
 
-    def _typed_implementations(self):
+    def _typed_implementations(self) -> Iterator[tuple[object, ast.ClassDef]]:
         protocols = {cls for cls in self.classes if self._protocol(cls)}
         for scope, annotation in self.annotations:
             protocol = self._base_class(scope, annotation.annotation)
@@ -1265,7 +1308,7 @@ class _GeneralityPython(ast.NodeVisitor):
             if protocol in protocols and isinstance(implementation, _GeneralityInstance):
                 yield protocol, implementation.cls
 
-    def _implementation_counts(self) -> Counter:
+    def _implementation_counts(self) -> Counter[object]:
         relationships = {
             (self._base_class(scope, base), cls) for cls, scope in self.classes.items() for base in cls.bases
         }
@@ -1289,7 +1332,7 @@ class _GeneralityPython(ast.NodeVisitor):
                 self._record_call(scope, node, result)
 
     def collect(self, policy: generality.Policy, result: generality.Measurement) -> None:
-        self.lookups = set()
+        self.lookups: set[generality.Definition] = set()
         self.calls = {
             node: generality.Calls(self.definition(self.positions[node], node, node.name),
                                    _generality_defaults(signature))
@@ -1303,10 +1346,13 @@ class _GeneralityPython(ast.NodeVisitor):
             info.collect(policy, result)
 
 
+TYPING_MODULES = ("typing", "typing_extensions")
+
+
 def _generality_protocol(binding: object) -> bool:
     return (
         isinstance(binding, _GeneralityImport)
-        and binding.module in ("typing", "typing_extensions")
+        and binding.module in TYPING_MODULES
         and binding.name == "Protocol"
     )
 
@@ -1357,7 +1403,7 @@ def _string_keys(display: ast.Dict) -> list[str]:
     ]
 
 
-def _display_words(node: ast.AST) -> list[str]:
+def _display_words(node: ast.Tuple | ast.List | ast.Set) -> list[str]:
     words: list[str] = []
     for element in node.elts:
         if isinstance(element, (ast.Tuple, ast.List, ast.Set)):
@@ -1370,7 +1416,7 @@ def _display_words(node: ast.AST) -> list[str]:
     return words
 
 
-def _word_display(node: ast.AST, minimum: int) -> frozenset[str] | None:
+def _word_display(node: ast.AST | None, minimum: int) -> frozenset[str] | None:
     if not isinstance(node, (ast.Tuple, ast.List, ast.Set)):
         return None
     words = _display_words(node)
@@ -1384,7 +1430,7 @@ def _declared_dict_literals(node: ast.Dict) -> frozenset[str] | None:
     return _letter_literals(keys) if len(keys) == len(node.keys) >= 2 else None
 
 
-def _declared_literals(node: ast.AST) -> frozenset[str] | None:
+def _declared_literals(node: ast.AST | None) -> frozenset[str] | None:
     if isinstance(node, ast.Dict):
         return _declared_dict_literals(node)
     if (
@@ -1412,8 +1458,8 @@ def _table_names(statement: ast.AST) -> list[str]:
 
 def _declared_tables(
     tree: ast.Module,
-) -> list[tuple[str, ast.AST, frozenset[str]]]:
-    tables: dict[str, tuple[str, ast.AST, frozenset[str]]] = {}
+) -> list[tuple[str, ast.stmt, frozenset[str]]]:
+    tables: dict[str, tuple[str, ast.stmt, frozenset[str]]] = {}
     for statement in tree.body:
         for name in _table_names(statement):
             literals = _declared_literals(
@@ -1533,15 +1579,9 @@ def _selection_into(
             displays.append(_letter_literals(keys))
 
 
-_FUNCTION_SET_HANDLERS = {
-    ast.Compare: _compare_literals,
-    ast.Match: _match_into,
-    ast.Subscript: _selection_into,
-    ast.Call: _selection_into,
-}
-
-
-def _scope_walk(nodes: list[ast.AST], in_exception_context: bool = False):
+def _scope_walk(
+    nodes: Sequence[ast.AST], in_exception_context: bool = False,
+) -> Iterator[tuple[ast.AST, bool]]:
     """Walk one function scope and mark nodes inside try or with blocks."""
     for node in nodes:
         if isinstance(
@@ -1587,14 +1627,17 @@ def _function_literals(
     for child, _ in scope:
         if child in observations:
             continue
-        handler = _FUNCTION_SET_HANDLERS.get(type(child))
-        if handler is not None:
-            handler(child, subjects, displays)
+        if isinstance(child, ast.Compare):
+            _compare_literals(child, subjects, displays)
+        elif isinstance(child, ast.Match):
+            _match_into(child, subjects, displays)
+        elif isinstance(child, (ast.Subscript, ast.Call)):
+            _selection_into(child, subjects, displays)
     return _vocabulary_literals(subjects, displays)
 
 
 def _collect_owners(
-    nodes: list[ast.AST], prefix: str, relative: str, owners: list[Owner]
+    nodes: Sequence[ast.AST], prefix: str, relative: str, owners: list[Owner]
 ) -> None:
     for node in nodes:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -1653,7 +1696,7 @@ def _format_literals(tree: ast.Module) -> frozenset[str]:
     return frozenset(literals)
 
 
-def _all_functions(tree: ast.Module):
+def _all_functions(tree: ast.Module) -> Iterator[_Function]:
     return (
         node for node in ast.walk(tree)
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
@@ -1663,7 +1706,7 @@ def _all_functions(tree: ast.Module):
 def _module_call(
     node: ast.AST,
     functions: dict[str, ast.FunctionDef | ast.AsyncFunctionDef],
-) -> tuple[ast.FunctionDef | ast.AsyncFunctionDef, ast.AST] | None:
+) -> tuple[_Function, ast.expr] | None:
     if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Name):
         return None
     callee = functions.get(node.func.id)
@@ -1679,9 +1722,9 @@ def _same_call(
 
 
 def _matching_calls(
-    first: tuple[ast.AST, ast.AST] | None,
-    second: tuple[ast.AST, ast.AST] | None,
-) -> tuple[ast.AST, ast.AST, ast.AST] | None:
+    first: tuple[_Function, ast.expr] | None,
+    second: tuple[_Function, ast.expr] | None,
+) -> tuple[_Function, _Function, ast.expr] | None:
     if first is None or second is None:
         return None
     (callee, argument), (other, other_argument) = first, second
@@ -1691,9 +1734,9 @@ def _matching_calls(
 
 
 def _or_chain(
-    node: ast.BoolOp,
+    node: ast.expr,
     functions: dict[str, ast.FunctionDef | ast.AsyncFunctionDef],
-) -> list[tuple[ast.AST, ast.AST, ast.AST]]:
+) -> list[tuple[_Function, _Function, ast.expr]]:
     if (
         not isinstance(node, ast.BoolOp)
         or not isinstance(node.op, ast.Or)
@@ -1710,19 +1753,19 @@ def _or_chain(
 _SCOPE_NODES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
 
 
-def _statement_list(value: Any) -> list[ast.stmt] | None:
-    if isinstance(value, list) and value and isinstance(value[0], ast.stmt):
+def _statement_list(value: object) -> list[ast.stmt] | None:
+    if isinstance(value, list) and value and all(isinstance(item, ast.stmt) for item in value):
         return value
     return None
 
 
-def _child_blocks(value: Any):
+def _child_blocks(value: object) -> Iterator[list[ast.stmt]]:
     for item in value if isinstance(value, list) else [value]:
         if isinstance(item, ast.AST):
             yield from _blocks(item)
 
 
-def _blocks(node: ast.AST):
+def _blocks(node: ast.AST) -> Iterator[list[ast.stmt]]:
     """The statement lists of one function scope, without nested functions."""
     for _field, value in ast.iter_fields(node):
         statements = _statement_list(value)
@@ -1738,7 +1781,7 @@ def _blocks(node: ast.AST):
 def _assigned_call(
     statement: ast.AST,
     functions: dict[str, ast.FunctionDef | ast.AsyncFunctionDef],
-) -> tuple[str, tuple[ast.AST, ast.AST]] | None:
+) -> tuple[str, tuple[_Function, ast.expr]] | None:
     if (
         isinstance(statement, ast.Assign)
         and len(statement.targets) == 1
@@ -1781,7 +1824,7 @@ def _guard_assignment(
     block: list[ast.stmt],
     index: int,
     functions: dict[str, ast.FunctionDef | ast.AsyncFunctionDef],
-) -> tuple[str, tuple[ast.AST, ast.AST]] | None:
+) -> tuple[str, tuple[_Function, ast.expr]] | None:
     found = _assigned_call(block[index], functions)
     if found is None or index + 2 >= len(block):
         return None
@@ -1792,7 +1835,7 @@ def _guard_fallback(
     statement: ast.stmt,
     name: str,
     functions: dict[str, ast.FunctionDef | ast.AsyncFunctionDef],
-) -> tuple[ast.AST, ast.AST] | None:
+) -> tuple[_Function, ast.expr] | None:
     found = _assigned_call(statement, functions)
     if found is None or found[0] != name:
         return None
@@ -1803,16 +1846,17 @@ def _guard_chain(
     block: list[ast.stmt],
     index: int,
     functions: dict[str, ast.FunctionDef | ast.AsyncFunctionDef],
-) -> list[tuple[ast.AST, ast.AST, ast.AST]]:
+) -> list[tuple[_Function, _Function, ast.expr]]:
     found = _guard_assignment(block, index, functions)
     if found is None:
         return []
     name, first = found
     guard, final = block[index + 1], block[index + 2]
-    statement = _guard_body(guard)
-    if statement is None or _guard_name(guard.test) != name:
+    if not isinstance(guard, ast.If):
         return []
-    if not _returns_name(final, name):
+    if (statement := _guard_body(guard)) is None:
+        return []
+    if (_guard_name(guard.test), _returns_name(final, name)) != (name, True):
         return []
     pair = _matching_calls(
         first, _guard_fallback(statement, name, functions)
@@ -1823,7 +1867,7 @@ def _guard_chain(
 def _single_return(
     body: list[ast.stmt],
     functions: dict[str, ast.FunctionDef | ast.AsyncFunctionDef],
-) -> tuple[ast.AST, ast.AST] | None:
+) -> tuple[_Function, ast.expr] | None:
     if len(body) != 1:
         return None
     statement = body[0]
@@ -1845,9 +1889,9 @@ def _single_handler(statement: ast.AST) -> ast.ExceptHandler | None:
 
 
 def _try_chain(
-    statement: ast.AST,
+    statement: ast.Try | ast.TryStar,
     functions: dict[str, ast.FunctionDef | ast.AsyncFunctionDef],
-) -> list[tuple[ast.AST, ast.AST, ast.AST]]:
+) -> list[tuple[_Function, _Function, ast.expr]]:
     handler = _single_handler(statement)
     if handler is None:
         return []
@@ -1861,8 +1905,8 @@ def _try_chain(
 def _chains(
     block: list[ast.stmt],
     functions: dict[str, ast.FunctionDef | ast.AsyncFunctionDef],
-) -> list[tuple[ast.AST, ast.AST, ast.AST]]:
-    chains: list[tuple[ast.AST, ast.AST, ast.AST]] = []
+) -> list[tuple[_Function, _Function, ast.expr]]:
+    chains: list[tuple[_Function, _Function, ast.expr]] = []
     for index, statement in enumerate(block):
         if isinstance(statement, ast.Return) and statement.value is not None:
             chains.extend(_or_chain(statement.value, functions))
@@ -1872,7 +1916,7 @@ def _chains(
     return chains
 
 
-def _caller_span(relative: str, node: ast.AST) -> Owner:
+def _caller_span(relative: str, node: _Function) -> Owner:
     return Owner(
         relative,
         node.name,
@@ -1885,9 +1929,9 @@ def _caller_span(relative: str, node: ast.AST) -> Owner:
 
 def _trial_shape(
     span: Owner,
-    first: ast.AST,
-    second: ast.AST,
-    argument: ast.AST,
+    first: _Function,
+    second: _Function,
+    argument: ast.expr,
     formats: frozenset[str],
 ) -> Trial | None:
     if (
@@ -1906,14 +1950,12 @@ def _trial_shape(
 def _new_trial(
     seen: set[tuple[tuple[str, str], str]],
     span: Owner,
-    chain: tuple[ast.AST, ast.AST, ast.AST],
+    chain: tuple[_Function, _Function, ast.expr],
     formats: frozenset[str],
 ) -> Trial | None:
     first, second, argument = chain
-    key = (
-        tuple(sorted((first.name, second.name))),
-        ast.dump(argument),
-    )
+    names = sorted((first.name, second.name))
+    key = ((names[0], names[1]), ast.dump(argument))
     if key in seen:
         return None
     seen.add(key)
@@ -1947,3 +1989,292 @@ def measure_variant_shapes(sources: Iterable[tuple[str, str]]) -> VariantShapes:
         owners.extend(_python_owners(path, source))
         trials.extend(_python_trials(path, source))
     return VariantShapes(owners, tuple(trials))
+
+
+_SKIPPED_TOKENS = frozenset({
+    tokenize.ENCODING, tokenize.NEWLINE, tokenize.NL, tokenize.INDENT,
+    tokenize.DEDENT, tokenize.COMMENT, tokenize.ENDMARKER,
+})
+_STRING_TOKENS = frozenset({tokenize.STRING, tokenize.FSTRING_START})
+_DATA_TOKENS = frozenset({tokenize.FSTRING_MIDDLE, tokenize.FSTRING_END})
+_TOKEN_TEXTS = {
+    tokenize.NUMBER: "N",
+    **dict.fromkeys(_STRING_TOKENS, "S"),
+}
+
+
+@dataclass(frozen=True)
+class ShapeFunction:
+    identity: str
+    path: str
+    name: str
+    node: ast.FunctionDef | ast.AsyncFunctionDef
+    start_line: int
+    end_line: int
+    cc: int
+    final_name: str
+    is_method: bool = False
+
+    @property
+    def signature_line(self) -> int:
+        return self.node.lineno
+
+    @property
+    def definition(self) -> str:
+        return ast.dump(self.node)
+
+    @property
+    def wrapper(self) -> Wrapper | None:
+        return _wrapper(self.node)
+
+    @property
+    def tokens(self) -> tuple[str, ...]:
+        return _normalised_tokens(self.node)
+
+
+def _collect_definitions(
+    nodes: Sequence[ast.AST], prefix: str, path: str,
+    found: list[ShapeFunction], in_class: bool = False,
+) -> None:
+    for node in nodes:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            name = _function_identity(node, prefix)
+            function = ShapeFunction(
+                identity=f"{path}:{name}",
+                path=path,
+                name=name,
+                node=node,
+                start_line=_start_line(node),
+                end_line=node.end_lineno or node.lineno,
+                cc=cyclomatic_complexity(
+                    ast.Module(body=node.body, type_ignores=[])
+                ),
+                final_name=node.name,
+                is_method=in_class,
+            )
+            found.append(function)
+            _collect_definitions(node.body, f"{function.name}.", path, found)
+            continue
+        if isinstance(node, ast.ClassDef):
+            _collect_definitions(
+                node.body, f"{prefix}{node.name}.", path, found, True
+            )
+            continue
+        _collect_definitions(
+            list(ast.iter_child_nodes(node)), prefix, path, found, in_class
+        )
+
+
+def _dotted(node: ast.AST) -> str | None:
+    """The dotted spelling of a called name, so a wrapper names its callee."""
+    if isinstance(node, ast.Name):
+        return node.id
+    if isinstance(node, ast.Attribute):
+        base = _dotted(node.value)
+        return f"{base}.{node.attr}" if base else node.attr
+    return None
+
+
+def _walk_calls(
+    node: ast.AST, enclosing: str | None, relative: str,
+    identities: dict[int, str], found: list[CallSite],
+) -> None:
+    for child in ast.iter_child_nodes(node):
+        if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            _walk_calls(child, identities[id(child)], relative, identities, found)
+            continue
+        if isinstance(child, ast.Call):
+            target = _dotted(child.func)
+            if target is not None:
+                found.append(CallSite(
+                    target.rpartition(".")[2], target, relative, child.lineno,
+                    enclosing,
+                ))
+        _walk_calls(child, enclosing, relative, identities, found)
+
+
+def _references(node: ast.AST) -> set[str]:
+    """The names a test function mentions, by name and by attribute."""
+    found: set[str] = set()
+    for child in ast.walk(node):
+        if isinstance(child, ast.Name):
+            found.add(child.id)
+        elif isinstance(child, ast.Attribute):
+            found.add(child.attr)
+    return found
+
+
+def _test_functions(
+    nodes: Sequence[ast.AST], in_test: bool, found: set[str]
+) -> None:
+    """Collect the names the test functions mention into found."""
+    for node in nodes:
+        if not isinstance(
+            node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)
+        ):
+            _test_functions(list(ast.iter_child_nodes(node)), in_test, found)
+            continue
+        if not isinstance(node, ast.ClassDef) and (
+            in_test or node.name.startswith("test")
+        ):
+            found.update(_references(node))
+            continue
+        _test_functions(list(node.body), _inside_test(node, in_test), found)
+
+
+def _inside_test(node: ast.AST, in_test: bool) -> bool:
+    """Whether the body of a class or function keeps a walk inside a test."""
+    if not isinstance(node, ast.ClassDef):
+        return in_test
+    return in_test or node.name.startswith("Test") or node.name.endswith(
+        ("Test", "Tests")
+    )
+
+
+def _parse_tree(relative: str, source: str | bytes) -> ast.Module:
+    try:
+        return ast.parse(source, filename=relative)
+    except (SyntaxError, RecursionError) as error:
+        raise GateError(f"cannot parse {relative}: {error}") from error
+
+
+def _file_index(relative: str, source: str) -> FileIndex[ShapeFunction]:
+    tree = _parse_tree(relative, source)
+    functions: list[ShapeFunction] = []
+    calls: list[CallSite] = []
+    tests: set[str] = set()
+    try:
+        _collect_definitions(tree.body, "", relative, functions)
+        identities = {id(item.node): item.identity for item in functions}
+        _walk_calls(tree, None, relative, identities, calls)
+        if _is_test_path(relative):
+            _test_functions(tree.body, False, tests)
+    except RecursionError as error:
+        raise GateError(f"cannot index {relative}: {error}") from error
+    return FileIndex(tuple(functions), tuple(calls), frozenset(tests), _is_test_path(relative))
+
+
+def _read_source(root: Path, relative: str) -> str:
+    try:
+        path = root / relative
+        return path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as error:
+        raise GateError(f"cannot read {relative}: {error}") from error
+
+
+def _own_names(node: ast.FunctionDef | ast.AsyncFunctionDef) -> list[str]:
+    """A method's implicit receiver is not one of its own parameters."""
+    names = [
+        argument.arg
+        for argument in [
+            *node.args.posonlyargs,
+            *node.args.args,
+            *node.args.kwonlyargs,
+            node.args.vararg,
+            node.args.kwarg,
+        ]
+        if argument is not None
+    ]
+    return names[1:] if names[0:1] and names[0] in ("self", "cls") else names
+
+
+def _arguments(call: ast.Call) -> list[ast.AST] | None:
+    """The call's argument values, or None for an unpacked keyword argument."""
+    if any(keyword.arg is None for keyword in call.keywords):
+        return None
+    return [*call.args, *(keyword.value for keyword in call.keywords)]
+
+
+def _forwarded(
+    values: list[ast.AST], own: list[str], constants: int
+) -> list[str] | None:
+    """The own names the values forward, each once, with every other a constant."""
+    named = [value.id for value in values if isinstance(value, ast.Name)]
+    forwarding = sorted(named) != sorted(own)
+    plain = len(named) + constants != len(values)
+    if not named or forwarding or plain:
+        return None
+    return named
+
+
+def _wrapper_call(call: ast.Call, own: list[str]) -> Wrapper | None:
+    """The wrapper the call makes, when its callee is not an own parameter."""
+    callee = _dotted(call.func)
+    values = _arguments(call)
+    if values is None or callee is None or callee in own:
+        return None
+    constants = sum(isinstance(value, ast.Constant) for value in values)
+    forwarded = _forwarded(values, own, constants)
+    if forwarded is None:
+        return None
+    return Wrapper(callee, tuple(forwarded), constants)
+
+
+def _body_value(
+    node: ast.FunctionDef | ast.AsyncFunctionDef,
+) -> ast.AST | None:
+    """The value of the body's one expression or return, if it has just one."""
+    statements = (
+        node.body[1:]
+        if node.body and _is_docstring(node.body[0]) else node.body
+    )
+    if len(statements) != 1:
+        return None
+    statement = statements[0]
+    wanted = (ast.Expr, ast.Return)
+    return statement.value if isinstance(statement, wanted) else None
+
+
+def _wrapper(node: ast.FunctionDef | ast.AsyncFunctionDef) -> Wrapper | None:
+    """The call the body forwards every own parameter to, if it is one."""
+    value = _body_value(node)
+    if isinstance(value, ast.Await):
+        value = value.value
+    if not isinstance(value, ast.Call):
+        return None
+    return _wrapper_call(value, _own_names(node))
+
+
+def _normalised_tokens(
+    node: ast.FunctionDef | ast.AsyncFunctionDef
+) -> tuple[str, ...]:
+    """The body's tokens with identifiers, numbers and strings normalised."""
+    body = (
+        node.body[1:]
+        if node.body and _is_docstring(node.body[0]) else node.body
+    )
+    text = ast.unparse(ast.Module(body=body, type_ignores=[]))
+    return tuple(
+        _token_text(token)
+        for token in tokenize.generate_tokens(io.StringIO(text).readline)
+        if token.type not in _SKIPPED_TOKENS
+        and token.type not in _DATA_TOKENS
+    )
+
+
+def _token_text(token: tokenize.TokenInfo) -> str:
+    """A keyword stays itself; an identifier, number and literal do not.
+
+    Each string literal is one token regardless of spelling, as is each
+    number. For f-strings the start represents the whole literal prefix,
+    the literal pieces carry data, and the end only closes the string.
+    Only the interpolated expressions add structural tokens.
+    """
+    if token.type == tokenize.NAME and not keyword.iskeyword(token.string):
+        return "ID"
+    return _TOKEN_TEXTS.get(token.type, token.string)
+
+
+def _shape_source(root: Path, path: str, content: bytes | None) -> str:
+    if content is None:
+        return _read_source(root, path)
+    try:
+        return content.decode("utf-8")
+    except UnicodeDecodeError as error:
+        raise GateError(f"cannot decode {path}: {error}") from error
+
+
+def measure_shape_facts(
+    root: Path, sources: Mapping[str, bytes | None],
+) -> dict[str, FileIndex[ShapeFunction]]:
+    return {path: _file_index(path, _shape_source(root, path, content)) for path, content in sources.items()}

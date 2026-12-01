@@ -6,7 +6,6 @@ from other families. The defaults and their validation share this list.
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any
 
 from .policy import _check_keys, _config_error, _optional_table, _string_list
 
@@ -33,7 +32,7 @@ def _valid_symbol(value: str) -> bool:
     return bool(value) and value.isprintable() and not any(char.isspace() for char in value)
 
 
-def _symbols(raw: dict[str, Any], family: str, path: Path, key: str) -> tuple[str, ...]:
+def _symbols(raw: dict[str, object], family: str, path: Path, key: str) -> tuple[str, ...]:
     values = _string_list(raw, family, path, key)
     seen: set[str] = set()
     for index, value in enumerate(values):
@@ -59,7 +58,7 @@ def _validate_families(rules: dict[str, tuple[str, ...]], path: Path, key: str) 
             seen[value] = family
 
 
-def parse_rules(raw: dict[str, Any], path: Path, key: str) -> dict[str, tuple[str, ...]]:
+def parse_rules(raw: dict[str, object], path: Path, key: str) -> dict[str, tuple[str, ...]]:
     """Replace supplied families, preserving the Emacs Lisp default for omitted ones."""
     overrides = _optional_table(raw, "decision_rules", path, key)
     rules = DEFAULT_RULES.copy()

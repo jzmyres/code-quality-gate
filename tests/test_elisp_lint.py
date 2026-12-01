@@ -5,14 +5,14 @@ import json
 import shlex
 import shutil
 
-from support import BASE_CONFIG, FixtureCase, output
+from support import BASE_CONFIG, FixtureCase, output, report_rows, report_text
 from test_lint import LINT_CONFIG, LISP_SOURCE
 
 
 CLEAN_MODULE = LISP_SOURCE.replace('value"', 'value."').replace("lint-sample-missing-value)", "42)")
 
 
-def config(options="", extra_rules=""):
+def config(options: str = "", extra_rules: str = "") -> str:
     return BASE_CONFIG.replace('checks = ["smoke"]', 'checks = ["smoke", "lint"]').replace(
         'pattern = "*.py"', 'pattern = "src/*.el"',
     ) + LINT_CONFIG + options + extra_rules
@@ -22,12 +22,12 @@ class ElispLintTests(FixtureCase):
     def setUp(self) -> None:
         super().setUp()
         self.emacs = shutil.which("emacs")
-        self.assertIsNotNone(self.emacs)
+        assert self.emacs is not None
         (self.repo / "a.py").unlink()
         self.add_file("src/lint-sample.el", CLEAN_MODULE)
         self.write_config(config())
 
-    def check_lint(self, expected):
+    def check_lint(self, expected: int) -> dict[str, object]:
         result, document = self.run_json()
         self.assertEqual(result.returncode, expected, output(result))
         return self.check_by_id(document, "lint")
@@ -48,7 +48,7 @@ reason = "Dependency fixture"
 """
         self.write_config(config('load_path = ["lib", "src"]\n', extra_rules))
         self.commit_all()
-        self.assertEqual(self.check_lint(0)["measurement"]["diagnostics"], [])
+        self.assertEqual(report_rows(self.check_lint(0), "measurement", "diagnostics"), [])
         self.assertEqual(list(self.repo.rglob("*.elc")), [])
         self.assertEqual(self.git("status", "--short").stdout, "")
 
@@ -58,10 +58,10 @@ reason = "Dependency fixture"
         second = CLEAN_MODULE.replace("lint-sample", "second").replace("42)", "(fixture-macro))")
         self.add_file("src/second.el", second)
         check = self.check_lint(1)
-        diagnostics = check["measurement"]["diagnostics"]
+        diagnostics = report_rows(check, "measurement", "diagnostics")
         self.assertTrue(any(
             row["path"] == "src/second.el" and row["rule"] == "byte-compile"
-            and "fixture-macro" in row["message"]
+            and "fixture-macro" in report_text(row, "message")
             for row in diagnostics
         ))
         self.assertEqual(list(self.repo.rglob("*.elc")), [])
@@ -70,15 +70,15 @@ reason = "Dependency fixture"
         wrapper = self.base / "bad-emacs-report"
         wrapper.write_text(
             '#!/bin/sh\nif [ "$4" = "(princ emacs-version)" ]; then\n'
-            f'  exec {shlex.quote(self.emacs)} "$@"\nfi\n'
+            f'  exec {shlex.quote(self.emacs or "")} "$@"\nfi\n'
             'exec "$0.fixture" "$@"\n',
             encoding="utf-8",
         )
         wrapper.chmod(0o755)
         self.write_config(config('emacs = "no-such-qg-emacs"\n'))
         check = self.check_lint(1)
-        self.assertIn("no-such-qg-emacs", check["reason"])
-        self.assertIn("src/lint-sample.el", check["reason"])
+        self.assertIn("no-such-qg-emacs", report_text(check, "reason"))
+        self.assertIn("src/lint-sample.el", report_text(check, "reason"))
 
         fixture = wrapper.with_suffix(".fixture")
         self.write_config(config(f"emacs = {json.dumps(str(wrapper))}\n"))
@@ -88,6 +88,6 @@ reason = "Dependency fixture"
                 fixture.chmod(0o755)
                 check = self.check_lint(1)
                 self.assertEqual(check["outcome"], "fail")
-                self.assertIn("Emacs compile", check["reason"])
-                self.assertIn("src/lint-sample.el", check["reason"])
-                self.assertIn(message, check["reason"])
+                self.assertIn("Emacs compile", report_text(check, "reason"))
+                self.assertIn("src/lint-sample.el", report_text(check, "reason"))
+                self.assertIn(message, report_text(check, "reason"))

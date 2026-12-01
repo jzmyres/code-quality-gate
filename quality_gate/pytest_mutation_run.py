@@ -6,13 +6,52 @@ so measuring a project with the same package name leaves its imports clean.
 from __future__ import annotations
 
 import json
+import os
 import sys
-from pathlib import Path
+from collections.abc import Callable, Generator
+from importlib import import_module
+from operator import attrgetter
+from pathlib import Path as Path
 from types import ModuleType
-from typing import TYPE_CHECKING
+from typing import Protocol
 
-if TYPE_CHECKING:
-    import pytest
+
+_collected_filename = attrgetter("obj.__file__")
+
+
+class _TestItem(Protocol):
+    path: Path
+    nodeid: str
+
+    getparent: Callable[[type], object]
+
+
+class _TestSession(Protocol):
+    items: list[_TestItem]
+
+
+class _CollectionReport(Protocol):
+    nodeid: str
+    failed: bool
+
+
+class _TestReport(Protocol):
+    nodeid: str
+    failed: bool
+    when: str
+    skipped: bool
+
+
+class _ExceptionInfo(Protocol):
+    value: BaseException
+
+
+class _TestCall(Protocol):
+    excinfo: _ExceptionInfo | None
+
+
+class _HookResult(Protocol):
+    get_result: Callable[[], _TestReport]
 
 
 def _module_files() -> set[Path]:
@@ -39,7 +78,7 @@ class Evidence:
         self.assertions: list[str] = []
         self.errors: set[str] = set()
 
-    def pytest_collection_finish(self, session: pytest.Session) -> None:
+    def pytest_collection_finish(self, session: _TestSession) -> None:
         files = {item.path.resolve() for item in session.items}
         if not files:
             self.errors.add("pytest collected zero selected tests")
@@ -48,17 +87,22 @@ class Evidence:
         for item in session.items:
             self._record_item(item)
 
-    def _record_item(self, item: pytest.Item) -> None:
+    def _record_item(self, item: _TestItem) -> None:
         self.collected.append(item.nodeid)
         module = item.getparent(self.test_module)
-        if module is not None and Path(module.obj.__file__).resolve() != item.path.resolve():
-            self.errors.add(f"pytest loaded a test module outside its copied file: {item.nodeid}")
+        if module is not None:
+            filename: object = _collected_filename(module)
+            assert isinstance(filename, (str, os.PathLike))
+            if Path(filename).resolve() != item.path.resolve():
+                self.errors.add(f"pytest loaded a test module outside its copied file: {item.nodeid}")
 
-    def pytest_collectreport(self, report: pytest.CollectReport) -> None:
+    def pytest_collectreport(self, report: _CollectionReport) -> None:
         if report.failed:
             self.errors.add(f"pytest collection error in {report.nodeid}")
 
-    def pytest_runtest_makereport(self, item: pytest.Item, call: pytest.CallInfo):
+    def pytest_runtest_makereport(
+        self, item: _TestItem, call: _TestCall,
+    ) -> Generator[None, _HookResult, None]:
         result = yield
         report = result.get_result()
         if report.when == "call" and not report.skipped:
@@ -70,7 +114,7 @@ class Evidence:
         else:
             self.errors.add(f"pytest {report.when} error in {item.nodeid}")
 
-    def _is_assertion(self, report: pytest.TestReport, call: pytest.CallInfo) -> bool:
+    def _is_assertion(self, report: _TestReport, call: _TestCall) -> bool:
         return (
             report.when == "call" and call.excinfo is not None
             and isinstance(call.excinfo.value, (AssertionError, self.failure_type))
@@ -103,18 +147,18 @@ def _import_path(copy: Path, original: Path, roots: list[str]) -> list[str]:
 
 
 def _main(argv: list[str]) -> int:
-    import pytest
-
+    pytest = import_module("pytest")
     source, report, relative_target, roots, *tests = argv
     original = Path(source).resolve()
     copy = Path.cwd().resolve()
     sys.path[:] = _import_path(copy, original, json.loads(roots))
     evidence = Evidence({(copy / test).resolve() for test in tests}, pytest.Module, pytest.fail.Exception)
     pytest.hookimpl(hookwrapper=True, tryfirst=True)(Evidence.pytest_runtest_makereport)
-    status = pytest.main(
+    status: object = pytest.main(
         [f"--rootdir={copy}", "--", *(f"./{test}" for test in tests)], plugins=[evidence],
     )
     evidence.write(Path(report), original, (copy / relative_target).resolve())
+    assert isinstance(status, int)
     return status
 
 

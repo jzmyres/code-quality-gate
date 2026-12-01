@@ -17,12 +17,13 @@ from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from itertools import product
 from pathlib import Path, PurePosixPath
-from typing import Any
+from typing import Protocol, TypedDict, runtime_checkable
 
 from .policy import (
-    STANDALONE_BUILTINS, CheckDef, Config, ConfigError, GateError, Rule, UnsupportedError, UsageError,
+    STANDALONE_BUILTINS as STANDALONE_BUILTINS,
+    CheckDef, Config, ConfigError, GateError, Rule, UnsupportedError, UsageError,
 )
-from .runner import RunResult, execution_outcome, run
+from .runner import RunResult, execution_outcome, run as run
 
 SHEBANG_LIMIT = 4096
 SOURCE_LANGUAGE_BY_SUFFIX = {
@@ -411,6 +412,18 @@ def live_diff_paths(root: Path, commit: str, operation: str, *, include_deleted:
     return list(names)
 
 
+ScopeReport = TypedDict("ScopeReport", {
+    "scope": str,
+    "evaluation_date": str | None,
+    "base": str | None,
+    "resolved_base": str | None,
+    "diff_base": dict[str, str] | None,
+    "policy_diff_bases": dict[str, str],
+    "changed_paths": list[str] | None,
+    "widening_reasons": list[str],
+}, total=False)
+
+
 @dataclass
 class CheckScope:
     name: str
@@ -422,7 +435,7 @@ class CheckScope:
     judged: DiffBaseOverride = field(default_factory=DiffBaseOverride)
     evaluation_date: str | None = None
 
-    def report(self) -> dict:
+    def report(self) -> ScopeReport:
         return {
             "scope": self.name,
             "evaluation_date": self.evaluation_date,
@@ -437,9 +450,18 @@ class CheckScope:
         }
 
 
+@runtime_checkable
+class _ClassSelection(Protocol):
+    @property
+    def classes(self) -> tuple[str, ...]:
+        ...
+
+
 def _selection_classes(config: Config, check: CheckDef) -> list[str]:
     if check.adapter == "module_graph":
-        return sorted(check.spec.classes)
+        spec = check.spec
+        assert isinstance(spec, _ClassSelection)
+        return sorted(spec.classes)
     return sorted(
         name
         for name, class_def in config.classes.items()
@@ -467,7 +489,7 @@ class CheckSelection:
     selected: dict[str, str]
     left_out: dict[str, str]
     reason: str
-    def report(self) -> dict[str, Any]:
+    def report(self) -> dict[str, object]:
         return {"selected": self.selected.copy(), "left_out": self.left_out.copy(), "reason": self.reason}
 
 
@@ -774,8 +796,18 @@ def _classify_link(
     return SourceClassification(code_by_path, None)
 
 
+class SourcePolicy(Protocol):
+    @property
+    def code_patterns(self) -> tuple[str, ...]:
+        ...
+
+    @property
+    def code_shebangs(self) -> tuple[str, ...]:
+        ...
+
+
 def source_language(
-    path: Path, relative: str, config: Config, *, selected: bool = True,
+    path: Path, relative: str, config: SourcePolicy, *, selected: bool = True,
 ) -> SourceClassification:
     """Classify a file by its configured interpreter first and its suffix second."""
     suffix = SOURCE_LANGUAGE_BY_SUFFIX.get(path.suffix.lower())
@@ -925,7 +957,7 @@ class _InventoryValidator:
     gitlinks: set[str]
     sources: dict[str, SourceClassification] = field(default_factory=dict)
 
-    def validate(self) -> tuple[list[str], dict[str, str], list[str]]:
+    def validate(self) -> tuple[list[str], InventoryClasses, list[str]]:
         files = [entry.path for entry in self.entries]
         self._check_classes()
         self._check_rules()
@@ -1061,7 +1093,7 @@ def _unused_module_violations(
 
 def validate_inventory(
     root: Path, config: Config
-) -> tuple[list[str], dict[str, str], list[str]]:
+) -> tuple[list[str], InventoryClasses, list[str]]:
     entries, violations = _reject_special_files(
         root, enumerate_entries(root)
     )
@@ -1109,15 +1141,14 @@ _INVENTORY_OUTCOMES = {
 
 
 def _inventory_lines(
-    kind: str, values: dict[str, object]
+    kind: str, values: dict[str, str | int | list[str] | GateError],
 ) -> tuple[int, str, tuple[str, ...]]:
     outcome = _INVENTORY_OUTCOMES[kind]
     lines = values.get(outcome.lines_key)
-    if not lines:
-        lines = tuple(
-            template.format(**values) for template in outcome.templates
-        )
-    return outcome.status, outcome.stream, tuple(lines)
+    rendered = tuple(lines) if isinstance(lines, list) and lines else tuple(
+        template.format(**values) for template in outcome.templates
+    )
+    return outcome.status, outcome.stream, rendered
 
 
 def _inventory_kind(

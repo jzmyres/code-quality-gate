@@ -10,9 +10,10 @@ from dataclasses import dataclass, field
 from fnmatch import fnmatchcase
 from itertools import chain
 from pathlib import Path
-from typing import Any
 
-from .files import GitFile, _select_files, enumerate_entries, is_python_program, read_regular
+from .files import (
+    GitFile, InventoryClasses, _select_files, enumerate_entries, is_python_program, read_regular,
+)
 from .gate_result import (
     AdapterContext,
     CheckResult,
@@ -22,7 +23,8 @@ from .gate_result import (
     _not_measured,
 )
 from .policy import GateError, ParsedSpec, PublicationTree, _baseline, _config_error, _reasoned_path_patterns
-from .python_shape import _dotted, _is_test_path, _parse_tree
+from .languages import _is_test_path
+from .python_lang import _dotted, _parse_tree
 from .ratchet import BaselineEntry, Domain, Finding, Location
 from .runner import mark_step
 
@@ -47,7 +49,7 @@ _REFLECTION = _LOCAL | _NAMESPACE | _FRAME | _LOOKUP | _IMPORT
 _MANIFEST_SUFFIXES = frozenset({".cfg", ".ini", ".json", ".toml", ".yaml", ".yml"})
 
 
-def _dead_code_spec(raw: dict[str, Any], root: Path, path: Path, key: str) -> ParsedSpec:
+def _dead_code_spec(raw: dict[str, object], root: Path, path: Path, key: str) -> ParsedSpec:
     if raw.get("direction") == "min":
         raise _config_error(path, f"{key}.direction", "'max'", "'min'")
     native = _reasoned_path_patterns(raw, path, "native_only", f"{key}.native_only")
@@ -307,9 +309,12 @@ def _inventory(context: AdapterContext) -> Inventory:
     )
     output = Inventory(set(selected), {}, _gate_inputs(context))
     output.read(
-        context.root, enumerate_entries(context.root), getattr(context.classes, "code_paths", frozenset()),
+        context.root, enumerate_entries(context.root),
+        context.classes.code_paths if isinstance(context.classes, InventoryClasses) else frozenset(),
     )
-    output.native = _native_paths(output.selected & output.tracked, context.check.spec)
+    declarations = context.check.spec
+    assert isinstance(declarations, tuple) and all(isinstance(item, PublicationTree) for item in declarations)
+    output.native = _native_paths(output.selected & output.tracked, declarations)
     if not (output.selected & (output.trees.keys() | output.native.keys())):
         raise GateError("dead_code: expected at least one selected tracked production Python source file")
     return output
@@ -422,7 +427,7 @@ class ConsumerEvidence:
             _local_hazards(facts, "namespace"), external, opaque,
         )
 
-    def measurement(self, inventory: Inventory) -> dict[str, Any]:
+    def measurement(self, inventory: Inventory) -> dict[str, object]:
         return {
             "namespace_access": self.namespaces, "frame_access": self.frames,
             "opaque_consumer_paths": self.opaque,
@@ -460,7 +465,7 @@ def _measure_scopes(
     return output
 
 
-def _analyze(inventory: Inventory, root: Path) -> tuple[Analysis, dict[str, Any]]:
+def _analyze(inventory: Inventory, root: Path) -> tuple[Analysis, dict[str, object]]:
     evidence = ConsumerEvidence.read(inventory, root)
     scopes = _source_groups(inventory)
     output = _measure_scopes(inventory, evidence, scopes)

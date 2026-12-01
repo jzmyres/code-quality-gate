@@ -20,27 +20,27 @@ paths = ["ruff.toml"]
 [classes.python]
 code = true
 description = "Python programs: the gate command itself"
-checks = ["lint", "names", "clones", "tests", "crap", "shape", "variant-dispatch", "verification", "source-chars", "comments", "swallowed_errors", "compat_shims", "speculative_generality", "domain_model", "module-graph", "dead-code", "fails-first"]
+checks = ["lint", "types", "names", "clones", "tests", "crap", "shape", "variant-dispatch", "verification", "source-chars", "comments", "swallowed_errors", "compat_shims", "speculative_generality", "domain_model", "module-graph", "dead-code", "fails-first"]
 
 [classes.entry]
 code = true
 description = "Python entry point and its environment surface"
-checks = ["lint", "names", "clones", "tests", "crap", "shape", "variant-dispatch", "verification", "source-chars", "comments", "swallowed_errors", "compat_shims", "speculative_generality", "domain_model", "env_surface", "module-graph", "dead-code", "fails-first"]
+checks = ["lint", "types", "names", "clones", "tests", "crap", "shape", "variant-dispatch", "verification", "source-chars", "comments", "swallowed_errors", "compat_shims", "speculative_generality", "domain_model", "env_surface", "module-graph", "dead-code", "fails-first"]
 
 [classes.test]
 code = true
 description = "Python tests that execute the gate on fixture repositories"
-checks = ["lint", "names", "clones", "tests", "verification", "source-chars", "comments", "swallowed_errors", "compat_shims", "speculative_generality", "domain_model", "module-graph", "fails-first"]
+checks = ["lint", "types", "names", "clones", "tests", "verification", "source-chars", "comments", "swallowed_errors", "compat_shims", "speculative_generality", "domain_model", "module-graph", "fails-first"]
 
 [classes.hooks]
 code = true
 description = "Git hooks exercised by the Python integration tests"
-checks = ["tests", "source-chars", "comments", "swallowed_errors", "compat_shims", "speculative_generality", "domain_model", "env_surface", "variant-dispatch"]
+checks = ["native-shape", "tests", "source-chars", "comments", "swallowed_errors", "compat_shims", "speculative_generality", "domain_model", "env_surface", "variant-dispatch"]
 
 [classes.elisp]
 code = true
 description = "Emacs Lisp measurement helpers, measured by the gate's own Elisp checks"
-checks = ["variant-dispatch", "elisp-tests", "elisp-crap", "lint", "names", "source-chars", "comments", "swallowed_errors", "compat_shims", "speculative_generality", "domain_model", "env_surface", "module-graph", "fails-first"]
+checks = ["native-shape", "variant-dispatch", "elisp-tests", "elisp-crap", "lint", "names", "source-chars", "comments", "swallowed_errors", "compat_shims", "speculative_generality", "domain_model", "env_surface", "module-graph", "fails-first"]
 
 [classes.elisp-suite]
 code = true
@@ -139,6 +139,7 @@ files = [
     "quality_gate/domain_model.py",
     "quality_gate/files.py",
     "quality_gate/gate_result.py",
+    "quality_gate/graph_evidence.py",
     "quality_gate/json_input.py",
     "quality_gate/languages.py",
     "quality_gate/lint.py",
@@ -154,6 +155,7 @@ files = [
     "quality_gate/static_findings.py",
     "quality_gate/swallowed_errors.py",
     "quality_gate/tools.py",
+    "quality_gate/type_check.py",
     "quality_gate/trust.py",
     "quality_gate/worklist.py",
 ]
@@ -166,6 +168,7 @@ entry_points = [
     "quality_gate/domain_model.py",
     "quality_gate/files.py",
     "quality_gate/gate_result.py",
+    "quality_gate/graph_evidence.py",
     "quality_gate/json_input.py",
     "quality_gate/languages.py",
     "quality_gate/lint.py",
@@ -181,6 +184,7 @@ entry_points = [
     "quality_gate/static_findings.py",
     "quality_gate/swallowed_errors.py",
     "quality_gate/tools.py",
+    "quality_gate/type_check.py",
     "quality_gate/trust.py",
     "quality_gate/worklist.py",
 ]
@@ -200,7 +204,7 @@ files = [
     "quality_gate/covrun.py",
     "quality_gate/python_lang.py",
     "quality_gate/python_mutation.py",
-    "quality_gate/python_shape.py",
+    "quality_gate/python_types.py",
     "quality_gate/pytest_mutation_run.py",
     "quality_gate/test_shards.py",
     "quality_gate/variant_dispatch.py",
@@ -210,7 +214,7 @@ entry_points = [
     "quality_gate/dead_code.py",
     "quality_gate/python_lang.py",
     "quality_gate/python_mutation.py",
-    "quality_gate/python_shape.py",
+    "quality_gate/python_types.py",
     "quality_gate/pytest_mutation_run.py",
     "quality_gate/test_shards.py",
     "quality_gate/variant_dispatch.py",
@@ -237,7 +241,7 @@ entry_points = [
     "quality_gate/elisp/qg-elisp-swallowed.el",
     "quality_gate/elisp/qg-env-surface.el",
 ]
-allowed_dependencies = ["core", "other-adapters", "ratchet", "elisp-tests"]
+allowed_dependencies = ["core", "other-adapters", "ratchet", "elisp-tests", "elisp-crap"]
 
 [modules.shell]
 files = ["quality_gate/shell_lang.py"]
@@ -251,6 +255,7 @@ files = [
     "quality_gate/digest_fields.py",
     "quality_gate/env_surface.py",
     "quality_gate/secrets.py",
+    "quality_gate/shape.py",
     "quality_gate/shell_syntax.py",
     "quality_gate/source_chars.py",
     "quality_gate/verification.py",
@@ -261,6 +266,7 @@ entry_points = [
     "quality_gate/digest_fields.py",
     "quality_gate/env_surface.py",
     "quality_gate/secrets.py",
+    "quality_gate/shape.py",
     "quality_gate/shell_syntax.py",
     "quality_gate/source_chars.py",
     "quality_gate/verification.py",
@@ -365,6 +371,11 @@ adapter = "names"
 tier = 1
 enforcement = "enforced"
 
+[checks.types]
+adapter = "types"
+tier = 1
+enforcement = "enforced"
+
 [checks.clones]
 adapter = "clones"
 tier = 1
@@ -433,12 +444,20 @@ requires = "tests"
 threshold = 6
 
 [checks.shape]
-adapter = "python_shape"
+adapter = "shape"
 tier = 1
 enforcement = "enforced"
 scope = "changed"
 base = "HEAD"
 crap_check = "crap"
+
+[checks.native-shape]
+adapter = "shape"
+tier = 1
+enforcement = "enforced"
+scope = "tree"
+base = "HEAD"
+crap_check = "elisp-crap"
 
 [checks.variant-dispatch]
 adapter = "variant_dispatch"

@@ -3,15 +3,17 @@ from __future__ import annotations
 
 import json
 import time
+from collections.abc import Callable, Iterator, Mapping
 from importlib import import_module
-from types import SimpleNamespace
 from unittest import mock
 
-from support import BASE_CONFIG, GATE, FixtureCase, output
+from support import BASE_CONFIG, GATE, FixtureCase, fixture_context, output, report_rows, report_text
 
 from quality_gate import adapters, comments, languages, runner, shell_lang
 from quality_gate import files as inventory
 from quality_gate.adapters import load_config
+from quality_gate.gate_result import CheckResult
+from quality_gate.json_input import mapping
 
 
 FIXTURES = GATE / "tests" / "fixtures" / "comments"
@@ -22,15 +24,15 @@ def fixture_source(language: str) -> str:
 
 
 class CommentsTests(FixtureCase):
-    def test_comment_diagnostics_preserve_the_raw_reason_and_measurement(self):
+    def test_comment_diagnostics_preserve_the_raw_reason_and_measurement(self) -> None:
         check = load_config(self.repo).checks["comments"]
-        context = SimpleNamespace(check=check, prefix="comments diagnostic")
-        measurement = {"findings": [{"path": "a.py", "line": 2, "text": "# note"}]}
+        context = fixture_context(check=check, prefix="comments diagnostic")
+        measurement: dict[str, object] = {"findings": [{"path": "a.py", "line": 2, "text": "# note"}]}
         result = adapters._comment_diagnostics(context, time.monotonic(), measurement, ["one", "two"])
         self.assertEqual((result.outcome, result.reason), ("fail", "one\ntwo"))
         self.assertEqual(result.measurement, measurement)
 
-    def setUp(self):
+    def setUp(self) -> None:
         super().setUp()
         config = BASE_CONFIG.replace('checks = ["smoke"]', 'checks = ["comments"]')
         config = config.replace('pattern = "*.py"', 'pattern = "[Mapsz]*"')
@@ -42,7 +44,7 @@ tier = 1
 enforcement = "enforced"
 ''')
 
-    def check_comments_none(self, expected):
+    def check_comments_none(self, expected: int) -> dict[str, object]:
         self.git("add", "-A")
         result, report = self.run_json("--only", "comments")
         self.assertEqual(result.returncode, expected, output(result))
@@ -50,7 +52,7 @@ enforcement = "enforced"
         self.assertEqual(check["outcome"], "fail" if expected else "pass", output(result))
         return check
 
-    def test_comments_none_adapter_spec_and_selected_files(self):
+    def test_comments_none_adapter_spec_and_selected_files(self) -> None:
         config = load_config(self.repo)
         check = config.checks["comments"]
         parsed = adapters._comments_spec({}, self.repo, self.repo / "quality-gate.toml", "checks.comments")
@@ -68,7 +70,7 @@ enforcement = "enforced"
             "findings": [{"path": "sample.py", "line": 1, "text": "# selected"}],
         })
 
-    def test_comments_none_unavailable_emacs_names_selected_file(self):
+    def test_comments_none_unavailable_emacs_names_selected_file(self) -> None:
         self.add_file("sample.el", "(message \"ok\")\n")
         rows, errors = comments.measure(
             self.repo, ["sample.el"], {"sample.el": "lisp"}, adapters._parse_shell,
@@ -80,61 +82,61 @@ enforcement = "enforced"
         self.assertEqual(errors[0].path, "sample.el")
         self.assertIn("cannot read sample.el", errors[0].text)
 
-    def test_comments_none_python_findings(self):
+    def test_comments_none_python_findings(self) -> None:
         long_comment = "# " + "x" * 70
         self.add_file("sample.py", f'{long_comment}\nx = 1  # inline\npass  # noqa\n')
         check = self.check_comments_none(1)
-        self.assertEqual(check["measurement"]["findings"], [
+        self.assertEqual(report_rows(check, "measurement", "findings"), [
             {"path": "sample.py", "line": 1, "text": long_comment[:60]},
             {"path": "sample.py", "line": 2, "text": "# inline"},
             {"path": "sample.py", "line": 3, "text": "# noqa"},
         ])
-        self.assertIn("sample.py:2: # inline", check["reason"])
+        self.assertIn("sample.py:2: # inline", report_text(check, "reason"))
 
-    def test_comments_none_python_shebang_and_literals(self):
+    def test_comments_none_python_shebang_and_literals(self) -> None:
         self.add_file("sample", fixture_source("python"))
-        self.assertEqual(self.check_comments_none(0)["measurement"]["findings"], [])
+        self.assertEqual(report_rows(self.check_comments_none(0), "measurement", "findings"), [])
 
-    def test_comments_none_python_fstring_expression_comment(self):
+    def test_comments_none_python_fstring_expression_comment(self) -> None:
         self.add_file("sample.py", 'value = f"""{1  # expression comment\n}"""\n')
         check = self.check_comments_none(1)
-        self.assertEqual(check["measurement"]["findings"], [
+        self.assertEqual(report_rows(check, "measurement", "findings"), [
             {"path": "sample.py", "line": 1, "text": "# expression comment"},
         ])
 
-    def test_comments_none_python_late_shebang(self):
+    def test_comments_none_python_late_shebang(self) -> None:
         self.add_file("sample.py", "\n" + fixture_source("python"))
         check = self.check_comments_none(1)
-        self.assertIn("sample.py:2: #!/usr/bin/env python3", check["reason"])
+        self.assertIn("sample.py:2: #!/usr/bin/env python3", report_text(check, "reason"))
 
-    def test_comments_none_python_unterminated_source(self):
+    def test_comments_none_python_unterminated_source(self) -> None:
         for source in ('value = (\n', 'value = "unfinished\n'):
             with self.subTest(source=source):
                 self.add_file("sample.py", source)
-                self.assertIn("sample.py", self.check_comments_none(1)["reason"])
+                self.assertIn("sample.py", report_text(self.check_comments_none(1), "reason"))
 
-    def test_comments_none_elisp_findings(self):
+    def test_comments_none_elisp_findings(self) -> None:
         self.add_file("sample.el", "(list ?; ; single\n  2 ;; double\n  3)\n;;; History:\n")
         check = self.check_comments_none(1)
-        self.assertEqual(check["measurement"]["findings"], [
+        self.assertEqual(report_rows(check, "measurement", "findings"), [
             {"path": "sample.el", "line": 1, "text": "; single"},
             {"path": "sample.el", "line": 2, "text": ";; double"},
             {"path": "sample.el", "line": 4, "text": ";;; History:"},
         ])
 
-    def test_comments_none_elisp_invalid_reader_syntax(self):
+    def test_comments_none_elisp_invalid_reader_syntax(self) -> None:
         self.add_file("a.el", "(list 1 #|a|#) ; c\n")
         check = self.check_comments_none(1)
-        self.assertIn("cannot read a.el: Invalid read syntax:", check["reason"])
-        self.assertEqual(check["measurement"]["findings"], [])
+        self.assertIn("cannot read a.el: Invalid read syntax:", report_text(check, "reason"))
+        self.assertEqual(report_rows(check, "measurement", "findings"), [])
 
-    def test_comments_none_elisp_tool_lines_and_literals(self):
+    def test_comments_none_elisp_tool_lines_and_literals(self) -> None:
         for prefix in ("", "#!/usr/bin/emacs --script\n", "#!/usr/bin/env emacs --script\n"):
             with self.subTest(prefix=prefix):
                 self.add_file("sample.el", prefix + fixture_source("elisp"))
-                self.assertEqual(self.check_comments_none(0)["measurement"]["findings"], [])
+                self.assertEqual(report_rows(self.check_comments_none(0), "measurement", "findings"), [])
 
-    def test_comments_none_elisp_shebang_requires_emacs(self):
+    def test_comments_none_elisp_shebang_requires_emacs(self) -> None:
         config = self.read_file("quality-gate.toml").replace(
             'shebangs = ["sh", "bash", "python*"]', 'shebangs = ["bash"]',
         )
@@ -143,56 +145,59 @@ enforcement = "enforced"
             with self.subTest(shebang=shebang):
                 self.add_file("a.el", f"{shebang}\n(list 1)\n")
                 check = self.check_comments_none(1)
-                self.assertEqual(check["measurement"]["findings"], [
+                self.assertEqual(report_rows(check, "measurement", "findings"), [
                     {"path": "a.el", "line": 1, "text": shebang},
                 ])
 
-    def test_comments_none_elisp_bom_prevents_shebang_exemption(self):
+    def test_comments_none_elisp_bom_prevents_shebang_exemption(self) -> None:
         self.add_file("a.el", "\ufeff#!/usr/bin/emacs --script\n(list 1)\n")
         check = self.check_comments_none(1)
-        self.assertEqual(check["measurement"]["findings"], [
+        self.assertEqual(report_rows(check, "measurement", "findings"), [
             {"path": "a.el", "line": 1, "text": "#!/usr/bin/emacs --script"},
         ])
 
-    def test_comments_none_elisp_near_matches(self):
+    def test_comments_none_elisp_near_matches(self) -> None:
         self.add_file("sample.el", fixture_source("elisp").replace(
             ";;; Code:", ";;; Code: extra\n;; prose",
         ).replace("sample.el ends here", "another.el ends here"))
         check = self.check_comments_none(1)
-        self.assertEqual([row["text"] for row in check["measurement"]["findings"]], [
+        self.assertEqual([row["text"] for row in report_rows(check, "measurement", "findings")], [
             ";;; Code: extra", ";; prose", ";;; another.el ends here",
         ])
 
-    def test_comments_none_elisp_code_requires_exact_commentary(self):
+    def test_comments_none_elisp_code_requires_exact_commentary(self) -> None:
         self.add_file("sample.el", ";;; Documentation:\n;;; Code:\n(message \"ok\")\n")
         check = self.check_comments_none(1)
-        self.assertEqual([row["text"] for row in check["measurement"]["findings"]], [
+        self.assertEqual([row["text"] for row in report_rows(check, "measurement", "findings")], [
             ";;; Documentation:", ";;; Code:",
         ])
 
-    def test_comments_none_elisp_unterminated_source(self):
+    def test_comments_none_elisp_unterminated_source(self) -> None:
         self.add_file("sample.el", "(list 1\n")
-        self.assertIn("cannot read sample.el", self.check_comments_none(1)["reason"])
+        self.assertIn("cannot read sample.el", report_text(self.check_comments_none(1), "reason"))
 
-    def test_comments_none_reason_orders_errors_and_findings(self):
+    def test_comments_none_reason_orders_errors_and_findings(self) -> None:
         self.add_file("a.unknown", "unknown source\n")
         self.add_file("a.py", "# first\n# second\n")
         self.add_file("z.py", "x = 1  # c\n")
         check = self.check_comments_none(1)
-        reason = check["reason"].splitlines()
+        reason = report_text(check, "reason").splitlines()
         self.assertEqual(reason, [
             "a.py:1: # first", "a.py:2: # second", "a.unknown: no comments driver", "z.py:1: # c",
         ])
         self.assertEqual([*reason[:2], reason[-1]], [
-            "{path}:{line}: {text}".format(**row) for row in check["measurement"]["findings"]
+            "{path}:{line}: {text}".format(**row) for row in report_rows(check, "measurement", "findings")
         ])
 
-    def test_comments_names_language_without_a_measurement(self):
+    def test_comments_names_language_without_a_measurement(self) -> None:
         self.add_file("sample.js", "let value = 1;\n")
-        reason = self.check_comments_none(1)["reason"]
+        reason = report_text(self.check_comments_none(1), "reason")
         self.assertIn("javascript: comments not measured", reason)
 
-    def shell_check(self, path, source, tree, *, elapsed=0, decode_budget=30, scan_expires=False):
+    def shell_check(
+        self, path: str, source: str, tree: Mapping[str, object], *, elapsed: int = 0,
+        decode_budget: int = 30, scan_expires: bool = False,
+    ) -> CheckResult:
         self.add_file(path, source)
         config = load_config(self.repo)
         check = config.checks["comments"]
@@ -213,12 +218,14 @@ enforcement = "enforced"
         decode_tree = shell_syntax._decode_tree
         comment_nodes = shell_lang._shell_comment_nodes
 
-        def decode(*args):
-            parsed = decode_tree(*args)
+        def decode(
+            encoded: bytes, filename: str, required: Callable[[dict[str, object]], dict[str, type]],
+        ) -> shell_lang.ShellNode:
+            parsed = decode_tree(encoded, filename, required)
             deadline.seconds = decode_budget
-            return parsed
+            return mapping(parsed, "shell parser tree")
 
-        def scan(parsed):
+        def scan(parsed: shell_lang.ShellNode) -> Iterator[shell_lang.ShellNode]:
             yield from comment_nodes(parsed)
             if scan_expires:
                 deadline.seconds = 0
@@ -239,7 +246,7 @@ enforcement = "enforced"
             run.assert_not_called()
         return checked
 
-    def test_comments_none_shell_findings(self):
+    def test_comments_none_shell_findings(self) -> None:
         source = "# full line\ntrue  # inline\n# shellcheck disable=SC2086\ntrue\n#\n#!/bin/sh\n"
         tree = {
             "Stmts": [
@@ -251,7 +258,7 @@ enforcement = "enforced"
         }
         result = self.shell_check("sample.sh", source, tree)
         self.assertEqual(result.outcome, "fail")
-        self.assertEqual(result.measurement["findings"], [
+        self.assertEqual(report_rows(result.measurement, "findings"), [
             {"path": "sample.sh", "line": 1, "text": "# full line"},
             {"path": "sample.sh", "line": 2, "text": "# inline"},
             {"path": "sample.sh", "line": 3, "text": "# shellcheck disable=SC2086"},
@@ -259,25 +266,25 @@ enforcement = "enforced"
             {"path": "sample.sh", "line": 6, "text": "#!/bin/sh"},
         ])
 
-    def test_comments_none_shell_shebang_and_literals(self):
+    def test_comments_none_shell_shebang_and_literals(self) -> None:
         tree = {"Stmts": [
             {"Comments": [{"Hash": {"Line": 1}, "Text": "!/usr/bin/env bash"}],
              "Cmd": {"Args": [{"Parts": [{"Value": "# inside a string"}]}]}},
             {"Redirs": [{"Hdoc": {"Parts": [{"Value": "# inside a heredoc\n"}]}}]},
         ]}
         result = self.shell_check("sample", fixture_source("shell"), tree)
-        self.assertEqual(result.outcome, "pass", result.reason)
-        self.assertEqual(result.measurement["findings"], [])
+        self.assertEqual(result.outcome, "pass", result.reason or "")
+        self.assertEqual(report_rows(result.measurement, "findings"), [])
 
-    def test_comments_none_shell_indented_shebang(self):
+    def test_comments_none_shell_indented_shebang(self) -> None:
         tree = {"Last": [{"Hash": {"Line": 1}, "Text": "!/bin/sh"}]}
         result = self.shell_check("sample.bash", "  #!/bin/sh\n", tree)
         self.assertEqual(result.outcome, "fail")
-        self.assertEqual(result.measurement["findings"], [
+        self.assertEqual(report_rows(result.measurement, "findings"), [
             {"path": "sample.bash", "line": 1, "text": "#!/bin/sh"},
         ])
 
-    def test_comments_none_shell_dispatch_uses_inventory_detection(self):
+    def test_comments_none_shell_dispatch_uses_inventory_detection(self) -> None:
         for path, shebang, line in (("sample.sh", "", 1), ("script", "#!./bash\n", 2)):
             with self.subTest(path=path):
                 rows = [{"Hash": {"Line": line}, "Text": " shell comment"}]
@@ -287,9 +294,9 @@ enforcement = "enforced"
                 expected = [{"path": path, "line": line, "text": "# shell comment"}]
                 if shebang:
                     expected.insert(0, {"path": path, "line": 1, "text": "#!./bash"})
-                self.assertEqual(result.measurement["findings"], expected)
+                self.assertEqual(report_rows(result.measurement, "findings"), expected)
 
-    def test_comments_none_unknown_interpreter_leaves_shell_suffix_in_charge(self):
+    def test_comments_none_unknown_interpreter_leaves_shell_suffix_in_charge(self) -> None:
         config = self.read_file("quality-gate.toml").replace(
             'shebangs = ["sh", "bash", "python*"]', 'shebangs = ["sh", "bash", "python*", "zsh"]',
         )
@@ -301,11 +308,11 @@ enforcement = "enforced"
         ]}]}
         result = self.shell_check("script.sh", source, tree)
         self.assertEqual(result.outcome, "fail")
-        self.assertEqual(result.measurement["findings"], [
+        self.assertEqual(report_rows(result.measurement, "findings"), [
             {"path": "script.sh", "line": 2, "text": "# shell comment"},
         ])
 
-    def test_comments_none_polyglot_uses_inventory_shell_language(self):
+    def test_comments_none_polyglot_uses_inventory_shell_language(self) -> None:
         config = self.read_file("quality-gate.toml")
         for shebang, pattern in (
             ("#!/bin/sh", "bash*"),
@@ -324,16 +331,16 @@ enforcement = "enforced"
                 ]}]}
                 result = self.shell_check("polyglot.py", source, tree)
                 self.assertEqual(result.outcome, "fail")
-                self.assertEqual(result.measurement["findings"], [
+                self.assertEqual(report_rows(result.measurement, "findings"), [
                     {"path": "polyglot.py", "line": 3, "text": "# shell-only comment"},
                 ])
 
-    def test_comments_none_selected_extensionless_python_symlink(self):
+    def test_comments_none_selected_extensionless_python_symlink(self) -> None:
         self.add_file("source.py", fixture_source("python"))
         (self.repo / "sample").symlink_to("source.py")
-        self.assertEqual(self.check_comments_none(0)["measurement"]["findings"], [])
+        self.assertEqual(report_rows(self.check_comments_none(0), "measurement", "findings"), [])
 
-    def test_inventory_reuses_selected_symlink_language(self):
+    def test_inventory_reuses_selected_symlink_language(self) -> None:
         self.add_file("source.py", fixture_source("python"))
         link = self.repo / "sample"
         link.symlink_to("source.py")
@@ -349,7 +356,7 @@ enforcement = "enforced"
                 )
         self.assertEqual(reads.call_args_list.count(mock.call(link)), 1)
 
-    def test_inventory_does_not_open_unselected_extensionless_symlink(self):
+    def test_inventory_does_not_open_unselected_extensionless_symlink(self) -> None:
         config = self.read_file("quality-gate.toml") + """
 [[rule]]
 pattern = "linked"
@@ -372,34 +379,34 @@ reason = "Reference outside the repository"
         self.assertEqual(classes["linked"], "doc")
         self.assertNotIn(mock.call(link), reads.call_args_list)
 
-    def test_comments_none_shell_deadline_already_spent(self):
+    def test_comments_none_shell_deadline_already_spent(self) -> None:
         result = self.shell_check("sample.sh", "true\n", {}, elapsed=31)
         self.assertEqual(result.outcome, "fail")
-        self.assertIn("cannot read sample.sh: shfmt deadline exceeded", result.reason)
+        self.assertIn("cannot read sample.sh: shfmt deadline exceeded", result.reason or "")
 
-    def test_comments_none_shell_deadline_spent_during_decoding(self):
+    def test_comments_none_shell_deadline_spent_during_decoding(self) -> None:
         tree = {"Last": [{"Hash": {"Line": 1}, "Text": " late"}]}
         result = self.shell_check("sample.sh", "# late\n", tree, decode_budget=0)
         self.assertEqual(result.outcome, "fail")
-        self.assertIn("cannot read sample.sh: shfmt deadline exceeded", result.reason)
-        self.assertEqual(result.measurement["findings"], [])
+        self.assertIn("cannot read sample.sh: shfmt deadline exceeded", result.reason or "")
+        self.assertEqual(report_rows(result.measurement, "findings"), [])
 
-    def test_comments_none_shell_deadline_spent_during_scan(self):
+    def test_comments_none_shell_deadline_spent_during_scan(self) -> None:
         tree = {"Last": [{"Hash": {"Line": 1}, "Text": " late"}]}
         result = self.shell_check("sample.sh", "# late\n", tree, scan_expires=True)
         self.assertEqual(result.outcome, "fail")
-        self.assertIn("cannot read sample.sh: shfmt deadline exceeded", result.reason)
-        self.assertEqual(result.measurement["findings"], [])
+        self.assertIn("cannot read sample.sh: shfmt deadline exceeded", result.reason or "")
+        self.assertEqual(report_rows(result.measurement, "findings"), [])
 
-    def test_comments_none_shell_schema_error(self):
+    def test_comments_none_shell_schema_error(self) -> None:
         tree = {"Last": [{"Hash": {}, "Text": " missing position"}]}
         result = self.shell_check("sample.sh", "# missing position\n", tree)
         self.assertEqual(result.outcome, "fail")
-        self.assertIn("cannot read sample.sh", result.reason)
-        self.assertIn("missing field Hash.Line", result.reason)
-        self.assertEqual(result.measurement["findings"], [])
+        self.assertIn("cannot read sample.sh", result.reason or "")
+        self.assertIn("missing field Hash.Line", result.reason or "")
+        self.assertEqual(report_rows(result.measurement, "findings"), [])
 
-    def test_comments_makefile_finds_make_and_shell_comments(self):
+    def test_comments_makefile_finds_make_and_shell_comments(self) -> None:
         self.add_file("Makefile", (
             "VALUE := value # make\n"
             "all:\n"
@@ -410,7 +417,7 @@ reason = "Reference outside the repository"
             ">@echo '# quoted' \\\n"
             ">  argument # custom prefix\n"
         ))
-        self.assertEqual(self.check_comments_none(1)["measurement"]["findings"], [
+        self.assertEqual(report_rows(self.check_comments_none(1), "measurement", "findings"), [
             {"path": "Makefile", "line": 1, "text": "# make"},
             {"path": "Makefile", "line": 3, "text": "# shell"},
             {"path": "Makefile", "line": 4, "text": "# inline"},
@@ -418,7 +425,7 @@ reason = "Reference outside the repository"
             {"path": "Makefile", "line": 8, "text": "# custom prefix"},
         ])
 
-    def test_comments_makefile_allows_literal_hashes(self):
+    def test_comments_makefile_allows_literal_hashes(self) -> None:
         self.add_file("sample.mk", (
             "VALUE := \\#\n"
             "HASH := $(strip $(subst #,x,y))\n"
@@ -431,16 +438,16 @@ reason = "Reference outside the repository"
             "\t@echo 'continued \\\n"
             "\t# quoted in a continuation'\n"
         ))
-        self.assertEqual(self.check_comments_none(0)["measurement"]["findings"], [])
+        self.assertEqual(report_rows(self.check_comments_none(0), "measurement", "findings"), [])
 
-    def test_comments_toml_finds_hashes_outside_strings(self):
+    def test_comments_toml_finds_hashes_outside_strings(self) -> None:
         self.add_file("sample.toml", 'value = "quoted # hash" # real\n# full\n')
-        self.assertEqual(self.check_comments_none(1)["measurement"]["findings"], [
+        self.assertEqual(report_rows(self.check_comments_none(1), "measurement", "findings"), [
             {"path": "sample.toml", "line": 1, "text": "# real"},
             {"path": "sample.toml", "line": 2, "text": "# full"},
         ])
 
-    def test_comments_toml_allows_literal_hashes(self):
+    def test_comments_toml_allows_literal_hashes(self) -> None:
         source = (
             'basic = "escaped \\" # hash"\n'
             "literal = '# hash'\n"
@@ -448,16 +455,16 @@ reason = "Reference outside the repository"
             "multiline_literal = '''start\n# literal hash\nend'''\n"
         )
         self.add_file("sample.toml", source)
-        self.assertEqual(self.check_comments_none(0)["measurement"]["findings"], [])
+        self.assertEqual(report_rows(self.check_comments_none(0), "measurement", "findings"), [])
 
-    def test_comment_language_preserves_inventory_and_recognizes_config_paths(self):
+    def test_comment_language_preserves_inventory_and_recognizes_config_paths(self) -> None:
         self.assertEqual(languages.comment_language("sample.toml", "bash"), "bash")
         self.assertEqual(languages.comment_language("nested/gnumakefile", None), "make")
         self.assertEqual(languages.comment_language("nested/rules.MK", None), "make")
         self.assertEqual(languages.comment_language("nested/settings.TOML", None), "toml")
         self.assertIsNone(languages.comment_language("sample.txt", None))
 
-    def test_make_recipe_prefix_can_reset_to_tab(self):
+    def test_make_recipe_prefix_can_reset_to_tab(self) -> None:
         scanner = comments._MakeComments(prefix=">")
         scanner.update_rule(".RECIPEPREFIX :=", False)
         self.assertEqual(scanner.prefix, "\t")
@@ -465,21 +472,21 @@ reason = "Reference outside the repository"
         self.assertEqual(scanner.scan("# between recipe lines"), 0)
         self.assertEqual(scanner.scan("\t@# recipe"), 2)
 
-    def test_make_reader_tracks_a_comment_on_a_continued_recipe(self):
+    def test_make_reader_tracks_a_comment_on_a_continued_recipe(self) -> None:
         path = "rules.mk"
         self.add_file(path, "all:\n\t@echo \\\n\t argument # real\n")
         self.assertEqual(comments._make_comments(self.repo / path, path), [
             comments.Finding(path, 3, "# real"),
         ])
 
-    def test_toml_reader_tracks_a_comment_after_a_multiline_string(self):
+    def test_toml_reader_tracks_a_comment_after_a_multiline_string(self) -> None:
         path = "settings.toml"
         self.add_file(path, 'value = """start\n# literal\nend""" # real\n')
         self.assertEqual(comments._toml_comments(self.repo / path, path), [
             comments.Finding(path, 3, "# real"),
         ])
 
-    def test_config_comment_drivers_report_decode_errors_with_paths(self):
+    def test_config_comment_drivers_report_decode_errors_with_paths(self) -> None:
         source = comments.CommentSource(
             self.repo, adapters._parse_shell, runner.remaining_budget, "emacs", 30,
         )
@@ -492,7 +499,7 @@ reason = "Reference outside the repository"
                 self.assertEqual(error.path, path)
                 self.assertIn(f"cannot read {path}", error.text)
 
-    def test_comments_none_measures_gate_package_directly(self):
+    def test_comments_none_measures_gate_package_directly(self) -> None:
         files = [
             path.relative_to(GATE).as_posix()
             for path in (GATE / "quality_gate").rglob("*") if path.suffix in {".py", ".el"}
