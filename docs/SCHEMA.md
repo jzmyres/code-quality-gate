@@ -1930,14 +1930,24 @@ unsupported Python launcher leaves the check unmeasured with the configured
 command and supported kinds in the reason. Emacs Lisp uses ERT symbol names.
 Aggregate command and shell reports have no native IDs for this check.
 
-Each new or altered ID is replayed once, grouped by suite. An ID present only
-in the candidate is new. An ID present on both sides is altered when its own
+Discovery counts new and altered IDs. An ID present only in the candidate is
+new. An ID present on both sides is altered when its own
 definition differs. For unittest, the sharder, and pytest, discovery compares
 the source of the unwrapped test method or function, including any subTests.
 For ERT it compares the printed `ert-deftest` form before macro expansion.
 For doctest files such as `shell-tests.txt` it compares the individual example's
 input, expected output, expected exception, and option overrides. A missing
 definition for a shared ID leaves the check unmeasured.
+
+If the diff from the base changes at least one file in `test_classes` and every
+class matched by a changed path is in `test_classes`, the result records
+`test_only = true`. Unclassified paths count as neither side.
+Classification uses the current rules with the base rules as a fallback.
+After successful discovery, the check skips replay and passes with the reason
+`test-only change: no production file changed, nothing to prove red`. The
+human output also gives the new and altered test counts. Other measured results
+record `test_only = false` and replay each new or altered ID once, grouped by
+suite, subject to trailer exemptions.
 
 The replay checkout combines base production files with the candidate's inventory
 files from `test_classes`. Declare classes containing defining files, support
@@ -1953,8 +1963,8 @@ failure is red evidence for the tests it prevents. The report names each such
 test and quotes the overlay error. If the base suite also fails to start, the
 reason includes both failures. Skips, missing results,
 and an absent or unusable base give `execution = "not_run"` and
-`outcome = "unsupported"`. A measured change with zero new and zero altered
-IDs passes and reports `no new tests`.
+`outcome = "unsupported"`. When the replay requirement applies, a measured
+change with zero new and zero altered IDs passes and reports `no new tests`.
 
 A Git commit in `BASE..HEAD` can exempt an exact ID with the trailer
 `Characterization-Test: <test id>`. The finding has `subject`, `file`, `kind`

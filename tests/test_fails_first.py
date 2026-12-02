@@ -87,6 +87,7 @@ NEW_TEST = """
         self.assertEqual(a.answer, 2)
 """
 GREEN_TEST = NEW_TEST.replace("a.answer, 2", "a.answer, 1")
+TEST_ONLY_REASON = "test-only change: no production file changed, nothing to prove red"
 ERT_SUITE = """
 [checks.ert]
 adapter = "elisp_tests"
@@ -177,12 +178,14 @@ reason = "Test support"
         self.add_file("tests/support.py", "old_helper = 1\n")
         self.commit_all()
         self.base_sha = self.git("rev-parse", "HEAD").stdout.strip()
+        self.add_file("a.py", "answer = 2\n")
         self.add_file("tests/support.py", "new_helper = 2\n")
         self.add_file(TEST_FILE, PYTHON_TEST_HEADER + "\nfrom support import new_helper\n"
                       + OLD_TEST + NEW_TEST.replace("a.answer", "new_helper"))
 
         result = self.check()
         self.assertEqual(result["outcome"], "fail", result)
+        self.assertIs(report_value(result, "measurement", "test_only"), expr2=False)
         finding, = report_rows(result, "findings")
         self.assertEqual((finding["subject"], finding["status"]), (TEST_ID, "passed_on_base"))
 
@@ -306,16 +309,55 @@ reason = "Test support"
         self.assertTrue((self.repo / "new-test-ran").is_file())
         self.assertFalse((self.repo / "old-test-ran").exists())
 
-    def test_new_test_passes_on_the_base(self) -> None:
+    def test_test_only_change_skips_replay_and_counts_changed_tests(self) -> None:
+        from quality_gate import fails_first
+
+        altered = OLD_TEST.replace("a.answer = 2", "self.assertEqual(a.answer, 1)")
+        self.add_file(TEST_FILE, PYTHON_TEST_HEADER + altered + GREEN_TEST)
+        with mock.patch.object(fails_first._Suite, "replay", autospec=True,
+                               side_effect=fails_first._Suite.replay) as replay:
+            process, document = self.run_json("--only", "fails-first", "--diff-base", self.base_sha)
+
+        result = self.check_by_id(document, "fails-first")
+        self.assertEqual(result["outcome"], "pass", result)
+        self.assertEqual(result["reason"], TEST_ONLY_REASON)
+        self.assertIn(f"{TEST_ONLY_REASON} (1 new, 1 altered)", process.stderr)
+        self.assertIs(report_value(result, "measurement", "test_only"), expr2=True)
+        self.assertEqual(report_value(result, "measurement", "new_tests"), 1)
+        self.assertEqual(report_value(result, "measurement", "altered_tests"), 1)
+        self.assertEqual(report_value(result, "measurement", "proved_red"), 0)
+        self.assertEqual(report_rows(result, "findings"), [])
+        replay.assert_not_called()
+
+    def test_test_changes_with_unclassified_docs_skip_replay(self) -> None:
+        obsolete = self.add_file("docs/obsolete.txt", "Old documentation\n")
+        self.commit_all()
+        self.base_sha = self.git("rev-parse", "HEAD").stdout.strip()
+        obsolete.unlink()
         self.add_file(TEST_FILE, PYTHON_TEST_HEADER + OLD_TEST + GREEN_TEST)
+        self.commit_all()
+
+        result = self.assert_passes(1)
+        self.assertEqual(result["reason"], TEST_ONLY_REASON)
+        self.assertIs(report_value(result, "measurement", "test_only"), expr2=True)
+
+    def test_test_changes_with_one_production_file_get_full_judgement(self) -> None:
+        self.add_file("a.py", "answer = 2\n")
+        altered = OLD_TEST.replace("a.answer = 2", "self.assertGreater(a.answer, 0)")
+        self.add_file(TEST_FILE, PYTHON_TEST_HEADER + altered + NEW_TEST)
         result = self.check()
         self.assertEqual(result["outcome"], "fail", result)
-        self.assertEqual(result["reason"], "new tests passed on the base")
+        self.assertEqual(result["reason"], "altered tests passed on the base")
+        self.assertEqual(report_value(result, "measurement", "new_tests"), 1)
+        self.assertEqual(report_value(result, "measurement", "altered_tests"), 1)
+        self.assertEqual(report_value(result, "measurement", "red_tests"), [TEST_ID])
         finding, = report_rows(result, "findings")
-        self.assertEqual((finding["subject"], finding["kind"]), (TEST_ID, "new"))
+        self.assertEqual((finding["subject"], finding["kind"]), (OLD_TEST_ID, "altered"))
         self.assertTrue(finding["blocking"])
+        self.assertIs(report_value(result, "measurement", "test_only"), expr2=False)
 
     def test_added_subtest_assertion_passing_on_base_is_blocking(self) -> None:
+        self.add_file("a.py", 'answer = int("1")\n')
         altered = OLD_TEST.replace(
             "        a.answer = 2",
             '        with self.subTest("existing behavior"):\n'
@@ -326,6 +368,7 @@ reason = "Test support"
 
         result = self.check()
         self.assertEqual(result["outcome"], "fail", result)
+        self.assertIs(report_value(result, "measurement", "test_only"), expr2=False)
         self.assertEqual(report_value(result, "measurement", "new_tests"), 0)
         self.assertEqual(report_value(result, "measurement", "altered_tests"), 1)
         finding, = report_rows(result, "findings")
@@ -463,10 +506,12 @@ reason = "Test support"
         ])
 
     def test_characterization_trailer_exempts_one_test(self) -> None:
+        self.add_file("a.py", 'answer = int("1")\n')
         self.add_file(TEST_FILE, PYTHON_TEST_HEADER + OLD_TEST + GREEN_TEST)
         self.commit_all(f"Document current behavior\n\nCharacterization-Test: {TEST_ID}")
         commit = self.git("rev-parse", "HEAD").stdout.strip()
         result = self.assert_passes(1)
+        self.assertIs(report_value(result, "measurement", "test_only"), expr2=False)
         finding, = report_rows(result, "findings")
         self.assertEqual((finding["subject"], finding["commit"]), (TEST_ID, commit))
         self.assertEqual(finding["status"], "exempted")
@@ -805,10 +850,12 @@ new_value = 2
     def test_replay_probe_without_a_receipt_is_not_measured(self) -> None:
         from quality_gate import fails_first
 
+        self.add_file("a.py", "answer = 2\n")
         self.add_file(TEST_FILE, PYTHON_TEST_HEADER + OLD_TEST + NEW_TEST)
         with mock.patch.object(fails_first._Suite, "replay", side_effect=OSError("probe timed out")):
             result = self.check()
         self.assertEqual((result["execution"], result["outcome"]), ("not_run", "unsupported"), result)
+        self.assertIs(report_value(result, "measurement", "test_only"), expr2=False)
         self.assertIn("suite unit overlay replay: probe timed out", report_text(result, "reason"))
         self.assertEqual(report_value(result, "measurement", "proved_red"), 0)
 

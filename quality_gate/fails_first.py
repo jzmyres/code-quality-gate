@@ -5,6 +5,7 @@ import json
 import os
 import sys
 import time
+from collections import Counter
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
@@ -15,9 +16,11 @@ from .files import (
     DiffBaseOverride,
     GitExecution,
     MeasurementUnavailableError,
+    changed_paths,
     enumerate_entries,
     matching_rules,
     path_stamp,
+    untracked_files,
     worktree_blob,
 )
 from .files import (
@@ -42,6 +45,7 @@ from .test_results import Outcome, SuiteEvidence
 
 
 _TEST_CLASSES_EXPECTED = "a non-empty list of declared class names"
+_TEST_ONLY_REASON = "test-only change: no production file changed, nothing to prove red"
 _BLOCKING_LABELS = {("altered",): "altered", ("new",): "new", ("altered", "new"): "new and altered"}
 _FINDING_TEXT = {
     "passed_on_base": "{subject} passed on the base",
@@ -211,14 +215,29 @@ def _overlay(context: AdapterContext, base: Path, policy_path: Path) -> None:
             _install_test_file(context.root, base, path)
 
 
+def _test_only_change(
+    context: AdapterContext, sha: str, test_classes: frozenset[str], historic_rules: tuple[Rule, ...],
+) -> bool:
+    operation = "fails-first changed files"
+    paths = changed_paths(context.root, sha, operation)
+    paths.update(untracked_files(context.root, operation))
+    classes = {
+        rule.class_name
+        for path in paths
+        for _, rule in (matching_rules(path, context.config.rules) or matching_rules(path, historic_rules))
+    }
+    return bool(classes) and classes <= test_classes
+
+
 @dataclass
 class _Evidence:
-    counts: dict[_TestKind, int] = field(default_factory=lambda: {"new": 0, "altered": 0})
+    counts: Counter[_TestKind] = field(default_factory=Counter)
     red: dict[_JudgedTest, str | None] = field(default_factory=dict)
     findings: list[dict[str, object]] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
     unsupported: list[str] = field(default_factory=list)
     duration_seconds: float = 0.0
+    test_only: bool = False
 
     def record(self, test: _JudgedTest, outcome: Outcome | None, *, startup_failure: str | None) -> None:
         if startup_failure is not None or outcome in (Outcome.FAILED, Outcome.ERRORED):
@@ -259,7 +278,9 @@ class _Evidence:
 
     def summary(self, prefix: str) -> tuple[str, ...]:
         new, altered = self.counts["new"], self.counts["altered"]
-        if new + altered:
+        if self.test_only and not self.errors:
+            summary = f"{_TEST_ONLY_REASON} ({new} new, {altered} altered)"
+        elif new + altered:
             counts = f"{new} new tests"
             if altered:
                 counts += f", {altered} altered tests"
@@ -425,6 +446,8 @@ class _SuitePolicy:
 def _replay_changed(
     context: AdapterContext, sha: str, replay: Path, groups: list[_Replay], evidence: _Evidence,
 ) -> None:
+    if not evidence.counts:
+        return
     _exempt_characterizations(groups, evidence, _characterizations(context.root, sha))
     pending = [group for group in groups if group.tests]
     if not pending:
@@ -444,6 +467,8 @@ def _base_policy(path: Path) -> RawTable:
 
 def _measure(context: AdapterContext, sha: str, suites: list[_Suite], policy: _SuitePolicy) -> _Evidence:
     evidence = _Evidence()
+    spec = context.check.spec
+    assert isinstance(spec, _FailsFirstSpec)
     if not suites:
         evidence.errors.append("no configured suites with native test IDs")
         return evidence
@@ -452,13 +477,14 @@ def _measure(context: AdapterContext, sha: str, suites: list[_Suite], policy: _S
             base = Path(directory) / "repo"
             _checkout(context.root, sha, base)
             policy_path = base / context.config.path.name
-            historic = policy.discover_base(policy_path, _base_policy(policy_path))
+            raw = _base_policy(policy_path)
+            historic_rules = parse_rules(raw, policy_path)
+            evidence.test_only = _test_only_change(context, sha, spec.test_classes, historic_rules)
+            historic = policy.discover_base(policy_path, raw)
             evidence.errors.extend(historic.errors)
             groups = _discover_changed(context.root, suites, historic)
-            for group in groups:
-                for test in group.tests.values():
-                    evidence.counts[test.kind] += 1
-            if any(evidence.counts.values()):
+            evidence.counts = Counter(test.kind for group in groups for test in group.tests.values())
+            if not evidence.test_only:
                 _replay_changed(context, sha, Path(directory) / "replay", groups, evidence)
     except (OSError, GateError, ValueError, KeyError, TypeError) as error:
         evidence.errors.append(str(error))
@@ -474,7 +500,8 @@ def _verdict(context: AdapterContext, start: float, evidence: _Evidence) -> Chec
     kinds = {str(row[KIND_FIELD]) for row in evidence.findings if row["blocking"]}
     if label := _BLOCKING_LABELS.get(tuple(sorted(kinds))):
         return check_result(context.check, start, "fail", reason=f"{label} tests passed on the base")
-    return check_result(context.check, start, "pass")
+    reason = _TEST_ONLY_REASON if evidence.test_only else None
+    return check_result(context.check, start, "pass", reason=reason)
 
 
 def _report(
@@ -490,7 +517,7 @@ def _report(
         "new_tests": new, "altered_tests": altered, "proved_red": len(red),
         "red_tests": [test.name for test in red], "red_test_details": [test.report() for test in red],
         "startup_proofs": {test.name: proof for test, proof in evidence.red.items() if proof is not None},
-        "unmeasured_suites": unsupported,
+        "unmeasured_suites": unsupported, "test_only": evidence.test_only,
     }
     evidence.duration_seconds = result.duration_seconds
     evidence.unsupported = unsupported

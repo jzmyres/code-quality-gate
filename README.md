@@ -1099,6 +1099,13 @@ doctest example including its expected output in a file such as
 unsupported Python test launcher leaves the check unmeasured and reports
 the command and supported launcher kinds.
 
+When all classified changes from the diff base belong to the test side,
+fails-first still counts new and altered tests by discovery. It skips replay
+and passes with `test-only change: no production file changed, nothing to prove red`.
+Unclassified paths, such as documentation outside the inventory classes, count
+as neither side. A change in any class outside `test_classes` keeps the replay
+requirement for new and altered tests.
+
 Replay starts from a temporary checkout of the base's production code and
 applies the candidate's entire test side. The required `test_classes` list names
 the inventory classes that contain test sources, support files, suite runners,
@@ -1113,8 +1120,9 @@ base. The report names each test proved red this way and quotes the overlay
 error. If both attempts fail to start, the check is unmeasured and reports both
 reasons. A test that passes on the base is a blocking finding. The report labels
 each proved-red, passing-on-base, or exempted test as new or altered. A change
-with neither reports `no new tests` and passes after successful discovery. A
-missing or unusable base or an unavailable test result leaves the check unmeasured.
+with neither reports `no new tests` after successful discovery when the replay
+requirement applies. A missing or unusable base or an unavailable test result
+leaves the check unmeasured.
 
 For a test that deliberately documents existing behavior, add the Git trailer
 `Characterization-Test: <test id>` to a commit in the judged change. Use its
