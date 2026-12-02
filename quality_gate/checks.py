@@ -2360,7 +2360,8 @@ def command_check(
     try:
         if trust is None or options.scope is None or options.scope.name != "full" or options.record:
             raise UsageError("--coverage-export requires an explicit trusted --full check")
-        with coverage_export.export_workspace(options.coverage_export) as scratch:
+        parent = Path(options.coverage_export).absolute().parent
+        with publication_directory(prefix=".qg-coverage-", dir=parent) as scratch:
             export = coverage_export.prepare_export(root, options.coverage_export, Path(scratch))
             return _command_check(root, config, trust=trust, options=options, export=export)
     except OSError as error:
@@ -2427,7 +2428,8 @@ def _command_check(
         except (GateError, OSError, ValueError) as error:
             code = 2
             document["decision"] = "error"
-            document["error"] = f"coverage export: {error}"
-            notices.append(document["error"])
+            message = f"coverage export: {error}"
+            document["error"] = message
+            notices.append(message)
     _publish_check(document, results, notices, json_output=json_output)
     return code

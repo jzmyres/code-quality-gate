@@ -4,10 +4,10 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import tempfile
 import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import TypedDict
 
 from .files import run_git, split_nul
 from .gate_result import CheckResult, CoverageEvidence, RunDocument, consumer_identity
@@ -18,7 +18,15 @@ def _sha256(content: bytes) -> str:
     return hashlib.sha256(content).hexdigest()
 
 
-def _json_bytes(document: object) -> bytes:
+class _Manifest(TypedDict):
+    schema: int
+    revision: str
+    tree: str
+    checks: list[str]
+    files: dict[str, str]
+
+
+def _json_bytes(document: RunDocument | _Manifest) -> bytes:
     return (json.dumps(document, sort_keys=True, allow_nan=False) + "\n").encode()
 
 
@@ -104,10 +112,11 @@ class CoverageExport:
             raise GateError("candidate revision changed during coverage export")
         with zipfile.ZipFile(self.archive, "a", compression=zipfile.ZIP_DEFLATED) as bundle:
             self._write(bundle, "verdict.json", _json_bytes(document))
-            bundle.writestr("manifest.json", _json_bytes({
-                "schema": 1, "revision": self.revision, "tree": _tree(self.root, self.revision),
-                "checks": self.suites, "files": self.files,
-            }))
+            manifest = _Manifest(
+                schema=1, revision=self.revision, tree=_tree(self.root, self.revision),
+                checks=self.suites, files=self.files,
+            )
+            bundle.writestr("manifest.json", _json_bytes(manifest))
         os.link(self.archive, self.destination)
 
 
@@ -119,9 +128,3 @@ def prepare_export(root: Path, supplied: str, scratch: Path) -> CoverageExport:
     if not destination.parent.is_dir():
         raise UsageError(f"coverage export parent does not exist: {destination.parent}")
     return CoverageExport(destination, root, _clean_revision(root), scratch / "coverage.zip")
-
-
-def export_workspace(destination: str | None) -> tempfile.TemporaryDirectory[str]:
-    """Keep staging on the destination filesystem for atomic publication."""
-    parent = Path(destination).absolute().parent if destination is not None else None
-    return tempfile.TemporaryDirectory(prefix=".qg-coverage-", dir=parent)
