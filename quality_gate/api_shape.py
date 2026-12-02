@@ -16,7 +16,14 @@ from .adapter_core import (
     language_measurement,
 )
 from .files import MeasurementUnavailableError, partition_languages, source_languages
-from .gate_result import PATH_FIELD, CheckResult, RatchetRecord, finish_ratchet, ratchet_error
+from .gate_result import (
+    PATH_FIELD,
+    CheckResult,
+    RatchetRecord,
+    finish_ratchet,
+    ratchet_error,
+    measurement_payload,
+)
 from .policy import GateError, ParsedSpec, config_error
 
 _STOP_WORDS = frozenset("return returns the a an of for to and".split())
@@ -144,7 +151,7 @@ def _run(context: AdapterContext) -> CheckResult:
             findings=static_findings.aggregate("api_shape", occurrences),
             entries=[],
             domain=ratchet.Domain.all(),
-            measurement=_report(context.prefix, rows, unavailable),
+            measurement=measurement_payload(_report(context.prefix, rows, unavailable)),
         ),
     )
 

@@ -17,7 +17,7 @@ from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from itertools import product
 from pathlib import Path, PurePosixPath
-from typing import Protocol, TypedDict, runtime_checkable
+from typing import NotRequired, Protocol, TypedDict, runtime_checkable
 
 from .policy import (
     STANDALONE_BUILTINS as STANDALONE_BUILTINS,
@@ -520,15 +520,25 @@ def format_class_names(names: list[str]) -> str:
     return ", ".join(names) or "none"
 
 
+class CheckSelectionReport(TypedDict):
+    """Expose the selected and omitted inputs of a bounded check."""
+    selected: dict[str, str]
+    left_out: dict[str, str]
+    reason: str
+    selected_count: NotRequired[int]
+
+
 @dataclass
 class CheckSelection:
     """Retain included and omitted paths with the reason a check has a restricted input."""
     selected: dict[str, str]
     left_out: dict[str, str]
     reason: str
-    def report(self) -> dict[str, object]:
+    def report(self) -> CheckSelectionReport:
         """Serialize class counts and omissions for a bounded evidence record."""
-        return {"selected": self.selected.copy(), "left_out": self.left_out.copy(), "reason": self.reason}
+        return CheckSelectionReport(
+            selected=self.selected.copy(), left_out=self.left_out.copy(), reason=self.reason,
+        )
 
 
 def requested_scope(

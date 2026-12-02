@@ -8,13 +8,13 @@ from dataclasses import dataclass
 from importlib import import_module
 from unittest import mock
 
+from support import fixture_mapping
 from support import BASE_CONFIG, GATE, FixtureCase, fixture_context, output, report_rows, report_text
 
 from quality_gate import adapters, comments, languages, runner, shell_lang, shell_syntax, static_findings
 from quality_gate import files as inventory
 from quality_gate.adapters import load_config
 from quality_gate.gate_result import CheckResult
-from quality_gate.json_input import mapping
 
 __all__ = ()
 
@@ -251,7 +251,7 @@ enforcement = "enforced"
         ) -> shell_lang.ShellNode:
             parsed = decode_tree(encoded, filename, required)
             deadline.seconds = decode_budget
-            return mapping(parsed, "shell parser tree")
+            return fixture_mapping(parsed, "shell parser tree")
 
         def scan(parsed: shell_lang.ShellNode) -> Iterator[shell_lang.ShellNode]:
             yield from comment_nodes(parsed)

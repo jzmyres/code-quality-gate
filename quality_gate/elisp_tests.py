@@ -7,7 +7,7 @@ import re
 import sys
 import tempfile
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from itertools import zip_longest
 from pathlib import Path
@@ -27,13 +27,14 @@ from quality_gate.elisp_shards import STAGE_FILENAME, selected_worker_count, sta
 from quality_gate.files import MeasurementUnavailableError, select_files
 from quality_gate.gate_result import (
     CheckResult,
+    EdebugDefinition,
     TestEvidence,
     TimedCheck,
     check_result,
     finish_test_result,
     tests_result,
 )
-from quality_gate.json_input import JsonObject, load_json
+from quality_gate.json_input import load_json
 from quality_gate.policy import (
     DEFAULT_TESTS_BUDGET_SECONDS,
     GateError,
@@ -214,15 +215,6 @@ class _ErtResult(TypedDict):
     condition: NotRequired[str]
 
 
-class _ErtDefinition(TypedDict):
-    symbol: str
-    file: str
-    position: int
-    stop_points: int
-    reached: int
-    visits: NotRequired[list[int]]
-
-
 class _ErtReport(TypedDict):
     emacs_version: object
     selected: int
@@ -231,7 +223,7 @@ class _ErtReport(TypedDict):
     skipped: int
     selected_ids: list[str]
     test_results: list[_ErtResult]
-    definitions: list[_ErtDefinition]
+    definitions: list[EdebugDefinition]
 
 
 type TestRecord = test_results.TestRecord
@@ -346,7 +338,7 @@ def _result_duration(duration: object) -> bool:
             and 0 <= duration <= sys.float_info.max)
 
 
-def _validate_result_times(row: JsonObject, label: str) -> None:
+def _validate_result_times[Value](row: Mapping[str, Value], label: str) -> None:
     if not _result_duration(row["duration_seconds"]):
         raise ValueError(f"{label}: invalid duration {row['duration_seconds']!r}")
     if not _result_duration(row.get("cpu_seconds", 0)):
@@ -572,17 +564,17 @@ def _read_document(path: Path) -> object:
         raise ValueError(f"a JSON result document, got {error}") from error
 
 
-def _definition_location(item: _ErtDefinition) -> tuple[str, int, str]:
+def _definition_location(item: EdebugDefinition) -> tuple[str, int, str]:
     return item["file"], item["position"], item["symbol"]
 
 
-def _definition_signature(item: _ErtDefinition | None) -> tuple[str, int, str, int] | None:
+def _definition_signature(item: EdebugDefinition | None) -> tuple[str, int, str, int] | None:
     if item is not None:
         return (*_definition_location(item), item["stop_points"])
     return None
 
 
-def _sum_definitions(first: list[_ErtDefinition], current: list[_ErtDefinition]) -> None:
+def _sum_definitions(first: list[EdebugDefinition], current: list[EdebugDefinition]) -> None:
     expected = sorted(first, key=_definition_location)
     actual = sorted(current, key=_definition_location)
     for previous, definition in zip_longest(expected, actual):

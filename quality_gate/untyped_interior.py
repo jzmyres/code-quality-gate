@@ -16,6 +16,7 @@ from .adapter_core import (
 )
 from .files import MeasurementUnavailableError, partition_languages, source_languages
 from .gate_result import (
+    measurement_payload,
     PATH_FIELD,
     CheckResult,
     RatchetRecord,
@@ -133,10 +134,10 @@ def _finish(
             findings=static_findings.aggregate(_FAMILY, occurrences),
             entries=entries,
             domain=_domain(entries, unavailable),
-            measurement={
+            measurement=measurement_payload({
                 "findings": [item.detail for item in occurrences],
                 "not_measured": _report_unavailable(context.prefix, unavailable),
-            },
+            }),
         ),
     )
 

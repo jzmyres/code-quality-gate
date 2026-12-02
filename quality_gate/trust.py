@@ -21,7 +21,7 @@ from contextlib import AbstractContextManager
 from dataclasses import asdict, dataclass, field, replace
 from datetime import date
 from pathlib import Path, PurePosixPath
-from typing import Literal, TypedDict
+from typing import Literal
 
 from . import policy
 from . import tools as tools_module
@@ -36,7 +36,14 @@ from .files import (
     split_nul,
     type_name,
 )
-from .gate_result import PATH_FIELD, RunDocument
+from .gate_result import (
+    GateFileIdentity,
+    ProtectedInputReport,
+    RunDocument,
+    TrustIdentity,
+    TrustReport,
+    TrustToolIdentity,
+)
 from .payload import PAYLOAD_SHA256_FIELD
 from .policy import CheckDef, Config, GateError, PolicyValidation
 from .policy import UsageError as UsageError
@@ -62,12 +69,11 @@ class _ProtectedInput:
     def identity(self) -> dict[str, str | None]:
         return {"rev_sha256": self.rev_sha256, "candidate_sha256": self.candidate_sha256}
 
-    def to_json(self) -> dict[str, object]:
-        document: dict[str, object] = {
-            PATH_FIELD: self.path,
-            **self.identity(),
-            "status": self.status,
-        }
+    def to_json(self) -> ProtectedInputReport:
+        document = ProtectedInputReport(
+            path=self.path, rev_sha256=self.rev_sha256,
+            candidate_sha256=self.candidate_sha256, status=self.status,
+        )
         if self.kind == "baseline":
             document["ignored_entries"] = list(self.ignored_entries)
         return document
@@ -112,8 +118,8 @@ class Trust:
     temporary: list[tempfile.TemporaryDirectory[str]] = field(
         default_factory=list
     )
-    identity_before: _Identity | None = None
-    identity_after: _Identity | None = None
+    identity_before: TrustIdentity | None = None
+    identity_after: TrustIdentity | None = None
 
     def activate(self) -> AbstractContextManager[None]:
         """Use the authorized tool lock while the associated run measures its candidate."""
@@ -124,15 +130,13 @@ class Trust:
         for directory in reversed(self.temporary):
             directory.cleanup()
 
-    def to_json(self) -> dict[str, object]:
+    def to_json(self) -> TrustReport:
         """Expose authorization decisions and observed identities for the versioned trust report."""
-        return {
-            PATH_FIELD: str(self.trusted),
-            "digest": self.reader.digest(),
-            "protected": [item.to_json() for item in self.protected],
-            "identity_before": self.identity_before,
-            "identity_after": self.identity_after,
-        }
+        return TrustReport(
+            path=str(self.trusted), digest=self.reader.digest(),
+            protected=[item.to_json() for item in self.protected],
+            identity_before=self.identity_before, identity_after=self.identity_after,
+        )
 
     def blocked_notices(self) -> list[str]:
         """List protected changes that need explicit authorization before checks can run."""
@@ -776,24 +780,6 @@ def _effective_lock(
     return path, _declared_status(item, allowed)
 
 
-class _GateIdentity(TypedDict, total=False):
-    digest: str
-    files: dict[str, str]
-
-
-class _ToolIdentity(TypedDict, total=False):
-    version: str
-    payload_sha256: str | None
-
-
-class _Identity(TypedDict, total=False):
-    revision: str
-    protected: dict[str, dict[str, str | None]]
-    effective_inputs: dict[str, str | None]
-    tools: dict[str, _ToolIdentity]
-    gate: _GateIdentity
-
-
 def _gate_files(root: Path) -> list[Path]:
     package = root / "quality_gate"
     return [root / "qg.py", *sorted(
@@ -802,7 +788,7 @@ def _gate_files(root: Path) -> list[Path]:
     )]
 
 
-def _gate_identity(root: Path) -> _GateIdentity:
+def _gate_identity(root: Path) -> GateFileIdentity:
     files: dict[str, str] = {}
     for path in _gate_files(root):
         if not path.is_file():
@@ -830,7 +816,7 @@ def _tool_digest(tool: Tool) -> str | None:
         return "invalid"
 
 
-def _tool_identity(tools: dict[str, Tool]) -> dict[str, _ToolIdentity]:
+def _tool_identity(tools: dict[str, Tool]) -> dict[str, TrustToolIdentity]:
     return {
         name: {
             "version": tool.version,
@@ -902,7 +888,7 @@ def _tree_protected_identity(
     }
 
 
-def _capture_identity(trust: Trust) -> _Identity:
+def _capture_identity(trust: Trust) -> TrustIdentity:
     scope = _protected_scope(trust.root, trust.reader, trust.rev_config, trust.config)
     return {
         "revision": trust.revision,
@@ -923,7 +909,7 @@ def _section_problems(
     ]
 
 
-def _identity_problems(before: _Identity, after: _Identity) -> list[str]:
+def _identity_problems(before: TrustIdentity, after: TrustIdentity) -> list[str]:
     old_gate, new_gate = before.get("gate"), after.get("gate")
     return [
         *_section_problems(before.get("protected", {}), after.get("protected", {}), "protected input"),

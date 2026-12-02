@@ -305,7 +305,10 @@ class _Evaluation:
     exceptions: bool
 
 
-_BASELINE_KEYS = ("check", "metric_version", "entry")
+_BASELINE_CHECK = "check"
+_METRIC_VERSION_FIELD = "metric_version"
+_BASELINE_ENTRIES = "entry"
+_BASELINE_KEYS = (_BASELINE_CHECK, _METRIC_VERSION_FIELD, _BASELINE_ENTRIES)
 
 
 def _baseline_error(path: Path, key: str, expected: str, actual: str) -> GateError:
@@ -333,7 +336,7 @@ def _read_baseline(path: Path) -> dict[str, object]:
 def _check_header(
     path: Path, baseline: dict[str, object], check_id: str, metric_version: str
 ) -> None:
-    expected = {"check": check_id, "metric_version": metric_version}
+    expected = {_BASELINE_CHECK: check_id, _METRIC_VERSION_FIELD: metric_version}
     for key, want in expected.items():
         value = baseline.get(key)
         where = f"{want!r} (the configured check)"
@@ -405,7 +408,7 @@ def _entry_bound(path: Path, where: str, raw: dict[str, object]) -> float:
 
 
 def _entry_reason(path: Path, where: str, raw: dict[str, object]) -> str:
-    reason = raw.get("reason", "")
+    reason = raw.get(_BASELINE_REASON, "")
     if isinstance(reason, str):
         return reason
     raise _baseline_error(
@@ -416,20 +419,24 @@ def _entry_reason(path: Path, where: str, raw: dict[str, object]) -> str:
 def _entry_expires(
     path: Path, where: str, raw: dict[str, object]
 ) -> datetime.date | None:
-    if "expires" not in raw:
+    if _BASELINE_EXPIRY not in raw:
         return None
-    expires = _date_value(raw["expires"])
+    expires = _date_value(raw[_BASELINE_EXPIRY])
     if expires is not None:
         return expires
     raise _baseline_error(
         path,
         f"{where}.expires",
         "a TOML date",
-        describe(raw["expires"]),
+        describe(raw[_BASELINE_EXPIRY]),
     )
 
 
-_BASELINE_ENTRY_KEYS = ("subject", "bound", "reason", "expires")
+_BASELINE_SUBJECT = "subject"
+_BASELINE_BOUND = "bound"
+_BASELINE_REASON = "reason"
+_BASELINE_EXPIRY = "expires"
+_BASELINE_ENTRY_KEYS = (_BASELINE_SUBJECT, _BASELINE_BOUND, _BASELINE_REASON, _BASELINE_EXPIRY)
 
 
 def _parse_baseline_entry(
@@ -583,10 +590,10 @@ def load_baseline(
                 f"{path}: {key}: unknown key; allowed keys: {allowed}"
             )
     _check_header(path, baseline, metric.check_id, metric.metric_version)
-    raw_entries = baseline.get("entry", [])
+    raw_entries = baseline.get(_BASELINE_ENTRIES, [])
     if not isinstance(raw_entries, list):
         raise _baseline_error(
-            path, "entry", "an array of tables", describe(raw_entries)
+            path, _BASELINE_ENTRIES, "an array of tables", describe(raw_entries)
         )
     entries: list[BaselineEntry] = []
     seen: set[str] = set()

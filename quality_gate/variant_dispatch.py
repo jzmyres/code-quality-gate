@@ -32,6 +32,7 @@ from .files import (
     source_languages,
 )
 from .gate_result import (
+    measurement_payload,
     PATH_FIELD,
     CheckResult,
     RatchetEvidence,
@@ -529,7 +530,8 @@ def _finish(
     if ratchet is None:
         assert failure is not None
         return ratchet_result(
-            check, start, failure, evidence=RatchetEvidence(measurement=measurement, reason=failure)
+            check, start, failure,
+            evidence=RatchetEvidence(measurement=measurement_payload(measurement), reason=failure),
         )
     if ratchet.satisfied:
         print(
@@ -542,7 +544,7 @@ def _finish(
         check,
         start,
         ratchet.outcome,
-        evidence=RatchetEvidence(ratchet=ratchet, measurement=measurement),
+        evidence=RatchetEvidence(ratchet=ratchet, measurement=measurement_payload(measurement)),
     )
 
 

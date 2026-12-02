@@ -25,7 +25,14 @@ from .files import (
     select_files,
     source_languages,
 )
-from .gate_result import CheckResult, RatchetEvidence, evaluate_ratchet, ratchet_error, ratchet_result
+from .gate_result import (
+    CheckResult,
+    RatchetEvidence,
+    evaluate_ratchet,
+    ratchet_error,
+    ratchet_result,
+    measurement_payload,
+)
 from .json_input import load_json
 from .languages import (
     SHAPE_SUITE_PATHS,
@@ -549,10 +556,10 @@ def _read_pytest_evidence(report: Path, returncode: int | None) -> _PytestEviden
     receipt = load_json(report.read_text(encoding="utf-8"))
     if not isinstance(receipt, dict):
         raise ValueError("invalid pytest evidence")
-    errors = _pytest_names(receipt, "errors")
+    errors = _pytest_names(dict(receipt), "errors")
     if errors:
         raise ValueError("; ".join(errors[:3]))
-    cohorts = {key: _pytest_names(receipt, key) for key in _PytestEvidence.__annotations__}
+    cohorts = {key: _pytest_names(dict(receipt), key) for key in _PytestEvidence.__annotations__}
     evidence = _PytestEvidence(**cohorts)
     _validate_pytest_evidence(evidence, returncode)
     return evidence
@@ -1354,12 +1361,12 @@ def _mutation_result(
             check,
             start,
             ratchet.outcome,
-            evidence=RatchetEvidence(ratchet=ratchet, measurement={
+            evidence=RatchetEvidence(ratchet=ratchet, measurement=measurement_payload({
                 "functions": len(measurement.functions),
                 "mutants": measurement.records,
                 "test_files": measurement.test_files,
                 "base": measurement.base.measurement(),
-            }),
+            })),
         )
     spec = check.spec
     assert isinstance(spec, _MutationSpec)

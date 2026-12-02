@@ -12,7 +12,15 @@ from . import comments, policy
 from .adapter_core import AdapterContext, AdapterDescriptor, adapter_selection, language_measurement
 from .comments import CommentDriver, CommentSource, ReadError
 from .files import MeasurementUnavailableError, partition_languages, source_languages
-from .gate_result import KIND_FIELD, PATH_FIELD, SUBJECT_FIELD, CheckResult, check_result, ratchet_error
+from .gate_result import (
+    KIND_FIELD,
+    PATH_FIELD,
+    SUBJECT_FIELD,
+    CheckResult,
+    check_result,
+    ratchet_error,
+    measurement_payload,
+)
 from .policy import GateError, ParsedSpec, RawTable
 from .ratchet import Location
 from .runner import remaining_budget
@@ -124,7 +132,8 @@ def _run_domain_model(context: AdapterContext) -> CheckResult:
     measurement = {"counts": counts, "not_measured": unavailable}
     outcome, reason = ("fail", f"{len(rows)} domain model findings") if rows else ("pass", None)
     return check_result(
-        context.check, start, outcome, findings=rows, measurement=measurement, reason=reason,
+        context.check, start, outcome, findings=rows,
+        measurement=measurement_payload(measurement), reason=reason,
     )
 
 

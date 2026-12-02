@@ -13,6 +13,7 @@ from . import policy
 from .adapter_core import AdapterContext, AdapterDescriptor
 from .files import select_files, source_languages
 from .gate_result import (
+    EXECUTED_FIELD,
     CheckResult,
     RatchetEvidence,
     evaluate_ratchet,
@@ -26,6 +27,7 @@ from .policy import (
     Config,
     GateError,
     ParsedSpec,
+    RawTable,
     baseline_path,
     string,
     test_check_dependencies,
@@ -40,7 +42,7 @@ class _VerificationSpec:
 
 
 def _parse_spec(
-    raw: dict[str, object], root: Path, path: Path, full_key: str
+    raw: RawTable, root: Path, path: Path, full_key: str
 ) -> ParsedSpec:
     """Validate the verification baseline and required suite evidence from policy."""
     requires: str | None = None
@@ -176,7 +178,7 @@ def _test_findings(
             f"tests:{check_id}:executed",
             ran - skipped,
             location,
-            kind="executed",
+            kind=EXECUTED_FIELD,
         ),
         Finding(
             f"tests:{check_id}:skipped",

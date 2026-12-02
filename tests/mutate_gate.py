@@ -355,7 +355,7 @@ DECISIONS = (
         "quality_gate/gate_result.py",
         "_run_passes",
         "comparison",
-        'item["status"] != "unsatisfied"',
+        'item.status != "unsatisfied"',
         "An unsatisfied obligation rejects the gate.",
     ),
     Decision(

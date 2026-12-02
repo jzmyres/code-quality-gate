@@ -17,6 +17,7 @@ from types import FrameType
 from typing import Unpack
 from unittest import mock
 
+from support import fixture_mapping
 from support import report_array, report_object
 from support import report_rows, report_text, report_value
 from support import (
@@ -28,7 +29,7 @@ from quality_gate import (
     checks, comments, env_surface, files, module_graph, python_lang, runner, source_chars, tools,
 )
 from quality_gate import gate_result, ratchet
-from quality_gate.json_input import array, mapping
+from quality_gate.json_input import array
 from quality_gate.json_input import field as json_field
 from quality_gate.policy import CheckDef, Config
 
@@ -186,7 +187,7 @@ type _CheckRun = tuple[subprocess.CompletedProcess[str], dict[str, object]]
 
 
 def _rows(value: object) -> list[dict[str, object]]:
-    return [mapping(row, "report row") for row in array(value, "report rows")]
+    return [fixture_mapping(row, "report row") for row in array(value, "report rows")]
 
 
 def _text(value: object) -> str:
@@ -198,13 +199,14 @@ def _strings(value: object) -> list[str]:
 
 
 def _graph_aggregates(measurement: object) -> dict[str, object]:
-    summary = mapping(measurement, "graph measurement").copy()
+    summary = fixture_mapping(measurement, "graph measurement").copy()
     for aggregate, detail in _GRAPH_DETAIL.items():
         summary[aggregate] = len(array(summary.pop(detail), detail))
     for aggregate, detail in _GRAPH_TOTALS.items():
         if detail in summary:
             summary[aggregate] = sum(
-                json_field(value, int, detail) for value in mapping(summary.pop(detail), detail).values()
+                json_field(value, int, detail)
+                for value in fixture_mapping(summary.pop(detail), detail).values()
             )
     summary.pop("tree", None)
     if "directory_rollups" in summary:
@@ -228,7 +230,7 @@ def _test_rows(check: object) -> list[dict[str, object]]:
 
 def _diagnostics(check: object) -> dict[str, object]:
     return {
-        name: value for name, value in mapping(check, "diagnostics").items()
+        name: value for name, value in fixture_mapping(check, "diagnostics").items()
         if name not in {"argv", "output_bytes", "output_tail", "output_truncated"}
     }
 
@@ -328,7 +330,7 @@ run = ["python3", "-c", "raise SystemExit(1)"]
         self.assertEqual(result.returncode, 0, output(result))
         self.assertEqual(report["scope"], "record")
         self.assertEqual(
-            list(mapping(mapping(report["record"], "record")["entries"], "entries").items()),
+            list(fixture_mapping(fixture_mapping(report["record"], "record")["entries"], "entries").items()),
             [("detail", 1), ("chars", 1)],
         )
         self.assertIn("detail: recorded 1 entry", result.stderr)
@@ -347,7 +349,7 @@ run = ["python3", "-c", "raise SystemExit(1)"]
         recorded = self.paths["chars"].read_bytes()
         result, report = self.record_detail()
         self.assertEqual(result.returncode, 0, output(result))
-        self.assertEqual(mapping(report["record"], "record")["entries"], {})
+        self.assertEqual(fixture_mapping(report["record"], "record")["entries"], {})
         self.assertEqual(self.paths["chars"].read_bytes(), recorded)
 
     def test_record_reason_with_delete_character_round_trips(self) -> None:
@@ -371,11 +373,11 @@ run = ["python3", "-c", "raise SystemExit(1)"]
         result, report = self.record_detail()
 
         self.assertEqual(result.returncode, 1, output(result))
-        reason = _text(mapping(report["record"], "record")["reason"])
+        reason = _text(fixture_mapping(report["record"], "record")["reason"])
         self.assertRegex(reason, r"^(chars|.*/character-baseline\.toml): ")
         self.assertIn(diagnostic, result.stderr)
         self.assertIn(reason, result.stderr)
-        self.assertEqual(mapping(report["record"], "record")["entries"], {})
+        self.assertEqual(fixture_mapping(report["record"], "record")["entries"], {})
         self.assertEqual(
             {name: path.read_bytes() for name, path in self.paths.items()},
             before | (expected_edits or {}),
@@ -527,7 +529,7 @@ class GateDeltaTests(FixtureCase):
         return document
 
     def measured_src(self, document: dict[str, object], check: str) -> dict[str, object]:
-        return mapping(self.check_by_id(document, check)["measurement"], "measurement")
+        return fixture_mapping(self.check_by_id(document, check)["measurement"], "measurement")
 
     def compare_fields(self, case: str, path: str, targeted: object, full: object) -> None:
         if isinstance(targeted, dict) and isinstance(full, dict):
@@ -887,10 +889,10 @@ commits = 5
         result, document = self.run_gate("--only", "chars", "--diff-base", base)
 
         self.assertEqual(result.returncode, 0, output(result))
-        measurement = mapping(document["history"], "history")
+        measurement = fixture_mapping(document["history"], "history")
         self.assertEqual(measurement["range"], {"newest": document["revision"], "oldest": base, "commits": 2})
         self.assertEqual(
-            mapping(measurement["files"], "history files")["pkg/a.py"],
+            fixture_mapping(measurement["files"], "history files")["pkg/a.py"],
             {"revisions": 2, "added": 2, "deleted": 1},
         )
         self.assertEqual(measurement["functions"], [])
@@ -978,7 +980,7 @@ commits = 5
                 ledger = self.base / "prune.jsonl"
                 result, report = self.run_gate(*args, "--prune", "chars", "--ledger", str(ledger))
                 self.assertEqual(result.returncode, 0, output(result))
-                self.assertTrue(mapping(report["prune"], "prune")["performed"])
+                self.assertTrue(fixture_mapping(report["prune"], "prune")["performed"])
                 self.assertEqual(report["decision"], "accepted")
                 self.assertEqual(report["obligations"], verification["obligations"])
                 rejected, explicit = self.run_gate("--full")
@@ -1007,7 +1009,7 @@ commits = 5
 
         self.assertEqual(result.returncode, 2, output(result))
         self.assertIn(str(ledger), _text(report["error"]))
-        self.assertFalse(mapping(report["prune"], "prune")["performed"])
+        self.assertFalse(fixture_mapping(report["prune"], "prune")["performed"])
         self.assertEqual(path.read_bytes(), before)
 
     def test_prune_records_dirty_ledger_end_after_changing_a_clean_baseline(self) -> None:
@@ -1019,7 +1021,7 @@ commits = 5
         result, report = self.run_gate("--prune", "chars", "--ledger", str(ledger))
 
         self.assertEqual(result.returncode, 0, output(result))
-        self.assertTrue(mapping(report["prune"], "prune")["performed"])
+        self.assertTrue(fixture_mapping(report["prune"], "prune")["performed"])
         self.assertNotEqual(path.read_bytes(), before)
         record = json.loads(ledger.read_text(encoding="utf-8"))
         self.assertEqual(record["start"], {"revision": head, "dirty": False})
@@ -1069,9 +1071,9 @@ commits = 5
                     record = json.loads(ledger.read_text(encoding="utf-8"))
                     self.assertFalse(record["start"]["dirty"])
                     self.assertTrue(record["end"]["dirty"])
-                self.assertIs(mapping(report["prune"], "prune")["performed"], changed)
+                self.assertIs(fixture_mapping(report["prune"], "prune")["performed"], changed)
                 self.assertEqual(
-                    mapping(report["prune"], "prune")["reason"],
+                    fixture_mapping(report["prune"], "prune")["reason"],
                     f"{failed_check}: {error}" if changed else error,
                 )
                 self.assertEqual(result.returncode, 2 if changed else 1, output(result))
@@ -1090,7 +1092,7 @@ commits = 5
         self.assertEqual(result.returncode, 2, output(result))
         self.assertEqual(report["decision"], "error")
         self.assertIn("fixture ledger failure", _text(report["error"]))
-        self.assertTrue(mapping(report["prune"], "prune")["performed"])
+        self.assertTrue(fixture_mapping(report["prune"], "prune")["performed"])
         self.assertNotEqual(path.read_bytes(), before)
         publish.assert_called_once_with(ledger, mock.ANY)
 
@@ -1125,7 +1127,7 @@ commits = 5
                 self.assertEqual(report["scope"], "prune")
                 self.assertEqual(report["decision"], "error")
                 self.assertIn(diagnostic, _text(report["error"]))
-                self.assertFalse(mapping(report["prune"], "prune")["performed"])
+                self.assertFalse(fixture_mapping(report["prune"], "prune")["performed"])
                 self.assertEqual(path.read_bytes(), before)
                 if with_ledger:
                     record = json.loads(ledger.read_text(encoding="utf-8").splitlines()[-1])
@@ -1149,7 +1151,7 @@ commits = 5
         self.assertIn(diagnostic, result.stderr)
         self.assertEqual(self.check_by_id(report, "hygiene")["execution"], "error")
         self.assertTrue(self.check_by_id(report, "chars")["satisfied"], output(result))
-        self.assertFalse(mapping(report["prune"], "prune")["performed"])
+        self.assertFalse(fixture_mapping(report["prune"], "prune")["performed"])
         self.assertEqual(path.read_bytes(), before)
 
     def graph_findings(self, root: Path) -> tuple[set[str], set[str]]:

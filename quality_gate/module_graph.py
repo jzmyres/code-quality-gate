@@ -27,6 +27,7 @@ from .files import (
     source_languages as source_languages,
 )
 from .gate_result import (
+    measurement_payload,
     MAP_GRAPH_FIELDS,
     PATH_FIELD,
     CheckResult,
@@ -970,7 +971,7 @@ def graph_error(
     """Include the dependency evidence collected before a graph error."""
     result = ratchet_error(context.check, start, context.prefix, error)
     if partial.reader_refusals:
-        result.measurement = partial.report()
+        result.measurement = measurement_payload(partial.report())
         _print_graph_diagnostics(context, partial.reader_refusals)
     return result
 
@@ -1000,7 +1001,7 @@ def _run_module_graph(context: AdapterContext) -> CheckResult:
         start,
         f"{len(graph.modules)} modules measured",
         record=RatchetRecord(
-            findings=findings, entries=entries, measurement=measurement,
+            findings=findings, entries=entries, measurement=measurement_payload(measurement),
             domain=tree_domain(graph.evidence, findings),
         ),
     )

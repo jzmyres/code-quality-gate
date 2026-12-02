@@ -9,8 +9,10 @@ from typing import TypedDict
 from .adapter_core import AdapterContext, AdapterDescriptor
 from .fails_first import discover_base_ids
 from .gate_result import (
+    measurement_payload,
     CheckResult,
     RatchetRecord,
+    TestResultRow,
     evaluate_ratchet,
     finish_ratchet,
     load_check_baseline,
@@ -30,7 +32,7 @@ from .policy import (
     string,
 )
 from .ratchet import Domain, Finding
-from .test_results import Outcome, TestResultRow, reported_test_rows
+from .test_results import Outcome, reported_test_rows
 
 
 @dataclass(frozen=True)
@@ -250,7 +252,7 @@ def _run(context: AdapterContext) -> CheckResult:
     findings = _findings(suites, historic.known, spec.new_ceiling)
     record = RatchetRecord(
         findings=findings, entries=entries,
-        domain=_baseline_domain(suites, entries), measurement=measurement,
+        domain=_baseline_domain(suites, entries), measurement=measurement_payload(measurement),
     )
     reason = (
         _missing_evidence(suites, historic) if suites else "requires an earlier check producing test evidence"

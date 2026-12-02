@@ -28,7 +28,7 @@ __all__ = ()
 
 if TYPE_CHECKING:
     from quality_gate.adapter_core import AdapterContext
-    from quality_gate.gate_result import CheckResult, _CheckFields
+    from quality_gate.gate_result import CheckResult, CoverageEvidence
     from quality_gate.languages import Language
     from quality_gate.policy import CheckDef, ClassDef, Config
     from quality_gate.python_lang import ShapeFunction
@@ -879,16 +879,22 @@ def report_value(record: object, *keys: str) -> object:
     return record
 
 
-def report_object(record: object, *keys: str) -> dict[str, object]:
-    from quality_gate.json_input import mapping
+def fixture_mapping(value: object, label: str) -> dict[str, object]:
+    """Validate a fixture object while retaining its mutable fields."""
+    if not isinstance(value, dict) or not all(isinstance(key, str) for key in value):
+        raise ValueError(f"{label}: expected a JSON object")
+    return value
 
-    return mapping(report_value(record, *keys), ".".join(keys))
+
+def report_object(record: object, *keys: str) -> dict[str, object]:
+    return fixture_mapping(report_value(record, *keys), ".".join(keys))
 
 
 def report_array(record: object, *keys: str) -> list[object]:
-    from quality_gate.json_input import array
-
-    return array(report_value(record, *keys), ".".join(keys))
+    value = report_value(record, *keys)
+    if not isinstance(value, list):
+        raise ValueError(f"{'.'.join(keys)}: expected a JSON array")
+    return value
 
 
 def report_strings(record: object, *keys: str) -> list[str]:
@@ -896,10 +902,8 @@ def report_strings(record: object, *keys: str) -> list[str]:
 
 
 def report_rows(record: object, *keys: str) -> list[dict[str, object]]:
-    from quality_gate.json_input import array, mapping
-
     name = ".".join(keys)
-    return [mapping(row, name) for row in array(report_value(record, *keys), name)]
+    return [fixture_mapping(row, name) for row in report_array(record, *keys)]
 
 
 def report_text(record: object, *keys: str) -> str:
@@ -1045,9 +1049,20 @@ def fixture_context(
     )
 
 
-def stub_check_result(check: CheckDef, budget_seconds: int, **fields: Unpack[_CheckFields]) -> CheckResult:
+class _StubResultFields(TypedDict, total=False):
+    tests_ran: int
+    tests_skipped: int
+    evidence_path: Path
+    adapter_data: CoverageEvidence
+    satisfied: bool
+
+
+def stub_check_result(
+    check: CheckDef, budget_seconds: int, *, measurement: Mapping[str, object] | None = None,
+    **fields: Unpack[_StubResultFields],
+) -> CheckResult:
     """The passing CheckResult a stub adapter returns for CHECK."""
-    from quality_gate.gate_result import CheckResult
+    from quality_gate.gate_result import CheckResult, measurement_payload
 
     return CheckResult(
         id=check.id,
@@ -1063,5 +1078,6 @@ def stub_check_result(check: CheckDef, budget_seconds: int, **fields: Unpack[_Ch
         budget_seconds=budget_seconds,
         threshold=check.threshold,
         baseline_path=check.baseline,
+        measurement=measurement_payload(measurement),
         **fields,
     )

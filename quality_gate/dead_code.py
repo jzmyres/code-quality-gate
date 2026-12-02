@@ -23,6 +23,7 @@ from .files import (
     select_files,
 )
 from .gate_result import (
+    measurement_payload,
     CheckResult,
     RatchetRecord,
     configuration_error,
@@ -517,7 +518,7 @@ def _run_dead_code(context: AdapterContext) -> CheckResult:
             if analysis.ambiguous else "no supported private Python definitions in scope after exclusions"
         )
         result = not_measured(context.check, start, context.prefix, reason)
-        result.measurement = measurement
+        result.measurement = measurement_payload(measurement)
         result.unmeasured_baseline_entries = sorted(entry.subject for entry in entries)
         return result
     summary = f"{len(analysis.measured)} private Python definitions measured"
@@ -530,7 +531,7 @@ def _run_dead_code(context: AdapterContext) -> CheckResult:
             findings=analysis.findings,
             entries=entries,
             domain=analysis.domain(inventory, entries),
-            measurement=measurement,
+            measurement=measurement_payload(measurement),
         ),
     )
 

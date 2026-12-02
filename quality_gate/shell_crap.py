@@ -13,6 +13,7 @@ from . import crap, policy, shell_syntax
 from .adapter_core import AdapterContext, AdapterDescriptor, adapter_selection, deferred_measurement
 from .files import bounded_shebang
 from .gate_result import (
+    measurement_payload,
     MAP_CRAP_FIELDS,
     CheckResult,
     CrapRecord,
@@ -116,17 +117,17 @@ def _finish(
             print(f"{context.prefix}: {message}", file=sys.stderr)
         diagnostics = tail_diagnostics(scores.failures, argv=None, exit_code=1)
         return ratchet_result(context.check, start, "fail", evidence=RatchetEvidence(
-            measurement=report, diagnostics=diagnostics, reason=diagnostics.output_tail,
+            measurement=measurement_payload(report), diagnostics=diagnostics, reason=diagnostics.output_tail,
         ))
     if not measured.records:
         result = _unsupported(context, start, "no shell subjects measured by Bash tracing")
-        result.measurement = report
+        result.measurement = measurement_payload(report)
         return result
     traced = sorted(set(selected).difference(measured.unmeasured))
     return finish_crap_ratchet(context.check, context.prefix, start, record=CrapRecord(
         findings=scores.findings,
         domain_for=lambda entries: crap.named_subject_domain(context.inventory_files, traced, entries),
-        nouns=("shell subjects", "shell subject"), measurement=report,
+        nouns=("shell subjects", "shell subject"), measurement=measurement_payload(report),
     ))
 
 

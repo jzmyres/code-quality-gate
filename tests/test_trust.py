@@ -34,6 +34,7 @@ from support_trust import CLONES_HEADER, TrustCase, with_protect
 from quality_gate import adapters, elisp_tests, ratchet, trust
 from quality_gate.adapters import load_config
 from quality_gate.files import DiffBase, DiffBaseOverride
+from quality_gate.gate_result import TrustIdentity
 from quality_gate.lint import LintSpec
 from quality_gate.policy import UsageError
 from quality_gate.trust import prepare_trust
@@ -806,7 +807,7 @@ class EffectiveScopeTrustTests(TrustCase):
         self.declare_effective_scope()
         capture = trust._capture_identity
 
-        def add_effective_glob_match(prepared: trust.Trust) -> trust._Identity:
+        def add_effective_glob_match(prepared: trust.Trust) -> TrustIdentity:
             self.add_file("runtime/precheck.toml", 'mode = "precheck"\n')
             return capture(prepared)
 
@@ -1398,11 +1399,11 @@ class DirectoryTrustTests(TrustCase):
 
 class IdentityDecisionTests(unittest.TestCase):
     def test_trust_identity_comparison_detects_only_changed_gate_and_tool_files(self) -> None:
-        before: trust._Identity = {
+        before: TrustIdentity = {
             "tools": {"ruff": {"payload_sha256": "old"}},
             "gate": {"files": {"qg.py": "old", "unchanged.py": "same"}},
         }
-        after: trust._Identity = {
+        after: TrustIdentity = {
             "tools": {"ruff": {"payload_sha256": "new"}},
             "gate": {"files": {"qg.py": "new", "unchanged.py": "same"}},
         }

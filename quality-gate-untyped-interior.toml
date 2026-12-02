@@ -612,176 +612,6 @@ bound = 1
 reason = "Existing object-annotation debt at GCO adoption; tracked in GCOD"
 
 [[entry]]
-subject = "quality_gate/gate_result.py:untyped-interior/04f45902e18e8da120dc4d61832acbe12f1ea244458c59af01f8643a18f09e1e"
-bound = 2
-reason = "Existing object-annotation debt at GCO adoption; tracked in GCOD"
-
-[[entry]]
-subject = "quality_gate/gate_result.py:untyped-interior/0fbc110ae68559a634e541fa049bbdd82c668b91aedfe2ed74361eae5c606ab3"
-bound = 2
-reason = "Existing object-annotation debt at GCO adoption; tracked in GCOD"
-
-[[entry]]
-subject = "quality_gate/gate_result.py:untyped-interior/129ffe303b987770812205a7891ceb2ebdcbb36ed724ec2ae093d28b71e36e11"
-bound = 1
-reason = "Existing object-annotation debt at GCO adoption; tracked in GCOD"
-
-[[entry]]
-subject = "quality_gate/gate_result.py:untyped-interior/23c4234fbe1dbf75253f883e8a615acf59be73854db71fb64f2acadf3b90b358"
-bound = 2
-reason = "Existing object-annotation debt at GCO adoption; tracked in GCOD"
-
-[[entry]]
-subject = "quality_gate/gate_result.py:untyped-interior/2813c9187ecf3899e2aeaf2b298c58473f0e177ce0c640826db2060f5b9e8303"
-bound = 1
-reason = "Existing object-annotation debt at GCO adoption; tracked in GCOD"
-
-[[entry]]
-subject = "quality_gate/gate_result.py:untyped-interior/2a1248e8ddc7ba549a7b3165c18f15f4efb40aa5feb77ddba0ddd0e1321d8dc7"
-bound = 1
-reason = "Existing object-annotation debt at GCO adoption; tracked in GCOD"
-
-[[entry]]
-subject = "quality_gate/gate_result.py:untyped-interior/3881c136834c3e66da6cf4f5ba5f3a70675374f412c28dff3dd2062fc62a0d1e"
-bound = 1
-reason = "Existing object-annotation debt at GCO adoption; tracked in GCOD"
-
-[[entry]]
-subject = "quality_gate/gate_result.py:untyped-interior/3e7b6feba29b564cab66274ea9e60fe1c51f1aa3c69dad2be360831955a4228d"
-bound = 1
-reason = "Existing object-annotation debt at GCO adoption; tracked in GCOD"
-
-[[entry]]
-subject = "quality_gate/gate_result.py:untyped-interior/45d4d6c4247c84e0f6d747b9c9169624f1c3bb4df56ea4c0d88f7fd258a2bc4f"
-bound = 7
-reason = "Existing object-annotation debt at GCO adoption; tracked in GCOD"
-
-[[entry]]
-subject = "quality_gate/gate_result.py:untyped-interior/594a225f5e13ea64ba2c395a984908ba5f3f3d1d395514a6071f97201f1d59d1"
-bound = 2
-reason = "Existing object-annotation debt at GCO adoption; tracked in GCOD"
-
-[[entry]]
-subject = "quality_gate/gate_result.py:untyped-interior/5c0567e334cd93e4db06a7cd3c4a3e75a43f4081b93d60ddb4d352753da49f34"
-bound = 1
-reason = "Existing object-annotation debt at GCO adoption; tracked in GCOD"
-
-[[entry]]
-subject = "quality_gate/gate_result.py:untyped-interior/65ea8be7a06d373adb88ab41746ff0dbe99d9aab770c6193a16b165521e536df"
-bound = 1
-reason = "Existing object-annotation debt at GCO adoption; tracked in GCOD"
-
-[[entry]]
-subject = "quality_gate/gate_result.py:untyped-interior/6dfb9aef864147534453679a96791c9476ace86b685934252d58e40a36b96019"
-bound = 1
-reason = "Existing object-annotation debt at GCO adoption; tracked in GCOD"
-
-[[entry]]
-subject = "quality_gate/gate_result.py:untyped-interior/722990a3d40aa5b96094032377a0fcd35783069ffecddef40c2a91ca210e8cd9"
-bound = 1
-reason = "Existing object-annotation debt at GCO adoption; tracked in GCOD"
-
-[[entry]]
-subject = "quality_gate/gate_result.py:untyped-interior/735e170f34af21b830c316c0648976639fd2d1d80cf6ff4ac4e490c7fc519d29"
-bound = 1
-reason = "Existing object-annotation debt at GCO adoption; tracked in GCOD"
-
-[[entry]]
-subject = "quality_gate/gate_result.py:untyped-interior/7b1b63a1fc76bc9146ccf6ee827370d54887e7d1a09ec8ca7566a86704abcd6b"
-bound = 2
-reason = "Existing object-annotation debt at GCO adoption; tracked in GCOD"
-
-[[entry]]
-subject = "quality_gate/gate_result.py:untyped-interior/842e2e42aa0d744bcc660353a8694d22301cc7e4278421fba32273d0bd3f6dc7"
-bound = 1
-reason = "Existing object-annotation debt at GCO adoption; tracked in GCOD"
-
-[[entry]]
-subject = "quality_gate/gate_result.py:untyped-interior/910d9c9149242f0281e6a31453ac4862dc0186a781362087123d8a4175fcef47"
-bound = 1
-reason = "Existing object-annotation debt at GCO adoption; tracked in GCOD"
-
-[[entry]]
-subject = "quality_gate/gate_result.py:untyped-interior/9463eb798a12ccf22efc1bc1a9f90c01ed93896220a9e3733b61308c88b742d3"
-bound = 1
-reason = "Existing object-annotation debt at GCO adoption; tracked in GCOD"
-
-[[entry]]
-subject = "quality_gate/gate_result.py:untyped-interior/9f671018c25769f1e070d75f00ab39e793f04c9da5d4d8d8624e897ca119d6cc"
-bound = 1
-reason = "Existing object-annotation debt at GCO adoption; tracked in GCOD"
-
-[[entry]]
-subject = "quality_gate/gate_result.py:untyped-interior/a92846590109c572e2592c32583b58615e7affb6d5e24d6ad8abefbada5187f8"
-bound = 1
-reason = "Existing object-annotation debt at GCO adoption; tracked in GCOD"
-
-[[entry]]
-subject = "quality_gate/gate_result.py:untyped-interior/bb6c4cc60b09bb4ea79db570f5a871bd9d21ae093467b67b2c6a922e4cd78639"
-bound = 1
-reason = "Existing object-annotation debt at GCO adoption; tracked in GCOD"
-
-[[entry]]
-subject = "quality_gate/gate_result.py:untyped-interior/bcef13f2f276d38fca6507a6479f4724314b5025b7cc935f086ef9f231d897f5"
-bound = 1
-reason = "Existing object-annotation debt at GCO adoption; tracked in GCOD"
-
-[[entry]]
-subject = "quality_gate/gate_result.py:untyped-interior/bf4d643ab65f8d46fd84517474e57ab5b780cd6406c16cf9feb4bcff6a4a7a83"
-bound = 1
-reason = "Existing object-annotation debt at GCO adoption; tracked in GCOD"
-
-[[entry]]
-subject = "quality_gate/gate_result.py:untyped-interior/c0e97fbe74dfc703210d2c0f14f620c42dc85f8738ec5b24121e0a72a2428998"
-bound = 1
-reason = "Existing object-annotation debt at GCO adoption; tracked in GCOD"
-
-[[entry]]
-subject = "quality_gate/gate_result.py:untyped-interior/c3c094c7b824e6093f9ba0cca52175605b49c90d55fb83b61e1339da67fca14e"
-bound = 1
-reason = "Existing object-annotation debt at GCO adoption; tracked in GCOD"
-
-[[entry]]
-subject = "quality_gate/gate_result.py:untyped-interior/cba7121de2fbba8e50c891d7ae15bd3e8dff55a1607a93fce880bec6ec3d786a"
-bound = 1
-reason = "Existing object-annotation debt at GCO adoption; tracked in GCOD"
-
-[[entry]]
-subject = "quality_gate/gate_result.py:untyped-interior/dcf7156e18e303ae14415e0b342243400edf05f8094dc1a9e468332b280785c0"
-bound = 1
-reason = "Existing object-annotation debt at GCO adoption; tracked in GCOD"
-
-[[entry]]
-subject = "quality_gate/gate_result.py:untyped-interior/ec4b91e50fa452a0dda734a8cd601bc2f0a47ce62150cab30cdffa202166bbbb"
-bound = 1
-reason = "Existing object-annotation debt at GCO adoption; tracked in GCOD"
-
-[[entry]]
-subject = "quality_gate/gate_result.py:untyped-interior/ecf0b5c5c57cd19b6fcb6a397acf62e40df296944f114b31e06cff9200b46f63"
-bound = 2
-reason = "Existing object-annotation debt at GCO adoption; tracked in GCOD"
-
-[[entry]]
-subject = "quality_gate/gate_result.py:untyped-interior/f0d795c8cfc989e71a21469281549e409e28c6aff7853b44d18d4ee647caa0dc"
-bound = 1
-reason = "Existing object-annotation debt at GCO adoption; tracked in GCOD"
-
-[[entry]]
-subject = "quality_gate/gate_result.py:untyped-interior/f4d980ffa2c7b392be794ca2d8f4cb3f2b37f91ea6119eb35b3cc3c7b48637a8"
-bound = 1
-reason = "Existing object-annotation debt at GCO adoption; tracked in GCOD"
-
-[[entry]]
-subject = "quality_gate/gate_result.py:untyped-interior/f94aac6010f44416219900fc2b4e2e8f93fb8ba143a4fd1635ad475e4edf5b49"
-bound = 5
-reason = "Existing object-annotation debt at GCO adoption; tracked in GCOD"
-
-[[entry]]
-subject = "quality_gate/gate_result.py:untyped-interior/f97c1cb4ceaba6e56aec3aaf2b88b299131bc5ec96c8fc10651d3e8a1d59f64b"
-bound = 2
-reason = "Existing object-annotation debt at GCO adoption; tracked in GCOD"
-
-[[entry]]
 subject = "quality_gate/adapter_core.py:untyped-interior/fcd3ebf146cd06f0e6416d2d06553dd70d82dbd063facdd22f4371aff3960277"
 bound = 1
 reason = "Existing object-annotation debt at GCO adoption; tracked in GCOD"
@@ -829,76 +659,6 @@ reason = "Existing object-annotation debt at GCO adoption; tracked in GCOD"
 [[entry]]
 subject = "quality_gate/graph_evidence.py:untyped-interior/adf263b3ddb744d6c5428ebb10b5e20c1afb8f5a5e9e8ef5f7bfa7431a430938"
 bound = 1
-reason = "Existing object-annotation debt at GCO adoption; tracked in GCOD"
-
-[[entry]]
-subject = "quality_gate/history.py:untyped-interior/45fff741918eb59aa871aeafd8f6dfda4c8b70d5dae264dc00b5f501f69597e5"
-bound = 1
-reason = "Existing object-annotation debt at GCO adoption; tracked in GCOD"
-
-[[entry]]
-subject = "quality_gate/history.py:untyped-interior/a57a5a096b3086a8b5840415520f0c3775a693a412a90ad33f631fcb404e7013"
-bound = 1
-reason = "Existing object-annotation debt at GCO adoption; tracked in GCOD"
-
-[[entry]]
-subject = "quality_gate/history.py:untyped-interior/d98aa9b667f0db713367d82642bf797869ab996d1fbe46aa43057b886c9f8a4b"
-bound = 1
-reason = "Existing object-annotation debt at GCO adoption; tracked in GCOD"
-
-[[entry]]
-subject = "quality_gate/history.py:untyped-interior/ecf0b5c5c57cd19b6fcb6a397acf62e40df296944f114b31e06cff9200b46f63"
-bound = 1
-reason = "Existing object-annotation debt at GCO adoption; tracked in GCOD"
-
-[[entry]]
-subject = "quality_gate/history.py:untyped-interior/eeaab749cbf87829812b3d332cef7f8f2bd46d5c477d3cc392813daea0da78c6"
-bound = 1
-reason = "Existing object-annotation debt at GCO adoption; tracked in GCOD"
-
-[[entry]]
-subject = "quality_gate/json_input.py:untyped-interior/0075304305d197aa6a346f08867b6d0cc7e05bce3b8e8dce1cce71fa484a5fbb"
-bound = 1
-reason = "Existing object-annotation debt at GCO adoption; tracked in GCOD"
-
-[[entry]]
-subject = "quality_gate/json_input.py:untyped-interior/2d1a3a6f4a978b3cfb53f2bdf577fb7a6476fd98bab8182038a9702aa902f33d"
-bound = 1
-reason = "Existing object-annotation debt at GCO adoption; tracked in GCOD"
-
-[[entry]]
-subject = "quality_gate/json_input.py:untyped-interior/38764b2fe6ed118385f35e333db04a2ac45e6ce3ce64624537dd030c0af4608c"
-bound = 1
-reason = "Existing object-annotation debt at GCO adoption; tracked in GCOD"
-
-[[entry]]
-subject = "quality_gate/json_input.py:untyped-interior/49bb0863473ab034dca511067a6b8091aaf4a811360abcf46a8a558999c954b4"
-bound = 1
-reason = "Existing untyped-source debt at GCO adoption; tracked in GCOD"
-
-[[entry]]
-subject = "quality_gate/json_input.py:untyped-interior/585bac6faa9bd627c68a095e78e35f2f55db03fe7b896f26b07c8ab7f67afb9e"
-bound = 1
-reason = "Existing object-annotation debt at GCO adoption; tracked in GCOD"
-
-[[entry]]
-subject = "quality_gate/json_input.py:untyped-interior/bc77c02d4731d7f24b53150e1e3f05ed765af1a700ef0c7d8e976a160091f384"
-bound = 1
-reason = "Existing object-annotation debt at GCO adoption; tracked in GCOD"
-
-[[entry]]
-subject = "quality_gate/json_input.py:untyped-interior/cba7121de2fbba8e50c891d7ae15bd3e8dff55a1607a93fce880bec6ec3d786a"
-bound = 1
-reason = "Existing object-annotation debt at GCO adoption; tracked in GCOD"
-
-[[entry]]
-subject = "quality_gate/json_input.py:untyped-interior/de330f009d6db89bc047831fbee6066155ede8a238f216cb986d6281fb28f4aa"
-bound = 1
-reason = "Existing object-annotation debt at GCO adoption; tracked in GCOD"
-
-[[entry]]
-subject = "quality_gate/json_input.py:untyped-interior/ecf0b5c5c57cd19b6fcb6a397acf62e40df296944f114b31e06cff9200b46f63"
-bound = 4
 reason = "Existing object-annotation debt at GCO adoption; tracked in GCOD"
 
 [[entry]]
@@ -1034,16 +794,6 @@ reason = "Existing object-annotation debt at GCO adoption; tracked in GCOD"
 [[entry]]
 subject = "quality_gate/output_patterns.py:untyped-interior/079534560e1623ba5155c90503eda4a951d6bdd6c8f6af80d76adb56ae79ab1e"
 bound = 2
-reason = "Existing object-annotation debt at GCO adoption; tracked in GCOD"
-
-[[entry]]
-subject = "quality_gate/profile.py:untyped-interior/6559b3093ce8995a717c31dd1842c286c51b8182ca4b1eca5ea2cb5cb4f54f5b"
-bound = 1
-reason = "Existing object-annotation debt at GCO adoption; tracked in GCOD"
-
-[[entry]]
-subject = "quality_gate/profile.py:untyped-interior/ecf0b5c5c57cd19b6fcb6a397acf62e40df296944f114b31e06cff9200b46f63"
-bound = 1
 reason = "Existing object-annotation debt at GCO adoption; tracked in GCOD"
 
 [[entry]]
@@ -1432,21 +1182,6 @@ bound = 1
 reason = "Existing object-annotation debt at GCO adoption; tracked in GCOD"
 
 [[entry]]
-subject = "quality_gate/test_results.py:untyped-interior/cb5de9328a925933915eda997a8bba7dde60cd53e42eaca092f8c1e0dc12039f"
-bound = 1
-reason = "Existing object-annotation debt at GCO adoption; tracked in GCOD"
-
-[[entry]]
-subject = "quality_gate/test_results.py:untyped-interior/ecf0b5c5c57cd19b6fcb6a397acf62e40df296944f114b31e06cff9200b46f63"
-bound = 2
-reason = "Existing object-annotation debt at GCO adoption; tracked in GCOD"
-
-[[entry]]
-subject = "quality_gate/test_results.py:untyped-interior/f0d795c8cfc989e71a21469281549e409e28c6aff7853b44d18d4ee647caa0dc"
-bound = 1
-reason = "Existing object-annotation debt at GCO adoption; tracked in GCOD"
-
-[[entry]]
 subject = "quality_gate/trust.py:untyped-interior/0fbc110ae68559a634e541fa049bbdd82c668b91aedfe2ed74361eae5c606ab3"
 bound = 2
 reason = "Existing object-annotation debt at GCO adoption; tracked in GCOD"
@@ -1488,40 +1223,5 @@ reason = "Existing object-annotation debt at GCO adoption; tracked in GCOD"
 
 [[entry]]
 subject = "quality_gate/variant_dispatch.py:untyped-interior/e62ba5471eabcff094ea924b351acf985fda98a22f5b17cd03506f3424895801"
-bound = 1
-reason = "Existing object-annotation debt at GCO adoption; tracked in GCOD"
-
-[[entry]]
-subject = "quality_gate/verification.py:untyped-interior/079534560e1623ba5155c90503eda4a951d6bdd6c8f6af80d76adb56ae79ab1e"
-bound = 1
-reason = "Existing object-annotation debt at GCO adoption; tracked in GCOD"
-
-[[entry]]
-subject = "quality_gate/worklist.py:untyped-interior/0fbc110ae68559a634e541fa049bbdd82c668b91aedfe2ed74361eae5c606ab3"
-bound = 6
-reason = "Existing object-annotation debt at GCO adoption; tracked in GCOD"
-
-[[entry]]
-subject = "quality_gate/worklist.py:untyped-interior/2bb9b735cd401ed4a5dd6f7cc0c91cd3a3a7ffb8777c14fceaef8fc6f914f872"
-bound = 1
-reason = "Existing object-annotation debt at GCO adoption; tracked in GCOD"
-
-[[entry]]
-subject = "quality_gate/worklist.py:untyped-interior/9463eb798a12ccf22efc1bc1a9f90c01ed93896220a9e3733b61308c88b742d3"
-bound = 1
-reason = "Existing object-annotation debt at GCO adoption; tracked in GCOD"
-
-[[entry]]
-subject = "quality_gate/worklist.py:untyped-interior/cc558e3c0a598bc9ff1fe56dd2e8959956a9791ec2ad35b18f38b9f631b25bbc"
-bound = 1
-reason = "Existing object-annotation debt at GCO adoption; tracked in GCOD"
-
-[[entry]]
-subject = "quality_gate/worklist.py:untyped-interior/da2540f344aeb5d11b638538398746775868adb93d1bede74205d84b260076c7"
-bound = 1
-reason = "Existing object-annotation debt at GCO adoption; tracked in GCOD"
-
-[[entry]]
-subject = "quality_gate/worklist.py:untyped-interior/f77393afa7b74ad8b657a451896167ef55d04305197a6fd44c9ba2e2473c66dd"
 bound = 1
 reason = "Existing object-annotation debt at GCO adoption; tracked in GCOD"

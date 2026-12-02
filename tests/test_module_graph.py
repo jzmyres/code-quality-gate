@@ -17,6 +17,7 @@ from pathlib import Path, PurePosixPath
 from typing import NotRequired, TypedDict, Unpack
 from unittest import mock
 
+from support import fixture_mapping
 from support import (
     BASE_CONFIG,
     GATE,
@@ -48,7 +49,7 @@ from quality_gate import files as inventory
 from quality_gate.adapters import load_config
 from quality_gate.files import CheckSelection
 from quality_gate.gate_result import CheckResult
-from quality_gate.json_input import array, mapping
+from quality_gate.json_input import array
 from quality_gate.json_input import field as json_field
 from quality_gate.ratchet import FindingResult
 
@@ -89,7 +90,7 @@ def _ratchet_rows(result: CheckResult) -> list[FindingResult]:
 
 
 def _shell_entry(node: object, key: str | int) -> object:
-    return array(node, "shell syntax")[key] if isinstance(key, int) else mapping(node, key)[key]
+    return array(node, "shell syntax")[key] if isinstance(key, int) else fixture_mapping(node, key)[key]
 
 
 def edge(source: str, target: str, line: int, kind: str = "import") -> dict[str, str | int]:
@@ -531,7 +532,7 @@ reason = "package measured by the graph"
         self.add_file("caller.py", "from lib import outside\nimport lib.outside\nfrom lib import *\n")
 
     def assert_out_of_scope_submodule_graph(self) -> _Row:
-        graph = mapping(self.graph(0)["measurement"], "measurement")
+        graph = fixture_mapping(self.graph(0)["measurement"], "measurement")
         self.assertNotIn("lib/outside.py", array(graph["modules"], "modules"))
         self.assertEqual(graph["edges"], [
             edge("caller.py", "lib/__init__.py", 1),
@@ -1020,7 +1021,7 @@ sh
                     target = _shell_entry(target, key)
                 last = keys[-1]
                 assert isinstance(last, str)
-                mapping(target, last)[last] = value
+                fixture_mapping(target, last)[last] = value
 
         positive = self.shell_fixture_report(commands, [target])
         self.assert_shell_fixture(positive, [
@@ -1221,7 +1222,7 @@ reason = "Shell option lookalike measured by the graph"
         statement = shell_call(1, "source", ('"${BASH_SOURCE%/*}"/sibling.sh', [
             shell_quote({"Type": "ParamExp", "Exp": {"Op": "%"}}), shell_literal("/sibling.sh"),
         ]), script=script)
-        call = mapping(statement["Cmd"], "command")
+        call = fixture_mapping(statement["Cmd"], "command")
         word, operand = report_rows(call, "Args")
         for args, detail in (
             ([None], "field Args must contain objects"),
@@ -1270,7 +1271,7 @@ reason = "Shell option lookalike measured by the graph"
         statement = shell_call(1, "source", "./sibling.sh", script=script)
         assigned_script = "value=1 " + script
         assigned = shell_call(1, "source", "./sibling.sh", script=assigned_script)
-        mapping(assigned["Cmd"], "command")["Assigns"] = [{"Value": {"Parts": [shell_literal("1")]}}]
+        fixture_mapping(assigned["Cmd"], "command")["Assigns"] = [{"Value": {"Parts": [shell_literal("1")]}}]
         redirected = {**statement, "Redirs": [{"Word": {"Parts": [shell_literal("out")]}}]}
         fixtures = [
             (script, statement, ("Stmts",), b""),
@@ -1329,7 +1330,7 @@ reason = "Shell option lookalike measured by the graph"
                 if isinstance(last, int):
                     del array(node, "shell syntax")[last]
                 else:
-                    del mapping(node, last)[last]
+                    del fixture_mapping(node, last)[last]
                 trees["main.sh"] = shell_json(damaged)
                 check = self.shell_graph(1, trees, replay={
                     "main.sh": runner.RunResult((), "completed", 0, stdout=printed),

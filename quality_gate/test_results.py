@@ -7,17 +7,25 @@ import shutil
 import sys
 import time
 from collections import Counter
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from pathlib import Path
-from typing import Literal, NotRequired, Protocol, TypedDict, runtime_checkable
+from typing import Literal, Protocol, TypedDict, runtime_checkable
 
 from .adapter_core import AdapterContext
 from .files import MeasurementUnavailableError
 from .gate_result import (
+    ERROR,
+    NAME_FIELD,
+    OUTCOME_FIELD,
+    TESTS_FIELD,
     CheckResult,
+    EdebugDefinition,
+    MemorySummary,
     TestEvidence,
+    TestResourceReport,
+    TestResultRow,
     TimedCheck,
     TimedSpec,
     check_result,
@@ -29,12 +37,13 @@ from .gate_result import (
 from .gate_result import (
     CoverageEvidence as CoverageEvidence,
 )
-from .json_input import load_json
+from .json_input import JsonValue, load_json
 from .policy import CheckDef, UsageError
 from .ratchet import FindingResult
-from .resources import Boundary, MemorySummary, Sampler, TestMemory
+from .resources import Boundary, Sampler
 from .run_state import read_result
 from .runner import (
+    COMPLETED,
     Diagnostics,
     RunResult,
     execution_outcome,
@@ -160,17 +169,20 @@ def _suite_probe_error(child: RunResult) -> str:
             or f"{child.execution}, exit {child.returncode}")
 
 
-def _suite_text_fields(value: object, field: str) -> dict[str, str]:
-    if not isinstance(value, dict) or not all(
-        isinstance(name, str) and isinstance(text, str) for name, text in value.items()
-    ):
+def _suite_text_fields(value: JsonValue, field: str) -> dict[str, str]:
+    if not isinstance(value, dict):
         raise ValueError(f"{field}: expected an object with string values")
-    return value
+    result: dict[str, str] = {}
+    for name, text in value.items():
+        if not isinstance(text, str):
+            raise ValueError(f"{field}: expected an object with string values")
+        result[name] = text
+    return result
 
 
 def read_suite_evidence(report: Path, child: RunResult) -> SuiteEvidence:
     """Validate a persisted suite receipt against the subprocess evidence."""
-    if (child.execution, child.returncode) != ("completed", 0):
+    if (child.execution, child.returncode) != (COMPLETED, 0):
         raise MeasurementUnavailableError(f"suite could not start or complete: {_suite_probe_error(child)}")
     try:
         document = read_result(report, load_json)
@@ -178,7 +190,7 @@ def read_suite_evidence(report: Path, child: RunResult) -> SuiteEvidence:
             raise ValueError("expected a suite evidence object")
         outcomes = _suite_text_fields(document["outcomes"], "outcomes")
         return SuiteEvidence(
-            _suite_text_fields(document["tests"], "tests"),
+            _suite_text_fields(document[TESTS_FIELD], TESTS_FIELD),
             {name: Outcome(status) for name, status in outcomes.items()},
             _suite_text_fields(document["collection_errors"], "collection_errors"),
             _suite_text_fields(document["definitions"], "definitions"),
@@ -206,7 +218,7 @@ class TestRecord:
 
 
 class _CountFields(TypedDict, total=False):
-    measurement: Mapping[str, object]
+    measurement: dict[str, int]
     tests_ran: int
     tests_skipped: int
 
@@ -221,7 +233,9 @@ class _Counts:
         return self.ran - self.skipped
 
     def fields(self) -> _CountFields:
-        return {"measurement": {"tests": self.executed}, "tests_ran": self.ran, "tests_skipped": self.skipped}
+        return _CountFields(
+            measurement={TESTS_FIELD: self.executed}, tests_ran=self.ran, tests_skipped=self.skipped,
+        )
 
 
 def _count_outcomes(records: Sequence[TestRecord]) -> Counter[Outcome]:
@@ -250,26 +264,6 @@ def _findings(
     ]
 
 
-class TestResultRow(TestMemory):
-    """Carry one test's native outcome and resource measurements in the suite report."""
-    position: int | None
-    id: str
-    outcome: str
-    duration_seconds: float | None
-    cpu_seconds: NotRequired[float | None]
-    worker_pid: int | None
-    started_at: float | None
-    ended_at: float | None
-    expected: NotRequired[bool]
-    condition: NotRequired[str | None]
-
-
-class _ResourceSummary(MemorySummary):
-    slowest_tests: list[TestResultRow]
-    highest_memory_tests: list[TestResultRow]
-    cpu_reason: str | None
-
-
 type _ResourceField = Literal["duration_seconds", "peak_rss_mib"]
 
 
@@ -279,7 +273,7 @@ def _native_row(record: TestRecord, sampler: Sampler | None) -> TestResultRow:
         record = replace(record, **sampler.test_memory(worker_pid, started_at, ended_at))
     row: TestResultRow = {
         "position": record.position, "id": record.name,
-        "outcome": record.native_outcome, "duration_seconds": record.duration,
+        OUTCOME_FIELD: record.native_outcome, "duration_seconds": record.duration,
         "worker_pid": worker_pid,
         "started_at": started_at, "ended_at": ended_at,
         "peak_rss_mib": record.peak_rss_mib, "samples": record.samples,
@@ -308,21 +302,21 @@ def _resource_line(label: str, rows: list[TestResultRow], field: _ResourceField,
     return f"{label}: {values or 'not measured'}"
 
 
-def _peak_memory_text(summary: MemorySummary) -> str:
+def _peak_memory_text(summary: TestResourceReport) -> str:
     if summary["peak_pss_mib"] is None:
         return f"peak memory not measured ({summary['memory_reason']})"
     return f"peak {summary['peak_pss_mib']:.0f} MiB PSS, {summary['processes_at_peak_pss']} processes"
 
 
 def _suite_summary_text(result: CheckResult) -> str:
-    count = (result.measurement or {}).get("tests")
+    count = (result.measurement or {}).get(TESTS_FIELD)
     tests = "test count unavailable" if count is None else f"{count} tests"
     tool = result.tool or {}
-    version = f", Emacs {tool['version']}" if tool.get("name") == "Emacs" else ""
+    version = f", Emacs {tool['version']}" if tool.get(NAME_FIELD) == "Emacs" else ""
     return f"{tests}{version}, {result.duration_seconds:.2f}s"
 
 
-def _print_resources(prefix: str, result: CheckResult, summary: _ResourceSummary) -> None:
+def _print_resources(prefix: str, result: CheckResult, summary: TestResourceReport) -> None:
     stream = sys.stdout if result.outcome == "pass" else sys.stderr
     outcome = {"pass": "passed", "fail": "failed"}.get(result.outcome, result.outcome)
     print(
@@ -348,9 +342,7 @@ def _run_resources(rows: list[TestResultRow], sampler: Sampler, *, sharded: bool
 
 def reported_test_rows(result: CheckResult) -> list[TestResultRow]:
     """Retrieve the test rows produced by a suite adapter, if it records individual cases."""
-    rows = result.report_fields.get("test_results", [])
-    assert isinstance(rows, list)
-    return rows
+    return result.report_fields.get("test_results", [])
 
 
 def report_resources(
@@ -364,7 +356,7 @@ def report_resources(
             "no per-test CPU evidence from ERT (requires current-cpu-time and child CPU counters)"
             if result.adapter == "elisp_tests" else "suite driver provided no per-test CPU evidence"
         )
-    summary: _ResourceSummary = {
+    summary: TestResourceReport = {
         **_run_resources(rows, sampler, sharded=sharded),
         "slowest_tests": _top_tests(rows, "duration_seconds"),
         "highest_memory_tests": _top_tests(rows, "peak_rss_mib"),
@@ -426,7 +418,7 @@ class ErtEvidence:
     """Carry validated ERT cases, instrumented definitions and measurement metadata."""
     records: list[TestRecord]
     evidence: Path
-    definitions: Sequence[Mapping[str, object]]
+    definitions: Sequence[EdebugDefinition]
     version: str
     temporary_reason: str | None
     sampler: Sampler | None = None
@@ -489,7 +481,7 @@ def finish_ert(
     result = check_result(
         context.check, start, "fail" if reason else "pass", reason=reason,
         diagnostics=child.diagnostics(), budget_seconds=spec.budget_seconds, evidence_path=evidence_path,
-        tool={"name": "Emacs", "version": version}, adapter_data=definitions,
+        tool={NAME_FIELD: "Emacs", "version": version}, adapter_data=definitions,
         report_fields={"definitions": definitions, "test_results": _native_rows(records, sampler)},
         findings=_findings(failures, spec.suite), **counts.fields(),
     )
@@ -659,7 +651,7 @@ def _python_execution_failure(
         return tests_result(
             reason,
             evidence=TestEvidence(
-                outcome="error", execution=outcome.name, diagnostics=diagnostics, report=False
+                outcome=ERROR, execution=outcome.name, diagnostics=diagnostics, report=False
             ),
             source=TimedCheck(check=check, spec=spec, start=start, prefix=prefix),
         )

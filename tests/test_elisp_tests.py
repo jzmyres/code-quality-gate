@@ -83,12 +83,13 @@ def _evidence_consumer_run(context: AdapterContext) -> CheckResult:
     import time
 
     from quality_gate.gate_result import check_result
+    from quality_gate.json_input import JsonValue
     check, prior = context.check, context.prior
     spec = check.spec
     assert isinstance(spec, _EvidenceConsumer)
     evidence = prior[spec.requires].evidence_path
     assert evidence is not None
-    document: object = json.loads(evidence.read_text(encoding="utf-8"))
+    document: JsonValue = json.loads(evidence.read_text(encoding="utf-8"))
     return check_result(check, time.monotonic(), "pass", measurement={"evidence": document})
 
 

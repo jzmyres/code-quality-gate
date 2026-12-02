@@ -10,7 +10,14 @@ from pathlib import Path, PurePosixPath
 from . import module_graph, policy, ratchet
 from .adapter_core import AdapterContext, AdapterDescriptor
 from .files import CheckSelection
-from .gate_result import MAP_GRAPH_FIELDS, CheckResult, RatchetRecord, finish_ratchet, load_check_baseline
+from .gate_result import (
+    MAP_GRAPH_FIELDS,
+    CheckResult,
+    RatchetRecord,
+    finish_ratchet,
+    load_check_baseline,
+    measurement_payload,
+)
 from .graph_evidence import DependencyEvidence, Edge, Extraction
 from .languages import is_native_test_path, language_records
 from .languages import shape_suites as _shape_suites
@@ -183,7 +190,7 @@ def run_module_tree(context: AdapterContext) -> CheckResult:
         result = finish_ratchet(
             context.check, context.prefix, start, f"{len(graph.modules)} modules measured",
             record=RatchetRecord(
-                findings=_findings, entries=entries, measurement=measurement,
+                findings=_findings, entries=entries, measurement=measurement_payload(measurement),
                 domain=tree_domain(graph.evidence, _findings),
             ),
         )

@@ -67,6 +67,7 @@ from .files import (
     resolve_scope as resolve_scope,
 )
 from .gate_result import (
+    measurement_payload,
     FAIL,
     NOT_APPLICABLE,
     budget_detail,
@@ -77,7 +78,7 @@ from .gate_result import (
 from .gate_result import (
     CheckResult as CheckResult,
 )
-from .json_input import mapping
+from .json_input import optional_field
 from .policy import (
     LAYER_ORDER,
     MODULE_CONTRACTS_ID,
@@ -862,7 +863,7 @@ def _run_module_contracts(
     result.findings = findings
     result.budget_seconds = budget
     result.resolved_base = resolved_base
-    result.measurement = measurement
+    result.measurement = measurement_payload(measurement)
     return result
 
 
@@ -874,7 +875,7 @@ class _LedgerRun:
     selected: list[str] | None = None
     scope: CheckScope = field(default_factory=requested_scope)
     start: gate_result.ConsumerIdentity = field(default_factory=gate_result.unknown_identity)
-    interrupted: dict[str, object] | None = None
+    interrupted: dict[str, str | int | float | None] | None = None
 
     @contextlib.contextmanager
     def dispatch(self, identifier: str, check: CheckDef | None) -> Iterator[None]:
@@ -1322,7 +1323,7 @@ def _failed_check_ids(results: list[CheckResult]) -> list[str]:
 
 
 def _failure_entries(
-    results: list[CheckResult], obligations: list[gate_result.Obligation]
+    results: list[CheckResult], obligations: list[gate_result.ObligationReport]
 ) -> list[tuple[str, list[str] | None]]:
     """Every reported failure, with its root checks or null when it is a root."""
     by_id = {result.id: result for result in results}
@@ -1331,7 +1332,10 @@ def _failure_entries(
         for identifier in _failed_check_ids(results)
     ]
     entries.extend(
-        (f"obligation {item['class']} tier {item['tier']}", item["caused_by"])
+        (
+            f"obligation {item['class']} tier {item['tier']}",
+            optional_field(item["caused_by"], list, "caused_by"),
+        )
         for item in obligations
         if item["status"] == "unsatisfied"
     )
@@ -1339,7 +1343,8 @@ def _failure_entries(
 
 
 def _rejection_lines(
-    results: list[CheckResult], obligations: list[gate_result.Obligation], *, layer_failed: bool = False,
+    results: list[CheckResult], obligations: list[gate_result.ObligationReport], *,
+    layer_failed: bool = False,
 ) -> list[str]:
     """A consequences line when there is one, then the rejection summary."""
     entries = _failure_entries(results, obligations)
@@ -1381,7 +1386,7 @@ def _result_document(
         "policy_sha256": config.policy_sha256,
         "decision": evidence.decision,
         "checks": [result.to_json() for result in evidence.results],
-        "obligations": evidence.obligations,
+        "obligations": [item.to_json() for item in evidence.obligations],
         "prune": selection.prune,
     }
     if selection.selected is not None:
@@ -1470,7 +1475,7 @@ DECISION_MESSAGES = {
 }
 
 
-def _print_unevaluated_obligations(obligations: list[gate_result.Obligation]) -> None:
+def _print_unevaluated_obligations(obligations: list[gate_result.ObligationReport]) -> None:
     unevaluated = [
         f"{json.dumps(item['class'])} tier {item['tier']}"
         for item in obligations
@@ -1571,12 +1576,11 @@ def _bounded_graph_result(result: CheckResult, scope: CheckScope) -> None:
     if measurement is not None:
         if measurement.get("unresolved") or measurement.get("reader_refusals"):
             scope.reasons.append(f"{result.id}: unresolved dependencies require full graph work")
-        result.measurement = bounded_graph_report(measurement)
+        result.measurement = measurement_payload(bounded_graph_report(measurement))
     selection = result.report_fields.get("selection")
     if selection:
-        report = mapping(selection, "selection")
-        report["selected_count"] = len(mapping(report["selected"], "selected"))
-        report["selected"] = {}
+        selection["selected_count"] = len(selection["selected"])
+        selection["selected"] = {}
 
 
 def _bounded_results(results: list[CheckResult], scope: CheckScope) -> None:

@@ -17,6 +17,7 @@ from .adapter_core import (
 )
 from .files import MeasurementUnavailableError, partition_languages, source_languages
 from .gate_result import (
+    measurement_payload,
     PATH_FIELD,
     CheckResult,
     RatchetRecord,
@@ -123,7 +124,7 @@ def _run(context: AdapterContext) -> CheckResult:
             findings=findings,
             entries=entries,
             domain=_baseline_domain(entries, unavailable),
-            measurement=report(context.prefix, diagnostics, unavailable),
+            measurement=measurement_payload(report(context.prefix, diagnostics, unavailable)),
         ),
     )
 

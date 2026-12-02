@@ -20,6 +20,7 @@ from .adapter_core import AdapterContext, AdapterDescriptor, adapter_selection, 
 from .coverage_tool import coverage_config_data, import_coverage
 from .files import MeasurementUnavailableError, format_class_names
 from .gate_result import (
+    measurement_payload,
     MAP_CRAP_FIELDS,
     CheckResult,
     CoverageEvidence,
@@ -1128,7 +1129,8 @@ def _crap_measure(
         start,
         "fail",
         evidence=RatchetEvidence(
-            measurement=measurement.partial_report, diagnostics=diagnostics, reason=diagnostics.output_tail
+            measurement=measurement_payload(measurement.partial_report),
+            diagnostics=diagnostics, reason=diagnostics.output_tail,
         ),
     )
 
@@ -1178,7 +1180,7 @@ def _run_python_crap(context: AdapterContext) -> CheckResult:
             findings=measurement.findings,
             domain_for=lambda _entries: crap.crap_domain(selected),
             nouns=("functions", "function"),
-            measurement=crap.report(measurement.findings),
+            measurement=measurement_payload(crap.report(measurement.findings)),
         ),
     )
     if result.ratchet is not None:

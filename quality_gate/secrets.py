@@ -27,7 +27,13 @@ from typing import TypeGuard
 from . import digest_fields
 from .adapter_core import AdapterContext, AdapterDescriptor
 from .files import PYTHON_SUFFIX, GitExecution, enumerate_entries, parent_fd, run_git
-from .gate_result import ERROR, PATH_FIELD, CheckResult, check_result
+from .gate_result import (
+    ERROR,
+    PATH_FIELD,
+    CheckResult,
+    check_result,
+    measurement_payload,
+)
 from .json_input import load_json as load_json
 from .policy import (
     RATCHET_BUDGET_SECONDS,
@@ -755,7 +761,7 @@ def _decode_report(child: RunResult) -> list[object]:
         raise ValueError("Betterleaks did not produce a valid JSON report") from None
     if not isinstance(findings, list) or bool(findings) != (child.returncode == _FINDINGS_EXIT):
         raise ValueError("Betterleaks report and exit status disagree")
-    return findings
+    return list(findings)
 
 
 def _has_integer_coordinates(finding: Mapping[str, object]) -> bool:
@@ -1320,7 +1326,7 @@ def _verified_secrets_result(
         context.check, start,
         "pass" if child.execution == COMPLETED and scan.unresolved == 0 else "fail",
         execution=child.execution, reason=reason, diagnostics=child.diagnostics(),
-        budget_seconds=budget, measurement=_scanner_measurement(scan, spec),
+        budget_seconds=budget, measurement=measurement_payload(_scanner_measurement(scan, spec)),
     )
 
 

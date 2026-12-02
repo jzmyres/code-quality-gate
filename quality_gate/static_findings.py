@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from . import ratchet
 from .adapter_core import AdapterContext
 from .gate_result import (
+    measurement_payload,
     CheckResult,
     RatchetRecord,
     check_result,
@@ -94,7 +95,9 @@ def source_occurrences(
         context.prefix,
         start,
         f"{len(findings)} distinct source findings measured",
-        record=RatchetRecord(findings=findings, entries=entries, domain=domain, measurement=measurement),
+        record=RatchetRecord(
+            findings=findings, entries=entries, domain=domain, measurement=measurement_payload(measurement),
+        ),
     )
 
 
@@ -106,4 +109,4 @@ def source_diagnostics(
         print(f"{context.prefix}: {problem}", file=sys.stderr)
     reason = "\n".join(problems) or None
     return check_result(context.check, start, "fail" if reason else "pass", reason=reason,
-                         measurement=measurement)
+                         measurement=measurement_payload(measurement))

@@ -1168,7 +1168,7 @@ def measure_mutants(function: FunctionShape, source: bytes, limit: int) -> Mutan
     report = load_json(_reader_output(child).decode("utf-8"))
     if report is None:
         raise ValueError(f"{function.path}:{function.start_line}: cannot locate definition {function.name}")
-    return _elisp_mutation_spans(source, array(report, "Emacs mutation spans")[:limit])
+    return _elisp_mutation_spans(source, list(array(report, "Emacs mutation spans")[:limit]))
 
 
 def _elisp_mutation_spans(source: bytes, rows: list[object]) -> Mutants:

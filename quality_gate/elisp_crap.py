@@ -12,6 +12,7 @@ from .adapter_core import AdapterContext, AdapterDescriptor, adapter_selection, 
 from .elisp_tests import ElispTestsSpec, ert_temporary_directory, lisp_string, probe_version
 from .files import MeasurementUnavailableError, format_class_names
 from .gate_result import (
+    measurement_payload,
     MAP_CRAP_FIELDS,
     CheckResult,
     CrapRecord,
@@ -234,7 +235,8 @@ def _failed_measurement(
         start,
         "fail",
         evidence=RatchetEvidence(
-            measurement=measurement, diagnostics=diagnostics, reason=diagnostics.output_tail
+            measurement=measurement_payload(measurement),
+            diagnostics=diagnostics, reason=diagnostics.output_tail,
         ),
     )
 
@@ -359,7 +361,7 @@ def _finish_scores(
             findings=scores.findings,
             domain_for=lambda entries: _domain(context, selected, entries),
             nouns=("functions", "functions"),
-            measurement=crap.report(scores.findings),
+            measurement=measurement_payload(crap.report(scores.findings)),
         ),
     )
 

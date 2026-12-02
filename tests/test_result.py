@@ -21,6 +21,7 @@ from types import SimpleNamespace
 from typing import TypedDict, Unpack
 from unittest import mock
 
+from support import fixture_mapping
 from support import (
     BASE_CONFIG,
     GATE,
@@ -52,7 +53,7 @@ from quality_gate.checks import (
     _DispatchDependencies,
 )
 from quality_gate.gate_result import CheckResult, RunDocument
-from quality_gate.json_input import array, mapping
+from quality_gate.json_input import array
 from quality_gate.policy import CheckDef, ParsedSpec
 from quality_gate.runner import RunResult
 
@@ -516,7 +517,7 @@ allowed_dependencies = []
         lines = self.ledger_path.read_text(encoding="utf-8").splitlines()
         self.ledger_count += 1
         self.assertEqual(len(lines), self.ledger_count)
-        record = mapping(json.loads(lines[-1]), "ledger record")
+        record = fixture_mapping(json.loads(lines[-1]), "ledger record")
         self.assertEqual(record["schema"], 1)
         self.assertTrue(record["run_id"])
         return record
@@ -572,7 +573,8 @@ allowed_dependencies = []
                     self.assertEqual(row[key], check[key], key)
                 selected = check.get("selection")
                 self.assertEqual(row["selection"], None if selected is None else {
-                    key: list(mapping(report_value(selected, key), key)) for key in ("selected", "left_out")
+                    key: list(fixture_mapping(report_value(selected, key), key))
+                    for key in ("selected", "left_out")
                 })
                 self.assertTrue({"argv", "diagnostics", "reason"}.isdisjoint(row))
 

@@ -10,7 +10,9 @@ import time as time
 from collections import defaultdict
 from operator import itemgetter
 from pathlib import Path
-from typing import NamedTuple, TypedDict, TypeGuard
+from typing import NamedTuple, TypeGuard
+
+from .gate_result import MemorySummary, TestMemory, WorkerMemory
 
 INTERVAL_SECONDS = 0.1
 _PROC = Path("/proc")
@@ -28,29 +30,6 @@ class Boundary(NamedTuple):
     worker_pid: int
     started_at: float
     ended_at: float
-
-
-TestMemory = TypedDict("TestMemory", {
-    "peak_rss_mib": float | None,
-    "samples": int,
-    "memory_reason": str | None,
-})
-
-
-class _WorkerMemory(TypedDict):
-    worker_pid: int
-    peak_rss_mib: float | None
-    memory_reason: str | None
-
-
-MemorySummary = TypedDict("MemorySummary", {
-    "peak_pss_mib": float | None,
-    "peak_rss_mib": float | None,
-    "processes_at_peak_pss": int | None,
-    "processes_at_peak_rss": int | None,
-    "memory_reason": str | None,
-    "workers": list[_WorkerMemory],
-})
 
 
 def _worker_pid(pid: object) -> int:
@@ -316,7 +295,7 @@ class Sampler:
             "workers": [self._worker(pid) for pid in sorted(workers)],
         }
 
-    def _worker(self, pid: int) -> _WorkerMemory:
+    def _worker(self, pid: int) -> WorkerMemory:
         samples = self._samples.get(pid, ())
         reason = self.error or ("no worker sample" if not samples else None)
         return {

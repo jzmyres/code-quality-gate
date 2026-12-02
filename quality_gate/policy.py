@@ -29,7 +29,10 @@ SHAPE_LAYER = LAYER_ORDER[3]
 _DIRECTION_KEY = "direction"
 _HISTORY_KEY = "history"
 MODULES_KEY = "modules"
-COMMON_CHECK_KEYS = ("adapter", "tier", "enforcement", _DIRECTION_KEY)
+_ADAPTER_FIELD = "adapter"
+TIER_FIELD = "tier"
+ENFORCEMENT_FIELD = "enforcement"
+COMMON_CHECK_KEYS = (_ADAPTER_FIELD, TIER_FIELD, ENFORCEMENT_FIELD, _DIRECTION_KEY)
 TOP_LEVEL_KEYS = (
     "schema",
     "code",
@@ -1542,7 +1545,9 @@ def _parse_levels(
     return required
 
 
-_NOT_APPLICABLE_KEYS = ("class", "tier", "reason")
+OBLIGATION_CLASS_FIELD = "class"
+REASON_FIELD = "reason"
+_NOT_APPLICABLE_KEYS = (OBLIGATION_CLASS_FIELD, TIER_FIELD, REASON_FIELD)
 _NOT_APPLICABLE_LIST: _ValueRule[list[object]] = _ValueRule(
     "an array of tables",
     lambda path, key, value: _typed_value(path, key, value, list, "an array of tables"),

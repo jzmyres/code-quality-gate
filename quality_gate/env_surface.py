@@ -18,6 +18,7 @@ from .comments import ShellCommentParser
 from .elisp_batch import batch_command
 from .files import ELISP_SUFFIX, PYTHON_SUFFIX, source_languages
 from .gate_result import (
+    measurement_payload,
     ACCESS_FIELD,
     KEY_FIELD,
     LINE_FIELD,
@@ -597,7 +598,7 @@ def _env_result_without_baseline(
     reason = _env_failure_reason(errors, len(violations))
     return check_result(
         context.check, start, "fail" if reason else "pass", reason=reason,
-        measurement=measurement,
+        measurement=measurement_payload(measurement),
     )
 
 
