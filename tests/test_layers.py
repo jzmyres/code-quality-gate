@@ -16,7 +16,7 @@ from support import (
 
 from quality_gate import adapter_core, adapters, gate_result
 from quality_gate import command as command_adapter
-from quality_gate.policy import AdapterName, BaselineEntry
+from quality_gate.policy import SHRINK_ONLY_LAYER, AdapterName, BaselineEntry
 from quality_gate.trust import RevisionPolicyView, read_revision_config, revision_staging_area
 
 __all__ = ()
@@ -567,7 +567,7 @@ class LayerRegistryTests(FixtureCase):
     def assert_complete(self) -> None:
         self.assertEqual(
             [name for name, descriptor in adapters.ADAPTERS.items() if descriptor.layer
-             not in (*ORDER, "no_debt", "configured")],
+             not in (*ORDER, "no_debt", "configured", SHRINK_ONLY_LAYER)],
             [],
         )
 

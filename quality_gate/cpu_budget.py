@@ -254,6 +254,7 @@ ADAPTER = AdapterDescriptor(
     ("requires", "baseline", "max_test_cpu_seconds", "max_new_test_cpu_seconds", "tolerance_seconds", "base"),
     _parse,
     _run,
+    layer=policy.SHRINK_ONLY_LAYER,
     requires_adapter=policy.AdapterName.PYTHON_TESTS,
     default_direction="max",
     runs_suite=True,

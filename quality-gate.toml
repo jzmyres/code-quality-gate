@@ -248,7 +248,7 @@ entry_points = [
 ]
 allowed_dependencies = [
     "core", "python", "elisp", "shell", "other-adapters", "ratchet", "crap", "python-crap",
-    "elisp-crap", "shell-crap", "python-tests", "elisp-tests", "fails-first", "mutation",
+    "elisp-crap", "shell-crap", "python-tests", "elisp-tests", "fails-first", "mutation", "cpu-budget",
 ]
 
 [modules.python]
@@ -367,17 +367,14 @@ entry_points = ["quality_gate/shell_crap.py"]
 allowed_dependencies = ["core", "crap", "other-adapters"]
 
 [modules.python-tests]
-files = [
-    "quality_gate/python_tests.py", "quality_gate/pytest_evidence.py", "quality_gate/suite_probe.py",
-    "quality_gate/cpu_budget.py",
-]
-entry_points = [
-    "quality_gate/python_tests.py", "quality_gate/pytest_evidence.py", "quality_gate/suite_probe.py",
-    "quality_gate/cpu_budget.py",
-]
-allowed_dependencies = [
-    "core", "python", "python-crap", "other-adapters", "test-results", "fails-first", "ratchet",
-]
+files = ["quality_gate/python_tests.py", "quality_gate/pytest_evidence.py", "quality_gate/suite_probe.py"]
+entry_points = ["quality_gate/python_tests.py", "quality_gate/pytest_evidence.py", "quality_gate/suite_probe.py"]
+allowed_dependencies = ["core", "python", "python-crap", "other-adapters", "test-results"]
+
+[modules.cpu-budget]
+files = ["quality_gate/cpu_budget.py"]
+entry_points = ["quality_gate/cpu_budget.py"]
+allowed_dependencies = ["core", "python-tests", "test-results", "fails-first", "ratchet"]
 
 [modules.elisp-tests]
 files = ["quality_gate/elisp_tests.py"]
@@ -399,7 +396,7 @@ files = ["tests/*.py", "tests/elisp/*.el"]
 entry_points = []
 allowed_dependencies = [
     "core", "composition", "python", "elisp", "shell", "other-adapters", "ratchet", "crap", "python-crap", "elisp-crap",
-    "python-tests", "elisp-tests", "test-results", "fails-first", "mutation",
+    "python-tests", "elisp-tests", "test-results", "fails-first", "mutation", "cpu-budget",
 ]
 
 [modules.hooks]
