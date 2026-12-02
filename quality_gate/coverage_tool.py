@@ -33,7 +33,7 @@ _COVERAGE_FILE_KINDS = {
 }
 
 
-def coverage_config_text(root: Path) -> str:
+def coverage_config_text(root: Path, *, branch: bool = False) -> str:
     """The one gate-owned coverage configuration for collection and analysis.
 
     Coverage splits at commas and line feeds, substitutes variables and
@@ -51,7 +51,7 @@ def coverage_config_text(root: Path) -> str:
             )
     return (
         "[run]\n"
-        "branch = False\n"
+        f"branch = {branch}\n"
         "sigterm = true\n"
         f"source =\n    {source}\n"
         "[report]\n"
@@ -142,12 +142,12 @@ def coverage_config_problem(data_dir: Path, settings: str) -> str | None:
     return None
 
 
-def write_coverage_config(data_dir: Path, root: Path) -> Path:
-    """Write canonical line-coverage settings and return the settings used for analysis."""
+def write_coverage_config(data_dir: Path, root: Path, *, branch: bool = False) -> Path:
+    """Write canonical coverage settings and return the settings used for analysis."""
     path = coverage_config_path(data_dir)
     data_dir.mkdir(parents=True, exist_ok=True)
     try:
-        path.write_text(coverage_config_text(root), encoding="utf-8")
+        path.write_text(coverage_config_text(root, branch=branch), encoding="utf-8")
     except OSError as error:
         raise GateError(
             f"cannot write coverage configuration at {path}: {error}"
@@ -231,7 +231,7 @@ def _registered_datasets(data_dir: Path) -> list[tuple[str, str, Path]]:
     return datasets
 
 
-def _check_datasets(datasets: list[tuple[str, str, Path]]) -> None:
+def _check_datasets(datasets: list[tuple[str, str, Path]], *, branch: bool) -> None:
     coverage = import_coverage()
     for invocation, program, path in datasets:
         if not path.is_file():
@@ -240,7 +240,10 @@ def _check_datasets(datasets: list[tuple[str, str, Path]]) -> None:
                 f"{path} is missing"
             )
         try:
-            coverage.CoverageData(str(path)).read()
+            dataset = coverage.CoverageData(str(path))
+            dataset.read()
+            if branch and dataset.measured_files() and not dataset.has_arcs():
+                raise coverage.CoverageException("branch data is required")
         except coverage.CoverageException as error:
             raise UnsupportedError(
                 f"coverage invocation {invocation} ({program}) dataset "
@@ -252,18 +255,20 @@ def combine_coverage(
     data_dir: Path,
     combined_file: Path,
     settings: str,
-) -> None:
+) -> list[Path]:
     """Combine every registered dataset under DATA_DIR into COMBINED_FILE."""
     coverage = import_coverage()
-    _check_datasets(_registered_datasets(data_dir))
+    datasets = _registered_datasets(data_dir)
+    configuration = coverage_config_data(settings, combined_file)
+    cover = coverage.Coverage(config_file=configuration)
+    branch = cover.get_option("run:branch")
+    _check_datasets(datasets, branch=branch)
     combined_file.parent.mkdir(parents=True, exist_ok=True)
-    cover = coverage.Coverage(
-        config_file=coverage_config_data(settings, combined_file)
-    )
     try:
-        cover.combine(data_paths=[str(data_dir)], strict=True)
+        cover.combine(data_paths=[str(path) for _, _, path in datasets], strict=True)
         cover.save()
     except (coverage.CoverageException, OSError) as error:
         raise GateError(
             f"cannot combine coverage data from {data_dir}: {error}"
         ) from error
+    return [path for _, _, path in datasets]
