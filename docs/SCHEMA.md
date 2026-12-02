@@ -401,8 +401,8 @@ The gate validates the effective policy against the languages detected in the tr
 The profile is defined in [`quality_gate/profile.py`](../quality_gate/profile.py). For each detected
 language, an enforced check for each applicable adapter must select files of that language.
 Ordinary check selection comes from `[classes.NAME].checks`. The module graph uses
-`[checks.ID].classes`. The module tree, folder interface and shared-file checks measure the whole tree. Repository-wide requirements
-without a language condition apply to every consumer.
+`[checks.ID].classes`. The module tree and folder interface checks measure the whole tree.
+Repository-wide requirements without a language condition apply to every consumer.
 
 | Adapter | Required | Languages or scope | Standard threshold |
 | --- | --- | --- | --- |
@@ -422,7 +422,6 @@ without a language condition apply to every consumer.
 | `module_graph` | Yes | Python, Emacs Lisp, Bash | 0 |
 | `module_tree` | Yes | Python, Emacs Lisp, Bash, across the whole tree | 0 |
 | `tree_edges` | Yes | Python, Emacs Lisp, Bash, across the whole tree | 0 |
-| `shared_files` | No | Repository code inventory | 0 findings |
 | `names` | Yes | Python, Emacs Lisp | 0 |
 | `python_crap` | Yes | Python | 6 |
 | `mutation` | No | Python, Emacs Lisp, Bash | 0 |
@@ -626,39 +625,6 @@ component once, at its first depth. Cycle `measurement` has `rule`, sorted `comp
 `interfaces` map from folder to sorted entry point paths, and every cross-folder edge
 occurrence within that component. The check-level `measurement.value` is the number of
 findings before applying the baseline.
-
-### Shared-file policy
-
-`shared_files` measures commit history for the entire current code inventory, including on
-targeted runs and when classes omit the check. It has metric version `shared-files/1`, provides
-static evidence and belongs to the `architecture` layer. Its baseline debt appears in
-`history_debt`. The policy must provide three positive integers.
-
-| Key | Meaning |
-| --- | --- |
-| `window` | Maximum number of non-sweep first-parent commits that touched each production file, counting backward from `HEAD`. |
-| `modules` | Minimum number of distinct other modules whose code paths co-changed in that file's window. |
-| `sweep` | Must be greater than `modules`. A commit touching code in more than this many distinct modules is a sweep. |
-
-Module identity is the unique `[modules.*]` owner when one applies, or the containing
-folder from the module tree, with `.` for root files. The candidate must be a
-production code path. Code files in test paths or configured native suites can
-contribute co-changes and count toward the sweep cutoff. Sweeps contribute neither
-revisions to the window nor co-changing modules. For each file, only sweeps that
-touched its path before the window filled are counted as skipped. History follows
-literal paths and uses the available local history. It is independent of `[history]`
-and its change-coupling cutoffs. Git and history parsing errors cause a check error.
-
-The check-level `measurement` gives `value` (number of findings), `threshold` (0),
-`window`, `modules` (the co-change cutoff), and `sweep`. Each finding has subject `PATH:shared-file`,
-value equal to the co-changing module count, and `measurement` with `modules` (the
-sorted module names), `threshold` (the module cutoff), `window`, and `sweeps_skipped`.
-The finding locates the file, includes the skipped count in its message, and recommends
-keeping registration beside each module. The optional
-`baseline` caps each subject's count at its recorded `bound`. Use `direction = "max"`
-or omit it. A new hotspot or a count above its recorded bound fails the check. As narrow
-commits replace older commits in the window, bounds can tighten. This repository uses the
-baseline reason `history: decays as narrow commits replace the window`.
 
 ### Static dependency extraction
 
@@ -1058,7 +1024,6 @@ The same `tests` evidence identifies producers for verification and its
 | `module_tree` | `static` |
 | `tree_edges` | `static` |
 | `surface_owner` | `static` |
-| `shared_files` | `static` |
 | `env_surface` | `static` |
 | `comments` | `static` |
 | `swallowed_errors` | `static` |
@@ -1403,8 +1368,7 @@ pre-write measurement. Run the second command to verify the resulting baselines.
 ### Fixed debt burn-down order
 
 The five layers are `elimination`, `architecture`, `interface`, `shape`, then `detail`.
-Each adapter declares its layer and whether it measures the checked-out tree or commit history.
-`shared_files` declares history. All other current adapters declare tree. The `python_tests`,
+Each adapter declares its layer and measures the checked-out tree. The `python_tests`,
 `elisp_tests` and `secrets` adapters are correctness checks, and either a baseline or advisory
 enforcement on one of them is a configuration error. A `command` check with a baseline or advisory
 enforcement requires a `layer` key set to one of the five layer names.
@@ -1416,16 +1380,15 @@ Each layer has the following fields.
 | --- | --- |
 | `name` | Fixed layer name. |
 | `checks` | Configured check IDs in this layer. |
-| `baseline_entries` | Count of stored entries by tree check ID, including minimum floors and entries at or below a check's threshold. |
-| `advisory_findings` | Count of measured findings by advisory tree check ID. A completed opaque check failure counts as one finding. |
-| `history_debt` | Sum of stored entries and measured advisory findings by history check ID. |
-| `unmeasured_advisory` | Advisory tree check IDs whose findings were unavailable, including checks omitted by a partial run. |
+| `baseline_entries` | Count of stored entries by check ID, including minimum floors and entries at or below a check's threshold. |
+| `advisory_findings` | Count of measured findings by advisory check ID. A completed opaque check failure counts as one finding. |
+| `unmeasured_advisory` | Advisory check IDs whose findings were unavailable, including checks omitted by a partial run. |
 | `debt` | Sum of the counts in `baseline_entries` and `advisory_findings`. |
 | `failing` | Check IDs with findings that failed the gate in this run. |
 
-`active_layer` names the first layer whose tree `debt` is positive, or null when none is recorded.
+`active_layer` names the first layer whose `debt` is positive, or null when none is recorded.
 The ledger uses the current inputs, or the requested revision for `debt --revision`.
-By default, `worklist` ranks the active layer's tree debt and reports history debt across layers.
+By default, `worklist` ranks the active layer's debt.
 Pass explicit check IDs to see their ranked entries.
 
 `check --json` includes `layer_order` with `status` (`pass`, `fail`, or `not_measured`),
@@ -1456,11 +1419,9 @@ is available.
 
 Reducing or removing a stored bound or switching an advisory check to enforced in a layer
 after the base's active layer rejects the candidate. The refusal names the check, subject,
-and layer, and lists the earlier layer's tree checks and their debt counts. History debt leaves
-later reductions eligible. Bound increases for both measurement sources are refused, including
-when a protected baseline replacement has been authorized. Prune applies measured improvements
-in the active layer and can prune earlier history debt or history debt when there is no active
-layer. Prune reports eligible improvements in later layers that must wait.
+and layer, and lists the earlier layer's checks and their debt counts. Bound increases are refused,
+including when a protected baseline replacement has been authorized. Prune applies measured
+improvements in the active layer and reports eligible improvements in later layers that must wait.
 
 For `comments`, `swallowed_errors`, `compat_shims`, `speculative_generality`, `untyped_interior`,
 `env_surface` and tree-scoped
@@ -2342,11 +2303,11 @@ write what `check` writes. The worklist no longer runs its checks in a temporary
   "schema": 1,
   "active_layer": "detail",
   "layers": [
-    {"name": "elimination", "checks": [], "debt": 0, "baseline_entries": {}, "advisory_findings": {}, "history_debt": {}, "unmeasured_advisory": [], "failing": []},
-    {"name": "architecture", "checks": ["shared-files"], "debt": 0, "baseline_entries": {}, "advisory_findings": {}, "history_debt": {"shared-files": 3}, "unmeasured_advisory": [], "failing": []},
-    {"name": "interface", "checks": [], "debt": 0, "baseline_entries": {}, "advisory_findings": {}, "history_debt": {}, "unmeasured_advisory": [], "failing": []},
-    {"name": "shape", "checks": [], "debt": 0, "baseline_entries": {}, "advisory_findings": {}, "history_debt": {}, "unmeasured_advisory": [], "failing": []},
-    {"name": "detail", "checks": ["crap", "verification"], "debt": 7, "baseline_entries": {"crap": 5, "verification": 2}, "advisory_findings": {}, "history_debt": {}, "unmeasured_advisory": [], "failing": []}
+    {"name": "elimination", "checks": [], "debt": 0, "baseline_entries": {}, "advisory_findings": {}, "unmeasured_advisory": [], "failing": []},
+    {"name": "architecture", "checks": [], "debt": 0, "baseline_entries": {}, "advisory_findings": {}, "unmeasured_advisory": [], "failing": []},
+    {"name": "interface", "checks": [], "debt": 0, "baseline_entries": {}, "advisory_findings": {}, "unmeasured_advisory": [], "failing": []},
+    {"name": "shape", "checks": [], "debt": 0, "baseline_entries": {}, "advisory_findings": {}, "unmeasured_advisory": [], "failing": []},
+    {"name": "detail", "checks": ["crap", "verification"], "debt": 7, "baseline_entries": {"crap": 5, "verification": 2}, "advisory_findings": {}, "unmeasured_advisory": [], "failing": []}
   ],
   "advisory_findings": [],
   "rows": [
@@ -2462,11 +2423,11 @@ prerequisites. It writes exactly one JSON document to stdout. Its schema is 1:
   "debt": 1,
   "active_layer": "detail",
   "layers": [
-    {"name": "elimination", "checks": [], "debt": 0, "baseline_entries": {}, "advisory_findings": {}, "history_debt": {}, "unmeasured_advisory": [], "failing": []},
-    {"name": "architecture", "checks": [], "debt": 0, "baseline_entries": {}, "advisory_findings": {}, "history_debt": {}, "unmeasured_advisory": [], "failing": []},
-    {"name": "interface", "checks": [], "debt": 0, "baseline_entries": {}, "advisory_findings": {}, "history_debt": {}, "unmeasured_advisory": [], "failing": []},
-    {"name": "shape", "checks": [], "debt": 0, "baseline_entries": {}, "advisory_findings": {}, "history_debt": {}, "unmeasured_advisory": [], "failing": []},
-    {"name": "detail", "checks": ["crap"], "debt": 2, "baseline_entries": {"crap": 2}, "advisory_findings": {}, "history_debt": {}, "unmeasured_advisory": [], "failing": []}
+    {"name": "elimination", "checks": [], "debt": 0, "baseline_entries": {}, "advisory_findings": {}, "unmeasured_advisory": [], "failing": []},
+    {"name": "architecture", "checks": [], "debt": 0, "baseline_entries": {}, "advisory_findings": {}, "unmeasured_advisory": [], "failing": []},
+    {"name": "interface", "checks": [], "debt": 0, "baseline_entries": {}, "advisory_findings": {}, "unmeasured_advisory": [], "failing": []},
+    {"name": "shape", "checks": [], "debt": 0, "baseline_entries": {}, "advisory_findings": {}, "unmeasured_advisory": [], "failing": []},
+    {"name": "detail", "checks": ["crap"], "debt": 2, "baseline_entries": {"crap": 2}, "advisory_findings": {}, "unmeasured_advisory": [], "failing": []}
   ]
 }
 ```
@@ -2597,10 +2558,9 @@ fields from the result.
 | Field | Contents |
 | --- | --- |
 | `active_layer` | The gate result's active layer, or null. |
-| `layers` | Entries in gate order with `name`, `status`, `checks`, and `history_debt`. The recorded active layer is `active`. A layer whose only debt is history debt and whose `checks` list is empty is `done`. Other subsequent layers and earlier layers with issues are `waiting`. Earlier layers without issues are `done`. When the active layer is null, layers with issues are `waiting`, and the others are `done`. |
-| `layers[].checks` | Check entries in the layer's declared check order. Includes failed checks, tree checks with baseline entries or advisory findings, and checks with recorded unmeasured advisory obligations. |
-| `layers[].history_debt` | History check IDs with positive debt, each with a `count` and `status: "decaying"`. |
-| `layers[].worklist` | The active layer's ranked list for tree checks, present only on the active layer. |
+| `layers` | Entries in gate order with `name`, `status`, and `checks`. The recorded active layer is `active`. Subsequent layers and earlier layers with issues are `waiting`. Earlier layers without issues are `done`. When the active layer is null, layers with issues are `waiting`, and the others are `done`. |
+| `layers[].checks` | Check entries in the layer's declared check order. Includes failed checks, checks with baseline entries or advisory findings, and checks with recorded unmeasured advisory obligations. |
+| `layers[].worklist` | Ranked entries for the checks in the active layer. Only the active layer has this field. |
 | `unlayered_checks` | Check entries for failures or debt among checks with no layer assignment. |
 | `churn` | `source: "worklist"` with `errors` when the result supplies complete counts. Older results can give `source: "history"` with the saved `range` of windowed churn, or a null source with a `reason` when churn is unavailable. |
 

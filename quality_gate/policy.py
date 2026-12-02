@@ -83,7 +83,6 @@ class AdapterName:
     MODULE_GRAPH = "module_graph"
     MODULE_TREE = "module_tree"
     TREE_EDGES = "tree_edges"
-    SHARED_FILES = "shared_files"
     MUTATION = "mutation"
     NAMES = "names"
     PARALLEL_VARIANTS = "parallel_variants"
@@ -171,11 +170,6 @@ class CheckDef:
     layer: str | None = None
     descriptor: PolicyAdapter | None = dataclass_field(default=None, repr=False, compare=False)
     diff_reference: str | None = None
-
-    @property
-    def measures_history(self) -> bool:
-        """Identify checks whose debt depends on commit history."""
-        return self.descriptor is not None and self.descriptor.measures == "history"
 
 
 @dataclass(frozen=True)

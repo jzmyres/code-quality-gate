@@ -842,40 +842,6 @@ shows the source lines, targets, and destination interfaces of the edges in the 
 component. Use a baseline to accept existing findings by subject. See the
 [folder interface policy and messages](docs/SCHEMA.md#folder-interface-policy).
 
-### Shared-file hotspots
-
-The `shared_files` adapter checks production code files across the repository. For each file,
-it walks first-parent commits newest first and counts distinct other modules with code changed
-in the latest `window` qualifying commits that touched the file. A commit that changes code in
-more than `sweep` modules contributes neither a revision nor co-changing modules. A unique
-`[modules.*]` owner defines the module when present. Otherwise the containing folder defines
-the module, with `.` for the repository root. A file qualifies at `modules` or more. Test
-and suite paths can contribute co-changes, while findings identify production files.
-
-```toml
-[checks.shared-files]
-adapter = "shared_files"
-tier = 1
-enforcement = "enforced"
-window = 50
-modules = 4
-sweep = 8
-# baseline = "quality-gate-shared-files.toml"
-```
-
-The three cutoffs are required positive integers, and `sweep` must be greater than `modules`.
-The check uses the same Git reader as the history report and works independently of
-`[history]`. Its findings name the file, count, threshold and co-changing modules, report
-how many sweeps that touched the file were skipped within its window, and recommend keeping
-registration beside each module. Use a baseline to cap existing hotspots at their measured
-counts. A new hotspot or a count above its recorded bound fails the check. Stored bounds
-can tighten as narrow commits replace older commits in a file's window. The repository's
-entries use the reason `history: decays as narrow commits replace the window`. The layer
-ledger reports these entries as `history_debt`, so architecture can finish while they decay.
-Run the check with
-`python3 -I qg.py check --only shared-files --json`. See the
-[shared-file policy and measurement](docs/SCHEMA.md#shared-file-policy).
-
 ### Source-character checks
 
     [checks.source-chars]
@@ -2350,7 +2316,7 @@ Source spans are unavailable, so `locations` is null. Failure details stay in th
 The gate uses the same order for every repository.
 
 1. **Elimination** (`dead_code`). Deleting unused code shrinks everything the later layers measure.
-2. **Architecture** (`module_contracts`, `module_graph`, `module_tree`, `tree_edges`, `surface_owner`, `shared_files`). Module boundaries decide where code lives and which module owns an external operation.
+2. **Architecture** (`module_contracts`, `module_graph`, `module_tree`, `tree_edges`, `surface_owner`). Module boundaries decide where code lives and which module owns an external operation.
 3. **Interface** (`variant_dispatch`, `env_surface`, `untyped_interior`, `clones`, `names`). This layer measures variants, inputs, duplication and names.
 4. **Shape** (`shape`, `speculative_generality`, `domain_model`). Function boundaries and signatures determine the units measured by detail checks.
 5. **Detail** (CRAP, verification, comments, source characters, Emacs lint and the other debt-capable adapters). These checks measure the code left after the earlier fixes.
@@ -2359,13 +2325,11 @@ When `dead_code` selects Python source files and measures zero definitions, it r
 `not measured` with the reason and rejects the gate run.
 
 Run `worklist`, fix the active layer, run `check --prune all`, land the improvement, and repeat.
-Each adapter declares whether it measures the checked-out tree or commit history. The active
-layer is the first with stored baseline entries or advisory findings from tree checks. Layer
-order uses the base revision's policy, baselines, and tree advisory findings. A later layer's
-reductions can land once earlier tree debt has cleared at the base. The `shared_files` adapter
-measures history. Check results, `worklist`, and `debt` report its debt as `history_debt`, and
-the map plan labels it `decaying`. Test runners and secrets are correctness checks. A command
-check with a baseline or advisory enforcement declares its layer in policy.
+The active layer is the first with stored baseline entries or advisory findings. Layer order
+uses the base revision's policy, baselines, and advisory findings. A later layer's reductions
+can land once earlier debt has cleared at the base. Test runners and secrets
+are correctness checks. A command check with a baseline or advisory enforcement declares its
+layer in policy.
 [Layer ledger and order rules](docs/SCHEMA.md#fixed-debt-burn-down-order)
 
 ### worklist
@@ -2375,7 +2339,7 @@ check with a baseline or advisory enforcement declares its layer in policy.
     python3 -I qg.py worklist crap
     python3 -I qg.py --repo /path/to/repo worklist crap elisp-crap
 
-`worklist` ranks tree debt in the active layer by default and reports history debt across layers.
+`worklist` ranks debt in the active layer by default.
 With check IDs it covers the specified checks.
 Each selected advisory check also reports its findings. For
 each selected check it runs the check and every check it requires, with each prerequisite before
@@ -2417,9 +2381,9 @@ default. With `--revision REV`, it reads policy and baseline contents from Git a
 checks in a temporary checkout of that commit. A policy with no advisory checks requires only policy
 and baseline reads. Advisory checks run their prerequisites to measure findings.
 
-The human report names the active layer, shows decaying history debt, and gives a count for each
-baseline. The JSON result has an ordered `layers` ledger and `active_layer`, which is null when the
-ledger has no tree debt. Its baseline summary lists the maximum bounds that still excuse a finding.
+The human report names the active layer and gives a count for each baseline. The JSON result
+has an ordered `layers` ledger and `active_layer`, which is null when the ledger has no debt.
+Its baseline summary lists the maximum bounds that still excuse a finding.
 A read, parse or staging failure reports the affected input and exits 2 with no result on stdout.
 [Debt result schema](docs/SCHEMA.md#result-debt---json)
 
@@ -2457,9 +2421,8 @@ null for a root and for a satisfied entry. A satisfied check has null there even
 
 `prune` reports `requested` (the supplied ids or `all`), `performed` and `reason`. Repeat
 `--prune ID` to select baselines by check ID, or use `--prune all` to select every configured baseline.
-Selected tree bounds tighten in the active layer. History bounds can also tighten in earlier layers,
-or when there is no active layer. The gate reports measured improvements in later layers that must
-wait. Each selected check must be satisfied, and `all` also requires every other check to be satisfied.
+Selected bounds tighten in the active layer. The gate reports measured improvements in later layers
+that must wait. Each selected check must be satisfied, and `all` also requires every other check to be satisfied.
 The gate validates the entire request before writing, so a failed check refuses all requested prunes.
 The gate requires successful check execution and candidate identity sampling before writing any baseline.
 An unknown id or a check without a baseline exits 2. A refused or failed prune makes the command exit 1
@@ -2584,6 +2547,9 @@ limit are excluded from both parts of the coupling calculation. The report recor
 in `skipped_large_changesets` and includes those changesets in churn. Each `coupling` row gives
 the `left` and `right` paths, `shared_revisions` and `degree`. See the
 [history measurement fields](docs/SCHEMA.md#history-measurement).
+
+The `shared-files` check was removed because it measured which files were committed together
+and could block fixes to module boundaries.
 
 ### Repository map
 
@@ -3019,12 +2985,10 @@ This repository gates itself with `quality-gate.toml`:
   `tests/elisp/qg-elisp-tests.el` exercises the complexity, child and lint helpers, `elisp-crap` scores
   every helper function from that run at or below CRAP 6 with no baseline entries, and the suite's
   `elisp-suite` class includes `lint`. The suite is never instrumented.
-* `module-graph`, `module-tree`, `tree-edges`, and `shared-files` are enforced at tier 1.
+* `module-graph`, `module-tree`, and `tree-edges` are enforced at tier 1.
   The graph rejects dependency cycles across the configured Python, Emacs Lisp, and shell classes.
   The tree rejects cyclic file edges across the full source inventory. `tree-edges` rejects
   bypassed folder interfaces and folder cycles. The JSON reports record the dependency locations.
-  `shared-files` checks each production file's last 50 touching commits and reports co-change
-  with four or more other modules. The shared-file baseline records existing hotspots.
 * `levels.required_tiers = [1]` makes tier 1 mandatory for every code class; the `tests` check
   provides the Python classes' required `tests` evidence, `elisp-tests` provides it for `elisp`, and the
   `elisp-suite` obligation is exempted because the suite is measured only by its own run.

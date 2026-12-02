@@ -439,14 +439,6 @@ def _document(rows: list[WorklistRow], slack: list[_Slack], notes: list[_Note]) 
 
 def _print_layer_status(status: gate_result.LayerReport) -> None:
     print(f"active layer: {status['active_layer'] or 'none'}")
-    for layer in status["layers"]:
-        _print_history_debt(layer)
-
-
-def _print_history_debt(layer: gate_result.LayerDebtReport) -> None:
-    for identifier, count in layer["history_debt"].items():
-        if count:
-            print(f"{layer['name']} history debt: {identifier} ({count} entries, decaying)")
 
 
 def _default_worklist(
@@ -473,8 +465,7 @@ def _active_worklist_checks(config: Config, active: gate_result.LayerDebt | None
         return []
     return [
         check for check in config.checks.values()
-        if check.layer == active.name and not check.measures_history
-        and _worklist_check_problem(check) is None
+        if check.layer == active.name and _worklist_check_problem(check) is None
     ]
 
 

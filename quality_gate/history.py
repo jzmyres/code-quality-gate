@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import ast
 import re
-import sys
 from collections import Counter
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
@@ -255,19 +254,6 @@ def _git_output(root: Path, args: list[str], parse: Callable[[bytes], Evidence])
         raise GitInspectionError(f"{command}: invalid output: {error}", git_argv(root, *args)) from error
 
 
-def _read_commits(root: Path, revision: str, limit: int | None = None) -> list[_Commit]:
-    window = [] if limit is None else [f"--max-count={limit}"]
-    maximum = sys.maxsize if limit is None else limit
-    return _git_output(
-        root, [*LOG, *window, revision, "--"], lambda output: _parse_log(output, maximum),
-    )
-
-
-def changesets(root: Path) -> Iterable[frozenset[str]]:
-    """Read literal changed paths for first-parent commits at HEAD, newest first."""
-    return (frozenset(commit.files) for commit in _read_commits(root, "HEAD"))
-
-
 @dataclass
 class _FunctionHistory:
     path: str
@@ -461,7 +447,8 @@ def _function_churn(
 def _measure(
     root: Path, spec: HistorySpec, revision: str, results: Iterable[CheckResult],
 ) -> HistoryMeasurement:
-    commits = _read_commits(root, revision, spec.commits)
+    args = [*LOG, f"--max-count={spec.commits}", revision, "--"]
+    commits = _git_output(root, args, lambda log_bytes: _parse_log(log_bytes, spec.commits))
     coupling, skipped = _coupling(commits, spec)
     return HistoryMeasurement(
         status="measured",

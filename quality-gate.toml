@@ -241,8 +241,8 @@ entry_points = [
 allowed_dependencies = ["composition", "other-adapters", "ratchet", "elisp-tests"]
 
 [modules.composition]
-files = ["quality_gate/adapters.py", "quality_gate/change_cost.py", "quality_gate/history.py", "quality_gate/shared_files.py", "quality_gate/test_cost.py"]
-entry_points = ["quality_gate/adapters.py", "quality_gate/change_cost.py", "quality_gate/history.py", "quality_gate/shared_files.py", "quality_gate/test_cost.py"]
+files = ["quality_gate/adapters.py", "quality_gate/change_cost.py", "quality_gate/history.py", "quality_gate/test_cost.py"]
+entry_points = ["quality_gate/adapters.py", "quality_gate/change_cost.py", "quality_gate/history.py", "quality_gate/test_cost.py"]
 allowed_dependencies = [
     "core", "python", "elisp", "shell", "other-adapters", "ratchet", "crap", "python-crap",
     "elisp-crap", "shell-crap", "python-tests", "elisp-tests", "fails-first", "mutation", "test-results",
@@ -444,15 +444,6 @@ enforcement = "enforced"
 adapter = "surface_owner"
 tier = 1
 enforcement = "enforced"
-
-[checks.shared-files]
-adapter = "shared_files"
-tier = 1
-enforcement = "enforced"
-window = 50
-modules = 4
-sweep = 8
-baseline = "quality-gate-shared-files.toml"
 
 [checks.api-shape]
 adapter = "api_shape"

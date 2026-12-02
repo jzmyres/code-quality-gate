@@ -71,7 +71,6 @@ PROFILE = {
     AdapterName.MODULE_GRAPH: ProfileRule(0, "module_edges", required=True),
     AdapterName.MODULE_TREE: ProfileRule(0, "module_edges", required=True, repository_wide=True),
     AdapterName.TREE_EDGES: ProfileRule(0, "module_edges", required=True, repository_wide=True),
-    AdapterName.SHARED_FILES: ProfileRule(required=False, repository_wide=True),
     AdapterName.NAMES: ProfileRule(0, AdapterName.NAMES, required=True),
     AdapterName.PARALLEL_VARIANTS: ProfileRule(0, "shapes", required=False),
     AdapterName.PYTHON_CRAP: ProfileRule(6, "crap", languages.PYTHON, required=True),

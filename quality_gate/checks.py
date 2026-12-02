@@ -460,7 +460,7 @@ def _measure_baseline(context: AdapterContext, descriptor: AdapterDescriptor) ->
     except GateError:
         return _measure_adapter(context, descriptor)
     selected = context.files
-    if check.adapter not in {AdapterName.MODULE_TREE, AdapterName.SHARED_FILES}:
+    if check.adapter != AdapterName.MODULE_TREE:
         selected, _ = select_files(context.config, check, context.files, context.classes)
     scope = baseline_scope(context.root, check.adapter, entries, set(selected))
     effective = replace(check, effective_baseline=tuple(scope.entries))
@@ -1230,14 +1230,6 @@ def _waiting_prunes(
     ]
 
 
-def _active_prune_targets(config: Config, assigned: dict[str, str | None], active: str | None) -> list[str]:
-    return [
-        identifier for identifier, layer in assigned.items()
-        if layer == active
-        or (config.checks[identifier].measures_history and not _later_layer(layer, active))
-    ]
-
-
 def _write_active_prunes(
     config: Config,
     results: list[CheckResult],
@@ -1270,7 +1262,7 @@ def _perform_prune(
         return _prune_refusal(failure.id, requested)
     assigned = {identifier: _prune_layer(config, identifier, layer.previous_layers)
                 for identifier in _expand_prune_ids(config, requested)}
-    targets = _active_prune_targets(config, assigned, active)
+    targets = [identifier for identifier, assigned_layer in assigned.items() if assigned_layer == active]
     stale_only = _stale_prune_targets(results, set(assigned).difference(targets))
     refusal = _prune_targets_refusal(results, targets + stale_only, requested)
     if refusal is not None:

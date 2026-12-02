@@ -19,6 +19,7 @@ from types import MappingProxyType, SimpleNamespace
 from unittest import mock
 
 from support import (
+    BASE_CONFIG,
     GATE,
     FixtureCase,
     baseline_text,
@@ -302,6 +303,22 @@ class PolicyAdapterBoundaryTests(FixtureCase):
             execution=checks._CheckExecution(prior=prior),
             destination=checks._CheckDestination(prefix=identifier, evidence_dir=self.repo),
         )
+
+    def test_removed_adapter_and_keys_are_rejected(self) -> None:
+        retired = "_".join(("shared", "files"))
+        adapter = 'adapter = "command"'
+        self.write_config(BASE_CONFIG.replace(adapter, f'adapter = "{retired}"'))
+        result = self.run_qg("check", "--only", "smoke")
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("checks.smoke.adapter: expected one of ", result.stderr)
+        self.assertIn(f"got str {retired!r}", result.stderr)
+
+        for key in ("modules", "sweep", "window"):
+            with self.subTest(key=key):
+                self.write_config(BASE_CONFIG.replace(adapter, f"{adapter}\n{key} = 4"))
+                result = self.run_qg("check", "--only", "smoke")
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn(f"checks.smoke.{key}: unknown key", result.stderr)
 
     def test_swallowed_error_runner_reports_the_selected_file(self) -> None:
         name = "swallowed_errors"
@@ -787,7 +804,7 @@ class AdapterRegistrationTests(unittest.TestCase):
     def test_adapters_declare_what_they_measure(self) -> None:
         for name, descriptor in adapters.ADAPTERS.items():
             with self.subTest(adapter=name):
-                self.assertEqual(descriptor.measures, "history" if name == "shared_files" else "tree")
+                self.assertEqual(descriptor.measures, "tree")
 
     def test_lint_registration(self) -> None:
         descriptor = adapters.ADAPTERS["lint"]

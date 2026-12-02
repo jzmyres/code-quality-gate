@@ -446,14 +446,13 @@ def advisory_findings(result: CheckResult) -> list[FindingDocument]:
     return findings
 
 
-class LayerDebtReport(TypedDict):
+class _LayerDebtReport(TypedDict):
     """Serialize one layer's stored and measured debt."""
     name: str
     checks: list[str]
     debt: int
     baseline_entries: dict[str, int]
     advisory_findings: dict[str, int]
-    history_debt: dict[str, int]
     unmeasured_advisory: list[str]
     failing: list[str]
 
@@ -467,26 +466,24 @@ class LayerDebt:
     advisory_findings: dict[str, int]
     unmeasured_advisory: tuple[str, ...]
     failing: tuple[str, ...]
-    history_debt: dict[str, int] = field(default_factory=dict, kw_only=True)
 
     @property
     def debt(self) -> int:
         """Sum stored and observed debt that contributes to the layer's priority."""
         return sum(self.baseline_entries.values()) + sum(self.advisory_findings.values())
 
-    def to_json(self) -> LayerDebtReport:
+    def to_json(self) -> _LayerDebtReport:
         """Expose layer totals, assigned checks and unmeasured advisory IDs."""
-        return LayerDebtReport(
+        return _LayerDebtReport(
             name=self.name, checks=list(self.checks), debt=self.debt,
             baseline_entries=self.baseline_entries, advisory_findings=self.advisory_findings,
-            history_debt=self.history_debt,
             unmeasured_advisory=list(self.unmeasured_advisory), failing=list(self.failing),
         )
 
     def description(self) -> str:
         """Describe the layer debt for use in ordering refusals."""
         counts = {name: self.baseline_entries.get(name, 0) + self.advisory_findings.get(name, 0)
-                  for name in self.checks if name not in self.history_debt}
+                  for name in self.checks}
         return f"{self.name} ({', '.join(f'{name}: {count}' for name, count in counts.items())})"
 
 
@@ -511,7 +508,6 @@ class _LayerCounts:
     assigned: dict[str, str]
     baselines: dict[str, int]
     advisory: dict[str, int]
-    history: dict[str, int]
     unmeasured: set[str]
     failing: set[str]
 
@@ -612,14 +608,12 @@ def _layer_row(
     counts: _LayerCounts,
 ) -> LayerDebt:
     checks = tuple(identifier for identifier, layer in counts.assigned.items() if layer == name)
-    tree_checks = tuple(identifier for identifier in checks if identifier not in counts.history)
     return LayerDebt(
         name, checks,
-        _layer_counts(tree_checks, counts.baselines),
-        _layer_counts(tree_checks, counts.advisory),
-        _layer_members(tree_checks, counts.unmeasured),
+        _layer_counts(checks, counts.baselines),
+        _layer_counts(checks, counts.advisory),
+        _layer_members(checks, counts.unmeasured),
         _layer_members(checks, counts.failing),
-        history_debt=_layer_counts(checks, counts.history),
     )
 
 
@@ -634,8 +628,6 @@ def layer_ledger(config: Config, baselines: Baselines, results: list[CheckResult
     advisory = _advisory_counts(results)
     counts = _LayerCounts(
         assigned=assigned, baselines=stored, advisory=advisory,
-        history={check.id: stored.get(check.id, 0) + advisory.get(check.id, 0)
-                 for check in config.checks.values() if check.measures_history},
         unmeasured=_unmeasured_advisories(config, advisory), failing=_failed_with_findings(results),
     )
     return tuple(_layer_row(name, counts=counts) for name in LAYER_ORDER)
@@ -646,13 +638,13 @@ def _failed_with_findings(results: list[CheckResult]) -> set[str]:
 
 
 def active_layer(rows: tuple[LayerDebt, ...]) -> LayerDebt | None:
-    """Choose the earliest ordered layer with tree debt."""
+    """Choose the earliest ordered layer with debt."""
     return next((row for row in rows if row.debt), None)
 
 
 LayerReport = TypedDict("LayerReport", {
     "active_layer": str | None,
-    "layers": list[LayerDebtReport],
+    "layers": list[_LayerDebtReport],
 }, total=False)
 
 
@@ -2906,8 +2898,6 @@ class _PlanReason(TypedDict):
 def _plan_counted_reasons(identifier: str, counts: dict[str, int], layer: JsonObject) -> list[_PlanReason]:
     blocking = counts[_BLOCKING]
     baselined = max(counts[_BASELINED], _plan_count(layer, "baseline_entries", identifier))
-    if _plan_count(layer, "history_debt", identifier):
-        baselined = 0
     advisory = _plan_count(layer, "advisory_findings", identifier) - blocking
     return [
         _PlanReason(kind=kind, count=count, reason=reason)
@@ -2991,25 +2981,17 @@ def _layer_worklist(identifiers: Iterable[str], evidence: _PlanEvidence) -> list
     return [row.to_json() for row in rank_worklist_rows(rows)]
 
 
-def _plan_history_debt(history: JsonObject) -> _Record:
-    return {identifier: {"count": count, "status": "decaying"}
-            for identifier in history if (count := _map_integer(history, identifier)) > 0}
-
-
 def _plan_layer(
     layer: JsonObject, identifiers: list[str], evidence: _PlanEvidence, *,
     active: str | None, after_active: bool,
 ) -> _Record:
     name = _map_text(layer, NAME_FIELD)
     issues = _plan_entries(identifiers, layer, evidence)
-    history = mapping(layer.get("history_debt", {}), "layers.history_debt")
-    decaying = _plan_history_debt(history)
     if name == active:
-        tree_checks = set(identifiers).difference(history)
-        return dict(name=name, status="active", checks=issues, history_debt=decaying,
-                    worklist=_layer_worklist(tree_checks, evidence))
-    status = "waiting" if issues or (after_active and not decaying) else "done"
-    return dict(name=name, status=status, checks=issues, history_debt=decaying)
+        return dict(name=name, status="active", checks=issues,
+                    worklist=_layer_worklist(set(identifiers), evidence))
+    status = "waiting" if issues or after_active else "done"
+    return dict(name=name, status=status, checks=issues)
 
 
 def _plan_layers(source: _MapInput, evidence: _PlanEvidence) -> tuple[list[_Record], set[str]]:

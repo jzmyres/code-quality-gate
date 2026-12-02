@@ -287,12 +287,6 @@ def resolve_ownership(
     return ownership, findings
 
 
-def folder_ownership(modules: Mapping[str, ModuleDef], code_paths: frozenset[str]) -> dict[str, str]:
-    """Use declared ownership where unique and the containing tree folder otherwise."""
-    owners, _ = resolve_ownership(modules, code_paths, code_paths)
-    return {path: owners.get(path, Path(path).parent.as_posix()) for path in sorted(code_paths)}
-
-
 def _failed_interface_conditions(
     modules: Mapping[str, ModuleDef], source: str, target: str, path: str,
 ) -> list[str]:

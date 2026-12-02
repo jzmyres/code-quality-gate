@@ -171,20 +171,6 @@ def subject(rule: str, boundary: str | None, source: str, target: str, kind: str
 
 
 class ModuleGraphTests(FixtureCase):
-    def test_folder_ownership_prefers_unique_declarations_to_containing_folders(self) -> None:
-        modules = {
-            "declared": policy.ModuleDef(("first/*.py", "second/*.py"), (), ()),
-            "overlapping": policy.ModuleDef(("second/*.py",), (), ()),
-        }
-        paths = frozenset({"first/api.py", "second/util.py", "third/nested/worker.py", "root.py"})
-
-        self.assertEqual(module_graph.folder_ownership(modules, paths), {
-            "first/api.py": "declared",
-            "second/util.py": "second",
-            "third/nested/worker.py": "third/nested",
-            "root.py": ".",
-        })
-
     def test_src_layout_absolute_and_relative_imports(self) -> None:
         self.configure_graph()
         self.write_config('python_import_roots = ["src"]\n' + self.config_path.read_text())
