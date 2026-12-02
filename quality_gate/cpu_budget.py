@@ -6,6 +6,7 @@ import sys
 import time
 from dataclasses import dataclass, replace
 from pathlib import Path
+from typing import NotRequired, TypedDict
 
 from . import fails_first, policy, pytest_evidence, ratchet
 from .adapter_core import AdapterContext, AdapterDescriptor
@@ -13,7 +14,7 @@ from .files import DiffBaseOverride, MeasurementUnavailableError
 from .gate_result import (
     CheckResult, CoverageEvidence, RatchetEvidence, evaluate_ratchet, load_check_baseline, ratchet_result,
 )
-from .policy import BaselineEntry, GateError, NumberBounds, ParsedSpec
+from .policy import BaselineEntry, GateError, NumberBounds, ParsedSpec, RawTable
 from .test_results import Outcome
 
 _TOTAL = "@total"
@@ -29,7 +30,7 @@ class _Budget:
     base: str
 
 
-def _parse(raw: dict[str, object], root: Path, path: Path, key: str) -> ParsedSpec:
+def _parse(raw: RawTable, root: Path, path: Path, key: str) -> ParsedSpec:
     requires = policy.string(raw, "requires", path, f"{key}.requires")
     ceiling = policy.policy_number(raw, "max_test_cpu_seconds", path, f"{key}.max_test_cpu_seconds",
                                    bounds=NumberBounds(minimum=0))
@@ -45,7 +46,7 @@ def _parse(raw: dict[str, object], root: Path, path: Path, key: str) -> ParsedSp
     )
 
 
-def _new_ceiling(raw: dict[str, object], path: Path, key: str, ceiling: float) -> float | None:
+def _new_ceiling(raw: RawTable, path: Path, key: str, ceiling: float) -> float | None:
     name = "max_new_test_cpu_seconds"
     if name not in raw:
         return None
@@ -65,6 +66,15 @@ def _suite(context: AdapterContext, name: str) -> pytest_evidence.PytestEvidence
     return pytest_evidence.read_pytest_evidence(
         evidence.configuration.parent / pytest_evidence.REPORT_NAME, complete=True,
     )
+
+
+class _Contributor(TypedDict):
+    id: str
+    cpu_seconds: float
+    wall_seconds: NotRequired[float | None]
+
+
+type _EvidenceValue = str | float | None | list[str] | dict[str, str] | list[_Contributor]
 
 
 @dataclass(frozen=True)
@@ -88,23 +98,23 @@ class _Observed:
                 measured[record.name] = record.cpu_seconds
         return cls(measured, wall, unmeasured)
 
-    def summary(self, suite: pytest_evidence.PytestEvidence, total: float) -> dict[str, object]:
+    def summary(self, suite: pytest_evidence.PytestEvidence, total: float) -> dict[str, _EvidenceValue]:
         by_file: dict[str, list[float]] = {}
         for node, seconds in self.measured.items():
             by_file.setdefault(suite.paths[node], []).append(seconds)
+        top = _top(self.measured)
+        for row in top:
+            row["wall_seconds"] = self.wall.get(row["id"])
         return {
             "total_cpu_seconds": None if self.unmeasured else total,
             "measured_cpu_seconds": total,
             "unmeasured_tests": self.unmeasured,
-            "top_tests": [
-                {**row, "wall_seconds": self.wall.get(str(row["id"]))}
-                for row in _top(self.measured)
-            ],
+            "top_tests": top,
             "top_modules": _top({name: math.fsum(values) for name, values in by_file.items()}),
         }
 
 
-def _top(values: dict[str, float]) -> list[dict[str, object]]:
+def _top(values: dict[str, float]) -> list[_Contributor]:
     ordered = sorted(values, key=lambda name: (-values[name], name))
     return [{"id": name, "cpu_seconds": values[name]} for name in ordered[:10]]
 
@@ -195,7 +205,7 @@ def _reason(context: AdapterContext, observed: _Observed, entries: list[Baseline
 
 def _measurement(
     suite: pytest_evidence.PytestEvidence, observed: _Observed, spec: _Budget, entries: list[BaselineEntry],
-) -> dict[str, object]:
+) -> dict[str, _EvidenceValue]:
     return {
         **observed.summary(suite, math.fsum(observed.measured.values())),
         "max_test_cpu_seconds": spec.ceiling,

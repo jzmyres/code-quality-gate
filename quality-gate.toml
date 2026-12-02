@@ -369,11 +369,11 @@ allowed_dependencies = ["core", "crap", "other-adapters"]
 [modules.python-tests]
 files = [
     "quality_gate/python_tests.py", "quality_gate/pytest_evidence.py", "quality_gate/suite_probe.py",
-    "quality_gate/test_cpu_budget.py",
+    "quality_gate/cpu_budget.py",
 ]
 entry_points = [
     "quality_gate/python_tests.py", "quality_gate/pytest_evidence.py", "quality_gate/suite_probe.py",
-    "quality_gate/test_cpu_budget.py",
+    "quality_gate/cpu_budget.py",
 ]
 allowed_dependencies = [
     "core", "python", "python-crap", "other-adapters", "test-results", "fails-first", "ratchet",
