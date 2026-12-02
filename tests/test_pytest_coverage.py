@@ -175,18 +175,18 @@ class PytestCoverageTests(FixtureCase):
         return hashlib.sha256((self.repo / path).read_bytes()).hexdigest()
 
     def _check_contexts(self, database: Path) -> None:
-        data = import_coverage().CoverageData(str(database))
-        data.read()
-        self.assertTrue(data.has_arcs())
+        dataset = import_coverage().CoverageData(str(database))
+        dataset.read()
+        self.assertTrue(dataset.has_arcs())
         filename = str(self.repo / "example.py")
-        lines = data.contexts_by_lineno(filename)
+        lines = dataset.contexts_by_lineno(filename)
         self.assertEqual(lines[7], [_NODE + "|setup"])
         self.assertEqual(lines[3], [_NODE + "|run"])
         self.assertEqual(lines[10], [_NODE + "|teardown"])
-        data.set_query_context(_NODE + "|run")
-        self.assertIn((2, 3), data.arcs(filename))
-        self.assertNotIn((2, 4), data.arcs(filename))
-        self.assertIn(3, data.lines(str(self.repo / "child.py")))
+        dataset.set_query_context(_NODE + "|run")
+        self.assertIn((2, 3), dataset.arcs(filename))
+        self.assertNotIn((2, 4), dataset.arcs(filename))
+        self.assertIn(3, dataset.lines(str(self.repo / "child.py")))
 
     def test_serial_contexts_and_trusted_export(self) -> None:
         self.write_config(_config())
