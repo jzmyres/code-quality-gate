@@ -1411,7 +1411,7 @@ class PythonTestsCheckHelperTests(unittest.TestCase):
         self.assertTrue(data_dir.is_dir())
         self.assertEqual(data_dir, evidence_dir / "data")
         self.assertEqual(python_prefix, ["prefix"])
-        prefix.assert_called_once_with(Path("/repo"), data_dir)
+        prefix.assert_called_once_with(Path("/repo"), data_dir, branch=False)
 
     def setup_failure(self, error: Exception) -> CheckResult:
         temporary = tempfile.TemporaryDirectory()

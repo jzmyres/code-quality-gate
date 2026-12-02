@@ -167,6 +167,7 @@ files = [
     "quality_gate/adapter_core.py",
     "quality_gate/api_shape.py",
     "quality_gate/checks.py",
+    "quality_gate/coverage_export.py",
     "quality_gate/cli.py",
     "quality_gate/comments.py",
     "quality_gate/compat_shims.py",
@@ -202,6 +203,7 @@ entry_points = [
     "quality_gate/adapter_core.py",
     "quality_gate/api_shape.py",
     "quality_gate/checks.py",
+    "quality_gate/coverage_export.py",
     "quality_gate/cli.py",
     "quality_gate/comments.py",
     "quality_gate/compat_shims.py",
@@ -236,8 +238,14 @@ entry_points = [
 allowed_dependencies = ["composition", "other-adapters", "ratchet", "elisp-tests"]
 
 [modules.composition]
-files = ["quality_gate/adapters.py", "quality_gate/change_cost.py", "quality_gate/history.py", "quality_gate/shared_files.py"]
-entry_points = ["quality_gate/adapters.py", "quality_gate/change_cost.py", "quality_gate/history.py", "quality_gate/shared_files.py"]
+files = [
+    "quality_gate/adapters.py", "quality_gate/change_cost.py",
+    "quality_gate/history.py", "quality_gate/shared_files.py",
+]
+entry_points = [
+    "quality_gate/adapters.py", "quality_gate/change_cost.py",
+    "quality_gate/history.py", "quality_gate/shared_files.py",
+]
 allowed_dependencies = [
     "core", "python", "elisp", "shell", "other-adapters", "ratchet", "crap", "python-crap",
     "elisp-crap", "shell-crap", "python-tests", "elisp-tests", "fails-first", "mutation",
@@ -251,6 +259,8 @@ files = [
     "quality_gate/python_lang.py",
     "quality_gate/python_types.py",
     "quality_gate/pytest_mutation_run.py",
+    "quality_gate/pytest_support/qg_coverage_reads.py",
+    "quality_gate/pytest_support/qg_pytest_coverage.py",
     "quality_gate/test_shards.py",
     "quality_gate/variant_dispatch.py",
 ]
@@ -261,6 +271,8 @@ entry_points = [
     "quality_gate/python_lang.py",
     "quality_gate/python_types.py",
     "quality_gate/pytest_mutation_run.py",
+    "quality_gate/pytest_support/qg_coverage_reads.py",
+    "quality_gate/pytest_support/qg_pytest_coverage.py",
     "quality_gate/test_shards.py",
     "quality_gate/variant_dispatch.py",
 ]
@@ -357,8 +369,8 @@ entry_points = ["quality_gate/shell_crap.py"]
 allowed_dependencies = ["core", "crap", "other-adapters"]
 
 [modules.python-tests]
-files = ["quality_gate/python_tests.py", "quality_gate/suite_probe.py"]
-entry_points = ["quality_gate/python_tests.py", "quality_gate/suite_probe.py"]
+files = ["quality_gate/python_tests.py", "quality_gate/pytest_evidence.py", "quality_gate/suite_probe.py"]
+entry_points = ["quality_gate/python_tests.py", "quality_gate/pytest_evidence.py", "quality_gate/suite_probe.py"]
 allowed_dependencies = ["core", "python", "python-crap", "other-adapters", "test-results"]
 
 [modules.elisp-tests]
@@ -532,6 +544,8 @@ allow = [
     {name = "TMPDIR", owner = "POSIX"},
     {prefix = "XDG_", owner = "XDG Base Directory"},
     {name = "COVERAGE_CORE", owner = "coverage.py"},
+    {name = "PYTEST_ADDOPTS", owner = "pytest"},
+    {name = "PYTEST_XDIST_WORKER", owner = "pytest-xdist"},
     {name = "PYTHONDONTWRITEBYTECODE", owner = "Python"},
     {name = "BASH_ENV", owner = "Bash"},
     {name = "BASH_XTRACEFD", owner = "Bash"},

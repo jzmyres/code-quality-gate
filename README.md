@@ -960,7 +960,7 @@ expands in place to a prefix that starts the current interpreter under coverage:
 `covrun.py`, a fresh data directory, the source root, the pinned coverage install, that install's
 version and payload digest from the effective tool lock, the gate-owned coverage configuration path,
 and the registry directory. The adapter writes and every child uses one
-gate-owned coverage configuration (line mode, `branch = False`, `sigterm = true`, `source` the
+gate-owned coverage configuration (statement mode by default, `sigterm = true`, `source` the
 repository root, `exclude_lines` exactly `#[ \t]*pragma:[ \t]*no cover`) for collection,
 combination and analysis. Coverage matches that expression against the whole source text, so the
 pattern's whitespace never crosses a line break; because the match is not limited to Python
@@ -974,11 +974,12 @@ the pinned coverage parser and the analysis parser; building the settings text n
 Repository `.coveragerc`, `setup.cfg`, `tox.ini` and
 `pyproject.toml` configuration is ignored, and every `COVERAGE_*` environment variable other than
 `COVERAGE_CORE` is removed before the test command and by `covrun.py`. The prefix runs `coverage run --data-file=DATA_DIR/.coverage.ID
---source=ROOT --rcfile=GATE_CONFIG` with `COVERAGE_CORE=sysmon` on the rest of the arguments, so
+--source=ROOT --rcfile=GATE_CONFIG` with the gate's tracer for the chosen mode
+(`sysmon` for statements and `pytrace` for branches) on the rest of the arguments, so
 `run` can name a script or `-m MODULE`; each invocation gets its own data file. `covrun.py` verifies
 the install against that version and payload digest with the same encoding `tools.py` uses, loading
-the shared verifier by path, so it starts no extra interpreter and adds no gate package or gate
-repository path to the measured program's imports. Two tests hold that invariant: one runs the
+the shared verifier by path. The runner starts no extra interpreter and avoids loading the gate's
+package into the measured program. Two tests hold that invariant: one runs the
 runner with a measured script that reports every `quality_gate` module in its `sys.modules`, and
 one parses `covrun.py` for a `quality_gate` import. With `--policy-from`, the version and payload
 digest are the authorized effective lock's, so the parent and the coverage runner agree on an
@@ -1074,6 +1075,46 @@ its `tests:ID:executed` and `tests:ID:skipped` findings. It does not reconstruct
 outcomes. A failing run has `outcome = "fail"`; its reason is `command exited N`, extended with the
 zero-test detail when no test executed. Unittest's own failure details, when the command printed any,
 are in `diagnostics.output_tail`.
+
+### Branch coverage and pytest contexts
+
+Choose `coverage = "branch"` on a `python_tests` check to collect statements and arcs.
+For pytest, choose `coverage = "pytest"` to also collect node IDs, outcomes,
+wall time, and coverage by test and phase. For example:
+
+    [checks.tests]
+    adapter = "python_tests"
+    tier = 1
+    enforcement = "enforced"
+    coverage = "pytest"
+    run = ["{python}", "-m", "pytest", "--cov-context=test", "tests"]
+
+The gate owns the coverage settings and disables pytest-cov and pytest's cache provider
+in pytest mode. A Python launcher started with `{python}` can also call `pytest.main` once
+in that process. The collector supports serial pytest and local pytest-xdist workers on
+the same interpreter. The context labels are `NODEID|setup`, `NODEID|run` and
+`NODEID|teardown`. Programs launched through `QG_PYTHON` inherit the active phase and
+register their own datasets. Collection and other activity outside a test phase are
+recorded without a test context. The tracer for branch modes supports arcs and dynamic
+contexts with the pinned pure-Python wheel.
+
+Pytest mode reads outcomes from native reports. If the policy also supplies count
+patterns, those counts must match. Skipped and expected-failure cases do not contribute
+to the executed count, and deselected cases are reported in the collection separately.
+Other modes still require `tests_pattern`.
+
+Use a trusted full run on a clean committed candidate to export the evidence:
+
+    python3 -I qg.py --repo CANDIDATE check --full --policy-from TRUSTED --coverage-export EVIDENCE.zip
+
+Choose a fresh destination in an existing directory outside the candidate. An accepting
+run publishes one ZIP archive after verification. Its manifest binds the Git revision and
+tree to the SHA-256 of each member. The verdict includes the effective policy, tool and
+gate identities. Each passing pytest check contributes its combined coverage database,
+coverage configuration, native test and phase results, a JUnit summary, and source
+and read hashes for tracked regular files discovered in its evidence. Python audit hooks
+observe file opens and child launches. Native I/O and processes launched without the
+gate prefix can require separate evidence for impact selection.
 
 ### Tests that fail on the base
 
@@ -1377,6 +1418,12 @@ counting them would credit a function no test calls. A function whose first body
 `def` line is therefore `unmeasured` and fails with `body shares the def line; put the body on its own
 line`; it is never scored as covered. A function with zero measurable statements is `unmeasured`
 with the reason `no coverage statements in the measured span`.
+
+A `python_crap` check can set `coverage = "branch"` when its suite collects arcs.
+Where a subject has branches, the score uses the smaller of its statement and branch
+coverage fractions. This retains the statement requirement and accounts for untraversed
+branches. The result retains the statement counts and includes branch counts. The
+branch metric has a separate baseline version, `python-branches/1`.
 
 Python, Emacs Lisp and shell supply per-subject identities, source spans, complexity, measurable
 points, points hit and reporting data. `quality_gate/crap.py` defines the score and builds findings.
@@ -2766,8 +2813,10 @@ Notes:
   `include_untracked = false`. A file that is not valid UTF-8 reports `PATH:decode`. For a
   `changed` scope, the caller's judged-diff override replaces `base`. The check's measurement
   reports the judged commit and its source.
-* A `python_tests` check needs `run` and a one-group `tests_pattern`; `skipped_pattern` is optional
-  with one group. Its `{python}` token and `QG_PYTHON` export are described above.
+* A `python_tests` check needs `run` and accepts `coverage = "statement"` (the default),
+  `"branch"`, or `"pytest"`. A one-group `tests_pattern` is required for statement and branch
+  mode and optional for pytest. `skipped_pattern`, when present, requires a test pattern
+  and has one group. Its `{python}` token and `QG_PYTHON` export are described above.
 * A `python_crap` check needs `requires`, naming one `python_tests` check declared earlier in the
   policy, and may name a `baseline` path, which must exist; without one it accepts no baseline
   entries. Its `threshold` defaults to 6 and must be finite. Its files come from the classes that
