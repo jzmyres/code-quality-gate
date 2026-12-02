@@ -155,6 +155,7 @@ The real pytest integrations require pytest in the test interpreter and run by e
 PYTHONPATH=tests python3 -m unittest \
   test_pytest_mutation.PytestMutationTests \
   test_pytest_mutation.PreferredCohortTests \
+  test_pytest_mutation.ExactFunctionCohortTests \
   test_pytest_mutation.OriginalReuseTests
 ```
 
@@ -1826,20 +1827,23 @@ function and against each mutant, using separate copies. The bounded runner star
 
 Use `test_runner = "pytest"` to run ordinary pytest test functions and fixtures. Install pytest
 in the same Python environment that runs the gate. This mode considers `test_*.py` and
-`*_test.py` in the selected test inventory and passes the matching files directly to pytest.
-For each changed function, pytest can start with a smaller cohort of the selected files.
+`*_test.py` in the selected test inventory.
+For each changed function, pytest can start with a smaller cohort of files or test functions.
 Files with an explicit reference to the changed function rank first. Ties favor more distinct
 changed symbols, then more distinct module members. The ranking qualifies references through
 explicit absolute imports from the measured module. The highest-ranked files run together when
 their score is positive and they form a strict subset.
 It can prefer tests of a module's public entry points when they exercise a changed helper indirectly.
-The full selection runs when no smaller cohort qualifies and for each mutant that passes the
-preferred tests. Within one pytest mutation measurement, original and mutant runs use fresh copies
-from the same private snapshot of the repository. The measured production and candidate test files
-used for selection must match that snapshot byte for byte. Before running mutants for a module and an ordered
-cohort, pytest verifies a passing original in its own copy. Later measurements of functions in that
-module can reuse the original evidence for the identical cohort. Each child has the configured time
-limit, and the aggregate deadline covers the snapshot, both cohorts and cleanup.
+Direct calls through proven import bindings in unique top-level `test_` functions can narrow the
+preferred cohort further using `file.py::test_name`. These selectors include all parameter IDs
+for the selected functions. The full file selection runs when no smaller cohort qualifies and for
+each mutant that passes the preferred tests. Within one pytest mutation measurement, original and
+mutant runs use fresh copies from the same private snapshot of the repository. The measured
+production and candidate test files used for selection must match that snapshot byte for byte.
+Before running mutants for a module and an ordered cohort, pytest verifies a passing original in
+its own copy. Later measurements of functions in that module can reuse the original evidence for
+the identical cohort. Each child has the configured time limit, and the aggregate deadline covers
+the snapshot, both cohorts and cleanup.
 
 Pytest reads its configuration from the copy and starts Python's import path with the copied
 `python_import_roots` in policy order, followed by the copy root when it is distinct.

@@ -1,4 +1,4 @@
-"""Run selected pytest files and report their collection, execution and origins.
+"""Run selected pytest tests and report their collection, execution and origins.
 
 This child runs as a script under isolated Python. It imports no gate package,
 so measuring a project with the same package name leaves its imports clean.
@@ -18,11 +18,18 @@ from typing import TYPE_CHECKING, Protocol
 _collected_filename = attrgetter("obj.__file__")
 
 
-class _TestItem(Protocol):
-    path: Path
+class _TestNode(Protocol):
     nodeid: str
 
-    getparent: Callable[[type], object]
+
+class _TestItem(Protocol):
+    nodeid: str
+    path: Path
+    parent: _TestNode | None
+    name: str
+    originalname: str
+
+    getparent: Callable[[type], _TestNode | None]
 
 
 class _TestSession(Protocol):
@@ -65,35 +72,90 @@ def _module_files() -> set[Path]:
     return files
 
 
+def _selected_tests(copy: Path, tests: list[str]) -> tuple[set[Path], dict[str, Path]]:
+    resolved = {test: _selector_path(copy, test) for test in tests}
+    functions = {test: path for test, path in resolved.items() if "::" in test}
+    if functions and len(functions) != len(tests):
+        raise ValueError("expected unique pytest function selectors without file selections")
+    return set(resolved.values()), functions
+
+
+def _selector_path(copy: Path, selector: str) -> Path:
+    relative, delimiter, function = selector.partition("::")
+    path = (copy / relative).resolve()
+    if path == copy or not path.is_relative_to(copy):
+        raise ValueError(f"pytest selected path escapes its copy: {relative!r}")
+    if delimiter and not _valid_function_selector(copy, path, relative, function):
+        raise ValueError(f"expected a canonical copied pytest file and test function in {selector!r}")
+    return path
+
+
+def _valid_function_selector(copy: Path, path: Path, relative: str, function: str) -> bool:
+    return (
+        path.relative_to(copy).as_posix() == relative and path.suffix == ".py"
+        and function.startswith("test_") and function.isidentifier()
+    )
+
+
+def _label_in_family(label: str, name: str, family: str) -> bool:
+    return label == name and (label == family or (label.startswith(f"{family}[") and label.endswith("]")))
+
+
 class _Evidence:
     def __init__(
         self, expected_files: set[Path], test_module: type, failure_type: type,
+        *, expected_functions: dict[str, Path] | None = None, test_function: type = object,
     ) -> None:
         self.expected_files = expected_files
         self.test_module = test_module
         self.failure_type = failure_type
+        self.expected_functions = expected_functions or {}
+        self.test_function = test_function
         self.collected: list[str] = []
         self.executed: list[str] = []
         self.assertions: list[str] = []
         self.errors: set[str] = set()
 
     def pytest_collection_finish(self, session: _TestSession) -> None:
-        files = {item.path.resolve() for item in session.items}
+        files: set[Path] = set()
+        families: set[str | None] = set()
+        for item in session.items:
+            files.add(self._record_item(item))
+            if self.expected_functions:
+                families.add(self._matching_family(item))
         if not files:
             self.errors.add("pytest collected zero selected tests")
         elif files != self.expected_files:
             self.errors.add("pytest did not collect tests from exactly the selected copied files")
-        for item in session.items:
-            self._record_item(item)
+        if families != self.expected_functions.keys():
+            self.errors.add("pytest did not collect exactly the selected copied function families")
 
-    def _record_item(self, item: _TestItem) -> None:
+    def _record_item(self, item: _TestItem) -> Path:
         self.collected.append(item.nodeid)
+        path = item.path.resolve()
         module = item.getparent(self.test_module)
         if module is not None:
             filename: object = _collected_filename(module)
             assert isinstance(filename, (str, os.PathLike))
-            if Path(filename).resolve() != item.path.resolve():
+            if Path(filename).resolve() != path:
                 self.errors.add(f"pytest loaded a test module outside its copied file: {item.nodeid}")
+        return path
+
+    def _matching_family(self, item: _TestItem) -> str | None:
+        module = item.getparent(self.test_module)
+        if module is None or not isinstance(item, self.test_function):
+            return None
+        if item.parent is not module:
+            return None
+        relative, _, label = item.nodeid.partition("::")
+        family = f"{relative}::{item.originalname}"
+        if self.expected_functions.get(family) != item.path.resolve():
+            return None
+        return family if _label_in_family(label, item.name, item.originalname) else None
+
+    def pytest_deselected(self, items: list[_TestItem]) -> None:
+        if self.expected_functions and any(self._matching_family(item) is not None for item in items):
+            self.errors.add("pytest deselected an instance of a selected copied function family")
 
     def pytest_collectreport(self, report: _CollectionReport) -> None:
         if report.failed:
@@ -159,7 +221,11 @@ def _main(argv: list[str]) -> int:
     original = Path(source).resolve()
     copy = Path.cwd().resolve()
     sys.path[:] = _import_path(copy, original, json.loads(roots))
-    evidence = _Evidence({(copy / test).resolve() for test in tests}, pytest.Module, pytest.fail.Exception)
+    files, functions = _selected_tests(copy, tests)
+    evidence = _Evidence(
+        files, pytest.Module, pytest.fail.Exception, expected_functions=functions,
+        test_function=pytest.Function if functions else object,
+    )
     pytest.hookimpl(hookwrapper=True, tryfirst=True)(_Evidence.pytest_runtest_makereport)
     status: object = pytest.main(
         [f"--rootdir={copy}", "--", *(f"./{test}" for test in tests)], plugins=[evidence],

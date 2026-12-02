@@ -6,6 +6,7 @@ import builtins
 import copy
 import importlib.util
 import io
+import itertools
 import keyword
 import os.path
 import re
@@ -14,7 +15,7 @@ import symtable
 import sys
 import tokenize
 from collections import Counter, defaultdict
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from functools import cache, singledispatch
 from importlib import import_module
@@ -3426,9 +3427,9 @@ def _unbound_reads(
     return {name for name in missing if not (name.startswith("__") and name.endswith("__"))}
 
 
-def _namespace_access(node: ast.AST, missing: set[str]) -> bool:
+def _namespace_access(node: ast.AST, names: frozenset[str], writes: Collection[str] = ()) -> bool:
     match node:
-        case ast.Attribute(attr=name, ctx=ast.Store()) if name in missing:
+        case ast.Attribute(attr=name, ctx=ast.Store()) if name in writes:
             return True
         case ast.Constant(value=value):
             return value in _NAMESPACE_ATTRIBUTES
@@ -3438,7 +3439,7 @@ def _namespace_access(node: ast.AST, missing: set[str]) -> bool:
             | ast.ExceptHandler(name=name) | ast.MatchAs(name=name) | ast.MatchStar(name=name)
             | ast.TypeVar(name=name) | ast.TypeVarTuple(name=name) | ast.ParamSpec(name=name)
         ):
-            return name in _NAMESPACE_NAMES
+            return name in names
     return False
 
 
@@ -3456,7 +3457,9 @@ def _deletion_mutation(
         _binding_scope(mutated, origin.module, function),
         mutated,
     )
-    if missing and not any(_namespace_access(node, missing) for node in ast.walk(origin.module)):
+    if missing and not any(
+        _namespace_access(node, _NAMESPACE_NAMES, missing) for node in ast.walk(origin.module)
+    ):
         return replace(mutation, rule="deletion removes a retained local binding")
     return mutation
 
@@ -3641,6 +3644,92 @@ def _bound_test_references(relative: str, source: str) -> set[str]:
     }
 
 
+_UNSTABLE_TEST_NAMES = _NAMESPACE_ATTRIBUTES | {
+    "*", "eval", "exec", "globals", "locals", "vars", "setattr", "delattr", "patch", "__test__",
+}
+
+
+def _test_binding(node: ast.AST) -> str:
+    match node:
+        case ast.Global() | ast.Nonlocal() | ast.Attribute(ctx=ast.Store() | ast.Del()):
+            return "*"
+        case ast.Name(id=name, ctx=ast.Del()):
+            return name
+    if _namespace_access(node, _UNSTABLE_TEST_NAMES):
+        return "*"
+    return _bound_name(node) or ""
+
+
+def _stable_test_imports(nodes: list[ast.AST], bindings: Counter[str]) -> dict[str, str]:
+    return {
+        local: target for local, target in _test_import_bindings(nodes)
+        if bindings[local.split(".", 1)[0]] == 1
+    }
+
+
+def _test_callee(node: ast.expr, imports: dict[str, str]) -> str:
+    paths = {".".join(module_graph.callee_parts(node))}
+    return next(
+        (target for local, imported in imports.items()
+         for target in _qualify_test_paths(paths, local, imported)),
+        "",
+    )
+
+
+def _ordinary_test(
+    node: ast.stmt, bindings: Counter[str], imports: dict[str, str],
+) -> TypeGuard[ast.FunctionDef]:
+    return (
+        isinstance(node, ast.FunctionDef) and node.name.startswith("test_") and bindings[node.name] == 1
+        and all(
+            isinstance(mark, ast.Call) and _test_callee(mark.func, imports) == "pytest.mark.parametrize"
+            for mark in node.decorator_list
+        )
+    )
+
+
+def _test_function_calls(
+    function: ast.FunctionDef, module_imports: dict[str, str], bindings: Counter[str],
+) -> set[str]:
+    imports = module_imports.copy()
+    calls: set[str] = set()
+    top_level = set(function.body)
+    for node in _walk(function):
+        if node in top_level:
+            imports.update(_stable_test_imports([node], bindings))
+        if isinstance(node, ast.Call):
+            calls.add(_test_callee(node.func, imports))
+    calls.discard("")
+    return calls
+
+
+def _exact_test_functions(relative: str, source: str) -> dict[str, set[str]]:
+    tree = parse_tree(relative, source)
+    if "::" in relative:
+        return {}
+    bindings = Counter(_test_binding(node) for node in ast.walk(tree))
+    if bindings["*"]:
+        return {}
+    imports: dict[str, str] = {}
+    functions: dict[str, set[str]] = {}
+    for statement in tree.body:
+        if _ordinary_test(statement, bindings, imports):
+            functions[statement.name] = _test_function_calls(statement, imports, bindings)
+        imports.update(_stable_test_imports([statement], bindings))
+    return functions
+
+
+def _exact_test_cohort(
+    files: tuple[str, ...], functions: dict[str, dict[str, set[str]]], wanted: set[str],
+) -> tuple[str, ...]:
+    witnesses: list[str] = []
+    for file in files:
+        witnesses.extend(f"{file}::{name}" for name, calls in functions[file].items() if calls & wanted)
+    if len(witnesses) == sum(max(1, len(functions[file])) for file in files):
+        return ()
+    return tuple(witnesses)
+
+
 def _reference_rank(
     used: set[str], modules: frozenset[str], names: set[str], name: str,
 ) -> tuple[bool, int, int]:
@@ -3665,22 +3754,20 @@ def _preferred_test_cohort(
 
 def _preferred_pytest_tests(
     functions: list[FunctionShape], tests: dict[str, tuple[str, ...]],
-    root: Path, module_names: dict[str, frozenset[str]], *,
-    read_source: Callable[[Path, str], str],
+    module_names: dict[str, frozenset[str]], references: dict[str, set[str]],
+    exact: dict[str, dict[str, set[str]]],
 ) -> dict[str, tuple[str, ...]]:
-    references = {
-        relative: _bound_test_references(relative, read_source(root, relative))
-        for relative in dict.fromkeys(relative for cohort in tests.values() for relative in cohort)
-    }
     names: dict[str, set[str]] = {}
     for function in functions:
         names.setdefault(function.path, set()).add(function.name)
-    return {
-        function.identity: _preferred_test_cohort(
-            function, tests[function.identity], references, module_names[function.path], names[function.path],
-        )
-        for function in functions
-    }
+    preferred = {}
+    for function in functions:
+        files = tests[function.identity]
+        modules = module_names[function.path]
+        selected = _preferred_test_cohort(function, files, references, modules, names[function.path])
+        wanted = {f"{module}.{function.name}" for module in modules}
+        preferred[function.identity] = _exact_test_cohort(selected or files, exact, wanted) or selected
+    return preferred
 
 
 def mutation_test_cohorts(
@@ -3693,8 +3780,12 @@ def mutation_test_cohorts(
     tests = _tests_by_function(
         context.root, functions, test_files, module_names, read_source=read_source,
     )
-    preferred = (
-        _preferred_pytest_tests(functions, tests, context.root, module_names, read_source=read_source)
-        if test_runner == "pytest" else {}
-    )
-    return tests, preferred
+    if test_runner != "pytest":
+        return tests, {}
+    sources = {
+        relative: read_source(context.root, relative)
+        for relative in dict.fromkeys(itertools.chain.from_iterable(tests.values()))
+    }
+    references = {relative: _bound_test_references(relative, source) for relative, source in sources.items()}
+    exact = {relative: _exact_test_functions(relative, source) for relative, source in sources.items()}
+    return tests, _preferred_pytest_tests(functions, tests, module_names, references, exact)
