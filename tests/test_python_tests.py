@@ -1625,6 +1625,7 @@ class TestSummaryTests(unittest.TestCase):
     def summarize(
         self, spec: python_tests._PythonTestsSpec, output: str
     ) -> tuple[int | None, int | None, str | None]:
+        assert spec.tests_pattern is not None
         patterns = {"tests": spec.tests_pattern}
         if spec.skipped_pattern is not None:
             patterns["skipped"] = spec.skipped_pattern

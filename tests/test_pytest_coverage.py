@@ -4,19 +4,25 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import json
+import sys
 import zipfile
 from pathlib import Path
-from unittest import skipUnless
+from types import ModuleType
+from unittest import mock, skipUnless
 
+from quality_gate import coverage_export, covrun, pytest_evidence
 from quality_gate.coverage_tool import import_coverage
-from support import FixtureCase, output, report_object, report_rows
+from quality_gate.gate_result import CoverageEvidence
+from support import FixtureCase, output, report_field, report_object, report_rows
 
 __all__ = ()
 
 _NODE = "tests/test_sample.py::test_main[a|b]"
 _FIXTURE = """\
 from pathlib import Path
+from types import ModuleType
 import json
+import sys
 import os
 import subprocess
 
@@ -44,13 +50,11 @@ def test_deselected():
 """
 
 
-def _config(*, suite: str = "pytest", metric: str = "statement", workers: int = 0) -> str:
+def _config(*, metric: str = "statement", workers: int = 0) -> str:
     command = ["{python}", "-m", "pytest", "-k", "not test_deselected", "tests"]
-    if suite == "pytest":
-        command.extend(["--cov-context=test"])
+    command.append("--cov-context=test")
     if workers:
         command.extend(["-n", str(workers)])
-    counts = '' if suite == "pytest" else 'tests_pattern = "([0-9]+) passed"'
     return f"""\
 schema = 2
 [code]
@@ -73,9 +77,8 @@ description = "Configuration"
 adapter = "python_tests"
 tier = 1
 enforcement = "enforced"
-coverage = "{suite}"
+coverage = "pytest"
 run = {json.dumps(command)}
-{counts}
 [checks.crap]
 adapter = "python_crap"
 tier = 1
@@ -204,7 +207,7 @@ class PytestCoverageTests(FixtureCase):
         measured = report_object(self.check_by_id(document, "crap")["measurement"])
         rows = report_rows(measured, "function_measurements")
         selected = next(row for row in rows if row["subject"] == "example.py:choose")
-        self.assertLess(float(selected["value"]), 2.25)
+        self.assertLess(report_field(selected, float, "value"), 2.25)
 
         self.write_config(_config(metric="branch"))
         result, document = self.run_json("--full", env=self.default_tool_env())
@@ -247,3 +250,61 @@ class PytestCoverageTests(FixtureCase):
         )
         self.assertEqual(result.returncode, 2, output(result))
         self.assertEqual(self.export.read_bytes(), b"earlier export")
+
+
+class CoverageEvidenceUnitTests(FixtureCase):
+    def test_export_stages_and_hashes_binary_and_in_memory_members(self) -> None:
+        self.commit_all()
+        destination = self.base / "coverage.zip"
+        export = coverage_export.prepare_export(self.repo, str(destination), self.base / "staging")
+        export.archive.parent.mkdir()
+        source = self.base / "sqlite"
+        content = b"sample database"
+        source.write_bytes(content)
+        evidence = CoverageEvidence(source, source, "settings", export=lambda _tracked: {
+            "sqlite": source, "metadata": b"sample metadata",
+        })
+        with zipfile.ZipFile(export.archive, "w") as bundle:
+            export._write_file(bundle, "first", source)
+            export._write_suite(bundle, "tests", evidence, set())
+        self.assertFalse(destination.exists())
+        with zipfile.ZipFile(export.archive) as bundle:
+            self.assertEqual(bundle.read("checks/tests/sqlite"), content)
+            self.assertEqual(bundle.read("checks/tests/metadata"), b"sample metadata")
+        self.assertEqual(export.files["first"], hashlib.sha256(content).hexdigest())
+        self.assertEqual(export.files["checks/tests/sqlite"], export.files["first"])
+
+    def test_child_reads_use_only_registered_coverage_processes(self) -> None:
+        report = self.base / "pytest.json"
+        report.write_text(json.dumps({"reads": {_NODE: ["parent.txt"]}, "subprocesses": []}))
+        for name in ("registered", "other"):
+            observation = {"reads": {_NODE: [name + ".txt"]}, "subprocesses": []}
+            (self.base / (name + ".reads.json")).write_text(json.dumps(observation))
+        pytest_evidence.merge_child_reads(report, [self.base / "registered"])
+        observed = json.loads(report.read_text())
+        self.assertEqual(observed["reads"][_NODE], ["parent.txt", "registered.txt"])
+
+    def test_worker_registers_before_starting_the_pinned_collector(self) -> None:
+        wheel = self.base / "wheel"
+        registry = self.base / "registry"
+        config = self.base / "coverage.ini"
+        module = ModuleType("coverage")
+        module.__file__ = str(wheel / "coverage.py")
+        collector = mock.Mock()
+        vars(module)["Coverage"] = mock.Mock(return_value=collector)
+
+        def check_registration() -> None:
+            receipts = list(registry.glob("*.json"))
+            self.assertEqual(len(receipts), 1)
+            receipt = json.loads(receipts[0].read_text())
+            self.assertEqual(receipt["program"], "pytest xdist worker")
+
+        collector.start.side_effect = check_registration
+        prepared = (self.base, self.repo, wheel, config, registry, ["--branch", "worker"])
+        with (
+            mock.patch.object(covrun, "_prepared", return_value=prepared),
+            mock.patch.object(covrun, "import_module", return_value=module),
+            mock.patch.object(sys, "path", list(sys.path)),
+        ):
+            self.assertIs(covrun._start_worker([]), collector)
+        collector.start.assert_called_once_with()
