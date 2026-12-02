@@ -1,6 +1,7 @@
 """Run dependency fixtures through the Python, Lisp and shell readers."""
 from __future__ import annotations
 
+import ast
 import json
 import os
 import subprocess
@@ -313,7 +314,8 @@ class ModuleGraphTests(FixtureCase):
 
         graph = self.dependency_report([source, target])
 
-        self.assertCountEqual(graph["edges"], [edge(source, target, line) for line in (3, 4, 7, 16)])
+        self.assertCountEqual(report_rows(graph, "edges"),
+                              [edge(source, target, line) for line in (3, 4, 7, 16)])
         self.assertCountEqual(
             [(row["file"], row["line"], row["message"]) for row in report_rows(graph, "reader_refusals")],
             [
@@ -333,12 +335,14 @@ class ModuleGraphTests(FixtureCase):
                               "load(name)\n"
                               "def isolated():\n"
                               "    namespace = dict()\n"
-                              "    exec(code, namespace)\n")
+                              "    exec(code, namespace)\n"
+                              "    exec(code, {})\n")
         self.add_file(reexport, "from importlib import import_module\n")
 
         graph = self.dependency_report([helper, caller, reexport])
 
-        self.assertCountEqual(graph["edges"], [edge(caller, helper, 1), edge(caller, reexport, 2)])
+        self.assertCountEqual(report_rows(graph, "edges"),
+                              [edge(caller, helper, 1), edge(caller, reexport, 2)])
         self.assertEqual(
             [(row["file"], row["line"], row["message"]) for row in report_rows(graph, "reader_refusals")],
             [(caller, 4, "dynamic import not measured: callable binding is unresolved")],
@@ -368,6 +372,9 @@ class ModuleGraphTests(FixtureCase):
         for mutation in (
             "globals()[loader_name] = replacement\n",
             "namespace = None\nexec(code, namespace)\n",
+            "exec(*arguments)\n",
+            "exec(code)\n",
+            "namespace = dict()\nexec((evaluated := code), namespace)\n",
         ):
             with self.subTest(mutation=mutation):
                 self.add_file(source, helper + mutation + "import_module(name)\n")
@@ -376,6 +383,47 @@ class ModuleGraphTests(FixtureCase):
                 refusals = [(row["file"], row["line"], row["message"])
                             for row in report_rows(graph, "reader_refusals")]
                 self.assertEqual(refusals, [(source, count, diagnostic)])
+
+    def test_graph_binding_proof_respects_a_lexical_assignment(self) -> None:
+        tree = ast.parse("import importlib as reader\n"
+                         "def isolated():\n"
+                         "    reader = other\n"
+                         "    reader.import_module('target')\n"
+                         "reader.import_module('target')\n")
+        declaration, isolated, module_call = tree.body
+        assert isinstance(declaration, ast.Import)
+        assert isinstance(isolated, ast.FunctionDef)
+        assert isinstance(module_call, ast.Expr)
+        nested = isolated.body[1]
+        assert isinstance(nested, ast.Expr)
+        assert isinstance(nested.value, ast.Call) and isinstance(module_call.value, ast.Call)
+        spelling = ("reader", "import_module")
+        evidence = python_lang._ModuleLoaderEvidence(
+            {spelling: declaration}, {"reader": {isolated.lineno}},
+            python_lang._syntax_parents(list(ast.walk(tree))),
+        )
+        self.assertIsNone(evidence.prove(nested.value, spelling))
+        self.assertIs(evidence.prove(module_call.value, spelling), declaration)
+
+    def test_graph_from_import_requires_an_in_scope_helper_provider(self) -> None:
+        source, helper = "pkg/consumer.py", "pkg/helpers.py"
+        contents = "from helpers import import_module\nimport_module(root, name)\n"
+        self.add_file(source, contents)
+        helper_file = self.add_file(helper, "def import_module(root, name): return root / name\n")
+        declaration, statement = ast.parse(contents).body
+        assert isinstance(declaration, ast.ImportFrom)
+        assert isinstance(statement, ast.Expr) and isinstance(statement.value, ast.Call)
+        discovery = python_lang._PythonDiscovery(
+            module_graph.PythonImports(self.repo, (".",)), python_lang._repository_finder(),
+        )
+        evidence = python_lang._ModuleLoaderEvidence({}, {}, {})
+        scoped = python_lang._ModuleImportResolver(
+            discovery, Path(source), {str(helper_file): helper}, evidence, [declaration], local_helper=False,
+        )
+        self.assertIsNone(scoped.from_import(statement.value, declaration))
+        outside = replace(scoped, providers={})
+        self.assertEqual(outside.from_import(statement.value, declaration),
+                         python_lang.DynamicImport(statement.value, "callable binding is unresolved"))
 
     def dependency_report(self, paths: list[str]) -> dict[str, object]:
         return module_graph._dependencies(
