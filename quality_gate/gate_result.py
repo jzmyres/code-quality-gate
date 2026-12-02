@@ -1657,6 +1657,8 @@ def _ledger_check(result: CheckResult) -> dict[str, object]:
     }
 
     row.update(_fields(result.report_fields, ("test_results", "test_resources", "test_collection")))
+    if result.adapter == AdapterName.TEST_CPU_BUDGET and result.measurement is not None:
+        row["measurement"] = result.measurement
     return row
 
 

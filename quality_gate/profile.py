@@ -92,6 +92,7 @@ PROFILE = {
     AdapterName.TYPES: ProfileRule(0, "types", languages.PYTHON, required=True),
     AdapterName.UNTYPED_INTERIOR: ProfileRule(0, "untyped_interior", required=True),
     AdapterName.VARIANT_DISPATCH: ProfileRule(0, "variant_shapes", required=True),
+    AdapterName.TEST_CPU_BUDGET: ProfileRule(required=False, repository_wide=True),
     AdapterName.VERIFICATION: ProfileRule(0, required=True, language=languages.PYTHON),
 }
 
