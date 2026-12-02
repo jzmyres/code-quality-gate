@@ -212,7 +212,7 @@ def _subject_paths(entry: BaselineEntry, root: Path, adapter: str) -> tuple[str,
         return tuple(entry.extras.get(BASELINE_FILES, ()))
     if adapter == AdapterName.MODULE_TREE:
         return _cycle_paths(entry.subject)
-    if adapter == AdapterName.COMMAND:
+    if adapter in (AdapterName.COMMAND, AdapterName.TEST_CPU_BUDGET):
         return ()
     return _file_subject_paths(entry.subject, root, adapter)
 
