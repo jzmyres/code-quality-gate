@@ -1091,26 +1091,30 @@ threshold of zero tests passing on the base. List it in the relevant code
 classes and give the run a judged base using `--diff-base REV` or
 `QG_DIFF_BASE`. The check compares native IDs discovered by configured
 `python -m unittest`, bundled `test_shards.py`, pytest (module or executable),
-`python -m doctest FILE...`, and Emacs Lisp ERT suites. Shell summary counts are
-unmeasured. An unsupported Python test launcher leaves the check unmeasured
-and reports the command and supported launcher kinds.
+`python -m doctest FILE...`, and Emacs Lisp ERT suites. It judges IDs that are
+new and IDs whose own test definition changed. It compares the Python method
+or function, including subTests, the ERT `ert-deftest` form, or the individual
+doctest example including its expected output in a file such as
+`shell-tests.txt`. Aggregate shell summary counts are unmeasured. An
+unsupported Python test launcher leaves the check unmeasured and reports
+the command and supported launcher kinds.
 
 Replay starts from a temporary checkout of the base's production code and
 applies the candidate's entire test side. The required `test_classes` list names
 the inventory classes that contain test sources, support files, suite runners,
 and fixtures. Declare every class that supplies these files so each suite starts
 with all of its candidate test dependencies. Replay copies files in the listed
-classes and removes test-side files deleted by the candidate. The check measures
-only new test IDs. Doctest replay also runs earlier examples in the same doctest
-to preserve shared state.
+classes and removes test-side files deleted by the candidate. Doctest replay
+also runs earlier examples in the same doctest to preserve shared state.
 
-A failure or error proves a new test red. A replay startup or load failure
+A failure or error proves a new or altered test red. A replay startup or load failure
 proves the tests it prevents red when the same suite starts on the unmodified
 base. The report names each test proved red this way and quotes the overlay
 error. If both attempts fail to start, the check is unmeasured and reports both
-reasons. A test that passes on the base is a blocking finding. A change with no
-new tests passes after successful discovery. A missing or unusable base or an
-unavailable test result leaves the check unmeasured.
+reasons. A test that passes on the base is a blocking finding. The report labels
+each proved-red, passing-on-base, or exempted test as new or altered. A change
+with neither reports `no new tests` and passes after successful discovery. A
+missing or unusable base or an unavailable test result leaves the check unmeasured.
 
 For a test that deliberately documents existing behavior, add the Git trailer
 `Characterization-Test: <test id>` to a commit in the judged change. Use its

@@ -1,4 +1,4 @@
-"""Check that new native test IDs fail when replayed on the judged base."""
+"""Check that new and altered native tests fail on the judged base."""
 from __future__ import annotations
 
 import json
@@ -8,6 +8,7 @@ import time
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
+from typing import Literal
 
 from .adapter_core import ADAPTERS, AdapterContext, AdapterDescriptor
 from .files import (
@@ -22,7 +23,7 @@ from .files import (
 from .files import (
     run_git as run_git,
 )
-from .gate_result import CheckResult, check_result, not_measured
+from .gate_result import KIND_FIELD, CheckResult, check_result, not_measured
 from .languages import SuiteDriver, language_records
 from .policy import (
     Config,
@@ -41,6 +42,11 @@ from .test_results import Outcome, SuiteEvidence
 
 
 _TEST_CLASSES_EXPECTED = "a non-empty list of declared class names"
+_BLOCKING_LABELS = {("altered",): "altered", ("new",): "new", ("altered", "new"): "new and altered"}
+_FINDING_TEXT = {
+    "passed_on_base": "{subject} passed on the base",
+    "exempted": "{subject} exempted by {commit}",
+}
 
 
 @dataclass(frozen=True)
@@ -207,56 +213,99 @@ def _overlay(context: AdapterContext, base: Path, policy_path: Path) -> None:
 
 @dataclass
 class _Evidence:
-    count: int = 0
-    red: list[str] = field(default_factory=list)
-    startup_proofs: dict[str, str] = field(default_factory=dict)
+    counts: dict[_TestKind, int] = field(default_factory=lambda: {"new": 0, "altered": 0})
+    red: dict[_JudgedTest, str | None] = field(default_factory=dict)
     findings: list[dict[str, object]] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
+    unsupported: list[str] = field(default_factory=list)
+    duration_seconds: float = 0.0
 
-    def record(self, name: str, file: str, outcome: Outcome | None, *, startup_failure: str | None) -> None:
-        if startup_failure is not None:
-            self.startup_proofs[name] = startup_failure
-            self.red.append(name)
-        elif outcome in (Outcome.FAILED, Outcome.ERRORED):
-            self.red.append(name)
+    def record(self, test: _JudgedTest, outcome: Outcome | None, *, startup_failure: str | None) -> None:
+        if startup_failure is not None or outcome in (Outcome.FAILED, Outcome.ERRORED):
+            self.red[test] = startup_failure
         elif outcome == Outcome.PASSED:
-            self.findings.append(_finding(name, file))
+            self.findings.append(_finding(test))
         else:
             detail = outcome.value if outcome is not None else "missing result from defining file"
-            self.errors.append(f"{name}: {detail}")
+            self.errors.append(f"{test.kind} test {test.name}: {detail}")
 
     def replay(self, group: _Replay, root: Path) -> None:
         try:
-            evidence = group.suite.replay(root, group.tests)
+            evidence = group.suite.replay(root, group.files)
         except (OSError, GateError, ValueError) as error:
             self.errors.append(f"suite {group.suite.name} overlay replay: {error}")
             return
         if group.base_started:
-            self.record_suite(group.tests, evidence)
+            self.record_suite(group, evidence)
             return
         if evidence.collection_errors:
             detail = _collection_failure(evidence.collection_errors)
             suffix = " (no matching suite on the unmodified base)" if group.base_started is None else ""
             self.errors.append(f"suite {group.suite.name} overlay replay{suffix}: {detail}")
         elif group.base_started is None:
-            self.record_suite(group.tests, evidence)
+            self.record_suite(group, evidence)
 
-    def record_suite(self, tests: dict[str, str], evidence: SuiteEvidence) -> None:
+    def record_suite(self, group: _Replay, evidence: SuiteEvidence) -> None:
         errors = evidence.collection_errors
-        suite_failure = _collection_failure(errors) if errors.keys() - tests.values() else None
-        for name, file in tests.items():
-            outcome = evidence.outcomes.get(name) if evidence.tests.get(name) == file else None
+        suite_failure = _collection_failure(errors) if errors.keys() - group.files.values() else None
+        for name, test in group.tests.items():
+            outcome = evidence.outcomes.get(name) if evidence.tests.get(name) == test.file else None
             startup_failure: str | None
-            if file in errors:
-                startup_failure = f"{file}: {errors[file]}"
+            if test.file in errors:
+                startup_failure = f"{test.file}: {errors[test.file]}"
             else:
                 startup_failure = suite_failure if outcome in (None, Outcome.NOT_RUN) else None
-            self.record(name, file, outcome, startup_failure=startup_failure)
+            self.record(test, outcome, startup_failure=startup_failure)
+
+    def summary(self, prefix: str) -> tuple[str, ...]:
+        new, altered = self.counts["new"], self.counts["altered"]
+        if new + altered:
+            counts = f"{new} new tests"
+            if altered:
+                counts += f", {altered} altered tests"
+            summary = f"{counts}, {len(self.red)} proved red"
+        elif self.errors:
+            return ()
+        else:
+            summary = "no new tests"
+        return (f"{prefix}: {summary} ({self.duration_seconds:.3f}s)",)
+
+    def lines(self, prefix: str) -> list[str]:
+        findings = sorted(self.findings, key=lambda row: (row["subject"], row["file"]))
+        lines = [
+            f"{prefix}: {row[KIND_FIELD]} test {_FINDING_TEXT[str(row['status'])].format_map(row)}"
+            for row in findings
+        ]
+        if self.errors:
+            lines.append(f"{prefix}: not measured ({'; '.join(self.errors)})")
+        for test, reason in sorted(self.red.items(), key=lambda item: (item[0].name, item[0].file)):
+            startup = (
+                f" by overlay startup failure: {json.dumps(reason, ensure_ascii=False)}" if reason else ""
+            )
+            lines.append(f"{prefix}: {test.kind} test {test.name} proved red{startup}")
+        lines.extend(self.summary(prefix))
+        lines.extend(
+            f"{prefix}: suite {name} not measured (no native suite driver)" for name in self.unsupported
+        )
+        return lines
 
 
-def _finding(name: str, file: str, commit: str | None = None) -> dict[str, object]:
+type _TestKind = Literal["new", "altered"]
+
+
+@dataclass(frozen=True)
+class _JudgedTest:
+    name: str
+    file: str
+    kind: _TestKind
+
+    def report(self) -> dict[str, str]:
+        return {"subject": self.name, "file": self.file, KIND_FIELD: self.kind}
+
+
+def _finding(test: _JudgedTest, commit: str | None = None) -> dict[str, object]:
     return {
-        "subject": name, "file": file, "blocking": commit is None,
+        **test.report(), "blocking": commit is None,
         **({"status": "exempted", "commit": commit} if commit is not None else {"status": "passed_on_base"}),
     }
 
@@ -264,18 +313,24 @@ def _finding(name: str, file: str, commit: str | None = None) -> dict[str, objec
 @dataclass(frozen=True)
 class _Replay:
     suite: _Suite
-    tests: dict[str, str]
+    tests: dict[str, _JudgedTest]
     base_started: bool | None
+
+    @property
+    def files(self) -> dict[str, str]:
+        return {name: test.file for name, test in self.tests.items()}
 
 
 @dataclass
 class _HistoricDiscovery:
-    seen: dict[str, set[str]] = field(default_factory=dict)
+    seen: dict[str, dict[str, str | None]] = field(default_factory=dict)
     started: dict[tuple[str, str], bool] = field(default_factory=dict)
     errors: list[str] = field(default_factory=list)
 
     def record(self, declaration: _SuiteDeclaration, receipt: SuiteEvidence) -> None:
-        self.seen.setdefault(declaration.adapter, set()).update(receipt.tests)
+        self.seen.setdefault(declaration.adapter, {}).update({
+            name: receipt.definitions.get(name) for name in receipt.tests
+        })
         if receipt.collection_errors:
             self.failed(declaration, _collection_failure(receipt.collection_errors))
         else:
@@ -286,13 +341,30 @@ class _HistoricDiscovery:
         self.errors.append(f"suite {declaration.name} on the unmodified base: {reason}")
 
 
-def _discover_new(
+def _changed_tests(
+    discovered: SuiteEvidence, known: dict[str, str | None], seen: set[str],
+) -> dict[str, _JudgedTest]:
+    tests: dict[str, _JudgedTest] = {}
+    for name in sorted(discovered.tests.keys() - seen):
+        file = discovered.tests[name]
+        if name not in known:
+            tests[name] = _JudgedTest(name, file, "new")
+            continue
+        before, after = known[name], discovered.definitions.get(name)
+        if before is None or after is None:
+            raise MeasurementUnavailableError(f"no comparable test definition for {name} in {file}")
+        if before != after:
+            tests[name] = _JudgedTest(name, file, "altered")
+    return tests
+
+
+def _discover_changed(
     root: Path, candidate: list[_Suite], historic: _HistoricDiscovery,
 ) -> list[_Replay]:
     groups = []
+    seen: dict[str, set[str]] = {}
     for suite in candidate:
         adapter = suite.driver.adapter
-        known = historic.seen.setdefault(adapter, set())
         try:
             candidate_evidence = suite.discover(root)
         except (OSError, GateError, ValueError) as error:
@@ -302,10 +374,10 @@ def _discover_new(
             raise MeasurementUnavailableError(
                 f"suite {suite.name} on the candidate could not collect {detail}"
             )
-        discovered = candidate_evidence.tests
-        tests = {name: discovered[name] for name in sorted(discovered.keys() - known)}
+        seen_ids = seen.setdefault(adapter, set())
+        tests = _changed_tests(candidate_evidence, historic.seen.get(adapter, {}), seen_ids)
         groups.append(_Replay(suite, tests, historic.started.get((adapter, suite.name))))
-        known.update(discovered)
+        seen_ids.update(candidate_evidence.tests)
     return groups
 
 
@@ -315,7 +387,7 @@ def _exempt_characterizations(
     for group in groups:
         tests = group.tests
         for name in sorted(tests.keys() & commits.keys()):
-            evidence.findings.append(_finding(name, tests.pop(name), commits[name]))
+            evidence.findings.append(_finding(tests.pop(name), commits[name]))
 
 
 @dataclass(frozen=True)
@@ -350,7 +422,7 @@ class _SuitePolicy:
         return suites, unsupported
 
 
-def _replay_new(
+def _replay_changed(
     context: AdapterContext, sha: str, replay: Path, groups: list[_Replay], evidence: _Evidence,
 ) -> None:
     _exempt_characterizations(groups, evidence, _characterizations(context.root, sha))
@@ -382,10 +454,12 @@ def _measure(context: AdapterContext, sha: str, suites: list[_Suite], policy: _S
             policy_path = base / context.config.path.name
             historic = policy.discover_base(policy_path, _base_policy(policy_path))
             evidence.errors.extend(historic.errors)
-            groups = _discover_new(context.root, suites, historic)
-            evidence.count = sum(len(group.tests) for group in groups)
-            if evidence.count:
-                _replay_new(context, sha, Path(directory) / "replay", groups, evidence)
+            groups = _discover_changed(context.root, suites, historic)
+            for group in groups:
+                for test in group.tests.values():
+                    evidence.counts[test.kind] += 1
+            if any(evidence.counts.values()):
+                _replay_changed(context, sha, Path(directory) / "replay", groups, evidence)
     except (OSError, GateError, ValueError, KeyError, TypeError) as error:
         evidence.errors.append(str(error))
     return evidence
@@ -393,40 +467,36 @@ def _measure(context: AdapterContext, sha: str, suites: list[_Suite], policy: _S
 
 def _verdict(context: AdapterContext, start: float, evidence: _Evidence) -> CheckResult:
     if evidence.errors:
-        return not_measured(context.check, start, context.prefix, "; ".join(evidence.errors))
-    if any(row["blocking"] for row in evidence.findings):
-        return check_result(context.check, start, "fail", reason="new tests passed on the base")
+        return check_result(
+            context.check, start, "unsupported", execution="not_run", satisfied=False,
+            reason="; ".join(evidence.errors),
+        )
+    kinds = {str(row[KIND_FIELD]) for row in evidence.findings if row["blocking"]}
+    if label := _BLOCKING_LABELS.get(tuple(sorted(kinds))):
+        return check_result(context.check, start, "fail", reason=f"{label} tests passed on the base")
     return check_result(context.check, start, "pass")
-
-
-def _print_findings(prefix: str, findings: list[dict[str, object]]) -> None:
-    for finding in findings:
-        message = (f"{finding['subject']} passed on the base" if finding["blocking"] else
-                   f"{finding['subject']} exempted by {finding['commit']}")
-        print(f"{prefix}: {message}", file=sys.stderr)
 
 
 def _report(
     context: AdapterContext, start: float, sha: str, evidence: _Evidence, unsupported: list[str],
 ) -> CheckResult:
-    findings = sorted(evidence.findings, key=lambda row: (row["subject"], row["file"]))
-    _print_findings(context.prefix, findings)
     result = _verdict(context, start, evidence)
+    findings = sorted(evidence.findings, key=lambda row: (row["subject"], row["file"]))
     result.findings = findings
     result.resolved_base = sha
+    red = sorted(evidence.red, key=lambda test: (test.name, test.file))
+    new, altered = evidence.counts["new"], evidence.counts["altered"]
     result.measurement = {
-        "new_tests": evidence.count, "proved_red": len(evidence.red), "red_tests": sorted(evidence.red),
-        "startup_proofs": evidence.startup_proofs, "unmeasured_suites": unsupported,
+        "new_tests": new, "altered_tests": altered, "proved_red": len(red),
+        "red_tests": [test.name for test in red], "red_test_details": [test.report() for test in red],
+        "startup_proofs": {test.name: proof for test, proof in evidence.red.items() if proof is not None},
+        "unmeasured_suites": unsupported,
     }
-    for name, reason in sorted(evidence.startup_proofs.items()):
-        print(f"{context.prefix}: {name} proved red by overlay startup failure: "
-              f"{json.dumps(reason, ensure_ascii=False)}", file=sys.stderr)
-    summary = (f"{evidence.count} new tests, {len(evidence.red)} proved red"
-               if evidence.count else "no new tests")
-    if evidence.count or not evidence.errors:
-        print(f"{context.prefix}: {summary} ({result.duration_seconds:.3f}s)")
-    for name in unsupported:
-        print(f"{context.prefix}: suite {name} not measured (no native suite driver)", file=sys.stderr)
+    evidence.duration_seconds = result.duration_seconds
+    evidence.unsupported = unsupported
+    streams = dict.fromkeys(evidence.summary(context.prefix), sys.stdout)
+    for line in evidence.lines(context.prefix):
+        print(line, file=streams.get(line, sys.stderr))
     return result
 
 

@@ -3,13 +3,16 @@ from __future__ import annotations
 
 import contextlib
 import doctest
+import inspect
 import io
 import json
 import sys
 from collections.abc import Container
 from getopt import gnu_getopt
 from importlib import import_module
+from itertools import compress
 from pathlib import Path
+from types import FunctionType
 from typing import Protocol, TypedDict
 
 
@@ -21,11 +24,16 @@ class _ProbeReport(TypedDict):
     tests: dict[str, str]
     outcomes: dict[str, str]
     collection_errors: dict[str, str]
+    definitions: dict[str, str]
 
 
 class _PytestItem(Protocol):
     nodeid: str
     path: Path
+
+    @property
+    def function(self) -> FunctionType:
+        ...
 
 
 class _PytestConfig(Protocol):
@@ -59,6 +67,7 @@ class _PytestProbe:
         self.files: dict[str, str] = {}
         self.outcomes: dict[str, str] = {}
         self.errors: dict[str, str] = {}
+        self.definitions: dict[str, str] = {}
         self.root = Path.cwd()
         self.collected = False
 
@@ -67,10 +76,13 @@ class _PytestProbe:
         if len(self.files) != len(session.items):
             raise ValueError("duplicate pytest IDs")
         selection = self.selection
-        if selection is not None:
-            session.items[:] = [
-                item for item in session.items if selection.get(item.nodeid) == self.files[item.nodeid]
-            ]
+        if selection is None:
+            self.definitions = {
+                item.nodeid: inspect.getsource(inspect.unwrap(item.function)) for item in session.items
+            }
+        else:
+            matches = (selection.get(item.nodeid) == self.files[item.nodeid] for item in session.items)
+            session.items[:] = compress(session.items, matches)
         self.collected = True
 
     def pytest_sessionstart(self, session: _PytestSession) -> None:
@@ -111,7 +123,10 @@ def _pytest_probe(arguments: list[str], selection: dict[str, str] | None) -> _Pr
     with contextlib.redirect_stderr(io.StringIO()) as diagnostics:
         status = pytest.main([*arguments, mode, "--maxfail=0", "-p", "no:cacheprovider"], plugins=[probe])
     probe.check_completion(status, diagnostics.getvalue())
-    return {"tests": probe.files, "outcomes": probe.outcomes, "collection_errors": probe.errors}
+    return {
+        "tests": probe.files, "outcomes": probe.outcomes, "collection_errors": probe.errors,
+        "definitions": probe.definitions,
+    }
 
 
 def _doctests(path: Path, source: str) -> list[doctest.DocTest]:
@@ -173,6 +188,13 @@ def _record_doctests(
         report["tests"].update(dict.fromkeys(names, source))
         if selected:
             report["outcomes"].update(_doctest_replay(test, names, selected, options))
+        else:
+            report["definitions"].update({
+                name: json.dumps(
+                    [example.source, example.want, example.exc_msg, example.options], sort_keys=True,
+                )
+                for name, example in zip(names, test.examples, strict=True)
+            })
 
 
 def _doctest_probe(arguments: list[str], selection: dict[str, str] | None) -> _ProbeReport:
@@ -183,7 +205,7 @@ def _doctest_probe(arguments: list[str], selection: dict[str, str] | None) -> _P
         selected = selection.keys()
         selected_files = set(selection.values())
         paths = {source: path for source, path in paths.items() if source in selected_files}
-    report: _ProbeReport = {"tests": {}, "outcomes": {}, "collection_errors": {}}
+    report: _ProbeReport = {"tests": {}, "outcomes": {}, "collection_errors": {}, "definitions": {}}
     for source, path in paths.items():
         _record_doctests(report, path, source, selected, options)
     return report

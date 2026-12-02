@@ -46,6 +46,7 @@ class RunStateTests(FixtureCase):
         read_child(command, cwd=self.repo, budget=30)
         self.assertEqual(read_result(state.result, load_json), {
             "tests": {name: source}, "outcomes": {name: "passed"}, "collection_errors": {},
+            "definitions": {},
         })
         request.write_text("{", encoding="utf-8")
         with self.assertRaisesRegex(OSError, r"JSONDecodeError: Expecting property name"):

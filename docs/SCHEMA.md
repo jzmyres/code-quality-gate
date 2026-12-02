@@ -1921,8 +1921,16 @@ unsupported Python launcher leaves the check unmeasured with the configured
 command and supported kinds in the reason. Emacs Lisp uses ERT symbol names.
 Aggregate command and shell reports have no native IDs for this check.
 
-IDs present only in the candidate are replayed once, grouped by suite. The
-replay checkout combines base production files with the candidate's inventory
+Each new or altered ID is replayed once, grouped by suite. An ID present only
+in the candidate is new. An ID present on both sides is altered when its own
+definition differs. For unittest, the sharder, and pytest, discovery compares
+the source of the unwrapped test method or function, including any subTests.
+For ERT it compares the printed `ert-deftest` form before macro expansion.
+For doctest files such as `shell-tests.txt` it compares the individual example's
+input, expected output, expected exception, and option overrides. A missing
+definition for a shared ID leaves the check unmeasured.
+
+The replay checkout combines base production files with the candidate's inventory
 files from `test_classes`. Declare classes containing defining files, support
 files, suite runners, and fixtures so all test dependencies come from the same
 revision. Replay removes deleted files in those classes. It classifies deleted
@@ -1936,14 +1944,17 @@ failure is red evidence for the tests it prevents. The report names each such
 test and quotes the overlay error. If the base suite also fails to start, the
 reason includes both failures. Skips, missing results,
 and an absent or unusable base give `execution = "not_run"` and
-`outcome = "unsupported"`. A measured change with zero new IDs passes.
+`outcome = "unsupported"`. A measured change with zero new and zero altered
+IDs passes and reports `no new tests`.
 
 A Git commit in `BASE..HEAD` can exempt an exact ID with the trailer
-`Characterization-Test: <test id>`. The finding has `subject`, `file`,
+`Characterization-Test: <test id>`. The finding has `subject`, `file`, `kind`
+(`new` or `altered`),
 `status = "exempted"`, `blocking = false` and the commit SHA in `commit`.
 An ID passing on the base has `status = "passed_on_base"` and
-`blocking = true`. The result's `measurement` records `new_tests`,
-`proved_red`, the IDs in `red_tests`, the overlay errors by test ID in
+`blocking = true`. The result's `measurement` records counts in `new_tests`,
+`altered_tests`, and `proved_red`. It also records the IDs in `red_tests`,
+rows with `subject`, `file`, and `kind` in `red_test_details`, the overlay errors by test ID in
 `startup_proofs`, and the check IDs in `unmeasured_suites` that have no native
 driver. `duration_seconds` includes
 checkout, discovery and replay.

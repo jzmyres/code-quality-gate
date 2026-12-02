@@ -990,9 +990,20 @@ _SUITE_PROBE = r"""
          (origins (make-hash-table :test 'equal))
          (errors (make-hash-table :test 'equal))
          (tests (make-hash-table :test 'equal))
+         (forms (make-hash-table :test 'equal))
+         (definitions (make-hash-table :test 'equal))
          (outcomes (make-hash-table :test 'equal))
+         (expand (cdr (symbol-function 'ert-deftest)))
          (register (symbol-function 'ert-set-test)))
-    (cl-letf (((symbol-function 'ert-set-test)
+    (cl-letf (((symbol-function 'ert-deftest)
+               (cons 'macro
+                     (lambda (&rest definition)
+                       (let ((print-length nil) (print-level nil) (print-circle t))
+                         (puthash (symbol-name (car definition))
+                                  (prin1-to-string (cons 'ert-deftest definition))
+                                  forms))
+                       (apply expand definition))))
+              ((symbol-function 'ert-set-test)
                (lambda (name test)
                  (when load-file-name
                    (puthash (symbol-name name) (file-relative-name load-file-name root) origins))
@@ -1002,18 +1013,22 @@ _SUITE_PROBE = r"""
            root suite
            (lambda (selector)
              (let ((selected (qg-elisp-probe--collect (or selector t) origins tests)))
-               (when (hash-table-p requested)
-                 (qg-elisp-probe--outcomes
-                  (cl-remove-if-not
-                   (lambda (test)
-                     (let ((id (qg-elisp-stage--test-id test)))
-                       (equal (gethash id requested) (gethash id tests))))
-                   selected)
-                  outcomes)))))
+               (if (hash-table-p requested)
+                   (qg-elisp-probe--outcomes
+                    (cl-remove-if-not
+                     (lambda (test)
+                       (let ((id (qg-elisp-stage--test-id test)))
+                         (equal (gethash id requested) (gethash id tests))))
+                     selected)
+                    outcomes)
+                 (maphash (lambda (id _file)
+                            (when-let* ((form (gethash id forms)))
+                              (puthash id form definitions)))
+                          tests)))))
         (error (puthash "<suite startup>" (error-message-string failure) errors))))
     (qg-elisp-stage--write report
                            `((tests . ,tests) (outcomes . ,outcomes)
-                             (collection_errors . ,errors)))))
+                             (collection_errors . ,errors) (definitions . ,definitions)))))
 """
 
 def probe_suite(

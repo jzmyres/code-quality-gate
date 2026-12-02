@@ -148,10 +148,11 @@ class Outcome(StrEnum):
 
 @dataclass(frozen=True)
 class SuiteEvidence:
-    """Retain discovered test IDs, observed outcomes and collection failures for replay."""
+    """Retain discovered tests and definitions, outcomes and collection failures."""
     tests: dict[str, str]
     outcomes: dict[str, Outcome]
     collection_errors: dict[str, str]
+    definitions: dict[str, str]
 
 
 def _suite_probe_error(child: RunResult) -> str:
@@ -180,6 +181,7 @@ def read_suite_evidence(report: Path, child: RunResult) -> SuiteEvidence:
             _suite_text_fields(document["tests"], "tests"),
             {name: Outcome(status) for name, status in outcomes.items()},
             _suite_text_fields(document["collection_errors"], "collection_errors"),
+            _suite_text_fields(document["definitions"], "definitions"),
         )
     except (KeyError, TypeError, AttributeError, OSError, ValueError) as error:
         raise MeasurementUnavailableError(f"invalid suite evidence: {error}") from error

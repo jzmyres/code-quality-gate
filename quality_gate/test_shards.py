@@ -1005,6 +1005,12 @@ def _unittest_source(case: unittest.TestCase) -> str:
     return _relative_source(source)
 
 
+def _unittest_definition(case: unittest.TestCase) -> str:
+    method = getattr(case, vars(case)["_testMethodName"])
+    function = vars(case).get("_testFunc", method)
+    return inspect.getsource(inspect.unwrap(function))
+
+
 def _failed_module_path(name: str) -> str:
     parts = name.split(".")
     for directory in sys.path:
@@ -1016,10 +1022,11 @@ def _failed_module_path(name: str) -> str:
 
 
 def _unittest_collection(
-    cases: list[unittest.TestCase], ids: list[str],
-) -> tuple[dict[str, str], dict[str, str]]:
+    cases: list[unittest.TestCase], ids: list[str], *, capture_source: bool,
+) -> tuple[dict[str, str], dict[str, str], dict[str, str]]:
     files: dict[str, str] = {}
     errors: dict[str, str] = {}
+    definitions: dict[str, str] = {}
     failed_test = vars(unittest.loader).get("_FailedTest")
     assert isinstance(failed_test, type)
     for case, name in zip(cases, ids, strict=True):
@@ -1031,7 +1038,9 @@ def _unittest_collection(
         source = _unittest_source(case)
         if files.setdefault(name, source) != source:
             raise ValueError(f"unittest ID {name!r} has multiple defining files")
-    return files, errors
+        if capture_source:
+            definitions[name] = _unittest_definition(case)
+    return files, errors, definitions
 
 
 def _unittest_replay_outcomes(records: list[list[object]]) -> dict[str, str]:
@@ -1067,6 +1076,7 @@ class _ProbeReport(TypedDict):
     tests: dict[str, str]
     outcomes: dict[str, str]
     collection_errors: dict[str, str]
+    definitions: dict[str, str]
 
 
 def _unittest_probe(kind: str, arguments: list[str], selection: dict[str, str] | None) -> _ProbeReport:
@@ -1075,17 +1085,18 @@ def _unittest_probe(kind: str, arguments: list[str], selection: dict[str, str] |
         cases = _unittest_discovery(kind, arguments, loader)
     except (Exception, SystemExit) as error:
         return {"tests": {}, "outcomes": {},
+                "definitions": {},
                 "collection_errors": {"<suite startup>": f"{type(error).__name__}: {error}"}}
     ids = [case.id() for case in cases]
-    files, errors = _unittest_collection(cases, ids)
+    files, errors, definitions = _unittest_collection(cases, ids, capture_source=selection is None)
     outcomes: dict[str, str] = {}
-    if isinstance(loader, _ReplayLoader):
-        assert selection is not None
+    if selection is not None:
+        assert isinstance(loader, _ReplayLoader)
         selected = {name for name, _ in selection.items() & files.items()}
         outcomes, fixture_errors = _unittest_replay(cases, ids, selected)
         errors.update(fixture_errors)
         errors.update(loader.failures)
-    return {"tests": files, "outcomes": outcomes, "collection_errors": errors}
+    return {"tests": files, "outcomes": outcomes, "collection_errors": errors, "definitions": definitions}
 
 
 def _probe_main(argv: list[str]) -> None:
