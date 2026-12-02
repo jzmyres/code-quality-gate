@@ -162,10 +162,11 @@ class _Evidence:
     def _record_phase(self, report: pytest.TestReport) -> None:
         if self.worker or "context" in vars(report):
             return
+        cpu = dict(report.user_properties).get("qg_cpu_seconds")
         self.phases.setdefault(report.nodeid, []).append({
             "phase": report.when, "outcome": report.outcome,
             "xfail": "wasxfail" in vars(report), "duration_seconds": report.duration,
-            "cpu_seconds": dict(report.user_properties).get("qg_cpu_seconds"),
+            "cpu_seconds": cpu if isinstance(cpu, float) else None,
             "failure": report.longreprtext if report.failed else None,
         })
 
