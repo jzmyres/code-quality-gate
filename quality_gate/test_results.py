@@ -430,6 +430,7 @@ class PythonReportTools:
     read_summary: Callable[[], PythonSummary]
     collect_coverage: Callable[[], CoverageEvidence | CheckResult]
     sampler: Sampler | None = None
+    runner: str = "unittest"
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -532,12 +533,12 @@ def _python_summary_result(
     )
 
 
-def _unittest_report_error(
-    report: Path | None, child: RunResult, failures: list[FindingResult], error: str | None,
+def _test_report_error(
+    report: Path | None, child: RunResult, failures: list[FindingResult], error: str | None, *, runner: str,
 ) -> str | None:
     if child.returncode == 0 and failures:
         subjects = ", ".join(finding.subject for finding in failures)
-        return f"{report}: command exited 0 with failing unittest evidence: {subjects}"
+        return f"{report}: command exited 0 with failing {runner} evidence: {subjects}"
     return error
 
 
@@ -606,8 +607,8 @@ def finish_python(
             source=TimedCheck(check=context.check, spec=spec, start=start, prefix=context.prefix),
         )
         return finish_test_result(result, temporary_reason, context.prefix, combined)
-    findings = _findings(_failures(records or []), "unittest")
-    error = _unittest_report_error(report, child, findings, error)
+    findings = _findings(_failures(records or []), report_tools.runner)
+    error = _test_report_error(report, child, findings, error, runner=report_tools.runner)
     result = _python_summary_result(context, child, start, report_tools.read_summary())
     result = _with_coverage(result, start, temporary_reason, error, report_tools.collect_coverage)
     _attach_unittest_report(
