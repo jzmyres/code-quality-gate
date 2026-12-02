@@ -301,10 +301,12 @@ class CoverageEvidenceUnitTests(FixtureCase):
 
         collector.start.side_effect = check_registration
         prepared = (self.base, self.repo, wheel, config, registry, ["--branch", "worker"])
+        prefix = [sys.executable, "-I", str(self.base / "coverage_driver.py"), "--branch"]
         with (
-            mock.patch.object(covrun, "_prepared", return_value=prepared),
+            mock.patch.object(covrun, "_prepared", return_value=prepared) as prepare,
             mock.patch.object(covrun, "import_module", return_value=module),
             mock.patch.object(sys, "path", list(sys.path)),
         ):
-            self.assertIs(covrun._start_worker([]), collector)
+            self.assertIs(covrun._start_worker(prefix), collector)
+        prepare.assert_called_once_with([*prefix[2:], "worker"])
         collector.start.assert_called_once_with()
