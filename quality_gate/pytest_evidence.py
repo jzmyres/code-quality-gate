@@ -168,13 +168,13 @@ def _file_hashes(root: Path, paths: set[str]) -> dict[str, str]:
 
 def _source_names(root: Path, database: Path) -> set[str]:
     coverage = import_coverage()
-    data = coverage.CoverageData(str(database))
-    data.read()
-    if not data.has_arcs():
+    dataset = coverage.CoverageData(str(database))
+    dataset.read()
+    if not dataset.has_arcs():
         raise ValueError("coverage export requires a branch dataset")
     return {
         path.relative_to(root).as_posix()
-        for name in data.measured_files()
+        for name in dataset.measured_files()
         if (path := Path(name)).is_relative_to(root)
     }
 
