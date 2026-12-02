@@ -9,10 +9,11 @@ from functools import partial
 from support import FixtureCase
 
 from quality_gate import compat_shims, elisp_crap, elisp_lang, elisp_lint, env_surface, speculative_generality
+from quality_gate import variant_dispatch
 from quality_gate.api_shape import ApiSources
 from quality_gate.elisp_rules import DEFAULT_RULES
 from quality_gate.graph_evidence import DependencyEvidence, GraphSource
-from quality_gate.languages import NativeFunction, ShapeSources
+from quality_gate.languages import LISP, NativeFunction, ShapeSources
 from quality_gate.lint import LintSpec
 from quality_gate.runner import read_child
 
@@ -85,7 +86,10 @@ class BindingReaderTests(FixtureCase):
         readers: dict[str, Callable[[], object]] = {
             "surface owner": partial(elisp_lang.measure_surfaces, self.repo, files),
             "parallel variants": partial(elisp_lang.measure_shapes, self.repo, files),
-            "variant dispatch": partial(elisp_lang.measure_variant_shapes, self.repo, files),
+            "variant dispatch": partial(
+                elisp_lang.measure_variant_shapes, self.repo, files,
+                fixed=variant_dispatch.FIXED_POSITIONS[LISP],
+            ),
             "shape": partial(elisp_lang.measure_shape_facts, ShapeSources(self.repo, {path: None})),
             "API shape": partial(elisp_lang.measure_api_shape, api),
             "mutation": partial(elisp_lang.measure_mutants, function, BINDINGS.encode(), 5),

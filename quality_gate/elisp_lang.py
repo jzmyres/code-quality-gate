@@ -958,11 +958,15 @@ def _elisp_variant_file(
         yield from _elisp_variant_shape(path, row)
 
 
-def measure_variant_shapes(root: Path, paths: list[str]) -> VariantShapes:
+def measure_variant_shapes(
+    root: Path, paths: list[str], *, fixed: Mapping[str, frozenset[str]],
+) -> VariantShapes:
     """Read vocabularies and external literal uses with batch Emacs."""
     mark_step("Emacs Lisp variant shapes")
     helper = _ELISP_HELPERS / "qg-elisp-variant.el"
-    command = elisp_batch.batch_command("emacs", helper, elisp_batch.VARIANT_READER)
+    positions = " ".join(f"({role} {' '.join(sorted(names))})" for role, names in fixed.items())
+    form = f"(progn (setq qg-elisp-variant--fixed-positions '({positions})) {elisp_batch.VARIANT_READER})"
+    command = elisp_batch.batch_command("emacs", helper, form)
     reports = _form_reports(_run_reader(root, paths, command, 30), paths)
     owners: list[Owner] = []
     uses: list[LiteralUse] = []

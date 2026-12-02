@@ -14,7 +14,7 @@ from support import GATE
 
 from quality_gate import (
     adapters, comments, elisp_crap, elisp_lang, elisp_tests, languages, module_graph,
-    python_crap, python_lang, runner, shape, shell_lang, test_results,
+    python_crap, python_lang, runner, shape, shell_lang, test_results, variant_dispatch,
 )
 from quality_gate.files import MeasurementUnavailableError
 
@@ -150,11 +150,12 @@ class LanguageRegistryTests(unittest.TestCase):
                 self.assertIs(adapters._comment_driver(language), comment_driver)
                 self.assertIs(adapters._edge_driver(language), implementation.measure_edges)
                 variants = adapters._variant_driver(language)
-                if isinstance(variants, partial):
+                self.assertIsInstance(variants, partial)
+                assert isinstance(variants, partial)
+                self.assertIs(variants.keywords["fixed"], variant_dispatch.FIXED_POSITIONS[language])
+                if language == languages.BASH:
                     self.assertIs(variants.keywords["parse_shell"], adapters.GRAPH_SHELL_PARSER)
-                    variants = variants.func
-                expected = implementation.measure_variant_shapes
-                self.assertIs(variants, expected)
+                self.assertIs(variants.func, implementation.measure_variant_shapes)
                 facts = adapters._shape_driver(language)
                 if isinstance(facts, partial):
                     self.assertIs(facts.keywords["parse_shell"], adapters.GRAPH_SHELL_PARSER)

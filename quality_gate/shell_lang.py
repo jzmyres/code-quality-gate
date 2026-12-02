@@ -1162,10 +1162,41 @@ def _shell_index_or_default(node: ShellNode, kind: str, fields: _ShellFields) ->
     return None
 
 
-def _shell_literal_words(node: ShellNode, kind: str, fields: _ShellFields) -> Iterator[ShellNode]:
+def _shell_command_arguments(
+    args: list[ShellNode], fields: _ShellFields, alias_option: bytes | None,
+) -> Iterator[ShellNode]:
+    words = iter(args)
+    for word in words:
+        text = _operand_literal(word, fields)
+        if not text.startswith(b"-"):
+            break
+        if text in (b"--", alias_option):
+            next(words, None)
+        if text == b"--":
+            break
+    return words
+
+
+def _shell_call_literal_words(
+    args: list[ShellNode], callee: str, fields: _ShellFields, fixed: Mapping[str, frozenset[str]],
+) -> Iterator[ShellNode]:
+    if callee in fixed["message"]:
+        return iter(())
+    if callee in fixed["source-file"]:
+        return iter(args[1:])
+    if callee in fixed["command"]:
+        return _shell_command_arguments(args, fields, b"-a" if callee == "exec" else None)
+    return iter(args)
+
+
+def _shell_literal_words(
+    node: ShellNode, kind: str, fields: _ShellFields, callee: tuple[str, ...],
+    fixed: Mapping[str, frozenset[str]],
+) -> Iterator[ShellNode]:
     match kind:
         case _ if kind == _SHELL_CALL:
-            yield from fields.nodes(node, "Args", kind)[1:]
+            args = fields.nodes(node, "Args", kind)
+            yield from _shell_call_literal_words(args[1:], next(iter(callee), ""), fields, fixed)
         case "CaseItem":
             yield from fields.nodes(node, "Patterns", kind)
         case _ if kind == _SHELL_BINARY_TEST:
@@ -1189,6 +1220,7 @@ def _variant_shell_callee(node: ShellNode, kind: str, fields: _ShellFields) -> t
 
 def _shell_literal_uses(
     tree: ShellNode, fields: _ShellFields, tables: list[tuple[Owner, ShellNode]],
+    fixed: Mapping[str, frozenset[str]],
 ) -> Iterator[LiteralUse]:
     declarations = [
         (fields.read(array, "Pos.Offset", int), fields.read(array, "End.Offset", int), owner.literals)
@@ -1196,7 +1228,7 @@ def _shell_literal_uses(
     ]
     for node, kind in _shell_nodes(tree, fields):
         callee = _variant_shell_callee(node, kind, fields)
-        for word in _shell_literal_words(node, kind, fields):
+        for word in _shell_literal_words(node, kind, fields, callee, fixed):
             literal = _variant_shell_literal(word, fields)
             if literal is None:
                 continue
@@ -1216,7 +1248,9 @@ def _shell_table_readers(tree: ShellNode, fields: _ShellFields) -> Iterator[Tabl
             yield TableReader(fields.source, fields.read(node, "Name.Value", str), reads)
 
 
-def measure_variant_shapes(root: Path, paths: list[str], *, parse_shell: ShellParser) -> VariantShapes:
+def measure_variant_shapes(
+    root: Path, paths: list[str], *, parse_shell: ShellParser, fixed: Mapping[str, frozenset[str]],
+) -> VariantShapes:
     """Read shell dispatch vocabularies and literal uses through the configured parser."""
     owners: list[Owner] = []
     uses: list[LiteralUse] = []
@@ -1224,7 +1258,7 @@ def measure_variant_shapes(root: Path, paths: list[str], *, parse_shell: ShellPa
     for fields, tree in read_shell(root, paths, parse_shell).values():
         tables = list(_variant_shell_tables(tree, fields))
         owners.extend(owner for owner, _array in tables)
-        uses.extend(_shell_literal_uses(tree, fields, tables))
+        uses.extend(_shell_literal_uses(tree, fields, tables, fixed))
         readers.extend(_shell_table_readers(tree, fields))
         literals: set[str] = set()
         _variant_shell_scope(tree, _SHELL_FILE, fields, owners, literals)

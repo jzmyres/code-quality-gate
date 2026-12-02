@@ -1391,7 +1391,7 @@ Moving an occurrence within its file leaves its identity intact.
 
 ### Variant dispatch
 
-The `variant_dispatch` adapter reports `variant-dispatch/2` with `static` evidence and a
+The `variant_dispatch` adapter reports `variant-dispatch/3` with `static` evidence and a
 threshold of zero. Its registered readers cover Python via `ast`, Emacs Lisp via batch Emacs,
 and shell via the pinned shfmt Bash parser. `VSD` can group function and table owners across
 any of these languages. Its `measurement.literals` lists the shared literals and
@@ -1409,7 +1409,10 @@ vocabulary. Emacs Lisp keyword symbols and the symbols `t` and `nil` are exclude
 uses require a path from the using module to the table's module through the import, `require`,
 or sourcing dependencies resolved by `module_graph`. Direct call arguments are exempt when
 the called function's own body reads the owning table by name. Test files, docstrings, and
-text inside a larger string or f-string are excluded. Its measurement contains `code`
+text inside a larger string or f-string are excluded. The [fixed operand positions](../README.md#variant-dispatch)
+also exempt module and feature names, message arguments, command programs, Emacs Lisp process
+keyword values, and Emacs Lisp tabulated-list labels. The readers still inspect computed
+expressions in those positions for independent vocabulary uses. Its measurement contains `code`
 (`vocabulary-literal`), `literal` (string), `owner` (`path`, `line`, `name`), and `message`
 (string). Its locations are the use lines. The message format is:
 

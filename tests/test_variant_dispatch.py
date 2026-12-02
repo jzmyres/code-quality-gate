@@ -704,7 +704,7 @@ class DeclaredTableTests(VariantCase):
     def test_vocabulary_literal_baseline_counts_uses_and_survives_line_shifts(self) -> None:
         baseline = "quality-gate-variant-dispatch.toml"
         self.write_config(variant_config(extra=f'baseline = "{baseline}"\n'))
-        self.add_file(baseline, baseline_text([], check=VARIANT_CHECK, metric_version="variant-dispatch/2"))
+        self.add_file(baseline, baseline_text([], check=VARIANT_CHECK, metric_version="variant-dispatch/3"))
         self.add_file("owner.py", TABLE_DICT_ONE)
         self.add_file("use.py", 'import owner\nsend("alpha", "alpha")\nsend("alpha")\n')
         finding, = self.rejected()
@@ -712,7 +712,7 @@ class DeclaredTableTests(VariantCase):
         self.assertEqual(report_text(finding, "measurement", "message").split()[2], "use.py:2")
         entry = {"subject": finding["subject"], "bound": 3, "reason": "fixture exception"}
         self.add_file(
-            baseline, baseline_text([entry], check=VARIANT_CHECK, metric_version="variant-dispatch/2"),
+            baseline, baseline_text([entry], check=VARIANT_CHECK, metric_version="variant-dispatch/3"),
         )
         self.add_file("use.py", 'import owner\n\nsend("alpha", "alpha")\nsend("alpha")\n')
         result, _document, check = self.run_variant()
@@ -804,6 +804,43 @@ class VocabularyLiteralTests(VariantCase):
         self.assert_vocabulary_literals("use.el", [2], "variants", owner_path="owner.el")
 
 
+class FixedPythonPositionsTests(VariantCase):
+    """Check fixed Python operand roles through the normal adapter."""
+
+    def test_fixed_arguments_preserve_a_dependent_comparison(self) -> None:
+        self.add_file("alpha.py", TABLE_DICT_ONE)
+        for expression in (
+            "import alpha",
+            'raise ValueError("alpha")',
+            'class BuildFailure(Exception): pass\nBuildFailure("alpha")',
+            'print("alpha")',
+            'log.warning("alpha")',
+            'log.getLogger(__name__).info("alpha")',
+            'logger = log.getLogger(__name__)\nlogger.error("alpha")',
+            'process.run("alpha")',
+            'process.run(args="alpha")',
+            'process.run(["alpha"])',
+        ):
+            with self.subTest(expression=expression):
+                self.add_file(
+                    "use.py",
+                    "import alpha\nimport logging as log\nimport subprocess as process\n"
+                    f"{expression}\n"
+                    'print(value == "alpha")\n',
+                )
+                self.assert_vocabulary_literals(
+                    "use.py", [5 + expression.count("\n")], "TABLE", owner_path="alpha.py",
+                )
+
+    def test_unknown_calls_preserve_literals_even_in_a_raise(self) -> None:
+        self.add_file("owner.py", TABLE_DICT_ONE)
+        self.add_file(
+            "use.py",
+            'import owner\nraise factory("alpha")\nclient.info("alpha")\nprint("alpha")\n',
+        )
+        self.assert_vocabulary_literals("use.py", [2, 3], "TABLE", owner_path="owner.py")
+
+
 class VocabularyReferenceTests(unittest.TestCase):
     def test_python_targets_follow_import_aliases_and_stop_at_a_cycle(self) -> None:
         bindings = [
@@ -843,6 +880,56 @@ class LispDispatchTests(VariantCase):
             '      (apply #\'process-file "git" nil \'(t t) nil arguments))))\n',
         )
         self.accepted()
+
+    def test_fixed_arguments_preserve_a_dependent_copy(self) -> None:
+        self.add_file("owner.el", "(defconst variants '(alpha beta))\n(provide 'owner)\n")
+        for expression in (
+            '(declare-function install "alpha")',
+            "(require 'alpha nil t)",
+            "(featurep 'alpha)",
+            "(provide 'alpha)",
+            '(message "Patching %s" "alpha")',
+            '(error "%s failed" "alpha")',
+            '(user-error "%s failed" "alpha")',
+            '(format "Patching %s" "alpha")',
+            '(warn "%s failed" "alpha")',
+            '(signal \'patch-error (list "alpha"))',
+            '(executable-find "alpha")',
+            '(process-file "alpha" nil nil nil)',
+            '(apply #\'process-file "alpha" nil \'(t t) nil arguments)',
+            '(funcall #\'process-file "alpha" nil nil nil)',
+            '(start-process "job" nil "alpha")',
+            "(make-process :connection-type 'alpha)",
+            "(make-network-process :type 'alpha)",
+            "(start-process name buffer program :mode 'alpha)",
+            '(setq tabulated-list-format (vector (list "alpha" 1 t)))',
+            '(setq tabulated-list-sort-key (cons "alpha" nil))',
+        ):
+            with self.subTest(expression=expression):
+                self.add_file("use.el", f"(require 'owner)\n{expression}\n(send 'alpha)\n")
+                self.assert_vocabulary_literals("use.el", [3], "variants", owner_path="owner.el")
+
+    def test_fixed_positions_keep_nested_and_adjacent_copies(self) -> None:
+        self.add_file("owner.el", "(defconst variants '(alpha beta))\n(provide 'owner)\n")
+        self.add_file(
+            "use.el",
+            "(require 'owner)\n"
+            '(message "%s" (equal choice "alpha"))\n'
+            '(cond ((eq choice \'alpha) nil))\n'
+            '(string= choice "alpha")\n'
+            '(member "alpha" choices)\n'
+            '(pcase choice (\'alpha nil))\n'
+            '(make-process :command (list "alpha"\n'
+            '                             "alpha"))\n'
+            '(setq tabulated-list-format [("alpha" 1 t)])\n'
+            '(setq-local tabulated-list-sort-key \'("alpha" . nil))\n',
+        )
+        self.assert_vocabulary_literals("use.el", [2, 3, 4, 5, 6, 8], "variants", owner_path="owner.el")
+
+    def test_member_reads_literal_elements_of_the_compared_list(self) -> None:
+        self.add_file("owner.el", "(defconst variants '(alpha beta))\n(provide 'owner)\n")
+        self.add_file("use.el", '(require \'owner)\n(member choice \'("alpha"))\n')
+        self.assert_vocabulary_literals("use.el", [2], "variants", owner_path="owner.el")
 
     def test_shared_table(self) -> None:
         self.add_file(
@@ -943,6 +1030,16 @@ class ShellDispatchTests(VariantCase):
         self.assertEqual(shell_lang._variant_shell_case(variable_case, fields), {"north", "south"})
         self.assertEqual(shell_lang._variant_shell_case(literal_case, fields), set())
         self.assertEqual(shell_lang._variant_shell_if(chain, fields), {"east", "west"})
+
+    def test_fixed_words_preserve_a_dependent_comparison(self) -> None:
+        self.add_file("owner.sh", 'declare -A variants=([alpha]=1 [beta]=2)\n')
+        for command in (
+            "echo alpha", "printf '%s' alpha", "logger alpha", "command alpha", "command -- alpha",
+            "exec alpha", "exec -a worker alpha", "alpha",
+        ):
+            with self.subTest(command=command):
+                self.add_file("use.sh", f'source ./owner.sh\n{command}\n[[ "$kind" == alpha ]]\n')
+                self.assert_vocabulary_literals("use.sh", [3], "variants", owner_path="owner.sh")
 
     def test_repeated_branches(self) -> None:
         self.add_file(
@@ -1094,7 +1191,7 @@ class SpecTests(VariantCase):
         self.assertEqual(
             parsed.spec, variant_dispatch._VariantSpec("tree", "HEAD")
         )
-        self.assertEqual(parsed.metric_version, "variant-dispatch/2")
+        self.assertEqual(parsed.metric_version, "variant-dispatch/3")
         self.assertEqual(parsed.evidence, ("static",))
         self.assertEqual(parsed.threshold, 0)
         self.write_config(variant_config(scope="changed", base="main"))
@@ -1121,7 +1218,7 @@ class SpecTests(VariantCase):
         self.assertEqual(document["id"], VARIANT_CHECK)
         self.assertEqual(document["adapter"], "variant_dispatch")
         self.assertEqual(document["evidence"], ["static"])
-        self.assertEqual(document["metric_version"], "variant-dispatch/2")
+        self.assertEqual(document["metric_version"], "variant-dispatch/3")
         self.assertEqual(document["outcome"], "fail")
         self.assertEqual(document["measurement"], {"owners": 2})
         self.assertEqual(len(report_rows(document, "findings")), 1)
@@ -1135,7 +1232,7 @@ class SpecTests(VariantCase):
         self.assertIn("changed, tree", output(result))
 
     def test_changed_scope_refuses_a_baseline(self) -> None:
-        self.add_file("variants.toml", 'check = "variant-dispatch"\nmetric_version = "variant-dispatch/2"\n')
+        self.add_file("variants.toml", 'check = "variant-dispatch"\nmetric_version = "variant-dispatch/3"\n')
         self.write_config(variant_config(scope="changed", extra='baseline = "variants.toml"\n'))
         result = self.run_qg("check", "--only", VARIANT_CHECK)
         self.assertEqual(result.returncode, 2, output(result))

@@ -354,7 +354,9 @@ LANGUAGE_DRIVERS = {
         definitions=_elisp_definitions,
         outgoing_edges=_elisp_outgoing_edges,
         environment_reads=_elisp_environment_reads,
-        variant_shapes=elisp_lang.measure_variant_shapes,
+        variant_shapes=partial(
+            elisp_lang.measure_variant_shapes, fixed=variant_dispatch.FIXED_POSITIONS[languages.LISP],
+        ),
         lint=elisp_lint.measure,
         suite=languages.SuiteDriver(
             "elisp_tests", elisp_tests.probe_suite
@@ -377,7 +379,10 @@ LANGUAGE_DRIVERS = {
         env_surface=shell_lang.measure_env_surface,
         outgoing_edges=_shell_outgoing_edges,
         environment_reads=_shell_environment_reads,
-        variant_shapes=partial(shell_lang.measure_variant_shapes, parse_shell=GRAPH_SHELL_PARSER),
+        variant_shapes=partial(
+            shell_lang.measure_variant_shapes, parse_shell=GRAPH_SHELL_PARSER,
+            fixed=variant_dispatch.FIXED_POSITIONS[languages.BASH],
+        ),
         shape_facts=partial(shell_lang.measure_shape_facts, parse_shell=GRAPH_SHELL_PARSER),
         mutants=partial(shell_lang.measure_mutants, parse_shell=GRAPH_SHELL_PARSER),
     ),
@@ -393,7 +398,9 @@ LANGUAGE_DRIVERS = {
         definitions=_python_definitions,
         outgoing_edges=_python_outgoing_edges,
         environment_reads=_python_environment_reads,
-        variant_shapes=python_lang.measure_variant_shapes,
+        variant_shapes=partial(
+            python_lang.measure_variant_shapes, fixed=variant_dispatch.FIXED_POSITIONS[languages.PYTHON],
+        ),
         lint=lambda root, files, spec: python_lang.measure_lint(root, files, spec),
         suite=languages.SuiteDriver(
             "python_tests", python_tests.probe_suite

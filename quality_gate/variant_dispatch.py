@@ -30,7 +30,7 @@ from .gate_result import (
 )
 from .graph_evidence import Edge
 from .languages import (
-    BASH, KIND_TABLE, PYTHON, LiteralUse, Owner as Owner, TableReader, Trial, VariantShapes,
+    BASH, KIND_TABLE, LISP, PYTHON, LiteralUse, Owner as Owner, TableReader, Trial, VariantShapes,
     is_native_test_path,
 )
 from .module_graph import ImportBinding
@@ -39,13 +39,41 @@ from .shape import CHANGED_SCOPE, SCOPES, TREE_SCOPE, Diff, diff_lines, touched
 from .ratchet import Domain, Finding, FindingResult, Location
 from .runner import mark_step
 
-METRIC_VERSION = "variant-dispatch/2"
+METRIC_VERSION = "variant-dispatch/3"
 _VSD_HEADER = (
     'VSD variant-dispatch: {literals} are listed in {count} places: {places}\n'
     "Declare this vocabulary once, in one table, and read every per-variant "
     "difference through it."
 )
 _VOCABULARY_LITERAL = "vocabulary-literal"
+
+FIXED_POSITIONS = {
+    LISP: {
+        "arg0": frozenset({
+            "require", "featurep", "provide", "executable-find", "call-process", "process-file",
+        }),
+        "arg1": frozenset({"declare-function"}),
+        "arg2": frozenset({"start-process", "start-file-process", "call-process-region"}),
+        "data": frozenset({"message", "error", "user-error", "format", "warn"}),
+        "signal-data": frozenset({"signal"}),
+        "keywords": frozenset({"make-process", "make-network-process", "start-process"}),
+        "argv": frozenset({"make-process"}),
+        "columns": frozenset({"tabulated-list-format"}),
+        "sort-key": frozenset({"tabulated-list-sort-key"}),
+    },
+    PYTHON: {
+        "message": frozenset({"print", "builtins.print"}),
+        "logging": frozenset({
+            "debug", "info", "warning", "warn", "error", "exception", "critical", "fatal", "log",
+        }),
+        "logger": frozenset({"logging.getLogger", "logging.Logger", "logging.LoggerAdapter"}),
+    },
+    BASH: {
+        "source-file": frozenset({"source", "."}),
+        "message": frozenset({"echo", "printf", "logger"}),
+        "command": frozenset({"command", "exec"}),
+    },
+}
 
 
 @dataclass(frozen=True)

@@ -15,7 +15,7 @@ import symtable
 import tokenize
 from .module_graph import UnresolvedReference
 from collections import Counter, defaultdict
-from collections.abc import Callable, Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from functools import cache, singledispatch
 from importlib import import_module
@@ -2216,7 +2216,54 @@ def _keyword_values(keywords: list[ast.keyword]) -> Iterator[ast.expr]:
     return (keyword.value for keyword in keywords)
 
 
-def _literal_operands(node: ast.AST) -> Iterator[ast.expr | None]:
+def _logging_call(
+    func: ast.expr, target: str, imports: dict[str, str], fixed: Mapping[str, frozenset[str]],
+) -> bool:
+    module, _, method = target.rpartition(".")
+    if module == "logging" and method in fixed["logging"]:
+        return True
+    return (
+        isinstance(func, ast.Attribute) and func.attr in fixed["logging"]
+        and isinstance(func.value, ast.Call) and _surface_name(func.value.func, imports) in fixed["logger"]
+    )
+
+
+def _exception_constructor(target: str) -> bool:
+    name = target.removeprefix("builtins.")
+    value = getattr(builtins, name, None)
+    return isinstance(value, type) and issubclass(value, BaseException)
+
+
+def _raised_imported_type(target: str) -> bool:
+    """Recognize a qualified class name used directly to construct a raised exception."""
+    namespace, _, name = target.rpartition(".")
+    return bool(namespace and name[:1].isupper())
+
+
+def _diagnostic_call(
+    func: ast.expr, target: str, imports: dict[str, str], fixed: Mapping[str, frozenset[str]],
+    *, raised: bool,
+) -> bool:
+    return (
+        target in fixed["message"] or _exception_constructor(target)
+        or (raised and _raised_imported_type(target)) or _logging_call(func, target, imports, fixed)
+    )
+
+
+def _call_literal_operands(
+    node: ast.Call, imports: dict[str, str], fixed: Mapping[str, frozenset[str]], *, raised: bool,
+) -> Iterator[ast.expr]:
+    target = _surface_name(node.func, imports)
+    if _diagnostic_call(node.func, target, imports, fixed, raised=raised):
+        return
+    program = _variant_command_operand(node, target)
+    operands = (*node.args, *_keyword_values(node.keywords))
+    yield from (operand for operand in operands if operand is not program)
+
+
+def _literal_operands(
+    node: ast.AST, imports: dict[str, str], fixed: Mapping[str, frozenset[str]], *, raised: bool,
+) -> Iterator[ast.expr | None]:
     match node:
         case ast.Compare():
             yield from _comparison_operands(node)
@@ -2227,33 +2274,85 @@ def _literal_operands(node: ast.AST) -> Iterator[ast.expr | None]:
         case ast.arguments(defaults=defaults, kw_defaults=kw_defaults):
             yield from defaults
             yield from kw_defaults
-        case ast.Call(args=args, keywords=keywords):
-            yield from args
-            yield from _keyword_values(keywords)
+        case ast.Call():
+            yield from _call_literal_operands(node, imports, fixed, raised=raised)
 
 
 def _external_operands(
-    path: str, node: ast.AST, owned: frozenset[str],
+    path: str, node: ast.AST, owned: frozenset[str], operands: Iterable[ast.expr | None],
 ) -> Iterator[LiteralUse]:
     callee = callee_parts(node.func) if isinstance(node, ast.Call) else ()
-    for operand in _literal_operands(node):
+    for operand in operands:
         literal = _text_literal(operand)
         if operand is not None and literal is not None and literal not in owned:
             yield LiteralUse(path, operand.lineno, literal, callee)
 
 
+_VariantScope = ast.Module | ast.ClassDef | _Function
+
+
+def _variant_parameter_names(args: ast.arguments) -> dict[str, str]:
+    return {
+        arg.arg: "" for arg in (*args.posonlyargs, *args.args, *args.kwonlyargs, args.vararg, args.kwarg)
+        if arg is not None
+    }
+
+
+def _bind_variant_name(statement: ast.stmt, names: dict[str, str], logger_factories: frozenset[str]) -> None:
+    match statement:
+        case ast.Assign(targets=[ast.Name(id=name)], value=ast.Call(func=func)) | ast.AnnAssign(
+            target=ast.Name(id=name), value=ast.Call(func=func)
+        ) if _surface_name(func, names) in logger_factories:
+            names[name] = "logging"
+        case ast.ClassDef(name=name, bases=bases) if any(
+            _exception_constructor(_surface_name(base, names)) for base in bases
+        ):
+            names[name] = "builtins.Exception"
+        case ast.FunctionDef(name=name) | ast.AsyncFunctionDef(name=name) | ast.ClassDef(name=name):
+            names[name] = ""
+
+
+def _variant_scope_names(
+    node: _VariantScope, imports: dict[str, str], fixed: Mapping[str, frozenset[str]],
+) -> dict[str, str]:
+    names = imports.copy()
+    if isinstance(node, _Function):
+        names.update(_variant_parameter_names(node.args))
+    names.update(ScopedImports(node.body).names)
+    for statement in node.body:
+        _bind_variant_name(statement, names, fixed["logger"])
+    return names
+
+
+_VariantVisit = tuple[ast.AST, frozenset[str], dict[str, str], bool]
+
+
+def _variant_child_visits(
+    node: ast.AST, owned: frozenset[str], imports: dict[str, str], fixed: Mapping[str, frozenset[str]],
+) -> Iterator[_VariantVisit]:
+    body: set[ast.AST] = set()
+    local = imports
+    if isinstance(node, _VariantScope):
+        body.update(node.body)
+        local = _variant_scope_names(node, imports, fixed)
+    raised_call = node.exc if isinstance(node, ast.Raise) else None
+    for child in ast.iter_child_nodes(node):
+        yield child, owned, local if child in body else imports, child is raised_call
+
+
 def _python_literal_uses(
-    path: str, tree: ast.Module, tables: list[_DeclaredTable],
+    path: str, tree: ast.Module, tables: list[_DeclaredTable], fixed: Mapping[str, frozenset[str]],
 ) -> Iterator[LiteralUse]:
     declarations: dict[ast.AST | None, frozenset[str]] = {
         statement.value: literals for _name, statement, literals in tables
     }
-    pending: list[tuple[ast.AST, frozenset[str]]] = [(tree, frozenset())]
+    pending: list[_VariantVisit] = [(tree, frozenset(), {}, False)]
     while pending:
-        node, owned = pending.pop()
+        node, owned, imports, raised = pending.pop()
         owned = declarations.get(node, owned)
-        yield from _external_operands(path, node, owned)
-        pending.extend((child, owned) for child in ast.iter_child_nodes(node))
+        operands = _literal_operands(node, imports, fixed, raised=raised)
+        yield from _external_operands(path, node, owned, operands)
+        pending.extend(_variant_child_visits(node, owned, imports, fixed))
 
 
 def _python_table_readers(path: str, tree: ast.Module) -> Iterator[TableReader]:
@@ -2266,7 +2365,9 @@ def _python_table_readers(path: str, tree: ast.Module) -> Iterator[TableReader]:
         yield TableReader(path, name, reads)
 
 
-def measure_variant_shapes(root: Path, paths: list[str]) -> VariantShapes:
+def measure_variant_shapes(
+    root: Path, paths: list[str], *, fixed: Mapping[str, frozenset[str]],
+) -> VariantShapes:
     """Read dispatch owners, vocabulary uses, and trial parsing from Python."""
     sources = ((path, _read_source(root, path)) for path in paths)
     owners: list[Owner] = []
@@ -2278,7 +2379,7 @@ def measure_variant_shapes(root: Path, paths: list[str]) -> VariantShapes:
         tables = _declared_tables(tree)
         owners.extend(_python_owners(path, tree, tables))
         trials.extend(_python_trials(path, tree, _format_literals(tables)))
-        uses.extend(_python_literal_uses(path, tree, tables))
+        uses.extend(_python_literal_uses(path, tree, tables, fixed))
         readers.extend(_python_table_readers(path, tree))
     return VariantShapes(owners, tuple(trials), tuple(uses), tuple(readers))
 
@@ -2363,6 +2464,19 @@ def _command_operand(call: ast.Call, target: str) -> ast.expr | None:
         return _argv_program(_surface_operand(call, 0, "args"))
     if target in _EXEC_ARGV_LAUNCHES:
         return _argv_program(_surface_operand(call, 1, "args"))
+    return None
+
+
+def _subprocess_program(call: ast.Call) -> ast.expr | None:
+    args = _surface_operand(call, 0, "args")
+    return _argv_program(args) or args
+
+
+def _variant_command_operand(call: ast.Call, target: str) -> ast.expr | None:
+    if target in _SUBPROCESS_LAUNCHES:
+        return _subprocess_program(call)
+    if target in _EXEC_ARGV_LAUNCHES:
+        return _surface_operand(call, 0, "file" if target.endswith(("p", "pe")) else "path")
     return None
 
 

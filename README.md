@@ -1499,7 +1499,7 @@ never a fallback to the policy `base`.
 
 `variant-dispatch` refuses the same vocabulary of names written in two places: two functions
 dispatching on it, a function and a table, or two tables, so every vocabulary lives in one declared
-table read through one path. Its threshold is `0`, its metric version is `variant-dispatch/2`
+table read through one path. Its threshold is `0`, its metric version is `variant-dispatch/3`
 and its evidence is `static`. Tree scope can use a reasoned baseline to ratchet existing findings.
 
 The language registry selects the reader for each source. An owner is a named function or a
@@ -1555,7 +1555,20 @@ arguments. Bash parameter expansion defaults and associative array keys count to
 the using module must reach the table's module through dependencies resolved by `module_graph`.
 These are Python imports, Emacs Lisp `require` forms, and Bash `source` or `.` commands. A literal
 passed directly to a function whose own body reads the owning table by name is exempt. Test files,
-docstrings, and occurrences inside a larger string or f-string are excluded. The message is:
+docstrings, and occurrences inside a larger string or f-string are excluded.
+
+The check's fixed-position table exempts the following literals. Comparisons and match patterns
+inside computed arguments still count, as do arguments in ordinary calls.
+
+| Position | Emacs Lisp | Python | Bash |
+| --- | --- | --- | --- |
+| Module or feature | Library in `declare-function`, feature in `require`, `featurep`, and `provide` | Module names in `import` and `from … import` | File in `source` or `.` |
+| Message data | Arguments to `message`, `error`, `user-error`, `format`, and `warn`, and the data argument to `signal` | Arguments to `print`, exception constructors, and standard-library logging methods | Arguments to `echo`, `printf`, and `logger` |
+| Command program | Program in `executable-find`, `call-process`, `call-process-region`, `process-file`, `start-process`, `start-file-process`, and `make-process` | Program in supported `subprocess` and `os.exec*` calls | Bare command name and program after `command` or `exec` |
+| Process options | Keyword values in `make-process`, `make-network-process`, and `start-process` | | |
+| Tabulated list | Column labels in `tabulated-list-format` and the label in `tabulated-list-sort-key` | | |
+
+The finding uses this format.
 
     vocabulary-literal variant-dispatch: FILE:LINE uses "a" outside its owning table TABLE_FILE:TABLE_LINE TABLE_NAME. Read this value through its owning table.
 
