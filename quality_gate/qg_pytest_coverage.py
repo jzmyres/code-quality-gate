@@ -9,14 +9,40 @@ from collections.abc import Generator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
 from types import ModuleType
-from typing import Protocol
+from typing import Protocol, TypedDict, runtime_checkable
 
 import coverage
 import pytest
 
 
+class _AuditReport(TypedDict):
+    reads: dict[str, list[str]]
+    subprocesses: list[str]
+
+
+class _SessionReport(TypedDict):
+    reads: dict[str, list[str]]
+    subprocesses: list[str]
+    selected: list[str] | None
+    deselected: list[str]
+    paths: dict[str, str]
+
+
+class _WorkerOutput(TypedDict, total=False):
+    qg_coverage: _SessionReport
+
+
+@runtime_checkable
 class _Node(Protocol):
-    workeroutput: dict[str, object]
+    workeroutput: _WorkerOutput
+
+
+class _PhaseReport(TypedDict):
+    phase: str
+    outcome: str
+    xfail: bool
+    duration_seconds: float
+    failure: str | None
 
 
 class _GatewaySpec(Protocol):
@@ -49,7 +75,7 @@ class _Audit(Protocol):
     subprocesses: set[str]
 
     def install(self) -> None: ...
-    def document(self) -> dict[str, object]: ...
+    def document(self) -> _AuditReport: ...
 
 
 class _Evidence:
@@ -59,9 +85,18 @@ class _Evidence:
         self.worker = worker
         self.collection: list[str] | None = None
         self.deselected: list[str] = []
-        self.phases: dict[str, list[dict[str, object]]] = {}
+        self.phases: dict[str, list[_PhaseReport]] = {}
         self.audit = audit
         self.paths: dict[str, str] = {}
+        self.pytest_runtest_setup = self._setup
+        self.pytest_runtest_call = self._call
+        self.pytest_runtest_teardown = self._teardown
+        self.pytest_deselected = self._deselect
+        self.pytest_collection_finish = self._finish_collection
+        self.pytest_runtest_logreport = self._record_phase
+        self.pytest_xdist_setupnodes = self._validate_workers
+        self.pytest_testnodedown = self._merge_worker
+        self.pytest_sessionfinish = self._finish_session
 
     @contextmanager
     def phase(self, node: str, phase: str) -> Generator[None]:
@@ -77,17 +112,17 @@ class _Evidence:
             os.environ.pop("QG_COVERAGE_NODE", None)
 
     @pytest.hookimpl(wrapper=True, tryfirst=True)
-    def pytest_runtest_setup(self, item: pytest.Item) -> Generator[None]:
+    def _setup(self, item: pytest.Item) -> Generator[None]:
         with self.phase(item.nodeid, "setup"):
             yield
 
     @pytest.hookimpl(wrapper=True, tryfirst=True)
-    def pytest_runtest_call(self, item: pytest.Item) -> Generator[None]:
+    def _call(self, item: pytest.Item) -> Generator[None]:
         with self.phase(item.nodeid, "run"):
             yield
 
     @pytest.hookimpl(wrapper=True, tryfirst=True)
-    def pytest_runtest_teardown(self, item: pytest.Item) -> Generator[None]:
+    def _teardown(self, item: pytest.Item) -> Generator[None]:
         with self.phase(item.nodeid, "teardown"):
             yield
 
@@ -98,25 +133,25 @@ class _Evidence:
                 raise pytest.UsageError("gate coverage requires pytest cases inside the repository")
             self.paths[item.nodeid] = path.relative_to(self.audit.root).as_posix()
 
-    def pytest_deselected(self, items: list[pytest.Item]) -> None:
+    def _deselect(self, items: list[pytest.Item]) -> None:
         self.deselected.extend(item.nodeid for item in items)
         self._paths(items)
 
-    def pytest_collection_finish(self, session: pytest.Session) -> None:
+    def _finish_collection(self, session: pytest.Session) -> None:
         self.collection = [item.nodeid for item in session.items]
         self._paths(session.items)
 
-    def pytest_runtest_logreport(self, report: pytest.TestReport) -> None:
-        if self.worker or hasattr(report, "context"):
+    def _record_phase(self, report: pytest.TestReport) -> None:
+        if self.worker or "context" in vars(report):
             return
         self.phases.setdefault(report.nodeid, []).append({
             "phase": report.when, "outcome": report.outcome,
-            "xfail": hasattr(report, "wasxfail"), "duration_seconds": report.duration,
+            "xfail": "wasxfail" in vars(report), "duration_seconds": report.duration,
             "failure": report.longreprtext if report.failed else None,
         })
 
     @pytest.hookimpl(optionalhook=True)
-    def pytest_xdist_setupnodes(
+    def _validate_workers(
         self, config: pytest.Config, specs: Sequence[_GatewaySpec],
     ) -> None:
         if config.getoption("dist") == "each":
@@ -126,7 +161,7 @@ class _Evidence:
                 "gate coverage requires local pytest workers with the controller's Python"
             )
 
-    def _session_evidence(self) -> dict[str, object]:
+    def _session_evidence(self) -> _SessionReport:
         return {
             "selected": self.collection,
             "deselected": sorted(self.deselected),
@@ -135,11 +170,10 @@ class _Evidence:
         }
 
     @pytest.hookimpl(optionalhook=True)
-    def pytest_testnodedown(self, node: _Node, error: object | None) -> None:
+    def _merge_worker(self, node: _Node, error: object | None) -> None:
         if error is not None:
             return
         collected = node.workeroutput["qg_coverage"]
-        assert isinstance(collected, dict)
         selected, deselected, paths = collected["selected"], collected["deselected"], collected["paths"]
         if self.collection is not None and (selected, deselected, paths) != (
             self.collection, self.deselected, self.paths,
@@ -153,11 +187,13 @@ class _Evidence:
         self.audit.subprocesses.update(collected["subprocesses"])
 
     @pytest.hookimpl(tryfirst=True)
-    def pytest_sessionfinish(self, session: pytest.Session) -> None:
+    def _finish_session(self, session: pytest.Session) -> None:
         if self.worker:
             self.cover.stop()
             self.cover.save()
-            session.config.workeroutput["qg_coverage"] = self._session_evidence()
+            worker = session.config
+            assert isinstance(worker, _Node)
+            worker.workeroutput["qg_coverage"] = self._session_evidence()
             return
         document = {"schema": 1, **self._session_evidence(), "phases": self.phases}
         self.target.write_text(json.dumps(document, sort_keys=True), encoding="utf-8")
@@ -168,7 +204,6 @@ def _add_options(parser: pytest.Parser) -> None:
     parser.addoption("--cov-context", choices=["test"], default="test")
 
 
-@pytest.hookimpl(tryfirst=True)
 def _load_initial_conftests(early_config: pytest.Config) -> None:
     """Install the same collector in the controller and local xdist workers."""
     own_process = os.environ["QG_PYTEST_CONTROLLER"] == str(os.getpid())
@@ -191,5 +226,5 @@ def _load_initial_conftests(early_config: pytest.Config) -> None:
     manager.register(evidence)
 
 
-pytest_addoption = _add_options
-pytest_load_initial_conftests = _load_initial_conftests
+pytest_addoption = pytest.hookimpl(_add_options)
+pytest_load_initial_conftests = pytest.hookimpl(tryfirst=True)(_load_initial_conftests)

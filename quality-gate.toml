@@ -259,7 +259,7 @@ files = [
     "quality_gate/python_lang.py",
     "quality_gate/python_types.py",
     "quality_gate/pytest_mutation_run.py",
-    "quality_gate/pytest_support/qg_pytest_coverage.py",
+    "quality_gate/qg_pytest_coverage.py",
     "quality_gate/test_shards.py",
     "quality_gate/variant_dispatch.py",
 ]
@@ -270,7 +270,7 @@ entry_points = [
     "quality_gate/python_lang.py",
     "quality_gate/python_types.py",
     "quality_gate/pytest_mutation_run.py",
-    "quality_gate/pytest_support/qg_pytest_coverage.py",
+    "quality_gate/qg_pytest_coverage.py",
     "quality_gate/test_shards.py",
     "quality_gate/variant_dispatch.py",
 ]
@@ -481,9 +481,12 @@ tier = 1
 enforcement = "enforced"
 boundary = [
     "quality_gate/cli.py",
+    "quality_gate/covrun.py",
     "quality_gate/elisp_lang.py",
     "quality_gate/env_surface.py",
     "quality_gate/policy.py",
+    "quality_gate/pytest_evidence.py",
+    "quality_gate/qg_pytest_coverage.py",
     "quality_gate/ratchet.py",
     "quality_gate/regexrun.py",
     "quality_gate/run_state.py",

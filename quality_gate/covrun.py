@@ -32,6 +32,7 @@ from collections.abc import Callable
 from importlib import import_module
 from pathlib import Path
 from types import ModuleType
+from typing import Protocol, TypedDict
 
 sys.dont_write_bytecode = True
 
@@ -145,12 +146,8 @@ def _dataset(paths: _DatasetPaths, program: str) -> Path:
     return paths.data_dir / name
 
 
-def _pytest_plugin_path() -> str:
-    return str(Path(__file__).with_name("pytest_support"))
-
-
 def _pytest_environment(data_dir: Path, source_root: Path) -> None:
-    sys.path[1:1] = [_pytest_plugin_path(), str(source_root)]
+    sys.path[1:1] = [str(data_dir), str(source_root)]
     options = os.environ.get("PYTEST_ADDOPTS", "")
     temporary = shlex.quote(str(data_dir / "pytest-tmp"))
     os.environ["PYTEST_ADDOPTS"] = (
@@ -164,18 +161,28 @@ def _with_context_options() -> list[str]:
     return [f"--context={context}"] if context else []
 
 
-def _start_worker(prefix: list[str]) -> object:
+class _WorkerCoverage(Protocol):
+    def start(self) -> None: ...
+    def stop(self) -> None: ...
+    def save(self) -> None: ...
+    def switch_context(self, new_context: str) -> str | None: ...
+
+
+def _start_worker(prefix: list[str]) -> _WorkerCoverage:
     """Start registered worker coverage before pytest loads initial conftests."""
     data_dir, root, wheel, config, registry, command = _prepared([*prefix[2:], "worker"])
     if command != ["--branch", "worker"]:
         raise ValueError("pytest worker requires the gate's branch coverage prefix")
     sys.path.insert(0, str(wheel))
     coverage = import_module("coverage")
-    if not Path(coverage.__file__).resolve().is_relative_to(wheel):
+    module_path = coverage.__file__
+    if module_path is None or not Path(module_path).resolve().is_relative_to(wheel):
         raise ValueError("pytest worker imported coverage outside the pinned wheel")
     paths = _DatasetPaths(data_dir=data_dir, source_root=root, config_file=config, registry=registry)
     file = _dataset(paths, "pytest xdist worker")
-    cover = coverage.Coverage(config_file=str(config), data_file=str(file), source=[str(root)])
+    cover: _WorkerCoverage = coverage.Coverage(
+        config_file=str(config), data_file=str(file), source=[str(root)],
+    )
     cover.start()
     return cover
 
@@ -201,6 +208,11 @@ def _run_dataset(
             coverage_main, argv, dataset=data_file, context=context, root=paths.source_root,
         )
     return coverage_main(argv)
+
+
+class _AuditReport(TypedDict):
+    reads: dict[str, list[str]]
+    subprocesses: list[str]
 
 
 class _ReadAudit:
@@ -233,7 +245,7 @@ class _ReadAudit:
         elif event in {"subprocess.Popen", "os.system", "os.fork", "os.posix_spawn", "os.exec"}:
             self.subprocesses.add(self.context)
 
-    def document(self) -> dict[str, object]:
+    def document(self) -> _AuditReport:
         """Return a deterministic view of the collected observations."""
         return {
             "reads": {key: sorted(paths) for key, paths in self.reads.items()},
