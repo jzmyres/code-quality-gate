@@ -695,10 +695,10 @@ The batch Emacs reader uses load-time coding and line-ending detection and appli
 `require` calls produce `deferred-require` edges using the same lookup rules. This includes
 nested evaluation positions the walker visits, such as `let` bindings, `cond` branches, and
 active quasiquote unquotes. The feature operand of `with-eval-after-load` only controls when the
-body runs. Calls to `provide`, `load`, and `load-file` in deferred bodies are reported as
-unresolved. Locations use the position of the head symbol. The walker reports recognized calls
-in other visited evaluation positions as unresolved and skips ordinary quoted data, binding
-names, and opaque forms.
+body runs. In these deferred positions, `provide` and loads outside the file-relative form
+below are reported as unresolved. Locations use the position of the head symbol. The walker
+reports recognized calls in other visited evaluation positions as unresolved and skips ordinary
+quoted data, binding names, and opaque forms.
 
 With an omitted or nil filename, `require` matches a quoted, interned feature against
 the unique measured provider file. Providers are literal `provide` declarations at top
@@ -714,6 +714,10 @@ an `.el` candidate. `load-file` uses the exact name relative to the caller's dir
 Both normalize slash components lexically and refuse paths that escape the repository,
 need runtime or platform-specific expansion, or contain control characters. These calls
 produce `path-load` edges and can reach measured files in any of the supported languages.
+Both also accept `(expand-file-name "filename" BASE)` when a top-level definition in
+the same file or a directly required file derives `BASE` from the defining file's directory.
+The schema documents the supported initializers. The same lookup inside a deferred body produces a
+`deferred-path-load` edge.
 Missing or ambiguous targets and unsupported arguments produce one located unresolved row
 per occurrence.
 
@@ -723,7 +727,7 @@ Incoming literal path loads can still resolve to that file. Launch, protocol, ex
 and Python syntax failures are hard errors.
 
 The graph reports one finding per strongly connected component with at least two modules
-and shows a shortest cycle with its edge locations. Deferred requires count in all graph
+and shows a shortest cycle with its edge locations. Deferred dependencies count in all graph
 checks, including cycle detection. A shell library sourced with `source` or `.`, or a Lisp
 library read by `require`, `load` or `load-file`, forms a cycle when it calls a function
 defined only in the file that directly loads it. The graph uses static named calls and
@@ -762,7 +766,8 @@ python3 -I qg.py check --only module-graph
 
 The check allows zero findings. Use the optional `baseline` to accept existing findings by subject.
 The JSON result includes all sorted edge occurrences with kind
-(`import`, `path-load`, `require`, `deferred-require`, `source`, `execute`, or `sourcer-call`)
+(`import`, `path-load`, `deferred-path-load`, `require`, `deferred-require`, `source`,
+`execute`, or `sourcer-call`)
 and fan-in and fan-out counts of distinct neighboring files. A `sourcer-call` edge records
 the definition in `target_line`. Legacy findings use one representative per source,
 target, and line. Located unresolved rows are advisory.

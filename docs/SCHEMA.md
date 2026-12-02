@@ -528,6 +528,22 @@ A Python `from P import N` edge points to `P.N` when that module is in scope and
 otherwise points to `P` when it is in scope. Each measured alias uses the import
 statement's start line. The graph measures only edges between measured files.
 
+Emacs Lisp `load` and `load-file` resolve `(expand-file-name "filename" BASE)`
+when `BASE` has a unique top-level `defconst`, `defvar`, or `defcustom` in
+the same file or a measured file brought in by a top-level literal feature
+`require` with a unique provider. Its initializer must be
+`(file-name-directory load-file-name)`, the same form with
+`(or load-file-name buffer-file-name)` or
+`(or load-file-name byte-compile-current-file)` as its operand, or an
+`expand-file-name` of a literal relative directory using one of those forms.
+The graph uses the defining file's directory, normalizes the paths inside the
+checkout, and applies the usual `load` suffix rules or exact `load-file` lookup.
+Calls at top level produce `path-load` edges. Calls in positions recognized for
+deferred `require` produce `deferred-path-load` edges. Graph consumers can follow
+both kinds to find suites that reach a changed file. Computed operands, shadowed
+or ambiguous bases, absolute bases, paths that escape the checkout, and missing
+or ambiguous measured targets produce located unresolved rows.
+
 The file graph adds a `sourcer-call` reverse edge when a shell or Emacs Lisp library
 calls a statically named function whose only measured definition file is its direct loader.
 Shell loaders use `source` or `.`, and Lisp loaders use `require`, deferred `require`,

@@ -759,7 +759,7 @@ def _path_loads(
             assert reference.call is not None
             module, reason = _resolve_path_load(discovery.imports.root, source, paths, reference.call, target)
             if module is not None:
-                yield Edge(source, module, reference.node.lineno, "path-load")
+                yield Edge(source, module, reference.node.lineno, module_graph.PATH_LOAD)
                 continue
         assert reason is not None and reference.node.end_lineno is not None
         imports.outside.append(unresolved(
@@ -767,7 +767,7 @@ def _path_loads(
             reference.node.end_lineno,
             reason,
             f"unresolved path load {target}: {reason}",
-            reference=UnresolvedReference(kind="path-load", operand=target),
+            reference=UnresolvedReference(kind=module_graph.PATH_LOAD, operand=target),
         ))
 
 
@@ -779,7 +779,7 @@ def _from_loader_diagnostics(source: str, imports: list[ast.Import | ast.ImportF
             node.lineno,
             reason,
             f"unresolved path load {alias.name}: {reason}",
-            reference=UnresolvedReference(kind="path-load", operand=alias.name))
+            reference=UnresolvedReference(kind=module_graph.PATH_LOAD, operand=alias.name))
         for node in imports if isinstance(node, ast.ImportFrom)
         for alias in node.names if alias.name in _LOADER_NAMES
     )

@@ -259,7 +259,10 @@ def interface_findings(
     return findings
 
 
-_CAPABILITY_CALL_KINDS = frozenset(("path-load", "require", "deferred-require", "source", "execute"))
+PATH_LOAD = "path-load"
+DEFERRED_PATH_LOAD = "deferred-path-load"
+_PATH_LOAD_KINDS = frozenset((PATH_LOAD, DEFERRED_PATH_LOAD))
+_CAPABILITY_CALL_KINDS = _PATH_LOAD_KINDS | {"require", "deferred-require", "source", "execute"}
 _SOURCER_LOAD_KINDS = _CAPABILITY_CALL_KINDS - {"execute"}
 
 
@@ -576,7 +579,7 @@ def _legacy_edges(edges: list[Edge]) -> list[Edge]:
     for edge in edges:
         coordinate = edge.source, edge.target, edge.line
         existing = representatives.get(coordinate)
-        if existing is None or existing.kind == "path-load":
+        if existing is None or existing.kind in _PATH_LOAD_KINDS:
             representatives[coordinate] = edge
     return [representatives[coordinate] for coordinate in sorted(representatives)]
 

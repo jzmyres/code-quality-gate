@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path, PurePosixPath
 
-from . import compat_shims, domain_model, elisp_batch, swallowed_errors
+from . import compat_shims, domain_model, elisp_batch, module_graph, swallowed_errors
 from . import names as naming
 from . import speculative_generality as generality
 from .api_shape import ApiFinding, ApiSources, placeholder_docstring
@@ -415,7 +415,7 @@ def _valid_elisp_payload(record: Mapping[str, object], modules: set[str], *, sin
     match record:
         case {_GraphField.KIND: "call" | "definition", _GraphField.NAME: str()}:
             return True
-        case {_GraphField.KIND: "require" | "path-load", "target": str() as target}:
+        case {_GraphField.KIND: "require" | module_graph.PATH_LOAD, "target": str() as target}:
             return target in modules
         case (
             {_GraphField.KIND: "outside", "form": "require" | "provide" | "load" | "load-file",
@@ -512,9 +512,11 @@ def _elisp_binding(
     row: dict[str, object], head: str, candidates: set[str], missing: str, ambiguous: str
 ) -> dict[str, object]:
     if len(candidates) == 1:
-        kind = "path-load"
+        deferred = row.get("deferred") is True
         if head == "require":
-            kind = "deferred-require" if row.get("deferred") is True else "require"
+            kind = "deferred-require" if deferred else "require"
+        else:
+            kind = module_graph.DEFERRED_PATH_LOAD if deferred else module_graph.PATH_LOAD
         return {_GraphField.KIND: kind, "line": row["line"], "target": next(iter(candidates))}
     reason = f'{row["description"]} {ambiguous if candidates else missing}'
     return {
@@ -597,7 +599,9 @@ def measure_edges(graph: GraphSource, sources: list[str], prepared: ElispGraphRo
     evidence.functions[LISP] = FunctionEvidence(
         calls=_elisp_function_sites(elisp, "call"), definitions=_elisp_function_sites(elisp, "definition"),
     )
-    for source, row in _elisp_records(elisp, "require", "deferred-require", "path-load"):
+    for source, row in _elisp_records(
+        elisp, "require", "deferred-require", module_graph.PATH_LOAD, module_graph.DEFERRED_PATH_LOAD,
+    ):
         yield Edge(source, _text(row, "target"), _line(row), _text(row, _GraphField.KIND))
 
 

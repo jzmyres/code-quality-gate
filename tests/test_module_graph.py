@@ -26,6 +26,7 @@ from support import (
     report_array,
     report_object,
     report_rows,
+    report_strings,
     report_text,
     report_value,
 )
@@ -1420,6 +1421,122 @@ reason = "Shell option lookalike measured by the graph"
         self.assert_elisp_outcomes(report_object(self.graph(0), "measurement"), [
             edge("a.el", "b.el", 2, "deferred-require"),
         ])
+
+    def test_checkout_relative_elisp_load_edges(self) -> None:
+        self.configure_graph(elisp=True)
+        self.add_file("tests/runner.el", (
+            "(defconst fixture-root (file-name-directory (or load-file-name buffer-file-name)))\n"
+            '(defvar sibling-root (expand-file-name "../fixtures/"\n'
+            "                     (file-name-directory (or load-file-name buffer-file-name))))\n"
+            "(defun later ()\n"
+            '  (load (expand-file-name "init.el" fixture-root) nil t)\n'
+            '  (load-file (expand-file-name "setup.el" sibling-root)))\n'
+            '(load (expand-file-name "startup" sibling-root))\n'
+        ))
+        for target in ("tests/init.el", "fixtures/setup.el", "fixtures/startup.el", "init.el"):
+            self.add_file(target, "")
+        self.assert_elisp_outcomes(report_object(self.graph(0), "measurement"), [
+            edge("tests/runner.el", "fixtures/setup.el", 6, "deferred-path-load"),
+            edge("tests/runner.el", "fixtures/startup.el", 7, "path-load"),
+            edge("tests/runner.el", "tests/init.el", 5, "deferred-path-load"),
+        ])
+
+    def test_checkout_relative_elisp_load_selects_only_the_reaching_suite(self) -> None:
+        self.configure_graph('suites = ["tests/*-suite.el"]\n', elisp=True)
+        reaching, unrelated = "tests/reaching-suite.el", "tests/unrelated-suite.el"
+        self.add_file(reaching, "(require 'fixture-directory)\n(require 'fixture-loader)\n")
+        self.add_file(unrelated, "(require 'fixture-directory)\n")
+        self.add_file("tests/fixture-directory.el", (
+            '(defconst fixture-root (expand-file-name "../startup/"\n'
+            "                         (file-name-directory (or load-file-name byte-compile-current-file))))\n"
+            "(provide 'fixture-directory)\n"
+        ))
+        loader = "helpers/nested/loader.el"
+        self.add_file(loader, (
+            "(require 'fixture-directory)\n"
+            "(defun fixture-load ()\n"
+            '  (load (expand-file-name "early-init.el" fixture-root) nil t)\n'
+            '  (load (expand-file-name "init.el" fixture-root) nil t))\n'
+            "(provide 'fixture-loader)\n"
+        ))
+        self.add_file("startup/early-init.el", "")
+        self.add_file("startup/init.el", "(require 'startup-core)\n")
+        self.add_file("startup/core.el", "(provide 'startup-core)\n")
+        self.add_file("helpers/startup/init.el", "")
+        self.commit_all()
+        for target in ("startup/early-init.el", "startup/init.el", "startup/core.el"):
+            with self.subTest(target=target):
+                path = self.repo / target
+                original = path.read_text(encoding="utf-8")
+                path.write_text(original + "(defconst fixture-answer 2)\n", encoding="utf-8")
+                result, document = self.run_json("--only", "module-graph", "--base", "HEAD")
+                self.git("restore", "--source=HEAD", "--staged", "--worktree", target)
+                self.assertEqual(result.returncode, 0, output(result))
+                self.assertEqual(report_strings(document, "changed_paths"), [target])
+                rows = report_rows(self.check_by_id(document, "module-graph"), "measurement", "edges")
+                pairs = {(report_text(row, "source"), report_text(row, "target")) for row in rows}
+                selected = {suite for suite in (reaching, unrelated) if reachable(pairs, suite, target)}
+                self.assertEqual(selected, {reaching})
+                self.assertIn(edge(loader, "startup/early-init.el", 3, "deferred-path-load"), rows)
+                self.assertIn(edge(loader, "startup/init.el", 4, "deferred-path-load"), rows)
+
+    def test_checkout_relative_elisp_load_reports_dynamic_and_missing_targets(self) -> None:
+        self.configure_graph(elisp=True)
+        self.add_file("runner.el", (
+            "(defconst fixture-root (file-name-directory (or load-file-name buffer-file-name)))\n"
+            "(defun later (name)\n"
+            "  (load (expand-file-name name fixture-root))\n"
+            '  (load-file (expand-file-name "missing.el" fixture-root)))\n'
+            "(defun shadowed (fixture-root)\n"
+            '  (load (expand-file-name "init.el" fixture-root)))\n'
+            "(defvar assigned-root (file-name-directory load-file-name))\n"
+            '(setq assigned-root (getenv "FIXTURE_DIRECTORY"))\n'
+            '(load-file (expand-file-name "init.el" assigned-root))\n'
+            "(require 'base-one)\n"
+            "(require 'base-two)\n"
+            '(load-file (expand-file-name "init.el" conflicting-root))\n'
+        ))
+        self.add_file("init.el", "")
+        for provider in ("base-one", "base-two"):
+            self.add_file(f"{provider}.el", (
+                "(defconst conflicting-root (file-name-directory load-file-name))\n"
+                f"(provide '{provider})\n"
+            ))
+        report = report_object(self.graph(0), "measurement")
+        self.assertEqual(report_rows(report, "edges"), [
+            edge("runner.el", "base-one.el", 10, "require"),
+            edge("runner.el", "base-two.el", 11, "require"),
+        ])
+        dynamic, missing, shadowed, assigned, ambiguous = report_rows(report, "unresolved")
+        self.assertEqual(dynamic["line"], 3)
+        self.assertIn("computed", report_text(dynamic, "reason"))
+        self.assertEqual(missing["line"], 4)
+        self.assertIn("no measured target", report_text(missing, "reason"))
+        self.assertEqual(shadowed["line"], 6)
+        self.assertIn("computed expanded load base", report_text(shadowed, "reason"))
+        self.assertEqual(assigned["line"], 9)
+        self.assertIn("computed expanded load base", report_text(assigned, "reason"))
+        self.assertEqual(ambiguous["line"], 12)
+        self.assertIn("ambiguous expanded load base", report_text(ambiguous, "reason"))
+
+    def test_checkout_relative_elisp_load_reports_a_base_outside_the_checkout(self) -> None:
+        self.configure_graph(elisp=True)
+        self.add_file("init.el", "")
+        self.add_file("runner.el", (
+            '(defconst fixture-root (expand-file-name "../"\n'
+            "                          (file-name-directory (or load-file-name buffer-file-name))))\n"
+            "(defun later ()\n"
+            '  (load (expand-file-name "init.el" fixture-root) nil t))\n'
+            f'(defvar absolute-root "{self.base.as_posix()}/")\n'
+            '(load-file (expand-file-name "init.el" absolute-root))\n'
+        ))
+        report = report_object(self.graph(0), "measurement")
+        self.assertEqual(report_rows(report, "edges"), [])
+        outside, absolute = report_rows(report, "unresolved")
+        self.assertEqual(outside["line"], 4)
+        self.assertIn("base escapes the checkout", report_text(outside, "reason"))
+        self.assertEqual(absolute["line"], 6)
+        self.assertIn("base is not checkout-relative", report_text(absolute, "reason"))
 
     def test_module_graph_elisp_deferred_require_cycle(self) -> None:
         self.configure_graph(elisp=True)
