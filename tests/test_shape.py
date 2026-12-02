@@ -3,8 +3,6 @@ from __future__ import annotations
 
 import json
 import os
-import shutil
-import unittest
 from unittest import mock
 
 from support import FixtureCase, output, report_field, report_rows, report_text
@@ -171,20 +169,16 @@ max_chain = 2
                 finally:
                     self.git("checkout", "--", path)
 
-    @unittest.skipUnless(shutil.which("emacs"), "requires batch Emacs")
     def test_elisp_rules(self) -> None:
         self.add_file("tests/shape-suite.el", "(ert-deftest exports-value () (should (export-value 1)))\n")
         self.assert_rules("el", ELISP_CASES)
 
-    @unittest.skipUnless(shutil.which("emacs"), "requires batch Emacs")
     def test_elisp_cpf_counts_value_references(self) -> None:
         self.assert_elisp_cpf_reference("#'my-tabs-update-tab-line")
 
-    @unittest.skipUnless(shutil.which("emacs"), "requires batch Emacs")
     def test_elisp_cpf_counts_quoted_symbols(self) -> None:
         self.assert_elisp_cpf_reference("'my-tabs-update-tab-line")
 
-    @unittest.skipUnless(shutil.which("emacs"), "requires batch Emacs")
     def test_elisp_cpf_counts_bare_symbols(self) -> None:
         self.assert_elisp_cpf_reference("my-tabs-update-tab-line")
 
@@ -196,7 +190,6 @@ max_chain = 2
         source = source.replace("(defun step ", "(defun my-tabs-update-tab-line ")
         self.assert_rules("el", {"clean": (before, source)})
 
-    @unittest.skipUnless(shutil.which("emacs"), "requires batch Emacs")
     def test_elisp_function_references_in_hooks(self) -> None:
         self.add_file("tests/shape-suite.el", "")
         self.assert_rules("el", {"clean": ("", """\
@@ -209,14 +202,12 @@ max_chain = 2
         self.add_file("tests/shape-suite.el", "")
         self.assert_rules("el", {"clean": ("", source)})
 
-    @unittest.skipUnless(shutil.which("emacs"), "requires batch Emacs")
     def test_elisp_pcase_predicate_is_used(self) -> None:
         self.assert_elisp_references("""\
 (defun sample-identity-p (value) (stringp value))
 (pcase record (`(:identity ,(pred sample-identity-p)) t))
 """)
 
-    @unittest.skipUnless(shutil.which("emacs"), "requires batch Emacs")
     def test_elisp_quoted_table_predicate_is_used(self) -> None:
         self.assert_elisp_references("""\
 (defun sample-port-p (value) (integerp value))
@@ -224,7 +215,6 @@ max_chain = 2
 (funcall (caadr (assoc "Port" sample-fields)) port)
 """)
 
-    @unittest.skipUnless(shutil.which("emacs"), "requires batch Emacs")
     def test_elisp_quoted_project_hook_is_used(self) -> None:
         self.assert_elisp_references("""\
 (defun sample-project (directory) (cons 'transient directory))
@@ -232,7 +222,6 @@ max_chain = 2
   (project-current))
 """)
 
-    @unittest.skipUnless(shutil.which("emacs"), "requires batch Emacs")
     def test_elisp_menu_visibility_predicate_is_used(self) -> None:
         self.assert_elisp_references("""\
 (defun sample-server-project-p () (file-remote-p default-directory))
@@ -240,7 +229,6 @@ max_chain = 2
                                      :visible (sample-server-project-p)))
 """)
 
-    @unittest.skipUnless(shutil.which("emacs"), "requires batch Emacs")
     def test_elisp_comments_strings_and_self_references_leave_function_uncalled(self) -> None:
         source = """\
 (defun sample-forgotten ()
@@ -286,7 +274,6 @@ max_chain = 2
         function, = index.functions
         self.assertEqual(function.cc, 6)
 
-    @unittest.skipUnless(shutil.which("emacs"), "requires batch Emacs")
     def test_elisp_shape_uses_configured_decision_rules(self) -> None:
         driver = shape._shape_driver(adapters.language_drivers())(languages.LISP)
         path = "src/sample.el"
@@ -323,7 +310,6 @@ max_chain = 2
             ):
                 driver(languages.ShapeSources(self.repo, {path: b""}))
 
-    @unittest.skipUnless(shutil.which("emacs"), "requires batch Emacs")
     def test_native_calls_can_follow_a_definition_on_the_same_line(self) -> None:
         cases = (
             (languages.LISP, "sample.el", b"(defun sample () 1) (sample)\n"),

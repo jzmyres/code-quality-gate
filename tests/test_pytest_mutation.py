@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-import importlib.util
 import json
 import sys
 import tempfile
@@ -795,10 +794,9 @@ class HookEvidenceTests(unittest.TestCase):
 
 
 def load_tests(
-    loader: unittest.TestLoader, standard_tests: unittest.TestSuite, _pattern: str | None,
+    loader: unittest.TestLoader, _standard_tests: unittest.TestSuite, _pattern: str | None,
 ) -> unittest.TestSuite:
-    if importlib.util.find_spec("pytest") is not None:
-        return standard_tests
+    """Discover dependency-free tests. Run the real pytest cases by class name."""
     return unittest.TestSuite(
         loader.loadTestsFromTestCase(case) for case in (ReceiptTests, HookEvidenceTests)
     )

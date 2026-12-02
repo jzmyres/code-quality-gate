@@ -1,8 +1,6 @@
 """Exercise the Emacs Lisp readers on the same set of binding forms."""
 from __future__ import annotations
 
-import shutil
-import unittest
 from collections.abc import Callable
 from functools import partial
 
@@ -45,7 +43,6 @@ BINDINGS = """\
 """
 
 
-@unittest.skipUnless(shutil.which("emacs"), "requires batch Emacs")
 class BindingReaderTests(FixtureCase):
     """Run the source readers over a single valid Emacs Lisp file."""
 

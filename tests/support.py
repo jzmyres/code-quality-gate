@@ -750,19 +750,10 @@ class FixtureCase(unittest.TestCase):
         return env
 
     def default_tool_env(self) -> dict[str, str]:
-        """Environment for the test of the real, already installed jscpd.
+        """Give the fixture the already provisioned tool cache and a disposable home."""
+        from quality_gate.tools import tool_cache_dir
 
-        The tools directory resolves as qg.py resolves it: the caller's QG_TOOLS_DIR when set
-        (a sandbox sets it to the owner's cache), otherwise the default under the real home.
-        The test never creates or fetches the tool.
-        """
-        env = self.env()
-        configured = os.environ.get("QG_TOOLS_DIR")
-        if configured:
-            env["QG_TOOLS_DIR"] = configured
-        else:
-            env["HOME"] = str(Path.home())
-        return env
+        return self.env({"QG_TOOLS_DIR": str(tool_cache_dir().resolve())})
 
     def ruff_binary(self) -> Path:
         configured = os.environ.get("QG_TOOLS_DIR")

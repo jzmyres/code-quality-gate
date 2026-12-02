@@ -13,6 +13,7 @@ from support import (
     FixtureCase,
     output,
 )
+from support_environment_skips import undeclared_skips
 
 from quality_gate import adapter_core, adapters, gate_result, languages
 from quality_gate.adapters import load_config
@@ -464,6 +465,9 @@ enforcement = "enforced"
                 if check.enforcement == "enforced" and PROFILE[check.adapter].required
             }},
         )
+        with self.subTest(policy="test skip declarations"):
+            unlisted = list(undeclared_skips(GATE / "tests"))
+            self.assertFalse(unlisted, "Skips require a reason in _ALLOWED_SKIPS\n" + "\n".join(unlisted))
 
 
 if __name__ == "__main__":

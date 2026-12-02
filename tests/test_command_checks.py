@@ -109,12 +109,6 @@ class CommandCheckTests(FixtureCase):
         self.assertEqual(result.returncode, 1, output(result))
         return result, self.check_by_id(document, "lint")
 
-    def require_real_ruff(self) -> None:
-        if not self.ruff_binary().is_file():
-            self.skipTest(
-                "ruff is not installed; run python3 -I qg.py tools fetch"
-            )
-
     def assert_lint_outcome(
         self, document: dict[str, object], outcome: str
     ) -> None:
@@ -260,7 +254,7 @@ class CommandCheckTests(FixtureCase):
         self.assertIn("tools fetch", result.stderr)
 
     def test_real_ruff_runs_when_it_is_installed(self) -> None:
-        self.require_real_ruff()
+        """Run the pinned Ruff from the provisioned cache."""
         self.write_config(with_command('["{tool:ruff}", "--version"]'))
         result, document = self.run_json(env=self.default_tool_env())
         self.assertEqual(result.returncode, 0, output(result))
@@ -269,10 +263,9 @@ class CommandCheckTests(FixtureCase):
         self.assertEqual(check["execution"], "completed")
 
     def test_real_ruff_rejects_then_accepts_a_fixture(self) -> None:
-        self.require_real_ruff()
         self.write_config(
             with_command(
-                '["{tool:ruff}", "check", "--no-cache", "{files}"]'
+                '["{tool:ruff}", "check", "--isolated", "--no-cache", "{files}"]'
             )
         )
         self.add_file("-x.py", "import os\n")

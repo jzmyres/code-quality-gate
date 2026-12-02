@@ -1,6 +1,7 @@
 """Exercise compatibility-shim findings through the gate command."""
 
 import ast
+import sys
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -26,10 +27,13 @@ class CompatShimsTests(FixtureCase):
     def setUp(self) -> None:
         super().setUp()
         self.write_config(CONFIG)
+        self.external = self.base / "external"
+        self.external.mkdir()
 
     def check_shims(self, code: int) -> dict[str, object]:
         self.git("add", "-A")
-        result, report = self.run_json("--only", CHECK, env=self.default_tool_env())
+        with mock.patch.object(sys, "path", [str(self.external), *sys.path]):
+            result, report = self.run_json("--only", CHECK, env=self.default_tool_env())
         self.assertEqual(result.returncode, code, output(result))
         return self.check_by_id(report, CHECK)
 
@@ -80,8 +84,10 @@ class CompatShimsTests(FixtureCase):
         self.assert_shim("sample.sh", 1, "new", "old")
 
     def test_external_symbols_pass(self) -> None:
+        (self.external / "qg_external_shim.py").write_text("class Target: pass\n", encoding="utf-8")
         self.add_file("sample.py", 'from pathlib import Path as New\n'
-                      'from pyclbr import Class as Other\n__all__ = ["New", "Other"]\nother = len\n')
+                      'from qg_external_shim import Target as Other\n'
+                      '__all__ = ["New", "Other"]\nother = len\n')
         self.add_file("sample.el", "(defalias 'qg-new #'message)\n(defvaralias 'qg-dir 'default-directory)")
         self.add_file("sample.sh", 'new() { printf "$@"; }\n')
         self.assertEqual(report_value(self.check_shims(0), "measurement", "findings"), [])
@@ -99,9 +105,14 @@ class CompatShimsTests(FixtureCase):
             self.assertRegex(reason, rf"{path}:1: .*not measured")
 
     def test_missing_external_symbol_and_computed_targets_fail(self) -> None:
-        self.add_file("sample.py", 'from pathlib import qg_missing as new\n__all__ = ["new"]\n'
+        (self.external / "qg_external_shim.py").write_text("class Target: pass\n", encoding="utf-8")
+        (self.external / "qg_external_namespace").mkdir()
+        (self.external / "qg_invalid_external_shim.py").write_text("def incomplete(\n", encoding="utf-8")
+        self.add_file("sample.py", 'from qg_external_shim import qg_missing as new\n__all__ = ["new"]\n'
                       'dynamic = generated()\nother = dynamic\n'
-                      'from math import qg_missing as new_math\n__all__.append("new_math")\n')
+                      'from qg_external_namespace import qg_missing as new_namespace\n'
+                      '__all__.append("new_namespace")\n'
+                      'from qg_invalid_external_shim import target as alias\n__all__.append("alias")\n')
         self.add_file("sample.el", "(defalias 'qg-new (choose-target))\n")
         self.add_file("sample.sh", 'new() { "$target" "$@"; }\n')
         check = self.check_shims(1)
@@ -109,9 +120,9 @@ class CompatShimsTests(FixtureCase):
         for path in ("sample.py", "sample.el", "sample.sh"):
             self.assertRegex(report_text(check, "reason"), rf"{path}:1: .*not measured")
         self.assertIn("sample.py:4: other aliases dynamic: target not measured", report_text(check, "reason"))
-        self.assertIn(
-            "sample.py:5: new_math aliases qg_missing: target not measured", report_text(check, "reason")
-        )
+        reason = report_text(check, "reason")
+        self.assertIn("sample.py:5: new_namespace aliases qg_missing: target not measured", reason)
+        self.assertIn("sample.py:7: alias aliases target: target not measured", reason)
 
     def test_relative_import_uses_configured_import_root(self) -> None:
         config = CONFIG.replace("schema = 2", 'schema = 2\npython_import_roots = ["sample_src"]')

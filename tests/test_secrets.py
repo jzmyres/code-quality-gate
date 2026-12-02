@@ -150,9 +150,8 @@ class SecretsTests(FixtureCase):
                 )
 
     def _require_scanner(self) -> Path:
-        tool = tools.load_tools(GATE / "tools.lock.toml")["betterleaks"]
-        if not tools._tool_binary(tool, tools.tool_cache_dir()).exists():
-            self.skipTest("pinned Betterleaks is absent; run python3 -I qg.py tools fetch")
+        cache = tools.tool_cache_dir().resolve()
+        self.enterContext(mock.patch.dict(os.environ, {"QG_TOOLS_DIR": str(cache)}))
         return tools.tool_binary("betterleaks").resolve()
 
     def _digest_field_config(self) -> str:

@@ -9,7 +9,6 @@ import hashlib
 import io
 import json
 import os
-import pwd
 import random
 import resource
 import shutil
@@ -68,14 +67,13 @@ class _ChildPermissions(TypedDict, total=False):
 
 
 def child_permissions(base: Path) -> _ChildPermissions:
-    """Run the import child without root's bypass of the payload's modes."""
+    """Give the import child the same write restrictions under any caller."""
     if os.geteuid() != 0:
         return {}
-    account = pwd.getpwnam("nobody")
     base.chmod(0o755)
     return {
-        "user": account.pw_uid,
-        "group": account.pw_gid,
+        "user": 65534,
+        "group": 65534,
         "extra_groups": [],
     }
 
@@ -952,17 +950,13 @@ class ToolsTests(FixtureCase):
             path: str | bytes | os.PathLike[str] | os.PathLike[bytes], flags: int,
             mode: int = 0o777, *, dir_fd: int | None = None,
         ) -> int:
-            if path == ancestor.name and os.geteuid() == 0 and not flags & os.O_PATH:
+            if path == ancestor.name and not flags & os.O_PATH:
                 raise PermissionError("search-only directory")
             return open_path(path, flags, mode, dir_fd=dir_fd)
 
-        ancestor.chmod(0o100)
-        try:
-            with mock.patch.object(os, "open", new=search_only):
-                result = self.check_install(lock, tools)
-            self.assertEqual(result.returncode, 0, output(result))
-        finally:
-            ancestor.chmod(0o700)
+        with mock.patch.object(os, "open", new=search_only):
+            result = self.check_install(lock, tools)
+        self.assertEqual(result.returncode, 0, output(result))
 
     def test_fetch_check_verifies_a_thousand_levels_with_limited_descriptors(self) -> None:
         tools = self.base / "tools"

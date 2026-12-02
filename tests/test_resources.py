@@ -5,6 +5,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from support import report_field
@@ -17,7 +18,16 @@ from quality_gate.resources import Sampler
 __all__ = ()
 
 
-_ALLOCATE = "memory = bytearray(64 * 1024**2); time.sleep(0.6)"
+_ALLOCATION_MIB = 64
+_ALLOCATE = f"""\
+import sys
+baseline = bytearray(int(sys.argv[1]) * 1024**2)
+print("baseline", flush=True)
+sys.stdin.readline()
+memory = bytearray({_ALLOCATION_MIB} * 1024**2)
+print("allocated", flush=True)
+sys.stdin.readline()
+"""
 
 
 class ResourceTests(unittest.TestCase):
@@ -98,42 +108,76 @@ class ResourceTests(unittest.TestCase):
             "worker_pid": 101, "peak_rss_mib": None, "memory_reason": sampler.error,
         })
 
-    def test_run_and_test_measure_a_real_allocation(self) -> None:
-        with Sampler() as sampler:
-            started = time.time()
-            with subprocess.Popen(
-                [sys.executable, "-S", "-c", "import time; " + _ALLOCATE], start_new_session=True,
-            ) as worker:
-                self.assertEqual(worker.wait(), 0)
-            ended = time.time()
+    def _sample_phase(self, sampler: Sampler, pid: int) -> resources.TestMemory:
+        started = time.time()
+        deadline = time.monotonic() + 5
+        test = sampler.test_memory(pid, started, time.time())
+        while test["samples"] < 4 and time.monotonic() < deadline and sampler.error is None:
+            time.sleep(resources.INTERVAL_SECONDS)
+            test = sampler.test_memory(pid, started, time.time())
+        self.assertGreaterEqual(test["samples"], 4, test["memory_reason"])
+        return test
 
-        run = sampler.summary({worker.pid})
+    def _assert_allocation(self, baseline: float, peak: float) -> None:
+        self.assertAlmostEqual(peak - baseline, _ALLOCATION_MIB, delta=_ALLOCATION_MIB * 0.2)
+
+    def _measure_allocation(self, *, processes: int, baseline_mib: int = 0) -> None:
+        command = [sys.executable, "-S", "-c", _ALLOCATE, str(baseline_mib)]
+        if processes == 2:
+            command = [
+                sys.executable, "-S", "-c", f"import subprocess; subprocess.run({command!r}, check=True)",
+            ]
+        sampler = Sampler()
+        sample = sampler._sample
+        ready = threading.Event()
+
+        def sample_ready_tree() -> None:
+            if ready.is_set():
+                sample()
+
+        with (
+            mock.patch.object(sampler, "_sample", new=sample_ready_tree),
+            sampler,
+            subprocess.Popen(
+                command, start_new_session=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+            ) as worker,
+        ):
+            assert worker.stdin is not None and worker.stdout is not None
+            with worker.stdin:
+                self.assertEqual(worker.stdout.readline(), "baseline\n")
+                ready.set()
+                baseline_test = self._sample_phase(sampler, worker.pid)
+                baseline = sampler.summary({worker.pid})
+                worker.stdin.write("\n")
+                worker.stdin.flush()
+                self.assertEqual(worker.stdout.readline(), "allocated\n")
+                allocated_test = self._sample_phase(sampler, worker.pid)
+                allocated = sampler.summary({worker.pid})
+            self.assertEqual(worker.wait(timeout=5), 0)
+
+        for phase in (baseline, allocated):
+            self.assertEqual(phase["processes_at_peak_rss"], processes, phase["memory_reason"])
+            self.assertEqual(phase["processes_at_peak_pss"], processes, phase["memory_reason"])
         for metric in ("peak_pss_mib", "peak_rss_mib"):
-            self.assertIsNotNone(run[metric], run["memory_reason"] or "")
-            self.assertAlmostEqual(report_field(run, float, metric), 64, delta=64 * 0.2)
-        self.assertEqual(run["processes_at_peak_pss"], 1)
-        test = sampler.test_memory(worker.pid, started, ended)
-        self.assertGreaterEqual(test["samples"], 4)
-        self.assertAlmostEqual(report_field(test, float, "peak_rss_mib"), 64, delta=64 * 0.2)
+            self._assert_allocation(
+                report_field(baseline, float, metric), report_field(allocated, float, metric),
+            )
+        self._assert_allocation(
+            report_field(baseline["workers"][0], float, "peak_rss_mib"),
+            report_field(allocated["workers"][0], float, "peak_rss_mib"),
+        )
+        self._assert_allocation(
+            report_field(baseline_test, float, "peak_rss_mib"),
+            report_field(allocated_test, float, "peak_rss_mib"),
+        )
+
+    def test_run_and_test_measure_a_real_allocation(self) -> None:
+        self._measure_allocation(processes=1)
 
     def test_worker_includes_memory_of_grandchild(self) -> None:
-        program = (
-            "import subprocess, sys; subprocess.run("
-            f"[sys.executable, '-S', '-c', {'import time; ' + _ALLOCATE!r}], check=True)"
-        )
-        with Sampler() as sampler:
-            started = time.time()
-            with subprocess.Popen([sys.executable, "-S", "-c", program], start_new_session=True) as worker:
-                self.assertEqual(worker.wait(), 0)
-            ended = time.time()
-
-        run = sampler.summary({worker.pid})
-        self.assertEqual(run["processes_at_peak_rss"], 2, run["memory_reason"] or "")
-        self.assertAlmostEqual(report_field(run["workers"][0], float, "peak_rss_mib"), 72, delta=72 * 0.2)
-        test = sampler.test_memory(worker.pid, started, ended)
-        self.assertAlmostEqual(
-            report_field(test, float, "peak_rss_mib"), report_field(run, float, "peak_rss_mib"), delta=1
-        )
+        for baseline_mib in (0, 32):
+            with self.subTest(baseline_mib=baseline_mib):
+                self._measure_allocation(processes=2, baseline_mib=baseline_mib)
 
     def test_unreadable_proc_reports_the_reason_without_a_memory_value(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

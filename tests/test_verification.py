@@ -8,6 +8,7 @@ import subprocess
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from support import report_array, report_field
 from support import report_object
@@ -26,6 +27,7 @@ from support_verification import (
 )
 
 from quality_gate.adapters import load_config
+from quality_gate.files import _shebang_line
 from quality_gate.verification import _measure_exclusions
 
 __all__ = ()
@@ -798,35 +800,43 @@ class VerificationTests(FindingMixin, FixtureCase):
         )
 
     def test_an_unreadable_selected_program_is_an_error_naming_it(self) -> None:
-        if os.geteuid() == 0:
-            self.skipTest("root reads any file, so a mode cannot make one unreadable")
         self.add_tests(1)
         self.write_verification_baseline([executed_entry(1)])
         program = self.add_file(
             "pkg/unreadable.py",
             "#!/usr/bin/env python3.12\nVALUE = 1  # noqa: E501\n",
         )
-        program.chmod(0o000)
-        self.addCleanup(program.chmod, 0o644)
         self.add_rule(shebangs="[]")
-        result, _document, check = self.run_verification()
+        read_text = Path.read_text
+
+        def deny_program_read(path: Path, *args: str | None, **kwargs: str | None) -> str:
+            if path == program:
+                raise PermissionError("fixture denied the program read")
+            return read_text(path, *args, **kwargs)
+
+        with mock.patch.object(Path, "read_text", new=deny_program_read):
+            result, _document, check = self.run_verification()
         self.assertEqual(result.returncode, 1, output(result))
         self.assertEqual(check["outcome"], "error")
         self.assertIn("cannot read pkg/unreadable.py", _field(check["reason"], str))
         self.assertIn("cannot read pkg/unreadable.py", result.stderr)
 
     def test_an_unreadable_selected_symlink_target_is_a_shebang_error(self) -> None:
-        if os.geteuid() == 0:
-            self.skipTest("root reads any file, so a mode cannot make one unreadable")
         self.add_tests(1)
         self.write_verification_baseline([executed_entry(1)])
         target = self.base / "target"
         target.write_text("#!/usr/bin/env python3\nVALUE = 1\n", encoding="utf-8")
-        target.chmod(0o000)
-        self.addCleanup(target.chmod, 0o644)
-        (self.repo / "program").symlink_to(target)
+        program = self.repo / "program"
+        program.symlink_to(target)
         self.add_rule("program", code_patterns='["*.py", "program"]')
-        result, _document, check = self.run_verification()
+
+        def deny_program_shebang(path: Path) -> str:
+            if path == program:
+                raise PermissionError("fixture denied the shebang read")
+            return _shebang_line(path)
+
+        with mock.patch("quality_gate.files._shebang_line", side_effect=deny_program_shebang):
+            result, _document, check = self.run_verification()
         self.assertEqual(result.returncode, 1, output(result))
         self.assertEqual(check["outcome"], "error")
         self.assertIn("cannot read shebang of program", _field(check["reason"], str))

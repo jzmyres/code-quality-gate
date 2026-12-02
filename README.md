@@ -146,6 +146,18 @@ that predate the opt-in still load.
 Python; only the Python adapters put the pinned coverage wheel on `sys.path`. The command is intended
 to run as `python3 -I qg.py`, so the consuming repository's modules cannot leak into it.
 
+The gate's test suite requires batch Emacs and the pinned tool cache populated by `tools fetch`.
+Pass `QG_TOOLS_DIR` to use a specific cache. Tests run with disposable home directories, and
+intentional skips in test sources need a reason in `tests/support_environment_skips.py`.
+The real pytest integrations require pytest in the test interpreter and run by explicit selection.
+
+```sh
+PYTHONPATH=tests python3 -m unittest \
+  test_pytest_mutation.PytestMutationTests \
+  test_pytest_mutation.PreferredCohortTests \
+  test_pytest_mutation.OriginalReuseTests
+```
+
 The implementation lives in the `quality_gate/` package next to `qg.py`: `policy.py` loads and validates
 the configuration, each check module defines its adapter descriptor alongside its parser and runner,
 `adapter_core.py` supplies their shared types and registration validation, `adapters.py` assembles
