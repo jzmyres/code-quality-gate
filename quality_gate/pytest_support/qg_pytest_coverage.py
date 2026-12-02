@@ -1,0 +1,181 @@
+"""Collect pytest coverage contexts using the gate's active coverage instance."""
+from __future__ import annotations
+
+import importlib.util
+import json
+import os
+import sys
+from collections.abc import Generator, Sequence
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Protocol
+
+import coverage
+import pytest
+from qg_coverage_reads import Audit
+
+
+class _Node(Protocol):
+    workeroutput: dict[str, object]
+
+
+class _GatewaySpec(Protocol):
+    popen: bool
+    chdir: str | None
+    python: str | None
+
+
+class _Driver(Protocol):
+    def switch_context(self, new_context: str) -> str | None: ...
+    def stop(self) -> None: ...
+    def save(self) -> None: ...
+
+
+def _start_worker(prefix: list[str]) -> _Driver:
+    name = "_qg_coverage_driver"
+    loader = importlib.util.spec_from_file_location(name, prefix[2])
+    if loader is None or loader.loader is None:
+        raise ValueError("cannot load the gate's pytest coverage driver")
+    module = importlib.util.module_from_spec(loader)
+    sys.modules[name] = module
+    loader.loader.exec_module(module)
+    collector: _Driver = module._start_worker(prefix)
+    return collector
+
+
+class _Evidence:
+    def __init__(self, target: Path, cover: _Driver, *, worker: bool) -> None:
+        self.target = target
+        self.cover = cover
+        self.worker = worker
+        self.collection: list[str] | None = None
+        self.deselected: list[str] = []
+        self.phases: dict[str, list[dict[str, object]]] = {}
+        self.audit = Audit(Path.cwd())
+        self.paths: dict[str, str] = {}
+
+    @contextmanager
+    def phase(self, node: str, phase: str) -> Generator[None]:
+        context = f"{node}|{phase}"
+        self.cover.switch_context(context)
+        self.audit.context = context
+        os.environ["QG_COVERAGE_NODE"] = context
+        try:
+            yield
+        finally:
+            self.cover.switch_context("")
+            self.audit.context = ""
+            os.environ.pop("QG_COVERAGE_NODE", None)
+
+    @pytest.hookimpl(wrapper=True, tryfirst=True)
+    def pytest_runtest_setup(self, item: pytest.Item) -> Generator[None]:
+        with self.phase(item.nodeid, "setup"):
+            yield
+
+    @pytest.hookimpl(wrapper=True, tryfirst=True)
+    def pytest_runtest_call(self, item: pytest.Item) -> Generator[None]:
+        with self.phase(item.nodeid, "run"):
+            yield
+
+    @pytest.hookimpl(wrapper=True, tryfirst=True)
+    def pytest_runtest_teardown(self, item: pytest.Item) -> Generator[None]:
+        with self.phase(item.nodeid, "teardown"):
+            yield
+
+    def _paths(self, items: list[pytest.Item]) -> None:
+        for item in items:
+            path = item.path.absolute()
+            if not path.is_relative_to(self.audit.root):
+                raise pytest.UsageError("gate coverage requires pytest cases inside the repository")
+            self.paths[item.nodeid] = path.relative_to(self.audit.root).as_posix()
+
+    def pytest_deselected(self, items: list[pytest.Item]) -> None:
+        self.deselected.extend(item.nodeid for item in items)
+        self._paths(items)
+
+    def pytest_collection_finish(self, session: pytest.Session) -> None:
+        self.collection = [item.nodeid for item in session.items]
+        self._paths(session.items)
+
+    def pytest_runtest_logreport(self, report: pytest.TestReport) -> None:
+        if self.worker or hasattr(report, "context"):
+            return
+        self.phases.setdefault(report.nodeid, []).append({
+            "phase": report.when, "outcome": report.outcome,
+            "xfail": hasattr(report, "wasxfail"), "duration_seconds": report.duration,
+            "failure": report.longreprtext if report.failed else None,
+        })
+
+    @pytest.hookimpl(optionalhook=True)
+    def pytest_xdist_setupnodes(
+        self, config: pytest.Config, specs: Sequence[_GatewaySpec],
+    ) -> None:
+        if config.getoption("dist") == "each":
+            raise pytest.UsageError("gate coverage requires a single execution per pytest node")
+        if any(not spec.popen or spec.chdir or spec.python for spec in specs):
+            raise pytest.UsageError(
+                "gate coverage requires local pytest workers with the controller's Python"
+            )
+
+    def _session_evidence(self) -> dict[str, object]:
+        return {
+            "selected": self.collection,
+            "deselected": sorted(self.deselected),
+            "paths": self.paths,
+            **self.audit.document(),
+        }
+
+    @pytest.hookimpl(optionalhook=True)
+    def pytest_testnodedown(self, node: _Node, error: object | None) -> None:
+        if error is not None:
+            return
+        collected = node.workeroutput["qg_coverage"]
+        assert isinstance(collected, dict)
+        selected, deselected, paths = collected["selected"], collected["deselected"], collected["paths"]
+        if self.collection is not None and (selected, deselected, paths) != (
+            self.collection, self.deselected, self.paths,
+        ):
+            raise pytest.UsageError("gate coverage workers reported different pytest collections")
+        self.collection = selected
+        self.deselected = deselected
+        self.paths = paths
+        for context, reads in collected["reads"].items():
+            self.audit.reads.setdefault(context, set()).update(reads)
+        self.audit.subprocesses.update(collected["subprocesses"])
+
+    @pytest.hookimpl(tryfirst=True)
+    def pytest_sessionfinish(self, session: pytest.Session) -> None:
+        if self.worker:
+            self.cover.stop()
+            self.cover.save()
+            session.config.workeroutput["qg_coverage"] = self._session_evidence()
+            return
+        document = {"schema": 1, **self._session_evidence(), "phases": self.phases}
+        self.target.write_text(json.dumps(document, sort_keys=True), encoding="utf-8")
+
+
+def pytest_addoption(parser: pytest.Parser) -> None:
+    """Accept the test-context spelling when the gate owns coverage."""
+    parser.addoption("--cov-context", choices=["test"], default="test")
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_load_initial_conftests(early_config: pytest.Config) -> None:
+    """Install the same collector in the controller and local xdist workers."""
+    own_process = os.environ["QG_PYTEST_CONTROLLER"] == str(os.getpid())
+    worker = not own_process and "PYTEST_XDIST_WORKER" in os.environ
+    if not own_process and not worker:
+        raise pytest.UsageError("pytest was started outside the gate's coverage controller")
+    manager = early_config.pluginmanager
+    if not manager.is_blocked("cov") or manager.hasplugin("pytest_cov.plugin"):
+        raise pytest.UsageError("gate coverage requires pytest-cov to be disabled")
+    prefix = json.loads(os.environ["QG_PYTHON"])
+    report = Path(prefix[3]) / "pytest.json"
+    if own_process and report.exists():
+        raise pytest.UsageError("gate coverage requires one pytest session per suite command")
+    cover = _start_worker(prefix) if worker else coverage.Coverage.current()
+    if cover is None:
+        raise pytest.UsageError("gate coverage is inactive")
+    evidence = _Evidence(report, cover, worker=worker)
+    evidence.audit.install()
+    manager.register(evidence)

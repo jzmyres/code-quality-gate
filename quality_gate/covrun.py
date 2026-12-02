@@ -25,6 +25,7 @@ from dataclasses import dataclass
 import importlib.util
 import json
 import os
+import shlex
 import sys
 import uuid
 from collections.abc import Callable
@@ -138,24 +139,83 @@ class _DatasetPaths:
     registry: Path
 
 
+def _dataset(paths: _DatasetPaths, program: str) -> Path:
+    name = f".coverage.{uuid.uuid4().hex}"
+    _register(paths.registry, name, program)
+    return paths.data_dir / name
+
+
+def _pytest_plugin_path() -> str:
+    return str(Path(__file__).with_name("pytest_support"))
+
+
+def _pytest_environment(data_dir: Path, source_root: Path) -> None:
+    sys.path[1:1] = [_pytest_plugin_path(), str(source_root)]
+    options = os.environ.get("PYTEST_ADDOPTS", "")
+    temporary = shlex.quote(str(data_dir / "pytest-tmp"))
+    os.environ["PYTEST_ADDOPTS"] = (
+        f"-p no:cov -p no:cacheprovider -p qg_pytest_coverage --basetemp {temporary} {options}"
+    )
+    os.environ["QG_PYTEST_CONTROLLER"] = str(os.getpid())
+
+
+def _with_context_options() -> list[str]:
+    context = os.environ.get("QG_COVERAGE_NODE")
+    return [f"--context={context}"] if context else []
+
+
+def _start_worker(prefix: list[str]) -> object:
+    """Start registered worker coverage before pytest loads initial conftests."""
+    data, root, wheel, config, registry, command = _prepared([*prefix[2:], "worker"])
+    if command != ["--branch", "worker"]:
+        raise ValueError("pytest worker requires the gate's branch coverage prefix")
+    sys.path.insert(0, str(wheel))
+    coverage = import_module("coverage")
+    if not Path(coverage.__file__).resolve().is_relative_to(wheel):
+        raise ValueError("pytest worker imported coverage outside the pinned wheel")
+    paths = _DatasetPaths(data_dir=data, source_root=root, config_file=config, registry=registry)
+    file = _dataset(paths, "pytest xdist worker")
+    cover = coverage.Coverage(config_file=str(config), data_file=str(file), source=[str(root)])
+    cover.start()
+    return cover
+
+
 def _run_dataset(
     coverage_main: _CoverageMain,
     command: list[str],
     *,
     paths: _DatasetPaths,
 ) -> int | None:
-    dataset = f".coverage.{uuid.uuid4().hex}"
-    _register(paths.registry, dataset, _program(command))
-    data_file = paths.data_dir / dataset
-    return coverage_main(
-        [
-            "run",
-            f"--data-file={data_file}",
-            f"--source={paths.source_root}",
-            f"--rcfile={paths.config_file}",
-            *command,
-        ]
-    )
+    data_file = _dataset(paths, _program(command))
+    argv = [
+        "run",
+        f"--data-file={data_file}",
+        f"--source={paths.source_root}",
+        f"--rcfile={paths.config_file}",
+        *_with_context_options(),
+        *command,
+    ]
+    context = os.environ.get("QG_COVERAGE_NODE")
+    if context:
+        return _run_with_reads(
+            coverage_main, argv, dataset=data_file, context=context, root=paths.source_root,
+        )
+    return coverage_main(argv)
+
+
+def _run_with_reads(
+    coverage_main: _CoverageMain, argv: list[str], *, dataset: Path, context: str, root: Path,
+) -> int | None:
+    sys.path.insert(0, _pytest_plugin_path())
+    audit_type = import_module("qg_coverage_reads").Audit
+    audit = audit_type(root)
+    audit.context = context
+    audit.install()
+    try:
+        return coverage_main(argv)
+    finally:
+        report = dataset.with_name(dataset.name + ".reads.json")
+        report.write_text(json.dumps(audit.document(), sort_keys=True), encoding="utf-8")
 
 
 def _prepared(
@@ -184,11 +244,7 @@ def _prepared(
 
 
 def _run(argv: list[str]) -> int | None:
-    """Run coverage with the gate-owned metric settings.
-
-    The metric measures lines only. The consumer's configuration cannot
-    add branch measurement or omit rules.
-    """
+    """Run coverage with the gate-owned metric settings."""
     if len(argv) < 9:
         return _usage()
     _remove_overrides()
@@ -205,7 +261,16 @@ def _run(argv: list[str]) -> int | None:
         return _fail(str(error))
 
     sys.path.insert(0, str(coverage_dir))
-    os.environ["COVERAGE_CORE"] = "sysmon"
+    if command[:1] == ["--branch"]:
+        os.environ["COVERAGE_CORE"] = "pytrace"
+        command = command[1:]
+        if command[:1] == ["--pytest"]:
+            _pytest_environment(data_dir, source_root)
+            command = command[1:]
+    else:
+        os.environ["COVERAGE_CORE"] = "sysmon"
+    if not command:
+        return _usage()
     os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
 
     entry = _coverage_main(coverage_dir)
