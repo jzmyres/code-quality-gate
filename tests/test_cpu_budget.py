@@ -6,6 +6,10 @@ import json
 import tomllib
 from unittest import skipUnless
 
+from quality_gate import adapters, cpu_budget, fails_first
+from quality_gate.adapter_core import AdapterContext
+from quality_gate.pytest_evidence import PytestEvidence
+from quality_gate.test_results import Outcome, TestRecord
 from support import FixtureCase, baseline_text, output, report_field, report_object, report_rows
 
 __all__ = ()
@@ -96,6 +100,29 @@ reason = "Fixture ignore rules"
     def measurement(self, document: dict[str, object]) -> dict[str, object]:
         return report_object(self.check_by_id(document, "cpu")["measurement"])
 
+    def test_unmeasured_cases_keep_their_native_reason(self) -> None:
+        case = TestRecord(_NODE, Outcome.SKIPPED, 0.2, None, "skipped", cpu_seconds=0.01)
+        evidence = PytestEvidence(
+            [_NODE], [_DELETED], [case],
+            {_NODE: "tests/test_work.py", _DELETED: "tests/test_work.py"}, {}, [],
+        )
+        observed = cpu_budget._Observed.from_suite(evidence)
+        self.assertEqual(observed.measured, {})
+        self.assertEqual(observed.unmeasured, {_NODE: "skipped", _DELETED: "deselected"})
+        self.assertEqual(observed.wall, {_NODE: 0.2})
+
+    def test_baseline_discovery_reads_the_committed_collection(self) -> None:
+        self.suite("def test_existing():\n    assert True\n")
+        self.commit_all()
+        base = self.git("rev-parse", "HEAD").stdout.strip()
+        self.suite("def test_new():\n    assert True\n")
+        config = adapters.load_config(self.repo)
+        context = AdapterContext(
+            self.repo, config, config.checks["cpu"], [], {}, "fixture", {}, self.base,
+            inventory_files=[], language_drivers=adapters.LANGUAGE_DRIVERS,
+        )
+        self.assertEqual(fails_first.base_suite_ids(context, base, "tests"), {_NODE})
+
     def test_rejects_an_unbaselined_test_above_ceiling(self) -> None:
         self.suite("def test_existing():\n    burn(0.08)\n")
         result, document = self.run_json("--full", env=self.default_tool_env())
@@ -128,7 +155,8 @@ reason = "Fixture ignore rules"
         self.assertEqual(measurement["new_tests"], ["tests/test_work.py::test_new"])
         self.assertEqual(measurement["comparison_base"], base)
         findings = report_rows(self.check_by_id(document, "cpu"), "findings")
-        self.assertEqual([row["subject"] for row in findings if row["blocking"]], ["tests/test_work.py::test_new"])
+        blocked = [row["subject"] for row in findings if row["blocking"]]
+        self.assertEqual(blocked, ["tests/test_work.py::test_new"])
 
     def test_prune_removes_stale_and_fast_entries_and_tightens_total(self) -> None:
         self.configure(bounds=[(_NODE, 0.2), (_DELETED, 0.3)])
@@ -172,6 +200,22 @@ reason = "Fixture ignore rules"
         self.assertEqual(tests["test_results"], rows)
         modules = report_rows(self.measurement(document), "top_modules")
         self.assertEqual(modules[0]["id"], "tests/test_work.py")
+
+    @skipUnless(importlib.util.find_spec("xdist") is not None, "pytest-xdist is optional")
+    def test_xdist_reports_each_workers_cpu_time(self) -> None:
+        self.suite("def test_existing():\n    burn(0.01)\n\ndef test_other():\n    burn(0.01)\n")
+        policy = self.config_path.read_text()
+        self.write_config(policy.replace(
+            '"--cov-context=test", "tests"]',
+            '"--cov-context=test", "-n", "2", "tests"]',
+        ))
+        result, document = self.run_json("--full", env=self.default_tool_env())
+        self.assertEqual(result.returncode, 0, output(result))
+        rows = report_rows(self.check_by_id(document, "tests"), "test_results")
+        self.assertEqual(len(rows), 2)
+        for row in rows:
+            self.assertGreater(report_field(row, float, "cpu_seconds"), 0.009)
+        self.assertGreater(report_field(self.measurement(document), float, "total_cpu_seconds"), 0.019)
 
     def test_skipped_and_deselected_tests_leave_the_total_unmeasured(self) -> None:
         for marker in ("@pytest.mark.skip", "@pytest.mark.filterme"):
