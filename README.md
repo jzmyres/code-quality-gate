@@ -3072,8 +3072,9 @@ confirm the mutant is killed.
 
 ## Continuous integration
 
-Every push to `main` and every pull request runs [`.github/workflows/check.yml`](.github/workflows/check.yml)
-on GitHub Actions; the workflow can also be dispatched manually. Jobs use the `ubuntu-latest`
+Every push to `main` runs [`.github/workflows/check.yml`](.github/workflows/check.yml) on GitHub
+Actions; the workflow can also be dispatched manually. Pull requests do not start CI, which keeps
+Actions minutes for the judged pushes. Jobs use the `ubuntu-latest`
 runner with the containers below.
 
 The check matrix and mutation job use the following runtimes.
@@ -3109,17 +3110,17 @@ Leave **Prevent self-review** off so you can approve pushes from your own accoun
 Click **Save protection rules**.
 [GitHub environment setup](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments)
 
-On pull requests the matrix extracts the event's base SHA into a read-only
-directory, fetches tools using the base gate, and runs its `qg.py check --full
---policy-from` against the candidate. The base supplies the policy and
-`QG_DIFF_BASE` so a pull request is judged against the rules it proposes to change.
+A pull request is checked locally before review: run `make -k check` with `DIFF_BASE` set to its
+base, or `qg.py check --full --policy-from` a read-only copy of the base so the change is judged
+against the rules it proposes to change. Its merge into `main` is then judged by the approved push
+run.
 On manual dispatch the matrix runs `make -k check` on the candidate with the merge
 base of the default branch as `QG_DIFF_BASE`. The separate Debian 13 mutation job
 runs only on manual dispatch and restores the same Debian tools cache before
 running `make mutation`.
 
-A pull request that edits `.github/workflows/check.yml` runs its edited workflow. CI alone cannot
-stop a pull request that removes the check. The maintainer owns the branch protection settings
+A change to `.github/workflows/check.yml` runs its edited workflow on the approved push to `main`.
+CI alone cannot stop a change that removes the check. The maintainer owns the branch protection settings
 **Require status checks to pass before merging** for the gate and **Require pull request reviews
 before merging** for workflow changes. Since 2026-11-29, repository ruleset `28362135` on `main`
 blocks deletion and force-pushes and requires linear history. Required pull requests, required
