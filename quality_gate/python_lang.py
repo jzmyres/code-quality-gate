@@ -35,6 +35,7 @@ from typing import Protocol, TypeGuard, override, runtime_checkable
 from . import comments, compat_shims, domain_model, module_graph, names, swallowed_errors, untyped_interior
 from . import speculative_generality as generality
 from .adapter_core import AdapterContext
+from .env_surface import SUBPROCESS_LAUNCHES
 from .env_surface import PythonImports as ScopedImports
 from .files import read_utf8
 from .json_input import load_json
@@ -2458,10 +2459,6 @@ def measure_shapes(root: Path, paths: list[str]) -> list[DefinitionShape]:
     ]
 
 
-_SUBPROCESS_LAUNCHES = frozenset({
-    "subprocess.Popen", "subprocess.run", "subprocess.call",
-    "subprocess.check_call", "subprocess.check_output",
-})
 _EXEC_ARGV_LAUNCHES = frozenset({"os.execv", "os.execve", "os.execvp", "os.execvpe"})
 _FILE_OPEN_PARAMETERS = {
     "open": "file", "builtins.open": "file", "io.open": "file", "os.open": "path",
@@ -2491,7 +2488,7 @@ def _argv_program(operand: ast.expr | None) -> ast.expr | None:
 
 
 def _command_operand(call: ast.Call, target: str) -> ast.expr | None:
-    if target in _SUBPROCESS_LAUNCHES:
+    if target in SUBPROCESS_LAUNCHES:
         return _argv_program(_surface_operand(call, 0, "args"))
     if target in _EXEC_ARGV_LAUNCHES:
         return _argv_program(_surface_operand(call, 1, "args"))
@@ -2504,7 +2501,7 @@ def _subprocess_program(call: ast.Call) -> ast.expr | None:
 
 
 def _variant_command_operand(call: ast.Call, target: str) -> ast.expr | None:
-    if target in _SUBPROCESS_LAUNCHES:
+    if target in SUBPROCESS_LAUNCHES:
         return _subprocess_program(call)
     if target in _EXEC_ARGV_LAUNCHES:
         return _surface_operand(call, 0, "file" if target.endswith(("p", "pe")) else "path")

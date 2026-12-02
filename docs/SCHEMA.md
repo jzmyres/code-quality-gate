@@ -729,6 +729,15 @@ schema mismatch identifies the mismatched field.
 The Python reader follows direct local aliases such as `env = os.environ`.
 A wildcard import from `os` produces a computed finding at the import line.
 
+The Python reader reports literal child-environment overrides as writes at
+their source lines when a function assigns a mapping to a local name and
+immediately passes that name as `env=` to a recognized subprocess call.
+The mapping can be a dictionary literal with one `**os.environ` unpack,
+an argument-free `os.environ.copy()`, or a builtin `dict(os.environ, ...)`
+call with explicit keywords. The inheritance itself adds no finding.
+Computed keys, competing bindings, and references that can escape the
+assignment and call retain the existing computed inventory behavior.
+
 The Emacs Lisp reader reports `getenv` reads, `setenv` writes, and one
 write per binding in `with-environment-variables`. It reports writes to
 `process-environment` through `add-to-list`, `push`, `setq`, and `let` or

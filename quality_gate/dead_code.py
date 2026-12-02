@@ -13,6 +13,7 @@ from pathlib import Path
 
 from . import policy
 from .adapter_core import AdapterContext, AdapterDescriptor
+from .env_surface import PYTHON_NAMESPACE_FIELDS
 from .files import (
     GitFile,
     InventoryClasses,
@@ -49,10 +50,9 @@ _LOOKUP = frozenset({"getattr", "setattr", "hasattr", "delattr"})
 _IMPORT = frozenset({"__import__", "import_module"})
 _LOCAL_NAMESPACE = frozenset({"vars", "eval", "exec"})
 _LOCAL = _LOCAL_NAMESPACE | {"globals", "locals"}
-_NAMESPACE = frozenset({
-    "__all__", "__builtins__", "__dict__", "__globals__", "__getattribute__", "__subclasses__",
-    "f_globals", "get_type_hints", "modules", "run_module", "run_path",
-})
+_NAMESPACE = PYTHON_NAMESPACE_FIELDS | {
+    "__all__", "__subclasses__", "get_type_hints", "run_module", "run_path",
+}
 _FRAME = frozenset({
     "__closure__", "cell_contents", "currentframe", "f_back", "f_locals", "_getframe", "_current_frames",
     "ag_frame", "cr_frame", "gi_frame", "tb_frame", "getclosurevars", "getinnerframes", "getouterframes",
