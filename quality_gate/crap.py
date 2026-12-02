@@ -119,6 +119,7 @@ class Measurement:
     hits: int
     reporting: Reporting
     extra_fields: dict[str, object] = field(default_factory=dict)
+    score_coverage: float | None = None
 
 
 @dataclass
@@ -147,7 +148,7 @@ def _function_row(finding: Finding) -> dict[str, object]:
     assert isinstance(hits, int) and isinstance(points, int)
     return {
         "subject": finding.subject, "value": finding.value, **finding.locations[0].to_json(),
-        "measurement": {**counts, "coverage": hits / points},
+        "measurement": {**counts, "coverage": counts.get("score_coverage", hits / points)},
     }
 
 
@@ -176,7 +177,7 @@ def score(records: list[Measurement]) -> Scores:
 
 
 def _finding(record: Measurement, location: str) -> Finding:
-    coverage = record.hits / record.points
+    coverage = record.hits / record.points if record.score_coverage is None else record.score_coverage
     value = record.cc**2 * (1 - coverage)**3 + record.cc
     measurement = {
         "cc": record.cc,
@@ -184,6 +185,8 @@ def _finding(record: Measurement, location: str) -> Finding:
         record.reporting.hits_key: record.hits,
         **record.extra_fields,
     }
+    if record.score_coverage is not None:
+        measurement["score_coverage"] = coverage
     return Finding(record.identity, value, location, measurement,
                    (Location(record.path, record.start_line, record.end_line),))
 
