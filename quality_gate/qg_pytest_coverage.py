@@ -5,6 +5,7 @@ import importlib.util
 import json
 import os
 import sys
+import time
 from collections.abc import Generator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
@@ -42,6 +43,7 @@ class _PhaseReport(TypedDict):
     outcome: str
     xfail: bool
     duration_seconds: float
+    cpu_seconds: float | None
     failure: str | None
 
 
@@ -88,12 +90,14 @@ class _Evidence:
         self.phases: dict[str, list[_PhaseReport]] = {}
         self.audit = audit
         self.paths: dict[str, str] = {}
+        self.phase_cpu: dict[str, float] = {}
         self.pytest_runtest_setup = self._setup
         self.pytest_runtest_call = self._call
         self.pytest_runtest_teardown = self._teardown
         self.pytest_deselected = self._deselect
         self.pytest_collection_finish = self._finish_collection
         self.pytest_runtest_logreport = self._record_phase
+        self.pytest_runtest_makereport = self._make_report
         self.pytest_xdist_setupnodes = self._validate_workers
         self.pytest_testnodedown = self._merge_worker
         self.pytest_sessionfinish = self._finish_session
@@ -104,9 +108,12 @@ class _Evidence:
         self.cover.switch_context(context)
         self.audit.context = context
         os.environ["QG_COVERAGE_NODE"] = context
+        started = time.process_time_ns()
         try:
             yield
         finally:
+            elapsed = time.process_time_ns() - started
+            self.phase_cpu[context] = elapsed / 1_000_000_000
             self.cover.switch_context("")
             self.audit.context = ""
             os.environ.pop("QG_COVERAGE_NODE", None)
@@ -141,12 +148,24 @@ class _Evidence:
         self.collection = [item.nodeid for item in session.items]
         self._paths(session.items)
 
+    @pytest.hookimpl(wrapper=True)
+    def _make_report(
+        self, item: pytest.Item, call: pytest.CallInfo[None],
+    ) -> Generator[None, pytest.TestReport, pytest.TestReport]:
+        report = yield
+        stage = "run" if call.when == "call" else call.when
+        report.user_properties.append(
+            ("qg_cpu_seconds", self.phase_cpu.pop(f"{item.nodeid}|{stage}", None))
+        )
+        return report
+
     def _record_phase(self, report: pytest.TestReport) -> None:
         if self.worker or "context" in vars(report):
             return
         self.phases.setdefault(report.nodeid, []).append({
             "phase": report.when, "outcome": report.outcome,
             "xfail": "wasxfail" in vars(report), "duration_seconds": report.duration,
+            "cpu_seconds": dict(report.user_properties).get("qg_cpu_seconds"),
             "failure": report.longreprtext if report.failed else None,
         })
 
