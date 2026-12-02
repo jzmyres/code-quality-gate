@@ -18,7 +18,6 @@ from contextlib import suppress
 from dataclasses import dataclass, field
 from itertools import product
 from pathlib import Path, PurePosixPath
-from secrets import token_hex
 from typing import Protocol, TypedDict, runtime_checkable
 
 from .policy import (
@@ -803,7 +802,7 @@ def _replace_at(parent: int, name: str, raw: bytes, expected: str) -> bool:
         raise GateError(f"{name}: baseline changed after measurement")
     if prior == raw:
         return False
-    temporary = f".{name}.{token_hex(12)}"
+    temporary = f".{name}.{os.urandom(12).hex()}"
     handle = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=parent)
     try:
         with os.fdopen(handle, "wb") as stream:
