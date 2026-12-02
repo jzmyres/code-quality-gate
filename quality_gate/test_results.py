@@ -195,6 +195,7 @@ class TestRecord:
     native_outcome: str
     position: int | None = None
     expected: bool | None = field(default=None, kw_only=True)
+    cpu_seconds: float | None = field(default=None, kw_only=True)
     boundary: Boundary | None = None
     peak_rss_mib: float | None = None
     samples: int = 0
@@ -257,6 +258,7 @@ class _NativeRow(TestMemory):
     ended_at: float | None
     expected: NotRequired[bool]
     condition: NotRequired[str | None]
+    cpu_seconds: NotRequired[float]
 
 
 class _ResourceSummary(MemorySummary):
@@ -279,6 +281,8 @@ def _native_row(record: TestRecord, sampler: Sampler | None) -> _NativeRow:
         "peak_rss_mib": record.peak_rss_mib, "samples": record.samples,
         "memory_reason": record.memory_reason,
     }
+    if record.cpu_seconds is not None:
+        row["cpu_seconds"] = record.cpu_seconds
     if record.expected is not None:
         row["expected"] = record.expected
         if not record.expected:
