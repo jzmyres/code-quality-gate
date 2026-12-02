@@ -17,7 +17,7 @@ from functools import partial
 from pathlib import Path
 from typing import TypedDict, TypeGuard
 
-from . import languages, output_patterns, policy, resources, shell_syntax, test_results
+from . import languages, output_patterns, policy, resources, shell_syntax, suite_probe, test_results
 from . import test_shards as test_shards
 from .coverage_tool import (
     combine_coverage,
@@ -596,12 +596,13 @@ def _finish_python_tests(
     )
 
 
-def _python_executable(launcher: str) -> str:
+def _python_executable(argv: tuple[str, ...]) -> str:
+    launcher = argv[0]
     if launcher == "{python}":
         return sys.executable
     if re.fullmatch(r"python(?:3(?:\.\d+)?)?", Path(launcher).name):
         return launcher
-    raise MeasurementUnavailableError(f"unsupported Python suite launcher: {launcher!r}")
+    raise _unsupported_probe(argv)
 
 
 def _pytest_executable(root: Path, launcher: str) -> str:
@@ -618,18 +619,25 @@ def _known_sharder(root: Path, script: str) -> bool:
             or (root / script).resolve() == Path(test_shards.__file__).resolve())
 
 
+def _unsupported_probe(argv: tuple[str, ...]) -> MeasurementUnavailableError:
+    return MeasurementUnavailableError(f"expected unittest, test_shards.py, pytest or doctest: {argv!r}")
+
+
+_MODULE_PROBE_PREFIXES = {("-m", name) for name in (unittest.__name__, *suite_probe.PROBES)}
+
+
 def _probe_command(root: Path, argv: tuple[str, ...]) -> tuple[str, str, tuple[str, ...]]:
     launcher, *arguments = argv
-    if Path(launcher).name in {"pytest", "py.test"}:
-        return _pytest_executable(root, launcher), "pytest", tuple(arguments)
-    executable = _python_executable(launcher)
+    if Path(launcher).name in {suite_probe.PYTEST, "py.test"}:
+        return _pytest_executable(root, launcher), suite_probe.PYTEST, tuple(arguments)
+    executable = _python_executable(argv)
     while arguments[:1] in (["-I"], ["-B"], ["-u"]):
         arguments.pop(0)
-    if arguments[:2] in (["-m", unittest.__name__], ["-m", "pytest"]):
+    if tuple(arguments[:2]) in _MODULE_PROBE_PREFIXES:
         return executable, arguments[1], tuple(arguments[2:])
     if arguments and _known_sharder(root, arguments[0]):
         return executable, "shards", tuple(arguments[1:])
-    raise MeasurementUnavailableError(f"expected unittest, test_shards.py or pytest: {argv!r}")
+    raise _unsupported_probe(argv)
 
 
 def probe_suite(
@@ -642,8 +650,8 @@ def probe_suite(
     request = directory / "request.json"
     request.write_text(json.dumps(selection), encoding="utf-8")
     python = [executable, "-I", "-B"]
-    if kind == "pytest":
-        probe = [str(Path(__file__).resolve().with_name("suite_probe.py"))]
+    if kind in suite_probe.PROBES:
+        probe = [str(Path(__file__).resolve().with_name("suite_probe.py")), kind]
     else:
         probe = [str(Path(test_shards.__file__).resolve()), "--_qg-unittest-probe", kind]
     environment = test_environment(python)

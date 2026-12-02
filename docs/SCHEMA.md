@@ -1899,16 +1899,21 @@ adapter-specific configuration keys. Its metric version is `fails-first/1`.
 It uses the run's resolved `--diff-base` or `QG_DIFF_BASE`. For each language
 the registry discovers native test IDs from the candidate and base suite
 declarations. Python supports the bundled sharder, `python -m unittest`,
-`python -m pytest`, and the pytest executable. Emacs Lisp uses ERT symbol
-names. Aggregate command and shell reports have no native IDs for this check.
+`python -m pytest`, the pytest executable, and `python -m doctest FILE...`.
+Doctest IDs use `PATH::INDEX` for text files and `PATH::DOCTEST_NAME::INDEX`
+for Python files, with a one-based example index within each doctest. An
+unsupported Python launcher leaves the check unmeasured with the configured
+command and supported kinds in the reason. Emacs Lisp uses ERT symbol names.
+Aggregate command and shell reports have no native IDs for this check.
 
 IDs present only in the candidate are replayed once, grouped by suite, with
 only their defining test files overlaid onto a temporary base checkout. Replay
-collects only those files and runs only the selected IDs. A failure or error in
-a selected test or an attributable import or collection error in its defining
-file is red evidence. Skips, missing results, and suite startup errors leave the
-check unmeasured. An absent or unusable base also gives `execution = "not_run"`
-and `outcome = "unsupported"`.
+collects only those files and measures only the selected IDs. Doctest replay
+also runs preceding examples in the same doctest to preserve shared state.
+A failure or error in a selected test or an attributable import or collection
+error in its defining file is red evidence. Skips, missing results, and suite
+startup errors leave the check unmeasured. An absent or unusable base also
+gives `execution = "not_run"` and `outcome = "unsupported"`.
 A measured change with zero new IDs passes.
 
 A Git commit in `BASE..HEAD` can exempt an exact ID with the trailer

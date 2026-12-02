@@ -1,8 +1,11 @@
-"""Collect or replay pytest cases in an isolated child."""
+"""Collect or replay pytest cases and doctest examples in an isolated child."""
 from __future__ import annotations
 
+import doctest
 import json
 import sys
+from collections.abc import Container
+from getopt import gnu_getopt
 from importlib import import_module
 from pathlib import Path
 from typing import Protocol, TypedDict
@@ -99,12 +102,92 @@ def _pytest_probe(arguments: list[str], selection: dict[str, str] | None) -> _Pr
     return {"tests": probe.files, "outcomes": probe.outcomes, "collection_errors": probe.errors}
 
 
+def _doctests(path: Path, source: str) -> list[doctest.DocTest]:
+    if path.suffix == ".py":
+        from pydoc import importfile
+
+        sys.path.insert(0, str(path.parent))
+        try:
+            module = importfile(str(path))
+        finally:
+            del sys.path[0]
+        return doctest.DocTestFinder().find(module, name=f"{source}::{module.__name__}")
+    text = path.read_text(encoding="utf-8")
+    return [doctest.DocTestParser().get_doctest(text, {"__name__": "__main__"}, source, source, 0)]
+
+
+def _doctest_outcome(example: doctest.Example, failed: int, options: int) -> str:
+    if example.options.get(doctest.SKIP, bool(options & doctest.SKIP)):
+        return "skipped"
+    return "failed" if failed else "passed"
+
+
+def _doctest_replay(
+    test: doctest.DocTest, names: list[str], selected: Container[str], options: int,
+) -> dict[str, str]:
+    indexes = {index for index, name in enumerate(names) if name in selected}
+    last = max(indexes, default=-1)
+    outcomes: dict[str, str] = {}
+    runner = doctest.DocTestRunner(verbose=False, optionflags=options)
+    for index, example in enumerate(test.examples[:last + 1]):
+        test.examples = [example]
+        result = runner.run(test, clear_globs=index == last)
+        if index in indexes:
+            outcomes[names[index]] = _doctest_outcome(example, result.failed, options)
+    return outcomes
+
+
+def _doctest_arguments(arguments: list[str]) -> tuple[list[str], int]:
+    switches, files = gnu_getopt(arguments, "vfo:", ["verbose", "fail-fast", "option="])
+    if not files:
+        raise ValueError("python -m doctest requires at least one file")
+    flags = 0
+    for option, value in switches:
+        if option in {"-o", "--option"}:
+            flags |= doctest.OPTIONFLAGS_BY_NAME[value]
+    return files, flags
+
+
+def _record_doctests(
+    report: _ProbeReport, path: Path, source: str, selected: Container[str], options: int,
+) -> None:
+    try:
+        tests = _doctests(path, source)
+    except Exception as error:
+        report["collection_errors"][source] = f"{type(error).__name__}: {error}"
+        return
+    for test in tests:
+        names = [f"{test.name}::{index}" for index in range(1, len(test.examples) + 1)]
+        report["tests"].update(dict.fromkeys(names, source))
+        if selected:
+            report["outcomes"].update(_doctest_replay(test, names, selected, options))
+
+
+def _doctest_probe(arguments: list[str], selection: dict[str, str] | None) -> _ProbeReport:
+    filenames, options = _doctest_arguments(arguments)
+    paths = {_relative_source(file): Path(file) for file in filenames}
+    selected: Container[str] = ()
+    if selection is not None:
+        selected = selection.keys()
+        selected_files = set(selection.values())
+        paths = {source: path for source, path in paths.items() if source in selected_files}
+    report: _ProbeReport = {"tests": {}, "outcomes": {}, "collection_errors": {}}
+    for source, path in paths.items():
+        _record_doctests(report, path, source, selected, options)
+    return report
+
+
+PYTEST = "pytest"
+PROBES = {PYTEST: _pytest_probe, doctest.__name__: _doctest_probe}
+
+
 def _probe_main(argv: list[str]) -> None:
     root = Path.cwd()
     sys.path.insert(0, str(root))
-    request, report, *arguments = argv
+    kind, request, report, *arguments = argv
     selection = json.loads(Path(request).read_text(encoding="utf-8"))
-    evidence = _pytest_probe(arguments, selection)
+    probe = PROBES[kind]
+    evidence = probe(arguments, selection)
     Path(report).write_text(json.dumps(evidence), encoding="utf-8")
 
 

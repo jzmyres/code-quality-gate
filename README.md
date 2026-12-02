@@ -1060,21 +1060,26 @@ are in `diagnostics.output_tail`.
 The standard profile requires this check for Python and Emacs Lisp, with a
 threshold of zero tests passing on the base. List it in the relevant code
 classes and give the run a judged base using `--diff-base REV` or
-`QG_DIFF_BASE`. The check compares native IDs discovered by the configured
-unittest, pytest, and ERT suites. Shell summary counts are unmeasured.
+`QG_DIFF_BASE`. The check compares native IDs discovered by configured
+`python -m unittest`, bundled `test_shards.py`, pytest (module or executable),
+`python -m doctest FILE...`, and Emacs Lisp ERT suites. Shell summary counts are
+unmeasured. An unsupported Python test launcher leaves the check unmeasured
+and reports the command and supported launcher kinds.
 
 The check overlays the candidate files that define the new tests onto a
 temporary checkout of the base. Replay collects only those defining files
-and runs only the new tests. A failure or error in a new test or an import
-or collection error in its defining file proves the test is red on the base.
+and measures only the new tests. Doctest replay also runs earlier examples in
+the same doctest to preserve shared state. A failure or error in a new test or
+an import or collection error in its defining file proves the test is red on the base.
 A test that passes on the base is a blocking finding. A change with no new
 tests passes. A missing or unusable base, suite startup failure, or an
 unavailable test result leaves the check unmeasured.
 
 For a test that deliberately documents existing behavior, add the Git trailer
 `Characterization-Test: <test id>` to a commit in the judged change. Use its
-exact native ID, for example `test_parser.ParserTests.test_empty` for unittest
-or `tests/test_parser.py::test_empty` for pytest. Use one trailer per exempt
+exact native ID, for example `test_parser.ParserTests.test_empty` for unittest,
+`tests/test_parser.py::test_empty` for pytest, or `tests/shell-tests.txt::2`
+for the second example in a doctest text file. Use one trailer per exempt
 test. The report names the test and the exempting commit. The check is
 enforced and has no debt layer or baseline.
 

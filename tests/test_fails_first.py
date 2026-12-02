@@ -1,6 +1,7 @@
 """Exercise failing-first through the configured adapter in a real Git repository."""
 
 import contextlib
+import doctest
 import json
 import sys
 from pathlib import Path
@@ -41,6 +42,22 @@ tests_pattern = '^Ran (\d+) tests? in'
 """.replace("@RUN@", json.dumps(["{python}", str(SHARDS), "-s", "tests"]))
 TEST_FILE = "tests/test_feature.py"
 TEST_ID = "test_feature.Feature.test_new"
+DOCTEST_FILE = "tests/shell-tests.txt"
+DOCTEST_SUITE = r"""
+[checks.unit]
+adapter = "python_tests"
+tier = 1
+enforcement = "enforced"
+run = @RUN@
+tests_pattern = '^([0-9]+) tests? in [0-9]+ items?\.$'
+""".replace("@RUN@", json.dumps(["{python}", "-m", "doctest", "-v", DOCTEST_FILE]))
+
+DOCTEST_TEXT_RULE = """
+[[rule]]
+pattern = "tests/*.txt"
+class = "doc"
+reason = "Doctest fixtures"
+"""
 OLD_TEST = """
 import a
 
@@ -100,6 +117,71 @@ class FailsFirstTests(FixtureCase):
         self.add_file("a.py", "answer = 2\n")
         result = self.assert_passes(1)
         self.assertEqual(report_value(result, "measurement", "proved_red"), 1)
+
+    def test_doctest_reports_proved_red_and_passed_on_base(self) -> None:
+        from quality_gate import suite_probe
+
+        source = DOCTEST_FILE
+        self.write_config(
+            self.config_path.read_text(encoding="utf-8").replace(SUITE, DOCTEST_SUITE + DOCTEST_TEXT_RULE)
+        )
+        setup = ">>> from a import answer\n"
+        self.add_file(source, setup)
+        self.commit_all()
+        self.base_sha = self.git("rev-parse", "HEAD").stdout.strip()
+
+        self.add_file("a.py", "answer = 2\n")
+        self.add_file(source, setup + ">>> answer\n2\n>>> answer > 0\nTrue\n")
+        result = self.check()
+        self.assertEqual(result["outcome"], "fail", result)
+        self.assertEqual(report_value(result, "measurement", "new_tests"), 2)
+        self.assertEqual(report_value(result, "measurement", "proved_red"), 1)
+        self.assertEqual(report_value(result, "measurement", "red_tests"), [f"{source}::2"])
+        finding, = report_rows(result, "findings")
+        self.assertEqual(finding["subject"], f"{source}::3")
+        self.assertEqual(finding["file"], source)
+        self.assertEqual(finding["status"], "passed_on_base")
+        self.assertTrue(finding["blocking"])
+
+        with (contextlib.chdir(self.repo), mock.patch.object(sys, "path", [str(self.repo), *sys.path]),
+              mock.patch.dict(sys.modules), mock.patch.object(doctest, "master", None)):
+            candidate = doctest.testfile(source, module_relative=False, verbose=False, report=False)
+            self.assertEqual(candidate, (0, 3))
+            collected = suite_probe._doctest_probe(["-v", source], None)
+            selection = collected["tests"]
+            self.assertEqual(selection, {f"{source}::{index}": source for index in (1, 2, 3)})
+            replayed = suite_probe._doctest_probe(["-v", source], selection)
+            self.assertEqual(replayed["outcomes"], dict.fromkeys(selection, "passed"))
+
+    def test_python_doctest_replays_named_example_from_file(self) -> None:
+        source = "tests/json.py"
+        suite = DOCTEST_SUITE.replace(DOCTEST_FILE, source)
+        self.write_config(self.config_path.read_text(encoding="utf-8").replace(SUITE, suite))
+        self.add_file("tests/probe_helper.py", "from a import answer\n")
+        module = "from probe_helper import answer\n\ndef example():\n"
+        self.add_file(source, module + "    pass\n")
+        self.commit_all()
+        self.base_sha = self.git("rev-parse", "HEAD").stdout.strip()
+
+        self.add_file("a.py", "answer = 2\n")
+        self.add_file(source, module + '    """\n    >>> answer\n    2\n    """\n')
+        result = self.assert_passes(1)
+        self.assertEqual(
+            report_value(result, "measurement", "red_tests"),
+            [f"{source}::json.example::1"],
+        )
+
+    def test_unsupported_python_suite_names_command_and_supported_kinds(self) -> None:
+        command = ["sh", "tests/custom-launcher.sh"]
+        self.write_config(self.config_path.read_text(encoding="utf-8").replace(
+            json.dumps(["{python}", str(SHARDS), "-s", "tests"]), json.dumps(command),
+        ))
+        result = self.check()
+        self.assertEqual((result["execution"], result["outcome"]), ("not_run", "unsupported"))
+        reason = report_text(result, "reason")
+        self.assertIn(repr(tuple(command)), reason)
+        for kind in ("unittest", "test_shards.py", "pytest", "doctest"):
+            self.assertIn(kind, reason)
 
     def test_unittest_module_command_replays_native_ids(self) -> None:
         from quality_gate import test_shards
