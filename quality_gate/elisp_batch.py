@@ -1,6 +1,8 @@
 """Build invocations of trusted helpers in a clean batch Emacs."""
 from pathlib import Path
 
+from .run_state import READ_MANIFEST
+
 
 def batch_command(
     emacs: str, helper: Path | None, form: str, load_path: tuple[str, ...] = (),
@@ -14,14 +16,6 @@ def batch_command(
     if helper is not None:
         command.extend(("-l", str(helper)))
     return [*command, "--eval", form]
-
-
-READ_MANIFEST = r"""
-  (defun qg-reader-manifest (&rest options)
-    (with-temp-buffer
-      (insert-file-contents (pop command-line-args-left))
-      (apply #'json-parse-buffer :array-type 'list options)))
-"""
 
 
 _POSITIONED_READER = r"""

@@ -26,6 +26,7 @@ from .gate_result import (
     check_result,
 )
 from .policy import GateError, ParsedSpec, baseline_path, check_keys, config_error, describe, string
+from .run_state import RunState, read_result
 from .runner import read_child, temporary_directory
 from .shell_syntax import parse_shell
 
@@ -295,11 +296,11 @@ def _elisp_findings(root: Path, files: list[str], emacs: str, budget: int) -> tu
     names = " ".join(json.dumps(path, ensure_ascii=False) for path in files)
     try:
         with temporary_directory(prefix="qg-env-surface-") as temporary:
-            report = Path(temporary) / "result.json"
+            report = RunState(Path(temporary)).result
             form = f"(qg-env-surface-run '({names}) {json.dumps(str(report), ensure_ascii=False)})"
             command = batch_command(emacs, helper, form)
             read_child(command, cwd=root, budget=budget)
-            document = json.loads(report.read_text(encoding="utf-8"))
+            document = read_result(report, json.loads)
         return [Finding(**row) for row in document["findings"]], document["errors"]
     except (OSError, TypeError, ValueError, KeyError) as error:
         return [], [f"cannot read Emacs Lisp files {', '.join(files)}: {error}"]

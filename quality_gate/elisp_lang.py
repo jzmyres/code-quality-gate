@@ -49,13 +49,14 @@ from .languages import (
 )
 from .module_graph import Edge, ElispGraphRows, GraphSource, UnresolvedReference, unresolved
 from .policy import DEFAULT_TESTS_BUDGET_SECONDS
+from .run_state import READ_MANIFEST, RunState, read_result
 from .runner import RunLimits, RunResult, execution_outcome, mark_step, read_child, run, temporary_directory
 from .shape import ShapeIndexes
 
 _ELISP_SCAN = r"""
 (progn
   (require 'json)
-""" + elisp_batch.READ_MANIFEST + r"""
+""" + READ_MANIFEST + r"""
 
   (defun qg-comments-mask (start end)
     "Blank START through END while preserving positions and line breaks."
@@ -152,8 +153,7 @@ class _CommentReport:
 
 def _elisp_reports(root: Path, files: list[str], emacs: str, budget: int) -> list[_CommentReport | ReadError]:
     with temporary_directory(prefix="qg-comments-") as temporary:
-        manifest = Path(temporary) / "files.json"
-        manifest.write_text(json.dumps(files, ensure_ascii=False), encoding="utf-8")
+        manifest = RunState(Path(temporary)).write_source_manifest(files, ensure_ascii=False)
         command = [*elisp_batch.batch_command(emacs, Path("lisp-mnt"), _ELISP_SCAN), str(manifest)]
         stdout = read_child(command, cwd=root, budget=budget)
     document: object = json.loads(stdout)
@@ -237,8 +237,7 @@ def _form_batch(context: CommentSource, files: list[str], helper: Path | None, f
 
 def _run_reader(root: Path, files: list[str], command: list[str], budget: float) -> bytes:
     with temporary_directory(prefix="qg-elisp-reader-") as directory:
-        manifest = Path(directory) / "files.json"
-        manifest.write_text(json.dumps(files, ensure_ascii=False), encoding="utf-8")
+        manifest = RunState(Path(directory)).write_source_manifest(files, ensure_ascii=False)
         result = run(
             [*command, str(manifest)], cwd=root, limits=RunLimits(budget_seconds=budget, capture_limit=None)
         )
@@ -455,7 +454,7 @@ def _graph_elisp_records(records: object, path: str, modules: set[str]) -> list[
 
 def graph_elisp_report(report: Path, files: list[str], modules: set[str]) -> ElispGraphRows:
     """Validate batch graph rows against the requested sources and module identities."""
-    document = load_json(report.read_text(encoding="utf-8"))
+    document = read_result(report, load_json)
     if not isinstance(document, dict) or document.keys() != set(files):
         raise ValueError("expected an Emacs reader report for each selected file")
     return {path: _graph_elisp_records(document[path], path, modules) for path in files}
@@ -466,10 +465,9 @@ def _read_graph_elisp(
 ) -> ElispGraphRows:
     try:
         with temporary_directory(prefix="qg-module-graph-", dir=graph.evidence_dir) as directory:
-            manifest = Path(directory) / "files.json"
-            report = Path(directory) / "result.json"
-            inputs = {"sources": files}
-            manifest.write_text(json.dumps(inputs, ensure_ascii=False), encoding="utf-8")
+            state = RunState(Path(directory))
+            report = state.result
+            manifest = state.write_source_manifest({"sources": files}, ensure_ascii=False)
             mark_step("Emacs module graph")
             command = elisp_batch.batch_command("emacs", None, elisp_batch.MODULE_GRAPH_READER)
             child = run([*command, str(manifest), str(report)], cwd=graph.root,
@@ -1060,10 +1058,11 @@ def measure_shape_facts(sources: ShapeSources) -> ShapeIndexes[FunctionShape]:
     """Index function bodies, calls and values for the chosen revisions and test suites."""
     with temporary_directory(prefix="qg-elisp-shape-") as temporary:
         directory = Path(temporary)
-        manifest = directory / "files.json"
         entries = _elisp_shape_manifest(sources.root, sources.contents, directory)
         rules = sources.complexity.decision_rules if sources.complexity is not None else DEFAULT_RULES
-        manifest.write_text(json.dumps({"sources": entries, "rules": list(rules.items())}), encoding="utf-8")
+        manifest = RunState(directory).write_source_manifest(
+            {"sources": entries, "rules": list(rules.items())}, ensure_ascii=True,
+        )
         mark_step("Emacs Lisp function shapes")
         helper = _ELISP_HELPERS / "qg-elisp-complexity.el"
         command = elisp_batch.batch_command("emacs", helper, elisp_batch.SHAPE_READER)
@@ -1152,9 +1151,8 @@ def measure_mutants(function: FunctionShape, source: bytes, limit: int) -> Mutan
     with temporary_directory(prefix="qg-elisp-mutation-") as temporary:
         directory = Path(temporary)
         entries = _elisp_shape_manifest(directory, {function.path: source}, directory)
-        manifest = directory / "files.json"
-        manifest.write_text(
-            json.dumps(dict(sources=entries, rules=list(DEFAULT_RULES.items()))), encoding="utf-8",
+        manifest = RunState(directory).write_source_manifest(
+            {"sources": entries, "rules": list(DEFAULT_RULES.items())}, ensure_ascii=True,
         )
         command = elisp_batch.batch_command(
             "emacs", _ELISP_HELPERS / "qg-elisp-complexity.el", elisp_batch.MUTATION_READER,

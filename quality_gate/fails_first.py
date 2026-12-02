@@ -1,7 +1,6 @@
 """Check that new native test IDs fail when replayed on the judged base."""
 from __future__ import annotations
 
-import json
 import os
 import sys
 import time
@@ -21,11 +20,10 @@ from .files import (
     run_git as run_git,
 )
 from .gate_result import CheckResult, check_result, not_measured
-from .json_input import array
-from .json_input import field as json_field
 from .languages import SuiteDriver, language_records
 from .policy import Config, ParsedSpec, PolicyAdapter, RawTable, decode_policy
 from .policy import GateError as GateError
+from .run_state import RunState
 from .runner import mark_step, temporary_directory
 from .test_results import Outcome, SuiteEvidence
 
@@ -40,28 +38,21 @@ class _Suite:
         with temporary_directory(prefix="qg-test-probe-") as work:
             try:
                 directory = Path(work)
-                manifest = directory / "test-files.json"
+                state = RunState(directory)
                 if selection is None:
                     mark_step(f"fails-first {self.name}: discovery")
                 else:
                     mark_step(f"fails-first {self.name}: replay")
-                    manifest.write_text(json.dumps(sorted(files)), encoding="utf-8")
+                    state.write_test_files(files)
                 evidence = self.driver.probe(root, self.spec, directory, selection)
                 if not isinstance(evidence, SuiteEvidence):
                     raise ValueError("expected native suite evidence")
                 if selection is None:
                     files.update(evidence.tests.values())
-                    files.update(_reported_test_files(manifest))
+                    files.update(state.read_test_files(strict=False))
                 return evidence
             except (OSError, GateError, ValueError) as error:
                 raise MeasurementUnavailableError(f"suite {self.name}: {error}") from error
-
-
-def _reported_test_files(manifest: Path) -> set[str]:
-    if not manifest.exists():
-        return set()
-    reported = array(json.loads(manifest.read_text(encoding="utf-8")), manifest.name)
-    return {json_field(path, str, manifest.name) for path in reported}
 
 
 def _checkout(root: Path, base: str, target: Path) -> None:

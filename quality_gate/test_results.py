@@ -33,6 +33,7 @@ from .json_input import load_json
 from .policy import CheckDef, UsageError
 from .ratchet import FindingResult
 from .resources import Boundary, MemorySummary, Sampler, TestMemory
+from .run_state import read_result
 from .runner import (
     Diagnostics,
     RunResult,
@@ -171,7 +172,7 @@ def read_suite_evidence(report: Path, child: RunResult) -> SuiteEvidence:
     if (child.execution, child.returncode) != ("completed", 0):
         raise MeasurementUnavailableError(f"suite could not start or complete: {_suite_probe_error(child)}")
     try:
-        document = load_json(report.read_text(encoding="utf-8"))
+        document = read_result(report, load_json)
         if not isinstance(document, dict):
             raise ValueError("expected a suite evidence object")
         outcomes = _suite_text_fields(document["outcomes"], "outcomes")

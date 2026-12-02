@@ -409,6 +409,11 @@ files and strings used only as messages do not count as owners. Shell reports
 The check accepts a reasoned baseline for existing findings.
 [Policy and finding format](docs/SCHEMA.md#external-surface-ownership-policy)
 
+The gate's run-state module owns the layout and JSON exchange for
+`files.json`, `request.json`, `result.json` and `test-files.json`. Batch
+children receive their file paths as arguments.
+[Run-state implementation](quality_gate/run_state.py)
+
 ### Secrets
 
 Every consumer policy requires an enforced `secrets` check. A minimal declaration is

@@ -24,6 +24,7 @@ from .gate_result import (
 from .json_input import load_json
 from .languages import ElispCrapSpec as ElispCrapSpec
 from .policy import RATCHET_BUDGET_SECONDS, BaselineEntry, GateError, ParsedSpec
+from .run_state import RunState, read_result
 from .runner import RunLimits, RunResult, mark_step, run
 
 
@@ -120,7 +121,7 @@ def _valid_document(document: object, selected: list[str]) -> TypeGuard[_Definit
 
 def _read_result(path: Path, selected: list[str]) -> tuple[list[_Definition], str | None]:
     try:
-        document = load_json(path.read_text(encoding="utf-8"))
+        document = read_result(path, load_json)
     except (OSError, UnicodeError, ValueError) as error:
         raise GateError(f"expected a complexity JSON result, got {error}") from error
     if _error_document(document):
@@ -278,7 +279,7 @@ def _complexity(
     required = context.config.checks[spec.requires].spec
     assert isinstance(required, ElispTestsSpec)
     with ert_temporary_directory() as temporary:
-        result = Path(temporary) / "result.json"
+        result = RunState(Path(temporary)).result
         mark_step("Emacs complexity command")
         child = run(_command(required.emacs, context.root, selected, result, spec.decision_rules),
                     cwd=context.root, limits=RunLimits(budget_seconds=RATCHET_BUDGET_SECONDS))
@@ -290,7 +291,7 @@ def _complexity(
 def definition_identities(root: Path, selected: list[str]) -> list[str]:
     """Index function names in the selected files without executing their definitions."""
     with ert_temporary_directory() as temporary:
-        result = Path(temporary) / "result.json"
+        result = RunState(Path(temporary)).result
         child = run(_command("emacs", root, selected, result, {}),
                     cwd=root, limits=RunLimits(budget_seconds=RATCHET_BUDGET_SECONDS))
         if (child.execution, child.returncode) != ("completed", 0):

@@ -156,6 +156,7 @@ files = [
     "quality_gate/policy.py",
     "quality_gate/profile.py",
     "quality_gate/regexrun.py",
+    "quality_gate/run_state.py",
     "quality_gate/runner.py",
     "quality_gate/speculative_generality.py",
     "quality_gate/static_findings.py",
@@ -190,6 +191,7 @@ entry_points = [
     "quality_gate/policy.py",
     "quality_gate/profile.py",
     "quality_gate/regexrun.py",
+    "quality_gate/run_state.py",
     "quality_gate/runner.py",
     "quality_gate/speculative_generality.py",
     "quality_gate/static_findings.py",
@@ -402,7 +404,6 @@ enforcement = "enforced"
 adapter = "surface_owner"
 tier = 1
 enforcement = "enforced"
-baseline = "quality-gate-surface-owner.toml"
 
 [checks.shared-files]
 adapter = "shared_files"
@@ -445,6 +446,7 @@ boundary = [
     "quality_gate/policy.py",
     "quality_gate/ratchet.py",
     "quality_gate/regexrun.py",
+    "quality_gate/run_state.py",
     "quality_gate/test_shards.py",
     "quality_gate/tools.py",
 ]

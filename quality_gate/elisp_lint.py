@@ -12,6 +12,7 @@ from .elisp_tests import (
 )
 from .json_input import load_json
 from .lint import Diagnostic, LintSpec, LintToolError
+from .run_state import RunState, read_result
 from .runner import RunLimits, RunResult, mark_step, run
 
 LintMode = Literal["compile", "checkdoc"]
@@ -75,7 +76,7 @@ def _content_valid(failed: list[object], issues: list[object], files: list[str],
 
 def _read_document(path: Path, files: list[str], mode: LintMode, version: str) -> _Report:
     try:
-        document = load_json(path.read_text(encoding="utf-8"))
+        document = read_result(path, load_json)
     except (OSError, UnicodeError, ValueError) as error:
         raise ValueError(f"a JSON lint report, got {error}") from error
     validate_report_version(document, version)
@@ -102,7 +103,7 @@ def _batch_diagnostics(
     spec: LintSpec, root: Path, files: list[str], directory: Path, *, emacs_pass: _LintPass,
 ) -> list[Diagnostic]:
     mode = emacs_pass.mode
-    report = directory / "result.json"
+    report = RunState(directory).result
     report.unlink(missing_ok=True)
     mark_step(f"Emacs lint {mode}")
     child = run(

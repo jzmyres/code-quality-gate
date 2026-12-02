@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import ast
-import json
 from collections.abc import Iterable, Iterator, Mapping
 from functools import partial
 from pathlib import Path
@@ -82,6 +81,7 @@ from .policy import Config
 from .policy import ConfigError as ConfigError
 from .policy import ParsedSpec as ParsedSpec
 from .policy import RATCHET_BUDGET_SECONDS, GateError
+from .run_state import RunState
 from .runner import RunLimits, run, temporary_directory
 from .shell_syntax import GRAPH_SHELL_PARSER, parse_shell
 
@@ -139,9 +139,9 @@ def _python_declared_path_loads(
 
 def _elisp_edge_rows(root: Path, path: str) -> list[dict[str, object]]:
     with temporary_directory(prefix="qg-change-elisp-") as directory:
-        manifest = Path(directory) / "files.json"
-        report = Path(directory) / "result.json"
-        manifest.write_text(json.dumps({"sources": [path]}), encoding="utf-8")
+        state = RunState(Path(directory))
+        report = state.result
+        manifest = state.write_source_manifest({"sources": [path]}, ensure_ascii=True)
         command = elisp_batch.batch_command("emacs", None, elisp_batch.MODULE_GRAPH_READER)
         child = run(
             [*command, str(manifest), str(report)],

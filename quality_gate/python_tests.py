@@ -41,6 +41,7 @@ from .policy import (
 from .policy import (
     GateError as GateError,
 )
+from .run_state import RunState
 from .runner import Diagnostics, RunLimits, RunResult, default_workers, mark_step
 from .runner import run as run
 from .test_results import finish_temporary, read_cleanup_errors, temporary_test_directory
@@ -648,9 +649,9 @@ def probe_suite(
     """Discover Python test IDs or replay selected cases for a base-versus-candidate comparison."""
     assert isinstance(spec, _PythonTestsSpec)
     executable, kind, arguments = _probe_command(root, spec.run)
-    report = directory / "result.json"
-    request = directory / "request.json"
-    request.write_text(json.dumps(selection), encoding="utf-8")
+    state = RunState(directory)
+    report = state.result
+    request = state.write_request(selection)
     python = [executable, "-I", "-B"]
     if kind in suite_probe.PROBES:
         probe = [str(Path(__file__).resolve().with_name("suite_probe.py")), kind]

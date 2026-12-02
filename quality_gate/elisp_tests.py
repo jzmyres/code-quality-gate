@@ -35,8 +35,7 @@ from quality_gate.gate_result import (
     finish_test_result,
     tests_result,
 )
-from quality_gate.json_input import array, load_json
-from quality_gate.json_input import field as json_field
+from quality_gate.json_input import load_json
 from quality_gate.policy import (
     DEFAULT_TESTS_BUDGET_SECONDS,
     GateError,
@@ -49,6 +48,7 @@ from quality_gate.policy import (
     optional_string_list,
     string,
 )
+from quality_gate.run_state import RunState, read_result
 from quality_gate.runner import (
     Diagnostics,
     RunLimits,
@@ -276,7 +276,7 @@ class _Shards:
 
     def command(self, index: int) -> list[str]:
         workdir = self.workdir(index)
-        return _command(self.spec, self.root, self.selected, workdir / "stage.el", workdir / "result.json")
+        return _command(self.spec, self.root, self.selected, workdir / "stage.el", RunState(workdir).result)
 
     def tmpdir(self, index: int) -> Path:
         return self.temporary / f"qg-t-{index}"
@@ -638,7 +638,7 @@ def _error_document(document: object) -> TypeGuard[_ErrorReport]:
 
 def _read_document(path: Path) -> object:
     try:
-        return load_json(path.read_text(encoding="utf-8"))
+        return read_result(path, load_json)
     except (OSError, ValueError, RecursionError) as error:
         raise ValueError(f"a JSON result document, got {error}") from error
 
@@ -762,7 +762,8 @@ def _child_document(
     shards: _Shards, child: RunResult, first: _ErtReport | None, *, identity: _ErtShard,
 ) -> _ErtReport:
     _require_child_execution(child, shards.spec.emacs)
-    document = _read_child_document(shards.workdir(identity.index) / "result.json", child, identity.version)
+    report = RunState(shards.workdir(identity.index)).result
+    document = _read_child_document(report, child, identity.version)
     if _error_document(document):
         raise _ChildProcessError(f"child exit {child.returncode}: {document['error']}", "fail")
     if child.returncode:
@@ -802,7 +803,8 @@ def _inspect_child(
     except _ChildProcessError as error:
         return None, (index, str(error), error.outcome, child)
     except ValueError as error:
-        return None, (index, f"result.json: expected a valid result, got {error}", "unsupported", child)
+        name = RunState(shards.workdir(index)).result.name
+        return None, (index, f"{name}: expected a valid result, got {error}", "unsupported", child)
 
 
 def _validate_worker_count(limit: int, reported: int | None, selected: list[str]) -> None:
@@ -874,9 +876,7 @@ def _finish_shards(
         )
         return finish_test_result(result, completion.temporary_reason, context.prefix)
     document = _merge_documents(documents)
-    evidence = shards.directory / "result.json"
-    evidence.write_text(json.dumps(document, sort_keys=True, separators=(",", ":"), allow_nan=False),
-                        encoding="utf-8")
+    evidence = RunState(shards.directory).write_merged_result(document)
     reported_version = document["emacs_version"]
     assert isinstance(reported_version, str)
     return test_results.finish_ert(
@@ -997,7 +997,7 @@ _SUITE_PROBE = r"""
                   outcomes))
        results))))
 
-(defun qg-elisp-probe (root suite report request)
+(defun qg-elisp-probe (root suite report request test-files)
   (let* ((settings (with-temp-buffer
                      (insert-file-contents request)
                      (json-parse-buffer :array-type 'list)))
@@ -1060,8 +1060,7 @@ _SUITE_PROBE = r"""
            (unless (and (not running) (gethash suite errors))
              (puthash "<suite startup>" (error-message-string failure) errors))))))
     (unless (hash-table-p requested)
-      (qg-elisp-stage--write (expand-file-name "test-files.json" (file-name-directory report))
-                             (vconcat (hash-table-values origins))))
+      (qg-elisp-stage--write test-files (vconcat (hash-table-values origins))))
     (qg-elisp-stage--write report
                            `((tests . ,tests) (outcomes . ,outcomes)
                              (collection_errors . ,errors)))))
@@ -1072,23 +1071,21 @@ def probe_suite(
 ) -> test_results.SuiteEvidence:
     """Read discovered ERT IDs or run a selected subset and return comparable outcome evidence."""
     assert isinstance(spec, ElispTestsSpec)
-    report = directory / "result.json"
+    state = RunState(directory)
+    report = state.result
     stage = directory / "stage.el"
     _stage(directory, 0, 1, report)
     with stage.open("a", encoding="utf-8") as stream:
         stream.write(_SUITE_PROBE)
-    request = directory / "request.json"
-    manifest = directory / "test-files.json"
     excluded = set()
-    if selection is not None and manifest.exists():
-        files = array(load_json(manifest.read_text(encoding="utf-8")), manifest.name)
-        excluded = {json_field(path, str, manifest.name) for path in files}.difference(selection.values())
-    request.write_text(json.dumps({"tests": selection, "excluded": sorted(excluded)}), encoding="utf-8")
+    if selection is not None:
+        excluded = state.read_test_files(strict=True).difference(selection.values())
+    request = state.write_request(selection, excluded=excluded)
     minimum = lisp_string(ELISP_MINIMUM_VERSION)
     form = (f'(progn (when (version< emacs-version {minimum}) '
             f'(error "Minimum required is Emacs %s" {minimum})) '
             f"(qg-elisp-probe {lisp_string(str(root) + os.sep)} {lisp_string(spec.suite)} "
-            f"{lisp_string(str(report))} {lisp_string(str(request))}))")
+            f"{lisp_string(str(report))} {lisp_string(str(request))} {lisp_string(str(state.test_files))}))")
     command = _command(spec, root, [], stage, report)
     with temporary_directory(prefix="qg-ert-probe-") as temporary:
         child = run([*command[:-1], form], cwd=root, env={**os.environ, "TMPDIR": temporary},
