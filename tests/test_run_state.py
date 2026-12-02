@@ -64,15 +64,13 @@ class RunStateTests(FixtureCase):
             read_result(report, load_json)
         self.assertEqual(read_result(report, json.loads), {"selected": 1})
 
-    def test_test_files_round_trip(self) -> None:
-        """Exchange defining files with ERT and retain the replay validation error."""
-        state = RunState(self.base)
-        self.assertEqual(state.read_test_files(strict=False), set())
+    def test_ert_request_round_trip(self) -> None:
+        """Run the selected ERT case while loading the rest of its suite."""
         suite = "tests-a.el"
         other = "tests-z.el"
         self.add_file(suite, (
             f'(load (expand-file-name "{other}"))\n'
-            '(ert-deftest picked () (should t))\n'
+            '(ert-deftest picked () (should (ert-test-boundp \'excluded)))\n'
             '(ert-run-tests-batch-and-exit t)\n'
         ))
         self.add_file(other, "(ert-deftest excluded () (should nil))\n")
@@ -80,15 +78,24 @@ class RunStateTests(FixtureCase):
         discovery = probe_suite(self.repo, spec, self.base, None)
         self.assertEqual(discovery.collection_errors, {})
         self.assertEqual(discovery.tests, {"picked": suite, "excluded": other})
-        self.assertEqual(state.read_test_files(strict=False), {suite, other})
-        state.write_test_files(discovery.tests.values())
-        manifest = self.base / "test-files.json"
-        self.assertEqual(state.test_files, manifest)
-        self.assertEqual(manifest.read_text(encoding="utf-8"), '["tests-a.el", "tests-z.el"]')
         selection = {"picked": suite}
         replay = probe_suite(self.repo, spec, self.base, selection)
         self.assertEqual(replay.collection_errors, {})
         self.assertEqual(replay.outcomes, {"picked": "passed"})
-        manifest.write_text("[1]", encoding="utf-8")
+        self.assertEqual(
+            json.loads((self.base / "request.json").read_text(encoding="utf-8")),
+            {"tests": selection, "excluded": []},
+        )
+
+    def test_test_files_round_trip(self) -> None:
+        """Validate the run-state defining-file manifest independently of the ERT probe."""
+        state = RunState(self.base)
+        self.assertEqual(state.read_test_files(strict=False), set())
+        state.write_test_files(set())
+        self.assertEqual(state.read_test_files(strict=True), set())
+        state.write_test_files({"tests/z.el", "tests/a.el"})
+        self.assertEqual(state.test_files.read_text(encoding="utf-8"), '["tests/a.el", "tests/z.el"]')
+        self.assertEqual(state.read_test_files(strict=True), {"tests/a.el", "tests/z.el"})
+        state.test_files.write_text("[1]", encoding="utf-8")
         with self.assertRaisesRegex(ValueError, r"test-files\.json: expected str"):
-            probe_suite(self.repo, spec, self.base, selection)
+            state.read_test_files(strict=True)

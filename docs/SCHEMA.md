@@ -1898,8 +1898,9 @@ Baseline errors carry `error`.
 
 #### Failing-first test evidence
 
-`fails_first` is an enforced adapter with no layer or baseline and no
-adapter-specific configuration keys. Its metric version is `fails-first/1`.
+`fails_first` is an enforced adapter with no layer or baseline. Its metric
+version is `fails-first/1`. Its check table requires `test_classes`, a non-empty
+list of names declared in `[classes]`.
 It uses the run's resolved `--diff-base` or `QG_DIFF_BASE`. For each language
 the registry discovers native test IDs from the candidate and base suite
 declarations. Python supports the bundled sharder, `python -m unittest`,
@@ -1910,23 +1911,31 @@ unsupported Python launcher leaves the check unmeasured with the configured
 command and supported kinds in the reason. Emacs Lisp uses ERT symbol names.
 Aggregate command and shell reports have no native IDs for this check.
 
-IDs present only in the candidate are replayed once, grouped by suite, with
-only their defining test files overlaid onto a temporary base checkout. Replay
-collects only those files and measures only the selected IDs. Doctest replay
-also runs preceding examples in the same doctest to preserve shared state.
-A failure or error in a selected test or an attributable import or collection
-error in its defining file is red evidence. Skips, missing results, and suite
-startup errors leave the check unmeasured. An absent or unusable base also
-gives `execution = "not_run"` and `outcome = "unsupported"`.
-A measured change with zero new IDs passes.
+IDs present only in the candidate are replayed once, grouped by suite. The
+replay checkout combines base production files with the candidate's inventory
+files from `test_classes`. Declare classes containing defining files, support
+files, suite runners, and fixtures so all test dependencies come from the same
+revision. Replay removes deleted files in those classes. It classifies deleted
+paths with the current inventory rules and falls back to the base rules when
+the current rules have no match. Replay measures only selected IDs. Doctest
+replay also runs preceding examples in the same doctest to preserve shared state.
+
+A failed or errored selected test is red evidence. When a suite with the same
+check ID and adapter starts on the unmodified base, a replay startup or load
+failure is red evidence for the tests it prevents. The report names each such
+test and quotes the overlay error. If the base suite also fails to start, the
+reason includes both failures. Skips, missing results,
+and an absent or unusable base give `execution = "not_run"` and
+`outcome = "unsupported"`. A measured change with zero new IDs passes.
 
 A Git commit in `BASE..HEAD` can exempt an exact ID with the trailer
 `Characterization-Test: <test id>`. The finding has `subject`, `file`,
 `status = "exempted"`, `blocking = false` and the commit SHA in `commit`.
 An ID passing on the base has `status = "passed_on_base"` and
 `blocking = true`. The result's `measurement` records `new_tests`,
-`proved_red`, the IDs in `red_tests`, and the check IDs in
-`unmeasured_suites` that have no native driver. `duration_seconds` includes
+`proved_red`, the IDs in `red_tests`, the overlay errors by test ID in
+`startup_proofs`, and the check IDs in `unmeasured_suites` that have no native
+driver. `duration_seconds` includes
 checkout, discovery and replay.
 
 #### Module contract evidence

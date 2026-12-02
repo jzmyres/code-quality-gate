@@ -1,7 +1,9 @@
 """Collect or replay pytest cases and doctest examples in an isolated child."""
 from __future__ import annotations
 
+import contextlib
 import doctest
+import io
 import json
 import sys
 from collections.abc import Container
@@ -58,6 +60,7 @@ class _PytestProbe:
         self.outcomes: dict[str, str] = {}
         self.errors: dict[str, str] = {}
         self.root = Path.cwd()
+        self.collected = False
 
     def pytest_collection_finish(self, session: _PytestSession) -> None:
         self.files = {item.nodeid: _relative_source(item.path) for item in session.items}
@@ -68,6 +71,7 @@ class _PytestProbe:
             session.items[:] = [
                 item for item in session.items if selection.get(item.nodeid) == self.files[item.nodeid]
             ]
+        self.collected = True
 
     def pytest_sessionstart(self, session: _PytestSession) -> None:
         config = session.config
@@ -91,14 +95,22 @@ class _PytestProbe:
         elif report.when == "call" or report.skipped:
             self.outcomes.setdefault(report.nodeid, report.outcome)
 
+    def check_completion(self, status: int, diagnostics: str) -> None:
+        if status in (0, 1, 5) or (status == 2 and self.errors):
+            return
+        reason = diagnostics.strip() or f"pytest could not start or complete (exit {status})"
+        if self.collected:
+            raise ValueError(reason)
+        self.errors["<suite startup>"] = reason
+
 
 def _pytest_probe(arguments: list[str], selection: dict[str, str] | None) -> _ProbeReport:
     pytest = import_module("pytest")
     probe = _PytestProbe(selection)
     mode = "--collect-only" if selection is None else "--continue-on-collection-errors"
-    status = pytest.main([*arguments, mode, "--maxfail=0", "-p", "no:cacheprovider"], plugins=[probe])
-    if status not in (0, 1, 5) and not (status == 2 and probe.errors):
-        raise ValueError(f"pytest could not start or complete (exit {status})")
+    with contextlib.redirect_stderr(io.StringIO()) as diagnostics:
+        status = pytest.main([*arguments, mode, "--maxfail=0", "-p", "no:cacheprovider"], plugins=[probe])
+    probe.check_completion(status, diagnostics.getvalue())
     return {"tests": probe.files, "outcomes": probe.outcomes, "collection_errors": probe.errors}
 
 
@@ -153,7 +165,7 @@ def _record_doctests(
 ) -> None:
     try:
         tests = _doctests(path, source)
-    except Exception as error:
+    except (Exception, SystemExit) as error:
         report["collection_errors"][source] = f"{type(error).__name__}: {error}"
         return
     for test in tests:

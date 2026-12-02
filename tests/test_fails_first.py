@@ -30,6 +30,7 @@ CHECK = """
 adapter = "fails_first"
 tier = 1
 enforcement = "enforced"
+test_classes = ["test"]
 """
 SHARDS = GATE / "quality_gate" / "test_shards.py"
 SUITE = r"""
@@ -53,10 +54,25 @@ tests_pattern = '^([0-9]+) tests? in [0-9]+ items?\.$'
 """.replace("@RUN@", json.dumps(["{python}", "-m", "doctest", "-v", DOCTEST_FILE]))
 
 DOCTEST_TEXT_RULE = """
+[classes.fixture]
+code = false
+description = "Test inputs"
+
 [[rule]]
 pattern = "tests/*.txt"
-class = "doc"
+class = "fixture"
 reason = "Doctest fixtures"
+"""
+TEST_RULE = """
+[classes.test]
+code = true
+description = "Python test sources and support"
+checks = ["unit"]
+
+[[rule]]
+pattern = "tests/*.py"
+class = "test"
+reason = "Python test side"
 """
 OLD_TEST = """
 import a
@@ -77,10 +93,20 @@ tier = 1
 enforcement = "enforced"
 suite = "tests/suite.el"
 
+[classes.suites]
+code = true
+description = "ERT suites and runners"
+checks = ["ert"]
+
 [[rule]]
-pattern = "*.el"
+pattern = "[!t]*.el"
 class = "python"
 reason = "ERT fixture sources"
+
+[[rule]]
+pattern = "tests/*.el"
+class = "suites"
+reason = "ERT test side"
 """
 ERT_LAUNCHER = """\
 (require 'ert)
@@ -90,10 +116,15 @@ ERT_LAUNCHER = """\
 """
 
 
+def _check_with_classes(*classes: str) -> str:
+    return CHECK.replace('["test"]', json.dumps(classes))
+
+
 class FailsFirstTests(FixtureCase):
     def setUp(self) -> None:
         super().setUp()
-        self.write_config(BASE_CONFIG.replace('["smoke"]', '["unit", "fails-first"]') + SUITE + CHECK)
+        config = BASE_CONFIG.replace('["smoke"]', '["unit", "fails-first"]')
+        self.write_config(config.replace('"*.py"\nclass', '"[!t]*.py"\nclass') + SUITE + CHECK + TEST_RULE)
         self.add_file("a.py", "answer = 1\n")
         self.add_file(TEST_FILE, PYTHON_TEST_HEADER + OLD_TEST)
         self.commit_all()
@@ -118,13 +149,48 @@ class FailsFirstTests(FixtureCase):
         result = self.assert_passes(1)
         self.assertEqual(report_value(result, "measurement", "proved_red"), 1)
 
+    def test_class_named_tests_can_keep_base_files(self) -> None:
+        config = self.read_file("quality-gate.toml").replace("[classes.python]", "[classes.tests]")
+        config = config.replace('class = "python"', 'class = "tests"')
+        self.write_config(config)
+        self.add_file(TEST_FILE, PYTHON_TEST_HEADER + OLD_TEST + NEW_TEST)
+        self.add_file("a.py", "answer = 2\n")
+
+        result = self.assert_passes(1)
+        self.assertEqual(report_value(result, "measurement", "red_tests"), [TEST_ID])
+
+    def test_harness_class_replays_support_files(self) -> None:
+        config = self.read_file("quality-gate.toml").replace(CHECK, _check_with_classes("test", "harness"))
+        config = config.replace('pattern = "tests/*.py"', 'pattern = "tests/test_*.py"')
+        self.write_config(config + """
+[classes.harness]
+code = true
+description = "Support for the test suite"
+checks = ["unit"]
+
+[[rule]]
+pattern = "tests/support.py"
+class = "harness"
+reason = "Test support"
+""")
+        self.add_file("tests/support.py", "old_helper = 1\n")
+        self.commit_all()
+        self.base_sha = self.git("rev-parse", "HEAD").stdout.strip()
+        self.add_file("tests/support.py", "new_helper = 2\n")
+        self.add_file(TEST_FILE, PYTHON_TEST_HEADER + "\nfrom support import new_helper\n"
+                      + OLD_TEST + NEW_TEST.replace("a.answer", "new_helper"))
+
+        result = self.check()
+        self.assertEqual(result["outcome"], "fail", result)
+        finding, = report_rows(result, "findings")
+        self.assertEqual((finding["subject"], finding["status"]), (TEST_ID, "passed_on_base"))
+
     def test_doctest_reports_proved_red_and_passed_on_base(self) -> None:
         from quality_gate import suite_probe
 
         source = DOCTEST_FILE
-        self.write_config(
-            self.config_path.read_text(encoding="utf-8").replace(SUITE, DOCTEST_SUITE + DOCTEST_TEXT_RULE)
-        )
+        config = self.read_file("quality-gate.toml").replace(CHECK, _check_with_classes("test", "fixture"))
+        self.write_config(config.replace(SUITE, DOCTEST_SUITE + DOCTEST_TEXT_RULE))
         setup = ">>> from a import answer\n"
         self.add_file(source, setup)
         self.commit_all()
@@ -277,21 +343,90 @@ class FailsFirstTests(FixtureCase):
         self.base_sha = self.git("rev-parse", "HEAD").stdout.strip()
         self.add_file("tests/support.py", "def new_helper():\n    return 2\n")
 
-    def test_replay_collects_only_the_new_tests_defining_file(self) -> None:
-        self.add_replay_fixture()
+    def test_python_replays_candidate_importers_support_and_fixture_deletion(self) -> None:
+        config = self.read_file("quality-gate.toml").replace(
+            CHECK, _check_with_classes("test", "harness-data"),
+        )
+        fixture_rule = DOCTEST_TEXT_RULE.replace('"fixture"', '"harness-data"').replace(
+            "[classes.fixture]", "[classes.harness-data]",
+        )
+        self.write_config(config + fixture_rule.replace("*.txt", "obsolete.txt"))
+        self.add_file("tests/obsolete.txt", "old fixture\n")
+        self.add_file("tests/test_a.py", "from test_b import old_value as value\n")
         source = "tests/test_b.py"
-        self.add_file(source, self.read_file(source) + "\n    def test_new(self):\n"
-                      "        self.assertEqual(new_helper(), 2)\n\nfrom support import new_helper\n")
+        old_test = PYTHON_TEST_HEADER + (
+            "class Cases(unittest.TestCase):\n"
+            "    def test_old(self):\n        pass\n"
+        )
+        self.add_file(source, old_test + "\nold_value = 1\n")
+        self.add_file("tests/support.py", "def old_helper():\n    return 1\n")
+        self.commit_all()
+        self.base_sha = self.git("rev-parse", "HEAD").stdout.strip()
+        self.write_config(config + fixture_rule.replace("*.txt", "current.txt"))
+        (self.repo / "tests/obsolete.txt").unlink()
+        self.add_file("tests/current.txt", "candidate fixture\n")
+        self.add_file("tests/test_a.py", "from test_b import new_value as value\n")
+        self.add_file("tests/support.py", "def new_helper():\n    return 2\n")
+        self.add_file("a.py", "answer = 2\n")
+        self.add_file(source, old_test + """
+    def test_new(self):
+        try:
+            from test_a import value
+        except ImportError as error:
+            self.skipTest(str(error))
+        fixture = pathlib.Path("tests/current.txt")
+        if not fixture.is_file() or pathlib.Path("tests/obsolete.txt").exists():
+            self.skipTest("candidate fixtures were not replayed")
+        if not hasattr(support, "new_helper") or value != support.new_helper():
+            self.skipTest("candidate test support was not replayed")
+        if fixture.read_text().strip() != "candidate fixture":
+            self.skipTest("candidate fixture was not replayed")
+        self.assertEqual(a.answer, value)
+
+import a
+import support
+new_value = 2
+""")
+        for run in (None, ["{python}", "-m", "unittest", "discover", "-s", "tests"]):
+            with self.subTest(run=run):
+                if run is not None:
+                    self.write_config(self.config_path.read_text(encoding="utf-8").replace(
+                        json.dumps(["{python}", str(SHARDS), "-s", "tests"]), json.dumps(run),
+                    ))
+                result = self.assert_passes(1)
+                self.assertEqual(report_value(result, "measurement", "red_tests"), ["test_b.Cases.test_new"])
+                self.assertEqual(report_value(result, "measurement", "startup_proofs"), {})
+
+    def test_legacy_base_uses_current_rules_for_fixture_deletions(self) -> None:
+        config = self.read_file("quality-gate.toml")
+        base_config = config.replace('test_classes = ["test"]\n', "")
+        self.write_config(base_config + DOCTEST_TEXT_RULE.replace('class = "fixture"', 'class = "doc"'))
+        self.add_file("tests/obsolete.txt", "obsolete fixture\n")
+        self.commit_all()
+        self.base_sha = self.git("rev-parse", "HEAD").stdout.strip()
+
+        self.write_config(config.replace(CHECK, _check_with_classes("test", "fixture")) + DOCTEST_TEXT_RULE)
+        (self.repo / "tests/obsolete.txt").unlink()
+        self.add_file("tests/current.txt", "current fixture\n")
+        self.add_file("a.py", "answer = 2\n")
+        self.add_file(TEST_FILE, PYTHON_TEST_HEADER + OLD_TEST + """
+    def test_new(self):
+        if pathlib.Path("tests/obsolete.txt").exists():
+            self.skipTest("obsolete fixture was replayed")
+        self.assertEqual(a.answer, 2)
+""")
+
         result = self.assert_passes(1)
-        self.assertEqual(report_value(result, "measurement", "red_tests"), ["test_b.Cases.test_new"])
+        self.assertEqual(report_value(result, "measurement", "red_tests"), [TEST_ID])
 
     def test_defining_file_import_error_marks_each_new_test_red(self) -> None:
         self.add_replay_fixture()
+        self.add_file("new_module.py", "def new_helper():\n    return 2\n")
         source = "tests/test_b.py"
         self.add_file(source, self.read_file(source) + "\n    def test_one(self):\n"
                       "        self.assertEqual(new_helper(), 2)\n"
                       "\n    def test_two(self):\n        self.assertEqual(new_helper(), 2)\n"
-                      "\nfrom support import new_helper\n")
+                      "\nfrom new_module import new_helper\n")
         result = self.assert_passes(2)
         self.assertEqual(report_value(result, "measurement", "red_tests"),
                          ["test_b.Cases.test_one", "test_b.Cases.test_two"])
@@ -330,14 +465,36 @@ class FailsFirstTests(FixtureCase):
         self.assertEqual(result["outcome"], "unsupported", result)
         self.assertIn("test_unrelated", report_text(result, "reason"))
 
+    def test_base_discovery_retains_successful_suites_and_failed_loads(self) -> None:
+        from quality_gate import fails_first, python_tests
+        from quality_gate.adapters import load_config
+        from quality_gate.languages import SuiteDriver
+        from quality_gate.policy import read_policy
+
+        config = load_config(self.repo)
+        suite = config.checks["unit"]
+        driver = SuiteDriver(suite.adapter, python_tests.probe_suite)
+        policy = fails_first._SuitePolicy({suite.adapter: driver})
+        raw = read_policy(self.config_path).document
+        discovery = policy.discover_base(self.config_path, raw)
+        self.assertEqual(discovery.started, {(suite.adapter, "unit"): True})
+        self.assertEqual(discovery.seen[suite.adapter], {"test_feature.Feature.test_old"})
+
+        self.add_file("tests/test_broken.py", 'raise ImportError("base helper is missing")\n')
+        discovery = policy.discover_base(self.config_path, raw)
+        self.assertEqual(discovery.started, {(suite.adapter, "unit"): False})
+        self.assertEqual(discovery.seen[suite.adapter], {"test_feature.Feature.test_old"})
+        self.assertIn("base helper is missing", "".join(discovery.errors))
+
     def test_shell_summary_is_reported_as_not_measured(self) -> None:
-        self.write_config(BASE_CONFIG + CHECK)
+        self.write_config(BASE_CONFIG + _check_with_classes("python"))
         result = self.check()
         self.assertEqual(result["outcome"], "unsupported", result)
         self.assertEqual(report_value(result, "measurement", "unmeasured_suites"), ["smoke"])
 
     def use_ert(self) -> None:
-        self.write_config(self.config_path.read_text(encoding="utf-8") + ERT_SUITE)
+        config = self.read_file("quality-gate.toml").replace(CHECK, _check_with_classes("test", "suites"))
+        self.write_config(config + ERT_SUITE)
         self.add_file("a.el", "(setq gpw-answer 1)\n")
         self.add_file("tests/suite.el", ERT_LAUNCHER)
         self.add_file("tests/cases.el", "(ert-deftest gpw-old () (should gpw-answer))\n")
@@ -379,6 +536,31 @@ class FailsFirstTests(FixtureCase):
         result = self.assert_passes(1)
         self.assertEqual(report_value(result, "measurement", "red_tests"), ["gpw-new"])
 
+    def test_ert_replays_the_renamed_constant_and_suite_runner(self) -> None:
+        self.use_ert()
+        source = "tests/cases.el"
+        previous = "emacs-test-edgui1-views"
+        renamed = "emacs-workbench-tests-edgui1-views"
+        launcher = ERT_LAUNCHER.replace(
+            "(ert-run-tests",
+            f'(unless {previous} (error "no views"))\n'
+            '(load (expand-file-name "tests/unchanged.el") nil t)\n'
+            "(unless (ert-test-boundp 'gpw-unselected) (error \"test support did not load\"))\n"
+            "(ert-run-tests",
+        )
+        self.add_file("tests/suite.el", launcher)
+        self.add_file(source, f"(defconst {previous} '(workbench))\n" + self.read_file(source))
+        self.add_file("tests/unchanged.el", "(ert-deftest gpw-unselected () (setq gpw-answer 2))\n")
+        self.commit_all()
+        self.base_sha = self.git("rev-parse", "HEAD").stdout.strip()
+        self.add_file("tests/suite.el", launcher.replace(previous, renamed))
+        self.add_file(source, self.read_file(source).replace(previous, renamed)
+                      + "(ert-deftest gpw-new () (should (= gpw-answer 2)))\n")
+        self.add_file("a.el", "(setq gpw-answer 2)\n")
+        result = self.assert_passes(1)
+        self.assertEqual(report_value(result, "measurement", "red_tests"), ["gpw-new"])
+        self.assertEqual(report_value(result, "measurement", "startup_proofs"), {})
+
     def test_ert_load_error_in_a_defining_file_is_red(self) -> None:
         self.use_ert()
         self.add_file("new.el", "(setq gpw-new-answer 2)\n")
@@ -388,29 +570,82 @@ class FailsFirstTests(FixtureCase):
         result = self.assert_passes(1)
         self.assertEqual(report_value(result, "measurement", "red_tests"), ["gpw-new"])
 
-    def test_ert_replay_startup_failure_keeps_its_reason(self) -> None:
+    def test_ert_missing_base_production_proves_suite_red(self) -> None:
         self.use_ert()
-        self.add_file("tests/old.el", '(load (expand-file-name "tests/cases.el") nil t)\n'
-                      "(ert-deftest gpw-other () (should t))\n")
-        launcher = ERT_LAUNCHER.replace('(load (expand-file-name "tests/cases.el") nil t)',
-                                       '(load (expand-file-name "tests/old.el") nil t)\n'
-                                       '(unless (ert-test-boundp \'gpw-old)\n'
-                                       '  (load (expand-file-name "tests/cases.el") nil t))')
-        launcher = launcher.replace("(ert-run-tests", '(unless (file-exists-p "new.el")\n'
-                                    '  (when (boundp \'gpw-replay-started)\n'
-                                    '    (error "fixture suite failed to start")))\n(ert-run-tests')
-        launcher = launcher.replace("-batch-and-exit t)", "-batch-and-exit '(not (member gpw-other)))")
-        self.add_file("tests/suite.el", launcher)
-        self.commit_all()
-        self.base_sha = self.git("rev-parse", "HEAD").stdout.strip()
         self.add_file("new.el", "(setq gpw-new-answer 2)\n")
         source = "tests/cases.el"
-        self.add_file(source, self.read_file(source) + '(setq gpw-replay-started t)\n'
-                      '(load (expand-file-name "new.el") nil t)\n'
-                      "(ert-deftest gpw-new () (should (= gpw-new-answer 2)))\n")
+        self.add_file(source, self.read_file(source)
+                      + "(ert-deftest gpw-new () (should (= gpw-answer 1)))\n"
+                      "(ert-deftest gpw-other () (should (= gpw-answer 1)))\n")
+        self.add_file("tests/suite.el", ERT_LAUNCHER.replace(
+            "(ert-run-tests", '(load (expand-file-name "new.el") nil t)\n(ert-run-tests',
+        ))
+        process, document = self.run_json("--only", "fails-first", "--diff-base", self.base_sha)
+        result = self.check_by_id(document, "fails-first")
+        self.assertEqual(result["outcome"], "pass", result)
+        self.assertEqual(report_value(result, "measurement", "new_tests"), 2)
+        self.assertEqual(report_value(result, "measurement", "red_tests"), ["gpw-new", "gpw-other"])
+        for name in ("gpw-new", "gpw-other"):
+            with self.subTest(name=name):
+                prefix = f"check: fails-first: {name} proved red by overlay startup failure: "
+                quote = next((line.removeprefix(prefix) for line in process.stderr.splitlines()
+                              if line.startswith(prefix)), "")
+                self.assertRegex(quote, r'^"<suite startup>: .*new\.el"$')
+                self.assertEqual(
+                    json.loads(quote), report_text(result, "measurement", "startup_proofs", name),
+                )
+
+    def test_ert_base_and_replay_startup_failures_are_both_reported(self) -> None:
+        self.use_ert()
+        self.add_file("tests/suite.el", '(error "historical suite failed to start")\n')
+        self.commit_all()
+        self.base_sha = self.git("rev-parse", "HEAD").stdout.strip()
+
+        self.add_file("a.el", "(setq gpw-answer 2)\n")
+        self.add_file("tests/suite.el", ERT_LAUNCHER.replace(
+            "(ert-run-tests",
+            '(unless (= gpw-answer 2) (error "overlay suite failed to start"))\n(ert-run-tests',
+        ))
+        self.add_file("tests/cases.el", "(ert-deftest gpw-new () (should (= gpw-answer 2)))\n")
         result = self.check()
         self.assertEqual((result["execution"], result["outcome"]), ("not_run", "unsupported"), result)
-        self.assertIn("fixture suite failed to start", report_text(result, "reason"))
+        reason = report_text(result, "reason")
+        self.assertIn("historical suite failed to start", reason)
+        self.assertIn("overlay suite failed to start", reason)
+        self.assertEqual(report_value(result, "measurement", "proved_red"), 0)
+
+    def test_ert_startup_failure_requires_a_matching_base_suite(self) -> None:
+        self.use_ert()
+        config = self.config_path.read_text(encoding="utf-8")
+        self.write_config(config.replace("[checks.ert]", "[checks.editor]").replace('["ert"]', '["editor"]'))
+        self.add_file("tests/cases.el", "(ert-deftest gpw-new () (should t))\n")
+        self.add_file("a.el", "(setq gpw-answer 2)\n")
+        self.add_file("tests/suite.el", ERT_LAUNCHER.replace(
+            "(ert-run-tests",
+            '(unless (= gpw-answer 2) (error "requires new production code"))\n(ert-run-tests',
+        ))
+        result = self.check()
+        self.assertEqual((result["execution"], result["outcome"]), ("not_run", "unsupported"), result)
+        reason = report_text(result, "reason")
+        self.assertIn("no matching suite on the unmodified base", reason)
+        self.assertIn("requires new production code", reason)
+        self.assertEqual(report_value(result, "measurement", "proved_red"), 0)
+
+        self.add_file("tests/suite.el", ERT_LAUNCHER)
+        result = self.check()
+        self.assertEqual(result["outcome"], "fail", result)
+        finding, = report_rows(result, "findings")
+        self.assertEqual((finding["subject"], finding["status"]), ("gpw-new", "passed_on_base"))
+
+    def test_replay_probe_without_a_receipt_is_not_measured(self) -> None:
+        from quality_gate import fails_first
+
+        self.add_file(TEST_FILE, PYTHON_TEST_HEADER + OLD_TEST + NEW_TEST)
+        with mock.patch.object(fails_first._Suite, "replay", side_effect=OSError("probe timed out")):
+            result = self.check()
+        self.assertEqual((result["execution"], result["outcome"]), ("not_run", "unsupported"), result)
+        self.assertIn("suite unit overlay replay: probe timed out", report_text(result, "reason"))
+        self.assertEqual(report_value(result, "measurement", "proved_red"), 0)
 
     def test_native_probe_discovers_and_runs_only_requested_unittest(self) -> None:
         from quality_gate import test_shards
@@ -432,6 +667,17 @@ class FailsFirstTests(FixtureCase):
             [2, TEST_ID, "error"],
         ]
         self.assertEqual(test_shards._unittest_replay_outcomes(duplicate), {TEST_ID: "passed"})
+
+    def test_unittest_and_sharder_startup_errors_are_reported(self) -> None:
+        from quality_gate import test_shards
+
+        with contextlib.chdir(self.repo):
+            launches = (("unittest", ["discover", "-s", "absent"]), ("shards", ["-s", "absent"]))
+            for kind, arguments in launches:
+                with self.subTest(kind=kind):
+                    report = test_shards._unittest_probe(kind, arguments, None)
+                    self.assertEqual(report["tests"], {})
+                    self.assertIn("absent", report["collection_errors"]["<suite startup>"])
 
     def test_python_probe_launch_failure_is_not_a_test_failure(self) -> None:
         missing_python = str(self.repo / "not-installed" / "python")
@@ -471,6 +717,42 @@ class FailsFirstTests(FixtureCase):
         with self.assertRaisesRegex(ConfigError, r"checks\.fails-first\.enforcement:.*without debt"):
             load_config(self.repo)
 
+    def test_fails_first_policy_validates_test_classes(self) -> None:
+        from quality_gate.adapters import ConfigError, load_config
+        from quality_gate.fails_first import _FailsFirstSpec
+
+        config = self.read_file("quality-gate.toml")
+        cases = (
+            ('', "missing"),
+            ('test_classes = []', "[]"),
+            ('test_classes = "test"', "'test'"),
+            ('test_classes = { selected = "test" }', "{'selected': 'test'}"),
+            ('test_classes = [42]', "42"),
+        )
+        for declaration, value in cases:
+            with self.subTest(declaration=declaration):
+                self.write_config(config.replace('test_classes = ["test"]', declaration))
+                with self.assertRaises(ConfigError) as raised:
+                    load_config(self.repo)
+                self.assertIn("checks.fails-first.test_classes", str(raised.exception))
+                self.assertIn(value, str(raised.exception))
+
+        self.write_config(config.replace(CHECK, _check_with_classes("test", "unknown")))
+        parsed = load_config(self.repo)
+        spec = parsed.checks["fails-first"].spec
+        assert isinstance(spec, _FailsFirstSpec)
+        expected = (
+            "checks.fails-first.test_classes: expected a non-empty list of declared class names, "
+            "got unknown classes ['unknown']"
+        )
+        with self.assertRaises(ConfigError) as raised:
+            spec.require_classes(parsed, "fails-first")
+        self.assertIn(expected, str(raised.exception))
+
+        result = self.run_qg("check", "--only", "fails-first", "--diff-base", self.base_sha)
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn(expected, result.stderr)
+
     def test_pytest_probe_preserves_parametrized_ids_and_collection_errors(self) -> None:
         from quality_gate import suite_probe
 
@@ -504,6 +786,18 @@ class FailsFirstTests(FixtureCase):
             evidence = suite_probe._pytest_probe([], {name: TEST_FILE})
         self.assertEqual(evidence["outcomes"], {name: "failed"})
         self.assertEqual(evidence["collection_errors"], {TEST_FILE: "import"})
+
+    def test_pytest_distinguishes_startup_errors_from_incomplete_runs(self) -> None:
+        from quality_gate import suite_probe
+
+        probe = suite_probe._PytestProbe({TEST_ID: TEST_FILE})
+        probe.check_completion(4, "  could not load conftest  ")
+        self.assertEqual(probe.errors, {"<suite startup>": "could not load conftest"})
+        probe.check_completion(2, "interrupted by collection failure")
+        self.assertEqual(probe.errors, {"<suite startup>": "could not load conftest"})
+        probe.collected = True
+        with self.assertRaisesRegex(ValueError, r"could not start or complete \(exit 3\)"):
+            probe.check_completion(3, "")
 
 
 if __name__ == "__main__":

@@ -172,6 +172,7 @@ tests_pattern = '(\d+)'
 adapter = "fails_first"
 tier = 1
 enforcement = "enforced"
+test_classes = ["python"]
 
 [checks.crap]
 adapter = "python_crap"

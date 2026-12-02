@@ -2373,6 +2373,11 @@ SHIPPED_FILES = {
     "Makefile": "check:\n\tpython3 -I qg.py check\n",
     ".github/workflows/check.yml": "name: check\n\non: push\n",
     "README.md": "# fixture\n",
+    "docs/usage.md": "# usage\n",
+    "plans/change.md": "# change\n",
+    "tests/fixtures/input.md": "# test input\n",
+    "tests/fixtures/example/input.toml": 'message = "test input"\n',
+    "tools.lock.toml": (GATE / "tools.lock.toml").read_text(encoding="utf-8"),
     "LICENSE": "AGPL-3.0\n",
     ".gitignore": "__pycache__/\n",
 }

@@ -1,6 +1,7 @@
 """Check that new native test IDs fail when replayed on the judged base."""
 from __future__ import annotations
 
+import json
 import os
 import sys
 import time
@@ -13,6 +14,8 @@ from .files import (
     DiffBaseOverride,
     GitExecution,
     MeasurementUnavailableError,
+    enumerate_entries,
+    matching_rules,
     path_stamp,
     worktree_blob,
 )
@@ -21,11 +24,35 @@ from .files import (
 )
 from .gate_result import CheckResult, check_result, not_measured
 from .languages import SuiteDriver, language_records
-from .policy import Config, ParsedSpec, PolicyAdapter, RawTable, decode_policy
+from .policy import (
+    Config,
+    ParsedSpec,
+    RawTable,
+    Rule,
+    config_error,
+    parse_rules,
+    read_policy,
+    string_list,
+    test_check_dependencies,
+)
 from .policy import GateError as GateError
-from .run_state import RunState
 from .runner import mark_step, temporary_directory
 from .test_results import Outcome, SuiteEvidence
+
+
+_TEST_CLASSES_EXPECTED = "a non-empty list of declared class names"
+
+
+@dataclass(frozen=True)
+class _FailsFirstSpec:
+    test_classes: frozenset[str]
+
+    def require_classes(self, config: Config, check_id: str) -> None:
+        if unknown := self.test_classes.difference(config.classes):
+            raise config_error(
+                config.path, f"checks.{check_id}.test_classes",
+                _TEST_CLASSES_EXPECTED, f"unknown classes {sorted(unknown)!r}",
+            )
 
 
 @dataclass(frozen=True)
@@ -34,25 +61,20 @@ class _Suite:
     driver: SuiteDriver
     spec: object
 
-    def probe(self, root: Path, files: set[str], selection: dict[str, str] | None) -> SuiteEvidence:
+    def discover(self, root: Path) -> SuiteEvidence:
+        mark_step(f"fails-first {self.name}: discovery")
+        return self._probe(root, None)
+
+    def replay(self, root: Path, tests: dict[str, str]) -> SuiteEvidence:
+        mark_step(f"fails-first {self.name}: replay")
+        return self._probe(root, tests)
+
+    def _probe(self, root: Path, selection: dict[str, str] | None) -> SuiteEvidence:
         with temporary_directory(prefix="qg-test-probe-") as work:
-            try:
-                directory = Path(work)
-                state = RunState(directory)
-                if selection is None:
-                    mark_step(f"fails-first {self.name}: discovery")
-                else:
-                    mark_step(f"fails-first {self.name}: replay")
-                    state.write_test_files(files)
-                evidence = self.driver.probe(root, self.spec, directory, selection)
-                if not isinstance(evidence, SuiteEvidence):
-                    raise ValueError("expected native suite evidence")
-                if selection is None:
-                    files.update(evidence.tests.values())
-                    files.update(state.read_test_files(strict=False))
-                return evidence
-            except (OSError, GateError, ValueError) as error:
-                raise MeasurementUnavailableError(f"suite {self.name}: {error}") from error
+            evidence = self.driver.probe(root, self.spec, Path(work), selection)
+            if not isinstance(evidence, SuiteEvidence):
+                raise ValueError("expected native suite evidence")
+            return evidence
 
 
 def _checkout(root: Path, base: str, target: Path) -> None:
@@ -81,10 +103,7 @@ def _suite_declaration(name: str, check: object) -> _SuiteDeclaration:
     return _SuiteDeclaration(name, adapter, check)
 
 
-def _base_suite_declarations(policy_path: Path) -> Iterator[_SuiteDeclaration]:
-    if not policy_path.exists():
-        return
-    raw = decode_policy(policy_path.read_bytes(), str(policy_path)).document
+def _base_suite_declarations(raw: RawTable) -> Iterator[_SuiteDeclaration]:
     checks = raw.get("checks", {})
     if not isinstance(checks, dict):
         raise MeasurementUnavailableError("expected a table of base suite declarations")
@@ -92,27 +111,8 @@ def _base_suite_declarations(policy_path: Path) -> Iterator[_SuiteDeclaration]:
         yield _suite_declaration(name, check)
 
 
-def _base_suites(
-    root: Path, drivers: dict[str, SuiteDriver], adapters: Mapping[str, PolicyAdapter]
-) -> list[_Suite]:
-    policy_path = root / "quality-gate.toml"
-    suites = []
-    for declaration in _base_suite_declarations(policy_path):
-        driver = drivers.get(declaration.adapter)
-        if driver is not None:
-            parse = adapters[driver.adapter].parse
-            assert parse is not None
-            spec = parse(declaration.fields, root, policy_path, f"checks.{declaration.name}").spec
-            suites.append(_Suite(declaration.name, driver, spec))
-    return suites
-
-
-def _discover(suite: _Suite, root: Path, files: set[str]) -> dict[str, str]:
-    evidence = suite.probe(root, files, selection=None)
-    if evidence.collection_errors:
-        file, detail = next(iter(evidence.collection_errors.items()))
-        raise MeasurementUnavailableError(f"suite {suite.name} could not collect {file}: {detail}")
-    return evidence.tests
+def _collection_failure(errors: Mapping[str, str]) -> str:
+    return "; ".join(f"{file}: {detail}" for file, detail in sorted(errors.items()))
 
 
 def _characterizations(root: Path, base: str) -> dict[str, str]:
@@ -134,44 +134,90 @@ def _characterizations(root: Path, base: str) -> dict[str, str]:
 def _test_path(relative: str) -> PurePosixPath:
     path = PurePosixPath(relative)
     if path.is_absolute() or not path.parts or ".." in path.parts or path.parts[0] == ".git":
-        raise MeasurementUnavailableError(f"invalid defining test file: {relative!r}")
+        raise MeasurementUnavailableError(f"invalid test-side file: {relative!r}")
     return path
 
 
-def _test_blob(root: Path, name: str) -> tuple[bytes, int]:
+def _test_blob(root: Path, name: str) -> tuple[bytes, str]:
     stamp = path_stamp(root, name)
     if stamp is None:
-        raise MeasurementUnavailableError(f"defining test file is missing: {name!r}")
+        raise MeasurementUnavailableError(f"test-side file is missing: {name!r}")
     mode, test_bytes = worktree_blob(root, name, stamp[2])
-    if mode not in ("100644", "100755") or test_bytes is None:
-        raise MeasurementUnavailableError(f"defining test file is not a regular file: {name!r}")
+    if mode is None or test_bytes is None:
+        raise MeasurementUnavailableError(f"test-side file is neither a regular file nor a link: {name!r}")
     if path_stamp(root, name) != stamp:
-        raise MeasurementUnavailableError(f"defining test file changed during inspection: {name!r}")
-    return test_bytes, 0o644 | (stamp[2] & 0o111)
+        raise MeasurementUnavailableError(f"test-side file changed during inspection: {name!r}")
+    return test_bytes, mode
 
 
-def _overlay(source: Path, target: Path, relative: str) -> None:
-    path = _test_path(relative)
-    test_bytes, mode = _test_blob(source, relative)
-    destination = target / path
+def _test_destination(target: Path, relative: str) -> Path:
+    destination = target / _test_path(relative)
     if destination.parent.resolve() != destination.parent:
-        raise MeasurementUnavailableError(f"defining test file has a symlinked base parent: {relative!r}")
+        raise MeasurementUnavailableError(f"test-side file has a symlinked base parent: {relative!r}")
+    return destination
+
+
+def _install_test_file(source: Path, target: Path, relative: str) -> None:
+    test_bytes, mode = _test_blob(source, relative)
+    destination = _test_destination(target, relative)
     destination.parent.mkdir(parents=True, exist_ok=True)
-    if destination.is_symlink():
-        destination.unlink()
-    destination.write_bytes(test_bytes)
-    destination.chmod(mode)
+    _remove_test_destination(destination)
+    if mode == "120000":
+        destination.symlink_to(os.fsdecode(test_bytes))
+    else:
+        destination.write_bytes(test_bytes)
+        destination.chmod(0o755 if mode == "100755" else 0o644)
+
+
+def _remove_test_destination(destination: Path) -> None:
+    if destination.is_symlink() or not destination.is_dir():
+        destination.unlink(missing_ok=True)
+        return
+    for directory, _, _ in os.walk(destination, topdown=False):
+        Path(directory).rmdir()
+
+
+def _deleted_test(
+    path: str, current: tuple[Rule, ...], historic: tuple[Rule, ...], test_classes: frozenset[str],
+) -> bool:
+    matches = matching_rules(path, current) or matching_rules(path, historic)
+    return len(matches) == 1 and matches[0][1].class_name in test_classes
+
+
+def _deleted_tests(
+    context: AdapterContext, base: Path, historic_rules: tuple[Rule, ...],
+    test_classes: frozenset[str],
+) -> Iterator[str]:
+    base_files = {entry.path for entry in enumerate_entries(base) if not entry.gitlink}
+    for path in sorted(base_files.difference(context.inventory_files)):
+        if _deleted_test(path, context.config.rules, historic_rules, test_classes):
+            yield path
+
+
+def _overlay(context: AdapterContext, base: Path, policy_path: Path) -> None:
+    spec = context.check.spec
+    assert isinstance(spec, _FailsFirstSpec)
+    historic_rules = parse_rules(_base_policy(policy_path), policy_path)
+    for path in _deleted_tests(context, base, historic_rules, spec.test_classes):
+        _test_destination(base, path).unlink()
+    for path, name in sorted(context.classes.items()):
+        if name in spec.test_classes:
+            _install_test_file(context.root, base, path)
 
 
 @dataclass
 class _Evidence:
     count: int = 0
     red: list[str] = field(default_factory=list)
+    startup_proofs: dict[str, str] = field(default_factory=dict)
     findings: list[dict[str, object]] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
 
-    def record(self, name: str, file: str, outcome: Outcome | None) -> None:
-        if outcome in (Outcome.FAILED, Outcome.ERRORED):
+    def record(self, name: str, file: str, outcome: Outcome | None, *, startup_failure: str | None) -> None:
+        if startup_failure is not None:
+            self.startup_proofs[name] = startup_failure
+            self.red.append(name)
+        elif outcome in (Outcome.FAILED, Outcome.ERRORED):
             self.red.append(name)
         elif outcome == Outcome.PASSED:
             self.findings.append(_finding(name, file))
@@ -179,27 +225,33 @@ class _Evidence:
             detail = outcome.value if outcome is not None else "missing result from defining file"
             self.errors.append(f"{name}: {detail}")
 
-    def replay(self, suite: _Suite, root: Path, tests: dict[str, str], files: set[str]) -> None:
-        if not tests:
-            return
+    def replay(self, group: _Replay, root: Path) -> None:
         try:
-            evidence = suite.probe(root, files, tests)
-        except MeasurementUnavailableError as error:
-            self.errors.append(str(error))
+            evidence = group.suite.replay(root, group.tests)
+        except (OSError, GateError, ValueError) as error:
+            self.errors.append(f"suite {group.suite.name} overlay replay: {error}")
             return
-        unrelated = evidence.collection_errors.keys() - tests.values()
-        for file in sorted(unrelated):
-            self.errors.append(f"suite {suite.name} could not start or collect {file}: "
-                               f"{evidence.collection_errors[file]}")
-        for name, file in tests.items():
-            self.record(name, file, _test_outcome(evidence, name, file))
+        if group.base_started:
+            self.record_suite(group.tests, evidence)
+            return
+        if evidence.collection_errors:
+            detail = _collection_failure(evidence.collection_errors)
+            suffix = " (no matching suite on the unmodified base)" if group.base_started is None else ""
+            self.errors.append(f"suite {group.suite.name} overlay replay{suffix}: {detail}")
+        elif group.base_started is None:
+            self.record_suite(group.tests, evidence)
 
-def _test_outcome(replay: SuiteEvidence, name: str, file: str) -> Outcome | None:
-    if file in replay.collection_errors:
-        return Outcome.ERRORED
-    if replay.tests.get(name) == file:
-        return replay.outcomes.get(name)
-    return None
+    def record_suite(self, tests: dict[str, str], evidence: SuiteEvidence) -> None:
+        errors = evidence.collection_errors
+        suite_failure = _collection_failure(errors) if errors.keys() - tests.values() else None
+        for name, file in tests.items():
+            outcome = evidence.outcomes.get(name) if evidence.tests.get(name) == file else None
+            startup_failure: str | None
+            if file in errors:
+                startup_failure = f"{file}: {errors[file]}"
+            else:
+                startup_failure = suite_failure if outcome in (None, Outcome.NOT_RUN) else None
+            self.record(name, file, outcome, startup_failure=startup_failure)
 
 
 def _finding(name: str, file: str, commit: str | None = None) -> dict[str, object]:
@@ -213,55 +265,83 @@ def _finding(name: str, file: str, commit: str | None = None) -> dict[str, objec
 class _Replay:
     suite: _Suite
     tests: dict[str, str]
-    files: set[str]
+    base_started: bool | None
+
+
+@dataclass
+class _HistoricDiscovery:
+    seen: dict[str, set[str]] = field(default_factory=dict)
+    started: dict[tuple[str, str], bool] = field(default_factory=dict)
+    errors: list[str] = field(default_factory=list)
+
+    def record(self, declaration: _SuiteDeclaration, receipt: SuiteEvidence) -> None:
+        self.seen.setdefault(declaration.adapter, set()).update(receipt.tests)
+        if receipt.collection_errors:
+            self.failed(declaration, _collection_failure(receipt.collection_errors))
+        else:
+            self.started[declaration.adapter, declaration.name] = True
+
+    def failed(self, declaration: _SuiteDeclaration, reason: str) -> None:
+        self.started[declaration.adapter, declaration.name] = False
+        self.errors.append(f"suite {declaration.name} on the unmodified base: {reason}")
 
 
 def _discover_new(
-    root: Path, base: Path, candidate: list[_Suite], historic: list[_Suite],
+    root: Path, candidate: list[_Suite], historic: _HistoricDiscovery,
 ) -> list[_Replay]:
-    seen: dict[str, set[str]] = {}
-    files: dict[str, set[str]] = {}
-    for suite in historic:
-        adapter = suite.driver.adapter
-        discovered = _discover(suite, base, files.setdefault(adapter, set()))
-        seen.setdefault(adapter, set()).update(discovered)
     groups = []
     for suite in candidate:
         adapter = suite.driver.adapter
-        known = seen.setdefault(adapter, set())
-        paths = files.setdefault(adapter, set())
-        discovered = _discover(suite, root, paths)
+        known = historic.seen.setdefault(adapter, set())
+        try:
+            candidate_evidence = suite.discover(root)
+        except (OSError, GateError, ValueError) as error:
+            raise MeasurementUnavailableError(f"suite {suite.name} on the candidate: {error}") from error
+        if candidate_evidence.collection_errors:
+            detail = _collection_failure(candidate_evidence.collection_errors)
+            raise MeasurementUnavailableError(
+                f"suite {suite.name} on the candidate could not collect {detail}"
+            )
+        discovered = candidate_evidence.tests
         tests = {name: discovered[name] for name in sorted(discovered.keys() - known)}
-        groups.append(_Replay(suite, tests, paths))
+        groups.append(_Replay(suite, tests, historic.started.get((adapter, suite.name))))
         known.update(discovered)
     return groups
 
 
-def _replay_new(
-    root: Path, base: Path, sha: str, groups: list[_Replay], evidence: _Evidence,
+def _exempt_characterizations(
+    groups: list[_Replay], evidence: _Evidence, commits: dict[str, str],
 ) -> None:
-    commits = _characterizations(root, sha)
     for group in groups:
         tests = group.tests
         for name in sorted(tests.keys() & commits.keys()):
             evidence.findings.append(_finding(name, tests.pop(name), commits[name]))
-    paths = set().union(*(group.tests.values() for group in groups))
-    for file in sorted(paths):
-        _overlay(root, base, file)
-    for group in groups:
-        evidence.replay(group.suite, base, group.tests, group.files)
 
 
 @dataclass(frozen=True)
 class _SuitePolicy:
     drivers: dict[str, SuiteDriver]
-    adapters: Mapping[str, PolicyAdapter]
+
+    def discover_base(self, path: Path, raw: RawTable) -> _HistoricDiscovery:
+        discovery = _HistoricDiscovery()
+        for declaration in _base_suite_declarations(raw):
+            driver = self.drivers.get(declaration.adapter)
+            if driver is None:
+                continue
+            parse = ADAPTERS[driver.adapter].parse
+            assert parse is not None
+            try:
+                spec = parse(declaration.fields, path.parent, path, f"checks.{declaration.name}").spec
+                receipt = _Suite(declaration.name, driver, spec).discover(path.parent)
+                discovery.record(declaration, receipt)
+            except (OSError, GateError, ValueError) as error:
+                discovery.failed(declaration, str(error))
+        return discovery
 
     def configured(self, config: Config) -> tuple[list[_Suite], list[str]]:
         suites, unsupported = [], []
-        for check in config.checks.values():
-            if "tests" not in check.evidence:
-                continue
+        for name in test_check_dependencies(None, config.checks.values()):
+            check = config.checks[name]
             driver = self.drivers.get(check.adapter)
             if driver is None:
                 unsupported.append(check.id)
@@ -270,7 +350,27 @@ class _SuitePolicy:
         return suites, unsupported
 
 
-def _measure(root: Path, sha: str, suites: list[_Suite], policy: _SuitePolicy) -> _Evidence:
+def _replay_new(
+    context: AdapterContext, sha: str, replay: Path, groups: list[_Replay], evidence: _Evidence,
+) -> None:
+    _exempt_characterizations(groups, evidence, _characterizations(context.root, sha))
+    pending = [group for group in groups if group.tests]
+    if not pending:
+        return
+    _checkout(context.root, sha, replay)
+    _overlay(context, replay, replay / context.config.path.name)
+    for group in pending:
+        evidence.replay(group, replay)
+
+
+def _base_policy(path: Path) -> RawTable:
+    try:
+        return read_policy(path).document
+    except FileNotFoundError:
+        return {}
+
+
+def _measure(context: AdapterContext, sha: str, suites: list[_Suite], policy: _SuitePolicy) -> _Evidence:
     evidence = _Evidence()
     if not suites:
         evidence.errors.append("no configured suites with native test IDs")
@@ -278,12 +378,14 @@ def _measure(root: Path, sha: str, suites: list[_Suite], policy: _SuitePolicy) -
     try:
         with temporary_directory(prefix="qg-fails-first-") as directory:
             base = Path(directory) / "repo"
-            _checkout(root, sha, base)
-            historic = _base_suites(base, policy.drivers, policy.adapters)
-            groups = _discover_new(root, base, suites, historic)
+            _checkout(context.root, sha, base)
+            policy_path = base / context.config.path.name
+            historic = policy.discover_base(policy_path, _base_policy(policy_path))
+            evidence.errors.extend(historic.errors)
+            groups = _discover_new(context.root, suites, historic)
             evidence.count = sum(len(group.tests) for group in groups)
             if evidence.count:
-                _replay_new(root, base, sha, groups, evidence)
+                _replay_new(context, sha, Path(directory) / "replay", groups, evidence)
     except (OSError, GateError, ValueError, KeyError, TypeError) as error:
         evidence.errors.append(str(error))
     return evidence
@@ -314,8 +416,11 @@ def _report(
     result.resolved_base = sha
     result.measurement = {
         "new_tests": evidence.count, "proved_red": len(evidence.red), "red_tests": sorted(evidence.red),
-        "unmeasured_suites": unsupported,
+        "startup_proofs": evidence.startup_proofs, "unmeasured_suites": unsupported,
     }
+    for name, reason in sorted(evidence.startup_proofs.items()):
+        print(f"{context.prefix}: {name} proved red by overlay startup failure: "
+              f"{json.dumps(reason, ensure_ascii=False)}", file=sys.stderr)
     summary = (f"{evidence.count} new tests, {len(evidence.red)} proved red"
                if evidence.count else "no new tests")
     if evidence.count or not evidence.errors:
@@ -330,6 +435,9 @@ def _run(
 ) -> CheckResult:
     """Compare changed tests with their executions on a disposable checkout of the judged base."""
     start = time.monotonic()
+    spec = context.check.spec
+    assert isinstance(spec, _FailsFirstSpec)
+    spec.require_classes(context.config, context.check.id)
     choice = context.base_override or DiffBaseOverride()
     if choice.base is None:
         reason = str(choice.error or "no diff base supplied via --diff-base or QG_DIFF_BASE")
@@ -338,21 +446,27 @@ def _run(
         language.suite.adapter: language.suite
         for language in language_records(context.language_drivers).values() if language.suite is not None
     }
-    policy = _SuitePolicy(drivers, ADAPTERS)
+    policy = _SuitePolicy(drivers)
     suites, unsupported = policy.configured(context.config)
     sha = choice.base.commit
-    evidence = _measure(context.root, sha, suites, policy)
+    evidence = _measure(context, sha, suites, policy)
     return _report(context, start, sha, evidence, unsupported)
 
 
-def _fails_first_spec(_raw: RawTable, _root: Path, _path: Path, _key: str) -> ParsedSpec:
-    return ParsedSpec(None, "fails-first/1", ("static",), threshold=0)
+def _fails_first_spec(raw: RawTable, _root: Path, path: Path, key: str) -> ParsedSpec:
+    field = f"{key}.test_classes"
+    value = raw.get("test_classes")
+    if not isinstance(value, list) or not value:
+        actual = repr(value) if "test_classes" in raw else "missing"
+        raise config_error(path, field, _TEST_CLASSES_EXPECTED, actual)
+    names = frozenset(string_list(raw, "test_classes", path, field))
+    return ParsedSpec(_FailsFirstSpec(names), "fails-first/1", ("static",), threshold=0)
 
 
 
 ADAPTER = AdapterDescriptor(
     "fails_first",
-    (),
+    ("test_classes",),
     _fails_first_spec,
     _run,
     runs_suite=True,

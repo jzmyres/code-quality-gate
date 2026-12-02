@@ -961,20 +961,6 @@ def _run_suite(context: AdapterContext, sampler: resources.Sampler) -> CheckResu
 
 
 _SUITE_PROBE = r"""
-(defun qg-elisp-probe--source (file root)
-  (let ((source (or (locate-file file load-path (append (get-load-suffixes) '("")))
-                    (expand-file-name file root))))
-    (file-relative-name source root)))
-
-(defun qg-elisp-probe--load-more (root paths origins errors)
-  (let ((registered (hash-table-values origins)))
-    (dolist (file paths)
-      (let ((source (expand-file-name file root)))
-        (unless (or (member file registered) (assoc source load-history) (gethash file errors))
-          (condition-case failure
-              (load source nil t)
-            (error (puthash file (error-message-string failure) errors))))))))
-
 (defun qg-elisp-probe--collect (selector origins tests)
   (let ((selected (ert-select-tests selector t)))
     (dolist (test selected)
@@ -997,70 +983,34 @@ _SUITE_PROBE = r"""
                   outcomes))
        results))))
 
-(defun qg-elisp-probe (root suite report request test-files)
-  (let* ((settings (with-temp-buffer
-                     (insert-file-contents request)
-                     (json-parse-buffer :array-type 'list)))
-         (requested (gethash "tests" settings))
-         (excluded (gethash "excluded" settings))
-        (origins (make-hash-table :test 'equal))
-        (errors (make-hash-table :test 'equal))
-        (tests (make-hash-table :test 'equal))
-        (outcomes (make-hash-table :test 'equal))
-        (paths (and (hash-table-p requested) (delete-dups (hash-table-values requested))))
-        (load-file (symbol-function 'load))
-        (require-feature (symbol-function 'require))
-        (register (symbol-function 'ert-set-test))
-        (running nil))
-    (cl-labels ((load-source (relative action skipped)
-                  (if (and (not running) (member relative excluded) (not (equal relative suite)))
-                      skipped
-                    (condition-case failure
-                        (funcall action)
-                      (error
-                       (if (and (not running) (member relative paths))
-                           (progn
-                             (puthash relative (error-message-string failure) errors)
-                             (when (equal relative suite)
-                               (signal (car failure) (cdr failure)))
-                             skipped)
-                         (signal (car failure) (cdr failure))))))))
-      (cl-letf (((symbol-function 'ert-set-test)
+(defun qg-elisp-probe (root suite report request)
+  (let* ((requested (with-temp-buffer
+                      (insert-file-contents request)
+                      (gethash "tests" (json-parse-buffer))))
+         (origins (make-hash-table :test 'equal))
+         (errors (make-hash-table :test 'equal))
+         (tests (make-hash-table :test 'equal))
+         (outcomes (make-hash-table :test 'equal))
+         (register (symbol-function 'ert-set-test)))
+    (cl-letf (((symbol-function 'ert-set-test)
                (lambda (name test)
-                 (let ((file (and load-file-name (file-relative-name load-file-name root))))
-                   (unless (and paths (not (member file paths)))
-                     (when file (puthash (symbol-name name) file origins))
-                     (funcall register name test)))))
-              ((symbol-function 'load)
-               (lambda (file &rest args)
-                 (load-source (qg-elisp-probe--source file root)
-                              (lambda () (apply load-file file args)) t)))
-              ((symbol-function 'require)
-               (lambda (feature &optional file noerror)
-                 (load-source (qg-elisp-probe--source (or file (symbol-name feature)) root)
-                              (lambda () (funcall require-feature feature file noerror)) feature))))
-        (condition-case failure
-            (qg-elisp-stage--run-tests
-             root suite
-             (lambda (selector)
-               (if paths
-                   (progn
-                     (qg-elisp-probe--load-more root paths origins errors)
-                     (setq running t)
-                     (let ((selected (qg-elisp-probe--collect t origins tests)))
-                       (qg-elisp-probe--outcomes
-                        (cl-remove-if-not
-                         (lambda (test)
-                           (let ((id (qg-elisp-stage--test-id test)))
-                             (equal (gethash id requested) (gethash id tests))))
-                         selected)
-                        outcomes)))
-                 (qg-elisp-probe--collect (or selector t) origins tests))))
-          (error
-           (unless (and (not running) (gethash suite errors))
-             (puthash "<suite startup>" (error-message-string failure) errors))))))
-    (unless (hash-table-p requested)
-      (qg-elisp-stage--write test-files (vconcat (hash-table-values origins))))
+                 (when load-file-name
+                   (puthash (symbol-name name) (file-relative-name load-file-name root) origins))
+                 (funcall register name test))))
+      (condition-case failure
+          (qg-elisp-stage--run-tests
+           root suite
+           (lambda (selector)
+             (let ((selected (qg-elisp-probe--collect (or selector t) origins tests)))
+               (when (hash-table-p requested)
+                 (qg-elisp-probe--outcomes
+                  (cl-remove-if-not
+                   (lambda (test)
+                     (let ((id (qg-elisp-stage--test-id test)))
+                       (equal (gethash id requested) (gethash id tests))))
+                   selected)
+                  outcomes)))))
+        (error (puthash "<suite startup>" (error-message-string failure) errors))))
     (qg-elisp-stage--write report
                            `((tests . ,tests) (outcomes . ,outcomes)
                              (collection_errors . ,errors)))))
@@ -1077,15 +1027,12 @@ def probe_suite(
     _stage(directory, 0, 1, report)
     with stage.open("a", encoding="utf-8") as stream:
         stream.write(_SUITE_PROBE)
-    excluded = set()
-    if selection is not None:
-        excluded = state.read_test_files(strict=True).difference(selection.values())
-    request = state.write_request(selection, excluded=excluded)
+    request = state.write_request(selection, excluded=())
     minimum = lisp_string(ELISP_MINIMUM_VERSION)
     form = (f'(progn (when (version< emacs-version {minimum}) '
             f'(error "Minimum required is Emacs %s" {minimum})) '
             f"(qg-elisp-probe {lisp_string(str(root) + os.sep)} {lisp_string(spec.suite)} "
-            f"{lisp_string(str(report))} {lisp_string(str(request))} {lisp_string(str(state.test_files))}))")
+            f"{lisp_string(str(report))} {lisp_string(str(request))}))")
     command = _command(spec, root, [], stage, report)
     with temporary_directory(prefix="qg-ert-probe-") as temporary:
         child = run([*command[:-1], form], cwd=root, env={**os.environ, "TMPDIR": temporary},

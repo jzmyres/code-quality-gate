@@ -1071,7 +1071,11 @@ class _ProbeReport(TypedDict):
 
 def _unittest_probe(kind: str, arguments: list[str], selection: dict[str, str] | None) -> _ProbeReport:
     loader = _ReplayLoader(selection.values()) if selection is not None else unittest.TestLoader()
-    cases = _unittest_discovery(kind, arguments, loader)
+    try:
+        cases = _unittest_discovery(kind, arguments, loader)
+    except (Exception, SystemExit) as error:
+        return {"tests": {}, "outcomes": {},
+                "collection_errors": {"<suite startup>": f"{type(error).__name__}: {error}"}}
     ids = [case.id() for case in cases]
     files, errors = _unittest_collection(cases, ids)
     outcomes: dict[str, str] = {}

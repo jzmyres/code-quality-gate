@@ -70,6 +70,11 @@ code = false
 description = "Documentation and plans"
 checks = ["source-chars"]
 
+[classes.fixture]
+code = false
+description = "Data consumed only by the tests"
+checks = ["source-chars"]
+
 [[rule]]
 pattern = "qg.py"
 class = "entry"
@@ -111,14 +116,39 @@ class = "hooks"
 reason = "Git executes pre-push and Bash sources shell_trace.sh"
 
 [[rule]]
-pattern = "*.toml"
+pattern = "[!t]*.toml"
 class = "make-toml"
 reason = "gate configuration and pinned tool data"
 
 [[rule]]
-pattern = "[!.]*.md"
+pattern = "tools.lock.toml"
+class = "make-toml"
+reason = "pinned tool data"
+
+[[rule]]
+pattern = "[CR]*.md"
 class = "doc"
-reason = "documentation and plans"
+reason = "repository README and agent guide"
+
+[[rule]]
+pattern = "docs/*.md"
+class = "doc"
+reason = "gate documentation"
+
+[[rule]]
+pattern = "plans/*.md"
+class = "doc"
+reason = "historical plans and reviews"
+
+[[rule]]
+pattern = "tests/fixtures/*.md"
+class = "fixture"
+reason = "Markdown inputs to the tests"
+
+[[rule]]
+pattern = "tests/fixtures/*/*.toml"
+class = "fixture"
+reason = "TOML inputs to the tests"
 
 [[rule]]
 pattern = ".gitignore"
@@ -585,6 +615,7 @@ threshold = 6
 adapter = "fails_first"
 tier = 1
 enforcement = "enforced"
+test_classes = ["test", "elisp-suite", "fixture"]
 
 [history]
 commits = 500

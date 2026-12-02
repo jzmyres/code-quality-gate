@@ -1065,6 +1065,7 @@ are in `diagnostics.output_tail`.
     adapter = "fails_first"
     tier = 1
     enforcement = "enforced"
+    test_classes = ["test", "elisp-suite", "fixture"]
 
 The standard profile requires this check for Python and Emacs Lisp, with a
 threshold of zero tests passing on the base. List it in the relevant code
@@ -1075,13 +1076,21 @@ classes and give the run a judged base using `--diff-base REV` or
 unmeasured. An unsupported Python test launcher leaves the check unmeasured
 and reports the command and supported launcher kinds.
 
-The check overlays the candidate files that define the new tests onto a
-temporary checkout of the base. Replay collects only those defining files
-and measures only the new tests. Doctest replay also runs earlier examples in
-the same doctest to preserve shared state. A failure or error in a new test or
-an import or collection error in its defining file proves the test is red on the base.
-A test that passes on the base is a blocking finding. A change with no new
-tests passes. A missing or unusable base, suite startup failure, or an
+Replay starts from a temporary checkout of the base's production code and
+applies the candidate's entire test side. The required `test_classes` list names
+the inventory classes that contain test sources, support files, suite runners,
+and fixtures. Declare every class that supplies these files so each suite starts
+with all of its candidate test dependencies. Replay copies files in the listed
+classes and removes test-side files deleted by the candidate. The check measures
+only new test IDs. Doctest replay also runs earlier examples in the same doctest
+to preserve shared state.
+
+A failure or error proves a new test red. A replay startup or load failure
+proves the tests it prevents red when the same suite starts on the unmodified
+base. The report names each test proved red this way and quotes the overlay
+error. If both attempts fail to start, the check is unmeasured and reports both
+reasons. A test that passes on the base is a blocking finding. A change with no
+new tests passes after successful discovery. A missing or unusable base or an
 unavailable test result leaves the check unmeasured.
 
 For a test that deliberately documents existing behavior, add the Git trailer
