@@ -12,32 +12,34 @@ cleanup() {
         git worktree remove --force "$candidate" || status=1
     fi
     if [[ -n "$temporary" ]]; then
-        chmod -R u+w "$temporary" || status=1
         rm -rf -- "$temporary" || status=1
     fi
     exit "$status"
 }
 trap cleanup EXIT
 
-while read -r local_ref local_oid _remote_ref _remote_oid; do
+while read -r local_ref local_oid remote_ref remote_oid; do
     if [[ "$local_ref" == "(delete)" ]]; then
         continue
     fi
+    revision=$remote_main
+    if [[ "$remote_ref" == refs/heads/main ]]; then
+        revision=$remote_oid
+    fi
+    if ! base=$(git rev-parse --verify --quiet --end-of-options "${revision}^{commit}"); then
+        printf 'pre-push: missing base commit at %s\n' "$revision" >&2
+        exit 1
+    fi
     if [[ -z "$temporary" ]]; then
-        if ! base=$(git rev-parse --verify --quiet --end-of-options "${remote_main}^{commit}"); then
-            printf 'pre-push: missing base commit at %s\n' "$remote_main" >&2
-            exit 1
-        fi
         temporary=$(mktemp -d /tmp/qg-pre-push.XXXXXXXX)
-        mkdir "$temporary/base"
-        git archive "$base" | tar -x -C "$temporary/base"
-        chmod -R a-w "$temporary/base"
     fi
     commit=$(git rev-parse --verify --end-of-options "${local_oid}^{commit}")
     git -c core.hooksPath=/dev/null worktree add --quiet --detach "$temporary/candidate" "$commit"
     candidate="$temporary/candidate"
-    QG_DIFF_BASE="$base" python3 -I -B "$temporary/base/qg.py" --repo "$candidate" \
-        check --full --policy-from "$temporary/base" </dev/null
+    (
+        cd "$candidate"
+        make -k check DIFF_BASE="$base"
+    ) </dev/null
     git worktree remove --force "$candidate"
     candidate=
 done

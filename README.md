@@ -2473,10 +2473,12 @@ commit is a candidate input until its submodule path is handled by the caller. S
 [out-of-scope limits](docs/TRUST.md#out-of-scope) and their mitigations.
 
 Install the local pre-push hook with `make install-hooks`. It sets this repository's
-`core.hooksPath` to `scripts`. The hook uses the destination remote's local
-`refs/remotes/<remote>/main` as it stands, without fetching. For each pushed commit,
-it checks a temporary detached worktree with the program and policy extracted from
-that base. A missing base or a failed gate refuses the push.
+`core.hooksPath` to `scripts`. For a push to `main`, the hook uses the destination's
+advertised commit as the base. For other refs it uses the local
+`refs/remotes/<remote>/main`. It runs the candidate's `make -k check` with
+`DIFF_BASE` set to that commit, in a temporary detached worktree for each pushed
+commit. A missing base or a failed check refuses the push. The owner approves
+the CI run in GitHub.
 
 ### History
 
@@ -3074,7 +3076,7 @@ Every push to `main` and every pull request runs [`.github/workflows/check.yml`]
 on GitHub Actions; the workflow can also be dispatched manually. Jobs use the `ubuntu-latest`
 runner with the containers below.
 
-The check matrix and separate mutation job use these environments:
+The check matrix and mutation job use the following runtimes.
 
 | Job | Container | Emacs | Python | Mirrors |
 | --- | --- | --- | --- | --- |
@@ -3089,27 +3091,32 @@ Both installations are cached by image, architecture, version and digest. Every 
 runtime versions before running checks; the standalone Python assertion includes the patch version.
 The workflow itself is proven only by the CI run after landing, which the designer checks.
 
-The job setup (packages, pinned runtimes and cache restores) runs as the container's root. Each job
-then creates an unprivileged `gate` user and gives it ownership of the checkout and `QG_TOOLS_DIR`;
-after that handover, resolving the judged change, fetching pinned tools, the gate and the mutation
-run as that user through `runuser`. A restored tools cache keeps its modes and changes only ownership,
-so read-only payloads stay read-only.
+The container jobs set up packages, pinned runtimes, and caches as root. They then create an
+unprivileged `gate` user and give it ownership of the checkout and `QG_TOOLS_DIR`. Tool fetching,
+gate checks, and mutation tests run as that user through `runuser`. A restored tools cache keeps
+its modes and changes only ownership, so read-only payloads stay read-only.
 
-The check matrix checks out the full history and restores the pinned tools cache keyed on the
-environment name, architecture and `tools.lock.toml`. For a pull request it uses the event's base
-SHA. For a push to `main` it uses the event's `before` commit. The job fails if that commit is
-missing. CI extracts the base into a separate read-only directory, fetches missing tools using the
-base lock, and runs the base's `qg.py check --full --policy-from` with that directory as the trust
-root and the candidate checkout as the repository. Every check that diffs uses that same commit
-through `QG_DIFF_BASE`. Protected changes must satisfy the base's policy. On manual dispatch the
-matrix runs `make -k check` on the candidate with the merge base of the default branch as
-`QG_DIFF_BASE`. The separate Debian 13 mutation job runs only on manual dispatch and restores
-the same Debian tools cache before running `make mutation`.
+For every push to `main`, both check matrix entries wait for the owner's approval
+in the GitHub environment `judge-change`. After approval, the candidate gate
+fetches its own pinned tools and runs `make -k check` with `DIFF_BASE` set to the
+event's `before` commit. CI fails if that commit is missing. Approval lets the
+candidate program and policy run together when a push introduces a baseline
+format or metric version the base program cannot read.
 
-The first landing needs maintainer review because it adds the policy rule for `scripts/pre-push`
-and teaches the trusted Python adapter to use the bundled shard runner from outside the candidate
-checkout. The pre-change base lacks that adapter support and rejects the policy change. Once this
-revision is the base, the trusted CI invocation can run the full suite.
+**Owner's one-time setup.** In GitHub, go to **Settings → Environments**, create
+the environment `judge-change`, and add yourself under **Required reviewers**.
+Leave **Prevent self-review** off so you can approve pushes from your own account.
+Click **Save protection rules**.
+[GitHub environment setup](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments)
+
+On pull requests the matrix extracts the event's base SHA into a read-only
+directory, fetches tools using the base gate, and runs its `qg.py check --full
+--policy-from` against the candidate. The base supplies the policy and
+`QG_DIFF_BASE` so a pull request is judged against the rules it proposes to change.
+On manual dispatch the matrix runs `make -k check` on the candidate with the merge
+base of the default branch as `QG_DIFF_BASE`. The separate Debian 13 mutation job
+runs only on manual dispatch and restores the same Debian tools cache before
+running `make mutation`.
 
 A pull request that edits `.github/workflows/check.yml` runs its edited workflow. CI alone cannot
 stop a pull request that removes the check. The maintainer owns the branch protection settings

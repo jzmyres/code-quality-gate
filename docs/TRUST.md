@@ -31,6 +31,32 @@ Any other value, including a Git revision or a relative path, is a usage error
 
 A developer checking their own tree without `--policy-from` trusts that tree.
 
+## Who judges each CI event
+
+For every push to `main`, the Debian and Ubuntu check jobs wait for the owner's
+approval in the GitHub environment `judge-change`. After approval, the candidate
+gate fetches the pinned tools and runs `make -k check` with `DIFF_BASE` set to the
+event's `before` commit. The candidate program and policy can then move together
+when a push introduces a baseline format or metric version the base cannot read.
+The push checkout leaves no repository token in `.git/config` because the
+candidate's own code runs after approval.
+
+**Owner's one-time setup.** In GitHub, go to **Settings → Environments**, create
+the environment `judge-change`, and add yourself under **Required reviewers**.
+Leave **Prevent self-review** off so you can approve pushes from your own account.
+Click **Save protection rules**.
+[GitHub environment setup](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments)
+
+Pull requests run the event base's program with `--policy-from` pointing to the
+read-only copy of that base. This keeps the pull request subject to the existing
+policy and protected inputs. Manual dispatch runs the candidate's self-check
+against the merge base with the default branch and runs the separate mutation job.
+
+The pre-push hook runs the candidate's `make -k check` in a detached worktree,
+using the destination's advertised `main` commit as `DIFF_BASE` for pushes to
+`main` and the remote-tracking `main` for other refs. The owner approves the CI
+run in GitHub.
+
 ## The trusted directory
 
 `--policy-from DIR` reads the policy, baselines, tools lock and protected
@@ -293,8 +319,7 @@ schema 3 and has no `trust` key.
   The trusted directory compares files and globs only, so the caller checks the
   pin. An unprotected pin can change and become the trusted gate in a later run
   whose trusted directory contains that change.
-* **CI trust.** On pull requests and pushes to `main`, CI runs the gate and policy
-  from the event base. A pull request that edits `.github/workflows/check.yml`
+* **CI trust.** A pull request that edits `.github/workflows/check.yml`
   runs its edited workflow, so CI alone cannot stop a pull request that removes
   the check. The maintainer owns the branch protection settings **Require status
   checks to pass before merging** for the gate and **Require pull request reviews

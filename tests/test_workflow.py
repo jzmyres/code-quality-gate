@@ -198,10 +198,39 @@ class ResolveChangeStepTests(FixtureCase):
         self.assertEqual(base.stat().st_mode & 0o222, 0)
 
 
+class WorkflowTrustTests(unittest.TestCase):
+    def test_push_approval_applies_to_every_check_matrix_entry(self) -> None:
+        workflow = load_workflow(WORKFLOW)
+        self.assertIn("push", report_object(workflow, "on"))
+        jobs = report_object(workflow, "jobs")
+        check = report_object(jobs, "check")
+        self.assertEqual(
+            report_object(check.get("environment", {})).get("name"),
+            "${{ github.event_name == 'push' && 'judge-change' || '' }}",
+        )
+        self.assertEqual(set(jobs), {"check", "mutation"})
+        self.assertNotIn("if", check)
+        self.assertNotIn("needs", check)
+        self.assertEqual(check["container"], "${{ matrix.image }}")
+        matrix = report_rows(check, "strategy", "matrix", "include")
+        self.assertEqual({entry["image"] for entry in matrix}, {"debian:13", "ubuntu:26.04"})
+
+        private_import = re.compile(
+            r"\bfrom\s+quality_gate(?:\.\w+)+\s+import\s+(?:\(\s*)?"
+            r"(?:\w+(?:\s+as\s+\w+)?\s*,\s*)*_\w+"
+        )
+        for directory in (WORKFLOW.parent, GATE / "scripts"):
+            for path in directory.iterdir():
+                if path.is_file():
+                    with self.subTest(path=path.name):
+                        self.assertNotRegex(path.read_text(encoding="utf-8"), private_import)
+
+
 _FULL_ENTRIES = {
     "Makefile:check",
     ".github/workflows/check.yml:Run the gate",
     ".github/workflows/check.yml:Run the self-check",
+    ".github/workflows/check.yml:Run the approved judge",
 }
 _MAKE_CHECK = re.compile(r'(?:^|[\s;])make\s+(?:-[^\s]+\s+)*check(?:\s|$)')
 _GATE_CHECK = re.compile(r'\bqg\.py["\']?(?:\s+--repo\s+\S+)?\s+check(?:\s|$)')
@@ -250,7 +279,9 @@ class FullVerificationEntryTests(FixtureCase):
             with self.assertRaisesRegex(files.GitInspectionError, diagnostic):
                 _tracked_full_entries()
 
-    def _capture_invocation(self, entry: str, recipe: str, *make_args: str) -> list[dict[str, object]]:
+    def _capture_invocation(
+        self, entry: str, recipe: str, *make_args: str, base_checkout: bool = True,
+    ) -> list[dict[str, object]]:
         gate = self.base / "python3"
         gate.write_text(
             f"#!{sys.executable}\n"
@@ -276,11 +307,12 @@ class FullVerificationEntryTests(FixtureCase):
         environment = self.env({
             "PATH": os.pathsep.join([str(self.base), os.environ["PATH"]]),
             "QG_DIFF_BASE": "fixture-event-base",
-            "QG_BASE_DIR": str(self.base / "trusted checkout"),
             "GITHUB_WORKSPACE": str(self.repo),
         })
-        for name in ("DIFF_BASE", "MAKEFLAGS", "MFLAGS", "MAKEOVERRIDES"):
+        for name in ("DIFF_BASE", "MAKEFLAGS", "MFLAGS", "MAKEOVERRIDES", "QG_BASE_DIR"):
             environment.pop(name, None)
+        if base_checkout:
+            environment["QG_BASE_DIR"] = str(self.base / "trusted checkout")
         result = subprocess.run(
             command, cwd=self.repo, env=environment,
             capture_output=True, text=True, timeout=15,
@@ -335,14 +367,58 @@ class FullVerificationEntryTests(FixtureCase):
         workflow = load_workflow(WORKFLOW)
         self.assertIn("pull_request", report_object(workflow, "on"))
         steps = report_rows(workflow, "jobs", "check", "steps")
+        extract = next(step for step in steps if step.get("name") == "Extract the base checkout")
         trusted_step = next(step for step in steps if step.get("name") == "Run the gate")
-        self.assertEqual(trusted_step["if"], "github.event_name != 'workflow_dispatch'")
+        self.assertEqual(extract["if"], "github.event_name == 'pull_request'")
+        self.assertEqual(trusted_step["if"], extract["if"])
         [invocation] = self._capture_invocation("Run the gate", report_text(trusted_step, "run"))
         base = self.base / "trusted checkout"
         self.assertEqual(invocation["argv"], [
             "-I", "-B", str(base / "qg.py"), "--repo", str(self.repo),
             "check", "--full", "--policy-from", str(base),
         ])
+
+    def test_push_invokes_candidate_check_with_the_event_base(self) -> None:
+        workflow_steps = report_rows(load_workflow(WORKFLOW), "jobs", "check", "steps")
+        checkout = next(step for step in workflow_steps
+                        if report_text(step.get("uses", "")).startswith("actions/checkout@"))
+        self.assertEqual(
+            report_object(checkout, "with").get("persist-credentials"),
+            "${{ github.event_name != 'push' }}",
+        )
+        steps = {report_text(step, "name"): step for step in workflow_steps if "name" in step}
+        self.assertEqual(report_text(steps[STEP], "env", "BEFORE"), "${{ github.event.before }}")
+        self.assertIn("Run the approved judge", steps)
+        approved = steps["Run the approved judge"]
+        self.assertEqual(approved["if"], "github.event_name == 'push'")
+        script = report_text(approved, "run")
+        self.assertIn('make -k check DIFF_BASE="$QG_DIFF_BASE"', script)
+        invocation, _ = self._capture_invocation("Run the approved judge", script, base_checkout=False)
+        self.assertEqual(
+            invocation["argv"],
+            ["-I", "qg.py", "check", "--full", "--diff-base", "fixture-event-base", "--json"],
+        )
+        self.assertEqual(invocation["user"], "gate")
+
+    def test_tools_fetch_uses_the_checkout_for_each_event(self) -> None:
+        steps = report_rows(load_workflow(WORKFLOW), "jobs", "check", "steps")
+        extract = next(step for step in steps if step.get("name") == "Extract the base checkout")
+        fetch = next(step for step in steps if step.get("name") == "Fetch pinned tools")
+        self.assertEqual(extract["if"], "github.event_name == 'pull_request'")
+        self.assertLess(steps.index(extract), steps.index(fetch))
+        self.assertNotIn("if", fetch)
+        script = report_text(fetch, "run")
+        for event, checkout in (
+            ("pull_request", self.base / "trusted checkout"),
+            ("push", self.repo),
+            ("workflow_dispatch", self.repo),
+        ):
+            with self.subTest(event=event):
+                [invocation] = self._capture_invocation(
+                    "Fetch pinned tools", script, base_checkout=event == "pull_request",
+                )
+                self.assertEqual(invocation["argv"], ["-I", "-B", str(checkout / "qg.py"), "tools", "fetch"])
+                self.assertEqual(invocation["user"], "gate")
 
     def test_tracked_full_verification_entries_capture_explicit_full(self) -> None:
         discovered = _tracked_full_entries()
@@ -358,10 +434,9 @@ class FullVerificationEntryTests(FixtureCase):
                             if "check" in report_array(row, "argv")]
                 self.assertTrue(captured, f"{entry}: gate invocation did not resolve")
                 for row in captured:
-                    self.assertIn(
-                        "--full", report_array(row, "argv"), f"{entry}: missing --full in {row['argv']}"
-                    )
-                    self.assertIn("check", report_array(row, "argv"), entry)
+                    argv = report_array(row, "argv")
+                    self.assertIn("--full", argv, f"{entry}: missing --full in {argv}")
+                    self.assertIn("check", argv, entry)
                     self.assertEqual(row["base"], "fixture-event-base")
                     if entry.startswith(".github/workflows/"):
                         self.assertEqual(row["user"], "gate")
