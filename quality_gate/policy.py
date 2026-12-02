@@ -71,6 +71,7 @@ class AdapterName:
     PARALLEL_VARIANTS = "parallel_variants"
     PYTHON_CRAP = "python_crap"
     PYTHON_TESTS = "python_tests"
+    TEST_CPU_BUDGET = "test_cpu_budget"
     SHAPE = "shape"
     SHELL_CRAP = "shell_crap"
     SOURCE_CHARS = "source_chars"

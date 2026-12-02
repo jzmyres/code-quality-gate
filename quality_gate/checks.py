@@ -1195,7 +1195,7 @@ def _waiting_prunes(
 def _active_prune_targets(config: Config, assigned: dict[str, str | None], active: str | None) -> list[str]:
     return [
         identifier for identifier, layer in assigned.items()
-        if layer == active
+        if layer is None or layer == active
         or (config.checks[identifier].measures_history and not _later_layer(layer, active))
     ]
 
