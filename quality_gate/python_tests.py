@@ -720,12 +720,25 @@ def _probe_command(root: Path, argv: tuple[str, ...]) -> tuple[str, str, tuple[s
     raise _unsupported_probe(argv)
 
 
+def _native_probe_arguments(arguments: tuple[str, ...]) -> tuple[str, ...]:
+    remaining = iter(arguments)
+    options = []
+    for argument in remaining:
+        if argument == "--cov-context":
+            next(remaining, None)
+        elif not argument.startswith("--cov-context="):
+            options.append(argument)
+    return (*options, "-p", "no:cov")
+
+
 def probe_suite(
     root: Path, spec: object, directory: Path, selection: dict[str, str] | None,
 ) -> test_results.SuiteEvidence:
     """Discover Python test IDs or replay selected cases for a base-versus-candidate comparison."""
     assert isinstance(spec, _PythonTestsSpec)
     executable, kind, arguments = _probe_command(root, spec.run)
+    if kind == suite_probe.PYTEST and spec.coverage == CoverageMode.PYTEST:
+        arguments = _native_probe_arguments(arguments)
     state = RunState(directory)
     report = state.result
     request = state.write_request(selection)

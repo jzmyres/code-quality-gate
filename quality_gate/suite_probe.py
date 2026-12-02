@@ -73,6 +73,13 @@ class _PytestProbe:
             ]
         self.collected = True
 
+    def pytest_cmdline_main(self, config: _PytestConfig) -> None:
+        if self.selection is None:
+            options = vars(config.option)
+            if "numprocesses" in options:
+                options["numprocesses"] = 0
+                options["dist"] = "no"
+
     def pytest_sessionstart(self, session: _PytestSession) -> None:
         config = session.config
         options = vars(config.option)

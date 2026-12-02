@@ -36,8 +36,18 @@ class _Phase:
     phase: str
     outcome: Outcome
     duration: float
+    cpu_seconds: float | None
     xfail: bool
     failure: str | None
+
+
+def _seconds(value: object) -> float:
+    if (
+        not isinstance(value, (int, float)) or isinstance(value, bool)
+        or not math.isfinite(value) or value < 0
+    ):
+        raise ValueError("invalid pytest phase timing")
+    return float(value)
 
 
 def _phase(value: object) -> _Phase:
@@ -45,15 +55,12 @@ def _phase(value: object) -> _Phase:
     phase, outcome = row["phase"], Outcome(str(row["outcome"]))
     if phase not in _PHASES or outcome not in (Outcome.PASSED, Outcome.FAILED, Outcome.SKIPPED):
         raise ValueError(f"invalid phase or outcome: {phase!r}, {outcome!r}")
-    duration, xfail, failure = row["duration_seconds"], row["xfail"], row["failure"]
-    if (
-        not isinstance(duration, (int, float)) or isinstance(duration, bool)
-        or not math.isfinite(duration) or duration < 0
-    ):
-        raise ValueError("invalid pytest phase duration")
+    duration = _seconds(row["duration_seconds"])
+    cpu = row.get("cpu_seconds")
+    xfail, failure = row["xfail"], row["failure"]
     if type(xfail) is not bool or (failure is not None and not isinstance(failure, str)):
         raise ValueError("invalid pytest phase status")
-    return _Phase(str(phase), outcome, duration, xfail, failure)
+    return _Phase(str(phase), outcome, duration, None if cpu is None else _seconds(cpu), xfail, failure)
 
 
 def _outcome(phases: list[_Phase]) -> Outcome:
@@ -74,7 +81,12 @@ def _record(node: str, position: int, value: object) -> TestRecord:
         raise ValueError(f"{node}: incomplete or duplicate pytest phases")
     outcome = _outcome(phases)
     details = "\n".join(row.failure for row in phases if row.failure)
-    return TestRecord(node, outcome, sum(row.duration for row in phases), details, outcome, position)
+    measured_cpu = [row.cpu_seconds for row in phases if row.cpu_seconds is not None]
+    cpu = math.fsum(measured_cpu) if len(measured_cpu) == len(phases) else None
+    return TestRecord(
+        node, outcome, math.fsum(row.duration for row in phases), details, outcome, position,
+        cpu_seconds=cpu,
+    )
 
 
 @dataclass(frozen=True)
