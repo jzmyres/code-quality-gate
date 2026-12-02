@@ -61,6 +61,7 @@ from quality_gate import (
     verification,
     worklist,
 )
+from quality_gate.adapter_core import occurrence_spec
 from quality_gate.adapters import _evaluate, _load_baseline, load_config
 from quality_gate.runner import Diagnostics, RunResult
 
@@ -200,6 +201,7 @@ def _package_imports(tree: ast.AST) -> Iterator[str]:
 
 class ArchitectureTests(unittest.TestCase):
     def test_descriptors_belong_to_their_checks(self) -> None:
+        occurrence_adapters = {"comments", "compat_shims", "swallowed_errors"}
         for descriptor in adapters.ADAPTERS.values():
             with self.subTest(adapter=descriptor.name):
                 if descriptor.name == "module_contracts":
@@ -211,8 +213,11 @@ class ArchitectureTests(unittest.TestCase):
                         descriptor.parse.func if isinstance(descriptor.parse, partial) else descriptor.parse
                     )
                     run = descriptor.run.func if isinstance(descriptor.run, partial) else descriptor.run
-                    owner = inspect.getmodule(parse)
-                    self.assertIs(inspect.getmodule(run), owner)
+                    owner = inspect.getmodule(run)
+                    if descriptor.name in occurrence_adapters:
+                        self.assertIs(parse, occurrence_spec)
+                    else:
+                        self.assertIs(inspect.getmodule(parse), owner)
                 self.assertIsNotNone(owner)
                 self.assertIsNot(owner, adapters)
                 self.assertTrue(any(value is descriptor for value in vars(owner).values()))

@@ -247,12 +247,21 @@ class ElispTestsSpec:
 suite_spec = partial(ParsedSpec, metric_version="test-count/1", evidence=("tests",))
 
 
+_OCCURRENCE_METRIC_VERSIONS = {
+    policy.AdapterName.COMMENTS: "comments/1",
+    policy.AdapterName.COMPAT_SHIMS: "compat-shims/1",
+    policy.AdapterName.SWALLOWED_ERRORS: "swallowed-errors/1",
+}
+
+
 def occurrence_spec(
-    raw: RawTable, root: Path, path: Path, key: str, *, metric_version: str,
+    raw: RawTable, root: Path, path: Path, key: str, *, adapter: str,
 ) -> ParsedSpec:
     """Read the baseline for a static occurrence check with a zero threshold."""
-    return ParsedSpec(None, metric_version, ("static",), threshold=0,
-                      baseline=baseline_path(raw, root, path, key))
+    return ParsedSpec(
+        None, _OCCURRENCE_METRIC_VERSIONS[adapter], ("static",), threshold=0,
+        baseline=baseline_path(raw, root, path, key),
+    )
 
 
 _MEASUREMENT_LABELS = {

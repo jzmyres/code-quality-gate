@@ -593,7 +593,6 @@ tier = 1
 enforcement = "enforced"
 min_family = 3
 min_nodes = 20
-baseline = "quality-gate-parallel-variants.toml"
 
 [checks.verification]
 adapter = "verification"

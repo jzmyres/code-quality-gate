@@ -479,10 +479,6 @@ def _measure(
     return sorted(findings, key=lambda row: (row.path, row.line)), errors
 
 
-def _comments_spec(raw: policy.RawTable, root: Path, path: Path, key: str) -> policy.ParsedSpec:
-    return occurrence_spec(raw, root, path, key, metric_version="comments/1")
-
-
 def _comment_occurrence(row: Finding) -> static_findings.Occurrence:
     location = ratchet.Location(row.path, row.line, row.line)
     return static_findings.Occurrence(row.path, row.signature, (location,), dict(row.report()))
@@ -520,6 +516,9 @@ def _run_comments(context: AdapterContext) -> CheckResult:
         ),
     )
 
+
+
+_comments_spec = partial(occurrence_spec, adapter=policy.AdapterName.COMMENTS)
 
 
 ADAPTER = AdapterDescriptor(

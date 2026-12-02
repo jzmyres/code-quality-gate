@@ -1720,7 +1720,6 @@ table:
     enforcement = "enforced"
     min_family = 3
     min_nodes = 20
-    baseline = "quality-gate-parallel-variants.toml"
 
 `parallel_variants` belongs to the interface layer. Assign it to the production code
 classes you want to measure. It reports one finding for each family of at least

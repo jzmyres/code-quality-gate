@@ -75,6 +75,7 @@ class AdapterName:
     SHELL_CRAP = "shell_crap"
     SOURCE_CHARS = "source_chars"
     SURFACE_OWNER = "surface_owner"
+    SWALLOWED_ERRORS = "swallowed_errors"
     TEST_COST = "test_cost"
     TYPES = "types"
     UNTYPED_INTERIOR = "untyped_interior"
