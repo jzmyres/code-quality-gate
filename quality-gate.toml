@@ -367,9 +367,17 @@ entry_points = ["quality_gate/shell_crap.py"]
 allowed_dependencies = ["core", "crap", "other-adapters"]
 
 [modules.python-tests]
-files = ["quality_gate/python_tests.py", "quality_gate/pytest_evidence.py", "quality_gate/suite_probe.py"]
-entry_points = ["quality_gate/python_tests.py", "quality_gate/pytest_evidence.py", "quality_gate/suite_probe.py"]
-allowed_dependencies = ["core", "python", "python-crap", "other-adapters", "test-results"]
+files = [
+    "quality_gate/python_tests.py", "quality_gate/pytest_evidence.py", "quality_gate/suite_probe.py",
+    "quality_gate/test_cpu_budget.py",
+]
+entry_points = [
+    "quality_gate/python_tests.py", "quality_gate/pytest_evidence.py", "quality_gate/suite_probe.py",
+    "quality_gate/test_cpu_budget.py",
+]
+allowed_dependencies = [
+    "core", "python", "python-crap", "other-adapters", "test-results", "fails-first", "ratchet",
+]
 
 [modules.elisp-tests]
 files = ["quality_gate/elisp_tests.py"]
