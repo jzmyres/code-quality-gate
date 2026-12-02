@@ -61,6 +61,7 @@ class _PytestProbe:
         self.errors: dict[str, str] = {}
         self.root = Path.cwd()
         self.collected = False
+        self.pytest_cmdline_main = self._serial_collection
 
     def pytest_collection_finish(self, session: _PytestSession) -> None:
         self.files = {item.nodeid: _relative_source(item.path) for item in session.items}
@@ -73,7 +74,7 @@ class _PytestProbe:
             ]
         self.collected = True
 
-    def pytest_cmdline_main(self, config: _PytestConfig) -> None:
+    def _serial_collection(self, config: _PytestConfig) -> None:
         if self.selection is None:
             options = vars(config.option)
             if "numprocesses" in options:
