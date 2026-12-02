@@ -1116,6 +1116,45 @@ and read hashes for tracked regular files discovered in its evidence. Python aud
 observe file opens and child launches. Native I/O and processes launched without the
 gate prefix can require separate evidence for impact selection.
 
+### Test CPU budget
+
+A `test_cpu_budget` check uses the native evidence from an earlier `python_tests`
+check with `coverage = "pytest"`. For example:
+
+    [checks.test-cpu]
+    adapter = "test_cpu_budget"
+    tier = 1
+    enforcement = "advisory"
+    requires = "tests"
+    max_test_cpu_seconds = 60
+    max_new_test_cpu_seconds = 30
+    tolerance_seconds = 0.05
+    baseline = "test-cpu.toml"
+
+CPU time is the pytest process's user plus system time in setup, call and teardown.
+The case records include that sum and the wall time, including when xdist runs the
+case. CPU time of separate subprocesses is outside the per-process measurement.
+The check reports the largest CPU contributors by case and defining file.
+
+Record the summed CPU budget as the `@total` subject in a reasoned
+`test-cpu-seconds/1` baseline. Existing cases that need an exception use their
+complete pytest node ID as the subject. The absolute tolerance applies to recorded
+bounds. The ceilings for unbaselined cases and newly collected cases apply directly.
+With a new-test ceiling configured, the gate compares native IDs against `--diff-base`,
+`QG_DIFF_BASE`, or the configured `base` (default `HEAD^`). A newly collected case
+must meet the new-case ceiling.
+
+Advisory mode measures and reports before enforcement. Compare consecutive runs
+using their CPU measurements and the chosen tolerance. An enforced check needs
+a recorded total bound and complete execution evidence. Skipped or deselected
+cases leave the total unmeasured and appear in the result. The suite's separate
+wall timeout still applies.
+
+Trusted comparison blocks baseline growth and looser bounds. Use
+`check --prune test-cpu` to remove deleted or now-compliant entries and to tighten
+measured bounds, including the total. Pruning uses the measured seconds before
+tolerance is added.
+
 ### Tests that fail on the base
 
     [checks.fails-first]
