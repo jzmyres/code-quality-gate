@@ -370,6 +370,32 @@ def _base_policy(path: Path) -> RawTable:
         return {}
 
 
+def base_suite_ids(context: AdapterContext, revision: str, name: str) -> set[str]:
+    """Read the complete native discovery of one named suite on the judged revision."""
+    drivers = {
+        language.suite.adapter: language.suite
+        for language in language_records(context.language_drivers).values() if language.suite is not None
+    }
+    adapter = context.config.checks[name].adapter
+    with temporary_directory(prefix="qg-base-suite-") as directory:
+        base = Path(directory) / "repo"
+        _checkout(context.root, revision, base)
+        path = base / context.config.path.name
+        matches = [suite for suite in _base_suite_declarations(_base_policy(path)) if suite.name == name]
+        if not matches:
+            return set()
+        declaration = matches[0]
+        if declaration.adapter != adapter or adapter not in drivers:
+            raise MeasurementUnavailableError(f"suite {name} changed its test adapter")
+        parser = ADAPTERS[adapter].parse
+        assert parser is not None
+        spec = parser(declaration.fields, base, path, f"checks.{name}").spec
+        receipt = _Suite(name, drivers[adapter], spec).discover(base)
+        if receipt.collection_errors:
+            raise MeasurementUnavailableError(_collection_failure(receipt.collection_errors))
+        return set(receipt.tests)
+
+
 def _measure(context: AdapterContext, sha: str, suites: list[_Suite], policy: _SuitePolicy) -> _Evidence:
     evidence = _Evidence()
     if not suites:
