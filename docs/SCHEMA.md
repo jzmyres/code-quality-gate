@@ -408,7 +408,7 @@ A missing check, an advisory check in place of an enforced check, or a class ass
 covers none of a detected language's files causes a load error naming the adapter, language and
 file count. A threshold looser than the standard causes a load error naming the check, its value
 and the standard. Use a baseline for existing debt. The shell has no registered lint driver.
-The comments adapter also reads selected Make and TOML files.
+The comments adapter also reads selected Make, TOML, and YAML files.
 
 When upgrading the gate pin, every consumer must declare an enforced `secrets` check and install
 the pinned Betterleaks scanner. Consumers with detected Python files must also declare an enforced
@@ -789,13 +789,16 @@ language dispatch and caches the result for the rest of the run. Inventory
 leaves unselected symlink targets unopened. Language precedence is
 independent of which checks a class lists.
 
-The comments adapter recognizes `Makefile`, `GNUmakefile`, and `.mk` as Makefiles
-and `.toml` as TOML when inventory has no language for the path. Both formats
-have comment drivers in the registry. The Makefile driver inventories Make
+The comments adapter recognizes `Makefile`, `GNUmakefile`, and `.mk` as Makefiles,
+`.toml` as TOML, and `.yml` and `.yaml` as YAML when inventory has no language
+for the path. The Makefile driver inventories Make
 comments outside recipes and literal shell comments in recipes, including
 recipes following a target's semicolon. It reads source without expanding Make
 variables. The TOML driver reads `#` outside basic, literal, and multiline
-strings. Neither format has comment exceptions.
+strings. The YAML driver reports full-line and trailing comments and preserves
+hashes inside quoted and block scalars or within plain scalars such as URL
+fragments. As with other inputs, YAML files are read only when their class
+lists the comments check.
 
 The shared `quality_gate/shell_syntax.py` module feeds source bytes to the
 pinned shfmt from the tools directory on stdin with `--to-json` and

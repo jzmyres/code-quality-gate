@@ -477,8 +477,8 @@ the published vocabulary prover, run
 shell environment access, swallowed errors, names, module edges, CRAP, and native suite discovery,
 selection, and result translation.
 [The adapter composition](quality_gate/adapters.py) owns the immutable driver table for Python (`python`),
-Emacs Lisp (`lisp`), shell (`bash`), Makefiles (`make`), and TOML (`toml`).
-The Makefile and TOML records supply only comments. A check that requests an unavailable
+Emacs Lisp (`lisp`), shell (`bash`), Makefiles (`make`), TOML (`toml`), and YAML (`yaml`).
+The Makefile, TOML, and YAML records supply only comments. A check that requests an unavailable
 measurement reports the language and measurement as unmeasured.
 
 To add a language, bind one record in the language registry. Put its measurement
@@ -521,10 +521,13 @@ takes precedence over the suffix. The shell family includes `sh`, `bash`,
 reads Emacs Lisp files. The shared `quality_gate/shell_syntax.py` module
 sends source bytes to the pinned shfmt from the gate's tools directory
 and validates the caller's JSON fields within the remaining check deadline.
-The comments registry recognizes `Makefile`, `GNUmakefile`, `.mk`, and `.toml`
+The comments registry recognizes `Makefile`, `GNUmakefile`, `.mk`, `.toml`, `.yml`, and `.yaml`
 when inventory supplies no language. In Makefiles it counts Make comments
 outside recipes and shell comments in recipes. In TOML it counts hashes outside
-basic, literal, and multiline strings.
+basic, literal, and multiline strings. In YAML it counts full-line and trailing
+comments and treats hashes in quoted scalars, block scalars, and unbroken plain
+scalars such as URL fragments as content. The gate's own workflow is selected
+through its `build` class.
 Parser errors, timeouts, and missing drivers fail the check and name the file.
 The failure reason lists findings and file errors in path and line order, with
 file errors at line 0.

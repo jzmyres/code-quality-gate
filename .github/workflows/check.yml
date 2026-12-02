@@ -35,7 +35,6 @@ jobs:
             timeout: 85
     runs-on: ubuntu-latest
     container: ${{ matrix.image }}
-    # Fixed at about 5 x the longest observed run as of 2026-10-31; raise the bound if the program grows.
     timeout-minutes: ${{ matrix.timeout }}
     env:
       QG_TOOLS_DIR: /tmp/qg-tools
@@ -50,13 +49,12 @@ jobs:
       - name: Restore pinned Emacs
         if: matrix.name == 'ubuntu2604'
         id: emacs-cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: /opt/qg-emacs
           key: ${{ matrix.image }}-${{ runner.arch }}-emacs-${{ env.EMACS_VERSION }}-${{ env.EMACS_SHA256 }}
       - name: Build pinned batch Emacs
         if: matrix.name == 'ubuntu2604' && steps.emacs-cache.outputs.cache-hit != 'true'
-        # Fixed at about 5 x the longest observed run as of 2026-10-31; raise the bound if the program grows.
         timeout-minutes: 15
         run: |
           apt-get install -y --no-install-recommends build-essential libncurses-dev pkg-config texinfo
@@ -76,7 +74,7 @@ jobs:
       - name: Restore pinned Python
         if: matrix.name == 'ubuntu2604'
         id: python-cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: /opt/qg-python
           key: ${{ matrix.image }}-${{ runner.arch }}-python-${{ env.PYTHON_VERSION }}-${{ env.PYTHON_SHA256 }}
@@ -106,12 +104,12 @@ jobs:
           python3 --version
           emacs -Q --batch --eval '(unless (equal emacs-version (getenv "EXPECTED_EMACS")) (kill-emacs 1))'
           python3 -c 'import os, sys; expected = os.environ["EXPECTED_PYTHON"]; actual = ".".join(map(str, sys.version_info[:len(expected.split("."))])); assert actual == expected, (expected, actual)'
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           fetch-depth: 0
           persist-credentials: ${{ github.event_name != 'push' }}
       - name: Restore pinned tools
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: ${{ env.QG_TOOLS_DIR }}
           key: ${{ matrix.name }}-${{ runner.arch }}-${{ hashFiles('tools.lock.toml') }}
@@ -158,14 +156,12 @@ jobs:
         run: runuser -u gate -- id -un
       - name: Run the gate
         if: github.event_name == 'pull_request'
-        # Fixed at about 5 x the longest observed run as of 2026-10-31; raise the bound if the program grows.
         timeout-minutes: 60
         run: |
           runuser -u gate -- env QG_DIFF_BASE="$QG_DIFF_BASE" \
             python3 -I -B "$QG_BASE_DIR/qg.py" --repo "$GITHUB_WORKSPACE" check --full --policy-from "$QG_BASE_DIR"
       - name: Run the self-check
         if: github.event_name == 'workflow_dispatch'
-        # Fixed at about 5 x the longest observed run as of 2026-10-31; raise the bound if the program grows.
         timeout-minutes: 60
         run: |
           printf 'the gate judges the change from %s\n' "$QG_DIFF_BASE"
@@ -179,7 +175,6 @@ jobs:
     if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     container: debian:13
-    # Fixed at about 5 x the longest observed run as of 2026-10-31; raise the bound if the program grows.
     timeout-minutes: 130
     env:
       QG_TOOLS_DIR: /tmp/qg-tools
@@ -192,9 +187,9 @@ jobs:
           python3 --version
           emacs -Q --batch --eval '(unless (equal emacs-version (getenv "EMACS_VERSION")) (kill-emacs 1))'
           python3 -c 'import sys; assert sys.version_info[:2] == (3, 13), sys.version'
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - name: Restore pinned tools
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: ${{ env.QG_TOOLS_DIR }}
           key: debian13-${{ runner.arch }}-${{ hashFiles('tools.lock.toml') }}
@@ -208,7 +203,5 @@ jobs:
       - name: Show the unprivileged user
         run: runuser -u gate -- id -un
       - name: Mutation-test gate decisions
-        # Each mutant first runs the tests that reach its target; the full suite confirms survivors and unattributed or unreached cases.
-        # Fixed at about 5 x the longest observed run as of 2026-10-31; raise the bound if the program grows.
         timeout-minutes: 120
         run: runuser -u gate -- make mutation

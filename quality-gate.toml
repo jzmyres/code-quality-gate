@@ -58,7 +58,7 @@ checks = ["source-chars"]
 [classes.build]
 code = false
 description = "Self-check orchestration"
-checks = ["source-chars"]
+checks = ["source-chars", "comments"]
 
 [classes.make-toml]
 code = false

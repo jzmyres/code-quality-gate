@@ -13,6 +13,7 @@ from . import comments
 from .adapter_core import AdapterContext, ElispTestsSpec, LanguageRegistry, unavailable_measurement
 from .comments import MAKE as MAKE
 from .comments import TOML as TOML
+from .comments import YAML as YAML
 from .comments import comment_language as comment_language
 from .files import select_files
 from .graph_evidence import EdgeDriver

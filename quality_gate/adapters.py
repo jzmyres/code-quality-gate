@@ -286,6 +286,7 @@ _DRIVER_REGISTRY = MappingProxyType({
     **LANGUAGE_DRIVERS,
     languages.MAKE: languages.Language(comments.measure_make, None, None, None, None),
     languages.TOML: languages.Language(comments.measure_toml, None, None, None, None),
+    languages.YAML: languages.Language(comments.measure_yaml, None, None, None, None),
 })
 
 
