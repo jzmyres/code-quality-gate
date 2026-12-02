@@ -53,8 +53,13 @@ class _PluginManager(Protocol):
     register: Callable[[_Evidence], str | None]
 
 
+class _CollectionHooks(Protocol):
+    pytest_deselected: Callable[..., object]
+
+
 class _Config(Protocol):
     pluginmanager: _PluginManager
+    hook: _CollectionHooks
     getoption: Callable[[str], str | None]
 
 
@@ -135,6 +140,20 @@ class _Audit(Protocol):
         ...
 
 
+class _Selection(TypedDict):
+    collection: dict[str, str]
+    selected: list[str]
+    changed_tests: list[str]
+
+
+def _selection() -> _Selection | None:
+    request = os.environ.get("QG_PYTEST_SELECTION")
+    if request is None:
+        return None
+    result: _Selection = json.loads(Path(request).read_text(encoding="utf-8"))
+    return result
+
+
 class _Evidence:
     def __init__(self, target: Path, cover: _Driver, audit: _Audit, *, worker: bool) -> None:
         self.target = target
@@ -145,6 +164,8 @@ class _Evidence:
         self.phases: dict[str, list[_PhaseReport]] = {}
         self.audit = audit
         self.paths: dict[str, str] = {}
+        self.selection = _selection()
+        self.pytest_collection_modifyitems = self._select
         self.pytest_runtest_setup = self._setup
         self.pytest_runtest_call = self._call
         self.pytest_runtest_teardown = self._teardown
@@ -193,6 +214,31 @@ class _Evidence:
     def _deselect(self, items: list[_Item]) -> None:
         self.deselected.extend(item.nodeid for item in items)
         self._paths(items)
+
+    @_hookimpl(wrapper=True, tryfirst=True)
+    def _select(self, config: _Config, items: list[_Item]) -> Generator[None]:
+        yield
+        if self.selection is None:
+            return
+        self._paths(items)
+        expected = self.selection["collection"]
+        changed_tests = set(self.selection["changed_tests"])
+        observed = {item.nodeid: self.paths[item.nodeid] for item in items}
+        if any(expected[node] != observed[node] for node in expected.keys() & observed.keys()):
+            raise pytest.UsageError("targeted pytest collection moved an existing node")
+        added = observed.keys() - expected.keys()
+        missing = expected.keys() - observed.keys()
+        if any(observed[node] not in changed_tests for node in added) or any(
+            expected[node] not in changed_tests for node in missing
+        ):
+            raise pytest.UsageError("targeted pytest collection changed outside edited tests")
+        required = set(self.selection["selected"]) | added
+        remaining = [item for item in items if item.nodeid in required]
+        unused = [item for item in items if item.nodeid not in required]
+        items[:] = remaining
+        for node in missing:
+            self.paths.pop(node, None)
+        config.hook.pytest_deselected(items=unused)
 
     def _finish_collection(self, session: _Session) -> None:
         self.collection = [item.nodeid for item in session.items]
@@ -282,7 +328,8 @@ def _load_initial_conftests(early_config: _Config) -> None:
         cover = import_module("coverage").Coverage.current()
     if cover is None:
         raise pytest.UsageError("gate coverage is inactive")
-    evidence = _Evidence(report, cover, driver._ReadAudit(Path(prefix[4])), worker=worker)
+    audit = driver._ReadAudit(Path(prefix[4]), controller=own_process)
+    evidence = _Evidence(report, cover, audit, worker=worker)
     evidence.audit.install()
     manager.register(evidence)
 

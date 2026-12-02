@@ -17,7 +17,19 @@ from .json_input import array, load_json, mapping
 from .test_results import Outcome, TestRecord
 
 REPORT_NAME = "pytest.json"
-_PHASES = ("setup", "call", "teardown")
+_SETUP = "setup"
+_TEARDOWN = "teardown"
+_PHASES = (_SETUP, "call", _TEARDOWN)
+
+
+def context_node(context: str) -> str:
+    """Read the node ID from a coverage context, including IDs containing separators."""
+    if not context:
+        return ""
+    node, separator, phase = context.rpartition("|")
+    if not separator or not node or phase not in (_SETUP, "run", _TEARDOWN):
+        raise ValueError("unsupported coverage context")
+    return node
 
 
 def _strings(value: object, field: str) -> list[str]:
@@ -69,7 +81,7 @@ def _outcome(phases: list[_Phase]) -> Outcome:
 
 def _record(node: str, position: int, value: object) -> TestRecord:
     phases = [_phase(row) for row in array(value, node)]
-    names = _PHASES if phases and phases[0].outcome == Outcome.PASSED else ("setup", "teardown")
+    names = _PHASES if phases and phases[0].outcome == Outcome.PASSED else (_SETUP, _TEARDOWN)
     if tuple(row.phase for row in phases) != names:
         raise ValueError(f"{node}: incomplete or duplicate pytest phases")
     outcome = _outcome(phases)
@@ -196,6 +208,7 @@ def export_members(
         "source_root": str(root),
         "source_hashes": _file_hashes(root, files & tracked),
         "read_hashes": _file_hashes(root, reads & tracked),
+        "unbound_reads": sorted(name for name in reads - tracked if (root / name).exists()),
     }
     return {
         ".coverage": evidence.path,

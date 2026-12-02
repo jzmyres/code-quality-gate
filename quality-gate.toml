@@ -168,6 +168,7 @@ files = [
     "quality_gate/api_shape.py",
     "quality_gate/checks.py",
     "quality_gate/coverage_export.py",
+    "quality_gate/impact_anchor.py",
     "quality_gate/cli.py",
     "quality_gate/comments.py",
     "quality_gate/compat_shims.py",
@@ -204,6 +205,7 @@ entry_points = [
     "quality_gate/api_shape.py",
     "quality_gate/checks.py",
     "quality_gate/coverage_export.py",
+    "quality_gate/impact_anchor.py",
     "quality_gate/cli.py",
     "quality_gate/comments.py",
     "quality_gate/compat_shims.py",
@@ -367,8 +369,14 @@ entry_points = ["quality_gate/shell_crap.py"]
 allowed_dependencies = ["core", "crap", "other-adapters"]
 
 [modules.python-tests]
-files = ["quality_gate/python_tests.py", "quality_gate/pytest_evidence.py", "quality_gate/suite_probe.py"]
-entry_points = ["quality_gate/python_tests.py", "quality_gate/pytest_evidence.py", "quality_gate/suite_probe.py"]
+files = [
+    "quality_gate/python_tests.py", "quality_gate/pytest_evidence.py", "quality_gate/suite_probe.py",
+    "quality_gate/python_impact.py",
+]
+entry_points = [
+    "quality_gate/python_tests.py", "quality_gate/pytest_evidence.py", "quality_gate/suite_probe.py",
+    "quality_gate/python_impact.py",
+]
 allowed_dependencies = ["core", "python", "python-crap", "other-adapters", "test-results"]
 
 [modules.elisp-tests]
@@ -484,8 +492,10 @@ boundary = [
     "quality_gate/covrun.py",
     "quality_gate/elisp_lang.py",
     "quality_gate/env_surface.py",
+    "quality_gate/impact_anchor.py",
     "quality_gate/policy.py",
     "quality_gate/pytest_evidence.py",
+    "quality_gate/python_impact.py",
     "quality_gate/qg_pytest_coverage.py",
     "quality_gate/ratchet.py",
     "quality_gate/regexrun.py",

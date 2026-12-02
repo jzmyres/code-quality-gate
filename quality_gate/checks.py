@@ -20,7 +20,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from types import FrameType
 
-from . import coverage_export
+from . import coverage_export, impact_anchor
 from . import gate_result as gate_result
 from .adapter_core import AdapterContext
 from .adapters import (
@@ -398,6 +398,7 @@ class CheckOptions:
     scope: CheckScope | None = None
     ledger_path: str | None = None
     coverage_export: str | None = None
+    test_impact: str | None = None
     record: tuple[str, str] | None = None
 
 
@@ -686,6 +687,7 @@ class _ContractDestination:
 
 @dataclass(frozen=True, kw_only=True)
 class _CheckAuthorization:
+    test_impact: str | None = None
     trust: Trust | None
     notices: list[str]
 
@@ -1471,8 +1473,8 @@ def _hygiene_check(root: Path, config: Config) -> CheckResult:
     )
 
 DECISION_MESSAGES = {
-    "accepted": "check: passed",
-    "accepted_with_exceptions": "check: passed with exceptions",
+    gate_result.ACCEPTED: "check: passed",
+    gate_result.ACCEPTED_WITH_EXCEPTIONS: "check: passed with exceptions",
     "partial": "check: partial run passed",
 }
 
@@ -1570,6 +1572,12 @@ _FULL_MEASUREMENT_REASONS = {
 def _full_measurement_reason(result: CheckResult) -> str | None:
     if result.execution == "not_run" or result.outcome == NOT_APPLICABLE:
         return None
+    if result.adapter == AdapterName.PYTHON_TESTS:
+        match result.report_fields.get("test_impact"):
+            case {"mode": "delta"}:
+                return None
+            case {"mode": "full", "widening_reason": str(reason)}:
+                return reason
     return _FULL_MEASUREMENT_REASONS.get(result.adapter)
 
 
@@ -2106,7 +2114,12 @@ def _execute_check_run(
     try:
         with _check_trust(trust):
             active = trust.activate() if trust is not None else contextlib.nullcontext()
-            with active:
+            trusted = trust.identity_before if trust is not None else None
+            impact = (
+                impact_anchor.use_impact(root, authorization.test_impact, trusted)
+                if selection.scope.name == "targeted" else contextlib.nullcontext()
+            )
+            with active, impact:
                 code, document = _run_check_engine(
                     root,
                     config,
@@ -2395,7 +2408,7 @@ def _command_check(
             requested=requested, only_ids=options.only_ids, scope=scope, json_output=json_output
         ),
         recording=_RunRecords(results=results, ledger=ledger, export=export),
-        authorization=_CheckAuthorization(trust=trust, notices=notices),
+        authorization=_CheckAuthorization(trust=trust, notices=notices, test_impact=options.test_impact),
     )
     end = _sample_ledger_end(root, config, ledger, results, document)
     writes: list[bool] = []

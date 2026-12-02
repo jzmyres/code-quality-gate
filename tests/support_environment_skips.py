@@ -13,6 +13,10 @@ _SKIP_NAMES = {
     "__unittest_skip__",
 }
 _ALLOWED_SKIPS = {
+    "test_pytest_impact.py:<module>": "Impact fixtures require optional pytest support.",
+    "test_pytest_impact.py:PytestImpactTests": "The fixtures compare real full and selected pytest runs.",
+    "test_pytest_impact.py:PytestImpactTests.test_shared_worker_collection_preserves_the_selected_set":
+        "The selected collection fixture requires the optional pytest-xdist plugin.",
     "test_pytest_coverage.py:<module>": "The integration fixture depends on optional pytest support.",
     "test_pytest_coverage.py:PytestCoverageTests": "The integration fixture runs native pytest.",
     "test_pytest_coverage.py:PytestCoverageTests.test_xdist_preserves_the_same_contexts":

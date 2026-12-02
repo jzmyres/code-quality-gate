@@ -14,7 +14,8 @@ from functools import partial
 from pathlib import Path
 from typing import TypedDict, TypeGuard
 
-from . import languages, output_patterns, policy, pytest_evidence, resources, shell_syntax
+from . import impact_anchor, languages, output_patterns, policy, pytest_evidence, python_impact
+from . import resources, shell_syntax
 from . import suite_probe, test_results
 from . import test_shards as test_shards
 from .adapter_core import AdapterContext, AdapterDescriptor, deferred_measurement, spec_budget, suite_spec
@@ -27,7 +28,7 @@ from .coverage_tool import (
     write_coverage_config,
 )
 from .files import MeasurementUnavailableError
-from .gate_result import CheckResult, TestEvidence, TimedCheck, tests_result
+from .gate_result import ERROR, CheckResult, TestEvidence, TimedCheck, tests_result
 from .json_input import load_json
 from .policy import (
     DEFAULT_TESTS_BUDGET_SECONDS,
@@ -511,10 +512,71 @@ type _Translator = Callable[[Path | None], test_results.UnittestEvidence]
 
 
 def _run_python_tests(context: AdapterContext) -> CheckResult:
-    """Execute the configured test suite and assemble verified coverage and case totals."""
+    """Execute a complete suite or a targeted suite backed by a verified full run."""
+    impact = impact_anchor.CURRENT_IMPACT.get()
+    spec = context.check.spec
+    assert isinstance(spec, _PythonTestsSpec)
+    reason = None
+    if impact is not None and spec.coverage == CoverageMode.PYTEST:
+        reason = impact.reason
+        if impact.anchor is not None:
+            try:
+                return _run_delta(context, impact.anchor)
+            except (GateError, OSError, KeyError, ValueError, SyntaxError) as error:
+                if not impact.anchor.still_current():
+                    reason = "candidate changed during targeted test measurement"
+                    source = TimedCheck(
+                        check=context.check, spec=spec, start=time.monotonic(), prefix=context.prefix,
+                    )
+                    return tests_result(
+                        reason, configuration_error=True,
+                        evidence=TestEvidence(outcome=ERROR, execution=ERROR), source=source,
+                    )
+                reason = str(error)
     sampler = resources.Sampler()
     result = _run_suite(context, sampler)
+    if reason is not None:
+        result.report_fields["test_impact"] = dict(mode="full", widening_reason=reason)
     return test_results.report_resources(context, result, sampler)
+
+
+def _run_delta(context: AdapterContext, anchor: impact_anchor.ImpactAnchor) -> CheckResult:
+    if _needs_complete_suite(context):
+        raise MeasurementUnavailableError("another check requires complete suite execution evidence")
+    plan = python_impact.plan_suite(anchor, context.check.id, context.evidence_dir / "anchor")
+    directory = context.evidence_dir / "delta"
+    directory.mkdir()
+    request = directory / "selection.json"
+    plan.write_request(request)
+    sampler = resources.Sampler()
+    attempt = replace(context, evidence_dir=directory)
+    result = _run_suite(attempt, sampler, selection=request)
+    report = directory / "data" / pytest_evidence.REPORT_NAME
+    observed = pytest_evidence.read_pytest_evidence(report, complete=result.outcome == "pass")
+    if any(record.outcome in (test_results.Outcome.FAILED, test_results.Outcome.ERRORED)
+           for record in observed.records):
+        if not anchor.still_current():
+            raise MeasurementUnavailableError("candidate identity changed during the targeted suite")
+        result.report_fields["test_impact"] = plan.report(observed)
+        return test_results.report_resources(context, result, sampler)
+    evidence = result.adapter_data
+    if not isinstance(evidence, test_results.CoverageEvidence) or result.outcome != "pass":
+        raise MeasurementUnavailableError(result.reason or "targeted suite did not produce usable evidence")
+    python_impact.merge_impact(plan, observed, evidence.path)
+    total = len(observed.paths)
+    result.tests_ran, result.tests_skipped = total, 0
+    result.measurement = dict(tests=total)
+    result.report_fields["test_impact"] = plan.report(observed)
+    return test_results.report_resources(context, result, sampler)
+
+
+def _needs_complete_suite(context: AdapterContext) -> bool:
+    return any(
+        context.check.id in check.required and check.adapter not in (
+            policy.AdapterName.PYTHON_CRAP, policy.AdapterName.VERIFICATION,
+        )
+        for check in context.config.checks.values()
+    )
 
 
 def _needs_shell_trace(context: AdapterContext) -> bool:
@@ -524,7 +586,9 @@ def _needs_shell_trace(context: AdapterContext) -> bool:
     )
 
 
-def _run_suite(context: AdapterContext, sampler: resources.Sampler) -> CheckResult:
+def _run_suite(
+    context: AdapterContext, sampler: resources.Sampler, *, selection: Path | None = None,
+) -> CheckResult:
     root, check, prefix = context.root, context.check, context.prefix
     spec = check.spec
     assert isinstance(spec, _PythonTestsSpec)
@@ -559,6 +623,9 @@ def _run_suite(context: AdapterContext, sampler: resources.Sampler) -> CheckResu
     mode_prefix = [*python_prefix, "--pytest"] if spec.coverage == CoverageMode.PYTEST else python_prefix
     command = _expand_run(argv, mode_prefix)
     environment = test_environment(python_prefix)
+    environment.pop("QG_PYTEST_SELECTION", None)
+    if selection is not None:
+        environment["QG_PYTEST_SELECTION"] = str(selection)
     if trace_shell:
         environment["BASH_ENV"] = str(evidence_dir / shell_syntax.TRACE_STARTUP)
     temporary = temporary_test_directory()

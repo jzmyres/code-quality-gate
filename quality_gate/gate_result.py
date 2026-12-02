@@ -72,6 +72,9 @@ FAIL = "fail"
 NOT_APPLICABLE = "not_applicable"
 REJECTED = "rejected"
 ERROR = "error"
+ACCEPTED = "accepted"
+ACCEPTED_WITH_EXCEPTIONS = "accepted_with_exceptions"
+ACCEPTING_DECISIONS = (ACCEPTED, ACCEPTED_WITH_EXCEPTIONS)
 
 
 def change_cost_base(scope: CheckScope) -> str | None:
@@ -1304,7 +1307,7 @@ def decision(
         return REJECTED
     if partial:
         return "partial"
-    return "accepted_with_exceptions" if _has_exceptions(results) else "accepted"
+    return ACCEPTED_WITH_EXCEPTIONS if _has_exceptions(results) else ACCEPTED
 
 
 class PruneReport(TypedDict):
@@ -1656,7 +1659,9 @@ def _ledger_check(result: CheckResult) -> dict[str, object]:
         "findings": [_ledger_finding(item) for item in _reported_findings(result)],
     }
 
-    row.update(_fields(result.report_fields, ("test_results", "test_resources", "test_collection")))
+    row.update(_fields(
+        result.report_fields, ("test_results", "test_resources", "test_collection", "test_impact"),
+    ))
     return row
 
 

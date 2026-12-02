@@ -31,7 +31,7 @@ import uuid
 from collections.abc import Callable
 from importlib import import_module
 from pathlib import Path
-from types import ModuleType
+from types import FrameType, ModuleType
 from typing import Protocol, TypedDict
 
 sys.dont_write_bytecode = True
@@ -212,11 +212,29 @@ class _AuditReport(TypedDict):
     subprocesses: list[str]
 
 
+def _xdist_startup(*, controller: bool) -> bool:
+    # The controller launches execnet. The worker reports its platform before collection.
+    origin, owner, operation = (
+        ("execnet.gateway_io", "xdist.workermanage", "setup_node") if controller
+        else ("platform", "__channelexec__", "getinfodict")
+    )
+    frame: FrameType | None = sys._getframe(1)
+    seen_origin = False
+    while frame is not None:
+        module = frame.f_globals.get("__name__")
+        if module == owner and frame.f_code.co_name == operation:
+            return seen_origin
+        seen_origin = seen_origin or module == origin
+        frame = frame.f_back
+    return False
+
+
 class _ReadAudit:
     """Accumulate paths by the active context without inspecting file contents."""
 
-    def __init__(self, root: Path) -> None:
+    def __init__(self, root: Path, *, controller: bool = False) -> None:
         self.root = root
+        self.controller = controller
         self.context = ""
         self.reads: dict[str, set[str]] = {}
         self.subprocesses: set[str] = set()
@@ -233,6 +251,15 @@ class _ReadAudit:
         absolute = Path(os.path.abspath(os.fsdecode(path)))
         if absolute.is_relative_to(self.root):
             relative = absolute.relative_to(self.root).as_posix()
+            if not self.context and absolute.suffix == ".py":
+                frame: FrameType | None = sys._getframe(2)
+                wrappers = {"pathlib", "pathlib._local", "io"}
+                while frame is not None and frame.f_globals.get("__name__") in wrappers:
+                    frame = frame.f_back
+                reader = frame.f_globals.get("__name__") if frame is not None else None
+                if reader in {"_frozen_importlib_external", "importlib._bootstrap_external",
+                              "_pytest.assertion.rewrite"}:
+                    return
             self.reads.setdefault(self.context, set()).add(relative)
 
     def observe(self, event: str, args: tuple[object, ...]) -> None:
@@ -240,6 +267,11 @@ class _ReadAudit:
         if event == "open":
             self._read(args[0], args[2])
         elif event in {"subprocess.Popen", "os.system", "os.fork", "os.posix_spawn", "os.exec"}:
+            if (
+                event == "subprocess.Popen" and not self.context
+                and _xdist_startup(controller=self.controller)
+            ):
+                return
             self.subprocesses.add(self.context)
 
     def document(self) -> _AuditReport:

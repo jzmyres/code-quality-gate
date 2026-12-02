@@ -27,3 +27,11 @@ to verify the tracked full-verification entry points.
 ```sh
 python3 -I -m unittest discover -s tests -p test_affected_scope.py -k GateDeltaTests
 ```
+
+The native pytest archive fixtures also compare the selected and full decisions.
+They exercise bounded body changes, data-file readers, removed sole witnesses,
+and widening when a trusted input or the suite infrastructure changes.
+
+```sh
+python3 -I -m unittest discover -s tests -p test_pytest_impact.py
+```
