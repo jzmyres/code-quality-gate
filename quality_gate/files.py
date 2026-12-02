@@ -38,7 +38,7 @@ PYTHON_SUFFIX = ".py"
 ELISP_SUFFIX = ".el"
 SHEBANG_LIMIT = 4096
 SOURCE_LANGUAGE_BY_SUFFIX = {
-    ".py": "python",
+    PYTHON_SUFFIX: "python",
     ".sh": "bash",
     ".bash": "bash",
     ".el": "lisp",
@@ -736,12 +736,12 @@ def _python_shebang(first_line: str, path: Path | str) -> bool:
 
 def is_python_blob(relative: str, content: bytes) -> bool:
     """Classify a regular Git blob by the same suffix and shebang as the worktree."""
-    return relative.endswith(".py") or _python_shebang(bounded_shebang(content), relative)
+    return relative.endswith(PYTHON_SUFFIX) or _python_shebang(bounded_shebang(content), relative)
 
 
 def is_python_program(root: Path, relative: str) -> bool:
     """Classify a path by suffix or an eligible Python interpreter directive."""
-    if relative.endswith(".py"):
+    if relative.endswith(PYTHON_SUFFIX):
         return True
     path = root / relative
     try:
@@ -1210,6 +1210,9 @@ _INVENTORY_OUTCOMES = {
 }
 
 
+_INVENTORY_ERROR = next(kind for kind in _INVENTORY_OUTCOMES if execution_outcome(kind).error)
+
+
 def _inventory_lines(
     kind: str, values: dict[str, str | int | list[str] | GateError],
 ) -> tuple[int, str, tuple[str, ...]]:
@@ -1350,7 +1353,7 @@ def hygiene_result(root: Path, config: Config) -> _HygieneResult:
             [f"hygiene: {error}"],
             "",
             ok=False,
-            execution="error",
+            execution=_INVENTORY_ERROR,
             argv=error.argv if isinstance(error, GitInspectionError) else None,
         )
     unexpected = _publication_violations(ignored, config)

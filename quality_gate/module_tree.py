@@ -31,6 +31,7 @@ from .module_graph import (
 )
 from .policy import GateError, ModuleDef, ParsedSpec, RawTable, baseline_path, config_error
 from .runner import mark_step
+from .static_findings import ReportFields
 
 
 def _conventional_interfaces(
@@ -172,6 +173,7 @@ def run_module_tree(context: AdapterContext) -> CheckResult:
     start = time.monotonic()
     partial = DependencyEvidence(python_import_roots=context.config.python_import_roots)
     source_kinds = {}
+    measurement: ReportFields
     try:
         source_kinds = graph_languages(context, sorted(context.inventory_files))
         mark_step("baseline loading")

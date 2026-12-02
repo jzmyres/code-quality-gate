@@ -484,8 +484,14 @@ class ModuleContractTests(FixtureCase):
         path_load = module_graph.Edge("app/main.py", target, 1, "path-load")
         imported = module_graph.Edge("app/main.py", target, 1, "import")
         edges = [path_load, imported, path_load]
-        findings = module_graph.interface_findings(config.modules, owners, edges)
-        self.assertEqual([finding["edge"] for finding in findings], [imported.to_json(), path_load.to_json()])
+        interface_findings = module_graph.interface_findings(config.modules, owners, edges)
+        self.assertEqual(interface_findings, [
+            module_graph.InterfaceFinding(
+                rule="module-interface", edge=edge.to_json(), source_module="app", target_module="library",
+                failed_conditions=["target-not-entry-point"], permitted_entry_points=ENTRY_POINTS,
+            )
+            for edge in (imported, path_load)
+        ])
 
     def assert_capability_finding(
         self, result: _Process, finding: _Report, *, reference: _CapabilityReference

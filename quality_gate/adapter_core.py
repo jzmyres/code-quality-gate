@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from datetime import date
 from functools import partial
 from pathlib import Path
-from typing import Callable, NotRequired, Protocol, TypedDict, Unpack, runtime_checkable
+from typing import Callable, NamedTuple, NotRequired, Protocol, TypedDict, Unpack, runtime_checkable
 
 from . import policy, ratchet
 from .files import CheckSelection, DiffBaseOverride, MeasurementUnavailableError, select_files
@@ -17,12 +17,14 @@ from .policy import (
     COMMON_CHECK_KEYS,
     RATCHET_BUDGET_SECONDS,
     REQUIRED_STRING,
+    AdapterSpec,
     CheckDef,
     Config,
     ConfigError,
     DuplicateKey,
     MeasurementSource,
     ParsedSpec,
+    PolicyParser,
     RawTable,
     baseline_path,
     config_error,
@@ -33,7 +35,7 @@ from .policy import (
 from .runner import mark_step
 
 
-def default_budget(_spec: object) -> int:
+def default_budget(_spec: AdapterSpec) -> int:
     """Supply the standard budget for checks without a policy-specific limit."""
     return RATCHET_BUDGET_SECONDS
 
@@ -44,7 +46,7 @@ class AdapterDescriptor:
 
     name: str
     keys: tuple[str, ...]
-    parse: Callable[[dict[str, object], Path, Path, str], ParsedSpec] | None
+    parse: PolicyParser | None
     run: Callable[[AdapterContext], CheckResult] | None
     location_coverage: str = "none"
     display: Callable[[float], str] = ratchet.baseline_number
@@ -54,7 +56,7 @@ class AdapterDescriptor:
     extras: tuple[str, ...] = ()
     requires_adapter: str | None = None
     requires_tests: bool = False
-    budget: Callable[[object], int] = default_budget
+    budget: Callable[[AdapterSpec], int] = default_budget
     entry_direction: Callable[[str, str], str] | None = None
     parse_candidate_inputs: bool = False
     no_tests_hint: str = ""
@@ -95,7 +97,7 @@ class _BudgetedSpec(Protocol):
         ...
 
 
-def spec_budget(spec: object) -> int:
+def spec_budget(spec: AdapterSpec) -> int:
     """Read the execution limit from a parsed specification."""
     assert isinstance(spec, _BudgetedSpec)
     return spec.budget_seconds
@@ -199,6 +201,35 @@ def adapter_names() -> tuple[str, ...]:
     return tuple(ADAPTERS)
 
 
+@dataclass(frozen=True)
+class Reporting:
+    """Choose the language-specific fields that expose coverage counts and empty measurements."""
+    points_key: str
+    hits_key: str
+    zero_points_reason: str
+    line_only: bool = False
+
+
+class _CoverageDetails(TypedDict, total=False):
+    """Additional coverage observations supplied by a language driver."""
+
+    excluded_lines: list[int] | tuple[int, ...]
+
+
+@dataclass(frozen=True)
+class Measurement:
+    """Describe one source entity with its complexity and the coverage evidence used to score it."""
+    identity: str
+    path: str
+    start_line: int
+    end_line: int
+    cc: int
+    points: int
+    hits: int
+    reporting: Reporting
+    extra_fields: _CoverageDetails = field(default_factory=_CoverageDetails)
+
+
 type LanguageRegistry = Mapping[str, object]
 
 
@@ -221,9 +252,16 @@ class AdapterContext:
     graph_cache: GraphCache | None = field(default=None, kw_only=True)
 
 
-def adapter_selection(
-    context: AdapterContext,
-) -> tuple[object, float, list[str], list[str]]:
+class _AdapterSelection(NamedTuple):
+    """Keep the parsed adapter spec with the timing and inventory used to execute it."""
+
+    spec: AdapterSpec
+    start: float
+    files: list[str]
+    classes: list[str]
+
+
+def adapter_selection(context: AdapterContext) -> _AdapterSelection:
     """Capture the check start time and return the policy specification and selected files."""
     check = context.check
     spec = check.spec
@@ -232,7 +270,7 @@ def adapter_selection(
     selected, names = select_files(
         context.config, check, context.files, context.classes
     )
-    return spec, start, selected, names
+    return _AdapterSelection(spec, start, selected, names)
 
 
 @dataclass(frozen=True)
@@ -284,7 +322,7 @@ def language_measurement[**Args, Result](
 ) -> Callable[Args, Result]:
     """Resolve a callable measurement from the supplied language records."""
     record = registry.get(language) if language is not None else None
-    driver: object = getattr(record, kind, None)
+    driver: Callable[Args, Result] | None = getattr(record, kind, None)
     if not callable(driver):
         raise unavailable_measurement(kind, language)
     return driver

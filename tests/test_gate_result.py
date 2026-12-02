@@ -14,6 +14,8 @@ from unittest import mock
 from support import report_array
 from support import GATE
 
+from quality_gate.adapter_core import Measurement, Reporting
+
 __all__ = ()
 
 sys.path.insert(0, str(GATE))
@@ -236,10 +238,10 @@ class CrapMeasurementTests(unittest.TestCase):
             ("pkg/a.py", "statements", "executed"),
             ("lib/b.el", "points", "hits"),
         ):
-            rows.append(crap.Measurement(f"{path}:passes", path, 1, 3, 2, 2, 2,
-                                         crap.Reporting(points, hits, "no coverage")))
-            rows.append(crap.Measurement(f"{path}:fails", path, 4, 6, 3, 2, 0,
-                                         crap.Reporting(points, hits, "no coverage")))
+            rows.append(Measurement(f"{path}:passes", path, 1, 3, 2, 2, 2,
+                                         Reporting(points, hits, "no coverage")))
+            rows.append(Measurement(f"{path}:fails", path, 4, 6, 3, 2, 0,
+                                         Reporting(points, hits, "no coverage")))
         report = crap.report(crap.score(rows).findings)
         self.assertEqual(report["functions"], 4)
         by_subject = {row["subject"]: row for row in report["function_measurements"]}

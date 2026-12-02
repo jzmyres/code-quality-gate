@@ -5,8 +5,9 @@ import hashlib
 import json
 import sys
 from collections import defaultdict
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from typing import TypedDict
 
 from . import ratchet
 from .adapter_core import AdapterContext
@@ -23,16 +24,32 @@ from .policy import GateError
 from .ratchet import Finding, Location
 
 
+type FindingIdentity = str | int | float | None | Sequence[FindingIdentity] | ReportFields
+
+
+class FindingRule(TypedDict):
+    """Identify the rule that generated a source finding."""
+
+    rule: str
+
+
+class UnavailableSource(TypedDict):
+    """Locate a source for which the selected reader could not supply evidence."""
+
+    path: str
+    reason: str
+
+
 @dataclass(frozen=True)
 class Occurrence:
     """Describe one observed instance of a finding and the fields used for stable deduplication."""
     path: str
-    identity: object
+    identity: FindingIdentity
     locations: tuple[Location, ...]
-    detail: dict[str, object]
+    detail: ReportFields
 
     @classmethod
-    def from_line(cls, path: str, line: int, identity: object, detail: dict[str, object]) -> Occurrence:
+    def from_line(cls, path: str, line: int, identity: FindingIdentity, detail: ReportFields) -> Occurrence:
         """Create a point occurrence whose start and end refer to the same source line."""
         return cls(path, identity, (Location(path, line, line),), detail)
 
@@ -47,7 +64,7 @@ def _finding(subject: str, rows: list[Occurrence]) -> Finding:
         {location for row in rows for location in row.locations},
         key=lambda row: (row.path, row.start_line, row.end_line),
     ))
-    return Finding(subject, len(rows), str(locations[0]), rows[0].detail, locations)
+    return Finding(subject, len(rows), str(locations[0]), dict(rows[0].detail), locations)
 
 
 def aggregate(family: str, occurrences: Iterable[Occurrence]) -> list[Finding]:
@@ -59,6 +76,7 @@ def aggregate(family: str, occurrences: Iterable[Occurrence]) -> list[Finding]:
 
 
 type SourceMeasurement = dict[str, object]
+type ReportFields = Mapping[str, object]
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -73,7 +91,7 @@ class SourceEvidence:
 def source_occurrences(
     context: AdapterContext,
     start: float,
-    measurement: dict[str, object],
+    measurement: SourceMeasurement,
     family: str,
     *,
     evidence: SourceEvidence,
@@ -102,7 +120,7 @@ def source_occurrences(
 
 
 def source_diagnostics(
-    context: AdapterContext, start: float, measurement: dict[str, object], problems: list[str],
+    context: AdapterContext, start: float, measurement: SourceMeasurement, problems: list[str],
 ) -> CheckResult:
     """Print read errors and findings and return their combined verdict."""
     for problem in problems:

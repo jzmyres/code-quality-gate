@@ -7,8 +7,15 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import TypedDict, TypeGuard
 
-from . import crap, policy
-from .adapter_core import AdapterContext, AdapterDescriptor, adapter_selection, deferred_measurement
+from . import crap, gate_result, policy
+from .adapter_core import (
+    Measurement,
+    Reporting,
+    AdapterContext,
+    AdapterDescriptor,
+    adapter_selection,
+    deferred_measurement,
+)
 from .elisp_tests import ElispTestsSpec, ert_temporary_directory, lisp_string, probe_version
 from .files import MeasurementUnavailableError, format_class_names
 from .gate_result import (
@@ -22,15 +29,15 @@ from .gate_result import (
     ratchet_result,
     tail_diagnostics,
 )
-from .json_input import load_json
+from .json_input import JsonObject, load_json
 from .languages import ElispCrapSpec as ElispCrapSpec
-from .policy import RATCHET_BUDGET_SECONDS, BaselineEntry, GateError, ParsedSpec
+from .policy import RATCHET_BUDGET_SECONDS, BaselineEntry, GateError, ParsedSpec, RawTable
 from .run_state import RunState, read_result
-from .runner import RunLimits, RunResult, mark_step, run
+from .runner import COMPLETED, RunLimits, RunResult, execution_outcome, mark_step, run
 
 
 def _parse_spec(
-    raw: dict[str, object], root: Path, path: Path, full_key: str
+    raw: RawTable, root: Path, path: Path, full_key: str
 ) -> ParsedSpec:
     """Read the ERT prerequisite and baseline for the Emacs complexity metric."""
     from .elisp_rules import parse_rules
@@ -90,31 +97,31 @@ class _ErrorReport(TypedDict):
     error: str
 
 
-def _positive_integer(value: object) -> TypeGuard[int]:
-    return isinstance(value, int) and not isinstance(value, bool) and value > 0
+def _positive_integer[Value](value: Value) -> TypeGuard[int]:
+    return type(value) is int and value > 0
 
 
-def _definition_numbers(item: dict[str, object]) -> bool:
+def _definition_numbers(item: JsonObject) -> bool:
     match item:
-        case {
-            "line": int(line), "end_line": int(end_line), "start": int(start), "end": int(end), "cc": int(cc),
-        }:
-            positive = all(_positive_integer(number) for number in (line, end_line, start, end, cc))
+        case {gate_result.LINE_FIELD: int(line), "end_line": int(end_line),
+              "start": int(start), "end": int(end)}:
+            numbers = (line, end_line, start, end, item["cc"])
+            positive = all(map(_positive_integer, numbers))
             return positive and line <= end_line and start < end
     return False
 
 
-def _valid_definition(item: object, selected: list[str]) -> TypeGuard[_Definition]:
-    return (isinstance(item, dict) and set(item) == {"file", "name", "line", "end_line", "start", "end", "cc"}
+def _valid_definition[Value](item: Value, selected: list[str]) -> TypeGuard[_Definition]:
+    return (isinstance(item, dict) and set(item) == _Definition.__required_keys__
             and item["file"] in selected and isinstance(item["name"], str) and _definition_numbers(item))
 
 
-def _error_document(document: object) -> TypeGuard[_ErrorReport]:
+def _error_document[Value](document: Value) -> TypeGuard[_ErrorReport]:
     return (isinstance(document, dict) and set(document) == {"error"}
             and isinstance(document["error"], str) and bool(document["error"]))
 
 
-def _valid_document(document: object, selected: list[str]) -> TypeGuard[_DefinitionReport]:
+def _valid_document[Value](document: Value, selected: list[str]) -> TypeGuard[_DefinitionReport]:
     return (isinstance(document, dict) and set(document) == {"definitions"}
             and isinstance(document["definitions"], list)
             and all(_valid_definition(item, selected) for item in document["definitions"]))
@@ -190,15 +197,20 @@ def _counts(
     return counts
 
 
-_REPORTING = crap.Reporting("points", "hits", "no Edebug stop point in this definition", line_only=True)
+_REPORTING = Reporting(
+    crap.POINTS,
+    crap.HITS,
+    "no Edebug stop point in this definition",
+    line_only=True,
+)
 
 
 def measure_records(
     root: Path, definitions: list[_Definition], evidence: list[_EdebugDefinition],
-) -> list[crap.Measurement]:
+) -> list[Measurement]:
     """Join reader definitions with Edebug evidence, reporting missing or mismatched coverage."""
     return [
-        crap.Measurement(
+        Measurement(
             _identity(definition), definition["file"], definition["line"], definition["end_line"],
             definition["cc"], points, hits, _REPORTING,
         )
@@ -206,7 +218,7 @@ def measure_records(
     ]
 
 
-type _ComplexityDriver = Callable[[Path, list[_Definition], list[_EdebugDefinition]], list[crap.Measurement]]
+type _ComplexityDriver = Callable[[Path, list[_Definition], list[_EdebugDefinition]], list[Measurement]]
 
 
 def _analyse(
@@ -225,24 +237,26 @@ def _analyse(
 
 def _failed_measurement(
     context: AdapterContext, start: float, messages: list[str], *,
-    measurement: dict[str, object] | None = None,
+    scores: crap.Scores | None = None,
 ) -> CheckResult:
     for message in messages:
         print(f"{context.prefix}: {message}", file=sys.stderr)
     diagnostics = tail_diagnostics(messages, argv=None, exit_code=1)
+    measurement = crap.partial_report(scores.findings) if scores is not None else None
     return ratchet_result(
         context.check,
         start,
         "fail",
         evidence=RatchetEvidence(
             measurement=measurement_payload(measurement),
-            diagnostics=diagnostics, reason=diagnostics.output_tail,
+            diagnostics=diagnostics,
+            reason=diagnostics.output_tail,
         ),
     )
 
 
 def _child_failure(context: AdapterContext, start: float, child: RunResult) -> CheckResult:
-    if child.execution == "budget":
+    if execution_outcome(child.execution).budget:
         reason, outcome = "Emacs complexity command exceeded its budget", "fail"
     else:
         detail = child.error or child.output_tail.decode("utf-8", "replace") or f"exit {child.returncode}"
@@ -285,7 +299,7 @@ def _complexity(
         mark_step("Emacs complexity command")
         child = run(_command(required.emacs, context.root, selected, result, spec.decision_rules),
                     cwd=context.root, limits=RunLimits(budget_seconds=RATCHET_BUDGET_SECONDS))
-        if child.execution != "completed":
+        if child.execution != COMPLETED:
             return None, _child_failure(context, start, child)
         return _complexity_document(context, selected, start, child, result)
 
@@ -296,7 +310,7 @@ def definition_identities(root: Path, selected: list[str]) -> list[str]:
         result = RunState(Path(temporary)).result
         child = run(_command("emacs", root, selected, result, {}),
                     cwd=root, limits=RunLimits(budget_seconds=RATCHET_BUDGET_SECONDS))
-        if (child.execution, child.returncode) != ("completed", 0):
+        if (child.execution, child.returncode) != (COMPLETED, 0):
             reason = f"{child.execution} (exit {child.returncode}) {child.stderr_text.strip()}".rstrip()
             raise GateError(f"Emacs definitions for {', '.join(selected)}: {reason}")
         definitions, decode_error = _read_result(result, selected)
@@ -307,14 +321,14 @@ def definition_identities(root: Path, selected: list[str]) -> list[str]:
     return [_identity(definition) for definition in definitions]
 
 
-def _edebug_definition(row: object) -> TypeGuard[_EdebugDefinition]:
+def _edebug_definition[Value](row: Value) -> TypeGuard[_EdebugDefinition]:
     match row:
         case {"file": str(), "symbol": str(), "position": int(), "stop_points": int(), "reached": int()}:
             return True
     return False
 
 
-def _edebug_evidence(rows: object) -> TypeGuard[list[_EdebugDefinition]]:
+def _edebug_evidence[Value](rows: Value) -> TypeGuard[list[_EdebugDefinition]]:
     return isinstance(rows, list) and all(_edebug_definition(row) for row in rows)
 
 
@@ -351,8 +365,7 @@ def _finish_scores(
     context: AdapterContext, start: float, selected: list[str], scores: crap.Scores,
 ) -> CheckResult:
     if scores.failures:
-        return _failed_measurement(context, start, scores.failures,
-                                   measurement=crap.partial_report(scores.findings))
+        return _failed_measurement(context, start, scores.failures, scores=scores)
     return finish_crap_ratchet(
         context.check,
         context.prefix,

@@ -7,6 +7,7 @@ import inspect
 import io
 import json
 import sys
+from argparse import Namespace
 from collections.abc import Container
 from getopt import gnu_getopt
 from importlib import import_module
@@ -37,7 +38,7 @@ class _PytestItem(Protocol):
 
 
 class _PytestConfig(Protocol):
-    option: object
+    option: Namespace
     args: list[str]
     rootpath: Path
 

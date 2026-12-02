@@ -19,6 +19,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from types import FrameType
+from typing import Final, NotRequired, TextIO, TypedDict, TypeGuard
 
 from . import gate_result as gate_result
 from .adapter_core import AdapterContext
@@ -26,8 +27,11 @@ from .adapters import (
     AdapterDescriptor,
     ContractEvidence,
     ContractInventory,
+    ContractFinding,
     DependencyEvidence,
     GraphCache,
+    InterfaceFinding,
+    OwnershipFinding,
     adapter_for,
     bounded_graph_report,
     empty_class_selection,
@@ -67,19 +71,21 @@ from .files import (
     resolve_scope as resolve_scope,
 )
 from .gate_result import (
-    measurement_payload,
     FAIL,
     NOT_APPLICABLE,
     budget_detail,
     check_result,
     load_check_baseline,
+    measurement_payload,
     tail_diagnostics,
 )
 from .gate_result import (
     CheckResult as CheckResult,
 )
+from .graph_evidence import Extraction
 from .json_input import optional_field
 from .policy import (
+    HYGIENE,
     LAYER_ORDER,
     MODULE_CONTRACTS_ID,
     RATCHET_BUDGET_SECONDS,
@@ -111,6 +117,9 @@ from .ratchet import (
     write_baseline as write_baseline,
 )
 from .runner import (
+    BUDGET_EXCEEDED,
+    COMPLETED,
+    EXECUTION_ERROR,
     CheckDeadline,
     RunTimeoutError,
     check_deadline,
@@ -133,6 +142,8 @@ from .trust import (
 )
 
 RUN_ALLOWANCE_SECONDS = 300
+_FILES_MEASURED = "files"
+_RUN_ERROR_FIELD: Final = "error"
 
 
 class _RunCleanupError(UsageError):
@@ -177,7 +188,9 @@ def _empty_class_result(context: AdapterContext, budget: int) -> CheckResult | N
             reason = f"{reason}; zero inputs is not a pass"
     outcome = gate_result.FAIL if detail else NOT_APPLICABLE
     print(f"{context.prefix}: {outcome}: {reason}", file=sys.stderr)
-    return check_result(check, None, outcome, budget_seconds=budget, reason=reason, measurement={"files": 0})
+    return check_result(
+        check, None, outcome, budget_seconds=budget, reason=reason, measurement={_FILES_MEASURED: 0},
+    )
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -525,7 +538,7 @@ def _check_budget(check: CheckDef) -> int:
 def _skipped(check: CheckDef) -> CheckResult:
     budget = _check_budget(check)
     return check_result(
-        check, None, "unsupported", execution="error", budget_seconds=budget,
+        check, None, "unsupported", execution=gate_result.ERROR, budget_seconds=budget,
         reason="skipped because inventory failed",
     )
 
@@ -587,11 +600,7 @@ def _prune_option_error(
         config.path,
         message,
         loaded_digest=config.policy_sha256,
-        prune={
-            "requested": requested,
-            "performed": False,
-            "reason": message,
-        },
+        prune=gate_result.PruneReport(requested=requested, performed=False, reason=message),
     )
 
 
@@ -640,21 +649,51 @@ def _remove_run_directory(directory: tempfile.TemporaryDirectory[str], *, report
             raise _RunCleanupError(message) from error
 
 
-def _contract_message(finding: dict[str, object]) -> str:
-    if finding["rule"] == "module-interface":
+class _ExtractionFinding(TypedDict):
+    rule: str
+    message: str
+    file: NotRequired[str]
+    line: NotRequired[int]
+    kind: NotRequired[str]
+    stage: NotRequired[str]
+    reason: NotRequired[str]
+    operand: NotRequired[str | None]
+
+
+class _SharedEntryPointFinding(TypedDict):
+    rule: str
+    file: str
+    module: str
+    protected_path: str
+    message: str
+
+
+type _ContractFinding = (
+    OwnershipFinding
+    | ContractFinding
+    | _ExtractionFinding
+    | _SharedEntryPointFinding
+)
+type _ContractGraph = Extraction | DependencyEvidence
+
+
+def _is_interface_finding(finding: _ContractFinding) -> TypeGuard[InterfaceFinding]:
+    return finding["rule"] == "module-interface"
+
+
+def _contract_message(finding: _ContractFinding) -> str:
+    if _is_interface_finding(finding):
         edge = finding["edge"]
-        conditions = finding["failed_conditions"]
-        assert isinstance(edge, dict) and isinstance(conditions, list)
-        assert all(isinstance(condition, str) for condition in conditions)
-        failed = ", ".join(conditions)
+        failed = ", ".join(finding["failed_conditions"])
         permitted = json.dumps(finding["permitted_entry_points"], ensure_ascii=False)
         return (
             f"module-interface: {edge['source']}:{edge['line']} -> {edge['target']} ({edge['kind']}), "
             f"{finding['source_module']} -> {finding['target_module']}: {failed}; "
             f"permitted entry points: {permitted}"
         )
-    location = f"{finding['file']}:{finding['line']}: " if "line" in finding else ""
-    return f"{finding['rule']}: {location}{finding['message']}"
+    row = dict(finding)
+    location = f"{row['file']}:{row['line']}: " if gate_result.LINE_FIELD in row else ""
+    return f"{row['rule']}: {location}{row['message']}"
 
 
 def _require_contract_budget() -> None:
@@ -663,21 +702,21 @@ def _require_contract_budget() -> None:
 
 
 def _contract_extraction_error(
-    error: Exception, deadline: CheckDeadline, partial: DependencyEvidence, findings: list[dict[str, object]],
-) -> tuple[dict[str, object] | None, str]:
+    error: Exception, deadline: CheckDeadline, partial: DependencyEvidence, findings: list[_ContractFinding],
+) -> tuple[_ContractGraph | None, str]:
     message = str(error)
-    execution = "error"
+    execution = EXECUTION_ERROR
     if remaining_budget(deadline.seconds) <= 0:
         message = budget_detail(f"{deadline.step}: {message}", deadline.started, deadline.seconds)
-        execution = "budget"
-    findings.append({"rule": "module-extraction", "stage": deadline.step, "message": message})
-    return (partial.report() if partial.reader_refusals else None), execution
+        execution = BUDGET_EXCEEDED
+    findings.append(_ExtractionFinding(rule="module-extraction", stage=deadline.step, message=message))
+    return (partial if partial.reader_refusals else None), execution
 
 
 @dataclass(frozen=True, kw_only=True)
 class _ContractDestination:
     evidence_dir: Path
-    findings: list[dict[str, object]]
+    findings: list[_ContractFinding]
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -693,7 +732,7 @@ def _extract_module_contracts(
     *,
     inventory: _ContractInventory,
     destination: _ContractDestination,
-) -> tuple[dict[str, object] | None, str]:
+) -> tuple[_ContractGraph | None, str]:
     findings = destination.findings
     start = time.monotonic()
     budget = RATCHET_BUDGET_SECONDS
@@ -725,8 +764,10 @@ def _extract_module_contracts(
         except (GateError, ValueError, TimeoutError, RecursionError) as error:
             return _contract_extraction_error(error, deadline, partial, findings)
         finally:
-            findings[:0] = [{"rule": "module-extraction", **row} for row in partial.reader_refusals]
-    return graph.report(), "completed"
+            findings[:0] = [
+                _ExtractionFinding(rule="module-extraction", **row) for row in partial.reader_refusals
+            ]
+    return graph, COMPLETED
 
 
 def _tree_entry_modes(root: Path, commit: str, paths: Iterable[str]) -> dict[str, str]:
@@ -780,15 +821,16 @@ def _shared_changed_paths(
 
 def _shared_entry_point_findings(
     config: Config, owners: dict[str, str], changed: set[str] | frozenset[str],
-) -> list[dict[str, object]]:
+) -> list[_SharedEntryPointFinding]:
     protected = {path for module in config.modules.values() for path in module.protected_paths}
     edited_protected = sorted(protected.intersection(changed))
     features = sorted((changed - protected).intersection(owners))
     return [
-        {"rule": "shared-entry-point", "file": feature, "module": owners[feature],
-         "protected_path": path,
-         "message": f"{feature} changes with protected path {path}. Put the registration or "
-                    f"documentation beside {feature} in module {owners[feature]}."}
+        _SharedEntryPointFinding(
+            rule="shared-entry-point", file=feature, module=owners[feature], protected_path=path,
+            message=f"{feature} changes with protected path {path}. Put the registration or "
+                    f"documentation beside {feature} in module {owners[feature]}.",
+        )
         for feature in features for path in edited_protected
     ]
 
@@ -806,12 +848,13 @@ def _inventory_blocked_contracts(
 
 def _record_contract_ownership(
     config: Config, owners: dict[str, str] | None, changed: set[str] | frozenset[str],
-    measurement: dict[str, object] | None, findings: list[dict[str, object]],
-) -> dict[str, object] | None:
+    graph: _ContractGraph | None, findings: list[_ContractFinding],
+) -> gate_result.Measurement | None:
+    report = graph.report() if graph is not None else None
     if owners is None:
-        return measurement
+        return measurement_payload(report)
     findings.extend(_shared_entry_point_findings(config, owners, changed))
-    return {**(measurement or {}), "owners": owners}
+    return measurement_payload(dict(report or {}, owners=owners))
 
 
 def _run_module_contracts(
@@ -826,30 +869,34 @@ def _run_module_contracts(
     classes = workspace.classes
     print("check: module-contracts", flush=True)
     start = time.monotonic()
-    findings: list[dict[str, object]] = []
-    execution = "completed"
-    measurement = None
+    findings: list[_ContractFinding] = []
+    execution = COMPLETED
+    graph = None
     budget = None
     messages = []
     changed, resolved_base = _shared_changed_paths(workspace.root, config, diff)
     if workspace.inventory_code != 0:
-        execution = "error"
+        execution = EXECUTION_ERROR
         message, owners = _inventory_blocked_contracts(config, files, classes, changed)
         messages.append(message)
     else:
         assert isinstance(classes, InventoryClasses)
-        owners, findings = module_ownership(config, files, classes)
+        owners, ownership_findings = module_ownership(config, files, classes)
+        findings.extend(ownership_findings)
         if not findings and len(config.modules) >= 2:
             budget = RATCHET_BUDGET_SECONDS
-            measurement, execution = _extract_module_contracts(
+            graph, execution = _extract_module_contracts(
                 workspace.root,
                 config,
                 owners,
                 inventory=_ContractInventory(classes=classes, inventory_files=files, graph_cache=graph_cache),
                 destination=_ContractDestination(evidence_dir=evidence_dir, findings=findings),
             )
-    measurement = _record_contract_ownership(config, owners, changed, measurement, findings)
-    messages.extend(f"module-contracts: {_contract_message(row)}" for row in findings)
+    measurement = _record_contract_ownership(config, owners, changed, graph, findings)
+    finding_rows: list[gate_result.FindingDocument] = []
+    for finding in findings:
+        messages.append(f"module-contracts: {_contract_message(finding)}")
+        finding_rows.append(dict(finding))
     for message in messages:
         print(message, file=sys.stderr)
     result = _builtin_result(
@@ -860,10 +907,10 @@ def _run_module_contracts(
             ok=not messages, duration_seconds=time.monotonic() - start, execution=execution
         ),
     )
-    result.findings = findings
+    result.findings = finding_rows
     result.budget_seconds = budget
     result.resolved_base = resolved_base
-    result.measurement = measurement_payload(measurement)
+    result.measurement = measurement
     return result
 
 
@@ -875,7 +922,7 @@ class _LedgerRun:
     selected: list[str] | None = None
     scope: CheckScope = field(default_factory=requested_scope)
     start: gate_result.ConsumerIdentity = field(default_factory=gate_result.unknown_identity)
-    interrupted: dict[str, str | int | float | None] | None = None
+    interrupted: gate_result.InterruptedCheck | None = None
 
     @contextlib.contextmanager
     def dispatch(self, identifier: str, check: CheckDef | None) -> Iterator[None]:
@@ -883,16 +930,13 @@ class _LedgerRun:
         try:
             yield
         except BaseException as error:
-            self.interrupted = {
-                "id": identifier,
-                "adapter": check.adapter if check else identifier,
-                "metric_version": check.metric_version if check else f"{identifier}/1",
-                "execution": "interrupted",
-                "outcome": None,
-                "satisfied": None,
-                "duration_seconds": round(time.monotonic() - started, 6),
-                "termination": type(error).__name__,
-            }
+            self.interrupted = gate_result.InterruptedCheck(
+                id=identifier, adapter=check.adapter if check else identifier,
+                metric_version=check.metric_version if check else f"{identifier}/1",
+                execution="interrupted", outcome=None, satisfied=None,
+                duration_seconds=round(time.monotonic() - started, 6),
+                termination=type(error).__name__,
+            )
             raise
 
 
@@ -1126,7 +1170,7 @@ def _prune_refusal(prune_id: str, requested: list[str]) -> gate_result.PruneRepo
         "pass; nothing written",
         file=sys.stderr,
     )
-    return {"requested": requested, "performed": False, "reason": reason}
+    return gate_result.PruneReport(requested=requested, performed=False, reason=reason)
 
 
 def _prune_check_result(
@@ -1206,7 +1250,7 @@ def _write_active_prunes(
         message = f"{', '.join(selection.waiting)} wait for active layer {selection.active}"
         print(f"check: prune: {message}")
         if not (selection.targets or selection.stale_only) and "all" not in requested:
-            return {"requested": requested, "performed": False, "reason": message}
+            return gate_result.PruneReport(requested=requested, performed=False, reason=message)
     plan = _prune_plan(config, results, selection.targets)
     plan.extend(_prune_plan(config, results, selection.stale_only, stale_only=True))
     return _write_prune_set(requested, plan, writes)
@@ -1250,12 +1294,10 @@ def _write_prune_set(
         performed, reason = _write_pruned(check, destination, entries, writes)
         if not performed:
             changed = any(writes)
-            return {
-                "requested": requested,
-                "performed": changed,
-                "reason": f"{check.id}: {reason}" if changed else reason,
-            }
-    return {"requested": requested, "performed": True, "reason": None}
+            return gate_result.PruneReport(
+                requested=requested, performed=changed, reason=f"{check.id}: {reason}" if changed else reason,
+            )
+    return gate_result.PruneReport(requested=requested, performed=True, reason=None)
 
 
 def _prune_targets_refusal(
@@ -1378,17 +1420,17 @@ def _result_document(
     selection: _ResultSelection,
 ) -> gate_result.RunDocument:
     identity = gate_result.consumer_identity(root)
-    document: gate_result.RunDocument = {
-        "schema": 3,
-        "gate_version": gate_result.gate_version(),
-        "revision": identity["revision"],
-        "dirty": identity["dirty"],
-        "policy_sha256": config.policy_sha256,
-        "decision": evidence.decision,
-        "checks": [result.to_json() for result in evidence.results],
-        "obligations": [item.to_json() for item in evidence.obligations],
-        "prune": selection.prune,
-    }
+    document = gate_result.RunDocument(
+        schema=3,
+        gate_version=gate_result.gate_version(),
+        revision=identity["revision"],
+        dirty=identity["dirty"],
+        policy_sha256=config.policy_sha256,
+        decision=evidence.decision,
+        checks=[result.to_json() for result in evidence.results],
+        obligations=[item.to_json() for item in evidence.obligations],
+        prune=selection.prune,
+    )
     if selection.selected is not None:
         document["selected"] = list(selection.selected)
     return document
@@ -1460,7 +1502,7 @@ def _hygiene_check(root: Path, config: Config) -> CheckResult:
     if hygiene.ok:
         print(hygiene.summary)
     return _builtin_result(
-        "hygiene",
+        HYGIENE,
         messages=hygiene.messages,
         argv=hygiene.argv,
         completion=_BuiltinCompletion(
@@ -1468,9 +1510,10 @@ def _hygiene_check(root: Path, config: Config) -> CheckResult:
         ),
     )
 
+_ACCEPTED_WITH_EXCEPTIONS = "accepted_with_exceptions"
 DECISION_MESSAGES = {
     "accepted": "check: passed",
-    "accepted_with_exceptions": "check: passed with exceptions",
+    _ACCEPTED_WITH_EXCEPTIONS: "check: passed with exceptions",
     "partial": "check: partial run passed",
 }
 
@@ -1508,7 +1551,7 @@ def _print_pass_summary(decision: str, results: list[CheckResult]) -> None:
     omitted = sum(result.outcome == NOT_APPLICABLE for result in results)
     verdict = DECISION_MESSAGES[decision]
     if omitted:
-        joiner = " and" if decision == "accepted_with_exceptions" else " with"
+        joiner = " and" if decision == _ACCEPTED_WITH_EXCEPTIONS else " with"
         verdict = f"{verdict}{joiner} {omitted} not applicable"
     print(f"{verdict} ({len(results) - omitted} checks)", flush=True)
 
@@ -1524,8 +1567,8 @@ def _print_check_report(
         _print_failing_layers(document)
     if notices:
         print(*notices, sep="\n", file=sys.stderr)
-    elif decision == "error":
-        print(f"check: error: {document.get('error')}", file=sys.stderr)
+    elif decision == gate_result.ERROR:
+        print(f"check: error: {document.get(gate_result.ERROR)}", file=sys.stderr)
     elif decision == "rejected":
         print(*_rejection_lines(results, obligations, layer_failed=layer_failed), sep="\n", file=sys.stderr)
     else:
@@ -1533,7 +1576,7 @@ def _print_check_report(
 
 
 def _decision_exit_code(decision: str, prune_ids: list[str], prune: gate_result.PruneReport) -> int:
-    if decision == "error":
+    if decision == gate_result.ERROR:
         return 2
     if decision not in DECISION_MESSAGES:
         return 1
@@ -1603,11 +1646,7 @@ def _finalize_check(
     partial = selection.selected is not None
     _assign_causes(config, results)
     obligations = gate_result.obligations(config, results, partial=partial)
-    prune_document: gate_result.PruneReport = {
-        "requested": selection.prune_ids,
-        "performed": False,
-        "reason": None,
-    }
+    prune_document = gate_result.PruneReport(requested=selection.prune_ids, performed=False, reason=None)
     decision, configuration_error = _check_decision(results, obligations, partial=partial)
     exit_code = _decision_exit_code(decision, [], prune_document)
     if scope.name == "targeted":
@@ -1653,7 +1692,7 @@ def _run_builtins(
     with _dispatch_attempt(ledger, "inventory"):
         inventory, files, classes, code = inventory_check(root, config)
         results.append(inventory)
-    with _dispatch_attempt(ledger, "hygiene"):
+    with _dispatch_attempt(ledger, HYGIENE):
         results.append(_hygiene_check(root, config))
     return files, classes, code
 
@@ -1709,7 +1748,7 @@ def _check_trust(trust: Trust | None) -> Iterator[None]:
         trust.close()
 
 
-def _check_output(*, json_output: bool) -> contextlib.AbstractContextManager[object]:
+def _check_output(*, json_output: bool) -> contextlib.AbstractContextManager[TextIO | None]:
     return contextlib.redirect_stdout(sys.stderr) if json_output else contextlib.nullcontext()
 
 
@@ -1777,12 +1816,11 @@ def _order_result(
     status: str, *, base: DiffBase | None = None, active: gate_result.LayerDebt | None = None,
     reason: str | None = None, refusals: list[str] | None = None,
 ) -> gate_result.LayerOrderReport:
-    return {
-        "status": status, "base": base.measurement() if base is not None else None,
-        "active_layer": active.name if active is not None else None,
-        "reason": reason, "refusals": refusals or [], "removed_checks": [],
-        "metric_changes": [],
-    }
+    return gate_result.LayerOrderReport(
+        status=status, base=base.measurement() if base is not None else None,
+        active_layer=active.name if active is not None else None,
+        reason=reason, refusals=refusals or [], removed_checks=[], metric_changes=[],
+    )
 
 
 def _order_refused(order: gate_result.LayerOrderReport) -> bool:
@@ -1996,7 +2034,8 @@ def _append_check_evidence(
         ),
         selection=gate_result.LedgerSelection(selected=ledger.selected, scope=ledger.scope, results=results),
         terminal=gate_result.LedgerTerminal(
-            interrupted=ledger.interrupted, status=terminal.status, termination=terminal.termination
+            interrupted=ledger.interrupted,
+            status=terminal.status, termination=terminal.termination,
         ),
     )
     gate_result.append_ledger(ledger.destination, ledger.supplied, record)
@@ -2142,7 +2181,7 @@ def _finish_prune(
         return code
     _prepare_baseline_ledger(completion.ledger)
     if code == 2:
-        document["prune"]["reason"] = document.get("error", "check failed")
+        document["prune"]["reason"] = document.get(_RUN_ERROR_FIELD, "check failed")
         return code
     order = document["layer_order"]
     with _check_output(json_output=completion.json_output):
@@ -2287,7 +2326,7 @@ def _finish_record(
     completion: _RecordedCompletion,
 ) -> int:
     layer, reason = request
-    record: gate_result.RecordReport = {"layer": layer, "entries": {}, "reason": None}
+    record = gate_result.RecordReport(layer=layer, entries={}, reason=None)
     document["record"] = record
     _prepare_baseline_ledger(completion.ledger)
     if completion.code == 2:

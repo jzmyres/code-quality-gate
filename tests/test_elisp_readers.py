@@ -11,9 +11,11 @@ from quality_gate import variant_dispatch
 from quality_gate.api_shape import ApiSources
 from quality_gate.elisp_rules import DEFAULT_RULES
 from quality_gate.graph_evidence import DependencyEvidence, GraphSource
+from quality_gate.json_input import JsonObject
 from quality_gate.languages import LISP, NativeFunction, ShapeSources
 from quality_gate.lint import LintSpec
 from quality_gate.runner import read_child
+from quality_gate.shell_syntax import ShellFields
 
 __all__ = ()
 
@@ -103,6 +105,6 @@ class BindingReaderTests(FixtureCase):
 
     @staticmethod
     def unused_shell_parser(
-        _source: bytes, _path: str, _validate: Callable[[dict[str, object]], dict[str, type]],
-    ) -> dict[str, object]:
+        _source: bytes, _path: str, _validate: ShellFields,
+    ) -> JsonObject:
         raise AssertionError("an Emacs Lisp reader called the shell parser")

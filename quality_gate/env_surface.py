@@ -10,7 +10,7 @@ from collections import Counter
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TypeGuard
+from typing import TypedDict, TypeGuard
 
 from . import policy, ratchet, static_findings
 from .adapter_core import AdapterContext, AdapterDescriptor, adapter_selection, language_measurement
@@ -27,7 +27,7 @@ from .gate_result import (
     CheckResult,
     check_result,
 )
-from .policy import GateError, ParsedSpec, baseline_path, check_keys, config_error, describe, string
+from .policy import GateError, ParsedSpec, RawTable, baseline_path, check_keys, config_error, describe, string
 from .run_state import RunState, read_result
 from .runner import read_child, temporary_directory
 from .shell_syntax import parse_shell
@@ -151,7 +151,7 @@ def _identifier(node: ast.AST) -> str | None:
     if isinstance(node, ast.alias):
         return node.asname or node.name.partition(".")[0]
     field = _IDENTIFIER_FIELDS.get(type(node))
-    name: object = getattr(node, field) if field is not None else None
+    name = getattr(node, field) if field is not None else None
     return name if isinstance(name, str) else None
 
 
@@ -544,21 +544,24 @@ class _EnvSurfaceSpec:
         return any(entry.matches(row.name) for entry in self.allow)
 
 
-def _env_allow_entry(raw: object, path: Path, key: str) -> _AllowEntry:
+_ALLOW_OWNER = "owner"
+
+
+def _env_allow_entry[Value](raw: Value, path: Path, key: str) -> _AllowEntry:
     if not isinstance(raw, dict):
         raise config_error(path, key, "an allowlist table", describe(raw))
-    check_keys(raw, ("name", "prefix", "owner"), path, key)
+    check_keys(raw, ("name", "prefix", _ALLOW_OWNER), path, key)
     selectors = raw.keys() & {"name", "prefix"}
     if len(selectors) != 1:
         raise config_error(path, key, "exactly one of name or prefix", repr(raw))
     selector, = selectors
     return _AllowEntry(
-        string(raw, "owner", path, f"{key}.owner"),
+        string(raw, _ALLOW_OWNER, path, f"{key}.owner"),
         **{selector: string(raw, selector, path, f"{key}.{selector}")},
     )
 
 
-def _env_surface_spec(raw: dict[str, object], root: Path, path: Path, key: str) -> ParsedSpec:
+def _env_surface_spec(raw: RawTable, root: Path, path: Path, key: str) -> ParsedSpec:
     """Parse an allowlist, defaulting to no allowed names."""
     entries = raw.get("allow", [])
     if not isinstance(entries, list):
@@ -587,8 +590,12 @@ def _env_failure_reason(errors: list[str], violations: int) -> str | None:
     return "\n".join(messages) or None
 
 
+class _EnvironmentMeasurement(TypedDict):
+    findings: list[dict[str, str | int | None]]
+
+
 def _env_result_without_baseline(
-    context: AdapterContext, start: float, measurement: dict[str, object],
+    context: AdapterContext, start: float, measurement: _EnvironmentMeasurement,
     errors: list[str], violations: list[Finding],
 ) -> CheckResult:
     for problem in errors:
@@ -607,14 +614,14 @@ def _run_env_surface(context: AdapterContext) -> CheckResult:
     spec, start, selected, _classes = adapter_selection(context)
     assert isinstance(spec, _EnvSurfaceSpec)
     findings, errors = _measure_environment(context, selected)
-    measurement: dict[str, object] = {"findings": [row.report() for row in findings]}
+    measurement: _EnvironmentMeasurement = {"findings": [row.report() for row in findings]}
     violations = [row for row in findings if not spec.permits(row)]
     if context.check.baseline is not None:
         occurrences = map(_env_occurrence, violations)
         return static_findings.source_occurrences(
                    context,
                    start,
-                   measurement,
+                   dict(measurement),
                    "environment",
                    evidence=static_findings.SourceEvidence(rows=occurrences, errors=errors))
     return _env_result_without_baseline(context, start, measurement, errors, violations)

@@ -17,12 +17,11 @@ from support import (
     FixtureCase,
     baseline_text,
     output,
-    report_object,
-    report_rows,
     report_text,
     report_value,
     syntax_node,
 )
+from support_json import report_object, report_rows
 
 from quality_gate import adapters, env_surface, policy, runner, shell_lang, shell_syntax
 from quality_gate.adapters import load_config

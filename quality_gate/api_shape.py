@@ -7,6 +7,7 @@ from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from functools import partial
 from pathlib import Path, PurePosixPath
+from typing import TypedDict
 
 from . import policy, ratchet, static_findings
 from .adapter_core import (
@@ -17,16 +18,16 @@ from .adapter_core import (
 )
 from .files import MeasurementUnavailableError, partition_languages, source_languages
 from .gate_result import (
-    PATH_FIELD,
     CheckResult,
     RatchetRecord,
     finish_ratchet,
     ratchet_error,
     measurement_payload,
 )
-from .policy import GateError, ParsedSpec, config_error
+from .policy import GateError, ParsedSpec, RawTable, config_error
 
 _STOP_WORDS = frozenset("return returns the a an of for to and".split())
+_TEST_DIRECTORY = "tests"
 _CASE_BOUNDARY = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
 
 
@@ -54,7 +55,7 @@ class ApiSources:
         """Recognize conventional test paths and preserve explicitly declared production entries."""
         parts = PurePosixPath(path).parts
         name = parts[-1]
-        return "tests" in parts or (path not in self.entry_files and (
+        return _TEST_DIRECTORY in parts or (path not in self.entry_files and (
             name.startswith(("test_", "test-")) or name.endswith(("_test.py", "-test.el", "-tests.el"))
         ))
 
@@ -106,9 +107,14 @@ def _collect(
     return sorted(set(findings)), unavailable
 
 
+class _ApiReport(TypedDict):
+    findings: list[dict[str, str | int]]
+    not_measured: list[static_findings.UnavailableSource]
+
+
 def _report(
     prefix: str, rows: list[ApiFinding], unavailable: dict[str, str],
-) -> dict[str, object]:
+) -> _ApiReport:
     for row in rows:
         print(f"{prefix}: {row.path}:{row.line}: {row.name!r}: {row.rule}: {row.message}", file=sys.stderr)
     for reason in sorted(set(unavailable.values())):
@@ -116,12 +122,13 @@ def _report(
     return {
         "findings": [asdict(row) for row in rows],
         "not_measured": [
-            {PATH_FIELD: path, "reason": reason} for path, reason in sorted(unavailable.items())
+            static_findings.UnavailableSource(path=path, reason=reason)
+            for path, reason in sorted(unavailable.items())
         ],
     }
 
 
-def _parse_spec(raw: dict[str, object], _root: Path, path: Path, key: str) -> ParsedSpec:
+def _parse_spec(raw: RawTable, _root: Path, path: Path, key: str) -> ParsedSpec:
     """Require a zero ceiling on findings when parsing the check's policy table."""
     if raw.get("direction") == "min":
         raise config_error(path, f"{key}.direction", "'max'", "'min'")
@@ -148,7 +155,7 @@ def _run(context: AdapterContext) -> CheckResult:
         start,
         f"{len(rows)} interface findings measured",
         record=RatchetRecord(
-            findings=static_findings.aggregate("api_shape", occurrences),
+            findings=static_findings.aggregate(policy.AdapterName.API_SHAPE, occurrences),
             entries=[],
             domain=ratchet.Domain.all(),
             measurement=measurement_payload(_report(context.prefix, rows, unavailable)),

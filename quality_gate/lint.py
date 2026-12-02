@@ -6,6 +6,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass
 from functools import partial
 from pathlib import Path
+from typing import TypedDict
 
 from . import elisp_tests, policy, ratchet, static_findings
 from .adapter_core import (
@@ -18,7 +19,6 @@ from .adapter_core import (
 from .files import MeasurementUnavailableError, partition_languages, source_languages
 from .gate_result import (
     measurement_payload,
-    PATH_FIELD,
     CheckResult,
     RatchetRecord,
     TimedCheck,
@@ -77,7 +77,17 @@ def collect[Spec](
     return sorted(diagnostics), unavailable
 
 
-def report(prefix: str, diagnostics: list[Diagnostic], unavailable: dict[str, str]) -> dict[str, object]:
+class _UnmeasuredDiagnostic(TypedDict):
+    path: str
+    reason: str
+
+
+class _LintMeasurement(TypedDict):
+    diagnostics: list[dict[str, str | int]]
+    not_measured: list[_UnmeasuredDiagnostic]
+
+
+def report(prefix: str, diagnostics: list[Diagnostic], unavailable: dict[str, str]) -> _LintMeasurement:
     """Print diagnostics and prepare the corresponding structured measurement."""
     for row in diagnostics:
         print(f"{prefix}: {row.path}:{row.line}: {row.rule}: {row.message}", file=sys.stderr)
@@ -86,7 +96,7 @@ def report(prefix: str, diagnostics: list[Diagnostic], unavailable: dict[str, st
     return {
         "diagnostics": [asdict(row) for row in diagnostics],
         "not_measured": [
-            {PATH_FIELD: path, "reason": reason} for path, reason in sorted(unavailable.items())
+            _UnmeasuredDiagnostic(path=path, reason=reason) for path, reason in sorted(unavailable.items())
         ],
     }
 

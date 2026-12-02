@@ -3,18 +3,19 @@ from __future__ import annotations
 
 import json
 import time
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from importlib import import_module
 from unittest import mock
 
-from support import fixture_mapping
 from support import BASE_CONFIG, GATE, FixtureCase, fixture_context, output, report_rows, report_text
 
 from quality_gate import adapters, comments, languages, runner, shell_lang, shell_syntax, static_findings
 from quality_gate import files as inventory
 from quality_gate.adapters import load_config
 from quality_gate.gate_result import CheckResult
+from quality_gate.json_input import JsonObject
+from quality_gate.shell_syntax import ShellFields
 
 __all__ = ()
 
@@ -247,13 +248,13 @@ enforcement = "enforced"
         comment_nodes = shell_lang._shell_comment_nodes
 
         def decode(
-            encoded: bytes, filename: str, required: Callable[[dict[str, object]], dict[str, type]],
-        ) -> shell_lang.ShellNode:
-            parsed = decode_tree(encoded, filename, required)
+            encoded: bytes, filename: str, required: ShellFields,
+        ) -> JsonObject:
+            parsed: JsonObject = decode_tree(encoded, filename, required)
             deadline.seconds = decode_budget
-            return fixture_mapping(parsed, "shell parser tree")
+            return parsed
 
-        def scan(parsed: shell_lang.ShellNode) -> Iterator[shell_lang.ShellNode]:
+        def scan(parsed: JsonObject) -> Iterator[JsonObject]:
             yield from comment_nodes(parsed)
             if scan_expires:
                 deadline.seconds = 0

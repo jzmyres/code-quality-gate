@@ -26,23 +26,31 @@ from collections.abc import Callable, Iterator
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
-from typing import IO, TypeVar
+from typing import IO, Literal, NamedTuple, TypeVar
 
 from .json_input import load_json
-from .payload import payload_digest
-from .policy import GateError, UnsupportedError, UsageError, describe, string
+from .payload import PAYLOAD_SHA256_FIELD, payload_digest
+from .policy import GateError, RawTable, UnsupportedError, UsageError, describe, string
 from .runner import make_directories_writable, publication_directory, temporary_file
 
 TOOLS_FETCH = "python3 -I qg.py tools fetch"
 TOOL_COMPONENT = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]*\Z")
-_LOCK_PAYLOAD_DIGEST_KEY = "payload_sha256"
+_TAR_FORMAT = "tar"
+_PAYLOAD_DIRECTORY: Literal["directory"] = "directory"
+_PAYLOAD_FILE: Literal["file"] = "file"
+_PAYLOAD_SYMLINK: Literal["symlink"] = "symlink"
+_VERSION_FIELD = "version"
+_URL_FIELD = "url"
+_ARCHIVE_DIGEST_FIELD = "sha256"
+_BINARY_FIELD = "binary"
+_FORMAT_FIELD = "format"
 LOCK_KEYS = (
-    "version",
-    "url",
-    "sha256",
-    _LOCK_PAYLOAD_DIGEST_KEY,
-    "binary",
-    "format",
+    _VERSION_FIELD,
+    _URL_FIELD,
+    _ARCHIVE_DIGEST_FIELD,
+    PAYLOAD_SHA256_FIELD,
+    _BINARY_FIELD,
+    _FORMAT_FIELD,
 )
 
 
@@ -55,7 +63,7 @@ class Tool:
     sha256: str
     payload_sha256: str
     binary: str
-    format: str = "tar"
+    format: str = _TAR_FORMAT
 
 
 _LOCK_OVERRIDE: Path | None = None
@@ -125,8 +133,8 @@ def _safe_relative_binary(value: str) -> bool:
     return all(part not in ("", ".", "..") for part in value.split("/"))
 
 
-def _lock_version(lock: Path, name: str, raw: dict[str, object]) -> str:
-    version = string(raw, "version", lock, f"{name}.version")
+def _lock_version(lock: Path, name: str, raw: RawTable) -> str:
+    version = string(raw, _VERSION_FIELD, lock, f"{name}.version")
     if TOOL_COMPONENT.fullmatch(version) is None:
         raise _tool_error(
             lock,
@@ -138,7 +146,7 @@ def _lock_version(lock: Path, name: str, raw: dict[str, object]) -> str:
 
 
 def _lock_hex_digest(
-    lock: Path, name: str, raw: dict[str, object], key: str
+    lock: Path, name: str, raw: RawTable, key: str
 ) -> str:
     digest = string(raw, key, lock, f"{name}.{key}")
     if len(digest) != 64 or any(
@@ -153,16 +161,8 @@ def _lock_hex_digest(
     return digest
 
 
-def _lock_digest(lock: Path, name: str, raw: dict[str, object]) -> str:
-    return _lock_hex_digest(lock, name, raw, "sha256")
-
-
-def _lock_payload_digest(lock: Path, name: str, raw: dict[str, object]) -> str:
-    return _lock_hex_digest(lock, name, raw, _LOCK_PAYLOAD_DIGEST_KEY)
-
-
-def _lock_binary(lock: Path, name: str, raw: dict[str, object]) -> str:
-    binary = string(raw, "binary", lock, f"{name}.binary")
+def _lock_binary(lock: Path, name: str, raw: RawTable) -> str:
+    binary = string(raw, _BINARY_FIELD, lock, f"{name}.binary")
     if not _safe_relative_binary(binary):
         raise _tool_error(
             lock,
@@ -173,8 +173,8 @@ def _lock_binary(lock: Path, name: str, raw: dict[str, object]) -> str:
     return binary
 
 
-def _lock_format(lock: Path, name: str, raw: dict[str, object]) -> str:
-    archive_format = raw.get("format", "tar")
+def _lock_format(lock: Path, name: str, raw: RawTable) -> str:
+    archive_format = raw.get(_FORMAT_FIELD, _TAR_FORMAT)
     if not isinstance(archive_format, str) or archive_format not in ARCHIVE_FORMATS:
         raise _tool_error(
             lock,
@@ -185,7 +185,7 @@ def _lock_format(lock: Path, name: str, raw: dict[str, object]) -> str:
     return archive_format
 
 
-def _parse_tool(lock: Path, name: str, raw: object) -> Tool:
+def _parse_tool[Value](lock: Path, name: str, raw: Value) -> Tool:
     if not isinstance(raw, dict):
         raise _tool_error(lock, name, "a table", describe(raw))
     for key in raw:
@@ -200,9 +200,9 @@ def _parse_tool(lock: Path, name: str, raw: object) -> Tool:
     return Tool(
         name=name,
         version=_lock_version(lock, name, raw),
-        url=string(raw, "url", lock, f"{name}.url"),
-        sha256=_lock_digest(lock, name, raw).lower(),
-        payload_sha256=_lock_payload_digest(lock, name, raw).lower(),
+        url=string(raw, _URL_FIELD, lock, f"{name}.url"),
+        sha256=_lock_hex_digest(lock, name, raw, _ARCHIVE_DIGEST_FIELD).lower(),
+        payload_sha256=_lock_hex_digest(lock, name, raw, PAYLOAD_SHA256_FIELD).lower(),
         binary=_lock_binary(lock, name, raw),
         format=_lock_format(lock, name, raw),
     )
@@ -708,7 +708,7 @@ def _extract_conda(archive_path: Path, destination: Path, tool: Tool) -> None:
 
 
 _ARCHIVE_EXTRACTORS = {
-    "tar": _extract_tar,
+    _TAR_FORMAT: _extract_tar,
     "wheel": _extract_wheel,
     "conda": _extract_conda,
 }
@@ -896,27 +896,48 @@ def _check_file(path: Path, parent: int) -> tuple[str, str]:
             if not stat.S_ISREG(mode):
                 raise OSError(f"{path} is not a regular file")
             with os.fdopen(fd, "rb", closefd=False) as stream:
-                return "1" if mode & 0o111 else "0", hashlib.file_digest(stream, "sha256").hexdigest()
+                return "1" if mode & 0o111 else "0", hashlib.file_digest(stream, hashlib.sha256).hexdigest()
     except OSError as error:
         raise OSError(f"cannot read {path}: {error}") from error
 
 
-def _check_tree_record(path: Path, relative: str, fd: int, binary: Path) -> list[str]:
+class _PayloadLink(NamedTuple):
+    kind: Literal["symlink"]
+    path: str
+    target: str
+
+
+class _PayloadFile(NamedTuple):
+    kind: Literal["file"]
+    path: str
+    executable: str
+    sha256: str
+
+
+class _PayloadDirectory(NamedTuple):
+    kind: Literal["directory"]
+    path: str
+
+
+type _PayloadEntry = _PayloadLink | _PayloadFile | _PayloadDirectory
+
+
+def _check_tree_record(path: Path, relative: str, fd: int, binary: Path) -> _PayloadEntry:
     mode = os.lstat(path.name, dir_fd=fd).st_mode
     if stat.S_ISLNK(mode):
         if binary.is_relative_to(path):
             raise OSError(f"{path} is a symbolic link")
-        return ["symlink", relative, os.readlink(path.name, dir_fd=fd)]
+        return _PayloadLink(_PAYLOAD_SYMLINK, relative, os.readlink(path.name, dir_fd=fd))
     if stat.S_ISREG(mode):
         executable, digest = _check_file(path, fd)
-        return ["file", relative, executable, digest]
+        return _PayloadFile(_PAYLOAD_FILE, relative, executable, digest)
     if stat.S_ISDIR(mode):
-        return ["directory", relative]
+        return _PayloadDirectory(_PAYLOAD_DIRECTORY, relative)
     raise OSError(f"{path} is not a regular file, directory or symlink")
 
 
 def _check_directory_records(
-    root: Path, directory: Path, fd: int, binary: Path, records: dict[str, list[str]]
+    root: Path, directory: Path, fd: int, binary: Path, records: dict[str, _PayloadEntry]
 ) -> list[Path]:
     directories = []
     try:
@@ -926,16 +947,16 @@ def _check_directory_records(
                 relative = path.relative_to(root).as_posix()
                 record = _check_tree_record(path, relative, fd, binary)
                 records[relative] = record
-                if record[0] == "directory":
+                if record.kind == _PAYLOAD_DIRECTORY:
                     directories.append(path)
     except OSError as error:
         raise OSError(f"cannot read payload entries at {directory}: {error}") from error
     return directories
 
 
-def _check_tree_records(directory: Path, fd: int, binary: Path) -> dict[str, list[str]]:
+def _check_tree_records(directory: Path, fd: int, binary: Path) -> dict[str, _PayloadEntry]:
     """Reopen parents from the install root to keep descriptor use independent of depth."""
-    records: dict[str, list[str]] = {}
+    records: dict[str, _PayloadEntry] = {}
     pending = _check_directory_records(directory, directory, fd, binary, records)
     while pending:
         path = pending.pop()
@@ -953,7 +974,7 @@ def _check_tree_digest(directory: Path, fd: int, binary: Path) -> str:
         binary_record = records[binary.relative_to(directory).as_posix()]
     except KeyError:
         raise FileNotFoundError(binary) from None
-    if binary_record[0] != "file":
+    if binary_record.kind != _PAYLOAD_FILE:
         raise OSError(f"{binary} is not a regular file")
     digest = hashlib.sha256()
     for relative in sorted(records):

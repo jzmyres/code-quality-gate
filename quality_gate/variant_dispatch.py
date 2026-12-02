@@ -466,7 +466,7 @@ def _measure(
 def _variant_occurrence(candidate: _Candidate) -> static_findings.Occurrence:
     detail = candidate.finding.measurement or {}
     locations = candidate.finding.locations or ()
-    identity: object = detail
+    identity: static_findings.FindingIdentity = detail
     if "owners" in detail:
         identity = sorted(
             (owner.path, owner.name, owner.kind, tuple(sorted(owner.literals)))
@@ -474,7 +474,7 @@ def _variant_occurrence(candidate: _Candidate) -> static_findings.Occurrence:
         )
     elif candidate.finding.kind == _VOCABULARY_LITERAL:
         owner, = candidate.owners
-        identity = (_VOCABULARY_LITERAL, detail["literal"], owner.path, owner.name)
+        identity = (_VOCABULARY_LITERAL, str(detail["literal"]), owner.path, owner.name)
     return static_findings.Occurrence(locations[0].path, identity, locations, detail)
 
 

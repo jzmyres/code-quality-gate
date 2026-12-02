@@ -34,7 +34,7 @@ from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
 from types import FrameType
-from typing import IO
+from typing import IO, NotRequired, TypedDict
 
 from .policy import UsageError
 
@@ -405,6 +405,17 @@ def mark_step(step: str) -> None:
         scope.step = step
 
 
+class DiagnosticReport(TypedDict):
+    """Expose subprocess status and captured output in a check result."""
+    argv: list[str] | None
+    exit_code: int | None
+    signal: int | None
+    output_bytes: int
+    output_tail: str
+    output_truncated: bool
+    error: NotRequired[str]
+
+
 @dataclass
 class Diagnostics:
     """Execution facts a JSON consumer can use without parsing stderr."""
@@ -417,16 +428,13 @@ class Diagnostics:
     output_truncated: bool = False
     error: str | None = None
 
-    def to_json(self) -> dict[str, object]:
+    def to_json(self) -> DiagnosticReport:
         """Serialize subprocess exit and bounded output without requiring the original streams."""
-        document: dict[str, object] = {
-            "argv": self.argv,
-            "exit_code": self.exit_code,
-            "signal": self.signal,
-            "output_bytes": self.output_bytes,
-            "output_tail": self.output_tail,
-            "output_truncated": self.output_truncated,
-        }
+        document = DiagnosticReport(
+            argv=self.argv, exit_code=self.exit_code, signal=self.signal,
+            output_bytes=self.output_bytes, output_tail=self.output_tail,
+            output_truncated=self.output_truncated,
+        )
         if self.error is not None:
             document["error"] = self.error
         return document
@@ -444,13 +452,15 @@ class ExecutionOutcome:
 
 
 COMPLETED = "completed"
-
+EXECUTION_ERROR = "error"
+BUDGET_EXCEEDED = "budget"
+_SIGNAL_EXECUTION = "signal"
 
 EXECUTION_OUTCOMES = {
-    "completed": ExecutionOutcome("completed", completed=True),
-    "error": ExecutionOutcome("error", error=True),
-    "budget": ExecutionOutcome("budget", budget=True),
-    "signal": ExecutionOutcome("signal", signal=True),
+    COMPLETED: ExecutionOutcome(COMPLETED, completed=True),
+    EXECUTION_ERROR: ExecutionOutcome(EXECUTION_ERROR, error=True),
+    BUDGET_EXCEEDED: ExecutionOutcome(BUDGET_EXCEEDED, budget=True),
+    _SIGNAL_EXECUTION: ExecutionOutcome(_SIGNAL_EXECUTION, signal=True),
 }
 
 
@@ -894,7 +904,7 @@ def _reap(process: subprocess.Popen[bytes]) -> bool:
 
 def _was_signalled(execution: str, returncode: int | None) -> bool:
     return (
-        execution != "budget"
+        execution != BUDGET_EXCEEDED
         and returncode is not None
         and returncode < 0
     )
@@ -931,10 +941,10 @@ def _execution_fields(
 ) -> tuple[str, str | None, bool]:
     """The run's outcome split into execution, error and timeout flag."""
     if cleanup_error is not None:
-        return "error", cleanup_error, True
+        return EXECUTION_ERROR, cleanup_error, True
     if _was_signalled(execution, returncode):
-        return "signal", None, False
-    return execution, None, execution == "budget"
+        return _SIGNAL_EXECUTION, None, False
+    return execution, None, execution == BUDGET_EXCEEDED
 
 
 def _run_budget(
@@ -980,7 +990,7 @@ def _spawn(
             stream.seek(0)
             if time.monotonic() >= deadline:
                 return None, RunResult(
-                    argv, "budget", None, timed_out=True,
+                    argv, BUDGET_EXCEEDED, None, timed_out=True,
                     duration_seconds=time.monotonic() - started,
                 )
             return _popen(argv, cwd, env, stream.fileno()), None

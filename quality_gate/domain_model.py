@@ -7,15 +7,14 @@ from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass
 from functools import partial
 from pathlib import Path
+from typing import TypedDict
 
-from . import comments, policy
+from . import comments, policy, static_findings
 from .adapter_core import AdapterContext, AdapterDescriptor, adapter_selection, language_measurement
 from .comments import CommentDriver, CommentSource, ReadError
 from .files import MeasurementUnavailableError, partition_languages, source_languages
 from .gate_result import (
-    KIND_FIELD,
     PATH_FIELD,
-    SUBJECT_FIELD,
     CheckResult,
     check_result,
     ratchet_error,
@@ -46,6 +45,15 @@ class Signature:
     primitive_heavy: bool = False
 
 
+class _FindingReport(TypedDict):
+    kind: str
+    subject: str
+    message: str
+    parameters: list[str]
+    functions: list[dict[str, str | int]]
+    locations: list[RawTable]
+
+
 @dataclass(frozen=True)
 class _Finding:
     """Record the shared parameter contract and the functions that repeat it."""
@@ -53,20 +61,20 @@ class _Finding:
     parameters: tuple[str, ...]
     functions: tuple[Function, ...]
 
-    def to_json(self) -> dict[str, object]:
+    def to_json(self) -> _FindingReport:
         """Serialize the repeated parameter group with the locations of its participating functions."""
         parameters = ", ".join(self.parameters)
         sites = ", ".join(f"{fn.path}:{fn.line} {fn.name}" for fn in self.functions)
         label = self.kind.replace("_", " ")
         first = self.functions[0]
-        return {
-            KIND_FIELD: self.kind,
-            SUBJECT_FIELD: parameters if self.kind == DATA_CLUMP else f"{first.path}:{first.name}",
-            "message": f"{label} ({parameters}): {sites}",
-            "parameters": list(self.parameters),
-            "functions": [asdict(fn) for fn in self.functions],
-            "locations": [Location(fn.path, fn.line, fn.line).to_json() for fn in self.functions],
-        }
+        return _FindingReport(
+            kind=self.kind,
+            subject=parameters if self.kind == DATA_CLUMP else f"{first.path}:{first.name}",
+            message=f"{label} ({parameters}): {sites}",
+            parameters=list(self.parameters),
+            functions=[asdict(fn) for fn in self.functions],
+            locations=[Location(fn.path, fn.line, fn.line).to_json() for fn in self.functions],
+        )
 
 
 def _data_clumps(signatures: list[Signature]) -> list[_Finding]:
@@ -95,21 +103,23 @@ def _measure(
     languages: Mapping[str, str | None],
     *,
     driver_for: Callable[[str | None], CommentDriver[CommentSource, Signature]],
-) -> tuple[list[_Finding], list[dict[str, str]], list[ReadError]]:
+) -> tuple[list[_Finding], list[static_findings.UnavailableSource], list[ReadError]]:
     """Gather supported language signatures and detect repeated primitive parameter groups."""
     signatures: list[Signature] = []
-    unavailable: list[dict[str, str]] = []
+    unavailable: list[static_findings.UnavailableSource] = []
     errors: list[ReadError] = []
     for language, paths in partition_languages(languages).items():
         try:
             driver = driver_for(language)
         except MeasurementUnavailableError as error:
-            unavailable.extend({PATH_FIELD: path, "reason": str(error)} for path in paths)
+            unavailable.extend(
+                static_findings.UnavailableSource(path=path, reason=str(error)) for path in paths
+            )
         else:
             rows, failures = driver(source, paths)
             signatures.extend(rows)
             errors.extend(failures)
-    return _findings(signatures), sorted(unavailable, key=lambda row: row["path"]), errors
+    return _findings(signatures), sorted(unavailable, key=lambda row: row[PATH_FIELD]), errors
 
 
 def _run_domain_model(context: AdapterContext) -> CheckResult:
@@ -124,7 +134,7 @@ def _run_domain_model(context: AdapterContext) -> CheckResult:
         return ratchet_error(context.check, start, context.prefix, GateError("\n".join(
             error.text for error in errors
         )))
-    rows = list(map(_Finding.to_json, findings))
+    rows: list[RawTable] = [dict(finding.to_json()) for finding in findings]
     counts = dict.fromkeys((DATA_CLUMP, PRIMITIVE_HEAVY_SIGNATURE), 0)
     for finding, row in zip(findings, rows, strict=True):
         counts[finding.kind] += 1

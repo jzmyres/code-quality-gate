@@ -15,18 +15,18 @@ from support import (
     fixture_check,
     fixture_context,
     output,
-    report_object,
-    report_rows,
     report_text,
     report_value,
     stub_check_result,
     syntax_node,
 )
+from support_json import report_object, report_rows
 
 from quality_gate import adapters, elisp_lang, python_lang, ratchet, shell_lang, variant_dispatch
 from quality_gate.adapters import load_config
 from quality_gate.files import DiffBase
 from quality_gate.gate_result import CheckResult
+from quality_gate.json_input import JsonObject
 from quality_gate.languages import shape_suites as _shape_suites
 from quality_gate.module_graph import ImportBinding
 from quality_gate.runner import RunResult
@@ -472,7 +472,7 @@ class VariantCase(FixtureCase):
         )
         return result, document, self.check_by_id(document, VARIANT_CHECK)
 
-    def rejected(self) -> list[dict[str, object]]:
+    def rejected(self) -> list[JsonObject]:
         result, _document, check = self.run_variant()
         self.assertEqual(result.returncode, 1, output(result))
         return report_rows(check, "findings")

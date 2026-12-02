@@ -57,6 +57,7 @@ from .languages import (
 from .languages import driver_lookup
 from .languages import shape_suites as _shape_suites
 from .policy import (
+    RULE_FIELD,
     AdapterName,
     Config,
     ConfigError,
@@ -802,7 +803,7 @@ def _uncalled_findings(shape: _ShapeInput) -> list[Finding]:
             "or the decision kept as data in its one owner)"
         )
         measurement = {
-            "rule": "UNCALLED",
+            RULE_FIELD: "UNCALLED",
             "file": function.path,
             "name": function.name,
             "call_sites": 0,
@@ -833,7 +834,7 @@ def _cpf_findings(shape: _ShapeInput) -> list[Finding]:
                 "test or a second caller, or the function to stay unsplit)"
             )
             measurement = {
-                "rule": "CPF",
+                RULE_FIELD: "CPF",
                 "call_sites": 1,
                 "direct_test": False,
                 "file": function.path,
@@ -859,7 +860,7 @@ def _cpf_findings(shape: _ShapeInput) -> list[Finding]:
             "test, a second caller, or the function to stay with its caller)"
         )
         measurement = {
-            "rule": "CPF",
+            RULE_FIELD: "CPF",
             "call_sites": 1,
             "direct_test": False,
             "file": helper.path,
@@ -893,7 +894,7 @@ def _ptw_findings(shape: _ShapeInput) -> list[Finding]:
                 "test; expected a direct test, a second caller, or no wrapper)"
             )
             measurement = {
-                "rule": "PTW-SU",
+                RULE_FIELD: "PTW-SU",
                 "file": function.path,
                 "name": function.name,
                 "callee": wrapper.callee,
@@ -952,7 +953,7 @@ def _scc_findings(shape: _ShapeInput) -> list[Finding]:
                 "single-caller functions)"
             )
             measurement = {
-                "rule": "SCC",
+                RULE_FIELD: "SCC",
                 "chain_depth": len(chain),
                 "chain": list(chain),
                 "limit": limit,
@@ -1042,7 +1043,7 @@ def _clone_finding(
         "run below the clone detector's 50-token minimum)"
     )
     measurement = {
-        "rule": "LTC",
+        RULE_FIELD: "LTC",
         "first": first.identity,
         "second": second.identity,
         "longest": run,

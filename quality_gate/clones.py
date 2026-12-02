@@ -5,14 +5,18 @@ import json
 import sys
 import urllib.parse
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
+from typing import NamedTuple
 
 from . import policy
 from .adapter_core import OCCURRENCE_FAILURE_WORDING, AdapterContext, AdapterDescriptor, adapter_selection
+from .digest_fields import RecordValue, is_record_value
 from .files import SOURCE_LANGUAGE_BY_SUFFIX, format_class_names, read_regular, source_languages
 from .gate_result import (
+    ERROR,
+    NAME_FIELD,
     PATH_FIELD,
     CheckResult,
     RatchetEvidence,
@@ -31,12 +35,14 @@ from .policy import (
     GateError,
     IntegerBounds,
     ParsedSpec,
+    RawTable,
     UnsupportedError,
     baseline_path,
     integer,
 )
 from .ratchet import Domain, Finding, Location, RatchetResult
 from .runner import (
+    COMPLETED,
     Diagnostics,
     RunLimits,
     RunResult,
@@ -49,6 +55,11 @@ from .tools import tool_binary
 
 DEFAULT_MIN_TOKENS = 50
 MIN_LINES = 5
+_MIN_TOKENS_FIELD = "min_tokens"
+_JSCPD = "jscpd"
+_SUMMARY_FIELD = "summary"
+_TOKENS_FIELD = "tokens"
+_FORMAT_FIELD = "format"
 _JSCPD_FORMAT_BY_LANGUAGE = {
     language: language for language in SOURCE_LANGUAGE_BY_SUFFIX.values()
 }
@@ -62,12 +73,12 @@ class _CloneSpec:
 
 
 def _parse_spec(
-    raw: dict[str, object], root: Path, path: Path, full_key: str
+    raw: RawTable, root: Path, path: Path, full_key: str
 ) -> ParsedSpec:
     """Validate the clone threshold and optional baseline before invoking the detector."""
     min_tokens = integer(
         raw,
-        "min_tokens",
+        _MIN_TOKENS_FIELD,
         path,
         f"{full_key}.min_tokens",
         bounds=IntegerBounds(default=DEFAULT_MIN_TOKENS, minimum=1),
@@ -88,18 +99,21 @@ def _no_completed(report: Path, detail: str) -> UnsupportedError:
     )
 
 
-def _read_report(report: Path) -> object:
+def _read_report(report: Path) -> RecordValue:
     try:
-        return load_json(report.read_text(encoding="utf-8"))
+        document = load_json(report.read_text(encoding="utf-8"))
+        if is_record_value(document):
+            return document
+        raise ValueError("invalid document value")
     except OSError as error:
         raise _no_completed(report, f"cannot read report: {error}") from error
     except (ValueError, UnicodeDecodeError) as error:
         raise _no_completed(report, f"invalid JSON: {error}") from error
 
 
-def _required_object(
-    value: object, report: Path, message: str
-) -> dict[str, object]:
+def _required_object[Value](
+    value: Value, report: Path, message: str
+) -> RawTable:
     if not isinstance(value, dict):
         raise _no_completed(report, message)
     return value
@@ -113,7 +127,7 @@ class _CloneEvidenceError(UnsupportedError):
         message: str,
         *,
         diagnostics: Diagnostics | None = None,
-        execution: str = "completed",
+        execution: str = COMPLETED,
     ) -> None:
         super().__init__(message)
         self.diagnostics = diagnostics
@@ -157,9 +171,9 @@ def _sarif_path(uri: str, root: Path) -> str:
     return path
 
 
-def _sarif_fields(
-    location: dict[str, object], where: str, report: Path
-) -> tuple[str, dict[str, object]]:
+def _sarif_fields[Value](
+    location: Mapping[str, Value], where: str, report: Path
+) -> tuple[str, RawTable]:
     try:
         physical = location["physicalLocation"]
         if not isinstance(physical, dict):
@@ -168,7 +182,7 @@ def _sarif_fields(
         if not isinstance(artifact, dict):
             raise TypeError("artifactLocation is not an object")
         uri = artifact["uri"]
-        region: object = physical.get("region", {})
+        region: RawTable = physical.get("region", {})
     except (KeyError, TypeError) as error:
         raise _no_completed(
             report, f"{where}: missing location data"
@@ -180,13 +194,13 @@ def _sarif_fields(
     return uri, region
 
 
-def _sarif_integer(value: object, name: str, where: str, report: Path) -> int:
+def _sarif_integer[Value](value: Value, name: str, where: str, report: Path) -> int:
     if isinstance(value, bool) or not isinstance(value, int):
         raise _no_completed(report, f"{where}: {name} is not an integer")
     return value
 
 
-def _sarif_lines(region: dict[str, object], where: str, report: Path) -> tuple[int, int]:
+def _sarif_lines(region: RawTable, where: str, report: Path) -> tuple[int, int]:
     start = _sarif_integer(region.get("startLine"), "startLine", where, report)
     end = region.get("endLine", start)
     if end is None:
@@ -194,16 +208,21 @@ def _sarif_lines(region: dict[str, object], where: str, report: Path) -> tuple[i
     return start, _sarif_integer(end, "endLine", where, report)
 
 
-def _sarif_range(
-    location: dict[str, object], root: Path, where: str, report: Path
-) -> tuple[Location, bool]:
+class _SarifRange(NamedTuple):
+    location: Location
+    has_end_line: bool
+
+
+def _sarif_range[Value](
+    location: Mapping[str, Value], root: Path, where: str, report: Path
+) -> _SarifRange:
     uri, region = _sarif_fields(location, where, report)
     start, end = _sarif_lines(region, where, report)
-    return Location(_sarif_path(uri, root), start, end), region.get("endLine") is not None
+    return _SarifRange(Location(_sarif_path(uri, root), start, end), region.get("endLine") is not None)
 
 
 def _sarif_location(
-    location: dict[str, object], root: Path, where: str, report: Path
+    location: RawTable, root: Path, where: str, report: Path
 ) -> str:
     span, _ = _sarif_range(location, root, where, report)
     return str(span)
@@ -221,7 +240,7 @@ def _complete_range(location: Location, *, has_end_line: bool) -> bool:
     )
 
 
-def _sarif_run(report_document: object, report: Path) -> dict[str, object]:
+def _sarif_run(report_document: RecordValue, report: Path) -> dict[str, RecordValue]:
     if not isinstance(report_document, dict):
         raise _no_completed(report, "expected a JSON object")
     runs = report_document.get("runs")
@@ -233,12 +252,12 @@ def _sarif_run(report_document: object, report: Path) -> dict[str, object]:
     return run
 
 
-def _sarif_results(run: dict[str, object], report: Path) -> list[object]:
+def _sarif_results(run: dict[str, RecordValue], report: Path) -> list[RecordValue]:
     tool = run.get("tool")
     driver = tool.get("driver") if isinstance(tool, dict) else None
     if (
         not isinstance(driver, dict)
-        or driver.get("name") != "jscpd"
+        or driver.get(NAME_FIELD) != _JSCPD
     ):
         raise _no_completed(report, "run was not produced by jscpd")
     results = run.get("results")
@@ -247,7 +266,7 @@ def _sarif_results(run: dict[str, object], report: Path) -> list[object]:
     return results
 
 
-def _sarif_fingerprint(result: dict[str, object], where: str, report: Path) -> str:
+def _sarif_fingerprint(result: dict[str, RecordValue], where: str, report: Path) -> str:
     fingerprints = result.get("partialFingerprints")
     fingerprint = (
         fingerprints.get("jscpdCloneHash/v1")
@@ -263,7 +282,7 @@ def _sarif_fingerprint(result: dict[str, object], where: str, report: Path) -> s
     return fingerprint
 
 
-def _sarif_location_list(result: dict[str, object], where: str, report: Path) -> list[object]:
+def _sarif_location_list(result: dict[str, RecordValue], where: str, report: Path) -> list[RecordValue]:
     locations = result.get("locations")
     related = result.get("relatedLocations", [])
     if not isinstance(locations, list) or not isinstance(related, list):
@@ -271,14 +290,16 @@ def _sarif_location_list(result: dict[str, object], where: str, report: Path) ->
     return [*locations, *related]
 
 
-def _sarif_raw_location(location: object, root: Path, where: str, report: Path) -> tuple[Location, bool]:
+def _sarif_raw_location(
+    location: RecordValue, root: Path, where: str, report: Path,
+) -> _SarifRange:
     if not isinstance(location, dict):
         raise _no_completed(report, f"{where} has a non-object location")
     return _sarif_range(location, root, where, report)
 
 
 def _sarif_locations(
-    locations: list[object], root: Path, where: str, report: Path,
+    locations: list[RecordValue], root: Path, where: str, report: Path,
     aliases: dict[str, str],
 ) -> tuple[tuple[Location, ...], bool]:
     formatted: list[Location] = []
@@ -296,7 +317,9 @@ def _sarif_locations(
     return tuple(formatted), complete and len(formatted) >= 2
 
 
-def _sarif_clone(result: object, index: int, root: Path, report: Path, aliases: dict[str, str]) -> _Clone:
+def _sarif_clone(
+    result: RecordValue, index: int, root: Path, report: Path, aliases: dict[str, str],
+) -> _Clone:
     where = f"runs[0].results[{index}]"
     if not isinstance(result, dict):
         raise _no_completed(report, f"{where} is not an object")
@@ -313,8 +336,8 @@ def _parse_sarif(report: Path, root: Path, aliases: dict[str, str] | None = None
     return [_sarif_clone(result, index, root, report, source_paths) for index, result in enumerate(results)]
 
 
-def _format_source(name: object, raw: object) -> int | None:
-    if not isinstance(name, str) or not isinstance(raw, dict):
+def _format_source(raw: RecordValue) -> int | None:
+    if not isinstance(raw, dict):
         return None
     sources = raw.get("sources")
     if isinstance(sources, bool) or not isinstance(sources, int):
@@ -322,24 +345,19 @@ def _format_source(name: object, raw: object) -> int | None:
     return sources
 
 
-def _format_sources(report_document: dict[str, object]) -> dict[str, int] | None:
-    statistics = report_document.get("statistics")
-    if not isinstance(statistics, dict):
-        return None
-    formats = statistics.get("formats")
+def _format_sources[Value](formats: Value) -> dict[str, int] | None:
     if not isinstance(formats, dict):
         return None
     analyzed: dict[str, int] = {}
     for name, raw in formats.items():
-        sources = _format_source(name, raw)
+        sources = _format_source(raw)
         if sources is None:
             return None
         analyzed[name] = sources
     return analyzed
 
 
-def _selected_skipped(formats: dict[str, str], report_document: dict[str, object]) -> list[str]:
-    analyzed = _format_sources(report_document)
+def _selected_skipped(formats: dict[str, str], analyzed: dict[str, int] | None) -> list[str]:
     if analyzed is None:
         return list(formats)
     selected = Counter(formats.values())
@@ -350,7 +368,12 @@ def _selected_skipped(formats: dict[str, str], report_document: dict[str, object
     return sorted(candidates or formats)
 
 
-def _jscpd_sources(report: Path) -> tuple[int, dict[str, object]]:
+class _SourceCounts(NamedTuple):
+    total: int
+    by_format: dict[str, int] | None
+
+
+def _jscpd_sources(report: Path) -> _SourceCounts:
     report_document = _required_object(
         _read_report(report), report, "expected a JSON object"
     )
@@ -367,7 +390,7 @@ def _jscpd_sources(report: Path) -> tuple[int, dict[str, object]]:
         raise _no_completed(
             report, "statistics.total.sources is not an integer"
         )
-    return sources, report_document
+    return _SourceCounts(sources, _format_sources(statistics.get("formats")))
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -386,7 +409,7 @@ class _CloneInputSelection:
 @dataclass(frozen=True, kw_only=True)
 class _CloneCompletion:
     outcome: str
-    execution: str = "completed"
+    execution: str = COMPLETED
     ratchet: RatchetResult | None = None
     diagnostics: Diagnostics | None = None
     reason: str | None = None
@@ -478,16 +501,23 @@ def _eligibility_command(command: list[str], output: Path, count: int) -> list[s
             *command[command.index("--"):]]
 
 
-def _eligibility_row(row: object, report: Path) -> tuple[str, int, object]:
+class _EligibilityRow(NamedTuple):
+    path: str
+    tokens: int
+    format: str | None
+
+
+def _eligibility_row[Value](row: Value, report: Path) -> _EligibilityRow:
     item = _required_object(row, report, "source eligibility row is not an object")
-    path, count = item.get(PATH_FIELD), item.get("tokens")
+    path, count = item.get(PATH_FIELD), item.get(_TOKENS_FIELD)
     if not isinstance(path, str) or type(count) is not int or count < 0:
         raise _no_completed(report, "invalid source eligibility row")
-    return path, count, item.get("format")
+    source_format = item.get(_FORMAT_FIELD)
+    return _EligibilityRow(path, count, source_format if isinstance(source_format, str) else None)
 
 
-def _eligibility_tokens(
-    files: list[object], expected: dict[str, str], report: Path,
+def _eligibility_tokens[Value](
+    files: list[Value], expected: dict[str, str], report: Path,
 ) -> dict[str, int]:
     tokens: dict[str, int] = {}
     for row in files:
@@ -502,13 +532,14 @@ def _eligibility_tokens(
 
 def _input_summary(report: Path, root: Path, inputs: dict[str, str]) -> dict[str, int]:
     report_document = _required_object(_read_report(report), report, "expected a JSON object")
-    summary = _required_object(report_document.get("summary"), report, "summary is not an object")
+    summary = _required_object(report_document.get(_SUMMARY_FIELD), report, "summary is not an object")
     files = summary.get("files")
-    if not isinstance(files, list) or type(summary.get("totalFiles")) is not int:
+    total_files = summary.get("totalFiles")
+    if not isinstance(files, list) or type(total_files) is not int:
         raise _no_completed(report, "missing source eligibility inventory")
     expected = {str((root / path).resolve()): source_format for path, source_format in inputs.items()}
     tokens = _eligibility_tokens(files, expected, report)
-    if summary["totalFiles"] != len(inputs) or len(tokens) != len(inputs):
+    if total_files != len(inputs) or len(tokens) != len(inputs):
         raise _no_completed(report, "eligibility scan did not account for every selected input")
     return tokens
 
@@ -545,7 +576,7 @@ def _empty_jscpd_run(result: RunResult, sarif: Path, json_report: Path) -> bool:
 def _verify_empty_jscpd_run(
     result: RunResult, diagnostics: Diagnostics, clones: list[_Clone], json_report: Path,
 ) -> None:
-    if clones or _jscpd_sources(json_report)[0] != 0:
+    if clones or _jscpd_sources(json_report).total != 0:
         _raise_jscpd_failure(result, diagnostics)
 
 
@@ -680,10 +711,10 @@ def _parse_reports(
 def _prove_source_count(
     json_report: Path, formats: dict[str, str], eligible: Callable[[], int]
 ) -> None:
-    sources, report_document = _jscpd_sources(json_report)
+    sources, by_format = _jscpd_sources(json_report)
     if sources == len(formats):
         return
-    skipped = _selected_skipped(formats, report_document)
+    skipped = _selected_skipped(formats, by_format)
     mismatch = _no_completed(
         json_report,
         f"analysed {sources} of {len(formats)} selected files; "
@@ -753,9 +784,9 @@ def _prepare_clones(
         mark_step("clone source scan")
         _refuse_directives(root, files)
     except UnsupportedError as error:
-        return None, _CloneMeasurement([], Diagnostics(), "error", str(error), unsupported=True)
+        return None, _CloneMeasurement([], Diagnostics(), ERROR, str(error), unsupported=True)
     except GateError as error:
-        return None, _CloneMeasurement([], Diagnostics(), "error", str(error), unsupported=False)
+        return None, _CloneMeasurement([], Diagnostics(), ERROR, str(error), unsupported=False)
     return binary, None
 
 
@@ -794,7 +825,7 @@ def _measure_clones(
             unsupported=True,
         )
     except GateError as error:
-        return _CloneMeasurement([], Diagnostics(), "error", str(error), unsupported=False)
+        return _CloneMeasurement([], Diagnostics(), ERROR, str(error), unsupported=False)
     mark_step("clone findings")
     return _CloneMeasurement(
         _clone_findings(clones, files), diagnostics, execution
@@ -802,7 +833,7 @@ def _measure_clones(
 
 
 def _jscpd_binary() -> Path:
-    return tool_binary("jscpd")
+    return tool_binary(_JSCPD)
 
 
 def _jscpd_interrupted(execution: str) -> bool:
@@ -908,7 +939,7 @@ def _finish_clones(
             check,
             start,
             completion=_CloneCompletion(
-                outcome="error", execution="error", diagnostics=measurement.diagnostics, reason=str(error)
+                outcome=ERROR, execution=ERROR, diagnostics=measurement.diagnostics, reason=str(error)
             ),
         )
     return _clone_ratchet(
@@ -947,8 +978,8 @@ def _clone_ratchet(
             check,
             output.start,
             completion=_CloneCompletion(
-                outcome=failure or "error",
-                execution="completed",
+                outcome=failure or ERROR,
+                execution=COMPLETED,
                 diagnostics=measurement.diagnostics,
                 reason=failure,
             ),
@@ -985,7 +1016,7 @@ def _clone_failure(check: CheckDef, start: float, prefix: str, measurement: _Clo
 
 ADAPTER = AdapterDescriptor(
     policy.AdapterName.CLONES,
-    ("min_tokens", "baseline"),
+    (_MIN_TOKENS_FIELD, "baseline"),
     _parse_spec,
     _run_clones,
     location_coverage="complete",

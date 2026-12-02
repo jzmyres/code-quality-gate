@@ -10,7 +10,13 @@ from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Generic, Protocol, TypeVar
 
 from . import comments
-from .adapter_core import AdapterContext, ElispTestsSpec, LanguageRegistry, unavailable_measurement
+from .adapter_core import (
+    AdapterContext,
+    ElispTestsSpec,
+    LanguageRegistry,
+    Measurement,
+    unavailable_measurement,
+)
 from .comments import MAKE as MAKE
 from .comments import TOML as TOML
 from .comments import YAML as YAML
@@ -22,14 +28,19 @@ from .policy import CheckDef
 from .type_check import TypesSpec
 
 if TYPE_CHECKING:
-    from . import api_shape, compat_shims, domain_model, names, speculative_generality, swallowed_errors
+    from . import (
+        api_shape, compat_shims, domain_model, names,
+        speculative_generality, swallowed_errors,
+    )
     from .env_surface import Finding as EnvironmentFinding
+    from .elisp_tests import SuiteProbe, SuiteTranslation
     from .untyped_interior import Driver as UntypedInteriorDriver
 
 
 PYTHON = "python"
 LISP = "lisp"
 BASH = "bash"
+_TEST_DIRECTORY = "tests"
 
 
 @dataclass(frozen=True)
@@ -43,7 +54,7 @@ class ShellCrapSpec:
 class SuiteDriver:
     """Pair a test adapter with a probe that can discover or run selected cases."""
     adapter: str
-    probe: Callable[[Path, object, Path, dict[str, str] | None], object]
+    probe: SuiteProbe
 
 
 type SourceDriver = Callable[[Path, str], Iterable[Hashable]]
@@ -88,6 +99,7 @@ class DefinitionShape:
 
 
 type DefinitionShapeDriver = Callable[[Path, list[str]], list[DefinitionShape]]
+type _CoverageDriver = Callable[..., list[Measurement] | tuple[list[Measurement], list[str]]]
 
 
 @dataclass(frozen=True)
@@ -95,8 +107,8 @@ class Language:
     """Register the measurements a source language supports through the same dispatch table."""
     comments: _CommentDriver[comments.Finding] | None
     module_edges: EdgeDriver | None
-    crap: Callable[..., object] | None
-    suite_translation: Callable[..., object] | None
+    crap: _CoverageDriver | None
+    suite_translation: SuiteTranslation | None
     swallowed_errors: _CommentDriver[swallowed_errors.Finding] | None
     compat_shims: _ShimDriver | None = None
     speculative_generality: _GeneralityDriver | None = None
@@ -389,7 +401,7 @@ def source_mutation(
 def is_test_path(relative: str) -> bool:
     """Identify the test directory and Python naming conventions used for explicit test references."""
     parts = PurePosixPath(relative).parts
-    if "tests" in parts:
+    if _TEST_DIRECTORY in parts:
         return True
     name = parts[-1] if parts else relative
     return name.startswith("test_") or name.endswith("_test.py")

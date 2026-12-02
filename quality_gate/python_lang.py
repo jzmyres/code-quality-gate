@@ -39,6 +39,7 @@ from .adapter_core import AdapterContext
 from .env_surface import PYTHON_NAMESPACE_FIELDS, SUBPROCESS_LAUNCHES
 from .env_surface import PythonImports as ScopedImports
 from .files import read_utf8
+from .graph_evidence import ReaderDiagnostic, UnresolvedDiagnostic
 from .json_input import load_json
 from .languages import (
     KIND_FUNCTION,
@@ -129,7 +130,6 @@ def measure_lint(root: Path, files: list[str], spec: LintSpec) -> list[Diagnosti
 
 
 _Function = ast.FunctionDef | ast.AsyncFunctionDef
-_GraphRow = dict[str, object]
 _SeenBinding = tuple["_GeneralityScope", int]
 
 
@@ -728,7 +728,7 @@ def _loader_reference_refusal(
 @dataclass(frozen=True, kw_only=True)
 class _ImportProvenance:
     shadow_modules: dict[str, str]
-    outside: list[_GraphRow]
+    outside: list[UnresolvedDiagnostic]
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -736,7 +736,7 @@ class _PythonGraphInputs:
     python_modules: list[str]
     literal_paths: dict[str, str]
     shadow_modules: dict[str, str]
-    outside: list[_GraphRow]
+    outside: list[UnresolvedDiagnostic]
     bindings: list[ImportBinding] | None
 
 
@@ -771,7 +771,9 @@ def _path_loads(
         ))
 
 
-def _from_loader_diagnostics(source: str, imports: list[ast.Import | ast.ImportFrom]) -> Iterator[_GraphRow]:
+def _from_loader_diagnostics(
+    source: str, imports: list[ast.Import | ast.ImportFrom],
+) -> Iterator[UnresolvedDiagnostic]:
     reason = "a from import does not bind the loader module"
     return (
         unresolved(
@@ -811,7 +813,7 @@ def dynamic_import_base(
 
 def _dynamic_import_edges(
     discovery: _PythonDiscovery, source: str, calls: list[ast.Call], paths: dict[str, str],
-    refusals: list[_GraphRow],
+    refusals: list[ReaderDiagnostic],
 ) -> Iterator[Edge]:
     for call in calls:
         try:
@@ -855,7 +857,7 @@ def extract_python(root: Path, source: str) -> _PythonSource:
 
 def _python_edges(
     imports: PythonImports,
-    refusals: list[_GraphRow],
+    refusals: list[ReaderDiagnostic],
     *,
     inputs: _PythonGraphInputs,
 ) -> Iterator[Edge]:

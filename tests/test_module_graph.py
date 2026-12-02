@@ -49,7 +49,7 @@ from quality_gate import files as inventory
 from quality_gate.adapters import load_config
 from quality_gate.files import CheckSelection
 from quality_gate.gate_result import CheckResult
-from quality_gate.json_input import array
+from quality_gate.json_input import JsonObject, array
 from quality_gate.json_input import field as json_field
 from quality_gate.ratchet import FindingResult
 
@@ -57,13 +57,13 @@ __all__ = ()
 
 
 type _Row = Mapping[str, object]
-type _EditTree = Callable[[shell_lang.ShellNode], None]
+type _EditTree = Callable[[JsonObject], None]
 type _TreePath = tuple[str | int, ...]
 
 
 def _measure_python_graph(
     root: Path, modules: list[str], spec: module_graph._GraphSpec,
-) -> tuple[dict[str, object], list[module_graph.Cycle], list[module_graph.Edge], list[module_graph.Edge]]:
+) -> tuple[_Row, list[module_graph.Cycle], list[module_graph.Edge], list[module_graph.Edge]]:
     extraction = module_graph._dependencies(
         root, modules,
         execution=module_graph.GraphExecution(driver_for=module_graph.edge_driver(adapters.language_drivers())),
@@ -97,11 +97,11 @@ def edge(source: str, target: str, line: int, kind: str = "import") -> dict[str,
     return {"source": source, "target": target, "line": line, "kind": kind}
 
 
-def shell_literal(value: str) -> shell_lang.ShellNode:
+def shell_literal(value: str) -> dict[str, object]:
     return {"Type": "Lit", "Value": value}
 
 
-def shell_quote(*parts: str | _Row) -> shell_lang.ShellNode:
+def shell_quote(*parts: str | _Row) -> dict[str, object]:
     return {
         "Type": "DblQuoted",
         "Parts": [shell_literal(part) if isinstance(part, str) else part for part in parts],
@@ -110,7 +110,7 @@ def shell_quote(*parts: str | _Row) -> shell_lang.ShellNode:
 
 def shell_call(
     line: int, *words: str | tuple[str, Sequence[_Row]], script: str,
-) -> shell_lang.ShellNode:
+) -> dict[str, object]:
     lines = script.encode().splitlines(keepends=True)
     offset = sum(map(len, lines[:line - 1]))
     cursor = 0
@@ -124,17 +124,17 @@ def shell_call(
     return {"Cmd": {"Type": "CallExpr", "Pos": {"Line": line}, "Args": args}}
 
 
-def shell_tree(*statements: shell_lang.ShellNode) -> runner.RunResult:
+def shell_tree(*statements: dict[str, object]) -> runner.RunResult:
     return shell_json({"Type": "File", "Stmts": statements})
 
 
-def shell_dirname(line: int, script: str) -> shell_lang.ShellNode:
-    zero: shell_lang.ShellNode = {"Type": "ParamExp", "Short": True, "Param": {"Value": "0"}}
+def shell_dirname(line: int, script: str) -> dict[str, object]:
+    zero: dict[str, object] = {"Type": "ParamExp", "Short": True, "Param": {"Value": "0"}}
     call = shell_call(line, "dirname", ('"$0"', [shell_quote(zero)]), script=script)
     return {"Type": "CmdSubst", "Stmts": [call]}
 
 
-def shell_bash_source() -> shell_lang.ShellNode:
+def shell_bash_source() -> dict[str, object]:
     return {"Type": "ParamExp", "Param": {"Value": "BASH_SOURCE"}, "Exp": {
         "Op": "%", "Word": {"Parts": [shell_literal("/*")]},
     }}
@@ -938,7 +938,7 @@ sh
         for target in targets:
             self.add_file(target, "")
 
-        def parse(content: bytes, filename: str) -> shell_lang.ShellNode:
+        def parse(content: bytes, filename: str) -> JsonObject:
             tree = shell_syntax.GRAPH_SHELL_PARSER(content, filename)
             if filename == source and edit_tree is not None:
                 edit_tree(tree)
@@ -959,21 +959,29 @@ sh
         *,
         nested_heads: Sequence[int] | set[int] = (),
     ) -> None:
+        from quality_gate.graph_evidence import UnresolvedDiagnostic
+
         for line, (field, kind, operand, target, reason) in enumerate(declarations, 1):
             with self.subTest(line=line, field=field):
-                unresolved: list[tuple[str, str, str | None]] = [(kind, operand, reason)] if reason else []
-                if line in nested_heads:
-                    unresolved.append(("execute", "dirname", reason))
+                unresolved: list[UnresolvedDiagnostic] = []
+                if reason is not None:
+                    references = [(kind, operand)]
+                    if line in nested_heads:
+                        references.append(("execute", "dirname"))
+                    unresolved = [
+                        UnresolvedDiagnostic(
+                            file="main.sh", line=line, kind=kind, operand=operand, reason=reason,
+                            message=f"shell {kind}: target is outside the parser",
+                        )
+                        for kind, operand in references
+                    ]
                 self.assertEqual(
                     [row for row in report_rows(report, "edges") if row["line"] == line],
                     [edge("main.sh", target, line, kind)] if target else [],
                 )
                 self.assertCountEqual(
                     [row for row in report_rows(report, "unresolved") if row["line"] == line],
-                    [{
-                        "file": "main.sh", "line": line, "kind": kind, "operand": operand, "reason": reason,
-                        "message": f"shell {kind}: target is outside the parser",
-                    } for kind, operand, reason in unresolved],
+                    unresolved,
                 )
         for key in ("edges", "unresolved"):
             self.assertTrue(
@@ -1009,7 +1017,7 @@ sh
         ]
         commands = [head + operand for head, _, operand, _, _ in fixtures]
 
-        def edit_tree(tree: shell_lang.ShellNode) -> None:
+        def edit_tree(tree: JsonObject) -> None:
             for statement, (head, _, _, field, value) in zip(
                 report_rows(tree, "Stmts"), fixtures, strict=True
             ):
@@ -1051,7 +1059,7 @@ sh
         commands = [command for command, *_ in declarations]
         targets = [hyphen, plus, target]
 
-        def edit_tree(tree: shell_lang.ShellNode) -> None:
+        def edit_tree(tree: JsonObject) -> None:
             for statement, (*_, head) in zip(report_rows(tree, "Stmts"), declarations, strict=True):
                 if head is not None:
                     report_rows(report_rows(statement, "Cmd", "Args")[0], "Parts")[0]["Value"] = head

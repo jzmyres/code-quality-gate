@@ -16,16 +16,17 @@ import warnings
 import zlib
 from array import array
 from collections import Counter, defaultdict
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from contextlib import suppress
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from functools import cached_property, partial
 from itertools import batched, chain
 from pathlib import Path
-from typing import TypeGuard
+from typing import Final, NamedTuple
 
 from . import digest_fields
 from .adapter_core import AdapterContext, AdapterDescriptor
+from .digest_fields import RecordValue, is_record_value
 from .files import PYTHON_SUFFIX, GitExecution, enumerate_entries, parent_fd, run_git
 from .gate_result import (
     ERROR,
@@ -42,6 +43,7 @@ from .policy import (
     GateError,
     IntegerBounds,
     ParsedSpec,
+    RawTable,
     UnsupportedError,
     check_keys,
     config_error,
@@ -81,19 +83,50 @@ _SHA256 = re.compile(rb"[0-9a-f]{64}")
 _MARKER = "verified-provenance-position"
 _GIT_FINDING_FIELDS = ("Commit", "Author", "Email", "Date", "Message")
 _POSITION_FIELDS = ("StartLine", "EndLine", "StartColumn", "EndColumn")
-_MATCH_FIELDS = {"RuleID", "Match", "Secret", *_POSITION_FIELDS}
+_RULE_ID = "RuleID"
+_MATCH = "Match"
+_SECRET = "Secret"
+_FILE = "File"
+_ATTRIBUTES = "Attributes"
+_TAGS = "Tags"
+_SYMLINK_FILE = "SymlinkFile"
+_FINGERPRINT = "Fingerprint"
+_RESOURCE = "resource"
+_REDACTED = "REDACTED"
+_SYNTAX_WARNING_ACTION: Final = "error"
+_MISSING_METADATA = "Betterleaks report is missing finding metadata or coordinates"
+_MATCH_FIELDS = {_RULE_ID, _MATCH, _SECRET, *_POSITION_FIELDS}
 _RAW_FINDING_FIELDS = {
-    *_MATCH_FIELDS, "File",
-    "Attributes", "Tags", "Fingerprint", "SymlinkFile", "Description", "Entropy", *_GIT_FINDING_FIELDS,
+    *_MATCH_FIELDS, _FILE,
+    _ATTRIBUTES, _TAGS, _FINGERPRINT, _SYMLINK_FILE, "Description", "Entropy", *_GIT_FINDING_FIELDS,
 }
-_DIGEST_FIELD_RULES = frozenset({"generic-api-key", "generic-password", "generic-username"})
+_GENERIC_API_KEY = "generic-api-key"
+_DIGEST_FIELD_RULES = frozenset({_GENERIC_API_KEY, "generic-password", "generic-username"})
 _DIGEST_FIELD_REDACTION = re.compile(r"((?:(?!REDACTED)[\t -~])+)REDACTED((?:(?!REDACTED)[\t -~])*)")
 _OpenParent = Callable[[Path, str], int]
 _DigestSpan = tuple[int, int, str]
-Coordinate = tuple[str, str, int, int, int, int]
 type _GitRun = Callable[[tuple[str, ...], dict[str, str], int], RunResult | None]
 type _ScanRun = Callable[[list[str]], RunResult]
 type _ReportRun = Callable[[Iterable[str], tuple[str, ...]], RunResult]
+
+
+class _Coordinate(NamedTuple):
+    """Identify one finding using its path, rule and physical range."""
+    path: str
+    rule: str
+    start_line: int
+    end_line: int
+    start_column: int
+    end_column: int
+
+
+@dataclass(frozen=True)
+class _Finding:
+    coordinate: _Coordinate = field(compare=False)
+    template: str | None = field(compare=False)
+    raw_file: bool = field(compare=False)
+    direct: bool = field(compare=False)
+    raw: dict[str, RecordValue] = field(repr=False)
 
 
 class _ProofRefusalError(GateError):
@@ -243,7 +276,7 @@ def _scan(
     return failed or child
 
 
-def _pointer_value(value: object, pointer: tuple[str, ...]) -> object:
+def _pointer_value(value: RecordValue, pointer: tuple[str, ...]) -> RecordValue:
     for part in pointer:
         if isinstance(value, dict):
             value = value.get(part)
@@ -346,7 +379,7 @@ def _checked_blob(content: bytes | None, payload: _GitPayload) -> str:
         raise _ProofRefusalError("Git blob has no output")
     if len(content) != payload.size:
         raise _ProofRefusalError("Git blob byte count differs from the pinned size")
-    algorithm = "sha1" if len(payload.blob) == 40 else "sha256"
+    algorithm = "sha1" if len(payload.blob) == 40 else digest_fields.SHA256
     object_hash = hashlib.new(algorithm, usedforsecurity=False)
     object_hash.update(f"blob {payload.size}\0".encode("ascii"))
     object_hash.update(content)
@@ -426,7 +459,7 @@ def _payload_digest(directory: Path, payload: Payload, git: _GitPayloadReader) -
     if isinstance(payload, _GzipPayload):
         return _gzip_payload_digest(directory / payload.path, payload)
     with (directory / payload).open("rb") as stream:
-        return hashlib.file_digest(stream, "sha256").hexdigest()
+        return hashlib.file_digest(stream, digest_fields.SHA256).hexdigest()
 
 
 def _pinned_payloads(
@@ -458,20 +491,11 @@ def _verified_records(
     return records
 
 
-def _metadata[Metadata](finding: Mapping[str, object], field: str, expected: type[Metadata]) -> Metadata:
-    value = finding[field]
-    if not isinstance(value, expected):
-        raise ValueError(f"Betterleaks report has invalid {field}")
-    return value
-
-
-def _finding_bounds(finding: Mapping[str, object], record: _Record) -> tuple[int, int, int] | None:
+def _finding_bounds(finding: _Finding, record: _Record) -> tuple[int, int, int] | None:
     """Betterleaks v1.10.1 can start mid-line, making its start column a lower bound."""
-    line = _metadata(finding, "StartLine", int)
-    start, end = _metadata(finding, "StartColumn", int) - 1, _metadata(finding, "EndColumn", int)
-    if not (
-        line == _metadata(finding, "EndLine", int) and 1 <= line <= len(record.starts) and 0 <= start < end
-    ):
+    _, _, line, end_line, column, end = finding.coordinate
+    start = column - 1
+    if not (line == end_line and 1 <= line <= len(record.starts) and 0 <= start < end):
         return None
     line_start = record.starts[line - 1]
     line_end = record.starts[line] - 1 if line < len(record.starts) else len(record.content)
@@ -480,11 +504,9 @@ def _finding_bounds(finding: Mapping[str, object], record: _Record) -> tuple[int
     return line_start + start, line_end, end - start
 
 
-def _match_prefix(finding: Mapping[str, object], *, python: bool) -> bytes | None:
-    template = finding.get("Match")
-    if finding.get("Secret") != "REDACTED" or not isinstance(template, str):
-        return None
-    if template.count("REDACTED") != 1:
+def _match_prefix(finding: _Finding, *, python: bool) -> bytes | None:
+    template = finding.template
+    if template is None or template.count(_REDACTED) != 1:
         return None
     pattern = _PYTHON_REDACTED_ASSIGNMENT if python else _REDACTED_ASSIGNMENT
     match = pattern.fullmatch(template)
@@ -517,12 +539,12 @@ def _digest_start(record: _Record, line: int, bounds: tuple[int, int, int], pref
     return first if first is not None and first - len(prefix) >= start else None
 
 
-def _matched_digest(finding: Mapping[str, object], record: _Record) -> _DigestSpan | None:
+def _matched_digest(finding: _Finding, record: _Record) -> _DigestSpan | None:
     bounds = _finding_bounds(finding, record)
     prefix = _match_prefix(finding, python=record.python)
     if bounds is None or prefix is None:
         return None
-    first = _digest_start(record, _metadata(finding, "StartLine", int), bounds, prefix)
+    first = _digest_start(record, finding.coordinate.start_line, bounds, prefix)
     if first is None:
         return None
     last = first + _DIGEST_WIDTH
@@ -550,12 +572,18 @@ def _marked_record(
     return marked_bytes, markers
 
 
+def _read_json_record(content: bytes | bytearray) -> RecordValue:
+    decoded = load_json(content.decode("utf-8"))
+    assert is_record_value(decoded)
+    return decoded
+
+
 def _proven_spans(record: _Record, spans: Iterable[_DigestSpan]) -> Iterable[_DigestSpan]:
     """Bind each candidate span to the declared scalar in both record parses."""
     marked_bytes, markers = _marked_record(record.content, spans)
     try:
-        original = load_json(record.content.decode("utf-8"))
-        marked = load_json(marked_bytes.decode("utf-8"))
+        original = _read_json_record(record.content)
+        marked = _read_json_record(marked_bytes)
     except (ValueError, RecursionError):
         return
     for span, marker in markers.items():
@@ -575,7 +603,7 @@ def _python_tree(content: bytes) -> ast.Module:
         if re.search(rb"\r(?!\n)", content):
             raise _ProofRefusalError("Python source contains a bare carriage return")
         with warnings.catch_warnings():
-            warnings.simplefilter("error", SyntaxWarning)
+            warnings.simplefilter(_SYNTAX_WARNING_ACTION, SyntaxWarning)
             return ast.parse(content.decode("utf-8"))
     except (SyntaxError, SyntaxWarning, ValueError, RecursionError):
         raise _ProofRefusalError(
@@ -692,43 +720,39 @@ def _proven_python_spans(record: _Record, spans: Iterable[_DigestSpan]) -> Itera
             yield span
 
 
-def _raw_attachment_matches(finding: Mapping[str, object], path: str) -> bool:
-    attributes = finding.get("Attributes")
+def _raw_attachment_matches(raw: dict[str, RecordValue], path: str) -> bool:
+    attributes = raw.get(_ATTRIBUTES)
+    if not isinstance(attributes, dict):
+        return False
+    return all((
+        attributes.get(PATH_FIELD) == path,
+        attributes.get(_RESOURCE) == "fs.content",
+        set(attributes) <= {PATH_FIELD, _RESOURCE, "confidence"},
+        not any(raw.get(name) for name in (_TAGS, "ComponentSets", _SYMLINK_FILE)),
+    ))
+
+
+def _direct_generic_match(raw: dict[str, RecordValue], coordinate: _Coordinate) -> bool:
     return (
-        isinstance(attributes, dict)
-        and attributes.get(PATH_FIELD) == path
-        and attributes.get("resource") == "fs.content"
-        and set(attributes) <= {"path", "resource", "confidence"}
+        raw.keys() == _RAW_FINDING_FIELDS
+        and raw[_TAGS] == []
+        and raw[_SYMLINK_FILE] == ""
+        and all(raw[name] == "" for name in _GIT_FINDING_FIELDS)
+        and raw[_FINGERPRINT] == f"{coordinate.path}:{coordinate.rule}:{coordinate.start_line}"
     )
 
 
-def _raw_file_match(finding: Mapping[str, object], path: str) -> bool:
-    return _raw_attachment_matches(finding, path) and not any(
-        finding.get(field) for field in ("Tags", "ComponentSets", "SymlinkFile")
-    )
-
-
-def _direct_generic_match(finding: Mapping[str, object], path: str) -> bool:
+def _raw_provenance_match(finding: _Finding, path: str, *, python: bool) -> bool:
     return (
-        finding.keys() == _RAW_FINDING_FIELDS
-        and finding["Tags"] == []
-        and finding["SymlinkFile"] == ""
-        and all(finding[field] == "" for field in _GIT_FINDING_FIELDS)
-        and finding["Fingerprint"] == f"{path}:{finding['RuleID']}:{finding['StartLine']}"
-    )
-
-
-def _raw_provenance_match(finding: Mapping[str, object], path: str, *, python: bool) -> bool:
-    return (
-        _metadata(finding, "RuleID", str) == "generic-api-key"
+        finding.coordinate.rule == _GENERIC_API_KEY
         and "\ufffd" not in path
-        and _raw_file_match(finding, path)
-        and (not python or _direct_generic_match(finding, path))
+        and finding.raw_file
+        and (not python or finding.direct)
     )
 
 
-def _candidate_span(finding: Mapping[str, object], records: dict[str, _Record]) -> _DigestSpan | None:
-    path = _metadata(finding, "File", str)
+def _candidate_span(finding: _Finding, records: dict[str, _Record]) -> _DigestSpan | None:
+    path = finding.coordinate.path
     record = records.get(path)
     if record is None or not _raw_provenance_match(finding, path, python=record.python):
         return None
@@ -742,17 +766,17 @@ def _proven_record_rows(record: _Record, rows: dict[_DigestSpan, list[int]]) -> 
             yield from rows[span]
 
 
-def _verified_finding_rows(findings: Sequence[Mapping[str, object]], records: dict[str, _Record]) -> set[int]:
+def _verified_finding_rows(findings: Sequence[_Finding], records: dict[str, _Record]) -> set[int]:
     candidates: dict[str, dict[_DigestSpan, list[int]]] = {}
     for index, finding in enumerate(findings):
         span = _candidate_span(finding, records)
-        path = _metadata(finding, "File", str)
+        path = finding.coordinate.path
         if span is not None and span[2] in records[path].pointers:
             candidates.setdefault(path, {}).setdefault(span, []).append(index)
     return {index for path, rows in candidates.items() for index in _proven_record_rows(records[path], rows)}
 
 
-def _decode_report(child: RunResult) -> list[object]:
+def _decode_report(child: RunResult) -> list[_Finding]:
     if child.output_truncated:
         raise ValueError("Betterleaks report was truncated")
     try:
@@ -761,54 +785,54 @@ def _decode_report(child: RunResult) -> list[object]:
         raise ValueError("Betterleaks did not produce a valid JSON report") from None
     if not isinstance(findings, list) or bool(findings) != (child.returncode == _FINDINGS_EXIT):
         raise ValueError("Betterleaks report and exit status disagree")
-    return list(findings)
+    return [_parse_finding(row) for row in findings]
 
 
-def _has_integer_coordinates(finding: Mapping[str, object]) -> bool:
-    return all(type(finding.get(field)) is int for field in _POSITION_FIELDS)
+def _metadata[Metadata](raw: dict[str, RecordValue], name: str, expected: type[Metadata]) -> Metadata:
+    value = raw[name]
+    if not isinstance(value, expected) or type(value) is bool:
+        raise ValueError(f"Betterleaks report has invalid {name}")
+    return value
 
 
-def _finding_metadata(finding: object) -> TypeGuard[dict[str, object]]:
-    return isinstance(finding, dict) and all(
-        isinstance(finding.get(field), str) and finding[field] for field in ("RuleID", "File")
-    ) and _has_integer_coordinates(finding)
+def _finding_coordinate(raw: dict[str, RecordValue]) -> _Coordinate:
+    if not raw.keys() >= {_FILE, _RULE_ID, *_POSITION_FIELDS}:
+        raise ValueError(_MISSING_METADATA)
+    path, rule = _metadata(raw, _FILE, str), _metadata(raw, _RULE_ID, str)
+    if not all((path, rule)):
+        raise ValueError(_MISSING_METADATA)
+    start_line, end_line, start_column, end_column = (_metadata(raw, name, int) for name in _POSITION_FIELDS)
+    return _Coordinate(path, rule, start_line, end_line, start_column, end_column)
 
 
-def _report(child: RunResult) -> Sequence[Mapping[str, object]]:
+def _parse_finding[Value](value: Value) -> _Finding:
+    if not is_record_value(value) or not isinstance(value, dict):
+        raise ValueError(_MISSING_METADATA)
+    coordinate = _finding_coordinate(value)
+    match = value.get(_MATCH)
+    template = match if isinstance(match, str) and value.get(_SECRET) == _REDACTED else None
+    raw_file = _raw_attachment_matches(value, coordinate.path)
+    return _Finding(coordinate, template, raw_file, _direct_generic_match(value, coordinate), value)
+
+
+def _report(child: RunResult) -> Sequence[_Finding]:
     if child.returncode not in (0, _FINDINGS_EXIT):
         raise ValueError(f"Betterleaks scan failed with exit {child.returncode}")
-    findings = _decode_report(child)
-    rows = []
-    for finding in findings:
-        if not _finding_metadata(finding):
-            raise ValueError("Betterleaks report is missing finding metadata or coordinates")
-        rows.append(finding)
-    return rows
-
-
-def _coordinate(finding: Mapping[str, object]) -> Coordinate:
-    return (
-        _metadata(finding, "File", str),
-        _metadata(finding, "RuleID", str),
-        _metadata(finding, "StartLine", int),
-        _metadata(finding, "EndLine", int),
-        _metadata(finding, "StartColumn", int),
-        _metadata(finding, "EndColumn", int),
-    )
+    return _decode_report(child)
 
 
 def _by_coordinate(
-    findings: Sequence[Mapping[str, object]],
-) -> dict[Coordinate, list[Mapping[str, object]]]:
-    coordinates: defaultdict[Coordinate, list[Mapping[str, object]]] = defaultdict(list)
+    findings: Sequence[_Finding],
+) -> dict[_Coordinate, list[_Finding]]:
+    coordinates: defaultdict[_Coordinate, list[_Finding]] = defaultdict(list)
     for finding in findings:
-        coordinates[_coordinate(finding)].append(finding)
+        coordinates[finding.coordinate].append(finding)
     return coordinates
 
 
 def _direct_report(
     paths: list[str], run_report: _ReportRun, archive_depth: int
-) -> Sequence[Mapping[str, object]]:
+) -> Sequence[_Finding]:
     """Replay the same captured paths without secondary decoding."""
     child = run_report(paths, (f"--max-archive-depth={archive_depth}", "--max-decode-depth=0"))
     if child.execution != COMPLETED:
@@ -820,15 +844,15 @@ def _direct_report(
 
 
 def _same_unique_row(
-    row: Mapping[str, object], baseline: dict[Coordinate, list[Mapping[str, object]]],
-    direct: dict[Coordinate, list[Mapping[str, object]]],
+    row: _Finding, baseline: dict[_Coordinate, list[_Finding]],
+    direct: dict[_Coordinate, list[_Finding]],
 ) -> bool:
-    key = _coordinate(row)
+    key = row.coordinate
     return baseline[key] == direct.get(key) == [row]
 
 
 def _unique_direct_rows(
-    findings: Sequence[Mapping[str, object]],
+    findings: Sequence[_Finding],
     candidates: set[int],
     run_report: _ReportRun,
     *,
@@ -837,21 +861,21 @@ def _unique_direct_rows(
     if not candidates:
         return set()
     baseline = _by_coordinate(findings)
-    paths = sorted({_metadata(findings[index], "File", str) for index in candidates})
+    paths = sorted({findings[index].coordinate.path for index in candidates})
     direct = _by_coordinate(_direct_report(paths, run_report, archive_depth))
     return {index for index in candidates if _same_unique_row(findings[index], baseline, direct)}
 
 
 def _replayed_candidates(
-    findings: Sequence[Mapping[str, object]],
+    findings: Sequence[_Finding],
     records: dict[str, _Record],
     candidates: set[int],
     run_report: _ReportRun,
 ) -> set[int]:
     archives = {
-        index for index in candidates if records[_metadata(findings[index], "File", str)].gzip is not None
+        index for index in candidates if records[findings[index].coordinate.path].gzip is not None
     }
-    python = {index for index in candidates if records[_metadata(findings[index], "File", str)].python}
+    python = {index for index in candidates if records[findings[index].coordinate.path].python}
     return (
         (candidates - archives - python)
         | _unique_direct_rows(findings, archives, run_report, archive_depth=1)
@@ -859,16 +883,16 @@ def _replayed_candidates(
     )
 
 
-def _digest_field_row(row: Mapping[str, object], path: str) -> bool:
+def _digest_field_row(row: _Finding, path: str) -> bool:
     return (
-        _metadata(row, "RuleID", str) in _DIGEST_FIELD_RULES and "\ufffd" not in path
-        and _raw_file_match(row, path) and _direct_generic_match(row, path)
+        row.coordinate.rule in _DIGEST_FIELD_RULES and "\ufffd" not in path
+        and row.raw_file and row.direct
     )
 
 
-def _digest_field_template(row: Mapping[str, object]) -> tuple[bytes, bytes] | None:
-    template = row.get("Match")
-    if row.get("Secret") != "REDACTED" or not isinstance(template, str):
+def _digest_field_template(row: _Finding) -> tuple[bytes, bytes] | None:
+    template = row.template
+    if template is None:
         return None
     match = _DIGEST_FIELD_REDACTION.fullmatch(template)
     if match is None:
@@ -892,7 +916,7 @@ def _literal_digest_position(
 
 
 def _digest_field_span(
-    row: Mapping[str, object], record: _Record, widths: frozenset[int],
+    row: _Finding, record: _Record, widths: frozenset[int],
 ) -> digest_fields.Span | None:
     template, bounds = _digest_field_template(row), _finding_bounds(row, record)
     if template is None or bounds is None:
@@ -902,7 +926,7 @@ def _digest_field_span(
     value_width = width - len(prefix) - len(suffix)
     if value_width not in widths:
         return None
-    line_start = record.starts[_metadata(row, "StartLine", int) - 1]
+    line_start = record.starts[row.coordinate.start_line - 1]
     start = _literal_digest_position(
                 record.content,
                 line_start,
@@ -937,7 +961,7 @@ def _matched_digest_fields(
 
 
 def _record_digest_field_rows(
-    path: str, record: _Record, findings: Sequence[Mapping[str, object]], indexes: list[int],
+    path: str, record: _Record, findings: Sequence[_Finding], indexes: list[int],
     declarations: tuple[digest_fields.Declaration, ...],
 ) -> set[int]:
     widths = frozenset(digest_fields.HEX_WIDTHS[item.algorithm] for item in declarations)
@@ -955,12 +979,12 @@ def _record_digest_field_rows(
 
 
 def _digest_field_candidates(
-    findings: Sequence[Mapping[str, object]], directory: Path,
+    findings: Sequence[_Finding], directory: Path,
     declarations: dict[str, tuple[digest_fields.Declaration, ...]],
 ) -> set[int]:
     by_path = defaultdict(list)
     for index, row in enumerate(findings):
-        path = _metadata(row, "File", str)
+        path = row.coordinate.path
         if path in declarations and _digest_field_row(row, path):
             by_path[path].append(index)
     candidates = set()
@@ -971,11 +995,11 @@ def _digest_field_candidates(
 
 
 def _verified_digest_field_rows(
-    findings: Sequence[Mapping[str, object]], directory: Path, run_report: _ReportRun,
+    findings: Sequence[_Finding], directory: Path, run_report: _ReportRun,
     declarations: dict[str, tuple[digest_fields.Declaration, ...]],
 ) -> set[int]:
     candidates = _digest_field_candidates(findings, directory, declarations)
-    archives = {index for index in candidates if _metadata(findings[index], "File", str).endswith(".json.gz")}
+    archives = {index for index in candidates if findings[index].coordinate.path.endswith(".json.gz")}
     return (
         _unique_direct_rows(findings, candidates - archives, run_report, archive_depth=0)
         | _unique_direct_rows(findings, archives, run_report, archive_depth=1)
@@ -993,7 +1017,7 @@ def _digest_field_declarations(
 
 
 def _report_findings(
-    findings: Sequence[Mapping[str, object]], records: dict[str, _Record], run_report: _ReportRun, *,
+    findings: Sequence[_Finding], records: dict[str, _Record], run_report: _ReportRun, *,
     field_rows: Iterable[int] = (),
 ) -> tuple[int, int]:
     candidates = _verified_finding_rows(findings, records)
@@ -1002,9 +1026,10 @@ def _report_findings(
     for index, finding in enumerate(findings):
         if index in resolved:
             continue
+        coordinate = finding.coordinate
         print(
-            f"path: {finding['File']!r}\nLine: {finding['StartLine']}"
-            f"\nColumn: {finding['StartColumn']}\nRuleID: {finding['RuleID']}",
+            f"path: {coordinate.path!r}\nLine: {coordinate.start_line}"
+            f"\nColumn: {coordinate.start_column}\nRuleID: {coordinate.rule}",
             file=sys.stderr,
         )
     return len(findings) - len(resolved), len(verified)
@@ -1016,7 +1041,7 @@ class _VerifiedScan:
     child: RunResult
     unresolved: int
     verified: int
-    declared_digest_fields: tuple[Coordinate, ...] = ()
+    declared_digest_fields: tuple[_Coordinate, ...] = ()
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -1064,7 +1089,7 @@ def _scan_reports(
 ) -> _VerifiedScan:
     unresolved = verified = 0
     reports_by_exit = {}
-    digest_locations: list[Coordinate] = []
+    digest_locations: list[_Coordinate] = []
     for targets in batched(paths, _MAX_FILES_PER_INVOCATION):
         child = run_report(targets, ())
         safe_child = replace(child, stdout=b"", stderr=b"", output_tail=b"", output_bytes=0)
@@ -1078,7 +1103,7 @@ def _scan_reports(
         )
         unresolved += batch_unresolved
         verified += batch_verified
-        digest_locations.extend(_coordinate(findings[index]) for index in field_rows)
+        digest_locations.extend(findings[index].coordinate for index in field_rows)
         reports_by_exit[child.returncode] = safe_child
     return _VerifiedScan(
         reports_by_exit.get(_FINDINGS_EXIT, safe_child), unresolved, verified,
@@ -1119,7 +1144,7 @@ def _read_pointer(pointer: str, path: Path, where: str, *, python: bool) -> tupl
     return parts
 
 
-def _provenance_digest(row: dict[str, object], field: str, path: Path, where: str) -> str:
+def _provenance_digest(row: RawTable, field: str, path: Path, where: str) -> str:
     key = f"{where}.{field}"
     digest = string(row, field, path, key)
     if not re.fullmatch(r"[0-9a-f]{64}", digest):
@@ -1127,7 +1152,7 @@ def _provenance_digest(row: dict[str, object], field: str, path: Path, where: st
     return digest
 
 
-def _gzip_digests(row: dict[str, object], record: str, path: Path, where: str) -> _GzipDigests | None:
+def _gzip_digests(row: RawTable, record: str, path: Path, where: str) -> _GzipDigests | None:
     if record.endswith(".json.gz"):
         compressed, decoded = (_provenance_digest(row, field, path, where) for field in _GZIP_DIGEST_FIELDS)
         return _GzipDigests(compressed, decoded)
@@ -1136,7 +1161,7 @@ def _gzip_digests(row: dict[str, object], record: str, path: Path, where: str) -
     return None
 
 
-def _git_payload(raw: dict[str, object], path: Path, where: str) -> _GitPayload:
+def _git_payload(raw: RawTable, path: Path, where: str) -> _GitPayload:
     check_keys(raw, _GIT_PAYLOAD_FIELDS, path, where)
     name, commit, blob = (
         string(raw, field, path, f"{where}.{field}") for field in _GIT_PAYLOAD_FIELDS[:3]
@@ -1156,7 +1181,7 @@ def _git_payload(raw: dict[str, object], path: Path, where: str) -> _GitPayload:
     return _GitPayload(name, commit, blob, size)
 
 
-def _gzip_payload(raw: dict[str, object], path: Path, where: str) -> _GzipPayload:
+def _gzip_payload(raw: RawTable, path: Path, where: str) -> _GzipPayload:
     check_keys(raw, _GZIP_PAYLOAD_FIELDS, path, where)
     name = string(raw, PATH_FIELD, path, f"{where}.path")
     validate_exact_path(path, f"{where}.path", name)
@@ -1172,7 +1197,7 @@ def _gzip_payload(raw: dict[str, object], path: Path, where: str) -> _GzipPayloa
 
 
 def _provenance_payload(
-    row: dict[str, object], path: Path, where: str, *, python: bool,
+    row: RawTable, path: Path, where: str, *, python: bool,
 ) -> Payload:
     value = row.get(_PAYLOAD_FIELD)
     key = f"{where}.payload"
@@ -1187,7 +1212,7 @@ def _provenance_payload(
     return name
 
 
-def _parse_provenance(row: object, path: Path, where: str) -> _Provenance:
+def _parse_provenance[Value](row: Value, path: Path, where: str) -> _Provenance:
     if not isinstance(row, dict):
         raise config_error(path, where, "a table", type(row).__name__)
     check_keys(row, (*_PROVENANCE_FIELDS, *_GZIP_DIGEST_FIELDS), path, where)
@@ -1207,7 +1232,7 @@ def _parse_provenance(row: object, path: Path, where: str) -> _Provenance:
     return _Provenance(record, pointer, payload, digest, _gzip_digests(row, record, path, where))
 
 
-def _secrets_provenance(raw: dict[str, object], path: Path, key: str) -> tuple[_Provenance, ...]:
+def _secrets_provenance(raw: RawTable, path: Path, key: str) -> tuple[_Provenance, ...]:
     name = f"{key}.sha256_provenance"
     rows = raw.get("sha256_provenance", [])
     if not isinstance(rows, list):
@@ -1232,7 +1257,7 @@ def _secrets_provenance(raw: dict[str, object], path: Path, key: str) -> tuple[_
 _DIGEST_FIELD_KEY = "digest_fields"
 
 
-def _digest_field_paths(row: dict[str, object], path: Path, where: str) -> tuple[str, ...]:
+def _digest_field_paths(row: RawTable, path: Path, where: str) -> tuple[str, ...]:
     field = f"{where}.paths"
     patterns = string_list(row, "paths", path, field)
     if not patterns:
@@ -1242,7 +1267,7 @@ def _digest_field_paths(row: dict[str, object], path: Path, where: str) -> tuple
     return patterns
 
 
-def _digest_field_pointer(row: dict[str, object], path: Path, where: str) -> tuple[str, ...]:
+def _digest_field_pointer(row: RawTable, path: Path, where: str) -> tuple[str, ...]:
     field = f"{where}.pointer"
     pointer = string_list(row, _POINTER_FIELD, path, field)
     if not pointer or pointer == ("**",) or "**" in pointer[1:] or pointer[-1] == "*":
@@ -1252,7 +1277,7 @@ def _digest_field_pointer(row: dict[str, object], path: Path, where: str) -> tup
     return pointer
 
 
-def _digest_field_declaration(row: object, path: Path, where: str) -> digest_fields.Declaration:
+def _digest_field_declaration[Value](row: Value, path: Path, where: str) -> digest_fields.Declaration:
     if not isinstance(row, dict):
         raise config_error(path, where, "a table", type(row).__name__)
     check_keys(row, ("paths", _POINTER_FIELD, "algorithm", "writer", "reason"), path, where)
@@ -1270,13 +1295,16 @@ def _digest_field_declaration(row: object, path: Path, where: str) -> digest_fie
 
 
 def _digest_field_specs(
-    raw: dict[str, object], path: Path, key: str,
+    raw: RawTable, path: Path, key: str,
 ) -> tuple[digest_fields.Declaration, ...]:
     name = f"{key}.{_DIGEST_FIELD_KEY}"
     rows = raw.get(_DIGEST_FIELD_KEY, [])
     if not isinstance(rows, list):
         raise config_error(path, name, "an array of tables", type(rows).__name__)
-    return tuple(_digest_field_declaration(row, path, f"{name}[{index}]") for index, row in enumerate(rows))
+    return tuple(
+        _digest_field_declaration(row, path, f"{name}[{index}]")
+        for index, row in enumerate(rows)
+    )
 
 
 @dataclass(frozen=True)
@@ -1285,7 +1313,7 @@ class _SecretsSpec:
     digest_fields: tuple[digest_fields.Declaration, ...]
 
 
-def _secrets_spec(raw: dict[str, object], _root: Path, path: Path, key: str) -> ParsedSpec:
+def _secrets_spec(raw: RawTable, _root: Path, path: Path, key: str) -> ParsedSpec:
     for removed in _REMOVED_SECRET_KEYS:
         if removed in raw:
             raise ConfigError(f"{path}: {key}.{removed}: removed from the gate")
@@ -1302,7 +1330,7 @@ def _secrets_result(context: AdapterContext, start: float, child: RunResult, bud
     )
 
 
-def _redacted_locations(coordinates: tuple[Coordinate, ...]) -> list[dict[str, str | int]]:
+def _redacted_locations(coordinates: tuple[_Coordinate, ...]) -> list[dict[str, str | int]]:
     fields = ("path", "rule", "start_line", "end_line", "start_column", "end_column")
     return [dict(zip(fields, coordinate, strict=True)) for coordinate in coordinates]
 

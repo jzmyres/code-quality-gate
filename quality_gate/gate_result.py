@@ -37,6 +37,7 @@ from .files import (
     run_git,
     verified_commit,
 )
+from .graph_evidence import GRAPH_EDGES_FIELD, GRAPH_MODULES_FIELD
 from .json_input import JsonObject, JsonValue, load_json, mapping
 from .policy import (
     ENFORCEMENT_FIELD,
@@ -46,6 +47,7 @@ from .policy import (
     OBLIGATION_CLASS_FIELD,
     REASON_FIELD,
     RATCHET_BUDGET_SECONDS,
+    RULE_FIELD,
     TIER_FIELD,
     AdapterName,
     BaselineEntry,
@@ -77,6 +79,7 @@ from .ratchet import (
 from .runner import (
     COMPLETED,
     EXECUTION_OUTCOMES,
+    DiagnosticReport,
     Diagnostics,
     RunLimits,
     execution_outcome,
@@ -267,7 +270,7 @@ class _CheckReport(_SuiteReportFields):
     caused_by: list[str] | None
     duration_seconds: float
     budget_seconds: int | None
-    diagnostics: RawTable
+    diagnostics: DiagnosticReport
     findings: list[FindingDocument]
     resolved_baseline_entries: list[str]
     unmeasured_baseline_entries: list[str]
@@ -582,10 +585,23 @@ class LedgerSelection:
     results: list[CheckResult]
 
 
+class InterruptedCheck(TypedDict):
+    """Record the check that halted before producing its result."""
+
+    id: str
+    adapter: str
+    metric_version: str
+    execution: str
+    outcome: None
+    satisfied: None
+    duration_seconds: float
+    termination: str
+
+
 @dataclass(frozen=True, kw_only=True)
 class LedgerTerminal:
     """Describe whether and how an evidence run ended before publication."""
-    interrupted: Mapping[str, str | int | float | None] | None
+    interrupted: InterruptedCheck | None
     status: int | None
     termination: str | None
 
@@ -1754,14 +1770,12 @@ ACCESS_FIELD: Final = "access"
 KEY_FIELD: Final = "key"
 
 
-_FINDING_IDENTITY_FIELDS = ("rule", "name")
-_RULE_FIELD, _NAME_FIELD = _FINDING_IDENTITY_FIELDS
+_FINDING_IDENTITY_FIELDS = (RULE_FIELD, NAME_FIELD)
 _FINDING_FIELDS = (
-    "subject", *_FINDING_IDENTITY_FIELDS, "module", "key", "pattern", "owners", "source_module",
+    SUBJECT_FIELD, *_FINDING_IDENTITY_FIELDS, "module", "key", "pattern", "owners", "source_module",
     "target_module", "failed_conditions", "permitted_entry_points", "capability", "owner", "modules",
     "protected_path", "stage", "kind", "access",
 )
-_SUBJECT_FIELD = _FINDING_FIELDS[0]
 _EDGE_FIELDS = ("source", "target", "line", "kind")
 _FILE_FIELD = "file"
 _FUNCTION_FIELD = "function"
@@ -1787,7 +1801,7 @@ _MEASUREMENT_SEQUENCES = {
 
 def _measurement_sequences[Value](record: Mapping[str, Value]) -> dict[str, list[RawTable]]:
     sequences = _MEASUREMENT_SEQUENCES
-    if record.get(_RULE_FIELD) == "file-cycle":
+    if record.get(RULE_FIELD) == "file-cycle":
         sequences = {**sequences, _OCCURRENCES_FIELD: _EDGE_FIELDS}
     return {
         key: [_fields(row, fields) for row in _map_list(record[key], dict, key)]
@@ -1797,7 +1811,7 @@ def _measurement_sequences[Value](record: Mapping[str, Value]) -> dict[str, list
 
 def _measurement_values[Value](record: Mapping[str, Value]) -> RawTable:
     fields: tuple[str, ...] = _MEASUREMENT_FIELDS
-    if record.get(_RULE_FIELD) == "file-cycle":
+    if record.get(RULE_FIELD) == "file-cycle":
         fields = (*fields, "boundary")
     projected: RawTable = _fields(record, fields)
     if "edge" in record:
@@ -1982,7 +1996,7 @@ class _LedgerReport(ScopeReport):
     exit_status: int | None
     complete: bool
     termination: str | None
-    checks: list[_LedgerCheckReport | Mapping[str, str | int | float | None]]
+    checks: list[_LedgerCheckReport | InterruptedCheck]
     exemptions: list[ObligationReport]
 
 
@@ -1997,7 +2011,7 @@ def ledger_record(
     start = identity.start
     termination = terminal.termination
     attributable = start == identity.end and start["dirty"] is False
-    rows: list[_LedgerCheckReport | Mapping[str, str | int | float | None]] = [
+    rows: list[_LedgerCheckReport | InterruptedCheck] = [
         _ledger_check(result) for result in selection.results
     ]
     if terminal.interrupted is not None:
@@ -2013,10 +2027,8 @@ def ledger_record(
 
 
 CRAP_ADAPTERS = {AdapterName.PYTHON_CRAP, AdapterName.ELISP_CRAP}
-_GRAPH_MODULES = "modules"
-_GRAPH_EDGES = "edges"
 _GRAPH_UNRESOLVED = "unresolved"
-MAP_GRAPH_FIELDS = (_GRAPH_MODULES, _GRAPH_EDGES, _GRAPH_UNRESOLVED)
+MAP_GRAPH_FIELDS = (GRAPH_MODULES_FIELD, GRAPH_EDGES_FIELD, _GRAPH_UNRESOLVED)
 MAP_CRAP_FIELDS = ("function_measurements",)
 MAP_RECORD_SCOPE: Final = "record"
 MAP_SCOPES = {
@@ -2168,7 +2180,7 @@ def _check_omission(check: _MapCheck) -> _Record:
 
 
 def _graph_edges_missing(check: _MapCheck) -> bool:
-    return _declares_measurement(check, _GRAPH_EDGES) and _GRAPH_EDGES not in check["measurement"]
+    return _declares_measurement(check, GRAPH_EDGES_FIELD) and GRAPH_EDGES_FIELD not in check["measurement"]
 
 
 def _graph_omission_reason(check: _MapCheck) -> str:
@@ -2351,7 +2363,7 @@ def _rankable_baseline[Value](finding: Mapping[str, Value], direction: str) -> b
 
 
 def _rankable_finding[Value](finding: Mapping[str, Value], kind: str, direction: str) -> bool:
-    if not isinstance(finding.get(_SUBJECT_FIELD), str) or type(finding.get("value")) not in (int, float):
+    if not isinstance(finding.get(SUBJECT_FIELD), str) or type(finding.get("value")) not in (int, float):
         return False
     if kind == _BLOCKING:
         return ERROR not in finding
@@ -2442,7 +2454,7 @@ def _attach_crap(files: dict[str, _FileNode], check: _MapCheck) -> None:
 
 
 def _function_node[Value](file: _FileNode, row: Mapping[str, Value]) -> _FunctionNode:
-    subject = _map_text(row, _SUBJECT_FIELD)
+    subject = _map_text(row, SUBJECT_FIELD)
     start, end = _map_integer(row, "start_line"), _map_integer(row, "end_line")
     _require(condition=0 < start <= end, field="function location")
     return _file_functions(file).setdefault((start, end, subject), _FunctionNode(
@@ -2459,7 +2471,7 @@ def _unresolved(checks: list[_MapCheck]) -> list[_Record]:
 
 
 def _add_measured_paths(files: dict[str, _FileNode], check: _MapCheck) -> None:
-    paths = check["measurement"].get(_GRAPH_MODULES, [])
+    paths = check["measurement"].get(GRAPH_MODULES_FIELD, [])
     for path in _map_list(paths, str, "measurement.modules"):
         _finding_rows(_file_node(files, path), check["id"])
     selection = mapping(check.get("selection", {}), "selection")
@@ -2622,7 +2634,7 @@ def _graph_edges(checks: list[_MapCheck]) -> list[_Record]:
     """Use the greatest count per occurrence across overlapping graph reports."""
     occurrences: Counter[tuple[str, str, int, str]] = Counter()
     for check in checks:
-        rows = _map_list(check["measurement"][_GRAPH_EDGES], dict, "measurement.edges")
+        rows = _map_list(check["measurement"][GRAPH_EDGES_FIELD], dict, "measurement.edges")
         occurrences |= Counter(_graph_occurrence(row) for row in rows)
     counts: Counter[tuple[str, str]] = Counter()
     for (left, right, _, _), count in occurrences.items():
@@ -2679,7 +2691,7 @@ def _map_layer_checks(layer: JsonObject) -> list[str]:
 
 
 def _finding_layers(layers: list[JsonObject]) -> dict[str, str]:
-    return {check: _map_text(layer, _NAME_FIELD) for layer in layers for check in _map_layer_checks(layer)}
+    return {check: _map_text(layer, NAME_FIELD) for layer in layers for check in _map_layer_checks(layer)}
 
 
 def _count_layer_debt(debt: dict[str | None, Counter[str]], owner: str | None, layer: str | None) -> None:
@@ -2861,7 +2873,7 @@ def _plan_ranked_item(
     check: _MapCheck, row: _MapFinding, churn: dict[str, int],
 ) -> WorklistRow | None:
     finding = row["finding"]
-    subject = finding.get(_SUBJECT_FIELD)
+    subject = finding.get(SUBJECT_FIELD)
     if not isinstance(subject, str) or not _rankable_finding(
         finding, row["kind"], _rank_direction(check, finding, subject)
     ):
@@ -2988,7 +3000,7 @@ def _plan_layer(
     layer: JsonObject, identifiers: list[str], evidence: _PlanEvidence, *,
     active: str | None, after_active: bool,
 ) -> _Record:
-    name = _map_text(layer, _NAME_FIELD)
+    name = _map_text(layer, NAME_FIELD)
     issues = _plan_entries(identifiers, layer, evidence)
     history = mapping(layer.get("history_debt", {}), "layers.history_debt")
     decaying = _plan_history_debt(history)

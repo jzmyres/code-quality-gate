@@ -34,9 +34,10 @@ from quality_gate.gate_result import (
     finish_test_result,
     tests_result,
 )
-from quality_gate.json_input import load_json
+from quality_gate.json_input import JsonObject, load_json
 from quality_gate.policy import (
     DEFAULT_TESTS_BUDGET_SECONDS,
+    AdapterSpec,
     GateError,
     IntegerBounds,
     ParsedSpec,
@@ -49,6 +50,8 @@ from quality_gate.policy import (
 )
 from quality_gate.run_state import RunState, read_result
 from quality_gate.runner import (
+    COMPLETED,
+    EXECUTION_OUTCOMES,
     Diagnostics,
     RunLimits,
     RunResult,
@@ -70,10 +73,12 @@ from quality_gate.test_results import (
 
 ELISP_MINIMUM_VERSION = "30.1"
 _VERSION_TEXT_LIMIT = 128
+_ERT_SKIPPED = "ert-test-skipped"
+_EXECUTION_ERROR = next(outcome.name for outcome in EXECUTION_OUTCOMES.values() if outcome.error)
 _ERT_OUTCOMES = {
     "ert-test-passed": (test_results.Outcome.PASSED, test_results.Outcome.FAILED),
     "ert-test-failed": (test_results.Outcome.PASSED, test_results.Outcome.FAILED),
-    "ert-test-skipped": (test_results.Outcome.SKIPPED, test_results.Outcome.SKIPPED),
+    _ERT_SKIPPED: (test_results.Outcome.SKIPPED, test_results.Outcome.SKIPPED),
     "ert-test-quit": (test_results.Outcome.NOT_RUN, test_results.Outcome.ERRORED),
     "ert-test-aborted-with-non-local-exit": (test_results.Outcome.NOT_RUN, test_results.Outcome.ERRORED),
 }
@@ -89,7 +94,7 @@ def _version_excerpt(version: str) -> str:
 
 
 def _version_probe_reason(child: RunResult, emacs: str) -> str | None:
-    if child.execution != "completed" or child.returncode != 0:
+    if child.execution != COMPLETED or child.returncode != 0:
         shown = _version_excerpt(child.error or child.combined_text)
         return (f"expected Emacs command {emacs!r} to report its version, got "
                 f"exit {child.returncode}, execution {child.execution}: {shown}")
@@ -128,12 +133,12 @@ def probe_version(context: AdapterContext, emacs: str) -> tuple[str | None, Chec
     if reason is None:
         return child.combined_text.strip(), None
     print(f"{context.prefix}: {reason}", file=sys.stderr)
-    return None, check_result(context.check, start, "fail" if child.execution == "budget" else "unsupported",
-                               execution=child.execution, budget_seconds=budget, reason=reason,
-                               diagnostics=child.diagnostics())
+    outcome = "fail" if execution_outcome(child.execution).budget else "unsupported"
+    return None, check_result(context.check, start, outcome, execution=child.execution,
+                              budget_seconds=budget, reason=reason, diagnostics=child.diagnostics())
 
 
-def validate_report_version(document: object, version: str) -> None:
+def validate_report_version[Value](document: Value, version: str) -> None:
     """Reject a child report whose interpreter version does not match the parent probe."""
     if isinstance(document, dict) and "emacs_version" in document:
         reported = document["emacs_version"]
@@ -168,7 +173,7 @@ def _relative_path(root: Path | None, value: str, path: Path, key: str, kind: st
 
 
 def common_spec(
-    raw: dict[str, object], root: Path | None, path: Path, key: str
+    raw: RawTable, root: Path | None, path: Path, key: str
 ) -> tuple[tuple[str, ...], str, int]:
     """Read normalized Emacs load directories, executable and budget shared by lint and test checks."""
     load_path = optional_string_list(raw, "load_path", path, f"{key}.load_path")
@@ -186,7 +191,7 @@ def common_spec(
     return load_path, emacs, budget
 
 
-def _parse_spec(raw: dict[str, object], root: Path | None, path: Path, key: str) -> ElispTestsSpec:
+def _parse_spec(raw: RawTable, root: Path | None, path: Path, key: str) -> ElispTestsSpec:
     """Validate the ERT suite and its load settings against the configured source root."""
     suite = string(raw, "suite", path, f"{key}.suite")
     _relative_path(root, suite, path, f"{key}.suite", "regular file")
@@ -209,14 +214,14 @@ class _ErtResult(TypedDict):
     expected: bool
     duration_seconds: int | float
     cpu_seconds: NotRequired[int | float]
-    worker_pid: object
-    started_at: object
-    ended_at: object
+    worker_pid: int
+    started_at: int | float
+    ended_at: int | float
     condition: NotRequired[str]
 
 
 class _ErtReport(TypedDict):
-    emacs_version: object
+    emacs_version: str
     selected: int
     passed: int
     failed: int
@@ -226,8 +231,9 @@ class _ErtReport(TypedDict):
     definitions: list[EdebugDefinition]
 
 
-type TestRecord = test_results.TestRecord
-type ErtTranslator = Callable[[list[_ErtResult]], list[TestRecord]]
+type ErtTranslator = Callable[[list[_ErtResult]], list[test_results.TestRecord]]
+type SuiteProbe = Callable[[Path, AdapterSpec, Path, dict[str, str] | None], test_results.SuiteEvidence]
+type SuiteTranslation = Callable[..., list[test_results.TestRecord] | test_results.UnittestEvidence]
 
 
 def ert_records(rows: list[_ErtResult]) -> list[test_results.TestRecord]:
@@ -268,19 +274,19 @@ def _run_shards(shards: _Shards, limit: int) -> RunResult:
                limits=RunLimits(budget_seconds=shards.spec.budget_seconds))
 
 
-def _count(value: object) -> TypeGuard[int]:
+def _count[Value](value: Value) -> TypeGuard[int]:
     return isinstance(value, int) and not isinstance(value, bool) and value >= 0
 
 
-def _definition_shape(item: object) -> TypeGuard[dict[str, object]]:
+def _definition_shape[Value](item: Value) -> TypeGuard[JsonObject]:
     return isinstance(item, dict) and set(item) == {"symbol", "file", "position", "stop_points", "reached"}
 
 
-def _definition_names(item: dict[str, object]) -> bool:
+def _definition_names(item: JsonObject) -> bool:
     return isinstance(item["symbol"], str) and isinstance(item["file"], str) and bool(item["file"])
 
 
-def _definition_file(item: dict[str, object], selected: list[str]) -> bool:
+def _definition_file(item: JsonObject, selected: list[str]) -> bool:
     file = item["file"]
     assert isinstance(file, str)
     filename = Path(file)
@@ -289,18 +295,18 @@ def _definition_file(item: dict[str, object], selected: list[str]) -> bool:
     return file in selected
 
 
-def _definition_counts(item: dict[str, object]) -> bool:
+def _definition_counts(item: JsonObject) -> bool:
     position, stop_points, reached = item["position"], item["stop_points"], item["reached"]
     return (_count(position) and _count(stop_points) and _count(reached)
             and position > 0 and reached <= stop_points)
 
 
-def _definition(item: object, selected: list[str]) -> bool:
+def _definition[Value](item: Value, selected: list[str]) -> bool:
     return (_definition_shape(item) and _definition_names(item)
             and _definition_file(item, selected) and _definition_counts(item))
 
 
-def _validate_shape(document: object) -> TypeGuard[dict[str, object]]:
+def _validate_shape[Value](document: Value) -> TypeGuard[JsonObject]:
     if not isinstance(document, dict):
         raise ValueError("a JSON object")
     keys = {
@@ -312,12 +318,12 @@ def _validate_shape(document: object) -> TypeGuard[dict[str, object]]:
     return True
 
 
-def _validate_counts(document: dict[str, object]) -> None:
+def _validate_counts(document: JsonObject) -> None:
     if not all(_count(document[key]) for key in ("selected", "passed", "failed", "skipped")):
         raise ValueError("non-negative integer test counts")
 
 
-def _result_keys(row: object, label: str) -> TypeGuard[dict[str, object]]:
+def _result_keys[Value](row: Value, label: str) -> TypeGuard[JsonObject]:
     keys = {
         "position", "id", "outcome", "expected", "duration_seconds",
         "worker_pid", "started_at", "ended_at",
@@ -333,7 +339,7 @@ def _result_keys(row: object, label: str) -> TypeGuard[dict[str, object]]:
     return True
 
 
-def _result_duration(duration: object) -> bool:
+def _result_duration[Value](duration: Value) -> bool:
     return (isinstance(duration, (int, float)) and type(duration) in (int, float)
             and 0 <= duration <= sys.float_info.max)
 
@@ -345,13 +351,13 @@ def _validate_result_times[Value](row: Mapping[str, Value], label: str) -> None:
         raise ValueError(f"{label}: invalid CPU time {row['cpu_seconds']!r}")
 
 
-def _validate_unexpected_result(row: dict[str, object], label: str) -> None:
+def _validate_unexpected_result(row: JsonObject, label: str) -> None:
     condition = row["condition"]
-    if row["outcome"] == "ert-test-skipped" or not isinstance(condition, str) or not condition:
+    if row["outcome"] == _ERT_SKIPPED or not isinstance(condition, str) or not condition:
         raise ValueError(f"{label}: invalid unexpected result condition")
 
 
-def _validate_result(row: object, position: int, name: str) -> TypeGuard[_ErtResult]:
+def _validate_result[Value](row: Value, position: int, name: str) -> TypeGuard[_ErtResult]:
     label = f"ERT selection position {position} ({name!r})"
     if not _result_keys(row, label):
         raise AssertionError("validation returned without a verdict")
@@ -361,7 +367,7 @@ def _validate_result(row: object, position: int, name: str) -> TypeGuard[_ErtRes
     return True
 
 
-def _validate_result_outcome(row: dict[str, object], label: str) -> None:
+def _validate_result_outcome(row: JsonObject, label: str) -> None:
     outcome = row["outcome"]
     if not isinstance(outcome, str) or outcome not in _ERT_OUTCOMES:
         raise ValueError(f"{label}: invalid native outcome {outcome!r}")
@@ -371,10 +377,7 @@ def _validate_result_outcome(row: dict[str, object], label: str) -> None:
 
 
 def _ert_record(row: _ErtResult) -> test_results.TestRecord:
-    try:
-        interval = resources.boundary(row["worker_pid"], row["started_at"], row["ended_at"])
-    except ValueError as error:
-        raise ValueError(f"ERT selection position {row['position']} ({row['id']!r}): {error}") from error
+    interval = resources.Boundary(row["worker_pid"], float(row["started_at"]), float(row["ended_at"]))
     native, expected = row["outcome"], row["expected"]
     expected_outcome, unexpected_outcome = _ERT_OUTCOMES[native]
     outcome = expected_outcome if expected else unexpected_outcome
@@ -391,7 +394,7 @@ def _ert_record(row: _ErtResult) -> test_results.TestRecord:
     )
 
 
-def _validate_selected_ids(ids: list[object]) -> TypeGuard[list[str]]:
+def _validate_selected_ids[Value](ids: list[Value]) -> TypeGuard[list[str]]:
     seen = set()
     for position, name in enumerate(ids):
         if not isinstance(name, str) or not name or name in seen:
@@ -400,17 +403,19 @@ def _validate_selected_ids(ids: list[object]) -> TypeGuard[list[str]]:
     return True
 
 
-def _validate_rows(ids: list[str], rows: list[object], positions: range) -> TypeGuard[list[_ErtResult]]:
+def _validated_rows[Value](ids: list[str], rows: list[Value], positions: range) -> list[_ErtResult]:
+    validated: list[_ErtResult] = []
     for offset, position in enumerate(positions):
         name = ids[position]
         if offset >= len(rows):
             raise ValueError(f"ERT selection position {position} ({name!r}): missing result")
         row = rows[offset]
-        _validate_result(row, position, name)
+        if _validate_result(row, position, name):
+            validated.append(row)
     if len(rows) > len(positions):
         raise ValueError(f"unexpected ERT result beyond {len(positions)} assigned rows: "
                          f"{rows[len(positions)]!r}")
-    return True
+    return validated
 
 
 def _compare_selection(expected: list[str], actual: list[str]) -> None:
@@ -421,8 +426,13 @@ def _compare_selection(expected: list[str], actual: list[str]) -> None:
 
 
 def _validate_result_totals(
-    document: dict[str, object], selected: int, rows: list[_ErtResult], translate: ErtTranslator
+    document: JsonObject, selected: int, rows: list[_ErtResult], translate: ErtTranslator
 ) -> None:
+    for row in rows:
+        try:
+            resources.boundary(row["worker_pid"], row["started_at"], row["ended_at"])
+        except ValueError as error:
+            raise ValueError(f"ERT selection position {row['position']} ({row['id']!r}): {error}") from error
     counts = test_results.ert_native_counts(test_results.translate(translate, rows))
     native_counts = {key: document[key] for key in counts}
     if (selected, counts) != (document["selected"], native_counts):
@@ -432,7 +442,7 @@ def _validate_result_totals(
 
 
 def _validate_results(
-    document: dict[str, object],
+    document: JsonObject,
     index: int,
     workers: int,
     expected: list[str] | None,
@@ -448,21 +458,19 @@ def _validate_results(
     if expected is not None:
         _compare_selection(expected, ids)
     positions = range(index, len(ids), workers)
-    if not _validate_rows(ids, rows, positions):
-        raise AssertionError("validation returned without a verdict")
-    _validate_result_totals(document, len(positions), rows, translate)
+    _validate_result_totals(document, len(positions), _validated_rows(ids, rows, positions), translate)
 
 
 def _reached(visits: list[int]) -> int:
     return sum(count > 0 for count in visits)
 
 
-def _valid_visits(item: dict[str, object], visits: object) -> bool:
+def _valid_visits[Value](item: JsonObject, visits: Value) -> bool:
     return (isinstance(visits, list) and len(visits) == item["stop_points"]
             and all(map(_count, visits)) and _reached(visits) == item["reached"])
 
 
-def _definition_report(item: object, selected: list[str], workers: int) -> bool:
+def _definition_report[Value](item: Value, selected: list[str], workers: int) -> bool:
     if workers == 1 or not isinstance(item, dict):
         return _definition(item, selected)
     fields = item.copy()
@@ -470,7 +478,7 @@ def _definition_report(item: object, selected: list[str], workers: int) -> bool:
     return _definition(fields, selected) and _valid_visits(fields, visits)
 
 
-def _validate_definitions(document: dict[str, object], selected: list[str], workers: int) -> None:
+def _validate_definitions(document: JsonObject, selected: list[str], workers: int) -> None:
     definitions = document["definitions"]
     if not isinstance(definitions, list):
         raise ValueError("a list of valid instrumented definitions")
@@ -511,8 +519,8 @@ class _ErtCompletion:
     sampler: resources.Sampler
 
 
-def _validate_document(
-    document: object,
+def _validate_document[Value](
+    document: Value,
     *,
     translate: ErtTranslator = ert_records,
     selection: _ShardSelection,
@@ -532,8 +540,8 @@ def _validate_document(
     return document
 
 
-def _valid_document(
-    document: object,
+def _valid_document[Value](
+    document: Value,
     translate: ErtTranslator,
     *,
     selection: _ErtValidation,
@@ -550,16 +558,17 @@ class _ErrorReport(TypedDict):
     error: str
 
 
-def _error_document(document: object) -> TypeGuard[_ErrorReport]:
+def _error_document[Value](document: Value) -> TypeGuard[_ErrorReport]:
     if not isinstance(document, dict) or set(document) != {"error"}:
         return False
     error = document["error"]
     return isinstance(error, str) and bool(error)
 
 
-def _read_document(path: Path) -> object:
+def _read_document(path: Path) -> JsonObject | None:
     try:
-        return read_result(path, load_json)
+        document = read_result(path, load_json)
+        return document if isinstance(document, dict) else None
     except (OSError, ValueError, RecursionError) as error:
         raise ValueError(f"a JSON result document, got {error}") from error
 
@@ -623,7 +632,7 @@ def _suite_collision(context: AdapterContext, selected: list[str], start: float)
             return tests_result(
                        reason,
                        configuration_error=True,
-                       evidence=TestEvidence(outcome="error"),
+                       evidence=TestEvidence(outcome=_EXECUTION_ERROR),
                        source=TimedCheck(check=context.check, spec=spec, start=start, prefix=context.prefix))
     return None
 
@@ -631,7 +640,7 @@ def _suite_collision(context: AdapterContext, selected: list[str], start: float)
 def _missing_child_status(child: RunResult, path: Path) -> RunResult:
     if not execution_outcome(child.execution).completed:
         return child
-    return replace(child, returncode=None, execution="error",
+    return replace(child, returncode=None, execution=_EXECUTION_ERROR,
                    error=f"missing status {path.name}, supervisor exit {child.returncode}")
 
 
@@ -643,10 +652,10 @@ def _child_status(shards: _Shards, index: int, group: RunResult) -> RunResult:
     except FileNotFoundError:
         return _missing_child_status(child, path)
     if isinstance(status, str):
-        return replace(child, returncode=None, execution="error", error=status)
+        return replace(child, returncode=None, execution=_EXECUTION_ERROR, error=status)
     if type(status) is not int:
         raise ValueError(f"expected an exit status, got {status!r}")
-    return replace(child, returncode=status, execution="signal" if status < 0 else "completed")
+    return replace(child, returncode=status, execution="signal" if status < 0 else COMPLETED)
 
 
 class _ChildProcessError(GateError):
@@ -666,7 +675,7 @@ def _require_child_execution(child: RunResult, command: str) -> None:
         raise _ChildProcessError(f"expected Emacs command {command!r}, got {child.error}")
 
 
-def _read_child_document(path: Path, child: RunResult, version: str) -> object:
+def _read_child_document(path: Path, child: RunResult, version: str) -> JsonObject | None:
     try:
         document = _read_document(path)
     except ValueError as error:
@@ -786,7 +795,7 @@ def _finish_shards(
     if failures:
         reason = "; ".join(f"child {index}: {detail}" for index, detail, _, _ in failures)
         _, _, outcome, child = max(
-            failures, key=lambda item: (item[3].execution == "budget", item[2] == "fail"),
+            failures, key=lambda item: (execution_outcome(item[3].execution).budget, item[2] == "fail"),
         )
         result = tests_result(
             reason,
@@ -858,7 +867,9 @@ def _run_suite(context: AdapterContext, sampler: resources.Sampler) -> CheckResu
         return tests_result(
             reason,
             configuration_error=True,
-            evidence=TestEvidence(outcome="error", execution="error", diagnostics=Diagnostics(error=reason)),
+            evidence=TestEvidence(
+                outcome=_EXECUTION_ERROR, execution=_EXECUTION_ERROR, diagnostics=Diagnostics(error=reason),
+            ),
             source=TimedCheck(check=context.check, spec=spec, start=start, prefix=context.prefix),
         )
     temporary = temporary_test_directory()
@@ -953,7 +964,7 @@ _SUITE_PROBE = r"""
 """
 
 def probe_suite(
-    root: Path, spec: object, directory: Path, selection: dict[str, str] | None,
+    root: Path, spec: AdapterSpec, directory: Path, selection: dict[str, str] | None,
 ) -> test_results.SuiteEvidence:
     """Read discovered ERT IDs or run a selected subset and return comparable outcome evidence."""
     assert isinstance(spec, ElispTestsSpec)

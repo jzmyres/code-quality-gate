@@ -16,7 +16,14 @@ from pathlib import Path
 from typing import Protocol
 
 from . import crap, policy
-from .adapter_core import AdapterContext, AdapterDescriptor, adapter_selection, deferred_measurement
+from .adapter_core import (
+    Measurement,
+    Reporting,
+    AdapterContext,
+    AdapterDescriptor,
+    adapter_selection,
+    deferred_measurement,
+)
 from .coverage_tool import coverage_config_data, import_coverage
 from .files import MeasurementUnavailableError, format_class_names
 from .gate_result import (
@@ -88,10 +95,10 @@ class _CrapMeasurement:
     findings: list[crap.Finding]
     failures: list[str]
     excluded_lines: dict[str, tuple[int, ...]] | None
-    partial_report: dict[str, object] | None = None
+    partial_report: crap.CoverageReport | None = None
 
 
-_REPORTING = crap.Reporting("statements", "executed", "no coverage statements in the measured span")
+_REPORTING = Reporting("statements", "executed", "no coverage statements in the measured span")
 
 
 def _bool_operands(node: ast.BoolOp) -> int:
@@ -862,9 +869,9 @@ def _coverage_measurement(
     points: int,
     excluded_lines: list[int],
     hits: int,
-    reporting: crap.Reporting = _REPORTING,
-) -> crap.Measurement:
-    return crap.Measurement(
+    reporting: Reporting = _REPORTING,
+) -> Measurement:
+    return Measurement(
         function.identity, function.path, function.start_line, function.end_line,
         function.cc, points, hits, reporting, {"excluded_lines": sorted(excluded_lines)},
     )
@@ -874,7 +881,7 @@ def _measure_lambda(
     function: _MeasuredFunction,
     excluded: list[int],
     executed_lines: list[int],
-) -> crap.Measurement:
+) -> Measurement:
     lines = list(function.lines or ())
     if not lines:
         return _coverage_measurement(
@@ -895,7 +902,7 @@ def _measure_one(
     excluded: list[int],
     missing: list[int],
     executed_lines: list[int],
-) -> crap.Measurement:
+) -> Measurement:
     """Measure whether the tests exercised the function body.
 
     The definition and decorator lines run during import. Only the body's
@@ -977,7 +984,7 @@ def definition_identities(root: Path, selected: list[str]) -> list[str]:
 
 def _analyse_file(
     cover: _Coverage, root: Path, relative: str, functions: list[_MeasuredFunction],
-) -> list[crap.Measurement]:
+) -> list[Measurement]:
     if not functions:
         return []
     filename = str(root / relative)
@@ -989,14 +996,14 @@ def _analyse_file(
 def _analyse_coverage(
     root: Path, selected: list[str], evidence: Path, settings: str,
     parsed: dict[str, tuple[str, list[_MeasuredFunction]]],
-) -> list[crap.Measurement]:
+) -> list[Measurement]:
     if not evidence.is_file():
         raise GateError(f"combined coverage data is missing at {evidence}")
     coverage = import_coverage()
     cover: _Coverage = coverage.Coverage(
         config_file=coverage_config_data(settings, evidence)
     )
-    records: list[crap.Measurement] = []
+    records: list[Measurement] = []
     try:
         cover.load()
         for relative in selected:
@@ -1011,7 +1018,7 @@ def _analyse_coverage(
 
 def measure_records(
     root: Path, selected: list[str], evidence: Path, settings: str,
-) -> tuple[list[crap.Measurement], list[str]]:
+) -> tuple[list[Measurement], list[str]]:
     """Match Python branches and statements with hits from the gate-owned coverage settings."""
     parsed, failures = _parse_selected(root, selected)
     if failures:
@@ -1019,7 +1026,7 @@ def measure_records(
     return _analyse_coverage(root, selected, evidence, settings, parsed), []
 
 
-def _excluded_lines_by_file(records: list[crap.Measurement]) -> dict[str, tuple[int, ...]]:
+def _excluded_lines_by_file(records: list[Measurement]) -> dict[str, tuple[int, ...]]:
     excluded_by_file: dict[str, set[int]] = {}
     for record in records:
         lines = record.extra_fields["excluded_lines"]
@@ -1030,7 +1037,7 @@ def _excluded_lines_by_file(records: list[crap.Measurement]) -> dict[str, tuple[
     return {path: tuple(sorted(lines)) for path, lines in excluded_by_file.items()}
 
 
-type CrapDriver = Callable[[Path, list[str], Path, str], tuple[list[crap.Measurement], list[str]]]
+type CrapDriver = Callable[[Path, list[str], Path, str], tuple[list[Measurement], list[str]]]
 
 
 def _measure_crap(

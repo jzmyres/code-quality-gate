@@ -6,10 +6,10 @@ import os
 import sys
 import time
 from collections import Counter
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
-from typing import Literal
+from typing import Final, Literal, NotRequired, TypedDict
 
 from .adapter_core import ADAPTERS, AdapterContext, AdapterDescriptor
 from .files import (
@@ -26,13 +26,17 @@ from .files import (
 from .files import (
     run_git as run_git,
 )
-from .gate_result import KIND_FIELD, CheckResult, check_result, not_measured
+from .gate_result import (
+    KIND_FIELD, SUBJECT_FIELD, CheckResult, FindingDocument, check_result, measurement_payload, not_measured,
+)
 from .languages import SuiteDriver, language_records
 from .policy import (
+    AdapterSpec,
     Config,
     ParsedSpec,
     RawTable,
     Rule,
+    TOP_LEVEL_KEYS,
     config_error,
     parse_rules,
     read_policy,
@@ -47,9 +51,11 @@ from .test_results import Outcome, SuiteEvidence
 _TEST_CLASSES_EXPECTED = "a non-empty list of declared class names"
 _TEST_ONLY_REASON = "test-only change: no production file changed, nothing to prove red"
 _BLOCKING_LABELS = {("altered",): "altered", ("new",): "new", ("altered", "new"): "new and altered"}
+_PASSED_ON_BASE: Final = "passed_on_base"
+_EXEMPTED: Final = "exempted"
 _FINDING_TEXT = {
-    "passed_on_base": "{subject} passed on the base",
-    "exempted": "{subject} exempted by {commit}",
+    _PASSED_ON_BASE: "{subject} passed on the base",
+    _EXEMPTED: "{subject} exempted by {commit}",
 }
 
 
@@ -68,8 +74,18 @@ class _FailsFirstSpec:
 @dataclass(frozen=True)
 class _Suite:
     name: str
-    driver: SuiteDriver
-    spec: object
+    adapter: str
+    probe: Callable[[Path, Path, dict[str, str] | None], SuiteEvidence]
+
+    @classmethod
+    def from_spec(cls, name: str, driver: SuiteDriver, spec: AdapterSpec) -> _Suite:
+        def probe(root: Path, directory: Path, selection: dict[str, str] | None) -> SuiteEvidence:
+            evidence = driver.probe(root, spec, directory, selection)
+            if not isinstance(evidence, SuiteEvidence):
+                raise ValueError("expected native suite evidence")
+            return evidence
+
+        return cls(name, driver.adapter, probe)
 
     def discover(self, root: Path) -> SuiteEvidence:
         mark_step(f"fails-first {self.name}: discovery")
@@ -81,10 +97,7 @@ class _Suite:
 
     def _probe(self, root: Path, selection: dict[str, str] | None) -> SuiteEvidence:
         with temporary_directory(prefix="qg-test-probe-") as work:
-            evidence = self.driver.probe(root, self.spec, Path(work), selection)
-            if not isinstance(evidence, SuiteEvidence):
-                raise ValueError("expected native suite evidence")
-            return evidence
+            return self.probe(root, Path(work), selection)
 
 
 def _checkout(root: Path, base: str, target: Path) -> None:
@@ -101,10 +114,10 @@ def _checkout(root: Path, base: str, target: Path) -> None:
 class _SuiteDeclaration:
     name: str
     adapter: str
-    fields: dict[str, object]
+    fields: RawTable
 
 
-def _suite_declaration(name: str, check: object) -> _SuiteDeclaration:
+def _suite_declaration[Value](name: str, check: Value) -> _SuiteDeclaration:
     if not isinstance(check, dict):
         raise ValueError(f"checks.{name}: expected a table")
     adapter = check["adapter"]
@@ -114,7 +127,7 @@ def _suite_declaration(name: str, check: object) -> _SuiteDeclaration:
 
 
 def _base_suite_declarations(raw: RawTable) -> Iterator[_SuiteDeclaration]:
-    checks = raw.get("checks", {})
+    checks = raw.get(TOP_LEVEL_KEYS[7], {})
     if not isinstance(checks, dict):
         raise MeasurementUnavailableError("expected a table of base suite declarations")
     for name, check in checks.items():
@@ -233,7 +246,7 @@ def _test_only_change(
 class _Evidence:
     counts: Counter[_TestKind] = field(default_factory=Counter)
     red: dict[_JudgedTest, str | None] = field(default_factory=dict)
-    findings: list[dict[str, object]] = field(default_factory=list)
+    findings: list[_TestFinding] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
     unsupported: list[str] = field(default_factory=list)
     duration_seconds: float = 0.0
@@ -291,11 +304,14 @@ class _Evidence:
             summary = "no new tests"
         return (f"{prefix}: {summary} ({self.duration_seconds:.3f}s)",)
 
+    def ordered_findings(self) -> list[FindingDocument]:
+        rows = sorted(self.findings, key=lambda row: (row[SUBJECT_FIELD], row["file"]))
+        return [dict(row) for row in rows]
+
     def lines(self, prefix: str) -> list[str]:
-        findings = sorted(self.findings, key=lambda row: (row["subject"], row["file"]))
         lines = [
             f"{prefix}: {row[KIND_FIELD]} test {_FINDING_TEXT[str(row['status'])].format_map(row)}"
-            for row in findings
+            for row in self.ordered_findings()
         ]
         if self.errors:
             lines.append(f"{prefix}: not measured ({'; '.join(self.errors)})")
@@ -320,15 +336,33 @@ class _JudgedTest:
     file: str
     kind: _TestKind
 
-    def report(self) -> dict[str, str]:
-        return {"subject": self.name, "file": self.file, KIND_FIELD: self.kind}
+    def report(self) -> _TestDetails:
+        return _TestDetails(subject=self.name, file=self.file, kind=self.kind)
 
 
-def _finding(test: _JudgedTest, commit: str | None = None) -> dict[str, object]:
-    return {
-        **test.report(), "blocking": commit is None,
-        **({"status": "exempted", "commit": commit} if commit is not None else {"status": "passed_on_base"}),
-    }
+class _TestDetails(TypedDict):
+    subject: str
+    file: str
+    kind: _TestKind
+
+
+class _TestFinding(TypedDict):
+    subject: str
+    file: str
+    kind: _TestKind
+    blocking: bool
+    status: Literal["exempted", "passed_on_base"]
+    commit: NotRequired[str]
+
+
+def _finding(test: _JudgedTest, commit: str | None = None) -> _TestFinding:
+    finding = _TestFinding(
+        subject=test.name, file=test.file, kind=test.kind,
+        blocking=commit is None, status=_PASSED_ON_BASE if commit is None else _EXEMPTED,
+    )
+    if commit is not None:
+        finding["commit"] = commit
+    return finding
 
 
 @dataclass(frozen=True)
@@ -385,7 +419,7 @@ def _discover_changed(
     groups = []
     seen: dict[str, set[str]] = {}
     for suite in candidate:
-        adapter = suite.driver.adapter
+        adapter = suite.adapter
         try:
             candidate_evidence = suite.discover(root)
         except (OSError, GateError, ValueError) as error:
@@ -425,7 +459,7 @@ class _SuitePolicy:
             assert parse is not None
             try:
                 spec = parse(declaration.fields, path.parent, path, f"checks.{declaration.name}").spec
-                receipt = _Suite(declaration.name, driver, spec).discover(path.parent)
+                receipt = _Suite.from_spec(declaration.name, driver, spec).discover(path.parent)
                 discovery.record(declaration, receipt)
             except (OSError, GateError, ValueError) as error:
                 discovery.failed(declaration, str(error))
@@ -439,7 +473,7 @@ class _SuitePolicy:
             if driver is None:
                 unsupported.append(check.id)
             else:
-                suites.append(_Suite(check.id, driver, check.spec))
+                suites.append(_Suite.from_spec(check.id, driver, check.spec))
         return suites, unsupported
 
 
@@ -530,17 +564,16 @@ def _report(
     context: AdapterContext, start: float, sha: str, evidence: _Evidence, unsupported: list[str],
 ) -> CheckResult:
     result = _verdict(context, start, evidence)
-    findings = sorted(evidence.findings, key=lambda row: (row["subject"], row["file"]))
-    result.findings = findings
+    result.findings = evidence.ordered_findings()
     result.resolved_base = sha
     red = sorted(evidence.red, key=lambda test: (test.name, test.file))
     new, altered = evidence.counts["new"], evidence.counts["altered"]
-    result.measurement = {
+    result.measurement = measurement_payload({
         "new_tests": new, "altered_tests": altered, "proved_red": len(red),
         "red_tests": [test.name for test in red], "red_test_details": [test.report() for test in red],
         "startup_proofs": {test.name: proof for test, proof in evidence.red.items() if proof is not None},
         "unmeasured_suites": unsupported, "test_only": evidence.test_only,
-    }
+    })
     evidence.duration_seconds = result.duration_seconds
     evidence.unsupported = unsupported
     streams = dict.fromkeys(evidence.summary(context.prefix), sys.stdout)

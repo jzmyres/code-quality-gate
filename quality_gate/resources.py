@@ -10,6 +10,7 @@ import time as time
 from collections import defaultdict
 from operator import itemgetter
 from pathlib import Path
+from types import TracebackType
 from typing import NamedTuple, TypeGuard
 
 from .gate_result import MemorySummary, TestMemory, WorkerMemory
@@ -32,22 +33,22 @@ class Boundary(NamedTuple):
     ended_at: float
 
 
-def _worker_pid(pid: object) -> int:
+def _worker_pid[Value](pid: Value) -> int:
     if type(pid) is not int or pid <= 0:
         raise ValueError(f"worker_pid: expected a positive int, got {pid!r}")
     return pid
 
 
-def validate_worker_pid(pid: object) -> None:
+def validate_worker_pid[Value](pid: Value) -> None:
     """Reject worker identity values that cannot name a valid process."""
     _worker_pid(pid)
 
 
-def _valid_time(value: object, minimum: float) -> TypeGuard[int | float]:
+def _valid_time[Value](value: Value, minimum: float) -> TypeGuard[int | float]:
     return (type(value) is int or type(value) is float) and minimum <= value <= sys.float_info.max
 
 
-def boundary(pid: object, start: object, end: object) -> Boundary:
+def boundary[PID, Start, End](pid: PID, start: Start, end: End) -> Boundary:
     """Validate a worker PID and the wall-clock interval of an invoked test."""
     worker_pid = _worker_pid(pid)
     if not _valid_time(start, 0):
@@ -188,7 +189,10 @@ class Sampler:
             self.error = str(error)
         return self
 
-    def __exit__(self, *_: object) -> None:
+    def __exit__(
+        self, _kind: type[BaseException] | None, _error: BaseException | None,
+        _traceback: TracebackType | None,
+    ) -> None:
         if self._thread is not None:
             self._thread.stop_requested.set()
             if self._thread.ident is not None:

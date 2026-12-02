@@ -21,8 +21,9 @@ from .adapter_core import (
 )
 from .files import MeasurementUnavailableError, partition_languages, source_languages
 from .gate_result import LINE_FIELD, PATH_FIELD, CheckResult
+from .json_input import JsonObject
 from .runner import remaining_budget
-from .shell_syntax import parse_shell
+from .shell_syntax import ShellFields, parse_shell
 
 MAKE = "make"
 TOML = "toml"
@@ -120,9 +121,7 @@ def elisp_exempt_lines(
     }
 
 
-type ShellCommentParser = Callable[
-    [bytes, str, Callable[[dict[str, object]], dict[str, type]]], dict[str, object]
-]
+type ShellCommentParser = Callable[[bytes, str, ShellFields], JsonObject]
 
 
 @dataclass(frozen=True)

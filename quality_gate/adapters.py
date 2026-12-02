@@ -6,6 +6,7 @@ from collections.abc import Iterable, Iterator, Mapping
 from functools import partial
 from pathlib import Path
 from types import MappingProxyType
+from typing import NamedTuple, TypedDict, TypeGuard
 
 from . import (
     adapter_core,
@@ -61,8 +62,11 @@ from .adapter_core import AdapterContext as AdapterContext
 from .adapter_core import AdapterDescriptor as AdapterDescriptor
 from .adapter_core import adapter_for as adapter_for
 from .files import select_files
+from .gate_result import PASS
 from .graph_evidence import DependencyEvidence as DependencyEvidence
+from .graph_evidence import ElispGraphRows
 from .graph_evidence import GraphCache as GraphCache
+from .json_input import JsonValue
 from .module_contracts import (
     ContractEvidence as ContractEvidence,
 )
@@ -78,12 +82,17 @@ from .module_contracts import (
 from .module_contracts import (
     module_ownership as module_ownership,
 )
+from .module_graph import (
+    ContractFinding as ContractFinding,
+    InterfaceFinding as InterfaceFinding,
+    OwnershipFinding as OwnershipFinding,
+)
 from .policy import Config
 from .policy import ConfigError as ConfigError
 from .policy import ParsedSpec as ParsedSpec
 from .policy import RATCHET_BUDGET_SECONDS, GateError
 from .run_state import RunState
-from .runner import RunLimits, run, temporary_directory
+from .runner import COMPLETED, RunLimits, run, temporary_directory
 from .shell_syntax import GRAPH_SHELL_PARSER, parse_shell
 
 _adapter_names = adapter_core.adapter_names
@@ -137,8 +146,36 @@ def _python_declared_path_loads(
                 raise ValueError(f"line {reference.node.lineno}: path-load target is computed")
             yield path, "path-load", target
 
+class _ElispLookup(TypedDict, total=False):
+    kind: str
+    form: str
+    name: str
+    exact: bool
+    append: bool
+    message: str
+    deferred: JsonValue
 
-def _elisp_edge_rows(root: Path, path: str) -> list[dict[str, object]]:
+
+class _ElispFeatureEdge(NamedTuple):
+    path: str
+    form: str
+    feature: tuple[int, ...]
+    deferred: JsonValue
+
+
+class _ElispFilenameEdge(NamedTuple):
+    path: str
+    form: str
+    name: str
+    exact: bool
+    append: bool
+    deferred: JsonValue
+
+
+type _ElispEdge = _ElispFeatureEdge | _ElispFilenameEdge
+
+
+def _elisp_outgoing_edges(root: Path, path: str) -> Iterator[_ElispEdge]:
     with temporary_directory(prefix="qg-change-elisp-") as directory:
         state = RunState(Path(directory))
         report = state.result
@@ -149,23 +186,28 @@ def _elisp_edge_rows(root: Path, path: str) -> list[dict[str, object]]:
             cwd=root,
             limits=RunLimits(budget_seconds=RATCHET_BUDGET_SECONDS),
         )
-        if (child.execution, child.returncode) != ("completed", 0):
+        if (child.execution, child.returncode) != (COMPLETED, 0):
             raise GateError(child.error or child.stderr_text.strip() or f"Emacs reader: {child.execution}")
-        return elisp_lang.graph_elisp_report(report, [path], set())[path]
+        rows = elisp_lang.graph_elisp_report(report, [path], set())
+    yield from _elisp_edge_lookups(path, rows)
 
 
-type _ElispEdge = tuple[str, str, tuple[int, ...], object] | tuple[str, str, str, bool, bool, object]
+def _is_elisp_lookup[Value](row: Mapping[str, Value]) -> TypeGuard[_ElispLookup]:
+    return isinstance(row.get("deferred"), (str, int, float, type(None), list, dict))
 
 
-def _elisp_outgoing_edges(root: Path, path: str) -> Iterator[_ElispEdge]:
-    for row in _elisp_edge_rows(root, path):
+def _elisp_edge_lookups(path: str, rows: ElispGraphRows) -> Iterator[_ElispEdge]:
+    for row in rows[path]:
+        assert _is_elisp_lookup(row)
+        deferred = row.get("deferred", False)
         match row:
-            case {"kind": "feature-lookup"}:
-                yield path, "require", elisp_lang.feature_key(row), row.get("deferred", False)
-            case {"kind": "filename-lookup", "form": str() as form, "name": str() as name,
+            case {elisp_lang.GraphField.KIND: "feature-lookup"}:
+                yield _ElispFeatureEdge(path, "require", elisp_lang.feature_key(row), deferred)
+            case {elisp_lang.GraphField.KIND: "filename-lookup", "form": str() as form,
+                  elisp_lang.GraphField.NAME: str() as name,
                   "exact": bool() as exact, "append": bool() as append}:
-                yield path, form, name, exact, append, row.get("deferred", False)
-            case {"kind": "reader-error" | "outside", "message": str() as reason} if (
+                yield _ElispFilenameEdge(path, form, name, exact, append, deferred)
+            case {elisp_lang.GraphField.KIND: "reader-error" | "outside", "message": str() as reason} if (
                 row.get("form") != "provide"
             ):
                 raise ValueError(reason)
@@ -368,7 +410,7 @@ def _has_elisp_crap_evidence(context: AdapterContext) -> bool:
     spec = context.check.spec
     assert isinstance(spec, elisp_crap.ElispCrapSpec)
     suite = context.prior.get(spec.requires)
-    return suite is not None and suite.outcome == "pass" and suite.adapter_data is not None
+    return suite is not None and suite.outcome == PASS and suite.adapter_data is not None
 
 
 def empty_class_selection(context: AdapterContext) -> tuple[list[str], str | None] | None:

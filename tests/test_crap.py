@@ -4,6 +4,8 @@ import unittest
 from quality_gate import crap
 from quality_gate.ratchet import Finding, Location
 
+from quality_gate.adapter_core import Measurement, Reporting
+
 __all__ = ()
 
 
@@ -11,9 +13,9 @@ class CrapTests(unittest.TestCase):
     def test_scores_preserve_measurements_at_coverage_boundaries(self) -> None:
         for hits, value in ((0, 20.0), (1, 6.0), (2, 4.0)):
             with self.subTest(hits=hits):
-                record = crap.Measurement(
+                record = Measurement(
                     "example.py:f", "example.py", 2, 7, 4, 2, hits,
-                    crap.Reporting("statements", "executed", "no coverage statements in the measured span"),
+                    Reporting("statements", "executed", "no coverage statements in the measured span"),
                     {"excluded_lines": [5]},
                 )
                 scored = crap.score([record])
@@ -26,13 +28,13 @@ class CrapTests(unittest.TestCase):
 
     def test_zero_points_never_produce_a_finding(self) -> None:
         records = [
-            crap.Measurement(
+            Measurement(
                 "example.py:f", "example.py", 2, 7, 4, 0, 0,
-                crap.Reporting("statements", "executed", "no coverage statements in the measured span"),
+                Reporting("statements", "executed", "no coverage statements in the measured span"),
             ),
-            crap.Measurement(
+            Measurement(
                 "example.el:f", "example.el", 2, 7, 4, 0, 0,
-                crap.Reporting("points", "hits", "no Edebug stop point in this definition", line_only=True),
+                Reporting("points", "hits", "no Edebug stop point in this definition", line_only=True),
             ),
         ]
         scored = crap.score(records)
