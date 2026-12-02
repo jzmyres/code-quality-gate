@@ -228,8 +228,8 @@ class RepoMapCliTests(FixtureCase):
         self.assertEqual(written.stdout, "")
         snapshot = destination.read_bytes()
         self.assertEqual(stdout.stdout.encode("utf-8"), snapshot)
-        base_snapshot_sha256 = "522078c42ea739e6ba21378cbb2c00bb36b788a664634b4bd3432f8f3b7006e5"
-        self.assertEqual(sha256(snapshot).hexdigest(), base_snapshot_sha256)
+        snapshot_sha256 = "cecfb51bbc86d126a8968884c9e573dc1faecbe3d5386c9de95650d73bbcdcfc"
+        self.assertEqual(sha256(snapshot).hexdigest(), snapshot_sha256)
 
         rejected = self.run_qg("map", str(source), "--codecharta", include_repo=False, cwd=self.base)
         self.assertEqual(rejected.returncode, 2, output(rejected))

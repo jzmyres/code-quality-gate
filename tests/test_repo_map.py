@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 from support import (
+    GATE,
     PYTHON_COMMON_RULE_LINES,
     PYTHON_TEST_HEADER,
     FixtureCase,
@@ -114,13 +116,138 @@ class RepoMapTests(FixtureCase):
         document = self.parse_json(result)
         source = self.base / "result.json"
         source.write_text(result.stdout, encoding="utf-8")
+        return document, self._map_saved(source)
+
+    def _map_saved(self, source: Path) -> dict[str, object]:
         destination = self.base / "snapshot.json"
         mapped = self.run_qg(
             "map", str(source), "--output", str(destination), cwd=self.base, include_repo=False,
         )
         self.assertEqual(mapped.returncode, 0, output(mapped))
         self.assertEqual(mapped.stdout, "")
-        return document, report_object(json.loads(destination.read_text(encoding="utf-8")))
+        return report_object(json.loads(destination.read_text(encoding="utf-8")))
+
+    def _map_document(self, document: dict[str, object]) -> dict[str, object]:
+        source = self.base / "saved.json"
+        source.write_text(json.dumps(document), encoding="utf-8")
+        return self._map_saved(source)
+
+    def test_shared_files_module_count_is_accepted(self) -> None:
+        self.write_config(MAP_CONFIG + "\n" + MODULE_MAP + """
+[checks.shared-files]
+adapter = "shared_files"
+tier = 1
+enforcement = "enforced"
+window = 10
+modules = 2
+sweep = 3
+""")
+        self.commit_all()
+        document, snapshot = self.snapshot("--full")
+        shared = self.check_by_id(document, "shared-files")
+        self.assertEqual(report_value(shared, "measurement", "modules"), 2)
+        self.assertEqual(snapshot["revision"], document["revision"])
+
+    def test_real_comment_finding_counts_once_on_its_file(self) -> None:
+        source = GATE / "tests" / "fixtures" / "repo-map-comments-19eec1b.md"
+        document = report_object(json.loads(source.read_text(encoding="utf-8")))
+        finding, = report_rows(self.check_by_id(document, "comments"), "findings")
+        snapshot = self._map_saved(source)
+        file, = report_rows(report_rows(snapshot, "modules")[0], "files")
+        rows = report_rows(file, "findings", "comments", "items")
+        self.assertEqual([row["finding"] for row in rows], [finding])
+        self.assertEqual(rows[0]["locations"], finding["locations"])
+        self.assertEqual(report_value(snapshot, "finding_totals", "comments", "total"), 1)
+
+    def test_finding_kinds_count_once_per_file_module_and_function(self) -> None:
+        document, _ = self.snapshot("--full")
+        crap = self.check_by_id(document, "crap")
+        source = "pkg/a:literal.py"
+        other = "pkg/loader.py"
+        locations = [
+            {"path": source, "start_line": 1, "end_line": 1},
+            {"path": source, "start_line": 2, "end_line": 2},
+            {"path": other, "start_line": 1, "end_line": 1},
+        ]
+        crap["findings"] = [
+            {"subject": "violation", "blocking": True, "baseline_reason": "expired", "locations": locations},
+            {"subject": "accepted", "blocking": False, "covered_by_baseline": True, "locations": locations},
+            {"subject": "within threshold", "blocking": False, "covered_by_baseline": False,
+             "locations": locations[1:]},
+            {"subject": "no source span", "blocking": False, "locations": []},
+        ]
+        snapshot = self._map_document(document)
+        totals = {"blocking": 1, "baselined": 1, "measurement": 1}
+        module, = report_rows(snapshot, "modules")
+        self.assertEqual(module["finding_counts"], totals)
+        file = next(row for row in report_rows(module, "files") if row["path"] == source)
+        self.assertEqual(file["finding_counts"], totals)
+        function = next(row for row in report_rows(file, "functions") if row["subject"] == source + ":choose")
+        rows = report_rows(function, "findings", "crap", "items")
+        self.assertEqual([row["kind"] for row in rows], list(totals))
+        self.assertEqual(rows[0]["locations"], locations[:2])
+        self.assertEqual(report_value(snapshot, "finding_totals", "crap"), {
+            "total": 4, **totals, "measurement": 2,
+        })
+        unlocated, = report_rows(snapshot, "unlocated_findings")
+        self.assertEqual(unlocated["kind"], "measurement")
+        self.assertEqual(report_value(unlocated, "finding", "subject"), "no source span")
+
+    def test_plan_keeps_layer_order_failures_and_ranked_debt(self) -> None:
+        source = "def choose(flag):\n    if flag:\n        return 1\n    return 0\n"
+        self.add_file("pkg/a:literal.py", source)
+        self.add_file("pkg/loader.py", source.replace("choose", "load"))
+        self.add_file("quality-gate-crap.toml", baseline_text([
+            {"subject": "pkg/a:literal.py:choose", "bound": 8, "reason": "existing coverage debt"},
+            {"subject": "pkg/loader.py:load", "bound": 8, "reason": "existing coverage debt"},
+        ], check="crap", metric_version="python-lines/1"))
+        self.commit_all()
+        self.add_file("pkg/a:literal.py", source.replace("return 1", "return 3"))
+        self.commit_all()
+        document, snapshot = self.snapshot("--full")
+        worklist = self.parse_json(self.run_qg("worklist", "--json", env=self.default_tool_env()))
+        layers = report_rows(snapshot, "plan", "layers")
+        self.assertEqual([layer["name"] for layer in layers],
+                         [layer["name"] for layer in report_rows(document, "layers")])
+        self.assertEqual([layer["status"] for layer in layers], ["done"] * 4 + ["active"])
+        self.assertEqual([row["churn"] for row in report_rows(worklist, "rows")], [3, 2])
+        self.assertEqual(layers[-1]["worklist"], worklist["rows"])
+
+        shape = {
+            "id": "shape", "adapter": "shape", "execution": "not_run", "outcome": "unsupported",
+            "satisfied": False, "findings": [], "reason": "pass --diff-base or QG_DIFF_BASE",
+        }
+        violation = {
+            **shape, "id": "shape-limits", "execution": "completed", "outcome": "fail",
+            "reason": "shape limit exceeded", "findings": [{
+                "subject": "shape debt", "value": 3, "blocking": True,
+                "locations": [{"path": "pkg/a:literal.py", "start_line": 1, "end_line": 1}],
+            }],
+        }
+        report_array(document, "checks").extend([shape, violation, {**shape, "id": "fails-first"}])
+        ledger = report_rows(document, "layers")
+        ledger[-2]["checks"] = ["shape", "shape-limits"]
+        ledger[-1]["checks"] = ["crap"]
+        document["active_layer"] = "architecture"
+        plan = report_object(self._map_document(document), "plan")
+        layers = report_rows(plan, "layers")
+        self.assertEqual([layer["status"] for layer in layers], ["done", "active"] + ["waiting"] * 3)
+        missing, blocked = report_rows(layers[-2], "checks")
+        self.assertEqual(missing["reasons"], [
+            {"kind": "not measured", "count": 0, "reason": shape["reason"]},
+        ])
+        self.assertEqual(blocked["reasons"], [
+            {"kind": "blocking", "count": 1, "reason": "blocking findings"},
+        ])
+        top, = report_rows(blocked, "top_items")
+        self.assertEqual(top["churn_x_value"], 9)
+        unlayered, = report_rows(plan, "unlayered_checks")
+        self.assertEqual(unlayered["check"], "fails-first")
+        baseline, = report_rows(layers[-1], "checks")
+        self.assertEqual(baseline["count"], 2)
+        reason, = report_rows(baseline, "reasons")
+        self.assertEqual(reason["kind"], "baseline")
+        self.assertEqual(baseline["top_items"], worklist["rows"])
 
     def test_saved_result_rejects_an_unknown_decision(self) -> None:
         from quality_gate.checks import DECISION_MESSAGES
@@ -129,7 +256,7 @@ class RepoMapTests(FixtureCase):
         source = self.base / "result.json"
         source.write_text('{"decision": "unknown"}', encoding="utf-8")
         with self.assertRaisesRegex(ValueError, "invalid decision"):
-            read_repository_map(source, DECISION_MESSAGES)
+            read_repository_map(source, DECISION_MESSAGES, adapters={})
 
     def test_full_run_preserves_measured_function_and_scope(self) -> None:
         document, snapshot = self.snapshot("--full")
@@ -255,7 +382,9 @@ class RepoMapTests(FixtureCase):
         mapped = self.run_qg("map", str(source))
         self.assertEqual(mapped.returncode, 0, output(mapped))
         snapshot = self.parse_json(mapped)
-        self.assertEqual(snapshot["clone_groups"], [{"check": "clones", "finding": clone}])
+        self.assertEqual(snapshot["clone_groups"], [
+            {"check": "clones", "finding": clone, "kind": "measurement"},
+        ])
         files = {
             report_text(node, "path"): node
             for node in report_rows(report_rows(snapshot, "modules")[0], "files")

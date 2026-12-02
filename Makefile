@@ -9,7 +9,14 @@ SHELL := /bin/bash
 unexport DIFF_BASE
 
 check:
-	$(PYTHON) -I qg.py check --full $(if $(DIFF_BASE),--diff-base '$(subst ','"'"',$(DIFF_BASE))')
+	@result=$$(mktemp); \
+	trap 'rm -f -- "$$result"' EXIT; \
+	status=0; \
+	map_status=0; \
+	$(PYTHON) -I qg.py check --full $(if $(DIFF_BASE),--diff-base '$(subst ','"'"',$(DIFF_BASE))') --json > "$$result" || status=$$?; \
+	$(PYTHON) -I qg.py map "$$result" --output /dev/null || map_status=$$?; \
+	if [ "$$status" -ne 0 ]; then exit "$$status"; fi; \
+	exit "$$map_status"
 
 mutation:
 	$(PYTHON) -I tests/mutate_gate.py

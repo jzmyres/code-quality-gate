@@ -18,6 +18,7 @@ __all__ = ()
 
 sys.path.insert(0, str(GATE))
 gate_result = importlib.import_module("quality_gate.gate_result")
+adapters = importlib.import_module("quality_gate.adapters")
 crap = importlib.import_module("quality_gate.crap")
 runner = importlib.import_module("quality_gate.runner")
 files = importlib.import_module("quality_gate.files")
@@ -46,6 +47,22 @@ class ChangeCostReportingTests(unittest.TestCase):
 
 
 class RepoMapProjectionTests(unittest.TestCase):
+    def test_worklist_churn_records_each_rankable_path_once(self) -> None:
+        check = policy.CheckDef(
+            id="detail", adapter="python_crap", tier=1, enforcement="enforced",
+            metric_version="fixture/1", evidence=(), spec=None, threshold=2, baseline=None,
+        )
+        result = gate_result.check_result(check, None, "fail", findings=[
+            ratchet.FindingResult("ceiling", 3, 4, 2, "debt", "a.py:1", blocking=False,
+                                  covered_by_baseline=True),
+            ratchet.FindingResult("violation", 4, None, 2, None, "a.py:2", blocking=True),
+            ratchet.FindingResult("measurement", 1, None, 2, None, "b.py:1", blocking=False),
+        ])
+        with mock.patch.object(gate_result, "worklist_file_churn", return_value=3) as churn:
+            evidence = gate_result.measure_worklist_churn(GATE, "revision", [result])
+        self.assertEqual(evidence, {"files": {"a.py": 3}, "errors": {}})
+        churn.assert_called_once_with(GATE, "a.py", "revision")
+
     def test_missing_graph_checks_report_outcomes_and_keep_measured_edges(self) -> None:
         document: dict[str, object] = {**gate_result.error_document(None, "fixture"), "scope": "full"}
         skipped = {
@@ -63,7 +80,7 @@ class RepoMapProjectionTests(unittest.TestCase):
             {"check": "tree", "reason": "no edges measurement (execution completed, outcome pass)"},
         ]
 
-        snapshot = gate_result._repository_map(document)
+        snapshot = gate_result._repository_map(document, adapters=adapters.ADAPTERS)
         self.assertEqual(snapshot["not_measured"], omissions)
         self.assertEqual(snapshot["module_graph_edges"], {
             "status": "not measured",
@@ -76,7 +93,7 @@ class RepoMapProjectionTests(unittest.TestCase):
             "outcome": "fail", "satisfied": False, "measurement": {"edges": [edge]},
         })
 
-        snapshot = gate_result._repository_map(document)
+        snapshot = gate_result._repository_map(document, adapters=adapters.ADAPTERS)
         self.assertEqual(snapshot["module_graph_edges"], [
             {"source": "module_graph", "from": "a.py", "to": "b.py", "count": 1},
         ])
@@ -87,7 +104,7 @@ class RepoMapProjectionTests(unittest.TestCase):
             **gate_result.error_document(None, "fixture failed"),
             **files.CheckScope("targeted", "main").report(),
         }
-        snapshot = gate_result._repository_map(document)
+        snapshot = gate_result._repository_map(document, adapters=adapters.ADAPTERS)
         self.assertEqual(snapshot["decision"], "error")
         self.assertEqual(snapshot["scope"], "targeted")
         self.assertEqual(snapshot["base"], "main")
@@ -97,7 +114,7 @@ class RepoMapProjectionTests(unittest.TestCase):
     def test_projection_rejects_unknown_scope(self) -> None:
         document = {**gate_result.error_document(None, "fixture failed"), "scope": "unknown"}
         with self.assertRaisesRegex(ValueError, "invalid or missing scope"):
-            gate_result._repository_map(document)
+            gate_result._repository_map(document, adapters=adapters.ADAPTERS)
 
 
 class RepoMapHistoryTests(unittest.TestCase):
@@ -128,7 +145,7 @@ class RepoMapHistoryTests(unittest.TestCase):
             }], "coupling": [pair],
         }
 
-        snapshot = gate_result._repository_map(document)
+        snapshot = gate_result._repository_map(document, adapters=adapters.ADAPTERS)
 
         first_file, second_file = snapshot["modules"][0]["files"]
         self.assertEqual(first_file["churn"], {"status": "measured", **churn})
@@ -159,7 +176,7 @@ class RepoMapHistoryTests(unittest.TestCase):
                     "functions": function_rows, "coupling": [],
                 }
 
-                snapshot = gate_result._repository_map(document)
+                snapshot = gate_result._repository_map(document, adapters=adapters.ADAPTERS)
 
                 nodes = {node["path"]: node for module in snapshot["modules"] for node in module["files"]}
                 self.assertEqual(set(nodes), {"a.py"})
@@ -171,7 +188,7 @@ class RepoMapHistoryTests(unittest.TestCase):
                 document = self.result()
                 document["history"] = report
                 with self.assertRaisesRegex(ValueError, f"history {field}"):
-                    gate_result._repository_map(document)
+                    gate_result._repository_map(document, adapters=adapters.ADAPTERS)
 
     def test_unavailable_history_is_explicit_on_files_and_functions(self) -> None:
         for reason in (None, "the policy declares no [history]", "git log: failed"):
@@ -184,7 +201,7 @@ class RepoMapHistoryTests(unittest.TestCase):
                     document.pop("history", None)
                 else:
                     document["history"] = {**unavailable, "command": ["git", "log"]}
-                snapshot = gate_result._repository_map(document)
+                snapshot = gate_result._repository_map(document, adapters=adapters.ADAPTERS)
                 file, = snapshot["modules"][0]["files"]
                 for node in (file, *file["functions"]):
                     self.assertEqual(node["churn"], unavailable)

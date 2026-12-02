@@ -150,6 +150,8 @@ class FindingResult:
         }
         if self.error is not None:
             result["error"] = self.error
+        if self.direction == "min":
+            result["direction"] = self.direction
         if self.measurement is not None:
             result["measurement"] = self.measurement
         result["locations"] = (

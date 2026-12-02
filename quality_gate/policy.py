@@ -314,6 +314,11 @@ class PolicyAdapter(Protocol):
         ...
 
     @property
+    def map_fields(self) -> tuple[str, ...]:
+        """Name the adapter's measurement fields understood by the repository map."""
+        ...
+
+    @property
     def subject_noun(self) -> str:
         """Choose the measured entity's label for human-facing threshold diagnostics."""
         ...

@@ -1679,6 +1679,10 @@ Top-level keys:
   reported separately. `--diff-base` takes precedence over `QG_DIFF_BASE`.
 * `change_cost` - additions and removals against a resolved base. See [change cost](#change-cost).
 * `history` - Git churn and change coupling for the measured revision. See [history measurement](#history-measurement).
+* `worklist_churn` - saved ranking input for the repository map. `files` maps each
+  rankable finding's path to its complete rename-following Git revision count, or null when
+  Git reports zero revisions. `errors` maps paths whose churn could not be read to their
+  Git diagnostics.
 * `layers`, `active_layer`, `layer_order` - the [fixed burn-down ledger and current order result](#fixed-debt-burn-down-order).
   They appear on finalized checks.
 * `evaluation_date` - the local date used to evaluate ratchets for this invocation.
@@ -1816,6 +1820,7 @@ Check keys:
   `output_truncated`, and `error` when execution failed. Check subprocess
   output is captured up to 1 MiB; later bytes are counted and discarded.
 * `findings`, `resolved_baseline_entries`, `unmeasured_baseline_entries`.
+  Numeric findings for minimum metrics include `direction: "min"`.
 * `location_coverage` - `complete`, `partial` or `none` for the check's
   violations. Verification is partial because test counts have no location;
   a clone finding without complete ranges makes its check partial.
@@ -2263,7 +2268,8 @@ The ledger marks any later advisory checks skipped after the active layer was fo
 
 `rows` holds only `max` baseline entries whose bound is strictly above the check's threshold, whose
 subject is measured and whose finding's file has Git history. Rows are ranked by `churn_x_value`
-descending. Maximum bounds at or below the threshold do not appear in rows or notes.
+descending, with ties ordered by check ID and subject. Maximum bounds at or below the threshold
+do not appear in rows or notes.
 
 | Row field | JSON type | Meaning |
 | --- | --- | --- |
@@ -2423,8 +2429,11 @@ errors that name the input. The projection uses the saved evidence and reads no 
 | `module_graph_edges` | An array of pairs with `source: "module_graph"`, `from`, `to` and `count` when at least one saved contracts, graph or tree check recorded `measurement.edges`. The array is empty when those measurements found zero edges. When no check recorded that field, an object has `status: "not measured"` and a `reason` naming any graph checks in the result and their execution and outcome. Each graph occurrence is identified by endpoints, line and kind. Across reports, the greatest count for each occurrence contributes to its pair's total. |
 | `hotspot_formula` | The formulas by node kind. `file` is `revisions * sum(function complexity)` and `function` is `revisions * complexity`. |
 | `active_layer`, `layers` | The active layer and repository-wide layer ledger from the result. |
-| `clone_groups` | Reported clone groups, each with `check` and the original `finding`. |
-| `baseline_entries` | Reported baseline evidence. Each row has `check` and `status`. A `reported` entry has its original `finding`. A `resolved` or `not measured` entry has its `subject`. |
+| `finding_totals` | Check IDs mapped to `total`, `blocking`, `baselined`, and `measurement` counts. Totals include every row of the check's `findings` array. |
+| `unlocated_findings` | Findings without a file location, each with `check`, `kind`, the original `finding`, and an empty `locations` array. |
+| `plan` | The ordered [clean-up plan](#repository-map-plan) and its ranking evidence. |
+| `clone_groups` | Reported clone groups, each with `check`, `kind`, and the original `finding`. |
+| `baseline_entries` | Reported baseline evidence. Each row has `check` and `status`. A `reported` entry has its original `finding` and `kind`. A `resolved` or `not measured` entry has its `subject`. |
 | `inventory` | An unavailable-overlay object because the check result omits the full inventory. |
 | `unreported_findings` | The unavailable-overlay object that applies to a check missing from a node's `findings` object. |
 | `modules` | Module nodes sorted by name, followed by an `unassigned` node if needed. Module names and members come from `module-contracts` ownership evidence. Files without an owner go under `unassigned`. |
@@ -2435,12 +2444,19 @@ An older result without the field gives the reason `no history measurement in re
 Omitted check IDs can only be recovered from the recorded layer ledger, and only baseline
 evidence serialized by the check is available to the projection. An empty evidence array
 reports zero recorded rows, with availability indicated by the corresponding check and overlay.
+Adapter descriptors declare the measurement fields read by the map.
+
+A finding with `blocking: true` has kind `blocking`. Otherwise, `covered_by_baseline: true`
+gives it kind `baselined`. For raw findings without a `blocking` flag, a check's `fail`
+outcome gives its findings kind `blocking`, including advisory findings whose check is
+satisfied. Remaining findings have kind `measurement`.
 
 | Node | Field | Contents |
 | --- | --- | --- |
 | Module | `name` | Module name or the fallback bucket `unassigned`. |
 | Module | `ownership` | An object with `status: "measured"` when the result carries an ownership record. Without that record, all files go under `unassigned` and both module overlays have `status: "not measured"` and reason `module-contracts did not record ownership`. |
 | Module | `layer_debt` | An object with `status: "measured"` and `counts` keyed by layer when ownership is available. Each finding contributes once to its check's layer for each module owning one of its recorded paths. Counts cover the saved findings, and layers without attributed findings are omitted. |
+| File or module | `finding_counts` | Counts keyed by `blocking`, `baselined`, and `measurement`. A finding contributes once per distinct file and once per distinct module it touches, including the `unassigned` bucket. |
 | Module | `files` | File nodes sorted by path. Includes paths evidenced by ownership, graph measurements and selections, the change scope, findings, or CRAP measurements. History overlays apply to those paths. |
 | File | `path` | Literal path from the result. |
 | File | `functions` | Scored subject nodes sorted by start line, end line and subject. |
@@ -2448,11 +2464,37 @@ reports zero recorded rows, with availability indicated by the corresponding che
 | File or function | `crap` | Object keyed by measured or attempted CRAP check ID. A file with a scored subject has `status: "measured"`. A scored subject has that status and the original measurement row. Missing evidence has `status: "not measured"` and a reason. Older results supply the row from their CRAP finding and coverage counts when available. |
 | File or function | `churn` | `status: "measured"` with integer `revisions`, `added` and `deleted`. A function also has `stopped` from its history row. An evidenced file untouched during a measured history window has zero counts. A function with no matching history row has an unavailable overlay. |
 | File or function | `hotspot` | `status: "measured"` with the integer `score` from the formula when both churn and measured complexity are available. A file sums complexity once per distinct subject and span. An unavailable overlay explains missing churn or complexity. |
-| File or function | `findings` | Object keyed by check ID. Each entry contains `status: "measured"` and `items`, an array of objects with the original `finding` and a `location` (`path`, `start_line`, `end_line`). Function nodes receive findings with overlapping spans. A missing key means `not measured` for this overlay. |
-| File or function | `clone_groups`, `baseline_entries` | An object containing `status: "measured"` and `items` when located evidence exists for that node, or the unavailable-overlay object. Items contain `check`, `location` and the original `finding`. |
+| File or function | `findings` | Object keyed by check ID. Each entry has `status: "measured"` and `items`. Each item contains `kind`, the original `finding`, all `locations` for the node and the first of those locations in `location`. Each location gives `path`, `start_line`, and `end_line`. A function receives each finding with at least one overlapping span once. A missing key means `not measured` for this overlay. |
+| File or function | `clone_groups`, `baseline_entries` | An object containing `status: "measured"` and `items` when located evidence exists for that node, or the unavailable-overlay object. Items include the finding fields above and `check`. |
 
 Paths, subjects and diagnostic text are literal strings. Locations use structured path and line
 fields from the result.
+
+### Repository map plan
+
+| Field | Contents |
+| --- | --- |
+| `active_layer` | The gate result's active layer, or null. |
+| `layers` | Entries in gate order with `name`, `status`, and `checks`. The recorded active layer is `active`. Subsequent layers and earlier layers with issues are `waiting`. Earlier layers without issues are `done`. When the active layer is null, layers with issues are `waiting`, and the others are `done`. |
+| `layers[].checks` | Check entries in the layer's declared check order. Includes failed checks, checks with baseline entries or advisory findings, and checks with recorded unmeasured advisory obligations. |
+| `layers[].worklist` | The active layer's complete ranked list, present only on the active layer. |
+| `unlayered_checks` | Check entries for failures or debt among checks with no layer assignment. |
+| `churn` | `source: "worklist"` with `errors` when the result supplies complete counts. Older results can give `source: "history"` with the saved `range` of windowed churn, or a null source with a `reason` when churn is unavailable. |
+
+Each check entry gives the check ID in `check`, the sum of its reason counts in
+`count`, a `reasons` array, and up to five ranked `top_items`. Each reason has
+`kind`, `count`, and `reason`. Kinds are `blocking`, `baseline`, `advisory`,
+`not measured`, and `check failure`. Baseline counts use the layer ledger when
+available and include unmeasured or resolved entries still stored in the baseline.
+A check that fails without findings or could not measure can have a count of zero.
+For unavailable measurements the reason preserves the gate's diagnostic, which can
+name required inputs such as `--diff-base`.
+
+Ranked items use the [worklist row fields](#result-worklist---json) and its descending
+churn × current value sort. Rows cover measured maximum baseline entries above threshold
+and blocking findings with numeric values and file churn. An unbaselined item has a null
+`bound`. Items whose value or churn is unavailable are represented in the check's reason
+counts. For older results, windowed churn supports ranking for paths in the saved history.
 
 ## Versions and superseded proposals
 

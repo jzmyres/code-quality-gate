@@ -255,6 +255,9 @@ class FullVerificationEntryTests(FixtureCase):
         gate.write_text(
             f"#!{sys.executable}\n"
             "import json, os, sys\n"
+            "from pathlib import Path\n"
+            "if sys.argv[3:4] == ['map']:\n"
+            "    print(Path(sys.argv[4]).read_text(), end='')\n"
             "print(json.dumps(dict(argv=sys.argv[1:], base=os.environ.get('QG_DIFF_BASE'), "
             "user=os.environ.get('CAPTURE_USER'), "
             "diff_base_exported='DIFF_BASE' in os.environ)))\n",
@@ -289,12 +292,44 @@ class FullVerificationEntryTests(FixtureCase):
 
     def test_make_check_passes_the_optional_diff_base(self) -> None:
         argv = ["-I", "qg.py", "check", "--full"]
-        [default] = self._capture_invocation("Makefile:check", "")
-        [explicit] = self._capture_invocation("Makefile:check", "", "DIFF_BASE=HEAD^{commit}")
-        self.assertEqual(default["argv"], argv)
-        self.assertEqual(explicit["argv"], [*argv, "--diff-base", "HEAD^{commit}"])
+        default, default_map = self._capture_invocation("Makefile:check", "")
+        explicit, explicit_map = self._capture_invocation("Makefile:check", "", "DIFF_BASE=HEAD^{commit}")
+        self.assertEqual(default["argv"], [*argv, "--json"])
+        self.assertEqual(explicit["argv"], [*argv, "--diff-base", "HEAD^{commit}", "--json"])
         self.assertFalse(default["diff_base_exported"])
         self.assertFalse(explicit["diff_base_exported"])
+        for projected in (default_map, explicit_map):
+            command = report_array(projected, "argv")
+            self.assertEqual(command[:3], ["-I", "qg.py", "map"])
+            self.assertEqual(command[4:], ["--output", "/dev/null"])
+            self.assertFalse(Path(report_text(command[3])).exists())
+
+    def test_make_check_reports_map_refusal_and_preserves_check_failure(self) -> None:
+        self.add_file("Makefile", (GATE / "Makefile").read_bytes())
+        for check_status, make_args in (
+            (0, ()),
+            (0, (".SHELLFLAGS=-u -o pipefail -c",)),
+            (1, ()),
+        ):
+            with self.subTest(check_status=check_status, make_args=make_args):
+                stub = self.add_file(
+                    "python-stub",
+                    "#!/bin/sh\n"
+                    'case "$3" in\n'
+                    f"  check) echo '{{}}'; exit {check_status} ;;\n"
+                    '  map) echo "map: refused fixture result" >&2; exit 2 ;;\n'
+                    "  *) exit 99 ;;\n"
+                    "esac\n",
+                )
+                stub.chmod(0o700)
+                result = subprocess.run(
+                    ["make", "--no-print-directory", "check", f"PYTHON={stub}", *make_args],
+                    cwd=self.repo, env=self.env({"LC_ALL": "C", "MAKEFLAGS": "", "MFLAGS": ""}),
+                    capture_output=True, text=True, timeout=15,
+                )
+                self.assertIn("map: refused fixture result", result.stderr)
+                self.assertNotEqual(result.returncode, 0, result.stderr)
+                self.assertIn(f"Error {check_status or 2}", result.stderr)
 
     def test_pull_request_invokes_the_base_program_and_policy(self) -> None:
         workflow = load_workflow(WORKFLOW)
@@ -319,7 +354,8 @@ class FullVerificationEntryTests(FixtureCase):
         ]
         for entry in sorted(discovered.keys() & _FULL_ENTRIES):
             with self.subTest(entry=entry):
-                captured = self._capture_invocation(entry, discovered[entry])
+                captured = [row for row in self._capture_invocation(entry, discovered[entry])
+                            if "check" in report_array(row, "argv")]
                 self.assertTrue(captured, f"{entry}: gate invocation did not resolve")
                 for row in captured:
                     self.assertIn(

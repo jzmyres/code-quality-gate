@@ -19,9 +19,15 @@ from .checks import (
     advisory_results,
     revision_advisories,
 )
-from .runner import RunLimits
-from .files import GitExecution, run_git
-from .gate_result import CheckResult, load_check_baseline
+from .gate_result import (
+    CheckResult,
+    WorklistRow,
+    load_check_baseline,
+    rank_worklist_rows,
+    worklist_file_churn,
+    worklist_location_file,
+    worklist_max_bound,
+)
 from .policy import (
     CheckDef,
     Config,
@@ -32,33 +38,6 @@ from .policy import (
 from .ratchet import BaselineEntry, FindingResult, RatchetResult
 from .tools import default_lock_path, load_tools
 from .trust import POLICY_NAME, revision_config, revision_staging_area
-
-GIT_BUDGET_SECONDS = 60.0
-
-
-@dataclass(frozen=True)
-class _Row:
-    check: str
-    subject: str
-    churn: int
-    bound: float
-    value: float
-    location: str
-
-    def product(self) -> float:
-        return self.churn * self.value
-
-    def to_json(self) -> dict[str, object]:
-        return {
-            "check": self.check,
-            "subject": self.subject,
-            "churn": self.churn,
-            "bound": self.bound,
-            "value": self.value,
-            "churn_x_value": self.product(),
-            "location": self.location,
-        }
-
 
 @dataclass(frozen=True)
 class _Note:
@@ -154,33 +133,15 @@ def _first_failure(
     return None
 
 
-def _location_file(location: str) -> str:
-    first = location.split(";", 1)[0].strip()
-    path, separator, _line = first.rpartition(":")
-    return path if separator else first
-
-
 def _finding_file(finding: FindingResult) -> str:
     if finding.locations:
         return finding.locations[0].path
-    return _location_file(finding.location)
-
-
-def _git_churn(root: Path, file: str) -> int | None:
-    command = f"git --literal-pathspecs log --follow --format=%H -- {file}"
-    result = run_git(
-        root, ["--literal-pathspecs", "log", "--follow", "--format=%H", "--", file], command,
-        execution=GitExecution(limits=RunLimits(budget_seconds=GIT_BUDGET_SECONDS, capture_limit=None)),
-    )
-    if result.output_truncated:
-        raise GateError(f"{command}: expected complete output, got truncated output")
-    commits = result.stdout_text.splitlines()
-    return len(commits) or None
+    return worklist_location_file(finding.location)
 
 
 def _churn(root: Path, file: str, cache: dict[str, int | None]) -> int | None:
     if file not in cache:
-        cache[file] = _git_churn(root, file)
+        cache[file] = worklist_file_churn(root, file)
     return cache[file]
 
 
@@ -190,8 +151,7 @@ def _debt_entries(
     return [
         entry
         for entry in entries
-        if entry.direction == "max"
-        and (threshold is None or entry.bound > threshold)
+        if worklist_max_bound(entry.direction, entry.bound, threshold)
     ]
 
 
@@ -222,7 +182,7 @@ def _entry_row(
     entry: BaselineEntry,
     *,
     finding_context: _WorklistFinding,
-) -> tuple[_Row | None, _Note | None]:
+) -> tuple[WorklistRow | None, _Note | None]:
     finding = finding_context.finding
     if entry.subject not in finding_context.ratchet.measured:
         return None, _missing_entry_note(check_id, entry, finding_context.ratchet)
@@ -233,7 +193,7 @@ def _entry_row(
     if count is None:
         return None, _Note(check_id, entry.subject, "churn not measured", file)
     return (
-        _Row(
+        WorklistRow(
             check_id,
             entry.subject,
             count,
@@ -250,14 +210,14 @@ def _check_debt(
     check: CheckDef,
     result: CheckResult,
     churn: dict[str, int | None],
-) -> tuple[list[_Row], list[_Note]]:
+) -> tuple[list[WorklistRow], list[_Note]]:
     ratchet = result.ratchet
     if ratchet is None:
         return [], []
     assert check.threshold is not None
     entries = _debt_entries(ratchet.entries, check.threshold)
     findings = _findings_by_subject(ratchet.findings)
-    rows: list[_Row] = []
+    rows: list[WorklistRow] = []
     notes: list[_Note] = []
     for entry in entries:
         row, note = _entry_row(
@@ -279,8 +239,8 @@ def _collect(
     root: Path,
     selected: list[CheckDef],
     results: dict[str, CheckResult],
-) -> tuple[list[_Row], list[_Note]]:
-    rows: list[_Row] = []
+) -> tuple[list[WorklistRow], list[_Note]]:
+    rows: list[WorklistRow] = []
     notes: list[_Note] = []
     churn: dict[str, int | None] = {}
     for check in selected:
@@ -342,7 +302,7 @@ def _collect_slack(
 
 @dataclass
 class _Worklist:
-    rows: list[_Row]
+    rows: list[WorklistRow]
     slack: list[_Slack]
     notes: list[_Note]
     advisory: list[dict[str, object]]
@@ -375,8 +335,8 @@ def _worklist_report(
     ranked = [check for check in selected if _qualifies(check)]
     rows, notes = _collect(root, ranked, results)
     slack, slack_notes = _collect_slack(ranked, results)
-    rows.sort(key=lambda row: row.product(), reverse=True)
-    return _Worklist(rows, slack, notes + slack_notes, _worklist_advisories(selected, results))
+    advisory = _worklist_advisories(selected, results)
+    return _Worklist(rank_worklist_rows(rows), slack, notes + slack_notes, advisory)
 
 
 def _worklist_advisories(
@@ -402,6 +362,7 @@ def _print_report(report: _Worklist) -> None:
         "CHECK  SUBJECT  LOCATION"
     )
     for row in report.rows:
+        assert row.bound is not None
         print(
             f"{row.churn:>5} {row.bound:>7.1f} {row.value:>7.1f} "
             f"{row.product():>12.1f}  {row.check}  {row.subject}  "
@@ -431,7 +392,7 @@ def _print_notes(notes: list[_Note]) -> None:
         print(f"  {note.check}: {note.subject}: {_note_text(note)}")
 
 
-def _document(rows: list[_Row], slack: list[_Slack], notes: list[_Note]) -> dict[str, object]:
+def _document(rows: list[WorklistRow], slack: list[_Slack], notes: list[_Note]) -> dict[str, object]:
     return {
         "schema": 1,
         "rows": [row.to_json() for row in rows],

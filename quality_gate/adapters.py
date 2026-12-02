@@ -99,6 +99,7 @@ from .files import (
 from .gate_result import (
     CheckResult,
     FAIL,
+    MAP_GRAPH_FIELDS,
     AdapterContext as AdapterContext,
     adapter_selection,
     load_check_baseline,
@@ -175,6 +176,7 @@ class AdapterDescriptor:
     runs_suite: bool = field(kw_only=True)
     layer: str | None = None
     advisory_context_adapters: tuple[str, ...] = ()
+    map_fields: tuple[str, ...] = ()
 
     def allowed_keys(self) -> tuple[str, ...]:
         """Return the common policy fields and adapter-specific fields accepted at load time."""
@@ -1970,8 +1972,11 @@ def _run_command_with_baseline(context: AdapterContext) -> CheckResult:
     return result
 
 
+_MAP_CRAP_FIELDS = ("function_measurements",)
+
 _register_adapter(AdapterDescriptor(
     "module_contracts", (), None, None, runs_suite=False, layer=policy.ARCHITECTURE_LAYER,
+    map_fields=(*MAP_GRAPH_FIELDS, "owners"),
 ))
 _register_adapter(AdapterDescriptor(
     policy.AdapterName.COMMAND,
@@ -2091,6 +2096,7 @@ _register_adapter(AdapterDescriptor(
     requires_adapter="python_tests",
     runs_suite=True,
     layer=policy.DETAIL_LAYER,
+    map_fields=_MAP_CRAP_FIELDS,
 ))
 _register_adapter(AdapterDescriptor(
     policy.AdapterName.SHAPE,
@@ -2162,6 +2168,7 @@ _register_adapter(AdapterDescriptor(
     requires_adapter="elisp_tests",
     runs_suite=True,
     layer=policy.DETAIL_LAYER,
+    map_fields=_MAP_CRAP_FIELDS,
 ))
 _register_adapter(AdapterDescriptor(
     policy.AdapterName.SHELL_CRAP,
@@ -2173,6 +2180,7 @@ _register_adapter(AdapterDescriptor(
     requires_adapter="python_tests",
     runs_suite=True,
     layer=policy.DETAIL_LAYER,
+    map_fields=_MAP_CRAP_FIELDS,
 ))
 _register_adapter(AdapterDescriptor(
     policy.AdapterName.VERIFICATION,
@@ -2197,6 +2205,7 @@ _register_adapter(AdapterDescriptor(
     default_direction="max",
     runs_suite=False,
     layer=policy.ARCHITECTURE_LAYER,
+    map_fields=MAP_GRAPH_FIELDS,
 ))
 _register_adapter(AdapterDescriptor(
     policy.AdapterName.MODULE_TREE,
@@ -2208,6 +2217,7 @@ _register_adapter(AdapterDescriptor(
     runs_suite=False,
     layer=policy.ARCHITECTURE_LAYER,
     advisory_context_adapters=(policy.AdapterName.ELISP_TESTS,),
+    map_fields=MAP_GRAPH_FIELDS,
 ))
 _register_adapter(AdapterDescriptor(
     policy.AdapterName.TREE_EDGES,
@@ -2219,6 +2229,7 @@ _register_adapter(AdapterDescriptor(
     runs_suite=False,
     layer=policy.ARCHITECTURE_LAYER,
     advisory_context_adapters=(policy.AdapterName.ELISP_TESTS,),
+    map_fields=MAP_GRAPH_FIELDS,
 ))
 _register_adapter(AdapterDescriptor(
     policy.AdapterName.SURFACE_OWNER,

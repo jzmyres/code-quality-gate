@@ -2474,19 +2474,32 @@ python3 -I qg.py map RESULT.json --output repo-map.json
 
 Save a `check --json` result to supply `RESULT.json`. The map command also works outside a
 checkout and writes to stdout by default. An unreadable or invalid result exits 2 and names the
-input file.
+input file. This repository's `make check` maps the JSON from its full gate run and fails if
+the map refuses it.
 
 The `repo-map/1` snapshot records the revision, dirty state, policy digest, decision, run scope,
 diff base, failed checks, and checks whose evidence is missing. It preserves unresolved edges,
 global layer debt, clone groups, and the baseline entries reported by the result. Its
 module → file → function tree carries findings with source spans and measured CRAP, cyclomatic
-complexity and coverage. Paths and messages are literal JSON strings.
+complexity and coverage. The map reads measurement fields declared by each adapter. Paths and
+messages are literal JSON strings.
 
-The snapshot groups files using the result's `module-contracts` ownership record and counts each
-located finding under its check's layer for the module that owns the path. Files with no owner go
-under `unassigned`. When the ownership record is absent, all evidenced files go under `unassigned`
-and both module overlays read `not measured`. The saved result provides file evidence from ownership,
-graph paths, selections, changed paths, and finding and function locations.
+Each check's `findings` array supplies its finding total. A finding appears once per distinct
+file it names and once per function overlapping any of its spans in that file. Findings without
+locations appear in `unlocated_findings`. The result's blocking and baseline flags set each row's
+`kind` to `blocking`, `baselined`, or `measurement`. For rows without those flags, the check's
+raw failure verdict identifies a problem, including findings from a failing advisory check.
+Files and modules report counts by kind. A finding contributes once to each module it touches,
+and to its check's layer count for each owning module. Files with no owner go under
+`unassigned`. The saved result supplies file paths from ownership, graph evidence, selections,
+changed paths, and finding and function locations.
+
+The `plan` lists the gate's layers in order and marks each `done`, `active`, or `waiting`.
+Check entries report counts and reasons for failures and baseline debt. A check that could not
+measure reports the gate's reason, such as the need for a diff base. The active layer has a ranked
+worklist, and each check shows up to five top items. The plan uses the worklist's churn × current
+value ranking. Fresh results save the complete rename-following churn for those items. Older
+results can supply churn from their saved history window, which the plan identifies.
 
 History overlays apply to file paths already evidenced in the snapshot.
 File and function nodes have a `churn` overlay with `revisions`, `added` and `deleted`. Function

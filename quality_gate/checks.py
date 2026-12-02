@@ -1912,6 +1912,10 @@ def _run_check_engine(
             document["history"] = measure_history(
                 root, config.history, document["revision"], recording.results
             )
+            if selection.json_output:
+                document["worklist_churn"] = gate_result.measure_worklist_churn(
+                    root, document["revision"], recording.results
+                )
             return code, document
     finally:
         RUN_DATE.reset(token)

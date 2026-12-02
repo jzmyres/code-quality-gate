@@ -339,7 +339,7 @@ def _run_tools(args: _Options) -> int:
 def _map_json(args: _Options) -> str:
     source = Path(args.result)
     try:
-        projection = read_repository_map(source, checks.DECISION_MESSAGES)
+        projection = read_repository_map(source, checks.DECISION_MESSAGES, adapters=ADAPTERS)
         snapshot = json.dumps(projection, indent=2, allow_nan=False)
     except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError) as error:
         raise UsageError(f"map: invalid check result {args.result}: {error}") from error

@@ -274,7 +274,7 @@ enforcement = "enforced"
         self.assertEqual(check["outcome"], "not_applicable")
         self.assertEqual(check["measurement"], {"files": 0})
         self.assertIn("passed with 1 not applicable", result.stderr)
-        exported = gate_result._repository_map(document)
+        exported = gate_result._repository_map(document, adapters=adapters.ADAPTERS)
         row = next(item for item in report_rows(exported, "checks") if item["id"] == "unused")
         self.assertEqual(row["outcome"], "not_applicable")
 
