@@ -269,7 +269,7 @@ def emacs_scratch_command(argv: tuple[str, ...], directory: Path) -> tuple[str, 
         return argv
     batch = argv.index("--batch")
     cache = json.dumps(str(directory / "eln"), ensure_ascii=False)
-    setup = f"(when (fboundp 'startup-redirect-eln-cache) (startup-redirect-eln-cache {cache}))"
+    setup = f"(when (featurep 'native-compile) (startup-redirect-eln-cache {cache}))"
     return (*argv[:batch + 1], "--eval", setup, *argv[batch + 1:])
 
 
