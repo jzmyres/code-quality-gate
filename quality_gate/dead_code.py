@@ -167,6 +167,7 @@ def _escaped_modules(tree: ast.Module, names: set[str]) -> set[str]:
 @dataclass
 class _References:
     names: set[str] = field(default_factory=set)
+    direct_loads: set[str] = field(default_factory=set)
     local: set[str] = field(default_factory=set)
     namespace: set[str] = field(default_factory=set)
     frame: set[str] = field(default_factory=set)
@@ -187,6 +188,8 @@ class _References:
     def record_symbol(self, node: ast.AST, *, literal_call: bool) -> None:
         name = _symbol(node)
         self.names.update(_WORDS.findall(name))
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
+            self.direct_loads.add(node.id)
         local = _LOCAL - {"eval"} if isinstance(node, ast.Attribute) else _LOCAL
         self.local.update(local & {name})
         self.frame.update(_FRAME & {name})
@@ -415,6 +418,36 @@ def _module_reachable(
     return _reachable(dependencies, roots)
 
 
+def _binding_name(node: ast.AST) -> str | None:
+    match node:
+        case (
+            ast.Name(id=name, ctx=ast.Store() | ast.Del()) | ast.arg(arg=name)
+            | ast.MatchAs(name=name) | ast.MatchStar(name=name) | ast.MatchMapping(rest=name)
+            | ast.ExceptHandler(name=name) | ast.TypeVar(name=name)
+            | ast.TypeVarTuple(name=name) | ast.ParamSpec(name=name)
+            | ast.FunctionDef(name=name) | ast.AsyncFunctionDef(name=name) | ast.ClassDef(name=name)
+        ):
+            return name
+        case ast.alias(name=name, asname=alias):
+            return alias or name.partition(".")[0]
+        case _:
+            return None
+
+
+def _direct_module_consumers(tree: ast.Module, group: _Group) -> set[str]:
+    """Follow same-file loads when there is no competing statically visible binding."""
+    candidates = group.candidates()
+    definitions = frozenset(candidates.values())
+    contested = {_binding_name(node) for node in ast.walk(tree) if node not in definitions}
+    if "*" in contested:
+        return set()
+    roots = _references(group.body, definitions).direct_loads
+    dependencies = {
+        name: _references(candidates[name].body).direct_loads for name in candidates.keys() - contested
+    }
+    return _reachable(dependencies, roots)
+
+
 def _local_hazards(facts: dict[str, _References], attribute: str) -> dict[str, list[str]]:
     return {path: sorted(names) for path, refs in facts.items() if (names := getattr(refs, attribute))}
 
@@ -472,6 +505,15 @@ class _ConsumerEvidence:
         }
 
 
+def _global_uncertainty(evidence: _ConsumerEvidence) -> tuple[set[str], set[str]]:
+    """Apply global consumer uncertainty to the module and frame domains."""
+    module = set()
+    if evidence.namespaces or evidence.frames or evidence.opaque:
+        module.add("possible indirect module namespace access")
+    frame = {"possible indirect frame access"} if evidence.frames else set()
+    return module, frame
+
+
 def _measure_scopes(
     inventory: _Inventory, evidence: _ConsumerEvidence, scopes: dict[str, list[_Group]],
 ) -> _Analysis:
@@ -479,20 +521,12 @@ def _measure_scopes(
         path: scopes[path][0].candidates() for path in scopes.keys() - evidence.local.keys()
     }
     known_names = _module_reachable(inventory, module_candidates, evidence.external_names)
-    uncertainty_rules = (
-        (
-            "possible indirect module namespace access",
-            (evidence.namespaces, evidence.frames, evidence.opaque),
-        ),
-        ("possible indirect frame access", (evidence.frames,)),
-    )
-    module_uncertainty, frame_uncertainty = (
-        {reason} if any(sources) else set() for reason, sources in uncertainty_rules
-    )
+    module_uncertainty, frame_uncertainty = _global_uncertainty(evidence)
     output = _Analysis()
     for path, (module, *nested) in scopes.items():
         local = set(evidence.local.get(path, ()))
-        module_names = known_names & module_candidates.get(path, {}).keys()
+        module_names = (_direct_module_consumers(inventory.trees[path], module) if local
+                        else known_names & module_candidates[path].keys())
         output.measure_scope(module, module_names, local | module_uncertainty)
         for group in nested:
             output.measure_scope(group, known_names, local | frame_uncertainty)

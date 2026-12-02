@@ -14,6 +14,7 @@ import stat
 import sys
 from collections import deque
 from collections.abc import Callable, Iterable, Iterator, Mapping
+from contextlib import suppress
 from dataclasses import dataclass, field
 from itertools import product
 from pathlib import Path, PurePosixPath
@@ -774,6 +775,14 @@ def read_utf8(root: Path, relative: str) -> str:
         raise GateError(f"cannot read {relative}: {error}") from error
 
 
+def _read_regular_at(parent: int, name: str, *, nonregular: str) -> bytes:
+    handle = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+    with os.fdopen(handle, "rb") as stream:
+        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+            raise GateError(nonregular)
+        return stream.read()
+
+
 def read_regular(root: Path, relative: str) -> bytes | None:
     """Read bytes from a regular repository entry while rejecting unsafe substitutions."""
     parent = -1
@@ -782,16 +791,46 @@ def read_regular(root: Path, relative: str) -> bytes | None:
         name = PurePosixPath(relative).name
         if not stat.S_ISREG(os.stat(name, dir_fd=parent, follow_symlinks=False).st_mode):
             return None
-        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
-        with os.fdopen(fd, "rb") as stream:
-            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
-                raise GateError(f"cannot scan {relative}: expected a regular file")
-            return stream.read()
+        return _read_regular_at(parent, name, nonregular=f"cannot scan {relative}: expected a regular file")
     except OSError as error:
         raise GateError(f"cannot scan {relative}: {error}") from error
     finally:
         if parent >= 0:
             os.close(parent)
+
+
+def _replace_at(parent: int, name: str, raw: bytes, expected: str) -> bool:
+    nonregular = f"{name}: expected a regular baseline"
+    prior = _read_regular_at(parent, name, nonregular=nonregular)
+    if hashlib.sha256(prior).hexdigest() != expected:
+        raise GateError(f"{name}: baseline changed after measurement")
+    if prior == raw:
+        return False
+    temporary = f".{name}.{os.urandom(12).hex()}"
+    handle = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=parent)
+    try:
+        with os.fdopen(handle, "wb") as stream:
+            stream.write(raw)
+        if _read_regular_at(parent, name, nonregular=nonregular) != prior:
+            raise GateError(f"{name}: baseline changed before replacement")
+        os.replace(temporary, name, src_dir_fd=parent, dst_dir_fd=parent)
+    except BaseException:
+        with suppress(OSError):
+            os.unlink(temporary, dir_fd=parent)
+        raise
+    return True
+
+
+def replace_measured_file(root: Path, relative: str, raw: bytes, expected: str) -> bool:
+    """Replace an unchanged regular input via its open parent, preserving a byte no-op."""
+    try:
+        parent = parent_fd(root, relative)
+        try:
+            return _replace_at(parent, PurePosixPath(relative).name, raw, expected)
+        finally:
+            os.close(parent)
+    except OSError as error:
+        raise GateError(f"{relative}: cannot replace measured file: {error}") from error
 
 
 def _stat_stamp(info: os.stat_result) -> tuple[int, ...]:

@@ -125,13 +125,13 @@ def _python_outgoing_edges(root: Path, path: str) -> Iterator[tuple[str, str, st
 
 
 def _python_declared_dynamic_imports(
-    root: Path, path: str, calls: Iterable[ast.Call],
+    root: Path, path: str, calls: Iterable[python_lang.DynamicImport],
 ) -> Iterator[tuple[str, str, str]]:
     imports = module_graph.PythonImports(root, (".",))
-    for call in calls:
-        base = python_lang.dynamic_import_base(imports, Path(path), call)
+    for reference in calls:
+        base = python_lang.dynamic_import_base(imports, Path(path), reference)
         if base is None:
-            raise ValueError(f"line {call.lineno}: relative dynamic import has no package")
+            raise ValueError(f"line {reference.call.lineno}: relative dynamic import has no package")
         yield path, "import", base[0]
 
 

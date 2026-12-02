@@ -104,6 +104,10 @@ directory:
 This repository's own policy protects `ruff.toml`, and its Ruff check names
 that file with `--config ruff.toml`, so a discovered configuration file
 elsewhere cannot change lint policy.
+An explicit `ruff_config` in an effective lint policy must appear as a literal
+path in that policy's `[protect] paths`. The gate requires a regular file under
+the candidate root and refuses `extend`, so the declared path covers all Ruff
+configuration used by the check.
 
 A literal path is protected whether or not it exists. A glob is matched against
 the union of the trusted directory's files and the candidate's tracked and
@@ -215,9 +219,17 @@ not apply. The checks still run against the candidate and are reported in full.
 
 ## Prune under `--policy-from`
 
-`check --prune ID --policy-from DIR` is a usage error (exit 2) naming both
-options, before any check runs and before anything in the candidate is written.
-`--prune` without `--policy-from` is unchanged.
+Use `check --prune ID --policy-from DIR` to measure with the trusted policy,
+including its provenance declarations. Put an approved replacement policy in
+the trusted directory before pruning. A candidate policy grant alone does
+not authorize it for a trusted prune.
+
+The before and after identities cover the measurement. A blocked or unstable
+trust result cannot publish a prune. Once measurement succeeds, the gate
+rechecks the measured bytes of each destination and replaces only existing
+candidate baselines. The trusted directory stays unchanged. A byte-identical
+baseline is left in place. The usual layer order applies, and
+`prune.deferred` lists later-layer improvements by check and layer.
 
 ## Identity
 

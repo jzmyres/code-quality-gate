@@ -668,14 +668,13 @@ def _write_atomic(path: Path, text: str) -> None:
         raise GateError(f"cannot write baseline {path}: {error}") from error
 
 
-def write_baseline(
-    path: Path,
+def baseline_bytes(
     entries: list[BaselineEntry],
     *,
     check_id: str,
     metric_version: str,
 ) -> bytes:
-    """Write the check header and entries atomically so a failed write preserves prior data."""
+    """Serialize baseline entries with their check and metric identity."""
     lines = [
         f"check = {_toml_value(check_id)}",
         f"metric_version = {_toml_value(metric_version)}",
@@ -695,9 +694,20 @@ def write_baseline(
         for key in sorted(entry.extras):
             lines.append(f"{key} = {_toml_value(entry.extras[key])}")
         lines.append("")
-    text = "\n".join(lines)
-    _write_atomic(path, text)
-    return text.encode("utf-8")
+    return "\n".join(lines).encode("utf-8")
+
+
+def write_baseline(
+    path: Path,
+    entries: list[BaselineEntry],
+    *,
+    check_id: str,
+    metric_version: str,
+) -> bytes:
+    """Write the check header and entries atomically so a failed write preserves prior data."""
+    raw = baseline_bytes(entries, check_id=check_id, metric_version=metric_version)
+    _write_atomic(path, raw.decode("utf-8"))
+    return raw
 
 
 def _subject_label(subject: str, descriptor: _RatchetDescriptor | None, *, has_entry: bool) -> str:

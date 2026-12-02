@@ -358,8 +358,13 @@ evidence. A check with unusable suite evidence reports why it could not measure 
   A check with no measured subjects is `unsupported`.
 * `lint` is a `detail` check with threshold 0 and an optional `baseline`
   using metric version `lint/1`. It selects files from the classes listing it
-  and uses the language registry. Python runs pinned Ruff with `ruff.toml`
-  and JSON output. Emacs Lisp runs batch byte compilation and Checkdoc.
+  and uses the language registry. Python runs pinned Ruff with an explicit
+  config path and JSON output. `ruff_config` optionally selects a root-level
+  `ruff.toml`, `.ruff.toml`, or `pyproject.toml`. When Python inputs are
+  selected, the filename must appear literally in `[protect] paths` and name
+  a regular TOML file. `pyproject.toml` must contain `[tool.ruff]`. An explicit
+  config must be self-contained and cannot use `extend`. Omitting `ruff_config`
+  uses `ruff.toml`. Emacs Lisp runs batch byte compilation and Checkdoc.
   The optional `load_path` lists repository-relative directories in lookup
   order, `emacs` selects a command or path, and `budget_seconds` is a positive
   integer. The defaults are an empty load path, `emacs` and 900 seconds.
@@ -507,7 +512,10 @@ The JSON measurement lists recognized namespace and frame access, ambiguous
 definitions, exclusions and the number of definitions outside supported syntax.
 Recognized indirect module or frame access, such as passing a module object to
 an unknown caller, can leave definitions without a visible production consumer
-ambiguous. Ambiguous definitions appear in the measurement and leave their
+ambiguous. In a module with possible local reflection, same-file name loads
+still provide positive evidence when the name has no other visible binding.
+Literals, unrelated modules and calls reached only from ambiguous definitions
+do not establish this evidence. Ambiguous definitions appear in the measurement and leave their
 existing baseline subjects unmeasured. When the check selects Python source
 files and measures zero definitions, it reports `not measured` with the reason
 and rejects the gate run. Invalid production Python input is a check error.
@@ -1750,7 +1758,8 @@ Top-level keys:
 * `widening_reasons` - reasons why targeted measurement uses wider work. Each
   invocation measures current inputs, including when the scope path union is empty.
 * `prune` - the prune request, whether it was performed and its refusal
-  reason.
+  reason. Prune results include `deferred`, an array of objects with `check`
+  and `layer` naming measured improvements that must wait.
 * `trust` - present only on a `--policy-from` result; see below.
 * `error` - present only on a `decision = "error"` document.
 
@@ -1849,8 +1858,9 @@ A `--policy-from` result adds one `trust` object and declares schema 4:
   path is a difference; a refused candidate path is recorded as `refused`.
   `identity_after` is captured after the checks. A difference in any protected
   or effective input, tool payload or gate file makes the decision `error`
-  (exit 2) naming the changed input. `--prune` with `--policy-from` is a usage
-  error (exit 2) naming both options.
+  (exit 2) naming the changed input. In a trusted prune this snapshot is taken
+  before authorized baseline writes, so trust records the exact measurement
+  inputs. See [prune under the trust root](TRUST.md#prune-under---policy-from).
 
 Check keys:
 

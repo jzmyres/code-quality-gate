@@ -653,9 +653,10 @@ counts for both kinds and contributes each finding to advisory debt in the
 The `module_graph` adapter measures Python, Emacs Lisp, and shell files in the named inventory
 classes, using the inventory's language classification.
 Python imports anywhere in a file count, including function bodies and `TYPE_CHECKING` blocks.
-The extractor also resolves `import_module` and `importlib.import_module` calls with
-literal names. Relative names can use `__package__` or a literal package name. A
-call with a computed module name produces a `dynamic import not measured` diagnostic
+The extractor also resolves direct calls bound to `importlib.import_module`, including
+aliases imported from `importlib` and aliases for the `importlib` module itself.
+Relative names can use `__package__` or a literal package name. A computed module name
+or unresolved loader binding produces a `dynamic import not measured` diagnostic
 with its file and line and fails module contracts.
 Files with a Python shebang are read as Python even when their names end in `.el`.
 
@@ -1248,8 +1249,11 @@ requires it.
     # baseline = "quality-gate-lint.toml"
 
 The `lint` check belongs to the `detail` layer. It selects files from the classes that list it and
-uses the language registry to gather diagnostics. For Python it runs pinned Ruff with the
-repository's `ruff.toml` and reads JSON output. For Emacs Lisp it runs the batch byte compiler and
+uses the language registry to gather diagnostics. For Python it runs pinned Ruff with an explicit
+config file and reads JSON output. The default is the repository-root `ruff.toml`. Set `ruff_config`
+to `pyproject.toml`, `ruff.toml` or `.ruff.toml` to explicitly select a protected config. List the
+selected filename literally in `[protect] paths`. The file must be regular and self-contained,
+and `pyproject.toml` must contain `[tool.ruff]`. For Emacs Lisp it runs the batch byte compiler and
 Checkdoc with the configured `load_path`. Each file compiles in a fresh Emacs process, with warnings
 treated as errors and generated `.elc` files written to a temporary directory. Checkdoc runs once on
 the selected Elisp batch. Shell inputs are reported as `bash: lint not measured`.
@@ -2150,6 +2154,7 @@ Use `python3 -I qg.py --tools-dir DIR tools fetch` to select a different cache.
     python3 -I qg.py check --prune clones
     python3 -I qg.py check --prune clones --prune verification
     python3 -I qg.py check --prune all
+    python3 -I qg.py check --prune all --policy-from DIR
     python3 -I qg.py check --policy-from DIR
     python3 -I qg.py check --policy-from DIR --allow-protected ruff.toml
 
@@ -2444,8 +2449,9 @@ The gate validates the entire request before writing, so a failed check refuses 
 The gate requires successful check execution and candidate identity sampling before writing any baseline.
 An unknown id or a check without a baseline exits 2. A refused or failed prune makes the command exit 1
 and leaves `decision` reporting the gate evaluation. If a write itself fails, earlier writes in the
-same request may already have completed. `--prune` with `--policy-from` is a usage error (exit 2)
-naming both options before any check runs.
+same request may already have completed. Trusted prune uses the policy and proof declarations
+from `DIR` and writes only the candidate baselines. JSON lists each deferred improvement's
+check ID and layer under `prune.deferred`.
 
 When comparing layer order against a Git revision, the gate compares enforced base checks by
 layer and by the bounds stored in their baseline files. It reads the metric version from the
@@ -2504,8 +2510,7 @@ Protected candidate files must be reached without following a symlink. The trust
 files and globs only, so the caller checks a submodule pin. The gate records protected-input, tool-payload
 and gate-program identities before the checks and again after them, re-enumerating the protected scope
 (including ignored untracked files); an added, removed or changed protected path makes the decision `error`
-(exit 2). `--prune` with `--policy-from` is a
-usage error (exit 2).
+(exit 2). A trusted prune validates that identity before making any baseline writes.
 It refuses to run from a gate program inside the candidate root. A trust result reports `trust.path`
 and `trust.digest`. The full contract is [`docs/TRUST.md`](docs/TRUST.md); the result fields are in
 [`docs/SCHEMA.md`](docs/SCHEMA.md). Test-process measurements are trusted, and a consumer's pinned gate

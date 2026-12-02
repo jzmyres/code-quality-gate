@@ -31,7 +31,7 @@ from .tools import (
     load_tools,
     tool_cache_override,
 )
-from .trust import prepare_trust
+from .trust import Trust, prepare_trust
 from .worklist import command_debt, command_worklist
 
 _CHECK_COMMAND = "check"
@@ -316,14 +316,18 @@ def _run_map(args: _Options) -> int:
     return 0
 
 
-def _run_trusted_check(root: Path, args: _Options, invocation: _Invocation) -> int:
-    if args.prune:
-        raise UsageError(
-            "qg.py: --prune: cannot be combined with --policy-from"
-        )
+def _load_trust(root: Path, args: _Options, invocation: _Invocation) -> Trust:
     assert args.policy_from is not None
     trust = prepare_trust(root, args.policy_from, args.allow_protected)
     invocation.loaded_digest = trust.config.policy_sha256
+    return trust
+
+
+def _run_trusted_check(root: Path, args: _Options, invocation: _Invocation) -> int:
+    trust = _load_trust(root, args, invocation)
+    if args.prune and not trust.config.policy_from_trusted_directory:
+        trust.close()
+        raise UsageError("--prune: put the reviewed replacement policy in the trusted directory first")
     return checks.command_check(
         root,
         trust.config,
@@ -339,9 +343,7 @@ def _run_trusted_check(root: Path, args: _Options, invocation: _Invocation) -> i
 
 
 def _run_trusted_inventory(root: Path, args: _Options, invocation: _Invocation) -> int:
-    assert args.policy_from is not None
-    trust = prepare_trust(root, args.policy_from, args.allow_protected)
-    invocation.loaded_digest = trust.config.policy_sha256
+    trust = _load_trust(root, args, invocation)
     try:
         if trust.report_blocked():
             return 1

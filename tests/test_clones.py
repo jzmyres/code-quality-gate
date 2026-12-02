@@ -776,7 +776,7 @@ class CloneGateTests(FixtureCase):
         self.assertEqual(result.returncode, 0, output(result))
         self.assertEqual(
             document["prune"],
-            {"requested": ["clones"], "performed": True, "reason": None},
+            {"requested": ["clones"], "performed": True, "reason": None, "deferred": []},
         )
         loaded = tomllib.loads(self.read_file("quality-gate-clones.toml"))
         self.assertEqual(loaded["check"], "clones")

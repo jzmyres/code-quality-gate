@@ -1482,11 +1482,18 @@ def decision(
     return "accepted_with_exceptions" if _has_exceptions(results) else "accepted"
 
 
+class DeferredPrune(TypedDict):
+    """Identify a measured improvement that belongs to a later layer."""
+    check: str
+    layer: str
+
+
 class PruneReport(TypedDict):
     """Expose requested baseline operations and whether their updates were written."""
     requested: list[str]
     performed: bool
     reason: str | None
+    deferred: NotRequired[list[DeferredPrune]]
 
 
 class RecordReport(TypedDict):

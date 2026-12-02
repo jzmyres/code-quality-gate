@@ -194,8 +194,10 @@ class Sample(unittest.TestCase):
         evidence = history.run_git(self.repo, [*history.LOG, "-3", "HEAD", "--"], "fixture log").stdout
         commits = history._parse_log(evidence, 3)
 
-        measured, = history._function_churn(self.repo, commits, results)
+        with mock.patch.object(history, "run_git", wraps=history.run_git) as run_git:
+            measured, = history._function_churn(self.repo, commits, results)
 
+        self.assertIn("--full-history", run_git.call_args.args[1])
         self.assertEqual(measured["revisions"], 2)
         self.assertEqual(measured["added"], 3)
         self.assertEqual(measured["deleted"], 1)
