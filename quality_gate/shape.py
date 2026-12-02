@@ -712,12 +712,8 @@ def _crap_limit(config: Config, spec: _ShapeSpec) -> float:
     return check.threshold
 
 
-def _single_call_site(
-    shape: _ShapeInput, function: FunctionShape, *, untested: bool = False
-) -> CallSite | None:
+def _single_call_site(shape: _ShapeInput, function: FunctionShape) -> CallSite | None:
     """The function's one call site outside its own body, if it has exactly one."""
-    if untested and function.final_name in shape.uses.tests:
-        return None
     sites = [
         site for site in shape.uses.calls.get(function.final_name, ())
         if _outside(site, function)
@@ -729,6 +725,16 @@ def _outside(site: CallSite, function: FunctionShape) -> bool:
     if site.enclosing is not None:
         return function.identity not in site.enclosing
     return site.path != function.path or not function.start_line <= site.line <= function.end_line
+
+
+def _cpf_call_site(shape: _ShapeInput, helper: FunctionShape) -> CallSite | None:
+    """Find the single production call to a helper with no test or outside value reference."""
+    if helper.final_name in shape.uses.tests or any(
+        not reference.direct_callee and _outside(reference, helper)
+        for reference in shape.uses.references.get(helper.final_name, ())
+    ):
+        return None
+    return _single_call_site(shape, helper)
 
 
 def _called_outside(
@@ -802,7 +808,7 @@ def _cpf_findings(shape: _ShapeInput) -> list[Finding]:
     targets = _cpf_targets(shape)
     findings = []
     for helper in shape.added:
-        site = _single_call_site(shape, helper, untested=True)
+        site = _cpf_call_site(shape, helper)
         if site is None:
             continue
         target = targets.get(site.caller)

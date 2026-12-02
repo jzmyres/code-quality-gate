@@ -613,6 +613,8 @@ SHAPE_READER = _POSITIONED_READER + READ_MANIFEST + r"""
 
   (defvar qg-shape-functions nil)
   (defvar qg-shape-calls nil)
+  (defvar qg-shape-callees nil
+    "Source positions of symbols already counted as callees.")
   (defvar qg-shape-tests nil)
   (defvar qg-shape-definitions nil)
 
@@ -691,8 +693,10 @@ SHAPE_READER = _POSITIONED_READER + READ_MANIFEST + r"""
                        (cadr operand)
                      head)))
       (when (symbol-with-pos-p head)
+        (when (symbol-with-pos-p target)
+          (puthash (symbol-with-pos-pos target) t qg-shape-callees))
         (push (vector (symbol-name target) (line-number-at-pos (symbol-with-pos-pos head))
-                      (vconcat enclosing))
+                      (vconcat enclosing) t)
               qg-shape-calls))))
 
   (defun qg-shape-children (form head)
@@ -717,12 +721,12 @@ SHAPE_READER = _POSITIONED_READER + READ_MANIFEST + r"""
         (qg-elisp-list-map-symbols
          form qg-shape-definitions
          (lambda (symbol enclosing)
-           (push (vector (symbol-name symbol)
-                         (if (symbol-with-pos-p symbol)
-                             (line-number-at-pos (symbol-with-pos-pos symbol))
-                           1)
-                         (vconcat enclosing))
-                 sites))))
+           (let ((position (when (symbol-with-pos-p symbol) (symbol-with-pos-pos symbol))))
+             (push (vector (symbol-name symbol)
+                           (if position (line-number-at-pos position) 1)
+                           (vconcat enclosing)
+                           (if (gethash position qg-shape-callees) t :json-false))
+                   sites)))))
       (vconcat (nreverse sites))))
 
   (defun qg-shape-file (entry)
@@ -737,6 +741,7 @@ SHAPE_READER = _POSITIONED_READER + READ_MANIFEST + r"""
                  (delay-mode-hooks (emacs-lisp-mode))
                  (let ((qg-shape-functions nil)
                        (qg-shape-calls nil)
+                       (qg-shape-callees (make-hash-table :test 'eql))
                        (qg-shape-tests (make-hash-table :test 'equal))
                        (qg-shape-definitions (make-hash-table :test 'eq)))
                    (mapc (lambda (item) (qg-shape-walk item nil)) (cadr input))

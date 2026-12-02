@@ -834,6 +834,16 @@ class LispDispatchTests(VariantCase):
         finding = self.rejected()[0]
         self.assertEqual(report_value(finding, "measurement", "literals"), ["alpha", "beta"])
 
+    def test_environment_binding_names_are_data(self) -> None:
+        self.add_file(
+            "dispatch.el",
+            '(defun my/packages-git (&rest arguments)\n'
+            '  (with-environment-variables (("GIT_OPTIONAL_LOCKS" "0"))\n'
+            '    (with-temp-buffer\n'
+            '      (apply #\'process-file "git" nil \'(t t) nil arguments))))\n',
+        )
+        self.accepted()
+
     def test_shared_table(self) -> None:
         self.add_file(
             "dispatch.el",

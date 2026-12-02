@@ -1013,9 +1013,10 @@ def _elisp_shape_function(path: str, row: object) -> NativeFunction:
 
 def _elisp_shape_call(path: str, row: object) -> CallSite:
     match row:
-        case [str(name), int(line), list(owners)]:
+        case [str(name), int(line), list(owners), bool(direct_callee)]:
             enclosing = tuple(f"{path}:{owner}" for owner in _elisp_text_list(owners, "call owner"))
-            return CallSite(name, name, path, line, next(iter(enclosing), None), enclosing=enclosing)
+            return CallSite(name, name, path, line, next(iter(enclosing), None),
+                            enclosing=enclosing, direct_callee=direct_callee)
     raise ValueError(f"{path}: invalid Emacs call site")
 
 

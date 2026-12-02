@@ -109,7 +109,7 @@
 
 (defun qg-elisp-variant--call-context (head reader)
   "Identify an argument to HEAD when READER and HEAD do not describe a body."
-  (unless (or reader (special-form-p head) (memq head '(when unless)))
+  (when (and (symbolp head) (not (or reader (special-form-p head) (memq head '(when unless)))))
     (or head 'argument)))
 
 (defun qg-elisp-variant--eval (head arguments)

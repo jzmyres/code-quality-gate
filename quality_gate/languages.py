@@ -312,13 +312,14 @@ class NativeFunction:
 
 @dataclass(frozen=True)
 class CallSite:
-    """Record a callable reference, its immediate caller and any known enclosing definitions."""
+    """Record a callable occurrence and whether the reader counted it as a direct callee."""
     name: str
     target: str
     path: str
     line: int
     caller: str | None
     enclosing: tuple[str, ...] | None = None
+    direct_callee: bool = False
 
 
 _ShapeFunction = TypeVar("_ShapeFunction", bound=FunctionShape, covariant=True)

@@ -817,6 +817,13 @@ class RuleTests(ShapeCase):
         self.assertEqual(report_value(finding, "measurement", "limit"), 6)
         self.assertEqual(finding["location"], "pkg/app.py:1-7")
 
+    def test_cpf_counts_a_callback_passed_as_a_value(self) -> None:
+        self.base_commit({"pkg/app.py": COMPLEX_BASE})
+        self.commit({
+            "pkg/app.py": CPF_FRAGMENT + "\ncallbacks = []\ncallbacks.append(_step)\n",
+        })
+        self.accepted()
+
     def test_the_qf12_split_with_tested_helpers_passes(self) -> None:
         self.base_commit({"pkg/app.py": COMPLEX_BASE})
         self.commit({"pkg/app.py": CPF_FRAGMENT, "tests/test_app.py": QF12_TEST})

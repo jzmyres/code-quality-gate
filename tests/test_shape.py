@@ -177,6 +177,26 @@ max_chain = 2
         self.assert_rules("el", ELISP_CASES)
 
     @unittest.skipUnless(shutil.which("emacs"), "requires batch Emacs")
+    def test_elisp_cpf_counts_value_references(self) -> None:
+        self.assert_elisp_cpf_reference("#'my-tabs-update-tab-line")
+
+    @unittest.skipUnless(shutil.which("emacs"), "requires batch Emacs")
+    def test_elisp_cpf_counts_quoted_symbols(self) -> None:
+        self.assert_elisp_cpf_reference("'my-tabs-update-tab-line")
+
+    @unittest.skipUnless(shutil.which("emacs"), "requires batch Emacs")
+    def test_elisp_cpf_counts_bare_symbols(self) -> None:
+        self.assert_elisp_cpf_reference("my-tabs-update-tab-line")
+
+    def assert_elisp_cpf_reference(self, reference: str) -> None:
+        before, after = ELISP_CASES["CPF"]
+        self.add_file("tests/shape-suite.el", "")
+        hook = f"(add-hook 'after-change-major-mode-hook {reference})"
+        source = after.replace("(step value)", f"(my-tabs-update-tab-line value) {hook}")
+        source = source.replace("(defun step ", "(defun my-tabs-update-tab-line ")
+        self.assert_rules("el", {"clean": (before, source)})
+
+    @unittest.skipUnless(shutil.which("emacs"), "requires batch Emacs")
     def test_elisp_function_references_in_hooks(self) -> None:
         self.add_file("tests/shape-suite.el", "")
         self.assert_rules("el", {"clean": ("", """\

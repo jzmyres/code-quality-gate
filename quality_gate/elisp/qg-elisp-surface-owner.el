@@ -71,12 +71,13 @@
     (dolist (binding (qg-elisp-list-positioned-parts (car arguments)))
       (let* ((parts (qg-elisp-list-positioned-parts binding))
              (name (if parts (caar parts) (car binding)))
-             (initializer (cadr parts))
-             (entry (cons name (qg-elisp-surface-owner--path initializer))))
+             (initializer (cadr parts)))
         (setq rows (nconc rows (qg-elisp-surface-owner--walk initializer)))
-        (if sequential
-            (push entry qg-elisp-surface-owner--paths)
-          (push entry new-paths))))
+        (when (symbolp name)
+          (let ((entry (cons name (qg-elisp-surface-owner--path initializer))))
+            (if sequential
+                (push entry qg-elisp-surface-owner--paths)
+              (push entry new-paths))))))
     (setq qg-elisp-surface-owner--paths (nconc new-paths qg-elisp-surface-owner--paths))
     (nconc rows (seq-mapcat #'qg-elisp-surface-owner--walk (cdr arguments)))))
 

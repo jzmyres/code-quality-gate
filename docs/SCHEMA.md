@@ -262,7 +262,9 @@ Rules:
   registry or mapping entries, assignments and return values. In Emacs Lisp, every occurrence
   of a function's symbol outside its own definition counts, including occurrences in quoted
   data, `pcase` patterns and property lists. Comments and strings supply no use evidence.
-  Shell has no function values. The other rules' call counts include calls only.
+  Shell has no function values. CPF skips a helper with a value reference outside its own
+  definition because the reference can introduce another caller. A direct callee occurrence
+  counts once as a call. PTW-SU and SCC use call-site counts.
   With `scope = "changed"`, a policy base that resolves to HEAD on a clean tree leaves
   the check unmeasured when the caller supplies neither `--diff-base` nor `QG_DIFF_BASE`.
   The result has `execution: "not_run"`, `outcome: "unsupported"`, `satisfied: false`,
@@ -1396,6 +1398,8 @@ any of these languages. Its `measurement.literals` lists the shared literals and
 `measurement.owners` gives each owner's `path`, `line`, `name`, `kind` (`function` or `table`)
 and sorted `literals`. `locations` contains each owner's span. `TRIAL` remains Python-only and
 gives the `caller`, `first` and `second` reader, and `argument` in its measurement.
+The Emacs Lisp reader treats non-symbol binding names as data and continues through the
+initializers and body.
 
 A `vocabulary-literal` finding reports a declared member used outside its table as a
 comparison operand, match or case pattern, parameter, `defcustom` or `.get` default, dict

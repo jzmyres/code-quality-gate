@@ -1375,11 +1375,13 @@ threshold of `0`. The adapter accepts no `baseline` key.
   and after in a changed file has complexity above the CRAP limit before and at most it after, and
   the commit adds a helper whose only call site is inside that function and which no test
   references. An added method, or an added function whose only call site is in another module, with
-  exactly one production caller and no direct test also fails as a single-use helper. Only call
-  sites outside test files are production callers: a call from a test file neither makes a helper
-  single-use nor prevents it from being reported, a direct-test reference still requires the test to name the function,
-  and a function called only from test files is not single-use (the UNCALLED rule decides it). The
-  CRAP limit is the `threshold` of the check named by `crap_check`, so the limit has one source.
+  exactly one production caller and no direct test also fails as a single-use helper. A function
+  value reference outside the helper's definition can introduce a caller the gate cannot see, so
+  CPF skips the helper. This includes Python callbacks passed as arguments and Emacs Lisp symbol
+  occurrences such as `#'helper`, `'helper`, or a bare symbol in data. A direct callee occurrence
+  counts once as a call. CPF counts direct calls from production files, and a direct test names
+  the function. UNCALLED handles functions with zero production call sites. CPF takes its CRAP
+  limit from the `threshold` of the check named by `crap_check`.
 * **PTW-SU**, pass-through wrapper, single-use, untested. An added function's body, after an
   optional docstring, is exactly one call (or `return CALL`, with or without `await`) that forwards
   each of its own parameters exactly once and whose other values are constants, the callee is not
@@ -1399,7 +1401,7 @@ threshold of `0`. The adapter accepts no `baseline` key.
   argument (including a keyword argument), registry or mapping entry, assignment, or return value
   counts. In Emacs Lisp, any occurrence of the function's symbol outside its own definition
   counts, including quoted data, `pcase` patterns, and property lists. Comments and strings supply
-  no use evidence. The other rules count calls separately. In changed scope, UNCALLED checks added
+  no use evidence. PTW-SU and SCC count direct call sites. In changed scope, UNCALLED checks added
   definitions and surviving definitions that lost their last outside call or function value
   reference. A finding points to the current definition. Matching uses the callable's name, so an
   unrelated name with the same spelling can count as a use. A string such as `"handle"` in
@@ -1517,7 +1519,10 @@ An owner's vocabulary is the union of the literal sets found by its reader.
 * Emacs Lisp uses the batch Emacs reader to read `cond` predicates and `if` and `when` tests.
   It groups equality comparisons on the same subject and reads literal `pcase` and `cl-case`
   patterns. Top-level `defconst`, `defvar` and `defcustom` forms can declare quoted literal
-  lists and association lists.
+  lists and association lists. The gate's Emacs Lisp readers accept binding forms including
+  `let`, `let*`, `with-environment-variables`, `pcase-let`, `cl-letf`, and `dlet`.
+  A non-symbol binding name, such as an environment variable string, pattern, or generalized
+  place, is data. The readers continue through the initializer and body.
 * Shell uses the pinned shfmt Bash parser to read literal `case` patterns and `if` and `elif`
   chains testing one parameter with `[`, `test` or `[[`. It reads literal keys from top-level
   associative array declarations with `-A`. Shell `case` pattern sets are dispatch vocabularies.
