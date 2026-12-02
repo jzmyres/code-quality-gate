@@ -22,6 +22,7 @@ SUPPORTED_SCHEMA = 2
 MODULE_CONTRACTS_ID = "module-contracts"
 DETAIL_LAYER = "detail"
 LAYER_ORDER = ("elimination", "architecture", "interface", "shape", DETAIL_LAYER)
+SHRINK_ONLY_LAYER = "shrink_only"
 ELIMINATION_LAYER = LAYER_ORDER[0]
 ARCHITECTURE_LAYER = LAYER_ORDER[1]
 INTERFACE_LAYER = LAYER_ORDER[2]
@@ -1122,6 +1123,8 @@ def _command_layer(raw: dict[str, object], path: Path, key: str, enforcement: st
 def _check_layer(
     raw: dict[str, object], path: Path, key: str, declared: str | None, enforcement: str,
 ) -> str | None:
+    if declared == SHRINK_ONLY_LAYER:
+        return None
     if declared == "configured":
         return _command_layer(raw, path, key, enforcement)
     if declared != "no_debt":
