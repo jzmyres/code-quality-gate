@@ -970,7 +970,8 @@ def _with_branch_scores(records: list[crap.Measurement]) -> list[crap.Measuremen
 
 
 class _CoverageData(Protocol):
-    def has_arcs(self) -> bool: ...
+    def has_arcs(self) -> bool:
+        ...
 
     def lines(self, filename: str) -> list[int] | None:
         ...
