@@ -4,9 +4,11 @@ from __future__ import annotations
 import json
 from typing import Never
 
+type JsonObject = dict[str, object]
 
-def _object(pairs: list[tuple[str, object]]) -> dict[str, object]:
-    result: dict[str, object] = {}
+
+def _object(pairs: list[tuple[str, object]]) -> JsonObject:
+    result: JsonObject = {}
     for name, value in pairs:
         if name in result:
             raise ValueError(f"expected unique JSON object names, got duplicate name {name[:128]!r}")
@@ -31,7 +33,7 @@ def array(value: object, label: str) -> list[object]:
     return value
 
 
-def mapping(value: object, label: str) -> dict[str, object]:
+def mapping(value: object, label: str) -> JsonObject:
     """Validate a decoded JSON object before returning its string-keyed members."""
     if not isinstance(value, dict) or not all(isinstance(key, str) for key in value):
         raise ValueError(f"{label}: expected a JSON object")

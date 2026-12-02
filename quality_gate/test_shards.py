@@ -9,6 +9,7 @@ import inspect
 import itertools
 import json
 import os
+import resource
 import shlex
 import subprocess
 import sys
@@ -22,6 +23,7 @@ from importlib import import_module
 from importlib.machinery import PathFinder
 from operator import attrgetter
 from pathlib import Path
+from time import process_time
 from time import time as wall_time
 from types import ModuleType, TracebackType
 from typing import (
@@ -83,9 +85,16 @@ def _decode_journal_frame(line: str) -> tuple[str, object]:
 class _WallClock:
     started_wall: float | None = None
     stopped_wall: float | None = None
+    cpu_seconds: float | None = None
 
 
 _DEFAULT_WALL_CLOCK = _WallClock()
+
+
+def cpu_time() -> float:
+    """Read process CPU time plus the user and system time of reaped children."""
+    children = resource.getrusage(resource.RUSAGE_CHILDREN)
+    return process_time() + children.ru_utime + children.ru_stime
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -109,14 +118,16 @@ class _ShardResult(_TextTestResult):
     position: int
     started_at: float
     started_wall: float
+    started_cpu: float
     passed_tests: list[unittest.TestCase]
 
     def __init__(
         self, stream: _WritelnDecorator, *, descriptions: bool, verbosity: int,
-        ids: list[str], observe: Observe | None,
+        ids: list[str] | None, observe: Observe | None,
     ) -> None:
         super().__init__(stream, descriptions, verbosity)
-        self.ids = ids
+        self.discover_ids = ids is None
+        self.ids = [] if ids is None else ids
         self.worker_pid = os.getpid()
         self.observe = observe
         self.records: list[list[object]] = []
@@ -128,6 +139,10 @@ class _ShardResult(_TextTestResult):
         self.active_test: unittest.TestCase | None = None
 
     def startTest(self, test: unittest.TestCase) -> None:
+        if self.discover_ids:
+            self.position = len(self.ids)
+            self.ids.extend(_test_ids([test]))
+            self.scheduled_test = test
         if test is not self.scheduled_test:
             name = _test_ids([test])[0]
             raise ValueError(f"unexpected unittest occurrence {name!r}")
@@ -140,6 +155,7 @@ class _ShardResult(_TextTestResult):
         super().startTest(test)
         self.started_at = time.monotonic()
         self.started_wall = wall_time()
+        self.started_cpu = cpu_time()
 
     def addSuccess(self, test: unittest.TestCase) -> None:
         super().addSuccess(test)
@@ -173,6 +189,7 @@ class _ShardResult(_TextTestResult):
         stopped_at = time.monotonic()
         if test is not self.active_test:
             raise ValueError(f"unittest occurrence {_test_ids([test])[0]!r} stopped without starting")
+        cpu_seconds = cpu_time() - self.started_cpu
         self.active_test = None
         if sys.exception() is None:
             events = list(self.events(test))
@@ -184,7 +201,9 @@ class _ShardResult(_TextTestResult):
                 outcome,
                 events,
                 stopped_at - self.started_at,
-                wall_clock=_WallClock(started_wall=self.started_wall, stopped_wall=stopped_wall))
+                wall_clock=_WallClock(
+                    started_wall=self.started_wall, stopped_wall=stopped_wall, cpu_seconds=cpu_seconds,
+                ))
         super().stopTest(test)
 
     def record(
@@ -200,6 +219,8 @@ class _ShardResult(_TextTestResult):
             self.position, self.ids[self.position], outcome, events, duration, fixture,
             self.worker_pid, wall_clock.started_wall, wall_clock.stopped_wall,
         ]
+        if wall_clock.cpu_seconds is not None:
+            record.append(wall_clock.cpu_seconds)
         self.records.append(record)
         self.emit("terminal", record)
 
@@ -410,7 +431,8 @@ def _valid_event(event: object, outcomes: Sequence[str]) -> bool:
     )
 
 
-def _duration(value: object) -> bool:
+def valid_duration(value: object) -> TypeGuard[int | float]:
+    """Recognize finite, nonnegative elapsed seconds in a driver receipt."""
     return (type(value) is int or type(value) is float) and 0 <= value <= sys.float_info.max
 
 
@@ -432,7 +454,7 @@ def _validate_case_record(label: str, record: ReportRecord) -> None:
     _, _, outcome, events, duration, fixture, *_ = record
     if not valid_events(events, EVENT_OUTCOMES):
         raise ValueError(f"{label}: invalid unittest outcome events")
-    if outcome != _case_outcome(events) or fixture is not None or not _duration(duration):
+    if outcome != _case_outcome(events) or fixture is not None or not valid_duration(duration):
         raise ValueError(f"{label}: invalid outcome or duration: {outcome!r}, {duration!r}")
 
 
@@ -476,6 +498,16 @@ def record_position(record: object) -> int:
     return record[0]
 
 
+def record_cpu(record: ReportRecord) -> float | None:
+    """Return validated CPU seconds when supplied by the worker."""
+    if len(record) == 9 or record[9] is None:
+        return None
+    cpu = record[9]
+    if record[5] is None and valid_duration(cpu):
+        return cpu
+    raise ValueError(f"position {record_position(record) + 1}: invalid terminal CPU time")
+
+
 def _record_problem_detail(ids: list[str], expected: list[int], records: list[ReportRecord]) -> str:
     return "; ".join(
         f"{name} {_position_labels(ids, positions)}"
@@ -499,8 +531,9 @@ def _validate_record_shapes(ids: list[str], records: object) -> None:
         raise ValueError("expected a list of terminal records")
     for record in records:
         position = record_position(record)
-        if len(record) != 9:
+        if len(record) not in (9, 10):
             raise ValueError(f"{_position_label(ids, position)}: invalid terminal record shape")
+        record_cpu(record)
 
 
 def _setup_fixtures(fixtures: object) -> set[tuple[str, str]]:
@@ -920,6 +953,30 @@ class _UnittestProgram(unittest.TestProgram):
         return None
 
 
+class _TimedUnittestRunner(unittest.TextTestRunner):
+    @override
+    def _makeResult(self) -> _ShardResult:
+        return _ShardResult(
+            self.stream, descriptions=self.descriptions, verbosity=self.verbosity, ids=None, observe=None,
+        )
+
+
+def _run_unittest(argv: list[str]) -> int:
+    sys.path.insert(0, str(Path.cwd()))
+    report, *arguments = argv
+    program = unittest.TestProgram(
+        module=None, argv=["python -m unittest", *arguments], testRunner=_TimedUnittestRunner, exit=False,
+    )
+    result = program.result
+    assert isinstance(result, _ShardResult)
+    status = int(not result.wasSuccessful()) if result.testsRun or result.skipped else 5
+    return _write_result_report(
+        Path(report), result.ids,
+        [{"ids": result.ids, "records": result.records, "fixtures": result.fixtures}],
+        status,
+    )
+
+
 def _named_test_source(name: str) -> Path | None:
     search = sys.path
     prefix = []
@@ -1108,6 +1165,8 @@ def _probe_main(argv: list[str]) -> None:
 
 
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["--_qg-unittest-run"]:
+        sys.exit(_run_unittest(sys.argv[2:]))
     if sys.argv[1:2] == ["--_qg-unittest-probe"]:
         _probe_main(sys.argv[2:])
         sys.exit(0)

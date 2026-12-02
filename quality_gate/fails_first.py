@@ -465,6 +465,28 @@ def _base_policy(path: Path) -> RawTable:
         return {}
 
 
+def _suite_drivers(context: AdapterContext) -> dict[str, SuiteDriver]:
+    return {
+        language.suite.adapter: language.suite
+        for language in language_records(context.language_drivers).values()
+        if language.suite is not None
+    }
+
+
+def discover_base_ids(context: AdapterContext, sha: str, adapters: set[str]) -> dict[str, set[str]]:
+    """Collect native test identities on the judged base without executing the tests."""
+    drivers = _suite_drivers(context)
+    policy = _SuitePolicy({adapter: drivers[adapter] for adapter in adapters & drivers.keys()})
+    with temporary_directory(prefix="qg-test-cost-base-") as directory:
+        base = Path(directory) / "repo"
+        _checkout(context.root, sha, base)
+        path = base / context.config.path.name
+        discovery = policy.discover_base(path, _base_policy(path))
+    if discovery.errors:
+        raise MeasurementUnavailableError("; ".join(discovery.errors))
+    return {adapter: set(tests) for adapter, tests in discovery.seen.items()}
+
+
 def _measure(context: AdapterContext, sha: str, suites: list[_Suite], policy: _SuitePolicy) -> _Evidence:
     evidence = _Evidence()
     spec = context.check.spec
@@ -539,11 +561,7 @@ def _run(
     if choice.base is None:
         reason = str(choice.error or "no diff base supplied via --diff-base or QG_DIFF_BASE")
         return not_measured(context.check, start, context.prefix, reason)
-    drivers = {
-        language.suite.adapter: language.suite
-        for language in language_records(context.language_drivers).values() if language.suite is not None
-    }
-    policy = _SuitePolicy(drivers)
+    policy = _SuitePolicy(_suite_drivers(context))
     suites, unsupported = policy.configured(context.config)
     sha = choice.base.commit
     evidence = _measure(context, sha, suites, policy)

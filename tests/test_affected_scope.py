@@ -219,7 +219,7 @@ def _graph_aggregates(measurement: object) -> dict[str, object]:
 def _test_rows(check: object) -> list[dict[str, object]]:
     return [
         {name: value for name, value in row.items() if name not in {
-            "duration_seconds", "worker_pid", "started_at", "ended_at",
+            "duration_seconds", "cpu_seconds", "worker_pid", "started_at", "ended_at",
             "peak_rss_mib", "samples", "memory_reason",
         }}
         for row in _rows(check)

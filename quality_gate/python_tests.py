@@ -26,7 +26,7 @@ from .coverage_tool import (
 )
 from .files import MeasurementUnavailableError
 from .gate_result import CheckResult, TestEvidence, TimedCheck, tests_result
-from .json_input import load_json
+from .json_input import JsonObject, array, field, load_json, mapping, optional_field
 from .policy import (
     DEFAULT_TESTS_BUDGET_SECONDS,
     CheckDef,
@@ -160,10 +160,39 @@ def _test_command(
         bundled_runner = Path(__file__).with_name("test_shards.py")
         argv = (argv[0], str(bundled_runner), *argv[2:])
     elif not _uses_shard_runner(root, argv):
-        return argv, None
+        return _instrumented_command(root, argv, data_dir)
     _refuse_worker_options(argv[2:])
     report = data_dir / "test-results.json"
     return (*argv, "--result-report", str(report), "--workers", str(default_workers())), report
+
+
+def _instrumented_command(
+    root: Path, argv: tuple[str, ...], data_dir: Path,
+) -> tuple[tuple[str, ...], Path | None]:
+    try:
+        executable, kind, arguments = _probe_command(root, argv)
+    except MeasurementUnavailableError:
+        return argv, None
+    if kind == "unittest":
+        report = data_dir / "unittest-results.json"
+        script = str(Path(test_shards.__file__).resolve())
+        mode = "--_qg-unittest-run"
+    elif kind == suite_probe.PYTEST:
+        report = data_dir / "pytest-results.json"
+        script = str(Path(suite_probe.__file__).resolve())
+        mode = "--_qg-pytest-run"
+    else:
+        return argv, None
+    python = _instrumented_python(argv, executable)
+    return (*python, script, mode, str(report), *arguments), report
+
+
+def _instrumented_python(argv: tuple[str, ...], executable: str) -> tuple[str, ...]:
+    if argv[0] == "{python}":
+        return argv[:1]
+    if argv[0] == executable:
+        return argv[:argv.index("-m")]
+    return (executable,)
 
 
 class _UnittestReport(TypedDict):
@@ -214,6 +243,7 @@ class _TestOccurrence:
     position: int | None = None
     boundary: resources.Boundary | None = None
     worker_pid: int | None = None
+    cpu_seconds: float | None = None
 
 
 _DEFAULT_TEST_OCCURRENCE = _TestOccurrence()
@@ -254,21 +284,22 @@ def _unittest_record(
         boundary_details.position,
         boundary=boundary_details.boundary,
         worker_pid=boundary_details.worker_pid,
+        cpu_seconds=boundary_details.cpu_seconds,
     )
 
 
 def _fixture_worker(worker_pid: object, started_at: object, ended_at: object) -> int:
     resources.validate_worker_pid(worker_pid)
-    for field, value in (("started_at", started_at), ("ended_at", ended_at)):
+    for label, value in (("started_at", started_at), ("ended_at", ended_at)):
         if value is not None:
-            raise ValueError(f"{field}: expected null for a fixture-prevented test, got {value!r}")
+            raise ValueError(f"{label}: expected null for a fixture-prevented test, got {value!r}")
     assert isinstance(worker_pid, int)
     return worker_pid
 
 
 def _unittest_terminal_record(native: list[object]) -> test_results.TestRecord:
     position = test_shards.record_position(native)
-    _, name, outcome, events, duration, fixture, worker_pid, started_at, ended_at = native
+    _, name, outcome, events, duration, fixture, worker_pid, started_at, ended_at = native[:9]
     assert isinstance(name, str) and isinstance(outcome, str)
     try:
         if fixture is not None:
@@ -289,7 +320,9 @@ def _unittest_terminal_record(native: list[object]) -> test_results.TestRecord:
                outcome,
                duration,
                "\n".join(event[2] for event in events),
-               boundary_details=_TestOccurrence(position=position, boundary=interval))
+               boundary_details=_TestOccurrence(
+                   position=position, boundary=interval, cpu_seconds=test_shards.record_cpu(native),
+               ))
 
 
 def _unittest_records(document: _UnittestReport) -> list[test_results.TestRecord]:
@@ -310,6 +343,40 @@ def result_report(path: Path | None) -> test_results.UnittestEvidence:
         return _unittest_records(report), None
     except ValueError as error:
         return None, f"{path}: invalid test result report: {error}"
+
+
+def _pytest_record(row: JsonObject, position: int) -> test_results.TestRecord:
+    label = f"pytest result {position}"
+    name = field(row["id"], str, label)
+    outcome = test_results.Outcome(field(row["outcome"], str, label))
+    condition = optional_field(row["condition"], str, label)
+    cpu, duration = row["cpu_seconds"], row["duration_seconds"]
+    if (cpu, duration, outcome) == (None, None, test_results.Outcome.NOT_RUN):
+        return test_results.TestRecord(name, outcome, None, condition, outcome.value, position)
+    if not test_shards.valid_duration(cpu) or not test_shards.valid_duration(duration):
+        raise ValueError(f"{label} ({name!r}): expected finite nonnegative CPU and wall seconds")
+    interval = resources.boundary(row["worker_pid"], row["started_at"], row["ended_at"])
+    return test_results.TestRecord(
+        name, outcome, duration, condition, outcome.value, position, interval, cpu_seconds=cpu,
+    )
+
+
+def _pytest_result_report(path: Path | None) -> test_results.UnittestEvidence:
+    assert path is not None
+    try:
+        rows = array(load_json(path.read_text(encoding="utf-8")), "pytest results")
+        return [
+            _pytest_record(mapping(row, f"pytest result {index}"), index)
+            for index, row in enumerate(rows)
+        ], None
+    except (OSError, ValueError, KeyError, TypeError, RecursionError) as error:
+        return None, f"{path}: invalid pytest result report: {error}"
+
+
+def _read_unittest_run(path: Path | None, child: RunResult, driver: _Translator) -> UnittestEvidence:
+    if child.returncode and path is not None and not path.exists():
+        return None, None
+    return driver(path)
 
 
 def _tests_summary(
@@ -513,7 +580,7 @@ def _run_suite(context: AdapterContext, sampler: resources.Sampler) -> CheckResu
             evidence=TestEvidence(outcome="error", execution="error", diagnostics=Diagnostics(error=reason)),
             source=TimedCheck(check=check, spec=spec, start=start, prefix=prefix),
         )
-    if result_report is not None:
+    if result_report == evidence_dir / "data" / "test-results.json":
         sampler.worker_argument = b"--worker"
     trace_shell = _needs_shell_trace(context)
     setup = _tests_setup(
@@ -543,12 +610,11 @@ def _run_suite(context: AdapterContext, sampler: resources.Sampler) -> CheckResu
         temporary_paths = finish_temporary(temporary)
     temporary_reason = read_cleanup_errors(temporary_paths)
 
-    translate: _Translator = deferred_measurement(context.language_drivers, "suite_translation", "python")
     return _finish_python_tests(
         context,
         run_result,
         start,
-        translate=translate,
+        translate=_suite_translator(context, result_report),
         evidence=_CollectedTestEvidence(
             deadline=deadline,
             data_dir=data_dir,
@@ -557,6 +623,12 @@ def _run_suite(context: AdapterContext, sampler: resources.Sampler) -> CheckResu
             sampler=sampler,
         ),
     )
+
+
+def _suite_translator(context: AdapterContext, report: Path | None) -> _Translator:
+    if report is not None and report.name == "pytest-results.json":
+        return _pytest_result_report
+    return deferred_measurement(context.language_drivers, "suite_translation", "python")
 
 
 def _finish_python_tests(
@@ -576,7 +648,11 @@ def _finish_python_tests(
         start,
         child,
         report_tools=test_results.PythonReportTools(
-            translator=translate,
+            translator=(
+                partial(_read_unittest_run, child=child, driver=translate)
+                if evidence.report is not None and evidence.report.name == "unittest-results.json"
+                else translate
+            ),
             read_summary=partial(
                 _tests_summary,
                 child.combined_text,
@@ -594,7 +670,8 @@ def _finish_python_tests(
             sampler=evidence.sampler,
         ),
         report_files=test_results.PythonReportFiles(
-            report=evidence.report, temporary_reason=evidence.temporary_reason
+            report=evidence.report, temporary_reason=evidence.temporary_reason,
+            driver="pytest" if translate is _pytest_result_report else "unittest",
         ),
     )
 

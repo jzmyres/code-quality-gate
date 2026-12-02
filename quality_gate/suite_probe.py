@@ -88,7 +88,7 @@ class _PytestProbe:
     def pytest_sessionstart(self, session: _PytestSession) -> None:
         config = session.config
         options = vars(config.option)
-        if options.get("numprocesses"):
+        if self.selection is not None and options.get("numprocesses"):
             raise ValueError("pytest worker processes cannot share the fails-first selection")
         self.root = config.rootpath
         if self.selection is not None:
@@ -225,5 +225,15 @@ def _probe_main(argv: list[str]) -> None:
     Path(report).write_text(json.dumps(evidence), encoding="utf-8")
 
 
+def _pytest_run(argv: list[str]) -> int:
+    report, *arguments = argv
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    sys.path.insert(1, str(Path.cwd()))
+    pytest = import_module("pytest")
+    return int(pytest.main(["-p", "quality_gate.pytest_cost", "--qg-cost-report", report, *arguments]))
+
+
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["--_qg-pytest-run"]:
+        sys.exit(_pytest_run(sys.argv[2:]))
     _probe_main(sys.argv[1:])

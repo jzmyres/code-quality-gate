@@ -783,6 +783,13 @@ enforcement = "enforced"
                 self.assertNotIn("test_results", check)
                 self.assertEqual(report_value(check, "diagnostics", "exit_code"), 0)
 
+    def test_ert_receipt_validates_and_retains_cpu_seconds(self) -> None:
+        row = {**PASSING_RESULT, "cpu_seconds": 0.25}
+        assert collector._validate_result(row, 0, "passing")
+        self.assertEqual(collector._ert_record(row).cpu_seconds, 0.25)
+        with self.assertRaisesRegex(ValueError, "invalid CPU time"):
+            collector._validate_result({**row, "cpu_seconds": -1}, 0, "passing")
+
     def test_duplicate_test_count_is_unsupported(self) -> None:
         report = ('{"emacs_version":"30.1","selected":1,"passed":1,"failed":1,"failed":0,'
                   '"skipped":0,"selected_ids":[],"test_results":[],"definitions":[]}')

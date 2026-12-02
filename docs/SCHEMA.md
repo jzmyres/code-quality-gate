@@ -217,6 +217,33 @@ Rules:
 * A command check may also declare `tests_pattern` and `skipped_pattern`.
   It then has `tests` evidence and counts executed tests the same way:
   `executed = ran - skipped`, and zero executed tests fail.
+### Test cost
+
+`test_cost` consumes the existing result of every earlier check producing `tests` evidence.
+Set optional `requires` to limit it to one earlier suite check. The keys are
+`max_test_cpu_seconds` (required finite nonnegative seconds), `max_new_test_cpu_seconds`
+(optional and at most the general ceiling), and `baseline` (optional path). This is a
+maximum-direction ratchet in the detail layer. `enforcement = "advisory"` reports violations,
+and `enforcement = "enforced"` requires each measured case to satisfy its limit or valid bound.
+
+Use `metric_version = "test-cost/1"` in the reasoned baseline. An entry's `subject` is
+`SUITE:TEST_ID`, where `SUITE` is the producing check ID and `TEST_ID` is its native case ID.
+Repeated occurrences are judged by the highest measured CPU time. Pruning tightens bounds
+or removes resolved entries. Skipped, uninvoked and unmeasured cases preserve their entries.
+
+The optional new-test ceiling uses native IDs collected on the judged diff base
+(`--diff-base` or `QG_DIFF_BASE`). A changed implementation of an existing test keeps the general
+ceiling. With no diff base the general ceiling still applies. The check runs no additional tests.
+
+`measurement.suites` lists each suite, its `status` (`measured` or `not measured`), reason,
+measurement count, and known unmeasured case IDs. `measurement.slowest_tests` contains up to ten
+rows ranked by CPU, with suite, case ID, baseline subject, CPU seconds and wall seconds.
+`measurement.new_test_scope` is null when the optional ceiling is unset and otherwise carries
+the base commit or a reason it could not be measured. A missing CPU counter yields absent CPU
+evidence. A check with unusable suite evidence reports why it could not measure that suite.
+
+### Coverage and complexity
+
 * `python_crap.requires` names an earlier `python_tests` check. Anything else
   is a configuration error.
 * `mutation` replaces the `python_mutation` identifier, which is an unknown adapter.
@@ -1014,6 +1041,7 @@ The same `tests` evidence identifies producers for verification and its
 | `command` with `tests_pattern` | `tests` |
 | `python_tests` | `tests` |
 | `elisp_tests` | `tests` |
+| `test_cost` | `static` |
 | `lint` | `static` |
 | `types` | `static` |
 | `untyped_interior` | `static` |
@@ -1887,12 +1915,15 @@ Check keys:
   one-based character `position`, `stop_points` and `reached`. Lambda definitions have generated symbols.
   These counts are also retained as evidence for later checks.
 * `test_results` - optional native test results in ascending position order. Each row has a
-  zero-based `position` in unittest discovery or ERT selection, an `id`, a native `outcome`,
-  and `duration_seconds`. The duration is a finite, nonnegative number for an invoked test
+  zero-based `position`, an `id`, a native `outcome`, and `duration_seconds`.
+  `cpu_seconds` is present when the driver can measure the combined user and system time
+  of the worker and the children it reaped during the case. The wall duration is a finite,
+  nonnegative number for an invoked test
   (including a skip) and null for a unittest occurrence prevented from starting by a fixture.
   Unittest outcomes are `passed`, `skipped`, `expected failure`, `unexpected success`,
   `failure`, `error`, `blocked`, and `fixture skipped`. ERT outcomes are `ert-test-passed`,
   `ert-test-failed`, `ert-test-skipped`, `ert-test-quit`, or `ert-test-aborted-with-non-local-exit`.
+  Pytest outcomes are `passed`, `failed`, `errored`, `skipped`, and `not run`.
   ERT rows also have boolean `expected` and include a string `condition` for unexpected results.
   Native ERT totals exclude quits and non-local exits from the completed and skipped counts.
   Positions distinguish repeated unittest IDs. The built-in unittest shard runner
@@ -1903,7 +1934,8 @@ Check keys:
   Python and ERT rows also carry `worker_pid` (a positive integer) and `started_at` and
   `ended_at` (finite Unix seconds with `0 <= started_at <= ended_at` for an invoked test).
   All three fields are required in native test records. A unittest occurrence
-  prevented from starting by a fixture has null start and end times. `peak_rss_mib` is the
+  prevented from starting by a fixture or a pytest occurrence that was not run has null start
+  and end times. `peak_rss_mib` is the
   highest sampled sum of RSS for the worker and its live descendants inside that test interval.
   `samples` counts those observations. `memory_reason` is null for a measured peak and
   a string when `peak_rss_mib` is null. A test shorter than 100 ms with no observation
@@ -1920,6 +1952,7 @@ Check keys:
   includes only rows with a measured value for its metric. When the sampler cannot read
   its memory inputs, all memory peaks and associated process counts are null, and
   `memory_reason` explains why. A suite without any live samples also has null peaks.
+  `cpu_reason` is null when case CPU evidence is available and gives a reason otherwise.
   Check evidence contains `test-resources.json`, an array of the validated per-test rows,
   empty when per-test evidence is unavailable. The measurements have no verdict thresholds.
   A write failure is reported as a check failure with the evidence path and operating-system error.
@@ -2244,7 +2277,7 @@ when the check reports them, and is null otherwise.
 When check JSON includes `test_resources`, its ledger row includes the same run peaks,
 worker peaks and ranked test rows. When check JSON includes `test_results`, its ledger
 row includes the same array with the
-same ordering and duration precision.
+same ordering and time precision. A `test_cost` ledger row includes the check's `measurement`.
 
 The `findings` array carries reported subjects and structured evidence,
 including the paths and line ranges available from the result. A finding

@@ -1656,6 +1656,8 @@ def _ledger_check(result: CheckResult) -> dict[str, object]:
     }
 
     row.update(_fields(result.report_fields, ("test_results", "test_resources")))
+    if result.adapter == AdapterName.TEST_COST:
+        row["measurement"] = result.measurement
     return row
 
 

@@ -66,6 +66,7 @@ class Finding:
     measurement: dict[str, object] | None = None
     locations: tuple[Location, ...] | None = None
     kind: str = "metric"
+    threshold: float | None = field(default=None, kw_only=True)
 
 
 @dataclass(frozen=True)
@@ -212,7 +213,7 @@ def _subject_paths(entry: BaselineEntry, root: Path, adapter: str) -> tuple[str,
         return tuple(entry.extras.get(BASELINE_FILES, ()))
     if adapter == AdapterName.MODULE_TREE:
         return _cycle_paths(entry.subject)
-    if adapter == AdapterName.COMMAND:
+    if adapter in {AdapterName.COMMAND, AdapterName.TEST_COST}:
         return ()
     return _file_subject_paths(entry.subject, root, adapter)
 
@@ -839,6 +840,8 @@ def _finite_inputs(
             f"bound {entry.bound!r}",
         )
     for finding in findings:
+        if finding.threshold is not None:
+            _require_finite(finding.threshold, f"{prefix}: {finding.subject}: non-finite threshold")
         if isinstance(finding.value, bool) or not isinstance(finding.value, (int, float)):
             raise UnsupportedError(f"{prefix}: {finding.subject}: expected a measured number for bound")
         _require_finite(
@@ -1104,6 +1107,8 @@ def _evaluate_finding(
     baseline: _BaselineIndex,
     rule: _VerdictRule,
 ) -> _Verdict:
+    if finding.threshold is not None:
+        rule = replace(rule, threshold=finding.threshold)
     direction = _subject_direction(rule.descriptor, direction, finding.subject)
     entry = baseline.by_subject.get(finding.subject)
     if direction == "min":

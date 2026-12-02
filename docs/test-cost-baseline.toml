@@ -1,0 +1,47 @@
+check = "test-cost"
+metric_version = "test-cost/1"
+
+[[entry]]
+subject = "tests:test_affected_scope.GateDeltaTests.test_empty_diff_measures_current_sources_on_every_run"
+bound = 150.0
+reason = "Measured 126.408 CPU seconds while comparing fresh and diff-scoped gate runs."
+
+[[entry]]
+subject = "tests:test_affected_scope.GateDeltaTests.test_owner_cases"
+bound = 35.0
+reason = "Measured 28.930 CPU seconds while running the gate across the diff-scope fixture matrix."
+
+[[entry]]
+subject = "tests:test_elisp_crap.ElispCrapTests.test_attribution_never_crosses_files"
+bound = 185.0
+reason = "Measured 155.980 CPU seconds for isolated ERT and Elisp coverage attribution."
+
+[[entry]]
+subject = "tests:test_elisp_tests.ElispTests.test_an_unreadable_temporary_subtree_fails_closed_and_names_its_path"
+bound = 190.0
+reason = "Measured 158.520 CPU seconds while running and cleaning up an ERT scratch tree."
+
+[[entry]]
+subject = "tests:test_env_surface.EnvSurfaceTests.test_self_policy_enforces_elisp_environment_surface"
+bound = 36.0
+reason = "Measured 29.576 CPU seconds before the subprocess deadline in the self-policy environment fixture."
+
+[[entry]]
+subject = "tests:test_fails_first.FailsFirstTests.test_altered_ert_definition_is_replayed"
+bound = 94.0
+reason = "Measured 77.473 CPU seconds for candidate ERT collection and replay on the judged base."
+
+[[entry]]
+subject = "tests:test_layers.HistoricalBoundsTests.test_layer_order_reports_a_metric_version_change_with_raised_bounds"
+bound = 39.0
+reason = "Measured 31.664 CPU seconds while comparing gate policy and historical baselines."
+
+[[entry]]
+subject = "tests:test_lint.LintTests.test_clean_tools_pass_with_shell_reported_as_unmeasured"
+bound = 112.0
+reason = "Measured 92.563 CPU seconds for the fixture's pinned lint and shell checks."
+
+[[entry]]
+subject = "tests:test_module_graph.ModuleGraphTests.test_elisp_library_call_to_requirer_is_a_cycle"
+bound = 43.0
+reason = "Measured 35.559 CPU seconds while building and checking the Emacs Lisp dependency graph."

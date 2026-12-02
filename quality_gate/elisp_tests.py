@@ -35,7 +35,7 @@ from quality_gate.gate_result import (
     finish_test_result,
     tests_result,
 )
-from quality_gate.json_input import load_json
+from quality_gate.json_input import JsonObject, load_json
 from quality_gate.policy import (
     DEFAULT_TESTS_BUDGET_SECONDS,
     GateError,
@@ -223,6 +223,7 @@ class _ErtResult(TypedDict):
     outcome: str
     expected: bool
     duration_seconds: int | float
+    cpu_seconds: NotRequired[int | float]
     worker_pid: object
     started_at: object
     ended_at: object
@@ -414,14 +415,23 @@ def _result_keys(row: object, label: str) -> TypeGuard[dict[str, object]]:
         raise ValueError(f"{label}: expected a result row with boolean expectedness")
     if not row["expected"]:
         keys.add("condition")
-    if set(row) != keys:
-        raise ValueError(f"{label}: expected result keys {sorted(keys)}, got {sorted(row)}")
+    if set(row) - {"cpu_seconds"} != keys:
+        raise ValueError(
+            f"{label}: expected result keys {sorted(keys)} with optional cpu_seconds, got {sorted(row)}"
+        )
     return True
 
 
 def _result_duration(duration: object) -> bool:
     return (isinstance(duration, (int, float)) and type(duration) in (int, float)
             and 0 <= duration <= sys.float_info.max)
+
+
+def _validate_result_times(row: JsonObject, label: str) -> None:
+    if not _result_duration(row["duration_seconds"]):
+        raise ValueError(f"{label}: invalid duration {row['duration_seconds']!r}")
+    if not _result_duration(row.get("cpu_seconds", 0)):
+        raise ValueError(f"{label}: invalid CPU time {row['cpu_seconds']!r}")
 
 
 def _validate_unexpected_result(row: dict[str, object], label: str) -> None:
@@ -444,8 +454,7 @@ def _validate_result_outcome(row: dict[str, object], label: str) -> None:
     outcome = row["outcome"]
     if not isinstance(outcome, str) or outcome not in _ERT_OUTCOMES:
         raise ValueError(f"{label}: invalid native outcome {outcome!r}")
-    if not _result_duration(row["duration_seconds"]):
-        raise ValueError(f"{label}: invalid duration {row['duration_seconds']!r}")
+    _validate_result_times(row, label)
     if not row["expected"]:
         _validate_unexpected_result(row, label)
 
@@ -467,6 +476,7 @@ def _ert_record(row: _ErtResult) -> test_results.TestRecord:
         row["position"],
         interval,
         expected=expected,
+        cpu_seconds=row.get("cpu_seconds"),
     )
 
 

@@ -10,6 +10,8 @@ import unittest
 from types import SimpleNamespace
 from unittest import mock
 
+from quality_gate import fails_first
+from quality_gate.adapters import load_config
 from quality_gate.files import GitExecution, MeasurementUnavailableError
 from quality_gate.runner import RunResult
 from support import (
@@ -17,6 +19,7 @@ from support import (
     GATE,
     PYTHON_TEST_HEADER,
     FixtureCase,
+    fixture_context,
     report_field,
     report_rows,
     report_text,
@@ -150,6 +153,20 @@ class FailsFirstTests(FixtureCase):
         self.add_file("a.py", "answer = 2\n")
         result = self.assert_passes(1)
         self.assertEqual(report_value(result, "measurement", "proved_red"), 1)
+
+    def test_cost_discovers_only_base_test_ids_without_execution(self) -> None:
+        marker = self.base / "test-executed"
+        historic_test = OLD_TEST.replace(
+            "a.answer = 2", f"from pathlib import Path\n        Path({str(marker)!r}).touch()",
+        )
+        self.add_file(TEST_FILE, PYTHON_TEST_HEADER + historic_test)
+        self.commit_all()
+        base = self.git("rev-parse", "HEAD").stdout.strip()
+        self.add_file(TEST_FILE, PYTHON_TEST_HEADER + historic_test + NEW_TEST)
+        context = fixture_context(root=self.repo, config=load_config(self.repo))
+        known = fails_first.discover_base_ids(context, base, {"python_tests"})
+        self.assertEqual(known, {"python_tests": {OLD_TEST_ID}})
+        self.assertFalse(marker.exists())
 
     def test_class_named_tests_can_keep_base_files(self) -> None:
         config = self.read_file("quality-gate.toml").replace("[classes.python]", "[classes.tests]")

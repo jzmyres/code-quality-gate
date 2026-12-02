@@ -382,19 +382,31 @@ class TestEvidenceTests(FixtureCase):
         for filename in ("calls.log", "discovery.log"):
             (self.repo / filename).unlink()
 
-    def test_opaque_commands_keep_only_their_configured_aggregate_counts(self) -> None:
+    def test_unittest_reports_cases_and_opaque_commands_keep_aggregate_counts(self) -> None:
         self.setup_python()
         argv = ["{python}", "-m", "unittest", "discover", "-s", "tests"]
         self.write_config(python_policy(argv, skipped_pattern=r"skipped=(\d+)"))
         check = self.gate_rows("tests")
         self.assertEqual(check["measurement"], {"tests": 3})
-        self.assertNotIn("test_results", check)
+        self.assertEqual(len(report_rows(check, "test_results")), 5)
         self.clear_work_logs()
         argv = [sys.executable, "-c", "print('Ran 5 tests in 1s')"]
         self.write_config(python_policy(argv, adapter="command"))
         check = self.gate_rows("tests")
         self.assertEqual(check["measurement"], {"tests": 5})
         self.assertNotIn("test_results", check)
+
+    def test_unittest_empty_discovery_writes_receipt_with_no_tests_exit(self) -> None:
+        (self.repo / "tests").mkdir()
+        report = self.base / "unittest-results.json"
+        arguments = ["--_qg-unittest-run", str(report), "discover", "-s", "tests"]
+        result = subprocess.run(
+            [*self.python_prefix(), str(SHARDS), *arguments],
+            cwd=self.repo, env=self.env(), capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(result.returncode, 5, output(result))
+        receipt = json.loads(report.read_text(encoding="utf-8"))
+        self.assertEqual(receipt, {"ids": [], "records": [], "fixtures": []})
 
     @staticmethod
     def corrupt_report(records: list[list[object]], defect: str) -> None:
@@ -450,6 +462,7 @@ class CallbackTimingTests(unittest.TestCase):
         with (
             mock.patch.object(shards, "time", SimpleNamespace(monotonic=lambda: current_time)),
             mock.patch.object(shards, "wall_time", lambda: 100.0 + current_time),
+            mock.patch.object(shards, "cpu_time", lambda: current_time / 2),
             mock.patch.object(unittest.TextTestResult, "startTest", advance),
             mock.patch.object(shards._ShardResult, "events", harvest),
         ):
@@ -461,5 +474,5 @@ class CallbackTimingTests(unittest.TestCase):
             test(result)
         self.assertEqual(result.records, [
             [0, test.id(), "skipped", [(test.id(), "skipped", "invoked")], 0.125, None,
-             os.getpid(), 130.0, 130.125],
+             os.getpid(), 130.0, 130.125, 0.0625],
         ])

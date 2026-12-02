@@ -232,7 +232,11 @@ class PythonTestsTests(FixtureCase):
                     "test_selected (selected.Sample.test_selected) ... ok",
                     report_text(diagnostics, "output_tail"),
                 )
-                self.assertEqual(report_array(diagnostics, "argv")[-len(argv):], argv)
+                arguments = argv[2:] if adapter == "python_tests" else argv
+                self.assertEqual(report_array(diagnostics, "argv")[-len(arguments):], arguments)
+                if adapter == "python_tests":
+                    row, = report_rows(check, "test_results")
+                    self.assertIn("cpu_seconds", row)
 
     def test_a_crashing_suite_fails_with_its_exit_status(self) -> None:
         self.add_test(

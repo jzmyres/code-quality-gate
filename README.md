@@ -1002,7 +1002,8 @@ Failing occurrences and fixture errors produce findings, with subtest failures
 attributed to their parent case. A missing or invalid report fails the check and
 the reason names the report and any identifiable occurrence. The configured
 summary patterns still supply aggregate counts for verification and other consumers.
-Custom Python and command suites use their configured summary patterns.
+The gate also collects per-case timing for `python -m unittest` and pytest. Custom Python and
+command suites use their configured summary patterns.
 
 Python and Emacs Lisp translate unittest and ERT records into the same per-test record type.
 `quality_gate/test_results.py` owns outcome classes, counts, verdicts, findings and report fields
@@ -1018,6 +1019,40 @@ Run peaks include the suite subprocess and its descendants. Each worker and test
 the RSS of that worker and its descendants. Per-test memory is null with a reason when the
 worker has no sample during the test or when memory inputs are unreadable. Test durations
 are recorded independently of memory. Opaque Python commands still get run-level peaks.
+
+### Per-test CPU budgets
+
+The unittest runner, gate-owned pytest plugin, and supported ERT build report `cpu_seconds`
+for each invoked case. That counter includes user and system CPU time in the test process and in
+children reaped during the test. `duration_seconds` records elapsed wall time for diagnosis.
+Pytest includes the setup and teardown work done in that node's protocol. Unittest charges
+per-case setup, teardown and cleanup when they run inside the case. ERT needs
+`current-cpu-time` and a waited-child CPU counter.
+
+Declare a `test_cost` check after the suite checks it consumes.
+
+```toml
+[checks.test-cost]
+adapter = "test_cost"
+tier = 1
+enforcement = "enforced"
+max_test_cpu_seconds = 2.0
+max_new_test_cpu_seconds = 1.0
+baseline = "quality-gate-test-cost.toml"
+```
+
+The check reads the existing suite results. It uses all earlier checks producing test evidence
+unless `requires` names one. With a judged diff base, the optional new-test ceiling applies to
+native test IDs absent from base collection. Without a diff base, the general ceiling applies
+and the report gives the reason the new-test ceiling was not measured.
+
+An over-budget test needs a baseline entry keyed by `SUITE:TEST_ID` with a bound and reason.
+`--prune test-cost` tightens improved bounds and removes resolved entries when the suite
+evidence supports it. Advisory mode reports over-budget tests without enforcing their ceilings.
+Enforced mode judges the measured CPU against the applicable ceiling and any accepted bound.
+JSON and the ledger list the ten highest-CPU tests with both CPU and wall time, plus measurement
+status and reasons by suite. Skipped and deselected cases do not satisfy an existing bound.
+See the [test cost schema](docs/SCHEMA.md#test-cost).
 
 Each check writes `test-resources.json` in its temporary evidence directory. Check JSON and
 the ledger include the run peaks, live process counts at the peaks, worker RSS peaks, and
@@ -2210,7 +2245,7 @@ including when combined with `--full`.
 Add `--ledger PATH` to a `check` invocation to append a single JSON Lines record
 of the checks reached, their evidence, and the final decision. A check's validated `test_results`
 array appears identically in check JSON and the ledger. Each row gives `position`, `id`,
-`outcome`, `duration_seconds`, worker and timing metadata, and sampled RSS.
+`outcome`, `duration_seconds`, available `cpu_seconds`, worker and timing metadata, and sampled RSS.
 `test_resources` carries the run and worker peaks and the two test rankings. ERT also reports
 `expected` and includes `condition` for
 unexpected results. An empty array means zero validated terminal occurrences. Checks with

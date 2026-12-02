@@ -79,11 +79,13 @@ class AdapterDescriptor:
     ) -> tuple[str, ...]:
         """The earlier check ids a check of this adapter depends on."""
         if not self.requires_tests or self.name == policy.AdapterName.MUTATION:
-            return () if requires is None else (requires,)
-        return (
-            *test_check_dependencies(requires, earlier),
-            *(check.id for check in earlier if check.adapter == "python_crap"),
-        )
+            return tuple(test_check_dependencies(requires, ()))
+        dependencies = test_check_dependencies(requires, earlier)
+        if self.name != policy.AdapterName.TEST_COST:
+            dependencies.extend(
+                check.id for check in earlier if check.adapter == policy.AdapterName.PYTHON_CRAP
+            )
+        return tuple(dependencies)
 
 
 @runtime_checkable

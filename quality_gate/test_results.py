@@ -202,6 +202,7 @@ class TestRecord:
     samples: int = 0
     memory_reason: str | None = "test boundary unavailable"
     worker_pid: int | None = None
+    cpu_seconds: float | None = field(default=None, kw_only=True)
 
 
 class _CountFields(TypedDict, total=False):
@@ -249,11 +250,13 @@ def _findings(
     ]
 
 
-class _NativeRow(TestMemory):
+class TestResultRow(TestMemory):
+    """Carry one test's native outcome and resource measurements in the suite report."""
     position: int | None
     id: str
     outcome: str
     duration_seconds: float | None
+    cpu_seconds: NotRequired[float | None]
     worker_pid: int | None
     started_at: float | None
     ended_at: float | None
@@ -262,18 +265,19 @@ class _NativeRow(TestMemory):
 
 
 class _ResourceSummary(MemorySummary):
-    slowest_tests: list[_NativeRow]
-    highest_memory_tests: list[_NativeRow]
+    slowest_tests: list[TestResultRow]
+    highest_memory_tests: list[TestResultRow]
+    cpu_reason: str | None
 
 
 type _ResourceField = Literal["duration_seconds", "peak_rss_mib"]
 
 
-def _native_row(record: TestRecord, sampler: Sampler | None) -> _NativeRow:
+def _native_row(record: TestRecord, sampler: Sampler | None) -> TestResultRow:
     worker_pid, started_at, ended_at = record.boundary or (record.worker_pid, None, None)
     if sampler is not None:
         record = replace(record, **sampler.test_memory(worker_pid, started_at, ended_at))
-    row: _NativeRow = {
+    row: TestResultRow = {
         "position": record.position, "id": record.name,
         "outcome": record.native_outcome, "duration_seconds": record.duration,
         "worker_pid": worker_pid,
@@ -285,19 +289,21 @@ def _native_row(record: TestRecord, sampler: Sampler | None) -> _NativeRow:
         row["expected"] = record.expected
         if not record.expected:
             row["condition"] = record.failure_text
+    if record.cpu_seconds is not None:
+        row["cpu_seconds"] = record.cpu_seconds
     return row
 
 
-def _native_rows(records: Sequence[TestRecord], sampler: Sampler | None) -> list[_NativeRow]:
+def _native_rows(records: Sequence[TestRecord], sampler: Sampler | None) -> list[TestResultRow]:
     return [_native_row(record, sampler) for record in records if record.position is not None]
 
 
-def _top_tests(rows: list[_NativeRow], field: _ResourceField) -> list[_NativeRow]:
+def _top_tests(rows: list[TestResultRow], field: _ResourceField) -> list[TestResultRow]:
     measured = [(-amount, row["position"], row) for row in rows if (amount := row[field]) is not None]
     return [row for _, _, row in sorted(measured, key=lambda item: (item[0], item[1]))[:10]]
 
 
-def _resource_line(label: str, rows: list[_NativeRow], field: _ResourceField, unit: str) -> str:
+def _resource_line(label: str, rows: list[TestResultRow], field: _ResourceField, unit: str) -> str:
     values = ", ".join(f"{json.dumps(row['id'])} ({row[field]:.3f}{unit})" for row in rows[:3])
     return f"{label}: {values or 'not measured'}"
 
@@ -331,7 +337,7 @@ def _print_resources(prefix: str, result: CheckResult, summary: _ResourceSummary
         print(f"{prefix}: {row}", file=stream, flush=True)
 
 
-def _run_resources(rows: list[_NativeRow], sampler: Sampler, *, sharded: bool) -> MemorySummary:
+def _run_resources(rows: list[TestResultRow], sampler: Sampler, *, sharded: bool) -> MemorySummary:
     pids = {row["worker_pid"] for row in rows if row["worker_pid"] is not None}
     if sharded:
         return sampler.summary(pids | sampler.direct_workers)
@@ -340,20 +346,29 @@ def _run_resources(rows: list[_NativeRow], sampler: Sampler, *, sharded: bool) -
     return sampler.summary(pids or None)
 
 
-def _reported_native_rows(value: object) -> list[_NativeRow]:
-    assert isinstance(value, list)
-    return value
+def reported_test_rows(result: CheckResult) -> list[TestResultRow]:
+    """Retrieve the test rows produced by a suite adapter, if it records individual cases."""
+    rows = result.report_fields.get("test_results", [])
+    assert isinstance(rows, list)
+    return rows
 
 
 def report_resources(
     context: AdapterContext, result: CheckResult, sampler: Sampler, *, sharded: bool = False,
 ) -> CheckResult:
     """Attach the sampler's run summary and highest-cost tests to the result."""
-    rows = _reported_native_rows(result.report_fields.get("test_results", []))
+    rows = reported_test_rows(result)
+    cpu_reason = None
+    if not any(row.get("cpu_seconds") is not None for row in rows):
+        cpu_reason = (
+            "no per-test CPU evidence from ERT (requires current-cpu-time and child CPU counters)"
+            if result.adapter == "elisp_tests" else "suite driver provided no per-test CPU evidence"
+        )
     summary: _ResourceSummary = {
         **_run_resources(rows, sampler, sharded=sharded),
         "slowest_tests": _top_tests(rows, "duration_seconds"),
         "highest_memory_tests": _top_tests(rows, "peak_rss_mib"),
+        "cpu_reason": cpu_reason,
     }
     result.report_fields["test_resources"] = summary
     path = context.evidence_dir / "test-resources.json"
@@ -439,6 +454,7 @@ class PythonReportFiles:
     """Identify a shard receipt and any cleanup problem reported for its temporary tree."""
     report: Path | None
     temporary_reason: str | None
+    driver: str = "unittest"
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -536,10 +552,12 @@ def _python_summary_result(
 
 def _unittest_report_error(
     report: Path | None, child: RunResult, failures: list[FindingResult], error: str | None,
+    *,
+    driver: str,
 ) -> str | None:
     if child.returncode == 0 and failures:
         subjects = ", ".join(finding.subject for finding in failures)
-        return f"{report}: command exited 0 with failing unittest evidence: {subjects}"
+        return f"{report}: command exited 0 with failing {driver} evidence: {subjects}"
     return error
 
 
@@ -608,8 +626,8 @@ def finish_python(
             source=TimedCheck(check=context.check, spec=spec, start=start, prefix=context.prefix),
         )
         return finish_test_result(result, temporary_reason, context.prefix, combined)
-    findings = _findings(_failures(records or []), "unittest")
-    error = _unittest_report_error(report, child, findings, error)
+    findings = _findings(_failures(records or []), report_files.driver)
+    error = _unittest_report_error(report, child, findings, error, driver=report_files.driver)
     result = _python_summary_result(context, child, start, report_tools.read_summary())
     result = _with_coverage(result, start, temporary_reason, error, report_tools.collect_coverage)
     _attach_unittest_report(
