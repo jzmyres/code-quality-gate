@@ -23,7 +23,7 @@ from .files import (
 )
 from .gate_result import NAME_FIELD, PATH_FIELD, add_scope, error_document, read_repository_map
 from .policy import HYGIENE, INVENTORY, LAYER_ORDER, Config, GateError, UsageError
-from .runner import ScratchCleanupError, scratch_run
+from .runner import ScratchCleanupError, apply_memory_limit, scratch_run
 from .tools import (
     command_tools_fetch,
     command_tools_path,
@@ -454,15 +454,10 @@ def _resolve_check_scope(root: Path, args: _Options, invocation: _Invocation) ->
         resolve_scope(root, invocation.scope, args.base, args.diff_base)
 
 
-def _main(raw: list[str]) -> int:
+def _main(raw: list[str], args: _Options) -> int:
     root: Path | None = None
-    args = _Options()
     invocation = _Invocation()
     try:
-        _reject_nul(raw)
-        args, error = _read_options(raw)
-        if error is not None:
-            raise error
         with tool_cache_override(args.tools_dir):
             if args.command in {"tools", _MAP_COMMAND}:
                 return _run_standalone(args)
@@ -479,4 +474,16 @@ def _main(raw: list[str]) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    return _main(list(sys.argv[1:] if argv is None else argv))
+    """Run a gate command, applying the process-wide memory limit at CLI startup."""
+    raw = list(sys.argv[1:] if argv is None else argv)
+    args = _Options()
+    try:
+        _reject_nul(raw)
+        args, error = _read_options(raw)
+        if error is not None:
+            raise error
+        if argv is None:
+            print(apply_memory_limit(), file=sys.stderr)
+    except UsageError as error:
+        return _report_cli_error(error, None, args, raw, _Invocation())
+    return _main(raw, args)

@@ -21,6 +21,7 @@ import errno
 import fcntl
 import json
 import os
+import resource
 import selectors
 import shutil
 import signal
@@ -40,6 +41,8 @@ from .policy import UsageError
 
 CGROUP_ROOT = Path("/sys/fs/cgroup")
 CGROUP_MEMBERSHIP = Path("/proc/self/cgroup")
+MEMINFO = Path("/proc/meminfo")
+_MIB = 1024 * 1024
 CAPTURE_LIMIT = 1024 * 1024
 TAIL_LIMIT = 4096
 GRACE_SECONDS = 5.0
@@ -326,18 +329,19 @@ def _read_cpu_max(path: Path) -> int | None:
         raise OSError(f"{path}: expected a CPU quota and positive period, got {content!r}") from error
 
 
-def _cgroup_cpu_quota(root: Path, membership: Path) -> int | None:
+def _cgroup_ancestors(root: Path, membership: Path) -> Iterator[Path]:
     directory = _cgroup_directory(root, membership)
     if directory is None:
-        return None
-    quotas = []
+        return
     for ancestor in (directory, *directory.parents):
-        quota = _read_cpu_max(ancestor / "cpu.max")
-        if quota is not None:
-            quotas.append(quota)
+        yield ancestor
         if ancestor == root:
             break
-    return min(quotas, default=None)
+
+
+def _cgroup_cpu_quota(root: Path, membership: Path) -> int | None:
+    quotas = (_read_cpu_max(ancestor / "cpu.max") for ancestor in _cgroup_ancestors(root, membership))
+    return min((quota for quota in quotas if quota is not None), default=None)
 
 
 def default_workers() -> int:
@@ -345,6 +349,48 @@ def default_workers() -> int:
     affinity = len(os.sched_getaffinity(0))
     quota = _cgroup_cpu_quota(CGROUP_ROOT, CGROUP_MEMBERSHIP)
     return max(1, min(affinity, quota if quota is not None else affinity))
+
+
+def _mem_available(path: Path) -> int:
+    expected = f"{path}: expected a MemAvailable line with a value in kB"
+    try:
+        content = path.read_bytes()
+    except OSError as error:
+        raise UsageError(f"{expected}, read failed: {error}") from error
+    for line in content.splitlines():
+        match line.split():
+            case [b"MemAvailable:", amount, b"kB"] if amount.isdigit():
+                return int(amount) * 1024
+    raise UsageError(expected)
+
+
+def _memory_headroom(directory: Path) -> int | None:
+    try:
+        ceiling = (directory / "memory.max").read_bytes().strip()
+        if ceiling == b"max":
+            return None
+        current = (directory / "memory.current").read_bytes()
+        return max(0, int(ceiling) - int(current))
+    except (OSError, ValueError):
+        return None
+
+
+def apply_memory_limit() -> str:
+    """Lower both data limits for this process and its descendants and return the log line."""
+    budget = _mem_available(MEMINFO)
+    workers = default_workers()
+    for ancestor in _cgroup_ancestors(CGROUP_ROOT, CGROUP_MEMBERSHIP):
+        headroom = _memory_headroom(ancestor)
+        if headroom is not None:
+            budget = min(budget, headroom)
+    share = budget // workers
+    soft, hard = resource.getrlimit(resource.RLIMIT_DATA)
+    limit = share if soft == resource.RLIM_INFINITY else min(soft, share)
+    if (soft, hard) != (limit, limit):
+        resource.setrlimit(resource.RLIMIT_DATA, (limit, limit))
+    if limit < share:
+        return f"memory: kept inherited limit of {limit // _MIB} MiB per process"
+    return f"memory: {limit // _MIB} MiB per process ({budget // _MIB} MiB available / {workers} workers)"
 
 
 @dataclass

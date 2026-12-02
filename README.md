@@ -273,6 +273,23 @@ other enumerated path but is never opened or measured as a file. Every other ent
 reads at most 4096 bytes and is limited to regular files. For language dispatch, a symlink
 selected by its inventory class can still use the Python shebang of its regular target.
 
+### Process memory limit
+
+At startup, each `qg.py` command lowers its soft and hard `RLIMIT_DATA` limits before it starts
+any child process. The gate and all its descendants share the same per-process cap on private
+writable memory. Runtimes can still reserve address space without making it writable.
+
+The gate reads `MemAvailable` from `/proc/meminfo` and walks its cgroup v2 path up to the cgroup
+root. It takes the smaller of `MemAvailable` and the tightest readable `memory.max` minus
+`memory.current`, skipping unlimited cgroups and unreadable memory files. It divides that budget
+by the worker count from CPU affinity and cgroup CPU quotas, rounding down. The gate keeps a
+smaller inherited limit, including in a nested run. If `/proc/meminfo` is unreadable or lacks
+`MemAvailable`, the command stops with an error naming the file and the expected field.
+
+The command reports the cap once on stderr as
+`memory: <N> MiB per process (<A> MiB available / <W> workers)` or
+`memory: kept inherited limit of <N> MiB per process`.
+
 ### inventory
 
     python3 -I qg.py inventory

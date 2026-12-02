@@ -60,8 +60,8 @@ class InProcessRunQGTests(FixtureCase):
     def test_in_process_and_process_runs_agree(self) -> None:
         """Compare in-process execution with a plain process.
 
-        Normalize only the elapsed seconds in each check line because timings
-        differ between runs. When the gate measures itself, covrun.py lies
+        Normalize check timings and the subprocess's startup memory line.
+        When the gate measures itself, covrun.py lies
         inside the measured source. Using the coverage wrapper for this
         comparison would add an already-imported warning on stderr.
         """
@@ -75,7 +75,7 @@ class InProcessRunQGTests(FixtureCase):
             return (
                 result.returncode,
                 elapsed.sub(", Ns)", result.stdout),
-                elapsed.sub(", Ns)", result.stderr),
+                elapsed.sub(", Ns)", re.sub(r"(?m)^memory: .*\n", "", result.stderr)),
             )
 
         for name, text, status in (("passing", BASE_CONFIG, 0), ("failing", failing, 1)):
@@ -85,6 +85,7 @@ class InProcessRunQGTests(FixtureCase):
                 with mock.patch.object(self, "python_prefix", return_value=[sys.executable, "-I"]):
                     process = self.run_qg_process("check")
                 self.assertEqual(in_process.returncode, status, output(in_process))
+                self.assertTrue(process.stderr.startswith("memory: "), output(process))
                 self.assertEqual(comparable(in_process), comparable(process))
 
 
@@ -115,7 +116,8 @@ class InProcessRunQGTests(FixtureCase):
             return run_id, ledger
 
         def comparable(result: subprocess.CompletedProcess[str]) -> tuple[int, list[str]]:
-            streams = [elapsed.sub(", Ns)", stream) for stream in (result.stdout, result.stderr)]
+            stderr = re.sub(r"(?m)^memory: .*\n", "", result.stderr)
+            streams = [elapsed.sub(", Ns)", stream) for stream in (result.stdout, stderr)]
             return result.returncode, streams
 
         self.commit_all()
@@ -128,6 +130,7 @@ class InProcessRunQGTests(FixtureCase):
                 with mock.patch.object(self, "python_prefix", return_value=[sys.executable, "-I"]):
                     plain = self.run_qg_process("check")
                 self.assertEqual(default.returncode, status, default.stderr)
+                self.assertTrue(plain.stderr.startswith("memory: "), output(plain))
                 self.assertEqual(comparable(default), comparable(plain))
                 self.assertEqual(sorted(path.relative_to(git_dir) for path in git_dir.rglob("*")), entries)
                 self.assertFalse((git_dir / "qg-ledger.jsonl").exists())
@@ -138,6 +141,7 @@ class InProcessRunQGTests(FixtureCase):
                 with mock.patch.object(self, "python_prefix", return_value=[sys.executable, "-I"]):
                     process = self.run_qg_process("check", "--ledger", str(ledger_path))
                 self.assertEqual(in_process.returncode, status, in_process.stderr)
+                self.assertTrue(process.stderr.startswith("memory: "), output(process))
                 self.assertEqual(in_process_ledger["exit_status"], status)
                 self.assertEqual(comparable(in_process), comparable(process))
                 self.assertEqual(comparable(default), comparable(in_process))

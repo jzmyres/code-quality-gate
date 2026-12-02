@@ -14,6 +14,23 @@ and for a satisfied entry. A result produced with `--policy-from` adds a
 `trust` object and declares `schema = 4`; a result without it is schema 3 and
 has no `trust` key.
 
+## Process memory budget
+
+Each `qg.py` command measures the budget once, before any subprocess starts. It takes the
+minimum of `MemAvailable` from `/proc/meminfo` and the readable cgroup v2 headroom values along
+its membership path through the cgroup root. Headroom is `memory.max` minus `memory.current`,
+with a floor of zero. The gate skips levels with an unlimited `memory.max` or unreadable memory
+files. An unreadable `/proc/meminfo` or a missing `MemAvailable` line stops the command with a
+diagnostic naming the file and expected field.
+
+The gate divides the budget in bytes by `runner.default_workers()` and rounds down. It lowers the
+process's soft and hard `RLIMIT_DATA` to that share or its smaller inherited limit. Every
+descendant inherits the cap on private writable memory.
+
+The startup log on stderr contains one line,
+`memory: <N> MiB per process (<A> MiB available / <W> workers)`. When the inherited limit is
+smaller, the line reads `memory: kept inherited limit of <N> MiB per process`.
+
 ## Policy: `quality-gate.toml`
 
 ```toml
