@@ -8,11 +8,11 @@ import sys
 from collections.abc import Generator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
+from types import ModuleType
 from typing import Protocol
 
 import coverage
 import pytest
-from qg_coverage_reads import Audit
 
 
 class _Node(Protocol):
@@ -31,7 +31,7 @@ class _Driver(Protocol):
     def save(self) -> None: ...
 
 
-def _start_worker(prefix: list[str]) -> _Driver:
+def _driver_module(prefix: list[str]) -> ModuleType:
     name = "_qg_coverage_driver"
     loader = importlib.util.spec_from_file_location(name, prefix[2])
     if loader is None or loader.loader is None:
@@ -39,19 +39,28 @@ def _start_worker(prefix: list[str]) -> _Driver:
     module = importlib.util.module_from_spec(loader)
     sys.modules[name] = module
     loader.loader.exec_module(module)
-    collector: _Driver = module._start_worker(prefix)
-    return collector
+    return module
+
+
+class _Audit(Protocol):
+    root: Path
+    context: str
+    reads: dict[str, set[str]]
+    subprocesses: set[str]
+
+    def install(self) -> None: ...
+    def document(self) -> dict[str, object]: ...
 
 
 class _Evidence:
-    def __init__(self, target: Path, cover: _Driver, *, worker: bool) -> None:
+    def __init__(self, target: Path, cover: _Driver, audit: _Audit, *, worker: bool) -> None:
         self.target = target
         self.cover = cover
         self.worker = worker
         self.collection: list[str] | None = None
         self.deselected: list[str] = []
         self.phases: dict[str, list[dict[str, object]]] = {}
-        self.audit = Audit(Path.cwd())
+        self.audit = audit
         self.paths: dict[str, str] = {}
 
     @contextmanager
@@ -154,13 +163,13 @@ class _Evidence:
         self.target.write_text(json.dumps(document, sort_keys=True), encoding="utf-8")
 
 
-def pytest_addoption(parser: pytest.Parser) -> None:
+def _add_options(parser: pytest.Parser) -> None:
     """Accept the test-context spelling when the gate owns coverage."""
     parser.addoption("--cov-context", choices=["test"], default="test")
 
 
 @pytest.hookimpl(tryfirst=True)
-def pytest_load_initial_conftests(early_config: pytest.Config) -> None:
+def _load_initial_conftests(early_config: pytest.Config) -> None:
     """Install the same collector in the controller and local xdist workers."""
     own_process = os.environ["QG_PYTEST_CONTROLLER"] == str(os.getpid())
     worker = not own_process and "PYTEST_XDIST_WORKER" in os.environ
@@ -173,9 +182,14 @@ def pytest_load_initial_conftests(early_config: pytest.Config) -> None:
     report = Path(prefix[3]) / "pytest.json"
     if own_process and report.exists():
         raise pytest.UsageError("gate coverage requires one pytest session per suite command")
-    cover = _start_worker(prefix) if worker else coverage.Coverage.current()
+    driver = _driver_module(prefix)
+    cover = driver._start_worker(prefix) if worker else coverage.Coverage.current()
     if cover is None:
         raise pytest.UsageError("gate coverage is inactive")
-    evidence = _Evidence(report, cover, worker=worker)
+    evidence = _Evidence(report, cover, driver._ReadAudit(Path(prefix[4])), worker=worker)
     evidence.audit.install()
     manager.register(evidence)
+
+
+pytest_addoption = _add_options
+pytest_load_initial_conftests = _load_initial_conftests

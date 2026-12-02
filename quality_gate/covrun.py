@@ -166,14 +166,14 @@ def _with_context_options() -> list[str]:
 
 def _start_worker(prefix: list[str]) -> object:
     """Start registered worker coverage before pytest loads initial conftests."""
-    data, root, wheel, config, registry, command = _prepared([*prefix[2:], "worker"])
+    data_dir, root, wheel, config, registry, command = _prepared([*prefix[2:], "worker"])
     if command != ["--branch", "worker"]:
         raise ValueError("pytest worker requires the gate's branch coverage prefix")
     sys.path.insert(0, str(wheel))
     coverage = import_module("coverage")
     if not Path(coverage.__file__).resolve().is_relative_to(wheel):
         raise ValueError("pytest worker imported coverage outside the pinned wheel")
-    paths = _DatasetPaths(data_dir=data, source_root=root, config_file=config, registry=registry)
+    paths = _DatasetPaths(data_dir=data_dir, source_root=root, config_file=config, registry=registry)
     file = _dataset(paths, "pytest xdist worker")
     cover = coverage.Coverage(config_file=str(config), data_file=str(file), source=[str(root)])
     cover.start()
@@ -203,12 +203,48 @@ def _run_dataset(
     return coverage_main(argv)
 
 
+class _ReadAudit:
+    """Accumulate paths by the active context without inspecting file contents."""
+
+    def __init__(self, root: Path) -> None:
+        self.root = root
+        self.context = ""
+        self.reads: dict[str, set[str]] = {}
+        self.subprocesses: set[str] = set()
+
+    def install(self) -> None:
+        """Install the audit hook in this interpreter."""
+        sys.addaudithook(self.observe)
+
+    def _read(self, path: object, flags: object) -> None:
+        if not isinstance(path, (str, bytes)) or not isinstance(flags, int):
+            return
+        if flags & os.O_ACCMODE == os.O_WRONLY:
+            return
+        absolute = Path(os.path.abspath(os.fsdecode(path)))
+        if absolute.is_relative_to(self.root):
+            relative = absolute.relative_to(self.root).as_posix()
+            self.reads.setdefault(self.context, set()).add(relative)
+
+    def observe(self, event: str, args: tuple[object, ...]) -> None:
+        """Record supported audit events during the current test phase."""
+        if event == "open":
+            self._read(args[0], args[2])
+        elif event in {"subprocess.Popen", "os.system", "os.fork", "os.posix_spawn", "os.exec"}:
+            self.subprocesses.add(self.context)
+
+    def document(self) -> dict[str, object]:
+        """Return a deterministic view of the collected observations."""
+        return {
+            "reads": {key: sorted(paths) for key, paths in self.reads.items()},
+            "subprocesses": sorted(self.subprocesses),
+        }
+
+
 def _run_with_reads(
     coverage_main: _CoverageMain, argv: list[str], *, dataset: Path, context: str, root: Path,
 ) -> int | None:
-    sys.path.insert(0, _pytest_plugin_path())
-    audit_type = import_module("qg_coverage_reads").Audit
-    audit = audit_type(root)
+    audit = _ReadAudit(root)
     audit.context = context
     audit.install()
     try:
