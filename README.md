@@ -1197,11 +1197,15 @@ requires it.
     load_path = ["lisp", "emacs/lisp"]    # optional repository-relative directories, in order
     emacs = "emacs"                      # optional command or path
     budget_seconds = 900                 # optional
+    # ruff_config = "pyproject.toml"      # optional, list it under [protect] paths
     # baseline = "quality-gate-lint.toml"
 
 The `lint` check belongs to the `detail` layer. It selects files from the classes that list it and
-uses the language registry to gather diagnostics. For Python it runs pinned Ruff with the
-repository's `ruff.toml` and reads JSON output. For Emacs Lisp it runs the batch byte compiler and
+uses the language registry to gather diagnostics. For Python it runs pinned Ruff with an explicit
+config file and reads JSON output. The default is the repository-root `ruff.toml`. Set `ruff_config`
+to `pyproject.toml`, `ruff.toml` or `.ruff.toml` to explicitly select a protected config. List the
+selected filename literally in `[protect] paths`. The file must be regular and self-contained,
+and `pyproject.toml` must contain `[tool.ruff]`. For Emacs Lisp it runs the batch byte compiler and
 Checkdoc with the configured `load_path`. Each file compiles in a fresh Emacs process, with warnings
 treated as errors and generated `.elc` files written to a temporary directory. Checkdoc runs once on
 the selected Elisp batch. Shell inputs are reported as `bash: lint not measured`.

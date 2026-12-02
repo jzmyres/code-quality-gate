@@ -305,8 +305,13 @@ Rules:
   A check with no measured subjects is `unsupported`.
 * `lint` is a `detail` check with threshold 0 and an optional `baseline`
   using metric version `lint/1`. It selects files from the classes listing it
-  and uses the language registry. Python runs pinned Ruff with `ruff.toml`
-  and JSON output. Emacs Lisp runs batch byte compilation and Checkdoc.
+  and uses the language registry. Python runs pinned Ruff with an explicit
+  config path and JSON output. `ruff_config` optionally selects a root-level
+  `ruff.toml`, `.ruff.toml`, or `pyproject.toml`. When Python inputs are
+  selected, the filename must appear literally in `[protect] paths` and name
+  a regular TOML file. `pyproject.toml` must contain `[tool.ruff]`. An explicit
+  config must be self-contained and cannot use `extend`. Omitting `ruff_config`
+  uses `ruff.toml`. Emacs Lisp runs batch byte compilation and Checkdoc.
   The optional `load_path` lists repository-relative directories in lookup
   order, `emacs` selects a command or path, and `budget_seconds` is a positive
   integer. The defaults are an empty load path, `emacs` and 900 seconds.

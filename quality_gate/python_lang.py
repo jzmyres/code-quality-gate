@@ -97,11 +97,11 @@ def _ruff_diagnostic(row: object, paths: dict[Path, str]) -> Diagnostic:
     raise ValueError("invalid Ruff diagnostic")
 
 
-def _run_ruff(root: Path, files: list[str], budget_seconds: int) -> RunResult:
+def _run_ruff(root: Path, files: list[str], spec: LintSpec) -> RunResult:
     binary = tool_binary("ruff")
-    child = run([str(binary), "check", "--no-cache", "--config", "ruff.toml",
+    child = run([str(binary), "check", "--no-cache", "--config", spec.ruff_config or "ruff.toml",
                  "--output-format", "json", "--", *files],
-                cwd=root, limits=RunLimits(budget_seconds=budget_seconds))
+                cwd=root, limits=RunLimits(budget_seconds=spec.budget_seconds))
     if child.execution != "completed" or child.returncode not in (0, 1):
         status = f"{child.execution}, exit {child.returncode}"
         details = child.error or child.stderr_text.strip()
@@ -120,7 +120,7 @@ def measure_lint(root: Path, files: list[str], spec: LintSpec) -> list[Diagnosti
     """Run pinned Ruff over the selected Python files and reject incomplete diagnostics."""
     mark_step("Ruff lint command")
     try:
-        child = _run_ruff(root, files, spec.budget_seconds)
+        child = _run_ruff(root, files, spec)
         return _ruff_report(child, {root / path: path for path in files})
     except (GateError, ValueError) as error:
         raise LintToolError("Ruff", files, str(error)) from error

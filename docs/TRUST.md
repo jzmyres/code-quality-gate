@@ -104,6 +104,10 @@ directory:
 This repository's own policy protects `ruff.toml`, and its Ruff check names
 that file with `--config ruff.toml`, so a discovered configuration file
 elsewhere cannot change lint policy.
+An explicit `ruff_config` in an effective lint policy must appear as a literal
+path in that policy's `[protect] paths`. The gate requires a regular file under
+the candidate root and refuses `extend`, so the declared path covers all Ruff
+configuration used by the check.
 
 A literal path is protected whether or not it exists. A glob is matched against
 the union of the trusted directory's files and the candidate's tracked and
