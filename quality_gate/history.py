@@ -388,7 +388,7 @@ def _working_patches(root: Path, revision: str, paths: set[str]) -> dict[str, _P
 
 def _historical_patches(root: Path, commits: list[_Commit], paths: set[str]) -> list[dict[str, _Patch]]:
     args = [
-        "log", *PATCH, "--no-walk=unsorted", "--root",
+        "log", *PATCH, "--no-walk=unsorted", "--full-history", "--root",
         "--diff-merges=first-parent", "--no-notes", "--no-show-signature", "--format=%x00%H",
         *(commit.sha for commit in commits), *_pathspecs(paths),
     ]
