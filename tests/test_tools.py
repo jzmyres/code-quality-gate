@@ -359,12 +359,11 @@ class ToolsTests(FixtureCase):
         self, lock: Path, tools: Path, *extra: str
     ) -> subprocess.CompletedProcess[str]:
         return self.run_qg(
-            "tools",
+            "--tools-dir", str(tools), "tools",
             "fetch",
             "--lock",
             str(lock),
             *extra,
-            env={"QG_TOOLS_DIR": str(tools)},
         )
 
     def check_install(self, lock: Path, tools: Path) -> subprocess.CompletedProcess[str]:
@@ -830,11 +829,10 @@ class ToolsTests(FixtureCase):
 
     def test_fetch_missing_lock_exits_2(self) -> None:
         result = self.run_qg(
-            "tools",
+            "--tools-dir", str(self.base / "tools"), "tools",
             "fetch",
             "--lock",
             str(self.base / "missing-lock.toml"),
-            env={"QG_TOOLS_DIR": str(self.base / "tools")},
         )
         text = output(result)
         self.assertEqual(result.returncode, 2, text)
@@ -1195,7 +1193,7 @@ class ToolsTests(FixtureCase):
         lock.write_bytes(b"value = " + b"[" * 2000 + b"0" + b"]" * 2000)
         tools = self.base / "tools"
         result = self.run_qg_process(
-            "tools", "fetch", "--lock", str(lock), "--check", env={"QG_TOOLS_DIR": str(tools)}
+            "--tools-dir", str(tools), "tools", "fetch", "--lock", str(lock), "--check"
         )
         self.assertEqual(result.returncode, 2, output(result))
         self.assertIn(f"{lock}: expected valid TOML", result.stderr)
@@ -1216,8 +1214,8 @@ class ToolsTests(FixtureCase):
         paths = [checkout, *checkout.rglob("*"), tools, *tools.rglob("*")]
         modes = {path: path.stat().st_mode for path in paths}
         result = subprocess.run(
-            [sys.executable, "-BI", "qg.py", "tools", "fetch", "--check"],
-            cwd=checkout, env=self.env({"QG_TOOLS_DIR": str(tools)}),
+            [sys.executable, "-BI", "qg.py", "--tools-dir", str(tools), "tools", "fetch", "--check"],
+            cwd=checkout, env=self.env(),
             capture_output=True, text=True, check=False,
         )
         self.assertEqual(result.returncode, 0, output(result))
@@ -1310,9 +1308,9 @@ class ToolsTests(FixtureCase):
         stderr = io.StringIO()
         with mock.patch(
             "quality_gate.payload.os.scandir", side_effect=unreadable
-        ), mock.patch.dict(os.environ, {"QG_TOOLS_DIR": str(tools)}):
+        ):
             with contextlib.redirect_stderr(stderr):
-                code = main(["tools", "fetch", "--lock", str(lock)])
+                code = main(["--tools-dir", str(tools), "tools", "fetch", "--lock", str(lock)])
         text = stderr.getvalue()
         self.assertEqual(code, 2, text)
         self.assertIn("jscpd", text)
@@ -1865,7 +1863,7 @@ class ToolsTests(FixtureCase):
         binary.parent.mkdir(parents=True)
         binary.write_text("binary\n", encoding="utf-8")
         result = self.run_qg(
-            "tools", "path", "jscpd", env={"QG_TOOLS_DIR": str(tools)}
+            "--tools-dir", str(tools), "tools", "path", "jscpd"
         )
         self.assertEqual(result.returncode, 0, output(result))
         self.assertEqual(result.stdout.strip(), str(binary))
@@ -1873,7 +1871,7 @@ class ToolsTests(FixtureCase):
     def test_tools_path_prints_the_path_when_not_installed(self) -> None:
         tools = self.base / "missing-tools"
         result = self.run_qg(
-            "tools", "path", "jscpd", env={"QG_TOOLS_DIR": str(tools)}
+            "--tools-dir", str(tools), "tools", "path", "jscpd"
         )
         self.assertEqual(result.returncode, 0, output(result))
         self.assertEqual(
@@ -1884,7 +1882,7 @@ class ToolsTests(FixtureCase):
     def test_tools_path_prints_the_ruff_path(self) -> None:
         tools = self.base / "tools"
         result = self.run_qg(
-            "tools", "path", "ruff", env={"QG_TOOLS_DIR": str(tools)}
+            "--tools-dir", str(tools), "tools", "path", "ruff"
         )
         self.assertEqual(result.returncode, 0, output(result))
         self.assertEqual(
@@ -1942,9 +1940,7 @@ class ToolUseVerificationTests(FixtureCase):
         tools, installation, binary, sentinel, expected = self.ruff_tool()
         binary.write_text(binary.read_text() + "# tampered\n", encoding="utf-8")
         actual = self.payload_digest(installation)
-        result, document = self.run_json(
-            env={"QG_TOOLS_DIR": str(tools)}
-        )
+        result, document = self.run_json(tools_dir=tools)
         self.unsupported_check(
             result,
             document,
@@ -2017,9 +2013,7 @@ class ToolUseVerificationTests(FixtureCase):
                 f"tests_pattern = {json.dumps(r'^Ran (\\d+) tests?')}",
             )
         )
-        result, document = self.run_json(
-            env={"QG_TOOLS_DIR": str(tools)}
-        )
+        result, document = self.run_json(tools_dir=tools)
         self.unsupported_check(
             result,
             document,

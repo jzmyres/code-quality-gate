@@ -48,7 +48,7 @@ Click **Save protection rules**.
 [GitHub environment setup](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments)
 
 Pull requests run the event base's program with `--policy-from` pointing to the
-read-only copy of that base. This keeps the pull request subject to the existing
+read-only copy of that base and `--diff-base` set to its commit. This keeps the pull request subject to the existing
 policy and protected inputs. Manual dispatch runs the candidate's self-check
 against the merge base with the default branch and runs the separate mutation job.
 

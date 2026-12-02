@@ -23,6 +23,7 @@ import urllib.request
 import zipfile
 import zlib
 from collections.abc import Callable, Iterator
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import IO, TypeVar
@@ -59,6 +60,8 @@ class Tool:
 
 _LOCK_OVERRIDE: Path | None = None
 _LOCK_TOOLS: dict[str, Tool] | None = None
+_CACHE_OVERRIDE: ContextVar[Path | None] = ContextVar("tool_cache_override", default=None)
+_TOOLS_OPTION = "qg-tools-dir"
 
 
 def default_lock_path() -> Path:
@@ -83,11 +86,32 @@ def lock_override(path: Path | None, tools: dict[str, Tool] | None = None) -> It
         _LOCK_TOOLS = previous_tools
 
 
+@contextlib.contextmanager
+def tool_cache_override(directory: str | Path | None) -> Iterator[None]:
+    """Use an explicit tool cache for the duration of a gate invocation."""
+    if directory is None:
+        yield
+        return
+    token = _CACHE_OVERRIDE.set(Path(directory).expanduser().resolve())
+    try:
+        yield
+    finally:
+        _CACHE_OVERRIDE.reset(token)
+
+
+def python_tool_args(directory: Path) -> tuple[str, str]:
+    """Pass the cache directory to a Python child independently of its home."""
+    return "-X", f"{_TOOLS_OPTION}={directory}"
+
+
 def tool_cache_dir() -> Path:
     """Resolve the effective cache directory for checksum-verified tools."""
-    configured = os.environ.get("QG_TOOLS_DIR")
-    if configured:
-        return Path(configured).expanduser()
+    override = _CACHE_OVERRIDE.get()
+    if override is not None:
+        return override
+    configured = sys._xoptions.get(_TOOLS_OPTION)
+    if isinstance(configured, str):
+        return Path(configured)
     return Path.home() / ".local" / "share" / "code-quality-gate" / "tools"
 
 

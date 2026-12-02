@@ -1,4 +1,4 @@
-"""Tests for the python_tests adapter and its QG_PYTHON contract."""
+"""Tests for the python_tests adapter and its child command arguments."""
 from __future__ import annotations
 
 import ast
@@ -627,11 +627,11 @@ class PackageOrigin(unittest.TestCase):
         self.add_test(
             "test_abrupt",
             "    def test_abrupt(self):\n"
-            "        import json\n"
             "        import os\n"
             "        import pathlib\n"
             "        import subprocess\n"
-            "        prefix = json.loads(os.environ['QG_PYTHON'])\n"
+            "        runner = next(i for i, arg in enumerate(sys.orig_argv) if arg.endswith('/covrun.py'))\n"
+            "        prefix = sys.orig_argv[:runner + 8]\n"
             "        child = (pathlib.Path(__file__).resolve().parent\n"
             "                 / 'abrupt_child.py')\n"
             "        subprocess.run([*prefix, str(child)], check=True,\n"
@@ -656,11 +656,8 @@ class PackageOrigin(unittest.TestCase):
             "test_sample",
             "    def test_one(self):\n        self.assertTrue(True)\n",
         )
-        result, check = self.unsupported_tests(
-            "not installed",
-            "tools fetch",
-            env={"QG_TOOLS_DIR": str(self.base / "empty-tools")},
-        )
+        self.use_tool_cache(self.base / "empty-tools")
+        result, check = self.unsupported_tests("not installed", "tools fetch", env=self.env())
         self.assertIn("not installed", report_text(check, "reason"))
 
     def test_full_gate_leaves_the_coverage_install_byte_identical(self) -> None:
@@ -696,9 +693,7 @@ class PackageOrigin(unittest.TestCase):
         )
         self.write_config(config)
         before = self.payload_digest(destination)
-        result, document = self.run_json(
-            env={"QG_TOOLS_DIR": str(tools)}
-        )
+        result, document = self.run_json(tools_dir=tools)
         self.assertEqual(result.returncode, 0, output(result))
         self.assertEqual(self.payload_digest(destination), before)
         self.assertEqual(list(destination.rglob("__pycache__")), [])
@@ -745,7 +740,7 @@ class AuthorizedCoverageTests(FixtureCase):
             directory,
             "--allow-protected",
             "tools.lock.toml",
-            env={"QG_TOOLS_DIR": str(tools)},
+            tools_dir=tools,
         )
         assert_tests_pass(self, result, document, 1)
 

@@ -1079,7 +1079,7 @@ def layer_diff_base(root: Path, choice: DiffBaseOverride) -> tuple[DiffBase | No
     default = DiffBaseOverride(policy_bases=dict(choice.policy_bases))
     default.pin(root, ["HEAD"])
     revision, _ = default.policy_bases["HEAD"]
-    hint = "pass --diff-base or QG_DIFF_BASE"
+    hint = "pass --diff-base"
     if revision is None:
         return None, f"HEAD does not name a Git commit; {hint}"
     base = default.for_scope(root, "HEAD")

@@ -78,13 +78,13 @@ class InProcessRunQGTests(FixtureCase):
                 elapsed.sub(", Ns)", result.stderr),
             )
 
-        for name, text in (("passing", BASE_CONFIG), ("failing", failing)):
+        for name, text, status in (("passing", BASE_CONFIG, 0), ("failing", failing, 1)):
             with self.subTest(check=name):
                 self.write_config(text)
                 in_process = self.run_qg("check")
-                with mock.patch.dict(os.environ):
-                    os.environ.pop("QG_PYTHON", None)
+                with mock.patch.object(self, "python_prefix", return_value=[sys.executable, "-I"]):
                     process = self.run_qg_process("check")
+                self.assertEqual(in_process.returncode, status, output(in_process))
                 self.assertEqual(comparable(in_process), comparable(process))
 
 
@@ -125,8 +125,7 @@ class InProcessRunQGTests(FixtureCase):
                 git_dir = self.repo / ".git"
                 entries = sorted(path.relative_to(git_dir) for path in git_dir.rglob("*"))
                 default = self.run_qg("check")
-                with mock.patch.dict(os.environ):
-                    os.environ.pop("QG_PYTHON", None)
+                with mock.patch.object(self, "python_prefix", return_value=[sys.executable, "-I"]):
                     plain = self.run_qg_process("check")
                 self.assertEqual(default.returncode, status, default.stderr)
                 self.assertEqual(comparable(default), comparable(plain))
@@ -136,8 +135,7 @@ class InProcessRunQGTests(FixtureCase):
 
                 in_process = self.run_qg("check", "--ledger", str(ledger_path))
                 in_process_id, in_process_ledger = read_ledger(in_process, "in process")
-                with mock.patch.dict(os.environ):
-                    os.environ.pop("QG_PYTHON", None)
+                with mock.patch.object(self, "python_prefix", return_value=[sys.executable, "-I"]):
                     process = self.run_qg_process("check", "--ledger", str(ledger_path))
                 self.assertEqual(in_process.returncode, status, in_process.stderr)
                 self.assertEqual(in_process_ledger["exit_status"], status)

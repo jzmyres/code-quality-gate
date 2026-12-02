@@ -4,18 +4,14 @@ from __future__ import annotations
 import json
 import os
 import re
-import subprocess
 import sys
 import tempfile
 import time
 from collections.abc import Callable
-from dataclasses import asdict, dataclass, replace
+from dataclasses import dataclass, replace
 from itertools import zip_longest
 from pathlib import Path
 from typing import NotRequired, TypedDict, TypeGuard
-
-if __name__ == "__main__":
-    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from quality_gate import policy, resources, test_results
 from quality_gate.adapter_core import (
@@ -26,6 +22,8 @@ from quality_gate.adapter_core import (
     suite_spec,
 )
 from quality_gate.adapter_core import ElispTestsSpec as ElispTestsSpec
+from quality_gate.elisp_shards import lisp_string as lisp_string
+from quality_gate.elisp_shards import STAGE_FILENAME, selected_worker_count, stage_worker
 from quality_gate.files import MeasurementUnavailableError, select_files
 from quality_gate.gate_result import (
     CheckResult,
@@ -194,26 +192,12 @@ def _parse_spec(raw: dict[str, object], root: Path | None, path: Path, key: str)
     return ElispTestsSpec(suite, *common_spec(raw, root, path, key))
 
 
-def lisp_string(value: str) -> str:
-    """Quote a Python string for literal interpolation into a batch Emacs form."""
-    return json.dumps(value, ensure_ascii=False)
-
-
 def _command(spec: ElispTestsSpec, root: Path, files: list[str], stage: Path, result: Path) -> list[str]:
     directories = [item for directory in spec.load_path for item in ("-L", directory)]
     paths = " ".join(lisp_string(name) for name in files)
     form = (f"(qg-elisp-stage-run {lisp_string(str(root) + os.sep)} '({paths}) "
             f"{lisp_string(spec.suite)} {lisp_string(str(result))})")
     return [spec.emacs, "-Q", "--batch", *directories, "-l", str(stage), "--eval", form]
-
-
-def _stage(directory: Path, index: int, workers: int, ready: Path) -> None:
-    source = Path(__file__).with_name("elisp") / "qg-elisp-child.el"
-    stage = directory / "stage.el"
-    text = source.read_text(encoding="utf-8").replace("qg-elisp-child", "qg-elisp-stage")
-    if workers > 1:
-        text += f"\n(setq qg-elisp-stage--shard '({index} {workers} {lisp_string(str(ready))}))\n"
-    stage.write_text(text, encoding="utf-8")
 
 
 class _ErtResult(TypedDict):
@@ -277,82 +261,17 @@ class _Shards:
 
     def command(self, index: int) -> list[str]:
         workdir = self.workdir(index)
-        return _command(self.spec, self.root, self.selected, workdir / "stage.el", RunState(workdir).result)
-
-    def tmpdir(self, index: int) -> Path:
-        return self.temporary / f"qg-t-{index}"
-
-
-def _write_status(workdir: Path, status: int | str) -> None:
-    staged = workdir / "exit.tmp"
-    staged.write_text(json.dumps(status), encoding="utf-8")
-    staged.rename(workdir / "exit.json")
-
-
-def _launch(shards: _Shards, index: int, workers: int) -> subprocess.Popen[bytes] | None:
-    workdir = shards.workdir(index)
-    workdir.mkdir()
-    try:
-        temporary = shards.tmpdir(index)
-        temporary.mkdir(mode=0o700)
-        _stage(workdir, index, workers, shards.ready)
-        return subprocess.Popen(
-            emacs_scratch_command(tuple(shards.command(index)), workdir),
-            cwd=shards.root, stdin=subprocess.DEVNULL,
-            env=os.environ | {"TMPDIR": str(temporary)},
+        return _command(
+            self.spec, self.root, self.selected, workdir / STAGE_FILENAME, RunState(workdir).result,
         )
-    except OSError as error:
-        _write_status(workdir, str(error))
-        return None
-
-
-def _selected_worker_count(path: Path, limit: int) -> int | None:
-    try:
-        workers = load_json(path.read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        return None
-    if not isinstance(workers, int) or not _count(workers) or not 1 <= workers <= limit:
-        raise ValueError(f"expected worker count 1 through {limit}, got {workers!r}")
-    return workers
-
-
-def _record_exits(shards: _Shards, pending: dict[int, subprocess.Popen[bytes]]) -> None:
-    for index, process in list(pending.items()):
-        status = process.poll()
-        if status is not None:
-            _write_status(shards.workdir(index), status)
-            del pending[index]
-
-
-def _launch_followers(shards: _Shards, pending: dict[int, subprocess.Popen[bytes]], workers: int) -> None:
-    for index in range(1, workers):
-        child = _launch(shards, index, workers)
-        if child is not None:
-            pending[index] = child
-
-
-def _supervise() -> None:
-    raw_spec, root, selected, directory, temporary, limit = json.load(sys.stdin)
-    shards = _Shards(ElispTestsSpec(**raw_spec), Path(root), selected, Path(directory), Path(temporary))
-    first = _launch(shards, 0, limit)
-    if first is None:
-        return
-    pending = {0: first}
-    workers = None
-    while pending:
-        time.sleep(0.01)
-        _record_exits(shards, pending)
-        if workers is not None:
-            continue
-        workers = _selected_worker_count(shards.ready, limit)
-        if workers is not None:
-            _launch_followers(shards, pending, workers)
-
 
 def _run_shards(shards: _Shards, limit: int) -> RunResult:
-    argv = [sys.executable, "-I", str(Path(__file__).resolve())]
-    request = [asdict(shards.spec), str(shards.root), shards.selected, str(shards.directory),
-               str(shards.temporary), limit]
+    argv = [sys.executable, "-I", str(Path(__file__).with_name("elisp_shards.py"))]
+    commands = [
+        emacs_scratch_command(tuple(shards.command(index)), shards.workdir(index))
+        for index in range(limit)
+    ]
+    request = [str(shards.directory), str(shards.temporary), commands]
     return run(argv, cwd=shards.root, stdin=json.dumps(request).encode("utf-8"),
                limits=RunLimits(budget_seconds=shards.spec.budget_seconds))
 
@@ -838,7 +757,7 @@ def _group_failures(group: RunResult) -> list[_ShardFailure]:
 def _shard_reports(
     shards: _Shards, limit: int, version: str, group: RunResult
 ) -> tuple[list[_ErtReport], list[_ShardFailure]]:
-    reported_workers = _selected_worker_count(shards.ready, limit)
+    reported_workers = selected_worker_count(shards.ready, limit)
     workers = reported_workers or 1
     documents: dict[int, _ErtReport] = {}
     failures: list[_ShardFailure] = []
@@ -1048,8 +967,8 @@ def probe_suite(
     assert isinstance(spec, ElispTestsSpec)
     state = RunState(directory)
     report = state.result
-    stage = directory / "stage.el"
-    _stage(directory, 0, 1, report)
+    stage = directory / STAGE_FILENAME
+    stage_worker(directory, 0, 1, report)
     with stage.open("a", encoding="utf-8") as stream:
         stream.write(_SUITE_PROBE)
     request = state.write_request(selection, excluded=())
@@ -1082,7 +1001,3 @@ ADAPTER = AdapterDescriptor(
     measures="tree",
     layer="no_debt",
 )
-
-
-if __name__ == "__main__":
-    _supervise()

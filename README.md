@@ -147,7 +147,7 @@ Python; only the Python adapters put the pinned coverage wheel on `sys.path`. Th
 to run as `python3 -I qg.py`, so the consuming repository's modules cannot leak into it.
 
 The gate's test suite requires batch Emacs and the pinned tool cache populated by `tools fetch`.
-Pass `QG_TOOLS_DIR` to use a specific cache. Tests run with disposable home directories, and
+Pass `--tools-dir DIR` before the gate subcommand to use a specific cache. Tests run with disposable home directories, and
 intentional skips in test sources need a reason in `tests/support_environment_skips.py`.
 The real pytest integrations require pytest in the test interpreter and run by explicit selection.
 
@@ -189,7 +189,7 @@ Define a new check's `ADAPTER` in its own module and add it to the tuple in `ada
 An adapter is a descriptor, not a branch in the core. It declares its name, configuration keys and
 parser, run function, location coverage, number display, subject noun, failure wording,
 direction rule, extra baseline keys ("extra trusted inputs"), baseline handling, budget and whether it
-runs a test suite (`runs_suite`, described with `check` below). The parser declares each
+runs a test suite (`runs_suite`). The parser declares each
 configured check's evidence; a check produces tests exactly when that evidence includes `tests`.
 The registry is the only list of supported adapters. A test adapter reports how many tests ran and
 were skipped, and its outcome. A metric adapter returns findings. Verification's
@@ -368,7 +368,10 @@ key and file can then be deleted by hand.
 Use `env_surface` to enforce a policy for environment reads and writes. Give
 each allowed name or prefix an owner, such as
 `allow = [{ name = "HOME", owner = "POSIX" }]`, and list the check in the
-classes it should scan. A computed access has no literal name and cannot be allowlisted.
+classes it should scan. A computed access has no statically resolved name and is blocked by
+default. `allow_computed_python = true` permits inventorying unnamed Python environment
+mappings and writes while still blocking unresolved keyed reads and enforcing the allowlist
+for known names. The gate's own policy uses this setting for process environment handling.
 The Python AST and Emacs Lisp reader handle `.py`, Python shebang scripts, and
 `.el` files. The shell driver uses the shared pinned shfmt JSON parser.
 Reader errors and selected files without a driver fail with the file path in
@@ -1074,11 +1077,18 @@ owner's read, write and search bits on every directory before removing its conte
 removal that still fails is a decision error naming the directory and the operating-system error;
 it is never ignored. No policy key enables or disables this rule.
 
-A test launcher that starts the consumer's Python programs as subprocesses must use the same prefix.
-The gate exports it as `QG_PYTHON`, a JSON array of strings, in the test command's environment:
+A test launcher that starts the consumer's Python programs as subprocesses uses the same prefix.
+Set `{python-prefix}` as a separate argument in the configured `run` list to pass the prefix
+as a JSON array of strings. For example:
 
-    prefix = json.loads(os.environ["QG_PYTHON"]) if "QG_PYTHON" in os.environ else [sys.executable, "-I"]
-    subprocess.run([*prefix, "path/to/program.py"], env=os.environ.copy(), check=True)
+    run = ["{python}", "tests/launch.py", "{python-prefix}"]
+
+The launcher can use that argument as follows:
+
+    prefix = json.loads(sys.argv[1])
+    subprocess.run([*prefix, "path/to/program.py"], check=True)
+
+The bundled shard runner receives its worker prefix through `--python-prefix`.
 
 Pass the environment through to the child. The child then writes its own coverage dataset, which the
 adapter combines with the test process's data. The adapter creates the one gate-owned coverage
@@ -1129,8 +1139,7 @@ are in `diagnostics.output_tail`.
 
 The standard profile requires this check for Python and Emacs Lisp, with a
 threshold of zero tests passing on the base. List it in the relevant code
-classes and give the run a judged base using `--diff-base REV` or
-`QG_DIFF_BASE`. The check compares native IDs discovered by configured
+classes and give the run a judged base using `--diff-base REV`. The check compares native IDs discovered by configured
 `python -m unittest`, bundled `test_shards.py`, pytest (module or executable),
 `python -m doctest FILE...`, and Emacs Lisp ERT suites. It judges IDs that are
 new and IDs whose own test definition changed. It compares the Python method
@@ -1576,12 +1585,11 @@ with `scope = "changed"`, and for Emacs Lisp and shell in the `native-shape` che
 landed changes in a clean checkout. When the policy supplies the base and it resolves to HEAD
 on a clean tree, the shape check reports that it was not measured and the gate rejects the run.
 An empty diff from an explicit base passes and reports the judged commit with no changed definitions.
-A caller can also pass `--diff-base` directly or set `QG_DIFF_BASE`. A runner gates one item from
+A caller can also pass `--diff-base` directly. A runner gates one item from
 the item's base commit, and CI supplies the pushed base. A gate run resolves the caller's base once
 before any adapter runs, and every check that diffs uses that commit, so a branch
-that moves during the run cannot make checks judge different changes. The variable must name a
-commit: an existing tree or blob is a configuration error that names the variable and its value,
-never a fallback to the policy `base`.
+that moves during the run cannot make checks judge different changes. The flag must name a commit. An existing tree or blob is a configuration
+error that names the flag and its value.
 
 ### Variant dispatch
 
@@ -1850,8 +1858,9 @@ selected test-shaped Python file. A function no such file names is a finding wit
 `no test names it`: it has no tests, and mutation testing cannot show its tests can fail. Each
 mutant is written to a copy of the repository in a temporary directory; the working tree is never
 written. The mutant run, and the baseline run of the unmutated copy, get a fresh allowlisted
-environment: `PATH`, `LANG` and `LC_ALL` from the gate's own environment, the `QG_PYTHON` and
-`PYTHONDONTWRITEBYTECODE` values the gate adds, and its resolved `QG_TOOLS_DIR`.
+environment including `PATH`, `LANG` and `LC_ALL` from the gate's environment and
+`PYTHONDONTWRITEBYTECODE` from the gate. Python mutation children receive the resolved tools
+directory as an interpreter argument.
 `PWD` points to the copied repository, and `HOME` and `TMPDIR` point to private directories
 alongside it. Temporary test repositories can then use their own configuration discovery. Every `PATH` entry is resolved with `os.path.realpath` and written as
 its absolute path, with an empty entry resolved as the gate's current directory; an entry inside
@@ -2069,7 +2078,7 @@ The metric version is `shell-xtrace/1`.
     python3 -I qg.py tools path ruff
 
 `tools fetch` reads the gate's `tools.lock.toml` (or `--lock FILE`) and installs every pinned tool under
-`QG_TOOLS_DIR`, which defaults to `~/.local/share/code-quality-gate/tools`, as `NAME-VERSION/`. It
+the selected cache as `NAME-VERSION/`. It uses `~/.local/share/code-quality-gate/tools` by default. It
 downloads with `urllib`, verifies the archive SHA-256, extracts into a temporary directory inside the
 tools directory, and computes the full tree's payload digest before moving it into place. It refuses
 an archive hash or payload digest mismatch, or an unsafe archive member (absolute path, `..`, link, or
@@ -2146,8 +2155,8 @@ digest before the gate moves it into place. The extraction requires no root priv
 `tools path NAME` prints the expected binary path, whether or not the tool is installed, so scripts can
 locate the cache. An unknown tool name exits 2.
 
-The default tools directory is shared by every repository using the gate on this machine. Set
-`QG_TOOLS_DIR` to use a different cache (for example in a container or a test).
+The default tools directory is shared by every repository using the gate on this machine.
+Use `python3 -I qg.py --tools-dir DIR tools fetch` to select a different cache.
 
 ### check
 
@@ -2160,7 +2169,6 @@ The default tools directory is shared by every repository using the gate on this
     python3 -I qg.py check --prune all
     python3 -I qg.py check --policy-from DIR
     python3 -I qg.py check --policy-from DIR --allow-protected ruff.toml
-    QG_AGENT=1 python3 -I qg.py check --only lint
 
 `check` runs `inventory` and `hygiene`, then `module-contracts` if enabled, followed by the
 remaining configured checks in policy order. It prints progress on stdout and failures on stderr.
@@ -2201,7 +2209,7 @@ The [gate delta acceptance cases](docs/GATE-DELTA-CASES.md) exercise coverage,
 corpus membership, runtime inputs, dependency binding, and input identity changes.
 
 `--diff-base REV` identifies the change judged by diff-sensitive checks in either
-complete scope. It overrides `QG_DIFF_BASE`. When both are absent, the effective policy
+complete scope. When the flag is omitted, the effective policy
 supplies each check's judged base. `--base` sets the scope reference independently.
 The debt order uses the same override and defaults to HEAD on a dirty tree. With baseline or advisory
 checks and no judged base on a clean tree, the result says the rule was not measured. When findings
@@ -2258,17 +2266,6 @@ Gate-authored Git inspection suppresses optional Git writes, including index
 stat refreshes. This guarantee excludes the opted-in ledger append, explicit
 `--prune` writes, policy checks and their subprocesses, Git-configured external
 helpers, partial-clone lazy fetching, and concurrent writers.
-
-`QG_AGENT=1` marks an agent sandbox. `check` selects the whole policy by default, or the
-`--only` check IDs and their requirements. If any selected adapter declares `runs_suite`,
-the command exits 2 before running any checks and prints one message to stderr.
-For example, `--only crap` can produce this message:
-
-    qg.py: check: refused inside an agent sandbox (QG_AGENT=1): selected checks run a test suite: tests (python_tests), crap (python_crap). the runner's gate runs the test suites once per candidate and returns its log; run focused tests directly, or a static check with --only NAME; allowed here: lint
-
-The message names each refused check and its adapter. The `allowed here` list contains
-the policy's static check IDs. Select a static check with `--only` to run it inside the
-sandbox. Leave `QG_AGENT` unset or set it to another value for normal check behavior.
 
 `check --json` writes exactly one JSON result to stdout and sends all human-readable lines to stderr.
 The result schema is `3`; a `--policy-from` result is schema `4` and adds `trust` (see below). Its
@@ -2651,8 +2648,7 @@ complexity. See the [repository map field reference](docs/SCHEMA.md#repository-m
   git work tree, an unknown inventory class or check id for pruning, a malformed tool lock, a missing
   `--policy-from` trusted directory, a trusted directory inside the candidate, a gate program inside
   the candidate, a protected input, tool payload or gate file that changed during the run, a run or
-  test temporary directory that cannot be removed, or a `check` refused under `QG_AGENT=1` because a
-  selected check runs a test suite.
+  test temporary directory that cannot be removed.
 
 ## Configuration
 
@@ -2830,7 +2826,7 @@ Notes:
   `changed` scope, the caller's judged-diff override replaces `base`. The check's measurement
   reports the judged commit and its source.
 * A `python_tests` check needs `run` and a one-group `tests_pattern`; `skipped_pattern` is optional
-  with one group. Its `{python}` token and `QG_PYTHON` export are described above.
+  with one group. Its `{python}` and `{python-prefix}` tokens are described above.
 * A `python_crap` check needs `requires`, naming one `python_tests` check declared earlier in the
   policy, and may name a `baseline` path, which must exist; without one it accepts no baseline
   entries. Its `threshold` defaults to 6 and must be finite. Its files come from the classes that
@@ -2849,9 +2845,8 @@ Notes:
   and `crap_check`, and accepts `scope` (`changed` or `tree`, default `changed`), `max_chain`
   (default 6), `clone_min_tokens` (20-49, default 30) and `clone_similarity` (0.5-1.0, default
   0.95). Its files come from the classes that list it, minus test files, and CPF's limit is the
-  `threshold` of the `python_crap` or `elisp_crap` check `crap_check` names. `QG_DIFF_BASE` replaces `base` in
-  both scopes, and the check's measurement names the commit it judged and whether `QG_DIFF_BASE`
-  or the policy key named it.
+  `threshold` of the `python_crap` or `elisp_crap` check `crap_check` names. `--diff-base` replaces `base` in both scopes. The check's measurement names the
+  judged commit and its source.
 * A `mutation` check enforces every finding and accepts no `baseline` key. `scope` is
   `changed`; `base` is required. `mutant_seconds` (default 10), `function_mutants` (default 20)
   and `run_seconds` (default 300) are positive integers. Its files come from the classes that list
@@ -3053,11 +3048,9 @@ paths. A test that needs to patch the gate patches it in-process around `run_qg`
 evidence-cleanup helpers `run_evidence_check` and
 `run_worklist_with_evidence` start `qg.py` themselves to run it with fatal resource warnings, and
 `tests/test_python_crap.py`'s `test_settings_stay_canonical_after_validation` starts a modified
-gate copy directly. `QG_PYTHON` starts the `run_qg_process` and evidence-cleanup subprocesses when
-the gate exports it, so the gate's own Python programs are measured by the `crap` check. Clone-gate
-tests use a fake jscpd in a temporary
-`QG_TOOLS_DIR`; one test runs the real pinned jscpd and fails, rather than skipping, when the tool is
-not installed. Command-check tests use the real command; the real ruff test runs only when the pinned
+gate copy directly. The `run_qg_process` and evidence-cleanup subprocesses reuse the coverage
+launcher's arguments so the `crap` check measures them. Clone-gate tests use a fake jscpd in a
+temporary cache. One test requires the real pinned jscpd. Command-check tests use the real command; the real ruff test runs only when the pinned
 ruff binary exists and proves enforcement: an unused import is rejected with F401, then the repaired
 fixture is accepted, including files whose names contain a space and begin with `-`. `tools fetch`
 tests build local tarballs, wheels, and conda archives and fetch them via `file://`
@@ -3155,7 +3148,7 @@ runtime versions before running checks; the standalone Python assertion includes
 The workflow itself is proven only by the CI run after landing, which the designer checks.
 
 The container jobs set up packages, pinned runtimes, and caches as root. They then create an
-unprivileged `gate` user and give it ownership of the checkout and `QG_TOOLS_DIR`. Tool fetching,
+unprivileged `gate` user and give it ownership of the checkout and the cache in its home. Tool fetching,
 gate checks, and mutation tests run as that user through `runuser`. A restored tools cache keeps
 its modes and changes only ownership, so read-only payloads stay read-only.
 
@@ -3173,11 +3166,10 @@ Click **Save protection rules**.
 [GitHub environment setup](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments)
 
 On pull requests the matrix extracts the event's base SHA into a read-only
-directory, fetches tools using the base gate, and runs its `qg.py check --full
---policy-from` against the candidate. The base supplies the policy and
-`QG_DIFF_BASE` so a pull request is judged against the rules it proposes to change.
-On manual dispatch the matrix runs `make -k check` on the candidate with the merge
-base of the default branch as `QG_DIFF_BASE`. The separate Debian 13 mutation job
+directory, fetches tools using the base gate, and runs its
+`qg.py check --full --diff-base REV --policy-from DIR` against the candidate.
+On manual dispatch the matrix runs `make -k check` on the candidate with `DIFF_BASE`
+set to the merge base of the default branch. The separate Debian 13 mutation job
 runs only on manual dispatch and restores the same Debian tools cache before
 running `make mutation`.
 
@@ -3198,7 +3190,6 @@ bound comfortably above the normal duration is enough to stop a hung job.
 Reproduce the manual self-check locally with the same tools cache. The workflow tests use
 `ruamel.yaml` in the Python that runs the suite (`python3-ruamel.yaml` on Debian and Ubuntu).
 
-    export QG_TOOLS_DIR=/tmp/qg-tools
     python3 -I qg.py tools fetch
     make -k check
 

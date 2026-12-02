@@ -23,7 +23,7 @@ paths = ["ruff.toml"]
 [classes.python]
 code = true
 description = "Python programs: the gate command itself"
-checks = ["api-shape", "lint", "types", "untyped-interior", "names", "clones", "tests", "crap", "shape", "variant-dispatch", "parallel-variants", "verification", "source-chars", "comments", "swallowed_errors", "compat_shims", "speculative_generality", "domain_model", "module-graph", "surface-owner", "dead-code", "fails-first"]
+checks = ["api-shape", "lint", "types", "untyped-interior", "names", "clones", "tests", "crap", "shape", "variant-dispatch", "parallel-variants", "verification", "source-chars", "comments", "swallowed_errors", "compat_shims", "speculative_generality", "domain_model", "env_surface", "module-graph", "surface-owner", "dead-code", "fails-first"]
 
 [classes.entry]
 code = true
@@ -33,7 +33,7 @@ checks = ["api-shape", "lint", "types", "names", "clones", "tests", "crap", "sha
 [classes.test]
 code = true
 description = "Python tests that execute the gate on fixture repositories"
-checks = ["lint", "types", "names", "clones", "tests", "test-cost", "verification", "source-chars", "comments", "swallowed_errors", "compat_shims", "speculative_generality", "domain_model", "module-graph", "fails-first"]
+checks = ["lint", "types", "names", "clones", "tests", "test-cost", "verification", "source-chars", "comments", "swallowed_errors", "compat_shims", "speculative_generality", "domain_model", "env_surface", "module-graph", "fails-first"]
 
 [classes.hooks]
 code = true
@@ -369,7 +369,12 @@ allowed_dependencies = ["core", "python", "python-crap", "other-adapters", "test
 [modules.elisp-tests]
 files = ["quality_gate/elisp_tests.py"]
 entry_points = ["quality_gate/elisp_tests.py"]
-allowed_dependencies = ["core", "test-results"]
+allowed_dependencies = ["core", "elisp-shards", "test-results"]
+
+[modules.elisp-shards]
+files = ["quality_gate/elisp_shards.py"]
+entry_points = ["quality_gate/elisp_shards.py"]
+allowed_dependencies = []
 
 [modules.test-results]
 files = ["quality_gate/test_results.py", "quality_gate/resources.py"]
@@ -477,6 +482,7 @@ enforcement = "enforced"
 boundary = [
     "quality_gate/cli.py",
     "quality_gate/elisp_lang.py",
+    "quality_gate/elisp_shards.py",
     "quality_gate/env_surface.py",
     "quality_gate/policy.py",
     "quality_gate/ratchet.py",
@@ -530,9 +536,12 @@ enforcement = "advisory"
 adapter = "env_surface"
 tier = 1
 enforcement = "enforced"
-baseline = "quality-gate-env-surface.toml"
+allow_computed_python = true
 allow = [
     {name = "HOME", owner = "POSIX"},
+    {name = "LANG", owner = "POSIX"},
+    {name = "LC_ALL", owner = "POSIX"},
+    {name = "GIT_NO_REPLACE_OBJECTS", owner = "Git"},
     {name = "PATH", owner = "POSIX"},
     {name = "TMPDIR", owner = "POSIX"},
     {prefix = "XDG_", owner = "XDG Base Directory"},

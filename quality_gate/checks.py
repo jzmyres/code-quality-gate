@@ -1631,7 +1631,7 @@ def _reject_unknown_checks(config: Config, identifiers: list[str]) -> None:
             )
 
 
-def selected_check_ids(config: Config, only_ids: list[str] | None) -> list[str] | None:
+def _selected_check_ids(config: Config, only_ids: list[str] | None) -> list[str] | None:
     """Validate requested names and include the prerequisites needed for their execution."""
     if only_ids is None:
         return None
@@ -1727,13 +1727,6 @@ def _advisory_selection(config: Config, layer: str | None) -> list[CheckDef]:
             and (layer is None or check.layer == layer)]
 
 
-def _ensure_advisory_suites_allowed(config: Config, order: list[str]) -> None:
-    if os.environ.get("QG_AGENT") == "1":
-        refused = [name for name in order if _check_descriptor(config.checks[name]).runs_suite]
-        if refused:
-            raise UsageError(f"advisory debt: suite checks unavailable with QG_AGENT=1: {', '.join(refused)}")
-
-
 def advisory_results(
     root: Path, config: Config, *, base_override: DiffBaseOverride | None = None, layer: str | None = None,
 ) -> list[CheckResult]:
@@ -1742,7 +1735,6 @@ def advisory_results(
     if not selected:
         return []
     order = needed_order(config, selected)
-    _ensure_advisory_suites_allowed(config, order)
     if base_override is None:
         base_override = resolve_diff_base(root)
     base_override.pin(root, _policy_diff_references(config, order))
@@ -1915,7 +1907,7 @@ def _run_check_engine(
         code, document = _prune_option_error(config, requested, problem)
         gate_result.add_scope(document, scope)
         return code, document
-    selected = selected_check_ids(config, selection.only_ids)
+    selected = _selected_check_ids(config, selection.only_ids)
     scope.judged.pin(root, _policy_diff_references(config, selected))
     day = datetime.date.today()
     scope.evaluation_date = day.isoformat()

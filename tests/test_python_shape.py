@@ -783,9 +783,9 @@ class ShapeCase(FixtureCase):
         )
 
     def run_shape(
-        self, env: dict[str, str] | None = None
+        self, *args: str
     ) -> tuple[subprocess.CompletedProcess[str], dict[str, object], dict[str, object]]:
-        result, document = self.run_json("--only", "shape", env=env)
+        result, document = self.run_json("--only", "shape", *args)
         return result, document, self.check_by_id(document, "shape")
 
     def policy_base(self, revision: str = "HEAD^") -> dict[str, str]:
@@ -813,9 +813,9 @@ class ShapeCase(FixtureCase):
         return check
 
     def errored(
-        self, env: dict[str, str] | None = None
+        self, *args: str
     ) -> tuple[dict[str, object], dict[str, object]]:
-        result, document, check = self.run_shape(env)
+        result, document, check = self.run_shape(*args)
         self.assertEqual(result.returncode, 2, output(result))
         self.assertEqual(document["decision"], "error")
         self.assertEqual(check["outcome"], "error")
@@ -1308,7 +1308,7 @@ class UncalledTests(ShapeCase):
 
 
 class DiffBaseTests(ShapeCase):
-    """QG_DIFF_BASE names the change, and the measurement says which one."""
+    """--diff-base names the change, and the measurement says which one."""
 
     def setUp(self) -> None:
         super().setUp()
@@ -1323,13 +1323,13 @@ class DiffBaseTests(ShapeCase):
         self.base_commit({"pkg/app.py": COMPLEX_BASE})
         base = self.override_base()
         self.commit({"pkg/app.py": CPF_FRAGMENT})
-        result, _document, check = self.run_shape(env={"QG_DIFF_BASE": base})
+        result, _document, check = self.run_shape("--diff-base", base)
         self.assertEqual(result.returncode, 1, output(result))
         self.assertEqual(len(report_array(check, "findings")), 1, check["findings"])
         subject = report_text(report_rows(check, "findings")[0], "subject")
         self.assertIn("CPF pkg/app.py:process CC 7 -> 3", report_text(subject))
         self.assertIn("helper pkg/app.py:_step", report_text(subject))
-        assert_base_measurement(self, check, base, "QG_DIFF_BASE")
+        assert_base_measurement(self, check, base, "--diff-base")
 
     def test_hidden_worktree_edits_keep_the_judged_lines(self) -> None:
         self.base_commit({"pkg/app.py": COMPLEX_BASE})
@@ -1346,18 +1346,13 @@ class DiffBaseTests(ShapeCase):
         self.base_commit({"pkg/app.py": COMPLEX_BASE})
         self.commit({"pkg/app.py": CPF_FRAGMENT})
         head = self.override_base()
-        for args, env, source in (
-            (("--diff-base", "HEAD"), None, "--diff-base"),
-            ((), {"QG_DIFF_BASE": "HEAD"}, "QG_DIFF_BASE"),
-        ):
-            with self.subTest(source=source):
-                result, document = self.run_json("--only", "shape", *args, env=env)
-                check = self.check_by_id(document, "shape")
-                self.assertEqual(result.returncode, 0, output(result))
-                self.assertEqual(check["outcome"], "pass")
-                self.assertEqual(report_value(check, "measurement", "functions"), 0)
-                assert_base_measurement(self, check, head, source)
-                self.assertIn(f"check: shape: judged {head}: no changed definitions", result.stderr)
+        result, document = self.run_json("--only", "shape", "--diff-base", "HEAD")
+        check = self.check_by_id(document, "shape")
+        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(check["outcome"], "pass")
+        self.assertEqual(report_value(check, "measurement", "functions"), 0)
+        assert_base_measurement(self, check, head, "--diff-base")
+        self.assertIn(f"check: shape: judged {head}: no changed definitions", result.stderr)
 
     def test_a_dirty_head_judges_the_worktree(self) -> None:
         self.base_commit({"pkg/app.py": COMPLEX_BASE})
@@ -1410,7 +1405,7 @@ class DiffBaseTests(ShapeCase):
         self.assertEqual(check["execution"], "not_run")
         self.assertFalse(check["satisfied"])
         self.assertEqual(check["reason"], (
-            "no change from HEAD to judge on a clean tree; pass --diff-base or QG_DIFF_BASE"
+            "no change from HEAD to judge on a clean tree; pass --diff-base"
         ))
         self.assertNotIn("measurement", check)
 
@@ -1427,22 +1422,22 @@ class DiffBaseTests(ShapeCase):
         self.base_commit({"pkg/app.py": COMPLEX_BASE})
         base = self.override_base()
         self.commit({"pkg/app.py": CPF_FRAGMENT, "tests/test_app.py": QF12_TEST})
-        result, _document, check = self.run_shape(env={"QG_DIFF_BASE": base})
+        result, _document, check = self.run_shape("--diff-base", base)
         self.assertEqual(result.returncode, 0, output(result))
         self.assertEqual(check["outcome"], "pass")
-        assert_base_measurement(self, check, base, "QG_DIFF_BASE")
+        assert_base_measurement(self, check, base, "--diff-base")
 
     def test_an_empty_value_is_a_configuration_error_naming_it(self) -> None:
         self.base_commit({"pkg/app.py": COMPLEX_BASE})
         self.commit({"pkg/app.py": CPF_FRAGMENT})
-        document, _check = self.errored(env={"QG_DIFF_BASE": ""})
-        self.assertIn("QG_DIFF_BASE", report_text(document, "error"))
+        document, _check = self.errored("--diff-base", "")
+        self.assertIn("--diff-base", report_text(document, "error"))
 
     def test_an_unresolvable_value_is_a_configuration_error_naming_it(self) -> None:
         self.base_commit({"pkg/app.py": COMPLEX_BASE})
         self.commit({"pkg/app.py": CPF_FRAGMENT})
-        document, _check = self.errored(env={"QG_DIFF_BASE": "no-such-revision"})
-        self.assertIn("QG_DIFF_BASE", report_text(document, "error"))
+        document, _check = self.errored("--diff-base", "no-such-revision")
+        self.assertIn("--diff-base", report_text(document, "error"))
         self.assertIn("no-such-revision", report_text(document, "error"))
 
 
@@ -2425,10 +2420,10 @@ class ShippedPolicyTests(FixtureCase):
                          {"entry", "python", "test", "elisp", "elisp-suite"})
 
     def run_shipped_shape(
-        self, env: dict[str, str] | None = None
+        self, *args: str
     ) -> tuple[subprocess.CompletedProcess[str], dict[str, object], dict[str, object]]:
         result = self.run_qg_process(
-            "check", "--json", "--only", "shape", env=self.default_tool_env() | (env or {}),
+            "check", "--json", "--only", "shape", *args, env=self.default_tool_env(),
         )
         document = self.parse_json(result)
         contract = self.check_by_id(document, "module-contracts")
@@ -2446,14 +2441,14 @@ class ShippedPolicyTests(FixtureCase):
     def test_the_shipped_policy_fails_an_untested_wrapper_from_its_base(self) -> None:
         base = self.add_wrapper()
         result, _document, check = self.run_shipped_shape(
-            env={"QG_DIFF_BASE": base}
+            "--diff-base", base
         )
         self.assertEqual(result.returncode, 1, output(result))
         subjects = [item["subject"] for item in report_rows(check, "findings")]
         self.assertEqual(len(subjects), 1, subjects)
         self.assertTrue(report_text(subjects[0]).startswith("PTW-SU quality_gate/mod.py:render "), subjects)
         self.assertEqual(
-            report_value(check, "measurement", "base"), {"commit": base, "source": "QG_DIFF_BASE"}
+            report_value(check, "measurement", "base"), {"commit": base, "source": "--diff-base"}
         )
 
     def test_the_shipped_policy_does_not_measure_a_clean_tree_without_the_variable(self) -> None:

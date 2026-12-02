@@ -5,7 +5,6 @@ import argparse
 import contextlib
 import io
 import json
-import os
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -23,67 +22,17 @@ from .files import (
     resolve_scope,
 )
 from .gate_result import PATH_FIELD, add_scope, error_document, read_repository_map
-from .policy import LAYER_ORDER, CheckDef, Config, GateError, UsageError
+from .policy import LAYER_ORDER, Config, GateError, UsageError
 from .runner import ScratchCleanupError, scratch_run
 from .tools import (
     command_tools_fetch,
     command_tools_path,
     default_lock_path,
     load_tools,
+    tool_cache_override,
 )
 from .trust import prepare_trust
 from .worklist import command_debt, command_worklist
-
-AGENT_SANDBOX_ENV = "QG_AGENT"
-AGENT_REFUSAL = (
-    "qg.py: check: refused inside an agent sandbox (QG_AGENT=1): "
-    "selected checks run a test suite: {refused}. "
-    "the runner's gate runs the test suites once per candidate and returns "
-    "its log; run focused tests directly, or a static check with --only NAME; "
-    "allowed here: {allowed}"
-)
-
-
-def _agent_allowed_check_names(config: Config) -> str:
-    """The policy's check ids whose adapters do not run a suite."""
-    return ", ".join(
-        check.id for check in config.checks.values()
-        if not ADAPTERS[check.adapter].runs_suite
-    )
-
-
-def _agent_selected_checks(
-    config: Config, only_ids: list[str] | None
-) -> list[CheckDef]:
-    """The checks `check` selects, exactly as the check command selects them."""
-    if only_ids is None:
-        return list(config.checks.values())
-    identifiers = checks.selected_check_ids(config, only_ids)
-    assert identifiers is not None
-    return [config.checks[identifier] for identifier in identifiers if identifier in config.checks]
-
-
-def _agent_refusal(config: Config, selected: list[CheckDef]) -> str | None:
-    """The refusal message when a selected check runs a whole test suite."""
-    refused = [
-        check for check in selected
-        if ADAPTERS[check.adapter].runs_suite
-    ]
-    if not refused:
-        return None
-    return AGENT_REFUSAL.format(
-        refused=", ".join(f"{check.id} ({check.adapter})" for check in refused),
-        allowed=_agent_allowed_check_names(config) or "none",
-    )
-
-
-def _refuse_in_agent_sandbox(config: Config, only_ids: list[str] | None) -> None:
-    """Refuse a suite-running check inside an agent sandbox, before it runs."""
-    if os.environ.get(AGENT_SANDBOX_ENV) != "1":
-        return
-    message = _agent_refusal(config, _agent_selected_checks(config, only_ids))
-    if message is not None:
-        raise UsageError(message)
 
 
 class _Parser(argparse.ArgumentParser):
@@ -122,6 +71,7 @@ def _build_parser() -> argparse.ArgumentParser:
         metavar="DIR",
         help="top level of the git work tree (default: current directory)",
     )
+    parser.add_argument("--tools-dir", metavar="DIR", help="cache directory for pinned tools")
     commands = parser.add_subparsers(
         dest="command", required=True, parser_class=_Parser
     )
@@ -211,6 +161,7 @@ def _build_parser() -> argparse.ArgumentParser:
 @dataclass(frozen=True)
 class _Options:
     repo: str | None = None
+    tools_dir: str | None = None
     command: str = ""
     list_class: str | None = None
     policy_from: str | None = None
@@ -308,7 +259,6 @@ def _dispatch(root: Path, config: Config, args: _Options, scope: CheckScope | No
         return _run_builtin(root, config, args)
     if args.command == "worklist":
         return command_worklist(root, config, args.check_ids, json_output=args.json)
-    _refuse_in_agent_sandbox(config, args.only)
     return checks.command_check(
         root,
         config,
@@ -370,11 +320,6 @@ def _run_trusted_check(root: Path, args: _Options, invocation: _Invocation) -> i
     assert args.policy_from is not None
     trust = prepare_trust(root, args.policy_from, args.allow_protected)
     invocation.loaded_digest = trust.config.policy_sha256
-    try:
-        _refuse_in_agent_sandbox(trust.config, args.only)
-    except UsageError:
-        trust.close()
-        raise
     return checks.command_check(
         root,
         trust.config,
@@ -514,13 +459,14 @@ def _main(raw: list[str]) -> int:
         args, error = _read_options(raw)
         if error is not None:
             raise error
-        if args.command in {"tools", "map"}:
-            return _run_standalone(args)
-        with scratch_run():
-            _requested_check_scope(args, invocation)
-            root = resolve_repo(args.repo)
-            _resolve_check_scope(root, args, invocation)
-            return _run_gate(root, args, invocation)
+        with tool_cache_override(args.tools_dir):
+            if args.command in {"tools", "map"}:
+                return _run_standalone(args)
+            with scratch_run():
+                _requested_check_scope(args, invocation)
+                root = resolve_repo(args.repo)
+                _resolve_check_scope(root, args, invocation)
+                return _run_gate(root, args, invocation)
     except ScratchCleanupError as error:
         print(error, file=sys.stderr)
         return error.exit_code

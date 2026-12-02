@@ -99,7 +99,7 @@ def computed(value: object, name: str) -> object:
             with self.subTest(source=source):
                 binary.write_text(source + "\n", encoding="utf-8")
                 self.set_lock_field("mypy", "payload_sha256", self.payload_digest(mypy))
-                result, document = self.run_json("--only", "types", env={"QG_TOOLS_DIR": str(tools)})
+                result, document = self.run_json("--only", "types", tools_dir=tools)
                 self.assertEqual(result.returncode, 1, output(result))
                 check = self.check_by_id(document, "types")
                 self.assertEqual(check["outcome"], "fail")

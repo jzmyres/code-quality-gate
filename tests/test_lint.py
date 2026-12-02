@@ -199,10 +199,12 @@ _label(enabled=_Ticket(enabled=True).enabled)
     def test_missing_and_failing_ruff_name_the_tool_and_file(self) -> None:
         from support import report_text
 
-        for env in ({"QG_TOOLS_DIR": str(self.base / "missing")}, self.default_tool_env()):
-            with self.subTest(env=env):
+        from quality_gate.tools import tool_cache_dir
+
+        for cache in (self.base / "missing", tool_cache_dir().resolve()):
+            with self.subTest(cache=cache):
                 self.add_file("ruff.toml", "invalid configuration\n")
-                result, document = self.run_json(env=env)
+                result, document = self.run_json(tools_dir=cache)
                 self.assertEqual(result.returncode, 1, output(result))
                 check = self.check_by_id(document, "lint")
                 self.assertEqual(check["outcome"], "fail")

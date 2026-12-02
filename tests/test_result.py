@@ -638,13 +638,10 @@ class Discovery(unittest.TestCase):
         self.fail("runtime assertion")
 """)
         self.commit_all()
-        with (
-            mock.patch.object(cli, "_refuse_in_agent_sandbox"),
-            mock.patch.object(
-                python_tests, "_coverage_prefix", return_value=[sys.executable, "-I", "-B"],
-            ),
+        with mock.patch.object(
+            python_tests, "_coverage_prefix", return_value=[sys.executable, "-I", "-B"],
         ):
-            result, document = self.run_json("--base", "HEAD")
+            result, document = self.run_json("--base", "HEAD", env={"QG_AGENT": "1"})
         self.assertEqual(document["changed_paths"], [])
         self.assertEqual(document["scope"], "targeted")
         record = self.assert_json_ledger(result, document, status=1)
@@ -1339,7 +1336,7 @@ enforcement = "enforced"
         self.write_config(BASE_CONFIG + self.module_policy)
         self.commit_all()
         head = self.git("rev-parse", "HEAD").stdout.strip()
-        result, document = self.run_json("--full", "--diff-base", "HEAD", env={"QG_DIFF_BASE": "invalid"})
+        result, document = self.run_json("--full", "--diff-base", "HEAD")
         record = self.assert_json_ledger(result, document)
         self.assertIsNone(record["base"])
         self.assertIsNone(record["changed_paths"])

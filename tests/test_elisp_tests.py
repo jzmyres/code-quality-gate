@@ -127,12 +127,12 @@ class ElispTests(FixtureCase):
         run = collector.run
 
         def run_with_coverage(argv: list[str], **options: Unpack[RunOptions]) -> gate_runner.RunResult:
-            if argv[-1] == str(Path(collector.__file__).resolve()):
+            if argv[-1] == str(Path(collector.__file__).with_name("elisp_shards.py")):
                 result = run([*self.python_prefix(), argv[-1]], **options)
                 if edit_reports is not None:
                     request = options["stdin"]
                     assert request is not None
-                    _, _, _, directory, _, _ = json.loads(request)
+                    directory, _, _ = json.loads(request)
                     edit_reports(Path(directory))
                 return result
             return run(argv, **options)

@@ -7,7 +7,7 @@ import json
 import re
 import sys
 from collections import Counter
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TypeGuard
@@ -40,6 +40,7 @@ class Finding:
     line: int
     access: str
     signature: str | None = field(default=None, compare=False, repr=False)
+    keyed_read: bool = field(default=False, compare=False, repr=False)
 
     def report(self) -> dict[str, str | int | None]:
         """Export the access kind, variable spelling and source coordinates."""
@@ -153,6 +154,13 @@ def _identifier(node: ast.AST) -> str | None:
     return name if isinstance(name, str) else None
 
 
+def _binding_counts(nodes: Iterable[ast.AST]) -> Counter[str]:
+    return Counter(
+        name for node in nodes if not (isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load))
+        if (name := _identifier(node)) is not None
+    )
+
+
 def _dynamic_binding(node: ast.AST) -> bool:
     match node:
         case ast.Attribute(attr=attr, ctx=ctx):
@@ -232,10 +240,7 @@ def _forwarded_argument(statement: ast.stmt, names: dict[str, str]) -> ast.Name 
 class _ChildEnvironments:
     def __init__(self, tree: ast.Module) -> None:
         self.nodes = list(ast.walk(tree))
-        self.bindings = Counter(
-            name for node in self.nodes if not (isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load))
-            if (name := _identifier(node)) is not None
-        )
+        self.bindings = _binding_counts(self.nodes)
 
     def record(self, reader: _PythonReader, tree: ast.Module) -> None:
         if any(_dynamic_binding(node) for node in self.nodes):
@@ -278,6 +283,7 @@ class _PythonReader(ast.NodeVisitor):
 
     def __init__(self, tree: ast.Module, path: str) -> None:
         self.names = PythonImports(tree.body).names
+        self.constants = _string_constants(tree)
         self.path = path
         self.findings: list[Finding] = []
         self.consumed: set[ast.AST] = set()
@@ -316,14 +322,16 @@ class _PythonReader(ast.NodeVisitor):
     def environ(self, node: ast.AST | None) -> bool:
         return self.qualified(node) in ("os.environ", "os.environb")
 
-    def record(self, node: ast.AST, key: ast.AST | str | None, access: str) -> None:
+    def record(self, node: ast.AST, key: ast.AST | str | None, access: str, *, keyed: bool = False) -> None:
         value = key.value if isinstance(key, ast.Constant) else key
+        if isinstance(key, ast.Name):
+            value = self.constants.get(key.id)
         name = value if isinstance(value, str) else None
         kind = access if name is not None else "computed"
         signature = _access_signature(node, key, access)
         line: object = vars(node).get("lineno")
         assert isinstance(line, int)
-        self.findings.append(Finding(name, self.path, line, kind, signature))
+        self.findings.append(Finding(name, self.path, line, kind, signature, access == "read" and keyed))
 
     def visit(self, node: ast.AST) -> None:
         if node not in self.consumed and self.environ(node):
@@ -332,7 +340,7 @@ class _PythonReader(ast.NodeVisitor):
 
     def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
         if not node.level and node.module == "os" and node.names[0].name == "*":
-            self.record(node, None, "read")
+            self.record(node, None, "read", keyed=True)
 
     def visit_Assign(self, node: ast.Assign | ast.AnnAssign) -> None:
         if node.value is not None and self.environ(node.value):
@@ -348,7 +356,7 @@ class _PythonReader(ast.NodeVisitor):
     def visit_Subscript(self, node: ast.Subscript) -> None:
         if self.environ(node.value):
             self.consumed.add(node.value)
-            self.record(node, node.slice, "read" if isinstance(node.ctx, ast.Load) else "write")
+            self.record(node, node.slice, "read" if isinstance(node.ctx, ast.Load) else "write", keyed=True)
         self.generic_visit(node)
 
     def visit_Compare(self, node: ast.Compare) -> None:
@@ -356,7 +364,7 @@ class _PythonReader(ast.NodeVisitor):
         for left, op, right in zip(operands[:-1], node.ops, node.comparators, strict=True):
             if isinstance(op, (ast.In, ast.NotIn)) and self.environ(right):
                 self.consumed.add(right)
-                self.record(node, left, "read")
+                self.record(node, left, "read", keyed=True)
         self.generic_visit(node)
 
     def inherited(self, value: ast.expr) -> bool:
@@ -426,13 +434,13 @@ class _PythonReader(ast.NodeVisitor):
         else:
             access = _KEYED_METHODS.get(method.attr)
             key = _argument(node, 0, KEY_FIELD) if access else None
-            self.record(node, key, access or "read")
+            self.record(node, key, access or "read", keyed=access is not None)
 
     def visit_Call(self, node: ast.Call) -> None:
         target = self.qualified(node.func)
         if target in ("os.getenv", "os.getenvb", "os.putenv", "os.unsetenv"):
             access = "read" if target.startswith("os.getenv") else "write"
-            self.record(node, _argument(node, 0, KEY_FIELD), access)
+            self.record(node, _argument(node, 0, KEY_FIELD), access, keyed=True)
         elif isinstance(node.func, ast.Attribute) and self.environ(node.func.value):
             self.environment_method(node, node.func)
         else:
@@ -440,6 +448,19 @@ class _PythonReader(ast.NodeVisitor):
             if environment is not None:
                 self.mapping(node, environment, inherited=True)
         self.generic_visit(node)
+
+
+def _string_constants(tree: ast.Module) -> dict[str, str]:
+    """Resolve string constants with a single binding in the module."""
+    bindings = _binding_counts(ast.walk(tree))
+    constants: dict[str, str] = {}
+    for statement in tree.body:
+        match statement:
+            case (ast.Assign(targets=[ast.Name(id=name)], value=ast.Constant(value=str() as value))
+                  | ast.AnnAssign(target=ast.Name(id=name), value=ast.Constant(value=str() as value))):
+                if bindings[name] == 1:
+                    constants[name] = value
+    return constants
 
 
 def _python_findings(root: Path, path: str) -> list[Finding]:
@@ -511,6 +532,17 @@ class _AllowEntry:
         return name == self.name
 
 
+@dataclass(frozen=True)
+class _EnvSurfaceSpec:
+    allow: tuple[_AllowEntry, ...]
+    allow_computed_python: bool
+
+    def permits(self, row: Finding) -> bool:
+        if row.name is None:
+            return self.allow_computed_python and not row.keyed_read and row.path.endswith(PYTHON_SUFFIX)
+        return any(entry.matches(row.name) for entry in self.allow)
+
+
 def _env_allow_entry(raw: object, path: Path, key: str) -> _AllowEntry:
     if not isinstance(raw, dict):
         raise config_error(path, key, "an allowlist table", describe(raw))
@@ -534,24 +566,11 @@ def _env_surface_spec(raw: dict[str, object], root: Path, path: Path, key: str) 
         _env_allow_entry(entry, path, f"{key}.allow[{index}]")
         for index, entry in enumerate(entries)
     )
-    return ParsedSpec(allowed, "env-surface/1", ("static",), threshold=0,
+    computed = raw.get("allow_computed_python", False)
+    if not isinstance(computed, bool):
+        raise config_error(path, f"{key}.allow_computed_python", "a boolean", describe(computed))
+    return ParsedSpec(_EnvSurfaceSpec(allowed, computed), "env-surface/1", ("static",), threshold=0,
                       baseline=baseline_path(raw, root, path, key))
-
-
-def _env_violations(
-    findings: list[Finding], allow: tuple[_AllowEntry, ...]
-) -> list[Finding]:
-    return [
-        row for row in findings
-        if row.name is None or not any(entry.matches(row.name) for entry in allow)
-    ]
-
-
-def _env_problems(findings: list[Finding], allow: tuple[_AllowEntry, ...]) -> list[str]:
-    return [
-        f"{row.path}:{row.line}: {row.access} {row.name!r}"
-        for row in _env_violations(findings, allow)
-    ]
 
 
 def _env_occurrence(row: Finding) -> static_findings.Occurrence:
@@ -567,32 +586,37 @@ def _env_failure_reason(errors: list[str], violations: int) -> str | None:
     return "\n".join(messages) or None
 
 
-def _is_environment_allowlist(value: object) -> TypeGuard[tuple[_AllowEntry, ...]]:
-    return isinstance(value, tuple) and all(isinstance(entry, _AllowEntry) for entry in value)
+def _env_result_without_baseline(
+    context: AdapterContext, start: float, measurement: dict[str, object],
+    errors: list[str], violations: list[Finding],
+) -> CheckResult:
+    for problem in errors:
+        print(f"{context.prefix}: {problem}", file=sys.stderr)
+    for row in violations:
+        print(f"{context.prefix}: {row.path}:{row.line}: {row.access} {row.name!r}", file=sys.stderr)
+    reason = _env_failure_reason(errors, len(violations))
+    return check_result(
+        context.check, start, "fail" if reason else "pass", reason=reason,
+        measurement=measurement,
+    )
 
 
 def _run_env_surface(context: AdapterContext) -> CheckResult:
     """Report the complete inventory and fail on unapproved access or unread files."""
-    allow, start, selected, _classes = adapter_selection(context)
-    assert _is_environment_allowlist(allow)
+    spec, start, selected, _classes = adapter_selection(context)
+    assert isinstance(spec, _EnvSurfaceSpec)
     findings, errors = _measure_environment(context, selected)
     measurement: dict[str, object] = {"findings": [row.report() for row in findings]}
+    violations = [row for row in findings if not spec.permits(row)]
     if context.check.baseline is not None:
-        occurrences = (_env_occurrence(row) for row in _env_violations(findings, allow))
+        occurrences = map(_env_occurrence, violations)
         return static_findings.source_occurrences(
                    context,
                    start,
                    measurement,
                    "environment",
                    evidence=static_findings.SourceEvidence(rows=occurrences, errors=errors))
-    violations = _env_problems(findings, allow)
-    for problem in [*errors, *violations]:
-        print(f"{context.prefix}: {problem}", file=sys.stderr)
-    reason = _env_failure_reason(errors, len(violations))
-    return check_result(
-        context.check, start, "fail" if reason else "pass", reason=reason,
-        measurement=measurement,
-    )
+    return _env_result_without_baseline(context, start, measurement, errors, violations)
 
 
 def _measure_environment(
@@ -618,7 +642,7 @@ type _EnvironmentDriver = Callable[
 
 ADAPTER = AdapterDescriptor(
     policy.AdapterName.ENV_SURFACE,
-    ("allow", "baseline"),
+    ("allow", "allow_computed_python", "baseline"),
     _env_surface_spec,
     _run_env_surface,
     runs_suite=False,

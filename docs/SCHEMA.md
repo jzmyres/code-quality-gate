@@ -232,7 +232,7 @@ Repeated occurrences are judged by the highest measured CPU time. Pruning tighte
 or removes resolved entries. Skipped, uninvoked and unmeasured cases preserve their entries.
 
 The optional new-test ceiling uses native IDs collected on the judged diff base
-(`--diff-base` or `QG_DIFF_BASE`). A changed implementation of an existing test keeps the general
+(`--diff-base`). A changed implementation of an existing test keeps the general
 ceiling. With no diff base the general ceiling still applies. The check runs no additional tests.
 
 `measurement.suites` lists each suite, its `status` (`measured` or `not measured`), reason,
@@ -302,10 +302,10 @@ evidence. A check with unusable suite evidence reports why it could not measure 
   definition because the reference can introduce another caller. A direct callee occurrence
   counts once as a call. PTW-SU and SCC use call-site counts.
   With `scope = "changed"`, a policy base that resolves to HEAD on a clean tree leaves
-  the check unmeasured when the caller supplies neither `--diff-base` nor `QG_DIFF_BASE`.
+  the check unmeasured when the caller omits `--diff-base`.
   The result has `execution: "not_run"`, `outcome: "unsupported"`, `satisfied: false`,
   no `measurement` field, and the reason
-  `no change from HEAD to judge on a clean tree; pass --diff-base or QG_DIFF_BASE`.
+  `no change from HEAD to judge on a clean tree; pass --diff-base`.
   The gate rejects the run, including when shape is advisory. An explicit base with an
   empty diff passes and records the commit and zero changed definitions in the measurement.
 * `elisp_crap.requires` names an earlier `elisp_tests` check. Every file selected
@@ -759,7 +759,10 @@ many additional modules may share that surface. Subjects escape colons as
 The `env_surface` adapter reads all files in the classes that list the check.
 Its optional `allow` array defaults to empty. Each entry specifies exactly one
 nonempty `name` or `prefix` and a nonempty `owner`. Names and prefixes match
-case-sensitively. This policy allows `HOME` and names beginning with `XDG_`.
+case-sensitively. The optional `allow_computed_python` defaults to false. When true,
+the check still reports computed Python environment mappings and writes and enforces
+named accesses and unresolved keyed reads. This policy allows `HOME` and names
+beginning with `XDG_`.
 
 ```toml
 [checks.env_surface]
@@ -778,7 +781,8 @@ and the shared pinned shfmt JSON parser. A selected file without a driver or
 with a reader error fails the check and appears in its reason. A shfmt JSON
 schema mismatch identifies the mismatched field.
 
-The Python reader follows direct local aliases such as `env = os.environ`.
+The Python reader follows direct local aliases such as `env = os.environ` and resolves
+module-level string constants with a single binding.
 A wildcard import from `os` produces a computed finding at the import line.
 
 The Python reader reports literal child-environment overrides as writes at
@@ -1431,7 +1435,7 @@ measured, or null), `reason` (the reason a measurement is unavailable, or null),
 `metric_changes` (an array of objects with string fields `id`, `base_version`, and `head_version`).
 `metric_changes` is empty when the comparison detects no version changes. A prune
 that measures the base also reports `base_layers`, the base layer assignments of checks with
-stored entries. The base is selected by `--diff-base`, then `QG_DIFF_BASE`, then HEAD on a dirty
+stored entries. The base is selected by `--diff-base`, then HEAD on a dirty
 tree. The gate compares an enforced base check using its layer and the bounds recorded in its
 baseline. The baseline header supplies the base metric version. When both checks have baselines,
 a version mismatch skips the check's entire bound comparison and adds an entry to `metric_changes`
@@ -1625,8 +1629,7 @@ uses only resolved graph edges, so an unresolved operand produces no capability 
 violations are checked across the full graph, regardless of the diff, `shared_base`, allowed
 dependencies or module entry points. A call can violate both the interface and capability rules.
 
-With `shared_base` enabled, the check uses the run's resolved `--diff-base` or
-`QG_DIFF_BASE` override. When no override is supplied it uses the policy's `shared_base`.
+With `shared_base` enabled, the check uses the run's resolved `--diff-base` override. When no override is supplied it uses the policy's `shared_base`.
 Use `shared_base = "HEAD"` to judge staged and unstaged edits. The path union includes
 committed, staged, and unstaged tracked changes, both names of a rename, and untracked
 paths visible to inventory. Invalid judged bases and failed Git enumeration are command
@@ -1755,7 +1758,7 @@ Top-level keys:
   inapplicable values are null.
 * `diff_base`, `policy_diff_bases` - the caller's resolved judged-diff override with
   `commit` and `source`, or null. Policy base spellings and their resolved commits are
-  reported separately. `--diff-base` takes precedence over `QG_DIFF_BASE`.
+  reported separately.
 * `change_cost` - additions and removals against a resolved base. See [change cost](#change-cost).
 * `history` - Git churn and change coupling for the measured revision. See [history measurement](#history-measurement).
 * `worklist_churn` - saved ranking input for the repository map. `files` maps each
@@ -1978,7 +1981,7 @@ Baseline errors carry `error`.
 `fails_first` is an enforced adapter with no layer or baseline. Its metric
 version is `fails-first/1`. Its check table requires `test_classes`, a non-empty
 list of names declared in `[classes]`.
-It uses the run's resolved `--diff-base` or `QG_DIFF_BASE`. For each language
+It uses the run's resolved `--diff-base`. For each language
 the registry discovers native test IDs from the candidate and base suite
 declarations. Python supports the bundled sharder, `python -m unittest`,
 `python -m pytest`, the pytest executable, and `python -m doctest FILE...`.

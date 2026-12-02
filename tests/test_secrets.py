@@ -151,7 +151,7 @@ class SecretsTests(FixtureCase):
 
     def _require_scanner(self) -> Path:
         cache = tools.tool_cache_dir().resolve()
-        self.enterContext(mock.patch.dict(os.environ, {"QG_TOOLS_DIR": str(cache)}))
+        self.enterContext(tools.tool_cache_override(cache))
         return tools.tool_binary("betterleaks").resolve()
 
     def _digest_field_config(self) -> str:
@@ -173,9 +173,8 @@ class SecretsTests(FixtureCase):
         self._add_digest_field_record()
         self.commit_all()
         result = self.run_qg_process(
-            "check", "--full", "--json", "--policy-from", str(trusted),
-            "--allow-protected", "quality-gate.toml",
-            env={"QG_TOOLS_DIR": str(binary.parent.parent)},
+            "--tools-dir", str(binary.parent.parent), "check", "--full", "--json",
+            "--policy-from", str(trusted), "--allow-protected", "quality-gate.toml",
         )
         report = self.parse_json(result)
         policy = next(
@@ -457,8 +456,8 @@ class SecretsTests(FixtureCase):
         self._plant("new.md")
 
         completed = self.run_qg_process(
-            "check", "--only", "secrets", "--json",
-            cwd=self.repo, env={"QG_TOOLS_DIR": str(binary.parent.parent)},
+            "--tools-dir", str(binary.parent.parent), "check", "--only", "secrets", "--json",
+            cwd=self.repo,
         )
         self.assertEqual(completed.returncode, 1, completed.stderr)
         self.assertIn("path: new.md", completed.stderr)
@@ -489,7 +488,7 @@ class SecretsTests(FixtureCase):
 
     def test_missing_and_wrong_hash_scanner_are_unsupported(self) -> None:
         cache = self.base / "tools"
-        with mock.patch.dict(os.environ, {"QG_TOOLS_DIR": str(cache)}):
+        with tools.tool_cache_override(cache):
             result, _, stderr = self._check()
             self.assertEqual(result.outcome, "unsupported", stderr)
             self.assertIn("is not installed", stderr)
@@ -503,7 +502,7 @@ class SecretsTests(FixtureCase):
     def test_verified_scanner_runs_from_a_relative_cache(self) -> None:
         binary = self._require_scanner()
         relative_cache = os.path.relpath(binary.parent.parent)
-        with mock.patch.dict(os.environ, {"QG_TOOLS_DIR": relative_cache}):
+        with tools.tool_cache_override(relative_cache):
             result, _, stderr = self._check()
         self.assertEqual(result.outcome, "pass", stderr)
         argv = result.diagnostics.argv
@@ -672,8 +671,7 @@ payload_sha256 = "{digest}"
     ) -> tuple[subprocess.CompletedProcess[str], dict[str, object]]:
         trust_args = ["--only", "secrets"] if trusted is None else ["--policy-from", str(trusted)]
         result = self.run_qg_process(
-            "check", "--json", *trust_args, repo=repo,
-            env={"QG_TOOLS_DIR": str(binary.parent.parent)},
+            "--tools-dir", str(binary.parent.parent), "check", "--json", *trust_args, repo=repo,
         )
         self.assertEqual(result.returncode, status, result.stderr)
         check = self.check_by_id(self.parse_json(result), "secrets")

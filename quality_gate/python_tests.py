@@ -45,7 +45,7 @@ from .run_state import RunState
 from .runner import Diagnostics, RunLimits, RunResult, default_workers, mark_step
 from .runner import run as run
 from .test_results import finish_temporary, read_cleanup_errors, temporary_test_directory
-from .tools import installed_tool
+from .tools import installed_tool, python_tool_args, tool_cache_dir
 
 type SuiteEvidence = test_results.SuiteEvidence
 type UnittestEvidence = test_results.UnittestEvidence
@@ -98,12 +98,13 @@ def _parse_spec(
 
 
 def _coverage_prefix_values(root: Path, data_dir: Path) -> list[str]:
-    """The coverage command and QG_PYTHON value before creating its files."""
+    """Build the coverage command before creating its support files."""
     tool, installation = installed_tool("coverage")
     runner = Path(__file__).with_name("covrun.py")
     return [
         sys.executable,
         "-I",
+        *python_tool_args(tool_cache_dir().resolve()),
         str(runner),
         str(data_dir),
         str(root),
@@ -116,18 +117,20 @@ def _coverage_prefix_values(root: Path, data_dir: Path) -> list[str]:
 
 
 def _coverage_prefix(root: Path, data_dir: Path) -> list[str]:
-    """The in-place expansion of {python} and the value exported as QG_PYTHON."""
+    """Write the coverage configuration and return the coverage command prefix."""
     write_coverage_config(data_dir, root)
     return _coverage_prefix_values(root, data_dir)
 
 
-def _expand_run(run: tuple[str, ...], prefix: list[str]) -> list[str]:
+def _expand_run(run: tuple[str, ...], prefix: list[str], *, shards: bool) -> list[str]:
     expanded: list[str] = []
     for argument in run:
         if argument == "{python}":
             expanded.extend(prefix)
         else:
-            expanded.append(argument)
+            expanded.append(json.dumps(prefix) if argument == "{python-prefix}" else argument)
+    if shards:
+        expanded.extend(("--python-prefix", json.dumps(prefix)))
     return expanded
 
 
@@ -427,13 +430,12 @@ def _tests_summary(
     return ran, skipped, error, None
 
 
-def test_environment(python_prefix: list[str]) -> dict[str, str]:
-    """Configure a child Python command with the gate's interpreter prefix and isolation settings."""
+def _test_environment() -> dict[str, str]:
+    """Inherit the caller's environment with gate-owned coverage settings."""
     environment = os.environ.copy()
     for name in list(environment):
         if name.startswith("COVERAGE_") and name != "COVERAGE_CORE":
             del environment[name]
-    environment["QG_PYTHON"] = json.dumps(python_prefix)
     environment["PYTHONDONTWRITEBYTECODE"] = "1"
     return environment
 
@@ -580,7 +582,8 @@ def _run_suite(context: AdapterContext, sampler: resources.Sampler) -> CheckResu
             evidence=TestEvidence(outcome="error", execution="error", diagnostics=Diagnostics(error=reason)),
             source=TimedCheck(check=check, spec=spec, start=start, prefix=prefix),
         )
-    if result_report == evidence_dir / "data" / "test-results.json":
+    shards = result_report == evidence_dir / "data" / "test-results.json"
+    if shards:
         sampler.worker_argument = b"--worker"
     trace_shell = _needs_shell_trace(context)
     setup = _tests_setup(
@@ -591,8 +594,8 @@ def _run_suite(context: AdapterContext, sampler: resources.Sampler) -> CheckResu
     if isinstance(setup, CheckResult):
         return setup
     data_dir, python_prefix = setup
-    command = _expand_run(argv, python_prefix)
-    environment = test_environment(python_prefix)
+    command = _expand_run(argv, python_prefix, shards=shards)
+    environment = _test_environment()
     if trace_shell:
         environment["BASH_ENV"] = str(evidence_dir / shell_syntax.TRACE_STARTUP)
     temporary = temporary_test_directory()
@@ -729,12 +732,12 @@ def probe_suite(
     state = RunState(directory)
     report = state.result
     request = state.write_request(selection)
-    python = [executable, "-I", "-B"]
+    python = [executable, "-I", "-B", *python_tool_args(tool_cache_dir().resolve())]
     if kind in suite_probe.PROBES:
         probe = [str(Path(__file__).resolve().with_name("suite_probe.py")), kind]
     else:
         probe = [str(Path(test_shards.__file__).resolve()), "--_qg-unittest-probe", kind]
-    environment = test_environment(python)
+    environment = _test_environment()
     temporary = temporary_test_directory()
     environment["TMPDIR"] = str(temporary)
     try:

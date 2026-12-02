@@ -1,0 +1,115 @@
+"""Launch and supervise a group of batch Emacs workers."""
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import time
+from dataclasses import dataclass
+from pathlib import Path
+
+
+STAGE_FILENAME = "stage.el"
+
+
+@dataclass(frozen=True)
+class _ShardCommands:
+    directory: Path
+    temporary: Path
+    commands: list[list[str]]
+
+    @property
+    def ready(self) -> Path:
+        return self.directory / "workers.json"
+
+    def workdir(self, index: int) -> Path:
+        return self.directory / f"child-{index}"
+
+
+def lisp_string(value: str) -> str:
+    """Quote a Python string for literal interpolation into a batch Emacs form."""
+    return json.dumps(value, ensure_ascii=False)
+
+
+def stage_worker(directory: Path, index: int, workers: int, ready: Path) -> None:
+    """Write a private copy of the ERT driver with its shard coordinates."""
+    source = Path(__file__).with_name("elisp") / "qg-elisp-child.el"
+    stage = directory / STAGE_FILENAME
+    text = source.read_text(encoding="utf-8").replace("qg-elisp-child", "qg-elisp-stage")
+    if workers > 1:
+        text += f"\n(setq qg-elisp-stage--shard '({index} {workers} {lisp_string(str(ready))}))\n"
+    stage.write_text(text, encoding="utf-8")
+
+
+def _write_status(workdir: Path, status: int | str) -> None:
+    staged = workdir / "exit.tmp"
+    staged.write_text(json.dumps(status), encoding="utf-8")
+    staged.rename(workdir / "exit.json")
+
+
+def _launch(shards: _ShardCommands, index: int, workers: int) -> subprocess.Popen[bytes] | None:
+    workdir = shards.workdir(index)
+    workdir.mkdir()
+    try:
+        temporary = shards.temporary / f"qg-t-{index}"
+        temporary.mkdir(mode=0o700)
+        stage_worker(workdir, index, workers, shards.ready)
+        return subprocess.Popen(
+            shards.commands[index], stdin=subprocess.DEVNULL,
+            env={**os.environ, "TMPDIR": str(temporary)},
+        )
+    except OSError as error:
+        _write_status(workdir, str(error))
+        return None
+
+
+def selected_worker_count(path: Path, limit: int) -> int | None:
+    """Read the first worker's chosen count once it has published the plan."""
+    try:
+        workers: object = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+    if type(workers) is not int or not 1 <= workers <= limit:
+        raise ValueError(f"expected worker count 1 through {limit}, got {workers!r}")
+    return workers
+
+
+def _record_exits(shards: _ShardCommands, pending: dict[int, subprocess.Popen[bytes]]) -> None:
+    for index, process in list(pending.items()):
+        status = process.poll()
+        if status is not None:
+            _write_status(shards.workdir(index), status)
+            del pending[index]
+
+
+def _launch_followers(
+    shards: _ShardCommands, pending: dict[int, subprocess.Popen[bytes]], workers: int,
+) -> None:
+    for index in range(1, workers):
+        child = _launch(shards, index, workers)
+        if child is not None:
+            pending[index] = child
+
+
+def _supervise() -> None:
+    directory, temporary, commands = json.load(sys.stdin)
+    limit = len(commands)
+    shards = _ShardCommands(Path(directory), Path(temporary), commands)
+    first = _launch(shards, 0, limit)
+    if first is None:
+        return
+    pending = {0: first}
+    workers = None
+    while pending:
+        time.sleep(0.01)
+        _record_exits(shards, pending)
+        if workers is not None:
+            continue
+        workers = selected_worker_count(shards.ready, limit)
+        if workers is not None:
+            _launch_followers(shards, pending, workers)
+
+
+if __name__ == "__main__":
+    _supervise()

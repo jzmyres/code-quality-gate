@@ -57,5 +57,5 @@ that owns the concern; tests execute the real command on disposable fixture repo
 * The core is standard-library Python 3.12 only, run as `python3 -I`; the Python adapters
   load the pinned coverage wheel from the tools cache.
 * `make -k check` passes before committing.
-* Never commit binaries or downloaded tools; they live in the external tools cache
-  (`QG_TOOLS_DIR`, default `~/.local/share/code-quality-gate/tools`).
+* Never commit binaries or downloaded tools; they live in the external tools cache at
+  `~/.local/share/code-quality-gate/tools`.

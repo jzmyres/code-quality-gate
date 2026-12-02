@@ -84,7 +84,6 @@ INTERPRETER_LANGUAGE = dict.fromkeys(
 ) | {"python": "python", "emacs": "lisp"}
 _PYTHON_INTERPRETER = re.compile(r"python(?:3(?:\.[0-9]+)?)?")
 _INTERPRETER_VERSION = re.compile(r"[0-9]+(?:\.[0-9]+)*$")
-DIFF_BASE_ENV = "QG_DIFF_BASE"
 BUILTIN_RESULT_KINDS = (*STANDALONE_BUILTINS, "module-contracts")
 _SHEBANG_ENV = "env"
 _TYPE_NAMES = {
@@ -301,16 +300,14 @@ class DiffBaseOverride:
         return DiffBase(commit, "base")
 
 
-def resolve_diff_base(root: Path, explicit: str | None = None) -> DiffBaseOverride:
-    """Resolve QG_DIFF_BASE once, keeping a failure for each diff check."""
-    source = "--diff-base" if explicit is not None else DIFF_BASE_ENV
-    value = explicit if explicit is not None else os.environ.get(DIFF_BASE_ENV)
+def resolve_diff_base(root: Path, value: str | None = None) -> DiffBaseOverride:
+    """Resolve --diff-base once, keeping a failure for each diff check."""
     if value is None:
         return DiffBaseOverride()
     if not value.strip():
         return DiffBaseOverride(
             error=ConfigError(
-                f"{source} {value!r}: expected a commit id, "
+                f"--diff-base {value!r}: expected a commit id, "
                 "got an empty value"
             )
         )
@@ -318,11 +315,11 @@ def resolve_diff_base(root: Path, explicit: str | None = None) -> DiffBaseOverri
     if commit is None:
         return DiffBaseOverride(
             error=ConfigError(
-                f"{source} {value!r}: expected an existing commit, "
+                f"--diff-base {value!r}: expected an existing commit, "
                 f"{problem}"
             )
         )
-    return DiffBaseOverride(base=DiffBase(commit, source))
+    return DiffBaseOverride(base=DiffBase(commit, "--diff-base"))
 
 
 def diff_base(
@@ -334,7 +331,7 @@ def diff_base(
 ) -> DiffBase:
     """The commit a diff check judges from, once for every check that diffs.
 
-    QG_DIFF_BASE names the change the caller judges: a runner's item base, a
+    --diff-base names the change the caller judges: a runner's item base, a
     landing check's main commit, or CI's pushed base.  It replaces the policy
     base and never falls back to it, so an unusable value is an error.  A check
     whose scope judges the whole tree keeps its policy base.  A run passes its

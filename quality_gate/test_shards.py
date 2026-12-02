@@ -608,16 +608,13 @@ def _records(reports: list[_WorkerReport]) -> list[ReportRecord]:
     return [record for report in reports for record in report["records"]]
 
 
-def _worker_prefix() -> list[str]:
-    if "QG_PYTHON" not in os.environ:
-        return [sys.executable, "-I", "-B"]
-    raw = os.environ["QG_PYTHON"]
+def _worker_prefix(raw: str) -> list[str]:
     try:
         prefix = json.loads(raw)
     except ValueError as error:
-        raise ValueError(f"QG_PYTHON: expected a JSON command prefix, got {raw!r}") from error
+        raise argparse.ArgumentTypeError(f"expected a JSON command prefix, got {raw!r}") from error
     if not _valid_prefix(prefix):
-        raise ValueError(f"QG_PYTHON: expected a nonempty JSON list of command arguments, got {raw!r}")
+        raise argparse.ArgumentTypeError(f"expected a nonempty JSON list of command arguments, got {raw!r}")
     return prefix
 
 
@@ -778,7 +775,7 @@ def _parallel(
         temporary_directory = import_module("_qg_shard_support.runner").temporary_directory
     assert options.workers is not None
     shares = _assign_shares(tests, ids, options.workers)
-    prefix = _worker_prefix()
+    prefix = options.python_prefix or [sys.executable, "-I", "-B"]
     command = [*prefix, str(Path(__file__).resolve()), "-s", options.start, "-p", options.pattern]
     with temporary_directory(prefix="qg-shards-") as directory, contextlib.ExitStack() as workers:
         plan = Path(directory) / "plan.json"
@@ -872,6 +869,7 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("-p", "--pattern", default="test*.py")
     parser.add_argument("-j", "--workers", type=int)
     parser.add_argument("--result-report", type=Path, metavar="PATH")
+    parser.add_argument("--python-prefix", type=_worker_prefix, metavar="JSON")
     parser.add_argument("--worker", nargs=2, help=argparse.SUPPRESS)
     return parser
 
@@ -883,6 +881,7 @@ class _ShardOptions:
     workers: int | None
     worker: list[str] | None
     result_report: Path | None
+    python_prefix: list[str] | None
 
 
 def _read_options(

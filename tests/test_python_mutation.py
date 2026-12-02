@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import ast
-import json
 import os
 import subprocess
 import sys
@@ -1225,7 +1224,7 @@ def _process_running(pid: int) -> bool:
 
 class IsolationTests(MutationCase):
     def assert_mutation_loads_pinned_coverage(
-        self, tools_dir: Path, env: dict[str, str] | None = None,
+        self, tools_dir: Path, cache_option: str | None = None,
     ) -> None:
         gate = self.fixture_gate()
         installation = tools_dir / "coverage-1.0"
@@ -1250,7 +1249,7 @@ class IsolationTests(MutationCase):
             self.assertEqual(import_coverage().__file__, {str(module)!r})
 """,
         })
-        result, document = self.run_json("--only", "mutation", env=env)
+        result, document = self.run_json("--only", "mutation", tools_dir=cache_option)
         self.assertEqual(result.returncode, 0, output(result))
         self.assertEqual(self.check_by_id(document, "mutation")["outcome"], "pass")
 
@@ -1261,7 +1260,7 @@ class IsolationTests(MutationCase):
 
     def test_mutation_tools_dir_resolves_a_custom_directory(self) -> None:
         self.assert_mutation_loads_pinned_coverage(
-            self.base / "custom-tools", {"QG_TOOLS_DIR": "../custom-tools"}
+            self.base / "custom-tools", "../custom-tools"
         )
 
     def test_the_mutant_and_baseline_environment_is_allowlisted(self) -> None:
@@ -1944,27 +1943,20 @@ class ContractTests(unittest.TestCase):
                 "PWD": "/src",
                 "MY_DIR": "/src/pkg",
                 "OTHER": "/tmp",
-                "QG_PYTHON": "inherited",
             }, clear=True):
                 environment = engine._environment(
-                    source_root, copy_root, source_root / "tools"
+                    source_root, copy_root
                 )
             self.assertEqual(set(environment), {
-                "PATH", "LANG", "LC_ALL", "QG_PYTHON",
+                "PATH", "LANG", "LC_ALL",
                 "PYTHONDONTWRITEBYTECODE", "PWD", "HOME", "TMPDIR",
-                "QG_TOOLS_DIR",
             })
             self.assertEqual(
                 environment["PATH"],
                 f"{copy_root / 'bin'}{os.pathsep}{os.path.realpath('/bin')}",
             )
-            self.assertEqual(
-                json.loads(environment["QG_PYTHON"]),
-                [sys.executable, "-I", "-B"],
-            )
             self.assertEqual(environment["PYTHONDONTWRITEBYTECODE"], "1")
             self.assertEqual(environment["PWD"], str(copy_root))
-            self.assertEqual(environment["QG_TOOLS_DIR"], str(source_root / "tools"))
             for name in ("HOME", "TMPDIR"):
                 path = Path(environment[name])
                 self.assertTrue(path.is_dir(), path)
@@ -2115,9 +2107,10 @@ class ContractTests(unittest.TestCase):
 
     def test_discover_argv_runs_one_discovered_file(self) -> None:
         self.assertEqual(
-            engine._discover_argv("tests/test_app.py"),
+            engine._discover_argv("tests/test_app.py", Path("/tools")),
             [
-                sys.executable, "-I", "-B", "-c", engine._UNITTEST_DISCOVERY, "discover",
+                sys.executable, "-I", "-B", "-X", "qg-tools-dir=/tools",
+                "-c", engine._UNITTEST_DISCOVERY, "discover",
                 "-s", "tests", "-p", "test_app.py",
             ],
         )
@@ -2139,7 +2132,7 @@ class ContractTests(unittest.TestCase):
         run_test.assert_not_called()
         self.assertEqual(result.execution, "budget")
         self.assertEqual(result.argv, tuple(
-            engine._discover_argv("tests/test_app.py")
+            engine._discover_argv("tests/test_app.py", Path("/tools"))
         ))
 
     def test_mutation_tools_dir_rejects_an_empty_test_selection(self) -> None:

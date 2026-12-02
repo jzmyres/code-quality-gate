@@ -95,7 +95,7 @@ class ResolveChangeStepTests(FixtureCase):
         if not path.exists():
             return None
         for line in path.read_text(encoding="utf-8").splitlines():
-            if line.startswith("QG_DIFF_BASE="):
+            if line.startswith("JUDGED_COMMIT="):
                 return line.split("=", 1)[1]
         return None
 
@@ -185,13 +185,13 @@ class ResolveChangeStepTests(FixtureCase):
             cwd=self.repo, capture_output=True, text=True, timeout=15,
             env=self.env({
                 "GITHUB_ENV": str(env_file),
-                "QG_DIFF_BASE": self.base_commit,
+                "JUDGED_COMMIT": self.base_commit,
                 "RUNNER_TEMP": str(self.base),
             }),
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         name, directory = env_file.read_text(encoding="utf-8").strip().split("=", 1)
-        self.assertEqual(name, "QG_BASE_DIR")
+        self.assertEqual(name, "BASE_CHECKOUT")
         base = Path(directory)
         self.assertFalse(base.is_relative_to(self.repo))
         self.assertEqual((base / "README.md").read_text(encoding="utf-8"), "# fixture\n")
@@ -289,7 +289,7 @@ class FullVerificationEntryTests(FixtureCase):
             "from pathlib import Path\n"
             "if sys.argv[3:4] == ['map']:\n"
             "    print(Path(sys.argv[4]).read_text(), end='')\n"
-            "print(json.dumps(dict(argv=sys.argv[1:], base=os.environ.get('QG_DIFF_BASE'), "
+            "print(json.dumps(dict(argv=sys.argv[1:], "
             "user=os.environ.get('CAPTURE_USER'), "
             "diff_base_exported='DIFF_BASE' in os.environ)))\n",
             encoding="utf-8",
@@ -306,13 +306,13 @@ class FullVerificationEntryTests(FixtureCase):
             command = ["/bin/bash", "-eu", "-c", wrapper + recipe]
         environment = self.env({
             "PATH": os.pathsep.join([str(self.base), os.environ["PATH"]]),
-            "QG_DIFF_BASE": "fixture-event-base",
+            "JUDGED_COMMIT": "fixture-event-base",
             "GITHUB_WORKSPACE": str(self.repo),
         })
-        for name in ("DIFF_BASE", "MAKEFLAGS", "MFLAGS", "MAKEOVERRIDES", "QG_BASE_DIR"):
+        for name in ("DIFF_BASE", "MAKEFLAGS", "MFLAGS", "MAKEOVERRIDES", "BASE_CHECKOUT"):
             environment.pop(name, None)
         if base_checkout:
-            environment["QG_BASE_DIR"] = str(self.base / "trusted checkout")
+            environment["BASE_CHECKOUT"] = str(self.base / "trusted checkout")
         result = subprocess.run(
             command, cwd=self.repo, env=environment,
             capture_output=True, text=True, timeout=15,
@@ -375,7 +375,7 @@ class FullVerificationEntryTests(FixtureCase):
         base = self.base / "trusted checkout"
         self.assertEqual(invocation["argv"], [
             "-I", "-B", str(base / "qg.py"), "--repo", str(self.repo),
-            "check", "--full", "--policy-from", str(base),
+            "check", "--full", "--diff-base", "fixture-event-base", "--policy-from", str(base),
         ])
 
     def test_push_invokes_candidate_check_with_the_event_base(self) -> None:
@@ -392,7 +392,7 @@ class FullVerificationEntryTests(FixtureCase):
         approved = steps["Run the approved judge"]
         self.assertEqual(approved["if"], "github.event_name == 'push'")
         script = report_text(approved, "run")
-        self.assertIn('make -k check DIFF_BASE="$QG_DIFF_BASE"', script)
+        self.assertIn('make -k check DIFF_BASE="$JUDGED_COMMIT"', script)
         invocation, _ = self._capture_invocation("Run the approved judge", script, base_checkout=False)
         self.assertEqual(
             invocation["argv"],
@@ -430,14 +430,15 @@ class FullVerificationEntryTests(FixtureCase):
         ]
         for entry in sorted(discovered.keys() & _FULL_ENTRIES):
             with self.subTest(entry=entry):
-                captured = [row for row in self._capture_invocation(entry, discovered[entry])
+                make_args = ("DIFF_BASE=fixture-event-base",) if entry == "Makefile:check" else ()
+                captured = [row for row in self._capture_invocation(entry, discovered[entry], *make_args)
                             if "check" in report_array(row, "argv")]
                 self.assertTrue(captured, f"{entry}: gate invocation did not resolve")
                 for row in captured:
                     argv = report_array(row, "argv")
                     self.assertIn("--full", argv, f"{entry}: missing --full in {argv}")
                     self.assertIn("check", argv, entry)
-                    self.assertEqual(row["base"], "fixture-event-base")
+                    self.assertEqual(argv[argv.index("--diff-base") + 1], "fixture-event-base")
                     if entry.startswith(".github/workflows/"):
                         self.assertEqual(row["user"], "gate")
         self.assertFalse(errors, "\n".join(errors))

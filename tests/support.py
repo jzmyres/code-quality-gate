@@ -469,8 +469,10 @@ class FixtureCase(unittest.TestCase):
         self,
         *args: str,
         env: dict[str, str] | None = None,
+        tools_dir: str | Path | None = None,
     ) -> tuple[subprocess.CompletedProcess[str], dict[str, object]]:
-        result = self.run_qg("check", "--json", *args, env=env)
+        cache = () if tools_dir is None else ("--tools-dir", str(tools_dir))
+        result = self.run_qg(*cache, "check", "--json", *args, env=env)
         return result, self.parse_json(result)
 
     def run_evidence_check(self) -> tuple[subprocess.CompletedProcess[str], dict[str, object]]:
@@ -494,9 +496,10 @@ class FixtureCase(unittest.TestCase):
             encoding="utf-8",
         )
         prefix = self.python_prefix()
+        self.default_tool_env()
         command = [prefix[0], "-W", "error::ResourceWarning", *prefix[1:], str(runner),
-                   "--repo", str(self.repo), "check", "--json"]
-        result = subprocess.run(command, cwd=self.repo, env=self.env(self.default_tool_env()),
+                   *self.gate_arguments(("check", "--json"), None, include_repo=True)]
+        result = subprocess.run(command, cwd=self.repo, env=self.env(),
                                 capture_output=True, text=True, timeout=120)
         self.assertEqual(result.returncode, 0, output(result))
         self.assertNotIn("ResourceWarning", result.stderr)
@@ -510,8 +513,6 @@ class FixtureCase(unittest.TestCase):
     def env(self, extra: dict[str, str] | None = None) -> dict[str, str]:
         env = os.environ.copy()
         for key in (
-            "QG_TOOLS_DIR",
-            "QG_DIFF_BASE",
             "QG_FAKE_SARIF",
             "QG_FAKE_EXIT",
             "QG_FAKE_ERROR",
@@ -542,13 +543,10 @@ class FixtureCase(unittest.TestCase):
         return env
 
     def python_prefix(self) -> list[str]:
-        """The gate's coverage prefix when QG_PYTHON exports one."""
-        configured = os.environ.get("QG_PYTHON")
-        if configured:
-            from quality_gate.json_input import array, field
-
-            value: object = json.loads(configured)
-            return [field(part, str, "QG_PYTHON") for part in array(value, "QG_PYTHON")]
+        """Reuse the coverage launcher and its arguments when running under covrun."""
+        for index, argument in enumerate(sys.orig_argv[1:], 1):
+            if Path(argument).name == "covrun.py":
+                return sys.orig_argv[:index + 8]
         return [sys.executable, "-I"]
 
     def fixture_gate(self) -> Path:
@@ -619,11 +617,14 @@ class FixtureCase(unittest.TestCase):
         return runner
 
     def gate_arguments(
-        self, args: tuple[str, ...], repo: Path | None, *, include_repo: bool
+        self, args: tuple[str, ...], repo: Path | None, *, include_repo: bool,
     ) -> list[str]:
         argv: list[str] = []
         if include_repo:
             argv.extend(["--repo", str(repo or self.repo)])
+        if args[:1] != ("--tools-dir",):
+            cache = self.home / ".local/share/code-quality-gate/tools"
+            argv.extend(["--tools-dir", str(cache)])
         argv.extend(args)
         return argv
 
@@ -723,10 +724,8 @@ class FixtureCase(unittest.TestCase):
             json.dumps(sarif if sarif is not None else sarif_report([])),
             encoding="utf-8",
         )
-        env = {
-            "QG_TOOLS_DIR": str(tools),
-            "QG_FAKE_SARIF": str(sarif_path),
-        }
+        self.use_tool_cache(tools)
+        env = {"QG_FAKE_SARIF": str(sarif_path)}
         if exit_code:
             env["QG_FAKE_EXIT"] = str(exit_code)
         if not report:
@@ -753,15 +752,20 @@ class FixtureCase(unittest.TestCase):
         """Give the fixture the already provisioned tool cache and a disposable home."""
         from quality_gate.tools import tool_cache_dir
 
-        return self.env({"QG_TOOLS_DIR": str(tool_cache_dir().resolve())})
+        self.use_tool_cache(tool_cache_dir().resolve())
+        return self.env()
+
+    def use_tool_cache(self, directory: Path) -> None:
+        """Expose the selected cache under the fixture's disposable home."""
+        cache = self.home / ".local/share/code-quality-gate/tools"
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        cache.unlink(missing_ok=True)
+        cache.symlink_to(directory, target_is_directory=True)
 
     def ruff_binary(self) -> Path:
-        configured = os.environ.get("QG_TOOLS_DIR")
-        tools = (
-            Path(configured).expanduser()
-            if configured
-            else Path.home() / ".local/share/code-quality-gate/tools"
-        )
+        from quality_gate.tools import tool_cache_dir
+
+        tools = tool_cache_dir()
         return (
             tools
             / f"ruff-{RUFF_VERSION}"

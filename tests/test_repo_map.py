@@ -215,7 +215,7 @@ sweep = 3
 
         shape = {
             "id": "shape", "adapter": "shape", "execution": "not_run", "outcome": "unsupported",
-            "satisfied": False, "findings": [], "reason": "pass --diff-base or QG_DIFF_BASE",
+            "satisfied": False, "findings": [], "reason": "pass --diff-base",
         }
         violation = {
             **shape, "id": "shape-limits", "execution": "completed", "outcome": "fail",

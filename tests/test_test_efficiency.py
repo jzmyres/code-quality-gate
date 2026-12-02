@@ -212,7 +212,7 @@ class TestEvidenceTests(FixtureCase):
 
     def gate_rows(self, identifier: str, *args: str, status: int = 0) -> dict[str, object]:
         ledger = self.base / "ledger.jsonl"
-        env = {**self.default_tool_env(), "QG_AGENT": "0"}
+        env = self.default_tool_env()
         result, document = self.run_json("--only", identifier, "--ledger", str(ledger), *args, env=env)
         self.assertEqual(result.returncode, status, output(result))
         check = self.check_by_id(document, identifier)
@@ -254,9 +254,8 @@ class TestEvidenceTests(FixtureCase):
         report_path = self.base / "result.json"
         for workers in ("1", "2"):
             with self.subTest(workers=workers):
-                env = {key: value for key, value in os.environ.items() if key != "QG_PYTHON"}
                 subprocess.run([sys.executable, "-I", "-B", str(SHARDS), "-s", "tests", "-j", workers,
-                                "--result-report", str(report_path)], cwd=self.repo, env=env, check=True,
+                                "--result-report", str(report_path)], cwd=self.repo, check=True,
                                capture_output=True, text=True)
                 report = json.loads(report_path.read_text(encoding="utf-8"))
                 self.assert_occurrences(expected, [row[:3] for row in report["records"]])
@@ -429,7 +428,9 @@ class TestEvidenceTests(FixtureCase):
         commands = (*launch.call_args_list, *adapter_launch.call_args_list)
         command, = [call.args[0] for call in commands if str(SHARDS) in call.args[0]]
         self.assertNotIn("--affected", command)
-        self.assertEqual(command[-2:], ["--workers", "2"])
+        self.assertEqual(command[command.index("--workers") + 1], "2")
+        worker_prefix = json.loads(command[command.index("--python-prefix") + 1])
+        self.assertEqual(worker_prefix, command[:command.index(str(SHARDS))])
         self.assertIn("--result-report", command)
         self.assertTrue(check["test_results"])
 

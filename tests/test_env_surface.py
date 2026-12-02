@@ -475,6 +475,12 @@ def local(argv):
             {"name": None, "path": "a.py", "line": 2, "access": "computed"},
         ])
 
+    def test_computed_python_maps_do_not_permit_unresolved_keyed_reads(self) -> None:
+        spec = env_surface._EnvSurfaceSpec((), allow_computed_python=True)
+        self.assertTrue(spec.permits(env_surface.Finding(None, "a.py", 1, "computed")))
+        self.assertFalse(spec.permits(env_surface.Finding(None, "a.sh", 1, "computed")))
+        self.assertFalse(spec.permits(env_surface.Finding(None, "a.py", 1, "computed", keyed_read=True)))
+
     def test_env_surface_shell_constructs(self) -> None:
         self.configure(shell=True)
         cases = (
@@ -620,7 +626,19 @@ def local(argv):
                  if path.suffix in (".py", ".el")]
         rows, errors = env_surface.measure(GATE, files)
         self.assertEqual(errors, [])
-        self.assertIn("QG_PYTHON", {row.name for row in rows})
+        self.assertEqual([row.name for row in rows if row.name and row.name.startswith("QG_")], [])
+
+    def test_gate_modules_do_not_read_gate_environment_variables(self) -> None:
+        files = ["qg.py", *(path.relative_to(GATE).as_posix()
+                           for path in (GATE / "quality_gate").rglob("*.py"))]
+        rows, errors = env_surface.measure(GATE, files)
+        self.assertEqual(errors, [])
+        reads = [f"{row.path}:{row.line}: {row.name}" for row in rows
+                 if row.access == "read" and row.name is not None and row.name.startswith("QG_")]
+        self.assertFalse(reads, "\n".join(reads))
+        unresolved = [f"{row.path}:{row.line}: unresolved environment key" for row in rows
+                      if row.name is None and row.keyed_read]
+        self.assertFalse(unresolved, "\n".join(unresolved))
 
     def test_self_policy_enforces_elisp_environment_surface(self) -> None:
         paths = sorted({
@@ -668,10 +686,10 @@ def local(argv):
                 if row["name"] == name and row["access"] == "read"
             }
             self.assertSetEqual(expected, actual, f"findings for {name}")
-        self.assertEqual(forbidden, {
-            (report_value(row, "measurement", "path"), report_value(row, "measurement", "line"))
-            for row in report_rows(check, "findings") if row["blocking"]
-        })
+        for relative, line in forbidden:
+            self.assertIn(f"{relative}:{line}: read 'OTHER'", result.stderr)
+        for relative, line in allowed:
+            self.assertNotIn(f"{relative}:{line}: read '{allowed_name}'", result.stderr)
 
 
 if __name__ == "__main__":

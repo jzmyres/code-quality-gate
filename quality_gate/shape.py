@@ -1111,7 +1111,7 @@ def _run_shape(
         if spec.scope == "changed" and base.is_implicit_clean_head(context.root):
             return not_measured(
                 check, start, context.prefix,
-                "no change from HEAD to judge on a clean tree; pass --diff-base or QG_DIFF_BASE",
+                "no change from HEAD to judge on a clean tree; pass --diff-base",
             )
         mark_step("shape analysis")
         driver_for = _shape_driver(context.language_drivers)

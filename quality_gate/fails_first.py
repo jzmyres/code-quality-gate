@@ -559,7 +559,7 @@ def _run(
     spec.require_classes(context.config, context.check.id)
     choice = context.base_override or DiffBaseOverride()
     if choice.base is None:
-        reason = str(choice.error or "no diff base supplied via --diff-base or QG_DIFF_BASE")
+        reason = str(choice.error or "no diff base supplied via --diff-base")
         return not_measured(context.check, start, context.prefix, reason)
     policy = _SuitePolicy(_suite_drivers(context))
     suites, unsupported = policy.configured(context.config)

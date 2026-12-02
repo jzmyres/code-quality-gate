@@ -43,7 +43,8 @@ class MutationRunnerTests(unittest.TestCase):
             "    def test_child(self):\n"
             "        root = str(pathlib.Path(__file__).resolve().parent.parent)\n"
             f"        code = {child!r}\n"
-            "        result = subprocess.run([sys.executable, '-I', '-c', code, root], "
+            "        result = subprocess.run([sys.executable, '-I', '-X', "
+            "f'qg-mutation-test={self.id()}', '-c', code, root], "
             "capture_output=True, text=True)\n"
             f"        {assertion}\n"
         )

@@ -719,7 +719,8 @@ class CloneGateTests(FixtureCase):
             "quality-gate-clones.toml",
             baseline_text([], check="clones"),
         )
-        env = {"QG_TOOLS_DIR": str(self.base / "empty-tools")}
+        self.use_tool_cache(self.base / "empty-tools")
+        env: dict[str, str] = {}
         self.clone_failure(env, "tools fetch")
 
     def test_no_files_in_clone_classes_fails(self) -> None:

@@ -1020,8 +1020,11 @@ class MutationAdapterTests(unittest.TestCase):
             Path("quality-gate.toml"), "checks.unit",
         )
         check = fixture_check("unit", "python_tests", unit)
-        arguments = mutation._required_mutation_command(context, check, [])
-        self.assertEqual(arguments, (sys.executable, "-I", "-B", "-m", "unittest"))
+        with mock.patch.object(mutation, "tool_cache_dir", return_value=Path("/pinned/tools")):
+            arguments = mutation._required_mutation_command(context, check, [])
+        self.assertEqual(
+            arguments, (sys.executable, "-I", "-B", "-X", "qg-tools-dir=/pinned/tools", "-m", "unittest"),
+        )
 
 
 class PythonTestsAdapterTests(FixtureCase):

@@ -725,7 +725,7 @@ class ReceiptTests(PytestMutationCase):
         real_baseline = engine._baseline
 
         def complete(argv: list[str], *, cwd: Path, **_kwargs: object) -> RunResult:
-            files = argv[8:]
+            _source, _report, _target, _roots, *files = self.pytest_child_arguments(argv)
             invocations.append(files)
             nodes = [f"{file}::test_flag" for file in files]
             assertions = [nodes[-1]] if cwd.name == "copy-0003" else []
@@ -761,8 +761,14 @@ class ReceiptTests(PytestMutationCase):
         return check
 
     @staticmethod
-    def write_receipt(argv: list[str], nodes: list[str], assertions: list[str]) -> RunResult:
-        Path(argv[5]).write_text(json.dumps({
+    def pytest_child_arguments(argv: list[str]) -> list[str]:
+        script = next(index for index, argument in enumerate(argv)
+                      if Path(argument).name == "pytest_mutation_run.py")
+        return argv[script + 1:]
+
+    def write_receipt(self, argv: list[str], nodes: list[str], assertions: list[str]) -> RunResult:
+        _source, report, _target, _roots, *_tests = self.pytest_child_arguments(argv)
+        Path(report).write_text(json.dumps({
             "collected": nodes, "executed": nodes, "assertions": assertions, "errors": [],
         }), encoding="utf-8")
         return RunResult(tuple(argv), "completed", int(bool(assertions)))

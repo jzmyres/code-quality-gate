@@ -499,7 +499,8 @@ class GateDeltaTests(FixtureCase):
         )
 
     def tool_env(self) -> dict[str, str]:
-        return {"QG_TOOLS_DIR": str(self.tools_dir), "QG_AGENT": "0"}
+        self.use_tool_cache(self.tools_dir)
+        return self.env()
 
     def config_for_gate(self) -> str:
         return CONFIG.replace(SHARD_COMMAND, shard_command(self.gate))
@@ -507,7 +508,8 @@ class GateDeltaTests(FixtureCase):
     def run_gate(self, *args: str) -> _CheckRun:
         if self.gate == GATE:
             return self.run_json(*args, env=self.tool_env())
-        argv = [*self.python_prefix(), str(self.gate / "qg.py"), "--repo", str(self.repo)]
+        argv = [*self.python_prefix(), str(self.gate / "qg.py"),
+                "--tools-dir", str(self.tools_dir), "--repo", str(self.repo)]
         child = subprocess.run(
             [*argv, "check", "--json", *args],
             cwd=self.repo, env=self.env(self.tool_env()), capture_output=True, text=True, timeout=120,

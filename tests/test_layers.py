@@ -285,11 +285,8 @@ class LayerOrderTests(FixtureCase):
     def crap(self, bound: int | None) -> None:
         self.add_file("crap.toml", baseline("crap", "python-lines/1", "app.py:choose", bound))
 
-    def check(
-        self, code: int, *args: str, env: dict[str, str] | None = None
-    ) -> tuple[subprocess.CompletedProcess[str], dict[str, object]]:
-        environment = self.default_tool_env() | (env or {})
-        result = self.run_qg("check", "--json", "--full", *args, env=environment)
+    def check(self, code: int, *args: str) -> tuple[subprocess.CompletedProcess[str], dict[str, object]]:
+        result = self.run_qg("check", "--json", "--full", *args, env=self.default_tool_env())
         self.assertEqual(result.returncode, code, output(result))
         return result, self.parse_json(result)
 
@@ -333,8 +330,8 @@ class LayerOrderTests(FixtureCase):
         self.commit_all("Land architecture cleanup")
         self.crap(9)
         self.commit_all("Tighten detail")
-        self.check(1, env={"QG_DIFF_BASE": initial})
-        _, report = self.check(0, "--diff-base", "HEAD^", env={"QG_DIFF_BASE": initial})
+        self.check(1, "--diff-base", initial)
+        _, report = self.check(0, "--diff-base", "HEAD^")
         self.assertEqual(report_value(report, "layer_order", "base", "source"), "--diff-base")
 
     def test_clean_head_reports_order_not_measured(self) -> None:
@@ -344,9 +341,9 @@ class LayerOrderTests(FixtureCase):
 
     def test_invalid_base_keeps_check_results_and_refuses_prune(self) -> None:
         original = self.read_file("tree.toml")
-        result, report = self.check(2, "--prune", "all", env={"QG_DIFF_BASE": "unknown"})
-        self.assertIn("QG_DIFF_BASE 'unknown'", report_text(report, "error"))
-        self.assertIn("QG_DIFF_BASE", result.stderr)
+        result, report = self.check(2, "--prune", "all", "--diff-base", "unknown")
+        self.assertIn("--diff-base 'unknown'", report_text(report, "error"))
+        self.assertIn("--diff-base", result.stderr)
         self.assertEqual(report_value(report, "layer_order", "status"), "not_measured")
         self.check_by_id(report, "tree")
         self.assertFalse(report_value(report, "prune", "performed"))
@@ -417,15 +414,6 @@ class LayerOrderTests(FixtureCase):
         result = self.run_qg("worklist", "detail")
         self.assertEqual(result.returncode, 0, output(result))
         self.assertIn("detail: check: command exited 1", result.stdout)
-
-    def test_worklist_respects_agent_restrictions_for_advisory_dependencies(self) -> None:
-        self.tree(None)
-        self.write_config(self.config.replace(
-            'enforcement = "enforced"\nrequires', 'enforcement = "advisory"\nrequires',
-        ))
-        result = self.run_qg("worklist", "--json", env={"QG_AGENT": "1"})
-        self.assertEqual(result.returncode, 2, output(result))
-        self.assertIn("suite checks unavailable with QG_AGENT=1: tests", result.stderr)
 
     def test_prune_limits_writes_until_the_earlier_improvement_lands(self) -> None:
         before = self.read_file("crap.toml")

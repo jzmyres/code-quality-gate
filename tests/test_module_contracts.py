@@ -1545,14 +1545,13 @@ class SharedSurfaceTests(FixtureCase):
         self.add_file("README.md", "# changed\n")
         self.commit_all("feature and shared edit")
         self.contract(0)
-        self.assert_shared_entry_point(env={"QG_DIFF_BASE": "HEAD^"})
-        self.assert_shared_entry_point("--base", "HEAD", env={"QG_DIFF_BASE": "HEAD^"})
+        self.assert_shared_entry_point("--diff-base", "HEAD^")
         self.assert_shared_entry_point(
-            "--base", "HEAD", "--diff-base", "HEAD^", env={"QG_DIFF_BASE": "invalid"},
+            "--base", "HEAD", "--diff-base", "HEAD^",
         )
         self.write_config(self.config.replace('shared_base = "HEAD"', 'shared_base = "HEAD^"'))
         self.assert_shared_entry_point()
-        self.contract(0, env={"QG_DIFF_BASE": "HEAD"})
+        self.contract(0, "--diff-base", "HEAD")
 
     def test_affected_scope_uses_merge_base_and_override_uses_resolved_commit(self) -> None:
         self.git("checkout", "-b", "other")
@@ -1564,11 +1563,11 @@ class SharedSurfaceTests(FixtureCase):
         self.commit_all("edit documentation and feature on main")
         self.contract(0, "--base", "other")
         self.assert_shared_entry_point("--base", "other", "--diff-base", "HEAD^")
-        self.contract(0, env={"QG_DIFF_BASE": "other"})
+        self.contract(0, "--diff-base", "other")
 
     def test_invalid_base_is_a_command_error(self) -> None:
         invalid = "qg-unknown-revision"
-        for args, env in ((("--base", invalid), None), ((), {"QG_DIFF_BASE": invalid}), ((), None)):
+        for args, env in ((("--base", invalid), None), (("--diff-base", invalid), None), ((), None)):
             with self.subTest(args=args, env=env):
                 if not args and env is None:
                     self.write_config(self.config.replace(
@@ -1579,7 +1578,7 @@ class SharedSurfaceTests(FixtureCase):
     def test_invalid_base_is_a_command_error_with_an_unclassified_file(self) -> None:
         self.add_file("unknown.txt", "")
         invalid = "qg-unknown-revision"
-        for args, env in ((("--base", invalid), None), ((), {"QG_DIFF_BASE": invalid})):
+        for args, env in ((("--base", invalid), None), (("--diff-base", invalid), None)):
             with self.subTest(args=args, env=env):
                 self.assert_command_error(invalid, *args, env=env)
 
@@ -1615,7 +1614,6 @@ class SharedSurfaceTests(FixtureCase):
         self.write_config(self.config.replace('["README.md"]', '["docs/registry.md"]'))
         self.contract(0)
         self.assert_command_error("no entry for 'docs/registry.md'", "--diff-base", "HEAD^")
-        self.assert_command_error("no entry for 'docs/registry.md'", env={"QG_DIFF_BASE": "HEAD^"})
         self.write_config(self.config.replace('["README.md"]', '["readme.md"]'))
         self.assert_command_error("no entry for 'readme.md'")
 
@@ -1629,7 +1627,7 @@ class SharedSurfaceTests(FixtureCase):
         self.commit_all("edit the protected file and a feature on main")
         self.contract(0, "--base", "other")
         self.assert_shared_entry_point("--base", "other", "--diff-base", "HEAD^")
-        self.assert_command_error("no entry for 'README.md'", env={"QG_DIFF_BASE": "other"})
+        self.assert_command_error("no entry for 'README.md'", "--diff-base", "other")
 
     def test_rejects_a_symlink_in_the_base(self) -> None:
         (self.repo / "registry.md").symlink_to("README.md")
