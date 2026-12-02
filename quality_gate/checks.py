@@ -286,7 +286,7 @@ class _PruneSelection:
     requested: list[str]
     targets: list[str]
     stale_only: list[str]
-    waiting: list[str]
+    waiting: list[gate_result.DeferredPrune]
     active: str | None
 
 
@@ -363,12 +363,14 @@ class _PruneCompletion:
     json_output: bool
     ledger: _LedgerRun | None
     writes: list[bool]
+    trust: Trust | None
 
 
 @dataclass(frozen=True, kw_only=True)
 class _PrunePublication:
-    prune: gate_result.PruneReport
     writes: list[bool]
+    trust: Trust | None
+    entries: gate_result.Baselines
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -1095,23 +1097,27 @@ def _write_pruned(
     check: CheckDef,
     destination: Path,
     entries: list[BaselineEntry],
-    writes: list[bool],
+    publication: _PrunePublication,
 ) -> tuple[bool, str | None]:
-    before = None
-    with contextlib.suppress(GateError):
-        before = read_regular(destination.parent, destination.name)
     try:
-        written = write_baseline(
-            destination,
-            entries,
-            check_id=check.id,
-            metric_version=check.metric_version,
-        )
+        if publication.trust is None:
+            before = None
+            with contextlib.suppress(GateError):
+                before = read_regular(destination.parent, destination.name)
+            written = write_baseline(
+                destination, entries, check_id=check.id, metric_version=check.metric_version,
+            )
+            changed = before != written
+        else:
+            changed = publication.trust.publish_prune(check.id, entries)
     except GateError as error:
         print(f"check: {check.id}: {error}", file=sys.stderr)
         return False, str(error)
-    writes.append(before != written)
-    if entries:
+    publication.writes.append(changed)
+    publication.entries[check.id] = entries
+    if not changed:
+        print(f"check: {check.id}: baseline unchanged at {destination}")
+    elif entries:
         print(f"check: {check.id}: baseline updated at {destination}")
     else:
         print(f"check: {check.id}: baseline is now empty at {destination}")
@@ -1177,10 +1183,10 @@ def _prune_layer(config: Config, identifier: str, previous_layers: dict[str, str
 
 def _waiting_prunes(
     results: list[CheckResult], assigned: dict[str, str | None], active: str | None,
-) -> list[str]:
+) -> list[gate_result.DeferredPrune]:
     return [
-        f"{identifier} ({layer})"
-        for identifier, layer in assigned.items() if _later_layer(layer, active)
+        gate_result.DeferredPrune(check=identifier, layer=layer)
+        for identifier, layer in assigned.items() if layer is not None and _later_layer(layer, active)
         and _prune_would_tighten(_prune_check_result(results, identifier))
     ]
 
@@ -1196,26 +1202,31 @@ def _active_prune_targets(config: Config, assigned: dict[str, str | None], activ
 def _write_active_prunes(
     config: Config,
     results: list[CheckResult],
-    writes: list[bool],
+    publication: _PrunePublication,
     *,
     selection: _PruneSelection,
 ) -> gate_result.PruneReport:
     requested = selection.requested
     if selection.waiting:
-        message = f"{', '.join(selection.waiting)} wait for active layer {selection.active}"
+        names = ", ".join(f"{item['check']} ({item['layer']})" for item in selection.waiting)
+        message = f"{names} wait for active layer {selection.active}"
         print(f"check: prune: {message}")
         if not (selection.targets or selection.stale_only) and "all" not in requested:
-            return {"requested": requested, "performed": False, "reason": message}
+            return {
+                "requested": requested, "performed": False, "reason": message, "deferred": selection.waiting,
+            }
     plan = _prune_plan(config, results, selection.targets)
     plan.extend(_prune_plan(config, results, selection.stale_only, stale_only=True))
-    return _write_prune_set(requested, plan, writes)
+    report = _write_prune_set(requested, plan, publication)
+    report["deferred"] = selection.waiting
+    return report
 
 
 def _perform_prune(
     config: Config,
     requested: list[str],
     results: list[CheckResult],
-    writes: list[bool],
+    publication: _PrunePublication,
     *,
     layer: _PruneLayer,
 ) -> gate_result.PruneReport:
@@ -1234,7 +1245,7 @@ def _perform_prune(
     return _write_active_prunes(
         config,
         results,
-        writes,
+        publication,
         selection=_PruneSelection(
             requested=requested, targets=targets, stale_only=stale_only, waiting=waiting, active=active,
         ),
@@ -1243,12 +1254,12 @@ def _perform_prune(
 
 def _write_prune_set(
     requested: list[str], plan: list[tuple[CheckDef, Path, list[BaselineEntry]]],
-    writes: list[bool],
+    publication: _PrunePublication,
 ) -> gate_result.PruneReport:
     for check, destination, entries in plan:
-        performed, reason = _write_pruned(check, destination, entries, writes)
+        performed, reason = _write_pruned(check, destination, entries, publication)
         if not performed:
-            changed = any(writes)
+            changed = any(publication.writes)
             return {
                 "requested": requested,
                 "performed": changed,
@@ -2142,13 +2153,15 @@ def _finish_prune(
     completion: _PruneCompletion,
 ) -> int:
     code = completion.code
-    if not requested or not results:
+    if not requested:
+        return code
+    document["prune"]["deferred"] = []
+    if code == 2 or document["decision"] == "blocked":
+        document["prune"]["reason"] = document.get("error", "protected inputs were not authorized")
         return code
     _prepare_baseline_ledger(completion.ledger)
-    if code == 2:
-        document["prune"]["reason"] = document.get("error", "check failed")
-        return code
     order = document["layer_order"]
+    publication = _PrunePublication(writes=completion.writes, trust=completion.trust, entries={})
     with _check_output(json_output=completion.json_output):
         if _order_refused(order):
             document["prune"]["reason"] = "layer order unavailable or refused"
@@ -2159,15 +2172,15 @@ def _finish_prune(
                     config,
                     requested,
                     results,
-                    completion.writes,
+                    publication,
                     layer=_PruneLayer(active=active, previous_layers=previous_layers))
-    document["prune"] = prune
+    document["prune"] = {"deferred": [], **prune}
     return _pruned_result(
                config,
                requested,
                results,
                document,
-               publication=_PrunePublication(prune=prune, writes=completion.writes))
+               publication=publication)
 
 
 def _pruned_result(
@@ -2178,9 +2191,10 @@ def _pruned_result(
     *,
     publication: _PrunePublication,
 ) -> int:
-    prune = publication.prune
+    prune = document["prune"]
     if any(publication.writes):
-        rows = gate_result.layer_ledger(config, gate_result.baseline_entries(config), results)
+        baselines = gate_result.baseline_entries(config) | publication.entries
+        rows = gate_result.layer_ledger(config, baselines, results)
         gate_result.add_layer_report(document, rows)
     if prune["performed"] and prune["reason"] is not None:
         return 2
@@ -2372,7 +2386,9 @@ def command_check(
             requested,
             results,
             document,
-            completion=_PruneCompletion(code=code, json_output=json_output, ledger=ledger, writes=writes),
+            completion=_PruneCompletion(
+                code=code, json_output=json_output, ledger=ledger, writes=writes, trust=trust,
+            ),
         )
     else:
         code = _finish_record(

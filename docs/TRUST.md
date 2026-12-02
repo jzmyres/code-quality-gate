@@ -215,9 +215,17 @@ not apply. The checks still run against the candidate and are reported in full.
 
 ## Prune under `--policy-from`
 
-`check --prune ID --policy-from DIR` is a usage error (exit 2) naming both
-options, before any check runs and before anything in the candidate is written.
-`--prune` without `--policy-from` is unchanged.
+Use `check --prune ID --policy-from DIR` to measure with the trusted policy,
+including its provenance declarations. Put an approved replacement policy in
+the trusted directory before pruning. A candidate policy grant alone does
+not authorize it for a trusted prune.
+
+The before and after identities cover the measurement. A blocked or unstable
+trust result cannot publish a prune. Once measurement succeeds, the gate
+rechecks the measured bytes of each destination and replaces only existing
+candidate baselines. The trusted directory stays unchanged. A byte-identical
+baseline is left in place. The usual layer order applies, and
+`prune.deferred` lists later-layer improvements by check and layer.
 
 ## Identity
 

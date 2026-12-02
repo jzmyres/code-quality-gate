@@ -32,6 +32,7 @@ from .files import (
     GitExecution,
     GitInspectionError,
     git,
+    replace_measured_file,
     run_git,
     split_nul,
     type_name,
@@ -40,7 +41,7 @@ from .gate_result import PATH_FIELD, RunDocument
 from .payload import PAYLOAD_SHA256_FIELD
 from .policy import CheckDef, Config, GateError, PolicyValidation
 from .policy import UsageError as UsageError
-from .ratchet import BaselineEntry, BaselineMetric, load_baseline, tighter_bound
+from .ratchet import BaselineEntry, BaselineMetric, baseline_bytes, load_baseline, tighter_bound
 from .runner import RunLimits, temporary_directory
 from .tools import Tool, default_lock_path, load_tools, tool_cache_dir, tool_payload_digest
 
@@ -172,6 +173,17 @@ class Trust:
             document["decision"] = "blocked"
             return 1, document
         return code, document
+
+    def publish_prune(self, check_id: str, entries: list[BaselineEntry]) -> bool:
+        """Write a measured baseline to the candidate after trust has validated the inputs."""
+        check = self.config.checks[check_id]
+        relative = _check_baseline_name(check, self.root)
+        identity = (self.identity_after or {}).get("protected", {})
+        expected = identity.get(relative, {}).get("candidate_sha256") if relative is not None else None
+        if relative is None or expected is None:
+            raise GateError(f"{check.id}: prune destination was not a measured protected baseline")
+        raw = baseline_bytes(entries, check_id=check.id, metric_version=check.metric_version)
+        return replace_measured_file(self.root, relative, raw, expected)
 
     @staticmethod
     def _report(lines: list[str], notices: list[str] | None) -> None:

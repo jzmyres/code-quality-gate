@@ -2095,6 +2095,7 @@ The default tools directory is shared by every repository using the gate on this
     python3 -I qg.py check --prune clones
     python3 -I qg.py check --prune clones --prune verification
     python3 -I qg.py check --prune all
+    python3 -I qg.py check --prune all --policy-from DIR
     python3 -I qg.py check --policy-from DIR
     python3 -I qg.py check --policy-from DIR --allow-protected ruff.toml
     QG_AGENT=1 python3 -I qg.py check --only lint
@@ -2404,8 +2405,9 @@ The gate validates the entire request before writing, so a failed check refuses 
 The gate requires successful check execution and candidate identity sampling before writing any baseline.
 An unknown id or a check without a baseline exits 2. A refused or failed prune makes the command exit 1
 and leaves `decision` reporting the gate evaluation. If a write itself fails, earlier writes in the
-same request may already have completed. `--prune` with `--policy-from` is a usage error (exit 2)
-naming both options before any check runs.
+same request may already have completed. Trusted prune uses the policy and proof declarations
+from `DIR` and writes only the candidate baselines. JSON lists each deferred improvement's
+check ID and layer under `prune.deferred`.
 
 When comparing layer order against a Git revision, the gate compares enforced base checks by
 layer and by the bounds stored in their baseline files. It reads the metric version from the
@@ -2464,8 +2466,7 @@ Protected candidate files must be reached without following a symlink. The trust
 files and globs only, so the caller checks a submodule pin. The gate records protected-input, tool-payload
 and gate-program identities before the checks and again after them, re-enumerating the protected scope
 (including ignored untracked files); an added, removed or changed protected path makes the decision `error`
-(exit 2). `--prune` with `--policy-from` is a
-usage error (exit 2).
+(exit 2). A trusted prune validates that identity before making any baseline writes.
 It refuses to run from a gate program inside the candidate root. A trust result reports `trust.path`
 and `trust.digest`. The full contract is [`docs/TRUST.md`](docs/TRUST.md); the result fields are in
 [`docs/SCHEMA.md`](docs/SCHEMA.md). Test-process measurements are trusted, and a consumer's pinned gate

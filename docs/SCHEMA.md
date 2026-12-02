@@ -1704,7 +1704,8 @@ Top-level keys:
 * `widening_reasons` - reasons why targeted measurement uses wider work. Each
   invocation measures current inputs, including when the scope path union is empty.
 * `prune` - the prune request, whether it was performed and its refusal
-  reason.
+  reason. Prune results include `deferred`, an array of objects with `check`
+  and `layer` naming measured improvements that must wait.
 * `trust` - present only on a `--policy-from` result; see below.
 * `error` - present only on a `decision = "error"` document.
 
@@ -1803,8 +1804,9 @@ A `--policy-from` result adds one `trust` object and declares schema 4:
   path is a difference; a refused candidate path is recorded as `refused`.
   `identity_after` is captured after the checks. A difference in any protected
   or effective input, tool payload or gate file makes the decision `error`
-  (exit 2) naming the changed input. `--prune` with `--policy-from` is a usage
-  error (exit 2) naming both options.
+  (exit 2) naming the changed input. In a trusted prune this snapshot is taken
+  before authorized baseline writes, so trust records the exact measurement
+  inputs. See [prune under the trust root](TRUST.md#prune-under---policy-from).
 
 Check keys:
 

@@ -71,6 +71,14 @@ writer = "fixture publisher"
 reason = "The fixture publisher pins the source bytes."
 """
 
+PRUNABLE_CHARS = """
+[checks.chars]
+adapter = "source_chars"
+tier = 1
+enforcement = "enforced"
+baseline = "chars.toml"
+"""
+
 BLOCK_INTERNET = """
 import ctypes
 import os
@@ -196,6 +204,42 @@ class SecretsTests(FixtureCase):
         result, check = self._run_provenance(binary, trusted, 0, 0)
         self.assertEqual(report_value(check, "measurement", "verified_digest_fields"), 1)
         self.assertNotRegex(result.stderr, r"RuleID: +generic-api-key\b")
+
+    def test_prune_only_uses_digest_fields_from_the_trusted_directory(self) -> None:
+        binary = self._require_scanner()
+        self.add_file("chars.toml", 'check = "chars"\nmetric_version = "source-chars/1"\n')
+        self._add_digest_field_record()
+        declared = self._digest_field_config().replace('checks = ["smoke"]', 'checks = ["smoke", "chars"]')
+        declared += PRUNABLE_CHARS
+        untrusted_policy = declared.split("[[checks.secrets.digest_fields]]", 1)[0] + PRUNABLE_CHARS
+        self.write_config(untrusted_policy)
+        untrusted = self._digest_field_trust()
+        self.write_config(declared)
+        env = {"QG_TOOLS_DIR": str(binary.parent.parent)}
+        result = self.run_qg_process("check", "--json", "--prune", "all", "--policy-from", str(untrusted),
+                                     "--diff-base", "HEAD", env=env)
+        report = self.parse_json(result)
+        self.assertEqual((result.returncode, report["decision"]), (1, "blocked"), result.stderr)
+        self.assertEqual(self.check_by_id(report, "secrets")["outcome"], "fail")
+        self.assertFalse(report_value(report, "prune", "performed"))
+        self.assertIn("records/digest.json", result.stderr)
+
+        result = self.run_qg_process(
+            "check", "--json", "--prune", "all", "--policy-from", str(untrusted),
+            "--allow-protected", "quality-gate.toml", "--diff-base", "HEAD", env=env,
+        )
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("put the reviewed replacement policy in the trusted directory", result.stderr)
+
+        self.commit_all()
+        trusted = self.trusted_directory(self.git("rev-parse", "HEAD").stdout.strip(), "reviewed")
+        result = self.run_qg_process("check", "--json", "--prune", "all", "--policy-from", str(trusted),
+                                     "--diff-base", "HEAD", env=env)
+        report = self.parse_json(result)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(report_value(report, "prune", "performed"))
+        check = self.check_by_id(report, "secrets")
+        self.assertEqual(report_value(check, "measurement", "verified_digest_fields"), 1)
 
     def test_digest_fields_verify_only_a_whole_canonical_scalar(self) -> None:
         binary = self._require_scanner()

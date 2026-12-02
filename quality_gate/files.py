@@ -14,9 +14,11 @@ import stat
 import sys
 from collections import deque
 from collections.abc import Callable, Iterable, Iterator, Mapping
+from contextlib import suppress
 from dataclasses import dataclass, field
 from itertools import product
 from pathlib import Path, PurePosixPath
+from secrets import token_hex
 from typing import Protocol, TypedDict, runtime_checkable
 
 from .policy import (
@@ -785,6 +787,47 @@ def read_regular(root: Path, relative: str) -> bytes | None:
     finally:
         if parent >= 0:
             os.close(parent)
+
+
+def _read_at(parent: int, name: str) -> bytes:
+    handle = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+    with os.fdopen(handle, "rb") as stream:
+        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+            raise GateError(f"{name}: expected a regular baseline")
+        return stream.read()
+
+
+def _replace_at(parent: int, name: str, raw: bytes, expected: str) -> bool:
+    prior = _read_at(parent, name)
+    if hashlib.sha256(prior).hexdigest() != expected:
+        raise GateError(f"{name}: baseline changed after measurement")
+    if prior == raw:
+        return False
+    temporary = f".{name}.{token_hex(12)}"
+    handle = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=parent)
+    try:
+        with os.fdopen(handle, "wb") as stream:
+            stream.write(raw)
+        if _read_at(parent, name) != prior:
+            raise GateError(f"{name}: baseline changed before replacement")
+        os.replace(temporary, name, src_dir_fd=parent, dst_dir_fd=parent)
+    except BaseException:
+        with suppress(OSError):
+            os.unlink(temporary, dir_fd=parent)
+        raise
+    return True
+
+
+def replace_measured_file(root: Path, relative: str, raw: bytes, expected: str) -> bool:
+    """Replace an unchanged regular input via its open parent, preserving a byte no-op."""
+    try:
+        parent = parent_fd(root, relative)
+        try:
+            return _replace_at(parent, PurePosixPath(relative).name, raw, expected)
+        finally:
+            os.close(parent)
+    except OSError as error:
+        raise GateError(f"{relative}: cannot replace measured file: {error}") from error
 
 
 def _stat_stamp(info: os.stat_result) -> tuple[int, ...]:
