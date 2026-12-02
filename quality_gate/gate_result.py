@@ -117,6 +117,7 @@ class CoverageEvidence:
     path: Path
     configuration: Path
     settings: str
+    export: Callable[[set[str]], dict[str, bytes | Path]] | None = None
 
 
 @dataclass
@@ -1655,7 +1656,7 @@ def _ledger_check(result: CheckResult) -> dict[str, object]:
         "findings": [_ledger_finding(item) for item in _reported_findings(result)],
     }
 
-    row.update(_fields(result.report_fields, ("test_results", "test_resources")))
+    row.update(_fields(result.report_fields, ("test_results", "test_resources", "test_collection")))
     return row
 
 
