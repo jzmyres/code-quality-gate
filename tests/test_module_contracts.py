@@ -193,6 +193,8 @@ allowed_dependencies = []
         for statement in (
             'from importlib import import_module\nimport_module(".python_lang", __package__)\n',
             'import importlib\nimportlib.import_module(name="quality_gate.python_lang")\n',
+            'from importlib import import_module as load\nload(".python_lang", __package__)\n',
+            'import importlib as library\nlibrary.import_module(name="quality_gate.python_lang")\n',
         ):
             with self.subTest(statement=statement):
                 self.assert_core_driver_import_refused(statement, 2)
@@ -200,8 +202,8 @@ allowed_dependencies = []
     def test_computed_dynamic_import_is_reported(self) -> None:
         self.configure_driver_boundary()
         source = "quality_gate/module_graph.py"
-        self.add_file(source, 'from importlib import import_module\nname = "python_lang"\n'
-                              'import_module(f".{name}", __package__)\n')
+        self.add_file(source, 'from importlib import import_module as load\nname = "python_lang"\n'
+                              'load(f".{name}", __package__)\n')
         result, document = self.run_json("--only", "module-contracts")
         self.assertEqual(result.returncode, 1, output(result))
         finding, = report_rows(self.check_by_id(document, "module-contracts"), "findings")

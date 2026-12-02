@@ -537,14 +537,22 @@ _IMPORTS = (ast.Import, ast.ImportFrom)
 _ANNOTATION_FIELDS = ("annotation", "returns", "bound", "default_value")
 
 
-def _assigned_loader_symbols(table: symtable.SymbolTable) -> Iterator[tuple[str, str]]:
+def _loader_assignments(
+    table: symtable.SymbolTable, heads: set[str],
+) -> Iterator[tuple[symtable.SymbolTable, symtable.Symbol]]:
     tables = [table]
     for scope in tables:
         tables.extend(scope.get_children())
-        for head in _LOADER_HEADS.intersection(scope.get_identifiers()):
+        for head in heads.intersection(scope.get_identifiers()):
             symbol = scope.lookup(head)
             if symbol.is_assigned() or symbol.is_parameter():
-                yield head, f"{head!r} has another binding in {scope.get_type()} scope"
+                yield scope, symbol
+
+
+def _assigned_loader_symbols(table: symtable.SymbolTable) -> Iterator[tuple[str, str]]:
+    for scope, symbol in _loader_assignments(table, _LOADER_HEADS):
+        head = symbol.get_name()
+        yield head, f"{head!r} has another binding in {scope.get_type()} scope"
 
 
 def _loader_writes(nodes: Sequence[ast.AST]) -> set[str]:
@@ -785,12 +793,224 @@ def _from_loader_diagnostics(source: str, imports: list[ast.Import | ast.ImportF
 
 _MODULE_IMPORTS = {("import_module",), ("importlib", "import_module")}
 _MODULE_IMPORT_SIGNATURE = signature(import_module)
+_NAMESPACE_CALLS = frozenset({"globals", "locals"})
+
+
+@dataclass(frozen=True)
+class DynamicImport:
+    """A dynamic module import call and any refusal to prove its callable binding."""
+    call: ast.Call
+    refusal: str | None = None
+
+
+def _binding_name(node: ast.AST) -> str | None:
+    match node:
+        case ast.Name(id=name, ctx=ast.Store() | ast.Del()):
+            return name
+        case ast.ExceptHandler(name=name) | ast.MatchAs(name=name) | ast.MatchStar(name=name):
+            return name
+        case ast.MatchMapping(rest=name):
+            return name
+        case _:
+            return None
+
+
+def _computed_namespace(nodes: list[ast.AST], table: symtable.SymbolTable) -> bool:
+    if any(
+        isinstance(node, ast.Attribute) and node.attr == "import_module"
+        and isinstance(node.ctx, (ast.Store, ast.Del))
+        for node in nodes
+    ):
+        return True
+    calls = [(node, callee_parts(node.func)[-1:]) for node in nodes if isinstance(node, ast.Call)]
+    if any(parts and parts[-1] in _NAMESPACE_CALLS for _, parts in calls):
+        return True
+    executions = [node for node, parts in calls if parts == ("exec",)]
+    if not executions:
+        return False
+    imports = _imported_heads([node for node in nodes if isinstance(node, _IMPORTS)])
+    builtin_dict = not (imports["dict"] or imports["*"] or any(_loader_assignments(table, {"dict"})))
+    parents = {child: node for node in nodes for child in ast.iter_child_nodes(node)}
+    return any(
+        not _exec_in_private_namespace(node, parents, builtin_dict=builtin_dict) for node in executions
+    )
+
+
+def _exec_in_private_namespace(
+    call: ast.Call, parents: dict[ast.AST, ast.AST], *, builtin_dict: bool,
+) -> bool:
+    if len(call.args) != 2 or call.keywords or any(isinstance(arg, ast.Starred) for arg in call.args):
+        return False
+    code, namespace = call.args
+    if isinstance(namespace, ast.Dict):
+        return True
+    statement = parents.get(call)
+    if not isinstance(namespace, ast.Name) or not isinstance(statement, ast.Expr):
+        return False
+    if any(isinstance(node, ast.NamedExpr) for node in ast.walk(code)):
+        return False
+    preceding = _previous_statement(statement, parents)
+    if not isinstance(preceding, ast.Assign) or len(preceding.targets) != 1:
+        return False
+    target = preceding.targets[0]
+    if not isinstance(target, ast.Name) or target.id != namespace.id:
+        return False
+    value = preceding.value
+    return isinstance(value, ast.Dict) or (
+        builtin_dict and isinstance(value, ast.Call) and callee_parts(value.func) == ("dict",)
+    )
+
+
+def _previous_statement(statement: ast.stmt, parents: dict[ast.AST, ast.AST]) -> ast.AST | None:
+    for _, suite in ast.iter_fields(parents[statement]):
+        if isinstance(suite, list) and statement in suite:
+            index = suite.index(statement)
+            if index:
+                preceding: ast.AST = suite[index - 1]
+                return preceding
+    return None
+
+
+def _plain_import_helper(tree: ast.Module, table: symtable.SymbolTable) -> bool:
+    name = "import_module"
+    declarations = [node for node in tree.body if isinstance(node, _Function) and node.name == name]
+    if len(declarations) != 1 or declarations[0].decorator_list:
+        return False
+    if len(table.lookup(name).get_namespaces()) != 1:
+        return False
+    nodes = list(ast.walk(tree))
+    if _computed_namespace(nodes, table) or any(_binding_name(node) == name for node in nodes):
+        return False
+    imports = [node for node in nodes if isinstance(node, _IMPORTS)]
+    declared = _imported_heads(imports)
+    assignments = list(_loader_assignments(table, {name}))
+    return not (declared[name] or declared["*"]) and len(assignments) == 1
+
+
+def _repository_import_helper(
+    discovery: _PythonDiscovery, source: Path, node: ast.ImportFrom,
+    providers: dict[str, str] | None,
+) -> bool:
+    base = _from_base(discovery.imports, source, node)
+    if base is None or (origin := discovery.origin(*base)) is None:
+        return False
+    if providers is not None and origin not in providers:
+        return False
+    path = Path(origin)
+    root = discovery.imports.root
+    if path.suffix != ".py" or not path.is_relative_to(root) or path.resolve() != path:
+        return False
+    try:
+        tree, table = module_graph.parse_source(root, path.relative_to(root).as_posix())
+    except ValueError:
+        return False
+    return _plain_import_helper(tree, table)
+
+
+def _declared_module_loaders(
+    imports: list[ast.Import | ast.ImportFrom],
+) -> Iterator[tuple[tuple[str, ...], ast.Import | ast.ImportFrom]]:
+    for node in imports:
+        for alias in node.names:
+            if isinstance(node, ast.Import) and alias.name.partition(".")[0] == "importlib":
+                if not alias.asname or alias.name == "importlib":
+                    yield (alias.asname or "importlib", "import_module"), node
+            elif isinstance(node, ast.ImportFrom) and alias.name == "import_module":
+                yield (alias.asname or alias.name,), node
+
+
+_ImportScope = (
+    ast.Module | _Function | ast.ClassDef | ast.Lambda
+    | ast.ListComp | ast.SetComp | ast.DictComp | ast.GeneratorExp
+)
+
+
+def _import_scope(node: ast.AST, parents: dict[ast.AST, ast.AST]) -> _ImportScope:
+    while (parent := parents.get(node)) is not None:
+        match parent:
+            case ast.FunctionDef(body=body) | ast.AsyncFunctionDef(body=body) | ast.ClassDef(body=body):
+                if node in body:
+                    return parent
+            case ast.Lambda(body=body) if node is body:
+                return parent
+            case ast.ListComp() | ast.SetComp() | ast.DictComp() | ast.GeneratorExp():
+                return parent
+        node = parent
+    assert isinstance(node, ast.Module)
+    return node
+
+
+def _lexical_lines(call: ast.Call, parents: dict[ast.AST, ast.AST]) -> set[int]:
+    scope = _import_scope(call, parents)
+    lines = {0}
+    while not isinstance(scope, ast.Module):
+        lines.add(scope.lineno)
+        scope = _import_scope(scope, parents)
+        while isinstance(scope, ast.ClassDef):
+            scope = _import_scope(scope, parents)
+    return lines
+
+
+@dataclass(frozen=True)
+class _DynamicBindings:
+    tree: ast.Module
+    table: symtable.SymbolTable
+    nodes: list[ast.AST]
+    imports: list[ast.Import | ast.ImportFrom]
+
+    def calls(
+        self, discovery: _PythonDiscovery, source: Path, providers: dict[str, str] | None,
+    ) -> Iterator[DynamicImport]:
+        by_spelling = dict(_declared_module_loaders(self.imports))
+        spellings = _MODULE_IMPORTS | by_spelling.keys()
+        calls = [
+            (node, parts) for node in self.nodes
+            if isinstance(node, ast.Call) and (parts := callee_parts(node.func)) in spellings
+        ]
+        if not calls:
+            return
+        heads = _imported_heads(self.imports)
+        assignments: dict[str, set[int]] = defaultdict(set)
+        for scope, symbol in _loader_assignments(self.table, {parts[0] for parts in spellings}):
+            line = 0 if symbol.is_global() or symbol.is_nonlocal() else scope.get_lineno()
+            assignments[symbol.get_name()].add(line)
+        parents = {child: node for node in self.nodes for child in ast.iter_child_nodes(node)}
+        helper = _plain_import_helper(self.tree, self.table)
+        computed_namespace = _computed_namespace(self.nodes, self.table)
+        for call, parts in calls:
+            if parts == ("import_module",) and helper:
+                continue
+            declaration = by_spelling.get(parts)
+            lines = _lexical_lines(call, parents)
+            conflicting = assignments[parts[0]] & lines
+            if declaration is None or heads["*"] or heads[parts[0]] != 1 or conflicting or computed_namespace:
+                yield DynamicImport(call, "callable binding is unresolved")
+                continue
+            scope = _import_scope(declaration, parents)
+            if not isinstance(scope, ast.Module) and scope.lineno not in lines:
+                yield DynamicImport(call, "callable binding is unresolved")
+            elif isinstance(declaration, ast.ImportFrom) and (
+                declaration.level or declaration.module != "importlib"
+            ):
+                if declaration not in self.tree.body or not _repository_import_helper(
+                    discovery, source, declaration, providers,
+                ):
+                    yield DynamicImport(call, "callable binding is unresolved")
+            else:
+                shadow = _loader_shadow(discovery, source.as_posix(), "importlib", {})
+                refusal = None if shadow is None else (
+                    f"repository module or package {shadow!r} provides 'importlib'"
+                )
+                yield DynamicImport(call, refusal)
 
 
 def dynamic_import_base(
-    imports: PythonImports, source: Path, call: ast.Call,
+    imports: PythonImports, source: Path, reference: DynamicImport,
 ) -> tuple[str, list[str]] | None:
     """Resolve the static import spelling and lookup directories for a dynamic import call."""
+    if reference.refusal is not None:
+        raise ValueError(reference.refusal)
+    call = reference.call
     arguments = _call_arguments(call, _MODULE_IMPORT_SIGNATURE)
     name = string_literal(arguments["name"])
     if name is None:
@@ -808,12 +1028,13 @@ def dynamic_import_base(
 
 
 def _dynamic_import_edges(
-    discovery: _PythonDiscovery, source: str, calls: list[ast.Call], paths: dict[str, str],
+    discovery: _PythonDiscovery, source: str, calls: list[DynamicImport], paths: dict[str, str],
     refusals: list[_GraphRow],
 ) -> Iterator[Edge]:
-    for call in calls:
+    for reference in calls:
+        call = reference.call
         try:
-            base = dynamic_import_base(discovery.imports, Path(source), call)
+            base = dynamic_import_base(discovery.imports, Path(source), reference)
         except (TypeError, ValueError, ImportError) as error:
             refusals.append(unresolved(
                 source,
@@ -833,21 +1054,23 @@ class _PythonSource:
     positions: dict[str, int]
     refusals: dict[str, str]
     references: list[LoaderReference]
-    dynamic_imports: list[ast.Call]
+    dynamic_imports: list[DynamicImport]
 
 
-def extract_python(root: Path, source: str) -> _PythonSource:
+def extract_python(
+    root: Path, source: str, *,
+    discovery: _PythonDiscovery | None = None, providers: dict[str, str] | None = None,
+) -> _PythonSource:
     """Read imports and dynamic loader references together with their source binding context."""
     tree, table = module_graph.parse_source(root, source)
     nodes = list(ast.walk(tree))
     imports = [node for node in nodes if isinstance(node, _IMPORTS)]
+    if discovery is None:
+        discovery = _PythonDiscovery(PythonImports(root, (".",)), _repository_finder())
     return _PythonSource(
         imports, _loader_import_positions(tree), _loader_binding_refusals(table, nodes, imports),
         list(_loader_references(tree)),
-        [
-            node for node in nodes
-            if isinstance(node, ast.Call) and callee_parts(node.func) in _MODULE_IMPORTS
-        ],
+        list(_DynamicBindings(tree, table, nodes, imports).calls(discovery, Path(source), providers)),
     )
 
 
@@ -862,7 +1085,7 @@ def _python_edges(
     discovery = _PythonDiscovery(imports, _repository_finder())
     paths = {str(imports.root / module): module for module in python_modules}
     for source in sorted(python_modules):
-        facts = extract_python(imports.root, source)
+        facts = extract_python(imports.root, source, discovery=discovery, providers=paths)
         for node in facts.imports:
             yield from _static_import_edges(discovery, source, node, paths, bindings=inputs.bindings)
         yield from _dynamic_import_edges(discovery, source, facts.dynamic_imports, paths, refusals)

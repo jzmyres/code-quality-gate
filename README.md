@@ -629,9 +629,10 @@ counts for both kinds and contributes each finding to advisory debt in the
 The `module_graph` adapter measures Python, Emacs Lisp, and shell files in the named inventory
 classes, using the inventory's language classification.
 Python imports anywhere in a file count, including function bodies and `TYPE_CHECKING` blocks.
-The extractor also resolves `import_module` and `importlib.import_module` calls with
-literal names. Relative names can use `__package__` or a literal package name. A
-call with a computed module name produces a `dynamic import not measured` diagnostic
+The extractor also resolves direct calls bound to `importlib.import_module`, including
+aliases imported from `importlib` and aliases for the `importlib` module itself.
+Relative names can use `__package__` or a literal package name. A computed module name
+or unresolved loader binding produces a `dynamic import not measured` diagnostic
 with its file and line and fails module contracts.
 Files with a Python shebang are read as Python even when their names end in `.el`.
 
