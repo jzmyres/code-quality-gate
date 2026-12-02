@@ -35,7 +35,7 @@ from typing import Protocol, TypeGuard, override, runtime_checkable
 from . import comments, compat_shims, domain_model, module_graph, names, swallowed_errors, untyped_interior
 from . import speculative_generality as generality
 from .adapter_core import AdapterContext
-from .env_surface import SUBPROCESS_LAUNCHES
+from .env_surface import PYTHON_NAMESPACE_FIELDS, SUBPROCESS_LAUNCHES
 from .env_surface import PythonImports as ScopedImports
 from .files import read_utf8
 from .json_input import load_json
@@ -3367,7 +3367,104 @@ def _empty_string_edit(change: _Change) -> bool:
 _MODULE_COMPILE_MODE = "exec"
 
 
-def _checked_mutation(mutation: Mutation, expected: str, origin: _MutationLocation) -> Mutation:
+_NAMESPACE_ATTRIBUTES = (PYTHON_NAMESPACE_FIELDS - {"__getattribute__"}) | {
+    "__setattr__", "f_builtins", "f_locals",
+}
+_NAMESPACE_NAMES = _NAMESPACE_ATTRIBUTES | {
+    "*", "__import__", "builtins", "eval", "exec", "globals", "locals", "setattr", "vars",
+}
+
+
+def _definition_scope(
+    table: symtable.SymbolTable | None, owner: ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef,
+) -> symtable.SymbolTable | None:
+    if table is None:
+        return None
+    kind = "class" if isinstance(owner, ast.ClassDef) else "function"
+    definitions = {
+        (str(child.get_type()), child.get_name(), child.get_lineno()): child
+        for child in table.get_children()
+    }
+    return definitions.get((kind, owner.name, owner.lineno))
+
+
+def _binding_scope(
+    table: symtable.SymbolTable, module: ast.Module, function: ast.FunctionDef | ast.AsyncFunctionDef,
+) -> symtable.SymbolTable | None:
+    if function in module.body:
+        return _definition_scope(table, function)
+    for owner in module.body:
+        if isinstance(owner, ast.ClassDef) and function in owner.body:
+            return _definition_scope(_definition_scope(table, owner), function)
+    return None
+
+
+def _symbol_names(
+    table: symtable.SymbolTable | None, predicate: Callable[[symtable.Symbol], bool],
+) -> set[str]:
+    if table is None:
+        return set()
+    return {symbol.get_name() for symbol in table.get_symbols() if predicate(symbol)}
+
+
+def _unbound_reads(
+    original: symtable.SymbolTable | None, mutated: symtable.SymbolTable | None,
+    module: symtable.SymbolTable,
+) -> set[str]:
+    local_reads = _symbol_names(original, symtable.Symbol.is_local) & _symbol_names(
+        original, symtable.Symbol.is_referenced,
+    )
+    global_reads = _symbol_names(mutated, symtable.Symbol.is_global) & _symbol_names(
+        mutated, symtable.Symbol.is_referenced,
+    )
+    globals_bound = (
+        _symbol_names(module, symtable.Symbol.is_assigned)
+        | _symbol_names(module, symtable.Symbol.is_imported)
+        | _symbol_names(module, symtable.Symbol.is_declared_global)
+    )
+    missing = (local_reads & global_reads) - globals_bound - vars(builtins).keys()
+    return {name for name in missing if not (name.startswith("__") and name.endswith("__"))}
+
+
+def _namespace_access(node: ast.AST, missing: set[str]) -> bool:
+    match node:
+        case ast.Attribute(attr=name, ctx=ast.Store()) if name in missing:
+            return True
+        case ast.Constant(value=value):
+            return value in _NAMESPACE_ATTRIBUTES
+        case (
+            ast.Name(id=name) | ast.Attribute(attr=name) | ast.alias(name=name)
+            | ast.FunctionDef(name=name) | ast.AsyncFunctionDef(name=name) | ast.ClassDef(name=name)
+            | ast.ExceptHandler(name=name) | ast.MatchAs(name=name) | ast.MatchStar(name=name)
+            | ast.TypeVar(name=name) | ast.TypeVarTuple(name=name) | ast.ParamSpec(name=name)
+        ):
+            return name in _NAMESPACE_NAMES
+    return False
+
+
+def _deletion_mutation(
+    mutation: Mutation, changed: bytes, origin: _MutationLocation,
+    function: ast.FunctionDef | ast.AsyncFunctionDef,
+) -> Mutation:
+    try:
+        original = symtable.symtable(origin.source, origin.path, _MODULE_COMPILE_MODE)
+        mutated = symtable.symtable(changed.decode("utf-8"), origin.path, _MODULE_COMPILE_MODE)
+    except SyntaxError:
+        return mutation
+    missing = _unbound_reads(
+        _binding_scope(original, origin.module, function),
+        _binding_scope(mutated, origin.module, function),
+        mutated,
+    )
+    if missing and not any(_namespace_access(node, missing) for node in ast.walk(origin.module)):
+        return replace(mutation, rule="deletion removes a retained local binding")
+    return mutation
+
+
+def _checked_mutation(
+    mutation: Mutation, expected: str, origin: _MutationLocation,
+    function: ast.FunctionDef | ast.AsyncFunctionDef,
+) -> Mutation:
     original = origin.source.encode("utf-8")
     for candidate in (mutation, replace(mutation, replacement=f"({mutation.replacement})")):
         changed = candidate.apply(original)
@@ -3375,6 +3472,8 @@ def _checked_mutation(mutation: Mutation, expected: str, origin: _MutationLocati
             tree = ast.parse(changed, filename=origin.path)
             if ast.dump(tree) == expected:
                 compile(changed, origin.path, _MODULE_COMPILE_MODE)
+                if candidate.operator == "delete":
+                    return _deletion_mutation(candidate, changed, origin, function)
                 return candidate
         except SyntaxError:
             continue
@@ -3404,7 +3503,7 @@ def _mutation(
     expected = ast.dump(_ast_mutated(origin.module, origin.function_index, change))
     if expected == origin.original:
         return replace(mutation, rule="unparsed source unchanged")
-    return _checked_mutation(mutation, expected, origin)
+    return _checked_mutation(mutation, expected, origin, function)
 
 
 def _mutations(

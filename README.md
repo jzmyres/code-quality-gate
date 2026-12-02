@@ -1780,8 +1780,8 @@ shown as `deleted: <first line of the statement's own source segment>`. At most
 `function_mutants` mutants are generated per function: the first that many generated mutants
 ordered by source position (line, then column), not counting a suppressed candidate.
 
-An equivalent mutant is not generated, and the JSON records it with outcome `not generated` and the
-rule that suppressed it:
+The JSON report gives each suppressed candidate the outcome `not generated` and names the rule that
+suppressed it.
 
 * `unparsed source unchanged`: the edit leaves the syntax tree unchanged;
 * `does not compile`: the mutated source fails `compile`, so the mutant is not counted as killed;
@@ -1790,7 +1790,12 @@ rule that suppressed it:
   statement of a function body, cannot change behaviour and is not mutated;
 * `only statement`: deleting it would remove the only non-docstring statement of a function body;
 * `docstring`: the mutation would change the first statement's string;
-* `return None`: the return is already `return None` or a bare `return`.
+* `return None`: the return is already `return None` or a bare `return`;
+* `deletion removes a retained local binding` applies when deleting a statement in a module-level
+  function or a method of a module-level class turns a remaining local read into a global lookup
+  with no apparent fallback. The generator keeps the candidate eligible if the source indicates
+  dynamic namespace access, another local binding remains, or a module or builtin binding can supply
+  the value.
 
 There is no suppression list and no baseline: a surviving mutant is answered with a test or by
 fixing a generation rule here.

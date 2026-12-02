@@ -241,7 +241,13 @@ Rules:
   for selection must match the snapshot. `mutant_seconds`
   bounds each child invocation, and `run_seconds` includes both cohorts, copying and cleanup.
   Python flips comparisons and `and`/`or`, negates conditions, changes return values, deletes
-  statements, increments integers and empties strings. Emacs Lisp swaps `<`/`<=`,
+  statements, increments integers and empties strings. A deletion that turns a retained local read
+  into a global lookup with no apparent fallback is reported as `not generated` and leaves its slot
+  available in the function's sample. This rule applies when the compiler scope of a module-level
+  function or a method of a module-level class can be matched and the source gives no indication of
+  dynamic namespace access. A deletion can still be measured when another local binding remains or
+  a module or builtin binding can supply the value.
+  Emacs Lisp swaps `<`/`<=`,
   `>`/`>=`, `=`/`/=`, `eq`/negated `eq`, and `and`/`or`, drops `not`, swaps
   returned `t`/`nil`, and increments integers. Shell swaps `-eq`/`-ne`, `-lt`/`-le`,
   `=`/`!=`, `-z`/`-n`, `&&`/`||` and `exit 0`/`exit 1`, and drops `!`.

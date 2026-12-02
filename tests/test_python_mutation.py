@@ -1538,7 +1538,85 @@ class GeneratorTests(unittest.TestCase):
             int(record.replacement) - 1
             for record in generated if record.operator == "n+1"
         ]
-        self.assertEqual(constants, list(range(1, 20)), constants)
+        self.assertEqual(constants, list(range(1, 21)), constants)
+        removed = next(record for record in records if record.operator == "delete")
+        self.assertEqual(removed.rule, "deletion removes a retained local binding")
+
+    def test_deleting_the_only_referenced_import_does_not_fill_the_sample(self) -> None:
+        source = "def select():\n    from os import fspath\n    return fspath('a')\n"
+        _function, records = self.generated(source, 1)
+        removed, *_ = records
+        self.assertEqual(removed.mutated_line, "deleted: from os import fspath")
+        self.assertEqual(removed.rule, "deletion removes a retained local binding")
+        generated = [record for record in records if record.rule is None]
+        self.assertEqual(len(generated), 1, records)
+        self.assertIn("return fspath", generated[0].mutated_line)
+
+    def test_deleting_the_last_binding_requires_a_fallback(self) -> None:
+        cases = {
+            "unbound": ("label", ""),
+            "module": ("label", "label = 'fallback'"),
+            "import": ("label", "from names import label"),
+            "builtin": ("len", ""),
+            "star": ("label", "from names import *"),
+            "dynamic": ("label", "globals().update(label='fallback')"),
+            "module attribute": ("label", "import sys\nsys.modules[__name__].label = 'fallback'"),
+            "module alias": ("label", "import this_module as current\ncurrent.label = 'fallback'"),
+            "package metadata": ("__path__", ""),
+        }
+        for key, (name, suffix) in cases.items():
+            with self.subTest(key=key):
+                source = f"def select():\n    {name} = 'blue'\n    return {name}\n{suffix}\n"
+                _function, records = self.generated(source)
+                removed = next(record for record in records if record.operator == "delete")
+                self.assertEqual(removed.mutated_line, f"deleted: {name} = 'blue'")
+                expected = "deletion removes a retained local binding" if key == "unbound" else None
+                self.assertEqual(removed.rule, expected)
+
+    def test_method_lookups_use_the_compilers_mangled_name(self) -> None:
+        body = "class C:\n    def select(self):\n        __label = 'blue'\n        return __label\n"
+        for suffix, expected in (("", "deletion removes a retained local binding"),
+                                 ("_C__label = 'fallback'\n", None)):
+            with self.subTest(suffix=suffix):
+                source = body + suffix
+                owner = syntax_node(ast.parse(source).body[0], ast.ClassDef)
+                method = syntax_node(owner.body[0], ast.FunctionDef)
+                removed, *_ = python_lang._mutations(method, source, 1)
+                self.assertEqual(removed.mutated_line, "deleted: __label = 'blue'")
+                self.assertEqual(removed.rule, expected)
+
+    def test_deletion_requires_a_retained_read_that_changes_scope(self) -> None:
+        cases = {
+            "unbound": "def select():\n    label = 'blue'\n    return label\n",
+            "other local binding": (
+                "def select(active):\n    label = 'blue'\n"
+                "    if active:\n        label = 'new'\n    return label\n"
+            ),
+            "postponed annotation": (
+                "from __future__ import annotations\ndef select():\n    label = 'blue'\n"
+                "    def inner() -> label:\n        pass\n    return inner\n"
+            ),
+            "enclosing scope": (
+                "def enclosing():\n    label = 'fallback'\n    def select():\n"
+                "        label = 'blue'\n        return label\n    return select\n"
+            ),
+            "type parameter scope": "def select[T]():\n    label = 'blue'\n    return label\n",
+        }
+        for key, source in cases.items():
+            with self.subTest(key=key):
+                function = next(
+                    node for node in ast.walk(ast.parse(source))
+                    if isinstance(node, ast.FunctionDef) and node.name == "select"
+                )
+                records = python_lang._mutations(function, source, 100)
+                deletions = {
+                    record.mutated_line: record.rule for record in records
+                    if record.mutated_line.startswith("deleted: label =")
+                }
+                expected = "deletion removes a retained local binding" if key == "unbound" else None
+                if key == "other local binding":
+                    self.assertIsNone(deletions.pop("deleted: label = 'new'"))
+                self.assertEqual(deletions, {"deleted: label = 'blue'": expected})
 
     def test_deleting_a_decorated_definition_removes_its_decorators(self) -> None:
         _function, records = self.generated(DECORATED_NESTED)
