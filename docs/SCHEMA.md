@@ -455,7 +455,10 @@ The JSON measurement lists recognized namespace and frame access, ambiguous
 definitions, exclusions and the number of definitions outside supported syntax.
 Recognized indirect module or frame access, such as passing a module object to
 an unknown caller, can leave definitions without a visible production consumer
-ambiguous. Ambiguous definitions appear in the measurement and leave their
+ambiguous. In a module with possible local reflection, same-file name loads
+still provide positive evidence when the name has no other visible binding.
+Literals, unrelated modules and calls reached only from ambiguous definitions
+do not establish this evidence. Ambiguous definitions appear in the measurement and leave their
 existing baseline subjects unmeasured. When the check selects Python source
 files and measures zero definitions, it reports `not measured` with the reason
 and rejects the gate run. Invalid production Python input is a check error.

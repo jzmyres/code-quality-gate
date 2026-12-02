@@ -389,7 +389,7 @@ _used()
         })
         self.assertEqual(result.findings, [])
 
-    def test_local_access_leaves_module_and_unused_nested_definitions_ambiguous(self) -> None:
+    def test_local_access_keeps_direct_consumers_and_leaves_unused_definitions_ambiguous(self) -> None:
         self.inventory.selected.add("b.py")
         self.inventory.trees["b.py"] = ast.parse("def _independent():\n    return 1\n")
         scopes = dead_code._source_groups(self.inventory)
@@ -397,10 +397,52 @@ _used()
 
         result = dead_code._measure_scopes(self.inventory, evidence, scopes)
 
-        self.assertEqual(result.measured, {"a.py:run._used_nested", "b.py:_independent"})
+        self.assertEqual(result.measured, {"a.py:_used", "a.py:run._used_nested", "b.py:_independent"})
         self.assertEqual(result.ambiguous, {
-            "a.py:_used": ["locals"],
             "a.py:_unused": ["locals"],
             "a.py:run._unused_nested": ["locals"],
         })
         self.assertEqual([finding.subject for finding in result.findings], ["b.py:_independent"])
+
+    def test_local_consumer_proof_rejects_literals_shadowed_names_and_unrooted_calls(self) -> None:
+        tree = ast.parse('''\
+def _leaf():
+    return 1
+
+def _live():
+    return _leaf()
+
+def _shadowed():
+    return 2
+
+def _only_mentioned():
+    return 3
+
+def _unrooted():
+    return _only_mentioned()
+
+def external(_shadowed):
+    return _shadowed(), "_only_mentioned", locals()
+
+_live()
+''')
+        self.inventory.trees["a.py"] = tree
+        self.inventory.trees["b.py"] = ast.parse("_only_mentioned()\n")
+        scopes = dead_code._source_groups(self.inventory)
+        evidence = replace(self.evidence, local={"a.py": ["locals"]})
+
+        result = dead_code._measure_scopes(self.inventory, evidence, scopes)
+
+        self.assertEqual(result.measured, {"a.py:_live", "a.py:_leaf"})
+        self.assertEqual(set(result.ambiguous), {"a.py:_shadowed", "a.py:_only_mentioned", "a.py:_unrooted"})
+
+    def test_local_consumer_proof_refuses_a_star_import(self) -> None:
+        tree = ast.parse("def _live():\n    return 1\n\nfrom foreign import *\n\n_live()\n")
+        self.inventory.trees["a.py"] = tree
+        scopes = dead_code._source_groups(self.inventory)
+        evidence = replace(self.evidence, local={"a.py": ["locals"]})
+
+        result = dead_code._measure_scopes(self.inventory, evidence, scopes)
+
+        self.assertEqual(result.measured, set())
+        self.assertEqual(result.ambiguous, {"a.py:_live": ["locals"]})

@@ -164,6 +164,7 @@ def _escaped_modules(tree: ast.Module, names: set[str]) -> set[str]:
 @dataclass
 class _References:
     names: set[str] = field(default_factory=set)
+    direct_loads: set[str] = field(default_factory=set)
     local: set[str] = field(default_factory=set)
     namespace: set[str] = field(default_factory=set)
     frame: set[str] = field(default_factory=set)
@@ -184,6 +185,8 @@ class _References:
     def record_symbol(self, node: ast.AST, *, literal_call: bool) -> None:
         name = _symbol(node)
         self.names.update(_WORDS.findall(name))
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
+            self.direct_loads.add(node.id)
         local = _LOCAL - {"eval"} if isinstance(node, ast.Attribute) else _LOCAL
         self.local.update(local & {name})
         self.frame.update(_FRAME & {name})
@@ -412,6 +415,40 @@ def _module_reachable(
     return _reachable(dependencies, roots)
 
 
+def _other_bindings(nodes: Iterable[ast.AST], preserved: frozenset[ast.AST]) -> Iterator[str | None]:
+    for node in nodes:
+        match node:
+            case ast.Name(id=name, ctx=ast.Store() | ast.Del()) | ast.arg(arg=name):
+                yield name
+            case ast.MatchAs(name=name) | ast.MatchStar(name=name) | ast.MatchMapping(rest=name):
+                yield name
+            case (
+                ast.ExceptHandler(name=name) | ast.TypeVar(name=name)
+                | ast.TypeVarTuple(name=name) | ast.ParamSpec(name=name)
+            ):
+                yield name
+            case ast.alias(name=name, asname=alias):
+                yield alias or name.partition(".")[0]
+            case (
+                ast.FunctionDef(name=name) | ast.AsyncFunctionDef(name=name) | ast.ClassDef(name=name)
+            ) if node not in preserved:
+                yield name
+
+
+def _direct_module_consumers(tree: ast.Module, group: _Group) -> set[str]:
+    """Follow same-file loads when there is no competing statically visible binding."""
+    candidates = group.candidates()
+    definitions = frozenset(candidates.values())
+    contested = set(_other_bindings(ast.walk(tree), definitions))
+    if "*" in contested:
+        return set()
+    roots = _references(group.body, definitions).direct_loads
+    dependencies = {
+        name: _references(candidates[name].body).direct_loads for name in candidates.keys() - contested
+    }
+    return _reachable(dependencies, roots)
+
+
 def _local_hazards(facts: dict[str, _References], attribute: str) -> dict[str, list[str]]:
     return {path: sorted(names) for path, refs in facts.items() if (names := getattr(refs, attribute))}
 
@@ -475,7 +512,8 @@ def _measure_scopes(
     output = _Analysis()
     for path, (module, *nested) in scopes.items():
         local = set(evidence.local.get(path, ()))
-        module_names = known_names & module_candidates.get(path, {}).keys()
+        module_names = (_direct_module_consumers(inventory.trees[path], module) if local
+                        else known_names & module_candidates[path].keys())
         output.measure_scope(module, module_names, local | module_uncertainty)
         for group in nested:
             output.measure_scope(group, known_names, local | frame_uncertainty)
