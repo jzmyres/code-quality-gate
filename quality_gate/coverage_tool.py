@@ -11,6 +11,7 @@ import errno
 import os
 import stat
 import sys
+from enum import StrEnum
 from importlib import import_module
 from pathlib import Path
 from types import ModuleType
@@ -31,6 +32,14 @@ _COVERAGE_FILE_KINDS = {
     "c": "character device",
     "b": "block device",
 }
+
+
+class CoverageMode(StrEnum):
+    """Select the gate's Python coverage and test evidence."""
+
+    STATEMENT = "statement"
+    BRANCH = "branch"
+    PYTEST = "pytest"
 
 
 def coverage_config_text(root: Path, *, branch: bool = False) -> str:

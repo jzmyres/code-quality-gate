@@ -18,7 +18,7 @@ from typing import Protocol
 
 from . import crap, policy
 from .adapter_core import AdapterContext, AdapterDescriptor, adapter_selection, deferred_measurement
-from .coverage_tool import coverage_config_data, import_coverage
+from .coverage_tool import CoverageMode, coverage_config_data, import_coverage
 from .files import MeasurementUnavailableError, format_class_names
 from .gate_result import (
     MAP_CRAP_FIELDS,
@@ -45,10 +45,13 @@ def _parse_spec(
     raw: dict[str, object], root: Path, path: Path, full_key: str
 ) -> ParsedSpec:
     """Validate the Python suite dependency, threshold and optional score baseline."""
-    mode = policy.string(raw, "coverage", path, f"{full_key}.coverage") if "coverage" in raw else "statement"
-    if mode not in ("statement", "branch"):
+    mode = (
+        policy.string(raw, "coverage", path, f"{full_key}.coverage")
+        if "coverage" in raw else CoverageMode.STATEMENT
+    )
+    if mode not in (CoverageMode.STATEMENT, CoverageMode.BRANCH):
         raise policy.config_error(path, f"{full_key}.coverage", "'statement' or 'branch'", repr(mode))
-    branch = mode == "branch"
+    branch = mode == CoverageMode.BRANCH
     return crap.crap_spec(
         raw, root, path, full_key,
         metric=crap.CrapMetric(
