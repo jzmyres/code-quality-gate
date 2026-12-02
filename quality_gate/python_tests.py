@@ -19,6 +19,7 @@ from . import suite_probe, test_results
 from . import test_shards as test_shards
 from .adapter_core import AdapterContext, AdapterDescriptor, deferred_measurement, spec_budget, suite_spec
 from .coverage_tool import (
+    CoverageMode,
     combine_coverage,
     coverage_config_path,
     coverage_config_text,
@@ -60,7 +61,7 @@ class _PythonTestsSpec:
     skipped_pattern: str | None
     skipped_pattern_re: re.Pattern[str] | None
     budget_seconds: int
-    coverage: str = "statement"
+    coverage: CoverageMode = CoverageMode.STATEMENT
 
 
 def _parse_spec(
@@ -76,7 +77,7 @@ def _parse_spec(
         raw, path, full_key
     )
     coverage = _coverage_mode(raw, path, full_key)
-    if coverage != "pytest" and (pattern_text is None or pattern is None):
+    if coverage != CoverageMode.PYTEST and (pattern_text is None or pattern is None):
         raise config_error(
             path,
             f"{full_key}.tests_pattern",
@@ -90,7 +91,7 @@ def _parse_spec(
         f"{full_key}.budget_seconds",
         bounds=IntegerBounds(default=DEFAULT_TESTS_BUDGET_SECONDS, minimum=1),
     )
-    if coverage == "pytest" and run[0] != "{python}":
+    if coverage == CoverageMode.PYTEST and run[0] != "{python}":
         raise config_error(path, f"{full_key}.run", "a command starting with {python}", repr(run[0]))
     return _PythonTestsSpec(
         tuple(run),
@@ -103,13 +104,15 @@ def _parse_spec(
     )
 
 
-def _coverage_mode(raw: dict[str, object], path: Path, key: str) -> str:
+def _coverage_mode(raw: RawTable, path: Path, key: str) -> CoverageMode:
     if "coverage" not in raw:
-        return "statement"
+        return CoverageMode.STATEMENT
     mode = policy.string(raw, "coverage", path, f"{key}.coverage")
-    if mode not in ("statement", "branch", "pytest"):
-        raise config_error(path, f"{key}.coverage", "'statement', 'branch' or 'pytest'", repr(mode))
-    return mode
+    try:
+        return CoverageMode(mode)
+    except ValueError as error:
+        problem = config_error(path, f"{key}.coverage", "'statement', 'branch' or 'pytest'", repr(mode))
+        raise problem from error
 
 
 def _coverage_prefix_values(root: Path, data_dir: Path) -> list[str]:
@@ -399,7 +402,7 @@ def _combine_tests_evidence(
     try:
         mark_step("coverage combination")
         datasets = combine_coverage(data_dir, combined_file, settings)
-        if status.spec.coverage == "pytest":
+        if status.spec.coverage == CoverageMode.PYTEST:
             pytest_evidence.merge_child_reads(data_dir / pytest_evidence.REPORT_NAME, datasets)
     except (GateError, OSError, KeyError, ValueError) as error:
         return tests_result(
@@ -426,7 +429,11 @@ def _tests_setup(
     try:
         data_dir.mkdir()
         mark_step("coverage setup")
-        python_prefix = _coverage_prefix(root, data_dir, branch=spec.coverage != "statement")
+        python_prefix = _coverage_prefix(root, data_dir, branch=spec.coverage != CoverageMode.STATEMENT)
+        if spec.coverage == CoverageMode.PYTEST:
+            operation = "stage the gate's pytest plugin"
+            plugin = Path(__file__).with_name("qg_pytest_coverage.py")
+            shutil.copyfile(plugin, data_dir / plugin.name)
         if trace_shell:
             mark_step("Bash trace setup")
             operation = "set up Bash trace evidence"
@@ -470,7 +477,7 @@ def _tests_evidence(
 ) -> test_results.CoverageEvidence | CheckResult:
     from .coverage_tool import coverage_config_problem
 
-    settings = coverage_config_text(root, branch=status.spec.coverage != "statement")
+    settings = coverage_config_text(root, branch=status.spec.coverage != CoverageMode.STATEMENT)
     mark_step("coverage configuration validation")
     problem = coverage_config_problem(data_dir, settings)
     if problem is not None:
@@ -494,7 +501,7 @@ def _tests_evidence(
     if failure is not None:
         return failure
     evidence = test_results.CoverageEvidence(combined_file, config_file, settings)
-    if status.spec.coverage == "pytest":
+    if status.spec.coverage == CoverageMode.PYTEST:
         report = data_dir / pytest_evidence.REPORT_NAME
         return replace(evidence, export=partial(pytest_evidence.export_members, evidence, root, report))
     return evidence
@@ -536,7 +543,7 @@ def _run_suite(context: AdapterContext, sampler: resources.Sampler) -> CheckResu
             evidence=TestEvidence(outcome="error", execution="error", diagnostics=Diagnostics(error=reason)),
             source=TimedCheck(check=check, spec=spec, start=start, prefix=prefix),
         )
-    if spec.coverage == "pytest":
+    if spec.coverage == CoverageMode.PYTEST:
         result_report = evidence_dir / "data" / pytest_evidence.REPORT_NAME
     elif result_report is not None:
         sampler.worker_argument = b"--worker"
@@ -549,7 +556,7 @@ def _run_suite(context: AdapterContext, sampler: resources.Sampler) -> CheckResu
     if isinstance(setup, CheckResult):
         return setup
     data_dir, python_prefix = setup
-    mode_prefix = [*python_prefix, "--pytest"] if spec.coverage == "pytest" else python_prefix
+    mode_prefix = [*python_prefix, "--pytest"] if spec.coverage == CoverageMode.PYTEST else python_prefix
     command = _expand_run(argv, mode_prefix)
     environment = test_environment(python_prefix)
     if trace_shell:
@@ -603,7 +610,7 @@ def _finish_python_tests(
     )
     runner = "unittest"
     native = None
-    if spec.coverage == "pytest":
+    if spec.coverage == CoverageMode.PYTEST:
         assert evidence.report is not None
         native, error = _pytest_report(evidence.report, child)
         translate = partial(_translate_pytest, native, error)

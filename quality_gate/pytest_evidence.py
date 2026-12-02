@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import math
 from collections.abc import Iterable
@@ -33,7 +34,7 @@ def _strings(value: object, field: str) -> list[str]:
 @dataclass(frozen=True)
 class _Phase:
     phase: str
-    outcome: str
+    outcome: Outcome
     duration: float
     xfail: bool
     failure: str | None
@@ -41,31 +42,34 @@ class _Phase:
 
 def _phase(value: object) -> _Phase:
     row = mapping(value, "test phase")
-    phase, outcome = row["phase"], row["outcome"]
-    if phase not in _PHASES or outcome not in ("passed", "failed", "skipped"):
+    phase, outcome = row["phase"], Outcome(str(row["outcome"]))
+    if phase not in _PHASES or outcome not in (Outcome.PASSED, Outcome.FAILED, Outcome.SKIPPED):
         raise ValueError(f"invalid phase or outcome: {phase!r}, {outcome!r}")
     duration, xfail, failure = row["duration_seconds"], row["xfail"], row["failure"]
-    if type(duration) not in (int, float) or not math.isfinite(duration) or duration < 0:
+    if (
+        not isinstance(duration, (int, float)) or isinstance(duration, bool)
+        or not math.isfinite(duration) or duration < 0
+    ):
         raise ValueError("invalid pytest phase duration")
     if type(xfail) is not bool or (failure is not None and not isinstance(failure, str)):
         raise ValueError("invalid pytest phase status")
-    return _Phase(str(phase), str(outcome), duration, xfail, failure)
+    return _Phase(str(phase), outcome, duration, xfail, failure)
 
 
 def _outcome(phases: list[_Phase]) -> Outcome:
-    failures = {phase.phase for phase in phases if phase.outcome == "failed"}
+    failures = {phase.phase for phase in phases if phase.outcome == Outcome.FAILED}
     if failures - {"call"}:
         return Outcome.ERRORED
     if failures:
         return Outcome.FAILED
-    if any(phase.outcome == "skipped" or phase.xfail for phase in phases):
+    if any(phase.outcome == Outcome.SKIPPED or phase.xfail for phase in phases):
         return Outcome.SKIPPED
     return Outcome.PASSED
 
 
 def _record(node: str, position: int, value: object) -> TestRecord:
     phases = [_phase(row) for row in array(value, node)]
-    names = _PHASES if phases and phases[0].outcome == "passed" else ("setup", "teardown")
+    names = _PHASES if phases and phases[0].outcome == Outcome.PASSED else ("setup", "teardown")
     if tuple(row.phase for row in phases) != names:
         raise ValueError(f"{node}: incomplete or duplicate pytest phases")
     outcome = _outcome(phases)
@@ -154,7 +158,9 @@ def _junit(native: PytestEvidence) -> bytes:
         case = ElementTree.SubElement(suite, "testcase", name=record.name, time=str(record.duration))
         if record.outcome == Outcome.SKIPPED:
             ElementTree.SubElement(case, "skipped")
-    return ElementTree.tostring(suite, encoding="utf-8", xml_declaration=True)
+    stream = io.BytesIO()
+    ElementTree.ElementTree(suite).write(stream, encoding="utf-8", xml_declaration=True)
+    return stream.getvalue()
 
 
 def _file_hashes(root: Path, paths: set[str]) -> dict[str, str]:
