@@ -242,11 +242,10 @@ class RuffConfigTests(TrustCase):
         self.add_file("pyproject.toml", '[tool.ruff.lint]\nselect = ["F821"]\n')
         self.add_file("a.py", "import os\nmissing_name()\n")
         result, document = self.run_json("--only", "lint", env=self.default_tool_env())
-        self.assertEqual(result.returncode, 1, output(result))
         check = self.check_by_id(document, "lint")
         self.assertEqual(
-            [row["rule"] for row in report_rows(check, "measurement", "diagnostics")],
-            ["F821"],
+            (result.returncode, [row["rule"] for row in report_rows(check, "measurement", "diagnostics")]),
+            (1, ["F821"]),
             output(result),
         )
 
@@ -277,7 +276,7 @@ class RuffConfigTests(TrustCase):
         cases = (
             (None, "No such file or directory"),
             ("[project]\nname = 'example'\n", "expected a [tool.ruff] table"),
-            ("[tool.ruff\n", "expected valid UTF-8 TOML"),
+            ("[tool.ruff\n", "expected valid TOML"),
             ("[tool.ruff]\nextend = 'other.toml'\n", "extend is unsupported"),
         )
         for content, reason in cases:

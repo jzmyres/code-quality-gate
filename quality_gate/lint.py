@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import sys
-import tomllib
 from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass
 from functools import partial
@@ -38,10 +37,11 @@ class LintSpec:
     ruff_config: str | None = None
 
 
-_RUFF_CONFIG_NAMES = ("ruff.toml", ".ruff.toml", "pyproject.toml")
+_RUFF_PROJECT = "pyproject.toml"
+_RUFF_CONFIG_NAMES = ("ruff.toml", ".ruff.toml", _RUFF_PROJECT)
 
 
-def parse_ruff_config(raw: dict[str, object], path: Path, key: str) -> str | None:
+def _parse_ruff_config(raw: RawTable, path: Path, key: str) -> str | None:
     """Accept only the repository-root Ruff configuration filenames."""
     if "ruff_config" not in raw:
         return None
@@ -53,23 +53,24 @@ def parse_ruff_config(raw: dict[str, object], path: Path, key: str) -> str | Non
     return name
 
 
+def _ruff_settings(content: bytes, name: str) -> RawTable:
+    document = policy.decode_policy(content, name).document
+    if name != _RUFF_PROJECT:
+        return document
+    match document:
+        case {"tool": {"ruff": dict(settings)}}:
+            return settings
+        case _:
+            raise GateError(f"{name}: expected a [tool.ruff] table")
+
+
 def _validate_ruff_config(context: AdapterContext, name: str) -> None:
     if name not in context.config.protect_paths:
         raise GateError(f"{name}: Ruff config must be listed literally in [protect].paths")
     content = read_regular(context.root, name)
     if content is None:
         raise GateError(f"{name}: Ruff config must be a regular file")
-    try:
-        settings = tomllib.loads(content.decode("utf-8"))
-    except (UnicodeDecodeError, tomllib.TOMLDecodeError) as error:
-        raise GateError(f"{name}: expected valid UTF-8 TOML: {error}") from error
-    if name == "pyproject.toml":
-        match settings:
-            case {"tool": {"ruff": dict(ruff_settings)}}:
-                settings = ruff_settings
-            case _:
-                raise GateError(f"{name}: expected a [tool.ruff] table")
-    if "extend" in settings:
+    if "extend" in _ruff_settings(content, name):
         raise GateError(f"{name}: Ruff config must be self-contained; extend is unsupported")
 
 
@@ -171,7 +172,7 @@ def _run(context: AdapterContext) -> CheckResult:
 def _lint_spec(raw: RawTable, root: Path, path: Path, key: str) -> ParsedSpec:
     return ParsedSpec(
         LintSpec(*elisp_tests.common_spec(raw, root, path, key),
-                 ruff_config=parse_ruff_config(raw, path, key)), "lint/1", ("static",), threshold=0,
+                 ruff_config=_parse_ruff_config(raw, path, key)), "lint/1", ("static",), threshold=0,
     )
 
 
