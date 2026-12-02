@@ -32,7 +32,10 @@ from collections.abc import Callable
 from importlib import import_module
 from pathlib import Path
 from types import ModuleType
-from typing import Protocol, TypedDict
+from typing import TYPE_CHECKING, TypedDict
+
+if TYPE_CHECKING:
+    from coverage import Coverage
 
 sys.dont_write_bytecode = True
 
@@ -161,14 +164,7 @@ def _with_context_options() -> list[str]:
     return [f"--context={context}"] if context else []
 
 
-class _WorkerCoverage(Protocol):
-    def start(self) -> None: ...
-    def stop(self) -> None: ...
-    def save(self) -> None: ...
-    def switch_context(self, new_context: str) -> str | None: ...
-
-
-def _start_worker(prefix: list[str]) -> _WorkerCoverage:
+def _start_worker(prefix: list[str]) -> Coverage:
     """Start registered worker coverage before pytest loads initial conftests."""
     data_dir, root, wheel, config, registry, command = _prepared([*prefix[2:], "worker"])
     if command != ["--branch", "worker"]:
@@ -180,7 +176,7 @@ def _start_worker(prefix: list[str]) -> _WorkerCoverage:
         raise ValueError("pytest worker imported coverage outside the pinned wheel")
     paths = _DatasetPaths(data_dir=data_dir, source_root=root, config_file=config, registry=registry)
     file = _dataset(paths, "pytest xdist worker")
-    cover: _WorkerCoverage = coverage.Coverage(
+    cover: Coverage = coverage.Coverage(
         config_file=str(config), data_file=str(file), source=[str(root)],
     )
     cover.start()
