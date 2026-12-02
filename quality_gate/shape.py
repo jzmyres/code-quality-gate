@@ -1172,6 +1172,7 @@ ADAPTER = AdapterDescriptor(
     _run_shape,
     location_coverage="complete",
     runs_suite=False,
+    measures="tree",
     layer=policy.SHAPE_LAYER,
     advisory_context_adapters=(policy.AdapterName.ELISP_TESTS, policy.AdapterName.PYTHON_CRAP,
                                policy.AdapterName.ELISP_CRAP),

@@ -146,5 +146,6 @@ ADAPTER = AdapterDescriptor(
     budget=spec_budget,
     parse_candidate_inputs=True,
     runs_suite=False,
+    measures="tree",
     layer=policy.DETAIL_LAYER,
 )

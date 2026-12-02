@@ -74,6 +74,6 @@ def module_contract_findings(
 
 
 ADAPTER = AdapterDescriptor(
-    "module_contracts", (), None, None, runs_suite=False, layer=policy.ARCHITECTURE_LAYER,
+    "module_contracts", (), None, None, runs_suite=False, measures="tree", layer=policy.ARCHITECTURE_LAYER,
     map_fields=(*MAP_GRAPH_FIELDS, "owners"),
 )

@@ -993,5 +993,6 @@ ADAPTER = AdapterDescriptor(
     failure_wording=OCCURRENCE_FAILURE_WORDING,
     extras=("files",),
     runs_suite=False,
+    measures="tree",
     layer=policy.INTERFACE_LAYER,
 )

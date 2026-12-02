@@ -105,6 +105,7 @@ ADAPTER = AdapterDescriptor(
     _swallowed_errors_spec,
     _run_swallowed_errors,
     runs_suite=False,
+    measures="tree",
     default_direction="max",
     layer=policy.DETAIL_LAYER,
 )

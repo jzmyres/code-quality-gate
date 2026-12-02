@@ -53,6 +53,7 @@ FLOOR_STUB = adapters.AdapterDescriptor(
     parse_stub,
     run_stub,
     runs_suite=False,
+    measures="tree",
     default_direction="max",
     budget=lambda spec: 3,
     entry_direction=floor_entry_direction,
@@ -129,5 +130,6 @@ SLEEP_STUB = adapters.AdapterDescriptor(
     _parse_sleep,
     _run_sleep,
     runs_suite=False,
+    measures="tree",
     budget=adapter_core.spec_budget,
 )

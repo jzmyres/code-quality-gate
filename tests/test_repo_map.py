@@ -249,6 +249,36 @@ sweep = 3
         self.assertEqual(reason["kind"], "baseline")
         self.assertEqual(baseline["top_items"], worklist["rows"])
 
+    def test_plan_marks_architecture_done_with_decaying_history_debt(self) -> None:
+        self.write_config(MAP_CONFIG + """
+[checks.shared-files]
+adapter = "shared_files"
+tier = 1
+enforcement = "enforced"
+window = 10
+modules = 1
+sweep = 3
+baseline = "shared.toml"
+""")
+        self.add_file("shared.toml", baseline_text([
+            {"subject": f"pkg/{name}.py:shared-file", "bound": 1,
+             "reason": "history: decays as narrow commits replace the window"}
+            for name in ("a:literal", "loader")
+        ], check="shared-files", metric_version="shared-files/1"))
+        self.commit_all("Co-change production code and tests")
+
+        document, snapshot = self.snapshot("--full")
+        shared = self.check_by_id(document, "shared-files")
+        self.assertTrue(shared["satisfied"])
+        self.assertEqual(len(report_rows(shared, "findings")), 2)
+        self.assertEqual(report_value(snapshot, "plan", "active_layer"), "detail")
+        architecture = report_rows(snapshot, "plan", "layers")[1]
+        self.assertEqual(architecture["status"], "done")
+        self.assertEqual(architecture["checks"], [])
+        self.assertEqual(architecture["history_debt"], {
+            "shared-files": {"count": 2, "status": "decaying"},
+        })
+
     def test_saved_result_rejects_an_unknown_decision(self) -> None:
         from quality_gate.checks import DECISION_MESSAGES
         from quality_gate.gate_result import read_repository_map

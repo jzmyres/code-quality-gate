@@ -66,6 +66,7 @@ def _run_requires(context: AdapterContext) -> CheckResult:
 REQUIRES_STUB = adapters.AdapterDescriptor(
     "requires-stub", ("requires",), _parse_requires, _run_requires,
     runs_suite=False,
+    measures="tree",
 )
 
 

@@ -1054,6 +1054,7 @@ ADAPTER = AdapterDescriptor(
     budget=spec_budget,
     parse_candidate_inputs=True,
     runs_suite=True,
+    measures="tree",
     layer="no_debt",
 )
 

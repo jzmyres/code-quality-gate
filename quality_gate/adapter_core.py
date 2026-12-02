@@ -21,6 +21,7 @@ from .policy import (
     Config,
     ConfigError,
     DuplicateKey,
+    MeasurementSource,
     ParsedSpec,
     RawTable,
     baseline_path,
@@ -58,6 +59,7 @@ class AdapterDescriptor:
     parse_candidate_inputs: bool = False
     no_tests_hint: str = ""
     runs_suite: bool = field(kw_only=True)
+    measures: MeasurementSource = field(kw_only=True)
     layer: str | None = None
     advisory_context_adapters: tuple[str, ...] = ()
     map_fields: tuple[str, ...] = ()
@@ -110,6 +112,8 @@ def register_adapter(descriptor: AdapterDescriptor) -> AdapterDescriptor:
     _validate_adapter_keys(descriptor.keys, label)
     if not callable(descriptor.budget):
         raise ValueError(f"{label}: budget must be callable")
+    if descriptor.measures not in ("tree", "history"):
+        raise ValueError(f"{label}: measures must be 'tree' or 'history'")
     ADAPTERS[name] = descriptor
     return descriptor
 

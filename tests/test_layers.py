@@ -90,6 +90,55 @@ baseline = "shared.toml"
     def shared_bound(self, bound: int) -> None:
         self.add_file("shared.toml", baseline("shared", "shared-files/1", "a.py", bound))
 
+    def remove_interface_bound(self, *, tree_bound: int | None) -> None:
+        interface = ADVISORY.replace("[checks.detail]", "[checks.interface]").replace(
+            '"advisory"', '"enforced"',
+        ).replace('"detail"', '"interface"')
+        self.write_config(self.config + self.window + interface + 'baseline = "interface.toml"\n' + """
+[checks.tree]
+adapter = "module_tree"
+tier = 1
+enforcement = "enforced"
+baseline = "tree.toml"
+""")
+        self.add_file("tree.toml", baseline("tree", "module-tree/1", "a.py", tree_bound))
+        self.add_file("interface.toml", baseline("interface", "command-exit/1", "command", 1))
+        self.commit_all("Store architecture and interface bounds")
+        self.add_file("interface.toml", baseline("interface", "command-exit/1", "command", None))
+
+    def test_interface_removal_passes_with_only_history_debt_in_architecture(self) -> None:
+        self.remove_interface_bound(tree_bound=None)
+        result, report = self.run_json("--only", "smoke", "--diff-base", "HEAD")
+        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(report_value(report, "layer_order", "status"), "pass")
+        self.assertEqual(report_value(report, "layer_order", "active_layer"), "interface")
+        for command in ("debt", "worklist"):
+            with self.subTest(command=command):
+                result = self.run_qg(command, "--json")
+                self.assertEqual(result.returncode, 0, output(result))
+                document = self.parse_json(result)
+                architecture = report_rows(document, "layers")[1]
+                self.assertEqual(architecture["history_debt"], {"shared": 1})
+                self.assertEqual(architecture["debt"], 0)
+                self.assertIsNone(document["active_layer"])
+                human = self.run_qg(command)
+                self.assertEqual(human.returncode, 0, output(human))
+                self.assertIn("architecture history debt: shared (1 entries, decaying)", human.stdout)
+        result, report = self.run_json("--prune", "shared", "--diff-base", "HEAD")
+        self.assertEqual(result.returncode, 0, output(result))
+        self.assertTrue(report_value(report, "prune", "performed"))
+        self.assertNotIn("[[entry]]", self.read_file("shared.toml"))
+
+    def test_interface_removal_waits_for_tree_debt_in_architecture(self) -> None:
+        self.remove_interface_bound(tree_bound=2)
+        result, report = self.run_json("--only", "smoke", "--diff-base", "HEAD")
+        self.assertEqual(result.returncode, 1, output(result))
+        self.assertEqual(report_value(report, "layer_order", "status"), "fail")
+        self.assertEqual(report_value(report, "layer_order", "refusals"), [
+            "interface: command (interface): baseline bound removed; "
+            "waits for base layer architecture (tree: 1)",
+        ])
+
     def test_layer_order_compares_bounds_without_loading_the_enforced_base_spec(self) -> None:
         self.commit_base_and_write_head("Record a bound before the adapter required a window")
         for bound, status, code in ((1, "pass", 0), (3, "fail", 1)):
@@ -144,15 +193,19 @@ baseline = "shared.toml"
     def test_layer_order_measures_base_debt_when_only_one_metric_changes(self) -> None:
         config = self.config.replace('enforcement = "enforced"\nmodules', 'enforcement = "advisory"\nmodules')
         command = ADVISORY.replace('"advisory"', '"enforced"') + 'baseline = "command.toml"\n'
+        tree_advisory = ADVISORY.replace("[checks.detail]", "[checks.architecture]").replace(
+            '"detail"', '"architecture"',
+        )
         retired = """
 [checks.retired]
 adapter = "unavailable_adapter"
 tier = 1
 enforcement = "advisory"
 """
-        candidate = config + self.window + command
+        candidate = config + self.window + command + tree_advisory
         historical = candidate.replace('checks = ["smoke"]', 'checks = ["smoke", "retired"]')
         self.write_config(historical + retired)
+        self.add_file("README.md", "Existing tree debt\n")
         self.add_file("shared.toml", baseline("shared", "shared-files/0", "a.py", 2))
         self.add_file("command.toml", baseline("detail", "command-exit/1", "command", 2))
         self.commit_all("Record advisory architecture debt and an enforced detail bound")
@@ -182,6 +235,8 @@ enforcement = "advisory"
         self.assertEqual(result.returncode, 1, output(result))
         self.assertIn("shared: a.py (architecture): baseline bound 2 to 3", result.stderr)
         self.assertEqual(order.get("metric_changes"), [])
+        self.assertIsNone(document["active_layer"])
+        self.assertEqual(report_rows(document, "layers")[1]["history_debt"], {"shared": 1})
 
     def test_layer_order_requires_a_readable_base_baseline_header(self) -> None:
         self.add_file("shared.toml", 'check = "shared"\nmetric_version = [')

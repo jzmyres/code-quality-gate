@@ -80,5 +80,6 @@ ADAPTER = AdapterDescriptor(
     default_direction="max",
     budget=spec_budget,
     runs_suite=False,
+    measures="tree",
     layer=policy.INTERFACE_LAYER,
 )

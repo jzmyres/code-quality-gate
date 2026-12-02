@@ -263,6 +263,7 @@ ADAPTER = AdapterDescriptor(
     _speculative_generality_spec,
     _run_speculative_generality,
     runs_suite=False,
+    measures="tree",
     default_direction="max",
     layer=policy.SHAPE_LAYER,
 )

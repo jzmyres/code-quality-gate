@@ -470,6 +470,7 @@ ADAPTER = AdapterDescriptor(
     _fails_first_spec,
     _run,
     runs_suite=True,
+    measures="tree",
     location_coverage="partial",
     layer="no_debt",
 )

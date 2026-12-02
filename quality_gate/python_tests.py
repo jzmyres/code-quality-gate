@@ -683,5 +683,6 @@ ADAPTER = AdapterDescriptor(
     _run_python_tests,
     budget=spec_budget,
     runs_suite=True,
+    measures="tree",
     layer="no_debt",
 )

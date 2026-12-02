@@ -257,7 +257,7 @@ def _no_threshold_run(_context: AdapterContext) -> Never:
 
 NO_THRESHOLD = adapters.AdapterDescriptor(
     "no-threshold", ("baseline",), _no_threshold_parse, _no_threshold_run,
-    runs_suite=False, layer="detail",
+    runs_suite=False, measures="tree", layer="detail",
 )
 
 
@@ -746,6 +746,7 @@ class WorklistMinimumTests(FixtureCase):
         descriptor = adapters.AdapterDescriptor(
             "bridge", ("requires",), _bridge_parse, _bridge_run,
             runs_suite=False,
+            measures="tree",
             requires_adapter="python_tests",
         )
         bridge = ('[checks.bridge]\nadapter = "bridge"\ntier = 1\n'

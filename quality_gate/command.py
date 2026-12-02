@@ -491,5 +491,6 @@ ADAPTER = AdapterDescriptor(
     no_tests_hint=" (no tests_pattern)",
     budget=spec_budget,
     runs_suite=False,
+    measures="tree",
     layer="configured",
 )

@@ -446,6 +446,7 @@ ADAPTER = AdapterDescriptor(
     requires_tests=True,
     entry_direction=_verification_entry_direction,
     runs_suite=False,
+    measures="tree",
     layer=policy.DETAIL_LAYER,
     advisory_context_adapters=(policy.AdapterName.COMMAND, policy.AdapterName.PYTHON_TESTS,
                                policy.AdapterName.ELISP_TESTS, policy.AdapterName.PYTHON_CRAP),

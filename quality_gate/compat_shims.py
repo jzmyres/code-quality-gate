@@ -121,6 +121,7 @@ ADAPTER = AdapterDescriptor(
     _compat_shims_spec,
     _run_compat_shims,
     runs_suite=False,
+    measures="tree",
     default_direction="max",
     layer=policy.INTERFACE_LAYER,
 )

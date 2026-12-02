@@ -401,8 +401,16 @@ def _document(rows: list[WorklistRow], slack: list[_Slack], notes: list[_Note]) 
     }
 
 
-def _print_active_layer(status: gate_result.LayerReport) -> None:
+def _print_layer_status(status: gate_result.LayerReport) -> None:
     print(f"active layer: {status['active_layer'] or 'none'}")
+    for layer in status["layers"]:
+        _print_history_debt(layer)
+
+
+def _print_history_debt(layer: gate_result.LayerDebtReport) -> None:
+    for identifier, count in layer["history_debt"].items():
+        if count:
+            print(f"{layer['name']} history debt: {identifier} ({count} entries, decaying)")
 
 
 def _default_worklist(
@@ -427,8 +435,11 @@ def _default_worklist(
 def _active_worklist_checks(config: Config, active: gate_result.LayerDebt | None) -> list[CheckDef]:
     if active is None:
         return []
-    return [check for check in config.checks.values() if check.layer == active.name
-            and (_qualifies(check) or check.enforcement == "advisory")]
+    return [
+        check for check in config.checks.values()
+        if check.layer == active.name and not check.measures_history
+        and _worklist_check_problem(check) is None
+    ]
 
 
 def _worklist_output(
@@ -464,7 +475,7 @@ def command_worklist(
         print(json.dumps({**document.to_json(), **status}, indent=2, allow_nan=False))
     else:
         if status:
-            _print_active_layer(status)
+            _print_layer_status(status)
         _print_report(document)
     return code
 
@@ -604,7 +615,7 @@ def command_debt(root: Path, revision: str | None, *, json_output: bool) -> int:
     if json_output:
         print(json.dumps({**_debt_document(sha, reports), **status}, indent=2, allow_nan=False))
     else:
-        _print_active_layer(status)
+        _print_layer_status(status)
         for row in rows:
             for identifier, findings in row.advisory_findings.items():
                 print(f"{identifier}: {findings} advisory findings")

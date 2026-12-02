@@ -1185,6 +1185,14 @@ def _waiting_prunes(
     ]
 
 
+def _active_prune_targets(config: Config, assigned: dict[str, str | None], active: str | None) -> list[str]:
+    return [
+        identifier for identifier, layer in assigned.items()
+        if layer == active
+        or (config.checks[identifier].measures_history and not _later_layer(layer, active))
+    ]
+
+
 def _write_active_prunes(
     config: Config,
     results: list[CheckResult],
@@ -1217,7 +1225,7 @@ def _perform_prune(
         return _prune_refusal(failure.id, requested)
     assigned = {identifier: _prune_layer(config, identifier, layer.previous_layers)
                 for identifier in _expand_prune_ids(config, requested)}
-    targets = [identifier for identifier, layer in assigned.items() if layer == active]
+    targets = _active_prune_targets(config, assigned, active)
     stale_only = _stale_prune_targets(results, set(assigned).difference(targets))
     refusal = _prune_targets_refusal(results, targets + stale_only, requested)
     if refusal is not None:
@@ -1850,13 +1858,13 @@ def _judge_base_bounds(
     rows = gate_result.layer_ledger(previous, baseline.stored, findings)
     order = _judge_layer_changes(base, reductions, growth, rows, prune=prune)
     if prune:
-        order["base_layers"] = _base_baseline_layers(rows)
+        order["base_layers"] = _base_baseline_layers(previous, baseline.stored)
     return order
 
 
-def _base_baseline_layers(rows: tuple[gate_result.LayerDebt, ...]) -> dict[str, str]:
-    return {identifier: row.name for row in rows
-            for identifier, count in row.baseline_entries.items() if count}
+def _base_baseline_layers(config: Config, baselines: gate_result.Baselines) -> dict[str, str]:
+    return {identifier: layer for identifier, layer in gate_result.configured_layers(config).items()
+            if baselines.get(identifier)}
 
 
 def _judge_layer_changes(

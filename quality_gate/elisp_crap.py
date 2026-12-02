@@ -413,6 +413,7 @@ ADAPTER = AdapterDescriptor(
     display=crap.display,
     requires_adapter="elisp_tests",
     runs_suite=True,
+    measures="tree",
     layer=policy.DETAIL_LAYER,
     map_fields=MAP_CRAP_FIELDS,
 )

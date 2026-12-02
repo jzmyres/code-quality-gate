@@ -9,7 +9,7 @@ from dataclasses import dataclass, replace
 from dataclasses import field as dataclass_field
 from datetime import date
 from pathlib import Path
-from typing import Callable, Generic, Protocol, TypeGuard, TypeVar
+from typing import Callable, Generic, Literal, Protocol, TypeGuard, TypeVar
 
 STANDALONE_BUILTINS = ("inventory", "hygiene")
 RATCHET_BUDGET_SECONDS = 600
@@ -27,6 +27,7 @@ ARCHITECTURE_LAYER = LAYER_ORDER[1]
 INTERFACE_LAYER = LAYER_ORDER[2]
 SHAPE_LAYER = LAYER_ORDER[3]
 _DIRECTION_KEY = "direction"
+_HISTORY_KEY = "history"
 MODULES_KEY = "modules"
 COMMON_CHECK_KEYS = ("adapter", "tier", "enforcement", _DIRECTION_KEY)
 TOP_LEVEL_KEYS = (
@@ -40,7 +41,7 @@ TOP_LEVEL_KEYS = (
     "checks",
     "names",
     "api_shape",
-    "history",
+    _HISTORY_KEY,
     "levels",
     "not_applicable",
     "protect",
@@ -151,6 +152,11 @@ class CheckDef:
     descriptor: PolicyAdapter | None = dataclass_field(default=None, repr=False, compare=False)
     diff_reference: str | None = None
 
+    @property
+    def measures_history(self) -> bool:
+        """Identify checks whose debt depends on commit history."""
+        return self.descriptor is not None and self.descriptor.measures == "history"
+
 
 @dataclass(frozen=True)
 class _NotApplicable:
@@ -248,6 +254,7 @@ class ParsedSpec:
 type AdapterSpec = object
 type RawTable = dict[str, object]
 type PolicyParser = Callable[[RawTable, Path, Path, str], ParsedSpec]
+type MeasurementSource = Literal["tree", "history"]
 
 
 class PolicyAdapter(Protocol):
@@ -270,6 +277,11 @@ class PolicyAdapter(Protocol):
     @property
     def layer(self) -> str | None:
         """Provide the layer assigned to this adapter for debt ordering."""
+        ...
+
+    @property
+    def measures(self) -> MeasurementSource:
+        """Declare whether a check measures the checkout or commit history."""
         ...
 
     @property
@@ -1707,16 +1719,15 @@ def _table_rows(
 
 
 def _parse_history(document: dict[str, object], path: Path) -> HistorySpec | None:
-    if "history" not in document:
+    if _HISTORY_KEY not in document:
         return None
     raw = _read_value(
-              document,
-              "history",
-              POLICY_TABLE,
-              location=_PolicyLocation(path=path, full_key="history"))
+        document, _HISTORY_KEY, POLICY_TABLE,
+        location=_PolicyLocation(path=path, full_key=_HISTORY_KEY),
+    )
     check_keys(
         raw, ("commits", "min_revs", "min_shared_revs", "min_coupling", "max_changeset_size"),
-        path, "history",
+        path, _HISTORY_KEY,
     )
     return HistorySpec(
         commits=integer(raw, "commits", path, "history.commits", bounds=IntegerBounds(minimum=1)),

@@ -844,7 +844,11 @@ The check uses the same Git reader as the history report and works independently
 `[history]`. Its findings name the file, count, threshold and co-changing modules, report
 how many sweeps that touched the file were skipped within its window, and recommend keeping
 registration beside each module. Use a baseline to cap existing hotspots at their measured
-counts. Run the check with
+counts. A new hotspot or a count above its recorded bound fails the check. Stored bounds
+can tighten as narrow commits replace older commits in a file's window. The repository's
+entries use the reason `history: decays as narrow commits replace the window`. The layer
+ledger reports these entries as `history_debt`, so architecture can finish while they decay.
+Run the check with
 `python3 -I qg.py check --only shared-files --json`. See the
 [shared-file policy and measurement](docs/SCHEMA.md#shared-file-policy).
 
@@ -2283,10 +2287,14 @@ When `dead_code` selects Python source files and measures zero definitions, it r
 `not measured` with the reason and rejects the gate run.
 
 Run `worklist`, fix the active layer, run `check --prune all`, land the improvement, and repeat.
-The active layer is the first with stored baseline entries or advisory findings. Test runners and
-secrets are correctness checks. A command check with a baseline or advisory enforcement declares
-its layer in policy. The gate reads the base revision's policy and baselines to decide which
-reductions can land together. [Layer ledger and order rules](docs/SCHEMA.md#fixed-debt-burn-down-order)
+Each adapter declares whether it measures the checked-out tree or commit history. The active
+layer is the first with stored baseline entries or advisory findings from tree checks. Layer
+order uses the base revision's policy, baselines, and tree advisory findings. A later layer's
+reductions can land once earlier tree debt has cleared at the base. The `shared_files` adapter
+measures history. Check results, `worklist`, and `debt` report its debt as `history_debt`, and
+the map plan labels it `decaying`. Test runners and secrets are correctness checks. A command
+check with a baseline or advisory enforcement declares its layer in policy.
+[Layer ledger and order rules](docs/SCHEMA.md#fixed-debt-burn-down-order)
 
 ### worklist
 
@@ -2295,7 +2303,8 @@ reductions can land together. [Layer ledger and order rules](docs/SCHEMA.md#fixe
     python3 -I qg.py worklist crap
     python3 -I qg.py --repo /path/to/repo worklist crap elisp-crap
 
-`worklist` ranks debt in the active layer by default. With check IDs it covers the specified checks.
+`worklist` ranks tree debt in the active layer by default and reports history debt across layers.
+With check IDs it covers the specified checks.
 Each selected advisory check also reports its findings. For
 each selected check it runs the check and every check it requires, with each prerequisite before
 the check that needs it, using the same policy order and producer selection as `check`: every
@@ -2336,10 +2345,10 @@ default. With `--revision REV`, it reads policy and baseline contents from Git a
 checks in a temporary checkout of that commit. A policy with no advisory checks requires only policy
 and baseline reads. Advisory checks run their prerequisites to measure findings.
 
-The human report names the active layer and gives a count for each baseline. The JSON result has
-an ordered `layers` ledger and `active_layer`, which is null when the ledger has no debt. Its baseline
-summary lists the maximum bounds that still excuse a finding. A read, parse or staging failure
-reports the affected input and exits 2 with no result on stdout.
+The human report names the active layer, shows decaying history debt, and gives a count for each
+baseline. The JSON result has an ordered `layers` ledger and `active_layer`, which is null when the
+ledger has no tree debt. Its baseline summary lists the maximum bounds that still excuse a finding.
+A read, parse or staging failure reports the affected input and exits 2 with no result on stdout.
 [Debt result schema](docs/SCHEMA.md#result-debt---json)
 
 ### Locations
@@ -2376,9 +2385,9 @@ null for a root and for a satisfied entry. A satisfied check has null there even
 
 `prune` reports `requested` (the supplied ids or `all`), `performed` and `reason`. Repeat
 `--prune ID` to select baselines by check ID, or use `--prune all` to select every configured baseline.
-Each selected bound tightens only in the active layer. The gate reports measured improvements
-in later layers that must wait. Each selected check must be satisfied, and `all` also requires every
-other check to be satisfied.
+Selected tree bounds tighten in the active layer. History bounds can also tighten in earlier layers,
+or when there is no active layer. The gate reports measured improvements in later layers that must
+wait. Each selected check must be satisfied, and `all` also requires every other check to be satisfied.
 The gate validates the entire request before writing, so a failed check refuses all requested prunes.
 The gate requires successful check execution and candidate identity sampling before writing any baseline.
 An unknown id or a check without a baseline exits 2. A refused or failed prune makes the command exit 1

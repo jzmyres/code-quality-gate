@@ -394,5 +394,6 @@ ADAPTER = AdapterDescriptor(
     _comments_spec,
     _run_comments,
     runs_suite=False,
+    measures="tree",
     layer=policy.DETAIL_LAYER,
 )

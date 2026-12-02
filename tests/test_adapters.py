@@ -75,6 +75,7 @@ STUB = adapters.AdapterDescriptor(
     parse_stub,
     run_stub,
     runs_suite=False,
+    measures="tree",
     display=lambda value: f"{value:.2f}",
     budget=lambda spec: 3,
     entry_direction=floor_entry_direction,
@@ -778,6 +779,11 @@ requires = "python-suite"
 
 
 class AdapterRegistrationTests(unittest.TestCase):
+    def test_adapters_declare_what_they_measure(self) -> None:
+        for name, descriptor in adapters.ADAPTERS.items():
+            with self.subTest(adapter=name):
+                self.assertEqual(descriptor.measures, "history" if name == "shared_files" else "tree")
+
     def test_lint_registration(self) -> None:
         descriptor = adapters.ADAPTERS["lint"]
         assert descriptor.parse is not None
@@ -936,6 +942,7 @@ class CheckDependencyTests(unittest.TestCase):
         return adapters.AdapterDescriptor(
             "stub", (), parse_stub, run_stub, requires_tests=requires_tests,
             runs_suite=False,
+            measures="tree",
         )
 
     def test_test_dependencies_use_the_configured_check(self) -> None:

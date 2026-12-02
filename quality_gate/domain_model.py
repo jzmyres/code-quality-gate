@@ -141,5 +141,6 @@ ADAPTER = AdapterDescriptor(
     _run_domain_model,
     location_coverage="complete",
     runs_suite=False,
+    measures="tree",
     layer=policy.SHAPE_LAYER,
 )

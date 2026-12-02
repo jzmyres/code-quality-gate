@@ -134,6 +134,7 @@ ADAPTER = AdapterDescriptor(
     subject_noun="parallel variant family",
     default_direction="max",
     runs_suite=False,
+    measures="tree",
     layer=policy.INTERFACE_LAYER,
     advisory_context_adapters=(policy.AdapterName.ELISP_TESTS,),
 )

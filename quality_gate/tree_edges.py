@@ -27,6 +27,7 @@ ADAPTER = AdapterDescriptor(
     location_coverage="complete",
     default_direction="max",
     runs_suite=False,
+    measures="tree",
     layer=policy.ARCHITECTURE_LAYER,
     advisory_context_adapters=(policy.AdapterName.ELISP_TESTS,),
     map_fields=MAP_GRAPH_FIELDS,

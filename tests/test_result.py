@@ -98,6 +98,7 @@ def _run_chain(context: AdapterContext) -> CheckResult:
 CHAIN_STUB = adapters.AdapterDescriptor(
     "chain-stub", ("requires",), _parse_chain, _run_chain,
     runs_suite=False,
+    measures="tree",
 )
 
 
@@ -141,6 +142,7 @@ def _parse_test_chain(raw: dict[str, object], root: Path, path: Path, full_key: 
 TEST_CHAIN_STUB = adapters.AdapterDescriptor(
     "test-chain-stub", ("requires",), _parse_test_chain, _run_chain,
     runs_suite=False,
+    measures="tree",
 )
 
 
