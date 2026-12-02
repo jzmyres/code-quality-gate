@@ -418,12 +418,10 @@ def _module_reachable(
 def _other_bindings(nodes: Iterable[ast.AST], preserved: frozenset[ast.AST]) -> Iterator[str | None]:
     for node in nodes:
         match node:
-            case ast.Name(id=name, ctx=ast.Store() | ast.Del()) | ast.arg(arg=name):
-                yield name
-            case ast.MatchAs(name=name) | ast.MatchStar(name=name) | ast.MatchMapping(rest=name):
-                yield name
             case (
-                ast.ExceptHandler(name=name) | ast.TypeVar(name=name)
+                ast.Name(id=name, ctx=ast.Store() | ast.Del()) | ast.arg(arg=name)
+                | ast.MatchAs(name=name) | ast.MatchStar(name=name) | ast.MatchMapping(rest=name)
+                | ast.ExceptHandler(name=name) | ast.TypeVar(name=name)
                 | ast.TypeVarTuple(name=name) | ast.ParamSpec(name=name)
             ):
                 yield name
@@ -492,6 +490,15 @@ class _ConsumerEvidence:
         }
 
 
+def _global_uncertainty(evidence: _ConsumerEvidence) -> tuple[set[str], set[str]]:
+    """Apply global consumer uncertainty to the module and frame domains."""
+    module = set()
+    if evidence.namespaces or evidence.frames or evidence.opaque:
+        module.add("possible indirect module namespace access")
+    frame = {"possible indirect frame access"} if evidence.frames else set()
+    return module, frame
+
+
 def _measure_scopes(
     inventory: _Inventory, evidence: _ConsumerEvidence, scopes: dict[str, list[_Group]],
 ) -> _Analysis:
@@ -499,16 +506,7 @@ def _measure_scopes(
         path: scopes[path][0].candidates() for path in scopes.keys() - evidence.local.keys()
     }
     known_names = _module_reachable(inventory, module_candidates, evidence.external_names)
-    uncertainty_rules = (
-        (
-            "possible indirect module namespace access",
-            (evidence.namespaces, evidence.frames, evidence.opaque),
-        ),
-        ("possible indirect frame access", (evidence.frames,)),
-    )
-    module_uncertainty, frame_uncertainty = (
-        {reason} if any(sources) else set() for reason, sources in uncertainty_rules
-    )
+    module_uncertainty, frame_uncertainty = _global_uncertainty(evidence)
     output = _Analysis()
     for path, (module, *nested) in scopes.items():
         local = set(evidence.local.get(path, ()))
