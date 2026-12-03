@@ -29,8 +29,8 @@ from unittest import mock
 from support import (
     BASE_CONFIG,
     GATE,
-    FixtureCase,
     RunOptions,
+    SharedRepoCase,
     report_object,
     report_rows,
     report_text,
@@ -137,10 +137,20 @@ def _digest_record_formats(fields: dict[str, str]) -> dict[str, str | bytes]:
     }
 
 
-class SecretsTests(FixtureCase):
+class SecretsTests(SharedRepoCase):
+    _scanner: Path | None
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        super().setUpClass()
+        cls._scanner = None
+
+    def _seed_repo(self) -> None:
+        super()._seed_repo()
+        self.write_config(BASE_CONFIG + DECLARATION)
+
     def setUp(self) -> None:
         super().setUp()
-        self.write_config(BASE_CONFIG + DECLARATION)
         self.config = load_config(self.repo)
         self.evidence = self.base / "evidence"
         self.evidence.mkdir()
@@ -160,7 +170,10 @@ class SecretsTests(FixtureCase):
     def _require_scanner(self) -> Path:
         cache = tools.tool_cache_dir().resolve()
         self.enterContext(tools.tool_cache_override(cache))
-        return tools.tool_binary("betterleaks").resolve()
+        cls = type(self)
+        if cls._scanner is None:
+            cls._scanner = tools.tool_binary("betterleaks").resolve()
+        return cls._scanner
 
     def _digest_field_config(self) -> str:
         return BASE_CONFIG + DECLARATION + DIGEST_FIELDS
@@ -712,7 +725,7 @@ payload_sha256 = "{digest}"
         *, repo: Path | None = None,
     ) -> tuple[subprocess.CompletedProcess[str], dict[str, object]]:
         trust_args = ["--only", "secrets"] if trusted is None else ["--policy-from", str(trusted)]
-        result = self.run_qg_process(
+        result = self.run_qg(
             "--tools-dir", str(binary.parent.parent), "check", "--json", *trust_args, repo=repo,
         )
         self.assertEqual(result.returncode, status, result.stderr)

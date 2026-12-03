@@ -364,14 +364,23 @@ class FixtureCase(unittest.TestCase):
 
         if not self.enforce_profile:
             self.enterContext(mock.patch.object(profile, "validate", side_effect=self.adapter_policy))
-        self._temporary = tempfile.TemporaryDirectory(prefix="qg-test-")
-        self.addCleanup(self._temporary.cleanup)
-        self.base = Path(self._temporary.name)
+        temporary = tempfile.TemporaryDirectory(prefix="qg-test-")
+        self.addCleanup(temporary.cleanup)
+        self._create_workspace(Path(temporary.name))
+        self._prepare_repo()
+
+    def _create_workspace(self, base: Path) -> None:
+        self.base = base
         self.home = self.base / "home"
         self.home.mkdir()
         self.repo = self.base / "repo"
-        self.repo.mkdir()
         self.gate = GATE
+
+    def _prepare_repo(self) -> None:
+        self._seed_repo()
+
+    def _seed_repo(self) -> None:
+        self.repo.mkdir()
         self.git("init", "-q", "-b", "main")
         for name, content in BASE_FILES.items():
             self.add_file(name, content)
@@ -633,7 +642,10 @@ class FixtureCase(unittest.TestCase):
 
         argv = self.gate_arguments(args, repo, include_repo=include_repo)
         stdout = io.StringIO()
-        stderr = io.StringIO()
+        stderr_bytes = io.BytesIO()
+        stderr = io.TextIOWrapper(
+            stderr_bytes, encoding="utf-8", errors="backslashreplace", write_through=True,
+        )
         previous_tempdir = tempfile.tempdir
         tempfile.tempdir = None
         try:
@@ -664,7 +676,7 @@ class FixtureCase(unittest.TestCase):
             args=argv,
             returncode=code,
             stdout=stdout.getvalue(),
-            stderr=stderr.getvalue(),
+            stderr=stderr_bytes.getvalue().decode("utf-8", errors="replace"),
         )
 
     def run_qg_process(
@@ -813,6 +825,27 @@ class FixtureCase(unittest.TestCase):
         )
         script.chmod(0o755)
         return {"PATH": f"{bin_dir}:{os.environ['PATH']}"}
+
+
+class SharedRepoCase(FixtureCase):
+    """Seed a repository once and give every test its own files and Git state."""
+
+    _fixture_repo: Path
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        super().setUpClass()
+        temporary = tempfile.TemporaryDirectory(prefix="qg-template-")
+        cls.addClassCleanup(temporary.cleanup)
+        fixture = cls()
+        fixture._create_workspace(Path(temporary.name))
+        fixture._seed_repo()
+        cls._fixture_repo = fixture.repo
+
+    def _prepare_repo(self) -> None:
+        shutil.copytree(self._fixture_repo, self.repo, symlinks=True)
+        if (self.repo / ".git" / "index").is_file():
+            self.git("update-index", "--refresh")
 
 
 def shape_function(

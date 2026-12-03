@@ -23,11 +23,11 @@ from support import report_array, report_object
 from support import report_rows, report_text, report_value
 from support import (
     BASE_CONFIG, GATE, PYTHON_TEST_HEADER, FixtureCase,
-    RunOptions, UncheckedGitLaunchError, baseline_text, fixture_check, output,
+    RunOptions, SharedRepoCase, UncheckedGitLaunchError, baseline_text, fixture_check, output,
 )
 
 from quality_gate import (
-    checks, comments, env_surface, files, module_graph, python_lang, runner, source_chars, tools,
+    checks, comments, env_surface, files, module_graph, python_lang, resources, runner, source_chars, tools,
 )
 from quality_gate import gate_result, ratchet
 from quality_gate.json_input import array
@@ -235,6 +235,7 @@ def _diagnostics(check: object) -> dict[str, object]:
 
 _CHECKED_GIT_CODE = files.run_git.__code__
 _TEST_CASE_CODE = unittest.TestCase.run.__code__
+_SHARED_REPO_SETUP_CODE = SharedRepoCase.setUpClass.__code__
 _GIT_PROGRAM_INDEX = {"subprocess.Popen": 0, "os.posix_spawn": 0, "os.exec": 0, "os.spawn": 1}
 
 
@@ -269,7 +270,7 @@ def _check_git_launch(event: str, args: tuple[object, ...]) -> None:
         code = frame.f_code
         if code is _CHECKED_GIT_CODE:
             return
-        if code is _TEST_CASE_CODE:
+        if code is _TEST_CASE_CODE or code is _SHARED_REPO_SETUP_CODE:
             break
         if source is None and Path(code.co_filename).parent.name == "quality_gate":
             source = f"{code.co_filename}:{frame.f_lineno}"
@@ -517,10 +518,14 @@ run = ["python3", "-c", "raise SystemExit(1)"]
             self.assert_record_refused("fixture publication failure")
 
 
-class GateDeltaTests(FixtureCase):
+class GateDeltaTests(SharedRepoCase):
     def setUp(self) -> None:
         self.tools_dir = tools.tool_cache_dir().resolve()
         super().setUp()
+        self.use_tool_cache(self.tools_dir)
+
+    def _seed_repo(self) -> None:
+        super()._seed_repo()
         (self.repo / "a.py").unlink()
         self.write_config(CONFIG)
         self.add_file("pkg/__init__.py", "")
@@ -534,28 +539,29 @@ class GateDeltaTests(FixtureCase):
             f"    def test_value(self):\n        {body}\n",
         )
 
-    def tool_env(self) -> dict[str, str]:
-        self.use_tool_cache(self.tools_dir)
-        return self.env()
-
     def config_for_gate(self) -> str:
         return CONFIG.replace(SHARD_COMMAND, shard_command(self.gate))
 
     def run_gate(self, *args: str) -> _CheckRun:
-        if self.gate == GATE:
-            return self.run_json(*args, env=self.tool_env())
+        with mock.patch.object(resources.Sampler, "_sample", return_value=None):
+            return self.run_json(*args)
+
+    def run_gate_process(self, *args: str) -> _CheckRun:
         argv = [*self.python_prefix(), str(self.gate / "qg.py"),
                 "--tools-dir", str(self.tools_dir), "--repo", str(self.repo)]
         child = subprocess.run(
             [*argv, "check", "--json", *args],
-            cwd=self.repo, env=self.env(self.tool_env()), capture_output=True, text=True, timeout=120,
+            cwd=self.repo, env=self.env(), capture_output=True, text=True, timeout=120,
         )
         return child, self.parse_json(child)
 
-    def verify_base(self, *, judged: str | None = None) -> dict[str, object]:
+    def verify_base(
+        self, *, judged: str | None = None, run: Callable[..., _CheckRun] | None = None,
+    ) -> dict[str, object]:
         self.commit_all()
         self.revision = self.git("rev-parse", "HEAD").stdout.strip()
-        result, document = self.run_gate("--full", "--diff-base", judged or self.revision)
+        run_gate = run or self.run_gate
+        result, document = run_gate("--full", "--diff-base", judged or self.revision)
         self.assertEqual(result.returncode, 0, output(result))
         self.assertIn(document["decision"], {"accepted", "accepted_with_exceptions"})
         self.assertEqual(document["scope"], "full")
@@ -605,12 +611,14 @@ class GateDeltaTests(FixtureCase):
 
     def compare_candidate(
         self, case: str, targeted_result: _CheckRun | None = None, *, expected: int = 1,
+        run: Callable[..., _CheckRun] | None = None,
     ) -> dict[str, object]:
+        run_gate = run or self.run_gate
         diff = ("--diff-base", self.revision)
         if targeted_result is None:
-            targeted_result = self.run_gate("--base", self.revision, *diff)
+            targeted_result = run_gate("--base", self.revision, *diff)
         target, targeted = targeted_result
-        full, complete = self.run_gate("--full", *diff)
+        full, complete = run_gate("--full", *diff)
         self.assertEqual(target.returncode, expected, output(target))
         self.assertEqual(full.returncode, target.returncode, f"{case}: {output(full)}")
         self.assertEqual((targeted["scope"], complete["scope"]), ("targeted", "full"))
@@ -778,7 +786,7 @@ class GateDeltaTests(FixtureCase):
 
     def case_tool(self, name: str) -> None:
         self.fixture_gate()
-        self.write_config(self.config_for_gate().replace(
+        self.write_config(CONFIG.replace(
             '["python3", "-c", "import sys; print(sys.argv[1:])", "{files}"]',
             '["{tool:ruff}", "--version"]',
         ))
@@ -796,7 +804,7 @@ class GateDeltaTests(FixtureCase):
     def case_gate(self, name: str) -> None:
         gate = self.fixture_gate()
         self.source_policy()
-        before = self.verify_base()
+        before = self.verify_base(run=self.run_gate_process)
         self.assertEqual(self.check_by_id(before, "chars")["outcome"], "pass")
         path = gate / "quality_gate" / "source_chars.py"
         source = path.read_text(encoding="utf-8")
@@ -805,11 +813,11 @@ class GateDeltaTests(FixtureCase):
         path.write_text(source.replace(
             original, r'return _file_findings(relative, source_bytes.replace(b"value", b"\x1balue"))',
         ), encoding="utf-8")
-        targeted = self.run_gate("--base", self.revision, "--diff-base", self.revision)
+        targeted = self.run_gate_process("--base", self.revision, "--diff-base", self.revision)
         self.assertEqual(targeted[1]["changed_paths"], [])
         findings = self.check_by_id(targeted[1], "chars")["findings"]
         self.assertEqual([row["subject"] for row in report_rows(findings)], ["pkg/a.py:U+001B"])
-        self.compare_candidate(name, targeted)
+        self.compare_candidate(name, targeted, run=self.run_gate_process)
 
     def case_rule_deletion(self, name: str) -> None:
         self.write_config(CONFIG + '\n[[rule]]\npattern = "last.txt"\nclass = "data"\nreason = "fixture"\n')
@@ -1136,7 +1144,7 @@ reasons.commits = "include the commits in the fixture history"
         checks = ("module-graph", "module-tree") if historical else ("module-graph",)
         result = subprocess.run(
             [*self.python_prefix(), str(root / "qg.py"), "check", "--only", *checks, "--json"],
-            cwd=root, env=self.env(self.tool_env()), capture_output=True, text=True, timeout=120,
+            cwd=root, env=self.env(), capture_output=True, text=True, timeout=120,
         )
         document = self.parse_json(result)
         self.assertTrue(document["checks"], output(result))

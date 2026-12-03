@@ -18,6 +18,7 @@ from support import (
     BASE_CONFIG,
     GATE,
     FixtureCase,
+    SharedRepoCase,
     baseline_text,
     output,
     report_array,
@@ -381,9 +382,9 @@ class _CapabilityReference:
     kind: str
 
 
-class ModuleContractTests(FixtureCase):
-    def setUp(self) -> None:
-        super().setUp()
+class ModuleContractTests(SharedRepoCase):
+    def _seed_repo(self) -> None:
+        super()._seed_repo()
         (self.repo / "a.py").unlink()
         self.add_file("app/main.py", "import app.helper\nimport library.api\n")
         self.add_file("app/helper.py", "value = 1\n")
@@ -599,7 +600,7 @@ enforcement = "enforced"
                 self.assert_capability_config_error(diagnostic)
 
     def assert_capability_config_error(self, key: str) -> None:
-        result = self.run_qg_process("check")
+        result = self.run_qg("check")
         self.assertEqual(result.returncode, 2, output(result))
         self.assertIn(f"{self.config_path}: {key}:", result.stderr)
 
@@ -1543,13 +1544,13 @@ reason = "Lisp source"
             self.assertEqual(check["resolved_baseline_entries"], [])
 
 
-class ModuleGraphScopeTests(FixtureCase):
+class ModuleGraphScopeTests(SharedRepoCase):
     config = CONTRACT_CONFIG.replace(
         'entry_points = ["library/z.py", "library/api.py"]', 'entry_points = ["library/api.py"]',
     )
 
-    def setUp(self) -> None:
-        super().setUp()
+    def _seed_repo(self) -> None:
+        super()._seed_repo()
         (self.repo / "a.py").unlink()
         self.add_file("app/main.py", "import library.api\n")
         self.add_file("library/api.py", "value = 1\n")
