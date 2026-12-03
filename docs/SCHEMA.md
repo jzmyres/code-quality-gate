@@ -966,18 +966,17 @@ measures files in the classes that list the check. Its metric version is
 adapter = "speculative_generality"
 tier = 1
 enforcement = "enforced"
-baseline = "quality-gate-speculative-generality.toml"
 public_entry_points = ["pkg/cli.py:main", "lisp/tool.el:tool-run"]
 settings_files = ["lisp/site-settings.el"]
 ```
 
-The three adapter-specific keys are optional. Each `public_entry_points`
-entry uses an exact repository-relative path and a definition name. Use
-dotted names for Python methods and nested definitions. Listed subjects
-appear in `measurement.not_measured` with their path, line, definition,
-and reason. Each `settings_files` entry is an exact repository-relative
-path to Emacs Lisp read as data. Files listed only there contribute
-customization writes. Python uses the AST and configured
+The `public_entry_points` and `settings_files` keys are optional.
+Each `public_entry_points` entry uses an exact repository-relative path and
+a definition name. Use dotted names for Python methods and nested
+definitions. Listed subjects appear in `measurement.not_measured` with
+their path, line, definition, and reason. Each `settings_files` entry is an
+exact repository-relative path to Emacs Lisp read as data. Files listed
+only there contribute customization writes. Python uses the AST and configured
 [import roots](#python-import-roots). Python implementation counts use
 declared bases and protocol implementations evidenced by annotated
 assignments. Emacs Lisp uses the positioned batch
@@ -991,10 +990,7 @@ used only in direct calls are measured as usual.
 
 See the [source guide](../README.md#speculative-generality) for finding
 kinds. The report lists individual occurrences in `measurement.findings`.
-Baseline identities use the path, kind, definition, and parameter name
-when applicable. Line movement preserves the identity. Unmeasured
-subjects do not contribute to the threshold. Pruning retains baseline entries
-for definitions whose arguments could not be measured.
+Unmeasured subjects do not contribute to the threshold.
 
 ### Domain model policy
 
@@ -1429,8 +1425,8 @@ tree. The gate compares an enforced base check using its layer and the bounds re
 baseline. The baseline header supplies the base metric version. When both checks have baselines,
 a version mismatch skips the check's entire bound comparison and adds an entry to `metric_changes`
 without affecting the layer-order status. Matching versions are compared bound by bound. The gate
-recognizes a path change for an unambiguous fingerprint in `untyped_interior`,
-`variant_dispatch` or `speculative_generality` when the adapter, reason, expiry and evidence match.
+recognizes a path change for an unambiguous fingerprint in `untyped_interior`
+or `variant_dispatch` when the adapter, reason, expiry and evidence match.
 The original and relocated bounds are compared together. Adapter-specific keys on enforced
 checks are read only when needed to measure an advisory check.
 Base advisory checks use their full specs and the files at that commit. The layer
@@ -1449,10 +1445,9 @@ and layer, and lists the earlier layer's checks and their debt counts. Bound inc
 including when a protected baseline replacement has been authorized. Prune applies measured
 improvements in the active layer and reports eligible improvements in later layers that must wait.
 
-For `comments`, `swallowed_errors`, `compat_shims`, `speculative_generality`, `untyped_interior`,
-`env_surface` and tree-scoped
-`variant_dispatch`, an optional baseline
-uses the ordinary reasoned format with a fixed threshold of zero. Subjects bind a path
+For `comments`, `swallowed_errors`, `compat_shims`, `untyped_interior`,
+`env_surface` and tree-scoped `variant_dispatch`, an optional baseline uses the
+ordinary reasoned format with a fixed threshold of zero. Subjects bind a path
 and a fingerprint of stable finding data. The bound is the count of matching occurrences.
 Moving an occurrence within its file leaves its identity intact.
 

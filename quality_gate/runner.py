@@ -586,11 +586,11 @@ class RunResult:
 
 
 def _empty(
-    argv: tuple[str, ...], *, execution: str, error: str, started: float
+    argv: tuple[str, ...], *, error: str, started: float
 ) -> RunResult:
     return RunResult(
         argv=argv,
-        execution=execution,
+        execution=EXECUTION_ERROR,
         returncode=None,
         error=error,
         duration_seconds=time.monotonic() - started,
@@ -1043,7 +1043,6 @@ def _spawn(
     except (OSError, subprocess.SubprocessError) as error:
         return None, _empty(
             argv,
-            execution="error",
             error=f"cannot run command: {error}",
             started=started,
         )
@@ -1091,7 +1090,6 @@ def run(
     if subreaper_failure is not None:
         return _empty(
             argv_tuple,
-            execution="error",
             error=(
                 "cannot make the check a child subreaper: "
                 f"{subreaper_failure}"
@@ -1103,7 +1101,6 @@ def run(
     except OSError as error:
         return _empty(
             argv_tuple,
-            execution="error",
             error=_enumeration_error(error),
             started=started,
         )

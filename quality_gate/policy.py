@@ -91,6 +91,7 @@ class AdapterName:
     SHAPE = "shape"
     SHELL_CRAP = "shell_crap"
     SOURCE_CHARS = "source_chars"
+    SPECULATIVE_GENERALITY = "speculative_generality"
     SURFACE_OWNER = "surface_owner"
     SWALLOWED_ERRORS = "swallowed_errors"
     TEST_COST = "test_cost"
@@ -356,7 +357,7 @@ class PolicyAdapter(Protocol):
         """Format a measured number for the adapter's result and comparison messages."""
         ...
 
-    def budget(self, spec: AdapterSpec, /) -> int:
+    def budget_seconds(self, spec: AdapterSpec, /) -> int:
         """Return the maximum execution allowance for the parsed adapter specification."""
         ...
 
@@ -923,15 +924,6 @@ def policy_number(
                key,
                rule,
                default=bounds.default,
-               location=_PolicyLocation(path=path, full_key=full_key))
-
-
-def _integer_list(
-    parent: dict[str, object], key: str, path: Path, full_key: str
-) -> tuple[int, ...]:
-    return _read_value(parent,
-               key,
-               _INTEGER_LIST,
                location=_PolicyLocation(path=path, full_key=full_key))
 
 
@@ -1551,7 +1543,10 @@ def _parse_levels(
     check_keys(levels, ("required_tiers",), path, LEVELS_KEY)
     if "required_tiers" not in levels:
         return (1,)
-    required = _integer_list(levels, "required_tiers", path, "levels.required_tiers")
+    required = _read_value(
+        levels, "required_tiers", _INTEGER_LIST,
+        location=_PolicyLocation(path=path, full_key="levels.required_tiers"),
+    )
     if 1 not in required:
         raise config_error(
             path,
@@ -1942,9 +1937,10 @@ def read_policy(path: Path) -> DecodedPolicy:
     return decode_policy(raw, str(path))
 
 
-def load_config(root: Path, *, adapters: Mapping[str, PolicyAdapter], validate_headers: bool = True,
-                candidate_root: Path | None = None,
-                parse_candidate_inputs: bool = True) -> Config:
+def load_config(
+    root: Path, *, adapters: Mapping[str, PolicyAdapter],
+    validation: PolicyValidation = _DEFAULT_POLICY_VALIDATION,
+) -> Config:
     """Read the repository policy and validate it against the supplied adapter registry."""
     path = root / "quality-gate.toml"
     try:
@@ -1958,9 +1954,5 @@ def load_config(root: Path, *, adapters: Mapping[str, PolicyAdapter], validate_h
         path,
         decoded,
         adapters=adapters,
-        validation=PolicyValidation(
-            validate_headers=validate_headers,
-            candidate_root=candidate_root,
-            parse_candidate_inputs=parse_candidate_inputs,
-        ),
+        validation=validation,
     )

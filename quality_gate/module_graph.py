@@ -8,7 +8,7 @@ import sys
 import time
 import tokenize
 from collections import defaultdict, deque
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from fnmatch import fnmatchcase
 from operator import itemgetter
@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Final, NamedTuple, NotRequired, TypedDict
 
 from . import languages, policy, ratchet, static_findings
-from .adapter_core import AdapterContext, AdapterDescriptor, LanguageRegistry, default_budget
+from .adapter_core import AdapterContext, AdapterDescriptor, LanguageRegistry
 from .files import (
     PYTHON_SUFFIX,
     InventoryClasses,
@@ -382,9 +382,7 @@ class UnresolvedReference:
 @dataclass(frozen=True, kw_only=True)
 class _DependencyInputs:
     """Describe the source languages, parser and Python lookup roots for graph extraction."""
-    elisp: ElispGraphRows | None = None
-    shell_modules: Sequence[str] = ()
-    parse_shell: Callable[[bytes, str], JsonObject] | None = None
+    parse_shell: Callable[[bytes, str], JsonObject] = GRAPH_SHELL_PARSER
     python_import_roots: tuple[str, ...] = DEFAULT_PYTHON_IMPORT_ROOTS
 
 
@@ -522,7 +520,7 @@ def _graph_report(
 
 
 def _measure_edges(
-    graph: GraphSource, groups: dict[str | None, list[str]], prepared: Mapping[str, ElispGraphRows],
+    graph: GraphSource, groups: dict[str | None, list[str]],
     driver_for: Callable[[str | None], EdgeDriver],
 ) -> list[Edge]:
     edges: list[Edge] = []
@@ -535,26 +533,19 @@ def _measure_edges(
                 raise
         else:
             mark_step("module graph dependencies")
-            edges.extend(_measure(graph, sources, prepared.get(language) if language is not None else None))
+            edges.extend(_measure(graph, sources, None))
     mark_step("module graph dependencies")
     return edges
 
 
 def _dependencies(
     root: Path,
-    sources: Mapping[str, str | None] | list[str],
+    sources: Mapping[str, str],
     *,
     selection: _DependencyInputs = _DEFAULT_DEPENDENCY_INPUTS,
     execution: GraphExecution,
 ) -> Extraction:
     """Extract repository dependency edges and retain evidence for every unresolved reference."""
-    elisp = selection.elisp
-    if isinstance(sources, list):
-        sources = (
-            dict.fromkeys(sources, languages.PYTHON)
-            | dict.fromkeys(elisp or {}, languages.LISP)
-            | dict.fromkeys(selection.shell_modules, languages.BASH)
-        )
     root = root.absolute()
     modules = sorted(sources)
     evidence = DependencyEvidence(python_import_roots=selection.python_import_roots)
@@ -565,13 +556,12 @@ def _dependencies(
     graph = GraphSource(
         root, modules, paths, evidence, selection.parse_shell, execution.evidence_dir, execution.budget
     )
-    prepared = {} if elisp is None else {languages.LISP: elisp}
-    edges = _measure_edges(graph, partition_languages(sources), prepared, execution.driver_for)
+    edges = _measure_edges(graph, partition_languages(sources), execution.driver_for)
     return Extraction(modules, edges, evidence)
 
 
 def _measure_graph(
-    extraction: Extraction, spec: _GraphSpec, *, test_sources: frozenset[str] = frozenset(),
+    extraction: Extraction, spec: _GraphSpec, *, test_sources: frozenset[str],
 ) -> tuple[static_findings.ReportFields, list[Cycle], list[Edge], list[Edge]]:
     """Summarize intermodule relationships, cycles and their source locations."""
     edges = _legacy_edges(extraction.edges)
@@ -644,21 +634,21 @@ def _directory(path: str) -> _TreeRow:
     return {PATH_FIELD: path, "directories": [], "files": []}
 
 
+def _tree_directories(files: Iterable[Path]) -> dict[Path, _TreeRow]:
+    parents = {parent for file in files for parent in file.parents}
+    parents.add(Path("."))
+    return {path: _directory(path.as_posix()) for path in parents}
+
+
 def _module_tree(modules: list[str], languages: Mapping[str, str | None]) -> _TreeRow:
-    root = _directory(".")
-    directories = {".": root}
-    for file in sorted(modules):
-        paths = Path(file)
-        for parent in reversed(paths.parents):
-            path = parent.as_posix()
-            if path not in directories:
-                node = _directory(path)
-                directories[parent.parent.as_posix()]["directories"].append(node)
-                directories[path] = node
-        directories[paths.parent.as_posix()]["files"].append({PATH_FIELD: file, "language": languages[file]})
-    for node in directories.values():
-        node["directories"].sort(key=lambda row: row["path"])
-    return root
+    paths = [(file, Path(file)) for file in sorted(modules)]
+    directories = _tree_directories(path for _, path in paths)
+    root = Path(".")
+    for path in sorted(directories.keys() - {root}):
+        directories[path.parent]["directories"].append(directories[path])
+    for file, path in paths:
+        directories[path.parent]["files"].append({PATH_FIELD: file, "language": languages[file]})
+    return directories[root]
 
 
 def _cycle_membership(components: list[list[str]]) -> dict[str, int]:
@@ -981,7 +971,7 @@ def graph_languages(context: AdapterContext | ContractGraphInputs, candidates: l
 
 
 def _require_graph_budget() -> None:
-    if remaining_budget(default_budget(None)) <= 0:
+    if remaining_budget(RATCHET_BUDGET_SECONDS) <= 0:
         raise ValueError("module graph dependency extraction deadline exceeded")
 
 
@@ -996,7 +986,7 @@ def read_graph(
         context.root,
         sources,
         selection=_DependencyInputs(
-            parse_shell=GRAPH_SHELL_PARSER, python_import_roots=context.config.python_import_roots,
+            python_import_roots=context.config.python_import_roots,
         ),
         execution=execution,
     )
@@ -1015,7 +1005,7 @@ def extract_graph(
         return cache.completed[key]
     extraction = read_graph(context, sources, GraphExecution(
         partial=partial, evidence_dir=context.evidence_dir,
-        budget=default_budget(None), driver_for=edge_driver(context.language_drivers),
+        budget=RATCHET_BUDGET_SECONDS, driver_for=edge_driver(context.language_drivers),
     ))
     if cache is not None and not extraction.evidence.reader_refusals:
         cache.completed[key] = extraction

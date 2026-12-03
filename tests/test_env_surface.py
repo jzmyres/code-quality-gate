@@ -620,6 +620,12 @@ def local(argv):
                 with self.assertRaisesRegex(policy.GateError, error):
                     load_config(self.repo)
 
+    def test_env_surface_parser_reports_the_configured_check_key(self) -> None:
+        with self.assertRaisesRegex(policy.ConfigError, r"checks\.environment\.allow_computed_python"):
+            env_surface._env_surface_spec(
+                {"allow_computed_python": "true"}, self.repo, self.config_path, "checks.environment",
+            )
+
     def test_env_surface_measures_gate_package_without_policy(self) -> None:
         files = [path.relative_to(GATE).as_posix() for path in (GATE / "quality_gate").rglob("*")
                  if path.suffix in (".py", ".el")]

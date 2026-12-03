@@ -483,25 +483,24 @@ def _decorator_name(node: ast.AST) -> str | None:
     return None
 
 
-def _imported_from(
-    statement: ast.ImportFrom, modules: tuple[str, ...], name: str
-) -> set[str]:
-    if statement.module not in modules:
+TYPING_MODULES = ("typing", "typing_extensions")
+
+
+def _imported_from(statement: ast.ImportFrom) -> set[str]:
+    if statement.module not in TYPING_MODULES:
         return set()
     return {
         alias.asname or alias.name
         for alias in statement.names
-        if alias.name == name
+        if alias.name == "overload"
     }
 
 
-def _imported_modules(
-    statement: ast.Import, names: tuple[str, ...]
-) -> set[str]:
+def _imported_modules(statement: ast.Import) -> set[str]:
     return {
         alias.asname or alias.name
         for alias in statement.names
-        if alias.name in names
+        if alias.name in TYPING_MODULES
     }
 
 
@@ -511,17 +510,9 @@ def _typing_overload(tree: ast.Module) -> tuple[set[str], set[str]]:
     modules: set[str] = set()
     for statement in tree.body:
         if isinstance(statement, ast.ImportFrom):
-            names.update(
-                _imported_from(
-                    statement, ("typing", "typing_extensions"), "overload"
-                )
-            )
+            names.update(_imported_from(statement))
         elif isinstance(statement, ast.Import):
-            modules.update(
-                _imported_modules(
-                    statement, ("typing", "typing_extensions")
-                )
-            )
+            modules.update(_imported_modules(statement))
     return names, modules
 
 

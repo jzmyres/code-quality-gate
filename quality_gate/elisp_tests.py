@@ -125,7 +125,7 @@ def probe_version(context: AdapterContext, emacs: str) -> tuple[str | None, Chec
     start = time.monotonic()
     descriptor = context.check.descriptor
     assert descriptor is not None
-    budget = descriptor.budget(context.check.spec)
+    budget = descriptor.budget_seconds(context.check.spec)
     mark_step("Emacs version check")
     child = run([emacs, "-Q", "--batch", "--eval", "(princ emacs-version)"],
                 cwd=context.root, limits=RunLimits(budget_seconds=budget))

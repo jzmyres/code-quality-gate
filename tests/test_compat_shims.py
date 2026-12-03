@@ -263,5 +263,9 @@ class CompatShimReadersTests(unittest.TestCase):
             rows, errors = elisp_lang.measure_compat_shims(context, ["sample.el"])
         self.assertEqual(rows, [])
         self.assertIn("report for each selected file", errors[0].text)
-        with self.assertRaisesRegex(ValueError, "invalid reader form"):
-            elisp_lang._elisp_shim_file({"sample.el": (None, "invalid reader form")}, Path("."), "sample.el")
+        with mock.patch.object(
+            elisp_lang, "_form_reports", return_value={"sample.el": (None, "invalid reader form")},
+        ), mock.patch.object(elisp_lang, "_form_batch", return_value=b"[]"):
+            rows, errors = elisp_lang.measure_compat_shims(context, ["sample.el"])
+        self.assertEqual(rows, [])
+        self.assertEqual(errors[0].text, "cannot read sample.el: invalid reader form")

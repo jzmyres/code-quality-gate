@@ -46,10 +46,10 @@ def source_chars_baseline(entries: list[dict[str, object]]) -> str:
     )
 
 
-def character_entry(subject: str, bound: int = 1) -> dict[str, object]:
+def character_entry(subject: str) -> dict[str, object]:
     return {
         "subject": subject,
-        "bound": bound,
+        "bound": 1,
         "reason": "measured source character at adoption",
     }
 

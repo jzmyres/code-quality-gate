@@ -68,7 +68,7 @@ class BindingReaderTests(FixtureCase):
             "module graph": lambda: elisp_lang._elisp_reader_errors(
                 elisp_lang._read_graph_elisp(graph, files),
             ),
-            "environment surface": lambda: env_surface._elisp_findings(self.repo, files, "emacs", 30)[1],
+            "environment surface": lambda: env_surface._elisp_findings(self.repo, files, 30)[1],
             "complexity": partial(self.complexity_error, files),
             "compile and checkdoc": partial(elisp_lint.measure, self.repo, files, LintSpec((), "emacs", 30)),
         }

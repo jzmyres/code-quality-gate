@@ -6,7 +6,7 @@ from support_lint import LINT_CONFIG, LISP_SOURCE
 from support_trust import TrustCase, with_protect
 
 from quality_gate.adapters import load_config
-from quality_gate.policy import ConfigError
+from quality_gate.policy import ConfigError, PolicyValidation
 
 __all__ = ()
 
@@ -187,7 +187,7 @@ _label(enabled=_Ticket(enabled=True).enabled)
         ]
         self.add_file("lint-baseline.toml", baseline_text(entries, check="lint", metric_version="lint/1"))
         self.write_config(config('baseline = "lint-baseline.toml"\n'))
-        loaded = load_config(self.repo, parse_candidate_inputs=False)
+        loaded = load_config(self.repo, validation=PolicyValidation(parse_candidate_inputs=False))
         self.assertEqual(loaded.checks["lint"].baseline, self.repo / "lint-baseline.toml")
         self.add_file("a.py", "\nimport os\n")
         result, document = self.run_json(env=self.default_tool_env())

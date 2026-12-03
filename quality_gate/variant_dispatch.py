@@ -22,7 +22,7 @@ from functools import partial
 from pathlib import Path
 
 from . import languages, module_graph, policy, python_lang, static_findings
-from .adapter_core import AdapterContext, AdapterDescriptor, LanguageRegistry, default_budget
+from .adapter_core import AdapterContext, AdapterDescriptor, LanguageRegistry
 from .files import (
     DiffBase,
     diff_base,
@@ -544,7 +544,7 @@ def _finish(
         )
     if ratchet.satisfied:
         print(
-            f"{context.prefix}: {measurement['owners']} owners measured",
+            f"{context.prefix}: {count} owners measured",
             flush=True,
         )
     if check.baseline is not None:
@@ -596,7 +596,7 @@ def _variant_edges(
         return python_edges if language == languages.PYTHON else native_edges(language)
 
     extraction = read_graph(context, sources, module_graph.GraphExecution(
-        evidence_dir=context.evidence_dir, budget=default_budget(None), driver_for=driver_for,
+        evidence_dir=context.evidence_dir, budget=policy.RATCHET_BUDGET_SECONDS, driver_for=driver_for,
     ))
     kinds = {"import", "require", "deferred-require", "source"}
     return [edge for edge in extraction.edges if edge.kind in kinds], bindings

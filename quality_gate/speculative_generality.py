@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
 
-from . import policy, ratchet, static_findings
+from . import policy, static_findings
 from .adapter_core import AdapterContext, AdapterDescriptor, adapter_selection, language_measurement
 from .comments import CommentSource, ReadError
 from .files import MeasurementUnavailableError, partition_languages, source_languages
@@ -14,7 +14,6 @@ from .gate_result import KIND_FIELD, LINE_FIELD, PATH_FIELD, CheckResult
 from .policy import (
     ParsedSpec,
     RawTable,
-    baseline_path,
     config_error,
     optional_string_list,
     validate_exact_path,
@@ -72,14 +71,13 @@ class Finding:
 
 @dataclass(frozen=True)
 class Unmeasured:
-    """Retain unresolved source and subject information so it cannot count as passing evidence."""
+    """Retain source information for an unavailable measurement."""
     path: str
     reason: str
     definition: Definition | None = None
-    subjects: tuple[tuple[str, str], ...] = ()
 
     def report(self) -> dict[str, str | int]:
-        """Expose the absent evidence, affected definition and unresolved subject names."""
+        """Expose the absent evidence and affected definition."""
         row = self.definition.report() if self.definition else {PATH_FIELD: self.path}
         return {**row, "reason": self.reason}
 
@@ -91,24 +89,20 @@ class Measurement:
     unmeasured: list[Unmeasured] = field(default_factory=list)
     errors: list[ReadError] = field(default_factory=list)
 
-    def unavailable(
-        self, definition: Definition, reason: str, subjects: tuple[tuple[str, str], ...] = (),
-    ) -> None:
-        """Record a definition whose evidence cannot establish the behavior of the given subjects."""
-        self.unmeasured.append(Unmeasured(definition.path, reason, definition, subjects))
+    def unavailable(self, definition: Definition, reason: str) -> None:
+        """Record a definition whose evidence cannot establish its behavior."""
+        self.unmeasured.append(Unmeasured(definition.path, reason, definition))
 
-    def definition_is_public(
-        self, policy: Policy, definition: Definition, subjects: tuple[tuple[str, str], ...],
-    ) -> bool:
+    def definition_is_public(self, policy: Policy, definition: Definition) -> bool:
         """Recognize configured entry points whose use may fall outside the measured source tree."""
         if f"{definition.path}:{definition.name}" in policy.public_entry_points:
-            self.unavailable(definition, "policy-listed public entry point", subjects)
+            self.unavailable(definition, "policy-listed public entry point")
             return True
         return False
 
     def record(self, policy: Policy, row: Finding) -> None:
         """Add a finding unless the policy declares its definition as supplied externally."""
-        if not self.definition_is_public(policy, row.definition, ((row.kind, row.subject),)):
+        if not self.definition_is_public(policy, row.definition):
             self.findings.append(row)
 
     def report(self) -> dict[str, list[dict[str, str | int]]]:
@@ -154,22 +148,15 @@ class Calls:
 
     def collect(self, policy: Policy, result: Measurement) -> None:
         """Compare measured calls with declared options and record findings or missing evidence."""
-        subjects = self.subjects()
-        if result.definition_is_public(policy, self.definition, subjects):
+        if result.definition_is_public(policy, self.definition):
             return
         if reason := self.unmeasured_reason():
-            result.unavailable(self.definition, reason, subjects)
+            result.unavailable(self.definition, reason)
             return
         for name, optional in self.defaults.items():
             kind = _parameter_kind(name, optional=optional, calls=self.arguments)
             if kind:
                 result.findings.append(Finding(self.definition, kind, name))
-
-    def subjects(self) -> tuple[tuple[str, str], ...]:
-        """List parameter names whose values can contribute to a generality decision."""
-        return tuple(
-            (kind, name) for name in self.defaults for kind in ("constant_argument", "unused_default")
-        )
 
     def unmeasured_reason(self) -> str:
         """Explain why the available callers cannot establish parameter behavior."""
@@ -189,7 +176,7 @@ def _parameter_kind(name: str, *, optional: bool, calls: list[dict[str, str | No
     return "constant_argument" if isinstance(value, str) else ""
 
 
-def _speculative_generality_spec(raw: RawTable, root: Path, path: Path, key: str) -> ParsedSpec:
+def _speculative_generality_spec(raw: RawTable, _root: Path, path: Path, key: str) -> ParsedSpec:
     public = optional_string_list(raw, "public_entry_points", path, f"{key}.public_entry_points")
     settings = optional_string_list(raw, "settings_files", path, f"{key}.settings_files")
     for entry in public:
@@ -199,67 +186,29 @@ def _speculative_generality_spec(raw: RawTable, root: Path, path: Path, key: str
         validate_exact_path(path, f"{key}.public_entry_points", filename)
     for filename in settings:
         validate_exact_path(path, f"{key}.settings_files", filename)
-    return ParsedSpec(
-        Policy(public, settings), "speculative-generality/1", ("static",),
-        threshold=0, baseline=baseline_path(raw, root, path, key),
-    )
-
-
-def _generality_occurrence(row: Finding) -> static_findings.Occurrence:
-    definition = row.definition
-    location = ratchet.Location(definition.path, definition.line, definition.line)
-    return static_findings.Occurrence(
-        definition.path, (row.kind, definition.name, row.subject), (location,), dict(row.report()),
-    )
-
-
-_GENERALITY_FAMILY = "speculative-generality"
-
-
-def _generality_unmeasured(rows: list[Unmeasured]) -> frozenset[str]:
-    return frozenset(
-        _generality_occurrence(Finding(row.definition, kind, subject)).subject(
-            _GENERALITY_FAMILY,
-        )
-        for row in rows if row.definition
-        for kind, subject in row.subjects
-    )
+    return ParsedSpec(Policy(public, settings), "speculative-generality/1", ("static",), threshold=0)
 
 
 def _run_speculative_generality(context: AdapterContext) -> CheckResult:
     driver_for: Callable[[str | None], Callable[[Source, list[str], Measurement], None]] = partial(
-        language_measurement, context.language_drivers, "speculative_generality",
+        language_measurement, context.language_drivers, policy.AdapterName.SPECULATIVE_GENERALITY,
     )
-    policy, start, selected, _classes = adapter_selection(context)
-    assert isinstance(policy, Policy)
+    spec, start, selected, _classes = adapter_selection(context)
+    assert isinstance(spec, Policy)
     languages = source_languages(context.root, selected, context.config, context.classes)
     source = Source(
-        context.root, parse_shell, remaining_budget, "emacs", 30, context.config.python_import_roots, policy,
+        context.root, parse_shell, remaining_budget, "emacs", 30, context.config.python_import_roots, spec,
     )
     result = _measure(source, languages, driver_for=driver_for)
-    measurement = result.report()
     problems = [error.text for error in result.errors]
-    if problems or context.check.baseline is None:
-        return static_findings.source_diagnostics(
-            context, start, dict(measurement), problems + [row.diagnostic() for row in result.findings],
-        )
-    return static_findings.source_occurrences(
-        context,
-        start,
-        dict(measurement),
-        _GENERALITY_FAMILY,
-        evidence=static_findings.SourceEvidence(
-            rows=map(_generality_occurrence, result.findings),
-            errors=[],
-            unmeasured=_generality_unmeasured(result.unmeasured),
-        ),
+    return static_findings.source_diagnostics(
+        context, start, dict(result.report()), problems + [row.diagnostic() for row in result.findings],
     )
-
 
 
 ADAPTER = AdapterDescriptor(
-    "speculative_generality",
-    ("baseline", "public_entry_points", "settings_files"),
+    policy.AdapterName.SPECULATIVE_GENERALITY,
+    ("public_entry_points", "settings_files"),
     _speculative_generality_spec,
     _run_speculative_generality,
     runs_suite=False,

@@ -162,6 +162,18 @@
             (should-not (alist-get 'definitions report))))
       (qg-elisp-tests--delete directory))))
 
+(defun qg-elisp-tests--enter-fixture (name args body)
+  "Run NAME with ARGS and keep its Edebug hooks active in BODY.
+The outer coverage run installs its own hooks when entering the fixture's
+instrumented entry hook.  Restore the fixture's hooks for its body."
+  (let ((before (symbol-function 'edebug-before))
+        (after (symbol-function 'edebug-after)))
+    (qg-elisp-child--enter
+     name args (lambda ()
+                 (cl-letf (((symbol-function 'edebug-before) before)
+                           ((symbol-function 'edebug-after) after))
+                   (funcall body))))))
+
 (ert-deftest qg-elisp-tests-child-stop-points ()
   "Instrument a fixture and count its stop points directly."
   (let ((directory (qg-elisp-tests--temporary-directory)))
@@ -179,14 +191,13 @@
             (should (eq (get 'qg-elisp-tests-fixture 'edebug-behavior)
                         'qg-elisp-child))
             (should (> (length (nth 2 definition)) 0))
-            (let ((qg-elisp-child--counts (nth 2 definition)))
-              (should (= (qg-elisp-child--before 0) 0))
-              (should (= (qg-elisp-child--after nil 1 42) 42)))
-            (let ((counts (nth 2 definition)))
-              (put 'qg-elisp-tests-enter 'edebug-freq-count counts)
-              (should (= (qg-elisp-child--enter
-                          'qg-elisp-tests-enter nil (lambda () 42))
-                         42)))
+            (let ((fixture (symbol-function (car definition)))
+                  (edebug-behavior-alist
+                   (cons '(qg-elisp-child qg-elisp-tests--enter-fixture
+                                          qg-elisp-child--before qg-elisp-child--after)
+                         edebug-behavior-alist)))
+              (should (= (funcall fixture t) 1))
+              (should (= (funcall fixture nil) 2)))
             (let ((json (qg-elisp-child--definition root definition)))
               (should (equal (alist-get 'symbol json)
                              "qg-elisp-tests-fixture"))
@@ -297,16 +308,17 @@ gate's instrumentation."
            (concat ";;; module.el -*- lexical-binding: t -*-\n"
                    "(defun qg-elisp-tests-fixture (value) (if value 1 2))\n"
                    "(provide 'qg-elisp-tests-fixture)\n"))
-          (qg-elisp-tests--write
-           directory "suite.el"
-           (concat "(require 'ert)\n"
-                   "(ert-deftest qg-elisp-tests-nested-result ()"
-                   " (should (= (qg-elisp-tests-fixture t) 1)))\n"
-                   "(ert-run-tests-batch-and-exit"
-                   " \"qg-elisp-tests-nested-result\")\n"))
-          (qg-elisp-child-run
-           (file-name-as-directory directory) '("module.el") "suite.el"
-           (expand-file-name "result.json" directory))
+          (let ((suite (qg-elisp-tests--write
+                        directory "suite.el"
+                        (concat "(require 'ert)\n"
+                                "(ert-deftest qg-elisp-tests-nested-result ()"
+                                " (should (= (qg-elisp-tests-fixture t) 1)))\n"
+                                "(ert-run-tests-batch-and-exit"
+                                " \"qg-elisp-tests-nested-result\")\n"))))
+            (qg-elisp-child-run
+             (file-name-as-directory directory) '("module.el")
+             (file-relative-name suite directory)
+             (expand-file-name "result.json" directory)))
           (let* ((report (qg-elisp-tests--read
                           (expand-file-name "result.json" directory)))
                  (entry (cl-find "qg-elisp-tests-fixture"
@@ -374,7 +386,7 @@ gate's instrumentation."
                    ";;; warning.el ends here\n"))
           (let ((default-directory (file-name-as-directory directory)))
             (qg-elisp-lint-compile
-             '("clean.el" "warning.el") output
+             (directory-files directory nil "\\.el\\'") output
              (expand-file-name "compile.json" directory)))
           (let ((report (qg-elisp-tests--read
                          (expand-file-name "compile.json" directory))))
@@ -452,7 +464,7 @@ gate's instrumentation."
                     "  #'(lambda () (getenv \"LAMBDA\"))\n"
                     "  process-environment\n  '(setenv \"QUOTED\" nil))\n"))
           (with-temp-file "broken.el" (insert "(getenv"))
-          (qg-env-surface-run '("valid.el" "broken.el") report)
+          (qg-env-surface-run (directory-files directory nil "\\.el\\'") report)
           (let* ((result (qg-elisp-tests--read report))
                  (rows (alist-get 'findings result))
                  (errors (alist-get 'errors result)))

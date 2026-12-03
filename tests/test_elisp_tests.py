@@ -394,7 +394,7 @@ requires = "legacy-tests"
             "1 entry (2 paths) left in the suite's TMPDIR: qg-read-only-",
             "(2 paths)",
         )
-        assert_temporary_failure(self, check, marker, "qg-read-only-")
+        assert_temporary_failure(self, check, marker)
 
     def test_an_unreadable_temporary_subtree_fails_closed_and_names_its_path(self) -> None:
         marker = self.base / "unreadable-tmpdir"

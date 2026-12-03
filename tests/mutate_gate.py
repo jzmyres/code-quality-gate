@@ -225,9 +225,9 @@ DECISIONS = (
     Decision(
         "crap_threshold",
         "quality_gate/ratchet.py",
-        "_outside",
+        "_max_verdict",
         "comparison",
-        "value > threshold",
+        "finding.value > threshold",
         "CRAP and other maximum thresholds include equality.",
     ),
     Decision(
@@ -1098,11 +1098,11 @@ def run_mutations(
     source_root: Path,
     decisions: tuple[Decision, ...],
     *,
-    tests: str = "tests",
     timeout: float = 900,
     workers: int = 2,
 ) -> Report:
     source_root = source_root.resolve()
+    tests = "tests"
     started = time.monotonic()
     probe_seconds = 0.0
     if timeout <= 0 or workers < 1:

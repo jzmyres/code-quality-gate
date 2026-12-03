@@ -112,7 +112,6 @@ class ExpectedOccurrences:
     """Describe the discovered IDs and worker positions that must match a shard report."""
     ids: object
     expected: Iterable[int]
-    complete: bool = True
     started: object = None
 
 
@@ -226,6 +225,7 @@ class _ShardResult(_TextTestResult):
                 outcome,
                 events,
                 stopped_at - self.started_at,
+                None,
                 wall_clock=_WallClock(
                     started_wall=self.started_wall, stopped_wall=stopped_wall, cpu_seconds=cpu_seconds,
                 ))
@@ -236,7 +236,7 @@ class _ShardResult(_TextTestResult):
         outcome: str,
         events: list[CaseEvent],
         duration: float | None,
-        fixture: str | None = None,
+        fixture: str | None,
         *,
         wall_clock: _WallClock = _DEFAULT_WALL_CLOCK,
     ) -> None:
@@ -602,7 +602,7 @@ def validate_records(
         raise ValueError("expected a discovery ID list of strings")
     terminal = _validate_record_shapes(ids, records)
     expected = list(expected)
-    _validate_schedule(ids, expected if selection.complete else expected[:len(terminal)], terminal)
+    _validate_schedule(ids, expected, terminal)
     fixture_events = _setup_fixtures(fixtures)
     for record in terminal:
         _validate_terminal(ids, record, fixture_events)

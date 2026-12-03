@@ -85,9 +85,9 @@ class Domain:
     subjects: tuple[str, ...] | None = None
 
     @classmethod
-    def all(cls, description: str = "the complete subject domain") -> "Domain":
+    def all(cls) -> "Domain":
         """Treat every unobserved baseline entry as inside the measured subject domain."""
-        return cls(None, description)
+        return cls(None, "the complete subject domain")
 
     @classmethod
     def of_files(
@@ -735,12 +735,6 @@ def _within(value: float, bound: float, direction: str) -> bool:
     return value <= bound
 
 
-def _outside(value: float, threshold: float, direction: str) -> bool:
-    if direction == "min":
-        return value < threshold
-    return value > threshold
-
-
 def tighter_bound(revision: float, candidate: float, direction: str) -> float:
     """Choose the stricter numeric bound using the metric's minimum or maximum direction."""
     if direction == "min":
@@ -1053,7 +1047,7 @@ def _max_verdict(
     rule: _VerdictRule,
 ) -> _Verdict:
     threshold = rule.threshold
-    outside = _outside(finding.value, threshold, "max")
+    outside = finding.value > threshold
     valid = _valid_entry(entry, finding.value, "max", expired=expired)
     passes = (not outside) or valid
     blocking = (not passes) and rule.enforcement == "enforced"
@@ -1337,7 +1331,7 @@ def _needs_recording(finding: FindingResult) -> bool:
     return not finding.covered_by_baseline and (
         finding.error is not None
         or finding.direction == "min"
-        or _outside(finding.value, finding.threshold, finding.direction)
+        or finding.value > finding.threshold
     )
 
 

@@ -66,10 +66,10 @@ def _measure_python_graph(
     root: Path, modules: list[str], spec: module_graph._GraphSpec,
 ) -> tuple[_Row, list[module_graph.Cycle], list[module_graph.Edge], list[module_graph.Edge]]:
     extraction = module_graph._dependencies(
-        root, modules,
+        root, dict.fromkeys(modules, "python"),
         execution=module_graph.GraphExecution(driver_for=module_graph.edge_driver(adapters.language_drivers())),
     )
-    return module_graph._measure_graph(extraction, spec)
+    return module_graph._measure_graph(extraction, spec, test_sources=frozenset())
 type _ShellDeclaration = tuple[_TreePath | str | None, str, str, str | None, str | None]
 
 
@@ -167,8 +167,8 @@ def reachable(pairs: set[tuple[str, str]], start: str, end: str) -> bool:
     return False
 
 
-def subject(rule: str, boundary: str | None, source: str, target: str, kind: str) -> str:
-    return json.dumps([rule, boundary, source, target, kind], separators=(",", ":"))
+def subject(source: str, target: str, kind: str) -> str:
+    return json.dumps(["file-cycle", None, source, target, kind], separators=(",", ":"))
 
 
 class ModuleGraphTests(FixtureCase):
@@ -237,7 +237,7 @@ class ModuleGraphTests(FixtureCase):
                 shadowed = state != "initial"
                 report = module_graph._dependencies(
                     self.repo,
-                    [caller, parent, child, target, namespace_child],
+                    dict.fromkeys((caller, parent, child, target, namespace_child), "python"),
                     selection=module_graph._DependencyInputs(python_import_roots=("high", "low", ".")),
                     execution=module_graph.GraphExecution(driver_for=module_graph.edge_driver(adapters.language_drivers())),
                 ).report()
@@ -264,7 +264,7 @@ class ModuleGraphTests(FixtureCase):
         self.add_file(target, "")
         graph = module_graph._dependencies(
             self.repo,
-            [source, target],
+            dict.fromkeys((source, target), "python"),
             selection=module_graph._DependencyInputs(python_import_roots=("src",)),
             execution=module_graph.GraphExecution(driver_for=module_graph.edge_driver(adapters.language_drivers())),
         ).report()
@@ -415,8 +415,7 @@ class ModuleGraphTests(FixtureCase):
 
     def dependency_report(self, paths: list[str]) -> Mapping[str, object]:
         return module_graph._dependencies(
-            self.repo, paths,
-            selection=module_graph._DependencyInputs(python_import_roots=(".",)),
+            self.repo, dict.fromkeys(paths, "python"),
             execution=module_graph.GraphExecution(driver_for=module_graph.edge_driver(adapters.language_drivers())),
         ).report()
 
@@ -1075,8 +1074,8 @@ sh
         with mock.patch.dict(os.environ, self.default_tool_env()):
             return module_graph._dependencies(
                 self.repo,
-                [],
-                selection=module_graph._DependencyInputs(shell_modules=[source, *targets], parse_shell=parse),
+                dict.fromkeys((source, *targets), "bash"),
+                selection=module_graph._DependencyInputs(parse_shell=parse),
                 execution=module_graph.GraphExecution(driver_for=module_graph.edge_driver(adapters.language_drivers())),
             ).report()
 
@@ -2498,9 +2497,11 @@ enforcement = "enforced"
         self.assertEqual(program_edges, [])
 
     def test_module_graph_classes_list_is_required(self) -> None:
-        key = "checks.module-graph"
+        self.configure_graph()
+        configured = self.read_file("quality-gate.toml")
+        self.write_config(configured.replace('classes = ["python"]', "classes = []"))
         with self.assertRaisesRegex(policy.ConfigError, r"classes.*expected.*got"):
-            module_graph._module_graph_spec({"classes": []}, self.repo, self.config_path, key)
+            load_config(self.repo)
 
     def test_module_graph_unknown_class(self) -> None:
         self.configure_graph()
@@ -2552,7 +2553,7 @@ enforcement = "enforced"
         for source, target in (
             ("tests/test_adapters.py", "tests/support_python_tests.py"),
             ("tests/test_cli.py", "tests/support_crap.py"),
-            ("tests/test_cli.py", "tests/support_speculative_generality.py"),
+            ("tests/test_speculative_generality.py", "tests/support_speculative_generality.py"),
             ("tests/test_pytest_mutation.py", "tests/support_mutation.py"),
             ("tests/test_shell_crap.py", "tests/support_python_tests.py"),
         ):
@@ -2623,7 +2624,7 @@ enforcement = "enforced"
         for row in occurrences:
             source, target, kind = (report_text(row, key) for key in ("source", "target", "kind"))
             if reachable(pairs, target, source):
-                expected[subject("file-cycle", None, source, target, kind)].append(row)
+                expected[subject(source, target, kind)].append(row)
         self.assertEqual(
             [finding["subject"] for finding in report_rows(check, "findings")],
             sorted(expected, key=json.loads),
@@ -3480,7 +3481,7 @@ sh ./caller.sh
         self.assertEqual(original_witness["measurement"], current_witness["measurement"])
         self.assert_edge_rows(report_rows(check, "measurement", "edges"), occurrences)
         added = self.assert_cycle_subjects(check, occurrences) - original
-        self.assertEqual(added, {subject("file-cycle", None, "lisp/core.el", "apps/start.py", "require")})
+        self.assertEqual(added, {subject("lisp/core.el", "apps/start.py", "require")})
         self.assertEqual({row["subject"] for row in report_rows(check, "findings") if row["blocking"]}, added)
 
     def test_module_tree_singleton_self_loop_requires_own_baseline(self) -> None:
@@ -3490,9 +3491,9 @@ sh ./caller.sh
         for source, name in declarations.items():
             self.add_file(source, f"import {name}\n")
             occurrences.append(edge(source, f"{name}.py", 1))
-        singleton = subject("file-cycle", None, "solo.py", "solo.py", "import")
+        singleton = subject("solo.py", "solo.py", "import")
         subjects = {
-            subject("file-cycle", None, report_text(row, "source"), report_text(row, "target"),
+            subject(report_text(row, "source"), report_text(row, "target"),
                     report_text(row, "kind")) for row in occurrences
         }
         self.tree_baseline(subjects - {singleton})
@@ -3668,13 +3669,13 @@ sh ./caller.sh
         self.add_file("closed/target.el", "(provide 'target)\n(require 'caller)\n")
         self.add_file("solo.py", "import solo\n")
         unaffected = edge("solo.py", "solo.py", 1)
-        observed = subject("file-cycle", None, "solo.py", "solo.py", "import")
-        unobserved = subject("file-cycle", None, "a.py", "a.py", "import")
+        observed = subject("solo.py", "solo.py", "import")
+        unobserved = subject("a.py", "a.py", "import")
         original = self.tree(1)
         dependent = {
-            subject("file-cycle", None, "caller.el", "closed/target.el", "path-load"),
-            subject("file-cycle", None, "caller.el", "closed/target.el", "require"),
-            subject("file-cycle", None, "closed/target.el", "caller.el", "require"),
+            subject("caller.el", "closed/target.el", "path-load"),
+            subject("caller.el", "closed/target.el", "require"),
+            subject("closed/target.el", "caller.el", "require"),
         }
         self.assertEqual(
             {row["subject"] for row in report_rows(original, "findings")}, {observed, *dependent}

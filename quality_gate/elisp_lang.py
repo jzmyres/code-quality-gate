@@ -375,10 +375,10 @@ def measure_swallowed_errors(
 
 
 def _elisp_shim_file(
-    reports: _FormReports, _source: Path, path: str,
+    rows: Sequence[object], path: str,
 ) -> list[tuple[compat_shims.Finding, str]]:
     findings = []
-    for row in _form_rows(reports, path):
+    for row in rows:
         match row:
             case [int() as line, str() as alias, str() as target, str() as status]:
                 findings.append((compat_shims.Finding(path, line, alias, target), status))
@@ -398,7 +398,9 @@ def measure_compat_shims(
         reports = _form_reports(report_bytes, files)
     except (OSError, ValueError, TypeError) as error:
         return [], [ReadError(path, f"cannot read {path}: {error}") for path in files]
-    rows, errors = read_files(context.root, files, partial(_elisp_shim_file, reports))
+    rows, errors = read_files(
+        context.root, files, lambda _source, path: _elisp_shim_file(_form_rows(reports, path), path),
+    )
     findings = []
     for row, status in rows:
         match status:

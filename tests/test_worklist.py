@@ -112,12 +112,12 @@ def elisp_baseline(entries: list[dict[str, object]]) -> str:
     )
 
 
-def write_debt_fixture(case: FixtureCase, *, test_body: str = PASSING_TEST) -> None:
+def write_debt_fixture(case: FixtureCase) -> None:
     (case.repo / "a.py").unlink()
     case.write_config(crap_config())
     case.add_file("pkg/alpha.py", ALPHA)
     case.add_file("pkg/beta.py", BETA)
-    case.add_file("tests/test_sample.py", test_body)
+    case.add_file("tests/test_sample.py", PASSING_TEST)
     case.add_file(
         "quality-gate-crap.toml",
         python_baseline(
@@ -528,7 +528,7 @@ class WorklistGitFailureTests(FixtureCase):
         super().setUp()
         write_debt_fixture(self)
 
-    def fake_git_failing(self, argument: str, failure: str = "exit 128") -> dict[str, str]:
+    def fake_git_failing(self, failure: str = "exit 128") -> dict[str, str]:
         bin_dir = self.base / "fake-bin-log"
         bin_dir.mkdir(exist_ok=True)
         real_git = shutil.which("git")
@@ -537,7 +537,7 @@ class WorklistGitFailureTests(FixtureCase):
         script.write_text(
             "#!/bin/bash\n"
             'for arg in "$@"; do\n'
-            f'  if [ "$arg" = "{argument}" ]; then\n'
+            '  if [ "$arg" = "log" ]; then\n'
             '    echo "fatal: simulated Git failure" >&2\n'
             f"    {failure}\n"
             "  fi\n"
@@ -552,7 +552,7 @@ class WorklistGitFailureTests(FixtureCase):
 
     def test_failed_git_invocation_exits_one_and_names_command(self) -> None:
         result = run_worklist(
-            self, "--json", "crap", env=self.fake_git_failing("log")
+            self, "--json", "crap", env=self.fake_git_failing()
         )
         self.assertEqual(result.returncode, 1, output(result))
         self.assertIn("log --follow --format=%H --", result.stderr)
@@ -562,7 +562,7 @@ class WorklistGitFailureTests(FixtureCase):
         self.assertNotIn("CHURN", result.stdout)
 
     def test_signalled_git_churn_preserves_stderr(self) -> None:
-        env = self.fake_git_failing("log", 'kill -TERM "$$"')
+        env = self.fake_git_failing('kill -TERM "$$"')
         result = run_worklist(self, "--json", "crap", env=env)
         self.assertEqual(result.returncode, 1, output(result))
         self.assertIn("log --follow --format=%H --", result.stderr)

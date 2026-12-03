@@ -1059,9 +1059,3 @@ def tool_binary(name: str) -> Path:
     """Resolve a pinned executable and refuse missing or modified installs."""
     tool, directory = installed_tool(name)
     return directory / tool.binary
-
-
-def installed_tool_dir(name: str) -> Path:
-    """The verified install directory of a pinned tool."""
-    _tool, directory = installed_tool(name)
-    return directory

@@ -134,7 +134,7 @@ class ToolsTests(FixtureCase):
         absolute = members.absolute
         directories = members.directories
         executable = members.executable
-        path = self.base / name
+        path = self.base / "tool.whl"
         contents = files
         if contents is None:
             contents = {
@@ -181,13 +181,12 @@ class ToolsTests(FixtureCase):
 
     def make_wheel(
         self,
-        name: str = "tool.whl",
         *,
         files: dict[str, bytes] | None = None,
         links: dict[str, str] | None = None,
         modes: dict[str, int] | None = None,
     ) -> Path:
-        path = self.base / name
+        path = self.base / "tool.whl"
         contents = files
         if contents is None:
             contents = {
@@ -1927,7 +1926,7 @@ class ToolUseVerificationTests(FixtureCase):
         binary.chmod(0o755)
         self.fixture_gate()
         expected = self.payload_digest(installation)
-        self.set_lock_field("ruff", "payload_sha256", expected)
+        self.set_tool_payload("ruff", expected)
         self.write_config(
             BASE_CONFIG.replace(
                 'run = ["python3", "-c", "print(1)"]',
@@ -1993,7 +1992,7 @@ class ToolUseVerificationTests(FixtureCase):
         )
         self.fixture_gate()
         expected = self.payload_digest(destination)
-        self.set_lock_field("coverage", "payload_sha256", expected)
+        self.set_tool_payload("coverage", expected)
         init.write_text(init.read_text() + "TAMPERED = 1\n", encoding="utf-8")
         actual = self.payload_digest(destination)
         probe = self.add_file(

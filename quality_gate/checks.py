@@ -202,14 +202,6 @@ class _CheckWorkspace:
 
 
 @dataclass(frozen=True, kw_only=True)
-class _AdapterExecution:
-    prior: dict[str, CheckResult]
-    base_override: DiffBaseOverride | None = None
-    selection: CheckSelection | None = None
-    graph_cache: GraphCache | None = None
-
-
-@dataclass(frozen=True, kw_only=True)
 class _CheckDestination:
     prefix: str
     evidence_dir: Path
@@ -219,7 +211,6 @@ class _CheckDestination:
 class _CheckExecution:
     prior: dict[str, CheckResult] | None = None
     base_override: DiffBaseOverride | None = None
-    selection: CheckSelection | None = None
     graph_cache: GraphCache | None = None
 
 
@@ -446,7 +437,7 @@ def _apply_stale_baseline(context: AdapterContext, result: CheckResult, scope: B
 
 def _measure_adapter(context: AdapterContext, descriptor: AdapterDescriptor) -> CheckResult:
     assert descriptor.run is not None
-    result = _empty_class_result(context, descriptor.budget(context.check.spec))
+    result = _empty_class_result(context, descriptor.budget_seconds(context.check.spec))
     return descriptor.run(context) if result is None else result
 
 
@@ -476,7 +467,7 @@ def _adapter_runner(
     check: CheckDef,
     *,
     workspace: _CheckWorkspace,
-    execution: _AdapterExecution,
+    execution: _CheckExecution,
     destination: _CheckDestination,
 ) -> CheckResult:
     descriptor = _check_descriptor(check)
@@ -488,10 +479,9 @@ def _adapter_runner(
         workspace.files,
         workspace.classes,
         destination.prefix,
-        execution.prior,
+        execution.prior or {},
         destination.evidence_dir,
         execution.base_override,
-        execution.selection,
         inventory_files=workspace.files,
         language_drivers=language_drivers(),
         graph_cache=execution.graph_cache,
@@ -516,12 +506,7 @@ def _run_check(
         result = _adapter_runner(
             check,
             workspace=workspace,
-            execution=_AdapterExecution(
-                prior=execution.prior or {},
-                base_override=execution.base_override,
-                selection=execution.selection,
-                graph_cache=execution.graph_cache,
-            ),
+            execution=execution,
             destination=destination,
         )
     result.duration_seconds = time.monotonic() - start
@@ -529,7 +514,7 @@ def _run_check(
 
 
 def _check_budget(check: CheckDef) -> int:
-    return _check_descriptor(check).budget(check.spec)
+    return _check_descriptor(check).budget_seconds(check.spec)
 
 
 def _skipped(check: CheckDef) -> CheckResult:

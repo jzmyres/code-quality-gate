@@ -35,11 +35,6 @@ from .policy import (
 from .runner import mark_step
 
 
-def default_budget(_spec: AdapterSpec) -> int:
-    """Supply the standard budget for checks without a policy-specific limit."""
-    return RATCHET_BUDGET_SECONDS
-
-
 @dataclass(frozen=True)
 class AdapterDescriptor:
     """Everything the core needs to know about one adapter."""
@@ -56,7 +51,7 @@ class AdapterDescriptor:
     extras: tuple[str, ...] = ()
     requires_adapter: str | None = None
     requires_tests: bool = False
-    budget: Callable[[AdapterSpec], int] = default_budget
+    budget: Callable[[AdapterSpec], int] | None = None
     entry_direction: Callable[[str, str], str] | None = None
     parse_candidate_inputs: bool = False
     no_tests_hint: str = ""
@@ -69,6 +64,10 @@ class AdapterDescriptor:
     def allowed_keys(self) -> tuple[str, ...]:
         """Return the common policy fields and adapter-specific fields accepted at load time."""
         return (*COMMON_CHECK_KEYS, *self.keys)
+
+    def budget_seconds(self, spec: AdapterSpec) -> int:
+        """Return the configured execution limit or the standard budget."""
+        return RATCHET_BUDGET_SECONDS if self.budget is None else self.budget(spec)
 
     def direction_for_subject(self, subject: str, configured: str) -> str:
         """Apply any subject-specific direction before comparing the measurement to its bounds."""
@@ -115,7 +114,7 @@ def register_adapter(descriptor: AdapterDescriptor) -> AdapterDescriptor:
     if name in ADAPTERS:
         raise ValueError(f"{label}: duplicate name")
     _validate_adapter_keys(descriptor.keys, label)
-    if not callable(descriptor.budget):
+    if descriptor.budget is not None and not callable(descriptor.budget):
         raise ValueError(f"{label}: budget must be callable")
     if descriptor.measures not in ("tree", "history"):
         raise ValueError(f"{label}: measures must be 'tree' or 'history'")

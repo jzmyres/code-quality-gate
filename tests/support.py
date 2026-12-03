@@ -245,9 +245,6 @@ def _add_check_to_class(text: str, class_name: str, check_id: str) -> str:
 def with_clones(
     classes: str = '["python"]',
     min_tokens: int = 50,
-    *,
-    tier: int = 1,
-    enforcement: str = "enforced",
 ) -> str:
     text = BASE_CONFIG
     for name in json.loads(classes):
@@ -255,8 +252,8 @@ def with_clones(
     return text + (
         "\n[checks.clones]\n"
         'adapter = "clones"\n'
-        f"tier = {tier}\n"
-        f'enforcement = "{enforcement}"\n'
+        "tier = 1\n"
+        'enforcement = "enforced"\n'
         f"min_tokens = {min_tokens}\n"
         'baseline = "quality-gate-clones.toml"\n'
     )
@@ -577,7 +574,13 @@ class FixtureCase(unittest.TestCase):
 
         return payload_digest(directory)
 
-    def set_lock_field(self, name: str, key: str, value: str) -> None:
+    def set_tool_version(self, name: str, version: str) -> None:
+        self._set_lock_field(name, "version", version)
+
+    def set_tool_payload(self, name: str, digest: str) -> None:
+        self._set_lock_field(name, "payload_sha256", digest)
+
+    def _set_lock_field(self, name: str, key: str, value: str) -> None:
         lock = self.fixture_gate() / "tools.lock.toml"
         text = lock.read_text(encoding="utf-8")
         start = text.index(f"[{name}]\n")
@@ -709,16 +712,15 @@ class FixtureCase(unittest.TestCase):
         error = process.error
         signal_number = process.signal_number
         tools = self.base / "tools"
-        destination = tools / f"jscpd-{JSCPD_VERSION}"
+        name = "jscpd"
+        destination = tools / f"{name}-{JSCPD_VERSION}"
         destination.mkdir(parents=True, exist_ok=True)
         binary = destination / "jscpd"
         binary.write_text(
             FAKE_JSCPD.replace("@PYTHON@", sys.executable), encoding="utf-8"
         )
         binary.chmod(0o755)
-        self.set_lock_field(
-            "jscpd", "payload_sha256", self.payload_digest(destination)
-        )
+        self.set_tool_payload(name, self.payload_digest(destination))
         sarif_path = self.base / "sarif.json"
         sarif_path.write_text(
             json.dumps(sarif if sarif is not None else sarif_report([])),
@@ -939,12 +941,12 @@ def assert_base_measurement(
 
 
 def assert_temporary_failure(
-    case: unittest.TestCase, check: Mapping[str, object], marker: Path, needle: str
+    case: unittest.TestCase, check: Mapping[str, object], marker: Path
 ) -> None:
     """The leftover failed the check and the gate removed its directory."""
     reason = check["reason"]
     assert isinstance(reason, str)
-    case.assertIn(needle, reason)
+    case.assertIn("qg-read-only-", reason)
     case.assertFalse(Path(marker.read_text(encoding="utf-8")).exists())
 
 

@@ -472,14 +472,14 @@ def _python_findings(root: Path, path: str) -> list[Finding]:
     return reader.findings
 
 
-def _elisp_findings(root: Path, files: list[str], emacs: str, budget: int) -> tuple[list[Finding], list[str]]:
+def _elisp_findings(root: Path, files: list[str], budget: int) -> tuple[list[Finding], list[str]]:
     helper = Path(__file__).with_name("elisp") / "qg-env-surface.el"
     names = " ".join(json.dumps(path, ensure_ascii=False) for path in files)
     try:
         with temporary_directory(prefix="qg-env-surface-") as temporary:
             report = RunState(Path(temporary)).result
             form = f"(qg-env-surface-run '({names}) {json.dumps(str(report), ensure_ascii=False)})"
-            command = batch_command(emacs, helper, form)
+            command = batch_command("emacs", helper, form)
             read_child(command, cwd=root, budget=budget)
             document = read_result(report, json.loads)
         return [Finding(**row) for row in document["findings"]], document["errors"]
@@ -499,7 +499,7 @@ def _python_source(path: Path) -> bool:
 
 
 def measure(
-    root: Path, files: list[str], emacs: str = "emacs", budget: int = 30, *,
+    root: Path, files: list[str], *, budget: int = 30,
     shell: tuple[Sequence[Finding], Sequence[str]] = ((), ()),
 ) -> tuple[list[Finding], list[str]]:
     """Read each selected file and return inventory rows and driver errors."""
@@ -516,7 +516,7 @@ def measure(
         except (OSError, SyntaxError, ValueError) as error:
             errors.append(f"cannot read {path}: {error}")
     if elisp:
-        rows, failures = _elisp_findings(root, elisp, emacs, budget)
+        rows, failures = _elisp_findings(root, elisp, budget)
         findings.extend(rows)
         errors.extend(failures)
     return sorted(findings, key=lambda row: (row.path, row.line)), errors

@@ -173,13 +173,13 @@ class CloneGateTests(FixtureCase):
             self.assertIn(needle, text)
         return text
 
-    def single_baseline(self, fingerprint: str, reason: str) -> dict[str, object]:
+    def single_baseline(self, reason: str) -> dict[str, object]:
         entries = tomllib.loads(
             self.read_file("quality-gate-clones.toml")
         )["entry"]
         self.assertEqual(len(entries), 1)
         entry = report_rows(entries)[0]
-        self.assertEqual(entry["subject"], fingerprint)
+        self.assertEqual(entry["subject"], "fp1")
         self.assertEqual(entry["bound"], 1)
         self.assertEqual(entry["reason"], reason)
         return entry
@@ -653,7 +653,7 @@ class CloneGateTests(FixtureCase):
         )
         result = self.run_qg("check", "--prune", "clones", env=env)
         self.assertEqual(result.returncode, 0, output(result))
-        entry = self.single_baseline("fp1", "deliberate mirror")
+        entry = self.single_baseline("deliberate mirror")
         self.assertEqual(entry["files"], ["a.py", "b.py"])
 
     def test_prune_to_an_empty_baseline_keeps_the_file(self) -> None:
@@ -751,7 +751,7 @@ class CloneGateTests(FixtureCase):
         )
         result = self.run_qg("check", "--prune", "clones", env=env)
         self.assertEqual(result.returncode, 0, output(result))
-        entry = self.single_baseline("fp1", "lower me")
+        entry = self.single_baseline("lower me")
         self.assertEqual(entry["files"], ["a.py", "b.py"])
 
     def test_check_prune_reports_refusal_in_json(self) -> None:

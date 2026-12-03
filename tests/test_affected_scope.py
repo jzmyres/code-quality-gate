@@ -559,8 +559,8 @@ class GateDeltaTests(FixtureCase):
         self.assertIs(document["dirty"], expr2=False)
         return document
 
-    def measured_src(self, document: dict[str, object], check: str) -> dict[str, object]:
-        return fixture_mapping(self.check_by_id(document, check)["measurement"], "measurement")
+    def measured_src(self, document: dict[str, object]) -> dict[str, object]:
+        return fixture_mapping(self.check_by_id(document, "graph")["measurement"], "measurement")
 
     def compare_fields(self, case: str, path: str, targeted: object, full: object) -> None:
         if isinstance(targeted, dict) and isinstance(full, dict):
@@ -715,7 +715,7 @@ class GateDeltaTests(FixtureCase):
         self.add_file("pkg/b.py", "import pkg.new_provider\n")
         self.write_case("", "self.assertTrue(True)")
         before = self.verify_base()
-        self.assertEqual(self.measured_src(before, "graph")["edges"], [])
+        self.assertEqual(self.measured_src(before)["edges"], [])
         self.add_file("pkg/new_provider.py", "import pkg.b\n")
         component = self.assert_graph_rebind(name, "pkg/new_provider.py")
         self.assertCountEqual(component, ["pkg/b.py", "pkg/new_provider.py"])
@@ -783,7 +783,7 @@ class GateDeltaTests(FixtureCase):
         diagnostics = self.check_by_id(before, "lint")["diagnostics"]
         self.assertEqual(report_value(diagnostics, "argv"), [str(self.ruff_binary()), "--version"])
         self.assertIn("ruff ", report_text(diagnostics, "output_tail"))
-        self.set_lock_field("ruff", "version", "missing-fixture-version")
+        self.set_tool_version("ruff", "missing-fixture-version")
         targeted = self.run_gate("--base", self.revision, "--diff-base", self.revision)
         lint = self.check_by_id(targeted[1], "lint")
         self.assertFalse(lint["satisfied"])

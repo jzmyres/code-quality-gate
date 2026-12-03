@@ -499,7 +499,7 @@ def _policy_config(
     if not _input_changed(item):
         return rev_config, "unchanged"
     if authorized:
-        config = load_config(root, validate_headers=False)
+        config = load_config(root, validation=PolicyValidation(validate_headers=False))
         if config.policy_sha256 != item.candidate_sha256:
             raise UsageError(f"{item.path}: protected input changed during preparation")
         return config, "authorized"
@@ -1048,8 +1048,7 @@ def layer_diff_base(root: Path, choice: DiffBaseOverride) -> tuple[DiffBase | No
     if choice.base is not None:
         return choice.base, None
     default = DiffBaseOverride(policy_bases=dict(choice.policy_bases))
-    default.pin(root, ["HEAD"])
-    revision, _ = default.policy_bases["HEAD"]
+    revision, _ = default.policy_revision(root, "HEAD")
     hint = "pass --diff-base"
     if revision is None:
         return None, f"HEAD does not name a Git commit; {hint}"

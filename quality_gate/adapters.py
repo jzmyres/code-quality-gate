@@ -237,7 +237,7 @@ def _python_environment_reads(root: Path, path: str) -> Iterator[tuple[str, str,
 
 
 def _elisp_environment_reads(root: Path, path: str) -> Iterator[tuple[str, str, str | None]]:
-    result = env_surface.measure(root, [path], "emacs", RATCHET_BUDGET_SECONDS)
+    result = env_surface.measure(root, [path], budget=RATCHET_BUDGET_SECONDS)
     return _environment_occurrences(result)
 
 
@@ -443,17 +443,13 @@ def empty_class_selection(context: AdapterContext) -> tuple[list[str], str | Non
     return names, rule.empty_selection_reason(context.inventory_files, context.classes, LANGUAGE_DRIVERS)
 
 
-def load_config(root: Path, *, validate_headers: bool = True,
-                candidate_root: Path | None = None, parse_candidate_inputs: bool = True) -> Config:
-    """Read the repository policy and enforce the standard profile against the candidate inventory."""
-    config = policy.load_config(
-        root, adapters=ADAPTERS, validate_headers=validate_headers,
-        candidate_root=candidate_root, parse_candidate_inputs=parse_candidate_inputs,
-    )
-    return profile.validate(candidate_root or root, config, LANGUAGE_DRIVERS)
-
-
 _DEFAULT_POLICY_VALIDATION = policy.PolicyValidation()
+
+
+def load_config(root: Path, *, validation: policy.PolicyValidation = _DEFAULT_POLICY_VALIDATION) -> Config:
+    """Read the repository policy and enforce the standard profile against the candidate inventory."""
+    config = policy.load_config(root, adapters=ADAPTERS, validation=validation)
+    return profile.validate(validation.candidate_root or root, config, LANGUAGE_DRIVERS)
 
 
 def config_from_document(

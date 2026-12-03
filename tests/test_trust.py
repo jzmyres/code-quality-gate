@@ -36,7 +36,7 @@ from quality_gate.adapters import load_config
 from quality_gate.files import DiffBase, DiffBaseOverride
 from quality_gate.gate_result import TrustIdentity
 from quality_gate.lint import LintSpec
-from quality_gate.policy import UsageError
+from quality_gate.policy import PolicyValidation, UsageError
 from quality_gate.trust import prepare_trust
 from quality_gate.adapters import _evaluate
 
@@ -1187,18 +1187,16 @@ class RenamedSuiteTrustTests(TrustCase):
         *,
         add_suite: bool = True,
         keep_old: bool = False,
-        update_policy: bool = True,
     ) -> None:
         if add_suite:
             self.add_file(suite, SUITE)
         if not keep_old:
             (self.repo / self.OLD_SUITE).unlink()
-        if update_policy:
-            self.write_config(
-                elisp_tests_config().replace(
-                    f'suite = "{self.OLD_SUITE}"', f'suite = "{suite}"'
-                )
+        self.write_config(
+            elisp_tests_config().replace(
+                f'suite = "{self.OLD_SUITE}"', f'suite = "{suite}"'
             )
+        )
 
     def inventory(
         self, *args: str
@@ -1925,7 +1923,8 @@ class RepositoryPolicyTests(TrustCase):
             check="lint", metric_version="lint/1",
         ))
         trusted_root = Path(revision)
-        parsed = load_config(trusted_root, candidate_root=self.repo).checks["lint"]
+        validation = PolicyValidation(candidate_root=self.repo)
+        parsed = load_config(trusted_root, validation=validation).checks["lint"]
         spec = parsed.spec
         assert isinstance(spec, LintSpec)
         self.assertEqual(spec.load_path, ("candidate-lisp",))

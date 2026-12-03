@@ -464,12 +464,8 @@ class VariantCase(FixtureCase):
         super().setUp()
         self.write_config(variant_config())
 
-    def run_variant(
-        self, env: dict[str, str] | None = None
-    ) -> tuple[subprocess.CompletedProcess[str], dict[str, object], dict[str, object]]:
-        result, document = self.run_json(
-            "--only", VARIANT_CHECK, env=env
-        )
+    def run_variant(self) -> tuple[subprocess.CompletedProcess[str], dict[str, object], dict[str, object]]:
+        result, document = self.run_json("--only", VARIANT_CHECK)
         return result, document, self.check_by_id(document, VARIANT_CHECK)
 
     def rejected(self) -> list[JsonObject]:
@@ -1010,11 +1006,7 @@ class ShellDispatchTests(VariantCase):
     def setUp(self) -> None:
         super().setUp()
         self.write_config(variant_config(extra=LANGUAGE_RULE.format(suffix="sh")))
-
-    def run_variant(
-        self, env: dict[str, str] | None = None
-    ) -> tuple[subprocess.CompletedProcess[str], dict[str, object], dict[str, object]]:
-        return super().run_variant(self.default_tool_env() if env is None else env)
+        self.default_tool_env()
 
     def test_shell_branch_readers_group_literals_by_subject(self) -> None:
         source = (

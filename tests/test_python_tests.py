@@ -308,7 +308,7 @@ class PythonTestsTests(FixtureCase):
             "1 entry (2 paths) left in the suite's TMPDIR: qg-read-only-",
             "(2 paths)",
         )
-        assert_temporary_failure(self, check, marker, "qg-read-only-")
+        assert_temporary_failure(self, check, marker)
 
     def test_the_reason_counts_entries_and_their_paths(self) -> None:
         self.add_test(
@@ -666,11 +666,7 @@ class PackageOrigin(unittest.TestCase):
         destination = tools / source.name
         shutil.copytree(source, destination, symlinks=True)
         self.fixture_gate()
-        self.set_lock_field(
-            "coverage",
-            "payload_sha256",
-            self.payload_digest(destination),
-        )
+        self.set_tool_payload("coverage", self.payload_digest(destination))
         self.add_test(
             "test_sample",
             "    def test_one(self):\n        self.assertTrue(True)\n",
@@ -1109,14 +1105,13 @@ class CoverageRegistryTests(unittest.TestCase):
         self,
         *,
         dataset: str = ".coverage.abc",
-        program: str = "prog.py",
         text: str | None = None,
     ) -> Path:
         path: Path = self.registry / "abc.json"
         path.write_text(
             text
             if text is not None
-            else json.dumps({"dataset": dataset, "program": program}),
+            else json.dumps({"dataset": dataset, "program": "prog.py"}),
             encoding="utf-8",
         )
         return path

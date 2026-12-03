@@ -30,8 +30,8 @@ class PublicationTests(FixtureCase):
         self.add_file(".gitignore", "/reports/\n")
         self.write_config(BASE_CONFIG + PUBLICATION)
 
-    def publish(self, path: str, content: str = "fixture\n") -> None:
-        self.add_file(path, content)
+    def publish(self, path: str) -> None:
+        self.add_file(path, "fixture\n")
         self.git("add", "-f", path)
 
     def test_reviewed_report_is_admitted_but_stays_git_ignored(self) -> None:

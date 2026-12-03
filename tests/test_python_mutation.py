@@ -953,12 +953,13 @@ class BudgetTests(MutationCase):
             "tests/test_app.py": COUNTDOWN_TEST,
         })
         real_run = engine.run
-        calls = {"count": 0}
+        calls = 0
 
         def delayed(argv: list[str] | tuple[str, ...], **options: Unpack[RunOptions]) -> RunResult:
-            calls["count"] += 1
+            nonlocal calls
+            calls += 1
             result = real_run(argv, **options)
-            if calls["count"] == 2:
+            if calls == 2:
                 time.sleep(1.2)
             return result
 
@@ -1231,10 +1232,8 @@ class IsolationTests(MutationCase):
         module = installation / "coverage" / "__init__.py"
         module.parent.mkdir(parents=True)
         module.write_text("VERSION = 'fixture'\n", encoding="utf-8")
-        self.set_lock_field("coverage", "version", "1.0")
-        self.set_lock_field(
-            "coverage", "payload_sha256", self.payload_digest(installation)
-        )
+        self.set_tool_version("coverage", "1.0")
+        self.set_tool_payload("coverage", self.payload_digest(installation))
 
         self.base_commit()
         self.commit({
@@ -1671,9 +1670,8 @@ class _DiscoverySpec:
 class ContractTests(unittest.TestCase):
     """Direct tests of the adapter's helpers, one contract each."""
 
-    def function(
-        self, source: str, path: str = "pkg/app.py",
-    ) -> python_lang.ShapeFunction:
+    def function(self, source: str) -> python_lang.ShapeFunction:
+        path = "pkg/app.py"
         node = syntax_node(ast.parse(source).body[0], ast.FunctionDef)
         return python_lang.ShapeFunction(
             f"{path}:{node.name}", path, node.name, node, node.lineno,

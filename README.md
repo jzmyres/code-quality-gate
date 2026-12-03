@@ -612,7 +612,7 @@ See the [policy schema](docs/SCHEMA.md#compatibility-shims-policy).
 ### Speculative generality
 
 Add `speculative_generality` to the classes whose source it should measure.
-The check allows zero new findings and reports the path, line, definition,
+The check allows zero findings and reports the path, line, definition,
 and kind. A parameter finding also names the parameter.
 
 | Kind | Finding |
@@ -633,8 +633,7 @@ mark affected definitions as `not_measured`.
 Bash has its own `bash: speculative generality not measured` record.
 Use `public_entry_points` for externally callable definitions and
 `settings_files` for additional Emacs Lisp settings. Reader failures fail
-the check. A reasoned baseline can cover existing findings up to their
-stored counts. See the [policy schema](docs/SCHEMA.md#speculative-generality-policy).
+the check. See the [policy schema](docs/SCHEMA.md#speculative-generality-policy).
 
 ### Missing domain types
 

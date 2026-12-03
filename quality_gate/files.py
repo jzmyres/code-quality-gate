@@ -274,16 +274,17 @@ class DiffBaseOverride:
     def pin(self, root: Path, references: Iterable[str]) -> None:
         """Resolve requested comparison references before a check can move them."""
         if self.base is None and self.error is None:
-            for ref in dict.fromkeys(references):
-                if ref not in self.policy_bases:
-                    self.policy_bases[ref] = verified_commit(root, ref)
+            for ref in references:
+                self.policy_revision(root, ref)
 
-    def for_scope(
-        self, root: Path, policy_base: str, *, override: bool = True
-    ) -> DiffBase:
-        """The override for a scope that takes it, else the policy base."""
-        if not override:
-            return self._policy_base(root, policy_base)
+    def policy_revision(self, root: Path, reference: str) -> tuple[str | None, str]:
+        """Resolve a policy reference once before using it to judge changes."""
+        if reference not in self.policy_bases:
+            self.policy_bases[reference] = verified_commit(root, reference)
+        return self.policy_bases[reference]
+
+    def for_scope(self, root: Path, policy_base: str) -> DiffBase:
+        """Return the resolved override or the policy base for a diff check."""
         if self.error is not None:
             raise self.error
         if self.base is not None:
@@ -291,9 +292,7 @@ class DiffBaseOverride:
         return self._policy_base(root, policy_base)
 
     def _policy_base(self, root: Path, policy_base: str) -> DiffBase:
-        if policy_base not in self.policy_bases:
-            self.policy_bases[policy_base] = verified_commit(root, policy_base)
-        commit, problem = self.policy_bases[policy_base]
+        commit, problem = self.policy_revision(root, policy_base)
         if commit is None:
             raise GateError(
                 f"base {policy_base!r}: expected an existing revision, {problem}"
@@ -327,7 +326,6 @@ def diff_base(
     root: Path,
     policy_base: str,
     *,
-    override: bool = True,
     resolved: DiffBaseOverride | None = None,
 ) -> DiffBase:
     """The commit a diff check judges from, once for every check that diffs.
@@ -341,7 +339,7 @@ def diff_base(
     choice = (
         resolved if resolved is not None else resolve_diff_base(root)
     )
-    return choice.for_scope(root, policy_base, override=override)
+    return choice.for_scope(root, policy_base)
 
 
 def _staged_entries(root: Path) -> list[GitFile]:
@@ -1005,20 +1003,6 @@ def _known_names(names: Iterable[str]) -> str:
     return ", ".join(names) or "none"
 
 
-_CLASS_MESSAGES = {
-    (True, False): (
-        "classes.{name}: code class lists no check "
-        "(expected at least one check id)"
-    ),
-}
-
-_FILE_CLASS_MESSAGES = {
-    (True, False): (
-        "{relative}: code file classified as {class_name} "
-        "(rule {pattern})"
-    ),
-}
-
 _FILE_HIT_MESSAGES = {
     0: "{relative}: unclassified (no rule matches)",
     1: None,
@@ -1089,11 +1073,11 @@ class _InventoryValidator:
                         f"classes.{name}: unknown check {check_id!r} "
                         f"(known checks: {known})"
                     )
-            message = _CLASS_MESSAGES.get(
-                (class_def.code, bool(class_def.checks))
-            )
-            if message is not None:
-                self.violations.append(message.format(name=name))
+            if class_def.code and not class_def.checks:
+                self.violations.append(
+                    f"classes.{name}: code class lists no check "
+                    "(expected at least one check id)"
+                )
 
     def _check_rules(self) -> None:
         known = _known_names(sorted(self.config.classes))
@@ -1133,16 +1117,10 @@ class _InventoryValidator:
         if relative in self.gitlinks:
             return
         source = self._record_source(relative)
-        if source is None:
-            return
-        message = _FILE_CLASS_MESSAGES.get((source.code, class_def.code))
-        if message is not None:
+        if source is not None and source.code and not class_def.code:
             self.violations.append(
-                message.format(
-                    relative=relative,
-                    class_name=repr(rule.class_name),
-                    pattern=repr(rule.pattern),
-                )
+                f"{relative}: code file classified as {rule.class_name!r} "
+                f"(rule {rule.pattern!r})"
             )
 
     def _record_source(self, relative: str) -> _SourceClassification | None:

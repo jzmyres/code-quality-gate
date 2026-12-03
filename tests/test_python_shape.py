@@ -1094,7 +1094,7 @@ class UncalledTests(ShapeCase):
             f'\n[[rule]]\npattern = "{pattern}"\nclass = "python"\nreason = "suffixless Python"\n'
             for pattern in (f"{deleted_caller}*", "pkg/commands-*", archive, test_path)
         )))
-        sources = {f"{deleted_caller}-stub": "#!/usr/bin/env python3\n"}
+        sources: dict[str, str] = {}
         for identity in definitions:
             path, qualified = identity.split(":")
             owner, _, name = qualified.rpartition(".")
@@ -1113,7 +1113,7 @@ class UncalledTests(ShapeCase):
             "def test_covered():\n" + "".join(f"    {name}()\n" for name in sorted(direct_tests))
             + "\narchive_note()\n"
         )
-        self.base_commit(sources)
+        self.base_commit({**sources, f"{deleted_caller}-stub": "#!/usr/bin/env python3\n"})
         self.git("rm", "--", deleted_caller, policy_caller, removed)
         self.commit_all("remove the legacy caller and an obsolete definition")
 

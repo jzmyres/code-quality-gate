@@ -218,10 +218,10 @@ def second_baseline(bound: int) -> str:
     )
 
 
-def skipped_entry(bound: int) -> dict[str, object]:
+def skipped_entry() -> dict[str, object]:
     return {
         "subject": "tests:tests:skipped",
-        "bound": bound,
+        "bound": 1,
         "reason": ADOPTION_REASON,
     }
 
@@ -310,7 +310,7 @@ class VerificationTests(FindingMixin, FixtureCase):
 
     def test_command_producer_feeds_implicit_verification_counts_and_floor(self) -> None:
         self.command_producer("Ran 3 tests in 0.1s\nskipped=1")
-        self.write_verification_baseline([executed_entry(2), skipped_entry(1)])
+        self.write_verification_baseline([executed_entry(2), skipped_entry()])
         result, document, check = self.run_verification()
         self.assertEqual(result.returncode, 0, output(result))
         self.assertEqual(self.check_by_id(document, "tests")["outcome"], "pass")
@@ -698,7 +698,6 @@ class VerificationTests(FindingMixin, FixtureCase):
     def add_rule(
         self,
         *patterns: str,
-        class_name: str = "python",
         code_patterns: str = '["*.py"]',
         shebangs: str = '["python*"]',
     ) -> None:
@@ -710,7 +709,7 @@ class VerificationTests(FindingMixin, FixtureCase):
             )
             + "".join(
                 f'\n[[rule]]\npattern = "{pattern}"\n'
-                f'class = "{class_name}"\nreason = "selected program"\n'
+                'class = "python"\nreason = "selected program"\n'
                 for pattern in patterns
             )
         )
@@ -1092,16 +1091,16 @@ class MultiplePruneTests(FixtureCase):
         super().setUp()
         prepare_multiple_prune(self)
 
-    def assert_both_bounds(self, bound: int) -> None:
-        self.assertIn(f"bound = {bound}", self.read_file(BASELINE))
-        self.assertIn(f"bound = {bound}", self.read_file("second.toml"))
+    def assert_both_bounds(self) -> None:
+        self.assertIn("bound = 2", self.read_file(BASELINE))
+        self.assertIn("bound = 2", self.read_file("second.toml"))
 
     def test_repeated_prune_tightens_both_baselines(self) -> None:
         result, document = self.run_json(
             "--prune", "verification", "--prune", "second", env=self.default_tool_env()
         )
         self.assertEqual(result.returncode, 0, output(result))
-        self.assert_both_bounds(2)
+        self.assert_both_bounds()
         self.assertEqual(report_value(document, "prune", "requested"), ["verification", "second"])
         self.assertTrue(_field(document["prune"], dict)["performed"])
 
@@ -1110,7 +1109,7 @@ class MultiplePruneTests(FixtureCase):
         self.assertEqual(result.returncode, 0, output(result))
         self.assertEqual(report_value(document, "prune", "requested"), ["all"])
         self.assertTrue(_field(document["prune"], dict)["performed"])
-        self.assert_both_bounds(2)
+        self.assert_both_bounds()
 
     def test_failing_check_refuses_all_requested_prunes(self) -> None:
         self.add_file("second.toml", second_baseline(3))
@@ -1163,7 +1162,7 @@ class MultiplePruneTests(FixtureCase):
         self.assertEqual(result.returncode, 0, output(result))
         self.assertTrue(_field(document["prune"], dict)["performed"])
         self.assertEqual(result.stderr.count("baseline updated at"), 2)
-        self.assert_both_bounds(2)
+        self.assert_both_bounds()
 
 
 class VerificationTrustTests(FindingMixin, TrustCase):

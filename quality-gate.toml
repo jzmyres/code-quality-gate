@@ -517,7 +517,6 @@ enforcement = "enforced"
 adapter = "speculative_generality"
 tier = 1
 enforcement = "enforced"
-baseline = "quality-gate-speculative-generality.toml"
 
 [checks.domain_model]
 adapter = "domain_model"

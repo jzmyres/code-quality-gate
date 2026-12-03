@@ -175,13 +175,13 @@ def _tests_command_block(
     ])
 
 
-def _verification_block(baseline: str) -> str:
+def _verification_block() -> str:
     return "\n".join([
         "[checks.verification]",
         'adapter = "verification"',
         "tier = 1",
         'enforcement = "enforced"',
-        f'baseline = "{baseline}"',
+        'baseline = "verification.toml"',
     ])
 
 
@@ -483,8 +483,9 @@ class ResultTests(FixtureCase):
         self.assertEqual(check["resolved_baseline_entries"], ["gone"])
 
 
-def _ledger_command_block(identifier: str, source: str, *arguments: str) -> str:
-    return _command_block(identifier, source).replace(
+def _ledger_command_block(*arguments: str) -> str:
+    source = "raise SystemExit(9)"
+    return _command_block("skipped", source).replace(
         json.dumps(["python3", "-c", source]),
         json.dumps(["python3", "-c", source, *arguments]),
     )
@@ -509,10 +510,13 @@ allowed_dependencies = []
     def ledger_path(self) -> Path:
         return self.base / "evidence.jsonl"
 
-    def gate_arguments(self, args: tuple[str, ...], repo: Path | None, *, include_repo: bool) -> list[str]:
+    def ledger_options(self, args: tuple[str, ...]) -> tuple[str, ...]:
         if args[0] == "check" and "--ledger" not in args:
-            args = (*args, "--ledger", str(self.ledger_path))
-        return super().gate_arguments(args, repo, include_repo=include_repo)
+            return (*args, "--ledger", str(self.ledger_path))
+        return args
+
+    def gate_arguments(self, args: tuple[str, ...], repo: Path | None, *, include_repo: bool) -> list[str]:
+        return super().gate_arguments(self.ledger_options(args), repo, include_repo=include_repo)
 
     def read_ledger(self, *streams: str) -> _Record:
         for stream in streams:
@@ -1094,7 +1098,7 @@ enforcement = "enforced"
         self.assert_json_evidence(successful, document, record)
 
     def merged_check(self, *args: str, status: int = 0) -> str:
-        argv = self.gate_arguments(("check", *args), repo=None, include_repo=True)
+        argv = super().gate_arguments(self.ledger_options(("check", *args)), repo=None, include_repo=True)
         log = subprocess.run(
             [sys.executable, "-I", "-B", str(self.fixture_runner()), *argv],
             env=self.env(), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=30,
@@ -1130,7 +1134,7 @@ enforcement = "enforced"
     def test_rejected_verdict_is_last_in_the_merged_log(self) -> None:
         config = _policy_with(("smoke", "reject", "skipped"), [
             _command_block("reject", "raise SystemExit(1)"),
-            _ledger_command_block("skipped", "raise SystemExit(9)", "{files}"),
+            _ledger_command_block("{files}"),
         ])
         self.write_config(config.replace("code = true", "code = false").replace('"*.py", ', "", 1))
         self.commit_all()
@@ -1414,8 +1418,9 @@ enforcement = "enforced"
             observations.append((None, "append", args[-1]))
             append(*args)
 
-        argv = self.gate_arguments(
-            ("check", "--json", "--policy-from", str(trusted)), None, include_repo=True
+        argv = super().gate_arguments(
+            self.ledger_options(("check", "--json", "--policy-from", str(trusted))),
+            None, include_repo=True,
         )
         with (
             mock.patch.dict(os.environ, self.env(), clear=True),
@@ -1696,7 +1701,7 @@ class FailureCauseTests(FixtureCase):
             ("tests", "verification"),
             [
                 _tests_command_block("tests", "print('no test summary')"),
-                _verification_block("verification.toml"),
+                _verification_block(),
             ],
         ))
         self.add_file(
@@ -1782,7 +1787,7 @@ class FailureCauseTests(FixtureCase):
             [
                 _tests_command_block("z", "raise SystemExit(1)"),
                 _tests_command_block("a", "raise SystemExit(1)"),
-                _verification_block("verification.toml"),
+                _verification_block(),
             ],
         ))
         self.add_file(
@@ -1834,7 +1839,7 @@ class FailureCauseTests(FixtureCase):
                 _test_chain_block("b", "a"),
                 _command_block("d", "raise SystemExit(1)"),
                 _test_chain_block("c", "d"),
-                _verification_block("verification.toml"),
+                _verification_block(),
             ],
         ))
         self.add_file(

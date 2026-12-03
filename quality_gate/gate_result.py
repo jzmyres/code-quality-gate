@@ -702,7 +702,6 @@ def _bound_change(
 _RELOCATABLE_FAMILIES = {
     AdapterName.UNTYPED_INTERIOR: "untyped-interior",
     AdapterName.VARIANT_DISPATCH: "variant",
-    "speculative_generality": "speculative-generality",
 }
 
 

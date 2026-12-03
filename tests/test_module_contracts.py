@@ -1244,7 +1244,7 @@ reason = "Lisp source"
         original = module_graph._dependencies
         with mock.patch.object(module_graph, '_dependencies') as extract:
             def fail_once(
-                root: Path, sources: Mapping[str, str | None] | list[str],
+                root: Path, sources: Mapping[str, str],
                 **kwargs: Unpack[_DependencyOptions],
             ) -> module_graph.Extraction:
                 if extract.call_count == 1:

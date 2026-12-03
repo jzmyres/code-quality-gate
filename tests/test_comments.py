@@ -69,9 +69,8 @@ enforcement = "enforced"
     def test_comments_none_adapter_spec_and_selected_files(self) -> None:
         config = load_config(self.repo)
         check = config.checks["comments"]
-        parsed = comments._comments_spec({}, self.repo, self.repo / "quality-gate.toml", "checks.comments")
-        self.assertEqual(check.metric_version, parsed.metric_version)
-        self.assertEqual(parsed.evidence, ("static",))
+        self.assertEqual(check.metric_version, "comments/1")
+        self.assertEqual(check.evidence, ("static",))
         self.add_file("sample.py", "# selected\n")
         context = adapters.AdapterContext(
             self.repo, config, check, ["a.py", "sample.py", "ignored.py"],

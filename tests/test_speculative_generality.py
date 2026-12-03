@@ -7,7 +7,7 @@ from unittest import mock
 
 from support import report_rows, report_text, report_value
 from support import syntax_node
-from support import GATE, FixtureCase, baseline_text, output
+from support import GATE, FixtureCase, output
 from support_speculative_generality import CHECK, CONFIG
 
 from quality_gate import elisp_lang, python_lang, speculative_generality as generality
@@ -397,23 +397,6 @@ reason = "Settings read explicitly by the check"
         self.assertEqual(report_value(measurement, "not_measured"), [
             {"path": "sample.sh", "reason": "bash: speculative generality not measured"},
         ])
-
-    def test_baseline_survives_line_movement(self) -> None:
-        self.write_config(CONFIG + 'baseline = "baseline.toml"\n')
-        options = {"check": CHECK, "metric_version": "speculative-generality/1"}
-        self.add_file("baseline.toml", baseline_text([], **options))
-        path = "sample.py"
-        self.add_file(path, "def render(width): pass\nrender(3)\n")
-        finding, = report_rows(self.measure(1), "findings")
-        self.add_file("baseline.toml", baseline_text([
-            {"subject": finding["subject"], "bound": 1, "reason": "Existing argument"},
-        ], **options))
-        self.add_file(path, "\ndef render(width): pass\nrender(3)\n")
-        self.assertTrue(self.measure(0)["satisfied"])
-        self.add_file(path, "def render(width): pass\n")
-        check = self.measure(0)
-        self.assertEqual(check["unmeasured_baseline_entries"], [finding["subject"]])
-        self.assertEqual(check["resolved_baseline_entries"], [])
 
     def test_unreadable_input_is_a_check_failure(self) -> None:
         self.add_file("sample.py", "def incomplete(")

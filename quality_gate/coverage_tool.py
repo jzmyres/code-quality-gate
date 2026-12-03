@@ -17,7 +17,7 @@ from types import ModuleType
 
 from .json_input import JsonObject, load_json
 from .policy import GateError, UnsupportedError, UsageError
-from .tools import installed_tool_dir
+from .tools import installed_tool
 
 
 COVERAGE_CONFIG_NAME = "coverage.ini"
@@ -157,7 +157,8 @@ def write_coverage_config(data_dir: Path, root: Path) -> Path:
 
 def _coverage_installation() -> Path:
     """The pinned coverage install directory, or UnsupportedError naming fetch."""
-    return installed_tool_dir("coverage")
+    _, directory = installed_tool("coverage")
+    return directory
 
 
 def import_coverage() -> ModuleType:

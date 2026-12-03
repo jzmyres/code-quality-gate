@@ -59,7 +59,6 @@ _DEFAULT_OUTPUT_PATTERNS = _OutputPatterns()
 
 @dataclass(frozen=True, kw_only=True)
 class _CommandSelection:
-    enforcement: str = "enforced"
     classes: tuple[str, ...] = ("python",)
 
 
@@ -69,7 +68,6 @@ _DEFAULT_COMMAND_SELECTION = _CommandSelection()
 def with_command(
     run: str,
     *,
-    identifier: str = "lint",
     budget: int | None = None,
     patterns: _OutputPatterns = _DEFAULT_OUTPUT_PATTERNS,
     selection: _CommandSelection = _DEFAULT_COMMAND_SELECTION,
@@ -77,17 +75,16 @@ def with_command(
     must_match = patterns.must_match
     tests_pattern = patterns.tests_pattern
     skipped_pattern = patterns.skipped_pattern
-    enforcement = selection.enforcement
     classes = selection.classes
     text = BASE_CONFIG
     for name in classes:
-        text = _add_check_to_class(text, name, identifier)
+        text = _add_check_to_class(text, name, "lint")
     lines = [
         "",
-        f"[checks.{identifier}]",
+        "[checks.lint]",
         'adapter = "command"',
         "tier = 1",
-        f'enforcement = "{enforcement}"',
+        'enforcement = "enforced"',
         f"run = {run}",
     ]
     if budget is not None:

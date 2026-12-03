@@ -76,6 +76,7 @@ from .module_graph import (
 )
 from .policy import GateError
 from .python_crap import (
+    TYPING_MODULES,
     called_name,
     cyclomatic_complexity,
     function_identity,
@@ -1949,7 +1950,7 @@ class _GeneralityPython(ast.NodeVisitor):
         kind = "single_implementation"
         for cls, scope in self.classes.items():
             definition = self.definition(scope, cls, cls.name)
-            if result.definition_is_public(policy, definition, ((kind, ""),)):
+            if result.definition_is_public(policy, definition):
                 continue
             if implementations[cls] == 1:
                 result.findings.append(generality.Finding(definition, kind))
@@ -1977,9 +1978,6 @@ class _GeneralityPython(ast.NodeVisitor):
         self._collect_implementations(policy, result)
         for info in self.calls.values():
             info.collect(policy, result)
-
-
-TYPING_MODULES = ("typing", "typing_extensions")
 
 
 def _generality_protocol(binding: _GeneralityTarget) -> bool:

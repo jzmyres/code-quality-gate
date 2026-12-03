@@ -79,7 +79,6 @@ class _ShellParserRuntime:
     run: ShellRunner
     execution_outcome: Callable[[str], ExecutionOutcome]
     remaining_budget: Callable[[float], float]
-    budget: int = 30
     verify_reproduction: bool = False
 
 
@@ -93,7 +92,7 @@ def _parse(
     """Parse bytes and validate the caller's required dotted fields for each object."""
 
     remaining_budget = parser.remaining_budget
-    budget = parser.budget
+    budget = 30
     def invoke(input_bytes: bytes, *flags: str, failure: str = "shfmt parse failed") -> bytes:
         _require_time(filename, remaining_budget(budget))
         result = parser.run(
