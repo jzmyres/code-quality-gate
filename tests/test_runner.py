@@ -133,6 +133,18 @@ class WorkerCountTests(unittest.TestCase):
             self._write_topology(cpu, siblings)
         with mock.patch.object(runner.os, "sched_getaffinity", return_value={2, 5, 7, 10, 13}):
             self.assertEqual(runner.default_workers(), 3)
+            unlimited = runner.resource.RLIM_INFINITY
+            mib = 1024 * 1024
+            with (
+                mock.patch.object(runner, "_mem_available", return_value=300 * mib),
+                mock.patch.object(runner.resource, "getrlimit", return_value=(unlimited, unlimited)),
+                mock.patch.object(runner.resource, "setrlimit") as set_limit,
+            ):
+                self.assertEqual(
+                    runner.apply_memory_limit(),
+                    "memory: 100 MiB per process (300 MiB available / 3 workers)",
+                )
+                set_limit.assert_called_once_with(runner.resource.RLIMIT_DATA, (100 * mib, 100 * mib))
             self.cpu_max.write_text("200000 100000\n", encoding="utf-8")
             self.assertEqual(runner.default_workers(), 2)
 

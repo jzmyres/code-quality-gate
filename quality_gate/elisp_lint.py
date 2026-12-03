@@ -10,10 +10,10 @@ from .elisp_batch import batch_command
 from .elisp_tests import (
     ELISP_MINIMUM_VERSION, lisp_string, ert_temporary_directory, validate_report_version, version_reason,
 )
-from .json_input import load_json
+from .json_input import JsonObject, load_json
 from .lint import Diagnostic, LintSpec, LintToolError
 from .run_state import RunState, read_result
-from .runner import RunLimits, RunResult, mark_step, run
+from .runner import COMPLETED, RunLimits, RunResult, mark_step, run
 
 LintMode = Literal["compile", "checkdoc"]
 
@@ -40,23 +40,23 @@ def _command(spec: LintSpec, mode: LintMode, files: list[str], output: Path, rep
     return batch_command(spec.emacs, helper, form, spec.load_path)
 
 
-def _issue_location(issue: dict[str, object], files: list[str]) -> bool:
+def _issue_location(issue: JsonObject, files: list[str]) -> bool:
     line = issue["line"]
     return issue["file"] in files and isinstance(line, int) and not isinstance(line, bool) and line > 0
 
 
-def _issue_valid(issue: object, files: list[str]) -> TypeGuard[_Issue]:
+def _issue_valid[Value](issue: Value, files: list[str]) -> TypeGuard[_Issue]:
     if not isinstance(issue, dict) or set(issue) != {"file", "line", "message"}:
         return False
     return _issue_location(issue, files) and isinstance(issue["message"], str) and bool(issue["message"])
 
 
-def _document_header(document: dict[str, object], files: list[str], mode: LintMode) -> bool:
+def _document_header(document: JsonObject, files: list[str], mode: LintMode) -> bool:
     keys = {"emacs_version", "mode", "files", "failed", "issues"}
     return set(document) == keys and document["mode"] == mode and files == document["files"]
 
 
-def _document_valid(document: object, files: list[str], mode: LintMode) -> TypeGuard[_Report]:
+def _document_valid[Value](document: Value, files: list[str], mode: LintMode) -> TypeGuard[_Report]:
     if not isinstance(document, dict) or not _document_header(document, files, mode):
         return False
     failed, issues = document["failed"], document["issues"]
@@ -65,11 +65,11 @@ def _document_valid(document: object, files: list[str], mode: LintMode) -> TypeG
     return _content_valid(failed, issues, files, mode)
 
 
-def _failed_valid(failed: list[object], files: list[str]) -> bool:
+def _failed_valid[Value](failed: list[Value], files: list[str]) -> bool:
     return all(isinstance(name, str) and name in files for name in failed)
 
 
-def _content_valid(failed: list[object], issues: list[object], files: list[str], mode: LintMode) -> bool:
+def _content_valid[Value](failed: list[Value], issues: list[Value], files: list[str], mode: LintMode) -> bool:
     return (_failed_valid(failed, files) and all(_issue_valid(issue, files) for issue in issues)
             and not (issues if mode == "compile" else failed))
 
@@ -112,7 +112,7 @@ def _batch_diagnostics(
         limits=RunLimits(budget_seconds=spec.budget_seconds),
     )
     try:
-        if (child.execution, child.returncode) != ("completed", 0):
+        if (child.execution, child.returncode) != (COMPLETED, 0):
             status = f"{child.execution}, exit {child.returncode}"
             details = child.error or child.stderr_text.strip()
             raise ValueError(f"{status}: {details}")

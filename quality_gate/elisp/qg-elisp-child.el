@@ -134,6 +134,30 @@ When IDS is nil, derive it from TESTS."
       (error "Invalid selected ERT test: %S" test))
     (symbol-name name)))
 
+(defvar qg-elisp-child--cpu-times nil
+  "CPU seconds measured for each test in the active worker.")
+
+(defun qg-elisp-child--waited-cpu ()
+  "Return the cumulative CPU time of children reaped by this Emacs."
+  (alist-get 'ctime (process-attributes (emacs-pid))))
+
+(defun qg-elisp-child--cpu-delta (start end children-start children-end)
+  "Return CPU seconds from START and END and CHILDREN-START and CHILDREN-END."
+  (when (and start end (<= 0 (car start) (car end)) children-start children-end)
+    (+ (/ (- (car end) (car start)) (float (cdr end)))
+       (float-time (time-subtract children-end children-start)))))
+
+(defun qg-elisp-child--timed-test (run test)
+  "Run TEST via RUN and record CPU seconds when both counters are available."
+  (let* ((children-start (qg-elisp-child--waited-cpu))
+         (start (and (fboundp 'current-cpu-time) (current-cpu-time)))
+         (result (funcall run test))
+         (end (and start (current-cpu-time)))
+         (children-end (qg-elisp-child--waited-cpu)))
+    (puthash test (qg-elisp-child--cpu-delta start end children-start children-end)
+             qg-elisp-child--cpu-times)
+    result))
+
 (defun qg-elisp-child--test-result (test result position start end)
   "Return TEST's native RESULT, POSITION, START and END as a JSON object."
   (let ((id (qg-elisp-child--test-id test)))
@@ -143,6 +167,9 @@ When IDS is nil, derive it from TESTS."
         (outcome . ,(symbol-name (type-of result)))
         (expected . ,(if expected t :json-false))
         (duration_seconds . ,(ert-test-result-duration result))
+        ,@(when-let* ((cpu (and qg-elisp-child--cpu-times
+                                (gethash test qg-elisp-child--cpu-times))))
+            `((cpu_seconds . ,cpu)))
         (worker_pid . ,(emacs-pid))
         (started_at . ,(float-time start))
         (ended_at . ,(float-time end))
@@ -214,13 +241,17 @@ When IDS is nil, derive it from TESTS."
          (run (when qg-elisp-child--shard
                 (lambda (selector)
                   (qg-elisp-child--run-shard (or selector t) report)))))
-    (cons (qg-elisp-child--run-tests root suite run) (append report nil))))
+    (let ((run-test (symbol-function 'ert-run-test)))
+      (cl-letf (((symbol-function 'ert-run-test)
+                 (lambda (test) (qg-elisp-child--timed-test run-test test))))
+        (cons (qg-elisp-child--run-tests root suite run) (append report nil))))))
 
 (defun qg-elisp-child-run (root files suite result-file)
   "Instrument FILES under ROOT, run SUITE and write JSON to RESULT-FILE.
 ROOT is a staged copy.  Run one batch suite and report its results and
 Edebug stop-point counts."
-  (let ((default-directory root))
+  (let ((default-directory root)
+        (qg-elisp-child--cpu-times (make-hash-table :test 'eq)))
     (condition-case failure
         (let ((names (qg-elisp-child--instrument root files)))
           (pcase-let ((`(,stats ,ids ,positions ,sharded)

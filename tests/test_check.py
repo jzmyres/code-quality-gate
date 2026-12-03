@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import importlib
 import io
 import json
@@ -14,7 +15,6 @@ import time
 import unittest
 import weakref
 from pathlib import Path
-from types import SimpleNamespace
 from unittest import mock
 
 from support import (
@@ -51,10 +51,15 @@ policy = importlib.import_module("quality_gate.policy")
 tools = importlib.import_module("quality_gate.tools")
 
 
+@dataclasses.dataclass(frozen=True)
+class _RequiresSpec:
+    requires: str
+
+
 def _parse_requires(raw: dict[str, object], root: Path, path: Path, full_key: str) -> ParsedSpec:
     required = policy.string(raw, "requires", path, f"{full_key}.requires")
     return ParsedSpec(
-        SimpleNamespace(requires=required), "requires/1", ("static",),
+        _RequiresSpec(requires=required), "requires/1", ("static",),
         requires=required,
     )
 
@@ -320,7 +325,7 @@ class CheckTests(FixtureCase):
         self.assertIn("check: clones: 0 clones", text)
         self.assertIn("check: passed (4 checks)", text)
 
-    def check_failure(self, env: dict[str, str], *needles: str) -> None:
+    def check_failure(self, *needles: str, env: dict[str, str] | None = None) -> None:
         result = self.run_qg("check", env=env)
         text = output(result)
         self.assertEqual(result.returncode, 1, text)
@@ -336,15 +341,15 @@ class CheckTests(FixtureCase):
             sarif_report([("fp1", [("a.py", 1, 8), ("b.py", 1, 8)])])
         )
         self.add_file("b.py", "print('b')\n")
-        self.check_failure(env, "new clone fp1", "check: failed (clones)")
+        self.check_failure("new clone fp1", "check: failed (clones)", env=env)
 
     def test_check_reports_missing_tool(self) -> None:
         self.write_config(with_clones())
         self.add_file(
             "quality-gate-clones.toml", baseline_text([], check="clones")
         )
-        env = {"QG_TOOLS_DIR": str(self.base / "empty-tools")}
-        self.check_failure(env, "tools fetch", "check: failed (clones)")
+        self.use_tool_cache(self.base / "empty-tools")
+        self.check_failure("tools fetch", "check: failed (clones)")
 
     def test_check_reports_enumeration_failure(self) -> None:
         env = self.fake_git_failing_ls_files()
@@ -390,9 +395,7 @@ class CheckTests(FixtureCase):
         self.add_file(
             "quality-gate-clones.toml", baseline_text([], check="clones")
         )
-        env = {"QG_TOOLS_DIR": str(self.base / "empty-tools")}
         self.check_failure(
-            env,
             "check: clones: skipped because inventory failed",
             "check: failed (inventory, smoke, clones)",
             "check: consequences (obligation python tier 1 because smoke)",

@@ -50,7 +50,7 @@
   (append (mapcar (lambda (binding) (car-safe (cdr-safe binding))) (cadr form))
           (nthcdr 2 form)))
 
-(defun qg-elisp-swallowed--case-body (form)
+(defun qg-elisp-swallowed-case-body (form)
   "Return the protected expression and the handler bodies evaluated by FORM."
   (cons (nth 2 form) (apply #'append (mapcar #'cdr-safe (nthcdr 3 form)))))
 
@@ -91,7 +91,7 @@ The body readers serve the generality and swallowed-error checks respectively.")
     (cl-letf qg-elisp-swallowed-binding-body parallel)
     (cl-letf* qg-elisp-swallowed-binding-body sequential)
     (dlet qg-elisp-swallowed-binding-body parallel)
-    (condition-case qg-elisp-swallowed--case-body)
+    (condition-case qg-elisp-swallowed-case-body)
     (ignore-errors cdr) (ignore-error cdr))
   "Readers and optional evaluation kinds for forms with special syntax.")
 
@@ -116,7 +116,8 @@ The body readers serve the generality and swallowed-error checks respectively.")
   "Find swallowed errors introduced by HEAD in FORM."
   (cond ((memq head '(ignore-errors ignore-error))
          (list (qg-elisp-swallowed--row head (symbol-name head) form)))
-        ((eq head 'condition-case) (qg-elisp-swallowed--handlers form))))
+        ((eq (qg-elisp-swallowed-body-reader head) #'qg-elisp-swallowed-case-body)
+         (qg-elisp-swallowed--handlers form))))
 
 (defun qg-elisp-swallowed--forms (form)
   "Find swallowed errors in the reader FORM."
@@ -179,10 +180,10 @@ Each row holds the result of READER or a reader error."
                    '((read-value) (use value))))
     (should (equal (qg-elisp-swallowed-binding-body '(let* (value) (work) value))
                    '(nil (work) value)))
-    (should (equal (qg-elisp-swallowed--case-body
+    (should (equal (qg-elisp-swallowed-case-body
                     '(condition-case failure (work) (error (recover failure))))
                    '((work) (recover failure))))
-    (should (equal (qg-elisp-swallowed--case-body
+    (should (equal (qg-elisp-swallowed-case-body
                     '(condition-case nil (work) (error) (quit (clean-up) (stop))))
                    '((work) (clean-up) (stop))))
     (let ((source (qg-elisp-child-temporary-file "qg-swallowed-"))

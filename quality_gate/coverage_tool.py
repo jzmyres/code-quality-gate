@@ -15,9 +15,9 @@ from importlib import import_module
 from pathlib import Path
 from types import ModuleType
 
-from .json_input import load_json
+from .json_input import JsonObject, load_json
 from .policy import GateError, UnsupportedError, UsageError
-from .tools import installed_tool_dir
+from .tools import installed_tool
 
 
 COVERAGE_CONFIG_NAME = "coverage.ini"
@@ -157,7 +157,8 @@ def write_coverage_config(data_dir: Path, root: Path) -> Path:
 
 def _coverage_installation() -> Path:
     """The pinned coverage install directory, or UnsupportedError naming fetch."""
-    return installed_tool_dir("coverage")
+    _, directory = installed_tool("coverage")
+    return directory
 
 
 def import_coverage() -> ModuleType:
@@ -183,37 +184,18 @@ def registry_dir(data_dir: Path) -> Path:
     return data_dir / REGISTRY_NAME
 
 
-def _valid_dataset_name(name: str) -> bool:
-    return (
-        bool(name)
-        and Path(name).name == name
-    )
-
-
-def _registry_dataset(path: Path, document: object) -> str:
-    dataset: object = document.get("dataset") if isinstance(document, dict) else None
+def _registry_dataset(path: Path, fields: JsonObject) -> str:
+    dataset = fields.get("dataset")
     if dataset is None:
         raise UnsupportedError(
             f"coverage registry record {path} has no usable dataset"
         )
-    if not isinstance(dataset, str) or not _valid_dataset_name(dataset):
+    if not isinstance(dataset, str) or not dataset or Path(dataset).name != dataset:
         raise UnsupportedError(
             f"coverage registry record {path} names an unsafe dataset "
             f"{dataset!r}"
         )
     return dataset
-
-
-def _read_registration(path: Path) -> tuple[str, str]:
-    try:
-        document = load_json(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as error:
-        raise UnsupportedError(
-            f"coverage registry record {path} is unreadable: {error}"
-        ) from error
-    dataset = _registry_dataset(path, document)
-    program = document.get("program", "") if isinstance(document, dict) else ""
-    return dataset, str(program)
 
 
 def _registered_datasets(data_dir: Path) -> list[tuple[str, str, Path]]:
@@ -226,8 +208,15 @@ def _registered_datasets(data_dir: Path) -> list[tuple[str, str, Path]]:
         )
     datasets: list[tuple[str, str, Path]] = []
     for record in records:
-        dataset, program = _read_registration(record)
-        datasets.append((record.stem, program, data_dir / dataset))
+        try:
+            document = load_json(record.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as error:
+            raise UnsupportedError(
+                f"coverage registry record {record} is unreadable: {error}"
+            ) from error
+        fields = document if isinstance(document, dict) else {}
+        dataset = _registry_dataset(record, fields)
+        datasets.append((record.stem, str(fields.get("program", "")), data_dir / dataset))
     return datasets
 
 

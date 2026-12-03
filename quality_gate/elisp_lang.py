@@ -8,7 +8,8 @@ from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path, PurePosixPath
 
-from . import compat_shims, domain_model, elisp_batch, swallowed_errors
+from . import compat_shims, domain_model, elisp_batch, gate_result, graph_evidence, module_graph
+from . import swallowed_errors
 from . import names as naming
 from . import speculative_generality as generality
 from .api_shape import ApiFinding, ApiSources, placeholder_docstring
@@ -23,7 +24,7 @@ from .comments import (
     shebang_words,
 )
 from .elisp_rules import DEFAULT_RULES
-from .graph_evidence import FunctionEvidence, FunctionSite
+from .graph_evidence import FunctionEvidence, FunctionSite, Provider, ReaderRefusal
 from .json_input import array, load_json, optional_field
 from .json_input import field as json_field
 from .languages import (
@@ -278,6 +279,17 @@ def _form_rows(reports: _FormReports, path: str) -> Sequence[object]:
     return rows
 
 
+def definition_names(root: Path, files: list[str], emacs: str, budget: float) -> Iterator[str]:
+    """Read Elisp definition names without evaluating the changed source files."""
+    command = elisp_batch.batch_command(emacs, None, elisp_batch.DEFINITION_NAMES_READER)
+    reports = _form_reports(_run_reader(root, files, command, budget), files)
+    for path in files:
+        for name in _form_rows(reports, path):
+            if not isinstance(name, str):
+                raise ValueError(f"{path}: invalid Emacs definition name")
+            yield name
+
+
 def _surface_rows(reports: _FormReports, path: str) -> Iterator[Surface]:
     for row in _form_rows(reports, path):
         match row:
@@ -363,10 +375,10 @@ def measure_swallowed_errors(
 
 
 def _elisp_shim_file(
-    reports: _FormReports, _source: Path, path: str,
+    rows: Sequence[object], path: str,
 ) -> list[tuple[compat_shims.Finding, str]]:
     findings = []
-    for row in _form_rows(reports, path):
+    for row in rows:
         match row:
             case [int() as line, str() as alias, str() as target, str() as status]:
                 findings.append((compat_shims.Finding(path, line, alias, target), status))
@@ -386,7 +398,9 @@ def measure_compat_shims(
         reports = _form_reports(report_bytes, files)
     except (OSError, ValueError, TypeError) as error:
         return [], [ReadError(path, f"cannot read {path}: {error}") for path in files]
-    rows, errors = read_files(context.root, files, partial(_elisp_shim_file, reports))
+    rows, errors = read_files(
+        context.root, files, lambda _source, path: _elisp_shim_file(_form_rows(reports, path), path),
+    )
     findings = []
     for row, status in rows:
         match status:
@@ -399,11 +413,12 @@ def measure_compat_shims(
     return findings, errors
 
 
-class _GraphField:
+class GraphField:
     """Shared field names in the Emacs graph reader protocol."""
 
     KIND = "kind"
     NAME = "name"
+    REASON = "reason"
 
 
 def _elisp_feature_key(record: Mapping[str, object]) -> bool:
@@ -413,23 +428,30 @@ def _elisp_feature_key(record: Mapping[str, object]) -> bool:
 
 def _valid_elisp_payload(record: Mapping[str, object], modules: set[str], *, single: bool) -> bool:
     match record:
-        case {_GraphField.KIND: "call" | "definition", _GraphField.NAME: str()}:
+        case {GraphField.KIND: "call" | "definition", GraphField.NAME: str()}:
             return True
-        case {_GraphField.KIND: "require" | "path-load", "target": str() as target}:
+        case {
+            GraphField.KIND: "require" | module_graph.PATH_LOAD,
+            gate_result.TARGET_FIELD: str() as target,
+        }:
             return target in modules
         case (
-            {_GraphField.KIND: "outside", "form": "require" | "provide" | "load" | "load-file",
-             "operand": str(), "reason": str(), "message": str()}
-            | {_GraphField.KIND: "filename-lookup", "form": "require" | "load" | "load-file",
-               _GraphField.NAME: str(), "operand": str(), "description": str(),
+            {GraphField.KIND: "outside", "form": "require" | "provide" | "load" | "load-file",
+             "operand": str(), GraphField.REASON: str(), "message": str()}
+            | {GraphField.KIND: "filename-lookup", "form": "require" | "load" | "load-file",
+               GraphField.NAME: str(), "operand": str(), "description": str(),
                "exact": bool(), "append": bool()}
         ):
             return True
-        case {_GraphField.KIND: "reader-error", "message": str(), "stage": "preparation" | "reader"}:
+        case {
+            GraphField.KIND: "reader-error",
+            "message": str(),
+            graph_evidence.READER_STAGE_FIELD: "preparation" | "reader",
+        }:
             return single
         case (
-            {_GraphField.KIND: "provider", "feature": str()} | {_GraphField.KIND: "binding"}
-            | {_GraphField.KIND: "feature-lookup", "operand": str(), "description": str()}
+            {GraphField.KIND: "provider", "feature": str()} | {GraphField.KIND: "binding"}
+            | {GraphField.KIND: "feature-lookup", "operand": str(), "description": str()}
         ):
             return _elisp_feature_key(record)
     return False
@@ -443,7 +465,7 @@ def _graph_elisp_records(records: object, path: str, modules: set[str]) -> list[
     for index, record in enumerate(records):
         match record:
             case dict() as row if (
-                type(line := row.get("line")) is int and line > 0
+                type(line := row.get(gate_result.LINE_FIELD)) is int and line > 0
                 and _valid_elisp_payload(row, modules, single=single)
             ):
                 rows.append(row)
@@ -485,7 +507,7 @@ def _elisp_records(elisp: ElispGraphRows, *kinds: str) -> Iterator[tuple[str, di
     sources = sorted(elisp)
     return (
         (source, row) for kind in kinds for source in sources for row in elisp[source]
-        if row[_GraphField.KIND] == kind
+        if row[GraphField.KIND] == kind
     )
 
 
@@ -494,7 +516,7 @@ def _text(row: Mapping[str, object], key: str) -> str:
 
 
 def _line(row: Mapping[str, object]) -> int:
-    return json_field(row["line"], int, "line")
+    return json_field(row[gate_result.LINE_FIELD], int, gate_result.LINE_FIELD)
 
 
 def feature_key(row: Mapping[str, object]) -> tuple[int, ...]:
@@ -503,7 +525,7 @@ def feature_key(row: Mapping[str, object]) -> tuple[int, ...]:
 
 
 def _elisp_filename_candidates(row: dict[str, object], modules: set[str]) -> set[str]:
-    name = _text(row, _GraphField.NAME)
+    name = _text(row, GraphField.NAME)
     names = ((name, row["exact"]), (name + ".el", row["append"]))
     return {name for name, allowed in names if allowed and name in modules}
 
@@ -512,26 +534,33 @@ def _elisp_binding(
     row: dict[str, object], head: str, candidates: set[str], missing: str, ambiguous: str
 ) -> dict[str, object]:
     if len(candidates) == 1:
-        kind = "path-load"
+        deferred = row.get("deferred") is True
         if head == "require":
-            kind = "deferred-require" if row.get("deferred") is True else "require"
-        return {_GraphField.KIND: kind, "line": row["line"], "target": next(iter(candidates))}
+            kind = "deferred-require" if deferred else "require"
+        else:
+            kind = module_graph.DEFERRED_PATH_LOAD if deferred else module_graph.PATH_LOAD
+        return {
+            GraphField.KIND: kind,
+            gate_result.LINE_FIELD: row[gate_result.LINE_FIELD],
+            gate_result.TARGET_FIELD: next(iter(candidates)),
+        }
     reason = f'{row["description"]} {ambiguous if candidates else missing}'
     return {
-        _GraphField.KIND: "outside", "line": row["line"], "form": head, "operand": row["operand"],
-        "reason": reason, "message": f"{reason} and is outside the extractor",
+        GraphField.KIND: "outside", gate_result.LINE_FIELD: row[gate_result.LINE_FIELD],
+        "form": head, "operand": row["operand"],
+        GraphField.REASON: reason, "message": f"{reason} and is outside the extractor",
     }
 
 
 def _elisp_lookup(
     row: dict[str, object], modules: set[str], providers: dict[tuple[int, ...], set[str]]
 ) -> dict[str, object]:
-    if row[_GraphField.KIND] == "feature-lookup":
+    if row[GraphField.KIND] == "feature-lookup":
         return _elisp_binding(
             row, "require", providers.get(feature_key(row), set()),
             "has no measured provider", "has multiple measured providers",
         )
-    if row[_GraphField.KIND] == "filename-lookup":
+    if row[GraphField.KIND] == "filename-lookup":
         return _elisp_binding(
             row, _text(row, "form"), _elisp_filename_candidates(row, modules),
             "has no measured target", "matches multiple measured files",
@@ -543,7 +572,7 @@ def _elisp_providers(sources: ElispGraphRows) -> dict[tuple[int, ...], set[str]]
     providers: dict[tuple[int, ...], set[str]] = defaultdict(set)
     for path, rows in sources.items():
         for row in rows:
-            if row[_GraphField.KIND] in {"provider", "binding"}:
+            if row[GraphField.KIND] in {"provider", "binding"}:
                 providers[feature_key(row)].add(path)
     return providers
 
@@ -551,7 +580,7 @@ def _elisp_providers(sources: ElispGraphRows) -> dict[tuple[int, ...], set[str]]
 def _bind_elisp(sources: ElispGraphRows, modules: set[str]) -> ElispGraphRows:
     providers = _elisp_providers(sources)
     return {
-        path: [_elisp_lookup(row, modules, providers) for row in rows if row[_GraphField.KIND] != "binding"]
+        path: [_elisp_lookup(row, modules, providers) for row in rows if row[GraphField.KIND] != "binding"]
         for path, rows in sources.items()
     }
 
@@ -560,16 +589,19 @@ def _elisp_display_row(row: dict[str, object]) -> dict[str, object]:
     return {name: value for name, value in row.items() if name != "feature-key"}
 
 
-def _elisp_reader_errors(elisp: ElispGraphRows) -> list[dict[str, object]]:
+def _elisp_reader_errors(elisp: ElispGraphRows) -> list[ReaderRefusal]:
     return [
-        {"file": source, **{key: row[key] for key in ("line", _GraphField.KIND, "stage", "message")}}
+        ReaderRefusal(
+            file=source, line=_line(row), kind=_text(row, GraphField.KIND),
+            stage=_text(row, graph_evidence.READER_STAGE_FIELD), message=_text(row, "message"),
+        )
         for source, row in _elisp_records(elisp, "reader-error")
     ]
 
 
 def _elisp_function_sites(elisp: ElispGraphRows, kind: str) -> list[FunctionSite]:
     return [
-        FunctionSite(path, _line(row), _text(row, _GraphField.NAME))
+        FunctionSite(path, _line(row), _text(row, GraphField.NAME))
         for path, row in _elisp_records(elisp, kind)
     ]
 
@@ -586,19 +618,21 @@ def measure_edges(graph: GraphSource, sources: list[str], prepared: ElispGraphRo
             unresolved(
                 source,
                 _line(row),
-                _text(row, "reason"),
+                _text(row, GraphField.REASON),
                 _text(row, "message"),
                 reference=UnresolvedReference(kind=_text(row, "form"), operand=_text(row, "operand"))),
         )
     evidence.providers.extend(
-        {"file": source, "line": row["line"], "feature": row["feature"]}
+        Provider(file=source, line=_line(row), feature=_text(row, "feature"))
         for source, row in _elisp_records(elisp, "provider")
     )
     evidence.functions[LISP] = FunctionEvidence(
         calls=_elisp_function_sites(elisp, "call"), definitions=_elisp_function_sites(elisp, "definition"),
     )
-    for source, row in _elisp_records(elisp, "require", "deferred-require", "path-load"):
-        yield Edge(source, _text(row, "target"), _line(row), _text(row, _GraphField.KIND))
+    for source, row in _elisp_records(
+        elisp, "require", "deferred-require", module_graph.PATH_LOAD, module_graph.DEFERRED_PATH_LOAD,
+    ):
+        yield Edge(source, _text(row, gate_result.TARGET_FIELD), _line(row), _text(row, GraphField.KIND))
 
 
 type _GeneralityRow = tuple[str, int, str, tuple[object, ...]]
@@ -1164,7 +1198,7 @@ def measure_mutants(function: FunctionShape, source: bytes, limit: int) -> Mutan
     report = load_json(_reader_output(child).decode("utf-8"))
     if report is None:
         raise ValueError(f"{function.path}:{function.start_line}: cannot locate definition {function.name}")
-    return _elisp_mutation_spans(source, array(report, "Emacs mutation spans")[:limit])
+    return _elisp_mutation_spans(source, list(array(report, "Emacs mutation spans")[:limit]))
 
 
 def _elisp_mutation_spans(source: bytes, rows: list[object]) -> Mutants:

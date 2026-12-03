@@ -75,7 +75,7 @@ in how each one invokes the gate.
 
 | Consumer | Language | `[code]` | Classes, then checks | How it runs the gate |
 | --- | --- | --- | --- | --- |
-| This repository | Python, with Emacs Lisp helpers and a Git hook | `*.py`, `*.sh`, `*.el`; shebangs `sh`, `bash`, `python*` | `entry`, `python`, `test`, `hooks`, `elisp`, `elisp-suite`, `config`, `build`, `doc`; `lint`, `clones`, `tests` (`python_tests`), `crap` (`python_crap`), `shape`, `variant-dispatch` (`variant_dispatch`), `parallel-variants` (`parallel_variants`), `verification`, `elisp-tests`, `elisp-crap`, `secrets`, `dead-code` (`dead_code`) | `make check` runs `python3 -I qg.py check --full`. CI judges pushes and pull requests with the base commit's gate and policy. |
+| This repository | Python, with Emacs Lisp helpers and a Git hook | `*.py`, `*.sh`, `*.el`; shebangs `sh`, `bash`, `python*` | `python`, `entry`, `test`, `hooks`, `elisp`, `elisp-suite`, `config`, `build`, `make-toml`, `doc`, `fixture`. Checks in policy order are `module-contracts`, `secrets`, `dead-code`, `module-graph`, `module-tree`, `tree-edges`, `surface-owner`, `api-shape`, `lint`, `names`, `types`, `untyped-interior`, `clones`, `source-chars`, `comments`, `swallowed_errors`, `compat_shims`, `speculative_generality`, `domain_model`, `env_surface`, `tests`, `crap`, `shell-crap`, `shape`, `native-shape`, `variant-dispatch`, `parallel-variants`, `verification`, `elisp-tests`, `elisp-crap`, `test-cost`, and `fails-first`. | `make check` runs `python3 -I qg.py check --full`. CI runs on pushes to `main` and on manual dispatch. |
 | A shell and Python agent harness | Shell and Python | `*.py`, `*.sh`; shebangs `sh`, `bash`, `python*` | `python`, `test`, `shell-tested`, `shell-sourced`, `shell-probe`, `config`, `build`, `doc`, `gate`; command checks for Ruff, ShellCheck and JSON, `clones`, `tests` (`python_tests`), `crap` (`python_crap`), `verification` | A runner gates each candidate with `--policy-from` the last landed commit |
 | An Emacs Lisp editor configuration | Emacs Lisp, with shell helpers | Emacs Lisp sources and their shell helpers | `modules`, `tools`, `suites`, `startup`, `shell`, `config`, `data`, `docs`, `fixture`, `gate`; `emacs-tests`, `tooling-tests` (`elisp_tests`), `emacs-crap`, `tooling-crap` (`elisp_crap`), byte compilation, Checkdoc, `shellcheck` (`command`) | Ran beside its own older gate, recording parity first |
 
@@ -147,7 +147,7 @@ Python; only the Python adapters put the pinned coverage wheel on `sys.path`. Th
 to run as `python3 -I qg.py`, so the consuming repository's modules cannot leak into it.
 
 The gate's test suite requires batch Emacs and the pinned tool cache populated by `tools fetch`.
-Pass `QG_TOOLS_DIR` to use a specific cache. Tests run with disposable home directories, and
+Pass `--tools-dir DIR` before the gate subcommand to use a specific cache. Tests run with disposable home directories, and
 intentional skips in test sources need a reason in `tests/support_environment_skips.py`.
 The real pytest integrations require pytest in the test interpreter and run by explicit selection.
 
@@ -155,6 +155,7 @@ The real pytest integrations require pytest in the test interpreter and run by e
 PYTHONPATH=tests python3 -m unittest \
   test_pytest_mutation.PytestMutationTests \
   test_pytest_mutation.PreferredCohortTests \
+  test_pytest_mutation.ExactFunctionCohortTests \
   test_pytest_mutation.OriginalReuseTests
 ```
 
@@ -188,7 +189,7 @@ Define a new check's `ADAPTER` in its own module and add it to the tuple in `ada
 An adapter is a descriptor, not a branch in the core. It declares its name, configuration keys and
 parser, run function, location coverage, number display, subject noun, failure wording,
 direction rule, extra baseline keys ("extra trusted inputs"), baseline handling, budget and whether it
-runs a test suite (`runs_suite`, described with `check` below). The parser declares each
+runs a test suite (`runs_suite`). The parser declares each
 configured check's evidence; a check produces tests exactly when that evidence includes `tests`.
 The registry is the only list of supported adapters. A test adapter reports how many tests ran and
 were skipped, and its outcome. A metric adapter returns findings. Verification's
@@ -271,6 +272,23 @@ other enumerated path but is never opened or measured as a file. Every other ent
 `lstat`. FIFOs, sockets and devices are rejected with a message. Code detection by shebang
 reads at most 4096 bytes and is limited to regular files. For language dispatch, a symlink
 selected by its inventory class can still use the Python shebang of its regular target.
+
+### Process memory limit
+
+At startup, each `qg.py` command lowers its soft and hard `RLIMIT_DATA` limits before it starts
+any child process. The gate and all its descendants share the same per-process cap on private
+writable memory. Runtimes can still reserve address space without making it writable.
+
+The gate reads `MemAvailable` from `/proc/meminfo` and walks its cgroup v2 path up to the cgroup
+root. It takes the smaller of `MemAvailable` and the tightest readable `memory.max` minus
+`memory.current`, skipping unlimited cgroups and unreadable memory files. It divides that budget
+by the worker count from CPU affinity and cgroup CPU quotas, rounding down. The gate keeps a
+smaller inherited limit, including in a nested run. If `/proc/meminfo` is unreadable or lacks
+`MemAvailable`, the command stops with an error naming the file and the expected field.
+
+The command reports the cap once on stderr as
+`memory: <N> MiB per process (<A> MiB available / <W> workers)` or
+`memory: kept inherited limit of <N> MiB per process`.
 
 ### inventory
 
@@ -367,7 +385,10 @@ key and file can then be deleted by hand.
 Use `env_surface` to enforce a policy for environment reads and writes. Give
 each allowed name or prefix an owner, such as
 `allow = [{ name = "HOME", owner = "POSIX" }]`, and list the check in the
-classes it should scan. A computed access has no literal name and cannot be allowlisted.
+classes it should scan. A computed access has no statically resolved name and is blocked by
+default. `allow_computed_python = true` permits inventorying unnamed Python environment
+mappings and writes while still blocking unresolved keyed reads and enforcing the allowlist
+for known names. The gate's own policy uses this setting for process environment handling.
 The Python AST and Emacs Lisp reader handle `.py`, Python shebang scripts, and
 `.el` files. The shell driver uses the shared pinned shfmt JSON parser.
 Reader errors and selected files without a driver fail with the file path in
@@ -477,8 +498,8 @@ the published vocabulary prover, run
 shell environment access, swallowed errors, names, module edges, CRAP, and native suite discovery,
 selection, and result translation.
 [The adapter composition](quality_gate/adapters.py) owns the immutable driver table for Python (`python`),
-Emacs Lisp (`lisp`), shell (`bash`), Makefiles (`make`), and TOML (`toml`).
-The Makefile and TOML records supply only comments. A check that requests an unavailable
+Emacs Lisp (`lisp`), shell (`bash`), Makefiles (`make`), TOML (`toml`), and YAML (`yaml`).
+The Makefile, TOML, and YAML records supply only comments. A check that requests an unavailable
 measurement reports the language and measurement as unmeasured.
 
 To add a language, bind one record in the language registry. Put its measurement
@@ -521,10 +542,13 @@ takes precedence over the suffix. The shell family includes `sh`, `bash`,
 reads Emacs Lisp files. The shared `quality_gate/shell_syntax.py` module
 sends source bytes to the pinned shfmt from the gate's tools directory
 and validates the caller's JSON fields within the remaining check deadline.
-The comments registry recognizes `Makefile`, `GNUmakefile`, `.mk`, and `.toml`
+The comments registry recognizes `Makefile`, `GNUmakefile`, `.mk`, `.toml`, `.yml`, and `.yaml`
 when inventory supplies no language. In Makefiles it counts Make comments
 outside recipes and shell comments in recipes. In TOML it counts hashes outside
-basic, literal, and multiline strings.
+basic, literal, and multiline strings. In YAML it counts full-line and trailing
+comments and treats hashes in quoted scalars, block scalars, and unbroken plain
+scalars such as URL fragments as content. The gate's own workflow is selected
+through its `build` class.
 Parser errors, timeouts, and missing drivers fail the check and name the file.
 The failure reason lists findings and file errors in path and line order, with
 file errors at line 0.
@@ -572,12 +596,14 @@ It uses the inventory language and the shared language registry.
 
 | Language | Finding |
 | --- | --- |
-| Python | A module-level name assigned from a name bound to a function or class in a measured file, or a renamed `from` import of such a definition with its new name in `__all__` |
+| Python | A module-level `type NAME = OTHER` with a bare or dotted target, a module-level name assigned from a name bound to a function or class in a measured file, or a renamed `from` import of such a definition with its new name in `__all__` |
 | Emacs Lisp | `defalias`, `defvaralias`, `define-obsolete-function-alias`, `define-obsolete-variable-alias`, `make-obsolete`, or `make-obsolete-variable` targeting a symbol defined in a measured file |
 | Shell | A function whose entire body is one command calling another measured function with only `"$@"` |
 
-Resolved external symbols pass. Unresolved targets report `not measured` and fail
-the check. Parse failures and missing drivers also fail and name the file.
+For Python `type` statements, unions, subscripted generics, and literals build
+types and pass. For constructs that resolve a target, resolved external symbols
+pass and unresolved targets report `not measured` and fail the check. Parse
+failures and missing drivers also fail and name the file.
 For an intentional public name, give its exact repository-relative path a
 reasoned rule in a class that omits the check. Inline comments have no effect.
 A reasoned baseline can cover existing occurrences up to their stored counts.
@@ -586,7 +612,7 @@ See the [policy schema](docs/SCHEMA.md#compatibility-shims-policy).
 ### Speculative generality
 
 Add `speculative_generality` to the classes whose source it should measure.
-The check allows zero new findings and reports the path, line, definition,
+The check allows zero findings and reports the path, line, definition,
 and kind. A parameter finding also names the parameter.
 
 | Kind | Finding |
@@ -607,8 +633,7 @@ mark affected definitions as `not_measured`.
 Bash has its own `bash: speculative generality not measured` record.
 Use `public_entry_points` for externally callable definitions and
 `settings_files` for additional Emacs Lisp settings. Reader failures fail
-the check. A reasoned baseline can cover existing findings up to their
-stored counts. See the [policy schema](docs/SCHEMA.md#speculative-generality-policy).
+the check. See the [policy schema](docs/SCHEMA.md#speculative-generality-policy).
 
 ### Missing domain types
 
@@ -629,9 +654,10 @@ counts for both kinds and contributes each finding to advisory debt in the
 The `module_graph` adapter measures Python, Emacs Lisp, and shell files in the named inventory
 classes, using the inventory's language classification.
 Python imports anywhere in a file count, including function bodies and `TYPE_CHECKING` blocks.
-The extractor also resolves `import_module` and `importlib.import_module` calls with
-literal names. Relative names can use `__package__` or a literal package name. A
-call with a computed module name produces a `dynamic import not measured` diagnostic
+The extractor also resolves direct calls bound to `importlib.import_module`, including
+aliases imported from `importlib` and aliases for the `importlib` module itself.
+Relative names can use `__package__` or a literal package name. A computed module name
+or unresolved loader binding produces a `dynamic import not measured` diagnostic
 with its file and line and fails module contracts.
 Files with a Python shebang are read as Python even when their names end in `.el`.
 
@@ -691,10 +717,10 @@ The batch Emacs reader uses load-time coding and line-ending detection and appli
 `require` calls produce `deferred-require` edges using the same lookup rules. This includes
 nested evaluation positions the walker visits, such as `let` bindings, `cond` branches, and
 active quasiquote unquotes. The feature operand of `with-eval-after-load` only controls when the
-body runs. Calls to `provide`, `load`, and `load-file` in deferred bodies are reported as
-unresolved. Locations use the position of the head symbol. The walker reports recognized calls
-in other visited evaluation positions as unresolved and skips ordinary quoted data, binding
-names, and opaque forms.
+body runs. In these deferred positions, `provide` and loads outside the file-relative form
+below are reported as unresolved. Locations use the position of the head symbol. The walker
+reports recognized calls in other visited evaluation positions as unresolved and skips ordinary
+quoted data, binding names, and opaque forms.
 
 With an omitted or nil filename, `require` matches a quoted, interned feature against
 the unique measured provider file. Providers are literal `provide` declarations at top
@@ -710,6 +736,10 @@ an `.el` candidate. `load-file` uses the exact name relative to the caller's dir
 Both normalize slash components lexically and refuse paths that escape the repository,
 need runtime or platform-specific expansion, or contain control characters. These calls
 produce `path-load` edges and can reach measured files in any of the supported languages.
+Both also accept `(expand-file-name "filename" BASE)` when a top-level definition in
+the same file or a directly required file derives `BASE` from the defining file's directory.
+The schema documents the supported initializers. The same lookup inside a deferred body produces a
+`deferred-path-load` edge.
 Missing or ambiguous targets and unsupported arguments produce one located unresolved row
 per occurrence.
 
@@ -719,7 +749,7 @@ Incoming literal path loads can still resolve to that file. Launch, protocol, ex
 and Python syntax failures are hard errors.
 
 The graph reports one finding per strongly connected component with at least two modules
-and shows a shortest cycle with its edge locations. Deferred requires count in all graph
+and shows a shortest cycle with its edge locations. Deferred dependencies count in all graph
 checks, including cycle detection. A shell library sourced with `source` or `.`, or a Lisp
 library read by `require`, `load` or `load-file`, forms a cycle when it calls a function
 defined only in the file that directly loads it. The graph uses static named calls and
@@ -758,7 +788,8 @@ python3 -I qg.py check --only module-graph
 
 The check allows zero findings. Use the optional `baseline` to accept existing findings by subject.
 The JSON result includes all sorted edge occurrences with kind
-(`import`, `path-load`, `require`, `deferred-require`, `source`, `execute`, or `sourcer-call`)
+(`import`, `path-load`, `deferred-path-load`, `require`, `deferred-require`, `source`,
+`execute`, or `sourcer-call`)
 and fan-in and fan-out counts of distinct neighboring files. A `sourcer-call` edge records
 the definition in `target_line`. Legacy findings use one representative per source,
 target, and line. Located unresolved rows are advisory.
@@ -829,40 +860,6 @@ the first bypassed interface. A `folder-cycle` finding identifies the cyclic fol
 shows the source lines, targets, and destination interfaces of the edges in the cycle
 component. Use a baseline to accept existing findings by subject. See the
 [folder interface policy and messages](docs/SCHEMA.md#folder-interface-policy).
-
-### Shared-file hotspots
-
-The `shared_files` adapter checks production code files across the repository. For each file,
-it walks first-parent commits newest first and counts distinct other modules with code changed
-in the latest `window` qualifying commits that touched the file. A commit that changes code in
-more than `sweep` modules contributes neither a revision nor co-changing modules. A unique
-`[modules.*]` owner defines the module when present. Otherwise the containing folder defines
-the module, with `.` for the repository root. A file qualifies at `modules` or more. Test
-and suite paths can contribute co-changes, while findings identify production files.
-
-```toml
-[checks.shared-files]
-adapter = "shared_files"
-tier = 1
-enforcement = "enforced"
-window = 50
-modules = 4
-sweep = 8
-# baseline = "quality-gate-shared-files.toml"
-```
-
-The three cutoffs are required positive integers, and `sweep` must be greater than `modules`.
-The check uses the same Git reader as the history report and works independently of
-`[history]`. Its findings name the file, count, threshold and co-changing modules, report
-how many sweeps that touched the file were skipped within its window, and recommend keeping
-registration beside each module. Use a baseline to cap existing hotspots at their measured
-counts. A new hotspot or a count above its recorded bound fails the check. Stored bounds
-can tighten as narrow commits replace older commits in a file's window. The repository's
-entries use the reason `history: decays as narrow commits replace the window`. The layer
-ledger reports these entries as `history_debt`, so architecture can finish while they decay.
-Run the check with
-`python3 -I qg.py check --only shared-files --json`. See the
-[shared-file policy and measurement](docs/SCHEMA.md#shared-file-policy).
 
 ### Source-character checks
 
@@ -993,7 +990,8 @@ Failing occurrences and fixture errors produce findings, with subtest failures
 attributed to their parent case. A missing or invalid report fails the check and
 the reason names the report and any identifiable occurrence. The configured
 summary patterns still supply aggregate counts for verification and other consumers.
-Custom Python and command suites use their configured summary patterns.
+The gate also collects per-case timing for `python -m unittest` and pytest. Custom Python and
+command suites use their configured summary patterns.
 
 Python and Emacs Lisp translate unittest and ERT records into the same per-test record type.
 `quality_gate/test_results.py` owns outcome classes, counts, verdicts, findings and report fields
@@ -1009,6 +1007,40 @@ Run peaks include the suite subprocess and its descendants. Each worker and test
 the RSS of that worker and its descendants. Per-test memory is null with a reason when the
 worker has no sample during the test or when memory inputs are unreadable. Test durations
 are recorded independently of memory. Opaque Python commands still get run-level peaks.
+
+### Per-test CPU budgets
+
+The unittest runner, gate-owned pytest plugin, and supported ERT build report `cpu_seconds`
+for each invoked case. That counter includes user and system CPU time in the test process and in
+children reaped during the test. `duration_seconds` records elapsed wall time for diagnosis.
+Pytest includes the setup and teardown work done in that node's protocol. Unittest charges
+per-case setup, teardown and cleanup when they run inside the case. ERT needs
+`current-cpu-time` and a waited-child CPU counter.
+
+Declare a `test_cost` check after the suite checks it consumes.
+
+```toml
+[checks.test-cost]
+adapter = "test_cost"
+tier = 1
+enforcement = "enforced"
+max_test_cpu_seconds = 2.0
+max_new_test_cpu_seconds = 1.0
+baseline = "quality-gate-test-cost.toml"
+```
+
+The check reads the existing suite results. It uses all earlier checks producing test evidence
+unless `requires` names one. With a judged diff base, the optional new-test ceiling applies to
+native test IDs absent from base collection. Without a diff base, the general ceiling applies
+and the report gives the reason the new-test ceiling was not measured.
+
+An over-budget test needs a baseline entry keyed by `SUITE:TEST_ID` with a bound and reason.
+`--prune test-cost` tightens improved bounds and removes resolved entries when the suite
+evidence supports it. Advisory mode reports over-budget tests without enforcing their ceilings.
+Enforced mode judges the measured CPU against the applicable ceiling and any accepted bound.
+JSON and the ledger list the ten highest-CPU tests with both CPU and wall time, plus measurement
+status and reasons by suite. Skipped and deselected cases do not satisfy an existing bound.
+See the [test cost schema](docs/SCHEMA.md#test-cost).
 
 Each check writes `test-resources.json` in its temporary evidence directory. Check JSON and
 the ledger include the run peaks, live process counts at the peaks, worker RSS peaks, and
@@ -1030,11 +1062,18 @@ owner's read, write and search bits on every directory before removing its conte
 removal that still fails is a decision error naming the directory and the operating-system error;
 it is never ignored. No policy key enables or disables this rule.
 
-A test launcher that starts the consumer's Python programs as subprocesses must use the same prefix.
-The gate exports it as `QG_PYTHON`, a JSON array of strings, in the test command's environment:
+A test launcher that starts the consumer's Python programs as subprocesses uses the same prefix.
+Set `{python-prefix}` as a separate argument in the configured `run` list to pass the prefix
+as a JSON array of strings. For example:
 
-    prefix = json.loads(os.environ["QG_PYTHON"]) if "QG_PYTHON" in os.environ else [sys.executable, "-I"]
-    subprocess.run([*prefix, "path/to/program.py"], env=os.environ.copy(), check=True)
+    run = ["{python}", "tests/launch.py", "{python-prefix}"]
+
+The launcher can use that argument as follows:
+
+    prefix = json.loads(sys.argv[1])
+    subprocess.run([*prefix, "path/to/program.py"], check=True)
+
+The bundled shard runner receives its worker prefix through `--python-prefix`.
 
 Pass the environment through to the child. The child then writes its own coverage dataset, which the
 adapter combines with the test process's data. The adapter creates the one gate-owned coverage
@@ -1082,34 +1121,61 @@ are in `diagnostics.output_tail`.
     tier = 1
     enforcement = "enforced"
     test_classes = ["test", "elisp-suite", "fixture"]
+    preserving_subjects = ["refactor ("]
 
-The standard profile requires this check for Python and Emacs Lisp, with a
-threshold of zero tests passing on the base. List it in the relevant code
-classes and give the run a judged base using `--diff-base REV` or
-`QG_DIFF_BASE`. The check compares native IDs discovered by configured
+The standard profile requires this check for Python and Emacs Lisp. List it
+in the relevant code classes and supply the judged base with `--diff-base REV`.
+The check compares native IDs discovered by configured
 `python -m unittest`, bundled `test_shards.py`, pytest (module or executable),
-`python -m doctest FILE...`, and Emacs Lisp ERT suites. Shell summary counts are
-unmeasured. An unsupported Python test launcher leaves the check unmeasured
-and reports the command and supported launcher kinds.
+`python -m doctest FILE...`, and Emacs Lisp ERT suites. It judges new IDs and
+existing IDs whose assertions changed. Discovery compares Python `assert`,
+`self.assert*` and `pytest.raises`, and ERT `should`, `should-not` and
+`should-error`, ignoring formatting whitespace. Doctest assertions also
+include the input and expected output or exception of examples with those
+expectations. A test whose definition changed but whose assertions stayed
+the same is reported as `setup changed` and excluded from replay. Aggregate
+shell summary counts are unmeasured. An unsupported Python test launcher
+leaves the check unmeasured and reports the command and supported launcher kinds.
+
+The optional `preserving_subjects` array lists Git commit-subject prefixes
+that declare a behaviour-preserving change. The preserving rule applies
+when every commit in the non-empty range `BASE..HEAD` starts with one of
+those prefixes and the candidate has no uncommitted changes. The strict rule
+applies to all other changes and when the array is absent or empty.
+
+For a strict change, when all classified changes from the diff base belong
+to the test side, fails-first counts new and altered tests by discovery and
+passes with `test-only change: no production file changed, nothing to prove red`.
+Unclassified paths, such as documentation outside the inventory classes, count
+as neither side. A change in any other class requires replay. A preserving
+change replays new and altered tests even when only the test side changed.
 
 Replay starts from a temporary checkout of the base's production code and
 applies the candidate's entire test side. The required `test_classes` list names
 the inventory classes that contain test sources, support files, suite runners,
 and fixtures. Declare every class that supplies these files so each suite starts
 with all of its candidate test dependencies. Replay copies files in the listed
-classes and removes test-side files deleted by the candidate. The check measures
-only new test IDs. Doctest replay also runs earlier examples in the same doctest
-to preserve shared state.
+classes and removes test-side files deleted by the candidate. Doctest replay
+also runs earlier examples in the same doctest to preserve shared state.
 
-A failure or error proves a new test red. A replay startup or load failure
-proves the tests it prevents red when the same suite starts on the unmodified
-base. The report names each test proved red this way and quotes the overlay
-error. If both attempts fail to start, the check is unmeasured and reports both
-reasons. A test that passes on the base is a blocking finding. A change with no
-new tests passes after successful discovery. A missing or unusable base or an
-unavailable test result leaves the check unmeasured.
+Under the strict rule, a failure or error proves a new or altered test red.
+A replay startup or load failure proves the tests it prevents red when the
+same suite starts on the unmodified base. The report names each test proved red
+this way and quotes the overlay error. If both attempts fail to start, the
+check is unmeasured and reports both reasons. A passing test blocks the change.
 
-For a test that deliberately documents existing behavior, add the Git trailer
+Under the preserving rule, a test may pass on the base. An assertion failure
+blocks the change and names the test as a hidden behaviour change in the
+preserving commit range. A Python import, attribute or name error, or an ERT
+`void-function` or `void-variable` condition, is reported as `not runnable on
+the base` and allowed when it is the only reason the test could not run and the
+changed production sources define the missing name only in the candidate.
+A Python attribute error also needs a matching class or module scope. An
+attribute error for a name defined on both sides, or on a different receiver
+than the candidate defines it for, blocks as a hidden behaviour change. Other
+unavailable results and a missing or unusable base leave the check unmeasured.
+
+For a strict change that deliberately documents existing behavior, add the Git trailer
 `Characterization-Test: <test id>` to a commit in the judged change. Use its
 exact native ID, for example `test_parser.ParserTests.test_empty` for unittest,
 `tests/test_parser.py::test_empty` for pytest, or `tests/shell-tests.txt::2`
@@ -1200,8 +1266,11 @@ requires it.
     # baseline = "quality-gate-lint.toml"
 
 The `lint` check belongs to the `detail` layer. It selects files from the classes that list it and
-uses the language registry to gather diagnostics. For Python it runs pinned Ruff with the
-repository's `ruff.toml` and reads JSON output. For Emacs Lisp it runs the batch byte compiler and
+uses the language registry to gather diagnostics. For Python it runs pinned Ruff with an explicit
+config file and reads JSON output. The default is the repository-root `ruff.toml`. Set `ruff_config`
+to `pyproject.toml`, `ruff.toml` or `.ruff.toml` to explicitly select a protected config. List the
+selected filename literally in `[protect] paths`. The file must be regular and self-contained,
+and `pyproject.toml` must contain `[tool.ruff]`. For Emacs Lisp it runs the batch byte compiler and
 Checkdoc with the configured `load_path`. Each file compiles in a fresh Emacs process, with warnings
 treated as errors and generated `.elc` files written to a temporary directory. Checkdoc runs once on
 the selected Elisp batch. Shell inputs are reported as `bash: lint not measured`.
@@ -1282,7 +1351,6 @@ to the rest of the program.
     enforcement = "enforced"
     boundary = ["src/input.py"]
     sources = ["json.loads", "json.load", "tomllib.loads", "tomllib.load"]
-    baseline = "quality-gate-untyped-interior.toml"
 
 Both `boundary` and `sources` are required. They accept empty arrays and have no
 defaults. `boundary` lists exact repository-relative module paths. `sources` lists
@@ -1424,10 +1492,12 @@ threshold of `0`. The adapter accepts no `baseline` key.
 * **PTW-SU**, pass-through wrapper, single-use, untested. An added function's body, after an
   optional docstring, is exactly one call (or `return CALL`, with or without `await`) that forwards
   each of its own parameters exactly once and whose other values are constants, the callee is not
-  its own parameter, and the function has exactly one call site and no direct test. A method's
+  its own parameter, and the function has exactly one outside call site, no outside function
+  value reference, and no direct test. A method's
   leading `self` or `cls` is not a parameter.
 * **SCC**, single-caller chain. Among the added functions, an edge `f -> g` exists when `g`'s only
-  call site is inside `f`; a chain deeper than `max_chain` fails, naming every function in it. A
+  outside call site is inside `f` and `g` has no outside function value reference. A chain
+  deeper than `max_chain` fails, naming every function in it. A
   chain head that branches reports only its deepest path, so each function appears in one finding.
 * **LTC**, lower-threshold token clone. Two functions added by the same commit, both production and
   neither an ancestor of the other, whose bodies share a normalised token run of
@@ -1440,7 +1510,7 @@ threshold of `0`. The adapter accepts no `baseline` key.
   argument (including a keyword argument), registry or mapping entry, assignment, or return value
   counts. In Emacs Lisp, any occurrence of the function's symbol outside its own definition
   counts, including quoted data, `pcase` patterns, and property lists. Comments and strings supply
-  no use evidence. PTW-SU and SCC count direct call sites. In changed scope, UNCALLED checks added
+  no use evidence. In changed scope, UNCALLED checks added
   definitions and surviving definitions that lost their last outside call or function value
   reference. A finding points to the current definition. Matching uses the callable's name, so an
   unrelated name with the same spelling can count as a use. A string such as `"handle"` in
@@ -1520,12 +1590,11 @@ with `scope = "changed"`, and for Emacs Lisp and shell in the `native-shape` che
 landed changes in a clean checkout. When the policy supplies the base and it resolves to HEAD
 on a clean tree, the shape check reports that it was not measured and the gate rejects the run.
 An empty diff from an explicit base passes and reports the judged commit with no changed definitions.
-A caller can also pass `--diff-base` directly or set `QG_DIFF_BASE`. A runner gates one item from
+A caller can also pass `--diff-base` directly. A runner gates one item from
 the item's base commit, and CI supplies the pushed base. A gate run resolves the caller's base once
 before any adapter runs, and every check that diffs uses that commit, so a branch
-that moves during the run cannot make checks judge different changes. The variable must name a
-commit: an existing tree or blob is a configuration error that names the variable and its value,
-never a fallback to the policy `base`.
+that moves during the run cannot make checks judge different changes. The flag must name a commit. An existing tree or blob is a configuration
+error that names the flag and its value.
 
 ### Variant dispatch
 
@@ -1664,7 +1733,6 @@ table:
     enforcement = "enforced"
     min_family = 3
     min_nodes = 20
-    baseline = "quality-gate-parallel-variants.toml"
 
 `parallel_variants` belongs to the interface layer. Assign it to the production code
 classes you want to measure. It reports one finding for each family of at least
@@ -1765,8 +1833,8 @@ shown as `deleted: <first line of the statement's own source segment>`. At most
 `function_mutants` mutants are generated per function: the first that many generated mutants
 ordered by source position (line, then column), not counting a suppressed candidate.
 
-An equivalent mutant is not generated, and the JSON records it with outcome `not generated` and the
-rule that suppressed it:
+The JSON report gives each suppressed candidate the outcome `not generated` and names the rule that
+suppressed it.
 
 * `unparsed source unchanged`: the edit leaves the syntax tree unchanged;
 * `does not compile`: the mutated source fails `compile`, so the mutant is not counted as killed;
@@ -1775,7 +1843,12 @@ rule that suppressed it:
   statement of a function body, cannot change behaviour and is not mutated;
 * `only statement`: deleting it would remove the only non-docstring statement of a function body;
 * `docstring`: the mutation would change the first statement's string;
-* `return None`: the return is already `return None` or a bare `return`.
+* `return None`: the return is already `return None` or a bare `return`;
+* `deletion removes a retained local binding` applies when deleting a statement in a module-level
+  function or a method of a module-level class turns a remaining local read into a global lookup
+  with no apparent fallback. The generator keeps the candidate eligible if the source indicates
+  dynamic namespace access, another local binding remains, or a module or builtin binding can supply
+  the value.
 
 There is no suppression list and no baseline: a surviving mutant is answered with a test or by
 fixing a generation rule here.
@@ -1790,8 +1863,9 @@ selected test-shaped Python file. A function no such file names is a finding wit
 `no test names it`: it has no tests, and mutation testing cannot show its tests can fail. Each
 mutant is written to a copy of the repository in a temporary directory; the working tree is never
 written. The mutant run, and the baseline run of the unmutated copy, get a fresh allowlisted
-environment: `PATH`, `LANG` and `LC_ALL` from the gate's own environment, the `QG_PYTHON` and
-`PYTHONDONTWRITEBYTECODE` values the gate adds, and its resolved `QG_TOOLS_DIR`.
+environment including `PATH`, `LANG` and `LC_ALL` from the gate's environment and
+`PYTHONDONTWRITEBYTECODE` from the gate. Python mutation children receive the resolved tools
+directory as an interpreter argument.
 `PWD` points to the copied repository, and `HOME` and `TMPDIR` point to private directories
 alongside it. Temporary test repositories can then use their own configuration discovery. Every `PATH` entry is resolved with `os.path.realpath` and written as
 its absolute path, with an empty entry resolved as the gate's current directory; an entry inside
@@ -1806,20 +1880,23 @@ function and against each mutant, using separate copies. The bounded runner star
 
 Use `test_runner = "pytest"` to run ordinary pytest test functions and fixtures. Install pytest
 in the same Python environment that runs the gate. This mode considers `test_*.py` and
-`*_test.py` in the selected test inventory and passes the matching files directly to pytest.
-For each changed function, pytest can start with a smaller cohort of the selected files.
+`*_test.py` in the selected test inventory.
+For each changed function, pytest can start with a smaller cohort of files or test functions.
 Files with an explicit reference to the changed function rank first. Ties favor more distinct
 changed symbols, then more distinct module members. The ranking qualifies references through
 explicit absolute imports from the measured module. The highest-ranked files run together when
 their score is positive and they form a strict subset.
 It can prefer tests of a module's public entry points when they exercise a changed helper indirectly.
-The full selection runs when no smaller cohort qualifies and for each mutant that passes the
-preferred tests. Within one pytest mutation measurement, original and mutant runs use fresh copies
-from the same private snapshot of the repository. The measured production and candidate test files
-used for selection must match that snapshot byte for byte. Before running mutants for a module and an ordered
-cohort, pytest verifies a passing original in its own copy. Later measurements of functions in that
-module can reuse the original evidence for the identical cohort. Each child has the configured time
-limit, and the aggregate deadline covers the snapshot, both cohorts and cleanup.
+Direct calls through proven import bindings in unique top-level `test_` functions can narrow the
+preferred cohort further using `file.py::test_name`. These selectors include all parameter IDs
+for the selected functions. The full file selection runs when no smaller cohort qualifies and for
+each mutant that passes the preferred tests. Within one pytest mutation measurement, original and
+mutant runs use fresh copies from the same private snapshot of the repository. The measured
+production and candidate test files used for selection must match that snapshot byte for byte.
+Before running mutants for a module and an ordered cohort, pytest verifies a passing original in
+its own copy. Later measurements of functions in that module can reuse the original evidence for
+the identical cohort. Each child has the configured time limit, and the aggregate deadline covers
+the snapshot, both cohorts and cleanup.
 
 Pytest reads its configuration from the copy and starts Python's import path with the copied
 `python_import_roots` in policy order, followed by the copy root when it is distinct.
@@ -2006,7 +2083,7 @@ The metric version is `shell-xtrace/1`.
     python3 -I qg.py tools path ruff
 
 `tools fetch` reads the gate's `tools.lock.toml` (or `--lock FILE`) and installs every pinned tool under
-`QG_TOOLS_DIR`, which defaults to `~/.local/share/code-quality-gate/tools`, as `NAME-VERSION/`. It
+the selected cache as `NAME-VERSION/`. It uses `~/.local/share/code-quality-gate/tools` by default. It
 downloads with `urllib`, verifies the archive SHA-256, extracts into a temporary directory inside the
 tools directory, and computes the full tree's payload digest before moving it into place. It refuses
 an archive hash or payload digest mismatch, or an unsafe archive member (absolute path, `..`, link, or
@@ -2083,8 +2160,8 @@ digest before the gate moves it into place. The extraction requires no root priv
 `tools path NAME` prints the expected binary path, whether or not the tool is installed, so scripts can
 locate the cache. An unknown tool name exits 2.
 
-The default tools directory is shared by every repository using the gate on this machine. Set
-`QG_TOOLS_DIR` to use a different cache (for example in a container or a test).
+The default tools directory is shared by every repository using the gate on this machine.
+Use `python3 -I qg.py --tools-dir DIR tools fetch` to select a different cache.
 
 ### check
 
@@ -2095,9 +2172,9 @@ The default tools directory is shared by every repository using the gate on this
     python3 -I qg.py check --prune clones
     python3 -I qg.py check --prune clones --prune verification
     python3 -I qg.py check --prune all
+    python3 -I qg.py check --prune all --policy-from DIR
     python3 -I qg.py check --policy-from DIR
     python3 -I qg.py check --policy-from DIR --allow-protected ruff.toml
-    QG_AGENT=1 python3 -I qg.py check --only lint
 
 `check` runs `inventory` and `hygiene`, then `module-contracts` if enabled, followed by the
 remaining configured checks in policy order. It prints progress on stdout and failures on stderr.
@@ -2138,7 +2215,7 @@ The [gate delta acceptance cases](docs/GATE-DELTA-CASES.md) exercise coverage,
 corpus membership, runtime inputs, dependency binding, and input identity changes.
 
 `--diff-base REV` identifies the change judged by diff-sensitive checks in either
-complete scope. It overrides `QG_DIFF_BASE`. When both are absent, the effective policy
+complete scope. When the flag is omitted, the effective policy
 supplies each check's judged base. `--base` sets the scope reference independently.
 The debt order uses the same override and defaults to HEAD on a dirty tree. With baseline or advisory
 checks and no judged base on a clean tree, the result says the rule was not measured. When findings
@@ -2181,7 +2258,7 @@ including when combined with `--full`.
 Add `--ledger PATH` to a `check` invocation to append a single JSON Lines record
 of the checks reached, their evidence, and the final decision. A check's validated `test_results`
 array appears identically in check JSON and the ledger. Each row gives `position`, `id`,
-`outcome`, `duration_seconds`, worker and timing metadata, and sampled RSS.
+`outcome`, `duration_seconds`, available `cpu_seconds`, worker and timing metadata, and sampled RSS.
 `test_resources` carries the run and worker peaks and the two test rankings. ERT also reports
 `expected` and includes `condition` for
 unexpected results. An empty array means zero validated terminal occurrences. Checks with
@@ -2195,17 +2272,6 @@ Gate-authored Git inspection suppresses optional Git writes, including index
 stat refreshes. This guarantee excludes the opted-in ledger append, explicit
 `--prune` writes, policy checks and their subprocesses, Git-configured external
 helpers, partial-clone lazy fetching, and concurrent writers.
-
-`QG_AGENT=1` marks an agent sandbox. `check` selects the whole policy by default, or the
-`--only` check IDs and their requirements. If any selected adapter declares `runs_suite`,
-the command exits 2 before running any checks and prints one message to stderr.
-For example, `--only crap` can produce this message:
-
-    qg.py: check: refused inside an agent sandbox (QG_AGENT=1): selected checks run a test suite: tests (python_tests), crap (python_crap). the runner's gate runs the test suites once per candidate and returns its log; run focused tests directly, or a static check with --only NAME; allowed here: lint
-
-The message names each refused check and its adapter. The `allowed here` list contains
-the policy's static check IDs. Select a static check with `--only` to run it inside the
-sandbox. Leave `QG_AGENT` unset or set it to another value for normal check behavior.
 
 `check --json` writes exactly one JSON result to stdout and sends all human-readable lines to stderr.
 The result schema is `3`; a `--policy-from` result is schema `4` and adds `trust` (see below). Its
@@ -2290,7 +2356,7 @@ Source spans are unavailable, so `locations` is null. Failure details stay in th
 The gate uses the same order for every repository.
 
 1. **Elimination** (`dead_code`). Deleting unused code shrinks everything the later layers measure.
-2. **Architecture** (`module_contracts`, `module_graph`, `module_tree`, `tree_edges`, `surface_owner`, `shared_files`). Module boundaries decide where code lives and which module owns an external operation.
+2. **Architecture** (`module_contracts`, `module_graph`, `module_tree`, `tree_edges`, `surface_owner`). Module boundaries decide where code lives and which module owns an external operation.
 3. **Interface** (`variant_dispatch`, `env_surface`, `untyped_interior`, `clones`, `names`). This layer measures variants, inputs, duplication and names.
 4. **Shape** (`shape`, `speculative_generality`, `domain_model`). Function boundaries and signatures determine the units measured by detail checks.
 5. **Detail** (CRAP, verification, comments, source characters, Emacs lint and the other debt-capable adapters). These checks measure the code left after the earlier fixes.
@@ -2299,13 +2365,11 @@ When `dead_code` selects Python source files and measures zero definitions, it r
 `not measured` with the reason and rejects the gate run.
 
 Run `worklist`, fix the active layer, run `check --prune all`, land the improvement, and repeat.
-Each adapter declares whether it measures the checked-out tree or commit history. The active
-layer is the first with stored baseline entries or advisory findings from tree checks. Layer
-order uses the base revision's policy, baselines, and tree advisory findings. A later layer's
-reductions can land once earlier tree debt has cleared at the base. The `shared_files` adapter
-measures history. Check results, `worklist`, and `debt` report its debt as `history_debt`, and
-the map plan labels it `decaying`. Test runners and secrets are correctness checks. A command
-check with a baseline or advisory enforcement declares its layer in policy.
+The active layer is the first with stored baseline entries or advisory findings. Layer order
+uses the base revision's policy, baselines, and advisory findings. A later layer's reductions
+can land once earlier debt has cleared at the base. Test runners and secrets
+are correctness checks. A command check with a baseline or advisory enforcement declares its
+layer in policy.
 [Layer ledger and order rules](docs/SCHEMA.md#fixed-debt-burn-down-order)
 
 ### worklist
@@ -2315,7 +2379,7 @@ check with a baseline or advisory enforcement declares its layer in policy.
     python3 -I qg.py worklist crap
     python3 -I qg.py --repo /path/to/repo worklist crap elisp-crap
 
-`worklist` ranks tree debt in the active layer by default and reports history debt across layers.
+`worklist` ranks debt in the active layer by default.
 With check IDs it covers the specified checks.
 Each selected advisory check also reports its findings. For
 each selected check it runs the check and every check it requires, with each prerequisite before
@@ -2357,9 +2421,9 @@ default. With `--revision REV`, it reads policy and baseline contents from Git a
 checks in a temporary checkout of that commit. A policy with no advisory checks requires only policy
 and baseline reads. Advisory checks run their prerequisites to measure findings.
 
-The human report names the active layer, shows decaying history debt, and gives a count for each
-baseline. The JSON result has an ordered `layers` ledger and `active_layer`, which is null when the
-ledger has no tree debt. Its baseline summary lists the maximum bounds that still excuse a finding.
+The human report names the active layer and gives a count for each baseline. The JSON result
+has an ordered `layers` ledger and `active_layer`, which is null when the ledger has no debt.
+Its baseline summary lists the maximum bounds that still excuse a finding.
 A read, parse or staging failure reports the affected input and exits 2 with no result on stdout.
 [Debt result schema](docs/SCHEMA.md#result-debt---json)
 
@@ -2397,15 +2461,15 @@ null for a root and for a satisfied entry. A satisfied check has null there even
 
 `prune` reports `requested` (the supplied ids or `all`), `performed` and `reason`. Repeat
 `--prune ID` to select baselines by check ID, or use `--prune all` to select every configured baseline.
-Selected tree bounds tighten in the active layer. History bounds can also tighten in earlier layers,
-or when there is no active layer. The gate reports measured improvements in later layers that must
-wait. Each selected check must be satisfied, and `all` also requires every other check to be satisfied.
+Selected bounds tighten in the active layer. The gate reports measured improvements in later layers
+that must wait. Each selected check must be satisfied, and `all` also requires every other check to be satisfied.
 The gate validates the entire request before writing, so a failed check refuses all requested prunes.
 The gate requires successful check execution and candidate identity sampling before writing any baseline.
 An unknown id or a check without a baseline exits 2. A refused or failed prune makes the command exit 1
 and leaves `decision` reporting the gate evaluation. If a write itself fails, earlier writes in the
-same request may already have completed. `--prune` with `--policy-from` is a usage error (exit 2)
-naming both options before any check runs.
+same request may already have completed. Trusted prune uses the policy and proof declarations
+from `DIR` and writes only the candidate baselines. JSON lists each deferred improvement's
+check ID and layer under `prune.deferred`.
 
 When comparing layer order against a Git revision, the gate compares enforced base checks by
 layer and by the bounds stored in their baseline files. It reads the metric version from the
@@ -2464,8 +2528,7 @@ Protected candidate files must be reached without following a symlink. The trust
 files and globs only, so the caller checks a submodule pin. The gate records protected-input, tool-payload
 and gate-program identities before the checks and again after them, re-enumerating the protected scope
 (including ignored untracked files); an added, removed or changed protected path makes the decision `error`
-(exit 2). `--prune` with `--policy-from` is a
-usage error (exit 2).
+(exit 2). A trusted prune validates that identity before making any baseline writes.
 It refuses to run from a gate program inside the candidate root. A trust result reports `trust.path`
 and `trust.digest`. The full contract is [`docs/TRUST.md`](docs/TRUST.md); the result fields are in
 [`docs/SCHEMA.md`](docs/SCHEMA.md). Test-process measurements are trusted, and a consumer's pinned gate
@@ -2524,6 +2587,9 @@ limit are excluded from both parts of the coupling calculation. The report recor
 in `skipped_large_changesets` and includes those changesets in churn. Each `coupling` row gives
 the `left` and `right` paths, `shared_revisions` and `degree`. See the
 [history measurement fields](docs/SCHEMA.md#history-measurement).
+
+The `shared-files` check was removed because it measured which files were committed together
+and could block fixes to module boundaries.
 
 ### Repository map
 
@@ -2588,8 +2654,7 @@ complexity. See the [repository map field reference](docs/SCHEMA.md#repository-m
   git work tree, an unknown inventory class or check id for pruning, a malformed tool lock, a missing
   `--policy-from` trusted directory, a trusted directory inside the candidate, a gate program inside
   the candidate, a protected input, tool payload or gate file that changed during the run, a run or
-  test temporary directory that cannot be removed, or a `check` refused under `QG_AGENT=1` because a
-  selected check runs a test suite.
+  test temporary directory that cannot be removed.
 
 ## Configuration
 
@@ -2767,7 +2832,7 @@ Notes:
   `changed` scope, the caller's judged-diff override replaces `base`. The check's measurement
   reports the judged commit and its source.
 * A `python_tests` check needs `run` and a one-group `tests_pattern`; `skipped_pattern` is optional
-  with one group. Its `{python}` token and `QG_PYTHON` export are described above.
+  with one group. Its `{python}` and `{python-prefix}` tokens are described above.
 * A `python_crap` check needs `requires`, naming one `python_tests` check declared earlier in the
   policy, and may name a `baseline` path, which must exist; without one it accepts no baseline
   entries. Its `threshold` defaults to 6 and must be finite. Its files come from the classes that
@@ -2786,9 +2851,8 @@ Notes:
   and `crap_check`, and accepts `scope` (`changed` or `tree`, default `changed`), `max_chain`
   (default 6), `clone_min_tokens` (20-49, default 30) and `clone_similarity` (0.5-1.0, default
   0.95). Its files come from the classes that list it, minus test files, and CPF's limit is the
-  `threshold` of the `python_crap` or `elisp_crap` check `crap_check` names. `QG_DIFF_BASE` replaces `base` in
-  both scopes, and the check's measurement names the commit it judged and whether `QG_DIFF_BASE`
-  or the policy key named it.
+  `threshold` of the `python_crap` or `elisp_crap` check `crap_check` names. `--diff-base` replaces `base` in both scopes. The check's measurement names the
+  judged commit and its source.
 * A `mutation` check enforces every finding and accepts no `baseline` key. `scope` is
   `changed`; `base` is required. `mutant_seconds` (default 10), `function_mutants` (default 20)
   and `run_seconds` (default 300) are positive integers. Its files come from the classes that list
@@ -2944,8 +3008,8 @@ This repository gates itself with `quality-gate.toml`:
   `D100`–`D103`. `RUF100` reports a `# noqa` directive that suppresses no diagnostic.
 * `api_shape` checks the production Python and Emacs Lisp interfaces, with
   `quality_gate.policy.GateError` as the error root;
-* `untyped_interior` checks the `python` class and records existing findings in
-  `quality-gate-untyped-interior.toml`;
+* `untyped_interior` checks the `python` class and `variant_dispatch` checks the
+  source tree, both with a threshold of zero and no baseline;
 * `clones` uses jscpd with `min_tokens = 50` and the generic baseline format;
 * `tests` runs the gate's own unittest suite under the pinned coverage wheel;
 * `crap` measures every function and each module/class body in `qg.py` and `quality_gate/*.py` and
@@ -2961,12 +3025,10 @@ This repository gates itself with `quality-gate.toml`:
   `tests/elisp/qg-elisp-tests.el` exercises the complexity, child and lint helpers, `elisp-crap` scores
   every helper function from that run at or below CRAP 6 with no baseline entries, and the suite's
   `elisp-suite` class includes `lint`. The suite is never instrumented.
-* `module-graph`, `module-tree`, `tree-edges`, and `shared-files` are enforced at tier 1.
+* `module-graph`, `module-tree`, and `tree-edges` are enforced at tier 1.
   The graph rejects dependency cycles across the configured Python, Emacs Lisp, and shell classes.
   The tree rejects cyclic file edges across the full source inventory. `tree-edges` rejects
   bypassed folder interfaces and folder cycles. The JSON reports record the dependency locations.
-  `shared-files` checks each production file's last 50 touching commits and reports co-change
-  with four or more other modules. The shared-file baseline records existing hotspots.
 * `levels.required_tiers = [1]` makes tier 1 mandatory for every code class; the `tests` check
   provides the Python classes' required `tests` evidence, `elisp-tests` provides it for `elisp`, and the
   `elisp-suite` obligation is exempted because the suite is measured only by its own run.
@@ -2990,11 +3052,9 @@ paths. A test that needs to patch the gate patches it in-process around `run_qg`
 evidence-cleanup helpers `run_evidence_check` and
 `run_worklist_with_evidence` start `qg.py` themselves to run it with fatal resource warnings, and
 `tests/test_python_crap.py`'s `test_settings_stay_canonical_after_validation` starts a modified
-gate copy directly. `QG_PYTHON` starts the `run_qg_process` and evidence-cleanup subprocesses when
-the gate exports it, so the gate's own Python programs are measured by the `crap` check. Clone-gate
-tests use a fake jscpd in a temporary
-`QG_TOOLS_DIR`; one test runs the real pinned jscpd and fails, rather than skipping, when the tool is
-not installed. Command-check tests use the real command; the real ruff test runs only when the pinned
+gate copy directly. The `run_qg_process` and evidence-cleanup subprocesses reuse the coverage
+launcher's arguments so the `crap` check measures them. Clone-gate tests use a fake jscpd in a
+temporary cache. One test requires the real pinned jscpd. Command-check tests use the real command; the real ruff test runs only when the pinned
 ruff binary exists and proves enforcement: an unused import is rejected with F401, then the repaired
 fixture is accepted, including files whose names contain a space and begin with `-`. `tools fetch`
 tests build local tarballs, wheels, and conda archives and fetch them via `file://`
@@ -3072,8 +3132,9 @@ confirm the mutant is killed.
 
 ## Continuous integration
 
-Every push to `main` and every pull request runs [`.github/workflows/check.yml`](.github/workflows/check.yml)
-on GitHub Actions; the workflow can also be dispatched manually. Jobs use the `ubuntu-latest`
+Every push to `main` runs [`.github/workflows/check.yml`](.github/workflows/check.yml) on GitHub
+Actions; the workflow can also be dispatched manually. Pull requests do not start CI, which keeps
+Actions minutes for the judged pushes. Jobs use the `ubuntu-latest`
 runner with the containers below.
 
 The check matrix and mutation job use the following runtimes.
@@ -3092,7 +3153,7 @@ runtime versions before running checks; the standalone Python assertion includes
 The workflow itself is proven only by the CI run after landing, which the designer checks.
 
 The container jobs set up packages, pinned runtimes, and caches as root. They then create an
-unprivileged `gate` user and give it ownership of the checkout and `QG_TOOLS_DIR`. Tool fetching,
+unprivileged `gate` user and give it ownership of the checkout and the cache in its home. Tool fetching,
 gate checks, and mutation tests run as that user through `runuser`. A restored tools cache keeps
 its modes and changes only ownership, so read-only payloads stay read-only.
 
@@ -3109,17 +3170,25 @@ Leave **Prevent self-review** off so you can approve pushes from your own accoun
 Click **Save protection rules**.
 [GitHub environment setup](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments)
 
-On pull requests the matrix extracts the event's base SHA into a read-only
-directory, fetches tools using the base gate, and runs its `qg.py check --full
---policy-from` against the candidate. The base supplies the policy and
-`QG_DIFF_BASE` so a pull request is judged against the rules it proposes to change.
-On manual dispatch the matrix runs `make -k check` on the candidate with the merge
-base of the default branch as `QG_DIFF_BASE`. The separate Debian 13 mutation job
+Before reviewing a pull request targeting `main`, run these commands from its checkout.
+
+```sh
+git fetch origin
+python3 -I qg.py tools fetch
+make -k check DIFF_BASE=origin/main
+```
+
+To judge the change with the base commit's program and policy, use the local commands in
+[the trust contract](docs/TRUST.md#who-judges-each-ci-event). The approved push run judges the
+change after it merges into `main`.
+
+On manual dispatch the matrix runs `make -k check` on the candidate with `DIFF_BASE`
+set to the merge base of the default branch. The separate Debian 13 mutation job
 runs only on manual dispatch and restores the same Debian tools cache before
 running `make mutation`.
 
-A pull request that edits `.github/workflows/check.yml` runs its edited workflow. CI alone cannot
-stop a pull request that removes the check. The maintainer owns the branch protection settings
+A change to `.github/workflows/check.yml` runs its edited workflow on the approved push to `main`.
+CI alone cannot stop a change that removes the check. The maintainer owns the branch protection settings
 **Require status checks to pass before merging** for the gate and **Require pull request reviews
 before merging** for workflow changes. Since 2026-11-29, repository ruleset `28362135` on `main`
 blocks deletion and force-pushes and requires linear history. Required pull requests, required
@@ -3135,7 +3204,6 @@ bound comfortably above the normal duration is enough to stop a hung job.
 Reproduce the manual self-check locally with the same tools cache. The workflow tests use
 `ruamel.yaml` in the Python that runs the suite (`python3-ruamel.yaml` on Debian and Ubuntu).
 
-    export QG_TOOLS_DIR=/tmp/qg-tools
     python3 -I qg.py tools fetch
     make -k check
 

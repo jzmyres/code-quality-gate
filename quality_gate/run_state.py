@@ -4,9 +4,27 @@ from __future__ import annotations
 import json
 from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass
+from enum import StrEnum
 from pathlib import Path
+from typing import NamedTuple
 
 from .json_input import array, field, load_json
+
+
+class FailureKind(StrEnum):
+    """Distinguish assertion failures and missing definitions from other errors."""
+
+    ASSERTION = "assertion"
+    MISSING_DEFINITION = "missing_definition"
+    OTHER = "other"
+
+
+class Failure(NamedTuple):
+    """Report a missing name and its possible Python attribute owners."""
+
+    kind: FailureKind
+    identifier: str | None = None
+    owners: tuple[str, ...] | None = None
 
 
 @dataclass(frozen=True)

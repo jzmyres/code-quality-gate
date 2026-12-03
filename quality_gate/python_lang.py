@@ -6,6 +6,7 @@ import builtins
 import copy
 import importlib.util
 import io
+import itertools
 import keyword
 import os.path
 import re
@@ -14,7 +15,7 @@ import symtable
 import sys
 import tokenize
 from collections import Counter, defaultdict
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from functools import cache, singledispatch
 from importlib import import_module
@@ -35,9 +36,11 @@ from typing import Protocol, TypeGuard, override, runtime_checkable
 from . import comments, compat_shims, domain_model, module_graph, names, swallowed_errors, untyped_interior
 from . import speculative_generality as generality
 from .adapter_core import AdapterContext
+from .env_surface import DICT_GET, PYTHON_NAMESPACE_FIELDS, SUBPROCESS_LAUNCHES
 from .env_surface import PythonImports as ScopedImports
-from .files import read_utf8
-from .json_input import load_json
+from .files import PYTHON_SUFFIX, read_utf8
+from .graph_evidence import ReaderDiagnostic, UnresolvedDiagnostic
+from .json_input import JsonObject, load_json
 from .languages import (
     KIND_FUNCTION,
     KIND_TABLE,
@@ -73,6 +76,7 @@ from .module_graph import (
 )
 from .policy import GateError
 from .python_crap import (
+    TYPING_MODULES,
     called_name,
     cyclomatic_complexity,
     function_identity,
@@ -80,29 +84,33 @@ from .python_crap import (
     literal_flags,
     start_line,
 )
-from .runner import RunLimits, RunResult, mark_step, run
+from .python_syntax import assignment_names
+from .runner import COMPLETED, RunLimits, RunResult, mark_step, run
 from .shape import ShapeIndexes
 from .tools import tool_binary
 
 
-def _ruff_diagnostic(row: object, paths: dict[Path, str]) -> Diagnostic:
-    match row:
-        case {
-            "filename": str(filename), "location": {"row": line},
-            "code": str(rule), "message": str(message),
-        } if rule and message and type(line) is int and line > 0:
+DIAGNOSTIC_CODE_FIELD = "code"
+
+
+def _ruff_diagnostic(row: JsonObject, paths: dict[Path, str]) -> Diagnostic:
+    fields = row.get("filename"), row.get("location"), row.get(DIAGNOSTIC_CODE_FIELD), row.get("message")
+    match fields:
+        case str(filename), {"row": line}, str(rule), str(message) if (
+            rule and message and type(line) is int and line > 0
+        ):
             path = paths.get(Path(filename))
             if path is not None:
                 return Diagnostic(path, line, rule, message)
     raise ValueError("invalid Ruff diagnostic")
 
 
-def _run_ruff(root: Path, files: list[str], budget_seconds: int) -> RunResult:
+def _run_ruff(root: Path, files: list[str], budget_seconds: int, *, config: str) -> RunResult:
     binary = tool_binary("ruff")
-    child = run([str(binary), "check", "--no-cache", "--config", "ruff.toml",
+    child = run([str(binary), "check", "--no-cache", "--config", config,
                  "--output-format", "json", "--", *files],
                 cwd=root, limits=RunLimits(budget_seconds=budget_seconds))
-    if child.execution != "completed" or child.returncode not in (0, 1):
+    if child.execution != COMPLETED or child.returncode not in (0, 1):
         status = f"{child.execution}, exit {child.returncode}"
         details = child.error or child.stderr_text.strip()
         raise ValueError(f"{status}: {details}")
@@ -113,21 +121,20 @@ def _ruff_report(child: RunResult, paths: dict[Path, str]) -> list[Diagnostic]:
     rows = load_json(child.stdout.decode("utf-8"))
     if child.output_truncated or not isinstance(rows, list) or bool(rows) != (child.returncode == 1):
         raise ValueError("expected complete Ruff JSON matching the exit status")
-    return [_ruff_diagnostic(row, paths) for row in rows]
+    return [_ruff_diagnostic(row if isinstance(row, dict) else {}, paths) for row in rows]
 
 
 def measure_lint(root: Path, files: list[str], spec: LintSpec) -> list[Diagnostic]:
     """Run pinned Ruff over the selected Python files and reject incomplete diagnostics."""
     mark_step("Ruff lint command")
     try:
-        child = _run_ruff(root, files, spec.budget_seconds)
+        child = _run_ruff(root, files, spec.budget_seconds, config=spec.ruff_config or "ruff.toml")
         return _ruff_report(child, {root / path: path for path in files})
     except (GateError, ValueError) as error:
         raise LintToolError("Ruff", files, str(error)) from error
 
 
 _Function = ast.FunctionDef | ast.AsyncFunctionDef
-_GraphRow = dict[str, object]
 _SeenBinding = tuple["_GeneralityScope", int]
 
 
@@ -537,14 +544,22 @@ _IMPORTS = (ast.Import, ast.ImportFrom)
 _ANNOTATION_FIELDS = ("annotation", "returns", "bound", "default_value")
 
 
-def _assigned_loader_symbols(table: symtable.SymbolTable) -> Iterator[tuple[str, str]]:
+def _loader_assignments(
+    table: symtable.SymbolTable, heads: set[str],
+) -> Iterator[tuple[symtable.SymbolTable, symtable.Symbol]]:
     tables = [table]
     for scope in tables:
         tables.extend(scope.get_children())
-        for head in _LOADER_HEADS.intersection(scope.get_identifiers()):
+        for head in heads.intersection(scope.get_identifiers()):
             symbol = scope.lookup(head)
             if symbol.is_assigned() or symbol.is_parameter():
-                yield head, f"{head!r} has another binding in {scope.get_type()} scope"
+                yield scope, symbol
+
+
+def _assigned_loader_symbols(table: symtable.SymbolTable) -> Iterator[tuple[str, str]]:
+    for scope, symbol in _loader_assignments(table, _LOADER_HEADS):
+        head = symbol.get_name()
+        yield head, f"{head!r} has another binding in {scope.get_type()} scope"
 
 
 def _loader_writes(nodes: Sequence[ast.AST]) -> set[str]:
@@ -726,7 +741,7 @@ def _loader_reference_refusal(
 @dataclass(frozen=True, kw_only=True)
 class _ImportProvenance:
     shadow_modules: dict[str, str]
-    outside: list[_GraphRow]
+    outside: list[UnresolvedDiagnostic]
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -734,7 +749,7 @@ class _PythonGraphInputs:
     python_modules: list[str]
     literal_paths: dict[str, str]
     shadow_modules: dict[str, str]
-    outside: list[_GraphRow]
+    outside: list[UnresolvedDiagnostic]
     bindings: list[ImportBinding] | None
 
 
@@ -757,7 +772,7 @@ def _path_loads(
             assert reference.call is not None
             module, reason = _resolve_path_load(discovery.imports.root, source, paths, reference.call, target)
             if module is not None:
-                yield Edge(source, module, reference.node.lineno, "path-load")
+                yield Edge(source, module, reference.node.lineno, module_graph.PATH_LOAD)
                 continue
         assert reason is not None and reference.node.end_lineno is not None
         imports.outside.append(unresolved(
@@ -765,11 +780,13 @@ def _path_loads(
             reference.node.end_lineno,
             reason,
             f"unresolved path load {target}: {reason}",
-            reference=UnresolvedReference(kind="path-load", operand=target),
+            reference=UnresolvedReference(kind=module_graph.PATH_LOAD, operand=target),
         ))
 
 
-def _from_loader_diagnostics(source: str, imports: list[ast.Import | ast.ImportFrom]) -> Iterator[_GraphRow]:
+def _from_loader_diagnostics(
+    source: str, imports: list[ast.Import | ast.ImportFrom],
+) -> Iterator[UnresolvedDiagnostic]:
     reason = "a from import does not bind the loader module"
     return (
         unresolved(
@@ -777,43 +794,400 @@ def _from_loader_diagnostics(source: str, imports: list[ast.Import | ast.ImportF
             node.lineno,
             reason,
             f"unresolved path load {alias.name}: {reason}",
-            reference=UnresolvedReference(kind="path-load", operand=alias.name))
+            reference=UnresolvedReference(kind=module_graph.PATH_LOAD, operand=alias.name))
         for node in imports if isinstance(node, ast.ImportFrom)
         for alias in node.names if alias.name in _LOADER_NAMES
     )
 
 
-_MODULE_IMPORTS = {("import_module",), ("importlib", "import_module")}
+_IMPORTLIB = import_module.__module__
+_IMPORT_MODULE = import_module.__name__
+_MODULE_IMPORTS = {(_IMPORT_MODULE,), (_IMPORTLIB, _IMPORT_MODULE)}
+_UNRESOLVED_BINDING = "callable binding is unresolved"
 _MODULE_IMPORT_SIGNATURE = signature(import_module)
+_NAMESPACE_CALLS = frozenset({("globals",), ("locals",)})
+
+
+@dataclass(frozen=True)
+class DynamicImport:
+    """A dynamic module import call and any refusal to prove its callable binding."""
+    call: ast.Call
+    refusal: str | None = None
+
+
+def _binding_name(node: ast.AST) -> str | None:
+    match node:
+        case ast.Name(id=name, ctx=ast.Store() | ast.Del()):
+            return name
+        case ast.ExceptHandler(name=name) | ast.MatchAs(name=name) | ast.MatchStar(name=name):
+            return name
+        case ast.MatchMapping(rest=name):
+            return name
+        case _:
+            return None
+
+
+def _namespace_calls(nodes: list[ast.AST]) -> list[tuple[ast.Call, tuple[str, ...]]]:
+    return [(node, callee_parts(node.func)[-1:]) for node in nodes if isinstance(node, ast.Call)]
+
+
+def _mutates_loader_reference(node: ast.AST) -> bool:
+    match node:
+        case ast.Attribute(attr=name, ctx=ast.Store() | ast.Del()):
+            return name == _IMPORT_MODULE
+        case _:
+            return False
+
+
+def _import_heads_from_nodes(nodes: list[ast.AST]) -> Counter[str]:
+    return _imported_heads([node for node in nodes if isinstance(node, _IMPORTS)])
+
+
+def _ordinary_dict_builtin(nodes: list[ast.AST], table: symtable.SymbolTable) -> bool:
+    imports = _import_heads_from_nodes(nodes)
+    return not (imports["dict"] or imports["*"] or any(_loader_assignments(table, {"dict"})))
+
+
+def _syntax_parents(nodes: list[ast.AST]) -> dict[ast.AST, ast.AST]:
+    return {child: node for node in nodes for child in ast.iter_child_nodes(node)}
+
+
+def _exec_changes_namespace(
+    calls: list[tuple[ast.Call, tuple[str, ...]]], nodes: list[ast.AST], table: symtable.SymbolTable,
+) -> bool:
+    executions = [node for node, parts in calls if parts == ("exec",)]
+    if not executions:
+        return False
+    builtin_dict = _ordinary_dict_builtin(nodes, table)
+    parents = _syntax_parents(nodes)
+    return any(
+        not _exec_in_private_namespace(node, parents, builtin_dict=builtin_dict) for node in executions
+    )
+
+
+def _computed_namespace(nodes: list[ast.AST], table: symtable.SymbolTable) -> bool:
+    if any(_mutates_loader_reference(node) for node in nodes):
+        return True
+    calls = _namespace_calls(nodes)
+    return any(parts in _NAMESPACE_CALLS for _, parts in calls) or _exec_changes_namespace(
+        calls, nodes, table,
+    )
+
+
+def _private_namespace_assignment(
+    name: str, statement: ast.Expr, parents: dict[ast.AST, ast.AST], *, builtin_dict: bool,
+) -> bool:
+    previous = _previous_statement(statement, parents)
+    match previous:
+        case ast.Assign(targets=[ast.Name(id=target)], value=value) if target == name:
+            return isinstance(value, ast.Dict) or (
+                builtin_dict and isinstance(value, ast.Call) and callee_parts(value.func) == ("dict",)
+            )
+        case _:
+            return False
+
+
+def _writes_expression_binding(node: ast.AST) -> bool:
+    return any(isinstance(part, ast.NamedExpr) for part in ast.walk(node))
+
+
+def _exec_in_private_namespace(
+    call: ast.Call, parents: dict[ast.AST, ast.AST], *, builtin_dict: bool,
+) -> bool:
+    if any(isinstance(arg, ast.Starred) for arg in call.args):
+        return False
+    match call.args, call.keywords, parents.get(call):
+        case [_, ast.Dict()], [], _:
+            return True
+        case [code, ast.Name(id=name)], [], ast.Expr() as statement:
+            return not _writes_expression_binding(code) and _private_namespace_assignment(
+                name, statement, parents, builtin_dict=builtin_dict,
+            )
+        case _:
+            return False
+
+
+def _previous_statement(statement: ast.stmt, parents: dict[ast.AST, ast.AST]) -> ast.AST | None:
+    for _, suite in ast.iter_fields(parents[statement]):
+        if isinstance(suite, list) and statement in suite:
+            index = suite.index(statement)
+            if index:
+                preceding: ast.AST = suite[index - 1]
+                return preceding
+    return None
+
+
+def _loader_definition(tree: ast.Module) -> _Function | None:
+    definitions = [node for node in tree.body if isinstance(node, _Function) and node.name == _IMPORT_MODULE]
+    if len(definitions) != 1:
+        return None
+    return definitions[0]
+
+
+def _helper_has_one_binding(table: symtable.SymbolTable, nodes: list[ast.AST]) -> bool:
+    namespaces = table.lookup(_IMPORT_MODULE).get_namespaces()
+    writes = list(_loader_assignments(table, {_IMPORT_MODULE}))
+    return len(namespaces) == len(writes) == 1 and not any(
+        _binding_name(node) == _IMPORT_MODULE for node in nodes
+    )
+
+
+def _plain_import_helper(tree: ast.Module, table: symtable.SymbolTable) -> bool:
+    definition = _loader_definition(tree)
+    if definition is None or definition.decorator_list:
+        return False
+    nodes = list(ast.walk(tree))
+    imports = _import_heads_from_nodes(nodes)
+    return not (imports[_IMPORT_MODULE] or imports["*"]) and _helper_has_one_binding(table, nodes) and (
+        not _computed_namespace(nodes, table)
+    )
+
+
+def _repository_python_path(root: Path, path: Path) -> bool:
+    return path.suffix == PYTHON_SUFFIX and path.is_relative_to(root) and path.resolve() == path
+
+
+def _read_repository_source(
+    root: Path, origin: str, providers: dict[str, str] | None,
+) -> tuple[ast.Module, symtable.SymbolTable] | None:
+    path = Path(origin)
+    if providers is not None and origin not in providers:
+        return None
+    if not _repository_python_path(root, path):
+        return None
+    try:
+        return module_graph.parse_source(root, path.relative_to(root).as_posix())
+    except ValueError:
+        return None
+
+
+def _repository_import_helper(
+    discovery: _PythonDiscovery, source: Path, node: ast.ImportFrom,
+    providers: dict[str, str] | None,
+) -> bool:
+    base = _from_base(discovery.imports, source, node)
+    if base is None or (origin := discovery.origin(*base)) is None:
+        return False
+    parsed = _read_repository_source(discovery.imports.root, origin, providers)
+    return parsed is not None and _plain_import_helper(*parsed)
+
+
+def _module_qualified_head(alias: ast.alias) -> str | None:
+    if alias.name.partition(".")[0] != _IMPORTLIB:
+        return None
+    if not alias.asname:
+        return _IMPORTLIB
+    return alias.asname if alias.name == _IMPORTLIB else None
+
+
+def _module_loader_spelling(node: ast.Import | ast.ImportFrom, alias: ast.alias) -> tuple[str, ...] | None:
+    if isinstance(node, ast.ImportFrom):
+        return (alias.asname or alias.name,) if alias.name == _IMPORT_MODULE else None
+    head = _module_qualified_head(alias)
+    return (head, _IMPORT_MODULE) if head is not None else None
+
+
+def _declared_module_loaders(
+    imports: list[ast.Import | ast.ImportFrom],
+) -> Iterator[tuple[tuple[str, ...], ast.Import | ast.ImportFrom]]:
+    return (
+        (spelling, node) for node in imports for alias in node.names
+        if (spelling := _module_loader_spelling(node, alias)) is not None
+    )
+
+_ImportScope = (
+    ast.Module | _Function | ast.ClassDef | ast.Lambda
+    | ast.ListComp | ast.SetComp | ast.DictComp | ast.GeneratorExp
+)
+
+
+def _owns_lexical_expression(scope: _ImportScope, node: ast.AST) -> bool:
+    match scope:
+        case ast.FunctionDef(body=body) | ast.AsyncFunctionDef(body=body) | ast.ClassDef(body=body):
+            return node in body
+        case ast.Lambda(body=body):
+            return node is body
+        case _:
+            return True
+
+
+def _import_scope(node: ast.AST, parents: dict[ast.AST, ast.AST]) -> _ImportScope:
+    while (parent := parents.get(node)) is not None:
+        if isinstance(parent, _ImportScope) and _owns_lexical_expression(parent, node):
+            return parent
+        node = parent
+    assert isinstance(node, ast.Module)
+    return node
+
+
+def _lexical_lines(call: ast.Call, parents: dict[ast.AST, ast.AST]) -> set[int]:
+    scope: _ImportScope = _import_scope(call, parents)
+    lines = {0}
+    while not isinstance(scope, ast.Module):
+        lines.add(scope.lineno)
+        scope = _import_scope(scope, parents)
+        while isinstance(scope, ast.ClassDef):
+            scope = _import_scope(scope, parents)
+    return lines
+
+
+def _assigned_loader_lines(
+    table: symtable.SymbolTable, heads: set[str],
+) -> dict[str, set[int]]:
+    assignments: dict[str, set[int]] = defaultdict(set)
+    for scope, symbol in _loader_assignments(table, heads):
+        line = 0 if symbol.is_global() or symbol.is_nonlocal() else scope.get_lineno()
+        assignments[symbol.get_name()].add(line)
+    return assignments
+
+
+def _scope_line(node: ast.AST, parents: dict[ast.AST, ast.AST]) -> int:
+    scope = _import_scope(node, parents)
+    return 0 if isinstance(scope, ast.Module) else scope.lineno
+
+
+@dataclass(frozen=True)
+class _ModuleLoaderEvidence:
+    declarations: dict[tuple[str, ...], ast.Import | ast.ImportFrom]
+    assignment_lines: dict[str, set[int]]
+    parents: dict[ast.AST, ast.AST]
+
+    def prove(self, call: ast.Call, parts: tuple[str, ...]) -> ast.Import | ast.ImportFrom | None:
+        declaration = self.declarations.get(parts)
+        head = parts[0]
+        if declaration is None:
+            return None
+        lines = _lexical_lines(call, self.parents)
+        if (self.assignment_lines.get(head, set()) & lines
+                or _scope_line(declaration, self.parents) not in lines):
+            return None
+        return declaration
+
+
+@dataclass(frozen=True)
+class _ModuleImportResolver:
+    discovery: _PythonDiscovery
+    source: Path
+    providers: dict[str, str] | None
+    evidence: _ModuleLoaderEvidence
+    top_level: list[ast.stmt]
+    local_helper: bool
+
+    def resolve(self, call: ast.Call, parts: tuple[str, ...]) -> DynamicImport | None:
+        if parts == (_IMPORT_MODULE,) and self.local_helper:
+            return None
+        declaration = self.evidence.prove(call, parts)
+        if declaration is None:
+            return DynamicImport(call, _UNRESOLVED_BINDING)
+        if isinstance(declaration, ast.ImportFrom):
+            return self.from_import(call, declaration)
+        return self.standard(call)
+
+    def from_import(self, call: ast.Call, declaration: ast.ImportFrom) -> DynamicImport | None:
+        if not declaration.level and declaration.module == _IMPORTLIB:
+            return self.standard(call)
+        if declaration in self.top_level and _repository_import_helper(
+            self.discovery, self.source, declaration, self.providers,
+        ):
+            return None
+        return DynamicImport(call, _UNRESOLVED_BINDING)
+
+    def standard(self, call: ast.Call) -> DynamicImport:
+        shadow = _loader_shadow(self.discovery, self.source.as_posix(), _IMPORTLIB, {})
+        refusal = (
+            None if shadow is None else
+            f"repository module or package {shadow!r} provides {_IMPORTLIB!r}"
+        )
+        return DynamicImport(call, refusal)
+
+
+def _module_call_sites(
+    nodes: list[ast.AST], spellings: set[tuple[str, ...]],
+) -> list[tuple[ast.Call, tuple[str, ...]]]:
+    return [
+        (node, parts) for node in nodes
+        if isinstance(node, ast.Call) and (parts := callee_parts(node.func)) in spellings
+    ]
+
+
+def _unambiguous_imports(
+    declarations: dict[tuple[str, ...], ast.Import | ast.ImportFrom],
+    heads: Counter[str],
+    *, computed_namespace: bool,
+) -> dict[tuple[str, ...], ast.Import | ast.ImportFrom]:
+    if computed_namespace or heads["*"]:
+        return {}
+    return {parts: node for parts, node in declarations.items() if heads[parts[0]] == 1}
+
+
+@dataclass(frozen=True)
+class _DynamicBindings:
+    tree: ast.Module
+    table: symtable.SymbolTable
+    nodes: list[ast.AST]
+    imports: list[ast.Import | ast.ImportFrom]
+
+    def calls(
+        self, discovery: _PythonDiscovery, source: Path, providers: dict[str, str] | None,
+    ) -> Iterator[DynamicImport]:
+        declarations = dict(_declared_module_loaders(self.imports))
+        spellings = _MODULE_IMPORTS | declarations.keys()
+        calls = _module_call_sites(self.nodes, spellings)
+        if not calls:
+            return
+        reliable = _unambiguous_imports(
+            declarations, _imported_heads(self.imports),
+            computed_namespace=_computed_namespace(self.nodes, self.table),
+        )
+        evidence = _ModuleLoaderEvidence(
+            reliable, _assigned_loader_lines(self.table, {parts[0] for parts in spellings}),
+            _syntax_parents(self.nodes),
+        )
+        resolver = _ModuleImportResolver(
+            discovery, source, providers, evidence, self.tree.body,
+            _plain_import_helper(self.tree, self.table),
+        )
+        for call, parts in calls:
+            reference = resolver.resolve(call, parts)
+            if reference is not None:
+                yield reference
+
+
+def _relative_dynamic_import(
+    imports: PythonImports, source: Path, name: str, package: ast.expr | None,
+) -> tuple[str, list[str]] | None:
+    match package:
+        case ast.Name(id="__package__"):
+            module = name.lstrip(".")
+            return _relative_base(imports, source, module, len(name) - len(module))
+        case ast.Constant(value=str() as package_name):
+            return importlib.util.resolve_name(name, package_name), imports.directories(source)
+        case _:
+            raise ValueError("relative import requires __package__ or a literal package name")
 
 
 def dynamic_import_base(
-    imports: PythonImports, source: Path, call: ast.Call,
+    imports: PythonImports, source: Path, reference: DynamicImport,
 ) -> tuple[str, list[str]] | None:
     """Resolve the static import spelling and lookup directories for a dynamic import call."""
-    arguments = _call_arguments(call, _MODULE_IMPORT_SIGNATURE)
+    if reference.refusal is not None:
+        raise ValueError(reference.refusal)
+    arguments = _call_arguments(reference.call, _MODULE_IMPORT_SIGNATURE)
     name = string_literal(arguments["name"])
     if name is None:
         raise ValueError("module name must be a string literal")
-    if not name.startswith("."):
-        return name, imports.directories(source)
-    package = arguments.get("package")
-    if isinstance(package, ast.Name) and package.id == "__package__":
-        module = name.lstrip(".")
-        return _relative_base(imports, source, module, len(name) - len(module))
-    package_name = string_literal(package)
-    if package_name is not None:
-        return importlib.util.resolve_name(name, package_name), imports.directories(source)
-    raise ValueError("relative import requires __package__ or a literal package name")
-
+    if name.startswith("."):
+        return _relative_dynamic_import(imports, source, name, arguments.get("package"))
+    return name, imports.directories(source)
 
 def _dynamic_import_edges(
-    discovery: _PythonDiscovery, source: str, calls: list[ast.Call], paths: dict[str, str],
-    refusals: list[_GraphRow],
+    discovery: _PythonDiscovery, source: str, calls: list[DynamicImport], paths: dict[str, str],
+    refusals: list[ReaderDiagnostic],
 ) -> Iterator[Edge]:
-    for call in calls:
+    for reference in calls:
+        call = reference.call
         try:
-            base = dynamic_import_base(discovery.imports, Path(source), call)
+            base = dynamic_import_base(discovery.imports, Path(source), reference)
         except (TypeError, ValueError, ImportError) as error:
             refusals.append(unresolved(
                 source,
@@ -833,27 +1207,29 @@ class _PythonSource:
     positions: dict[str, int]
     refusals: dict[str, str]
     references: list[LoaderReference]
-    dynamic_imports: list[ast.Call]
+    dynamic_imports: list[DynamicImport]
 
 
-def extract_python(root: Path, source: str) -> _PythonSource:
+def extract_python(
+    root: Path, source: str, *,
+    discovery: _PythonDiscovery | None = None, providers: dict[str, str] | None = None,
+) -> _PythonSource:
     """Read imports and dynamic loader references together with their source binding context."""
     tree, table = module_graph.parse_source(root, source)
     nodes = list(ast.walk(tree))
     imports = [node for node in nodes if isinstance(node, _IMPORTS)]
+    if discovery is None:
+        discovery = _PythonDiscovery(PythonImports(root, (".",)), _repository_finder())
     return _PythonSource(
         imports, _loader_import_positions(tree), _loader_binding_refusals(table, nodes, imports),
         list(_loader_references(tree)),
-        [
-            node for node in nodes
-            if isinstance(node, ast.Call) and callee_parts(node.func) in _MODULE_IMPORTS
-        ],
+        list(_DynamicBindings(tree, table, nodes, imports).calls(discovery, Path(source), providers)),
     )
 
 
 def _python_edges(
     imports: PythonImports,
-    refusals: list[_GraphRow],
+    refusals: list[ReaderDiagnostic],
     *,
     inputs: _PythonGraphInputs,
 ) -> Iterator[Edge]:
@@ -862,7 +1238,7 @@ def _python_edges(
     discovery = _PythonDiscovery(imports, _repository_finder())
     paths = {str(imports.root / module): module for module in python_modules}
     for source in sorted(python_modules):
-        facts = extract_python(imports.root, source)
+        facts = extract_python(imports.root, source, discovery=discovery, providers=paths)
         for node in facts.imports:
             yield from _static_import_edges(discovery, source, node, paths, bindings=inputs.bindings)
         yield from _dynamic_import_edges(discovery, source, facts.dynamic_imports, paths, refusals)
@@ -945,17 +1321,6 @@ def _shim_string_items(value: ast.expr | None) -> set[str]:
     return set()
 
 
-def _shim_name_targets(target: ast.expr) -> Iterator[str]:
-    match target:
-        case ast.Name(id=name):
-            yield name
-        case ast.Tuple(elts=items) | ast.List(elts=items):
-            for item in items:
-                yield from _shim_name_targets(item)
-        case ast.Starred(value=value):
-            yield from _shim_name_targets(value)
-
-
 def _shim_assignment(
     statement: ast.stmt,
 ) -> tuple[list[ast.expr], ast.expr | None]:
@@ -984,7 +1349,7 @@ def _shim_assignments(statement: ast.stmt) -> Iterator[tuple[str, bool | str | N
     targets, value = _shim_assignment(statement)
     binding = _shim_assigned_value(value)
     for target in targets:
-        for name in _shim_name_targets(target):
+        for name in assignment_names(target):
             yield name, binding if isinstance(target, ast.Name) or binding is False else None
 
 
@@ -1012,7 +1377,7 @@ def _shim_import_bindings(
 
 def _shim_deleted_names(statement: ast.Delete) -> Iterator[str]:
     for target in statement.targets:
-        yield from _shim_name_targets(target)
+        yield from assignment_names(target)
 
 
 def _shim_python_bindings(
@@ -1035,6 +1400,12 @@ def _shim_python_bindings(
 def _record_shim_bindings(
     path: str, statement: ast.stmt, names: dict[str, _ShimBinding],
 ) -> Iterator[tuple[compat_shims.Finding, _ShimBinding]]:
+    match statement:
+        case ast.TypeAlias(name=ast.Name(id=name), value=value):
+            target = ".".join(callee_parts(value))
+            if target not in ("", name):
+                yield compat_shims.Finding(path, statement.lineno, name, target), True
+            return
     for name, original in _shim_ordinary_bindings(statement):
         if isinstance(original, str):
             binding = names.get(original, _PYTHON_BUILTINS.get(original))
@@ -1064,7 +1435,7 @@ def _shim_module_spec(
 
 
 def _external_shim_binding(spec: ModuleSpec, target: str) -> bool | None:
-    if spec.origin is None or not spec.origin.endswith(".py"):
+    if spec.origin is None or not spec.origin.endswith(PYTHON_SUFFIX):
         return None
     try:
         (_, tree), = _shim_python_tree(Path(spec.origin), spec.origin)
@@ -1113,7 +1484,7 @@ def _shim_python_target(
 def measure_compat_shims(
     context: compat_shims.Source, files: list[str],
 ) -> tuple[list[compat_shims.Finding], list[comments.ReadError]]:
-    """Find forwarding imports and aliases whose targets can be resolved by static inspection."""
+    """Find forwarding imports, assignments, and direct type aliases by static inspection."""
     imports = PythonImports(context.root, context.python_import_roots)
     discovery = _PythonDiscovery(imports, _repository_finder())
     trees, errors = comments.read_files(
@@ -1134,12 +1505,16 @@ def measure_compat_shims(
     return findings, errors
 
 
+type _GeneralityBinding = ast.stmt | ast.expr | ast.arg | _GeneralityImport | None
+type _GeneralityTarget = _GeneralityBinding | _GeneralityInstance
+
+
 @dataclass(eq=False)
 class _GeneralityScope:
     path: str
     parent: _GeneralityScope | None = None
     owner: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef | None = None
-    bindings: dict[str, list[object]] = field(default_factory=lambda: defaultdict(list))
+    bindings: dict[str, list[_GeneralityBinding]] = field(default_factory=lambda: defaultdict(list))
     globals: set[str] = field(default_factory=set)
     nonlocals: set[str] = field(default_factory=set)
 
@@ -1161,7 +1536,7 @@ class _GeneralityScope:
             scope = scope.parent
         return scope
 
-    def lookup(self, name: str) -> tuple[_GeneralityScope, object | None]:
+    def lookup(self, name: str) -> tuple[_GeneralityScope, _GeneralityBinding]:
         if name in self.globals:
             return self.module().lookup(name)
         if name not in self.nonlocals and name in self.bindings:
@@ -1381,7 +1756,7 @@ class _GeneralityPython(ast.NodeVisitor):
     def definition(scope: _GeneralityScope, node: ast.stmt | ast.expr, name: str) -> generality.Definition:
         return generality.Definition(scope.path, node.lineno, scope.qualified(name))
 
-    def _imported(self, binding: _GeneralityImport, seen: frozenset[_SeenBinding]) -> object:
+    def _imported(self, binding: _GeneralityImport, seen: frozenset[_SeenBinding]) -> _GeneralityTarget:
         origin = self.discovery.origin(binding.module, binding.directories)
         scope = self.modules.get(origin) if origin is not None else None
         if scope is None or not binding.name:
@@ -1391,7 +1766,7 @@ class _GeneralityPython(ast.NodeVisitor):
 
     def _attribute(
         self, scope: _GeneralityScope, node: ast.Attribute, seen: frozenset[_SeenBinding],
-    ) -> object:
+    ) -> _GeneralityTarget:
         owner = self.resolve(scope, node.value, seen)
         if isinstance(owner, _GeneralityImport):
             module = f"{owner.module}.{owner.name}" if owner.name else owner.module
@@ -1404,7 +1779,9 @@ class _GeneralityPython(ast.NodeVisitor):
                 return self.resolve(self.scopes[owner], bindings[0], seen)
         return None
 
-    def _parameter_type(self, scope: _GeneralityScope, arg: ast.arg, seen: frozenset[_SeenBinding]) -> object:
+    def _parameter_type(
+        self, scope: _GeneralityScope, arg: ast.arg, seen: frozenset[_SeenBinding],
+    ) -> _GeneralityInstance | None:
         function = scope.owner
         parent = scope.parent
         assert parent is not None and isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef))
@@ -1414,7 +1791,9 @@ class _GeneralityPython(ast.NodeVisitor):
             return _GeneralityInstance(owner)
         return self._instance(parent, arg.annotation, seen)
 
-    def _instance(self, scope: _GeneralityScope, expression: object, seen: frozenset[_SeenBinding]) -> object:
+    def _instance(
+        self, scope: _GeneralityScope, expression: ast.expr | None, seen: frozenset[_SeenBinding],
+    ) -> _GeneralityInstance | None:
         expression = expression.value if isinstance(expression, ast.Subscript) else expression
         resolved = self.resolve(scope, expression, seen)
         return _GeneralityInstance(resolved) if isinstance(resolved, ast.ClassDef) else None
@@ -1426,14 +1805,16 @@ class _GeneralityPython(ast.NodeVisitor):
         )
 
     def resolve(
-        self, scope: _GeneralityScope, node: object, seen: frozenset[_SeenBinding] = frozenset(),
-    ) -> object:
+        self, scope: _GeneralityScope, node: _GeneralityBinding, seen: frozenset[_SeenBinding] = frozenset(),
+    ) -> _GeneralityTarget:
         key = (scope, id(node))
         if key in seen:
             return None
         return self._resolve_node(scope, node, seen | {key})
 
-    def _resolve_node(self, scope: _GeneralityScope, node: object, seen: frozenset[_SeenBinding]) -> object:
+    def _resolve_node(
+        self, scope: _GeneralityScope, node: _GeneralityBinding, seen: frozenset[_SeenBinding],
+    ) -> _GeneralityTarget:
         match node:
             case ast.Name(id=name):
                 owner, value = scope.lookup(name)
@@ -1452,7 +1833,9 @@ class _GeneralityPython(ast.NodeVisitor):
         match node:
             case ast.Subscript(value=table, ctx=ast.Load()):
                 self._record_table(scope, table)
-            case ast.Call(func=ast.Attribute(value=table, attr="get" | "pop" | "setdefault")):
+            case ast.Call(func=ast.Attribute(value=table, attr=method)) if method in (
+                DICT_GET, dict.pop.__name__, dict.setdefault.__name__,
+            ):
                 self._record_table(scope, table)
             case ast.Compare(ops=ops, comparators=operands):
                 for operator, table in zip(ops, operands, strict=True):
@@ -1480,7 +1863,7 @@ class _GeneralityPython(ast.NodeVisitor):
             callee_parts(decorator)[-1:] == ("classmethod",) for decorator in target.decorator_list
         )
 
-    def _call_definition(self, target: object) -> _Function | None:
+    def _call_definition(self, target: _GeneralityTarget) -> _Function | None:
         if isinstance(target, ast.ClassDef):
             methods = self.scopes[target].bindings.get("__init__", [])
             target = methods[0] if len(methods) == 1 else None
@@ -1516,7 +1899,7 @@ class _GeneralityPython(ast.NodeVisitor):
         })
 
     def _possible_targets(
-        self, scope: _GeneralityScope, expression: ast.expr, seen: set[object],
+        self, scope: _GeneralityScope, expression: ast.expr, seen: set[_GeneralityTarget],
     ) -> Iterator[_Function]:
         target = self.resolve(scope, expression)
         if target in seen:
@@ -1537,7 +1920,7 @@ class _GeneralityPython(ast.NodeVisitor):
         if not targets:
             result.unavailable(self.definition(scope, call, "<call>"), "computed call target")
 
-    def _base_class(self, scope: _GeneralityScope, expression: ast.expr) -> object:
+    def _base_class(self, scope: _GeneralityScope, expression: ast.expr) -> _GeneralityTarget:
         if isinstance(expression, ast.Subscript):
             expression = expression.value
         return self.resolve(scope, expression)
@@ -1547,7 +1930,7 @@ class _GeneralityPython(ast.NodeVisitor):
             _generality_protocol(self._base_class(self.classes[cls], base)) for base in cls.bases
         )
 
-    def _typed_implementations(self) -> Iterator[tuple[object, ast.ClassDef]]:
+    def _typed_implementations(self) -> Iterator[tuple[_GeneralityTarget, ast.ClassDef]]:
         protocols = {cls for cls in self.classes if self._protocol(cls)}
         for scope, annotation in self.annotations:
             protocol = self._base_class(scope, annotation.annotation)
@@ -1555,7 +1938,7 @@ class _GeneralityPython(ast.NodeVisitor):
             if protocol in protocols and isinstance(implementation, _GeneralityInstance):
                 yield protocol, implementation.cls
 
-    def _implementation_counts(self) -> Counter[object]:
+    def _implementation_counts(self) -> Counter[_GeneralityTarget]:
         relationships = {
             (self._base_class(scope, base), cls) for cls, scope in self.classes.items() for base in cls.bases
         }
@@ -1567,7 +1950,7 @@ class _GeneralityPython(ast.NodeVisitor):
         kind = "single_implementation"
         for cls, scope in self.classes.items():
             definition = self.definition(scope, cls, cls.name)
-            if result.definition_is_public(policy, definition, ((kind, ""),)):
+            if result.definition_is_public(policy, definition):
                 continue
             if implementations[cls] == 1:
                 result.findings.append(generality.Finding(definition, kind))
@@ -1597,10 +1980,7 @@ class _GeneralityPython(ast.NodeVisitor):
             info.collect(policy, result)
 
 
-TYPING_MODULES = ("typing", "typing_extensions")
-
-
-def _generality_protocol(binding: object) -> bool:
+def _generality_protocol(binding: _GeneralityTarget) -> bool:
     return (
         isinstance(binding, _GeneralityImport)
         and binding.module in TYPING_MODULES
@@ -1733,7 +2113,7 @@ def _selection_parts(
     if (
         isinstance(node, ast.Call)
         and isinstance(node.func, ast.Attribute)
-        and node.func.attr == "get"
+        and node.func.attr == DICT_GET
         and node.args
     ):
         return node.func.value, node.args[0]
@@ -2458,10 +2838,6 @@ def measure_shapes(root: Path, paths: list[str]) -> list[DefinitionShape]:
     ]
 
 
-_SUBPROCESS_LAUNCHES = frozenset({
-    "subprocess.Popen", "subprocess.run", "subprocess.call",
-    "subprocess.check_call", "subprocess.check_output",
-})
 _EXEC_ARGV_LAUNCHES = frozenset({"os.execv", "os.execve", "os.execvp", "os.execvpe"})
 _FILE_OPEN_PARAMETERS = {
     "open": "file", "builtins.open": "file", "io.open": "file", "os.open": "path",
@@ -2491,7 +2867,7 @@ def _argv_program(operand: ast.expr | None) -> ast.expr | None:
 
 
 def _command_operand(call: ast.Call, target: str) -> ast.expr | None:
-    if target in _SUBPROCESS_LAUNCHES:
+    if target in SUBPROCESS_LAUNCHES:
         return _argv_program(_surface_operand(call, 0, "args"))
     if target in _EXEC_ARGV_LAUNCHES:
         return _argv_program(_surface_operand(call, 1, "args"))
@@ -2504,7 +2880,7 @@ def _subprocess_program(call: ast.Call) -> ast.expr | None:
 
 
 def _variant_command_operand(call: ast.Call, target: str) -> ast.expr | None:
-    if target in _SUBPROCESS_LAUNCHES:
+    if target in SUBPROCESS_LAUNCHES:
         return _subprocess_program(call)
     if target in _EXEC_ARGV_LAUNCHES:
         return _surface_operand(call, 0, "file" if target.endswith(("p", "pe")) else "path")
@@ -3135,7 +3511,7 @@ def _raw_changes(function: ast.FunctionDef | ast.AsyncFunctionDef) -> list[_Chan
     )
 
 
-def _child_nodes(value: object) -> list[ast.AST]:
+def _child_nodes(value: _ParallelAstField) -> list[ast.AST]:
     if isinstance(value, list):
         return [child for child in value if isinstance(child, ast.AST)]
     return [value] if isinstance(value, ast.AST) else []
@@ -3198,13 +3574,7 @@ def _docstring_change(
 ) -> bool:
     """Whether TARGET is the first statement's string, the only docstring."""
     statement = _statement(target, parents)
-    return (
-        bool(function.body)
-        and function.body[0] is statement
-        and isinstance(statement, ast.Expr)
-        and isinstance(statement.value, ast.Constant)
-        and isinstance(statement.value.value, str)
-    )
+    return bool(function.body) and function.body[0] is statement and is_docstring(statement)
 
 
 def _constant_statement_change(
@@ -3370,7 +3740,106 @@ def _empty_string_edit(change: _Change) -> bool:
 _MODULE_COMPILE_MODE = "exec"
 
 
-def _checked_mutation(mutation: Mutation, expected: str, origin: _MutationLocation) -> Mutation:
+_NAMESPACE_ATTRIBUTES = (PYTHON_NAMESPACE_FIELDS - {"__getattribute__"}) | {
+    "__setattr__", "f_builtins", "f_locals",
+}
+_NAMESPACE_NAMES = _NAMESPACE_ATTRIBUTES | {
+    "*", "__import__", "builtins", "eval", "exec", "globals", "locals", "setattr", "vars",
+}
+
+
+def _definition_scope(
+    table: symtable.SymbolTable | None, owner: ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef,
+) -> symtable.SymbolTable | None:
+    if table is None:
+        return None
+    kind = "class" if isinstance(owner, ast.ClassDef) else "function"
+    definitions = {
+        (str(child.get_type()), child.get_name(), child.get_lineno()): child
+        for child in table.get_children()
+    }
+    return definitions.get((kind, owner.name, owner.lineno))
+
+
+def _binding_scope(
+    table: symtable.SymbolTable, module: ast.Module, function: ast.FunctionDef | ast.AsyncFunctionDef,
+) -> symtable.SymbolTable | None:
+    if function in module.body:
+        return _definition_scope(table, function)
+    for owner in module.body:
+        if isinstance(owner, ast.ClassDef) and function in owner.body:
+            return _definition_scope(_definition_scope(table, owner), function)
+    return None
+
+
+def _symbol_names(
+    table: symtable.SymbolTable | None, predicate: Callable[[symtable.Symbol], bool],
+) -> set[str]:
+    if table is None:
+        return set()
+    return {symbol.get_name() for symbol in table.get_symbols() if predicate(symbol)}
+
+
+def _unbound_reads(
+    original: symtable.SymbolTable | None, mutated: symtable.SymbolTable | None,
+    module: symtable.SymbolTable,
+) -> set[str]:
+    local_reads = _symbol_names(original, symtable.Symbol.is_local) & _symbol_names(
+        original, symtable.Symbol.is_referenced,
+    )
+    global_reads = _symbol_names(mutated, symtable.Symbol.is_global) & _symbol_names(
+        mutated, symtable.Symbol.is_referenced,
+    )
+    globals_bound = (
+        _symbol_names(module, symtable.Symbol.is_assigned)
+        | _symbol_names(module, symtable.Symbol.is_imported)
+        | _symbol_names(module, symtable.Symbol.is_declared_global)
+    )
+    missing = (local_reads & global_reads) - globals_bound - vars(builtins).keys()
+    return {name for name in missing if not (name.startswith("__") and name.endswith("__"))}
+
+
+def _namespace_access(node: ast.AST, names: frozenset[str], writes: Collection[str] = ()) -> bool:
+    match node:
+        case ast.Attribute(attr=name, ctx=ast.Store()) if name in writes:
+            return True
+        case ast.Constant(value=value):
+            return value in _NAMESPACE_ATTRIBUTES
+        case (
+            ast.Name(id=name) | ast.Attribute(attr=name) | ast.alias(name=name)
+            | ast.FunctionDef(name=name) | ast.AsyncFunctionDef(name=name) | ast.ClassDef(name=name)
+            | ast.ExceptHandler(name=name) | ast.MatchAs(name=name) | ast.MatchStar(name=name)
+            | ast.TypeVar(name=name) | ast.TypeVarTuple(name=name) | ast.ParamSpec(name=name)
+        ):
+            return name in names
+    return False
+
+
+def _deletion_mutation(
+    mutation: Mutation, changed: bytes, origin: _MutationLocation,
+    function: ast.FunctionDef | ast.AsyncFunctionDef,
+) -> Mutation:
+    try:
+        original = symtable.symtable(origin.source, origin.path, _MODULE_COMPILE_MODE)
+        mutated = symtable.symtable(changed.decode("utf-8"), origin.path, _MODULE_COMPILE_MODE)
+    except SyntaxError:
+        return mutation
+    missing = _unbound_reads(
+        _binding_scope(original, origin.module, function),
+        _binding_scope(mutated, origin.module, function),
+        mutated,
+    )
+    if missing and not any(
+        _namespace_access(node, _NAMESPACE_NAMES, missing) for node in ast.walk(origin.module)
+    ):
+        return replace(mutation, rule="deletion removes a retained local binding")
+    return mutation
+
+
+def _checked_mutation(
+    mutation: Mutation, expected: str, origin: _MutationLocation,
+    function: ast.FunctionDef | ast.AsyncFunctionDef,
+) -> Mutation:
     original = origin.source.encode("utf-8")
     for candidate in (mutation, replace(mutation, replacement=f"({mutation.replacement})")):
         changed = candidate.apply(original)
@@ -3378,6 +3847,8 @@ def _checked_mutation(mutation: Mutation, expected: str, origin: _MutationLocati
             tree = ast.parse(changed, filename=origin.path)
             if ast.dump(tree) == expected:
                 compile(changed, origin.path, _MODULE_COMPILE_MODE)
+                if candidate.operator == "delete":
+                    return _deletion_mutation(candidate, changed, origin, function)
                 return candidate
         except SyntaxError:
             continue
@@ -3407,7 +3878,7 @@ def _mutation(
     expected = ast.dump(_ast_mutated(origin.module, origin.function_index, change))
     if expected == origin.original:
         return replace(mutation, rule="unparsed source unchanged")
-    return _checked_mutation(mutation, expected, origin)
+    return _checked_mutation(mutation, expected, origin, function)
 
 
 def _mutations(
@@ -3545,6 +4016,92 @@ def _bound_test_references(relative: str, source: str) -> set[str]:
     }
 
 
+_UNSTABLE_TEST_NAMES = _NAMESPACE_ATTRIBUTES | {
+    "*", "eval", "exec", "globals", "locals", "vars", "setattr", "delattr", "patch", "__test__",
+}
+
+
+def _test_binding(node: ast.AST) -> str:
+    match node:
+        case ast.Global() | ast.Nonlocal() | ast.Attribute(ctx=ast.Store() | ast.Del()):
+            return "*"
+        case ast.Name(id=name, ctx=ast.Del()):
+            return name
+    if _namespace_access(node, _UNSTABLE_TEST_NAMES):
+        return "*"
+    return _bound_name(node) or ""
+
+
+def _stable_test_imports(nodes: list[ast.AST], bindings: Counter[str]) -> dict[str, str]:
+    return {
+        local: target for local, target in _test_import_bindings(nodes)
+        if bindings[local.split(".", 1)[0]] == 1
+    }
+
+
+def _test_callee(node: ast.expr, imports: dict[str, str]) -> str:
+    paths = {".".join(module_graph.callee_parts(node))}
+    return next(
+        (target for local, imported in imports.items()
+         for target in _qualify_test_paths(paths, local, imported)),
+        "",
+    )
+
+
+def _ordinary_test(
+    node: ast.stmt, bindings: Counter[str], imports: dict[str, str],
+) -> TypeGuard[ast.FunctionDef]:
+    return (
+        isinstance(node, ast.FunctionDef) and node.name.startswith("test_") and bindings[node.name] == 1
+        and all(
+            isinstance(mark, ast.Call) and _test_callee(mark.func, imports) == "pytest.mark.parametrize"
+            for mark in node.decorator_list
+        )
+    )
+
+
+def _test_function_calls(
+    function: ast.FunctionDef, module_imports: dict[str, str], bindings: Counter[str],
+) -> set[str]:
+    imports = module_imports.copy()
+    calls: set[str] = set()
+    top_level = set(function.body)
+    for node in _walk(function):
+        if node in top_level:
+            imports.update(_stable_test_imports([node], bindings))
+        if isinstance(node, ast.Call):
+            calls.add(_test_callee(node.func, imports))
+    calls.discard("")
+    return calls
+
+
+def _exact_test_functions(relative: str, source: str) -> dict[str, set[str]]:
+    tree = parse_tree(relative, source)
+    if "::" in relative:
+        return {}
+    bindings = Counter(_test_binding(node) for node in ast.walk(tree))
+    if bindings["*"]:
+        return {}
+    imports: dict[str, str] = {}
+    functions: dict[str, set[str]] = {}
+    for statement in tree.body:
+        if _ordinary_test(statement, bindings, imports):
+            functions[statement.name] = _test_function_calls(statement, imports, bindings)
+        imports.update(_stable_test_imports([statement], bindings))
+    return functions
+
+
+def _exact_test_cohort(
+    files: tuple[str, ...], functions: dict[str, dict[str, set[str]]], wanted: set[str],
+) -> tuple[str, ...]:
+    witnesses: list[str] = []
+    for file in files:
+        witnesses.extend(f"{file}::{name}" for name, calls in functions[file].items() if calls & wanted)
+    if len(witnesses) == sum(max(1, len(functions[file])) for file in files):
+        return ()
+    return tuple(witnesses)
+
+
 def _reference_rank(
     used: set[str], modules: frozenset[str], names: set[str], name: str,
 ) -> tuple[bool, int, int]:
@@ -3569,22 +4126,20 @@ def _preferred_test_cohort(
 
 def _preferred_pytest_tests(
     functions: list[FunctionShape], tests: dict[str, tuple[str, ...]],
-    root: Path, module_names: dict[str, frozenset[str]], *,
-    read_source: Callable[[Path, str], str],
+    module_names: dict[str, frozenset[str]], references: dict[str, set[str]],
+    exact: dict[str, dict[str, set[str]]],
 ) -> dict[str, tuple[str, ...]]:
-    references = {
-        relative: _bound_test_references(relative, read_source(root, relative))
-        for relative in dict.fromkeys(relative for cohort in tests.values() for relative in cohort)
-    }
     names: dict[str, set[str]] = {}
     for function in functions:
         names.setdefault(function.path, set()).add(function.name)
-    return {
-        function.identity: _preferred_test_cohort(
-            function, tests[function.identity], references, module_names[function.path], names[function.path],
-        )
-        for function in functions
-    }
+    preferred = {}
+    for function in functions:
+        files = tests[function.identity]
+        modules = module_names[function.path]
+        selected = _preferred_test_cohort(function, files, references, modules, names[function.path])
+        wanted = {f"{module}.{function.name}" for module in modules}
+        preferred[function.identity] = _exact_test_cohort(selected or files, exact, wanted) or selected
+    return preferred
 
 
 def mutation_test_cohorts(
@@ -3597,8 +4152,12 @@ def mutation_test_cohorts(
     tests = _tests_by_function(
         context.root, functions, test_files, module_names, read_source=read_source,
     )
-    preferred = (
-        _preferred_pytest_tests(functions, tests, context.root, module_names, read_source=read_source)
-        if test_runner == "pytest" else {}
-    )
-    return tests, preferred
+    if test_runner != "pytest":
+        return tests, {}
+    sources = {
+        relative: read_source(context.root, relative)
+        for relative in dict.fromkeys(itertools.chain.from_iterable(tests.values()))
+    }
+    references = {relative: _bound_test_references(relative, source) for relative, source in sources.items()}
+    exact = {relative: _exact_test_functions(relative, source) for relative, source in sources.items()}
+    return tests, _preferred_pytest_tests(functions, tests, module_names, references, exact)

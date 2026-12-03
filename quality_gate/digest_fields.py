@@ -5,13 +5,16 @@ import re
 import tomllib
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
+from datetime import date, datetime, time
 from fnmatch import fnmatchcase
 from functools import partial
 from itertools import pairwise
+from typing import NamedTuple, TypeGuard
 
 from .json_input import load_json
 
-HEX_WIDTHS = {"sha256": 64, "sha384": 96, "sha512": 128}
+SHA256 = "sha256"
+HEX_WIDTHS = {SHA256: 64, "sha384": 96, "sha512": 128}
 _LOWER_HEX = re.compile(rb"[0-9a-f]+")
 _YAML_KEY = re.compile(rb"""([A-Za-z_][\w.-]*|'[\w.-]+'|"[\w.-]+"):(?:[ \t]+(.*))?\Z""")
 _YAML_ONE_LINE = re.compile(rb"(?:'[^']*'|\"[^\"\\]*\"|\[\]|\{\})(?:[ \t]+#.*)?\Z")
@@ -23,6 +26,32 @@ _YAML_OPAQUE_UNSUPPORTED = re.compile(rb"""['"[\]{}!&*|>]""")
 
 Span = tuple[int, int]
 Pointer = tuple[str, ...]
+type RecordValue = (
+    str | int | float | bool | date | datetime | time | None
+    | dict[str, RecordValue] | list[RecordValue]
+)
+
+
+def is_record_value[Value](decoded: Value) -> TypeGuard[RecordValue]:
+    """Validate values in decoded JSON or TOML trees, whose keys are strings."""
+    pending = [decoded]
+    while pending:
+        match pending.pop():
+            case dict() as mapping:
+                pending.extend(mapping.values())
+            case list() as sequence:
+                pending.extend(sequence)
+            case str() | int() | float() | date() | time() | None:
+                continue
+            case _:
+                return False
+    return True
+
+
+class _ComparedValue(NamedTuple):
+    pointer: Pointer
+    original: RecordValue
+    marked: RecordValue
 
 
 @dataclass(frozen=True)
@@ -85,42 +114,46 @@ def _markers(source_bytes: bytes, spans: set[Span]) -> tuple[bytearray, dict[str
     return marked, markers
 
 
-def _paired_children(original: object, marked: object) -> Iterable[tuple[str, object, object]]:
+def _paired_children(value: _ComparedValue) -> Iterable[_ComparedValue]:
+    pointer, original, marked = value
     if original == marked:
         return
     match original, marked:
         case dict() as before, dict() as after if before.keys() == after.keys():
             for key in before:
                 assert isinstance(key, str)
-                yield key, before[key], after[key]
+                yield _ComparedValue((*pointer, key), before[key], after[key])
         case list() as before, list() as after if len(before) == len(after):
             for index, (old, new) in enumerate(zip(before, after, strict=True)):
-                yield str(index), old, new
+                yield _ComparedValue((*pointer, str(index)), old, new)
 
 
 def _bound_markers(
-    original: object, marked: object, source_bytes: bytes, markers: dict[str, Span],
+    root: _ComparedValue, source_bytes: bytes, markers: dict[str, Span],
 ) -> dict[Span, Pointer]:
     bound: dict[Span, Pointer] = {}
-    pending: list[tuple[Pointer, object, object]] = [((), original, marked)]
+    pending = [root]
     while pending:
-        pointer, old, new = pending.pop()
+        value = pending.pop()
+        pointer, old, new = value
         span = markers.get(new) if isinstance(new, str) else None
         if span is not None and old == source_bytes[slice(*span)].decode("ascii"):
             bound[span] = pointer
-        pending.extend(((*pointer, key), before, after) for key, before, after in _paired_children(old, new))
+        pending.extend(_paired_children(value))
     return bound
 
 
-def _marked_fields(
-    parse: Callable[[str], object], source_bytes: bytes, spans: set[Span],
+def _marked_fields[Decoded](
+    parse: Callable[[str], Decoded], source_bytes: bytes, spans: set[Span],
 ) -> dict[Span, Pointer]:
     """Require a marked span to be the entire parsed scalar at the same pointer."""
     try:
         marked, markers = _markers(source_bytes, spans)
-        return _bound_markers(
-            parse(source_bytes.decode("utf-8")), parse(marked.decode("utf-8")), source_bytes, markers,
-        )
+        original = parse(source_bytes.decode("utf-8"))
+        modified = parse(marked.decode("utf-8"))
+        if is_record_value(original) and is_record_value(modified):
+            return _bound_markers(_ComparedValue((), original, modified), source_bytes, markers)
+        return {}
     except (ValueError, RecursionError):
         return {}
 

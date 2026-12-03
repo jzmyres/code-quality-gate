@@ -81,10 +81,10 @@ baseline = "floor.toml"
 """
 
 
+@dataclasses.dataclass(frozen=True)
 class _SleepSpec:
-    def __init__(self, sleep_seconds: int, budget_seconds: int) -> None:
-        self.sleep_seconds = sleep_seconds
-        self.budget_seconds = budget_seconds
+    sleep_seconds: int
+    budget_seconds: int
 
 
 def _parse_sleep(raw: dict[str, object], root: Path, path: Path, full_key: str) -> ParsedSpec:

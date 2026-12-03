@@ -10,13 +10,16 @@ import unittest
 from types import SimpleNamespace
 from unittest import mock
 
-from quality_gate.files import GitExecution
+from quality_gate import fails_first
+from quality_gate.adapters import load_config
+from quality_gate.files import GitExecution, MeasurementUnavailableError
 from quality_gate.runner import RunResult
 from support import (
     BASE_CONFIG,
     GATE,
     PYTHON_TEST_HEADER,
     FixtureCase,
+    fixture_context,
     report_field,
     report_rows,
     report_text,
@@ -43,6 +46,7 @@ tests_pattern = '^Ran (\d+) tests? in'
 """.replace("@RUN@", json.dumps(["{python}", str(SHARDS), "-s", "tests"]))
 TEST_FILE = "tests/test_feature.py"
 TEST_ID = "test_feature.Feature.test_new"
+OLD_TEST_ID = "test_feature.Feature.test_old"
 DOCTEST_FILE = "tests/shell-tests.txt"
 DOCTEST_SUITE = r"""
 [checks.unit]
@@ -86,6 +90,7 @@ NEW_TEST = """
         self.assertEqual(a.answer, 2)
 """
 GREEN_TEST = NEW_TEST.replace("a.answer, 2", "a.answer, 1")
+TEST_ONLY_REASON = "test-only change: no production file changed, nothing to prove red"
 ERT_SUITE = """
 [checks.ert]
 adapter = "elisp_tests"
@@ -114,6 +119,9 @@ ERT_LAUNCHER = """\
 (load (expand-file-name "tests/cases.el") nil t)
 (ert-run-tests-batch-and-exit t)
 """
+PRESERVING_KEY = 'preserving_subjects = ["refactor ("]\n'
+REFACTOR_SUBJECT = "refactor (move the answer)"
+FIX_SUBJECT = "fix (adjust the answer)"
 
 
 def _check_with_classes(*classes: str) -> str:
@@ -143,11 +151,267 @@ class FailsFirstTests(FixtureCase):
         self.assertGreater(report_field(result, float, "duration_seconds"), 0)
         return result
 
+    def judge_commit_kind(
+        self, subject: str, *, assertion: str = "passing", ert: bool = False,
+        dirty: str | None = None, later_commit: str | None = None,
+    ) -> tuple[dict[str, object], str]:
+        language = "el" if ert else "py"
+        production = f"a.{language}"
+        old = "tests/cases.el" if ert else TEST_FILE
+        old_test = (
+            "(ert-deftest gpw-old () (let ((answer gpw-answer)) (should (memq answer '(1 2)))))\n"
+            if ert else PYTHON_TEST_HEADER + OLD_TEST.replace(
+                "a.answer = 2", "answer = a.answer\n        self.assertIn(answer, (1, 2))",
+            )
+        )
+        if ert:
+            self.use_ert()
+        self.add_file(old, old_test)
+        self.commit_all()
+        self.base_sha = self.git("rev-parse", "HEAD").stdout.strip()
+
+        key = 'test_classes = ["test", "suites"]' if ert else 'test_classes = ["test"]'
+        config = self.read_file("quality-gate.toml").replace(key + "\n", key + "\n" + PRESERVING_KEY)
+        self.write_config(config)
+        answer = 2 if assertion == "failing" else 1
+        source = (
+            f"(setq gpw-answer {answer})\n(defun gpw-moved-answer () gpw-answer)\n"
+            if ert else f"answer = {answer}\nmoved_answer = answer\n"
+        )
+        self.add_file(production, source)
+        if assertion == "setup":
+            if ert:
+                test = old_test.replace("((answer gpw-answer))", "((answer (identity gpw-answer)))")
+                test = test.replace("(memq answer '(1 2))", "(memq\n  answer  '(1 2))")
+            else:
+                test = old_test.replace("answer = a.answer", 'answer = int("1")')
+                test = test.replace(
+                    "self.assertIn(answer, (1, 2))", "self.assertIn(\n            answer, (1, 2),\n        )",
+                )
+        else:
+            if ert:
+                value = "(gpw-moved-answer)" if assertion == "missing" else "gpw-answer"
+                test = old_test + f"(ert-deftest gpw-new () (should (= {value} {answer})))\n"
+            else:
+                value = "a.moved_answer" if assertion == "missing" else "a.answer"
+                test = old_test + NEW_TEST.replace("a.answer, 2", f"{value}, {answer}")
+                if assertion == "import":
+                    test += "\nfrom a import (\n    answer,\n    moved_answer as moved,\n)\n"
+                elif assertion == "load_error":
+                    test += ('\nif not hasattr(a, "moved_answer"):\n'
+                             '    raise ValueError("base setup failed")\n')
+        self.add_file(old, test)
+        self.commit_all(subject)
+        if later_commit:
+            self.add_file("b.py", "answer = 3\n")
+            self.commit_all(later_commit)
+        if dirty == "untracked":
+            self.add_file("b.py", "answer = 3\n")
+        elif dirty:
+            self.add_file(production, source + "\n")
+            if dirty == "staged":
+                self.git("add", production)
+        process, document = self.run_json("--only", "fails-first", "--diff-base", self.base_sha)
+        self.assertIn("checks", document, process.stderr)
+        return self.check_by_id(document, "fails-first"), process.stderr
+
+    def assert_preserving_pass(self, *, ert: bool = False) -> None:
+        result, output = self.judge_commit_kind(REFACTOR_SUBJECT, ert=ert)
+        self.assertEqual(result["outcome"], "pass", result)
+        self.assertEqual(report_value(result, "measurement", "commit_kind"), "preserving")
+        self.assertEqual(report_value(result, "measurement", "proved_red"), 0)
+        self.assertIn("passed on the base", output)
+
+    def test_refactor_accepts_a_new_test_passing_on_base(self) -> None:
+        self.assert_preserving_pass()
+
+    def test_ert_refactor_accepts_a_new_test_passing_on_base(self) -> None:
+        self.assert_preserving_pass(ert=True)
+
+    def assert_hidden_behaviour_change(self, name: str, *, ert: bool = False) -> None:
+        result, output = self.judge_commit_kind(REFACTOR_SUBJECT, assertion="failing", ert=ert)
+        self.assertEqual(result["outcome"], "fail", result)
+        finding, = report_rows(result, "findings")
+        self.assertEqual((finding["subject"], finding["status"], finding["blocking"]),
+                         (name, "hidden_behaviour_change", True))
+        self.assertIn("preserving", output)
+        self.assertIn(name, output)
+
+    def test_refactor_refuses_an_assertion_failure_on_base(self) -> None:
+        self.assert_hidden_behaviour_change(TEST_ID)
+
+    def test_ert_refactor_refuses_an_assertion_failure_on_base(self) -> None:
+        self.assert_hidden_behaviour_change("gpw-new", ert=True)
+
+    def assert_missing_definition(self, name: str, *, ert: bool = False) -> None:
+        result, output = self.judge_commit_kind(REFACTOR_SUBJECT, assertion="missing", ert=ert)
+        self.assertEqual(result["outcome"], "pass", result)
+        self.assertEqual(report_value(result, "measurement", "proved_red"), 0)
+        finding, = report_rows(result, "findings")
+        self.assertEqual((finding["subject"], finding["status"], finding["blocking"]),
+                         (name, "not_runnable_on_base", False))
+        self.assertIn(f"{name} not runnable on the base", output)
+
+    def test_refactor_allows_a_missing_definition_on_base(self) -> None:
+        self.assert_missing_definition(TEST_ID)
+
+    def test_ert_refactor_allows_a_missing_definition_on_base(self) -> None:
+        self.assert_missing_definition("gpw-new", ert=True)
+
+    def refactor_sources(
+        self, source: str, before: str, after: str, test_file: str, test: str,
+    ) -> dict[str, object]:
+        self.add_file(source, before)
+        key = 'test_classes = ["test", "suites"]' if source.endswith(".el") else 'test_classes = ["test"]'
+        config = self.read_file("quality-gate.toml").replace(key + "\n", key + "\n" + PRESERVING_KEY)
+        self.write_config(config)
+        self.commit_all()
+        self.base_sha = self.git("rev-parse", "HEAD").stdout.strip()
+        self.add_file(source, after)
+        self.add_file(test_file, test)
+        self.commit_all(REFACTOR_SUBJECT)
+        return self.check()
+
+    def test_refactor_refuses_a_dict_to_dataclass_behaviour_change(self) -> None:
+        before = 'def result():\n    return {"field": 1}\n'
+        after = ("from dataclasses import dataclass\n\n@dataclass\nclass Result:\n"
+                 "    field: int = 1\n\ndef result():\n    return Result()\n")
+        test = "import unittest\nimport a\n\nclass Feature(unittest.TestCase):\n"
+        test += NEW_TEST.replace("a.answer, 2", "a.result().field, 1")
+        result = self.refactor_sources("a.py", before, after, TEST_FILE, test)
+        self.assertEqual(result["outcome"], "fail", result)
+        finding, = report_rows(result, "findings")
+        self.assertEqual((finding["subject"], finding["status"]), (TEST_ID, "hidden_behaviour_change"))
+
+    def test_refactor_allows_new_python_functions_methods_and_classes(self) -> None:
+        before = "class Result:\n    pass\n"
+        after = ("class Result:\n    def value(self):\n        return 1\n\n"
+                 "def answer():\n    return 1\n\nclass NewResult:\n    value = 1\n")
+        test = "import unittest\nimport a\n\nclass Feature(unittest.TestCase):\n"
+        test += ("    def test_function(self):\n        self.assertEqual(a.answer(), 1)\n"
+                 "    def test_method(self):\n        self.assertEqual(a.Result().value(), 1)\n"
+                 "    def test_class(self):\n        self.assertEqual(a.NewResult().value, 1)\n")
+        result = self.refactor_sources("a.py", before, after, TEST_FILE, test)
+        self.assertEqual(result["outcome"], "pass", result)
+        self.assertEqual({row["subject"]: (row["status"], row.get("missing_definitions"))
+                          for row in report_rows(result, "findings")}, {
+            "test_feature.Feature.test_class": ("not_runnable_on_base", ["NewResult"]),
+            "test_feature.Feature.test_function": ("not_runnable_on_base", ["answer"]),
+            "test_feature.Feature.test_method": ("not_runnable_on_base", ["value"]),
+        })
+
+    def test_ert_refactor_refuses_a_void_function_that_already_exists_in_source(self) -> None:
+        self.use_ert()
+        before = "(when nil (defun gpw-value () 1))\n"
+        after = "(defun gpw-value () 1)\n"
+        test = "(ert-deftest gpw-new () (should (= (gpw-value) 1)))\n"
+        result = self.refactor_sources("a.el", before, after, "tests/cases.el", test)
+        self.assertEqual((result["execution"], result["outcome"]), ("not_run", "unsupported"), result)
+        self.assertIn("gpw-value", report_text(result, "reason"))
+
+    def test_ert_refactor_allows_new_function_and_variable_definitions(self) -> None:
+        self.use_ert()
+        after = "(defconst gpw-value 1)\n(cl-defun gpw-get-value () gpw-value)\n"
+        test = ("(ert-deftest gpw-function () (should (= (gpw-get-value) 1)))\n"
+                "(ert-deftest gpw-variable () (should (= gpw-value 1)))\n")
+        result = self.refactor_sources("a.el", "(setq gpw-answer 1)\n", after, "tests/cases.el", test)
+        self.assertEqual(result["outcome"], "pass", result)
+        self.assertEqual({row["subject"]: (row["status"], row.get("missing_definitions"))
+                          for row in report_rows(result, "findings")}, {
+            "gpw-function": ("not_runnable_on_base", ["gpw-get-value"]),
+            "gpw-variable": ("not_runnable_on_base", ["gpw-value"]),
+        })
+
+    def test_refactor_allows_a_missing_import_during_collection(self) -> None:
+        result, output = self.judge_commit_kind(REFACTOR_SUBJECT, assertion="import")
+        self.assertEqual(result["outcome"], "pass", result)
+        self.assertIn(f"{TEST_ID} not runnable on the base", output)
+        finding, = report_rows(result, "findings")
+        self.assertEqual(finding["status"], "not_runnable_on_base")
+        self.assertEqual(finding["missing_definitions"], ["moved_answer"])
+
+    def test_refactor_keeps_unrelated_collection_errors_unmeasured(self) -> None:
+        result, _ = self.judge_commit_kind(REFACTOR_SUBJECT, assertion="load_error")
+        self.assertEqual((result["execution"], result["outcome"]), ("not_run", "unsupported"), result)
+        self.assertIn("base setup failed", report_text(result, "reason"))
+        self.assertEqual(report_rows(result, "findings"), [])
+
+    def assert_setup_changed(self, name: str, *, ert: bool = False) -> None:
+        result, output = self.judge_commit_kind(FIX_SUBJECT, assertion="setup", ert=ert)
+        self.assertEqual(result["outcome"], "pass", result)
+        self.assertEqual(report_value(result, "measurement", "altered_tests"), 0)
+        finding, = report_rows(result, "findings")
+        self.assertEqual((finding["subject"], finding["status"], finding["blocking"]),
+                         (name, "setup_changed", False))
+        self.assertIn(f"{name} setup changed", output)
+
+    def test_fix_reports_setup_only_changes_without_replay(self) -> None:
+        self.assert_setup_changed(OLD_TEST_ID)
+
+    def test_ert_fix_reports_setup_only_changes_without_replay(self) -> None:
+        self.assert_setup_changed("gpw-old", ert=True)
+
+    def assert_strict_failure(self, result: dict[str, object], name: str) -> None:
+        self.assertEqual(result["outcome"], "fail", result)
+        finding, = report_rows(result, "findings")
+        self.assertEqual((finding["subject"], finding["status"], finding["blocking"]),
+                         (name, "passed_on_base", True))
+
+    def test_fix_still_refuses_a_new_test_passing_on_base(self) -> None:
+        result, _ = self.judge_commit_kind(FIX_SUBJECT)
+        self.assert_strict_failure(result, TEST_ID)
+
+    def test_ert_fix_still_refuses_a_new_test_passing_on_base(self) -> None:
+        result, _ = self.judge_commit_kind(FIX_SUBJECT, ert=True)
+        self.assert_strict_failure(result, "gpw-new")
+
+    def test_mixed_commits_use_the_strict_rule(self) -> None:
+        result, _ = self.judge_commit_kind(REFACTOR_SUBJECT, later_commit=FIX_SUBJECT)
+        self.assert_strict_failure(result, TEST_ID)
+
+    def test_ert_mixed_commits_use_the_strict_rule(self) -> None:
+        result, _ = self.judge_commit_kind(REFACTOR_SUBJECT, later_commit=FIX_SUBJECT, ert=True)
+        self.assert_strict_failure(result, "gpw-new")
+
+    def test_unstaged_changes_use_the_strict_rule(self) -> None:
+        result, _ = self.judge_commit_kind(REFACTOR_SUBJECT, dirty="unstaged")
+        self.assert_strict_failure(result, TEST_ID)
+
+    def test_ert_staged_changes_use_the_strict_rule(self) -> None:
+        result, _ = self.judge_commit_kind(REFACTOR_SUBJECT, dirty="staged", ert=True)
+        self.assert_strict_failure(result, "gpw-new")
+
+    def test_untracked_changes_use_the_strict_rule(self) -> None:
+        result, _ = self.judge_commit_kind(REFACTOR_SUBJECT, dirty="untracked")
+        self.assert_strict_failure(result, TEST_ID)
+
+    def test_undeclared_refactor_uses_the_strict_rule(self) -> None:
+        self.add_file("a.py", 'answer = int("1")\n')
+        self.add_file(TEST_FILE, PYTHON_TEST_HEADER + OLD_TEST + GREEN_TEST)
+        self.commit_all(REFACTOR_SUBJECT)
+        result = self.check()
+        self.assert_strict_failure(result, TEST_ID)
+        self.assertEqual(report_value(result, "measurement", "commit_kind"), "strict")
+
     def test_new_test_fails_on_the_base(self) -> None:
         self.add_file(TEST_FILE, PYTHON_TEST_HEADER + OLD_TEST + NEW_TEST)
         self.add_file("a.py", "answer = 2\n")
         result = self.assert_passes(1)
         self.assertEqual(report_value(result, "measurement", "proved_red"), 1)
+
+    def test_cost_discovers_only_base_test_ids_without_execution(self) -> None:
+        marker = self.base / "test-executed"
+        historic_test = OLD_TEST.replace(
+            "a.answer = 2", f"from pathlib import Path\n        Path({str(marker)!r}).touch()",
+        )
+        self.add_file(TEST_FILE, PYTHON_TEST_HEADER + historic_test)
+        self.commit_all()
+        base = self.git("rev-parse", "HEAD").stdout.strip()
+        self.add_file(TEST_FILE, PYTHON_TEST_HEADER + historic_test + NEW_TEST)
+        context = fixture_context(root=self.repo, config=load_config(self.repo))
+        known = fails_first.discover_base_ids(context, base, {"python_tests"})
+        self.assertEqual(known, {"python_tests": {OLD_TEST_ID}})
+        self.assertFalse(marker.exists())
 
     def test_class_named_tests_can_keep_base_files(self) -> None:
         config = self.read_file("quality-gate.toml").replace("[classes.python]", "[classes.tests]")
@@ -176,12 +440,14 @@ reason = "Test support"
         self.add_file("tests/support.py", "old_helper = 1\n")
         self.commit_all()
         self.base_sha = self.git("rev-parse", "HEAD").stdout.strip()
+        self.add_file("a.py", "answer = 2\n")
         self.add_file("tests/support.py", "new_helper = 2\n")
         self.add_file(TEST_FILE, PYTHON_TEST_HEADER + "\nfrom support import new_helper\n"
                       + OLD_TEST + NEW_TEST.replace("a.answer", "new_helper"))
 
         result = self.check()
         self.assertEqual(result["outcome"], "fail", result)
+        self.assertIs(report_value(result, "measurement", "test_only"), expr2=False)
         finding, = report_rows(result, "findings")
         self.assertEqual((finding["subject"], finding["status"]), (TEST_ID, "passed_on_base"))
 
@@ -219,6 +485,42 @@ reason = "Test support"
             replayed = suite_probe._doctest_probe(["-v", source], selection)
             self.assertEqual(replayed["outcomes"], dict.fromkeys(selection, "passed"))
 
+    def test_doctest_replay_classifies_failures_and_keeps_example_options_local(self) -> None:
+        from quality_gate import suite_probe
+        from quality_gate.run_state import Failure, FailureKind
+
+        self.add_file(DOCTEST_FILE, (
+            ">>> value = 'ready'\n"
+            ">>> print('oops')  # doctest: +ELLIPSIS\n"
+            "wrong...\n"
+            ">>> print(value)\n"
+            "rea...\n"
+            ">>> missing_definition\n"
+            ">>> print(value)\n"
+            "ready\n"
+            ">>> print(value)  # doctest: +SKIP\n"
+            ">>> 1 + * 2\n"
+            "Traceback (most recent call last):\n"
+            "SyntaxError: invalid syntax\n"
+        ))
+        mismatch, strict, missing, shared, skipped, syntax = (
+            f"{DOCTEST_FILE}::{index}" for index in range(2, 8)
+        )
+        selection = dict.fromkeys((mismatch, missing, shared, strict, skipped, syntax), DOCTEST_FILE)
+        with contextlib.chdir(self.repo):
+            discovery = suite_probe._doctest_probe([DOCTEST_FILE], None)
+            replay = suite_probe._doctest_probe([DOCTEST_FILE], selection)
+        self.assertEqual(discovery["assertions"].keys(), discovery["tests"].keys())
+        self.assertEqual(replay["outcomes"], {
+            mismatch: "failed", missing: "failed", shared: "passed", strict: "failed", skipped: "skipped",
+            syntax: "passed",
+        })
+        self.assertEqual(replay["failures"], {
+            mismatch: [Failure(FailureKind.ASSERTION)],
+            missing: [Failure(FailureKind.MISSING_DEFINITION, "missing_definition")],
+            strict: [Failure(FailureKind.ASSERTION)],
+        })
+
     def test_python_doctest_replays_named_example_from_file(self) -> None:
         source = "tests/json.py"
         suite = DOCTEST_SUITE.replace(DOCTEST_FILE, source)
@@ -251,6 +553,7 @@ reason = "Test support"
 
     def test_unittest_module_command_replays_native_ids(self) -> None:
         from quality_gate import test_shards
+        from quality_gate.run_state import Failure, FailureKind
 
         run = json.dumps(["{python}", "-I", "-m", "unittest", "discover", "-s", "tests"])
         self.write_config(self.config_path.read_text(encoding="utf-8").replace(
@@ -280,6 +583,31 @@ reason = "Test support"
         self.assertEqual(errors.keys(), {"test_missing.py", "test_broken.py"})
         self.assertIn("missing_helper", errors["test_missing.py"])
         self.assertEqual(errors["test_broken.py"], "broken defining file")
+        self.assertEqual(replay["collection_failures"], {
+            "test_missing.py": [Failure(FailureKind.MISSING_DEFINITION, "missing_helper")],
+            "test_broken.py": [Failure(FailureKind.OTHER)],
+        })
+
+    def test_unittest_replay_classifies_a_missing_definition_in_module_setup(self) -> None:
+        from quality_gate import test_shards
+        from quality_gate.run_state import Failure, FailureKind
+
+        self.add_file(TEST_FILE, PYTHON_TEST_HEADER + OLD_TEST + NEW_TEST + (
+            "\ndef setUpModule():\n"
+            "    import a\n"
+            "    return a.moved_definition\n"
+        ))
+        with (contextlib.chdir(self.repo), mock.patch.object(sys, "path", sys.path.copy()),
+              mock.patch.dict(sys.modules)):
+            report = test_shards._unittest_probe(
+                "unittest", ["discover", "-s", "tests"], {TEST_ID: TEST_FILE},
+            )
+        fixture, = report["collection_errors"]
+        self.assertIn("moved_definition", report["collection_errors"][fixture])
+        self.assertEqual(report["collection_failures"], {
+            fixture: [Failure(FailureKind.MISSING_DEFINITION, "moved_definition", ("a.py:",))],
+        })
+        self.assertEqual(report["outcomes"], {TEST_ID: "not run"})
 
     def test_python_suite_probe_collects_then_replays_selected_ids(self) -> None:
         from quality_gate import python_tests
@@ -305,18 +633,330 @@ reason = "Test support"
         self.assertTrue((self.repo / "new-test-ran").is_file())
         self.assertFalse((self.repo / "old-test-ran").exists())
 
-    def test_new_test_passes_on_the_base(self) -> None:
+    def test_test_only_change_skips_replay_and_counts_changed_tests(self) -> None:
+        from quality_gate import fails_first
+
+        altered = OLD_TEST.replace("a.answer = 2", "self.assertEqual(a.answer, 1)")
+        self.add_file(TEST_FILE, PYTHON_TEST_HEADER + altered + GREEN_TEST)
+        with mock.patch.object(fails_first._Suite, "replay", autospec=True,
+                               side_effect=fails_first._Suite.replay) as replay:
+            process, document = self.run_json("--only", "fails-first", "--diff-base", self.base_sha)
+
+        result = self.check_by_id(document, "fails-first")
+        self.assertEqual(result["outcome"], "pass", result)
+        self.assertEqual(result["reason"], TEST_ONLY_REASON)
+        self.assertIn(f"{TEST_ONLY_REASON} (1 new, 1 altered)", process.stderr)
+        self.assertIs(report_value(result, "measurement", "test_only"), expr2=True)
+        self.assertEqual(report_value(result, "measurement", "new_tests"), 1)
+        self.assertEqual(report_value(result, "measurement", "altered_tests"), 1)
+        self.assertEqual(report_value(result, "measurement", "proved_red"), 0)
+        self.assertEqual(report_rows(result, "findings"), [])
+        replay.assert_not_called()
+
+    def test_test_changes_with_unclassified_docs_skip_replay(self) -> None:
+        obsolete = self.add_file("docs/obsolete.txt", "Old documentation\n")
+        self.commit_all()
+        self.base_sha = self.git("rev-parse", "HEAD").stdout.strip()
+        obsolete.unlink()
         self.add_file(TEST_FILE, PYTHON_TEST_HEADER + OLD_TEST + GREEN_TEST)
+        self.commit_all()
+
+        result = self.assert_passes(1)
+        self.assertEqual(result["reason"], TEST_ONLY_REASON)
+        self.assertIs(report_value(result, "measurement", "test_only"), expr2=True)
+
+    def test_test_changes_with_one_production_file_get_full_judgement(self) -> None:
+        self.add_file("a.py", "answer = 2\n")
+        altered = OLD_TEST.replace("a.answer = 2", "self.assertGreater(a.answer, 0)")
+        self.add_file(TEST_FILE, PYTHON_TEST_HEADER + altered + NEW_TEST)
         result = self.check()
         self.assertEqual(result["outcome"], "fail", result)
-        self.assertEqual([row["subject"] for row in report_rows(result, "findings")], [TEST_ID])
-        self.assertTrue(report_rows(result, "findings")[0]["blocking"])
+        self.assertEqual(result["reason"], "altered tests passed on the base")
+        self.assertEqual(report_value(result, "measurement", "new_tests"), 1)
+        self.assertEqual(report_value(result, "measurement", "altered_tests"), 1)
+        self.assertEqual(report_value(result, "measurement", "red_tests"), [TEST_ID])
+        finding, = report_rows(result, "findings")
+        self.assertEqual((finding["subject"], finding["kind"]), (OLD_TEST_ID, "altered"))
+        self.assertTrue(finding["blocking"])
+        self.assertIs(report_value(result, "measurement", "test_only"), expr2=False)
+
+    def test_added_subtest_assertion_passing_on_base_is_blocking(self) -> None:
+        self.add_file("a.py", 'answer = int("1")\n')
+        altered = OLD_TEST.replace(
+            "        a.answer = 2",
+            '        with self.subTest("existing behavior"):\n'
+            "            self.assertEqual(a.answer, 1)\n"
+            "        a.answer = 2",
+        )
+        self.add_file(TEST_FILE, PYTHON_TEST_HEADER + altered)
+
+        result = self.check()
+        self.assertEqual(result["outcome"], "fail", result)
+        self.assertIs(report_value(result, "measurement", "test_only"), expr2=False)
+        self.assertEqual(report_value(result, "measurement", "new_tests"), 0)
+        self.assertEqual(report_value(result, "measurement", "altered_tests"), 1)
+        finding, = report_rows(result, "findings")
+        self.assertEqual(finding["subject"], OLD_TEST_ID)
+        self.assertEqual(finding["kind"], "altered")
+        self.assertEqual(finding["status"], "passed_on_base")
+        self.assertEqual(result["reason"], "altered tests passed on the base")
+
+        self.add_file(TEST_FILE, PYTHON_TEST_HEADER + altered + GREEN_TEST)
+        result = self.check()
+        self.assertEqual(result["reason"], "new and altered tests passed on the base")
+        self.assertEqual([(row["subject"], row["kind"]) for row in report_rows(result, "findings")],
+                         [(TEST_ID, "new"), (OLD_TEST_ID, "altered")])
+
+        self.add_file(TEST_FILE, PYTHON_TEST_HEADER + altered)
+        self.commit_all(f"Document current behavior\n\nCharacterization-Test: {OLD_TEST_ID}")
+        result = self.assert_passes(0)
+        finding, = report_rows(result, "findings")
+        self.assertEqual((finding["kind"], finding["status"]), ("altered", "exempted"))
+
+    def test_altered_shell_doctest_and_new_example_are_reported(self) -> None:
+        from quality_gate import suite_probe
+
+        config = self.read_file("quality-gate.toml").replace(CHECK, _check_with_classes("test", "fixture"))
+        self.write_config(config.replace(SUITE, DOCTEST_SUITE + DOCTEST_TEXT_RULE))
+        setup = ">>> from a import answer\n"
+        self.add_file(DOCTEST_FILE, setup + ">>> answer\n1\n")
+        self.commit_all()
+        self.base_sha = self.git("rev-parse", "HEAD").stdout.strip()
+
+        self.add_file("a.py", "answer = 2\n")
+        self.add_file(DOCTEST_FILE, setup + ">>> answer\n2\n>>> answer == 2\nTrue\n")
+        result = self.assert_passes(1)
+        self.assertEqual(report_value(result, "measurement", "altered_tests"), 1)
+        details = report_rows(result, "measurement", "red_test_details")
+        self.assertEqual([(row["subject"], row["kind"]) for row in details],
+                         [(f"{DOCTEST_FILE}::2", "altered"), (f"{DOCTEST_FILE}::3", "new")])
+
+        name = f"{DOCTEST_FILE}::1"
+        source = ">>> True  # doctest: +ELLIPSIS\nTrue\n"
+        self.add_file(DOCTEST_FILE, source)
+        missing = "tests/missing.txt"
+        with contextlib.chdir(self.repo):
+            discovery = suite_probe._doctest_probe([DOCTEST_FILE, missing], None)
+            replay = suite_probe._doctest_probe([DOCTEST_FILE], {name: DOCTEST_FILE})
+        self.assertEqual(discovery["definitions"], {
+            name: json.dumps(["True  # doctest: +ELLIPSIS\n", "True\n", None, {doctest.ELLIPSIS: True}]),
+        })
+        self.assertIn("FileNotFoundError", discovery["collection_errors"][missing])
+        self.assertEqual(replay["definitions"], {})
+        self.assertEqual(replay["outcomes"], {name: "passed"})
+
+    def test_changed_tests_require_comparable_definitions_for_existing_ids(self) -> None:
+        from quality_gate.fails_first import _TestDefinition, _changed_tests
+        from quality_gate.test_results import SuiteEvidence
+
+        files = dict.fromkeys((TEST_ID, OLD_TEST_ID, "unchanged", "seen"), TEST_FILE)
+        definitions = {OLD_TEST_ID: "after", "unchanged": "same"}
+        known = {
+            OLD_TEST_ID: _TestDefinition("before", "before"),
+            "unchanged": _TestDefinition("same", "same"),
+            "seen": _TestDefinition(None, None),
+        }
+        evidence = SuiteEvidence(files, {}, {}, definitions, definitions)
+        changed, setup = _changed_tests(evidence, known, {"seen"})
+        self.assertEqual({name: test.kind for name, test in changed.items()},
+                         {TEST_ID: "new", OLD_TEST_ID: "altered"})
+        self.assertEqual(setup, [])
+        for before, after in ((None, definitions), ("before", {})):
+            with self.subTest(before=before, after=after), self.assertRaisesRegex(
+                MeasurementUnavailableError,
+                f"no comparable test definition for {OLD_TEST_ID} in {TEST_FILE}",
+            ):
+                receipt = SuiteEvidence({OLD_TEST_ID: TEST_FILE}, {}, {}, after)
+                _changed_tests(receipt, {OLD_TEST_ID: _TestDefinition(before, "before")}, set())
+        missing_assertions = (
+            (_TestDefinition("before", None), _TestDefinition("after", "proof")),
+            (_TestDefinition("before", "proof"), _TestDefinition("after", None)),
+        )
+        for original, candidate in missing_assertions:
+            with self.subTest(original=original, candidate=candidate), self.assertRaisesRegex(
+                MeasurementUnavailableError,
+                f"no comparable test assertions for {OLD_TEST_ID} in {TEST_FILE}",
+            ):
+                original.change(candidate, fails_first._JudgedTest(OLD_TEST_ID, TEST_FILE, "altered"))
+
+    def test_preserving_verdict_requires_a_failed_assertion_or_a_missing_definition(self) -> None:
+        from quality_gate.fails_first import _BaseResult, _DefinitionChanges
+        from quality_gate.run_state import Failure, FailureKind
+        from quality_gate.test_results import Outcome
+
+        missing = Failure(FailureKind.MISSING_DEFINITION, "move")
+        assertion = Failure(FailureKind.ASSERTION)
+        other = Failure(FailureKind.OTHER)
+        existing = Failure(FailureKind.MISSING_DEFINITION, "existing", ("a.py:",))
+        definitions = _DefinitionChanges({"existing": {""}}, {"existing": {""}, "move": {""}})
+        cases = (
+            (_BaseResult(Outcome.PASSED), "passed_on_base"),
+            (_BaseResult(Outcome.SKIPPED, failures=(missing,)), None),
+            (_BaseResult(Outcome.FAILED, failures=(assertion,)), "hidden_behaviour_change"),
+            (_BaseResult(startup_failure="assertion in setup", failures=(assertion,)), None),
+            (_BaseResult(Outcome.ERRORED, failures=(missing,)), "not_runnable_on_base"),
+            (_BaseResult(Outcome.ERRORED, failures=(existing,)), "hidden_behaviour_change"),
+            (_BaseResult(Outcome.ERRORED, failures=(missing, other)), None),
+        )
+        for result, status in cases:
+            with self.subTest(result=result):
+                self.assertEqual(result.preserving_status(definitions), status)
+
+    def test_missing_status_requires_the_attribute_to_belong_to_a_receiver_scope(self) -> None:
+        from quality_gate.fails_first import _DefinitionChanges
+        from quality_gate.run_state import Failure, FailureKind
+
+        changes = _DefinitionChanges({}, {"render": {"a.py:Base"}})
+        for owners, status in (
+            (("a.py:Child", "a.py:Base"), "not_runnable_on_base"),
+            (("b.py:Base",), "hidden_behaviour_change"),
+        ):
+            with self.subTest(owners=owners):
+                failure = Failure(FailureKind.MISSING_DEFINITION, "render", owners)
+                self.assertEqual(changes.missing_status(failure), status)
+
+    def test_missing_replay_status_requires_a_verified_definition_for_every_error(self) -> None:
+        from quality_gate.fails_first import _DefinitionChanges
+        from quality_gate.run_state import Failure, FailureKind
+
+        changes = _DefinitionChanges({}, {"render": {"a.py:View"}})
+        missing = Failure(FailureKind.MISSING_DEFINITION, "render", ("a.py:View",))
+        unknown = Failure(FailureKind.MISSING_DEFINITION, "unrelated")
+        wrong_receiver = Failure(FailureKind.MISSING_DEFINITION, "render", ("b.py:View",))
+        self.assertEqual(changes.missing_replay_status((missing,)), "not_runnable_on_base")
+        self.assertIsNone(changes.missing_replay_status((missing, unknown)))
+        self.assertEqual(changes.missing_replay_status((missing, wrong_receiver)), "hidden_behaviour_change")
+
+    def test_preserving_finding_includes_the_missing_names_on_the_test(self) -> None:
+        from quality_gate.fails_first import _BaseResult, _DefinitionChanges, _JudgedTest, _preserving_finding
+        from quality_gate.run_state import Failure, FailureKind
+        from quality_gate.test_results import Outcome
+
+        test = _JudgedTest(TEST_ID, TEST_FILE, "new")
+        definitions = _DefinitionChanges({}, {"render": {"a.py:"}})
+        missing = Failure(FailureKind.MISSING_DEFINITION, "render")
+        result = _BaseResult(Outcome.ERRORED, failures=(missing, missing))
+        self.assertEqual(_preserving_finding(test, result, definitions), {
+            "subject": TEST_ID, "file": TEST_FILE, "kind": "new",
+            "blocking": False, "status": "not_runnable_on_base", "missing_definitions": ["render"],
+        })
+        self.assertIsNone(_preserving_finding(test, result, _DefinitionChanges()))
+
+    def test_replay_attributes_startup_failures_only_to_tests_they_prevent(self) -> None:
+        from quality_gate.fails_first import _BaseResult, _JudgedTest, _Replay, _Suite
+        from quality_gate.run_state import Failure, FailureKind
+        from quality_gate.test_results import Outcome, SuiteEvidence
+
+        moved = _JudgedTest("moved", TEST_FILE, "new")
+        passed = _JudgedTest("passed", "tests/test_other.py", "new")
+        blocked = _JudgedTest("blocked", passed.file, "new")
+        suite = mock.create_autospec(_Suite, instance=True)
+        group = _Replay(suite, {test.name: test for test in (moved, passed, blocked)}, None)
+        launcher = "launcher.py"
+        missing = Failure(FailureKind.MISSING_DEFINITION, "helper")
+        other = Failure(FailureKind.OTHER)
+        receipt = SuiteEvidence(group.files, {passed.name: Outcome.PASSED},
+                                {launcher: "missing import", moved.file: "broken fixture"}, {},
+                                collection_failures={launcher: (missing,), moved.file: (other,)})
+        startup = _BaseResult.for_suite(group, receipt)
+        self.assertEqual(startup, _BaseResult(startup_failure="launcher.py: missing import; "
+                                                            f"{moved.file}: broken fixture",
+                                             failures=(missing, other)))
+        self.assertEqual(_BaseResult.for_test(blocked, receipt, startup), startup)
+        self.assertEqual(_BaseResult.for_test(passed, receipt, startup), _BaseResult(Outcome.PASSED))
+        local_error = _BaseResult(
+            startup_failure=f"{moved.file}: broken fixture", failures=(other,),
+        )
+        self.assertEqual(_BaseResult.for_test(moved, receipt, startup), local_error)
+        self.assertFalse(group.can_record(receipt, preserving=False))
+        self.assertTrue(group.can_record(receipt, preserving=True))
+
+    def test_replay_evidence_distinguishes_startup_proofs_and_missing_results(self) -> None:
+        from quality_gate import fails_first
+        from quality_gate.test_results import Outcome, SuiteEvidence
+
+        file, other = TEST_FILE, "tests/test_other.py"
+        altered = fails_first._JudgedTest(OLD_TEST_ID, file, "altered")
+        new = fails_first._JudgedTest(TEST_ID, other, "new")
+        tests = {altered.name: altered, new.name: new}
+        files = {altered.name: file, new.name: other}
+        outcomes = {altered.name: Outcome.NOT_RUN, new.name: Outcome.FAILED}
+        receipt = SuiteEvidence(files, outcomes, {"launcher.py": "startup failed"}, {})
+        suite = mock.create_autospec(fails_first._Suite, instance=True)
+        suite.name = "unit"
+        suite.replay.return_value = receipt
+
+        evidence = fails_first._Evidence()
+        evidence.replay(fails_first._Replay(suite, tests, base_started=True), self.repo)
+        suite.replay.assert_called_once_with(self.repo, files)
+        self.assertEqual(evidence.red, {altered: "launcher.py: startup failed", new: None})
+        self.assertEqual(evidence.errors, [])
+
+        evidence = fails_first._Evidence()
+        group = fails_first._Replay(suite, tests, base_started=True)
+        evidence.record_suite(group, SuiteEvidence({new.name: file}, outcomes, {file: "load failed"}, {}))
+        self.assertEqual(evidence.red, {altered: f"{file}: load failed"})
+        self.assertEqual(evidence.errors, [f"new test {new.name}: missing result from defining file"])
+
+        suite.replay.return_value = SuiteEvidence(files, {new.name: Outcome.PASSED}, {}, {})
+        evidence = fails_first._Evidence()
+        evidence.replay(fails_first._Replay(suite, tests, base_started=False), self.repo)
+        self.assertEqual((evidence.red, evidence.findings, evidence.errors), ({}, [], []))
+        evidence.replay(fails_first._Replay(suite, tests, None), self.repo)
+        self.assertEqual(evidence.findings, [fails_first._finding(new)])
+        self.assertEqual(evidence.errors, [f"altered test {altered.name}: missing result from defining file"])
+
+    def test_evidence_lines_render_findings_startup_proofs_and_summary(self) -> None:
+        from quality_gate import fails_first
+
+        altered = fails_first._JudgedTest("a", TEST_FILE, "altered")
+        new = fails_first._JudgedTest("b", TEST_FILE, "new")
+        passing = fails_first._JudgedTest("c", TEST_FILE, "new")
+        exempted = fails_first._JudgedTest("d", TEST_FILE, "altered")
+        evidence = fails_first._Evidence()
+        self.assertEqual(evidence.lines("check"), ["check: no new tests (0.000s)"])
+        self.assertFalse(evidence.requires_replay())
+
+        evidence.errors.append("missing receipt")
+        evidence.unsupported.append("smoke")
+        self.assertEqual(evidence.lines("check"), [
+            "check: not measured (missing receipt)",
+            "check: suite smoke not measured (no native suite driver)",
+        ])
+
+        evidence.counts.update({"new": 2, "altered": 2})
+        evidence.findings[:] = [fails_first._finding(exempted, "abc"), fails_first._finding(passing)]
+        evidence.red.update({new: 'could not load "café"', altered: None})
+        evidence.duration_seconds = 1.25
+        self.assertTrue(evidence.requires_replay())
+        self.assertEqual(evidence.startup_proofs(), {new.name: 'could not load "café"'})
+        self.assertEqual(evidence.blocking_label(), "new")
+        self.assertEqual(evidence.hidden_changes(), [])
+        self.assertEqual(evidence.proof_summary(), ", 2 proved red")
+        self.assertEqual(evidence.lines("check"), [
+            "check: new test c passed on the base",
+            "check: altered test d exempted by abc",
+            "check: not measured (missing receipt)",
+            "check: altered test a proved red",
+            'check: new test b proved red by overlay startup failure: "could not load \\"café\\""',
+            "check: 2 new tests, 2 altered tests, 2 proved red (1.250s)",
+            "check: suite smoke not measured (no native suite driver)",
+        ])
+        evidence.test_only = True
+        self.assertFalse(evidence.requires_replay())
+        evidence.preserving = True
+        evidence.findings.append(fails_first._finding(altered, status="hidden_behaviour_change"))
+        self.assertTrue(evidence.requires_replay())
+        self.assertEqual(evidence.hidden_changes(), [altered.name])
+        self.assertEqual(evidence.proof_summary(), " judged as preserving")
 
     def test_characterization_trailer_exempts_one_test(self) -> None:
+        self.add_file("a.py", 'answer = int("1")\n')
         self.add_file(TEST_FILE, PYTHON_TEST_HEADER + OLD_TEST + GREEN_TEST)
         self.commit_all(f"Document current behavior\n\nCharacterization-Test: {TEST_ID}")
         commit = self.git("rev-parse", "HEAD").stdout.strip()
         result = self.assert_passes(1)
+        self.assertIs(report_value(result, "measurement", "test_only"), expr2=False)
         finding, = report_rows(result, "findings")
         self.assertEqual((finding["subject"], finding["commit"]), (TEST_ID, commit))
         self.assertEqual(finding["status"], "exempted")
@@ -452,7 +1092,13 @@ new_value = 2
         self.assertIn("base checkout failed", report_text(result, "reason"))
 
     def test_no_new_tests_passes_without_replaying_old_tests(self) -> None:
-        result = self.assert_passes(0)
+        self.add_file("a.py", "answer = 2\n")
+        process, document = self.run_json("--only", "fails-first", "--diff-base", self.base_sha)
+        result = self.check_by_id(document, "fails-first")
+        self.assertEqual(result["outcome"], "pass", result)
+        self.assertIn("no new tests", process.stderr)
+        self.assertEqual(report_value(result, "measurement", "new_tests"), 0)
+        self.assertEqual(report_value(result, "measurement", "altered_tests"), 0)
         self.assertEqual(report_value(result, "measurement", "proved_red"), 0)
 
     def test_unrelated_collection_error_is_not_measured(self) -> None:
@@ -478,12 +1124,15 @@ new_value = 2
         raw = read_policy(self.config_path).document
         discovery = policy.discover_base(self.config_path, raw)
         self.assertEqual(discovery.started, {(suite.adapter, "unit"): True})
-        self.assertEqual(discovery.seen[suite.adapter], {"test_feature.Feature.test_old"})
+        self.assertEqual(set(discovery.seen[suite.adapter]), {OLD_TEST_ID})
+        definition = discovery.seen[suite.adapter][OLD_TEST_ID]
+        self.assertEqual(definition.source, "    def test_old(self):\n        a.answer = 2\n")
+        self.assertIsNotNone(definition.assertions)
 
         self.add_file("tests/test_broken.py", 'raise ImportError("base helper is missing")\n')
         discovery = policy.discover_base(self.config_path, raw)
         self.assertEqual(discovery.started, {(suite.adapter, "unit"): False})
-        self.assertEqual(discovery.seen[suite.adapter], {"test_feature.Feature.test_old"})
+        self.assertEqual(set(discovery.seen[suite.adapter]), {OLD_TEST_ID})
         self.assertIn("base helper is missing", "".join(discovery.errors))
 
     def test_shell_summary_is_reported_as_not_measured(self) -> None:
@@ -526,6 +1175,14 @@ new_value = 2
         self.assertEqual(replay.outcomes, {"gpw-new": "failed"})
         self.assertTrue((self.repo / "new-test-ran").is_file())
         self.assertFalse((self.repo / "old-test-ran").exists())
+
+    def test_altered_ert_definition_is_replayed(self) -> None:
+        self.use_ert()
+        self.add_file("a.el", "(setq gpw-answer 2)\n")
+        self.add_file("tests/cases.el", "\n(ert-deftest gpw-old () (should (= gpw-answer 2)))\n")
+        result = self.assert_passes(0)
+        self.assertEqual(report_value(result, "measurement", "altered_tests"), 1)
+        self.assertEqual(report_value(result, "measurement", "red_tests"), ["gpw-old"])
 
     def test_ert_replays_a_new_defining_file_even_if_the_base_launcher_did_not_load_it(self) -> None:
         self.use_ert()
@@ -587,7 +1244,7 @@ new_value = 2
         self.assertEqual(report_value(result, "measurement", "red_tests"), ["gpw-new", "gpw-other"])
         for name in ("gpw-new", "gpw-other"):
             with self.subTest(name=name):
-                prefix = f"check: fails-first: {name} proved red by overlay startup failure: "
+                prefix = f"check: fails-first: new test {name} proved red by overlay startup failure: "
                 quote = next((line.removeprefix(prefix) for line in process.stderr.splitlines()
                               if line.startswith(prefix)), "")
                 self.assertRegex(quote, r'^"<suite startup>: .*new\.el"$')
@@ -640,10 +1297,12 @@ new_value = 2
     def test_replay_probe_without_a_receipt_is_not_measured(self) -> None:
         from quality_gate import fails_first
 
+        self.add_file("a.py", "answer = 2\n")
         self.add_file(TEST_FILE, PYTHON_TEST_HEADER + OLD_TEST + NEW_TEST)
         with mock.patch.object(fails_first._Suite, "replay", side_effect=OSError("probe timed out")):
             result = self.check()
         self.assertEqual((result["execution"], result["outcome"]), ("not_run", "unsupported"), result)
+        self.assertIs(report_value(result, "measurement", "test_only"), expr2=False)
         self.assertIn("suite unit overlay replay: probe timed out", report_text(result, "reason"))
         self.assertEqual(report_value(result, "measurement", "proved_red"), 0)
 
@@ -660,6 +1319,10 @@ new_value = 2
             self.add_file("tests/test_broken.py", "import absent_module\n")
             discovery = test_shards._unittest_probe("shards", ["-s", "tests"], None)
         self.assertEqual(replay["outcomes"], {TEST_ID: "failed"})
+        self.assertEqual(replay["definitions"], {})
+        self.assertEqual(discovery["definitions"], {
+            OLD_TEST_ID: OLD_TEST[OLD_TEST.index("    def test_old"):], TEST_ID: NEW_TEST.lstrip("\n"),
+        })
         self.assertIn("tests/test_broken.py", discovery["collection_errors"])
         duplicate: list[list[object]] = [
             [0, TEST_ID, "failure"],
@@ -753,44 +1416,128 @@ new_value = 2
         self.assertEqual(result.returncode, 2, result.stderr)
         self.assertIn(expected, result.stderr)
 
+    def test_python_assertion_digest_preserves_literals_and_normalizes_formatting(self) -> None:
+        from quality_gate.suite_probe import assertion_digests
+
+        source = '''\
+    def test_case(self):
+        value = make_value()
+        assert value == 1
+        self.assertEqual("""long
+literal""", str(value))
+        with pytest.raises(ValueError):
+            call(value)
+'''
+        original = assertion_digests({TEST_ID: source})
+        setup = source.replace("make_value()", "make_other_value()").replace("value == 1", "value==1")
+        self.assertEqual(assertion_digests({TEST_ID: setup}), original)
+        changes = (("value == 1", "value == 2"), ("literal", "string"), ("ValueError", "TypeError"))
+        for before, after in changes:
+            with self.subTest(assertion=before):
+                self.assertNotEqual(assertion_digests({TEST_ID: source.replace(before, after)}), original)
+
+    def test_import_from_reads_the_failed_operand_and_ignores_explicit_import_errors(self) -> None:
+        from quality_gate.suite_probe import _import_from
+
+        sources = (
+            ("from math import (pi, qg_missing as alias)", "qg_missing"),
+            ("raise ImportError('cannot load', name='math')", None),
+        )
+        for source, name in sources:
+            with self.subTest(source=source):
+                try:
+                    exec(source, {})
+                except ImportError as error:
+                    frame = error.__traceback__
+                    assert frame is not None
+                    self.assertEqual(_import_from(frame), name)
+                else:
+                    self.fail("expected ImportError")
+
     def test_pytest_probe_preserves_parametrized_ids_and_collection_errors(self) -> None:
         from quality_gate import suite_probe
+        from quality_gate.run_state import Failure, FailureKind
 
         name = "tests/test_feature.py::test_answer[2]"
         other = "tests/test_feature.py::test_answer[3]"
         source = self.repo / TEST_FILE
 
-        def pytest_main(argv: list[str], *, plugins: list[suite_probe._PytestProbe]) -> int:
-            self.assertIn("--continue-on-collection-errors", argv)
-            probe, = plugins
-            items = [SimpleNamespace(nodeid=item, path=source) for item in (name, other)]
+        def answer() -> None:
+            assert 2 == 2
+
+        class CollectError(Exception):
+            pass
+
+        class Failed(BaseException):
+            pass
+
+        def pytest_main(argv: list[str], *, plugins: list[object]) -> int:
+            probe, startup = plugins
+            assert isinstance(probe, suite_probe._PytestProbe)
+            assert isinstance(startup, SimpleNamespace)
+            hook = startup.pytest_load_initial_conftests()
+            next(hook)
+            with self.assertRaises(StopIteration):
+                startup_error = ImportError("conftest import", name="helper")
+                hook.send(SimpleNamespace(excinfo=(ImportError, startup_error, None)))
+            items = [SimpleNamespace(nodeid=item, path=source, function=answer) for item in (name, other)]
             config = SimpleNamespace(option=SimpleNamespace(), args=["tests"], rootpath=self.repo)
             session = SimpleNamespace(items=items, config=config)
             probe.pytest_sessionstart(session)
+            if "--collect-only" in argv:
+                probe.pytest_collection_finish(session)
+                return 0
+            self.assertIn("--continue-on-collection-errors", argv)
             self.assertEqual(config.args, [TEST_FILE])
             with self.assertRaisesRegex(ValueError, "duplicate pytest"):
                 probe.pytest_collection_finish(SimpleNamespace(items=[items[0], items[0]]))
             probe.pytest_collection_finish(session)
             self.assertEqual([item.nodeid for item in session.items], [name])
             probe.pytest_collectreport(SimpleNamespace(failed=True, nodeid=TEST_FILE, longreprtext="import"))
+            error = CollectError("could not collect")
+            error.__cause__ = ImportError("missing definition")
+            probe.pytest_exception_interact(
+                SimpleNamespace(nodeid=TEST_FILE),
+                SimpleNamespace(when="collect", excinfo=SimpleNamespace(value=error)),
+            )
             probe.pytest_runtest_logreport(SimpleNamespace(
                 nodeid=name, when="setup", failed=False, skipped=False, outcome="passed",
             ))
             probe.pytest_runtest_logreport(SimpleNamespace(
                 nodeid=name, when="call", failed=True, skipped=False, outcome="failed",
             ))
+            exception = SimpleNamespace(value=Failed("DID NOT RAISE"))
+            probe.pytest_exception_interact(items[0], SimpleNamespace(when="call", excinfo=exception))
             return 1
 
-        pytest_module = SimpleNamespace(main=pytest_main)
+        pytest_module = SimpleNamespace(
+            main=pytest_main, hookimpl=lambda **_: lambda function: function,
+            Collector=SimpleNamespace(CollectError=CollectError), fail=SimpleNamespace(Exception=Failed),
+        )
         with contextlib.chdir(self.repo), mock.patch.dict(sys.modules, {"pytest": pytest_module}):
+            discovery = suite_probe._pytest_probe([], None)
             evidence = suite_probe._pytest_probe([], {name: TEST_FILE})
+        self.assertEqual(discovery["definitions"], dict.fromkeys(
+            (name, other), "        def answer() -> None:\n            assert 2 == 2\n",
+        ))
+        self.assertEqual(set(discovery["assertions"]), {name, other})
+        self.assertEqual(discovery["assertions"][name], discovery["assertions"][other])
         self.assertEqual(evidence["outcomes"], {name: "failed"})
         self.assertEqual(evidence["collection_errors"], {TEST_FILE: "import"})
+        self.assertEqual(evidence["failures"], {name: [Failure(FailureKind.ASSERTION)]})
+        self.assertEqual(evidence["collection_failures"], {
+            "<suite startup>": [Failure(FailureKind.MISSING_DEFINITION, "helper")],
+            TEST_FILE: [Failure(FailureKind.OTHER)],
+        })
 
     def test_pytest_distinguishes_startup_errors_from_incomplete_runs(self) -> None:
         from quality_gate import suite_probe
 
         probe = suite_probe._PytestProbe({TEST_ID: TEST_FILE})
+        probe.pytest_exception_interact(
+            SimpleNamespace(nodeid=TEST_ID), SimpleNamespace(when="call", excinfo=None),
+        )
+        self.assertEqual(probe.failures, {})
         probe.check_completion(4, "  could not load conftest  ")
         self.assertEqual(probe.errors, {"<suite startup>": "could not load conftest"})
         probe.check_completion(2, "interrupted by collection failure")

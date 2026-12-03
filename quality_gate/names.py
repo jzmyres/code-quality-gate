@@ -11,7 +11,7 @@ from . import comments, policy, ratchet, static_findings
 from .adapter_core import AdapterContext, AdapterDescriptor, adapter_selection, language_measurement
 from .comments import CommentDriver, CommentSource
 from .files import MeasurementUnavailableError, partition_languages, source_languages
-from .gate_result import PATH_FIELD, CheckResult, RatchetRecord, finish_ratchet, ratchet_error
+from .gate_result import CheckResult, RatchetRecord, finish_ratchet, measurement_payload, ratchet_error
 from .policy import GateError, NamesPolicy, ParsedSpec, RawTable
 from .runner import remaining_budget
 from .shell_syntax import parse_shell
@@ -119,7 +119,8 @@ def _report(
     measurement = {
         "findings": [asdict(row) for row in findings],
         "not_measured": [
-            {PATH_FIELD: path, "reason": reason} for path, reason in sorted(unavailable.items())
+            static_findings.UnavailableSource(path=path, reason=reason)
+            for path, reason in sorted(unavailable.items())
         ],
     }
     occurrences = (
@@ -134,10 +135,10 @@ def _report(
         start,
         f"{len(findings)} naming findings measured",
         record=RatchetRecord(
-            findings=static_findings.aggregate("names", occurrences),
+            findings=static_findings.aggregate(policy.AdapterName.NAMES, occurrences),
             entries=[],
             domain=ratchet.Domain.all(),
-            measurement=measurement,
+            measurement=measurement_payload(measurement),
         ),
     )
 

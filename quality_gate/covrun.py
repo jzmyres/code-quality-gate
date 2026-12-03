@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Start a Python program under the pinned coverage wheel.
 
-Invoked by the python_tests adapter, and exported through QG_PYTHON, as:
+Invoked by the python_tests adapter as:
 
     python -I covrun.py DATA_DIR SOURCE_ROOT COVERAGE_DIR VERSION PAYLOAD_SHA256
         CONFIG_FILE REGISTRY_DIR ARGS...
@@ -118,7 +118,7 @@ def _coverage_main(coverage_dir: Path) -> tuple[_CoverageMain, None] | tuple[Non
     sys.dont_write_bytecode = True
     try:
         module = import_module("coverage.cmdline")
-        coverage_main: object = vars(module).get("main")
+        coverage_main = vars(module).get("main")
         if not callable(coverage_main):
             raise ImportError("coverage.cmdline.main is unavailable")
     except ImportError as error:

@@ -193,6 +193,8 @@ allowed_dependencies = []
         for statement in (
             'from importlib import import_module\nimport_module(".python_lang", __package__)\n',
             'import importlib\nimportlib.import_module(name="quality_gate.python_lang")\n',
+            'from importlib import import_module as load\nload(".python_lang", __package__)\n',
+            'import importlib as library\nlibrary.import_module(name="quality_gate.python_lang")\n',
         ):
             with self.subTest(statement=statement):
                 self.assert_core_driver_import_refused(statement, 2)
@@ -200,8 +202,8 @@ allowed_dependencies = []
     def test_computed_dynamic_import_is_reported(self) -> None:
         self.configure_driver_boundary()
         source = "quality_gate/module_graph.py"
-        self.add_file(source, 'from importlib import import_module\nname = "python_lang"\n'
-                              'import_module(f".{name}", __package__)\n')
+        self.add_file(source, 'from importlib import import_module as load\nname = "python_lang"\n'
+                              'load(f".{name}", __package__)\n')
         result, document = self.run_json("--only", "module-contracts")
         self.assertEqual(result.returncode, 1, output(result))
         finding, = report_rows(self.check_by_id(document, "module-contracts"), "findings")
@@ -484,8 +486,14 @@ class ModuleContractTests(FixtureCase):
         path_load = module_graph.Edge("app/main.py", target, 1, "path-load")
         imported = module_graph.Edge("app/main.py", target, 1, "import")
         edges = [path_load, imported, path_load]
-        findings = module_graph.interface_findings(config.modules, owners, edges)
-        self.assertEqual([finding["edge"] for finding in findings], [imported.to_json(), path_load.to_json()])
+        interface_findings = module_graph.interface_findings(config.modules, owners, edges)
+        self.assertEqual(interface_findings, [
+            module_graph.InterfaceFinding(
+                rule="module-interface", edge=edge.to_json(), source_module="app", target_module="library",
+                failed_conditions=["target-not-entry-point"], permitted_entry_points=ENTRY_POINTS,
+            )
+            for edge in (imported, path_load)
+        ])
 
     def assert_capability_finding(
         self, result: _Process, finding: _Report, *, reference: _CapabilityReference
@@ -1236,7 +1244,7 @@ reason = "Lisp source"
         original = module_graph._dependencies
         with mock.patch.object(module_graph, '_dependencies') as extract:
             def fail_once(
-                root: Path, sources: Mapping[str, str | None] | list[str],
+                root: Path, sources: Mapping[str, str],
                 **kwargs: Unpack[_DependencyOptions],
             ) -> module_graph.Extraction:
                 if extract.call_count == 1:
@@ -1545,14 +1553,13 @@ class SharedSurfaceTests(FixtureCase):
         self.add_file("README.md", "# changed\n")
         self.commit_all("feature and shared edit")
         self.contract(0)
-        self.assert_shared_entry_point(env={"QG_DIFF_BASE": "HEAD^"})
-        self.assert_shared_entry_point("--base", "HEAD", env={"QG_DIFF_BASE": "HEAD^"})
+        self.assert_shared_entry_point("--diff-base", "HEAD^")
         self.assert_shared_entry_point(
-            "--base", "HEAD", "--diff-base", "HEAD^", env={"QG_DIFF_BASE": "invalid"},
+            "--base", "HEAD", "--diff-base", "HEAD^",
         )
         self.write_config(self.config.replace('shared_base = "HEAD"', 'shared_base = "HEAD^"'))
         self.assert_shared_entry_point()
-        self.contract(0, env={"QG_DIFF_BASE": "HEAD"})
+        self.contract(0, "--diff-base", "HEAD")
 
     def test_affected_scope_uses_merge_base_and_override_uses_resolved_commit(self) -> None:
         self.git("checkout", "-b", "other")
@@ -1564,11 +1571,11 @@ class SharedSurfaceTests(FixtureCase):
         self.commit_all("edit documentation and feature on main")
         self.contract(0, "--base", "other")
         self.assert_shared_entry_point("--base", "other", "--diff-base", "HEAD^")
-        self.contract(0, env={"QG_DIFF_BASE": "other"})
+        self.contract(0, "--diff-base", "other")
 
     def test_invalid_base_is_a_command_error(self) -> None:
         invalid = "qg-unknown-revision"
-        for args, env in ((("--base", invalid), None), ((), {"QG_DIFF_BASE": invalid}), ((), None)):
+        for args, env in ((("--base", invalid), None), (("--diff-base", invalid), None), ((), None)):
             with self.subTest(args=args, env=env):
                 if not args and env is None:
                     self.write_config(self.config.replace(
@@ -1579,7 +1586,7 @@ class SharedSurfaceTests(FixtureCase):
     def test_invalid_base_is_a_command_error_with_an_unclassified_file(self) -> None:
         self.add_file("unknown.txt", "")
         invalid = "qg-unknown-revision"
-        for args, env in ((("--base", invalid), None), ((), {"QG_DIFF_BASE": invalid})):
+        for args, env in ((("--base", invalid), None), (("--diff-base", invalid), None)):
             with self.subTest(args=args, env=env):
                 self.assert_command_error(invalid, *args, env=env)
 
@@ -1615,7 +1622,6 @@ class SharedSurfaceTests(FixtureCase):
         self.write_config(self.config.replace('["README.md"]', '["docs/registry.md"]'))
         self.contract(0)
         self.assert_command_error("no entry for 'docs/registry.md'", "--diff-base", "HEAD^")
-        self.assert_command_error("no entry for 'docs/registry.md'", env={"QG_DIFF_BASE": "HEAD^"})
         self.write_config(self.config.replace('["README.md"]', '["readme.md"]'))
         self.assert_command_error("no entry for 'readme.md'")
 
@@ -1629,7 +1635,7 @@ class SharedSurfaceTests(FixtureCase):
         self.commit_all("edit the protected file and a feature on main")
         self.contract(0, "--base", "other")
         self.assert_shared_entry_point("--base", "other", "--diff-base", "HEAD^")
-        self.assert_command_error("no entry for 'README.md'", env={"QG_DIFF_BASE": "other"})
+        self.assert_command_error("no entry for 'README.md'", "--diff-base", "other")
 
     def test_rejects_a_symlink_in_the_base(self) -> None:
         (self.repo / "registry.md").symlink_to("README.md")

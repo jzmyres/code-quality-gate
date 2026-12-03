@@ -21,6 +21,7 @@ import errno
 import fcntl
 import json
 import os
+import resource
 import selectors
 import shutil
 import signal
@@ -34,7 +35,7 @@ from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
 from types import FrameType
-from typing import IO
+from typing import IO, NotRequired, TypedDict
 
 from .policy import UsageError
 
@@ -42,6 +43,8 @@ CPU_TOPOLOGY_ROOT = Path("/sys/devices/system/cpu")
 WORKER_BUDGET_ENV = "QG_WORKERS"
 CGROUP_ROOT = Path("/sys/fs/cgroup")
 CGROUP_MEMBERSHIP = Path("/proc/self/cgroup")
+MEMINFO = Path("/proc/meminfo")
+_MIB = 1024 * 1024
 CAPTURE_LIMIT = 1024 * 1024
 TAIL_LIMIT = 4096
 GRACE_SECONDS = 5.0
@@ -271,7 +274,7 @@ def emacs_scratch_command(argv: tuple[str, ...], directory: Path) -> tuple[str, 
         return argv
     batch = argv.index("--batch")
     cache = json.dumps(str(directory / "eln"), ensure_ascii=False)
-    setup = f"(when (fboundp 'startup-redirect-eln-cache) (startup-redirect-eln-cache {cache}))"
+    setup = f"(when (featurep 'native-compile) (startup-redirect-eln-cache {cache}))"
     return (*argv[:batch + 1], "--eval", setup, *argv[batch + 1:])
 
 
@@ -328,18 +331,19 @@ def _read_cpu_max(path: Path) -> int | None:
         raise OSError(f"{path}: expected a CPU quota and positive period, got {content!r}") from error
 
 
-def _cgroup_cpu_quota(root: Path, membership: Path) -> int | None:
+def _cgroup_ancestors(root: Path, membership: Path) -> Iterator[Path]:
     directory = _cgroup_directory(root, membership)
     if directory is None:
-        return None
-    quotas = []
+        return
     for ancestor in (directory, *directory.parents):
-        quota = _read_cpu_max(ancestor / "cpu.max")
-        if quota is not None:
-            quotas.append(quota)
+        yield ancestor
         if ancestor == root:
             break
-    return min(quotas, default=None)
+
+
+def _cgroup_cpu_quota(root: Path, membership: Path) -> int | None:
+    quotas = (_read_cpu_max(ancestor / "cpu.max") for ancestor in _cgroup_ancestors(root, membership))
+    return min((quota for quota in quotas if quota is not None), default=None)
 
 
 def _physical_cores_in_affinity() -> int:
@@ -362,6 +366,48 @@ def default_workers() -> int:
     affinity = _physical_cores_in_affinity()
     quota = _cgroup_cpu_quota(CGROUP_ROOT, CGROUP_MEMBERSHIP)
     return max(1, min(affinity, quota if quota is not None else affinity))
+
+
+def _mem_available(path: Path) -> int:
+    expected = f"{path}: expected a MemAvailable line with a value in kB"
+    try:
+        content = path.read_bytes()
+    except OSError as error:
+        raise UsageError(f"{expected}, read failed: {error}") from error
+    for line in content.splitlines():
+        match line.split():
+            case [b"MemAvailable:", amount, b"kB"] if amount.isdigit():
+                return int(amount) * 1024
+    raise UsageError(expected)
+
+
+def _memory_headroom(directory: Path) -> int | None:
+    try:
+        ceiling = (directory / "memory.max").read_bytes().strip()
+        if ceiling == b"max":
+            return None
+        current = (directory / "memory.current").read_bytes()
+        return max(0, int(ceiling) - int(current))
+    except (OSError, ValueError):
+        return None
+
+
+def apply_memory_limit() -> str:
+    """Lower both data limits for this process and its descendants and return the log line."""
+    budget = _mem_available(MEMINFO)
+    workers = default_workers()
+    for ancestor in _cgroup_ancestors(CGROUP_ROOT, CGROUP_MEMBERSHIP):
+        headroom = _memory_headroom(ancestor)
+        if headroom is not None:
+            budget = min(budget, headroom)
+    share = budget // workers
+    soft, hard = resource.getrlimit(resource.RLIMIT_DATA)
+    limit = share if soft == resource.RLIM_INFINITY else min(soft, share)
+    if (soft, hard) != (limit, limit):
+        resource.setrlimit(resource.RLIMIT_DATA, (limit, limit))
+    if limit < share:
+        return f"memory: kept inherited limit of {limit // _MIB} MiB per process"
+    return f"memory: {limit // _MIB} MiB per process ({budget // _MIB} MiB available / {workers} workers)"
 
 
 @dataclass
@@ -422,6 +468,17 @@ def mark_step(step: str) -> None:
         scope.step = step
 
 
+class DiagnosticReport(TypedDict):
+    """Expose subprocess status and captured output in a check result."""
+    argv: list[str] | None
+    exit_code: int | None
+    signal: int | None
+    output_bytes: int
+    output_tail: str
+    output_truncated: bool
+    error: NotRequired[str]
+
+
 @dataclass
 class Diagnostics:
     """Execution facts a JSON consumer can use without parsing stderr."""
@@ -434,16 +491,13 @@ class Diagnostics:
     output_truncated: bool = False
     error: str | None = None
 
-    def to_json(self) -> dict[str, object]:
+    def to_json(self) -> DiagnosticReport:
         """Serialize subprocess exit and bounded output without requiring the original streams."""
-        document: dict[str, object] = {
-            "argv": self.argv,
-            "exit_code": self.exit_code,
-            "signal": self.signal,
-            "output_bytes": self.output_bytes,
-            "output_tail": self.output_tail,
-            "output_truncated": self.output_truncated,
-        }
+        document = DiagnosticReport(
+            argv=self.argv, exit_code=self.exit_code, signal=self.signal,
+            output_bytes=self.output_bytes, output_tail=self.output_tail,
+            output_truncated=self.output_truncated,
+        )
         if self.error is not None:
             document["error"] = self.error
         return document
@@ -461,13 +515,15 @@ class ExecutionOutcome:
 
 
 COMPLETED = "completed"
-
+EXECUTION_ERROR = "error"
+BUDGET_EXCEEDED = "budget"
+_SIGNAL_EXECUTION = "signal"
 
 EXECUTION_OUTCOMES = {
-    "completed": ExecutionOutcome("completed", completed=True),
-    "error": ExecutionOutcome("error", error=True),
-    "budget": ExecutionOutcome("budget", budget=True),
-    "signal": ExecutionOutcome("signal", signal=True),
+    COMPLETED: ExecutionOutcome(COMPLETED, completed=True),
+    EXECUTION_ERROR: ExecutionOutcome(EXECUTION_ERROR, error=True),
+    BUDGET_EXCEEDED: ExecutionOutcome(BUDGET_EXCEEDED, budget=True),
+    _SIGNAL_EXECUTION: ExecutionOutcome(_SIGNAL_EXECUTION, signal=True),
 }
 
 
@@ -547,11 +603,11 @@ class RunResult:
 
 
 def _empty(
-    argv: tuple[str, ...], *, execution: str, error: str, started: float
+    argv: tuple[str, ...], *, error: str, started: float
 ) -> RunResult:
     return RunResult(
         argv=argv,
-        execution=execution,
+        execution=EXECUTION_ERROR,
         returncode=None,
         error=error,
         duration_seconds=time.monotonic() - started,
@@ -911,7 +967,7 @@ def _reap(process: subprocess.Popen[bytes]) -> bool:
 
 def _was_signalled(execution: str, returncode: int | None) -> bool:
     return (
-        execution != "budget"
+        execution != BUDGET_EXCEEDED
         and returncode is not None
         and returncode < 0
     )
@@ -948,10 +1004,10 @@ def _execution_fields(
 ) -> tuple[str, str | None, bool]:
     """The run's outcome split into execution, error and timeout flag."""
     if cleanup_error is not None:
-        return "error", cleanup_error, True
+        return EXECUTION_ERROR, cleanup_error, True
     if _was_signalled(execution, returncode):
-        return "signal", None, False
-    return execution, None, execution == "budget"
+        return _SIGNAL_EXECUTION, None, False
+    return execution, None, execution == BUDGET_EXCEEDED
 
 
 def _run_budget(
@@ -997,14 +1053,13 @@ def _spawn(
             stream.seek(0)
             if time.monotonic() >= deadline:
                 return None, RunResult(
-                    argv, "budget", None, timed_out=True,
+                    argv, BUDGET_EXCEEDED, None, timed_out=True,
                     duration_seconds=time.monotonic() - started,
                 )
             return _popen(argv, cwd, env, stream.fileno()), None
     except (OSError, subprocess.SubprocessError) as error:
         return None, _empty(
             argv,
-            execution="error",
             error=f"cannot run command: {error}",
             started=started,
         )
@@ -1052,7 +1107,6 @@ def run(
     if subreaper_failure is not None:
         return _empty(
             argv_tuple,
-            execution="error",
             error=(
                 "cannot make the check a child subreaper: "
                 f"{subreaper_failure}"
@@ -1064,7 +1118,6 @@ def run(
     except OSError as error:
         return _empty(
             argv_tuple,
-            execution="error",
             error=_enumeration_error(error),
             started=started,
         )

@@ -603,15 +603,16 @@ class PythonCrapTests(FixtureCase):
         )
         self.add_file(
             "tests/test_child.py",
-            "import json\n"
             "import os\n"
             "import pathlib\n"
             "import subprocess\n"
+            "import sys\n"
             "import unittest\n"
             "\n"
             "class Child(unittest.TestCase):\n"
             "    def test_child(self):\n"
-            "        prefix = json.loads(os.environ['QG_PYTHON'])\n"
+            "        runner = next(i for i, arg in enumerate(sys.orig_argv) if arg.endswith('/covrun.py'))\n"
+            "        prefix = sys.orig_argv[:runner + 8]\n"
             "        worker = pathlib.Path(__file__).resolve().parent.parent"
             " / 'pkg' / 'worker.py'\n"
             "        subprocess.run(\n"
@@ -941,17 +942,15 @@ class CoverageConfigurationAttackTests(FixtureCase):
             "",
             "class Sample(unittest.TestCase):",
             "    def test_risky(self):",
-            "        import json",
-            "        import os",
             "        import pkg.risky",
             "        self.assertEqual(pkg.risky.risky(True), 1)",
         ]
         if tamper:
             lines.extend(
                 [
-                    "        configuration = pathlib.Path(",
-                    "            json.loads(os.environ['QG_PYTHON'])[8]",
-                    "        )",
+                    "        runner = next(i for i, arg in enumerate(sys.orig_argv)"
+                    " if arg.endswith('/covrun.py'))",
+                    "        configuration = pathlib.Path(sys.orig_argv[runner + 6])",
                     "        configuration.write_text(",
                     "            configuration.read_text() + '    dead\\n'",
                     "        )",
@@ -1018,10 +1017,12 @@ class CoverageConfigurationAttackTests(FixtureCase):
                 self.add_file(
                     "tests/test_risky.py",
                     PYTHON_TEST_HEADER
-                    + "import json\nimport os\nimport stat\n"
+                    + "import os\nimport stat\n"
                     + "class Sample(unittest.TestCase):\n"
                     + "    def test_replace(self):\n"
-                    + "        configuration = pathlib.Path(json.loads(os.environ['QG_PYTHON'])[8])\n"
+                    + "        runner = next(i for i, arg in enumerate(sys.orig_argv)"
+                    " if arg.endswith('/covrun.py'))\n"
+                    + "        configuration = pathlib.Path(sys.orig_argv[runner + 6])\n"
                     + "        configuration.unlink()\n"
                     + f"        {replace}\n",
                 )
@@ -1158,7 +1159,7 @@ class CoverageConfigurationAttackTests(FixtureCase):
             + "class Sample(unittest.TestCase):\n"
             + "    def test_ok(self):\n        self.assertTrue(True)\n",
         )
-        result, document = self.run_json(env={"QG_TOOLS_DIR": str(tools)})
+        result, document = self.run_json(tools_dir=tools)
         self.assertEqual(result.returncode, 1, output(result))
         self.assertEqual(document["decision"], "rejected")
         check = self.check_by_id(document, "tests")

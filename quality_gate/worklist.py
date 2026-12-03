@@ -6,8 +6,9 @@ import json
 import sys
 from .checks import CheckInventory, CheckSelectionPlan
 from .policy import PolicyValidation
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from pathlib import Path
+from typing import NotRequired, TypedDict
 
 from . import gate_result, policy
 from .adapters import config_from_document
@@ -20,8 +21,10 @@ from .checks import (
     revision_advisories,
 )
 from .gate_result import (
+    SUBJECT_FIELD,
     CheckResult,
     WorklistRow,
+    WorklistRowReport,
     load_check_baseline,
     rank_worklist_rows,
     worklist_file_churn,
@@ -36,8 +39,24 @@ from .policy import (
     UsageError,
 )
 from .ratchet import BaselineEntry, FindingResult, RatchetResult
+from .runner import COMPLETED
 from .tools import default_lock_path, load_tools
 from .trust import POLICY_NAME, revision_config, revision_staging_area
+
+class _NoteReport(TypedDict):
+    check: str
+    subject: str
+    reason: str
+    file: NotRequired[str]
+
+
+class _SlackReport(TypedDict):
+    check: str
+    subject: str
+    bound: float
+    value: float
+    slack: float
+
 
 @dataclass(frozen=True)
 class _Note:
@@ -46,12 +65,8 @@ class _Note:
     reason: str
     file: str | None = None
 
-    def to_json(self) -> dict[str, object]:
-        document: dict[str, object] = {
-            "check": self.check,
-            "subject": self.subject,
-            "reason": self.reason,
-        }
+    def to_json(self) -> _NoteReport:
+        document = _NoteReport(check=self.check, subject=self.subject, reason=self.reason)
         if self.file is not None:
             document["file"] = self.file
         return document
@@ -67,8 +82,9 @@ class _Slack:
     def amount(self) -> float:
         return self.value - self.bound
 
-    def to_json(self) -> dict[str, object]:
-        return {**asdict(self), "slack": self.amount()}
+    def to_json(self) -> _SlackReport:
+        return _SlackReport(check=self.check, subject=self.subject, bound=self.bound,
+                            value=self.value, slack=self.amount())
 
 
 def _qualifies(check: CheckDef) -> bool:
@@ -113,7 +129,7 @@ def _run_selected(
 
 
 def _passes(result: CheckResult) -> bool:
-    return result.execution == "completed" and result.is_satisfied()
+    return result.execution == COMPLETED and result.is_satisfied()
 
 
 def _failure_message(result: CheckResult) -> str:
@@ -161,11 +177,12 @@ def _findings_by_subject(
     return {finding.subject: finding for finding in findings}
 
 
-def _missing_entry_note(check_id: str, entry: BaselineEntry, ratchet: RatchetResult) -> _Note:
-    if entry.subject in ratchet.unmeasured:
-        return _Note(check_id, entry.subject, "unmeasured")
-    if entry.subject in ratchet.resolved:
-        return _Note(check_id, entry.subject, "no longer exists")
+def _missing_entry_note(
+    check_id: str, entry: BaselineEntry, classifications: tuple[tuple[list[str], str], ...],
+) -> _Note:
+    for subjects, reason in classifications:
+        if entry.subject in subjects:
+            return _Note(check_id, entry.subject, reason)
     raise GateError(f"{check_id}: {entry.subject}: missing ratchet classification")
 
 
@@ -185,7 +202,10 @@ def _entry_row(
 ) -> tuple[WorklistRow | None, _Note | None]:
     finding = finding_context.finding
     if entry.subject not in finding_context.ratchet.measured:
-        return None, _missing_entry_note(check_id, entry, finding_context.ratchet)
+        ratchet = finding_context.ratchet
+        return None, _missing_entry_note(
+            check_id, entry, ((ratchet.unmeasured, "unmeasured"), (ratchet.resolved, "no longer exists")),
+        )
     if finding is None:
         raise GateError(f"{check_id}: {entry.subject}: measured subject has no finding")
     file = _finding_file(finding)
@@ -252,52 +272,41 @@ def _collect(
     return rows, notes
 
 
-def _slack_for_check(check: CheckDef, result: CheckResult) -> tuple[list[_Slack], list[_Note]]:
-    ratchet = result.ratchet
-    if ratchet is None:
-        return [], []
-    return _slack_for_entries(check.id, ratchet)
-
-
-def _slack_for_entries(check_id: str, ratchet: RatchetResult) -> tuple[list[_Slack], list[_Note]]:
-    slack: list[_Slack] = []
-    notes: list[_Note] = []
-    for entry in _minimum_entries(ratchet.entries):
-        item, note = _slack_entry(check_id, entry, ratchet)
-        if item is not None:
-            slack.append(item)
-        if note is not None:
-            notes.append(note)
-    return slack, notes
-
-
-def _minimum_entries(entries: list[BaselineEntry]) -> list[BaselineEntry]:
-    return [entry for entry in entries if entry.direction == "min"]
-
-
-def _slack_entry(
-    check_id: str, entry: BaselineEntry, ratchet: RatchetResult,
-) -> tuple[_Slack | None, _Note | None]:
-    value = ratchet.measured.get(entry.subject)
-    if value is None:
-        if entry.subject in ratchet.resolved:
-            return None, _Note(check_id, entry.subject, "no longer exists")
-        if entry.subject in ratchet.unmeasured:
-            return None, _Note(check_id, entry.subject, "not measured")
-        raise GateError(f"{check_id}: {entry.subject}: missing ratchet classification")
-    return _Slack(check_id, entry.subject, entry.bound, value), None
-
-
 def _collect_slack(
     selected: list[CheckDef], results: dict[str, CheckResult]
 ) -> tuple[list[_Slack], list[_Note]]:
     slack: list[_Slack] = []
     notes: list[_Note] = []
     for check in selected:
-        check_slack, check_notes = _slack_for_check(check, results[check.id])
-        slack.extend(check_slack)
-        notes.extend(check_notes)
+        ratchet = results[check.id].ratchet
+        if ratchet is not None:
+            for entry in ratchet.entries:
+                if entry.direction == "min":
+                    value = ratchet.measured.get(entry.subject)
+                    if value is None:
+                        notes.append(_missing_entry_note(
+                            check.id, entry,
+                            ((ratchet.resolved, "no longer exists"), (ratchet.unmeasured, "not measured")),
+                        ))
+                    else:
+                        slack.append(_Slack(check.id, entry.subject, entry.bound, value))
     return slack, notes
+
+
+@dataclass(frozen=True)
+class _Advisory:
+    check: str
+    subject: str
+    message: str
+    report: gate_result.FindingDocument
+
+
+class _WorklistReport(TypedDict):
+    schema: int
+    rows: list[WorklistRowReport]
+    slack: list[_SlackReport]
+    notes: list[_NoteReport]
+    advisory_findings: NotRequired[list[gate_result.FindingDocument]]
 
 
 @dataclass
@@ -305,10 +314,12 @@ class _Worklist:
     rows: list[WorklistRow]
     slack: list[_Slack]
     notes: list[_Note]
-    advisory: list[dict[str, object]]
+    advisory: list[_Advisory]
 
-    def to_json(self) -> dict[str, object]:
-        return {**_document(self.rows, self.slack, self.notes), "advisory_findings": self.advisory}
+    def to_json(self) -> _WorklistReport:
+        report = _document(self.rows, self.slack, self.notes)
+        report["advisory_findings"] = [item.report for item in self.advisory]
+        return report
 
 
 def _worklist_measurement(
@@ -327,11 +338,8 @@ def _worklist_measurement(
 
 
 def _worklist_report(
-    root: Path, config: Config, selected: list[CheckDef], measured: list[CheckResult],
+    root: Path, selected: list[CheckDef], results: dict[str, CheckResult],
 ) -> _Worklist:
-    if not selected:
-        return _Worklist([], [], [], [])
-    results = _worklist_measurement(root, config, selected, measured)
     ranked = [check for check in selected if _qualifies(check)]
     rows, notes = _collect(root, ranked, results)
     slack, slack_notes = _collect_slack(ranked, results)
@@ -341,12 +349,16 @@ def _worklist_report(
 
 def _worklist_advisories(
     selected: list[CheckDef], measured: dict[str, CheckResult],
-) -> list[dict[str, object]]:
-    return [
-        {"check": check.id, **finding}
-        for check in selected if check.enforcement == "advisory"
-        for finding in gate_result.advisory_findings(measured[check.id])
-    ]
+) -> list[_Advisory]:
+    rows = []
+    for check in selected:
+        if check.enforcement != "advisory":
+            continue
+        for finding in gate_result.advisory_findings(measured[check.id]):
+            report = {"check": check.id, **finding}
+            rows.append(_Advisory(str(report["check"]), str(report.get(SUBJECT_FIELD, "finding")),
+                                  str(report.get("message") or ""), report))
+    return rows
 
 
 def _note_text(note: _Note) -> str:
@@ -373,7 +385,7 @@ def _print_report(report: _Worklist) -> None:
     if report.notes:
         _print_notes(report.notes)
     for finding in report.advisory:
-        print(f"{finding['check']}: {finding.get('subject', 'finding')}: {finding.get('message') or ''}")
+        print(f"{finding.check}: {finding.subject}: {finding.message}")
 
 
 def _print_slack(slack: list[_Slack]) -> None:
@@ -392,25 +404,15 @@ def _print_notes(notes: list[_Note]) -> None:
         print(f"  {note.check}: {note.subject}: {_note_text(note)}")
 
 
-def _document(rows: list[WorklistRow], slack: list[_Slack], notes: list[_Note]) -> dict[str, object]:
-    return {
-        "schema": 1,
-        "rows": [row.to_json() for row in rows],
-        "slack": [item.to_json() for item in slack],
-        "notes": [note.to_json() for note in notes],
-    }
+def _document(rows: list[WorklistRow], slack: list[_Slack], notes: list[_Note]) -> _WorklistReport:
+    return _WorklistReport(
+        schema=1, rows=[row.to_json() for row in rows],
+        slack=[item.to_json() for item in slack], notes=[note.to_json() for note in notes],
+    )
 
 
 def _print_layer_status(status: gate_result.LayerReport) -> None:
     print(f"active layer: {status['active_layer'] or 'none'}")
-    for layer in status["layers"]:
-        _print_history_debt(layer)
-
-
-def _print_history_debt(layer: gate_result.LayerDebtReport) -> None:
-    for identifier, count in layer["history_debt"].items():
-        if count:
-            print(f"{layer['name']} history debt: {identifier} ({count} entries, decaying)")
 
 
 def _default_worklist(
@@ -437,8 +439,7 @@ def _active_worklist_checks(config: Config, active: gate_result.LayerDebt | None
         return []
     return [
         check for check in config.checks.values()
-        if check.layer == active.name and not check.measures_history
-        and _worklist_check_problem(check) is None
+        if check.layer == active.name and _worklist_check_problem(check) is None
     ]
 
 
@@ -453,7 +454,8 @@ def _worklist_output(
             status: gate_result.LayerReport = {}
         else:
             selected, measured, status = _default_worklist(root, config)
-        return 0, _worklist_report(root, config, selected, measured), status
+        results = _worklist_measurement(root, config, selected, measured) if selected else {}
+        return 0, _worklist_report(root, selected, results), status
     except UsageError:
         raise
     except (GateError, OSError) as error:
@@ -480,6 +482,28 @@ def command_worklist(
     return code
 
 
+class _DebtRowReport(TypedDict):
+    subject: str
+    bound: float
+    threshold: float | None
+    reason: str
+
+
+class _CheckDebtReport(TypedDict):
+    id: str
+    baseline: str
+    entries: int
+    debt: int
+    rows: list[_DebtRowReport]
+
+
+class _DebtReport(TypedDict):
+    schema: int
+    revision: str | None
+    checks: list[_CheckDebtReport]
+    debt: int
+
+
 @dataclass(frozen=True)
 class _DebtRow:
     subject: str
@@ -487,13 +511,9 @@ class _DebtRow:
     threshold: float | None
     reason: str
 
-    def to_json(self) -> dict[str, object]:
-        return {
-            "subject": self.subject,
-            "bound": self.bound,
-            "threshold": self.threshold,
-            "reason": self.reason,
-        }
+    def to_json(self) -> _DebtRowReport:
+        return _DebtRowReport(subject=self.subject, bound=self.bound,
+                              threshold=self.threshold, reason=self.reason)
 
 
 @dataclass(frozen=True)
@@ -507,14 +527,9 @@ class _CheckDebt:
     def debt(self) -> int:
         return len(self.rows)
 
-    def to_json(self) -> dict[str, object]:
-        return {
-            "id": self.id,
-            "baseline": self.baseline,
-            "entries": self.entries,
-            "debt": self.debt,
-            "rows": [row.to_json() for row in self.rows],
-        }
+    def to_json(self) -> _CheckDebtReport:
+        return _CheckDebtReport(id=self.id, baseline=self.baseline, entries=self.entries,
+                                debt=self.debt, rows=[row.to_json() for row in self.rows])
 
 
 def _read_debt_baselines(
@@ -559,13 +574,9 @@ def _print_debt_report(reports: list[_CheckDebt]) -> None:
 
 def _debt_document(
     revision: str | None, reports: list[_CheckDebt]
-) -> dict[str, object]:
-    return {
-        "schema": 1,
-        "revision": revision,
-        "checks": [report.to_json() for report in reports],
-        "debt": _debt_total(reports),
-    }
+) -> _DebtReport:
+    return _DebtReport(schema=1, revision=revision, checks=[report.to_json() for report in reports],
+                       debt=_debt_total(reports))
 
 
 def _read_debt(

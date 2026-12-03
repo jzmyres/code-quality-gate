@@ -328,6 +328,15 @@ class InventoryTests(FixtureCase):
             ],
         )
 
+    def test_validator_check_classes_requires_checks_for_code(self) -> None:
+        self.write_config(BASE_CONFIG.replace('checks = ["smoke"]\n', ""))
+        validator = self.inventory_validator(load_config(self.repo))
+        validator._check_classes()
+        self.assertEqual(
+            validator.violations,
+            ["classes.python: code class lists no check (expected at least one check id)"],
+        )
+
     def test_validator_check_rules_names_every_invalid_rule(self) -> None:
         self.write_config(
             BASE_CONFIG.replace('class = "python"', 'class = "mystery"', 1)
