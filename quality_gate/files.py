@@ -114,6 +114,7 @@ class _HygieneResult:
     summary: str
     execution: str = "completed"
     argv: list[str] | None = None
+    measured_files: int | None = None
 
 
 class GitInspectionError(GateError):
@@ -1333,7 +1334,9 @@ def _forbidden_path_violations(entries: list[GitFile], patterns: tuple[str, ...]
     ]
 
 
-def hygiene_result(root: Path, config: Config) -> _HygieneResult:
+def hygiene_result(
+    root: Path, config: Config, *, changed: frozenset[str] | None = None,
+) -> _HygieneResult:
     """Check path types, publication allowances and file sizes against repository policy."""
     try:
         ignored = _ignored_tracked_files(root)
@@ -1349,14 +1352,18 @@ def hygiene_result(root: Path, config: Config) -> _HygieneResult:
     unexpected = _publication_violations(ignored, config)
     if unexpected:
         return _HygieneResult(unexpected, "", ok=False)
-    violations = _size_violations(root, entries, config.max_bytes)
-    violations.extend(_forbidden_path_violations(entries, config.forbidden_paths))
+    measured = entries if changed is None else [entry for entry in entries if entry.path in changed]
+    violations = _size_violations(root, measured, config.max_bytes)
+    violations.extend(_forbidden_path_violations(measured, config.forbidden_paths))
+    count = sum(not entry.gitlink for entry in measured)
     if violations:
-        return _HygieneResult(violations, "", ok=False)
+        return _HygieneResult(violations, "", ok=False, measured_files=count)
+    noun = "files" if changed is None else "changed files"
     return _HygieneResult(
         [],
-        f"hygiene: {len(entries)} files within {config.max_bytes} bytes",
+        f"hygiene: {len(measured)} {noun} within {config.max_bytes} bytes",
         ok=True,
+        measured_files=count,
     )
 
 

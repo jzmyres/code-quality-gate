@@ -2190,12 +2190,18 @@ Each check reports a `measurement_scope` with its `dependency`, `mode`, comparis
 `measured_subjects` when the measurement exposes a count, and
 `unmeasured_baseline_subjects`. A skipped command reuses its full pass and has
 no fresh measurement. File-local observations outside the changed paths stay
-unmeasured, including their baseline entries.
+unmeasured, including their baseline entries. Targeted hygiene still checks
+tracked ignore rules across the inventory. It checks sizes and forbidden paths
+in the changed domain. Python-only lint can use the changed domain when the
+file inventory and protected configuration match the full-run basis.
 
 Trusted targeted checks and preflight use the same authenticated full-run archive.
 A change to protected inputs, test infrastructure or a submodule pin prevents
 reuse. Graph checks measure the whole tree. The scanner widens for exact payload
-provenance, which can depend on bytes outside a changed file. Explicit full and
+provenance, which can depend on bytes outside a changed file. A native delta
+suite records affected coverage files from the replaced test contexts and fresh
+coverage. CRAP measures those files and changed sources. Verification consumers
+that require the complete exclusion map keep CRAP whole-tree. Explicit full and
 prune runs measure the whole file domain. Prune refuses a result obtained with
 partial coverage of that domain.
 

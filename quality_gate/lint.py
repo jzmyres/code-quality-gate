@@ -136,10 +136,6 @@ def _lint_spec(raw: RawTable, root: Path, path: Path, key: str) -> ParsedSpec:
 
 
 
-def _file_scope_refusal(_spec: object) -> str:
-    return "lint configurations and language load inputs require the full batch"
-
-
 ADAPTER = AdapterDescriptor(
     policy.AdapterName.LINT,
     ("baseline", "load_path", "emacs", "budget_seconds"),
@@ -152,6 +148,6 @@ ADAPTER = AdapterDescriptor(
     runs_suite=False,
     measures="tree",
     dependency="file",
-    file_scope_refusal=_file_scope_refusal,
+    file_scope_languages=frozenset({"python"}),
     layer=policy.DETAIL_LAYER,
 )

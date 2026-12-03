@@ -8,9 +8,9 @@ import zipfile
 from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
-from unittest import skipUnless
+from unittest import mock, skipUnless
 
-from support import FixtureCase, output, report_field, report_object
+from support import FixtureCase, baseline_text, output, report_field, report_object
 
 from quality_gate import impact_anchor, python_impact, python_tests
 from quality_gate.adapters import load_config
@@ -216,6 +216,28 @@ enforcement = "enforced"
         })
         self.assertIn("example.py:choose", report_field(impact, list, "touched_definitions"))
 
+    def test_diff_crap_keeps_untouched_baseline_subjects_unmeasured(self) -> None:
+        policy = _CONFIG.replace("threshold = 2.25", 'threshold = 2.25\nbaseline = "crap.toml"')
+        self.write_config(policy + """
+[[rule]]
+pattern = "other.py"
+class = "source"
+reason = "Independent application fixture"
+""")
+        self.add_file("other.py", "def spare(flag):\n    return 1 if flag else 0\n")
+        self.add_file("crap.toml", baseline_text(
+            [{"subject": "other.py:spare", "bound": 6, "reason": "Existing fixture debt"}],
+            check="crap", metric_version="python-branches/1",
+        ))
+        trusted = self.anchor()
+        self.add_file("example.py", _CHOOSE.replace("return 1", "return 2"))
+        report = self.compare(trusted, expected=0)
+        crap = self.check_by_id(report, "crap")
+        self.assertEqual(report_object(crap, "measurement_scope")["mode"], "changed", self.impact(report))
+        self.assertEqual(crap["unmeasured_baseline_entries"], ["other.py:spare"])
+        self.assertNotIn("other.py:spare", crap["resolved_baseline_entries"])
+        self.assertEqual(report["decision"], "accepted_with_exceptions")
+
     def test_preflight_measures_changed_crap_without_acceptance_or_widening(self) -> None:
         trusted = self.anchor()
         digest = hashlib.sha256(self.archive.read_bytes()).hexdigest()
@@ -297,6 +319,26 @@ enforcement = "enforced"
             with self.assertRaisesRegex(MeasurementUnavailableError, "omitted or skipped"):
                 python_impact.merge_impact(plan, missing, plan.database)
         self.assertIsNone(impact_anchor.CURRENT_IMPACT.get())
+
+    def test_shape_and_preflight_can_reuse_both_rename_paths_from_the_anchor(self) -> None:
+        self.anchor()
+        base = self.git("rev-parse", "HEAD").stdout.strip()
+        self.git("mv", "case.toml", "renamed.toml")
+        self.commit_all()
+        with zipfile.ZipFile(self.archive) as archive:
+            verdict = json.loads(archive.read("verdict.json"))
+        trusted = report_object(verdict, "trust", "identity_before")
+        digest = hashlib.sha256(self.archive.read_bytes()).hexdigest()
+        with impact_anchor.use_impact(self.repo, f"{digest}:{self.archive}", trusted):
+            with mock.patch.object(impact_anchor, "live_diff_paths", side_effect=AssertionError):
+                self.assertEqual(
+                    impact_anchor.measured_diff_paths(self.repo, base, "fixture", include_deleted=True),
+                    ["case.toml", "renamed.toml"],
+                )
+                self.assertEqual(
+                    impact_anchor.measured_diff_paths(self.repo, base, "fixture", include_deleted=False),
+                    ["renamed.toml"],
+                )
 
     def test_runtime_read_selects_the_reader(self) -> None:
         trusted = self.anchor()

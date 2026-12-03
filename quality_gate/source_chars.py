@@ -15,12 +15,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TypeVar
 
-from . import policy
+from . import impact_anchor, policy
 from .adapter_core import OCCURRENCE_FAILURE_WORDING, AdapterContext, AdapterDescriptor
 from .files import (
     DiffBase,
     diff_base,
-    live_diff_paths,
     read_regular,
     select_files,
     untracked_files,
@@ -241,7 +240,9 @@ def _domain_subjects(files: list[str], unscanned: set[str]) -> list[str]:
 
 
 def _changed_files(root: Path, spec: _SourceCharsSpec, base: DiffBase) -> list[str]:
-    names = live_diff_paths(root, base.commit, "source-character change selection", include_deleted=False)
+    names = impact_anchor.measured_diff_paths(
+        root, base.commit, "source-character change selection", include_deleted=False,
+    )
     if spec.include_untracked:
         names.extend(untracked_files(root))
     return list(dict.fromkeys(names))

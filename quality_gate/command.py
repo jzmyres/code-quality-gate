@@ -490,7 +490,10 @@ def _run_command_with_baseline(context: AdapterContext) -> CheckResult:
 
 ADAPTER = AdapterDescriptor(
     policy.AdapterName.COMMAND,
-    ("run", "budget_seconds", "must_match", "tests_pattern", "skipped_pattern", "layer", "baseline", "inputs"),
+    (
+        "run", "budget_seconds", "must_match", "tests_pattern", "skipped_pattern",
+        "layer", "baseline", "inputs",
+    ),
     _command_with_baseline_spec,
     _run_command_with_baseline,
     no_tests_hint=" (no tests_pattern)",

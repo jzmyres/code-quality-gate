@@ -6,7 +6,7 @@ import hashlib
 import json
 import re
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field as dataclass_field
 from pathlib import Path, PurePosixPath
 from typing import Protocol
 
@@ -146,7 +146,8 @@ def _reference_paths(source: bytes, path: str, imports: PythonImports) -> set[st
             member = node.args[1]
             if (callee_parts(node.func)[-1:] in (("getattr",), ("setattr",), ("object",))
                     and isinstance(member, ast.Constant) and isinstance(member.value, str)):
-                paths.update(f"{owner}.{member.value}" for owner in _qualified_reference(node.args[0], bindings))
+                owners = _qualified_reference(node.args[0], bindings)
+                paths.update(f"{owner}.{member.value}" for owner in owners)
     return paths
 
 
@@ -248,6 +249,7 @@ class _ImpactPlan:
     reasons: dict[str, set[str]]
     changed_tests: set[str]
     touched: set[str]
+    coverage_files: set[str] = dataclass_field(default_factory=set)
 
     def write_request(
         self, path: Path, *, priority: list[str] | None = None, fail_fast: bool = False,
@@ -271,6 +273,7 @@ class _ImpactPlan:
             reasons=reasons, executed=[record.name for record in observed.records],
             removed=sorted(self.suite.paths.keys() - observed.paths.keys()),
             touched_definitions=sorted(self.touched),
+            affected_coverage_files=sorted(self.coverage_files),
         )
 
 
@@ -463,6 +466,7 @@ def _touched_functions(
         }
         if not lines:
             continue
+        plan.coverage_files.add(relative)
         source = (
             _old_bytes(plan.anchor, relative)
             if from_archive else read_regular(root, relative)

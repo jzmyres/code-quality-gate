@@ -15,7 +15,7 @@ from pathlib import Path, PurePosixPath
 from types import MappingProxyType
 
 from . import coverage_export
-from .files import MeasurementUnavailableError, run_git, split_nul
+from .files import MeasurementUnavailableError, live_diff_paths, run_git, split_nul
 from .gate_result import ACCEPTING_DECISIONS, consumer_identity
 from .json_input import array, load_json, mapping
 from .policy import GateError
@@ -68,7 +68,10 @@ class ImpactAnchor:
                       "measurement_scope": {"mode": "full"}} if name == identifier:
                     if outcome == "pass":
                         return row
-                    if outcome == "fail" and _covered_findings(row.get("findings")):
+                    if (
+                        outcome == "fail" and row.get("enforcement") == "enforced"
+                        and _covered_findings(row.get("findings"))
+                    ):
                         return row
         return None
 
@@ -95,9 +98,24 @@ class ImpactState:
 CURRENT_IMPACT: ContextVar[ImpactState | None] = ContextVar("impact", default=None)
 
 
+def measured_diff_paths(
+    root: Path, base: str, operation: str, *, include_deleted: bool,
+) -> list[str]:
+    """Reuse the authenticated path domain when the adapter judges the same revision."""
+    state = CURRENT_IMPACT.get()
+    anchor = state.anchor if state is not None else None
+    if anchor is not None and anchor.authority.root == root and anchor.revision == base:
+        if not anchor.still_current():
+            raise MeasurementUnavailableError("candidate identity changed after diff selection")
+        return sorted(
+            path for path, status in anchor.changes.items() if include_deleted or status != "D"
+        )
+    return live_diff_paths(root, base, operation, include_deleted=include_deleted)
+
+
 def _covered_findings(value: object) -> bool:
     findings = array(value, "impact findings")
-    return bool(findings) and all(
+    return all(isinstance(row, dict) and row.get("blocking") is False for row in findings) and any(
         isinstance(row, dict) and row.get("covered_by_baseline") is True for row in findings
     )
 
@@ -133,7 +151,7 @@ def _global_input(path: str) -> bool:
             "conftest.py", "pytest.ini", ".pytest.ini", "pyproject.toml", "setup.cfg", "setup.py",
             "tox.ini", "Pipfile", "Pipfile.lock", "uv.lock", "poetry.lock", "tools.lock.toml",
             "quality-gate.toml", ".python-version", ".gitmodules", ".gitignore", ".gitattributes",
-            "ruff.toml", ".ruff.toml",
+            "ruff.toml", ".ruff.toml", ".editorconfig",
         }
         or name.startswith(("requirements", "pytest_", "test_plugin"))
         or path.startswith((".github/", "plugins/"))

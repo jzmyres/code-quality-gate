@@ -64,6 +64,7 @@ class AdapterDescriptor:
     measures: MeasurementSource = field(kw_only=True)
     dependency: DependencyKind = field(default="graph", kw_only=True)
     inventory_wide: bool = field(default=False, kw_only=True)
+    file_scope_languages: frozenset[str] = field(default=frozenset(), kw_only=True)
     file_scope_refusal: Callable[[object], str | None] | None = field(default=None, kw_only=True)
     layer: str | None = None
     advisory_context_adapters: tuple[str, ...] = ()

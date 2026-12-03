@@ -19,6 +19,9 @@ from support import (
 )
 
 
+__all__ = ()
+
+
 SOURCE_BASELINE = "quality-gate-source-chars.toml"
 SOURCE_CONFIG = _add_check_to_class(
     _add_check_to_class(BASE_CONFIG, "python", "source-chars"), "python", "tests",
@@ -229,3 +232,42 @@ enforcement = "enforced"
         self.assertEqual(result.returncode, 1, document.get("decision"))
         self.assertEqual(report_value(check, "measurement_scope", "mode"), "changed")
         self.assertEqual(check["outcome"], "fail")
+
+
+class HygieneScopeTests(FullArchiveFixture):
+    def test_changed_file_size_rejects(self) -> None:
+        config = SOURCE_CONFIG + "\n[hygiene]\nmax_bytes = 2048\n"
+        arguments = self.source_base(b"VALUE = 1\n", baseline=[], config=config)
+        self.add_file("oversized.md", "a" * 2500)
+        self.commit_all()
+        result, document = self.run_json(*arguments, env=self.default_tool_env())
+        self.assertEqual(result.returncode, 1, output(result))
+        hygiene = self.check_by_id(document, "hygiene")
+        self.assertEqual(report_value(hygiene, "measurement_scope", "mode"), "changed")
+        self.assertEqual(report_value(hygiene, "measurement_scope", "measured_subjects"), 1)
+        self.assertIn("oversized.md: 2500 bytes exceeds max_bytes 2048", result.stderr)
+
+
+class LintScopeTests(FullArchiveFixture):
+    def test_python_lint_checks_modified_file_and_widens_on_inventory_change(self) -> None:
+        config = _add_check_to_class(SOURCE_CONFIG, "python", "lint") + """
+[checks.lint]
+adapter = "lint"
+tier = 1
+enforcement = "enforced"
+"""
+        self.add_file("ruff.toml", '[lint]\nselect = ["F"]\n')
+        arguments = self.source_base(b"VALUE = 1\n", baseline=[], config=config)
+        self.add_file("pkg/mod.py", "VALUE = undefined\n")
+        self.commit_all()
+        rejected, document = self.run_json(*arguments, env=self.default_tool_env())
+        self.assertEqual(rejected.returncode, 1, output(rejected))
+        lint = self.check_by_id(document, "lint")
+        self.assertEqual(report_value(lint, "measurement_scope", "mode"), "changed")
+        self.assertIn("F821", str(lint["findings"]))
+        self.add_file("pkg/other.py", "OTHER = 2\n")
+        self.commit_all()
+        rejected, document = self.run_json(*arguments, env=self.default_tool_env())
+        self.assertEqual(rejected.returncode, 1, output(rejected))
+        lint = self.check_by_id(document, "lint")
+        self.assertEqual(report_value(lint, "measurement_scope", "mode"), "full")
