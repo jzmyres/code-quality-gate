@@ -594,12 +594,12 @@ def _run_explicit_preflight(context: AdapterContext, state: impact_anchor.Impact
 
 
 def _budgeted_anchor_nodes(
-    context: AdapterContext, plan: python_impact._ImpactPlan, state: impact_anchor.ImpactState,
+    suite: str, planned: Mapping[str, object], durations: Mapping[str, float],
+    state: impact_anchor.ImpactState,
 ) -> tuple[list[str], list[str]]:
     assert state.deadline is not None
-    ordered = _preflight_test_order(context.check.id, plan.reasons, state)
-    durations = {record.name: record.duration for record in plan.suite.records}
-    previous = (state.previous_failures or {}).get(context.check.id, {})
+    ordered = _preflight_test_order(suite, planned, state)
+    previous = (state.previous_failures or {}).get(suite, {})
     retained = []
     deferred = []
     # Leave part of the wall allowance for import, collection and coverage.
@@ -639,7 +639,8 @@ def _run_delta(context: AdapterContext, anchor: impact_anchor.ImpactAnchor) -> C
     request = directory / "selection.json"
     priority = list(previous)
     if impact is not None and impact.deadline is not None:
-        priority, deferred = _budgeted_anchor_nodes(context, plan, impact)
+        durations = {record.name: record.duration for record in plan.suite.records}
+        priority, deferred = _budgeted_anchor_nodes(context.check.id, plan.reasons, durations, impact)
         if deferred:
             if not priority:
                 raise MeasurementUnavailableError("preflight found no impacted test within the budget")

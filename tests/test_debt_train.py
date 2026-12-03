@@ -59,15 +59,19 @@ class DebtTrainTests(TrustCase):
     def documented_run(
         self, phase: str, trusted: str, *flags: str,
     ) -> tuple[subprocess.CompletedProcess[str], dict[str, object]]:
+        args = self.documented_args(
+            ("python3", "-I", "qg.py", phase), {"TRUSTED": trusted, "BASE": self.admitted},
+        )
+        result = self.run_qg(phase, *args, *flags)
+        return result, self.parse_json(result)
+
+    def documented_args(self, command: tuple[str, ...], substitutions: dict[str, str]) -> list[str]:
         _, _, session = _README.read_text(encoding="utf-8").partition("### Debt-cleanup session\n")
         instructions, _, _ = session.partition("\n### ")
-        prefix = f"python3 -I qg.py {phase} "
+        prefix = " ".join(command) + " "
         commands = [line.strip() for line in instructions.splitlines() if line.strip().startswith(prefix)]
-        self.assertEqual(len(commands), 1, f"expected one documented {phase} command")
-        substitutions = {"TRUSTED": trusted, "BASE": self.admitted}
-        args = [substitutions.get(arg, arg) for arg in shlex.split(commands[0])[3:]]
-        result = self.run_qg(*args, *flags)
-        return result, self.parse_json(result)
+        self.assertEqual(len(commands), 1, f"expected one documented {command[-1]} command")
+        return [substitutions.get(arg, arg) for arg in shlex.split(commands[0])[len(command):]]
 
     def test_failed_packet_remains_outside_the_train(self) -> None:
         trusted = self.freeze_base()
@@ -91,16 +95,23 @@ class DebtTrainTests(TrustCase):
         first = self.packet("a.py", "value = 1\n")
         first_check, _ = self.preflight(trusted, "chars", "module-tree")
         self.assertEqual(first_check.returncode, 0, output(first_check))
-        second = self.packet("a.py", "value = 2\n")
+        self.packet("notes.md", "The deferred packet starts with an independent commit.\n")
+        self.add_file("a.py", "value = 2\n")
+        self.commit_all("Follow with a conflicting edit")
+        second = self.git("rev-parse", "HEAD").stdout.strip()
         result, report = self.preflight(trusted, "chars", "module-tree")
         self.assertEqual(result.returncode, 0, output(result))
         self.assertEqual(report["revision"], second)
         composed = self.compose(first)
+        revisions = f"{self.admitted}..{second}"
+        pick = self.documented_args(("git", "cherry-pick"), {"BASE..PACKET_HEAD": revisions})
         with self.assertRaises(subprocess.CalledProcessError):
-            self.git("cherry-pick", second)
+            self.git("cherry-pick", *pick)
         self.assertEqual(self.git("rev-parse", "CHERRY_PICK_HEAD").stdout.strip(), second)
+        self.assertIn("notes.md", self.git("ls-tree", "--name-only", "HEAD").stdout.splitlines())
         self.git("cherry-pick", "--abort")
         self.assertEqual(self.git("rev-parse", "HEAD").stdout.strip(), composed)
+        self.assertNotIn("notes.md", self.git("ls-tree", "--name-only", "HEAD").stdout.splitlines())
         self.assertEqual(self.git("show", f"{second}:a.py").stdout, "value = 2\n")
 
     def test_composed_preflight_detects_cycle_between_individually_passing_packets(self) -> None:
@@ -123,10 +134,14 @@ class DebtTrainTests(TrustCase):
         self.assertEqual(self.git("rev-parse", "main").stdout.strip(), self.admitted)
 
     def test_judged_finding_attributes_both_cycle_packets_and_rejudges_the_rest(self) -> None:
+        self.add_file("old-notes.md", "A separate documentation change.\n")
         trusted = self.freeze_base()
         first = self.packet("a.py", "import b\n")
         second = self.packet("b.py", "import a\n")
-        independent = self.packet("notes.md", "A separate documentation change.\n")
+        self.git("switch", "--detach", self.admitted)
+        self.git("mv", "old-notes.md", "notes.md")
+        self.commit_all("Rename documentation")
+        independent = self.git("rev-parse", "HEAD").stdout.strip()
         candidate = self.compose(first, second, independent)
         result, report = self.preflight(trusted, "chars")
         self.assertEqual(result.returncode, 0, output(result))
@@ -139,9 +154,11 @@ class DebtTrainTests(TrustCase):
         check = self.check_by_id(verdict, "module-tree")
         findings = report_rows(check, "findings")
         footprints = {
-            packet: set(self.git("diff", "--name-only", self.admitted, packet).stdout.splitlines())
+            packet: set(self.git("diff", "--no-renames", "--name-only", "-z", self.admitted, packet)
+                        .stdout.rstrip("\0").split("\0"))
             for packet in (first, second, independent)
         }
+        self.assertEqual(footprints[independent], {"old-notes.md", "notes.md"})
         implicated = set()
         for finding in findings:
             paths = {report_text(location, "path") for location in report_rows(finding, "locations")}

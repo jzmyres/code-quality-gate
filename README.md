@@ -2427,9 +2427,16 @@ Use one train for a group of compatible fixes from the active layer.
    history and coverage evidence available to your runner. Return a failed
    packet with its check and subject. Prechecks can run concurrently where the
    host permits.
-3. Start a disposable branch at the base and cherry-pick the passing packets
-   in worklist order. If a packet conflicts, abort that packet's cherry-pick and
-   record the conflict for a later train. Keep the original packet ref.
+3. Start a disposable branch at the base. Apply the passing packets in
+   worklist order, with one invocation per packet:
+
+   ```sh
+   git cherry-pick BASE..PACKET_HEAD
+   ```
+
+   Use the packet's last commit as `PACKET_HEAD`. If a conflict occurs, run
+   `git cherry-pick --abort` to drop the entire attempted packet and record it
+   for a later train. Keep the original packet ref.
 4. Commit the composed tree and preflight it once against the same snapshot.
    A failed composition is returned for rework before a judged run.
 5. Judge the clean composed candidate with one trusted check:

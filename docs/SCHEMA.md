@@ -1336,7 +1336,8 @@ pre-write measurement. Run the second command to verify the resulting baselines.
 A session starts at the admitted base's active tree layer. Record the
 base commit, a trusted policy snapshot, a packet or time budget, and
 the ranked worklist subjects. For each packet retain its commits and
-the paths from `git diff --name-only BASE PACKET_HEAD`. Compose the
+the paths from `git diff --no-renames --name-only -z BASE PACKET_HEAD`.
+This includes both the old and new paths of a rename. Compose the
 same-layer packets in worklist order. A cherry-pick conflict defers
 that packet. A failed packet preflight returns its check ID and source
 subject when available. A failed composed preflight leaves the
