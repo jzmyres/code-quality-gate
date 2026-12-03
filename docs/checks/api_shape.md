@@ -1,0 +1,48 @@
+# api_shape
+
+## API shape
+
+    [api_shape]
+    error_root = "quality_gate.policy.GateError"
+
+    [checks.api-shape]
+    adapter = "api_shape"
+    tier = 1
+    enforcement = "enforced"
+
+`api_shape` is an interface-layer static check with a zero threshold and no baseline. The
+standard profile requires it for Python and Emacs Lisp. Shell reports `bash: api_shape not measured`.
+
+* Production files must use other files' public symbols. Python underscore-prefixed names and Lisp
+  `stem--name` symbols are private to the defining file. Tests can reach private symbols in code
+  they exercise.
+* A Python function or class with no production import or entry-point use belongs behind a
+  private name. A test-only import does not count. The shape check measures whether a function is
+  called or directly tested, and API shape measures whether other production files need it exposed.
+* A docstring must add information beyond the name. The check compares lowercase words after
+  removing punctuation and the words `return`, `returns`, `the`, `a`, `an`, `of`, `for`,
+  `to` and `and`. It splits the definition name at underscores and case changes, and flags
+  a docstring whose remaining words all come from that name.
+* Python exception classes must derive from the class named by `[api_shape].error_root`.
+  The root itself is permitted to derive from a Python built-in exception.
+
+Python measurements come from its AST and Emacs Lisp measurements from the isolated batch reader.
+Both collect evidence from production files and report findings in the check's selected classes.
+
+## Policy
+
+* `api_shape` supplies static evidence in the interface layer at threshold 0 and accepts
+  no baseline. Any policy declaring this adapter must also declare a fully qualified Python
+  class name in `[api_shape].error_root`. The shipped policy uses `quality_gate.policy.GateError`.
+  The standard profile requires enforced coverage for Python and Emacs Lisp. Shell reports
+  `bash: api_shape not measured`.
+* Interface findings use the rules `cross-file-private`, `unused-public`,
+  `placeholder-docstring`, and `foreign-exception`. Each measurement finding has `path`,
+  `line`, `name`, `rule` and `message`. `not_measured` rows give the input `path` and
+  `reason`. Production files may only reference public symbols of another source file.
+  Tests may reference private symbols in the code they exercise. Test references do not
+  turn an otherwise internal Python function or class into an export. Python exception classes
+  must descend from the declared root, with the root itself exempt. A placeholder docstring
+  uses only words from its symbol's name after lowercasing and dropping punctuation and
+  `return`, `returns`, `the`, `a`, `an`, `of`, `for`, `to` and `and`. The name
+  splits at underscores and case changes.

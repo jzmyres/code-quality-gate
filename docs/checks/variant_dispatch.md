@@ -1,0 +1,165 @@
+# variant_dispatch
+
+## Variant dispatch
+
+    [checks.variant-dispatch]
+    adapter = "variant_dispatch"
+    tier = 1
+    enforcement = "enforced"
+    scope = "tree"                        # tree or changed
+    base = "HEAD"                         # optional; the diff base, used with changed
+
+`variant-dispatch` refuses the same vocabulary of names written in two places: two functions
+dispatching on it, a function and a table, or two tables, so every vocabulary lives in one declared
+table read through one path. Its threshold is `0`, its metric version is `variant-dispatch/3`
+and its evidence is `static`. Tree scope can use a reasoned baseline to ratchet existing findings.
+
+The language registry selects the reader for each source. An owner is a named function or a
+module-level table. Shell dispatch at file scope has a single synthetic owner named `<module>`.
+An owner's vocabulary is the union of the literal sets found by its reader.
+
+* Python uses `ast` to read the literals one function compares with `==`, `!=`, `in` or `not in`
+  against the same subject (a name, attribute chain or subscript, compared by `ast.dump`), when the other
+  operand is not a constant; a literal tuple, list or set display used with `in` or `not in`
+  against a non-constant; a `match` statement's literal case patterns; a dict display with at
+  least two string-literal keys, other keys ignored, that is subscripted, or read with `.get`,
+  by a non-constant.
+* A Python table is a module-level assignment (or annotated assignment) to a name whose value is a
+  dict display with all string keys, or a tuple, list, set or `frozenset(...)` display of string
+  elements, with at least two literals; its set is its keys or elements, and a nested tuple, list or
+  set element contributes its string literals.
+* Emacs Lisp uses the batch Emacs reader to read `cond` predicates and `if` and `when` tests.
+  It groups equality comparisons on the same subject and reads literal `pcase` and `cl-case`
+  patterns. Top-level `defconst`, `defvar` and `defcustom` forms can declare quoted literal
+  lists and association lists. The gate's Emacs Lisp readers accept binding forms including
+  `let`, `let*`, `with-environment-variables`, `pcase-let`, `cl-letf`, and `dlet`.
+  A non-symbol binding name, such as an environment variable string, pattern, or generalized
+  place, is data. The readers continue through the initializer and body.
+* Shell uses the pinned shfmt Bash parser to read literal `case` patterns and `if` and `elif`
+  chains testing one parameter with `[`, `test` or `[[`. It reads literal keys from top-level
+  associative array declarations with `-A`. Shell `case` pattern sets are dispatch vocabularies.
+
+A single `==` or `!=` used as the entire predicate of a Python `assert` is treated as a result
+check. Its operands and assertion message are still scanned for dispatch expressions, such as a
+dict selecting a callable by name. If an assertion is nested in `try` or `with`, the adapter keeps
+direct assertion comparisons throughout that function. These constructs can consume an
+`AssertionError` and affect which operation runs later. The rule covers `except*`, `finally` and
+`async with`. It uses lexical function bodies and cannot resolve catches in callers or the runtime
+behavior of handlers and context managers.
+
+A literal must have at least two characters and contain a letter. Emacs Lisp keyword symbols such
+as `:name` and the symbols `t` and `nil` are excluded from both declarations and uses.
+A vocabulary set must contain at least two eligible literals. Two owners are linked when their
+sets share at least two literals. Each connected group
+of linked owners is one finding, `VSD`, whose subject is the sorted shared literals and whose message
+is exactly:
+
+    VSD variant-dispatch: "a", "b", ... are listed in N places: FILE:LINE NAME (function|table), ...
+    Declare this vocabulary once, in one table, and read every per-variant difference through it.
+
+The owners appear in file and line order. The JSON `measurement` carries `literals` and `owners`,
+each owner with its `path`, `line`, qualified `name`, `kind` and own sorted `literals`.
+
+The `vocabulary-literal` finding also catches a single member of a declared table written
+outside the expression that declares it. It covers comparison operands, literal match and case
+patterns, parameter and `defcustom` defaults, `.get` defaults, dict and alist keys, and call
+arguments. Bash parameter expansion defaults and associative array keys count too. Across files,
+the using module must reach the table's module through dependencies resolved by `module_graph`.
+These are Python imports, Emacs Lisp `require` forms, and Bash `source` or `.` commands. A literal
+passed directly to a function whose own body reads the owning table by name is exempt. Test files,
+docstrings, and occurrences inside a larger string or f-string are excluded.
+
+The check's fixed-position table exempts the following literals. Comparisons and match patterns
+inside computed arguments still count, as do arguments in ordinary calls.
+
+| Position | Emacs Lisp | Python | Bash |
+| --- | --- | --- | --- |
+| Module or feature | Library in `declare-function`, feature in `require`, `featurep`, and `provide` | Module names in `import` and `from … import` | File in `source` or `.` |
+| Message data | Arguments to `message`, `error`, `user-error`, `format`, and `warn`, and the data argument to `signal` | Arguments to `print`, exception constructors, and standard-library logging methods | Arguments to `echo`, `printf`, and `logger` |
+| Command program | Program in `executable-find`, `call-process`, `call-process-region`, `process-file`, `start-process`, `start-file-process`, and `make-process` | Program in supported `subprocess` and `os.exec*` calls | Bare command name and program after `command` or `exec` |
+| Process options | Keyword values in `make-process`, `make-network-process`, and `start-process` | | |
+| Tabulated list | Column labels in `tabulated-list-format` and the label in `tabulated-list-sort-key` | | |
+
+The finding uses this format.
+
+    vocabulary-literal variant-dispatch: FILE:LINE uses "a" outside its owning table TABLE_FILE:TABLE_LINE TABLE_NAME. Read this value through its owning table.
+
+`measurement.code` is `vocabulary-literal`. The measurement includes `literal`, `owner` with
+`path`, `line` and `name`, and `message`. With a baseline, matching uses of a literal from the
+same table in one file share a subject and the bound counts occurrences. The message locates
+the first use in the group and `locations` lists all affected lines.
+
+If multiple Python or Emacs Lisp tables declare the same literal, the first declaration in path
+and line order is its owner. Bash prefers a same-file table, then the first reachable Bash table
+in that order.
+
+`scope = "tree"` (the default) reports every finding. `scope = "changed"` reports a finding only when
+the diff from `base` adds or changes one of its owners or, for `vocabulary-literal`, its use line.
+The whole tree is still read for related owners and uses. `base` defaults to `HEAD`. An invalid
+base is a check error.
+
+This repository's own `quality-gate.toml` enables `variant_dispatch` in the `python`, `entry`, `hooks` and `elisp`
+classes with `scope = "tree"`.
+
+The same adapter reports `TRIAL`, Python only: a function whose body contains one of three exact
+statement shapes, with `f` and `g` different module-level functions of the same module called on
+the same first argument: `return f(x) or g(x)`; three consecutive statements in one block,
+`v = f(x)`, `if v is None:` or `if not v:` whose body is exactly `v = g(x)` and which has no
+`else`, then `return v`; or a `try` whose body is exactly `return f(x)` and whose only
+handler's body is exactly `return g(x)`, with no `else` or `finally`. Nothing else is a
+finding: other fallback chains, guards, handlers and assignments are not read. It is reported only
+when the callees have the same return annotation and their names differ only in tokens that are
+literals of a declared table of the same module (a format-name table). Its message is exactly:
+
+    TRIAL variant-dispatch: FILE:LINE FUNCTION tries F then G on ARG; select the reader from the table that names the formats, by the record's declared format, instead of trying each.
+
+Two functions that compare a kind with `"alpha"` and `"beta"` are one finding whose remedy is one
+table:
+
+    def first(kind):
+        if kind == "alpha":
+            return 1
+        if kind == "beta":
+            return 2
+
+    def second(kind):
+        return {"alpha": 1, "beta": 2}[kind]
+
+    VSD variant-dispatch: "alpha", "beta" are listed in 2 places: pkg/app.py:1 first (function), pkg/app.py:7 second (function)
+    Declare this vocabulary once, in one table, and read every per-variant difference through it.
+
+
+## Variant dispatch
+
+The `variant_dispatch` adapter reports `variant-dispatch/3` with `static` evidence and a
+threshold of zero. Its registered readers cover Python via `ast`, Emacs Lisp via batch Emacs,
+and shell via the pinned shfmt Bash parser. `VSD` can group function and table owners across
+any of these languages. Its `measurement.literals` lists the shared literals and
+`measurement.owners` gives each owner's `path`, `line`, `name`, `kind` (`function` or `table`)
+and sorted `literals`. `locations` contains each owner's span. `TRIAL` remains Python-only and
+gives the `caller`, `first` and `second` reader, and `argument` in its measurement.
+The Emacs Lisp reader treats non-symbol binding names as data and continues through the
+initializers and body.
+
+A `vocabulary-literal` finding reports a declared member used outside its table as a
+comparison operand, match or case pattern, parameter, `defcustom` or `.get` default, dict
+or alist key, or call argument. Shell also checks parameter expansion defaults and associative
+array keys. A literal must contain at least two characters and a letter to form or match a
+vocabulary. Emacs Lisp keyword symbols and the symbols `t` and `nil` are excluded. Cross-file
+uses require a path from the using module to the table's module through the import, `require`,
+or sourcing dependencies resolved by `module_graph`. Direct call arguments are exempt when
+the called function's own body reads the owning table by name. Test files, docstrings, and
+text inside a larger string or f-string are excluded. The [fixed operand positions](#variant-dispatch)
+also exempt module and feature names, message arguments, command programs, Emacs Lisp process
+keyword values, and Emacs Lisp tabulated-list labels. The readers still inspect computed
+expressions in those positions for independent vocabulary uses. Its measurement contains `code`
+(`vocabulary-literal`), `literal` (string), `owner` (`path`, `line`, `name`), and `message`
+(string). Its locations are the use lines. The message format is:
+
+    vocabulary-literal variant-dispatch: FILE:LINE uses "a" outside its owning table TABLE_FILE:TABLE_LINE TABLE_NAME. Read this value through its owning table.
+
+For a tree baseline, the subject binds the use path, finding code, literal, and table path
+and name. Its value counts matching occurrences and its message names the first one. In
+changed scope, the adapter reports a use when its line or the owning declaration is touched.
+For shared spellings among Python and Emacs Lisp declarations, ownership follows path and line
+order. Bash prefers a same-file declaration and uses the same order for reachable Bash tables.

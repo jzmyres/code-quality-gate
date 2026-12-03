@@ -1,0 +1,115 @@
+# python_tests
+
+## Python tests
+
+    [checks.tests]
+    adapter = "python_tests"
+    tier = 1
+    enforcement = "enforced"
+    run = ["{python}", "code-quality-gate/quality_gate/test_shards.py", "-s", "tests"]
+    tests_pattern = "^Ran (\\d+) tests? in"
+    skipped_pattern = "skipped=(\\d+)"  # optional; one capture group
+    budget_seconds = 900                  # optional; this is the default
+    reasons.budget_seconds = "allow up to 15 minutes for the configured command"
+
+The `run` value above uses the shared unittest runner from a gate submodule at
+`code-quality-gate/`. Pass `-s DIR` (`--start-directory DIR`) to select the discovery directory
+and optionally `-p GLOB` (`--pattern GLOB`) to change unittest's default `test*.py` pattern.
+For a standalone run, pass `-j N` (`--workers N`) with a positive worker limit. Use `-j 1` to run
+in-process. The gate adapter supplies `--workers` and `--result-report` for the command above.
+The gate sets the worker limit to the smaller of the process's CPU affinity size and its effective
+cgroup v2 CPU quota, with a minimum of one worker. It walks from the process's cgroup through
+the cgroup root, taking the smallest rounded-up `quota / period` from each `cpu.max`.
+A missing `cpu.max` or a quota of
+`max` sets no limit at that level. With no finite quota or no cgroup v2 entry, the gate uses the
+affinity size. A cgroup read error, including an unreadable or unparsable `cpu.max` at any level,
+makes the check report an error naming the file. If the process's cgroup directory is missing, the
+error names the directory.
+
+The runner uses standard unittest discovery in every worker. It keeps discovered instances from
+`load_tests` and assigns whole classes to workers, keeping tests that share module fixtures
+together. Within each worker it runs the assigned tests in discovery order. Tests running in
+different workers need to be independent. The runner reports failures and errors with tracebacks
+and prints the usual unittest counts. Empty discovery prints `NO TESTS RAN` and exits 5.
+The runner refuses suites that override `run` or `__call__`. Each worker uses the gate's coverage
+prefix. If a worker crashes or leaves test records missing, the runner lists the unrecorded tests
+and shows the last 50 lines of that worker's output.
+
+Pass `--result-report PATH` to write one UTF-8 JSON object after a completed run,
+including a run with test failures. `ids` lists the unittest discovery IDs in order.
+Each `records` entry contains the zero-based discovery position, ID, outcome, case events,
+duration in seconds, and the blocking fixture's ID (null for an invoked case).
+Case and fixture events are triples of unittest ID, outcome, and detail text.
+The separate `fixtures` array holds setup and teardown events. A fixture-blocked or
+fixture-skipped case has a null duration. An invoked case, including a skip, measures
+elapsed time between unittest's start and stop callbacks, excluding shared fixtures. The row
+ends with the worker PID and the start and end Unix timestamps. Fixture-blocked and
+fixture-skipped rows have null timestamps.
+Duplicate IDs have distinct discovery positions. The runner exits nonzero and names
+the path if it cannot produce the requested report.
+
+`python_tests` runs the consumer's own test command once from the repository root. The token `{python}`
+expands in place to a prefix that starts the current interpreter under coverage: `-I`, the gate's
+`covrun.py`, a fresh data directory, the source root, the pinned coverage install, that install's
+version and payload digest from the effective tool lock, the gate-owned coverage configuration path,
+and the registry directory. The adapter writes and every child uses one
+gate-owned coverage configuration (line mode, `branch = False`, `sigterm = true`, `source` the
+repository root, `exclude_lines` exactly `#[ \t]*pragma:[ \t]*no cover`) for collection,
+combination and analysis. Coverage matches that expression against the whole source text, so the
+pattern's whitespace never crosses a line break; because the match is not limited to Python
+comment tokens, a string containing the comment form is excluded too. Repository roots containing
+spaces or non-ASCII letters are supported.
+Before coverage runs, a pure rule refuses roots containing a comma, `$`, any `str.splitlines()`
+separator (including LF, CR, vertical tab, U+0085, U+2028 and U+2029), or leading or trailing
+whitespace, naming the root and offending character. These characters let coverage's list parser
+or the analysis parser split, substitute or strip the root. A persistent test checks the rule against
+the pinned coverage parser and the analysis parser; building the settings text needs no coverage import.
+Repository `.coveragerc`, `setup.cfg`, `tox.ini` and
+`pyproject.toml` configuration is ignored, and every `COVERAGE_*` environment variable other than
+`COVERAGE_CORE` is removed before the test command and by `covrun.py`. The prefix runs `coverage run --data-file=DATA_DIR/.coverage.ID
+--source=ROOT --rcfile=GATE_CONFIG` with `COVERAGE_CORE=sysmon` on the rest of the arguments, so
+`run` can name a script or `-m MODULE`; each invocation gets its own data file. `covrun.py` verifies
+the install against that version and payload digest with the same encoding `tools.py` uses, loading
+the shared verifier by path, so it starts no extra interpreter and adds no gate package or gate
+repository path to the measured program's imports. Two tests hold that invariant: one runs the
+runner with a measured script that reports every `quality_gate` module in its `sys.modules`, and
+one parses `covrun.py` for a `quality_gate` import. With `--policy-from`, the version and payload
+digest are the authorized effective lock's, so the parent and the coverage runner agree on an
+authorized coverage upgrade.
+
+When `run` starts with `{python}` immediately followed by this gate installation's
+`test_shards.py` script, the adapter appends `--result-report` with a path in the check's fresh
+data directory and `--workers` with the host worker limit. A policy `run` for the shard runner
+that includes `-j` or `--workers` is a usage error because the adapter supplies the worker count.
+The check validates the report even when the command exits zero.
+Failing occurrences and fixture errors produce findings, with subtest failures
+attributed to their parent case. A missing or invalid report fails the check and
+the reason names the report and any identifiable occurrence. The configured
+summary patterns still supply aggregate counts for verification and other consumers.
+The gate also collects per-case timing for `python -m unittest` and pytest. Custom Python and
+command suites use their configured summary patterns.
+
+Python and Emacs Lisp translate unittest and ERT records into the same per-test record type.
+`quality_gate/test_results.py` owns outcome classes, counts, verdicts, findings and report fields
+for both suite adapters. A suite with zero executed tests fails, including when every selected
+test is skipped. The report retains native outcomes and ERT expectedness and conditions.
+The gate's module contracts give each suite runner its own dependency boundary. Both depend on
+core for shared test evidence. The adapter registry supplies the shared judge's gate result and
+finding operations.
+
+The parent gate samples the Python or ERT suite's process tree every 100 ms, using Linux
+`/proc` to read PSS and RSS. Workers report their PID and wall-clock test boundaries.
+Run peaks include the suite subprocess and its descendants. Each worker and test peak uses
+the RSS of that worker and its descendants. Per-test memory is null with a reason when the
+worker has no sample during the test or when memory inputs are unreadable. Test durations
+are recorded independently of memory. Opaque Python commands still get run-level peaks.
+
+## Policy
+
+* `python_tests` requires a one-group `tests_pattern`; `skipped_pattern` is
+  optional, has one group, and is only valid with `tests_pattern`. Both are
+  searched with `re.MULTILINE` over combined stdout and stderr.
+* The `{python}` token expands to the gate's `covrun.py` under the current
+  interpreter with a fresh data directory, the source root, the pinned coverage
+  install, the gate-owned coverage configuration path and the registry
+  directory.

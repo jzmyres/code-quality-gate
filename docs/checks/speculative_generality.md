@@ -1,0 +1,64 @@
+# speculative_generality
+
+## Speculative generality
+
+Add `speculative_generality` to the classes whose source it should measure.
+The check allows zero findings and reports the path, line, definition,
+and kind. A parameter finding also names the parameter.
+
+| Kind | Finding |
+| --- | --- |
+| `constant_argument` | Every resolved Python or Emacs Lisp call explicitly passes the same literal for a parameter |
+| `unused_default` | Every resolved call omits an optional or keyword parameter with a default |
+| `unchanged_defcustom` | No measured Emacs Lisp source or listed settings file gives a `defcustom` a value different from its default |
+| `single_entry_dispatch` | A Python dict or Emacs Lisp alist or plist literal used for lookup has one entry |
+| `single_implementation` | A measured Python Protocol, ABC, or base class or an Emacs Lisp generic or base class has one measured implementation or subclass |
+
+Argument measurements need a resolved call. A function referenced as a value is
+exempt from `constant_argument` and `unused_default` in Python and Emacs Lisp,
+even when other callers invoke it directly. In Emacs Lisp this includes `#'name`,
+`'name`, and other symbol occurrences outside the function's own definition,
+such as names in quoted data or a `pcase` pattern. Direct-call-only functions
+are measured as usual. Unpacked Python calls and computed Emacs Lisp calls
+mark affected definitions as `not_measured`.
+Bash has its own `bash: speculative generality not measured` record.
+Use `public_entry_points` for externally callable definitions and
+`settings_files` for additional Emacs Lisp settings. Reader failures fail
+the check. See the [policy schema](#speculative-generality-policy).
+
+## Speculative generality policy
+
+The `speculative_generality` adapter belongs to the `shape` layer and
+measures files in the classes that list the check. Its metric version is
+`speculative-generality/1` and its fixed maximum threshold is zero.
+
+```toml
+[checks.speculative_generality]
+adapter = "speculative_generality"
+tier = 1
+enforcement = "enforced"
+public_entry_points = ["pkg/cli.py:main", "lisp/tool.el:tool-run"]
+settings_files = ["lisp/site-settings.el"]
+```
+
+The `public_entry_points` and `settings_files` keys are optional.
+Each `public_entry_points` entry uses an exact repository-relative path and
+a definition name. Use dotted names for Python methods and nested
+definitions. Listed subjects appear in `measurement.not_measured` with
+their path, line, definition, and reason. Each `settings_files` entry is an
+exact repository-relative path to Emacs Lisp read as data. Files listed
+only there contribute customization writes. Python uses the AST and configured
+[import roots](../SCHEMA.md#python-import-roots). Python implementation counts use
+declared bases and protocol implementations evidenced by annotated
+assignments. Emacs Lisp uses the positioned batch
+reader. Bash records the path and its measurement status.
+
+Python and Emacs Lisp functions referenced as values are exempt from `constant_argument`
+and `unused_default`, even when they also have direct callers. Emacs Lisp recognizes
+`#'name`, `'name`, and other symbol occurrences outside the function's own definition as
+value references when the occurrence is outside a direct call's callee position. Functions
+used only in direct calls are measured as usual.
+
+See the [source guide](#speculative-generality) for finding
+kinds. The report lists individual occurrences in `measurement.findings`.
+Unmeasured subjects do not contribute to the threshold.
