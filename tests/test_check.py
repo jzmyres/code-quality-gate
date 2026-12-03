@@ -217,6 +217,17 @@ class CheckTests(FixtureCase):
         self.assertIn("unrecognized arguments", result.stderr)
         self.assertIn("--reuse-store", result.stderr)
 
+    def test_command_receives_the_gate_worker_budget(self) -> None:
+        code = "import os; assert os.environ['QG_WORKERS'] == '3'; print(1)"
+        command = json.dumps([sys.executable, "-I", "-c", code])
+        self.write_config(BASE_CONFIG.replace('["python3", "-c", "print(1)"]', command))
+        with (
+            mock.patch("quality_gate.command.default_workers", return_value=3, create=True),
+            mock.patch.dict(os.environ, {"QG_WORKERS": "100"}),
+        ):
+            result = self.run_qg("check")
+        self.assertEqual(result.returncode, 0, output(result))
+
     def test_checks_run_again_on_each_invocation(self) -> None:
         marker = self.base / "runs"
         code = f"open({str(marker)!r}, 'a').write('x'); print(1)"

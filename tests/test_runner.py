@@ -120,8 +120,37 @@ class WorkerCountTests(unittest.TestCase):
         self.parent_cpu_max = self.cpu_max.parent.parent / "cpu.max"
         self.enterContext(mock.patch.object(runner, "CGROUP_ROOT", self.cgroup_root, create=True))
         self.enterContext(mock.patch.object(runner, "CGROUP_MEMBERSHIP", self.cgroup_membership, create=True))
+        self.topology_root = self.cgroup_root / "topology"
+        self.enterContext(mock.patch.object(runner, "CPU_TOPOLOGY_ROOT", self.topology_root, create=True))
+        for cpu in range(12):
+            self._write_topology(cpu, 1 << cpu)
         self.enterContext(mock.patch.object(runner.os, "cpu_count", return_value=16))
         self.enterContext(mock.patch.object(runner.os, "sched_getaffinity", return_value=set(range(12))))
+
+    def test_default_workers_counts_affined_smt_siblings_once(self) -> None:
+        for cpu, siblings in {2: 0x404, 10: 0x404, 5: 0x2020, 13: 0x2020, 7: 0x8080}.items():
+            self._write_topology(cpu, siblings)
+        with mock.patch.object(runner.os, "sched_getaffinity", return_value={2, 5, 7, 10, 13}):
+            self.assertEqual(runner.default_workers(), 3)
+            unlimited = runner.resource.RLIM_INFINITY
+            mib = 1024 * 1024
+            with (
+                mock.patch.object(runner, "_mem_available", return_value=300 * mib),
+                mock.patch.object(runner.resource, "getrlimit", return_value=(unlimited, unlimited)),
+                mock.patch.object(runner.resource, "setrlimit") as set_limit,
+            ):
+                self.assertEqual(
+                    runner.apply_memory_limit(),
+                    "memory: 100 MiB per process (300 MiB available / 3 workers)",
+                )
+                set_limit.assert_called_once_with(runner.resource.RLIMIT_DATA, (100 * mib, 100 * mib))
+            self.cpu_max.write_text("200000 100000\n", encoding="utf-8")
+            self.assertEqual(runner.default_workers(), 2)
+
+    def _write_topology(self, cpu: int, siblings: int) -> None:
+        topology = self.topology_root / f"cpu{cpu}" / "topology"
+        topology.mkdir(parents=True, exist_ok=True)
+        (topology / "thread_siblings").write_text(f"{siblings:x}\n", encoding="ascii")
 
     def test_default_workers_respect_quota_and_affinity(self) -> None:
         for content, expected in (

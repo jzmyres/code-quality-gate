@@ -2244,6 +2244,12 @@ acceptance. A prune that is
 refused or fails makes the command exit 1 while `decision` still reports the
 gate evaluation.
 
+The gate sizes parallel work by physical cores represented in its Linux CPU
+affinity mask, capped by the existing cgroup quota. It uses one worker when
+CPU topology is unavailable. Command checks receive their allocation as
+`QG_WORKERS`, an integer set for the child process. The gate does not read
+this variable. The same worker count is the divisor for the process memory limit.
+
 ## Check ledger file
 
 With `check --ledger PATH`, the gate attempts one append of a compact JSON
