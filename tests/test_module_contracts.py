@@ -244,7 +244,7 @@ class ShippedCapabilityTests(unittest.TestCase):
             survey = "quality_gate/survey.py"
             owners = [name for name, module in config.modules.items() if survey in module.files]
             self.assertEqual(owners, ["app"])
-            self.assertIn(survey, config.modules["app"].entry_points)
+            self.assertNotIn(survey, config.modules["app"].entry_points)
             self.assertEqual(config.capabilities, {
                 "run-quality-gate": CapabilityDef(owner="app", entry_points=("qg.py",)),
                 "run-coverage-driver": CapabilityDef(
@@ -814,6 +814,11 @@ enforcement = "enforced"
         result, _, check = self.contract(1)
         finding, = report_rows(check, "findings")
         self.assert_interface(result, finding, target="library/private.py", failed=["target-not-entry-point"])
+
+    def test_allows_a_test_import_of_a_private_file(self) -> None:
+        self.add_file("app/test_main.py", "import library.private\n")
+        _, _, check = self.contract(0, "--only", "module-graph")
+        self.assertEqual(report_rows(check, "findings"), [])
 
     def test_rejects_a_public_target_without_a_dependency_allowance(self) -> None:
         self.write_config(NO_ALLOWANCE)

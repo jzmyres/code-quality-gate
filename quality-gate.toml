@@ -213,7 +213,6 @@ entry_points = [
     "quality_gate/output_patterns.py",
     "quality_gate/payload.py",
     "quality_gate/profile.py",
-    "quality_gate/regexrun.py",
     "quality_gate/resources.py",
     "quality_gate/run_state.py",
     "quality_gate/shell_syntax.py",
@@ -229,7 +228,7 @@ allowed_dependencies = ["policy", "runner", "ratchet"]
 
 [modules.composition]
 files = ["quality_gate/adapters.py", "quality_gate/change_cost.py", "quality_gate/history.py", "quality_gate/test_cost.py"]
-entry_points = ["quality_gate/adapters.py", "quality_gate/change_cost.py", "quality_gate/history.py", "quality_gate/test_cost.py"]
+entry_points = ["quality_gate/adapters.py", "quality_gate/test_cost.py"]
 allowed_dependencies = [
     "policy", "runner", "core", "python", "elisp", "shell", "other-adapters", "ratchet", "python-crap",
     "elisp-crap", "shell-crap", "python-tests", "elisp-tests", "fails-first", "mutation",
@@ -245,13 +244,7 @@ files = [
     "quality_gate/trust.py",
     "quality_gate/worklist.py",
 ]
-entry_points = [
-    "quality_gate/checks.py",
-    "quality_gate/cli.py",
-    "quality_gate/survey.py",
-    "quality_gate/trust.py",
-    "quality_gate/worklist.py",
-]
+entry_points = ["quality_gate/cli.py"]
 allowed_dependencies = ["policy", "runner", "composition", "core", "ratchet"]
 
 [modules.python]
@@ -264,11 +257,9 @@ files = [
     "quality_gate/variant_dispatch.py",
 ]
 entry_points = [
-    "quality_gate/covrun.py",
     "quality_gate/python_api.py",
     "quality_gate/python_lang.py",
     "quality_gate/python_types.py",
-    "quality_gate/pytest_mutation_run.py",
     "quality_gate/variant_dispatch.py",
 ]
 allowed_dependencies = ["policy", "runner", "core", "other-adapters", "ratchet", "python-crap", "python-syntax"]
@@ -291,15 +282,6 @@ entry_points = [
     "quality_gate/elisp_lint.py",
     "quality_gate/elisp/qg-elisp-child.el",
     "quality_gate/elisp/qg-elisp-complexity.el",
-    "quality_gate/elisp/qg-elisp-generality.el",
-    "quality_gate/elisp/qg-elisp-lint.el",
-    "quality_gate/elisp/qg-elisp-list.el",
-    "quality_gate/elisp/qg-elisp-mutation.el",
-    "quality_gate/elisp/qg-elisp-shape.el",
-    "quality_gate/elisp/qg-elisp-shims.el",
-    "quality_gate/elisp/qg-elisp-surface-owner.el",
-    "quality_gate/elisp/qg-elisp-swallowed.el",
-    "quality_gate/elisp/qg-elisp-variant.el",
     "quality_gate/elisp/qg-env-surface.el",
 ]
 allowed_dependencies = ["policy", "runner", "core", "elisp-tests", "elisp-crap"]
@@ -326,7 +308,6 @@ files = [
 entry_points = [
     "quality_gate/clones.py",
     "quality_gate/command.py",
-    "quality_gate/digest_fields.py",
     "quality_gate/env_surface.py",
     "quality_gate/parallel_variants.py",
     "quality_gate/path_scope.py",
@@ -380,7 +361,7 @@ allowed_dependencies = ["policy", "runner", "core", "crap"]
 
 [modules.python-tests]
 files = ["quality_gate/python_tests.py", "quality_gate/suite_probe.py", "quality_gate/pytest_cost.py", "quality_gate/test_shards.py"]
-entry_points = ["quality_gate/python_tests.py", "quality_gate/suite_probe.py", "quality_gate/pytest_cost.py", "quality_gate/test_shards.py"]
+entry_points = ["quality_gate/python_tests.py", "quality_gate/test_shards.py"]
 allowed_dependencies = ["policy", "runner", "core", "python-crap"]
 
 [modules.elisp-tests]
@@ -409,7 +390,7 @@ allowed_dependencies = [
 
 [modules.hooks]
 files = ["scripts/pre-push"]
-entry_points = ["scripts/pre-push"]
+entry_points = []
 allowed_dependencies = []
 
 [capabilities.run-quality-gate]

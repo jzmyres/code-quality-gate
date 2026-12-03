@@ -2,36 +2,13 @@ check = "module-graph"
 metric_version = "module-graph/4"
 
 [[entry]]
-subject = '["open-interface","composition"]'
+subject = "[\"open-interface\",\"elisp-crap\"]"
 bound = 1
-reason = "open-interface architecture debt: queue row GAD"
+reason = "accepted: two-file module, both files are imported from outside (owner GAD6 a)"
+accepted = true
 
 [[entry]]
-subject = '["open-interface","elisp"]'
+subject = "[\"open-interface\",\"python-crap\"]"
 bound = 1
-reason = "open-interface architecture debt: queue row GAD"
-
-[[entry]]
-subject = '["open-interface","elisp-crap"]'
-bound = 1
-reason = "open-interface architecture debt: queue row GAD"
-
-[[entry]]
-subject = '["open-interface","other-adapters"]'
-bound = 1
-reason = "open-interface architecture debt: queue row GAD"
-
-[[entry]]
-subject = '["open-interface","python"]'
-bound = 1
-reason = "open-interface architecture debt: queue row GAD"
-
-[[entry]]
-subject = '["open-interface","python-crap"]'
-bound = 1
-reason = "open-interface architecture debt: queue row GAD"
-
-[[entry]]
-subject = '["open-interface","python-tests"]'
-bound = 1
-reason = "open-interface architecture debt: queue row GAD"
+reason = "accepted: two-file module, both files are imported from outside (owner GAD6 a)"
+accepted = true

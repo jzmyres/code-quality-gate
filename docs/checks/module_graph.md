@@ -206,6 +206,8 @@ When policy declares `[modules]`, the enforced `module-graph` check also applies
 following rules to its inventory and dependency graph. It reports the rule on each finding
 and includes the ownership map in `measurement.owners`. Ownership findings stop evaluation
 of cross-module edges. Class selection must include every owned code file.
+Test files may import any file of another module listed in their module's `allowed_dependencies`.
+Production files must import through the destination module's declared entry points.
 
 | Rule | Finding |
 | --- | --- |
@@ -213,7 +215,7 @@ of cross-module edges. Class selection must include every owned code file.
 | `invalid-entry-point` | A module or capability entry point is absent, is non-code, or lacks the required unique owner. |
 | `ambiguous-ownership` | More than one module claims a code file. |
 | `uncovered-file` | An inventoried code file has no declared owner. |
-| `module-interface` | A cross-module edge lacks a dependency allowance or targets a private file. |
+| `module-interface` | A cross-module edge lacks a dependency allowance, or a production edge targets a private file. |
 | `capability-owner` | A different module invokes a capability entry point. |
 | `module-extraction` | The extractor cannot fully read dependency evidence. |
 
@@ -352,10 +354,11 @@ Capability entry points are validated during the same ownership pass, including 
 map. Each must be an inventoried code file uniquely owned by the capability's `owner`. The file
 can be private to that module, and multiple capabilities can name the same file with that owner.
 
-A cross-module direct edge must satisfy both requirements. The source must list the destination
-in `allowed_dependencies`, and the target must appear in the destination's `entry_points`. The
-configured graph runs in policy order and measures its full class selection, including on an
-empty diff. Ownership findings stop interface and capability edge evaluation.
+A cross-module direct edge requires the source module to list the destination in
+`allowed_dependencies`. Test files may import any file of an allowed module. Production edges
+must target a file in the destination's `entry_points`. The configured graph runs in policy order
+and measures its full class selection, including on an empty diff. Ownership findings stop
+interface and capability edge evaluation.
 The ownership rules are `unused-pattern`, `invalid-entry-point`, `ambiguous-ownership` and
 `uncovered-file`. Cross-module interface violations use `module-interface`. Required extraction
 failures, including Emacs preparation and reader errors, use `module-extraction`. The findings

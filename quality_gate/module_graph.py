@@ -303,8 +303,21 @@ def _ordered_distinct_edges(edges: Iterable[Edge], kinds: frozenset[str] | None)
         yield distinct[key]
 
 
+def _module_interface_failures(
+    modules: Mapping[str, ModuleDef], source: str, target: str, edge: Edge, test_suites: frozenset[str],
+) -> list[str]:
+    failures = []
+    if target not in modules[source].allowed_dependencies:
+        failures.append("dependency-not-allowed")
+    if (edge.target not in modules[target].entry_points
+            and not languages.is_native_test_path(edge.source, test_suites)):
+        failures.append("target-not-entry-point")
+    return failures
+
+
 def _module_interface_findings(
     modules: Mapping[str, ModuleDef], owners: dict[str, str], edges: Iterable[Edge],
+    test_suites: frozenset[str] = frozenset(),
 ) -> list[_InterfaceFinding]:
     """Check resolved intermodule edges against allowed dependencies and public entry files."""
     findings: list[_InterfaceFinding] = []
@@ -312,12 +325,7 @@ def _module_interface_findings(
         source, target = owners[edge.source], owners[edge.target]
         if source == target:
             continue
-        failed = []
-        if target not in modules[source].allowed_dependencies:
-            failed.append("dependency-not-allowed")
-        if edge.target not in modules[target].entry_points:
-            failed.append("target-not-entry-point")
-        if failed:
+        if failed := _module_interface_failures(modules, source, target, edge, test_suites):
             findings.append(_InterfaceFinding(
                 rule=ratchet.MODULE_INTERFACE, edge=edge.to_json(),
                 source_module=source, target_module=target,
@@ -890,14 +898,17 @@ def _folder_cycle_findings(
     ]
 
 
-def _folder_findings(
-    context: AdapterContext, graph: Extraction, source_kinds: dict[str, str],
-    layers: list[_DirectoryLayer],
-) -> list[ratchet.Finding]:
-    suites = frozenset(
+def _native_test_suites(context: AdapterContext, source_kinds: Mapping[str, str]) -> frozenset[str]:
+    return frozenset(
         suite for language in set(source_kinds.values())
         for suite in languages.shape_suites(context, language)
     )
+
+
+def _folder_findings(
+    context: AdapterContext, graph: Extraction, source_kinds: dict[str, str],
+    layers: list[_DirectoryLayer], test_suites: frozenset[str],
+) -> list[ratchet.Finding]:
     records = languages.language_records(context.language_drivers)
     initializers = {
         path: records[language].module_initializer for path, language in source_kinds.items()
@@ -906,7 +917,7 @@ def _folder_findings(
     folders = {parent.as_posix() for path in source_kinds for parent in PurePosixPath(path).parents}
     interfaces.update(_declared_interfaces(folders, context.config.modules))
     return [
-        *_interface_findings(graph.edges, interfaces, suites),
+        *_interface_findings(graph.edges, interfaces, test_suites),
         *_folder_cycle_findings(layers, interfaces),
     ]
 
@@ -1324,7 +1335,7 @@ def _owners_outside_selection(config: Config, classes: InventoryClasses, spec: _
 
 
 def _evaluate_contract_edges(
-    context: AdapterContext, contracts: _ModuleContracts, graph: Extraction,
+    context: AdapterContext, contracts: _ModuleContracts, graph: Extraction, test_suites: frozenset[str],
 ) -> list[ratchet.Finding]:
     if contracts.ownership_failed:
         return []
@@ -1332,7 +1343,7 @@ def _evaluate_contract_edges(
     owners = contracts.owners
     edges = [edge for edge in graph.edges if edge.source in owners and edge.target in owners]
     edge_findings: list[_ContractRow] = list(
-        _module_interface_findings(config.modules, owners, edges),
+        _module_interface_findings(config.modules, owners, edges, test_suites),
     )
     edge_findings.extend(_capability_findings(config.capabilities, owners, edges))
     contracts.findings[:0] = edge_findings
@@ -1406,10 +1417,11 @@ class _GraphRun:
         candidates = _graph_candidates(context, spec)
         self.contracts = _module_contracts(context)
         graph, source_kinds = self._read(candidates)
+        test_suites = _native_test_suites(context, source_kinds)
         declared_findings = []
         if self.contracts is not None:
             self._step("module interface evaluation")
-            declared_findings = _evaluate_contract_edges(context, self.contracts, graph)
+            declared_findings = _evaluate_contract_edges(context, self.contracts, graph, test_suites)
             self.contracts.findings[:0] = _reader_findings(graph.evidence)
         test_sources = frozenset(filter(languages.is_test_path, graph.modules))
         measurement, cycles, suite_edges, program_edges = _measure_graph(
@@ -1417,7 +1429,7 @@ class _GraphRun:
         )
         layers = list(_directory_layers(graph))
         findings = _graph_findings(cycles, suite_edges, program_edges)
-        findings.extend(_folder_findings(context, graph, source_kinds, layers))
+        findings.extend(_folder_findings(context, graph, source_kinds, layers, test_suites))
         findings.extend(declared_findings)
         measurement = {
             **measurement,
