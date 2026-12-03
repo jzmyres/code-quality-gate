@@ -19,7 +19,8 @@ reason = "change hub: fix queued"
 [[entry]]
 subject = "quality-gate.toml"
 bound = 1
-reason = "change hub: fix queued"
+reason = "accepted: generic core, about 87% shared logic (designer map 12-03); owner hubs A"
+accepted = true
 
 [[entry]]
 subject = "quality_gate/adapters.py"
@@ -29,79 +30,95 @@ reason = "change hub: fix queued"
 [[entry]]
 subject = "quality_gate/checks.py"
 bound = 1
-reason = "change hub: fix queued"
+reason = "accepted: generic core, about 87% shared logic (designer map 12-03); owner hubs A"
+accepted = true
 
 [[entry]]
 subject = "quality_gate/cli.py"
 bound = 1
-reason = "change hub: fix queued"
+reason = "accepted: generic core, about 87% shared logic (designer map 12-03); owner hubs A"
+accepted = true
 
 [[entry]]
 subject = "quality_gate/elisp_tests.py"
 bound = 1
-reason = "change hub: fix queued"
+reason = "accepted: a check's own module, co-edited with the generic core; owner hubs A"
+accepted = true
 
 [[entry]]
 subject = "quality_gate/files.py"
 bound = 1
-reason = "change hub: fix queued"
+reason = "accepted: generic core, about 87% shared logic (designer map 12-03); owner hubs A"
+accepted = true
 
 [[entry]]
 subject = "quality_gate/gate_result.py"
 bound = 1
-reason = "change hub: fix queued"
+reason = "accepted: generic core, about 87% shared logic (designer map 12-03); owner hubs A"
+accepted = true
 
 [[entry]]
 subject = "quality_gate/module_graph.py"
 bound = 1
-reason = "change hub: fix queued"
+reason = "accepted: a check's own module, co-edited with the generic core; owner hubs A"
+accepted = true
 
 [[entry]]
 subject = "quality_gate/policy.py"
 bound = 1
-reason = "change hub: fix queued"
+reason = "accepted: generic core, about 87% shared logic (designer map 12-03); owner hubs A"
+accepted = true
 
 [[entry]]
 subject = "quality_gate/python_tests.py"
 bound = 1
-reason = "change hub: fix queued"
+reason = "accepted: a check's own module, co-edited with the generic core; owner hubs A"
+accepted = true
 
 [[entry]]
 subject = "quality_gate/ratchet.py"
 bound = 1
-reason = "change hub: fix queued"
+reason = "accepted: generic core, about 87% shared logic (designer map 12-03); owner hubs A"
+accepted = true
 
 [[entry]]
 subject = "quality_gate/trust.py"
 bound = 1
-reason = "change hub: fix queued"
+reason = "accepted: generic core, about 87% shared logic (designer map 12-03); owner hubs A"
+accepted = true
 
 [[entry]]
 subject = "tests/mutate_gate.py"
 bound = 1
-reason = "change hub: fix queued"
+reason = "accepted: tests of the generic core; owner hubs A"
+accepted = true
 
 [[entry]]
 subject = "tests/test_adapters.py"
 bound = 1
-reason = "change hub: fix queued"
+reason = "accepted: tests of the generic core; owner hubs A"
+accepted = true
 
 [[entry]]
 subject = "tests/test_module_graph.py"
 bound = 1
-reason = "change hub: fix queued"
+reason = "accepted: tests of the generic core; owner hubs A"
+accepted = true
 
 [[entry]]
 subject = "tests/test_python_crap.py"
 bound = 1
-reason = "change hub: fix queued"
+reason = "accepted: tests of the generic core; owner hubs A"
+accepted = true
 
 [[entry]]
 subject = "tests/test_python_tests.py"
 bound = 1
-reason = "change hub: fix queued"
+reason = "accepted: tests of the generic core; owner hubs A"
+accepted = true
 
 [[entry]]
 subject = "tests/test_trust.py"
 bound = 1
-reason = "change hub: fix queued"
+reason = "accepted: tests of the generic core; owner hubs A"
+accepted = true
