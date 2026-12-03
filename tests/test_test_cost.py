@@ -14,6 +14,7 @@ from support_python_tests import tests_config
 
 
 _SHARD_RUN = json.dumps(["{python}", str(GATE / "quality_gate" / "test_shards.py"), "-s", "tests"])
+_UNITTEST_RUN = '["{python}", "-m", "unittest", "discover", "-s", "tests"]'
 _CPU_BURN = """\
     import subprocess
     import sys
@@ -28,21 +29,37 @@ _SUBJECT = "tests:test_sample.Sample.test_example"
 class TestCostTests(FixtureCase):
     """Exercise enforced CPU budgets using the actual gate and suite drivers."""
 
-    def _configure(self, *, ceiling: float = 0.04, extra: str = "", run: str = _SHARD_RUN) -> None:
-        (self.repo / "a.py").unlink()
+    def _configure(self, *, ceiling: float = 1.0, extra: str = "", run: str = _SHARD_RUN) -> None:
+        (self.repo / "a.py").unlink(missing_ok=True)
         config = tests_config(run=run).replace('checks = ["tests"]', 'checks = ["tests", "test-cost"]')
         self.write_config(config + textwrap.dedent(f"""
             [checks.test-cost]
             adapter = "test_cost"
             tier = 1
             enforcement = "enforced"
-            max_test_cpu_seconds = {ceiling}
+            max_test_cost_medians = {ceiling}
             """) + extra)
 
     def _add_cases(self, *cases: tuple[str, str]) -> None:
         source = "import unittest\n\nclass Sample(unittest.TestCase):\n"
         for name, body in cases:
             source += f"    def {name}(self):\n" + textwrap.indent(body, "    ")
+        self.add_file("tests/test_sample.py", source)
+
+    def _add_timed_cases(self, *cpu_seconds: float) -> None:
+        readings = [reading for seconds in cpu_seconds for reading in (0.0, seconds)]
+        source = textwrap.dedent(f"""\
+            import unittest
+            from unittest import mock
+
+            class Sample(unittest.TestCase):
+                @classmethod
+                def setUpClass(cls):
+                    clock = iter({readings!r})
+                    cls.enterClassContext(mock.patch('__main__.cpu_time', side_effect=clock))
+            """)
+        for index in range(len(cpu_seconds)):
+            source += f"    def test_case_{index}(self):\n        self.assertTrue(True)\n"
         self.add_file("tests/test_sample.py", source)
 
     def _measure(self, exit_code: int, *args: str) -> dict[str, object]:
@@ -103,34 +120,86 @@ class TestCostTests(FixtureCase):
 
     def test_cpu_burning_child_exceeds_the_ceiling(self) -> None:
         """Charge a test for CPU consumed in a child it waits for."""
-        self._configure()
-        self._add_cases(("test_example", _CPU_BURN))
+        self._configure(ceiling=1.5)
+        self._add_cases(("test_example", _CPU_BURN), ("test_quick", "    self.assertTrue(True)\n"))
         cost = self._measure(1)
-        finding, = report_rows(cost, "findings")
+        finding, = [row for row in report_rows(cost, "findings") if row["blocking"]]
         self.assertEqual(finding["subject"], _SUBJECT)
-        self.assertTrue(finding["blocking"])
         self._check_pytest_timing()
 
     def test_sleep_does_not_spend_the_cpu_budget(self) -> None:
         """Retain elapsed wall time while judging CPU seconds alone."""
-        self._configure(run='["{python}", "-m", "unittest", "discover", "-s", "tests"]')
+        self._configure(run=_UNITTEST_RUN)
         self._add_cases(("test_example", _SLEEP))
         cost = self._measure(0)
         row, = report_rows(cost, "measurement", "slowest_tests")
+        self.assertEqual(row["cost_medians"], 1.0)
         self.assertLess(report_field(row, float, "cpu_seconds"), 0.04)
         self.assertGreaterEqual(report_field(row, float, "wall_seconds"), 0.12)
 
+    def test_scaling_suite_cpu_preserves_findings_and_verdict(self) -> None:
+        """Keep the finding identities, costs and verdict under uniform CPU scaling."""
+        timings = (0.25, 0.5, 0.75, 1.0)
+        for ceiling, exit_code in ((2.0, 0), (1.5, 1)):
+            with self.subTest(ceiling=ceiling):
+                self._configure(ceiling=ceiling, run=_UNITTEST_RUN)
+                self._add_timed_cases(*timings)
+                original = self._measure(exit_code)
+                self._add_timed_cases(*(3 * seconds for seconds in timings))
+                scaled = self._measure(exit_code)
+                original_rows = report_rows(original, "findings")
+                scaled_rows = report_rows(scaled, "findings")
+                self.assertEqual(original["outcome"], scaled["outcome"])
+                self.assertEqual(sum(row["blocking"] is True for row in original_rows), exit_code)
+                for first, second in zip(original_rows, scaled_rows, strict=True):
+                    first_evidence, second_evidence = first.pop("measurement"), second.pop("measurement")
+                    self.assertEqual(report_field(first_evidence, float, "cost_medians"), first["value"])
+                    self.assertEqual(report_field(second_evidence, float, "cost_medians"), second["value"])
+                    for key in ("cpu_seconds", "median_cpu_seconds"):
+                        self.assertEqual(report_field(second_evidence, float, key),
+                                         3 * report_field(first_evidence, float, key))
+                self.assertEqual(original_rows, scaled_rows)
+                for cost, cpu, median_cpu in ((original, 1.0, 0.625), (scaled, 3.0, 1.875)):
+                    row = report_rows(cost, "measurement", "slowest_tests")[0]
+                    self.assertEqual(row["cost_medians"], 1.6)
+                    self.assertEqual(row["cpu_seconds"], cpu)
+                    self.assertEqual(row["median_cpu_seconds"], median_cpu)
+
+    def test_suite_with_zero_median_is_not_measured(self) -> None:
+        """Report a zero median even when some of the tests consumed CPU."""
+        self._configure(ceiling=2.0, run=_UNITTEST_RUN)
+        self._add_timed_cases(0.0, 0.0, 1.0)
+        cost = self._measure(1)
+        self.assertEqual(cost["outcome"], "unsupported")
+        suite, = report_rows(cost, "measurement", "suites")
+        self.assertEqual(suite["status"], "not measured")
+        self.assertEqual(suite["median_cpu_seconds"], 0.0)
+        self.assertIn("tests", str(suite["reason"]))
+        self.assertIn("zero", str(suite["reason"]))
+        self.assertEqual(report_rows(cost, "measurement", "slowest_tests"), [])
+
+    def test_seconds_policy_key_is_unknown(self) -> None:
+        """Reject the retired key through the ordinary policy validation path."""
+        self._configure(ceiling=2.0, run=_UNITTEST_RUN)
+        self._add_timed_cases(1.0)
+        self.write_config(self.read_file("quality-gate.toml").replace(
+            "max_test_cost_medians", "max_test_cpu_seconds",
+        ))
+        result, _ = self.run_json("--only", "test-cost", env=self.default_tool_env())
+        self.assertIn("unknown key", result.stderr)
+        self.assertIn("max_test_cpu_seconds", result.stderr)
+
     def test_baseline_accepts_and_tightens_a_bound_then_rejects_a_regression(self) -> None:
         """Accept reasoned debt within its bound and tighten the bound on prune."""
-        self._configure(extra='baseline = "quality-gate-test-cost.toml"\n')
+        self._configure(ceiling=0.5, extra='baseline = "quality-gate-test-cost.toml"\n')
         self._add_cases(("test_example", _CPU_BURN))
         baseline = "quality-gate-test-cost.toml"
         self.add_file(baseline, textwrap.dedent(f"""\
             check = "test-cost"
-            metric_version = "test-cost/1"
+            metric_version = "test-cost/2"
             [[entry]]
             subject = "{_SUBJECT}"
-            bound = 0.5
+            bound = 2.0
             reason = "A waited-for child burns CPU in this fixture"
             """))
         cost = self._measure(0)
@@ -138,16 +207,16 @@ class TestCostTests(FixtureCase):
         self.assertFalse(finding["blocking"])
         result, _ = self.run_json("--prune", "test-cost", env=self.default_tool_env())
         self.assertEqual(result.returncode, 0, output(result))
-        self.assertNotIn("bound = 0.5", self.read_file(baseline))
+        self.assertIn("\nbound = 1\n", self.read_file(baseline))
         self.add_file(baseline, self.read_file(baseline).split("bound =")[0] +
-                      'bound = 0.05\nreason = "Fixture bound"\n')
+                      'bound = 0.75\nreason = "Fixture bound"\n')
         cost = self._measure(1)
         finding, = report_rows(cost, "findings")
         self.assertTrue(finding["blocking"])
 
     def test_only_new_test_uses_the_stricter_diff_ceiling(self) -> None:
         """Use the stricter limit only for identities absent from the judged base."""
-        self._configure(ceiling=1.0, extra="max_new_test_cpu_seconds = 0.04\n")
+        self._configure(ceiling=2.0, extra="max_new_test_cost_medians = 0.25\n")
         self._add_cases(("test_existing", _CPU_BURN))
         self.commit_all()
         self._add_cases(
@@ -158,7 +227,7 @@ class TestCostTests(FixtureCase):
         cost = self._measure(1, "--diff-base", "HEAD")
         finding, = [row for row in report_rows(cost, "findings") if row["blocking"]]
         self.assertEqual(finding["subject"], _SUBJECT)
-        self.assertEqual(finding["threshold"], 0.04)
+        self.assertEqual(finding["threshold"], 0.25)
 
     def test_suite_without_a_per_test_driver_is_not_measured(self) -> None:
         """Keep a suite with aggregate-only evidence out of the CPU verdict."""
@@ -169,6 +238,8 @@ class TestCostTests(FixtureCase):
         self.assertEqual(cost["outcome"], "unsupported")
         suite, = report_rows(cost, "measurement", "suites")
         self.assertEqual(suite["status"], "not measured")
+        self.assertIsNone(suite["median_cpu_seconds"])
+        self.assertIn("tests", str(suite["reason"]))
         self.assertIn("per-test", str(suite["reason"]))
 
 

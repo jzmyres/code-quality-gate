@@ -1049,22 +1049,32 @@ Declare a `test_cost` check after the suite checks it consumes.
 adapter = "test_cost"
 tier = 1
 enforcement = "enforced"
-max_test_cpu_seconds = 2.0
-max_new_test_cpu_seconds = 1.0
+max_test_cost_medians = 2.0
+max_new_test_cost_medians = 1.0
 baseline = "quality-gate-test-cost.toml"
 ```
 
-The check reads the existing suite results. It uses all earlier checks producing test evidence
-unless `requires` names one. With a judged diff base, the optional new-test ceiling applies to
-native test IDs absent from base collection. Without a diff base, the general ceiling applies
-and the report gives the reason the new-test ceiling was not measured.
+The check divides each test's CPU seconds by the median CPU seconds of the measured tests
+in its own suite in the same run. The unit is suite medians. The example allows up to twice
+the suite median for existing tests and up to the median for new tests. The check uses all
+earlier checks producing test evidence unless `requires` names one. With a judged diff base,
+the optional new-test ceiling applies to native test IDs absent from base collection. Without
+a diff base, the general ceiling applies and the report gives the reason the new-test ceiling
+was not measured.
 
 An over-budget test needs a baseline entry keyed by `SUITE:TEST_ID` with a bound and reason.
 `--prune test-cost` tightens improved bounds and removes resolved entries when the suite
 evidence supports it. Advisory mode reports over-budget tests without enforcing their ceilings.
-Enforced mode judges the measured CPU against the applicable ceiling and any accepted bound.
-JSON and the ledger list the ten highest-CPU tests with both CPU and wall time, plus measurement
-status and reasons by suite. Skipped and deselected cases do not satisfy an existing bound.
+Enforced mode judges the measured cost in suite medians against the applicable ceiling and any
+accepted bound. Findings and the ten highest-cost tests in JSON and the ledger include
+`cost_medians`, `cpu_seconds`, `median_cpu_seconds` and wall time. A suite with a zero median
+or no measured tests reports `not measured` and names the suite in the reason. Skipped and
+deselected cases do not satisfy an existing bound.
+
+To migrate, replace `max_test_cpu_seconds` and `max_new_test_cpu_seconds` with
+`max_test_cost_medians` and `max_new_test_cost_medians` using values in suite medians.
+Re-record any baseline in the same unit with `metric_version = "test-cost/2"`.
+The editor will replace the keys at its next gate pin bump.
 See the [test cost schema](docs/SCHEMA.md#test-cost).
 
 Each check writes `test-resources.json` in its temporary evidence directory. Check JSON and

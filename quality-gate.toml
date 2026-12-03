@@ -626,7 +626,7 @@ threshold = 6
 adapter = "test_cost"
 tier = 1
 enforcement = "enforced"
-max_test_cpu_seconds = 24.0
+max_test_cost_medians = 262.0
 baseline = "docs/test-cost-baseline.toml"
 
 [checks.fails-first]

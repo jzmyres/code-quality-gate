@@ -1,9 +1,10 @@
-"""Ratchet per-test CPU time from suites already measured by the gate."""
+"""Ratchet per-test CPU cost in multiples of the measured suite median."""
 from __future__ import annotations
 
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
+from statistics import median
 from typing import TypedDict
 
 from .adapter_core import AdapterContext, AdapterDescriptor
@@ -21,6 +22,7 @@ from .gate_result import (
 from .policy import (
     AdapterName,
     BaselineEntry,
+    CheckDef,
     DETAIL_LAYER,
     GateError,
     NumberBounds,
@@ -42,26 +44,32 @@ class _TestCostSpec:
 
 def _parse_spec(raw: RawTable, root: Path, path: Path, key: str) -> ParsedSpec:
     ceiling = policy_number(
-        raw, "max_test_cpu_seconds", path, f"{key}.max_test_cpu_seconds",
+        raw, "max_test_cost_medians", path, f"{key}.max_test_cost_medians",
         bounds=NumberBounds(minimum=0),
     )
     new_ceiling = None
-    if "max_new_test_cpu_seconds" in raw:
+    if "max_new_test_cost_medians" in raw:
         new_ceiling = policy_number(
-            raw, "max_new_test_cpu_seconds", path, f"{key}.max_new_test_cpu_seconds",
+            raw, "max_new_test_cost_medians", path, f"{key}.max_new_test_cost_medians",
             bounds=NumberBounds(minimum=0),
         )
         if new_ceiling > ceiling:
             raise config_error(
-                path, f"{key}.max_new_test_cpu_seconds", f"a number at most {ceiling}", repr(new_ceiling)
+                path, f"{key}.max_new_test_cost_medians", f"a number at most {ceiling}", repr(new_ceiling)
             )
     if raw.get("direction", "max") != "max":
         raise config_error(path, f"{key}.direction", "max", repr(raw["direction"]))
     requires = string(raw, "requires", path, f"{key}.requires") if "requires" in raw else None
     return ParsedSpec(
-        _TestCostSpec(new_ceiling), "test-cost/1", ("static",),
+        _TestCostSpec(new_ceiling), "test-cost/2", ("static",),
         threshold=ceiling, baseline=baseline_path(raw, root, path, key), requires=requires,
     )
+
+
+@dataclass(frozen=True)
+class _Timing:
+    cpu_seconds: float
+    wall_seconds: float
 
 
 class _Cost(TypedDict):
@@ -70,6 +78,8 @@ class _Cost(TypedDict):
     subject: str
     cpu_seconds: float
     wall_seconds: float
+    cost_medians: float
+    median_cpu_seconds: float
 
 
 class _SuiteReport(TypedDict):
@@ -78,6 +88,7 @@ class _SuiteReport(TypedDict):
     reason: str | None
     measured_tests: int
     unmeasured_tests: list[str]
+    median_cpu_seconds: float | None
 
 
 _UNMEASURED_OUTCOMES = {Outcome.SKIPPED, Outcome.NOT_RUN, "ert-test-skipped"}
@@ -87,40 +98,59 @@ _UNMEASURED_OUTCOMES = {Outcome.SKIPPED, Outcome.NOT_RUN, "ert-test-skipped"}
 class _SuiteCosts:
     name: str
     adapter: str
-    measured: dict[str, _Cost] = field(default_factory=dict)
+    measured: dict[str, _Timing] = field(default_factory=dict)
     unmeasured: set[str] = field(default_factory=set)
     reason: str | None = None
     complete: bool = False
+    median_cpu_seconds: float | None = None
 
     def report(self) -> _SuiteReport:
         return {
             "suite": self.name, "status": "measured" if self.reason is None else "not measured",
             "reason": self.reason, "measured_tests": len(self.measured),
             "unmeasured_tests": sorted(self.unmeasured),
+            "median_cpu_seconds": self.median_cpu_seconds,
         }
 
-    def collect(self, rows: list[TestResultRow]) -> None:
-        for row in rows:
-            self._observe(row["id"], _case_cost(self.name, row))
+    def costs(self) -> list[_Cost]:
+        median_cpu = self.median_cpu_seconds
+        if median_cpu is None or median_cpu == 0:
+            return []
+        return [
+            {
+                "suite": self.name, "id": name, "subject": f"{self.name}:{name}",
+                "cpu_seconds": timing.cpu_seconds, "wall_seconds": timing.wall_seconds,
+                "cost_medians": timing.cpu_seconds / median_cpu, "median_cpu_seconds": median_cpu,
+            }
+            for name, timing in self.measured.items()
+        ]
 
-    def _observe(self, name: str, cost: _Cost | None) -> None:
+    def collect(self, prior: CheckResult) -> None:
+        for row in reported_test_rows(prior):
+            self._observe(row["id"], _case_timing(row))
+        if not self.measured:
+            self.reason = f"{self.name}: {_cpu_reason(prior)}"
+            return
+        self.median_cpu_seconds = median(timing.cpu_seconds for timing in self.measured.values())
+        if self.median_cpu_seconds == 0:
+            self.reason = f"{self.name}: suite median CPU time is zero"
+            return
+        self.complete = prior.outcome == "pass"
+
+    def _observe(self, name: str, cost: _Timing | None) -> None:
         if cost is None:
             self.unmeasured.add(name)
             return
         previous = self.measured.get(name)
-        if previous is None or cost["cpu_seconds"] > previous["cpu_seconds"]:
+        if previous is None or cost.cpu_seconds > previous.cpu_seconds:
             self.measured[name] = cost
 
 
-def _case_cost(suite: str, row: TestResultRow) -> _Cost | None:
+def _case_timing(row: TestResultRow) -> _Timing | None:
     cpu, wall = row.get("cpu_seconds"), row["duration_seconds"]
     if cpu is None or wall is None or row["outcome"] in _UNMEASURED_OUTCOMES:
         return None
-    name = row["id"]
-    return {
-        "suite": suite, "id": name, "subject": f"{suite}:{name}",
-        "cpu_seconds": cpu, "wall_seconds": wall,
-    }
+    return _Timing(cpu, wall)
 
 
 def _cpu_reason(result: CheckResult) -> str:
@@ -135,29 +165,26 @@ def _suite_costs(context: AdapterContext, name: str) -> _SuiteCosts:
     suite = _SuiteCosts(name, context.config.checks[name].adapter)
     prior = context.prior.get(name)
     if prior is None or not prior.completed_with_verdict():
-        suite.reason = "suite did not finish with test evidence"
+        suite.reason = f"{name}: suite did not finish with test evidence"
         return suite
-    suite.collect(reported_test_rows(prior))
-    if suite.measured:
-        suite.complete = prior.outcome == "pass"
-    else:
-        suite.reason = _cpu_reason(prior)
+    suite.collect(prior)
     return suite
 
 
 def _findings(
-    suites: list[_SuiteCosts], historic: dict[str, set[str]] | None, new_ceiling: float | None,
+    costs: list[_Cost], known: dict[str, set[str]], new_ceiling: float | None,
 ) -> list[Finding]:
     findings = []
-    for suite in suites:
-        known = suite.measured.keys() if historic is None else historic.get(suite.adapter, set())
-        for name, row in suite.measured.items():
-            new = name not in known
-            findings.append(Finding(
-                row["subject"], row["cpu_seconds"], f"suite {suite.name}",
-                {"cpu_seconds": row["cpu_seconds"], "wall_seconds": row["wall_seconds"], "new": new},
-                threshold=new_ceiling if new else None,
-            ))
+    for row in costs:
+        suite = row["suite"]
+        new = suite in known and row["id"] not in known[suite]
+        findings.append(Finding(
+            row["subject"], row["cost_medians"], f"suite {suite}",
+            {"cost_medians": row["cost_medians"], "cpu_seconds": row["cpu_seconds"],
+             "median_cpu_seconds": row["median_cpu_seconds"], "wall_seconds": row["wall_seconds"],
+             "new": new},
+            threshold=new_ceiling if new else None,
+        ))
     return findings
 
 
@@ -166,6 +193,11 @@ class _NewTests:
     known: dict[str, set[str]] | None = None
     commit: str | None = None
     reason: str | None = None
+
+    def known_by_suite(self, suites: list[_SuiteCosts]) -> dict[str, set[str]]:
+        if self.known is None:
+            return {}
+        return {suite.name: self.known.get(suite.adapter, set()) for suite in suites}
 
     def report(self) -> dict[str, str] | None:
         if self.reason is not None:
@@ -187,7 +219,7 @@ def _historic_ids(context: AdapterContext, suites: list[_SuiteCosts]) -> _NewTes
 
 
 def _missing_evidence(suites: list[_SuiteCosts], historic: _NewTests) -> str | None:
-    reasons = [f"{suite.name}: {suite.reason}" for suite in suites if suite.reason]
+    reasons = [suite.reason for suite in suites if suite.reason]
     match historic:
         case _NewTests(commit=str(), reason=str() as reason):
             reasons.append(f"new-test ceiling: {reason}")
@@ -198,20 +230,19 @@ class _Measurement(TypedDict):
     suites: list[_SuiteReport]
     slowest_tests: list[_Cost]
     measured_tests: int
-    max_new_test_cpu_seconds: float | None
+    max_new_test_cost_medians: float | None
     new_test_scope: dict[str, str] | None
 
 
 def _measurement(
-    suites: list[_SuiteCosts], historic: _NewTests, spec: _TestCostSpec,
+    suites: list[_SuiteCosts], costs: list[_Cost], historic: _NewTests, new_ceiling: float | None,
 ) -> _Measurement:
-    costs = [row for suite in suites for row in suite.measured.values()]
-    costs.sort(key=lambda row: (-row["cpu_seconds"], row["subject"]))
+    ranked = sorted(costs, key=lambda row: (-row["cost_medians"], row["subject"]))
     return {
         "suites": [suite.report() for suite in suites],
-        "slowest_tests": costs[:10],
+        "slowest_tests": ranked[:10],
         "measured_tests": len(costs),
-        "max_new_test_cpu_seconds": spec.new_ceiling,
+        "max_new_test_cost_medians": new_ceiling,
         "new_test_scope": historic.report(),
     }
 
@@ -240,6 +271,18 @@ def _report_unmeasured(
     return result
 
 
+def _ratchet_record(
+    check: CheckDef, suites: list[_SuiteCosts], historic: _NewTests, new_ceiling: float | None,
+) -> RatchetRecord:
+    costs = [row for suite in suites for row in suite.costs()]
+    entries = load_check_baseline(check)
+    return RatchetRecord(
+        findings=_findings(costs, historic.known_by_suite(suites), new_ceiling), entries=entries,
+        domain=_baseline_domain(suites, entries),
+        measurement=measurement_payload(_measurement(suites, costs, historic, new_ceiling)),
+    )
+
+
 def _run(context: AdapterContext) -> CheckResult:
     start = time.monotonic()
     check = context.check
@@ -247,27 +290,21 @@ def _run(context: AdapterContext) -> CheckResult:
     assert isinstance(spec, _TestCostSpec)
     suites = [_suite_costs(context, name) for name in check.required]
     historic = _NewTests() if spec.new_ceiling is None else _historic_ids(context, suites)
-    measurement = _measurement(suites, historic, spec)
-    entries = load_check_baseline(check)
-    findings = _findings(suites, historic.known, spec.new_ceiling)
-    record = RatchetRecord(
-        findings=findings, entries=entries,
-        domain=_baseline_domain(suites, entries), measurement=measurement_payload(measurement),
-    )
+    record = _ratchet_record(check, suites, historic, spec.new_ceiling)
     reason = (
         _missing_evidence(suites, historic) if suites else "requires an earlier check producing test evidence"
     )
     if reason is not None:
         return _report_unmeasured(context, start, reason, record)
     return finish_ratchet(
-        check, context.prefix, start, f"measured CPU for {len(findings)} tests",
+        check, context.prefix, start, f"measured CPU cost in suite medians for {len(record.findings)} tests",
         record=record,
     )
 
 
 ADAPTER = AdapterDescriptor(
     AdapterName.TEST_COST,
-    ("max_test_cpu_seconds", "max_new_test_cpu_seconds", "baseline", "requires"),
+    ("max_test_cost_medians", "max_new_test_cost_medians", "baseline", "requires"),
     _parse_spec,
     _run,
     default_direction="max",
