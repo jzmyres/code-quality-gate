@@ -640,28 +640,93 @@ class SecretsTests(FixtureCase):
         self.assertEqual(list(self.evidence.iterdir()), [])
         launch.assert_not_called()
 
-    def test_later_clean_batch_does_not_erase_a_finding(self) -> None:
-        selected = [f"source-{index:02}.txt" for index in range(secrets._MAX_FILES_PER_INVOCATION + 1)]
+    def test_balanced_scans_preserve_sorted_redacted_findings(self) -> None:
+        binary = self._require_scanner()
+        self.add_file("a-credential.txt", f"TOKEN = {_synthetic_credential(3)}\n")
+        self.add_file("middle.txt", "ordinary text\n" * 512)
+        self.add_file("z-credential.txt", f"TOKEN = {_synthetic_credential(4)}\n")
+        selected = ("a-credential.txt", "middle.txt", "z-credential.txt")
+        evidence = []
+        for workers in (1, 2):
+            directory = self.evidence / str(workers)
+            directory.mkdir()
+            process = secrets._ScannerProcess(directory, time.monotonic() + 90)
+            stderr = io.StringIO()
+            with (
+                contextlib.redirect_stderr(stderr),
+                mock.patch.object(secrets, "_batch_workers", side_effect=partial(min, workers)),
+            ):
+                result = secrets._scan_verified(
+                    binary,
+                    selected,
+                    proofs=secrets._PayloadProofs(declarations=(), tracked=set(selected)),
+                    execution=secrets._VerifiedScannerExecution(
+                        open_parent=files.parent_fd, run=process.run, run_batch=process.batch,
+                        git_run=partial(secrets._secrets_git_command, self.repo, 90),
+                    ),
+                    checkout=secrets._ScanCheckout(root=self.repo, directory=directory),
+                )
+            self.assertEqual(result.scan_batches, workers)
+            self.assertEqual(result.unresolved, 2)
+            self.assertEqual(result.child.returncode, 3)
+            text = stderr.getvalue()
+            self.assertIn("path: 'z-credential.txt'", text)
+            evidence.append(text)
+        self.assertEqual(evidence[0].encode(), evidence[1].encode())
+
+    def test_batch_supervisors_preserve_submission_order_after_reordered_completion(self) -> None:
+        wait_for_marker = (
+            "from pathlib import Path\n"
+            "import time\n"
+            "deadline = time.monotonic() + 8\n"
+            "while not Path('released').is_file() and time.monotonic() < deadline:\n"
+            "    time.sleep(0.01)\n"
+            "assert Path('released').is_file()\n"
+            "print('first')\n"
+        )
+        release = "from pathlib import Path; Path('released').touch(); print('second')"
+        commands = [[sys.executable, "-c", code] for code in (wait_for_marker, release)]
+        process = secrets._ScannerProcess(self.evidence, time.monotonic() + 30)
+        with mock.patch.object(secrets, "_batch_workers", return_value=2):
+            children = process.batch(commands)
+        self.assertEqual([child.returncode for child in children], [0, 0])
+        self.assertEqual([child.stdout for child in children], [b"first\n", b"second\n"])
+
+    def test_batch_timeout_takes_precedence_over_an_invalid_report(self) -> None:
+        selected = ("first.txt", "last.txt")
         for path in selected:
             self.add_file(path, "ordinary text\n")
-        first = runner.RunResult(
-            (), "completed", 1, stdout=b"redacted finding\n", stderr=b"scanned source-\xff.txt\n",
-        )
-        second = runner.RunResult((), "completed", 0)
-        launch = mock.Mock(side_effect=[first, second])
-        stderr = io.BytesIO()
-        with contextlib.redirect_stderr(io.TextIOWrapper(stderr, encoding="utf-8")):
-            result = secrets._scan(
+        invalid = runner.RunResult((), "completed", 0, stdout=b"not JSON")
+        timeout = runner.RunResult((), "budget", None, timed_out=True)
+        with mock.patch.object(secrets, "_batch_workers", return_value=2):
+            result = secrets._scan_verified(
                 Path(sys.executable),
-                self.repo,
-                self.evidence,
                 selected,
-                execution=secrets._ScannerExecution(open_parent=files.parent_fd, run=launch),
+                proofs=secrets._PayloadProofs(declarations=(), tracked=set(selected)),
+                execution=secrets._VerifiedScannerExecution(
+                    open_parent=files.parent_fd,
+                    run=mock.Mock(side_effect=AssertionError("unexpected serial run")),
+                    run_batch=mock.Mock(return_value=[invalid, timeout]),
+                    git_run=mock.Mock(return_value=None),
+                ),
+                checkout=secrets._ScanCheckout(root=self.repo, directory=self.evidence),
             )
-            self.assertEqual(stderr.getvalue(), first.stdout + first.stderr)
-        self.assertIs(result, first)
-        targets = [call.args[0][call.args[0].index("--") + 1:] for call in launch.call_args_list]
-        self.assertEqual(targets, [selected[:-1], selected[-1:]])
+        self.assertEqual(result.child.execution, "budget")
+        self.assertTrue(result.child.timed_out)
+        self.assertEqual(result.scan_batches, 2)
+
+    def test_batch_partition_respects_argument_budget_and_balances_bytes(self) -> None:
+        files_by_size = {"a": 50, "b": 40, "c": 10, "d": 10}
+        two_arguments = secrets._argv_bytes(["a", "b"])
+        self.assertEqual(
+            secrets._balanced_targets(files_by_size, workers=2, argument_budget=two_arguments),
+            [["a", "d"], ["b", "c"]],
+        )
+        single_argument = secrets._argv_bytes(["a"])
+        self.assertEqual(
+            secrets._balanced_targets(files_by_size, workers=2, argument_budget=single_argument),
+            [["a"], ["b"], ["c"], ["d"]],
+        )
 
     def _provenance_fixture(
         self, *, declare_in_trusted: bool = True, tracked_payload: bool = True,
