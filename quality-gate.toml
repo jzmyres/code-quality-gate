@@ -584,10 +584,10 @@ adapter = "parallel_variants"
 tier = 1
 enforcement = "enforced"
 min_family = 3
-min_nodes = 20
+min_nodes = 5
 [checks.parallel-variants.reasons]
 min_family = "rule of three: a repeated shape becomes a family at its third occurrence"
-min_nodes = "not derived: chosen in GDS 12-01 without a measured distribution; derivation is queue row GTD"
+min_nodes = "GTD1 12-03: at min_nodes 1 every candidate family has 2- or 4-node bodies (gate 21 and 28 members, editor none); 5 is the smallest cutoff above them, and every cutoff from 5 to 40 finds nothing on either tree"
 
 [checks.verification]
 adapter = "verification"
@@ -628,7 +628,7 @@ preserving_subjects = ["refactor ("]
 
 [history]
 commits = 500
-reasons = { commits = "not derived: chosen in GM2 without measuring map cost; derivation is queue row GTD" }
+reasons = { commits = "GTD1 12-03: of the 491 first-parent commits, windows of 100 and 250 keep 16 and 18 of the full-history top 20 hotspots; 500 is the smallest measured window that keeps all 20, at 1.79 s projection time" }
 
 [[not_applicable]]
 class = "elisp-suite"
