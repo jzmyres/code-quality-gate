@@ -47,10 +47,24 @@ Leave **Prevent self-review** off so you can approve pushes from your own accoun
 Click **Save protection rules**.
 [GitHub environment setup](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments)
 
-Pull requests run the event base's program with `--policy-from` pointing to the
-read-only copy of that base and `--diff-base` set to its commit. This keeps the pull request subject to the existing
-policy and protected inputs. Manual dispatch runs the candidate's self-check
-against the merge base with the default branch and runs the separate mutation job.
+Pull requests do not start CI. Before reviewing a pull request targeting `main`,
+run the base's program against the candidate from the pull request checkout.
+Use a read-only copy of the base for `--policy-from` to apply the existing
+policy and protected inputs.
+
+```sh
+git fetch origin
+base_commit=$(git rev-parse --verify 'origin/main^{commit}')
+base_dir=$(mktemp -d /tmp/qg-base.XXXXXXXX)
+git archive "$base_commit" | tar --no-same-owner -x -C "$base_dir"
+chmod -R a-w "$base_dir"
+python3 -I -B "$base_dir/qg.py" tools fetch
+python3 -I -B "$base_dir/qg.py" --repo "$PWD" check --full \
+  --diff-base "$base_commit" --policy-from "$base_dir"
+```
+
+Manual dispatch runs the candidate's self-check against the merge base with the
+default branch and runs the separate mutation job.
 
 The pre-push hook runs the candidate's `make -k check` in a detached worktree,
 using the destination's advertised `main` commit as `DIFF_BASE` for pushes to
@@ -331,9 +345,9 @@ schema 3 and has no `trust` key.
   The trusted directory compares files and globs only, so the caller checks the
   pin. An unprotected pin can change and become the trusted gate in a later run
   whose trusted directory contains that change.
-* **CI trust.** A pull request that edits `.github/workflows/check.yml`
-  runs its edited workflow, so CI alone cannot stop a pull request that removes
-  the check. The maintainer owns the branch protection settings **Require status
+* **CI trust.** A change to `.github/workflows/check.yml` runs its edited
+  workflow on the approved push to `main`, so CI alone cannot stop a change that
+  removes the check. The maintainer owns the branch protection settings **Require status
   checks to pass before merging** for the gate and **Require pull request reviews
   before merging** for workflow changes. Since 2026-11-29, repository ruleset
   `28362135` on `main` blocks deletion and force-pushes and requires linear

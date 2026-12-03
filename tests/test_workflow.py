@@ -67,7 +67,6 @@ class ResolveChangeStepTests(FixtureCase):
         *,
         event: str,
         before: str | None = None,
-        pr_base: str | None = None,
     ) -> tuple[subprocess.CompletedProcess[str], str | None]:
         self.invocations += 1
         env_file = self.base / f"github-env-{self.invocations}"
@@ -75,13 +74,10 @@ class ResolveChangeStepTests(FixtureCase):
         env = self.env({
             "GITHUB_EVENT_NAME": event,
             "GITHUB_ENV": str(env_file),
-            "GITHUB_BASE_REF": "main",
             "DEFAULT_BRANCH": "main",
         })
         if before is not None:
             env["BEFORE"] = before
-        if pr_base is not None:
-            env["PR_BASE_SHA"] = pr_base
         result = subprocess.run(
             ["bash", "-e", "-c", self.script],
             cwd=self.repo,
@@ -136,69 +132,15 @@ class ResolveChangeStepTests(FixtureCase):
         self.assertEqual(written, expected)
         self.assertNotEqual(written, self.git("rev-parse", "HEAD").stdout.strip())
 
-    def test_a_pull_request_keeps_its_event_base_when_the_branch_moved(self) -> None:
-        self.git("checkout", "-q", "-b", "feature")
-        self.commit({"pkg/feature.py": "VALUE = 2\n"}, "feature")
-        self.git("checkout", "-q", "main")
-        moved = self.commit({"pkg/main.py": "VALUE = 3\n"}, "main moves")
-        self.publish_main()
-        self.git("checkout", "-q", "feature")
-        self.assertNotEqual(moved, self.base_commit)
-        result, written = self.run_step(
-            event="pull_request", pr_base=self.base_commit
-        )
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(written, self.base_commit)
-
-    def test_a_pull_request_base_missing_from_history_fails(self) -> None:
-        self.git("checkout", "-q", "-b", "feature")
-        self.commit({"pkg/feature.py": "VALUE = 2\n"}, "feature")
-        result, written = self.run_step(
-            event="pull_request", pr_base="a" * 40
-        )
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIsNone(written)
-        self.assertIn("no base commit for pull_request", result.stderr)
-
-    def test_a_pull_request_without_a_base_on_a_branch_named_none_fails(self) -> None:
-        self.git("checkout", "-q", "-b", "none")
-        self.commit({"pkg/none.py": "VALUE = 5\n"}, "none branch")
-        for name, pr_base in (
-            ("unset", None),
-            ("empty", ""),
-        ):
-            with self.subTest(case=name):
-                result, written = self.run_step(
-                    event="pull_request", pr_base=pr_base
-                )
-                self.assertEqual(result.returncode, 1, result.stderr)
-                self.assertIsNone(written)
-                self.assertIn("no base commit for pull_request", result.stderr)
-
-    def test_the_base_checkout_contains_the_event_commit(self) -> None:
-        self.commit({"README.md": "# candidate\n"}, "candidate changes a file")
-        steps = report_rows(load_workflow(WORKFLOW), "jobs", "check", "steps")
-        extract = next(step for step in steps if step.get("name") == "Extract the base checkout")
-        env_file = self.base / "extract-env"
-        result = subprocess.run(
-            ["bash", "-eo", "pipefail", "-c", report_text(extract, "run").replace("runuser -u gate -- ", "")],
-            cwd=self.repo, capture_output=True, text=True, timeout=15,
-            env=self.env({
-                "GITHUB_ENV": str(env_file),
-                "JUDGED_COMMIT": self.base_commit,
-                "RUNNER_TEMP": str(self.base),
-            }),
-        )
-        self.assertEqual(result.returncode, 0, result.stderr)
-        name, directory = env_file.read_text(encoding="utf-8").strip().split("=", 1)
-        self.assertEqual(name, "BASE_CHECKOUT")
-        base = Path(directory)
-        self.assertFalse(base.is_relative_to(self.repo))
-        self.assertEqual((base / "README.md").read_text(encoding="utf-8"), "# fixture\n")
-        self.assertEqual(base.stat().st_mode & 0o222, 0)
-
 
 class WorkflowTrustTests(unittest.TestCase):
+    def test_only_pushes_to_main_and_manual_dispatch_start_ci(self) -> None:
+        workflow = load_workflow(WORKFLOW)
+        events = report_object(workflow, "on")
+        self.assertEqual(set(events), {"push", "workflow_dispatch"})
+        self.assertEqual(report_object(events, "push"), {"branches": "[main]"})
+        self.assertNotIn("pull_request", WORKFLOW.read_text(encoding="utf-8"))
+
     def test_push_approval_applies_to_every_check_matrix_entry(self) -> None:
         workflow = load_workflow(WORKFLOW)
         self.assertIn("push", report_object(workflow, "on"))
@@ -228,7 +170,6 @@ class WorkflowTrustTests(unittest.TestCase):
 
 _FULL_ENTRIES = {
     "Makefile:check",
-    ".github/workflows/check.yml:Run the gate",
     ".github/workflows/check.yml:Run the self-check",
     ".github/workflows/check.yml:Run the approved judge",
 }
@@ -280,7 +221,7 @@ class FullVerificationEntryTests(FixtureCase):
                 _tracked_full_entries()
 
     def _capture_invocation(
-        self, entry: str, recipe: str, *make_args: str, base_checkout: bool = True,
+        self, entry: str, recipe: str, *make_args: str, base_checkout: bool = False,
     ) -> list[dict[str, object]]:
         gate = self.base / "python3"
         gate.write_text(
@@ -363,21 +304,6 @@ class FullVerificationEntryTests(FixtureCase):
                 self.assertNotEqual(result.returncode, 0, result.stderr)
                 self.assertIn(f"Error {check_status or 2}", result.stderr)
 
-    def test_pull_request_invokes_the_base_program_and_policy(self) -> None:
-        workflow = load_workflow(WORKFLOW)
-        self.assertIn("pull_request", report_object(workflow, "on"))
-        steps = report_rows(workflow, "jobs", "check", "steps")
-        extract = next(step for step in steps if step.get("name") == "Extract the base checkout")
-        trusted_step = next(step for step in steps if step.get("name") == "Run the gate")
-        self.assertEqual(extract["if"], "github.event_name == 'pull_request'")
-        self.assertEqual(trusted_step["if"], extract["if"])
-        [invocation] = self._capture_invocation("Run the gate", report_text(trusted_step, "run"))
-        base = self.base / "trusted checkout"
-        self.assertEqual(invocation["argv"], [
-            "-I", "-B", str(base / "qg.py"), "--repo", str(self.repo),
-            "check", "--full", "--diff-base", "fixture-event-base", "--policy-from", str(base),
-        ])
-
     def test_push_invokes_candidate_check_with_the_event_base(self) -> None:
         workflow_steps = report_rows(load_workflow(WORKFLOW), "jobs", "check", "steps")
         checkout = next(step for step in workflow_steps
@@ -400,25 +326,15 @@ class FullVerificationEntryTests(FixtureCase):
         )
         self.assertEqual(invocation["user"], "gate")
 
-    def test_tools_fetch_uses_the_checkout_for_each_event(self) -> None:
+    def test_tools_fetch_ignores_the_base_checkout_override(self) -> None:
         steps = report_rows(load_workflow(WORKFLOW), "jobs", "check", "steps")
-        extract = next(step for step in steps if step.get("name") == "Extract the base checkout")
         fetch = next(step for step in steps if step.get("name") == "Fetch pinned tools")
-        self.assertEqual(extract["if"], "github.event_name == 'pull_request'")
-        self.assertLess(steps.index(extract), steps.index(fetch))
         self.assertNotIn("if", fetch)
-        script = report_text(fetch, "run")
-        for event, checkout in (
-            ("pull_request", self.base / "trusted checkout"),
-            ("push", self.repo),
-            ("workflow_dispatch", self.repo),
-        ):
-            with self.subTest(event=event):
-                [invocation] = self._capture_invocation(
-                    "Fetch pinned tools", script, base_checkout=event == "pull_request",
-                )
-                self.assertEqual(invocation["argv"], ["-I", "-B", str(checkout / "qg.py"), "tools", "fetch"])
-                self.assertEqual(invocation["user"], "gate")
+        [invocation] = self._capture_invocation(
+            "Fetch pinned tools", report_text(fetch, "run"), base_checkout=True,
+        )
+        self.assertEqual(invocation["argv"], ["-I", "-B", str(self.repo / "qg.py"), "tools", "fetch"])
+        self.assertEqual(invocation["user"], "gate")
 
     def test_tracked_full_verification_entries_capture_explicit_full(self) -> None:
         discovered = _tracked_full_entries()

@@ -3,7 +3,6 @@ name: check
 on:
   push:
     branches: [main]
-  pull_request:
   workflow_dispatch:
 
 permissions:
@@ -121,12 +120,10 @@ jobs:
       - name: Resolve the judged change
         env:
           BEFORE: ${{ github.event.before }}
-          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           base=""
           case "$GITHUB_EVENT_NAME" in
-            pull_request) revision="$PR_BASE_SHA" ;;
             push) revision="$BEFORE" ;;
             workflow_dispatch) revision="" ;;
           esac
@@ -141,25 +138,10 @@ jobs:
           fi
           printf 'JUDGED_COMMIT=%s\n' "$base" >> "$GITHUB_ENV"
           printf 'the run judges the change from %s\n' "$base"
-      - name: Extract the base checkout
-        if: github.event_name == 'pull_request'
-        shell: bash
-        run: |
-          base_dir=$(mktemp -d "${RUNNER_TEMP:-/tmp}/qg-base.XXXXXXXX")
-          runuser -u gate -- git archive "$JUDGED_COMMIT" | tar --no-same-owner -x -C "$base_dir"
-          chmod a+rx "$base_dir"
-          chmod -R a-w "$base_dir"
-          printf 'BASE_CHECKOUT=%s\n' "$base_dir" >> "$GITHUB_ENV"
       - name: Fetch pinned tools
-        run: runuser -u gate -- python3 -I -B "${BASE_CHECKOUT:-$GITHUB_WORKSPACE}/qg.py" tools fetch
+        run: runuser -u gate -- python3 -I -B "$GITHUB_WORKSPACE/qg.py" tools fetch
       - name: Show the unprivileged user
         run: runuser -u gate -- id -un
-      - name: Run the gate
-        if: github.event_name == 'pull_request'
-        timeout-minutes: 60
-        run: |
-          runuser -u gate -- python3 -I -B "$BASE_CHECKOUT/qg.py" --repo "$GITHUB_WORKSPACE" check --full \
-            --diff-base "$JUDGED_COMMIT" --policy-from "$BASE_CHECKOUT"
       - name: Run the self-check
         if: github.event_name == 'workflow_dispatch'
         timeout-minutes: 60

@@ -17,9 +17,21 @@ definition shape reader lives in `elisp/qg-elisp-shape.el`.
 `check --policy-from DIR` takes its policy, baselines, tool lock and protected paths from an
 absolute trusted directory; `docs/TRUST.md` is the contract. This repository's own
 `quality-gate.toml` enables `variant_dispatch` in the `python` class with `scope = "tree"`.
-The regular gate and CI runs on push and pull request omit mutation testing. For debt-cleanup
+The regular gate and the CI run on push to `main` omit mutation testing. For debt-cleanup
 sessions, run `make mutation` locally or manually dispatch the CI workflow to run its mutation
 job. Record surviving mutants as backlog items.
+
+Pull requests do not start CI. Before reviewing one targeting `main`, run these commands
+from its checkout.
+
+```sh
+git fetch origin
+python3 -I qg.py tools fetch
+make -k check DIFF_BASE=origin/main
+```
+
+See [the trust contract](docs/TRUST.md#who-judges-each-ci-event) for the commands to check with
+the base commit's program and policy.
 
 Policy declares `schema = 2`, code classes with their `checks`, and one `[checks.ID]` table per check
 (`command`, `clones`, `python_tests`, `elisp_tests`, `python_crap`, `shape`,

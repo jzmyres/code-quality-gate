@@ -75,7 +75,7 @@ in how each one invokes the gate.
 
 | Consumer | Language | `[code]` | Classes, then checks | How it runs the gate |
 | --- | --- | --- | --- | --- |
-| This repository | Python, with Emacs Lisp helpers and a Git hook | `*.py`, `*.sh`, `*.el`; shebangs `sh`, `bash`, `python*` | `entry`, `python`, `test`, `hooks`, `elisp`, `elisp-suite`, `config`, `build`, `doc`; `lint`, `clones`, `tests` (`python_tests`), `crap` (`python_crap`), `shape`, `variant-dispatch` (`variant_dispatch`), `parallel-variants` (`parallel_variants`), `verification`, `elisp-tests`, `elisp-crap`, `secrets`, `dead-code` (`dead_code`) | `make check` runs `python3 -I qg.py check --full`. CI judges pushes and pull requests with the base commit's gate and policy. |
+| This repository | Python, with Emacs Lisp helpers and a Git hook | `*.py`, `*.sh`, `*.el`; shebangs `sh`, `bash`, `python*` | `entry`, `python`, `test`, `hooks`, `elisp`, `elisp-suite`, `config`, `build`, `doc`; `lint`, `clones`, `tests` (`python_tests`), `crap` (`python_crap`), `shape`, `variant-dispatch` (`variant_dispatch`), `parallel-variants` (`parallel_variants`), `verification`, `elisp-tests`, `elisp-crap`, `secrets`, `dead-code` (`dead_code`) | `make check` runs `python3 -I qg.py check --full`. CI runs on pushes to `main` and on manual dispatch. |
 | A shell and Python agent harness | Shell and Python | `*.py`, `*.sh`; shebangs `sh`, `bash`, `python*` | `python`, `test`, `shell-tested`, `shell-sourced`, `shell-probe`, `config`, `build`, `doc`, `gate`; command checks for Ruff, ShellCheck and JSON, `clones`, `tests` (`python_tests`), `crap` (`python_crap`), `verification` | A runner gates each candidate with `--policy-from` the last landed commit |
 | An Emacs Lisp editor configuration | Emacs Lisp, with shell helpers | Emacs Lisp sources and their shell helpers | `modules`, `tools`, `suites`, `startup`, `shell`, `config`, `data`, `docs`, `fixture`, `gate`; `emacs-tests`, `tooling-tests` (`elisp_tests`), `emacs-crap`, `tooling-crap` (`elisp_crap`), byte compilation, Checkdoc, `shellcheck` (`command`) | Ran beside its own older gate, recording parity first |
 
@@ -3115,8 +3115,9 @@ confirm the mutant is killed.
 
 ## Continuous integration
 
-Every push to `main` and every pull request runs [`.github/workflows/check.yml`](.github/workflows/check.yml)
-on GitHub Actions; the workflow can also be dispatched manually. Jobs use the `ubuntu-latest`
+Every push to `main` runs [`.github/workflows/check.yml`](.github/workflows/check.yml) on GitHub
+Actions; the workflow can also be dispatched manually. Pull requests do not start CI, which keeps
+Actions minutes for the judged pushes. Jobs use the `ubuntu-latest`
 runner with the containers below.
 
 The check matrix and mutation job use the following runtimes.
@@ -3152,16 +3153,25 @@ Leave **Prevent self-review** off so you can approve pushes from your own accoun
 Click **Save protection rules**.
 [GitHub environment setup](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments)
 
-On pull requests the matrix extracts the event's base SHA into a read-only
-directory, fetches tools using the base gate, and runs its
-`qg.py check --full --diff-base REV --policy-from DIR` against the candidate.
+Before reviewing a pull request targeting `main`, run these commands from its checkout.
+
+```sh
+git fetch origin
+python3 -I qg.py tools fetch
+make -k check DIFF_BASE=origin/main
+```
+
+To judge the change with the base commit's program and policy, use the local commands in
+[the trust contract](docs/TRUST.md#who-judges-each-ci-event). The approved push run judges the
+change after it merges into `main`.
+
 On manual dispatch the matrix runs `make -k check` on the candidate with `DIFF_BASE`
 set to the merge base of the default branch. The separate Debian 13 mutation job
 runs only on manual dispatch and restores the same Debian tools cache before
 running `make mutation`.
 
-A pull request that edits `.github/workflows/check.yml` runs its edited workflow. CI alone cannot
-stop a pull request that removes the check. The maintainer owns the branch protection settings
+A change to `.github/workflows/check.yml` runs its edited workflow on the approved push to `main`.
+CI alone cannot stop a change that removes the check. The maintainer owns the branch protection settings
 **Require status checks to pass before merging** for the gate and **Require pull request reviews
 before merging** for workflow changes. Since 2026-11-29, repository ruleset `28362135` on `main`
 blocks deletion and force-pushes and requires linear history. Required pull requests, required
