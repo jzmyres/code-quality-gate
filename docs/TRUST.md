@@ -36,7 +36,8 @@ A developer checking their own tree without `--policy-from` trusts that tree.
 For every push to `main`, the Debian and Ubuntu check jobs wait for the owner's
 approval in the GitHub environment `judge-change`. After approval, the candidate
 gate fetches the pinned tools and runs `make -k check` with `DIFF_BASE` set to the
-event's `before` commit. The candidate program and policy can then move together
+pushed commit's first parent. Earlier commits in the push were judged by their
+own landing gates. The candidate program and policy can then move together
 when a push introduces a baseline format or metric version the base cannot read.
 The push checkout leaves no repository token in `.git/config` because the
 candidate's own code runs after approval.

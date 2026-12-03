@@ -66,6 +66,7 @@ class ResolveChangeStepTests(FixtureCase):
         self,
         *,
         event: str,
+        sha: str,
         before: str | None = None,
     ) -> tuple[subprocess.CompletedProcess[str], str | None]:
         self.invocations += 1
@@ -73,9 +74,11 @@ class ResolveChangeStepTests(FixtureCase):
         env_file.touch()
         env = self.env({
             "GITHUB_EVENT_NAME": event,
+            "GITHUB_SHA": sha,
             "GITHUB_ENV": str(env_file),
             "DEFAULT_BRANCH": "main",
         })
+        env.pop("BEFORE", None)
         if before is not None:
             env["BEFORE"] = before
         result = subprocess.run(
@@ -95,39 +98,37 @@ class ResolveChangeStepTests(FixtureCase):
                 return line.split("=", 1)[1]
         return None
 
-    def test_a_push_with_an_existing_before_uses_it(self) -> None:
-        self.commit({"pkg/change.py": "VALUE = 1\n"}, "change")
-        result, written = self.run_step(
-            event="push", before=self.base_commit
-        )
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(written, self.base_commit)
+    def test_a_push_uses_the_first_parent(self) -> None:
+        self.git("branch", "topic")
+        first_parent = self.commit({"pkg/first.py": "VALUE = 1\n"}, "first parent")
+        self.git("checkout", "-q", "topic")
+        self.commit({"pkg/second.py": "VALUE = 2\n"}, "second parent")
+        self.git("checkout", "-q", "main")
+        self.git("merge", "-q", "--no-ff", "-m", "merge topic", "topic")
+        tip = self.git("rev-parse", "HEAD").stdout.strip()
+        for before in (None, self.base_commit):
+            with self.subTest(before=before):
+                result, written = self.run_step(event="push", sha=tip, before=before)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(written, first_parent)
 
-    def test_a_push_without_a_usable_before_fails_even_with_a_merge_base(self) -> None:
-        self.commit({"pkg/change.py": "VALUE = 1\n"}, "change")
-        for name, before in (
-            ("unset", None),
-            ("empty", ""),
-            ("all zeros", "0" * 40),
-            ("an old force-pushed commit", "a" * 40),
-        ):
-            with self.subTest(case=name):
-                result, written = self.run_step(event="push", before=before)
-                self.assertEqual(result.returncode, 1, result.stderr)
-                self.assertIsNone(written)
-                self.assertIn("no base commit for push", result.stderr)
+    def test_a_push_of_a_root_commit_fails_and_names_it(self) -> None:
+        result, written = self.run_step(event="push", sha=self.base_commit, before="0" * 40)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIsNone(written)
+        self.assertIn(self.base_commit, result.stderr)
 
     def test_a_manual_run_without_a_before_uses_the_merge_base(self) -> None:
-        self.commit({"pkg/change.py": "VALUE = 1\n"}, "change")
-        result, written = self.run_step(event="workflow_dispatch")
+        tip = self.commit({"pkg/change.py": "VALUE = 1\n"}, "change")
+        result, written = self.run_step(event="workflow_dispatch", sha=tip)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(written, self.base_commit)
 
     def test_a_manual_run_on_a_branch_named_none_uses_the_merge_base(self) -> None:
-        self.commit({"pkg/change.py": "VALUE = 1\n"}, "change")
+        tip = self.commit({"pkg/change.py": "VALUE = 1\n"}, "change")
         self.git("checkout", "-q", "-b", "none")
         expected = self.git("merge-base", "HEAD", "origin/main").stdout.strip()
-        result, written = self.run_step(event="workflow_dispatch")
+        result, written = self.run_step(event="workflow_dispatch", sha=tip)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(written, expected)
         self.assertNotEqual(written, self.git("rev-parse", "HEAD").stdout.strip())
@@ -304,7 +305,7 @@ class FullVerificationEntryTests(FixtureCase):
                 self.assertNotEqual(result.returncode, 0, result.stderr)
                 self.assertIn(f"Error {check_status or 2}", result.stderr)
 
-    def test_push_invokes_candidate_check_with_the_event_base(self) -> None:
+    def test_push_invokes_candidate_check_with_the_judged_base(self) -> None:
         workflow_steps = report_rows(load_workflow(WORKFLOW), "jobs", "check", "steps")
         checkout = next(step for step in workflow_steps
                         if report_text(step.get("uses", "")).startswith("actions/checkout@"))
@@ -313,7 +314,7 @@ class FullVerificationEntryTests(FixtureCase):
             "${{ github.event_name != 'push' }}",
         )
         steps = {report_text(step, "name"): step for step in workflow_steps if "name" in step}
-        self.assertEqual(report_text(steps[STEP], "env", "BEFORE"), "${{ github.event.before }}")
+        self.assertNotIn("BEFORE", report_object(steps[STEP], "env"))
         self.assertIn("Run the approved judge", steps)
         approved = steps["Run the approved judge"]
         self.assertEqual(approved["if"], "github.event_name == 'push'")

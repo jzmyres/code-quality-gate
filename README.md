@@ -1615,10 +1615,11 @@ landed changes in a clean checkout. When the policy supplies the base and it res
 on a clean tree, the shape check reports that it was not measured and the gate rejects the run.
 An empty diff from an explicit base passes and reports the judged commit with no changed definitions.
 A caller can also pass `--diff-base` directly. A runner gates one item from
-the item's base commit, and CI supplies the pushed base. A gate run resolves the caller's base once
-before any adapter runs, and every check that diffs uses that commit, so a branch
-that moves during the run cannot make checks judge different changes. The flag must name a commit. An existing tree or blob is a configuration
-error that names the flag and its value.
+the item's base commit, and push CI supplies the pushed commit's first parent.
+A gate run resolves the caller's base once before any adapter runs, and every
+check that diffs uses that commit, so a branch that moves during the run cannot
+make checks judge different changes. The flag must name a commit. An existing
+tree or blob is a configuration error that names the flag and its value.
 
 ### Variant dispatch
 
@@ -3184,9 +3185,10 @@ its modes and changes only ownership, so read-only payloads stay read-only.
 For every push to `main`, both check matrix entries wait for the owner's approval
 in the GitHub environment `judge-change`. After approval, the candidate gate
 fetches its own pinned tools and runs `make -k check` with `DIFF_BASE` set to the
-event's `before` commit. CI fails if that commit is missing. Approval lets the
-candidate program and policy run together when a push introduces a baseline
-format or metric version the base program cannot read.
+pushed commit's first parent. Earlier commits in the push were judged by their
+own landing gates. If the pushed commit has no parent, CI fails and names the
+commit. Approval lets the candidate program and policy run together when a push
+introduces a baseline format or metric version the base program cannot read.
 
 **Owner's one-time setup.** In GitHub, go to **Settings → Environments**, create
 the environment `judge-change`, and add yourself under **Required reviewers**.
@@ -3204,7 +3206,7 @@ make -k check DIFF_BASE=origin/main
 
 To judge the change with the base commit's program and policy, use the local commands in
 [the trust contract](docs/TRUST.md#who-judges-each-ci-event). The approved push run judges the
-change after it merges into `main`.
+tip of the push after it lands on `main`.
 
 On manual dispatch the matrix runs `make -k check` on the candidate with `DIFF_BASE`
 set to the merge base of the default branch. The separate Debian 13 mutation job

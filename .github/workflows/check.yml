@@ -119,18 +119,16 @@ jobs:
           chown -R gate:gate "$GITHUB_WORKSPACE" /home/gate
       - name: Resolve the judged change
         env:
-          BEFORE: ${{ github.event.before }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           base=""
-          case "$GITHUB_EVENT_NAME" in
-            push) revision="$BEFORE" ;;
-            workflow_dispatch) revision="" ;;
-          esac
-          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
+          if [ "$GITHUB_EVENT_NAME" = "push" ]; then
+            if ! base=$(runuser -u gate -- git rev-parse --verify --quiet --end-of-options "${GITHUB_SHA}^1"); then
+              printf 'no first parent for pushed commit %s\n' "$GITHUB_SHA" >&2
+              exit 1
+            fi
+          elif [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
             base=$(runuser -u gate -- git merge-base HEAD "origin/$DEFAULT_BRANCH") || base=""
-          elif [ -n "$revision" ]; then
-            base=$(runuser -u gate -- git rev-parse --verify --quiet --end-of-options "${revision}^{commit}") || base=""
           fi
           if [ -z "$base" ]; then
             printf 'no base commit for %s; expected the pushed change\n' "$GITHUB_EVENT_NAME" >&2
