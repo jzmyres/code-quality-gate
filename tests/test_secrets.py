@@ -236,6 +236,38 @@ class SecretsTests(FixtureCase):
         check = self.check_by_id(report, "secrets")
         self.assertEqual(report_value(check, "measurement", "verified_digest_fields"), 1)
 
+    def test_trusted_class_assignments_scope_secrets_and_report_exclusions(self) -> None:
+        binary = self._require_scanner()
+        assignment = '[classes.config]\nchecks = ["secrets"]'
+        config = BASE_CONFIG.replace("[classes.config]", assignment) + DECLARATION
+        self.write_config(config)
+        self._plant("excluded.md")
+        trusted = self._digest_field_trust()
+        args = ("--tools-dir", str(binary.parent.parent), "check", "--full", "--json",
+                "--policy-from", str(trusted))
+
+        clean = self.run_qg_process(*args)
+        self.assertEqual(clean.returncode, 0, clean.stderr)
+        row = self.check_by_id(self.parse_json(clean), "secrets")
+        scope = report_object(row, "measurement", "class_scope")
+        self.assertEqual(scope["excluded_classes"], {"doc": 2, "python": 1})
+        self.assertEqual(scope["excluded_files"], 3)
+        self.assertNotIn("path: excluded.md", clean.stderr)
+
+        self._plant("included.toml")
+        dirty = self.run_qg_process(*args)
+        self.assertEqual(dirty.returncode, 1, dirty.stderr)
+        self.assertIn("path: included.toml", dirty.stderr)
+        self.assertNotIn("path: excluded.md", dirty.stderr)
+        self.assertRegex(dirty.stderr, r"RuleID: +github-pat\b")
+
+        weaker = config.replace(assignment, "[classes.config]")
+        self.write_config(weaker.replace("[classes.doc]", '[classes.doc]\nchecks = ["secrets"]'))
+        blocked = self.run_qg_process(*args)
+        self.assertEqual(self.parse_json(blocked)["decision"], "blocked")
+        self.assertIn("path: included.toml", blocked.stderr)
+        self.assertNotIn("path: excluded.md", blocked.stderr)
+
     def test_digest_fields_verify_only_a_whole_canonical_scalar(self) -> None:
         binary = self._require_scanner()
         digest = hashlib.sha256(b"synthetic source bytes").hexdigest()
@@ -447,13 +479,15 @@ class SecretsTests(FixtureCase):
         return result, stdout, stderr.decode("utf-8")
 
     def _check_bytes(self, root: Path | None = None) -> tuple[CheckResult, str, bytes]:
+        checkout = root or self.repo
+        inventory, classes, _ = files.validate_inventory(checkout, self.config)
         stdout, stderr = io.StringIO(), io.BytesIO()
         stream = io.TextIOWrapper(stderr, encoding="utf-8", write_through=True)
         with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stream):
             result = checks._run_check(
                 self.config.checks["secrets"],
                 workspace=checks._CheckWorkspace(
-                    root=root or self.repo, config=self.config, files=[], classes={}
+                    root=checkout, config=self.config, files=inventory, classes=classes,
                 ),
                 destination=checks._CheckDestination(prefix="check: secrets", evidence_dir=self.evidence),
             )

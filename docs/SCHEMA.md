@@ -474,6 +474,12 @@ Consumers with Python or Emacs Lisp must declare an enforced `names` check, assi
 the relevant classes, and supply the shared `[names]` table. These requirements apply to the editor
 repository on its next pin bump.
 
+A secrets check assigned in at least one class's `checks` array scans its
+assigned classes. With no assignments it scans all tracked and stageable files.
+The `measurement.class_scope` report lists `selected_files`, `excluded_files` and
+`excluded_classes`, a mapping from omitted class names to file counts. In a
+trusted run only the trusted policy defines the classes and their assignments.
+
 With `--policy-from`, the gate applies the profile to the trusted policy against the candidate
 inventory. The profile applies only to the policy judging the current tree. Layer-order comparisons
 load historical inputs according to the [fixed debt burn-down order](#fixed-debt-burn-down-order).

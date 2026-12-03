@@ -495,11 +495,14 @@ def selection_classes(config: Config, check: CheckDef) -> list[str]:
         spec = check.spec
         assert isinstance(spec, _ClassSelection)
         return sorted(spec.classes)
-    return sorted(
+    assigned = sorted(
         name
         for name, class_def in config.classes.items()
         if check.id in class_def.checks
     )
+    if check.adapter == "secrets" and not assigned:
+        return sorted(config.classes)
+    return assigned
 
 
 def select_files(

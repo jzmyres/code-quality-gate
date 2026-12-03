@@ -463,6 +463,11 @@ tracked and stageable files with pinned Betterleaks 1.10.1. It scans offline
 with credential validation disabled. A missing or modified installation makes
 the check unsupported.
 
+To restrict the scan to selected file classes, assign the check ID in each
+included class's `checks` array. With no class assignments the scan covers all
+stageable files. The verdict records the excluded classes and their file counts.
+In trust mode these assignments come from the trusted policy.
+
 Betterleaks prints redacted findings to stderr with the repository-relative
 path, line, and rule. Gate checks print paths, so a credential in a filename
 is visible.

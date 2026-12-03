@@ -27,11 +27,12 @@ from typing import Final, NamedTuple
 from . import digest_fields
 from .adapter_core import AdapterContext, AdapterDescriptor
 from .digest_fields import RecordValue, is_record_value
-from .files import PYTHON_SUFFIX, GitExecution, enumerate_entries, parent_fd, run_git
+from .files import PYTHON_SUFFIX, GitExecution, enumerate_entries, parent_fd, run_git, selection_classes
 from .gate_result import (
     ERROR,
     PATH_FIELD,
     CheckResult,
+    Measurement,
     check_result,
     measurement_payload,
 )
@@ -1318,11 +1319,33 @@ def _verified_secrets_result(
     )
 
 
-def _secrets_paths(root: Path) -> tuple[list[str], set[str]]:
-    entries = enumerate_entries(root)
-    selected = [entry.path for entry in entries if not entry.gitlink]
+@dataclass(frozen=True)
+class _SecretsInputs:
+    paths: list[str]
+    tracked: set[str]
+    excluded: Counter[str]
+
+    def scope(self) -> Measurement:
+        return {
+            "selected_files": len(self.paths),
+            "excluded_files": self.excluded.total(),
+            "excluded_classes": dict(sorted(self.excluded.items())),
+        }
+
+
+def _secrets_inputs(root: Path, context: AdapterContext) -> _SecretsInputs:
+    assigned = set(selection_classes(context.config, context.check))
+    selected: list[str] = []
+    excluded: Counter[str] = Counter()
+    entries = [entry for entry in enumerate_entries(root) if not entry.gitlink]
+    for entry in entries:
+        name = context.classes.get(entry.path)
+        if name is not None and name not in assigned:
+            excluded[name] += 1
+        else:
+            selected.append(entry.path)
     tracked = {entry.path for entry in entries if entry.mode in ("100644", "100755")}
-    return selected, tracked
+    return _SecretsInputs(selected, tracked, excluded)
 
 
 def _secrets_git_command(
@@ -1368,7 +1391,7 @@ def _run_secrets(context: AdapterContext) -> CheckResult:
             scan_dir = Path(directory)
             budget = RATCHET_BUDGET_SECONDS
             root = context.root.resolve()
-            selected, tracked = _secrets_paths(root)
+            inputs = _secrets_inputs(root, context)
             spec = _trusted_proof_spec(context)
             launch = partial(
                 run, cwd=scan_dir, env={}, limits=RunLimits(budget_seconds=budget, capture_limit=None),
@@ -1376,24 +1399,26 @@ def _run_secrets(context: AdapterContext) -> CheckResult:
             if spec is not None:
                 verified = _scan_verified(
                     binary,
-                    selected,
+                    inputs.paths,
                     proofs=_PayloadProofs(
-                        declarations=spec.digests, tracked=tracked, field_declarations=spec.digest_fields
+                        declarations=spec.digests,
+                        tracked=inputs.tracked,
+                        field_declarations=spec.digest_fields,
                     ),
                     execution=_VerifiedScannerExecution(
                         open_parent=parent_fd, run=launch, git_run=partial(_secrets_git_command, root, budget)
                     ),
                     checkout=_ScanCheckout(root=root, directory=scan_dir),
                 )
-                return _verified_secrets_result(context, start, verified, budget, spec)
-            child = _scan(
-                binary,
-                root,
-                scan_dir,
-                selected,
-                execution=_ScannerExecution(open_parent=parent_fd, run=launch),
-            )
-            return _secrets_result(context, start, child, budget)
+                result = _verified_secrets_result(context, start, verified, budget, spec)
+            else:
+                child = _scan(
+                    binary, root, scan_dir, inputs.paths,
+                    execution=_ScannerExecution(open_parent=parent_fd, run=launch),
+                )
+                result = _secrets_result(context, start, child, budget)
+            result.measurement = {**(result.measurement or {}), "class_scope": inputs.scope()}
+            return result
     except (GateError, OSError, ValueError) as error:
         print(f"{context.prefix}: {error}", file=sys.stderr)
         return check_result(

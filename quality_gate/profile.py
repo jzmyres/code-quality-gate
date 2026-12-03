@@ -82,7 +82,7 @@ PROFILE = {
     AdapterName.PYTHON_TESTS: ProfileRule(
         required=True, driver="suite_translation", language=languages.PYTHON
     ),
-    "secrets": ProfileRule(required=True, repository_wide=True),
+    "secrets": ProfileRule(required=True),
     AdapterName.SHELL_CRAP: ProfileRule(6, "crap", languages.BASH, required=True),
     AdapterName.SOURCE_CHARS: ProfileRule(0, required=True),
     AdapterName.SURFACE_OWNER: ProfileRule(0, "surfaces", required=True),
