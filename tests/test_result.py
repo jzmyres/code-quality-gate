@@ -498,7 +498,6 @@ adapter = "module_graph"
 tier = 1
 enforcement = "enforced"
 classes = ["python"]
-shared_base = "HEAD"
 
 [modules.source]
 files = ["*.py"]
@@ -972,6 +971,9 @@ enforcement = "enforced"
         result, document = self.run_json("--full", "--diff-base", "HEAD")
         self.assertEqual(result.returncode, 0, output(result))
         self.assertEqual(document["scope"], "full")
+        self.assertEqual(document["diff_base"], {
+            "commit": self.git("rev-parse", "HEAD").stdout.strip(), "source": "--diff-base",
+        })
         self.assertEqual([row["status"] for row in report_rows(document, "obligations")], ["satisfied"])
 
     def test_dispatch_unwind_preserves_the_observed_prefix(self) -> None:

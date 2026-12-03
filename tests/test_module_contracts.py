@@ -1133,6 +1133,46 @@ enforcement = "enforced"
         self.assertEqual(check["budget_seconds"], 600)
         self.assertNotIn("owners", report_object(check.get("measurement", {})))
 
+        (self.repo / "unknown.txt").unlink()
+        self.commit_all()
+        (self.repo / "README.md").unlink()
+        for args in ((), ("--base", "HEAD")):
+            with self.subTest(args=args), mock.patch.object(module_graph, "_extract_graph") as extract:
+                _, document, _ = self.contract(1, *args, stage=False)
+                extract.assert_not_called()
+                inventory = self.check_by_id(document, "inventory")
+                self.assertFalse(inventory["satisfied"])
+                self.assertIn(
+                    "pattern '*.md'): matches no file", report_text(inventory, "diagnostics", "output_tail")
+                )
+
+        self.git("restore", "README.md")
+        config = CONTRACT_CONFIG.replace('pattern = "*.py"', 'pattern = "library/*.py"')
+        self.write_config(config)
+        _, document, _ = self.contract(1)
+        inventory = self.check_by_id(document, "inventory")
+        self.assertIn("app/main.py: unclassified", report_text(inventory, "diagnostics", "output_tail"))
+
+        self.write_config(config + """
+[classes.app-python]
+code = true
+description = "Application Python source"
+checks = ["smoke"]
+
+[[rule]]
+pattern = "app/main.py"
+class = "app-python"
+reason = "Application Python source"
+
+[[rule]]
+pattern = "app/helper.py"
+class = "python"
+reason = "Python source"
+""")
+        result, document = self.run_json()
+        self.assertEqual(result.returncode, 2, output(result))
+        self.assertIn("missing app/main.py", report_text(document, "error"))
+
     def test_worklist_runs_its_configured_check_without_contracts(self) -> None:
         self.write_config(with_clones() + MODULE_GRAPH_CHECK + CONTRACT_MAP)
         self.add_file("quality-gate-clones.toml", baseline_text([]))
@@ -1503,20 +1543,151 @@ reason = "Lisp source"
             self.assertEqual(check["resolved_baseline_entries"], [])
 
 
-class SharedSurfaceTests(FixtureCase):
+class _SurfaceFixture(FixtureCase):
+    config = CONTRACT_CONFIG.replace(
+        'entry_points = ["library/z.py", "library/api.py"]', 'entry_points = ["library/api.py"]',
+    )
+
     def setUp(self) -> None:
         super().setUp()
         (self.repo / "a.py").unlink()
         self.add_file("app/main.py", "import library.api\n")
         self.add_file("library/api.py", "value = 1\n")
         self.add_file("library/z.py", "value = 2\n")
-        self.config = CONTRACT_CONFIG.replace(
-            MODULE_GRAPH_CHECK, MODULE_GRAPH_CHECK.rstrip() + '\nshared_base = "HEAD"\n\n',
-        ).replace("[modules.app]\n", '[modules.app]\nprotected_paths = ["README.md"]\n').replace(
-            'entry_points = ["library/z.py", "library/api.py"]', 'entry_points = ["library/api.py"]',
-        )
         self.write_config(self.config)
         self.commit_all()
+
+    def change_feature(self) -> None:
+        self.add_file("app/main.py", "import library.api\nvalue = 2\n")
+
+    def assert_command_error(self, message: str, *args: str, env: dict[str, str] | None = None) -> _Process:
+        result, document = self.run_json(*args, env=env)
+        self.assertEqual(result.returncode, 2, output(result))
+        self.assertEqual(document["decision"], "error")
+        self.assertIn(message, report_text(document, "error"))
+        self.assertIn(message, result.stderr)
+        return result
+
+    def fail_inventory_enumeration(self, message: str) -> None:
+        enumerate_entries = self.enterContext(
+            mock.patch.object(files, "enumerate_entries", wraps=files.enumerate_entries)
+        )
+
+        def fail_first_enumeration(_root: Path) -> object:
+            if enumerate_entries.call_count == 1:
+                raise GateError(message)
+            return mock.DEFAULT
+
+        enumerate_entries.side_effect = fail_first_enumeration
+
+
+class ModuleGraphScopeTests(_SurfaceFixture):
+    def test_changed_paths_include_committed_staged_renamed_and_untracked_files(self) -> None:
+        self.add_file("library/z.py", "import library.api\n")
+        self.commit_all("add an internal caller")
+        _, document = self.run_json("--base", "HEAD")
+        self.assertEqual(document["changed_paths"], [])
+
+        self.git("mv", "README.md", "MOVED.md")
+        self.change_feature()
+        _, document = self.run_json("--base", "HEAD")
+        self.assertEqual(document["changed_paths"], ["MOVED.md", "README.md", "app/main.py"])
+
+        self.git("mv", "MOVED.md", "README.md")
+        self.commit_all("feature")
+        self.add_file("README.md", "# changed\n")
+        self.git("add", "README.md")
+        _, document = self.run_json("--base", "HEAD^", "--diff-base", "HEAD^")
+        self.assertEqual(document["changed_paths"], ["README.md", "app/main.py"])
+
+        self.git("restore", "--source=HEAD", "--staged", "--worktree", "README.md")
+        self.add_file("README.md", "# changed\n")
+        self.add_file("app/new.py", "value = 2\n")
+        _, document = self.run_json("--base", "HEAD")
+        self.assertCountEqual(report_array(document, "changed_paths"), ["README.md", "app/new.py"])
+
+        (self.repo / "app/new.py").unlink()
+        self.git("restore", "README.md")
+        self.write_config(self.config.replace('files = ["app/*.py"]', "residual = true"))
+        self.commit_all("declare a residual module")
+        self.add_file("README.md", "# changed\n")
+        self.add_file("orphan.py", "value = 2\n")
+        _, document = self.run_json("--base", "HEAD")
+        self.assertEqual(document["changed_paths"], ["README.md", "orphan.py"])
+
+    def test_inventory_enumeration_error_skips_graph_checks(self) -> None:
+        self.change_feature()
+        self.add_file("README.md", "# changed\n")
+        error = "could not enumerate inventory entries"
+        self.fail_inventory_enumeration(error)
+        with (
+            mock.patch.object(module_graph, "resolve_ownership") as ownership,
+            mock.patch.object(module_graph, "_extract_graph") as extract,
+        ):
+            result, document = self.run_json("--base", "HEAD")
+
+        self.assertEqual(result.returncode, 1, output(result))
+        self.assertEqual(document["decision"], "rejected")
+        self.assertEqual(document["changed_paths"], ["README.md", "app/main.py"])
+        inventory = self.check_by_id(document, "inventory")
+        self.assertFalse(inventory["satisfied"])
+        self.assertEqual(inventory["execution"], "error")
+        self.assertIn(error, report_text(inventory, "diagnostics", "output_tail"))
+        ownership.assert_not_called()
+        extract.assert_not_called()
+        contracts = self.check_by_id(document, "module-graph")
+        self.assertFalse(contracts["satisfied"])
+        self.assertEqual(contracts["outcome"], "unsupported")
+        self.assertEqual(contracts["execution"], "error")
+        self.assertEqual(contracts["caused_by"], ["inventory"])
+        self.assertEqual(contracts["budget_seconds"], 600)
+        self.assertEqual(report_rows(contracts, "findings"), [])
+        reason = "skipped because inventory failed"
+        self.assertEqual(contracts["reason"], reason)
+        self.assertIn(f"check: module-graph: {reason}", result.stderr.splitlines())
+
+    def test_multi_module_findings_excludes_transitive_callers(self) -> None:
+        owners = {"app/main.py": "app", "library/z.py": "library", "library/api.py": "library"}
+        edges = [
+            module_graph.Edge("app/main.py", "library/z.py", 1),
+            module_graph.Edge("library/z.py", "library/api.py", 1),
+        ]
+        self.assertEqual(module_graph._multi_module_findings(owners, edges, frozenset(owners)), [])
+
+    def test_invalid_base_is_a_command_error(self) -> None:
+        self.write_config(self.config + GRAPH_CHECKS)
+        invalid = "qg-unknown-revision"
+        for flag in ("--base", "--diff-base"):
+            with self.subTest(flag=flag):
+                self.assert_command_error(invalid, flag, invalid)
+
+    def test_invalid_base_is_a_command_error_with_an_unclassified_file(self) -> None:
+        self.write_config(self.config + GRAPH_CHECKS)
+        self.add_file("unknown.txt", "")
+        invalid = "qg-unknown-revision"
+        for flag in ("--base", "--diff-base"):
+            with self.subTest(flag=flag):
+                self.assert_command_error(invalid, flag, invalid)
+
+    def test_unreadable_diff_is_a_command_error_with_an_unclassified_file(self) -> None:
+        self.add_file("unknown.txt", "")
+        original = files.git
+
+        def unreadable_diff(root: Path, args: list[str], operation: str) -> bytes:
+            if args[0] == "diff":
+                raise GateError(f"{operation} failed: unreadable diff")
+            return original(root, args, operation)
+
+        with mock.patch.object(files, "git", side_effect=unreadable_diff):
+            for args in ((), ("--base", "HEAD")):
+                with self.subTest(args=args):
+                    self.assert_command_error("unreadable diff", *args)
+
+
+class SharedSurfaceTests(_SurfaceFixture):
+    config = _SurfaceFixture.config.replace(
+        MODULE_GRAPH_CHECK, MODULE_GRAPH_CHECK.rstrip() + '\nshared_base = "HEAD"\n\n',
+    ).replace("[modules.app]\n", '[modules.app]\nprotected_paths = ["README.md"]\n')
 
     def contract(
         self, code: int, *args: str, env: dict[str, str] | None = None
@@ -1538,17 +1709,6 @@ class SharedSurfaceTests(FixtureCase):
             self.assertIn(message, result.stderr)
         return document
 
-    def change_feature(self) -> None:
-        self.add_file("app/main.py", "import library.api\nvalue = 2\n")
-
-    def assert_command_error(self, message: str, *args: str, env: dict[str, str] | None = None) -> _Process:
-        result, document = self.run_json(*args, env=env)
-        self.assertEqual(result.returncode, 2, output(result))
-        self.assertEqual(document["decision"], "error")
-        self.assertIn(message, report_text(document, "error"))
-        self.assertIn(message, result.stderr)
-        return result
-
     def test_shared_entry_point_blocks_full_only_and_trusted_checks(self) -> None:
         trusted = self.trusted_directory("HEAD")
         self.write_config(self.config.replace('shared_base = "HEAD"\n', ""))
@@ -1567,37 +1727,34 @@ class SharedSurfaceTests(FixtureCase):
         self.add_file("README.md", "# changed\n")
         self.git("add", "README.md")
         self.contract(0)
-        document = self.assert_shared_entry_point("--base", "HEAD^", "--diff-base", "HEAD^")
-        self.assertEqual(document["changed_paths"], ["README.md", "app/main.py"])
+        self.assert_shared_entry_point("--base", "HEAD^", "--diff-base", "HEAD^")
 
     def test_protected_rename_counts_as_an_edit(self) -> None:
         self.git("mv", "README.md", "MOVED.md")
         self.contract(0)
         self.change_feature()
-        document = self.assert_shared_entry_point("--base", "HEAD")
-        self.assertEqual(document["changed_paths"], ["MOVED.md", "README.md", "app/main.py"])
+        self.assert_shared_entry_point("--base", "HEAD")
 
-    def test_affected_shared_entry_point_includes_an_untracked_owned_feature(self) -> None:
+    def test_shared_entry_point_includes_an_untracked_residual_feature(self) -> None:
         feature = "app/new.py"
         protected = "README.md"
         self.add_file(feature, "value = 2\n")
         self.contract(0, "--base", "HEAD")
         self.add_file(protected, "# changed\n")
-        _, document, findings = self.contract(1, "--base", "HEAD")
-        self.assertCountEqual(report_array(document, "changed_paths"), [protected, feature])
+        _, _, findings = self.contract(1, "--base", "HEAD")
         self.assertEqual(
             [(row["rule"], row["module"], row["file"], row["protected_path"]) for row in findings],
             [("shared-entry-point", "app", feature, protected)],
         )
         self.contract(1, "--full")
 
-    def test_shared_entry_point_includes_an_untracked_residual_feature(self) -> None:
+        (self.repo / feature).unlink()
+        self.git("restore", "README.md")
         self.write_config(self.config.replace('files = ["app/*.py"]', "residual = true"))
         self.commit_all()
         self.add_file("orphan.py", "value = 2\n")
         self.add_file("README.md", "# changed\n")
-        _, document, findings = self.contract(1, "--base", "HEAD")
-        self.assertEqual(document["changed_paths"], ["README.md", "orphan.py"])
+        _, _, findings = self.contract(1, "--base", "HEAD")
         finding, = findings
         self.assertEqual((finding["rule"], finding["module"], finding["file"], finding["protected_path"]),
                          ("shared-entry-point", "app", "orphan.py", "README.md"))
@@ -1609,28 +1766,17 @@ class SharedSurfaceTests(FixtureCase):
             with self.subTest(args=args), mock.patch.object(module_graph, "_extract_graph") as extract:
                 document = self.assert_shared_entry_point(*args)
                 extract.assert_not_called()
-                inventory = self.check_by_id(document, "inventory")
-                self.assertFalse(inventory["satisfied"])
-                self.assertIn(
-                    "pattern '*.md'): matches no file", report_text(inventory, "diagnostics", "output_tail")
-                )
                 contracts = self.check_by_id(document, "module-graph")
                 self.assertEqual(report_value(contracts, "measurement", "owners", "app/main.py"), "app")
 
-    def test_inventory_enumeration_error_skips_graph_checks_and_reports_no_pairs(self) -> None:
+        self.git("restore", "README.md")
+        self.assert_no_pairs_after_inventory_enumeration_error()
+
+    def assert_no_pairs_after_inventory_enumeration_error(self) -> None:
         self.change_feature()
         self.add_file("README.md", "# changed\n")
-        error = "could not enumerate inventory entries"
-
-        def fail_first_enumeration(_root: Path) -> object:
-            if enumerate_entries.call_count == 1:
-                raise GateError(error)
-            return mock.DEFAULT
-
+        self.fail_inventory_enumeration("could not enumerate inventory entries")
         with (
-            mock.patch.object(
-                files, "enumerate_entries", wraps=files.enumerate_entries, side_effect=fail_first_enumeration,
-            ) as enumerate_entries,
             mock.patch.object(module_graph, "resolve_ownership") as ownership,
             mock.patch.object(module_graph, "_extract_graph") as extract,
             mock.patch.object(
@@ -1639,22 +1785,12 @@ class SharedSurfaceTests(FixtureCase):
         ):
             result, document, findings = self.contract(1, "--base", "HEAD")
 
-        self.assertEqual(document["decision"], "rejected")
-        self.assertEqual(document["changed_paths"], ["README.md", "app/main.py"])
         shared.assert_called_once()
-        self.assertEqual(document["changed_paths"], ["README.md", "app/main.py"])
-        inventory = self.check_by_id(document, "inventory")
-        self.assertFalse(inventory["satisfied"])
-        self.assertEqual(inventory["execution"], "error")
-        self.assertIn(error, report_text(inventory, "diagnostics", "output_tail"))
         ownership.assert_not_called()
         extract.assert_not_called()
         self.assertEqual(findings, [])
         contracts = self.check_by_id(document, "module-graph")
-        self.assertFalse(contracts["satisfied"])
         self.assertEqual(contracts["outcome"], "fail")
-        self.assertEqual(contracts["execution"], "error")
-        self.assertEqual(contracts["caused_by"], ["inventory"])
         self.assertIsNone(contracts["budget_seconds"])
         reason = "module-graph: graph checks skipped because inventory failed"
         self.assertEqual(contracts["reason"], reason)
@@ -1682,10 +1818,7 @@ class SharedSurfaceTests(FixtureCase):
         self.write_config(config)
         self.change_feature()
         self.add_file("README.md", "# changed\n")
-        document = self.assert_shared_entry_point(code=2)
-        self.assertIn("missing app/main.py", report_text(document, "error"))
-        inventory = self.check_by_id(document, "inventory")
-        self.assertIn("app/main.py: unclassified", report_text(inventory, "diagnostics", "output_tail"))
+        self.assert_shared_entry_point(code=2)
 
     def test_pairs_are_ordered_and_protected_code_is_excluded_as_a_feature(self) -> None:
         self.write_config(self.config.replace('["README.md"]', '["library/z.py", "README.md"]'))
@@ -1706,8 +1839,7 @@ class SharedSurfaceTests(FixtureCase):
         self.add_file("library/z.py", "import library.api\n")
         self.write_config(self.config.replace('protected_paths = ["README.md"]\n', ""))
         self.commit_all("add an internal caller")
-        result, document, findings = self.contract(1, "--base", "HEAD")
-        self.assertEqual(document["changed_paths"], [])
+        result, _, findings = self.contract(1, "--base", "HEAD")
         finding, = findings
         self.assertEqual(finding["rule"], "multi-module-file")
         self.assertEqual(finding["file"], "library/api.py")
@@ -1722,14 +1854,6 @@ class SharedSurfaceTests(FixtureCase):
         self.add_file("app/another.py", "import library.api\n")
         self.commit_all("add another app caller")
         self.assertEqual(self.contract(0, "--base", "HEAD")[2], [])
-
-    def test_multi_module_findings_excludes_transitive_callers(self) -> None:
-        owners = {"app/main.py": "app", "library/z.py": "library", "library/api.py": "library"}
-        edges = [
-            module_graph.Edge("app/main.py", "library/z.py", 1),
-            module_graph.Edge("library/z.py", "library/api.py", 1),
-        ]
-        self.assertEqual(module_graph._multi_module_findings(owners, edges, frozenset(owners)), [])
 
     def test_untracked_target_passes_until_added_to_the_index(self) -> None:
         self.add_file("library/z.py", "import library.api\n")
@@ -1751,6 +1875,7 @@ class SharedSurfaceTests(FixtureCase):
         self.write_config(self.config.replace('shared_base = "HEAD"', 'shared_base = "HEAD^"'))
         self.assert_shared_entry_point()
         self.contract(0, "--diff-base", "HEAD")
+        self.contract(0, "--full", "--diff-base", "HEAD")
 
     def test_affected_scope_uses_merge_base_and_override_uses_resolved_commit(self) -> None:
         self.git("checkout", "-b", "other")
@@ -1763,37 +1888,6 @@ class SharedSurfaceTests(FixtureCase):
         self.contract(0, "--base", "other")
         self.assert_shared_entry_point("--base", "other", "--diff-base", "HEAD^")
         self.contract(0, "--diff-base", "other")
-
-    def test_invalid_base_is_a_command_error(self) -> None:
-        invalid = "qg-unknown-revision"
-        for args, env in ((("--base", invalid), None), (("--diff-base", invalid), None), ((), None)):
-            with self.subTest(args=args, env=env):
-                if not args and env is None:
-                    self.write_config(self.config.replace(
-                        'shared_base = "HEAD"', f'shared_base = "{invalid}"',
-                    ))
-                self.assert_command_error(invalid, *args, env=env)
-
-    def test_invalid_base_is_a_command_error_with_an_unclassified_file(self) -> None:
-        self.add_file("unknown.txt", "")
-        invalid = "qg-unknown-revision"
-        for args, env in ((("--base", invalid), None), (("--diff-base", invalid), None)):
-            with self.subTest(args=args, env=env):
-                self.assert_command_error(invalid, *args, env=env)
-
-    def test_unreadable_diff_is_a_command_error_with_an_unclassified_file(self) -> None:
-        self.add_file("unknown.txt", "")
-        original = files.git
-
-        def unreadable_diff(root: Path, args: list[str], operation: str) -> bytes:
-            if args[0] == "diff":
-                raise GateError(f"{operation} failed: unreadable diff")
-            return original(root, args, operation)
-
-        with mock.patch.object(files, "git", side_effect=unreadable_diff):
-            for args in ((), ("--base", "HEAD")):
-                with self.subTest(args=args):
-                    self.assert_command_error("unreadable diff", *args)
 
     def test_rejects_a_directory_in_the_base_even_if_the_candidate_removes_it(self) -> None:
         self.write_config(self.config.replace('protected_paths = ["README.md"]',
@@ -1888,3 +1982,6 @@ class SharedSurfaceTests(FixtureCase):
                 result = self.run_qg("check")
                 self.assertEqual(result.returncode, 2, output(result))
                 self.assertIn("checks.module-graph.shared_base", result.stderr)
+        invalid = "qg-unknown-revision"
+        self.write_config(self.config.replace('shared_base = "HEAD"', f'shared_base = "{invalid}"'))
+        self.assert_command_error(invalid)
