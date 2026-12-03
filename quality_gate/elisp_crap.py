@@ -235,6 +235,10 @@ def _analyse(
     return crap.score(records)
 
 
+def _is_private_name(name: str) -> bool:
+    return "--" in name
+
+
 def _failed_measurement(
     context: AdapterContext, start: float, messages: list[str], *,
     scores: crap.Scores | None = None,
@@ -242,7 +246,7 @@ def _failed_measurement(
     for message in messages:
         print(f"{context.prefix}: {message}", file=sys.stderr)
     diagnostics = tail_diagnostics(messages, argv=None, exit_code=1)
-    measurement = crap.partial_report(scores.findings) if scores is not None else None
+    measurement = crap.partial_report(scores.findings, _is_private_name) if scores is not None else None
     return ratchet_result(
         context.check,
         start,
@@ -374,7 +378,7 @@ def _finish_scores(
             findings=scores.findings,
             domain_for=lambda entries: _domain(context, selected, entries),
             nouns=("functions", "functions"),
-            measurement=measurement_payload(crap.report(scores.findings)),
+            measurement=measurement_payload(crap.report(scores.findings, _is_private_name)),
         ),
     )
 

@@ -59,6 +59,21 @@ class ShellCrapTests(FixtureCase):
         self.assertEqual([row["value"] for row in findings], [1.0, 1.0])
         self.assertEqual(report_value(findings[1], "measurement", "executed"), 1)
 
+    def test_function_measurements_have_no_public_name_rule(self) -> None:
+        self.add_file("example.sh", SIMPLE_SCRIPT).chmod(0o755)
+        destination = self.base / "map.json"
+        result, document = self.run_json(
+            "--only", "shell-crap", "--map", str(destination), env=self.default_tool_env(),
+        )
+        self.assertEqual(result.returncode, 0, output(result))
+        check = self.check_by_id(document, "shell-crap")
+        rows = {row["subject"]: row for row in report_rows(check, "measurement", "function_measurements")}
+        self.assertNotIn("public", rows["example.sh:hello"])
+        module, = report_rows(json.loads(destination.read_text(encoding="utf-8")), "modules")
+        self.assertEqual(module.get("public_definitions"), {
+            "status": "not measured", "reason": "no public-name rule for shell-crap",
+        })
+
     def test_uncovered_branchy_function_is_flagged_with_its_score(self) -> None:
         self.add_file("example.sh", SIMPLE_SCRIPT + """
 branchy:rare() {

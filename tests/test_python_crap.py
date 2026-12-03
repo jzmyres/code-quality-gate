@@ -131,6 +131,31 @@ class PythonCrapTests(FixtureCase):
         self.assertGreater(measurement["executed"], 0)
         self.assertEqual(measurement["executed"], measurement["statements"])
 
+    def test_function_measurements_report_public_names(self) -> None:
+        self.add_default_test()
+        self.add_file(
+            "pkg/api.py",
+            "def run():\n"
+            "    return 1\n"
+            "def _helper():\n"
+            "    return 2\n"
+            "class Api:\n"
+            "    def call(self):\n"
+            "        return 3\n"
+            "class _Hidden:\n"
+            "    def call(self):\n"
+            "        return 4\n",
+        )
+        result, _document, check = self.run_crap()
+        self.assertEqual(result.returncode, 0, output(result))
+        rows = {
+            row["subject"]: row.get("public")
+            for row in report_rows(check, "measurement", "function_measurements")
+        }
+        for name, public in (("run", True), ("_helper", False), ("Api.call", True), ("_Hidden.call", False)):
+            with self.subTest(name=name):
+                self.assertIs(rows[f"pkg/api.py:{name}"], public)
+
     def test_untested_cc3_fails(self) -> None:
         self.add_default_test()
         self.add_file(

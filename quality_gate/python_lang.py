@@ -3082,11 +3082,6 @@ def _dotted(node: ast.AST) -> str | None:
     return None
 
 
-def is_private_name(name: str) -> bool:
-    """Recognize underscore-prefixed identifiers while preserving Python's special method names."""
-    return name.startswith("_") and not (name.startswith("__") and name.endswith("__"))
-
-
 def _shape_children(
     node: ast.AST, caller: str | None, enclosing: tuple[str, ...], identities: dict[int, str],
 ) -> Iterator[tuple[ast.AST, str | None, tuple[str, ...]]]:

@@ -6,6 +6,11 @@ from collections.abc import Iterable, Iterator
 from pathlib import Path
 
 
+def is_private_name(name: str) -> bool:
+    """Recognize underscore-prefixed identifiers while preserving Python's special method names."""
+    return name.startswith("_") and not (name.startswith("__") and name.endswith("__"))
+
+
 def assignment_names(target: ast.AST) -> Iterator[str]:
     """Yield bare names bound by a possibly unpacked assignment target."""
     match target:

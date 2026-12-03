@@ -2199,6 +2199,10 @@ subjects within threshold. Each row includes `subject`, `path`, one-based inclus
 with `coverage` as the fraction of points executed. Python and shell include scored module
 subjects, and Python also includes scored lambda subjects. A partially completed check can
 report scored rows alongside its failure reason.
+Python and Emacs Lisp CRAP rows include a boolean `public` flag in complete and partial reports.
+Python uses its leading-underscore rule on each dot-separated name component, preserving
+double-underscore special names. Emacs Lisp treats names containing `--` as private.
+Shell CRAP omits `public`.
 
 Obligation status is `satisfied`, `exempted` (with `reason`) or
 `unsatisfied`. `required` names the evidence the tier needs; `checks` names
@@ -2606,6 +2610,7 @@ satisfied. Remaining findings have kind `measurement`.
 | Module | `layer_debt` | An object with `status: "measured"` and `counts` keyed by layer when ownership is available. Each finding contributes once to its check's layer for each module owning one of its recorded paths. Counts cover the saved findings, and layers without attributed findings are omitted. |
 | Module | `size` | Required report-only object with `status: "measured"` and integer `files`, `text_files`, and `lines`. Counts cover every file in the node, including `unassigned`. All files count toward `files`. Only inventory rows with `kind: "text"` contribute to `text_files` and the sum of `lines`. |
 | Module | `fan_in` | Required report-only object with `status: "measured"` and `modules`, the sorted, distinct owners of source files with a `module_graph_edges` edge into a file owned by this module. Edges between files in the same module, edges without two owners, and history coupling are excluded. If `module_graph_edges` has `status: "not measured"`, this object carries the same status and `reason`. |
+| Module | `public_definitions` | Required report-only object with `status: "measured"` and an integer `count` of CRAP function rows with `public: true` when every function row in the module has a `public` flag. A module with no function rows reports zero. If any row lacks the flag, including in older saved results, the object has `status: "not measured"` and reason `no public-name rule for CHECK`, listing each affected check ID once in sorted order. |
 | File or module | `finding_counts` | Counts keyed by `blocking`, `baselined`, and `measurement`. A finding contributes once per distinct file and once per distinct module it touches, including the `unassigned` bucket. |
 | Module | `files` | File nodes sorted by path. Includes all inventoried paths and paths evidenced by ownership, graph measurements and selections, the change scope, findings, or CRAP measurements. History overlays apply to those paths. |
 | File | `path` | Literal path from the result. |

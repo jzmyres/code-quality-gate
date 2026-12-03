@@ -167,6 +167,20 @@ class ElispCrapTests(FixtureCase):
         self.assertEqual(crap["outcome"], "pass")
         self.assertTrue(crap["findings"])
 
+    def test_function_measurements_report_public_names(self) -> None:
+        self.add_file(
+            "src/core.el",
+            "(defun my-mod-open () (my-mod--parse))\n"
+            "(defun my-mod--parse () (identity 1))\n",
+        )
+        self.add_file("tests/suite.el", simple_suite("(should (= (my-mod-open) 1))"))
+        result, _document, check = self.run_crap()
+        self.assertEqual(result.returncode, 0, output(result))
+        rows = report_rows(check, "measurement", "function_measurements")
+        flags = {row["subject"]: row.get("public") for row in rows}
+        self.assertIs(flags["src/core.el:my-mod--parse"], expr2=False)
+        self.assertIs(flags["src/core.el:my-mod-open"], expr2=True)
+
     def test_complexity_table_and_subjects(self) -> None:
         self.add_file("src/core.el", COMPLEXITY_SOURCE)
         self.add_file("tests/suite.el", simple_suite())

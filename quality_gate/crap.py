@@ -6,7 +6,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from itertools import chain
 from pathlib import Path
-from typing import Final, TypedDict, TypeGuard
+from typing import Final, NotRequired, TypedDict, TypeGuard
 
 from . import adapter_core
 from .adapter_core import AdapterContext
@@ -130,6 +130,7 @@ class _FunctionReport(TypedDict):
     start_line: int
     end_line: int
     measurement: _FunctionCoverage
+    public: NotRequired[bool]
 
 
 class CoverageReport(TypedDict):
@@ -139,14 +140,23 @@ class CoverageReport(TypedDict):
     function_measurements: list[_FunctionReport]
 
 
-def report(findings: list[Finding]) -> CoverageReport:
+def report(
+    findings: list[Finding], private_name: Callable[[str], bool] | None,
+) -> CoverageReport:
     """Build the complete result payload from the findings with valid measurement details."""
-    return {"functions": len(findings), "function_measurements": [_function_row(item) for item in findings]}
+    rows = [_function_row(item) for item in findings]
+    if private_name is not None:
+        for row in rows:
+            name = row["subject"].removeprefix(f"{row['path']}:")
+            row["public"] = not any(map(private_name, name.split(".")))
+    return {"functions": len(findings), "function_measurements": rows}
 
 
-def partial_report(findings: list[Finding]) -> CoverageReport | None:
+def partial_report(
+    findings: list[Finding], private_name: Callable[[str], bool] | None,
+) -> CoverageReport | None:
     """Retain scores already measured when another part of the adapter cannot complete."""
-    return report(findings) if findings else None
+    return report(findings, private_name) if findings else None
 
 
 def _is_function_coverage[Value](counts: Mapping[str, Value]) -> TypeGuard[_FunctionCoverage]:

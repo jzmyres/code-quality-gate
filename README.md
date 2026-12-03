@@ -2661,6 +2661,11 @@ and to its check's layer count for each owning module. Files with no owner go un
 changed paths, and finding and function locations.
 Each module node reports `size` as its file count, text file count, and total text lines.
 Its `fan_in` lists the other modules that depend on it, based on recorded graph edges.
+Its `public_definitions` counts CRAP function rows marked `public: true`. Python CRAP checks each
+dot-separated name component for a leading underscore, with an exception for double-underscore
+special names. Emacs Lisp CRAP treats names containing `--` as private. Shell CRAP omits the flag.
+If any row lacks the flag, the module reports `not measured` and lists the check IDs for those
+rows in sorted order. A module with no function rows reports zero.
 
 The `plan` lists the gate's layers in order and marks each `done`, `active`, or `waiting`.
 Check entries report counts and reasons for failures and baseline debt. A check that could not

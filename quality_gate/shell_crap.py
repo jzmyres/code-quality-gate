@@ -116,7 +116,7 @@ def _finish(
     context: AdapterContext, start: float, selected: list[str], measured: _Measurements,
 ) -> CheckResult:
     scores = crap.score(measured.records)
-    report = dict(crap.report(scores.findings))
+    report = dict(crap.report(scores.findings, None))
     report["unmeasured"] = _unmeasured_files(context, measured.unmeasured)
     if scores.failures:
         for message in scores.failures:

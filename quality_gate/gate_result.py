@@ -2402,6 +2402,7 @@ def _validate_crap_row(row: _Record) -> None:
     _require(condition=type(counts["cc"]) is int, field="function complexity")
     coverage = _map_number(counts, "coverage")
     _require(condition=0 <= coverage <= 1, field="function coverage")
+    _require(condition=type(row.get("public", False)) is bool, field="function public flag")
 
 
 def _function_node[Value](file: _FileNode, row: Mapping[str, Value]) -> _FunctionNode:
@@ -2684,7 +2685,7 @@ def _module_files(
 
 def _module_node(
     name: str | None, files: list[_FileNode], counts: dict[str, int], layer_counts: dict[str, int],
-    fan_in: _Record,
+    overlays: _Record,
 ) -> _Record:
     text_lines = [_map_integer(file, "lines") for file in files if file.get(KIND_FIELD) == "text"]
     return {
@@ -2697,20 +2698,21 @@ def _module_node(
             "text_files": len(text_lines),
             "lines": sum(text_lines),
         },
-        "fan_in": fan_in,
+        **overlays,
         "finding_counts": counts, "files": files,
     }
 
 
 def _map_modules(
     files: dict[str, _FileNode],
-    owners: dict[str, str] | None,
     findings: dict[str, list[_MapFinding]],
-    layers: list[JsonObject],
+    source: _MapInput,
     edges: _ModuleGraphEdges,
+    function_rows: Mapping[str | None, list[tuple[str, _Record]]],
 ) -> list[_Record]:
+    owners = source.owners
     file_owners = owners or {}
-    by_module, debt = _module_findings(file_owners, findings, layers)
+    by_module, debt = _module_findings(file_owners, findings, source.layers)
     incoming = _incoming_modules(edges, file_owners) if isinstance(edges, list) else {}
     by_name = _module_files(files, file_owners)
     status_fields = {}
@@ -2721,8 +2723,10 @@ def _map_modules(
     names = sorted(by_name, key=lambda name: (name is None, name or ""))
     return [
         {
-            **_module_node(name, by_name[name], _finding_counts(by_module[name]), dict(debt[name]),
-                           _module_fan_in(name, edges, incoming)),
+            **_module_node(name, by_name[name], _finding_counts(by_module[name]), dict(debt[name]), {
+                "fan_in": _module_fan_in(name, edges, incoming),
+                "public_definitions": _module_public_definitions(function_rows.get(name, [])),
+            }),
             **status_fields,
         }
         for name in names
@@ -2746,6 +2750,13 @@ def _module_fan_in(
         return edges.copy()
     modules = sorted(incoming.get(name, ())) if name is not None else []
     return {"status": "measured", "modules": modules}
+
+
+def _module_public_definitions(rows: list[tuple[str, _Record]]) -> _Record:
+    missing = sorted({check for check, row in rows if "public" not in row})
+    if missing:
+        return _map_missing(f"no public-name rule for {', '.join(missing)}")
+    return {"status": "measured", "count": sum(row.get("public") is True for _, row in rows)}
 
 
 def _inventory_lines(row: JsonObject, path: str, kind: str) -> int | None:
@@ -2774,8 +2785,9 @@ def _map_tree(
     source: _MapInput, findings: dict[str, list[_MapFinding]], edges: _ModuleGraphEdges,
 ) -> list[_Record]:
     files: dict[str, _FileNode] = {}
-    owners = _map_owners(source.checks)
-    for path in [*source.changed_paths, *(owners or {})]:
+    function_rows: dict[str | None, list[tuple[str, _Record]]] = defaultdict(list)
+    owners = source.owners or {}
+    for path in [*source.changed_paths, *owners]:
         _file_node(files, path)
     _attach_inventory(files, source.inventory)
     for check in source.checks:
@@ -2784,14 +2796,16 @@ def _map_tree(
         if _declares_measurement(check, "function_measurements"):
             for row in _crap_rows(check):
                 _validate_crap_row(row)
-                file = _file_node(files, _map_text(row, PATH_FIELD))
+                path = _map_text(row, PATH_FIELD)
+                file = _file_node(files, path)
                 node = _function_node(file, row)
                 key = check["id"]
                 node["crap"][key] = {"status": "measured", **row}
                 file["crap"][key] = {"status": "measured"}
+                function_rows[owners.get(path)].append((key, row))
     _attach_history(files, source.history)
     _finish_files(files, source.checks, source.history)
-    return _map_modules(files, owners, findings, source.layers, edges)
+    return _map_modules(files, findings, source, edges, function_rows)
 
 
 def _map_baselines(check: _MapCheck) -> list[_Record]:
@@ -2829,6 +2843,7 @@ def _map_run_fields(document: JsonObject) -> _Record:
 class _MapInput:
     run: _Record
     checks: list[_MapCheck]
+    owners: dict[str, str] | None
     inventory: list[JsonObject]
     layers: list[JsonObject]
     history: JsonObject
@@ -2851,6 +2866,7 @@ def _read_map_input(document: JsonObject, adapters: Mapping[str, PolicyAdapter])
     checks = _map_validate(document, adapters)
     return _MapInput(
         checks=checks,
+        owners=_map_owners(checks),
         inventory=_map_inventory(checks),
         layers=_map_list(document.get("layers", []), dict, "layers"),
         history=_history_measurement(document),
@@ -3136,11 +3152,25 @@ def _validate_module_fan_in(fan_in: JsonObject) -> None:
     _require(condition=modules == sorted(set(modules)), field="module fan_in module order")
 
 
+def _validate_public_definitions(public_definitions: JsonObject) -> None:
+    if public_definitions.get("status") == "not measured":
+        _require(condition=public_definitions.keys() == {"status", REASON_FIELD},
+                 field="module public_definitions fields")
+        _map_text(public_definitions, REASON_FIELD)
+        return
+    _require(condition=public_definitions.keys() == {"status", "count"},
+             field="module public_definitions fields")
+    _require(condition=public_definitions["status"] == "measured", field="module public_definitions status")
+    _require(condition=_map_integer(public_definitions, "count") >= 0,
+             field="module public_definitions count")
+
+
 def format_repository_map(snapshot: _Record) -> str:
     """Serialize a repository map for stdout or a file."""
     for module in _map_list(snapshot.get("modules"), dict, "modules"):
         _validate_module_size(mapping(module.get("size"), "module size"))
         _validate_module_fan_in(mapping(module.get("fan_in"), "module fan_in"))
+        _validate_public_definitions(mapping(module.get("public_definitions"), "module public_definitions"))
     return json.dumps(snapshot, indent=2, allow_nan=False) + "\n"
 
 

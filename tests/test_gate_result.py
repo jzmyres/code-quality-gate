@@ -293,7 +293,7 @@ class CrapMeasurementTests(unittest.TestCase):
                                          Reporting(points, hits, "no coverage")))
             rows.append(Measurement(f"{path}:fails", path, 4, 6, 3, 2, 0,
                                          Reporting(points, hits, "no coverage")))
-        report = crap.report(crap.score(rows).findings)
+        report = crap.report(crap.score(rows).findings, None)
         self.assertEqual(report["functions"], 4)
         by_subject = {row["subject"]: row for row in report["function_measurements"]}
         self.assertEqual(by_subject["pkg/a.py:passes"]["measurement"],

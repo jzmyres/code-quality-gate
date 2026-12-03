@@ -370,6 +370,45 @@ class RepoMapTests(FixtureCase):
                     format_repository_map(snapshot)
                 module[field] = original
 
+    def test_module_public_definitions_use_the_file_languages(self) -> None:
+        self.write_config(MAP_CONFIG + "\n" + MODULE_MAP)
+        self.commit_all()
+        document, _ = self.snapshot("--only", "module-contracts")
+        owners = report_object(self.check_by_id(document, "module-contracts"), "measurement", "owners")
+        fixtures = (
+            ("application", "pkg/a:literal.py", "python_crap",
+             (("run", True), ("_helper", False), ("Api.call", True), ("_Hidden.call", False)),
+             {"status": "measured", "count": 2}),
+            ("library", "pkg/my-mod.el", "elisp_crap", (("my-mod-open", True), ("my-mod--parse", False)),
+             {"status": "measured", "count": 1}),
+            ("scripts", "bin/run.sh", "shell_crap", (("run", None),),
+             {"status": "not measured", "reason": "no public-name rule for legacy-scores, shell_crap"}),
+        )
+        checks = report_array(document, "checks")
+        for module, path, adapter, subjects, _ in fixtures:
+            owners[path] = module
+            checks.append({
+                "id": adapter, "adapter": adapter, "execution": "completed", "outcome": "pass",
+                "satisfied": True, "reason": None, "findings": [],
+                "measurement": {"function_measurements": [
+                    {"path": path, "subject": f"{path}:{subject}", "start_line": line,
+                     "end_line": line, "value": 1, "measurement": {"cc": 1, "coverage": 1},
+                     **({"public": public} if public is not None else {})}
+                    for line, (subject, public) in enumerate(subjects, start=1)
+                ]},
+            })
+        checks.append({**report_object(checks[-1]), "id": "legacy-scores", "adapter": "python_crap"})
+
+        snapshot = self._map_document(document)
+        modules = {row["name"]: row for row in report_rows(snapshot, "modules")}
+        for module, _, adapter, _, expected in fixtures:
+            with self.subTest(adapter=adapter):
+                self.assertEqual(modules[module].get("public_definitions"), expected)
+        self.assertEqual(modules["unassigned"].get("public_definitions"), {"status": "measured", "count": 0})
+        modules["unassigned"].pop("public_definitions")
+        with self.assertRaisesRegex(ValueError, "module public_definitions"):
+            format_repository_map(snapshot)
+
     def test_inventory_only_files_record_their_kind_in_the_result_and_map(self) -> None:
         self.write_config(MAP_CONFIG + '''
 [classes.fixture]
@@ -476,6 +515,7 @@ reason = "Test data"
         self.assertEqual(crap["findings"], [])
         scores = {row["subject"]: row for row in report_rows(crap, "measurement", "function_measurements")}
         self.assertIn("pkg/a:literal.py:choose", scores)
+        self.assertIs(scores["pkg/a:literal.py:choose"].get("public"), expr2=True)
         self.assertNotIn("pkg/excluded.py:excluded", scores)
         files = {
             report_text(node, "path"): node

@@ -12,7 +12,7 @@ from .api_shape import ApiFinding, ApiSources, placeholder_docstring
 from .files import read_regular
 from .module_graph import PythonImports
 from .policy import GateError
-from .python_lang import is_private_name
+from .python_syntax import is_private_name
 
 type _Definition = ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef
 type _Target = tuple[str, tuple[str, ...]]
