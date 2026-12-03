@@ -1308,6 +1308,7 @@ ADAPTER = AdapterDescriptor(
     requires_adapter="python_tests",
     runs_suite=True,
     measures="tree",
+    dependency="definition",
     layer=policy.DETAIL_LAYER,
     map_fields=MAP_CRAP_FIELDS,
 )

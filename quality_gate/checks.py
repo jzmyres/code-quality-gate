@@ -14,9 +14,10 @@ import sys
 import tempfile
 import time
 import uuid
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
+from fnmatch import fnmatchcase
 from pathlib import Path
 from types import FrameType
 
@@ -82,7 +83,7 @@ from .gate_result import (
 from .gate_result import (
     CheckResult as CheckResult,
 )
-from .json_input import mapping
+from .json_input import array, mapping
 from .policy import (
     LAYER_ORDER,
     MODULE_CONTRACTS_ID,
@@ -948,6 +949,87 @@ def _dispatch_module_contracts(
         recording.results.append(result)
 
 
+@dataclass(frozen=True)
+class _FileMeasurement:
+    files: list[str]
+    anchor: impact_anchor.ImpactAnchor
+    previous: Mapping[str, object]
+
+
+def _verified_check_anchor(
+    check: CheckDef,
+) -> tuple[impact_anchor.ImpactAnchor, Mapping[str, object]] | None:
+    state = impact_anchor.CURRENT_IMPACT.get()
+    anchor = state.anchor if state is not None else None
+    if anchor is None or not anchor.still_current():
+        return None
+    previous = anchor.full_check(check.id)
+    return (anchor, previous) if previous is not None else None
+
+
+def _changed_file_inputs(check: CheckDef, workspace: CheckInventory) -> _FileMeasurement | None:
+    """Bound file-local work to an authenticated full ancestor and the shared Git diff."""
+    descriptor = _check_descriptor(check)
+    if descriptor.dependency != "file" or check.adapter in (AdapterName.LINT, "secrets"):
+        return None
+    evidence = _verified_check_anchor(check)
+    if evidence is None:
+        return None
+    anchor, previous = evidence
+    paths = [path for path in workspace.files if path in anchor.changes]
+    selected, _ = select_files(workspace.config, check, paths, workspace.classes)
+    return _FileMeasurement(paths, anchor, previous) if selected else None
+
+
+def _report_file_scope(result: CheckResult, scope: _FileMeasurement) -> None:
+    if not scope.anchor.still_current():
+        raise GateError(f"{result.id}: candidate identity changed during file measurement")
+    if result.ratchet is not None and result.unmeasured_baseline_entries:
+        unmeasured = set(result.unmeasured_baseline_entries)
+        for finding in array(scope.previous.get("findings"), "impact findings"):
+            match finding:
+                case {"covered_by_baseline": True, "subject": str(subject)} if subject in unmeasured:
+                    result.ratchet.exceptions = True
+    result.report_fields["measurement_scope"] = _measurement_scope(
+        result, "file", "changed", scope.anchor.revision, None,
+    )
+
+
+@dataclass(frozen=True)
+class _CommandMeasurement:
+    anchor: impact_anchor.ImpactAnchor
+    affected: bool
+
+
+def _command_scope(check: CheckDef, config: Config) -> _CommandMeasurement | None:
+    if _check_descriptor(check).dependency != "declared-inputs":
+        return None
+    patterns = getattr(check.spec, "inputs", ())
+    if not patterns or check.baseline is not None or "tests" in check.evidence:
+        return None
+    if "{files}" in getattr(check.spec, "run", ()) or any(
+        check.id in other.required for other in config.checks.values()
+    ):
+        return None
+    evidence = _verified_check_anchor(check)
+    if evidence is None:
+        return None
+    anchor, previous = evidence
+    if previous.get("outcome") != "pass":
+        return None
+    affected = any(fnmatchcase(path, pattern) for path in anchor.changes for pattern in patterns)
+    return _CommandMeasurement(anchor, affected)
+
+
+def _skipped_command(check: CheckDef, scope: _CommandMeasurement) -> CheckResult:
+    reason = "declared inputs unchanged since the authenticated full check"
+    result = check_result(check, None, gate_result.PASS, reason=reason)
+    result.report_fields["measurement_scope"] = _measurement_scope(
+        result, "declared-inputs", "skipped", scope.anchor.revision, reason,
+    )
+    return result
+
+
 def _run_selected_check(
     check: CheckDef,
     directory: Path,
@@ -962,20 +1044,35 @@ def _run_selected_check(
         if check.adapter == "module_tree":
             result.report_fields["selection"] = CheckSelection({}, {}, "inventory failed").report()
         return result
+    command_scope = _command_scope(check, workspace.config)
+    if command_scope is not None and not command_scope.affected:
+        return _skipped_command(check, command_scope)
     evidence_dir = directory / check.id
     evidence_dir.mkdir()
     prefix = f"check: {check.id}"
     print(f"{prefix} ({check.adapter})", flush=True)
-    return _run_check(
+    changed = _changed_file_inputs(check, workspace)
+    files = workspace.files if changed is None else changed.files
+    result = _run_check(
         check,
         workspace=_CheckWorkspace(
-            root=workspace.root, config=workspace.config, files=workspace.files, classes=workspace.classes
+            root=workspace.root, config=workspace.config, files=files, classes=workspace.classes
         ),
         execution=_CheckExecution(
             prior=prior, base_override=dependencies.diff, graph_cache=dependencies.graph_cache
         ),
         destination=_CheckDestination(prefix=prefix, evidence_dir=evidence_dir),
     )
+    if changed is not None:
+        _report_file_scope(result, changed)
+    if command_scope is not None:
+        if not command_scope.anchor.still_current():
+            raise GateError(f"{result.id}: candidate identity changed during command measurement")
+        result.report_fields["measurement_scope"] = _measurement_scope(
+            result, "declared-inputs", "changed", command_scope.anchor.revision,
+            "a declared input changed",
+        )
+    return result
 
 
 def _read_only_graph_check(adapter: str) -> bool:
@@ -1620,6 +1717,54 @@ def _bounded_results(results: list[CheckResult], scope: CheckScope) -> None:
             _bounded_graph_result(result, scope)
 
 
+def _measured_subject_count(result: CheckResult) -> int | None:
+    """Count recorded subjects when the adapter exposes its measurement domain."""
+    if result.tests_ran is not None:
+        return result.tests_ran
+    if result.ratchet is not None:
+        return len(result.ratchet.measured.keys() | set(result.ratchet.resolved))
+    return None
+
+
+def _measurement_scope(
+    result: CheckResult, dependency: str, mode: str, base: object, reason: str | None,
+) -> dict[str, object]:
+    return {
+        "dependency": dependency, "mode": mode, "base": base, "reason": reason,
+        "measured_subjects": _measured_subject_count(result),
+        "unmeasured_baseline_subjects": len(result.unmeasured_baseline_entries),
+    }
+
+
+def _report_measurement_scopes(
+    config: Config, results: list[CheckResult], scope: CheckScope,
+) -> None:
+    for result in results:
+        if "measurement_scope" in result.report_fields:
+            continue
+        check = config.checks.get(result.id)
+        descriptor = adapter_for(result.adapter)
+        dependency = descriptor.dependency if descriptor is not None else "graph"
+        mode = "full"
+        state = impact_anchor.CURRENT_IMPACT.get()
+        file_widening = state.reason if dependency == "file" and state is not None else None
+        reason = file_widening or _full_measurement_reason(result) or scope.reason
+        base = scope.commit
+        impact = result.report_fields.get("test_impact")
+        if not result.completed_with_verdict():
+            mode, reason = "not_measured", result.reason
+        elif isinstance(impact, dict) and impact.get("mode") in ("delta", "preflight"):
+            mode, base = "changed", impact.get("anchor", base)
+        elif check is not None and getattr(check.spec, "scope", None) == "changed":
+            mode = "changed"
+            measured_base = (result.measurement or {}).get("base")
+            if isinstance(measured_base, dict):
+                base = measured_base.get("commit", base)
+        result.report_fields["measurement_scope"] = _measurement_scope(
+            result, dependency, mode, base, reason,
+        )
+
+
 def _finalize_check(
     root: Path,
     config: Config,
@@ -1640,6 +1785,7 @@ def _finalize_check(
     exit_code = _decision_exit_code(decision, [], prune_document)
     if scope.name == "targeted":
         _bounded_results(results, scope)
+    _report_measurement_scopes(config, results, scope)
     document = _result_document(
         root,
         config,

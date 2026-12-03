@@ -311,5 +311,6 @@ ADAPTER = AdapterDescriptor(
     failure_wording=OCCURRENCE_FAILURE_WORDING,
     runs_suite=False,
     measures="tree",
+    dependency="file",
     layer=policy.DETAIL_LAYER,
 )

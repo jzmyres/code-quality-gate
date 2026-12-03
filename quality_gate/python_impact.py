@@ -5,13 +5,13 @@ import ast
 import hashlib
 import json
 import re
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Protocol
 
 from .coverage_tool import import_coverage
-from .files import SOURCE_LANGUAGE_BY_SUFFIX, MeasurementUnavailableError, read_regular, run_git, split_nul
+from .files import SOURCE_LANGUAGE_BY_SUFFIX, MeasurementUnavailableError, read_regular, run_git
 from .impact_anchor import ImpactAnchor
 from .json_input import array, field, load_json, mapping
 from .languages import PYTHON
@@ -90,7 +90,7 @@ def _definition_names(nodes: Iterable[ast.stmt], prefix: str = "") -> set[str]:
     return names
 
 
-def _retired_names(plan: _ImpactPlan, changed: dict[str, str], roots: tuple[str, ...]) -> set[str]:
+def _retired_names(plan: _ImpactPlan, changed: Mapping[str, str], roots: tuple[str, ...]) -> set[str]:
     root = plan.anchor.authority.root
     source_paths = [
         path for path, status in changed.items()
@@ -151,7 +151,7 @@ def _reference_paths(source: bytes, path: str, imports: PythonImports) -> set[st
 
 
 def _add_retired_reference_tests(
-    plan: _ImpactPlan, changed: dict[str, str], roots: tuple[str, ...],
+    plan: _ImpactPlan, changed: Mapping[str, str], roots: tuple[str, ...],
 ) -> dict[str, set[str]]:
     names = _retired_names(plan, changed, roots)
     matches: dict[str, set[str]] = {}
@@ -171,31 +171,6 @@ def _add_retired_reference_tests(
         for name in matches.get(path, ()):
             plan.reasons.setdefault(node, set()).add(f"{path}: static reference to removed definition {name}")
     return matches
-
-
-def _changes(anchor: ImpactAnchor) -> dict[str, str]:
-    result = run_git(
-        anchor.authority.root,
-        ["diff", "--no-renames", "--name-status", "-z", anchor.revision, anchor.authority.revision],
-        "impact diff",
-    )
-    if result.output_truncated:
-        raise ValueError("impact diff was truncated")
-    fields = split_nul(result.stdout)
-    return {_relative(name): status for status, name in zip(fields[::2], fields[1::2], strict=True)}
-
-
-def _infrastructure(path: str) -> bool:
-    name = PurePosixPath(path).name
-    return (
-        name in {
-            "conftest.py", "pytest.ini", ".pytest.ini", "pyproject.toml", "setup.cfg", "setup.py",
-            "tox.ini", "Pipfile", "Pipfile.lock", "uv.lock", "poetry.lock", "tools.lock.toml",
-            "quality-gate.toml", ".python-version",
-        }
-        or name.startswith(("requirements", "pytest_", "test_plugin"))
-        or path.startswith((".github/", "plugins/"))
-    )
 
 
 @dataclass(frozen=True)
@@ -346,8 +321,6 @@ def _select_test_file(plan: _ImpactPlan, filename: str, status: str, nodes: set[
 
 
 def _track_change(plan: _ImpactPlan, filename: str, status: str, sources: _Source) -> None:
-    if _infrastructure(filename):
-        raise ValueError(f"{filename}: test infrastructure changed")
     nodes = {node for node, name in plan.suite.paths.items() if name == filename}
     if nodes:
         _select_test_file(plan, filename, status, nodes)
@@ -366,7 +339,7 @@ def _track_change(plan: _ImpactPlan, filename: str, status: str, sources: _Sourc
     _source_coverage(plan, filename, _body_edits(filename, old, current))
 
 
-def _changed_reads(plan: _ImpactPlan, sources: _Source, changed: dict[str, str]) -> None:
+def _changed_reads(plan: _ImpactPlan, sources: _Source, changed: Mapping[str, str]) -> None:
     for filename, nodes in _readers(plan.suite).items():
         if filename not in changed:
             if filename not in sources.read_hashes and (plan.anchor.authority.root / filename).exists():
@@ -381,7 +354,7 @@ def _changed_reads(plan: _ImpactPlan, sources: _Source, changed: dict[str, str])
             plan.reasons.setdefault(node, set()).add(f"{filename}: runtime read")
 
 
-def _validate_inputs(plan: _ImpactPlan, sources: _Source, changed: dict[str, str]) -> None:
+def _validate_inputs(plan: _ImpactPlan, sources: _Source, changed: Mapping[str, str]) -> None:
     database = _load_dataset(plan.database)
     for filename in database.measured_files():
         path = Path(filename)
@@ -416,7 +389,7 @@ def plan_suite(
     database = directory / ".coverage"
     database.write_bytes(anchor.read(prefix + ".coverage"))
     plan = _ImpactPlan(anchor, full, database, sources.root, {}, set(), set())
-    changed = _changes(anchor)
+    changed = anchor.changes
     _validate_inputs(plan, sources, changed)
     references = _add_retired_reference_tests(plan, changed, import_roots)
     try:

@@ -1416,5 +1416,6 @@ ADAPTER = AdapterDescriptor(
     _run_secrets,
     runs_suite=False,
     measures="tree",
+    dependency="file",
     layer="no_debt",
 )

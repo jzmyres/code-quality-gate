@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from datetime import date
 from functools import partial
 from pathlib import Path
-from typing import Callable, NotRequired, Protocol, TypedDict, Unpack, runtime_checkable
+from typing import Callable, Literal, NotRequired, Protocol, TypedDict, Unpack, runtime_checkable
 
 from . import policy, ratchet
 from .files import CheckSelection, DiffBaseOverride, MeasurementUnavailableError, select_files
@@ -31,6 +31,8 @@ from .policy import (
     unique,
 )
 from .runner import mark_step
+
+DependencyKind = Literal["file", "definition", "declared-inputs", "graph"]
 
 
 def default_budget(_spec: object) -> int:
@@ -60,6 +62,7 @@ class AdapterDescriptor:
     no_tests_hint: str = ""
     runs_suite: bool = field(kw_only=True)
     measures: MeasurementSource = field(kw_only=True)
+    dependency: DependencyKind = field(default="graph", kw_only=True)
     layer: str | None = None
     advisory_context_adapters: tuple[str, ...] = ()
     map_fields: tuple[str, ...] = ()

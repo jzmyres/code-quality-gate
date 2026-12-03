@@ -465,5 +465,6 @@ ADAPTER = AdapterDescriptor(
     _run_env_surface,
     runs_suite=False,
     measures="tree",
+    dependency="file",
     layer=policy.INTERFACE_LAYER,
 )

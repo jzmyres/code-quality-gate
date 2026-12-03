@@ -362,6 +362,31 @@ enforcement = "enforced"
                     altered.writestr(name, modified if name == member else source.read(name))
         return replacement
 
+    def test_changed_gitlink_widens(self) -> None:
+        self.write_config(_CONFIG + """
+[[rule]]
+pattern = "external"
+class = "config"
+reason = "Fixture submodule"
+""")
+        self.add_file("tests/test_steady.py", (
+            "from pathlib import Path\n"
+            "def test_steady():\n"
+            "    assert Path('external').is_dir()\n"
+        ))
+        self.commit_all()
+        first_pin = self.git("rev-parse", "HEAD").stdout.strip()
+        (self.repo / "external").mkdir()
+        self.git("update-index", "--add", "--cacheinfo", f"160000,{first_pin},external")
+        self.add_file("case.toml", "value = 2\n")
+        trusted = self.anchor()
+        new_pin = self.git("rev-parse", "HEAD").stdout.strip()
+        self.git("update-index", "--add", "--cacheinfo", f"160000,{new_pin},external")
+        self.git("commit", "-qm", "changed submodule pin")
+        impact = self.impact(self.compare(trusted, expected=0))
+        self.assertEqual(impact["mode"], "full")
+        self.assertIn("submodule pin changed", report_field(impact, str, "widening_reason"))
+
     def test_another_gate_identity_widens(self) -> None:
         trusted = self.anchor()
 

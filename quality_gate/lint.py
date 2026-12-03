@@ -147,5 +147,6 @@ ADAPTER = AdapterDescriptor(
     parse_candidate_inputs=True,
     runs_suite=False,
     measures="tree",
+    dependency="file",
     layer=policy.DETAIL_LAYER,
 )

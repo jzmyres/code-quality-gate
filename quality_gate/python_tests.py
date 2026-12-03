@@ -943,5 +943,6 @@ ADAPTER = AdapterDescriptor(
     budget=spec_budget,
     runs_suite=True,
     measures="tree",
+    dependency="definition",
     layer="no_debt",
 )
