@@ -9,7 +9,7 @@ import sys
 import time
 import unittest
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import partial
 from pathlib import Path
 from typing import TypedDict, TypeGuard
@@ -730,7 +730,10 @@ def probe_suite(
         )
     finally:
         finish_temporary(temporary)
-    return test_results.read_suite_evidence(report, child)
+    evidence = test_results.read_suite_evidence(report, child)
+    if kind not in suite_probe.PROBES:
+        return replace(evidence, assertions=suite_probe.assertion_digests(evidence.definitions))
+    return evidence
 
 
 

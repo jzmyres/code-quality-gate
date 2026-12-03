@@ -1969,7 +1969,12 @@ Baseline errors carry `error`.
 
 `fails_first` is an enforced adapter with no layer or baseline. Its metric
 version is `fails-first/1`. Its check table requires `test_classes`, a non-empty
-list of names declared in `[classes]`.
+list of names declared in `[classes]`. The optional `preserving_subjects`
+array contains non-empty commit-subject prefixes, for example
+`["refactor ("]`. The rule is preserving when the resolved `BASE..HEAD`
+range contains at least one commit, every subject starts with a listed prefix,
+and the index and working tree have no uncommitted changes. All other changes
+use the strict rule, including when the array is absent or empty.
 It uses the run's resolved `--diff-base`. For each language
 the registry discovers native test IDs from the candidate and base suite
 declarations. Python supports the bundled sharder, `python -m unittest`,
@@ -1981,23 +1986,28 @@ command and supported kinds in the reason. Emacs Lisp uses ERT symbol names.
 Aggregate command and shell reports have no native IDs for this check.
 
 Discovery counts new and altered IDs. An ID present only in the candidate is
-new. An ID present on both sides is altered when its own
-definition differs. For unittest, the sharder, and pytest, discovery compares
-the source of the unwrapped test method or function, including any subTests.
-For ERT it compares the printed `ert-deftest` form before macro expansion.
-For doctest files such as `shell-tests.txt` it compares the individual example's
-input, expected output, expected exception, and option overrides. A missing
-definition for a shared ID leaves the check unmeasured.
+new. A shared ID is altered when its assertion digest differs. Python hashes
+the parsed `assert` statements, `self.assert*` calls and `pytest.raises`
+calls of the unwrapped function in source order. ERT hashes the printed
+`should`, `should-not` and `should-error` forms before macro expansion.
+Formatting whitespace does not change either digest. Doctest assertions
+include the parsed input, expected output or exception, and option
+overrides for examples with output or exception expectations. A changed test
+definition with the same assertion digest yields a non-blocking
+`setup_changed` finding with `kind = "setup"` and is excluded from replay.
+A missing test definition or assertion digest for a shared ID leaves the
+check unmeasured.
 
 If the diff from the base changes at least one file in `test_classes` and every
 class matched by a changed path is in `test_classes`, the result records
 `test_only = true`. Unclassified paths count as neither side.
 Classification uses the current rules with the base rules as a fallback.
-After successful discovery, the check skips replay and passes with the reason
+For a strict change, after successful discovery, the check skips replay and passes with the reason
 `test-only change: no production file changed, nothing to prove red`. The
-human output also gives the new and altered test counts. Other measured results
-record `test_only = false` and replay each new or altered ID once, grouped by
-suite, subject to trailer exemptions.
+human output also gives the new and altered test counts. Other strict changes
+replay each new or altered ID once, grouped by suite, subject to trailer
+exemptions. Preserving changes replay new and altered IDs regardless of
+`test_only`.
 
 The replay checkout combines base production files with the candidate's inventory
 files from `test_classes`. Declare classes containing defining files, support
@@ -2007,7 +2017,7 @@ paths with the current inventory rules and falls back to the base rules when
 the current rules have no match. Replay measures only selected IDs. Doctest
 replay also runs preceding examples in the same doctest to preserve shared state.
 
-A failed or errored selected test is red evidence. When a suite with the same
+Under the strict rule, a failed or errored selected test is red evidence. When a suite with the same
 check ID and adapter starts on the unmodified base, a replay startup or load
 failure is red evidence for the tests it prevents. The report names each such
 test and quotes the overlay error. If the base suite also fails to start, the
@@ -2016,12 +2026,27 @@ and an absent or unusable base give `execution = "not_run"` and
 `outcome = "unsupported"`. When the replay requirement applies, a measured
 change with zero new and zero altered IDs passes and reports `no new tests`.
 
-A Git commit in `BASE..HEAD` can exempt an exact ID with the trailer
+Under the preserving rule, a passing test is allowed. An assertion failure
+is reported as `hidden_behaviour_change` and blocks the change. A test that
+cannot run due to a Python import, attribute or name error, or an ERT
+`void-function` or `void-variable`, is reported as `not_runnable_on_base`
+and allowed only if replay identifies the missing name and the changed
+production sources define it in the candidate alone. Python definitions include
+functions, classes and module or class assignments. Elisp definitions include
+`defun`, `defmacro`, `defvar`, `defconst`, `defcustom` and `cl-defun`. A Python
+attribute error for a name defined on both sides or in a different scope on the
+candidate side yields `hidden_behaviour_change`. Other replay errors leave the
+check unmeasured.
+
+Under the strict rule, a Git commit in `BASE..HEAD` can exempt an exact ID with the trailer
 `Characterization-Test: <test id>`. The finding has `subject`, `file`, `kind`
 (`new` or `altered`),
 `status = "exempted"`, `blocking = false` and the commit SHA in `commit`.
-An ID passing on the base has `status = "passed_on_base"` and
-`blocking = true`. The result's `measurement` records counts in `new_tests`,
+An ID passing on the base has `status = "passed_on_base"` and blocks only
+strict changes. Replay findings have `subject`, `file`, `kind` (`new` or
+`altered`), `status` and `blocking`. A `not_runnable_on_base` finding also lists
+the verified `missing_definitions`. The result's `measurement` records
+`commit_kind` (`strict` or `preserving`) and counts in `new_tests`,
 `altered_tests`, and `proved_red`. It also records the IDs in `red_tests`,
 rows with `subject`, `file`, and `kind` in `red_test_details`, the overlay errors by test ID in
 `startup_proofs`, and the check IDs in `unmeasured_suites` that have no native

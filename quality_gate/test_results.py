@@ -37,11 +37,13 @@ from .gate_result import (
 from .gate_result import (
     CoverageEvidence as CoverageEvidence,
 )
-from .json_input import JsonValue, load_json
+from .json_input import (
+    JsonValue, array, field as json_field, load_json,
+)
 from .policy import CheckDef, UsageError
 from .ratchet import FindingResult
 from .resources import Boundary, Sampler
-from .run_state import read_result
+from .run_state import Failure, FailureKind, read_result
 from .runner import (
     COMPLETED,
     Diagnostics,
@@ -157,11 +159,14 @@ class Outcome(StrEnum):
 
 @dataclass(frozen=True)
 class SuiteEvidence:
-    """Retain discovered tests and definitions, outcomes and collection failures."""
+    """Retain test fingerprints, outcomes and classified replay failures."""
     tests: dict[str, str]
     outcomes: dict[str, Outcome]
     collection_errors: dict[str, str]
     definitions: dict[str, str]
+    assertions: dict[str, str] = field(default_factory=dict)
+    failures: dict[str, tuple[Failure, ...]] = field(default_factory=dict)
+    collection_failures: dict[str, tuple[Failure, ...]] = field(default_factory=dict)
 
 
 def _suite_probe_error(child: RunResult) -> str:
@@ -180,6 +185,35 @@ def _suite_text_fields(value: JsonValue, field: str) -> dict[str, str]:
     return result
 
 
+def _suite_failure(row: JsonValue) -> Failure:
+    match row:
+        case ["missing_definition", str() as name, owners] if name:
+            return Failure(FailureKind.MISSING_DEFINITION, name, _failure_owners(owners))
+        case ["assertion" | "other" as kind, None, None]:
+            return Failure(FailureKind(kind))
+    raise ValueError("invalid suite failure")
+
+
+def _failure_owners(owners: JsonValue) -> tuple[str, ...] | None:
+    if owners is None:
+        return None
+    label = "invalid suite failure"
+    return tuple(json_field(owner, str, label) for owner in array(owners, label))
+
+
+def _failure_rows(rows: JsonValue, field: str, name: str) -> tuple[Failure, ...]:
+    if not isinstance(rows, list) or not rows:
+        raise ValueError(f"{field}: expected failures for {name}")
+    return tuple(_suite_failure(row) for row in rows)
+
+
+def _suite_failures(document: dict[str, JsonValue], field: str) -> dict[str, tuple[Failure, ...]]:
+    failures = document[field]
+    if not isinstance(failures, dict):
+        raise ValueError(f"{field}: expected an object keyed by test ID or source")
+    return {name: _failure_rows(rows, field, name) for name, rows in failures.items()}
+
+
 def read_suite_evidence(report: Path, child: RunResult) -> SuiteEvidence:
     """Validate a persisted suite receipt against the subprocess evidence."""
     if (child.execution, child.returncode) != (COMPLETED, 0):
@@ -194,6 +228,9 @@ def read_suite_evidence(report: Path, child: RunResult) -> SuiteEvidence:
             {name: Outcome(status) for name, status in outcomes.items()},
             _suite_text_fields(document["collection_errors"], "collection_errors"),
             _suite_text_fields(document["definitions"], "definitions"),
+            _suite_text_fields(document.get("assertions", {}), "assertions"),
+            _suite_failures(document, "failures"),
+            _suite_failures(document, "collection_failures"),
         )
     except (KeyError, TypeError, AttributeError, OSError, ValueError) as error:
         raise MeasurementUnavailableError(f"invalid suite evidence: {error}") from error

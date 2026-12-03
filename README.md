@@ -1122,25 +1122,34 @@ are in `diagnostics.output_tail`.
     tier = 1
     enforcement = "enforced"
     test_classes = ["test", "elisp-suite", "fixture"]
+    preserving_subjects = ["refactor ("]
 
-The standard profile requires this check for Python and Emacs Lisp, with a
-threshold of zero tests passing on the base. List it in the relevant code
-classes and give the run a judged base using `--diff-base REV`. The check compares native IDs discovered by configured
+The standard profile requires this check for Python and Emacs Lisp. List it
+in the relevant code classes and supply the judged base with `--diff-base REV`.
+The check compares native IDs discovered by configured
 `python -m unittest`, bundled `test_shards.py`, pytest (module or executable),
-`python -m doctest FILE...`, and Emacs Lisp ERT suites. It judges IDs that are
-new and IDs whose own test definition changed. It compares the Python method
-or function, including subTests, the ERT `ert-deftest` form, or the individual
-doctest example including its expected output in a file such as
-`shell-tests.txt`. Aggregate shell summary counts are unmeasured. An
-unsupported Python test launcher leaves the check unmeasured and reports
-the command and supported launcher kinds.
+`python -m doctest FILE...`, and Emacs Lisp ERT suites. It judges new IDs and
+existing IDs whose assertions changed. Discovery compares Python `assert`,
+`self.assert*` and `pytest.raises`, and ERT `should`, `should-not` and
+`should-error`, ignoring formatting whitespace. Doctest assertions also
+include the input and expected output or exception of examples with those
+expectations. A test whose definition changed but whose assertions stayed
+the same is reported as `setup changed` and excluded from replay. Aggregate
+shell summary counts are unmeasured. An unsupported Python test launcher
+leaves the check unmeasured and reports the command and supported launcher kinds.
 
-When all classified changes from the diff base belong to the test side,
-fails-first still counts new and altered tests by discovery. It skips replay
-and passes with `test-only change: no production file changed, nothing to prove red`.
+The optional `preserving_subjects` array lists Git commit-subject prefixes
+that declare a behaviour-preserving change. The preserving rule applies
+when every commit in the non-empty range `BASE..HEAD` starts with one of
+those prefixes and the candidate has no uncommitted changes. The strict rule
+applies to all other changes and when the array is absent or empty.
+
+For a strict change, when all classified changes from the diff base belong
+to the test side, fails-first counts new and altered tests by discovery and
+passes with `test-only change: no production file changed, nothing to prove red`.
 Unclassified paths, such as documentation outside the inventory classes, count
-as neither side. A change in any class outside `test_classes` keeps the replay
-requirement for new and altered tests.
+as neither side. A change in any other class requires replay. A preserving
+change replays new and altered tests even when only the test side changed.
 
 Replay starts from a temporary checkout of the base's production code and
 applies the candidate's entire test side. The required `test_classes` list names
@@ -1150,17 +1159,24 @@ with all of its candidate test dependencies. Replay copies files in the listed
 classes and removes test-side files deleted by the candidate. Doctest replay
 also runs earlier examples in the same doctest to preserve shared state.
 
-A failure or error proves a new or altered test red. A replay startup or load failure
-proves the tests it prevents red when the same suite starts on the unmodified
-base. The report names each test proved red this way and quotes the overlay
-error. If both attempts fail to start, the check is unmeasured and reports both
-reasons. A test that passes on the base is a blocking finding. The report labels
-each proved-red, passing-on-base, or exempted test as new or altered. A change
-with neither reports `no new tests` after successful discovery when the replay
-requirement applies. A missing or unusable base or an unavailable test result
-leaves the check unmeasured.
+Under the strict rule, a failure or error proves a new or altered test red.
+A replay startup or load failure proves the tests it prevents red when the
+same suite starts on the unmodified base. The report names each test proved red
+this way and quotes the overlay error. If both attempts fail to start, the
+check is unmeasured and reports both reasons. A passing test blocks the change.
 
-For a test that deliberately documents existing behavior, add the Git trailer
+Under the preserving rule, a test may pass on the base. An assertion failure
+blocks the change and names the test as a hidden behaviour change in the
+preserving commit range. A Python import, attribute or name error, or an ERT
+`void-function` or `void-variable` condition, is reported as `not runnable on
+the base` and allowed when it is the only reason the test could not run and the
+changed production sources define the missing name only in the candidate.
+A Python attribute error also needs a matching class or module scope. An
+attribute error for a name defined on both sides, or on a different receiver
+than the candidate defines it for, blocks as a hidden behaviour change. Other
+unavailable results and a missing or unusable base leave the check unmeasured.
+
+For a strict change that deliberately documents existing behavior, add the Git trailer
 `Characterization-Test: <test id>` to a commit in the judged change. Use its
 exact native ID, for example `test_parser.ParserTests.test_empty` for unittest,
 `tests/test_parser.py::test_empty` for pytest, or `tests/shell-tests.txt::2`

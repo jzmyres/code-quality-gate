@@ -83,7 +83,23 @@ _POSITIONED_READER = r"""
 """
 
 
-NAMES_READER = _POSITIONED_READER + READ_MANIFEST + r"""
+_NAMES_FILE_READER = _POSITIONED_READER + READ_MANIFEST + r"""
+  (defun qg-reader-names-file (path read-forms)
+    (let ((input (qg-reader-file path)))
+      (if (stringp (car input))
+          (qg-reader-at-source
+           (car input)
+           (lambda () (vector path (vconcat (funcall read-forms (cadr input))) nil)))
+        (vector path nil (nth 3 (car input))))))
+
+  (defun qg-reader-print-names (read-forms)
+    (princ (json-encode
+            (vconcat (mapcar (lambda (path) (qg-reader-names-file path read-forms))
+                             (qg-reader-manifest))))))
+"""
+
+
+NAMES_READER = _NAMES_FILE_READER + r"""
   (defun qg-names-row (symbol global)
     (when (and (symbolp symbol) (symbol-with-pos-p symbol))
       (let ((name (symbol-name symbol)))
@@ -199,16 +215,21 @@ NAMES_READER = _POSITIONED_READER + READ_MANIFEST + r"""
     (when (proper-list-p forms)
       (mapcan #'qg-names-form forms)))
 
-  (defun qg-names-file (path)
-    (let ((input (qg-reader-file path)))
-      (if (stringp (car input))
-          (qg-reader-at-source
-           (car input)
-           (lambda ()
-             (vector path (vconcat (delq nil (qg-names-forms (cadr input)))) nil)))
-        (vector path nil (nth 3 (car input))))))
+  (qg-reader-print-names (lambda (forms) (delq nil (qg-names-forms forms)))))
+"""
 
-  (princ (json-encode (vconcat (mapcar #'qg-names-file (qg-reader-manifest))))))
+
+DEFINITION_NAMES_READER = _NAMES_FILE_READER + r"""
+  (defun qg-definition-names (form)
+    (when (and (consp form) (proper-list-p form))
+      (pcase (car form)
+        ((or 'defun 'cl-defun 'defmacro 'defvar 'defconst 'defcustom)
+         (when (and (cdr form) (symbolp (cadr form)))
+           (list (symbol-name (cadr form)))))
+        ((or 'quote 'function '\`) nil)
+        (_ (mapcan #'qg-definition-names (cdr form))))))
+
+  (qg-reader-print-names (lambda (forms) (mapcan #'qg-definition-names forms))))
 """
 
 

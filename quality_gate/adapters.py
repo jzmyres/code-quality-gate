@@ -39,6 +39,7 @@ from . import (
     python_api,
     python_crap,
     python_lang,
+    python_syntax,
     python_tests,
     python_types,
     secrets,
@@ -248,6 +249,25 @@ def _python_shape_facts(sources: languages.ShapeSources) -> shape.ShapeIndexes[p
     return python_lang.measure_shape_facts(sources, index_file=python_lang.file_index)
 
 
+def _python_suite_definitions(
+    _spec: policy.AdapterSpec, root: Path, files: list[str],
+) -> Iterator[tuple[str, str]]:
+    for path in files:
+        if path.endswith(".py"):
+            for name, scope in python_syntax.definition_names(root / path):
+                yield name, f"{path}:{scope}"
+
+
+def _elisp_suite_definitions(
+    spec: policy.AdapterSpec, root: Path, files: list[str],
+) -> Iterator[tuple[str, str]]:
+    assert isinstance(spec, adapter_core.ElispTestsSpec)
+    sources = [path for path in files if path.endswith(".el")]
+    if sources:
+        for name in elisp_lang.definition_names(root, sources, spec.emacs, spec.budget_seconds):
+            yield name, ""
+
+
 LANGUAGE_DRIVERS = MappingProxyType({
     languages.LISP: languages.Language(
         elisp_lang.measure_comments,
@@ -266,7 +286,7 @@ LANGUAGE_DRIVERS = MappingProxyType({
         ),
         lint=elisp_lint.measure,
         suite=languages.SuiteDriver(
-            "elisp_tests", elisp_tests.probe_suite
+            "elisp_tests", elisp_tests.probe_suite, _elisp_suite_definitions,
         ),
         names=elisp_lang.measure_names,
         shape_facts=elisp_lang.measure_shape_facts,
@@ -310,7 +330,7 @@ LANGUAGE_DRIVERS = MappingProxyType({
         ),
         lint=lambda root, files, spec: python_lang.measure_lint(root, files, spec),
         suite=languages.SuiteDriver(
-            "python_tests", python_tests.probe_suite
+            "python_tests", python_tests.probe_suite, _python_suite_definitions,
         ),
         names=python_lang.measure_names,
         shape_facts=_python_shape_facts,

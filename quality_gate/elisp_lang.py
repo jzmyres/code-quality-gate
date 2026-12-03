@@ -279,6 +279,17 @@ def _form_rows(reports: _FormReports, path: str) -> Sequence[object]:
     return rows
 
 
+def definition_names(root: Path, files: list[str], emacs: str, budget: float) -> Iterator[str]:
+    """Read Elisp definition names without evaluating the changed source files."""
+    command = elisp_batch.batch_command(emacs, None, elisp_batch.DEFINITION_NAMES_READER)
+    reports = _form_reports(_run_reader(root, files, command, budget), files)
+    for path in files:
+        for name in _form_rows(reports, path):
+            if not isinstance(name, str):
+                raise ValueError(f"{path}: invalid Emacs definition name")
+            yield name
+
+
 def _surface_rows(reports: _FormReports, path: str) -> Iterator[Surface]:
     for row in _form_rows(reports, path):
         match row:

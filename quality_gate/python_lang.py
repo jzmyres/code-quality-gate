@@ -83,6 +83,7 @@ from .python_crap import (
     literal_flags,
     start_line,
 )
+from .python_syntax import assignment_names
 from .runner import COMPLETED, RunLimits, RunResult, mark_step, run
 from .shape import ShapeIndexes
 from .tools import tool_binary
@@ -1319,17 +1320,6 @@ def _shim_string_items(value: ast.expr | None) -> set[str]:
     return set()
 
 
-def _shim_name_targets(target: ast.expr) -> Iterator[str]:
-    match target:
-        case ast.Name(id=name):
-            yield name
-        case ast.Tuple(elts=items) | ast.List(elts=items):
-            for item in items:
-                yield from _shim_name_targets(item)
-        case ast.Starred(value=value):
-            yield from _shim_name_targets(value)
-
-
 def _shim_assignment(
     statement: ast.stmt,
 ) -> tuple[list[ast.expr], ast.expr | None]:
@@ -1358,7 +1348,7 @@ def _shim_assignments(statement: ast.stmt) -> Iterator[tuple[str, bool | str | N
     targets, value = _shim_assignment(statement)
     binding = _shim_assigned_value(value)
     for target in targets:
-        for name in _shim_name_targets(target):
+        for name in assignment_names(target):
             yield name, binding if isinstance(target, ast.Name) or binding is False else None
 
 
@@ -1386,7 +1376,7 @@ def _shim_import_bindings(
 
 def _shim_deleted_names(statement: ast.Delete) -> Iterator[str]:
     for target in statement.targets:
-        yield from _shim_name_targets(target)
+        yield from assignment_names(target)
 
 
 def _shim_python_bindings(

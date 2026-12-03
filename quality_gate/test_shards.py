@@ -19,7 +19,6 @@ import unittest.util
 from collections import Counter, deque
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass
-from importlib import import_module
 from importlib.machinery import PathFinder
 from operator import attrgetter
 from pathlib import Path
@@ -36,6 +35,15 @@ from typing import (
     TypedDict,
     runtime_checkable,
 )
+
+if not __package__:
+    __package__ = "_qg_shard_support"
+    support = ModuleType(__package__)
+    support.__path__ = [str(Path(__file__).resolve().parent)]
+    sys.modules[__package__] = support
+
+from .run_state import Failure, FailureKind
+from .suite_probe import describe_failure
 
 FAILED_OUTCOMES = ("unexpected success", "failure", "error")
 EVENT_OUTCOMES = ("passed", "skipped", "expected failure", *FAILED_OUTCOMES)
@@ -66,6 +74,8 @@ if TYPE_CHECKING:
     _TextTestResult = unittest.TextTestResult[_WritelnDecorator]
 else:
     _TextTestResult = unittest.TextTestResult
+
+_exc_info_to_string = attrgetter("_exc_info_to_string")
 
 
 def _journal_event(journal: TextIO, event: str, value: object) -> None:
@@ -134,6 +144,7 @@ class _ShardResult(_TextTestResult):
         self.started: list[int] = []
         self.fixtures: list[CaseEvent] = []
         self.fixture_outcomes: dict[str, str] = {}
+        self.failures_by_id: dict[str, list[Failure]] = {}
         self.offsets = dict.fromkeys((field for _, field in self.event_fields), 0)
         self.scheduled_test: unittest.TestCase | None = None
         self.active_test: unittest.TestCase | None = None
@@ -175,6 +186,20 @@ class _ShardResult(_TextTestResult):
     def addError(self, test: unittest.TestCase, err: ExceptionInfo) -> None:
         super().addError(test, err)
         self.fixture_event(test, "error", self.errors[-1][1])
+
+    def _exc_info_to_string(self, err: ExceptionInfo, test: unittest.TestCase) -> str:
+        rendered: str = _exc_info_to_string(super())(err, test)
+        active = self.active_test
+        assertions: tuple[type[BaseException], ...] = ()
+        if active is not None and not isinstance(test, _error_holder(unittest.suite)):
+            name = self.ids[self.position]
+            assertions = (active.failureException,)
+        else:
+            name = test.id()
+        failure = (Failure(FailureKind.ASSERTION) if isinstance(err[1], assertions)
+                   else describe_failure(err[1]))
+        self.failures_by_id.setdefault(name, []).append(failure)
+        return rendered
 
     def fixture_event(self, test: unittest.TestCase, outcome: str, detail: str) -> None:
         if isinstance(test, _error_holder(unittest.suite)):
@@ -379,16 +404,24 @@ class _ShardRunner(unittest.TextTestRunner):
         )
 
 
-def _execute(
-    tests: Sequence[unittest.TestCase], ids: list[str], positions: Sequence[int] | None = None,
-    observe: Observe | None = None,
-) -> _WorkerReport:
-    selected = range(len(tests)) if positions is None else positions
+def _run_cases(
+    tests: Sequence[unittest.TestCase], ids: list[str], selected: Sequence[int],
+    observe: Observe | None,
+) -> _ShardResult:
     suite = _ShardSuite([tests[position] for position in selected], selected)
     with open(os.devnull, "w", encoding="utf-8") as stream:
         result = _ShardRunner(stream, ids, observe).run(suite)
     if not isinstance(result, _ShardResult):
         raise ValueError("unittest runner did not return a shard result")
+    return result
+
+
+def _execute(
+    tests: Sequence[unittest.TestCase], ids: list[str], positions: Sequence[int] | None = None,
+    observe: Observe | None = None,
+) -> _WorkerReport:
+    selected = range(len(tests)) if positions is None else positions
+    result = _run_cases(tests, ids, selected, observe)
     return {"ids": ids, "records": result.records, "fixtures": result.fixtures, "started": result.started}
 
 
@@ -767,13 +800,7 @@ def _spawn_worker(argv: list[str], log: Path) -> subprocess.Popen[bytes]:
 def _parallel(
     options: _ShardOptions, tests: list[unittest.TestCase], ids: list[str],
 ) -> list[_WorkerReport]:
-    if __package__:
-        from .runner import temporary_directory
-    else:
-        support = ModuleType("_qg_shard_support")
-        support.__path__ = [str(Path(__file__).resolve().parent)]
-        sys.modules[support.__name__] = support
-        temporary_directory = import_module("_qg_shard_support.runner").temporary_directory
+    from .runner import temporary_directory
     assert options.workers is not None
     shares = _assign_shares(tests, ids, options.workers)
     prefix = options.python_prefix or [sys.executable, "-I", "-B"]
@@ -977,23 +1004,26 @@ def _run_unittest(argv: list[str]) -> int:
     )
 
 
-def _named_test_source(name: str) -> Path | None:
+def _named_test_source(name: str) -> tuple[str, Path] | None:
     search = sys.path
     prefix = []
     source = None
+    module_name = ""
     for part in name.split("."):
         prefix.append(part)
         spec = PathFinder.find_spec(".".join(prefix), search)
         if spec is None:
             break
         source = spec.origin
+        module_name = spec.name
         if spec.submodule_search_locations is None:
             break
         search = list(spec.submodule_search_locations)
-    return Path(source).resolve() if source is not None else None
+    return (module_name, Path(source).resolve()) if source is not None else None
 
 
 _find_test_path = attrgetter("_find_test_path")
+_get_module_from_name = attrgetter("_get_module_from_name")
 
 
 class _ReplayLoader(unittest.TestLoader):
@@ -1002,6 +1032,16 @@ class _ReplayLoader(unittest.TestLoader):
         self.files = {Path(name).resolve() for name in files}
         self.directories = {parent for file in self.files for parent in file.parents}
         self.failures: dict[str, str] = {}
+        self.failure_details: dict[str, list[Failure]] = {}
+        self.import_failures: dict[str, BaseException] = {}
+
+    def _get_module_from_name(self, name: str) -> ModuleType:
+        try:
+            module: ModuleType = _get_module_from_name(super())(name)
+        except Exception as error:
+            self.import_failures[name] = error
+            raise
+        return module
 
     def _find_test_path(
         self, full_path: str, pattern: str, **options: bool,
@@ -1022,21 +1062,43 @@ class _ReplayLoader(unittest.TestLoader):
         """Load explicit unittest targets only from the defining files."""
         cases = []
         for name in names:
-            path = _named_test_source(name)
-            if path is not None and path in self.files:
-                cases.extend(self._load_named(name, module, path))
+            source = _named_test_source(name)
+            if source is not None and source[1] in self.files:
+                cases.extend(self._load_named(name, module, source))
         return self.suiteClass(cases)
 
-    def _load_named(self, name: str, module: ModuleType | None, path: Path) -> list[unittest.TestCase]:
+    def _load_named(
+        self, name: str, module: ModuleType | None, source: tuple[str, Path],
+    ) -> list[unittest.TestCase]:
+        module_name, path = source
         try:
-            cases = list(_flatten(self.loadTestsFromName(name, module)))
+            cases = list(_flatten(self._named_suite(name, module, module_name)))
         except Exception as error:
-            self.failures[_relative_source(path)] = str(error)
+            self._record_load_error(path, error)
             return []
         if len(cases) == 1 and isinstance(cases[0], _failed_test(unittest.loader)):
-            self.failures[_relative_source(path)] = str(vars(cases[0]).get("_exception"))
+            self._record_load_error(path, vars(cases[0]).get("_exception"))
             return []
         return cases
+
+    def _named_suite(self, name: str, module: ModuleType | None, module_name: str) -> unittest.TestSuite:
+        if module is None:
+            module = self._get_module_from_name(module_name)
+            name = name.removeprefix(module_name).removeprefix(".")
+        return self.loadTestsFromName(name, module) if name else self.loadTestsFromModule(module)
+
+    def _record_load_error(self, path: Path, error: object) -> None:
+        source = _relative_source(path)
+        self.failures[source] = str(error)
+        self.failure_details[source] = [describe_failure(error if isinstance(error, BaseException) else None)]
+
+    def collection_failure_details(self, errors: dict[str, str]) -> dict[str, list[Failure]]:
+        details = self.failure_details.copy()
+        for module, error in self.import_failures.items():
+            source = _failed_module_path(module)
+            if source in errors:
+                details[source] = [describe_failure(error)]
+        return details
 
 
 def _unittest_discovery(
@@ -1120,40 +1182,55 @@ def _unittest_replay_outcomes(records: list[list[object]]) -> dict[str, str]:
     return outcomes
 
 
-def _unittest_replay(
-    cases: list[unittest.TestCase], ids: list[str], selected: set[str],
-) -> tuple[dict[str, str], dict[str, str]]:
-    positions = [index for index, name in enumerate(ids) if name in selected]
-    result = _execute(cases, ids, positions)
-    errors = {name: detail for name, status, detail in _event_rows(result["fixtures"]) if status == "error"}
-    return _unittest_replay_outcomes(result["records"]), errors
-
-
 class _ProbeReport(TypedDict):
     tests: dict[str, str]
     outcomes: dict[str, str]
     collection_errors: dict[str, str]
     definitions: dict[str, str]
+    failures: dict[str, list[Failure]]
+    collection_failures: dict[str, list[Failure]]
+
+
+def _unittest_replay(
+    report: _ProbeReport, cases: list[unittest.TestCase], ids: list[str], loader: _ReplayLoader,
+    selected: set[str],
+) -> None:
+    positions = [index for index, name in enumerate(ids) if name in selected]
+    result = _run_cases(cases, ids, positions, None)
+    report["outcomes"].update(_unittest_replay_outcomes(result.records))
+    report["failures"].update({
+        name: result.failures_by_id[name] for name in selected & result.failures_by_id.keys()
+    })
+    errors = report["collection_errors"]
+    failures = report["collection_failures"]
+    errors.update(loader.failures)
+    failures.update(loader.collection_failure_details(errors))
+    for name, status, detail in result.fixtures:
+        if status == "error":
+            errors[name] = detail
+            failures[name] = result.failures_by_id[name]
 
 
 def _unittest_probe(kind: str, arguments: list[str], selection: dict[str, str] | None) -> _ProbeReport:
     loader = _ReplayLoader(selection.values()) if selection is not None else unittest.TestLoader()
+    report: _ProbeReport = {
+        "tests": {}, "outcomes": {}, "definitions": {}, "collection_errors": {},
+        "failures": {}, "collection_failures": {},
+    }
     try:
         cases = _unittest_discovery(kind, arguments, loader)
     except (Exception, SystemExit) as error:
-        return {"tests": {}, "outcomes": {},
-                "definitions": {},
-                "collection_errors": {"<suite startup>": f"{type(error).__name__}: {error}"}}
+        report["collection_errors"]["<suite startup>"] = f"{type(error).__name__}: {error}"
+        report["collection_failures"]["<suite startup>"] = [describe_failure(error)]
+        return report
     ids = [case.id() for case in cases]
     files, errors, definitions = _unittest_collection(cases, ids, capture_source=selection is None)
-    outcomes: dict[str, str] = {}
+    report.update({"tests": files, "collection_errors": errors, "definitions": definitions})
     if selection is not None:
         assert isinstance(loader, _ReplayLoader)
         selected = {name for name, _ in selection.items() & files.items()}
-        outcomes, fixture_errors = _unittest_replay(cases, ids, selected)
-        errors.update(fixture_errors)
-        errors.update(loader.failures)
-    return {"tests": files, "outcomes": outcomes, "collection_errors": errors, "definitions": definitions}
+        _unittest_replay(report, cases, ids, loader, selected)
+    return report
 
 
 def _probe_main(argv: list[str]) -> None:
@@ -1164,12 +1241,19 @@ def _probe_main(argv: list[str]) -> None:
     Path(report).write_text(json.dumps(evidence), encoding="utf-8")
 
 
+def _unittest_command(argv: list[str]) -> int | None:
+    if argv[:1] == ["--_qg-unittest-run"]:
+        return _run_unittest(argv[1:])
+    if argv[:1] == ["--_qg-unittest-probe"]:
+        _probe_main(argv[1:])
+        return 0
+    return None
+
+
 if __name__ == "__main__":
-    if sys.argv[1:2] == ["--_qg-unittest-run"]:
-        sys.exit(_run_unittest(sys.argv[2:]))
-    if sys.argv[1:2] == ["--_qg-unittest-probe"]:
-        _probe_main(sys.argv[2:])
-        sys.exit(0)
+    status = _unittest_command(sys.argv[1:])
+    if status is not None:
+        sys.exit(status)
     with os.fdopen(os.dup(2), "w", encoding="utf-8") as diagnostics:
         faulthandler.enable(file=diagnostics)
         sys.exit(main(sys.argv[1:]))

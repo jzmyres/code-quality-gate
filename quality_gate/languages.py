@@ -24,7 +24,7 @@ from .comments import comment_language as comment_language
 from .files import select_files
 from .graph_evidence import EdgeDriver
 from .lint import DiagnosticDriver, LintSpec
-from .policy import CheckDef
+from .policy import AdapterSpec, CheckDef
 from .type_check import TypesSpec
 
 if TYPE_CHECKING:
@@ -55,6 +55,7 @@ class SuiteDriver:
     """Pair a test adapter with a probe that can discover or run selected cases."""
     adapter: str
     probe: SuiteProbe
+    definitions: Callable[[AdapterSpec, Path, list[str]], Iterable[tuple[str, str]]] | None = None
 
 
 type SourceDriver = Callable[[Path, str], Iterable[Hashable]]

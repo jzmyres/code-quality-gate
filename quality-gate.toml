@@ -254,6 +254,7 @@ files = [
     "quality_gate/covrun.py",
     "quality_gate/python_api.py",
     "quality_gate/python_lang.py",
+    "quality_gate/python_syntax.py",
     "quality_gate/python_types.py",
     "quality_gate/pytest_mutation_run.py",
     "quality_gate/test_shards.py",
@@ -264,6 +265,7 @@ entry_points = [
     "quality_gate/dead_code.py",
     "quality_gate/python_api.py",
     "quality_gate/python_lang.py",
+    "quality_gate/python_syntax.py",
     "quality_gate/python_types.py",
     "quality_gate/pytest_mutation_run.py",
     "quality_gate/test_shards.py",
@@ -625,6 +627,7 @@ adapter = "fails_first"
 tier = 1
 enforcement = "enforced"
 test_classes = ["test", "elisp-suite", "fixture"]
+preserving_subjects = ["refactor ("]
 
 [history]
 commits = 500
