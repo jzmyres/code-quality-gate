@@ -142,6 +142,7 @@ PROFILE = {
     AdapterName.LINT: ProfileRule(0, "lint", required=True),
     AdapterName.MODULE_GRAPH: ProfileRule(0, "module_edges", required=True),
     AdapterName.NAMES: ProfileRule(0, AdapterName.NAMES, required=True),
+    AdapterName.NUMERIC_LITERALS: ProfileRule(0, "numeric_literals", required=False, detector=True),
     AdapterName.PARALLEL_VARIANTS: ProfileRule(0, "shapes", required=False),
     AdapterName.PATH_SCOPE: ProfileRule(0, required=False),
     AdapterName.PYTHON_CRAP: ProfileRule(

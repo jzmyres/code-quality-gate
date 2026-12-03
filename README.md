@@ -75,7 +75,7 @@ in how each one invokes the gate.
 
 | Consumer | Language | `[code]` | Classes, then checks | How it runs the gate |
 | --- | --- | --- | --- | --- |
-| This repository | Python, with Emacs Lisp helpers and a Git hook | `*.py`, `*.sh`, `*.el`; shebangs `sh`, `bash`, `python*` | `python`, `entry`, `test`, `hooks`, `elisp`, `elisp-suite`, `config`, `ci`, `make-toml`, `doc`, `fixture`. Checks in policy order are `secrets`, `module-graph`, `surface-owner`, `api-shape`, `lint`, `names`, `types`, `untyped-interior`, `clones`, `source-chars`, `path-scope`, `comments`, `swallowed_errors`, `compat_shims`, `speculative_generality`, `domain_model`, `env_surface`, `tests`, `crap`, `shell-crap`, `shape`, `native-shape`, `variant-dispatch`, `parallel-variants`, `verification`, `elisp-tests`, `elisp-crap`, `test-cost`, and `fails-first`. | `make check` runs `python3 -I qg.py check --full`. CI runs on pushes to `main` and on manual dispatch. |
+| This repository | Python, with Emacs Lisp helpers and a Git hook | `*.py`, `*.sh`, `*.el`; shebangs `sh`, `bash`, `python*` | `python`, `entry`, `test`, `hooks`, `elisp`, `elisp-suite`, `config`, `ci`, `make-toml`, `doc`, `fixture`. Checks in policy order are `secrets`, `module-graph`, `surface-owner`, `api-shape`, `lint`, `names`, `types`, `untyped-interior`, `clones`, `source-chars`, `path-scope`, `comments`, `swallowed_errors`, `numeric-literals`, `compat_shims`, `speculative_generality`, `domain_model`, `env_surface`, `tests`, `crap`, `shell-crap`, `shape`, `native-shape`, `variant-dispatch`, `parallel-variants`, `verification`, `elisp-tests`, `elisp-crap`, `test-cost`, and `fails-first`. | `make check` runs `python3 -I qg.py check --full`. CI runs on pushes to `main` and on manual dispatch. |
 | A shell and Python agent harness | Shell and Python | `*.py`, `*.sh`; shebangs `sh`, `bash`, `python*` | `python`, `test`, `shell-tested`, `shell-sourced`, `shell-probe`, `config`, `build`, `doc`, `gate`; command checks for Ruff, ShellCheck and JSON, `clones`, `tests` (`python_tests`), `crap` (`python_crap`), `verification` | A runner gates each candidate with `--policy-from` the last landed commit |
 | An Emacs Lisp editor configuration | Emacs Lisp, with shell helpers | Emacs Lisp sources and their shell helpers | `modules`, `tools`, `suites`, `startup`, `shell`, `config`, `data`, `docs`, `fixture`, `gate`; `emacs-tests`, `tooling-tests` (`elisp_tests`), `emacs-crap`, `tooling-crap` (`elisp_crap`), byte compilation, Checkdoc, `shellcheck` (`command`) | Ran beside its own older gate, recording parity first |
 
@@ -579,6 +579,24 @@ For a deliberate file exception, give the exact repository-relative path a
 reasoned rule in a class that omits the check. Source comments and directives
 have no effect on findings. An optional reasoned baseline can cover existing
 occurrences up to their stored counts. See the [policy schema](docs/SCHEMA.md#swallowed-errors-policy).
+
+### Numeric literals
+
+Add the advisory `numeric-literals` check to each class whose Python, Emacs Lisp
+and shell files it should measure. Each finding gives the literal's spelling, path and line.
+It exempts 0, 1, -1 and any value in `allowed_values` when the list has a policy reason.
+Numbers in comments, strings and docstrings are ignored.
+
+A literal is also exempt when it is the entire value, including a negated value,
+of one of these constant definitions.
+
+| Language | Constant definition |
+| --- | --- |
+| Python | Module- or class-level assignment or annotated assignment to one name matching `_?[A-Z][A-Z0-9_]*` |
+| Emacs Lisp | Top-level `defconst` or `defcustom` |
+| Shell | Standalone top-level assignment to an uppercase name, including after `readonly`, `declare -r` or `local -r` |
+
+See the [numeric literals policy](docs/SCHEMA.md#numeric-literals-policy).
 
 ### Compatibility shims
 

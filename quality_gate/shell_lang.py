@@ -12,7 +12,8 @@ from functools import partial
 from pathlib import Path
 from types import NoneType
 
-from . import comments, compat_shims, crap, env_surface, speculative_generality, swallowed_errors
+from . import comments, compat_shims, crap, env_surface, numeric_literals, speculative_generality
+from . import swallowed_errors
 from .adapter_core import Measurement, Reporting
 from .comments import Finding, shebang_words
 from .graph_evidence import FunctionEvidence, FunctionSite
@@ -160,6 +161,7 @@ _SHELL_OPTIONAL_FIELDS: dict[tuple[str, str], _ShellScalar | list[JsonObject]] =
     ("Assign", "Value"): None,
     ("Assign", "Array"): None,
     ("Redirect", "Hdoc"): None,
+    ("Redirect", "N"): None,
     ("Block", "Stmts"): [],
     ("Subshell", "Stmts"): [],
     (_SHELL_IF_CLAUSE, "Else"): None,
@@ -875,6 +877,145 @@ def measure_swallowed_errors(
 ) -> tuple[list[swallowed_errors.Finding], list[comments.ReadError]]:
     """Locate constructs that intentionally discard shell command status."""
     return comments.read_files(context.root, files, partial(_read_swallowed, context))
+
+
+_SHELL_CONSTANT = re.compile(r"[A-Z_][A-Z0-9_]*")
+_SHELL_BASED_INTEGER = re.compile(r"([+-]?)([0-9]+)#([0-9a-zA-Z@_]+)")
+_SHELL_HEX_INTEGER = re.compile(r"[+-]?0[xX][0-9a-fA-F]+")
+_SHELL_DECIMAL_INTEGER = re.compile(r"[+-]?[0-9]+")
+_SHELL_DECIMAL_FLOAT = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?")
+
+
+def _shell_based_integer(match: re.Match[str]) -> int | None:
+    sign, radix, digits = match.groups()
+    base = int(radix)
+    alphabet = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ@_"
+    if not 2 <= base <= len(alphabet):
+        return None
+    digits = digits.lower() if base <= 36 else digits
+    alphabet = alphabet[:base]
+    number = 0
+    try:
+        for digit in digits:
+            number = number * base + alphabet.index(digit)
+    except ValueError:
+        return None
+    return -number if sign == "-" else number
+
+
+def _shell_number(literal: str) -> int | float | None:
+    if match := _SHELL_BASED_INTEGER.fullmatch(literal):
+        return _shell_based_integer(match)
+    if _SHELL_HEX_INTEGER.fullmatch(literal):
+        return int(literal, 16)
+    if _SHELL_DECIMAL_INTEGER.fullmatch(literal):
+        digits = literal.lstrip("+-")
+        base = 8 if re.fullmatch(r"0[0-7]+", digits) else 10
+        return int(literal, base)
+    if _SHELL_DECIMAL_FLOAT.fullmatch(literal):
+        return float(literal)
+    return None
+
+
+def _shell_numeric_word(word: JsonObject, fields: _ShellFields) -> str | None:
+    parts, spelling = _shell_word(word, fields)
+    if len(parts) == 1 and _shell_literal(parts[0], spelling, fields):
+        return spelling.decode()
+    return None
+
+
+def _shell_constant_assignments(command: JsonObject, fields: _ShellFields) -> list[JsonObject]:
+    match fields.read(command, "Type", str):
+        case "CallExpr" if not fields.nodes(command, "Args", _SHELL_CALL):
+            return fields.nodes(command, "Assigns", _SHELL_CALL)
+        case "DeclClause":
+            variant = fields.read(command, "Variant.Value", str)
+            arguments = fields.nodes(command, "Args", _SHELL_DECLARATION)
+            options, assignments = _declaration_arguments(arguments, fields)
+            if variant == "readonly" or (variant in ("declare", "local") and options == b"-r"):
+                return assignments
+    return []
+
+
+def _shell_constant_word(assignment: JsonObject, fields: _ShellFields) -> JsonObject | None:
+    if "Name" not in assignment or assignment.get("Append") or "Index" in assignment:
+        return None
+    if _SHELL_CONSTANT.fullmatch(fields.read(assignment, "Name.Value", str)):
+        return fields.optional_node(assignment, "Value", "Assign")
+    return None
+
+
+def _shell_constant_words(tree: JsonObject, fields: _ShellFields) -> set[int]:
+    words = set()
+    for statement in fields.nodes(tree, "Stmts", _SHELL_FILE):
+        command = _simple_shell_command(statement, fields)
+        if command is None:
+            continue
+        for assignment in _shell_constant_assignments(command, fields):
+            if (value := _shell_constant_word(assignment, fields)) is not None:
+                words.add(id(value))
+    return words
+
+
+def _shell_signed_literal(node: JsonObject, fields: _ShellFields) -> tuple[JsonObject, str] | None:
+    if fields.read(node, "Op", str) != "-":
+        return None
+    operand = fields.node(node, "X")
+    if fields.read(operand, "Type", str) != "Word":
+        return None
+    if (literal := _shell_numeric_word(operand, fields)) is not None:
+        return operand, f"-{literal}"
+    return None
+
+
+def _shell_redirect_numbers(
+    node: JsonObject, fields: _ShellFields, excluded: set[int],
+) -> Iterator[tuple[JsonObject, str]]:
+    if fields.read(node, "Op", str) in ("<<", "<<-"):
+        excluded.add(id(fields.node(node, "Word")))
+        if (heredoc := fields.optional_node(node, "Hdoc", "Redirect")) is not None:
+            excluded.add(id(heredoc))
+    if (descriptor := fields.optional_node(node, "N", "Redirect")) is not None:
+        yield descriptor, fields.read(descriptor, "Value", str)
+
+
+def _shell_numeric_tokens(tree: JsonObject, fields: _ShellFields) -> Iterator[tuple[JsonObject, str]]:
+    excluded = _shell_constant_words(tree, fields)
+    for node, kind in _shell_nodes(tree, fields):
+        match kind:
+            case "Redirect":
+                yield from _shell_redirect_numbers(node, fields, excluded)
+            case "UnaryArithm" if (signed := _shell_signed_literal(node, fields)) is not None:
+                operand, literal = signed
+                excluded.add(id(operand))
+                yield node, literal
+            case "Word" if id(node) not in excluded and (
+                word := _shell_numeric_word(node, fields)
+            ) is not None:
+                yield node, word
+
+
+def _read_numeric_literals(
+    context: comments.CommentSource, source: Path, path: str,
+) -> list[numeric_literals.Finding]:
+    content = source.read_bytes()
+    tree = context.parse_shell(content, path, lambda _node: {})
+    fields = _ShellFields(path, content)
+    rows = [
+        numeric_literals.Finding(path, fields.read(node, "Pos.Line", int), "bash", literal, number)
+        for node, literal in _shell_numeric_tokens(tree, fields)
+        if (number := _shell_number(literal)) is not None
+    ]
+    if context.remaining_budget(float("inf")) <= 0:
+        raise ValueError("shfmt deadline exceeded")
+    return rows
+
+
+def measure_numeric_literals(
+    context: comments.CommentSource, files: list[str],
+) -> tuple[list[numeric_literals.Finding], list[comments.ReadError]]:
+    """Find unquoted numeric words outside top-level constant assignments."""
+    return comments.read_files(context.root, files, partial(_read_numeric_literals, context))
 
 
 _BASH_BUILTINS = frozenset("""

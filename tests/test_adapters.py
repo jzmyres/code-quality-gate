@@ -48,6 +48,7 @@ from quality_gate import (
     gate_result,
     lint,
     mutation,
+    numeric_literals,
     policy,
     python_crap,
     python_lang,
@@ -822,6 +823,7 @@ class AdapterRegistrationTests(unittest.TestCase):
             ("compat_shims", compat_shims._compat_shims_spec, "interface", True),
             ("speculative_generality", speculative_generality._speculative_generality_spec, "shape", False),
             ("swallowed_errors", swallowed_errors._swallowed_errors_spec, "detail", True),
+            ("numeric_literals", numeric_literals._numeric_literals_spec, "detail", False),
         ):
             with self.subTest(adapter=name):
                 descriptor = adapters.ADAPTERS[name]

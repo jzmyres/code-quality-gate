@@ -505,6 +505,7 @@ Repository-wide requirements without a language condition apply to every consume
 | `speculative_generality` | Yes, detector | Python, Emacs Lisp, Bash | 0 |
 | `surface_owner` | Yes | Python, Emacs Lisp | 0 |
 | `swallowed_errors` | Yes, detector | Python, Emacs Lisp, Bash | 0 |
+| `numeric_literals` | Optional, advisory detector | Python, Emacs Lisp, Bash | 0 |
 | `types` | Yes | Python | 0 |
 | `untyped_interior` | Yes | Python | 0 |
 | `variant_dispatch` | Yes, detector | Python, Emacs Lisp, Bash | 0 |
@@ -925,6 +926,25 @@ fail and name the path. For a whole-file exception, use a reasoned rule
 whose pattern is the exact path, and assign it to a class that omits this
 check. The adapter has no inline suppression syntax.
 
+### Numeric literals policy
+
+The `numeric_literals` adapter belongs to the `detail` layer. Its metric version
+is `numeric-literals/1` and its ceiling is zero. The adapter measures files in
+inventory classes that list the check ID in their `checks` array. The optional
+`allowed_values` array accepts integers and floats
+and requires a nonempty `reasons.allowed_values` string when present.
+
+```toml
+[checks.numeric-literals]
+adapter = "numeric_literals"
+tier = 1
+enforcement = "advisory"
+allowed_values = [7]
+reasons.allowed_values = "The external protocol fixes this value"
+```
+
+See the [source guide](../README.md#numeric-literals) for the constant forms.
+
 ### Compatibility shims policy
 
 The `compat_shims` adapter belongs to the `interface` layer and measures files
@@ -1047,6 +1067,7 @@ The same `tests` evidence identifies producers for verification and its
 | `env_surface` | `static` |
 | `comments` | `static` |
 | `swallowed_errors` | `static` |
+| `numeric_literals` | `static` |
 | `compat_shims` | `static` |
 | `speculative_generality` | `static` |
 | `domain_model` | `static` |
@@ -2157,6 +2178,12 @@ inventory `language`, and `construct`. Baseline subjects include the path and
 a fingerprint of the language, construct, and measured code. A bound covers
 the number of matching occurrences, so additional occurrences can fail the
 check even when their subject is already present in the baseline.
+
+A check using the `numeric_literals` adapter reports `findings` and `measurement.findings` in path
+and line order. Each row has a `path:line:literal` subject, the source spelling
+in `literal`, a `message`, the inventory `language`, and the `path` and one-based
+`line`. Each top-level finding also gives the line as a single-point location
+range.
 
 A `compat_shims` check reports `measurement.findings` in path and line
 order. Each entry has a repository-relative `path`, one-based `line`,

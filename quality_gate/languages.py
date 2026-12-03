@@ -29,7 +29,7 @@ from .type_check import TypesSpec
 
 if TYPE_CHECKING:
     from . import (
-        api_shape, compat_shims, domain_model, names,
+        api_shape, compat_shims, domain_model, names, numeric_literals,
         speculative_generality, swallowed_errors,
     )
     from .env_surface import Finding as EnvironmentFinding
@@ -130,6 +130,7 @@ class Language:
     module_initializer: str | None = None
     surfaces: SurfaceDriver | None = None
     shapes: DefinitionShapeDriver | None = None
+    numeric_literals: _CommentDriver[numeric_literals.Finding] | None = None
 
 
 type EnvironmentDriver = Callable[

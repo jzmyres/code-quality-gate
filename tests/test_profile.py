@@ -503,6 +503,9 @@ enforcement = "enforced"
         from quality_gate.adapters import ADAPTERS
         self.assertEqual(set(PROFILE), set(ADAPTERS))
         config = load_config(GATE)
+        numeric = config.checks["numeric-literals"]
+        self.assertEqual((numeric.enforcement, numeric.threshold), ("advisory", 0))
+        self.assertTrue(PROFILE[numeric.adapter].detector)
         mutation = PROFILE["mutation"]
         self.assertFalse(mutation.required)
         self.assertEqual(mutation.driver, "mutants")
