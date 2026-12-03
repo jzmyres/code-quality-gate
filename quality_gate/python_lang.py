@@ -395,22 +395,30 @@ def _python_number(node: ast.AST) -> numeric_literals.Number | None:
     return None
 
 
-def _exempt_python_number(node: ast.expr, parent: ast.AST, parents: dict[ast.AST, ast.AST]) -> bool:
-    if _python_number(parent) is not None:
-        return True
-    return node is _constant_value(parent) and isinstance(
-        _import_scope(parent, parents), (ast.Module, ast.ClassDef),
-    )
+def _constant_members(nodes: list[ast.AST], parents: dict[ast.AST, ast.AST]) -> set[ast.AST]:
+    return {
+        member
+        for node in nodes
+        if (value := _constant_value(node)) is not None
+        and isinstance(_import_scope(node, parents), (ast.Module, ast.ClassDef))
+        for member in ast.walk(value)
+    }
+
+
+def _is_fixed_index(node: ast.AST, parent: ast.AST) -> bool:
+    return isinstance(parent, ast.Subscript) and node is parent.slice
 
 
 def _python_numbers(tree: ast.Module) -> Iterator[tuple[ast.expr, numeric_literals.Number]]:
-    parents = _syntax_parents(list(ast.walk(tree)))
+    nodes = list(ast.walk(tree))
+    parents = _syntax_parents(nodes)
+    constants = _constant_members(nodes, parents)
     for node, parent in parents.items():
         number = _python_number(node)
         if number is None:
             continue
         assert isinstance(node, ast.expr)
-        if not _exempt_python_number(node, parent, parents):
+        if node not in constants and _python_number(parent) is None and not _is_fixed_index(node, parent):
             yield node, number
 
 

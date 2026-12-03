@@ -460,11 +460,18 @@ gate's instrumentation."
           (with-temp-file "sample.el"
             (insert "(defconst sample-limit 7)\n"
                     "(defcustom sample-step (- 7) \"7\")\n"
-                    "(list \"7\" ?7 '(1 . 7) [#x7]) ; 7\n"))
+                    "(list \"7\" ?7 '(1 . 7) [#x7]) ; 7\n"
+                    "(nth 2 x)\n"
+                    "(defconst my-pair '(3 4))\n"
+                    "(sleep-for 5)\n"
+                    "(list (nthcdr 6 x) (aref x 7) (elt x 8))\n"
+                    "(list '(nth 9 x) (nth (+ 10 1) x) (elt 11 2))\n"))
           (should (equal
                    (json-parse-string (with-output-to-string (qg-elisp-numeric-main))
                                       :array-type 'list :null-object nil)
-                   '(("sample.el" ((3 "1" "1") (3 "7" "7") (3 "#x7" "7")) nil)))))
+                   '(("sample.el" ((3 "1" "1") (3 "7" "7") (3 "#x7" "7")
+                                   (6 "5" "5") (8 "9" "9") (8 "10" "10")
+                                   (8 "1" "1") (8 "11" "11")) nil)))))
       (qg-elisp-tests--delete directory))))
 
 (ert-deftest qg-env-surface-reports-reader-results ()

@@ -587,14 +587,20 @@ and shell files it should measure. Each finding gives the literal's spelling, pa
 It exempts 0, 1, -1 and any value in `allowed_values` when the list has a policy reason.
 Numbers in comments, strings and docstrings are ignored.
 
-A literal is also exempt when it is the entire value, including a negated value,
-of one of these constant definitions.
+A literal is also exempt anywhere inside the value of one of these constant
+definitions, including in collections and expressions.
 
 | Language | Constant definition |
 | --- | --- |
 | Python | Module- or class-level assignment or annotated assignment to one name matching `_?[A-Z][A-Z0-9_]*` |
 | Emacs Lisp | Top-level `defconst` or `defcustom` |
 | Shell | Standalone top-level assignment to an uppercase name, including after `readonly`, `declare -r` or `local -r` |
+
+Fixed positions are exempt when the literal is the whole index of a Python
+subscript such as `x[2]` or `x[-2]`, or the index argument of an Emacs Lisp
+`nth`, `nthcdr`, `aref` or `elt` call. Python slice bounds remain reportable.
+Shell redirection file descriptors such as those in `2>&1`, `>&2` and
+`2>/dev/null` are exempt.
 
 See the [numeric literals policy](docs/SCHEMA.md#numeric-literals-policy).
 

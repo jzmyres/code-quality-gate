@@ -943,7 +943,10 @@ allowed_values = [7]
 reasons.allowed_values = "The external protocol fixes this value"
 ```
 
-See the [source guide](../README.md#numeric-literals) for the constant forms.
+The adapter exempts literals anywhere in named constant values. It also exempts
+whole literal indices in Python subscripts and Emacs Lisp `nth`, `nthcdr`,
+`aref` and `elt` calls, and shell redirection file descriptors. See the
+[source guide](../README.md#numeric-literals) for the constant forms.
 
 ### Compatibility shims policy
 

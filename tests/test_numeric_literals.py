@@ -62,6 +62,50 @@ class NumericLiteralTests(FixtureCase):
     def test_shell_reports_only_inline_literal(self) -> None:
         self.assert_inline_literal("sample.sh", SHELL, "bash", 5)
 
+    def test_python_exempts_fixed_indices_and_constant_values(self) -> None:
+        self.add_file("sample.py", "item = x[2]\nLIMITS = (10, 20)\nfetch(timeout=60)\n")
+        self.add_file(
+            "additional.py",
+            "item = x[-2]\nclass Bounds:\n    _STEP: int = 12 * 13\n"
+            "item = x[3:], x[4 + 1], x[5, 6]\n"
+            "def local():\n    LIMITS = (7, 8)\n",
+        )
+        check = self.check_rows()
+        self.assertEqual(
+            [row["subject"] for row in report_rows(check, "measurement", "findings")],
+            ["additional.py:4:3", "additional.py:4:4", "additional.py:4:5", "additional.py:4:6",
+             "additional.py:6:7", "additional.py:6:8", "sample.py:3:60"],
+        )
+
+    def test_elisp_exempts_fixed_indices_and_constant_values(self) -> None:
+        self.add_file("sample.el", "(nth 2 x)\n(defconst my-pair '(3 4))\n(sleep-for 5)\n")
+        self.add_file(
+            "additional.el",
+            "(list (nthcdr 3 x) (aref x 4) (elt x -2))\n"
+            "(defcustom limits [6 (+ 7 8)] \"Limits.\" :tag (format \"%s\" 9))\n"
+            "(list (nth (+ 10 1) x) (aref 11 2) '(nth 12 x) (nth ?7 13))\n",
+        )
+        check = self.check_rows()
+        self.assertEqual(
+            [row["subject"] for row in report_rows(check, "measurement", "findings")],
+            ["additional.el:2:9", "additional.el:3:10", "additional.el:3:11",
+             "additional.el:3:12", "additional.el:3:13", "sample.el:3:5"],
+        )
+
+    def test_shell_exempts_redirection_descriptors(self) -> None:
+        self.add_file("sample.sh", "echo x >&2\nsleep 7\n")
+        self.add_file(
+            "additional.sh",
+            "echo x 2>&1 2>/dev/null 3<&4\necho x >8 <9 &>10 >&11\n"
+            "readonly LIMITS=(12 13)\nTOTAL=$((14 * -15))\nlimits=(16 17)\n",
+        )
+        check = self.check_rows()
+        self.assertEqual(
+            [row["subject"] for row in report_rows(check, "measurement", "findings")],
+            ["additional.sh:2:8", "additional.sh:2:9", "additional.sh:2:10",
+             "additional.sh:5:16", "additional.sh:5:17", "sample.sh:2:7"],
+        )
+
     def test_shell_exempts_only_plain_constant_assignments(self) -> None:
         self.add_file(
             "sample.sh",

@@ -937,24 +937,36 @@ def _shell_constant_assignments(command: JsonObject, fields: _ShellFields) -> li
     return []
 
 
-def _shell_constant_word(assignment: JsonObject, fields: _ShellFields) -> JsonObject | None:
-    if "Name" not in assignment or assignment.get("Append") or "Index" in assignment:
+def _is_shell_constant_assignment(assignment: JsonObject, fields: _ShellFields) -> bool:
+    return (
+        "Name" in assignment
+        and not assignment.get("Append")
+        and "Index" not in assignment
+        and _SHELL_CONSTANT.fullmatch(fields.read(assignment, "Name.Value", str)) is not None
+    )
+
+
+def _shell_constant_value(assignment: JsonObject, fields: _ShellFields) -> tuple[JsonObject, str] | None:
+    if not _is_shell_constant_assignment(assignment, fields):
         return None
-    if _SHELL_CONSTANT.fullmatch(fields.read(assignment, "Name.Value", str)):
-        return fields.optional_node(assignment, "Value", "Assign")
+    if (word := fields.optional_node(assignment, "Value", "Assign")) is not None:
+        return word, "Word"
+    if (array := fields.optional_node(assignment, "Array", "Assign")) is not None:
+        return array, "ArrayExpr"
     return None
 
 
-def _shell_constant_words(tree: JsonObject, fields: _ShellFields) -> set[int]:
-    words = set()
+def _shell_constant_members(tree: JsonObject, fields: _ShellFields) -> set[int]:
+    members: set[int] = set()
     for statement in fields.nodes(tree, "Stmts", _SHELL_FILE):
         command = _simple_shell_command(statement, fields)
         if command is None:
             continue
         for assignment in _shell_constant_assignments(command, fields):
-            if (value := _shell_constant_word(assignment, fields)) is not None:
-                words.add(id(value))
-    return words
+            if (value := _shell_constant_value(assignment, fields)) is not None:
+                node, kind = value
+                members.update(id(member) for member, _kind in _shell_nodes(node, fields, root_kind=kind))
+    return members
 
 
 def _shell_signed_literal(node: JsonObject, fields: _ShellFields) -> tuple[JsonObject, str] | None:
@@ -968,30 +980,30 @@ def _shell_signed_literal(node: JsonObject, fields: _ShellFields) -> tuple[JsonO
     return None
 
 
-def _shell_redirect_numbers(
-    node: JsonObject, fields: _ShellFields, excluded: set[int],
-) -> Iterator[tuple[JsonObject, str]]:
-    if fields.read(node, "Op", str) in ("<<", "<<-"):
-        excluded.add(id(fields.node(node, "Word")))
+def _exclude_shell_redirect(node: JsonObject, fields: _ShellFields, excluded: set[int]) -> None:
+    operator = fields.read(node, "Op", str)
+    word = fields.node(node, "Word")
+    if operator in ("<<", "<<-"):
+        excluded.add(id(word))
         if (heredoc := fields.optional_node(node, "Hdoc", "Redirect")) is not None:
             excluded.add(id(heredoc))
-    if (descriptor := fields.optional_node(node, "N", "Redirect")) is not None:
-        yield descriptor, fields.read(descriptor, "Value", str)
+    elif operator in (">&", "<&") and re.fullmatch(r"[0-9]+", _shell_numeric_word(word, fields) or ""):
+        excluded.add(id(word))
 
 
 def _shell_numeric_tokens(tree: JsonObject, fields: _ShellFields) -> Iterator[tuple[JsonObject, str]]:
-    excluded = _shell_constant_words(tree, fields)
+    excluded = _shell_constant_members(tree, fields)
     for node, kind in _shell_nodes(tree, fields):
+        if id(node) in excluded:
+            continue
         match kind:
             case "Redirect":
-                yield from _shell_redirect_numbers(node, fields, excluded)
+                _exclude_shell_redirect(node, fields, excluded)
             case "UnaryArithm" if (signed := _shell_signed_literal(node, fields)) is not None:
                 operand, literal = signed
                 excluded.add(id(operand))
                 yield node, literal
-            case "Word" if id(node) not in excluded and (
-                word := _shell_numeric_word(node, fields)
-            ) is not None:
+            case "Word" if (word := _shell_numeric_word(node, fields)) is not None:
                 yield node, word
 
 
