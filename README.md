@@ -940,6 +940,7 @@ See the [policy and finding fields](docs/SCHEMA.md#path-scope).
     tests_pattern = "^Ran (\\d+) tests? in"
     skipped_pattern = "skipped=(\\d+)"  # optional; one capture group
     budget_seconds = 900                  # optional; this is the default
+    reasons.budget_seconds = "allow up to 15 minutes for the configured command"
 
 The `run` value above uses the shared unittest runner from a gate submodule at
 `code-quality-gate/`. Pass `-s DIR` (`--start-directory DIR`) to select the discovery directory
@@ -1050,7 +1051,9 @@ adapter = "test_cost"
 tier = 1
 enforcement = "enforced"
 max_test_cost_medians = 2.0
+reasons.max_test_cost_medians = "allow up to twice the suite median CPU time"
 max_new_test_cost_medians = 1.0
+reasons.max_new_test_cost_medians = "hold new tests to the suite median CPU time"
 baseline = "quality-gate-test-cost.toml"
 ```
 
@@ -1229,6 +1232,7 @@ enforced and has no debt layer or baseline.
     load_path = ["lisp", "emacs/lisp"]    # optional repository-relative directories, in order
     emacs = "emacs"                       # optional command on PATH or path; the default
     budget_seconds = 900                  # optional; the default
+    reasons.budget_seconds = "allow up to 15 minutes for the configured command"
 
 All Emacs Lisp checks require Emacs 30.1 or later. An older Emacs makes the check `unsupported`,
 naming the version found and the minimum, before any suite or source file is loaded.
@@ -1299,6 +1303,7 @@ requires it.
     load_path = ["lisp", "emacs/lisp"]    # optional repository-relative directories, in order
     emacs = "emacs"                      # optional command or path
     budget_seconds = 900                 # optional
+    reasons.budget_seconds = "allow up to 15 minutes for the configured command"
     # baseline = "quality-gate-lint.toml"
 
 The `lint` check belongs to the `detail` layer. It selects files from the classes that list it and
@@ -1412,6 +1417,7 @@ finding subject. Counts above the bound and new subjects fail the check.
     enforcement = "enforced"
     requires = "tests"                    # an earlier python_tests check id
     threshold = 6                         # optional; finite; this is the default
+    reasons.threshold = "owner 2026-11-14: CRAP at most 6, with no baselines"
     baseline = "quality-gate-crap.toml"   # optional; must name an existing file
 
 `python_crap` measures every function in the files of the classes that list it. `requires` must name a
@@ -1506,8 +1512,11 @@ excluded by `# pragma: no cover` inside the measured span). An added pragma is t
     base = "HEAD"                         # required; the diff base
     crap_check = "crap"                   # required; the id of a python_crap or elisp_crap check
     max_chain = 6                         # optional; this is the default
+    reasons.max_chain = "not derived: no recorded origin; derivation is queue row GTD"
     clone_min_tokens = 30                 # optional; 20-49; this is the default
+    reasons.clone_min_tokens = "not derived: no recorded origin; derivation is queue row GTD"
     clone_similarity = 0.95               # optional; 0.5-1.0; this is the default
+    reasons.clone_similarity = "not derived: no recorded origin; derivation is queue row GTD"
 
 The `shape` adapter replaces `python_shape`. It refuses a change that meets a CRAP threshold by
 fragmenting a function or shattering a duplicate. The registered Python, Emacs Lisp and shell
@@ -1769,7 +1778,9 @@ table:
     tier = 1
     enforcement = "enforced"
     min_family = 3
+    reasons.min_family = "rule of three: a repeated shape becomes a family at its third occurrence"
     min_nodes = 20
+    reasons.min_nodes = "not derived: chosen in GDS 12-01 without a measured distribution; derivation is queue row GTD"
 
 `parallel_variants` belongs to the interface layer. Assign it to the production code
 classes you want to measure. It reports one finding for each family of at least
@@ -1839,8 +1850,11 @@ and exit calls. The adapter swaps `-eq`/`-ne`, `-lt`/`-le`, `=`/`!=`, and
     base = "HEAD"                         # required; the diff base
     test_runner = "unittest"              # optional; use "pytest" for pytest tests
     mutant_seconds = 10                   # optional; one mutant's test run
+    reasons.mutant_seconds = "allow up to 10 seconds for one mutant's tests"
     function_mutants = 3                  # optional; maximum per function
+    reasons.function_mutants = "cap the example at 3 mutants per function"
     run_seconds = 300                     # optional; the whole check
+    reasons.run_seconds = "cap the whole mutation check at five minutes"
 
 Python compares definitions with `ast.dump`, including decorators. A changed function
 with no matching tests receives a finding.
@@ -2007,6 +2021,7 @@ The finding's `measurement` carries `subject` (`FILE:FUNCTION`), `file`, `functi
     enforcement = "enforced"
     requires = "legacy-tests"                  # an earlier elisp_tests check id
     threshold = 6                              # optional; finite; this is the default
+    reasons.threshold = "owner 2026-11-14: CRAP at most 6, with no baselines"
     baseline = "quality-gate-crap-legacy.toml" # optional; must name an existing file
 
 `requires` must name an `elisp_tests` check declared earlier. Every file selected by this CRAP
@@ -2080,6 +2095,7 @@ entries and `--prune` follow the same ratchet rules as Python CRAP.
     enforcement = "enforced"
     requires = "tests"
     threshold = 6
+    reasons.threshold = "owner 2026-11-14: CRAP at most 6, with no baselines"
 
 `requires` names an earlier `python_tests` check, and every selected file's class must list
 both checks. The finite threshold defaults to 6. An optional `baseline` names an existing
@@ -2587,6 +2603,7 @@ the CI run in GitHub.
 ```toml
 [history]
 commits = 500
+reasons.commits = "not derived: chosen in GM2 without measuring map cost; derivation is queue row GTD"
 ```
 
 The top-level `[history]` policy table adds a report to the `history` field in the gate result.
@@ -2750,6 +2767,7 @@ and the allowed keys. The complete shape is:
     tier = 1
     enforcement = "enforced"
     min_tokens = 50                       # optional; this is the default
+    reasons.min_tokens = "jscpd's default minimum clone size (its --min-tokens default); the gate pins jscpd"
     baseline = "quality-gate-clones.toml" # optional; must name an existing file
 
     [checks.source-chars]
@@ -2771,6 +2789,7 @@ and the allowed keys. The complete shape is:
     tests_pattern = "^Ran (\\d+) tests? in"
     skipped_pattern = "skipped=(\\d+)"  # optional; one capture group
     budget_seconds = 900                  # optional; this is the default
+    reasons.budget_seconds = "allow up to 15 minutes for the configured command"
 
     [checks.crap]
     adapter = "python_crap"
@@ -2778,6 +2797,7 @@ and the allowed keys. The complete shape is:
     enforcement = "enforced"
     requires = "tests"                    # an earlier python_tests check id
     threshold = 6                         # optional; finite; this is the default
+    reasons.threshold = "owner 2026-11-14: CRAP at most 6, with no baselines"
     baseline = "quality-gate-crap.toml"   # optional; must name an existing file
 
     [checks.shape]
@@ -2788,8 +2808,11 @@ and the allowed keys. The complete shape is:
     base = "HEAD"                         # required; the diff base
     crap_check = "crap"                   # required; the id of a python_crap or elisp_crap check
     max_chain = 6                         # optional; this is the default
+    reasons.max_chain = "not derived: no recorded origin; derivation is queue row GTD"
     clone_min_tokens = 30                 # optional; 20-49; this is the default
+    reasons.clone_min_tokens = "not derived: no recorded origin; derivation is queue row GTD"
     clone_similarity = 0.95               # optional; 0.5-1.0; this is the default
+    reasons.clone_similarity = "not derived: no recorded origin; derivation is queue row GTD"
 
     [checks.mutation]
     adapter = "mutation"
@@ -2798,8 +2821,11 @@ and the allowed keys. The complete shape is:
     scope = "changed"                     # only changed
     base = "HEAD"                         # required; the diff base
     mutant_seconds = 10                   # optional; this is the default
+    reasons.mutant_seconds = "allow up to 10 seconds for one mutant's tests"
     function_mutants = 20                 # optional; this is the default
+    reasons.function_mutants = "cap the example at 20 mutants per function"
     run_seconds = 300                     # optional; this is the default
+    reasons.run_seconds = "cap the whole mutation check at five minutes"
 
     [checks.variant-dispatch]
     adapter = "variant_dispatch"
@@ -2836,6 +2862,12 @@ and the allowed keys. The complete shape is:
 This example is a shape, not a universal inventory: delete a rule if your repository has no matching
 file, and add a rule for every other file it does have (for example a README, a Makefile, or a baseline).
 The configuration file itself is enumerated, so it needs a rule too.
+
+Give each explicitly configured nonzero numeric key in a check or in `[history]`
+a non-empty entry in its `reasons` table, as shown by `reasons.min_tokens` above.
+`tier` sets ordering and needs no reason. A zero threshold allows no findings and
+needs no reason. Consumers add these reasons at their next gate pin bump. The
+editor adds them at EHC.
 
 Notes:
 

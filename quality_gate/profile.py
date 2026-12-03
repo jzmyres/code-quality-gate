@@ -12,13 +12,15 @@ from .policy import AdapterName, CheckDef, Config, ConfigError
 
 @dataclass(frozen=True)
 class ProfileRule:
-    """Record an adapter's standard threshold, applicable driver and coverage obligations."""
+    """Record an adapter's standard bounds and reasons, applicable driver and coverage obligations."""
     required: bool = field(kw_only=True)
     threshold: int | None = None
     driver: str | None = None
     language: str | None = None
     repository_wide: bool = field(default=False, kw_only=True)
     limits: tuple[tuple[str, int | float], ...] = ()
+    threshold_reason: str | None = field(default=None, kw_only=True)
+    limit_reasons: Mapping[str, str] = field(default_factory=dict, kw_only=True)
 
     def is_language_specific(self) -> bool:
         """Distinguish requirements that apply to detected languages from whole-repository rules."""
@@ -54,15 +56,28 @@ def _covered_language_counts(
     return ", ".join(covered) or None
 
 
+_CRAP_REASON = "owner 2026-11-14: CRAP at most 6, with no baselines"
+_SHAPE_REASON = "not derived: no recorded origin; derivation is queue row GTD"
+
+
 PROFILE = {
     AdapterName.API_SHAPE: ProfileRule(0, AdapterName.API_SHAPE, required=True),
-    AdapterName.CLONES: ProfileRule(0, required=True, limits=(("min_tokens", 50),)),
+    AdapterName.CLONES: ProfileRule(
+        0, required=True, limits=(("min_tokens", 50),),
+        limit_reasons={
+            "min_tokens": (
+                "jscpd's default minimum clone size (its --min-tokens default); the gate pins jscpd"
+            ),
+        },
+    ),
     AdapterName.COMMAND: ProfileRule(required=False),
     AdapterName.COMMENTS: ProfileRule(0, "comments", required=True),
     AdapterName.COMPAT_SHIMS: ProfileRule(0, "compat_shims", required=True),
     "dead_code": ProfileRule(0, required=True, language=languages.PYTHON),
     "domain_model": ProfileRule(required=False, driver="domain_model"),
-    AdapterName.ELISP_CRAP: ProfileRule(6, "crap", languages.LISP, required=True),
+    AdapterName.ELISP_CRAP: ProfileRule(
+        6, "crap", languages.LISP, required=True, threshold_reason=_CRAP_REASON,
+    ),
     AdapterName.ELISP_TESTS: ProfileRule(required=True, driver="suite_translation", language=languages.LISP),
     AdapterName.ENV_SURFACE: ProfileRule(0, "environment_reads", required=True),
     "fails_first": ProfileRule(0, "suite", required=True),
@@ -74,17 +89,26 @@ PROFILE = {
     AdapterName.NAMES: ProfileRule(0, AdapterName.NAMES, required=True),
     AdapterName.PARALLEL_VARIANTS: ProfileRule(0, "shapes", required=False),
     AdapterName.PATH_SCOPE: ProfileRule(0, required=False),
-    AdapterName.PYTHON_CRAP: ProfileRule(6, "crap", languages.PYTHON, required=True),
+    AdapterName.PYTHON_CRAP: ProfileRule(
+        6, "crap", languages.PYTHON, required=True, threshold_reason=_CRAP_REASON,
+    ),
     AdapterName.MUTATION: ProfileRule(0, "mutants", required=False),
     AdapterName.SHAPE: ProfileRule(
         0, "shape_facts", required=True,
         limits=(("max_chain", 6), ("clone_min_tokens", 30), ("clone_similarity", 0.95)),
+        limit_reasons={
+            "max_chain": _SHAPE_REASON,
+            "clone_min_tokens": _SHAPE_REASON,
+            "clone_similarity": _SHAPE_REASON,
+        },
     ),
     AdapterName.PYTHON_TESTS: ProfileRule(
         required=True, driver="suite_translation", language=languages.PYTHON
     ),
     "secrets": ProfileRule(required=True, repository_wide=True),
-    AdapterName.SHELL_CRAP: ProfileRule(6, "crap", languages.BASH, required=True),
+    AdapterName.SHELL_CRAP: ProfileRule(
+        6, "crap", languages.BASH, required=True, threshold_reason=_CRAP_REASON,
+    ),
     AdapterName.SOURCE_CHARS: ProfileRule(0, required=True),
     AdapterName.SURFACE_OWNER: ProfileRule(0, "surfaces", required=True),
     AdapterName.TEST_COST: ProfileRule(required=False),

@@ -85,6 +85,12 @@ STUB = adapters.AdapterDescriptor(
 )
 
 
+STUB_COUNT = """\
+count = 4
+reasons.count = "report four tests from the stub suite"
+"""
+
+
 STUB_CONFIG = """\
 schema = 2
 
@@ -101,11 +107,10 @@ checks = ["stub"]
 adapter = "stub"
 tier = 1
 enforcement = "enforced"
-count = 4
-"""
+""" + STUB_COUNT
 
 
-VERIFICATION_CONFIG = """\
+VERIFICATION_CONFIG = f"""\
 schema = 2
 
 [code]
@@ -121,8 +126,7 @@ checks = ["stub", "verification"]
 adapter = "stub"
 tier = 1
 enforcement = "enforced"
-count = 4
-
+{STUB_COUNT}
 [checks.verification]
 adapter = "verification"
 tier = 1
@@ -323,7 +327,7 @@ class PolicyAdapterBoundaryTests(FixtureCase):
     def test_swallowed_error_runner_reports_the_selected_file(self) -> None:
         name = "swallowed_errors"
         config_text = STUB_CONFIG.replace('adapter = "stub"', f'adapter = "{name}"')
-        self.write_config(config_text.replace("count = 4", ""))
+        self.write_config(config_text.replace(STUB_COUNT, ""))
         path = "a.py"
         self.add_file(path, "try:\n    work()\nexcept:\n    pass\n")
         config = load_config(self.repo)
@@ -337,7 +341,7 @@ class PolicyAdapterBoundaryTests(FixtureCase):
         self.assertEqual(result.outcome, "fail")
         self.assertEqual(result.reason, "a.py:3: python: bare except: pass")
 
-        self.write_config(config_text.replace("count = 4", 'baseline = "baseline.toml"'))
+        self.write_config(config_text.replace(STUB_COUNT, 'baseline = "baseline.toml"\n'))
         self.add_file("baseline.toml", baseline_text(
             [], check="stub", metric_version="swallowed-errors/1",
         ))
@@ -352,7 +356,7 @@ class PolicyAdapterBoundaryTests(FixtureCase):
     def test_domain_model_runner_counts_findings_for_selected_files(self) -> None:
         self.write_config(STUB_CONFIG.replace('adapter = "stub"', 'adapter = "domain_model"')
                           .replace('enforcement = "enforced"', 'enforcement = "advisory"')
-                          .replace("count = 4", ""))
+                          .replace(STUB_COUNT, ""))
         path = "a.py"
         self.add_file(path, "def render(text: str, size: int, zoom: float, visible: bool): pass\n")
         self.add_file("b.py", "def ignored(first, second, third, fourth): pass\n")
@@ -724,7 +728,8 @@ requires = "python-suite"
         raw = raw.replace(b"[checks.floor]", b"[checks]\nscalar = false\n\n[checks.floor]")
         raw += (
             b'\n[checks.invalid]\nadapter = "floor-stub"\ntier = 1\n'
-            b'enforcement = "enforced"\ncount = 4\nbaseline = 42\n'
+            b'enforcement = "enforced"\ncount = 4\n'
+            b'reasons.count = "report four tests from the invalid baseline fixture"\nbaseline = 42\n'
         )
         self.config_path.write_bytes(raw)
         document = policy.decode_policy(raw, str(self.config_path))
@@ -759,7 +764,7 @@ requires = "python-suite"
 
     def test_lint_uses_the_registered_driver(self) -> None:
         self.write_config(STUB_CONFIG.replace('adapter = "stub"', 'adapter = "lint"')
-                          .replace("count = 4", ""))
+                          .replace(STUB_COUNT, ""))
         config = load_config(self.repo)
         driver = mock.Mock(return_value=[lint.Diagnostic("a.py", 3, "fixture", "a diagnostic")])
         registry = dict(adapters.language_drivers())
@@ -1154,7 +1159,7 @@ class StubAdapterTests(unittest.TestCase):
             with self.subTest(argument=argument, suite=suite):
                 run = json.dumps([sys.executable, "-c", "print('Ran 1 test')", argument])
                 config_text = STUB_CONFIG.replace('adapter = "stub"', 'adapter = "command"')
-                config_text = config_text.replace("count = 4", f"run = {run}")
+                config_text = config_text.replace(STUB_COUNT, f"run = {run}\n")
                 if suite:
                     config_text += "\ntests_pattern = 'Ran ([0-9]+) test'\n"
                 config = self.config(config_text)

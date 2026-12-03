@@ -1206,6 +1206,7 @@ class InventoryTests(FixtureCase):
             BASE_CONFIG
             + '\n[checks.bad]\nadapter = "clones"\ntier = 1\n'
             'enforcement = "enforced"\nmin_tokens = 50\n'
+            'reasons.min_tokens = "exercise the standard minimum clone size"\n'
         )
         result = self.run_qg("inventory")
         text = output(result)

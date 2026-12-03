@@ -89,6 +89,8 @@ def with_command(
     ]
     if budget is not None:
         lines.append(f"budget_seconds = {budget}")
+        if budget:
+            lines.append('reasons.budget_seconds = "exercise the configured timeout"')
     if must_match is not None:
         lines.append(f"must_match = {json.dumps(must_match)}")
     if tests_pattern is not None:

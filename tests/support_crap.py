@@ -58,6 +58,8 @@ def crap_config(
     ]
     if threshold is not None:
         lines.append(f"threshold = {threshold}")
+        if threshold:
+            lines.append('reasons.threshold = "exercise the configured CRAP cutoff"')
     lines.extend(
         [
             "",

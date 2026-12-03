@@ -44,6 +44,7 @@ tier = 1
 enforcement = "enforced"
 requires = "tests"
 threshold = 6
+reasons.threshold = "exercise CRAP at the standard threshold"
 baseline = "crap.toml"
 """
 ADVISORY = '''

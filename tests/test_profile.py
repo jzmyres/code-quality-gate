@@ -25,6 +25,17 @@ from quality_gate.profile import PROFILE
 __all__ = ()
 
 
+class ProfileReasonsTests(unittest.TestCase):
+    def test_nonzero_profile_bounds_have_reasons(self) -> None:
+        for adapter, rule in PROFILE.items():
+            with self.subTest(adapter=adapter):
+                if rule.threshold:
+                    self.assertTrue((rule.threshold_reason or "").strip())
+                for key, limit in rule.limits:
+                    if limit:
+                        self.assertTrue(rule.limit_reasons.get(key, "").strip(), key)
+
+
 API_SHAPE_CHECK = """
 [api_shape]
 error_root = "errors.PackageError"
@@ -182,6 +193,7 @@ tier = 1
 enforcement = "enforced"
 requires = "tests"
 threshold = 6
+reasons.threshold = "exercise CRAP at the standard threshold"
 
 [checks.shell-crap]
 adapter = "shell_crap"
@@ -445,7 +457,9 @@ enforcement = "enforced"
         ):
             with self.subTest(setting=setting):
                 self.write_config(PROFILE_POLICY.replace(
-                    f"[checks.{table}]\n", f"[checks.{table}]\n{setting} = {value}\n",
+                    f"[checks.{table}]\n",
+                    f"[checks.{table}]\n{setting} = {value}\n"
+                    f'reasons.{setting} = "exercise a looser cutoff"\n',
                 ))
                 error = rf"checks\.{table}\.{setting}.*{value}.*standard.*{standard}"
                 with self.assertRaisesRegex(ConfigError, error):

@@ -117,6 +117,7 @@ tier = 1
 enforcement = "enforced"
 requires = "tests"
 threshold = 6
+reasons.threshold = "exercise CRAP at the standard threshold"
 """
 
 SHAPE_CONFIG = CONFIG.replace('"lint", "tests", "chars"', '"lint", "tests", "chars", "shape"') + CRAP + """\
@@ -911,6 +912,7 @@ class GateDeltaTests(FixtureCase):
         self.write_config(self.config_for_gate() + """
 [history]
 commits = 5
+reasons.commits = "include the commits in the fixture history"
 """)
         self.commit_all("base")
         base = self.git("rev-parse", "HEAD").stdout.strip()

@@ -49,6 +49,8 @@ def tests_config(
         lines.append(f"skipped_pattern = {json.dumps(skipped_pattern)}")
     if budget is not None:
         lines.append(f"budget_seconds = {budget}")
+        if budget:
+            lines.append('reasons.budget_seconds = "exercise the configured timeout"')
     lines.extend(
         [
             "",

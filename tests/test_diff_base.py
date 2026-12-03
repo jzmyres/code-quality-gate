@@ -49,6 +49,7 @@ SHAPE_CHECKS = (
     'enforcement = "enforced"\n'
     'requires = "tests"\n'
     "threshold = 6\n"
+    'reasons.threshold = "exercise CRAP at the standard threshold"\n'
     "\n[checks.shape]\n"
     'adapter = "shape"\n'
     "tier = 1\n"

@@ -908,6 +908,7 @@ adapter = "clones"
 tier = 1
 enforcement = "enforced"
 min_tokens = 50
+reasons.min_tokens = "exercise the standard minimum clone size"
 baseline = "quality-gate-clones.toml"
 
 [checks.tests]

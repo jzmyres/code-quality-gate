@@ -34,7 +34,8 @@ MODULES_KEY = "modules"
 ADAPTER_FIELD = "adapter"
 TIER_FIELD = "tier"
 ENFORCEMENT_FIELD = "enforcement"
-COMMON_CHECK_KEYS = (ADAPTER_FIELD, TIER_FIELD, ENFORCEMENT_FIELD, _DIRECTION_KEY)
+_REASONS_KEY = "reasons"
+COMMON_CHECK_KEYS = (ADAPTER_FIELD, TIER_FIELD, ENFORCEMENT_FIELD, _DIRECTION_KEY, _REASONS_KEY)
 CODE_KEY = "code"
 CLASSES_KEY = "classes"
 CHECKS_KEY = "checks"
@@ -1194,9 +1195,32 @@ def _adapter_spec(check: CheckDef, raw: RawTable, locations: _CheckParseInputs) 
         raw, full_key, descriptor,
         locations=_InputLocations(root=locations.root, candidate=candidate, path=path),
     )
+    _validate_threshold_reasons(raw, path, full_key, historical=locations.historical)
     if "baseline" in layer_fields:
         return replace(parsed, baseline=baseline_path(layer_fields, locations.root, path, full_key))
     return parsed
+
+
+def _threshold_keys(raw: RawTable) -> set[str]:
+    return {
+        key for key, value in raw.items()
+        if key != TIER_FIELD and type(value) in (int, float) and value != 0
+    }
+
+
+def _validate_threshold_reasons(raw: RawTable, path: Path, full_key: str, *, historical: bool) -> None:
+    if historical:
+        return
+    reasons_key = f"{full_key}.{_REASONS_KEY}"
+    reasons = optional_table(raw, _REASONS_KEY, path, reasons_key) or {}
+    thresholds = _threshold_keys(raw)
+    for key, reason in reasons.items():
+        reason_key = f"{reasons_key}.{key}"
+        if key not in thresholds:
+            raise config_error(path, reason_key, "a key with a nonzero numeric value", describe(raw.get(key)))
+        read_scalar(path, reason_key, reason, REQUIRED_STRING)
+    for key in sorted(thresholds - reasons.keys()):
+        raise config_error(path, f"{full_key}.{key}", f"a non-empty reason in {reasons_key}", repr(raw[key]))
 
 
 def _complete_check(
@@ -1315,7 +1339,7 @@ def _validate_module_contract_check(
               MODULE_CONTRACTS_ID,
               POLICY_TABLE,
               location=_PolicyLocation(path=path, full_key=key))
-    allowed = ("adapter", "tier", "enforcement", "shared_base")
+    allowed = ("adapter", "tier", "enforcement", "shared_base", _REASONS_KEY)
     checked = _layer_fields(raw) if layer_order else raw
     check_keys(checked, allowed, path, key)
     adapter = string(raw, ADAPTER_FIELD, path, f"{key}.adapter")
@@ -1327,6 +1351,7 @@ def _validate_module_contract_check(
     enforcement = string(raw, ENFORCEMENT_FIELD, path, f"{key}.enforcement")
     if enforcement != "enforced":
         raise config_error(path, f"{key}.enforcement", "enforced", repr(enforcement))
+    _validate_threshold_reasons(raw, path, key, historical=layer_order)
     return None if layer_order else _module_contract_base(raw, path, key)
 
 
@@ -1643,7 +1668,9 @@ def _table_rows(
         yield key, read_scalar(path, key, row, POLICY_TABLE)
 
 
-def _parse_history(document: dict[str, object], path: Path) -> HistorySpec | None:
+def _parse_history(
+    document: dict[str, object], path: Path, *, layer_order: bool = False,
+) -> HistorySpec | None:
     if _HISTORY_KEY not in document:
         return None
     raw = _read_value(
@@ -1651,10 +1678,10 @@ def _parse_history(document: dict[str, object], path: Path) -> HistorySpec | Non
         location=_PolicyLocation(path=path, full_key=_HISTORY_KEY),
     )
     check_keys(
-        raw, ("commits", "min_revs", "min_shared_revs", "min_coupling", "max_changeset_size"),
+        raw, ("commits", "min_revs", "min_shared_revs", "min_coupling", "max_changeset_size", _REASONS_KEY),
         path, _HISTORY_KEY,
     )
-    return HistorySpec(
+    history = HistorySpec(
         commits=integer(raw, "commits", path, "history.commits", bounds=IntegerBounds(minimum=1)),
         min_revs=integer(
                      raw,
@@ -1684,6 +1711,8 @@ def _parse_history(document: dict[str, object], path: Path) -> HistorySpec | Non
             bounds=IntegerBounds(default=30, minimum=1),
         ),
     )
+    _validate_threshold_reasons(raw, path, _HISTORY_KEY, historical=layer_order)
+    return history
 
 
 def _parse_names(
@@ -1774,7 +1803,7 @@ def config_from_data(
         publication_trees=publication_trees,
         forbidden_paths=forbidden_paths,
         checks=checks,
-        history=_parse_history(document, path),
+        history=_parse_history(document, path, layer_order=validation.layer_order),
         names=_parse_names(document, path, checks),
         error_root=_parse_error_root(document, path, checks),
         required_tiers=required_tiers,

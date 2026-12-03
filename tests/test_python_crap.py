@@ -1004,7 +1004,8 @@ class CoverageConfigurationAttackTests(FixtureCase):
 
     def test_non_regular_coverage_configuration_is_refused_within_the_budget(self) -> None:
         self.write_config(crap_config(threshold=8).replace(
-            '[checks.tests]\n', '[checks.tests]\nbudget_seconds = 1\n'
+            '[checks.tests]\n',
+            '[checks.tests]\nbudget_seconds = 1\nreasons.budget_seconds = "exercise the suite timeout"\n',
         ))
         replacements = {
             "FIFO": "os.mkfifo(configuration)",

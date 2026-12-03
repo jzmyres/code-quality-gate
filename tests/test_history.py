@@ -25,6 +25,7 @@ __all__ = ()
 HISTORY = """
 [history]
 commits = 5
+reasons.commits = "include the commits in the fixture history"
 """
 
 
@@ -48,9 +49,13 @@ pattern = "pkg/*.py"
 """.rstrip())
         self.write_config(policy + HISTORY + r"""
 min_revs = 2
+reasons.min_revs = "include files changed in two fixture commits"
 min_shared_revs = 2
+reasons.min_shared_revs = "include the fixture pair with two shared commits"
 min_coupling = 66
+reasons.min_coupling = "exercise the coupling percentage cutoff"
 max_changeset_size = 2
+reasons.max_changeset_size = "exclude the larger fixture changeset"
 
 [checks.tests]
 adapter = "python_tests"
@@ -65,6 +70,7 @@ tier = 1
 enforcement = "enforced"
 requires = "tests"
 threshold = 2
+reasons.threshold = "make the small coverage fixture produce a finding"
 """)
         self.add_file("tests/test_sample.py", PYTHON_TEST_HEADER + """
 from pkg.sample import choose, stable

@@ -61,6 +61,7 @@ tier = 1
 enforcement = "enforced"
 requires = "tests"
 threshold = 2
+reasons.threshold = "make the small coverage fixture produce a finding"
 baseline = "quality-gate-crap.toml"
 
 [checks.tree]

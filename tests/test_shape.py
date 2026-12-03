@@ -144,6 +144,7 @@ tier = 1
 enforcement = "enforced"
 requires = "fixture-tests"
 threshold = 6
+reasons.threshold = "exercise CRAP at the standard threshold"
 
 [checks.shape]
 adapter = "{adapter}"
@@ -153,6 +154,7 @@ scope = "changed"
 base = "HEAD"
 crap_check = "fixture-crap"
 max_chain = 2
+reasons.max_chain = "make the fixture chain exceed the cutoff"
 """)
 
     def assert_rules(self, suffix: str, cases: dict[str, tuple[str, str]]) -> None:

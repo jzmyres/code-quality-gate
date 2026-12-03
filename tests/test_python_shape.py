@@ -148,6 +148,7 @@ CRAP_CHECK = (
     'enforcement = "enforced"\n'
     'requires = "tests"\n'
     "threshold = 6\n"
+    'reasons.threshold = "exercise CRAP at the standard threshold"\n'
 )
 
 

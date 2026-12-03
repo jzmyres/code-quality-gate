@@ -33,14 +33,64 @@ files = ["*"]
 entry_points = []
 allowed_dependencies = []
 """
+THRESHOLD_POLICY = BASE_CONFIG + r"""
+[checks.tests]
+adapter = "python_tests"
+tier = 1
+enforcement = "enforced"
+run = ["{python}", "-m", "unittest"]
+tests_pattern = 'Ran (\d+) tests'
+
+[checks.crap]
+adapter = "python_crap"
+tier = 1
+enforcement = "enforced"
+requires = "tests"
+"""
 
 
 class PolicyTests(FixtureCase):
+    def test_nonzero_check_threshold_requires_a_reason(self) -> None:
+        fixture = BASE_CONFIG + """
+[checks.clones]
+adapter = "clones"
+tier = 1
+enforcement = "enforced"
+min_tokens = 50
+"""
+        self.write_config(fixture)
+        with self.assertRaisesRegex(policy.ConfigError, r"checks\.clones\.min_tokens:.*reason.*50"):
+            load_config(self.repo)
+
+        for reason in ('" "', '42'):
+            with self.subTest(reason=reason):
+                self.write_config(fixture + f"reasons.min_tokens = {reason}\n")
+                with self.assertRaisesRegex(policy.ConfigError, r"checks\.clones\.reasons\.min_tokens:"):
+                    load_config(self.repo)
+
+        history = fixture + 'reasons.min_tokens = "use the pinned tool default"\n\n[history]\ncommits = 17\n'
+        self.write_config(history)
+        with self.assertRaisesRegex(policy.ConfigError, r"history\.commits:.*reason.*17"):
+            load_config(self.repo)
+        self.write_config(history + 'reasons.commits = "include the fixture commits"\n')
+        self.assertIsNotNone(load_config(self.repo).history)
+
+    def test_reason_for_absent_or_zero_key_is_refused(self) -> None:
+        for threshold in ("", "threshold = 0\n"):
+            with self.subTest(threshold=threshold):
+                self.write_config(THRESHOLD_POLICY + threshold + 'reasons = {threshold = "fixture cutoff"}\n')
+                with self.assertRaisesRegex(policy.ConfigError, r"checks\.crap\.reasons\.threshold:"):
+                    load_config(self.repo)
+
     def test_parse_history_requires_commits_and_supplies_coupling_defaults(self) -> None:
         path = self.config_path
         with self.assertRaisesRegex(policy.ConfigError, r"history\.commits"):
             policy._parse_history({"history": {}}, path)
-        self.write_config(BASE_CONFIG + "\n[history]\ncommits = 17\n")
+        self.write_config(BASE_CONFIG + """
+[history]
+commits = 17
+reasons.commits = "exercise a custom history window"
+""")
         history = load_config(self.repo).history
         self.assertEqual(history, policy.HistorySpec(17, 5, 5, 30, 30))
 

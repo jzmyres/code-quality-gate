@@ -668,7 +668,10 @@ enforcement = "enforced"
         wrapper = self.base / "emacs"
         wrapper.write_text("#!/bin/sh\nexec sleep 20\n", encoding="utf-8")
         wrapper.chmod(0o755)
-        self.write_config(config(f'emacs = {json.dumps(str(wrapper))}\nbudget_seconds = 1'))
+        self.write_config(config(
+            f'emacs = {json.dumps(str(wrapper))}\nbudget_seconds = 1\n'
+            'reasons.budget_seconds = "exercise timeout during startup"'
+        ))
         _result, check = self.assert_outcome("fail", "version", "budget")
         self.assertEqual(check["execution"], "budget")
 
@@ -809,7 +812,9 @@ enforcement = "enforced"
                       '(insert (number-to-string (process-id p)))))\n'
                       "(ert-deftest slow () (sleep-for 20))\n"
                       "(ert-run-tests-batch-and-exit t)\n")
-        self.write_config(config("budget_seconds = 1"))
+        self.write_config(config(
+            'budget_seconds = 1\nreasons.budget_seconds = "exercise the suite timeout"'
+        ))
         _result, check = self.assert_outcome("fail", "budget")
         self.assertEqual(check["execution"], "budget")
         pid = int(marker.read_text(encoding="utf-8"))

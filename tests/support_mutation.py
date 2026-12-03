@@ -39,6 +39,8 @@ def mutation_config(*, tests_check: bool = True, **values: str | int | bool) -> 
             lines.append(f'{key} = "{value}"')
         else:
             lines.append(f"{key} = {value}")
+            if type(value) is int and value:
+                lines.append(f'reasons.{key} = "exercise the configured mutation limit"')
     return text + (TEST_CHECK if tests_check else "") + "\n".join(lines) + "\n"
 
 

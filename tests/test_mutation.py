@@ -525,6 +525,7 @@ enforcement = "enforced"
 requires = "native-tests"
 base = "HEAD"
 function_mutants = 1
+reasons.function_mutants = "exercise one mutant per function"
 """)
         self.commit_all("base")
         self.add_file(source_path, source)

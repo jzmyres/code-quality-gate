@@ -184,6 +184,7 @@ tier = 1
 enforcement = "enforced"
 requires = "legacy-tests"
 threshold = 6
+reasons.threshold = "exercise CRAP at the standard threshold"
 baseline = "quality-gate-elisp-crap.toml"
 
 [[rule]]
@@ -308,6 +309,8 @@ def slow_config() -> str:
     ).replace(
         'run = ["python3", "-c", "print(1)"]\ntests_pattern = \'(\\d+)\'',
         'sleep_seconds = 30\nbudget_seconds = 1\n'
+        'reasons.sleep_seconds = "run long enough to exercise interruption"\n'
+        'reasons.budget_seconds = "exercise the per-check timeout"\n'
         'threshold = 0\nbaseline = "slow.toml"',
     )
 
@@ -989,6 +992,7 @@ class DebtMultipleBaselineTests(FixtureCase):
         config = crap_config(threshold=6) + (
             '\n[checks.clones]\nadapter = "clones"\ntier = 1\n'
             'enforcement = "enforced"\nmin_tokens = 50\n'
+            'reasons.min_tokens = "exercise the standard minimum clone size"\n'
             'baseline = "quality-gate-clones.toml"\n'
         )
         self.write_config(config)
@@ -1197,6 +1201,7 @@ class DebtStagedBaselineTests(FixtureCase):
         self.write_config(crap_config() + (
             '\n[checks.clones]\nadapter = "clones"\ntier = 1\n'
             'enforcement = "enforced"\nmin_tokens = 50\n'
+            'reasons.min_tokens = "exercise the standard minimum clone size"\n'
             'baseline = "quality-gate-crap.toml/missing.toml"\n'
         ))
         revision = commit_revision(self, "nested baseline")

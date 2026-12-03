@@ -106,15 +106,17 @@ EXPECTED_COMPLEXITY = {
 }
 
 
-def crap_config(*, threshold: float = 6, requires: str = "legacy-tests") -> str:
+def crap_config(*, threshold: float | None = 6, requires: str = "legacy-tests") -> str:
+    threshold_line = f"threshold = {threshold}\n" if threshold is not None else ""
+    if threshold:
+        threshold_line += 'reasons.threshold = "exercise the configured CRAP cutoff"\n'
     return (config().replace('checks = ["legacy-tests"]', 'checks = ["legacy-tests", "crap"]')
             + f'''\n[checks.crap]
 adapter = "elisp_crap"
 tier = 1
 enforcement = "enforced"
 requires = "{requires}"
-threshold = {threshold}
-baseline = "crap.toml"
+{threshold_line}baseline = "crap.toml"
 ''')
 
 
@@ -372,7 +374,7 @@ reason = "another path to the instrumented file"
 
     def test_ratchet_bounds_and_prune(self) -> None:
         self.set_debt_fixture()
-        self.write_config(crap_config().replace("threshold = 6\n", ""))
+        self.write_config(crap_config(threshold=None))
         result, _document, check = self.run_crap()
         self.assertEqual(result.returncode, 1, output(result))
         findings = by_subject(check)

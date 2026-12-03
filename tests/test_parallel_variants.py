@@ -22,7 +22,9 @@ adapter = "parallel_variants"
 tier = 1
 enforcement = "enforced"
 min_family = 3
+reasons.min_family = "require three variants in a family"
 min_nodes = 20
+reasons.min_nodes = "filter out the small fixture functions"
 """
 
 _PYTHON = """\

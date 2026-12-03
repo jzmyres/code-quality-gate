@@ -255,6 +255,7 @@ def with_clones(
         "tier = 1\n"
         'enforcement = "enforced"\n'
         f"min_tokens = {min_tokens}\n"
+        'reasons.min_tokens = "exercise the configured minimum clone size"\n'
         'baseline = "quality-gate-clones.toml"\n'
     )
 

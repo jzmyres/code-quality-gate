@@ -39,6 +39,7 @@ class TestCostTests(FixtureCase):
             tier = 1
             enforcement = "enforced"
             max_test_cost_medians = {ceiling}
+            reasons.max_test_cost_medians = "exercise the suite-relative cost cutoff"
             """) + extra)
 
     def _add_cases(self, *cases: tuple[str, str]) -> None:
@@ -227,7 +228,11 @@ class TestCostTests(FixtureCase):
 
     def test_only_new_test_uses_the_stricter_diff_ceiling(self) -> None:
         """Use the stricter limit only for identities absent from the judged base."""
-        self._configure(ceiling=2.0, extra="max_new_test_cost_medians = 0.25\n")
+        self._configure(
+            ceiling=2.0,
+            extra='max_new_test_cost_medians = 0.25\n'
+                  'reasons.max_new_test_cost_medians = "exercise the tighter cutoff for new tests"\n',
+        )
         self._add_cases(("test_existing", _CPU_BURN))
         self.commit_all()
         self._add_cases(

@@ -153,8 +153,11 @@ def _sleep_config(entries: list[tuple[str, int, int]]) -> str:
             'enforcement = "enforced"',
             f"sleep_seconds = {sleep}",
             f"budget_seconds = {budget}",
-            "",
+            'reasons.budget_seconds = "exercise the per-check timeout"',
         ])
+        if sleep:
+            lines.append('reasons.sleep_seconds = "run long enough to exercise interruption"')
+        lines.append("")
     return "\n".join(lines)
 
 

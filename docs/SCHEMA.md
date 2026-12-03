@@ -103,6 +103,7 @@ adapter = "clones"
 tier = 1
 enforcement = "enforced"
 min_tokens = 50               # optional
+reasons.min_tokens = "jscpd's default minimum clone size (its --min-tokens default); the gate pins jscpd"
 baseline = "quality-gate-clones.toml"
 
 [checks.tests]
@@ -113,6 +114,7 @@ run = ["{python}", "-m", "unittest", "discover", "-s", "tests"]
 tests_pattern = "^Ran (\\d+) tests? in"   # required; one capture group
 skipped_pattern = "skipped=(\\d+)"        # optional; one capture group
 budget_seconds = 900          # optional
+reasons.budget_seconds = "allow up to 15 minutes for the configured command"
 
 [checks.legacy-tests]
 adapter = "elisp_tests"
@@ -122,6 +124,7 @@ suite = "tests/config-tests.el"     # required repository-relative regular file
 load_path = ["lisp", "emacs/lisp"]  # optional repository-relative directories
 emacs = "emacs"                     # optional command or path
 budget_seconds = 900                # optional
+reasons.budget_seconds = "allow up to 15 minutes for the configured command"
 
 [checks.crap]
 adapter = "python_crap"
@@ -129,6 +132,7 @@ tier = 1
 enforcement = "enforced"
 requires = "tests"            # an earlier python_tests check
 threshold = 6                 # optional; finite
+reasons.threshold = "owner 2026-11-14: CRAP at most 6, with no baselines"
 baseline = "quality-gate-crap.toml"
 
 [checks.legacy-crap]
@@ -137,6 +141,7 @@ tier = 1
 enforcement = "enforced"
 requires = "legacy-tests"     # an earlier elisp_tests check
 threshold = 6                 # optional; finite
+reasons.threshold = "owner 2026-11-14: CRAP at most 6, with no baselines"
 baseline = "quality-gate-crap-legacy.toml"
 
 [checks.shell-crap]
@@ -145,6 +150,7 @@ tier = 1
 enforcement = "enforced"
 requires = "tests"            # an earlier python_tests check
 threshold = 6                 # optional; finite
+reasons.threshold = "owner 2026-11-14: CRAP at most 6, with no baselines"
 
 [checks.verification]
 adapter = "verification"
@@ -199,6 +205,13 @@ Rules:
   metric's value must not exceed its bound and tightening lowers the bound,
   while a `min` metric's value must not fall below its bound and tightening
   raises it.
+* Each `[checks.ID]` table and the optional `[history]` table can declare a
+  `reasons` table. Give each explicitly set nonzero numeric key a non-empty
+  string explaining the value. The ordering key `tier` is exempt. A zero
+  threshold allows no findings under the rule itself and needs no reason.
+  Every reason must refer to an explicitly set nonzero numeric key that requires one.
+  For example, `reasons.min_tokens` in `[checks.clones]` records the reason
+  for that check's configured `min_tokens`.
 * A command's `run` is an argument list; no element may contain NUL.
   `{files}` expands to the sorted selected files, with a leading `./` when a
   path begins with `-`. `{tool:NAME}` expands to a pinned tool binary.
@@ -2573,6 +2586,7 @@ The report is independent of enforcement and the debt layers.
 | `min_shared_revs` | Positive integer, 5 | Minimum eligible revisions shared by the pair. |
 | `min_coupling` | Integer from 0 to 100, 30 | Minimum coupling degree for a reported pair. |
 | `max_changeset_size` | Positive integer, 30 | Maximum number of files touched by an eligible commit. |
+| `reasons` | Table of non-empty strings | Reason for each explicitly set nonzero history key. |
 
 The report uses one `git log --numstat --no-renames` over locally available first-parent commits.
 Git presents a shallow boundary as a root diff. The first-parent diff of a merge accounts
