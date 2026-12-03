@@ -243,8 +243,7 @@ The before and after identities cover the measurement. A blocked or unstable
 trust result cannot publish a prune. Once measurement succeeds, the gate
 rechecks the measured bytes of each destination and replaces only existing
 candidate baselines. The trusted directory stays unchanged. A byte-identical
-baseline is left in place. The usual layer order applies, and
-`prune.deferred` lists later-layer improvements by check and layer.
+baseline is left in place. Pruning applies measured improvements in every selected layer.
 
 ## Identity
 

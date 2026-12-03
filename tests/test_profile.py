@@ -422,7 +422,7 @@ enforcement = "enforced"
         result, document = self.run_json("--only", "existing-debt", "--diff-base", "HEAD^")
         order = document["layer_order"]
         self.assertEqual(report_value(order, "status"), "pass", output(result))
-        self.assertEqual(report_value(order, "active_layer"), "architecture")
+        self.assertEqual(report_value(order, "growth"), [])
         self.assertEqual(
             report_value(order, "removed_checks"), ["retired (adapter old_adapter no longer registered)"]
         )

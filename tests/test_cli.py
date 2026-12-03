@@ -6,7 +6,7 @@ import tomllib
 from hashlib import sha256
 from subprocess import CompletedProcess
 
-from support import BASE_CONFIG, FixtureCase, baseline_text, output, report_rows
+from support import BASE_CONFIG, FixtureCase, baseline_text, output, report_rows, report_value
 from support_crap import crap_config
 
 from quality_gate import gate_result
@@ -138,7 +138,7 @@ baseline = "{SWALLOWED_BASELINE}"
         self.assertEqual([entry["subject"] for entry in loaded["entry"]], [kept])
 
     def test_advisory_stale_entry_blocks_and_prunes_with_earlier_debt(self) -> None:
-        *stale, _kept = self.swallowed_baseline("deleted.py", "also-deleted.py", "a.py")
+        *stale, _resolved = self.swallowed_baseline("deleted.py", "also-deleted.py", "a.py")
         self.write_config(self.read_file("quality-gate.toml").replace(
             f'adapter = "{CHECK}"\ntier = 1\nenforcement = "enforced"',
             f'adapter = "{CHECK}"\ntier = 1\nenforcement = "advisory"',
@@ -157,10 +157,10 @@ baseline = "{SWALLOWED_BASELINE}"
         self.assert_record_refuses_stale_entries(stale)
         result, document = self.run_json("--prune", CHECK)
         self.assertEqual(result.returncode, 0, output(result))
-        self.assertIn("wait for active layer architecture", result.stderr)
+        self.assertTrue(report_value(document, "prune", "performed"))
+        self.assertEqual(document["active_layer"], "architecture")
         loaded = tomllib.loads(self.read_file(SWALLOWED_BASELINE))
-        self.assertEqual(len(loaded["entry"]), 1)
-        self.assertTrue(loaded["entry"][0]["subject"].startswith("a.py:"))
+        self.assertNotIn("entry", loaded)
         result, document = self.run_json("--only", CHECK)
         self.assertEqual(result.returncode, 0, output(result))
 

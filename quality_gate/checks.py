@@ -19,7 +19,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from types import FrameType
-from typing import Final, NotRequired, TextIO, TypedDict, TypeGuard
+from typing import Final, Literal, NotRequired, TextIO, TypedDict, TypeGuard
 
 from . import gate_result as gate_result
 from .adapter_core import AdapterContext
@@ -86,7 +86,6 @@ from .graph_evidence import Extraction
 from .json_input import optional_field
 from .policy import (
     HYGIENE,
-    LAYER_ORDER,
     MODULE_CONTRACTS_ID,
     RATCHET_BUDGET_SECONDS,
     AdapterName,
@@ -107,7 +106,6 @@ from .ratchet import (
     BaselineScope,
     RatchetResult,
     baseline_scope,
-    has_missing_file,
     pruned_entries,
     recorded_entries,
     resolve_stale,
@@ -287,21 +285,6 @@ _DEFAULT_CHECK_SELECTION_PLAN = CheckSelectionPlan()
 
 
 @dataclass(frozen=True, kw_only=True)
-class _PruneSelection:
-    requested: list[str]
-    targets: list[str]
-    stale_only: list[str]
-    waiting: list[gate_result.DeferredPrune]
-    active: str | None
-
-
-@dataclass(frozen=True, kw_only=True)
-class _PruneLayer:
-    active: str | None
-    previous_layers: dict[str, str]
-
-
-@dataclass(frozen=True, kw_only=True)
 class _ResultEvidence:
     decision: str
     results: list[CheckResult]
@@ -321,12 +304,6 @@ class _FinalizeSelection:
     scope: CheckScope
     baselines: gate_result.Baselines | None
     layer_order: gate_result.LayerOrderReport
-
-
-@dataclass(frozen=True, kw_only=True)
-class _JudgementBaseline:
-    stored: gate_result.Baselines
-    bounds: gate_result.BoundChanges
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -1132,94 +1109,21 @@ def _prune_allowed(results: list[CheckResult], target: CheckResult) -> bool:
     )
 
 
-def _prune_active_layer(document: gate_result.RunDocument) -> str | None:
-    active = {document["active_layer"], document["layer_order"]["active_layer"]}
-    return next((name for name in LAYER_ORDER if name in active), None)
-
-
-def _later_layer(layer: str | None, active: str | None) -> bool:
-    if layer is None or active is None:
-        return False
-    return LAYER_ORDER.index(layer) > LAYER_ORDER.index(active)
-
-
-def _prune_would_tighten(result: CheckResult) -> bool:
-    ratchet = result.ratchet
-    return ratchet is not None and ratchet.satisfied and pruned_entries(ratchet) != ratchet.entries
-
-
-def _has_stale_entries(result: CheckResult) -> bool:
-    return result.has_stale_baseline() or (result.ratchet is not None and bool(result.ratchet.stale))
-
-
-def _stale_prune_targets(results: list[CheckResult], ids: set[str]) -> list[str]:
-    return [
-        result.id for result in results
-        if result.id in ids and _has_stale_entries(result)
-    ]
-
-
-def _prune_layer(config: Config, identifier: str, previous_layers: dict[str, str]) -> str | None:
-    current = config.checks[identifier].layer
-    previous = previous_layers.get(identifier)
-    return previous if _later_layer(previous, current) else current
-
-
-def _waiting_prunes(
-    results: list[CheckResult], assigned: dict[str, str | None], active: str | None,
-) -> list[gate_result.DeferredPrune]:
-    return [
-        gate_result.DeferredPrune(check=identifier, layer=layer)
-        for identifier, layer in assigned.items() if layer is not None and _later_layer(layer, active)
-        and _prune_would_tighten(_prune_check_result(results, identifier))
-    ]
-
-
-def _write_active_prunes(
-    config: Config,
-    results: list[CheckResult],
-    publication: _PrunePublication,
-    *,
-    selection: _PruneSelection,
-) -> gate_result.PruneReport:
-    requested = selection.requested
-    if selection.waiting:
-        names = ", ".join(f"{item['check']} ({item['layer']})" for item in selection.waiting)
-        message = f"{names} wait for active layer {selection.active}"
-        print(f"check: prune: {message}")
-        if not (selection.targets or selection.stale_only) and "all" not in requested:
-            return gate_result.PruneReport(
-                requested=requested, performed=False, reason=message, deferred=selection.waiting,
-            )
-    plan = _prune_plan(config, results, selection.targets)
-    plan.extend(_prune_plan(config, results, selection.stale_only, stale_only=True))
-    report = _write_prune_set(requested, plan, publication)
-    report["deferred"] = selection.waiting
-    return report
-
-
-def _select_prunes(
+def _write_requested_prunes(
     config: Config,
     requested: list[str],
     results: list[CheckResult],
     *,
-    layer: _PruneLayer,
-) -> _PruneSelection | gate_result.PruneReport:
-    active = layer.active
+    publication: _PrunePublication,
+) -> gate_result.PruneReport:
     failure = _first_measurement_failure(results)
     if failure is not None:
         return _prune_refusal(failure.id, requested)
-    assigned = {identifier: _prune_layer(config, identifier, layer.previous_layers)
-                for identifier in _expand_prune_ids(config, requested)}
-    targets = [identifier for identifier, assigned_layer in assigned.items() if assigned_layer == active]
-    stale_only = _stale_prune_targets(results, set(assigned).difference(targets))
-    refusal = _prune_targets_refusal(results, targets + stale_only, requested)
+    targets = _expand_prune_ids(config, requested)
+    refusal = _prune_targets_refusal(results, targets, requested)
     if refusal is not None:
         return refusal
-    waiting = _waiting_prunes(results, assigned, active)
-    return _PruneSelection(
-        requested=requested, targets=targets, stale_only=stale_only, waiting=waiting, active=active,
-    )
+    return _write_prune_set(requested, _prune_plan(config, results, targets), publication)
 
 
 def _write_prune_set(
@@ -1278,15 +1182,14 @@ def _first_unsatisfied(results: list[CheckResult]) -> CheckResult | None:
 
 
 def _prune_plan(
-    config: Config, results: list[CheckResult], ids: list[str], *, stale_only: bool = False,
+    config: Config, results: list[CheckResult], ids: list[str],
 ) -> list[tuple[CheckDef, Path, list[BaselineEntry]]]:
     plan = []
     for identifier in ids:
         check = config.checks[identifier]
         ratchet = _prune_check_result(results, identifier).ratchet
         assert check.baseline is not None and ratchet is not None
-        entries = ratchet.entries if stale_only else pruned_entries(ratchet)
-        plan.append((check, check.baseline, entries))
+        plan.append((check, check.baseline, pruned_entries(ratchet)))
     return plan
 
 
@@ -1477,11 +1380,11 @@ def _print_layer_order(document: gate_result.RunDocument) -> bool:
     order = document["layer_order"]
     for removed in order["removed_checks"]:
         print(f"check: layer order removed check: {removed}", file=sys.stderr)
-    for refusal in order["refusals"]:
-        print(f"check: layer order refused: {refusal}", file=sys.stderr)
-    if order["status"] == "not_measured":
-        print(f"check: layer order not measured ({order['reason']})", file=sys.stderr)
-    return _order_refused(order)
+    for growth in order["growth"]:
+        print(f"check: layer order refused: {growth}", file=sys.stderr)
+    if order["reason"] is not None:
+        print(f"check: layer order comparison skipped ({order['reason']})", file=sys.stderr)
+    return _layer_comparison_failed(order)
 
 
 def _print_failing_layers(document: gate_result.RunDocument) -> None:
@@ -1710,7 +1613,7 @@ def _advisory_selection(config: Config, layer: str | None) -> list[CheckDef]:
 def advisory_results(
     root: Path, config: Config, *, base_override: DiffBaseOverride | None = None, layer: str | None = None,
 ) -> list[CheckResult]:
-    """Measure the advisory checks used to compare debt across a layer boundary."""
+    """Measure advisory findings for the debt and worklist reports."""
     selected = _advisory_selection(config, layer)
     if not selected:
         return []
@@ -1738,111 +1641,50 @@ def revision_advisories(root: Path, sha: str, config: Config) -> list[CheckResul
             temporary,
             view=RevisionPolicyView(sha=sha, candidate_root=checkout, mode="advisories"),
         )
-        return _measure_revision_advisories(checkout, sha, historical)
-
-
-def _measure_revision_advisories(checkout: Path, sha: str, config: Config) -> list[CheckResult]:
-    if not _advisory_selection(config, None):
-        return []
-    parent = first_parent(checkout, sha)
-    choice = DiffBaseOverride(base=DiffBase(parent, "parent") if parent is not None else None)
-    return advisory_results(checkout, replace(config, root=checkout), base_override=choice)
+        if not _advisory_selection(historical, None):
+            return []
+        parent = first_parent(checkout, sha)
+        choice = DiffBaseOverride(base=DiffBase(parent, "parent") if parent is not None else None)
+        return advisory_results(checkout, replace(historical, root=checkout), base_override=choice)
 
 
 def _order_result(
-    status: str, *, base: DiffBase | None = None, active: gate_result.LayerDebt | None = None,
-    reason: str | None = None, refusals: list[str] | None = None,
+    *, base: DiffBase | None = None, reason: str | None = None,
+    bounds: gate_result.BoundChanges | None = None, removed: dict[str, str] | None = None,
+    status: Literal["pass", "not_measured"] = "pass",
 ) -> gate_result.LayerOrderReport:
+    bounds = bounds or gate_result.BoundChanges(growth=[], metric_changes=[])
     return gate_result.LayerOrderReport(
-        status=status, base=base.measurement() if base is not None else None,
-        active_layer=active.name if active is not None else None,
-        reason=reason, refusals=refusals or [], removed_checks=[], metric_changes=[],
+        status="fail" if bounds.growth else status, base=base.measurement() if base is not None else None,
+        reason=reason, growth=bounds.growth,
+        removed_checks=[f"{name} ({detail})" for name, detail in (removed or {}).items()],
+        metric_changes=bounds.metric_changes,
     )
 
 
-def _order_refused(order: gate_result.LayerOrderReport) -> bool:
-    return order["status"] == "fail" or (order["status"] == "not_measured" and order["base"] is not None)
-
-
-def _live_removals(
-    root: Path, previous: Config, stored: gate_result.Baselines, current: gate_result.Baselines,
-) -> gate_result.Baselines:
-    compared = {}
-    for identifier, entries in stored.items():
-        remaining = {entry.subject for entry in current.get(identifier, [])}
-        adapter = previous.checks[identifier].adapter
-        compared[identifier] = [
-            entry for entry in entries
-            if entry.subject in remaining or not has_missing_file(root, adapter, entry)
-        ]
-    return compared
+def _layer_comparison_failed(order: gate_result.LayerOrderReport) -> bool:
+    return order["status"] == "fail" or (order["reason"] is not None and order["base"] is not None)
 
 
 def _compare_layer_order(
-    root: Path, base: DiffBase, config: Config, baselines: gate_result.Baselines, *, prune: bool,
+    root: Path, base: DiffBase, config: Config, baselines: gate_result.Baselines,
 ) -> gate_result.LayerOrderReport:
     if not revision_has_policy(root, base.commit):
-        return _order_result("pass", base=base)
+        return _order_result(base=base)
     removed: dict[str, str] = {}
-    metric_changes: list[gate_result.MetricChange] = []
     try:
-        with revision_tree(root, base.commit) as checkout, revision_staging_area() as temporary:
+        with revision_staging_area() as temporary:
             _, previous, _, removed = read_revision_config(
                 root, base.commit, temporary,
-                view=RevisionPolicyView(sha=base.commit, candidate_root=checkout, mode="layer_order"),
+                view=RevisionPolicyView(sha=base.commit, mode="layer_order"),
             )
             stored = gate_result.baseline_entries(previous)
-            compared = _live_removals(root, previous, stored, baselines)
-            bounds = gate_result.compare_layer_bounds(previous, compared, config, baselines)
-            metric_changes = bounds.metric_changes
-            order = _judge_base_bounds(
-                checkout, base, previous, prune=prune,
-                baseline=_JudgementBaseline(stored=stored, bounds=bounds),
-            )
-            if prune:
-                order["base_layers"] = _base_baseline_layers(previous, stored)
+            bounds = gate_result.compare_layer_bounds(previous, stored, config, baselines)
     except GateError as error:
         if isinstance(error, RevisionPolicyError):
             removed = error.removed_checks
-        order = _order_result("not_measured", base=base, reason=str(error))
-    order["removed_checks"] = [
-        f"{name} ({reason})" for name, reason in removed.items()
-    ]
-    order["metric_changes"] = metric_changes
-    return order
-
-
-def _judge_base_bounds(
-    checkout: Path,
-    base: DiffBase,
-    previous: Config,
-    *,
-    prune: bool,
-    baseline: _JudgementBaseline,
-) -> gate_result.LayerOrderReport:
-    reductions, growth = baseline.bounds.reductions, baseline.bounds.growth
-    rows: tuple[gate_result.LayerDebt, ...] = ()
-    if reductions or prune:
-        checks = dict(previous.checks)
-        for change in baseline.bounds.metric_changes:
-            identifier = change["id"]
-            checks[identifier] = replace(checks[identifier], effective_baseline=())
-        findings = _measure_revision_advisories(checkout, base.commit, replace(previous, checks=checks))
-        rows = gate_result.layer_ledger(previous, baseline.stored, findings)
-    active = gate_result.active_layer(rows)
-    blocked = growth + gate_result.layer_refusals(reductions, rows)
-    if blocked:
-        return _order_result("fail", base=base, active=active, refusals=blocked)
-    missing = gate_result.unmeasured_before(rows, reductions, include_active=prune)
-    if missing:
-        reason = f"advisory findings at {base.commit} unavailable for {', '.join(missing)}"
-        return _order_result("not_measured", base=base, active=active, reason=reason)
-    return _order_result("pass", base=base, active=active)
-
-
-def _base_baseline_layers(config: Config, baselines: gate_result.Baselines) -> dict[str, str]:
-    return {identifier: layer for identifier, layer in gate_result.configured_layers(config).items()
-            if baselines.get(identifier)}
+        return _order_result(base=base, reason=str(error), removed=removed, status="not_measured")
+    return _order_result(base=base, bounds=bounds, removed=removed)
 
 
 def _has_debt_checks(config: Config) -> bool:
@@ -1855,11 +1697,9 @@ def _layer_comparison_base(
 ) -> DiffBase | gate_result.LayerOrderReport:
     base, unavailable = layer_diff_base(root, choice)
     if base is None:
-        if _has_debt_checks(config):
-            return _order_result("not_measured", reason=unavailable)
-        return _order_result("pass")
+        return _order_result(reason=unavailable if _has_debt_checks(config) else None)
     if baselines is None:
-        return _order_result("not_measured", base=base, reason="candidate baselines are invalid")
+        return _order_result(base=base, reason="candidate baselines are invalid")
     return base
 
 
@@ -1892,7 +1732,7 @@ def _run_check_engine(
             comparison = _layer_comparison_base(root, config, baselines, scope.judged)
             if isinstance(comparison, DiffBase):
                 assert baselines is not None
-                order = _compare_layer_order(root, comparison, config, baselines, prune=bool(requested))
+                order = _compare_layer_order(root, comparison, config, baselines)
             else:
                 order = comparison
             finalize_selection = _FinalizeSelection(
@@ -1943,11 +1783,11 @@ def _finish_check_layers(
     document["layer_order"] = order
     if code == 2:
         return code
-    if selection.scope.judged.error is not None and order["status"] == "not_measured":
+    if selection.scope.judged.error is not None and order["reason"] is not None:
         document["decision"] = "error"
         document["error"] = order["reason"]
         return 2
-    if _order_refused(order):
+    if _layer_comparison_failed(order):
         document["decision"] = "rejected"
         return 1
     return code
@@ -2087,7 +1927,6 @@ def _finish_prune(
     code = completion.code
     if not requested:
         return code
-    document["prune"]["deferred"] = []
     if code == 2:
         document["prune"]["reason"] = document.get(_RUN_ERROR_FIELD, "check failed")
         return code
@@ -2098,20 +1937,10 @@ def _finish_prune(
     order = document["layer_order"]
     publication = _PrunePublication(writes=completion.writes, trust=completion.trust, entries={})
     with _check_output(json_output=completion.json_output):
-        if _order_refused(order):
+        if _layer_comparison_failed(order):
             document["prune"]["reason"] = "layer order unavailable or refused"
             return code
-        active = _prune_active_layer(document)
-        previous_layers = order.get("base_layers", {})
-        selected = _select_prunes(
-            config, requested, results, layer=_PruneLayer(active=active, previous_layers=previous_layers),
-        )
-        if isinstance(selected, _PruneSelection):
-            prune = _write_active_prunes(config, results, publication, selection=selected)
-        else:
-            prune = selected
-    prune.setdefault("deferred", [])
-    document["prune"] = prune
+        document["prune"] = _write_requested_prunes(config, requested, results, publication=publication)
     return _pruned_result(
                config,
                requested,

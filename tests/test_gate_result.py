@@ -280,33 +280,6 @@ class CrapMeasurementTests(unittest.TestCase):
 
 
 class LayerDebtTests(unittest.TestCase):
-    def test_description_counts_baseline_and_advisory_debt_by_check(self) -> None:
-        row = gate_result.LayerDebt(
-            "architecture", ("tree", "contracts"), {"tree": 2}, {"tree": 1}, (), (),
-        )
-        self.assertEqual(row.description(), "architecture (tree: 3, contracts: 0)")
-
-    def test_layer_refusals_name_only_reductions_after_the_active_layer(self) -> None:
-        active = gate_result.LayerDebt("architecture", ("tree",), {"tree": 2}, {}, (), ())
-        reductions = [
-            gate_result._Reduction("tree", "module", "architecture", "bound removed"),
-            gate_result._Reduction("crap", "app.py:choose", "detail", "bound removed"),
-        ]
-        self.assertEqual(gate_result.layer_refusals(reductions, ()), [])
-        self.assertEqual(gate_result.layer_refusals(reductions, (active,)), [
-            "crap: app.py:choose (detail): bound removed; waits for base layer architecture (tree: 2)",
-        ])
-
-    def test_unmeasured_before_uses_the_layer_relevant_to_the_operation(self) -> None:
-        rows = (
-            gate_result.LayerDebt("elimination", (), {}, {}, (), ()),
-            gate_result.LayerDebt("architecture", ("tree",), {}, {}, ("tree",), ()),
-            gate_result.LayerDebt("interface", ("clones",), {"clones": 1}, {}, ("clones",), ()),
-        )
-        reduction = gate_result._Reduction("tree", "module", "architecture", "bound removed")
-        self.assertEqual(gate_result.unmeasured_before(rows, [reduction], include_active=False), [])
-        self.assertEqual(gate_result.unmeasured_before(rows, [], include_active=True), ["tree", "clones"])
-
     def test_advisory_findings_count_threshold_excess_and_floor_deficits(self) -> None:
         ceiling = ratchet.FindingResult("too-high", 4, 5, 3, "fixture", "file:1", blocking=False)
         floor = ratchet.FindingResult("too-low", 1, 2, 0, "fixture", "file:2", blocking=True, direction="min")

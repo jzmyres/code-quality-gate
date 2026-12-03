@@ -1,4 +1,4 @@
-"""Fixed burn-down order is evaluated against the judged Git revision."""
+"""The candidate layer ledger and growth against the judged Git revision."""
 import contextlib
 import io
 import subprocess
@@ -120,7 +120,7 @@ layer = "shape"
 
 
 class HistoricalBoundsTests(FixtureCase):
-    def test_interface_removal_waits_for_tree_debt_in_architecture(self) -> None:
+    def test_interface_removal_passes_with_tree_debt_and_a_metric_change(self) -> None:
         interface = ADVISORY.replace("[checks.detail]", "[checks.interface]").replace(
             '"advisory"', '"enforced"',
         ).replace('"detail"', '"interface"')
@@ -142,17 +142,14 @@ baseline = "tree.toml"
         self.add_file("detail.toml", baseline("detail", "command-exit/1", "command", 2))
         self.add_file("interface.toml", baseline("interface", "command-exit/1", "command", None))
         result, report = self.run_json("--only", "smoke", "--diff-base", "HEAD")
-        self.assertEqual(result.returncode, 1, output(result))
+        self.assertEqual(result.returncode, 0, output(result))
         order = report_object(report, "layer_order")
-        self.assertEqual(order["status"], "fail")
+        self.assertEqual(order["status"], "pass")
         self.assertEqual(order["removed_checks"], [RETIRED_NOTICE])
         self.assertEqual(order["metric_changes"], [
             {"id": "detail", "base_version": "command-exit/0", "head_version": "command-exit/1"},
         ])
-        self.assertEqual(order["refusals"], [
-            "interface: command (interface): baseline bound removed; "
-            "waits for base layer architecture (tree: 1)",
-        ])
+        self.assertEqual(order["growth"], [])
 
 
 class HistoricalGraphBoundsTests(FixtureCase):
@@ -185,6 +182,11 @@ baseline = "graph.toml"
     def graph_bound(self, bound: int | None, *, metric: str = "module-graph/1") -> None:
         self.add_file("graph.toml", baseline("graph", metric, "a.py", bound))
 
+    def write_graph_policy(self, enforcement: str) -> None:
+        self.write_config((self.config + self.graph_classes).replace(
+            'enforcement = "enforced"\nbaseline', f'enforcement = "{enforcement}"\nbaseline',
+        ))
+
     def check_after_retirement(self) -> tuple[subprocess.CompletedProcess[str], dict[str, object]]:
         result, document = self.run_json("--only", "smoke", "--diff-base", "HEAD")
         removed = report_array(document, "layer_order", "removed_checks")
@@ -205,9 +207,7 @@ baseline = "graph.toml"
     def test_layer_order_reports_a_metric_version_change_with_raised_bounds(self) -> None:
         for enforcement in ("enforced", "advisory"):
             with self.subTest(enforcement=enforcement):
-                self.write_config((self.config + self.graph_classes).replace(
-                    'enforcement = "enforced"\nbaseline', f'enforcement = "{enforcement}"\nbaseline',
-                ))
+                self.write_graph_policy(enforcement)
                 self.graph_bound(2, metric="module-graph/0")
                 self.commit_with_retired_check(
                     f"Record an {enforcement} bound under an earlier metric version",
@@ -217,16 +217,13 @@ baseline = "graph.toml"
                 order = report_object(document, "layer_order")
                 self.assertEqual(order["status"], "pass", output(result))
                 self.assertEqual(result.returncode, 0, output(result))
-                self.assertEqual(order["refusals"], [])
+                self.assertEqual(order["growth"], [])
                 self.assertEqual(order["metric_changes"], [
                     {"id": "graph", "base_version": "module-graph/0", "head_version": "module-graph/1"},
                 ])
 
     def test_layer_order_reads_the_stored_version_of_a_base_advisory(self) -> None:
-        config = self.config.replace(
-            'enforcement = "enforced"\nbaseline', 'enforcement = "advisory"\nbaseline',
-        )
-        self.write_config(config + self.graph_classes)
+        self.write_graph_policy("advisory")
         self.graph_bound(2, metric="module-graph/0")
         self.commit_with_retired_check("Record an advisory baseline under an earlier metric version")
         self.graph_bound(2)
@@ -245,7 +242,7 @@ baseline = "graph.toml"
             {"id": "graph", "base_version": "module-graph/0", "head_version": "module-graph/1"},
         ])
 
-    def test_layer_order_measures_base_debt_when_only_one_metric_changes(self) -> None:
+    def test_layer_order_allows_a_tightened_bound_when_another_metric_changes(self) -> None:
         config = self.config.replace(
             'enforcement = "enforced"\nbaseline', 'enforcement = "advisory"\nbaseline',
         )
@@ -271,11 +268,10 @@ enforcement = "advisory"
         self.add_file("command.toml", baseline("detail", "command-exit/1", "command", 1))
 
         result, document = self.check_after_retirement()
+        self.assertEqual(result.returncode, 0, output(result))
         order = report_object(document, "layer_order")
-        self.assertEqual(result.returncode, 1, output(result))
-        self.assertEqual(order["status"], "fail", output(result))
-        self.assertEqual(order["active_layer"], "architecture")
-        self.assertIn("waits for base layer architecture (graph: 0, architecture: 1)", result.stderr)
+        self.assertEqual(order["status"], "pass", output(result))
+        self.assertEqual(order["growth"], [])
         self.assertCountEqual(report_array(order, "removed_checks"), [
             "unavailable (adapter unavailable_adapter no longer registered)", RETIRED_NOTICE,
         ])
@@ -348,13 +344,16 @@ class LayerOrderTests(FixtureCase):
         self.assertEqual(result.returncode, code, output(result))
         return result, self.parse_json(result)
 
-    def test_detail_reduction_waits_for_base_architecture_even_if_candidate_clears_it(self) -> None:
-        self.tree(None)
-        self.crap(9)
-        result, report = self.check(1)
-        self.assertEqual(report_value(report, "layer_order", "status"), "fail")
-        for phrase in ("crap", "app.py:choose", "detail", "architecture", "tree", "1"):
-            self.assertIn(phrase, result.stderr)
+    def test_detail_removal_passes_with_earlier_baseline_debt(self) -> None:
+        self.crap(None)
+        _, report = self.check(0)
+        order = report_object(report, "layer_order")
+        self.assertEqual(order["status"], "pass")
+        self.assertEqual(set(order), {
+            "status", "base", "reason", "growth", "metric_changes", "removed_checks",
+        })
+        self.assertEqual(report["active_layer"], "architecture")
+        self.assertEqual(report_rows(report, "layers")[1]["baseline_entries"], {"tree": 1})
 
     def test_architecture_reduction_is_accepted(self) -> None:
         self.tree(1)
@@ -371,16 +370,15 @@ class LayerOrderTests(FixtureCase):
         self.assertEqual(report_object(report.get("layer_order", {})).get("status"), "pass")
         self.assertIsNone(report["active_layer"])
 
-    def test_enforcing_detail_waits_for_architecture(self) -> None:
+    def test_enforcing_detail_is_allowed_with_earlier_debt(self) -> None:
         self.write_config(self.config + ADVISORY)
         self.add_file("README.md", "Existing detail finding\n")
         self.commit_all("Record the advisory check at the base")
         self.write_config(self.config + ADVISORY.replace('"advisory"', '"enforced"'))
         self.add_file("README.md", "# fixed\n")
-        result, report = self.check(1)
-        self.assertEqual(report_value(report, "layer_order", "status"), "fail")
-        self.assertIn("detail: enforcement", result.stderr)
-        self.assertIn("architecture", result.stderr)
+        _, report = self.check(0)
+        self.assertEqual(report_value(report, "layer_order", "status"), "pass")
+        self.assertEqual(report["active_layer"], "architecture")
 
     def test_explicit_base_overrides_environment_for_a_committed_candidate(self) -> None:
         initial = self.git("rev-parse", "HEAD").stdout.strip()
@@ -388,13 +386,15 @@ class LayerOrderTests(FixtureCase):
         self.commit_all("Land architecture cleanup")
         self.crap(9)
         self.commit_all("Tighten detail")
-        self.check(1, "--diff-base", initial)
+        _, across_commits = self.check(0, "--diff-base", initial)
+        self.assertEqual(report_value(across_commits, "layer_order", "base", "commit"), initial)
         _, report = self.check(0, "--diff-base", "HEAD^")
         self.assertEqual(report_value(report, "layer_order", "base", "source"), "--diff-base")
 
-    def test_clean_head_reports_order_not_measured(self) -> None:
+    def test_clean_head_has_no_layer_comparison_base(self) -> None:
         result, report = self.check(0)
-        self.assertEqual(report_value(report, "layer_order", "status"), "not_measured")
+        self.assertEqual(report_value(report, "layer_order", "status"), "pass")
+        self.assertIsNone(report_value(report, "layer_order", "base"))
         self.assertIn("no change from HEAD", result.stderr)
 
     def test_layer_comparison_base_reports_missing_inputs_or_returns_revision(self) -> None:
@@ -403,7 +403,7 @@ class LayerOrderTests(FixtureCase):
         unavailable = checks._layer_comparison_base(self.repo, config, {}, missing)
         assert isinstance(unavailable, dict)
         self.assertEqual((unavailable["status"], unavailable["base"], unavailable["reason"]),
-                         ("not_measured", None, "missing revision"))
+                         ("pass", None, "missing revision"))
 
         no_debt = replace(config, checks={"smoke": config.checks["smoke"]})
         skipped = checks._layer_comparison_base(self.repo, no_debt, {}, missing)
@@ -415,26 +415,22 @@ class LayerOrderTests(FixtureCase):
         invalid = checks._layer_comparison_base(self.repo, config, None, choice)
         assert isinstance(invalid, dict)
         self.assertEqual((invalid["status"], invalid["base"], invalid["reason"]),
-                         ("not_measured", base.measurement(), "candidate baselines are invalid"))
+                         ("pass", base.measurement(), "candidate baselines are invalid"))
         self.assertIs(checks._layer_comparison_base(self.repo, config, {}, choice), base)
 
     def test_finish_check_layers_attaches_report_and_updates_decision(self) -> None:
         config = adapters.load_config(self.repo)
         baselines = {"tree": [BaselineEntry("tree-subject", 2, "fixture")]}
-        for status, bad_base, code, expected_code, decision, error, active in (
-            ("not_measured", True, 2, 2, "error", "existing error", "architecture"),
-            ("not_measured", True, 0, 2, "error", "missing revision", "architecture"),
-            ("fail", False, 0, 1, "rejected", None, "architecture"),
-            ("not_measured", False, 0, 0, "accepted", None, "architecture"),
-            ("pass", True, 0, 0, "accepted", None, None),
+        for reason, growth, bad_base, code, expected_code, decision, error, active in (
+            ("missing revision", [], True, 2, 2, "error", "existing error", "architecture"),
+            ("missing revision", [], True, 0, 2, "error", "missing revision", "architecture"),
+            (None, ["baseline bound 2 to 3"], False, 0, 1, "rejected", None, "architecture"),
+            ("missing revision", [], False, 0, 0, "accepted", None, "architecture"),
+            (None, [], True, 0, 0, "accepted", None, None),
         ):
-            with self.subTest(status=status, bad_base=bad_base, code=code):
+            with self.subTest(reason=reason, growth=growth, bad_base=bad_base, code=code):
                 judged = files.DiffBaseOverride(error=ConfigError("missing revision") if bad_base else None)
-                order = gate_result.LayerOrderReport(
-                    status=status, base=None, active_layer=None,
-                    reason="missing revision" if status == "not_measured" else None,
-                    refusals=[], removed_checks=[], metric_changes=[],
-                )
+                order = checks._order_result(reason=reason, bounds=gate_result.BoundChanges(growth, []))
                 selection = checks._FinalizeSelection(
                     prune_ids=[], selected=None, scope=files.CheckScope("full", judged=judged),
                     baselines=baselines if active else None, layer_order=order,
@@ -459,7 +455,7 @@ class LayerOrderTests(FixtureCase):
         result, report = self.check(2, "--prune", "all", "--diff-base", "unknown")
         self.assertIn("--diff-base 'unknown'", report_text(report, "error"))
         self.assertIn("--diff-base", result.stderr)
-        self.assertEqual(report_value(report, "layer_order", "status"), "not_measured")
+        self.assertEqual(report_value(report, "layer_order", "status"), "pass")
         self.check_by_id(report, "tree")
         self.assertFalse(report_value(report, "prune", "performed"))
         self.assertEqual(self.read_file("tree.toml"), original)
@@ -472,28 +468,27 @@ class LayerOrderTests(FixtureCase):
         _, report = self.check(0)
         self.assertEqual(report_value(report, "layer_order", "status"), "pass")
 
-    def test_unavailable_earlier_advisory_findings_prevent_a_later_prune(self) -> None:
+    def test_unavailable_base_advisory_findings_do_not_prevent_prune(self) -> None:
         self.tree(None)
         command = ADVISORY.replace('"detail"', '"architecture"')
         self.write_config(self.config + command.replace('"python3"', '"./missing-command"'))
         self.commit_all("Add an architecture check that cannot run")
         self.write_config(self.config + command)
-        result, report = self.check(1, "--prune", "all")
-        self.assertEqual(report_value(report, "layer_order", "status"), "not_measured")
-        self.assertIn("unavailable for detail", result.stderr)
-        self.assertFalse(report_value(report, "prune", "performed"))
+        _, report = self.check(0, "--prune", "all")
+        self.assertEqual(report_value(report, "layer_order", "status"), "pass")
+        self.assertTrue(report_value(report, "prune", "performed"))
+        self.assertNotIn("[[entry]]", self.read_file("crap.toml"))
 
-    def test_base_advisory_finding_remains_active_after_the_candidate_fixes_it(self) -> None:
+    def test_detail_removal_passes_with_earlier_advisory_debt(self) -> None:
         self.tree(None)
         self.write_config(self.config + ADVISORY.replace('"detail"', '"architecture"'))
         self.add_file("README.md", "Existing finding at base\n")
         self.commit_all()
-        self.add_file("README.md", "# Fixed candidate\n")
-        self.crap(9)
-        rejected, report = self.check(1)
-        self.assertEqual(report_value(report, "layer_order", "active_layer"), "architecture")
-        self.assertEqual(report["active_layer"], "detail")
-        self.assertIn("detail: 1", rejected.stderr)
+        self.crap(None)
+        _, report = self.check(0)
+        self.assertEqual(report_value(report, "layer_order", "status"), "pass")
+        self.assertEqual(report["active_layer"], "architecture")
+        self.assertEqual(report_value(report_rows(report, "layers")[1], "advisory_findings"), {"detail": 1})
 
         result = self.run_qg("debt", "--json", "--revision", "HEAD")
         self.assertEqual(result.returncode, 0, output(result))
@@ -550,78 +545,86 @@ class LayerOrderTests(FixtureCase):
                 self.assertEqual(publication.entries, {"tree": entries})
                 self.assertEqual(stdout.getvalue(), f"check: tree: baseline {message} at {destination}\n")
 
-    def test_select_prunes_returns_refusals_or_partitions_targets(self) -> None:
+    def test_prune_validates_all_targets_before_writing(self) -> None:
         config = adapters.load_config(self.repo)
-        tree = config.checks["tree"]
-        stale = replace(tree, id="stale", layer="shape")
-        config = replace(config, checks=config.checks | {"stale": stale})
         ratcheted = ratchet.RatchetResult(
             findings=[], resolved=[], unmeasured=[], entries=[], measured={},
             outcome="pass", satisfied=True, exceptions=False,
         )
-        results = [
-            gate_result.check_result(tree, None, "pass", ratchet=ratcheted),
-            gate_result.check_result(config.checks["crap"], None, "pass", ratchet=replace(
-                ratcheted, entries=[BaselineEntry("app.py:choose", 10, "fixture")],
-                resolved=["app.py:choose"],
-            )),
-            gate_result.check_result(stale, None, "pass", ratchet=replace(ratcheted, stale=("removed.py",))),
-        ]
-        requested = ["tree", "crap", "stale"]
-        layer = checks._PruneLayer(active="architecture", previous_layers={})
-        expected = checks._PruneSelection(
-            requested=requested, targets=["tree"], stale_only=["stale"],
-            waiting=[{"check": "crap", "layer": "detail"}], active="architecture",
-        )
-        self.assertEqual(checks._select_prunes(config, requested, results, layer=layer), expected)
-
-        for execution, identifier in (("error", "crap"), ("completed", "tree")):
+        tree = gate_result.check_result(config.checks["tree"], None, "pass", ratchet=ratcheted)
+        original = self.read_file("tree.toml")
+        requested = ["tree", "crap"]
+        for execution in ("error", "completed"):
             with self.subTest(execution=execution):
+                publication = checks._PrunePublication(writes=[], trust=None, entries={})
                 refused = gate_result.check_result(
-                    config.checks[identifier], None, "fail", execution=execution,
+                    config.checks["crap"], None, "fail", execution=execution,
                 )
                 with contextlib.redirect_stderr(io.StringIO()) as stderr:
-                    report = checks._select_prunes(config, requested, [refused], layer=layer)
+                    report = checks._write_requested_prunes(
+                        config, requested, [tree, refused], publication=publication,
+                    )
                 self.assertEqual(report, {
                     "requested": requested, "performed": False,
                     "reason": "the check did not pass; nothing written",
                 })
-                self.assertIn(f"check: {identifier}: prune refused", stderr.getvalue())
+                self.assertIn("check: crap: prune refused", stderr.getvalue())
+                self.assertEqual(publication.writes, [])
+                self.assertEqual(self.read_file("tree.toml"), original)
 
-    def test_prune_limits_writes_until_the_earlier_improvement_lands(self) -> None:
-        before = self.read_file("crap.toml")
-        result, report = self.check(1, "--prune", "crap")
-        self.assertIn("crap (detail) wait for active layer architecture", result.stderr)
-        self.assertFalse(report_value(report, "prune", "performed"))
-        self.assertEqual(report_value(report, "prune", "deferred"), [{"check": "crap", "layer": "detail"}])
-        result, report = self.check(0, "--prune", "all")
+    def test_prune_removes_resolved_detail_entries_with_earlier_debt(self) -> None:
+        tree = self.read_file("tree.toml")
+        _, report = self.check(0, "--prune", "crap")
         self.assertTrue(report_value(report, "prune", "performed"))
-        self.assertEqual(report_value(report, "prune", "deferred"), [{"check": "crap", "layer": "detail"}])
-        self.assertEqual(report["active_layer"], "detail")
-        self.assertIn("crap (detail) wait for active layer architecture", result.stderr)
-        self.assertEqual(self.read_file("crap.toml"), before)
-        self.assertNotIn("[[entry]]", self.read_file("tree.toml"))
-        self.commit_all("Land the architecture prune")
-        self.check(0, "--prune", "crap")
+        self.assertNotIn("deferred", report_object(report, "prune"))
+        self.assertEqual(report["active_layer"], "architecture")
+        self.assertEqual(self.read_file("tree.toml"), tree)
         self.assertNotIn("[[entry]]", self.read_file("crap.toml"))
 
-    def test_prune_respects_the_base_layer_of_a_reassigned_command(self) -> None:
+    def assert_layer_growth(self, message: str) -> None:
+        result, report = self.run_json("--only", "smoke")
+        self.assertEqual(result.returncode, 1, output(result))
+        order = report_object(report, "layer_order")
+        self.assertEqual(order["status"], "fail")
+        self.assertEqual(order.get("growth"), [message])
+
+    def test_raising_a_baseline_bound_fails_in_every_layer(self) -> None:
+        command = ADVISORY.replace('"advisory"', '"enforced"') + 'baseline = "command.toml"\n'
+        for layer in ORDER:
+            with self.subTest(layer=layer):
+                self.write_config(self.config + command.replace('layer = "detail"', f'layer = "{layer}"'))
+                self.add_file("command.toml", baseline("detail", "command-exit/1", "command", 1))
+                self.commit_all(f"Store a baseline in {layer}")
+                self.add_file("command.toml", baseline("detail", "command-exit/1", "command", 2))
+                self.assert_layer_growth(
+                    f"detail: command ({layer}): baseline bound 1 to 2; a baseline bound cannot grow",
+                )
+
+    def test_changing_a_baseline_direction_fails(self) -> None:
+        self.write_config(self.config.replace(
+            'baseline = "crap.toml"', 'baseline = "crap.toml"\ndirection = "min"',
+        ))
+        self.assert_layer_growth("crap: app.py:choose (detail): baseline direction changed")
+
+    def test_prune_accepts_a_reassigned_command(self) -> None:
         command = ADVISORY.replace('"advisory"', '"enforced"') + 'baseline = "command.toml"\n'
         original = baseline("detail", "command-exit/1", "command", 1)
         self.write_config(self.config + command)
         self.add_file("command.toml", original)
         self.commit_all("Store a command baseline in detail")
         self.write_config(self.config + command.replace('layer = "detail"', 'layer = "architecture"'))
-        result, report = self.check(1, "--prune", "detail")
-        self.assertFalse(report_value(report, "prune", "performed"))
-        self.assertIn("detail (detail) wait for active layer architecture", result.stderr)
-        self.assertEqual(self.read_file("command.toml"), original)
+        _, report = self.check(0, "--prune", "detail")
+        self.assertTrue(report_value(report, "prune", "performed"))
+        self.assertNotIn("[[entry]]", self.read_file("command.toml"))
 
     def test_growing_a_bound_is_refused_even_in_the_active_layer(self) -> None:
         self.tree(3)
         result, report = self.check(1)
         self.assertEqual(report_value(report, "layer_order", "status"), "fail")
         self.assertIn("a baseline bound cannot grow", result.stderr)
+        self.assertEqual(report_object(report, "layer_order").get("growth"), [
+            "tree: tree-subject (architecture): baseline bound 2 to 3; a baseline bound cannot grow",
+        ])
 
     def test_compare_layer_bounds_uses_the_direction_of_a_floor(self) -> None:
         config = adapters.load_config(self.repo)
@@ -630,10 +633,7 @@ class LayerOrderTests(FixtureCase):
         changes = gate_result.compare_layer_bounds(
             config, stored, config, {"crap": [replace(floor, bound=3)]},
         )
-        self.assertEqual(changes.growth, [])
-        self.assertEqual(
-            [(change.subject, change.layer) for change in changes.reductions], [("floor", "detail")],
-        )
+        self.assertEqual(vars(changes), {"growth": [], "metric_changes": []})
         for loosened, expected in (
             (replace(floor, bound=1), "a baseline bound cannot grow"),
             (replace(floor, direction="max"), "baseline direction changed"),
@@ -642,23 +642,22 @@ class LayerOrderTests(FixtureCase):
                 changes = gate_result.compare_layer_bounds(
                     config, stored, config, {"crap": [loosened]},
                 )
-                self.assertEqual(changes.reductions, [])
                 self.assertIn(expected, changes.growth[0])
         check = replace(config.checks["crap"], adapter=AdapterName.UNTYPED_INTERIOR)
         config = replace(config, checks={**config.checks, "crap": check})
         suffix = f"untyped-interior/{'a' * 64}"
         previous = BaselineEntry(f"app.py:{suffix}", 2, "fixture")
         moved = replace(previous, subject=f"other.py:{suffix}")
-        for entries, reductions in (
-            ([moved], []),
-            ([replace(moved, bound=1)], [previous.subject]),
-            ([moved, replace(moved, subject=f"third.py:{suffix}")], [previous.subject]),
+        for entries in (
+            [moved],
+            [replace(moved, bound=1)],
+            [moved, replace(moved, subject=f"third.py:{suffix}")],
         ):
             with self.subTest(entries=entries):
                 changes = gate_result.compare_layer_bounds(
                     config, {"crap": [previous]}, config, {"crap": entries},
                 )
-                self.assertEqual([change.subject for change in changes.reductions], reductions)
+                self.assertEqual(changes.growth, [])
         changes = gate_result.compare_layer_bounds(
             config, {"crap": [previous]}, config, {"crap": [replace(moved, bound=3)]},
         )

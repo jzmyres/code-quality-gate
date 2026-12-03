@@ -1580,5 +1580,4 @@ ADAPTER = AdapterDescriptor(
     runs_suite=True,
     measures="tree",
     layer=policy.DETAIL_LAYER,
-    advisory_context_adapters=(policy.AdapterName.PYTHON_TESTS, policy.AdapterName.ELISP_TESTS),
 )

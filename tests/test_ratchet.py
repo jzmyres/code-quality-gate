@@ -428,6 +428,7 @@ class BaselineFileTests(unittest.TestCase):
         self.assertEqual(scope.entries, [selected, unselected])
         self.assertEqual(scope.stale, [missing])
         self.assertEqual(scope.unselected, {unselected.subject})
+        self.check_file_bound_subject_formats()
 
     def test_stale_finding_has_baseline_location_and_prune_command(self) -> None:
         check = policy.CheckDef(
@@ -457,7 +458,7 @@ class BaselineFileTests(unittest.TestCase):
         self.assertEqual(result.resolved, [removed.subject])
         self.assertEqual(ratchet.pruned_entries(result), [kept])
 
-    def test_file_bound_subject_formats_follow_the_same_existence_rule(self) -> None:
+    def check_file_bound_subject_formats(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / "part:name.el").touch()
@@ -476,7 +477,8 @@ class BaselineFileTests(unittest.TestCase):
             for adapter, subject, extras, missing in cases:
                 with self.subTest(adapter=adapter, subject=subject):
                     entry = ratchet.BaselineEntry(subject, 1, "existing exception", extras=extras)
-                    self.assertEqual(ratchet.has_missing_file(root, adapter, entry), missing)
+                    scope = ratchet.baseline_scope(root, adapter, [entry], set())
+                    self.assertEqual(bool(scope.stale), missing)
 
     def test_toml_value_covers_scalar_types(self) -> None:
         self.assertEqual(ratchet._toml_value(value=True), "true")

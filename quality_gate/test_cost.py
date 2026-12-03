@@ -276,5 +276,4 @@ ADAPTER = AdapterDescriptor(
     runs_suite=False,
     measures="tree",
     layer=DETAIL_LAYER,
-    advisory_context_adapters=(AdapterName.COMMAND, AdapterName.PYTHON_TESTS, AdapterName.ELISP_TESTS),
 )

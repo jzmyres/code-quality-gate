@@ -472,6 +472,7 @@ class WorklistNoteTests(FixtureCase):
             {"subject": "other/existing.py:ghost", "bound": 15, "reason": "outside scope"},
             {"subject": "pkg/alpha.py:removed", "bound": 25, "reason": "removed"},
         ]))
+        self.commit_all("Store the scoped baseline entries")
         check, document = self.run_json(env=self.default_tool_env())
         self.assertEqual(check.returncode, 0, output(check))
         crap = self.check_by_id(document, "crap")
@@ -721,6 +722,7 @@ class WorklistMinimumTests(FixtureCase):
             {"subject": "tests:second-tests:executed", "bound": 1, "reason": "second producer"},
             exclusion_entry("pkg/mod.py", "noqa", 2),
         ]))
+        self.commit_all("Store the baseline for both producers")
         check, _document = self.run_json(env=self.default_tool_env())
         self.assertEqual(check.returncode, 0, output(check))
         result = run_worklist(self, "--json", "verification")

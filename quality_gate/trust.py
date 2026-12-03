@@ -1187,7 +1187,7 @@ def read_revision_config(
             decoded_policy,
             validation=PolicyValidation(
                 candidate_root=view.candidate_root, parse_candidate_inputs=view.candidate_root is not None,
-                layer_order_removals=removed if view.mode == "layer_order" else None,
+                layer_order=view.mode == "layer_order",
                 historical=True,
             ),
         )

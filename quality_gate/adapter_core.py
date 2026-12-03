@@ -58,7 +58,6 @@ class AdapterDescriptor:
     runs_suite: bool = field(kw_only=True)
     measures: MeasurementSource = field(kw_only=True)
     layer: str | None = None
-    advisory_context_adapters: tuple[str, ...] = ()
     map_fields: tuple[str, ...] = ()
 
     def allowed_keys(self) -> tuple[str, ...]:

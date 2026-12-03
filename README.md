@@ -92,7 +92,8 @@ debt. Bash requires the available shell checks, and lint is required for Python 
 
 With `--policy-from` the trusted policy must cover the candidate tree. The profile applies only
 to the policy judging the current tree. A layer-order comparison can load a policy that predates
-the profile and reports `not_measured` if its configuration or historical inputs fail to load.
+the profile. Historical input errors yield `layer_order.status` of `not_measured` and appear in
+`layer_order.reason`.
 When upgrading the gate pin, add an enforced `secrets` check to every consumer policy and install
 the pinned Betterleaks scanner. Consumers with Python also need an enforced `dead_code` check
 assigned to their production Python classes and an enforced `types` check assigned to their Python
@@ -2390,9 +2391,9 @@ When `dead_code` selects Python source files and measures zero definitions, it r
 `not measured` with the reason and rejects the gate run.
 
 Run `worklist`, fix the active layer, run `check --prune all`, land the improvement, and repeat.
-The active layer is the first with stored baseline entries or advisory findings. Layer order
-uses the base revision's policy, baselines, and advisory findings. A later layer's reductions
-can land once earlier debt has cleared at the base. Test runners and secrets
+The active layer is the first with stored baseline entries or advisory findings. The order is
+advice for prioritizing work. Reductions can land in any layer regardless of earlier debt.
+Test runners and secrets
 are correctness checks. A command check with a baseline or advisory enforcement declares its
 layer in policy.
 [Layer ledger and order rules](docs/SCHEMA.md#fixed-debt-burn-down-order)
@@ -2486,29 +2487,29 @@ null for a root and for a satisfied entry. A satisfied check has null there even
 
 `prune` reports `requested` (the supplied ids or `all`), `performed` and `reason`. Repeat
 `--prune ID` to select baselines by check ID, or use `--prune all` to select every configured baseline.
-Selected bounds tighten in the active layer. The gate reports measured improvements in later layers
-that must wait. Each selected check must be satisfied, and `all` also requires every other check to be satisfied.
+Prune removes resolved entries and tightens selected bounds in every layer. Each selected check
+must be satisfied, and `all` also requires every other check to be satisfied.
 The gate validates the entire request before writing, so a failed check refuses all requested prunes.
 The gate requires successful check execution and candidate identity sampling before writing any baseline.
 An unknown id or a check without a baseline exits 2. A refused or failed prune makes the command exit 1
 and leaves `decision` reporting the gate evaluation. If a write itself fails, earlier writes in the
 same request may already have completed. Trusted prune uses the policy and proof declarations
-from `DIR` and writes only the candidate baselines. JSON lists each deferred improvement's
-check ID and layer under `prune.deferred`.
+from `DIR` and writes only the candidate baselines.
 
-When comparing layer order against a Git revision, the gate compares enforced base checks by
-layer and by the bounds stored in their baseline files. It reads the metric version from the
-base baseline header. When both checks have baselines and their metric versions differ, the gate
-skips every bound for that check and lists its `id`, `base_version`, and `head_version` in
-`layer_order.metric_changes`. A metric change itself leaves the layer-order status unaffected.
-The gate compares bounds as usual when the versions match. Adapter-specific keys on enforced
-base checks are needed only when an advisory check uses them to run at the base. The gate fully parses base
-advisory specs and measures the checks that load using files at that revision. It drops advisory
-checks with spec load errors and checks whose adapters are no longer registered, listing each
-check and its reason in `layer_order.removed_checks`. A load error in the remaining base policy,
-including an invalid adapter, layer, enforcement or baseline key or an unreadable baseline header,
-sets `layer_order.status` to `not_measured` and appears in `layer_order.reason`. The working tree
-and `--policy-from` policies are validated in full.
+Layer order is advice. The candidate's `layers` and `active_layer` show where work ranks, and
+the gate accepts baseline removals and tighter bounds in any layer. The `layer_order` comparison
+uses the stored baselines at `--diff-base` or at HEAD on a dirty tree. Its `status` is `fail` when
+`growth` names a loosened bound or a changed bound direction on an existing entry. New entries
+follow the baseline trust and authorization rules. `base` gives the compared commit and source
+when available. When both baselines use different metric versions, the gate skips that check
+and lists its `id`, `base_version`, and
+`head_version` in `metric_changes`. It reads common policy keys and stored baseline headers
+without running historical advisory checks. `removed_checks` lists historical checks with
+unregistered adapters. Base policy and baseline read errors set `status` to `not_measured`,
+appear in `reason`, and reject the run. Otherwise, the status is `pass` when there is no growth.
+An invalid explicit base is a usage error when the comparison needs a base. Authorized protected
+edits also go through the comparison. The working tree and `--policy-from` policies are validated
+in full.
 
 The decision is `error` (exit 2) for invalid policy, usage or configuration, when the run exceeds
 its limit, when the run directory cannot be removed, or when a test check cannot remove its temporary

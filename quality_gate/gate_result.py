@@ -17,6 +17,7 @@ from typing import (
     Callable,
     Final,
     Iterable,
+    Literal,
     Mapping,
     NotRequired,
     Protocol,
@@ -40,7 +41,6 @@ from .files import (
 from .graph_evidence import GRAPH_EDGES_FIELD, GRAPH_MODULES_FIELD
 from .json_input import JsonObject, JsonValue, load_json, mapping
 from .policy import (
-    ENFORCEMENT_FIELD,
     TOP_LEVEL_KEYS,
     LAYER_ORDER,
     MODULE_CONTRACTS_ID,
@@ -480,12 +480,6 @@ class LayerDebt:
             unmeasured_advisory=list(self.unmeasured_advisory), failing=list(self.failing),
         )
 
-    def description(self) -> str:
-        """Describe the layer debt for use in ordering refusals."""
-        counts = {name: self.baseline_entries.get(name, 0) + self.advisory_findings.get(name, 0)
-                  for name in self.checks}
-        return f"{self.name} ({', '.join(f'{name}: {count}' for name, count in counts.items())})"
-
 
 def _advisory_counts(results: list[CheckResult]) -> dict[str, int]:
     return {
@@ -655,20 +649,7 @@ def layer_report(rows: tuple[LayerDebt, ...]) -> LayerReport:
             "layers": [row.to_json() for row in rows]}
 
 
-@dataclass(frozen=True)
-class _Reduction:
-    """Identify a proposed disposition of debt with the layer and subject that own it."""
-    check: str
-    subject: str
-    layer: str
-    description: str
-
-    def label(self) -> str:
-        """Render a stable check and subject description for debt refusal messages."""
-        return f"{self.check}: {self.subject} ({self.layer}): {self.description}"
-
-
-class MetricChange(TypedDict):
+class _MetricChange(TypedDict):
     """Identify a check whose base and head baselines use different metrics."""
     id: str
     base_version: str
@@ -677,26 +658,22 @@ class MetricChange(TypedDict):
 
 @dataclass(frozen=True)
 class BoundChanges:
-    """Collect comparable bound changes and the metric changes that skipped comparison."""
-    reductions: list[_Reduction]
+    """Collect baseline growth and the metric changes that skipped comparison."""
     growth: list[str]
-    metric_changes: list[MetricChange]
+    metric_changes: list[_MetricChange]
 
 
-def _bound_change(
+def _baseline_growth(
     check: str, layer: str, entry: BaselineEntry, new: BaselineEntry | None,
-) -> _Reduction | str | None:
+) -> str | None:
     if new is None:
-        return _Reduction(check, entry.subject, layer, "baseline bound removed")
-    if new.direction != entry.direction:
-        return f"{check}: {entry.subject} ({layer}): baseline direction changed"
-    if new.bound == entry.bound:
         return None
-    label = f"baseline bound {entry.bound:g} to {new.bound:g}"
-    change = _Reduction(check, entry.subject, layer, label)
+    label = f"{check}: {entry.subject} ({layer})"
+    if new.direction != entry.direction:
+        return f"{label}: baseline direction changed"
     if tighter_bound(entry.bound, new.bound, entry.direction) == new.bound:
-        return change
-    return f"{change.label()}; a baseline bound cannot grow"
+        return None
+    return f"{label}: baseline bound {entry.bound:g} to {new.bound:g}; a baseline bound cannot grow"
 
 
 _RELOCATABLE_FAMILIES = {
@@ -733,31 +710,28 @@ def _relocated_bounds(
 
 
 def _candidate_bounds_by_subject(
-    prior: CheckDef, check: CheckDef | None,
-    candidate: list[BaselineEntry], previous: list[BaselineEntry],
+    prior: CheckDef, check: CheckDef,
+    previous: list[BaselineEntry], candidate: list[BaselineEntry],
 ) -> dict[str, BaselineEntry]:
-    current = {entry.subject: entry for entry in candidate}
-    if check is not None and check.adapter == prior.adapter:
+    after = {entry.subject: entry for entry in candidate}
+    if prior.adapter == check.adapter:
         before = {entry.subject: entry for entry in previous}
-        current.update(_relocated_bounds(prior.adapter, before, current))
-    return current
+        after.update(_relocated_bounds(prior.adapter, before, after))
+    return after
 
 
-def _bound_changes(
-    prior: CheckDef, current: dict[str, BaselineEntry], previous: list[BaselineEntry],
-) -> tuple[list[_Reduction], list[str]]:
-    reductions, growth = [], []
-    assert prior.layer is not None
-    for entry in previous:
-        change = _bound_change(prior.id, prior.layer, entry, current.get(entry.subject))
-        if isinstance(change, _Reduction):
-            reductions.append(change)
-        elif change is not None:
-            growth.append(change)
-    return reductions, growth
+def _check_baseline_growth(
+    prior: CheckDef, previous: list[BaselineEntry], candidate: dict[str, BaselineEntry],
+) -> list[str]:
+    layer = prior.layer
+    assert layer is not None
+    return [
+        message for entry in previous
+        if (message := _baseline_growth(prior.id, layer, entry, candidate.get(entry.subject))) is not None
+    ]
 
 
-def _metric_change(prior: CheckDef, current: CheckDef) -> MetricChange | None:
+def _metric_change(prior: CheckDef, current: CheckDef) -> _MetricChange | None:
     if prior.baseline is None or current.baseline is None or prior.metric_version == current.metric_version:
         return None
     return {"id": prior.id, "base_version": prior.metric_version, "head_version": current.metric_version}
@@ -766,47 +740,18 @@ def _metric_change(prior: CheckDef, current: CheckDef) -> MetricChange | None:
 def compare_layer_bounds(
     base: Config, previous: Baselines, config: Config, current: Baselines,
 ) -> BoundChanges:
-    """Find changes to comparable baseline limits between the base and current policies."""
-    changes = BoundChanges(reductions=[], growth=[], metric_changes=[])
+    """Find growth in comparable baselines and report checks whose metric changed."""
+    changes = BoundChanges(growth=[], metric_changes=[])
     for prior in base.checks.values():
-        if prior.layer is None:
+        if prior.layer is None or (check := config.checks.get(prior.id)) is None:
             continue
-        check = config.checks.get(prior.id)
-        if check is not None:
-            if (prior.enforcement, check.enforcement) == ("advisory", "enforced"):
-                changes.reductions.append(
-                    _Reduction(prior.id, ENFORCEMENT_FIELD, prior.layer, "advisory check made enforced")
-                )
-            metric_change = _metric_change(prior, check)
-            if metric_change is not None:
-                changes.metric_changes.append(metric_change)
-                continue
+        if (metric_change := _metric_change(prior, check)) is not None:
+            changes.metric_changes.append(metric_change)
+            continue
         before = previous.get(prior.id, [])
-        candidate = _candidate_bounds_by_subject(prior, check, current.get(prior.id, []), before)
-        tightened, widened = _bound_changes(prior, candidate, before)
-        changes.reductions.extend(tightened)
-        changes.growth.extend(widened)
+        candidate = _candidate_bounds_by_subject(prior, check, before, current.get(prior.id, []))
+        changes.growth.extend(_check_baseline_growth(prior, before, candidate))
     return changes
-
-
-def layer_refusals(reductions: list[_Reduction], rows: tuple[LayerDebt, ...]) -> list[str]:
-    """Reject selected reductions that skip an earlier layer's unresolved debt."""
-    active = active_layer(rows)
-    if active is None:
-        return []
-    return [f"{change.label()}; waits for base layer {active.description()}"
-            for change in reductions if LAYER_ORDER.index(change.layer) > LAYER_ORDER.index(active.name)]
-
-
-def unmeasured_before(
-    rows: tuple[LayerDebt, ...], reductions: list[_Reduction], *, include_active: bool,
-) -> list[str]:
-    """Identify advisory checks whose missing evidence precludes the proposed reductions."""
-    active = active_layer(rows)
-    end = len(rows) if active is None else LAYER_ORDER.index(active.name) + int(include_active)
-    if not include_active:
-        end = min(end, max((LAYER_ORDER.index(change.layer) for change in reductions), default=0))
-    return [check for row in rows[:end] for check in row.unmeasured_advisory]
 
 
 class _CheckFields(TypedDict, total=False):
@@ -1458,18 +1403,11 @@ def decision(
     return "accepted_with_exceptions" if _has_exceptions(results) else "accepted"
 
 
-class DeferredPrune(TypedDict):
-    """Identify a measured improvement that belongs to a later layer."""
-    check: str
-    layer: str
-
-
 class PruneReport(TypedDict):
     """Expose requested baseline operations and whether their updates were written."""
     requested: list[str]
     performed: bool
     reason: str | None
-    deferred: NotRequired[list[DeferredPrune]]
 
 
 class RecordReport(TypedDict):
@@ -1480,15 +1418,13 @@ class RecordReport(TypedDict):
 
 
 class LayerOrderReport(TypedDict):
-    """Describe the compared revision, active layer, refusals and metric changes."""
-    status: str
+    """Describe baseline growth and metric changes against the judged revision."""
+    status: Literal["pass", "fail", "not_measured"]
     base: dict[str, str] | None
-    active_layer: str | None
     reason: str | None
-    refusals: list[str]
+    growth: list[str]
     removed_checks: list[str]
-    metric_changes: list[MetricChange]
-    base_layers: NotRequired[dict[str, str]]
+    metric_changes: list[_MetricChange]
 
 
 class _WorklistChurn(TypedDict):

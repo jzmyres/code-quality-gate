@@ -22,7 +22,7 @@ from support import (
     _add_check_to_class,
     baseline_text,
     output,
-    fixture_check, report_object, report_rows, report_strings, report_text, report_value,
+    fixture_check, report_object, report_rows, report_text, report_value,
     sarif_report,
     with_clones,
 )
@@ -50,35 +50,32 @@ def without_protect(config: str) -> str:
 
 
 class LayerRevisionTests(FixtureCase):
-    def test_layer_order_reports_a_base_advisory_with_an_invalid_spec_as_removed(self) -> None:
+    def test_layer_order_compares_a_base_advisory_with_an_invalid_spec(self) -> None:
         advisory = """
 [checks.historical-check]
 adapter = "command"
 tier = 1
 enforcement = "advisory"
 layer = "architecture"
+baseline = "historic-command.toml"
 """
-        retained = """
-[checks.retained-check]
-adapter = "command"
-tier = 1
-enforcement = "advisory"
-layer = "detail"
-run = ["python3", "-c", "raise SystemExit(1)"]
-"""
-        historical = BASE_CONFIG.replace('checks = ["smoke"]', 'checks = ["smoke", "historical-check"]')
-        self.write_config(historical + advisory + retained)
+        entries = [{"subject": "command", "bound": 1, "reason": "existing failure"}]
+        self.add_file("historic-command.toml", baseline_text(
+            entries, check="historical-check", metric_version="command-exit/1",
+        ))
+        self.write_config(BASE_CONFIG + advisory)
         self.commit_all("Base policy has an advisory with an obsolete command spec")
-        self.write_config(BASE_CONFIG + retained.replace('"advisory"', '"enforced"'))
+        self.write_config(BASE_CONFIG + advisory + 'run = ["python3", "-c", "print(1)"]\n')
+        self.add_file("historic-command.toml", baseline_text(
+            [{**entries[0], "bound": 2}], check="historical-check", metric_version="command-exit/1",
+        ))
 
         result, document = self.run_json("--only", "smoke", "--diff-base", "HEAD")
         comparison = document["layer_order"]
-        self.assertEqual(report_value(comparison, "status"), "pass", output(result))
-        self.assertEqual(result.returncode, 0, output(result))
-        self.assertEqual(report_value(comparison, "active_layer"), "detail")
-        [message] = report_strings(comparison, "removed_checks")
-        self.assertIn("historical-check", message)
-        self.assertIn("checks.historical-check.run: expected", message)
+        self.assertEqual(report_value(comparison, "status"), "fail", output(result))
+        self.assertEqual(result.returncode, 1, output(result))
+        self.assertEqual(report_value(comparison, "removed_checks"), [])
+        self.assertIn("historical-check: command (architecture): baseline bound 1 to 2", result.stderr)
 
     def test_layer_order_still_rejects_invalid_base_common_keys(self) -> None:
         enforced = BASE_CONFIG.replace('run = ["python3", "-c", "print(1)"]\n', "")
@@ -137,7 +134,7 @@ baseline = "absent-baseline.toml"
         self.assertEqual(result.returncode, 0, output(result))
         comparison = document["layer_order"]
         self.assertEqual(report_value(comparison, "status"), "pass")
-        self.assertEqual(report_value(comparison, "active_layer"), "architecture")
+        self.assertEqual(report_value(comparison, "growth"), [])
         self.assertEqual(report_value(comparison, "removed_checks"), [
             "historical-check (adapter unavailable_adapter no longer registered)",
         ])
@@ -596,7 +593,7 @@ class TrustedPruneTests(TrustCase):
                 self.assertEqual(result.returncode, 0, output(result))
                 self.assertEqual((report["schema"], report["scope"]), (4, "prune"))
                 self.assertEqual(report["prune"], {
-                    "requested": ["all"], "performed": True, "reason": None, "deferred": [],
+                    "requested": ["all"], "performed": True, "reason": None,
                 })
                 self.assertEqual(self.baseline_bound(report, "clones", "fp1"), bound)
                 self.assertEqual(
@@ -621,7 +618,7 @@ class TrustedPruneTests(TrustCase):
         )
         self.assert_blocked(result, report)
         self.assertFalse(report_value(report, "prune", "performed"))
-        self.assertEqual(report_value(report, "prune", "deferred"), [])
+        self.assertNotIn("deferred", report_object(report, "prune"))
         self.assertEqual(self.candidate_files(), before)
 
     def test_trusted_prune_refuses_drift_during_measurement(self) -> None:

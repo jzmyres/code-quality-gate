@@ -136,5 +136,4 @@ ADAPTER = AdapterDescriptor(
     runs_suite=False,
     measures="tree",
     layer=policy.INTERFACE_LAYER,
-    advisory_context_adapters=(policy.AdapterName.ELISP_TESTS,),
 )

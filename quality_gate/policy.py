@@ -305,11 +305,6 @@ class PolicyAdapter(Protocol):
         ...
 
     @property
-    def advisory_context_adapters(self) -> tuple[str, ...]:
-        """Identify checks whose specs can supply context to a historical advisory."""
-        ...
-
-    @property
     def requires_adapter(self) -> str | None:
         """Identify the adapter that must supply prerequisite evidence."""
         ...
@@ -486,7 +481,7 @@ class PolicyValidation:
     validate_headers: bool = True
     candidate_root: Path | None = None
     parse_candidate_inputs: bool = True
-    layer_order_removals: dict[str, str] | None = None
+    layer_order: bool = False
     historical: bool = False
 
 
@@ -1268,96 +1263,6 @@ def _layer_fields(raw: RawTable) -> RawTable:
     return {key: raw[key] for key in ("layer", "baseline") if key in raw}
 
 
-def _advisory_specs(
-    definitions: dict[str, tuple[CheckDef, RawTable]],
-    locations: _CheckParseInputs,
-    removed: dict[str, str],
-) -> dict[str, ParsedSpec]:
-    specs: dict[str, ParsedSpec] = {}
-    for name, (check, raw) in definitions.items():
-        if check.enforcement != "advisory":
-            continue
-        try:
-            specs[name] = _adapter_spec(check, raw, locations)
-        except UsageError as error:
-            removed[name] = str(error)
-    return specs
-
-
-def _advisory_context(
-    definitions: dict[str, tuple[CheckDef, RawTable]], advisories: dict[str, ParsedSpec],
-) -> set[str]:
-    adapters: set[str] = set()
-    for name in advisories:
-        descriptor = definitions[name][0].descriptor
-        assert descriptor is not None
-        adapters.update(descriptor.advisory_context_adapters)
-    return {name for name, (check, _) in definitions.items() if check.adapter in adapters}
-
-
-def _historical_specs(
-    definitions: dict[str, tuple[CheckDef, RawTable]],
-    locations: _CheckParseInputs,
-    removed: dict[str, str],
-) -> dict[str, ParsedSpec | None]:
-    """Read advisory specs and follow their requirements back to earlier checks."""
-    advisories = _advisory_specs(definitions, locations, removed)
-    needed: set[str | None] = set(_advisory_context(definitions, advisories))
-    specs: dict[str, ParsedSpec | None] = dict(advisories)
-
-    for name, (check, raw) in reversed(definitions.items()):
-        if check.enforcement == "enforced" and name in needed:
-            specs[name] = _optional_historical_spec(check, raw, locations)
-        parts = specs.get(name)
-        if parts is not None:
-            needed.add(parts.requires)
-    return specs
-
-
-def _optional_historical_spec(
-    check: CheckDef, raw: RawTable, locations: _CheckParseInputs,
-) -> ParsedSpec | None:
-    try:
-        return _adapter_spec(check, raw, locations)
-    except UsageError:
-        return None
-
-
-def _historical_checks(
-    definitions: dict[str, tuple[CheckDef, RawTable]],
-    locations: _CheckParseInputs,
-    removed: dict[str, str],
-) -> dict[str, CheckDef]:
-    baseline_checks = {
-        name: _historical_baseline(check, raw, locations) for name, (check, raw) in definitions.items()
-    }
-    _validate_baselines(baseline_checks, locations.path)
-    specs = _historical_specs(definitions, locations, removed)
-    runnable = _complete_historical_specs(baseline_checks, specs, locations.path, removed)
-    return {
-        name: runnable.get(name, check) for name, check in baseline_checks.items() if name not in removed
-    }
-
-
-def _complete_historical_specs(
-    baseline_checks: dict[str, CheckDef],
-    specs: dict[str, ParsedSpec | None],
-    path: Path,
-    removed: dict[str, str],
-) -> dict[str, CheckDef]:
-    runnable: dict[str, CheckDef] = {}
-    for name, check in baseline_checks.items():
-        parts = specs.get(name)
-        if parts is None:
-            continue
-        try:
-            runnable[name] = _complete_check(check, parts, runnable, path)
-        except UsageError as error:
-            if check.enforcement == "advisory":
-                removed[name] = str(error)
-    return runnable
-
-
 def _check_definitions(
     raw_checks: RawTable, path: Path, *, adapters: Mapping[str, PolicyAdapter], layer_order: bool,
 ) -> tuple[dict[str, tuple[CheckDef, RawTable]], str | None]:
@@ -1381,21 +1286,21 @@ def _parse_checks(
     validation: PolicyValidation = _DEFAULT_POLICY_VALIDATION,
 ) -> tuple[dict[str, CheckDef], str | None]:
     raw_checks = optional_table(document, CHECKS_KEY, path, CHECKS_KEY) or {}
-    removed = validation.layer_order_removals
     definitions, shared_base = _check_definitions(
-        raw_checks, path, adapters=adapters, layer_order=removed is not None,
+        raw_checks, path, adapters=adapters, layer_order=validation.layer_order,
     )
     locations = _CheckParseInputs(
         root=root, path=path, candidate_root=validation.candidate_root or root,
         parse_candidate_inputs=validation.parse_candidate_inputs,
         historical=validation.historical,
     )
-    if removed is None:
-        checks: dict[str, CheckDef] = {}
+    if validation.layer_order:
+        checks = {name: _historical_baseline(check, raw, locations)
+                  for name, (check, raw) in definitions.items()}
+    else:
+        checks = {}
         for name, (check, table) in definitions.items():
             checks[name] = _complete_check(check, _adapter_spec(check, table, locations), checks, path)
-    else:
-        checks = _historical_checks(definitions, locations, removed)
     _validate_crap_before_verification(checks, path)
     _validate_baselines(checks, path, validate_headers=validation.validate_headers)
     return checks, shared_base
@@ -1816,17 +1721,6 @@ def _parse_error_root(
     return None
 
 
-def _remaining_class_assignments(
-    classes: dict[str, ClassDef], removed: dict[str, str] | None,
-) -> dict[str, ClassDef]:
-    if not removed:
-        return classes
-    return {
-        name: replace(item, checks=tuple(check for check in item.checks if check not in removed))
-        for name, item in classes.items()
-    }
-
-
 def config_from_data(
     root: Path,
     path: Path,
@@ -1858,7 +1752,6 @@ def config_from_data(
         adapters=adapters,
         validation=validation,
     )
-    classes = _remaining_class_assignments(classes, validation.layer_order_removals)
     required_tiers = _parse_levels(document, path)
     not_applicable = _parse_not_applicable(document, classes, path)
     protect_paths = _parse_protect(document, path)

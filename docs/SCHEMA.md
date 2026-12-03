@@ -1440,37 +1440,35 @@ The ledger uses the current inputs, or the requested revision for `debt --revisi
 By default, `worklist` ranks the active layer's debt.
 Pass explicit check IDs to see their ranked entries.
 
-`check --json` includes `layer_order` with `status` (`pass`, `fail`, or `not_measured`),
-`base` (the judged commit and source, or null), `active_layer` (the base's active layer when
-measured, or null), `reason` (the reason a measurement is unavailable, or null), `refusals`
-(an array of messages), `removed_checks` (an array of historical check removals), and
-`metric_changes` (an array of objects with string fields `id`, `base_version`, and `head_version`).
-`metric_changes` is empty when the comparison detects no version changes. A prune
-that measures the base also reports `base_layers`, the base layer assignments of checks with
-stored entries. The base is selected by `--diff-base`, then HEAD on a dirty
-tree. The gate compares an enforced base check using its layer and the bounds recorded in its
-baseline. The baseline header supplies the base metric version. When both checks have baselines,
-a version mismatch skips the check's entire bound comparison and adds an entry to `metric_changes`
-without affecting the layer-order status. Matching versions are compared bound by bound. The gate
-recognizes a path change for an unambiguous fingerprint in `untyped_interior`
-or `variant_dispatch` when the adapter, reason, expiry and evidence match.
-The original and relocated bounds are compared together. Adapter-specific keys on enforced
-checks are read only when needed to measure an advisory check.
-Base advisory checks use their full specs and the files at that commit. The layer
-comparison drops checks whose adapters are unregistered and advisory checks whose specs fail to
-load, along with their class assignments. Removals appear as `ID (adapter NAME no longer registered)`
-or `ID (LOAD ERROR)`. Invalid common keys, including adapter, layer, enforcement and baseline,
-and unreadable baseline headers still make the order result `not_measured` and place the load
-error in `reason`. Normal policy loading, including `--policy-from`, validates the entire policy.
-A clean tree with debt checks
-and no supplied base reports `not_measured`. A policy without debt checks passes when no base
-is available.
+Layer order ranks work. A baseline entry can be removed or its bound tightened in any layer.
+Prune applies measured improvements across the selected layers.
 
-Reducing or removing a stored bound or switching an advisory check to enforced in a layer
-after the base's active layer rejects the candidate. The refusal names the check, subject,
-and layer, and lists the earlier layer's checks and their debt counts. Bound increases are refused,
-including when a protected baseline replacement has been authorized. Prune applies measured
-improvements in the active layer and reports eligible improvements in later layers that must wait.
+`check --json` includes the following fields under `layer_order`.
+
+| Field | Meaning |
+| --- | --- |
+| `status` | `fail` when `growth` has entries, `not_measured` when the base policy or its baselines cannot be loaded, and `pass` otherwise. |
+| `base` | The judged `commit` and `source`, or null when there is no comparison base. |
+| `growth` | Messages naming the check, subject and layer of each existing entry with a loosened bound or changed bound direction. |
+| `reason` | A diagnostic when comparison is skipped or inputs cannot be read, or null. |
+| `removed_checks` | Historical checks with unregistered adapters, as `ID (adapter NAME no longer registered)`. |
+| `metric_changes` | Skipped checks with different metric versions, as objects with string fields `id`, `base_version`, and `head_version`. |
+
+The comparison uses `--diff-base`, then HEAD on a dirty tree. A base commit without a policy
+permits the candidate baselines. A clean tree with debt checks and no supplied base reports the
+reason for skipping comparison. A policy without debt checks passes silently when no base is
+available. Base policy and baseline read errors reject the run, and an invalid explicit base is
+a usage error when the comparison needs a base. These diagnostics appear in `reason`.
+
+The gate reads common historical check fields and stored baselines without parsing adapter specs
+or measuring advisory findings at the base. The baseline header supplies the base metric version.
+When both checks have baselines and their versions differ, the comparison skips the entire check.
+When versions match, the gate compares the base's existing entries. New entries follow the
+baseline trust and authorization rules. The gate recognizes a path change for an
+unambiguous fingerprint in `untyped_interior` or `variant_dispatch` when the adapter, reason,
+expiry and evidence match. A protected baseline replacement still goes through the growth
+comparison after authorization. Normal policy loading, including `--policy-from`, validates the
+entire policy.
 
 For `comments`, `swallowed_errors`, `compat_shims`, `untyped_interior`,
 `env_surface` and tree-scoped `variant_dispatch`, an optional baseline uses the
@@ -1780,9 +1778,7 @@ Top-level keys:
   It is null before evaluation begins.
 * `widening_reasons` - reasons why targeted measurement uses wider work. Each
   invocation measures current inputs, including when the scope path union is empty.
-* `prune` - the prune request, whether it was performed and its refusal
-  reason. Prune results include `deferred`, an array of objects with `check`
-  and `layer` naming measured improvements that must wait.
+* `prune` - the prune request, whether it was performed and its refusal reason.
 * `trust` - present only on a `--policy-from` result; see below.
 * `error` - present only on a `decision = "error"` document.
 

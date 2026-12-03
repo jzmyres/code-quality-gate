@@ -227,11 +227,6 @@ def _missing_paths(root: Path, paths: tuple[str, ...]) -> bool:
     return any(not _baseline_file_exists(root, path) for path in paths)
 
 
-def has_missing_file(root: Path, adapter: str, entry: BaselineEntry) -> bool:
-    """Check whether a stored subject still has all of its repository files."""
-    return _missing_paths(root, _subject_paths(entry, root, adapter))
-
-
 @dataclass(frozen=True)
 class BaselineScope:
     """Keep file existence separate from the selection covered by a measurement."""
