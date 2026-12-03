@@ -25,7 +25,7 @@ from support import (
     report_value,
 )
 
-from quality_gate import adapter_core, adapters, tools
+from quality_gate import adapter_core, adapters, command, tools
 
 __all__ = ()
 
@@ -120,6 +120,20 @@ class CommandCheckTests(FixtureCase):
         self.assertIn("check: lint (command)", text)
         self.assertIn("check: lint: passed", text)
         self.assertIn("check: passed", text)
+
+    def test_command_preparation_expands_files_and_sets_the_child_budget(self) -> None:
+        self.write_config(with_command('["python3", "{files}"]'))
+        check = adapters.load_config(self.repo).checks["lint"]
+        spec = check.spec
+        assert isinstance(spec, command.CommandSpec)
+        with mock.patch.object(command, "default_workers", return_value=2):
+            prepared, failure = command._prepare_command(
+                check, spec, ["sample.py"], "check: lint", time.monotonic(),
+            )
+        self.assertIsNone(failure)
+        assert prepared is not None
+        self.assertEqual(prepared.argv, ["python3", "sample.py"])
+        self.assertEqual(prepared.env[runner.WORKER_BUDGET_ENV], "2")
 
     def test_command_check_failure_exits_one(self) -> None:
         self.write_config(
