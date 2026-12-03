@@ -573,7 +573,7 @@ reason = "Test data"
         self.assertEqual(report_value(files["pkg/a:literal.py"], "crap", "crap", "status"), "measured")
         self.assertEqual(report_value(files["pkg/excluded.py"], "crap", "crap", "status"), "not measured")
 
-    def test_older_crap_and_clone_rows_are_restored_from_structured_locations(self) -> None:
+    def test_crap_and_clone_rows_attach_to_functions_by_structured_location(self) -> None:
         result = self.run_qg("check", "--json", "--full", env=self.default_tool_env())
         document = self.parse_json(result)
         crap = self.check_by_id(document, "crap")
