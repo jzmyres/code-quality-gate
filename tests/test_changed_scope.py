@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import subprocess
+
 import hashlib
+import random
+import string
 
 from support import (
     BASE_CONFIG,
@@ -35,6 +39,12 @@ baseline = "{SOURCE_BASELINE}"
 
 
 class FullArchiveFixture(FixtureCase):
+    def run_json(
+        self, *args: str, env: dict[str, str] | None = None,
+    ) -> tuple[subprocess.CompletedProcess[str], dict[str, object]]:
+        result = self.run_qg_process("check", "--json", *args, env=env)
+        return result, self.parse_json(result)
+
     def source_base(
         self, source: bytes, *, baseline: list[dict[str, object]], config: str = SOURCE_CONFIG,
     ) -> list[str]:
@@ -73,6 +83,18 @@ class FileScopeTests(FullArchiveFixture):
         self.assertEqual(check["findings"], [])
         self.assertEqual(check["unmeasured_baseline_entries"], ["pkg/mod.py:U+202E"])
         self.assertEqual(check["resolved_baseline_entries"], [])
+        preflight = self.run_qg_process(
+            "preflight", "--json", "--only", "source-chars", *arguments[2:],
+            env=self.default_tool_env(),
+        )
+        self.assertEqual(preflight.returncode, 0, output(preflight))
+        report = self.parse_json(preflight)
+        self.assertEqual(report["decision"], "partial")
+        self.assertFalse(report_value(report, "preflight", "acceptance"))
+        self.assertEqual(
+            self.check_by_id(report, "source-chars")["measurement_scope"],
+            check["measurement_scope"],
+        )
         full, document = self.run_json("--full", *arguments[2:], env=self.default_tool_env())
         self.assertEqual(full.returncode, 0, output(full))
         check = self.check_by_id(document, "source-chars")
@@ -105,6 +127,36 @@ class FileScopeTests(FullArchiveFixture):
         self.assertIn("quality-gate.toml: protected input changed",
                       str(report_value(check, "measurement_scope", "reason")))
         self.assertTrue(check["findings"])
+
+
+    def test_explicit_full_widens_legacy_changed_source_policy(self) -> None:
+        config = SOURCE_CONFIG.replace(
+            'adapter = "source_chars"', 'adapter = "source_chars"\nscope = "changed"\nbase = "HEAD"',
+        )
+        self.write_config(config)
+        self.add_file(
+            SOURCE_BASELINE,
+            baseline_text([], check="source-chars", metric_version="source-chars/1"),
+        )
+        self.add_file("pkg/mod.py", "VALUE = 1  # \u202e\n")
+        self.add_file("tests/test_source.py", "def test_source():\n    assert 1 + 1 == 2\n")
+        self.commit_all()
+        trusted = self.trusted_directory("HEAD")
+        full, document = self.run_json("--full", "--policy-from", str(trusted), env=self.default_tool_env())
+        check = self.check_by_id(document, "source-chars")
+        self.assertEqual(full.returncode, 1, output(full))
+        self.assertEqual(report_value(check, "measurement_scope", "mode"), "full")
+        self.assertTrue(check["findings"])
+
+    def test_prune_refuses_an_explicit_changed_scope_before_writing(self) -> None:
+        arguments = self.source_base(b"VALUE = 1\n", baseline=[])
+        before = self.read_file(SOURCE_BASELINE)
+        refused, document = self.run_json(
+            "--prune", "source-chars", *arguments[:4], env=self.default_tool_env(),
+        )
+        self.assertEqual(refused.returncode, 2, output(refused))
+        self.assertIn("cannot be combined with --prune", str(document.get("error")))
+        self.assertEqual(self.read_file(SOURCE_BASELINE), before)
 
 
 class GraphScopeTests(FixtureCase):
@@ -157,3 +209,23 @@ run = ["python3", "-c", "from pathlib import Path; assert Path('pkg/input.py').i
         check = self.check_by_id(document, "derived")
         self.assertEqual(report_value(check, "measurement_scope", "mode"), "changed")
         self.assertEqual(check["execution"], "completed")
+
+
+class SecretScopeTests(FullArchiveFixture):
+    def test_secret_in_changed_file_still_rejects(self) -> None:
+        config = SOURCE_CONFIG + """
+[checks.secrets]
+adapter = "secrets"
+tier = 1
+enforcement = "enforced"
+"""
+        arguments = self.source_base(b"VALUE = 1\n", baseline=[], config=config)
+        random_bytes = random.Random(4321)
+        token = "ghp_" + "".join(random_bytes.choices(string.ascii_letters + string.digits, k=36))
+        self.add_file("pkg/fake.py", f"TOKEN = {token!r}\n")
+        self.commit_all()
+        result, document = self.run_json(*arguments, env=self.default_tool_env())
+        check = self.check_by_id(document, "secrets")
+        self.assertEqual(result.returncode, 1, document.get("decision"))
+        self.assertEqual(report_value(check, "measurement_scope", "mode"), "changed")
+        self.assertEqual(check["outcome"], "fail")

@@ -63,6 +63,8 @@ class AdapterDescriptor:
     runs_suite: bool = field(kw_only=True)
     measures: MeasurementSource = field(kw_only=True)
     dependency: DependencyKind = field(default="graph", kw_only=True)
+    inventory_wide: bool = field(default=False, kw_only=True)
+    file_scope_refusal: Callable[[object], str | None] | None = field(default=None, kw_only=True)
     layer: str | None = None
     advisory_context_adapters: tuple[str, ...] = ()
     map_fields: tuple[str, ...] = ()
@@ -220,6 +222,8 @@ class AdapterContext:
     inventory_files: list[str] = field(kw_only=True)
     language_drivers: LanguageRegistry = field(kw_only=True)
     graph_cache: GraphCache | None = field(default=None, kw_only=True)
+    file_subset: bool = field(default=False, kw_only=True)
+    whole_tree: bool = field(default=False, kw_only=True)
 
 
 def adapter_selection(

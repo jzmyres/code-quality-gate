@@ -132,7 +132,8 @@ def _global_input(path: str) -> bool:
         name in {
             "conftest.py", "pytest.ini", ".pytest.ini", "pyproject.toml", "setup.cfg", "setup.py",
             "tox.ini", "Pipfile", "Pipfile.lock", "uv.lock", "poetry.lock", "tools.lock.toml",
-            "quality-gate.toml", ".python-version", ".gitmodules",
+            "quality-gate.toml", ".python-version", ".gitmodules", ".gitignore", ".gitattributes",
+            "ruff.toml", ".ruff.toml",
         }
         or name.startswith(("requirements", "pytest_", "test_plugin"))
         or path.startswith((".github/", "plugins/"))

@@ -1364,6 +1364,9 @@ def _scan_secrets(
 ) -> CheckResult:
     root = context.root.resolve()
     selected, tracked = _secrets_paths(root)
+    if context.file_subset:
+        changed = set(context.files)
+        selected = [path for path in selected if path in changed]
     spec = _trusted_proof_spec(context)
     launch = partial(run, cwd=directory, env={}, limits=RunLimits(budget_seconds=budget, capture_limit=None))
     if spec is not None:
@@ -1409,6 +1412,13 @@ def _run_secrets(context: AdapterContext) -> CheckResult:
         )
 
 
+def _file_scope_refusal(spec: object) -> str | None:
+    assert isinstance(spec, _SecretsSpec)
+    if spec.digests:
+        return "exact payload provenance can depend on paths outside the changed files"
+    return None
+
+
 ADAPTER = AdapterDescriptor(
     "secrets",
     ("sha256_provenance", _DIGEST_FIELD_KEY, *_REMOVED_SECRET_KEYS),
@@ -1417,5 +1427,7 @@ ADAPTER = AdapterDescriptor(
     runs_suite=False,
     measures="tree",
     dependency="file",
+    inventory_wide=True,
+    file_scope_refusal=_file_scope_refusal,
     layer="no_debt",
 )

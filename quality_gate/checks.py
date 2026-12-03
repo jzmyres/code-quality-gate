@@ -191,6 +191,7 @@ class _CheckWorkspace:
     config: Config
     files: list[str]
     classes: dict[str, str]
+    inventory: list[str] | None = None
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -417,6 +418,10 @@ _PREFLIGHT_FAIL_FAST: ContextVar[bool] = ContextVar("qg_preflight_fail_fast", de
 _PREFLIGHT_ORDER: ContextVar[tuple[str, ...]] = ContextVar("qg_preflight_order", default=())
 
 
+_FULL_SCOPES = frozenset({"full", "prune", gate_result.MAP_RECORD_SCOPE})
+_WHOLE_TREE: ContextVar[bool] = ContextVar("qg_whole_tree", default=False)
+
+
 _PRUNE_TARGETS: ContextVar[frozenset[str]] = ContextVar("qg_prune_targets", default=frozenset())
 
 
@@ -499,7 +504,9 @@ def _adapter_runner(
         destination.evidence_dir,
         execution.base_override,
         execution.selection,
-        inventory_files=workspace.files,
+        inventory_files=workspace.files if workspace.inventory is None else workspace.inventory,
+        file_subset=workspace.inventory is not None,
+        whole_tree=_WHOLE_TREE.get(),
         language_drivers=language_drivers(),
         graph_cache=execution.graph_cache,
     )
@@ -957,11 +964,11 @@ class _FileMeasurement:
 
 
 def _verified_check_anchor(
-    check: CheckDef,
+    check: CheckDef, root: Path,
 ) -> tuple[impact_anchor.ImpactAnchor, Mapping[str, object]] | None:
     state = impact_anchor.CURRENT_IMPACT.get()
     anchor = state.anchor if state is not None else None
-    if anchor is None or not anchor.still_current():
+    if anchor is None or anchor.authority.root != root or _WHOLE_TREE.get() or not anchor.still_current():
         return None
     previous = anchor.full_check(check.id)
     return (anchor, previous) if previous is not None else None
@@ -970,14 +977,18 @@ def _verified_check_anchor(
 def _changed_file_inputs(check: CheckDef, workspace: CheckInventory) -> _FileMeasurement | None:
     """Bound file-local work to an authenticated full ancestor and the shared Git diff."""
     descriptor = _check_descriptor(check)
-    if descriptor.dependency != "file" or check.adapter in (AdapterName.LINT, "secrets"):
+    if descriptor.dependency != "file":
         return None
-    evidence = _verified_check_anchor(check)
+    if descriptor.file_scope_refusal is not None and descriptor.file_scope_refusal(check.spec):
+        return None
+    evidence = _verified_check_anchor(check, workspace.root)
     if evidence is None:
         return None
     anchor, previous = evidence
     paths = [path for path in workspace.files if path in anchor.changes]
-    selected, _ = select_files(workspace.config, check, paths, workspace.classes)
+    selected = paths if descriptor.inventory_wide else select_files(
+        workspace.config, check, paths, workspace.classes,
+    )[0]
     return _FileMeasurement(paths, anchor, previous) if selected else None
 
 
@@ -1011,7 +1022,7 @@ def _command_scope(check: CheckDef, config: Config) -> _CommandMeasurement | Non
         check.id in other.required for other in config.checks.values()
     ):
         return None
-    evidence = _verified_check_anchor(check)
+    evidence = _verified_check_anchor(check, config.root)
     if evidence is None:
         return None
     anchor, previous = evidence
@@ -1056,7 +1067,8 @@ def _run_selected_check(
     result = _run_check(
         check,
         workspace=_CheckWorkspace(
-            root=workspace.root, config=workspace.config, files=files, classes=workspace.classes
+            root=workspace.root, config=workspace.config, files=files, classes=workspace.classes,
+            inventory=None if changed is None else workspace.files,
         ),
         execution=_CheckExecution(
             prior=prior, base_override=dependencies.diff, graph_cache=dependencies.graph_cache
@@ -1388,7 +1400,13 @@ def _prune_targets_refusal(
         if failure is not None:
             return _prune_refusal(failure.id, requested)
     for identifier in ids:
-        if not _prune_allowed(results, _prune_check_result(results, identifier)):
+        result = _prune_check_result(results, identifier)
+        match result.report_fields.get("measurement_scope"):
+            case {"mode": "changed" | "skipped"}:
+                reason = f"{identifier}: prune requires whole-tree measurement"
+                print(f"check: {reason}", file=sys.stderr)
+                return {"requested": requested, "performed": False, "reason": reason}
+        if not _prune_allowed(results, result):
             return _prune_refusal(identifier, requested)
     return None
 
@@ -1748,6 +1766,8 @@ def _report_measurement_scopes(
         mode = "full"
         state = impact_anchor.CURRENT_IMPACT.get()
         file_widening = state.reason if dependency == "file" and state is not None else None
+        if file_widening is None and descriptor is not None and descriptor.file_scope_refusal and check:
+            file_widening = descriptor.file_scope_refusal(check.spec)
         reason = file_widening or _full_measurement_reason(result) or scope.reason
         base = scope.commit
         impact = result.report_fields.get("test_impact")
@@ -1755,7 +1775,11 @@ def _report_measurement_scopes(
             mode, reason = "not_measured", result.reason
         elif isinstance(impact, dict) and impact.get("mode") in ("delta", "preflight"):
             mode, base = "changed", impact.get("anchor", base)
-        elif check is not None and getattr(check.spec, "scope", None) == "changed":
+        elif (
+            check is not None
+            and getattr(check.spec, "scope", None) == "changed"
+            and (scope.name not in _FULL_SCOPES or check.adapter == AdapterName.MUTATION)
+        ):
             mode = "changed"
             measured_base = (result.measurement or {}).get("base")
             if isinstance(measured_base, dict):
@@ -1845,6 +1869,7 @@ def _check_command(
         None if selection.selected is None else [name for name in selection.selected if name in config.checks]
     )
     token = _PRUNE_TARGETS.set(frozenset(_expand_prune_ids(config, selection.prune_ids)))
+    whole_tree_token = _WHOLE_TREE.set(selection.scope.name in _FULL_SCOPES)
     try:
         run_policy_checks(
             workspace=CheckInventory(
@@ -1861,6 +1886,7 @@ def _check_command(
             recording=_PolicyRecords(results=results, ledger=ledger, export=selection.export),
         )
     finally:
+        _WHOLE_TREE.reset(whole_tree_token)
         _PRUNE_TARGETS.reset(token)
     return _finalize_check(
                root,
@@ -2688,16 +2714,16 @@ def _preflight_evidence(
     if plan.crap_ids and base is None:
         raise UsageError("preflight: diff CRAP requires an existing comparison base")
     bounded = bool(plan.crap_ids or plan.explicit_nodes)
+    bound = impact_anchor.ImpactState(
+        deadline=time.monotonic() + _PREFLIGHT_IMPACT_BUDGET,
+        diff_base=base.commit if base else None, previous_failures=plan.past_failures,
+        explicit_nodes=plan.explicit_nodes, fail_fast=options.fail_fast,
+        test_rates=preflight_history.test_rates(plan.membership),
+    ) if bounded else None
     impact = (
-        impact_anchor.use_impact(
-            root, options.test_impact, trust.identity_before,
-            bounded=impact_anchor.ImpactState(
-                deadline=time.monotonic() + _PREFLIGHT_IMPACT_BUDGET,
-                diff_base=base.commit if base else None, previous_failures=plan.past_failures,
-                explicit_nodes=plan.explicit_nodes, fail_fast=options.fail_fast,
-                test_rates=preflight_history.test_rates(plan.membership),
-            ),
-        ) if bounded else contextlib.nullcontext()
+        impact_anchor.use_impact(root, options.test_impact, trust.identity_before, bounded=bound)
+        if bounded or options.test_impact is not None
+        else contextlib.nullcontext()
     )
     identity = gate_result.consumer_identity(root, strict=True) if bounded else None
     if identity is not None and (not identity["revision"] or identity["dirty"] is not False):

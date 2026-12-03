@@ -15,7 +15,7 @@ from __future__ import annotations
 import itertools
 import time
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Protocol
 
@@ -1105,6 +1105,8 @@ def _run_shape(
     start = time.monotonic()
     spec = check.spec
     assert isinstance(spec, _ShapeSpec)
+    if context.whole_tree:
+        spec = replace(spec, scope="tree")
     try:
         limit = _crap_limit(context.config, spec)
         base = diff_base(context.root, spec.base, resolved=context.base_override)
