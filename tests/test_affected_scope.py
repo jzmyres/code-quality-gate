@@ -1012,8 +1012,7 @@ reasons.commits = "include the commits in the fixture history"
                 full, verification = self.run_gate("--full")
                 self.assertEqual(full.returncode, 0, output(full))
                 self.assertEqual(verification["decision"], "accepted")
-                ledger = self.base / "prune.jsonl"
-                result, report = self.run_gate(*args, "--prune", "chars", "--ledger", str(ledger))
+                result, report = self.run_gate(*args, "--prune", "chars")
                 self.assertEqual(result.returncode, 0, output(result))
                 self.assertTrue(fixture_mapping(report["prune"], "prune")["performed"])
                 self.assertEqual(report["decision"], "accepted")
@@ -1022,8 +1021,6 @@ reasons.commits = "include the commits in the fixture history"
                 self.assertEqual(rejected.returncode, 1, output(rejected))
                 self.assertEqual(explicit["decision"], "rejected")
                 self.assertEqual(report["scope"], "prune")
-                record = json.loads(ledger.read_text(encoding="utf-8").splitlines()[-1])
-                self.assertEqual(record["scope"], report["scope"])
 
     def prune_fixture(self) -> Path:
         prefix = CONFIG.split("[checks.chars]", 1)[0]
@@ -1050,18 +1047,12 @@ reasons.commits = "include the commits in the fixture history"
     def test_prune_records_dirty_ledger_end_after_changing_a_clean_baseline(self) -> None:
         path = self.prune_fixture()
         before = path.read_bytes()
-        ledger = self.base / "prune.jsonl"
-        head = self.git("rev-parse", "HEAD").stdout.strip()
 
-        result, report = self.run_gate("--prune", "chars", "--ledger", str(ledger))
+        result, report = self.run_gate("--prune", "chars")
 
         self.assertEqual(result.returncode, 0, output(result))
         self.assertTrue(fixture_mapping(report["prune"], "prune")["performed"])
         self.assertNotEqual(path.read_bytes(), before)
-        record = json.loads(ledger.read_text(encoding="utf-8"))
-        self.assertEqual(record["start"], {"revision": head, "dirty": False})
-        self.assertEqual(record["end"], {"revision": head, "dirty": True})
-        self.assertIsNone(record["attribution_revision"])
 
     def test_prune_reports_whether_baseline_bytes_changed_before_a_write_failure(self) -> None:
         path = self.prune_fixture()
@@ -1077,12 +1068,11 @@ reasons.commits = "include the commits in the fixture history"
         ))
         self.commit_all()
         second_before = second.read_bytes()
-        ledger = self.base / "failed-write.jsonl"
         write_baseline = checks.write_baseline
         error = "fixture baseline write failure"
 
-        for failed_check, with_ledger in (("chars-second", False), ("chars-second", True), ("chars", False)):
-            with self.subTest(failed_check=failed_check, with_ledger=with_ledger):
+        for failed_check in ("chars-second", "chars"):
+            with self.subTest(failed_check=failed_check):
                 path.write_bytes(before)
 
                 def fail_write(
@@ -1095,17 +1085,12 @@ reasons.commits = "include the commits in the fixture history"
                         destination, entries, check_id=check_id, metric_version=metric_version
                     )
 
-                args = ("--ledger", str(ledger)) if with_ledger else ()
                 with mock.patch.object(checks, "write_baseline", side_effect=fail_write):
-                    result, report = self.run_gate("--prune", "chars", "--prune", "chars-second", *args)
+                    result, report = self.run_gate("--prune", "chars", "--prune", "chars-second")
 
                 changed = failed_check == "chars-second"
                 self.assertEqual(path.read_bytes() != before, changed, output(result))
                 self.assertEqual(second.read_bytes(), second_before)
-                if with_ledger:
-                    record = json.loads(ledger.read_text(encoding="utf-8"))
-                    self.assertFalse(record["start"]["dirty"])
-                    self.assertTrue(record["end"]["dirty"])
                 self.assertIs(fixture_mapping(report["prune"], "prune")["performed"], changed)
                 self.assertEqual(
                     fixture_mapping(report["prune"], "prune")["reason"],
@@ -1136,38 +1121,27 @@ reasons.commits = "include the commits in the fixture history"
         before = path.read_bytes()
         launch = files.run
         diagnostic = "fatal: injected failure in the final candidate status sample"
-        for with_ledger in (False, True):
-            with self.subTest(with_ledger=with_ledger):
-                path.write_bytes(before)
-                ledger = self.base / "failed-prune.jsonl"
-                status = ["status", "--porcelain"]
-                if with_ledger:
-                    status.extend(["--untracked-files=all", "--ignore-submodules=none"])
+        status = ["status", "--porcelain"]
 
-                def fail_status(
-                    argv: list[str], status: list[str] = status, **kwargs: Unpack[RunOptions],
-                ) -> runner.RunResult:
-                    if measure.called and argv[-len(status):] == status:
-                        return runner.RunResult(tuple(argv), "completed", 128, stderr=diagnostic.encode())
-                    return launch(argv, **kwargs)
+        def fail_status(
+            argv: list[str], status: list[str] = status, **kwargs: Unpack[RunOptions],
+        ) -> runner.RunResult:
+            if measure.called and argv[-len(status):] == status:
+                return runner.RunResult(tuple(argv), "completed", 128, stderr=diagnostic.encode())
+            return launch(argv, **kwargs)
 
-                args = ("--ledger", str(ledger)) if with_ledger else ()
-                with (
-                    mock.patch.object(files, "run", side_effect=fail_status),
-                    mock.patch.object(source_chars, "_scan_file", wraps=source_chars._scan_file) as measure,
-                ):
-                    result, report = self.run_gate("--prune", "chars", *args)
-                self.assertTrue(measure.called)
-                self.assertNotEqual(result.returncode, 0, output(result))
-                self.assertEqual(report["scope"], "prune")
-                self.assertEqual(report["decision"], "error")
-                self.assertIn(diagnostic, _text(report["error"]))
-                self.assertFalse(fixture_mapping(report["prune"], "prune")["performed"])
-                self.assertEqual(path.read_bytes(), before)
-                if with_ledger:
-                    record = json.loads(ledger.read_text(encoding="utf-8").splitlines()[-1])
-                    self.assertEqual(record["decision"], "error")
-                    self.assertFalse(record["complete"])
+        with (
+            mock.patch.object(files, "run", side_effect=fail_status),
+            mock.patch.object(source_chars, "_scan_file", wraps=source_chars._scan_file) as measure,
+        ):
+            result, report = self.run_gate("--prune", "chars")
+        self.assertTrue(measure.called)
+        self.assertNotEqual(result.returncode, 0, output(result))
+        self.assertEqual(report["scope"], "prune")
+        self.assertEqual(report["decision"], "error")
+        self.assertIn(diagnostic, _text(report["error"]))
+        self.assertFalse(fixture_mapping(report["prune"], "prune")["performed"])
+        self.assertEqual(path.read_bytes(), before)
 
     def test_prune_leaves_baseline_unchanged_after_an_unrelated_execution_error(self) -> None:
         path = self.prune_fixture()

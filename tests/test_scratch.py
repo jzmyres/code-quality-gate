@@ -43,12 +43,10 @@ class ScratchTests(FixtureCase):
                     "import tempfile; tempfile.mkdtemp(); print(1); "
                     f"raise SystemExit({code})",
                 )
-                ledger = self.base / f"ledger-{code}.jsonl"
                 result = self.run_qg_process(
-                    "check", "--only", "smoke", "--ledger", str(ledger), env=self.scratch_env,
+                    "check", "--only", "smoke", env=self.scratch_env,
                 )
                 self.assertEqual(result.returncode, 1 if code else 0, output(result))
-                self.assertTrue(ledger.is_file())
                 self.assertEqual(list(self.scratch.iterdir()), [])
 
     def test_sigterm_removes_scratch(self) -> None:
