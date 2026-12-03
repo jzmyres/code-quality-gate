@@ -178,13 +178,19 @@ def _command_failure(
     )
 
 
-def _expanded_or_failure(
+@dataclass(frozen=True)
+class _PreparedCommand:
+    argv: list[str]
+    env: dict[str, str]
+
+
+def _prepare_command(
     check: CheckDef,
     spec: CommandSpec,
     selected: list[str],
     prefix: str,
     start: float,
-) -> tuple[list[str] | None, CheckResult | None]:
+) -> tuple[_PreparedCommand | None, CheckResult | None]:
     try:
         mark_step("command preparation")
         expanded, unsupported = _expand_run(spec, selected)
@@ -210,7 +216,15 @@ def _expanded_or_failure(
             execution=ERROR,
             diagnostics=Diagnostics(error=unsupported),
         )
-    return expanded, None
+    assert expanded is not None
+    mark_step("command")
+    try:
+        env = {**os.environ, WORKER_BUDGET_ENV: str(default_workers())}
+    except OSError as error:
+        return None, _command_failure(
+            check, spec, start, prefix, str(error), outcome=ERROR, execution=EXECUTION_ERROR,
+        )
+    return _PreparedCommand(expanded, env), None
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -426,24 +440,17 @@ def _run_command(context: AdapterContext) -> CheckResult:
             f"no files selected (classes: {format_class_names(names)}); "
             "zero inputs is not a pass",
         )
-    expanded, failure = _expanded_or_failure(
+    prepared, failure = _prepare_command(
         check, spec, selected, prefix, start
     )
     if failure is not None:
         return failure
-    assert expanded is not None
+    assert prepared is not None
     deadline = start + spec.budget_seconds
-    mark_step("command")
-    try:
-        env = {**os.environ, WORKER_BUDGET_ENV: str(default_workers())}
-    except OSError as error:
-        return _command_failure(
-            check, spec, start, prefix, str(error), outcome=ERROR, execution=EXECUTION_ERROR,
-        )
     result = run(
-        expanded,
+        prepared.argv,
         cwd=root,
-        env=env,
+        env=prepared.env,
         limits=RunLimits(budget_seconds=max(0.0, deadline - time.monotonic())),
     )
     diagnostics = result.diagnostics()
