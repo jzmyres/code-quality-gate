@@ -295,10 +295,10 @@ class _ScannerProcess:
         )
 
     def batch(self, commands: list[list[str]]) -> list[RunResult]:
+        """Isolate each supervisor's adopted descendants from the other batches."""
         workers = _batch_workers(len(commands))
         if workers == 1:
             return [self.run(command) for command in commands]
-        # The process runner reaps adopted descendants. Each worker needs its own process tree.
         try:
             with ProcessPoolExecutor(max_workers=workers, mp_context=get_context("spawn")) as pool:
                 return list(pool.map(self.run, commands))
