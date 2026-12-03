@@ -106,12 +106,6 @@ reason = "accepted: tests of the generic core; owner hubs A"
 accepted = true
 
 [[entry]]
-subject = "tests/test_python_crap.py"
-bound = 1
-reason = "accepted: tests of the generic core; owner hubs A"
-accepted = true
-
-[[entry]]
 subject = "tests/test_python_tests.py"
 bound = 1
 reason = "accepted: tests of the generic core; owner hubs A"
