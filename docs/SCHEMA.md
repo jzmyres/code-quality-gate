@@ -2507,8 +2507,8 @@ An output write failure exits 2 and names `PATH`.
 
 `qg.py --repo DIR survey --map PATH` builds an in-memory policy from tracked
 files using supported language suffixes. It runs the enforced module graph
-with its structural rules and declares no modules. The map derives modules
-from top-level folders and uses `root` for top-level source files. It records
+with its structural rules and declares no modules. The map assigns every tracked
+file to its top-level folder and uses `root` for top-level files. It records
 the derived policy digest and reports graph findings with the usual evidence.
 Survey exits 0 whenever it writes the snapshot.
 
@@ -2540,7 +2540,7 @@ errors that name the input. The projection uses the saved evidence and reads no 
 | `baseline_entries` | Reported baseline evidence. Each row has `check` and `status`. A `reported` entry has its original `finding` and `kind`. A `resolved` or `not measured` entry has its `subject`. |
 | `inventory` | The inventory check's `measurement.inventory` array. An error result without an inventory check has an empty array. |
 | `unreported_findings` | The unavailable-overlay object that applies to a check missing from a node's `findings` object. |
-| `modules` | Module nodes sorted by name, followed by an `unassigned` node if needed. When a run records `module-graph` ownership, the map uses it. Otherwise, the map derives each recorded code path's owner from its top-level folder and uses `root` for top-level code files. The projection identifies code paths from survey source classifications, or from the check result's code-class obligations and graph module paths. Files without an owner go under `unassigned`. |
+| `modules` | Module nodes sorted by name, followed by an `unassigned` node if needed. Survey maps assign every tracked file to its top-level folder and use `root` for top-level files. A check map uses recorded `module-graph` ownership when present. Otherwise, it derives owners from top-level folders for code paths identified by the check result's code-class obligations and graph module paths, using `root` for top-level code files. Files without an owner go under `unassigned`. |
 
 Every unavailable-overlay object has `status: "not measured"` and a string `reason`.
 File and function churn and hotspot overlays use the unavailable `history` report's reason.
@@ -2557,11 +2557,11 @@ satisfied. Remaining findings have kind `measurement`.
 
 | Node | Field | Contents |
 | --- | --- | --- |
-| Module | `name` | Module name or the fallback bucket `unassigned`. |
-| Module | `ownership` | Exactly `{"status": "measured"}` when the result carries an ownership record, or `{"status": "derived", "rule": "top-level folder"}` when the map derives ownership. |
+| Module | `name` | Module name or the fallback bucket `unassigned`. In surveys, a tracked file's module is its top-level folder or `root` for a top-level file. |
+| Module | `ownership` | Exactly `{"status": "measured"}` when a check result carries an ownership record, or `{"status": "derived", "rule": "top-level folder"}` when the map derives ownership. Survey maps derive ownership for every tracked file, including Gitlinks. |
 | Module | `layer_debt` | An object with `status: "measured"` and `counts` keyed by layer. Each finding contributes once to its check's layer for each module owning one of its recorded paths through recorded or derived ownership. Counts cover the saved findings, and layers without attributed findings are omitted. |
 | Module | `size` | Required report-only object with `status: "measured"` and integer `files`, `text_files`, and `lines`. Counts cover every file in the node, including `unassigned`. All files count toward `files`. Only inventory rows with `kind: "text"` contribute to `text_files` and the sum of `lines`. |
-| Module | `fan_in` | Required report-only object with `status: "measured"` and `modules`, the sorted, distinct owners of source files with a `module_graph_edges` edge into a file owned by this module. Edges between files in the same module, edges without two owners, and history coupling are excluded. If `module_graph_edges` has `status: "not measured"`, this object carries the same status and `reason`. |
+| Module | `fan_in` | Required report-only object with `status: "measured"` and `modules`, the sorted, distinct owners of source files with a `module_graph_edges` edge into a file owned by this module. Edges between files in the same module, edges without two owners, and history coupling are excluded. A survey module with no source files selected for graph measurement reports an empty `modules` list. Otherwise, if `module_graph_edges` has `status: "not measured"`, this object carries the same status and `reason`. |
 | Module | `public_definitions` | Required report-only object with `status: "measured"` and an integer `count` of CRAP function rows with `public: true` when every function row in the module has a `public` flag. A module with no function rows reports zero. If any row lacks the flag, including in older saved results, the object has `status: "not measured"` and reason `no public-name rule for CHECK`, listing each affected check ID once in sorted order. Survey counts source definitions by the language's public-name rule and reports `not measured` when a source has no public-name rule or the definitions could not be read. |
 | File or module | `finding_counts` | Counts keyed by `blocking`, `baselined`, and `measurement`. A finding contributes once per distinct file and once per distinct module it touches, including the `unassigned` bucket. |
 | Module | `files` | File nodes sorted by path. Includes all inventoried paths and paths evidenced by ownership, graph measurements and selections, the change scope, findings, or CRAP measurements. History overlays apply to those paths. |

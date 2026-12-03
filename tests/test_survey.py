@@ -7,10 +7,18 @@ from support import FixtureCase, output, report_array
 from support_json import report_object, report_rows
 
 from quality_gate import adapters, files, gate_result
+from quality_gate.json_input import JsonObject
 
 
 class SurveyTests(FixtureCase):
     """Cover map output and the derived check's inputs."""
+
+    def survey_snapshot(self) -> JsonObject:
+        """Run the survey command and read its map."""
+        path = self.base / "survey.json"
+        result = self.run_qg("survey", "--map", str(path))
+        self.assertEqual(result.returncode, 0, output(result))
+        return report_object(json.loads(path.read_text(encoding="utf-8")))
 
     def test_survey_without_policy_reports_the_cycle_and_leaves_a_clean_tree(self) -> None:
         """Project the normal graph findings without changing the checkout."""
@@ -29,7 +37,7 @@ class SurveyTests(FixtureCase):
         self.assertEqual(snapshot["schema"], "repo-map/1")
         self.assertIs(snapshot["survey"], expr2=True)
         modules = {row["name"]: row for row in report_rows(snapshot, "modules")}
-        self.assertEqual(set(modules), {"a", "b", "root", "unassigned"})
+        self.assertEqual(set(modules), {"a", "b", "root"})
         first = report_object(modules["a"])
         self.assertEqual(first["size"], {"status": "measured", "files": 1, "text_files": 1, "lines": 4})
         self.assertEqual(first["fan_in"], {"status": "measured", "modules": ["b"]})
@@ -60,12 +68,36 @@ class SurveyTests(FixtureCase):
         modules = {row["name"]: row for row in report_rows(snapshot, "modules")}
         self.assertEqual({
             node["name"]: [file["path"] for file in report_rows(node, "files")]
-            for node in modules.values() if node["name"] != "unassigned"
-        }, {"a": ["a/one.py", "a/two.py"], "root": ["script.sh"]})
+            for node in modules.values()
+        }, {"a": ["a/one.py", "a/two.py"], "root": [".gitignore", "README.md", "script.sh"]})
         for name in ("a", "root"):
             self.assertEqual(modules[name]["ownership"], {"status": "derived", "rule": "top-level folder"})
         self.assertNotIn("open-interface", path.read_text(encoding="utf-8"))
         self.assertEqual(snapshot["failed_checks"], [], output(result))
+
+    def test_survey_assigns_every_tracked_file_to_a_module(self) -> None:
+        """Group files without graph support by their top-level folders."""
+        self.config_path.unlink()
+        for name in ("a.py", ".gitignore", "README.md"):
+            (self.repo / name).unlink()
+        self.add_file("go/main.go", "package main\n\nfunc main() {}\n")
+        self.add_file("docs/guide.md", "# Guide\n")
+        self.add_file("Makefile", "all:\n")
+        self.commit_all()
+
+        snapshot = self.survey_snapshot()
+        modules = {row["name"]: row for row in report_rows(snapshot, "modules")}
+        with self.subTest("ownership"):
+            self.assertEqual({
+                name: [file["path"] for file in report_rows(node, "files")]
+                for name, node in modules.items()
+            }, {"docs": ["docs/guide.md"], "go": ["go/main.go"], "root": ["Makefile"]})
+        with self.subTest("measurements"):
+            self.assertIn("docs", modules)
+            docs = modules["docs"]
+            self.assertEqual(report_object(docs, "size")["files"], 1)
+            self.assertEqual(docs["public_definitions"], {"status": "measured", "count": 0})
+            self.assertEqual(docs["fan_in"], {"status": "measured", "modules": []})
 
     def test_survey_ignores_checkout_policy_and_untracked_sources(self) -> None:
         """Count public Python definitions and exclude untracked files."""
@@ -93,13 +125,15 @@ class SurveyTests(FixtureCase):
         self.config_path.unlink()
         (self.repo / "a.py").unlink()
         self.commit_all()
-        path = self.base / "survey.json"
+        head = self.git("rev-parse", "HEAD").stdout.strip()
+        self.git("update-index", "--add", "--cacheinfo", f"160000,{head},vendor/submodule")
 
-        result = self.run_qg("survey", "--map", str(path))
-        self.assertEqual(result.returncode, 0, output(result))
-        snapshot = report_object(json.loads(path.read_text(encoding="utf-8")))
+        snapshot = self.survey_snapshot()
         self.assertEqual(snapshot["module_graph_edges"], [])
-        self.assertEqual([row["name"] for row in report_rows(snapshot, "modules")], ["unassigned"])
+        root, vendor = report_rows(snapshot, "modules")
+        self.assertEqual((root["name"], vendor["name"]), ("root", "vendor"))
+        gitlink, = report_rows(vendor, "files")
+        self.assertEqual((gitlink["path"], gitlink["kind"]), ("vendor/submodule", "gitlink"))
         check = adapters.survey_graph_check(self.repo, self.config_path, [])
         self.assertIsNone(check.baseline)
         self.assertEqual(files.selection_classes(config, check), [])
