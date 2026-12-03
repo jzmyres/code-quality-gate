@@ -10,7 +10,7 @@ import sys
 import tempfile
 import time
 import unittest
-from dataclasses import replace
+from dataclasses import make_dataclass, replace
 from pathlib import Path
 from unittest import mock
 
@@ -1557,6 +1557,29 @@ class PreparationRaceTests(TrustCase):
 
 
 class IdentityTrustTests(TrustCase):
+    def test_effective_baseline_digest_ignores_default_field_omitted_by_writer(self) -> None:
+        extended_entry: type[ratchet.BaselineEntry] = make_dataclass(
+            "ExtendedEntry", [("note", str, "")], bases=(ratchet.BaselineEntry,), frozen=True,
+        )
+
+        self.write_config(with_clones())
+        self.write_clones_baseline()
+        prepared = prepare_trust(self.repo, self.directory_revision(), [])
+        self.addCleanup(prepared.close)
+        key = "baseline quality-gate-clones.toml"
+        before = trust._effective_identity(prepared)[key]
+        check = prepared.config.checks["clones"]
+        assert check.effective_baseline is not None
+        check_entries = [
+            extended_entry(
+                entry.subject, entry.bound, entry.reason, entry.expires,
+                entry.extras, entry.direction, entry.accepted,
+            )
+            for entry in check.effective_baseline
+        ]
+        prepared.config.checks["clones"] = replace(check, effective_baseline=tuple(check_entries))
+        self.assertEqual(trust._effective_identity(prepared)[key], before)
+
     def test_effective_baseline_digest_uses_canonical_utf8(self) -> None:
         path = "caf\u00e9.py"
         reason = "cr\u00e8me"
@@ -1577,13 +1600,20 @@ baseline = "quality-gate-source-chars.toml"
         self.assertEqual(result.returncode, 0, output(result))
         self.assertEqual(document["decision"], "accepted_with_exceptions")
         canonical = (
-            '{"check":"source-chars","entries":[{"accepted":false,"bound":1,"direction":"max","expires":null,'
-            f'"extras":{{}},"reason":"{reason}","subject":"{subject}"}}],"metric_version":"source-chars/1"}}'
+            'check = "source-chars"\n'
+            'metric_version = "source-chars/1"\n\n'
+            '[[entry]]\n'
+            f'subject = "{subject}"\n'
+            'bound = 1\n'
+            f'reason = "{reason}"\n'
         )
         expected = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
-        for snapshot in ("identity_before", "identity_after"):
-            inputs = report_object(document, 'trust', snapshot, 'effective_inputs')
-            self.assertEqual(inputs["baseline quality-gate-source-chars.toml"], expected)
+        key = "baseline quality-gate-source-chars.toml"
+        digests = [
+            report_object(document, "trust", snapshot, "effective_inputs")[key]
+            for snapshot in ("identity_before", "identity_after")
+        ]
+        self.assertEqual(digests, [expected, expected])
 
     def check_gate_identity(self) -> tuple[subprocess.CompletedProcess[str], dict[str, object]]:
         revision = self.directory_revision()

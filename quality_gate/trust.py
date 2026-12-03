@@ -18,9 +18,9 @@ import sys
 import tempfile
 from collections.abc import Iterator, Mapping
 from contextlib import AbstractContextManager
-from dataclasses import asdict, dataclass, field, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
-from typing import Final, Literal, TypedDict
+from typing import Final, Literal
 
 from . import policy
 from . import tools as tools_module
@@ -57,6 +57,7 @@ RESULT_SCHEMA = 4
 REVISION_GIT_BUDGET_SECONDS = 60.0
 _BLOCKED = "blocked"
 _GATE_FILES_FIELD: Final = "files"
+_TOOL_PIN_KEYS = ("name", "version", "url", "sha256", "payload_sha256", "binary", "format")
 
 
 @dataclass(frozen=True)
@@ -823,19 +824,16 @@ def _file_identity_sha256(path: Path) -> str | None:
         return "refused"
 
 
-class _BaselineIdentity(TypedDict):
-    check: str
-    metric_version: str
-    entries: list[BaselineEntry]
-
-
-def _object_sha256(value: dict[str, Tool] | _BaselineIdentity) -> str:
+def _tool_pins_sha256(tools: dict[str, Tool]) -> str:
+    pins = {
+        name: {key: getattr(tool, key) for key in _TOOL_PIN_KEYS}
+        for name, tool in tools.items()
+    }
     encoded = json.dumps(
-        value,
+        pins,
         sort_keys=True,
         separators=(",", ":"),
         ensure_ascii=False,
-        default=lambda item: asdict(item) if isinstance(item, (BaselineEntry, Tool)) else str(item),
     ).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
 
@@ -844,19 +842,16 @@ def _effective_identity(trust: Trust) -> dict[str, str | None]:
     inputs = {
         f"policy {POLICY_NAME}": _file_identity_sha256(trust.config.path),
         f"tool lock {LOCK_NAME}": _file_identity_sha256(trust.lock_path),
-        "tool pins": _object_sha256(trust.lock_tools),
+        "tool pins": _tool_pins_sha256(trust.lock_tools),
     }
     for check in trust.config.checks.values():
         if check.effective_baseline is None:
             continue
         relative = _check_baseline_name(check, trust.root)
-        inputs[f"baseline {relative}"] = _object_sha256(
-            _BaselineIdentity(
-                check=check.id,
-                metric_version=check.metric_version,
-                entries=list(check.effective_baseline),
-            )
+        raw = baseline_bytes(
+            list(check.effective_baseline), check_id=check.id, metric_version=check.metric_version,
         )
+        inputs[f"baseline {relative}"] = _sha256(raw)
     return inputs
 
 

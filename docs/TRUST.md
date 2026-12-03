@@ -270,12 +270,15 @@ missing tool install is recorded as
 path that is refused as a non-regular file is recorded as `refused`.
 
 The `effective_inputs` identity maps `policy quality-gate.toml` and
-`tool lock tools.lock.toml` to file SHA-256 values and `tool pins` to the
-captured tool definitions' digest. Each `baseline PATH` value is the SHA-256
-of UTF-8 JSON containing the check id, metric version, and validated entries
-in order, including bounds, reasons, expiry and metadata. JSON object keys are
-sorted, separators are `,` and `:`, dates are ISO strings, and non-ASCII text
-is encoded directly. The same encoding is used for the `tool pins` digest.
+`tool lock tools.lock.toml` to file SHA-256 values. Each `baseline PATH` value
+is the SHA-256 of the canonical UTF-8 file text the baseline writer produces
+for the effective entries, check id, and metric version. The `tool pins`
+digest hashes compact UTF-8 JSON with sorted keys. Each pin includes exactly
+the lock keys `name`, `version`, `url`, `sha256`, `payload_sha256`, `binary`,
+and `format`, with `name` taken from the lock's table name.
+
+Expect a one-time change to every recorded trust identity at the next pin bump
+as the canonical baseline digests take effect.
 
 ## Result document
 
