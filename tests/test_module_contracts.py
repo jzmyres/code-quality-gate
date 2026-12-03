@@ -242,10 +242,10 @@ class ShippedCapabilityTests(unittest.TestCase):
             config = load_config(repo)
             survey = "quality_gate/survey.py"
             owners = [name for name, module in config.modules.items() if survey in module.files]
-            self.assertEqual(owners, ["composition"])
-            self.assertIn(survey, config.modules["composition"].entry_points)
+            self.assertEqual(owners, ["app"])
+            self.assertIn(survey, config.modules["app"].entry_points)
             self.assertEqual(config.capabilities, {
-                "run-quality-gate": CapabilityDef(owner="core", entry_points=("qg.py",)),
+                "run-quality-gate": CapabilityDef(owner="app", entry_points=("qg.py",)),
                 "run-coverage-driver": CapabilityDef(
                     owner="python", entry_points=("quality_gate/covrun.py",),
                 ),

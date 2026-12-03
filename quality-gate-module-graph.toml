@@ -2,7 +2,12 @@ check = "module-graph"
 metric_version = "module-graph/4"
 
 [[entry]]
-subject = '["module-cycle","composition","core","crap","elisp","elisp-crap","elisp-tests","fails-first","mutation","other-adapters","python","python-crap","python-tests","ratchet","shell","shell-crap","test-results"]'
+subject = '["module-cycle","core","crap","elisp","elisp-crap","elisp-tests","other-adapters","ratchet","test-results"]'
+bound = 1
+reason = "module-cycle architecture debt: queue row GAD"
+
+[[entry]]
+subject = '["module-cycle","python","python-tests"]'
 bound = 1
 reason = "module-cycle architecture debt: queue row GAD"
 

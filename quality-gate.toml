@@ -167,12 +167,9 @@ reason = "AGPL-3.0 licence text"
 
 [modules.core]
 files = [
-    "qg.py",
     "quality_gate/__init__.py",
     "quality_gate/adapter_core.py",
     "quality_gate/api_shape.py",
-    "quality_gate/checks.py",
-    "quality_gate/cli.py",
     "quality_gate/comments.py",
     "quality_gate/compat_shims.py",
     "quality_gate/domain_model.py",
@@ -199,14 +196,10 @@ files = [
     "quality_gate/tools.py",
     "quality_gate/type_check.py",
     "quality_gate/untyped_interior.py",
-    "quality_gate/trust.py",
-    "quality_gate/worklist.py",
 ]
 entry_points = [
     "quality_gate/adapter_core.py",
     "quality_gate/api_shape.py",
-    "quality_gate/checks.py",
-    "quality_gate/cli.py",
     "quality_gate/comments.py",
     "quality_gate/compat_shims.py",
     "quality_gate/domain_model.py",
@@ -232,19 +225,35 @@ entry_points = [
     "quality_gate/tools.py",
     "quality_gate/type_check.py",
     "quality_gate/untyped_interior.py",
-    "quality_gate/trust.py",
-    "quality_gate/worklist.py",
 ]
-allowed_dependencies = ["composition", "other-adapters", "ratchet", "elisp-tests"]
+allowed_dependencies = ["other-adapters", "ratchet", "elisp-tests"]
 
 [modules.composition]
-files = ["quality_gate/adapters.py", "quality_gate/change_cost.py", "quality_gate/history.py", "quality_gate/survey.py", "quality_gate/test_cost.py"]
-entry_points = ["quality_gate/adapters.py", "quality_gate/change_cost.py", "quality_gate/history.py", "quality_gate/survey.py", "quality_gate/test_cost.py"]
+files = ["quality_gate/adapters.py", "quality_gate/change_cost.py", "quality_gate/history.py", "quality_gate/test_cost.py"]
+entry_points = ["quality_gate/adapters.py", "quality_gate/change_cost.py", "quality_gate/history.py", "quality_gate/test_cost.py"]
 allowed_dependencies = [
     "core", "python", "elisp", "shell", "other-adapters", "ratchet", "crap", "python-crap",
     "elisp-crap", "shell-crap", "python-tests", "elisp-tests", "fails-first", "mutation", "test-results",
     "python-syntax",
 ]
+
+[modules.app]
+files = [
+    "qg.py",
+    "quality_gate/checks.py",
+    "quality_gate/cli.py",
+    "quality_gate/survey.py",
+    "quality_gate/trust.py",
+    "quality_gate/worklist.py",
+]
+entry_points = [
+    "quality_gate/checks.py",
+    "quality_gate/cli.py",
+    "quality_gate/survey.py",
+    "quality_gate/trust.py",
+    "quality_gate/worklist.py",
+]
+allowed_dependencies = ["composition", "core", "ratchet"]
 
 [modules.python]
 files = [
@@ -394,7 +403,7 @@ allowed_dependencies = ["core", "test-results"]
 files = ["tests/*.py", "tests/elisp/*.el"]
 entry_points = []
 allowed_dependencies = [
-    "core", "composition", "python", "elisp", "shell", "other-adapters", "ratchet", "crap", "python-crap", "elisp-crap",
+    "app", "core", "composition", "python", "elisp", "shell", "other-adapters", "ratchet", "crap", "python-crap", "elisp-crap",
     "python-tests", "elisp-tests", "test-results", "fails-first", "mutation",
 ]
 
@@ -404,7 +413,7 @@ entry_points = ["scripts/pre-push"]
 allowed_dependencies = ["core"]
 
 [capabilities.run-quality-gate]
-owner = "core"
+owner = "app"
 entry_points = ["qg.py"]
 
 [capabilities.run-coverage-driver]
