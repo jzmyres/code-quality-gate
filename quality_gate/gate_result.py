@@ -41,6 +41,7 @@ from .files import (
 from .graph_evidence import GRAPH_EDGES_FIELD, GRAPH_MODULES_FIELD
 from .json_input import JsonObject, JsonValue, load_json, mapping, optional_field
 from .policy import (
+    HYGIENE,
     INVENTORY,
     TOP_LEVEL_KEYS,
     LAYER_ORDER,
@@ -2095,13 +2096,17 @@ def _with_map_adapter(check: _MapCheck, adapters: Mapping[str, PolicyAdapter]) -
     return row
 
 
-def _map_validate(document: JsonObject, adapters: Mapping[str, PolicyAdapter]) -> list[_MapCheck]:
+def _map_validate(
+    document: JsonObject, adapters: Mapping[str, PolicyAdapter], *, survey: bool,
+) -> list[_MapCheck]:
     _map_validate_header(document)
     rows = _map_list(document.get(CHECKS_FIELD), dict, CHECKS_FIELD)
     checks = [_with_map_adapter(row, adapters) for row in rows if _map_check_shape(row)]
-    _require(condition=len({row["id"] for row in checks}) == len(checks), field="unique check IDs")
+    identifiers = {row["id"] for row in checks}
+    _require(condition=len(identifiers) == len(checks), field="unique check IDs")
     if document["decision"] != ERROR:
-        _require(condition={"inventory", "hygiene"} <= {row["id"] for row in checks}, field="built-in checks")
+        builtins = {INVENTORY} if survey else {INVENTORY, HYGIENE}
+        _require(condition=builtins <= identifiers, field="built-in checks")
     return checks
 
 
@@ -2701,7 +2706,7 @@ def _map_modules(
     findings: dict[str, list[_MapFinding]],
     source: _MapInput,
     edges: _ModuleGraphEdges,
-    function_rows: Mapping[str | None, list[tuple[str, _Record]]],
+    definitions: Mapping[str | None, _Record],
 ) -> list[_Record]:
     owners = source.owners
     file_owners = owners or {}
@@ -2718,7 +2723,7 @@ def _map_modules(
         {
             **_module_node(name, by_name[name], _finding_counts(by_module[name]), dict(debt[name]), {
                 "fan_in": _module_fan_in(name, edges, incoming),
-                "public_definitions": _module_public_definitions(function_rows.get(name, [])),
+                "public_definitions": definitions.get(name, {"status": "measured", "count": 0}),
             }),
             **status_fields,
         }
@@ -2760,11 +2765,16 @@ def _inventory_lines(row: JsonObject, path: str, kind: str) -> int | None:
     return optional_field(lines, int, field)
 
 
-def _attach_inventory(files: dict[str, _FileNode], inventory: list[JsonObject]) -> None:
+def _attach_inventory(
+    files: dict[str, _FileNode], inventory: list[JsonObject], *, survey: bool,
+) -> None:
+    kinds = {"text", "binary", "gitlink", "not_regular"}
+    if survey:
+        kinds.add("unmeasured")
     for row in inventory:
         path = _map_text(row, PATH_FIELD)
         kind = row.get(KIND_FIELD)
-        if not isinstance(kind, str) or kind not in ("text", "binary", "gitlink", "not_regular"):
+        if not isinstance(kind, str) or kind not in kinds:
             raise ValueError(f"invalid or missing inventory.kind for {path!r}")
         file = _file_node(files, path)
         class_field = f"inventory.class for {path!r}"
@@ -2776,29 +2786,60 @@ def _attach_inventory(files: dict[str, _FileNode], inventory: list[JsonObject]) 
 
 def _map_tree(
     source: _MapInput, findings: dict[str, list[_MapFinding]], edges: _ModuleGraphEdges,
+    survey_definitions: Mapping[str, int | None] | None,
 ) -> list[_Record]:
     files: dict[str, _FileNode] = {}
     function_rows: dict[str | None, list[tuple[str, _Record]]] = defaultdict(list)
     owners = source.owners or {}
     for path in [*source.changed_paths, *owners]:
         _file_node(files, path)
-    _attach_inventory(files, source.inventory)
+    _attach_inventory(files, source.inventory, survey=survey_definitions is not None)
     for check in source.checks:
         _attach_findings(files, check["id"], findings[check["id"]])
         _add_measured_paths(files, check)
         if _declares_measurement(check, "function_measurements"):
-            for row in _crap_rows(check):
-                _validate_crap_row(row)
-                path = _map_text(row, PATH_FIELD)
-                file = _file_node(files, path)
-                node = _function_node(file, row)
-                key = check["id"]
-                node["crap"][key] = {"status": "measured", **row}
-                file["crap"][key] = {"status": "measured"}
-                function_rows[owners.get(path)].append((key, row))
+            _attach_function_measurements(files, check, owners, function_rows)
     _attach_history(files, source.history)
     _finish_files(files, source.checks, source.history)
-    return _map_modules(files, findings, source, edges, function_rows)
+    definitions = _map_public_definitions(owners, function_rows, survey_definitions)
+    return _map_modules(files, findings, source, edges, definitions)
+
+
+def _attach_function_measurements(
+    files: dict[str, _FileNode], check: _MapCheck, owners: Mapping[str, str],
+    function_rows: dict[str | None, list[tuple[str, _Record]]],
+) -> None:
+    key = check["id"]
+    for row in _crap_rows(check):
+        _validate_crap_row(row)
+        path = _map_text(row, PATH_FIELD)
+        file = _file_node(files, path)
+        node = _function_node(file, row)
+        node["crap"][key] = {"status": "measured", **row}
+        file["crap"][key] = {"status": "measured"}
+        function_rows[owners.get(path)].append((key, row))
+
+
+def _map_public_definitions(
+    owners: Mapping[str, str], function_rows: Mapping[str | None, list[tuple[str, _Record]]],
+    survey_definitions: Mapping[str, int | None] | None,
+) -> dict[str | None, _Record]:
+    if survey_definitions is None:
+        return {name: _module_public_definitions(rows) for name, rows in function_rows.items()}
+    return _survey_public_definitions(owners, survey_definitions)
+
+
+def _survey_public_definitions(
+    owners: Mapping[str, str], observations: Mapping[str, int | None],
+) -> dict[str | None, _Record]:
+    by_module: dict[str | None, list[int | None]] = defaultdict(list)
+    for path, count in observations.items():
+        by_module[owners.get(path)].append(count)
+    return {
+        name: _map_missing("public definitions unavailable for some sources") if None in counts
+        else {"status": "measured", "count": sum(count for count in counts if count is not None)}
+        for name, counts in by_module.items()
+    }
 
 
 def _map_baselines(check: _MapCheck) -> list[_Record]:
@@ -2852,11 +2893,13 @@ def _map_inventory(checks: list[_MapCheck]) -> list[JsonObject]:
     return []
 
 
-def _read_map_input(document: JsonObject, adapters: Mapping[str, PolicyAdapter]) -> _MapInput:
+def _read_map_input(
+    document: JsonObject, adapters: Mapping[str, PolicyAdapter], *, survey: bool,
+) -> _MapInput:
     active = document.get("active_layer")
     if active is not None and not isinstance(active, str):
         raise ValueError("invalid active_layer")
-    checks = _map_validate(document, adapters)
+    checks = _map_validate(document, adapters, survey=survey)
     return _MapInput(
         checks=checks,
         owners=_map_owners(checks),
@@ -3098,16 +3141,19 @@ def read_repository_map(
 
 def project_repository_map(
     result: str, success_decisions: Mapping[str, str], *, adapters: Mapping[str, PolicyAdapter],
+    survey_definitions: Mapping[str, int | None] | None = None,
 ) -> _Record:
     """Validate a run document and project its recorded evidence."""
     document = mapping(load_json(result), "check result")
     _require_verdicts(document, success_decisions)
-    parsed = _read_map_input(document, adapters)
+    survey = survey_definitions is not None
+    parsed = _read_map_input(document, adapters, survey=survey)
     checks, layers, history = parsed.checks, parsed.layers, parsed.history
     findings = {check["id"]: _map_findings(check) for check in checks}
     edges = _map_edges(checks, history)
     return {
         SCHEMA_FIELD: "repo-map/1",
+        "survey": survey,
         **parsed.run,
         **_omissions(checks, layers),
         **_map_check_reports(checks),
@@ -3122,7 +3168,7 @@ def project_repository_map(
         "unreported_findings": _map_missing("check result does not establish measurement for this node"),
         **edges,
         "hotspot_formula": dict(HOTSPOT_FORMULA),
-        "modules": _map_tree(parsed, findings, edges["module_graph_edges"]),
+        "modules": _map_tree(parsed, findings, edges["module_graph_edges"], survey_definitions),
     }
 
 

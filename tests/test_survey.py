@@ -1,0 +1,148 @@
+"""Exercise survey and check snapshots through the command line."""
+from __future__ import annotations
+
+import json
+
+from support import FixtureCase, output, report_array
+from support_json import report_object, report_rows
+
+from quality_gate import adapters, files, gate_result
+
+
+class SurveyTests(FixtureCase):
+    """Cover map output and the derived check's inputs."""
+
+    def test_survey_without_policy_reports_the_cycle_and_leaves_a_clean_tree(self) -> None:
+        """Project the normal graph findings without changing the checkout."""
+        self.config_path.unlink()
+        (self.repo / "a.py").unlink()
+        (self.repo / ".gitignore").unlink()
+        self.add_file("a/one.py", "import b.two\n\ndef public_one():\n    return 1\n")
+        self.add_file("b/two.py", "import a.one\n")
+        self.add_file("script.sh", "#!/bin/sh\nprintf 'hello\\n'\n")
+        self.commit_all()
+        path = self.base / "survey.json"
+
+        result = self.run_qg_process("survey", "--map", str(path), env=self.default_tool_env())
+        self.assertEqual(result.returncode, 0, output(result))
+        snapshot = report_object(json.loads(path.read_text(encoding="utf-8")))
+        self.assertEqual(snapshot["schema"], "repo-map/1")
+        self.assertIs(snapshot["survey"], expr2=True)
+        modules = {row["name"]: row for row in report_rows(snapshot, "modules")}
+        self.assertEqual(set(modules), {"a", "b", "root", "unassigned"})
+        first = report_object(modules["a"])
+        self.assertEqual(first["size"], {"status": "measured", "files": 1, "text_files": 1, "lines": 4})
+        self.assertEqual(first["fan_in"], {"status": "measured", "modules": ["b"]})
+        self.assertEqual(first["public_definitions"], {"status": "measured", "count": 1})
+        edges = {(row["from"], row["to"]) for row in report_rows(snapshot, "module_graph_edges")}
+        self.assertEqual(edges, {("a/one.py", "b/two.py"), ("b/two.py", "a/one.py")})
+        self.assertIn("module-graph", report_array(snapshot, "failed_checks"))
+        findings = report_rows(report_rows(first, "files")[0], "findings", "module-graph", "items")
+        measurements = [report_object(row, "finding", "measurement") for row in findings]
+        self.assertIn(["a/one.py", "b/two.py"], [row["component"] for row in measurements])
+        self.assertIn("folder-cycle", [row.get("rule") for row in measurements])
+        self.assertEqual(self.git("status", "--porcelain").stdout, "")
+
+    def test_survey_ignores_checkout_policy_and_untracked_sources(self) -> None:
+        """Count public Python definitions and exclude untracked files."""
+        self.write_config("invalid policy")
+        self.add_file("odd[dir]/module.PY", "def _helper(): pass\ndef run(): pass\n")
+        self.add_file("extra.rs", "fn main() {}\n")
+        self.commit_all()
+        self.add_file("untracked.py", "import a\n")
+        path = self.repo / "survey.json"
+
+        result = self.run_qg("survey", "--map", str(path), env={"TMPDIR": str(self.repo)})
+        self.assertEqual(result.returncode, 0, output(result))
+        snapshot = report_object(json.loads(path.read_text(encoding="utf-8")))
+        inventory = {row["path"]: row for row in report_rows(snapshot, "inventory")}
+        self.assertEqual(inventory["odd[dir]/module.PY"]["class"], "python")
+        self.assertEqual(inventory["extra.rs"]["class"], "other")
+        self.assertEqual(inventory["quality-gate.toml"]["kind"], "unmeasured")
+        self.assertNotIn("untracked.py", inventory)
+        self.assertEqual(self.git("status", "--porcelain").stdout, "?? survey.json\n?? untracked.py\n")
+        self.assertEqual(adapters.public_definition_count(self.repo, "odd[dir]/module.PY", "python"), 1)
+
+    def test_survey_with_no_code_writes_an_empty_graph(self) -> None:
+        """Select no code classes when the index contains only non-source files."""
+        config = adapters.load_config(self.repo)
+        self.config_path.unlink()
+        (self.repo / "a.py").unlink()
+        self.commit_all()
+        path = self.base / "survey.json"
+
+        result = self.run_qg("survey", "--map", str(path))
+        self.assertEqual(result.returncode, 0, output(result))
+        snapshot = report_object(json.loads(path.read_text(encoding="utf-8")))
+        self.assertEqual(snapshot["module_graph_edges"], [])
+        self.assertEqual([row["name"] for row in report_rows(snapshot, "modules")], ["unassigned"])
+        check = adapters.survey_graph_check(self.repo, self.config_path, [])
+        self.assertIsNone(check.baseline)
+        self.assertEqual(files.selection_classes(config, check), [])
+
+        from quality_gate.survey import command_survey
+
+        direct_path = self.base / "direct.json"
+        self.assertEqual(command_survey(self.repo, str(direct_path)), 0)
+        self.assertEqual(json.loads(direct_path.read_text(encoding="utf-8")), snapshot)
+
+    def test_survey_refuses_a_directory_outside_git(self) -> None:
+        """Report the requested directory when it is outside Git."""
+        path = self.base / "survey.json"
+        directory = self.base
+        result = self.run_qg_process("survey", "--map", str(path), repo=directory)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(str(directory), result.stderr)
+        self.assertIn("git work tree", result.stderr)
+        self.assertFalse(path.exists())
+
+    def test_check_map_has_survey_false(self) -> None:
+        """Identify check snapshots separately from survey snapshots."""
+        self.commit_all()
+        path = self.base / "check.json"
+        result = self.run_qg("check", "--only", "smoke", "--map", str(path))
+        self.assertEqual(result.returncode, 0, output(result))
+        snapshot = report_object(json.loads(path.read_text(encoding="utf-8")))
+        self.assertIs(snapshot["survey"], expr2=False)
+
+    def test_derived_policy_assigns_each_source_to_its_language_and_module(self) -> None:
+        """Derive classes, entry points and allowed dependencies from tracked paths."""
+        from quality_gate import survey
+
+        suffixes = survey._source_suffixes()
+        self.assertEqual(suffixes[".py"], "python")
+        self.assertEqual(suffixes[".sh"], "bash")
+        self.assertNotIn(".rs", suffixes)
+        code = {"a/one.py": suffixes[".py"], "script.sh": suffixes[".sh"]}
+        config = survey._survey_policy(self.repo, {**code, "README.md": "other"}, code)
+        self.assertEqual(files.selection_classes(config, config.checks["module-graph"]), ["bash", "python"])
+        self.assertEqual(config.classes["other"].checks, ())
+        self.assertEqual(config.modules["a"].entry_points, ("a/one.py",))
+        self.assertEqual(config.modules["a"].allowed_dependencies, ("root",))
+
+    def test_public_definition_counts_use_the_map_source(self) -> None:
+        """Aggregate recorded function scores for check maps and survey counts for survey maps."""
+        nodes: dict[str, gate_result._FileNode] = {}
+        functions: dict[str | None, list[tuple[str, gate_result._Record]]] = {"a": []}
+        owners = {"a.py": "a"}
+        gate_result._attach_function_measurements(
+            nodes,
+            {
+                "id": "crap", "adapter": "python_crap", "execution": "completed", "outcome": "pass",
+                "satisfied": True, "reason": None, "findings": [],
+                "measurement": {"function_measurements": [{
+                    "path": "a.py", "subject": "a.py:public", "start_line": 1, "end_line": 2,
+                    "value": 1, "public": True, "measurement": {"cc": 1, "coverage": 1},
+                }]},
+            },
+            owners, functions,
+        )
+        self.assertIn("a.py", nodes)
+        self.assertEqual(
+            gate_result._map_public_definitions(owners, functions, None),
+            {"a": {"status": "measured", "count": 1}},
+        )
+        self.assertEqual(
+            gate_result._map_public_definitions(owners, functions, {"a.py": 2}),
+            {"a": {"status": "measured", "count": 2}},
+        )

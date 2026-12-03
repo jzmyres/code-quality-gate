@@ -5,7 +5,7 @@ import json
 import shutil
 import subprocess
 import tempfile
-import time
+import signal
 import tomllib
 import unittest
 from collections.abc import Callable, Mapping
@@ -150,6 +150,10 @@ class ShippedCapabilityTests(unittest.TestCase):
             subprocess.run(["git", "add", "-A", "-f"], cwd=repo, check=True)
 
             config = load_config(repo)
+            survey = "quality_gate/survey.py"
+            owners = [name for name, module in config.modules.items() if survey in module.files]
+            self.assertEqual(owners, ["composition"])
+            self.assertIn(survey, config.modules["composition"].entry_points)
             self.assertEqual(config.capabilities, {
                 "run-quality-gate": CapabilityDef(owner="core", entry_points=("qg.py",)),
                 "run-coverage-driver": CapabilityDef(
@@ -1210,11 +1214,11 @@ reason = "Lisp source"
                 )
 
     def test_enclosing_run_timeout_preserves_error_path(self) -> None:
-        with mock.patch.object(checks, "_run_limit", return_value=0.2), \
-                mock.patch.object(
-                    module_graph, '_dependencies', side_effect=lambda *_args, **_kw: time.sleep(2),
-                ):
-            result, document = self.run_json()
+        with mock.patch.object(
+            module_graph, "_dependencies",
+            side_effect=lambda *_args, **_kwargs: signal.raise_signal(signal.SIGALRM),
+        ):
+            result, document = self.run_json("--only", "module-graph")
         self.assertEqual(result.returncode, 2, output(result))
         self.assertEqual(document["decision"], "error")
         self.assertIn("during module-graph: module graph dependencies", report_text(document, "error"))

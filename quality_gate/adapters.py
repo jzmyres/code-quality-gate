@@ -2,7 +2,8 @@
 from __future__ import annotations
 
 import ast
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
+from dataclasses import is_dataclass, replace
 from functools import partial
 from pathlib import Path
 from types import MappingProxyType
@@ -337,6 +338,46 @@ _DRIVER_REGISTRY = MappingProxyType({
 def language_drivers() -> Mapping[str, languages.Language]:
     """Provide the composed language and configuration readers for check execution."""
     return _DRIVER_REGISTRY
+
+
+_PUBLIC_DEFINITION_READERS: dict[str, tuple[Callable[[Path, str], list[str]], Callable[[str], bool]]] = {
+    languages.PYTHON: (_python_definitions, python_syntax.is_private_name),
+    languages.LISP: (_elisp_definitions, lambda name: "--" in name),
+}
+
+
+def public_definition_count(root: Path, path: str, language: str) -> int | None:
+    """Count callable definitions using the same public-name rules as the coverage reports."""
+    reader = _PUBLIC_DEFINITION_READERS.get(language)
+    if reader is None:
+        return None
+    definitions, private = reader
+    try:
+        names = definitions(root, path)
+    except GateError:
+        return None
+    prefix = f"{path}:"
+    return sum(
+        not any(map(private, identity.removeprefix(prefix).split(".")))
+        for identity in names
+    )
+
+
+def survey_graph_check(root: Path, path: Path, classes: list[str]) -> policy.CheckDef:
+    """Build a module graph check for the derived classes, including an empty selection."""
+    descriptor = module_graph.ADAPTER
+    assert descriptor.parse is not None
+    graph = descriptor.parse({"classes": classes or ["other"]}, root, path, "checks.module-graph")
+    spec = graph.spec
+    if not classes:
+        assert is_dataclass(spec) and not isinstance(spec, type)
+        spec = replace(spec, classes=())
+    return policy.CheckDef(
+        id="module-graph", adapter=descriptor.name, tier=1, enforcement="enforced",
+        metric_version=graph.metric_version, evidence=graph.evidence,
+        spec=spec,
+        threshold=graph.threshold, baseline=None, descriptor=descriptor, layer=descriptor.layer,
+    )
 
 
 def _source_driver(kind: str, language: str | None) -> languages.SourceDriver:

@@ -2575,6 +2575,13 @@ output, `command` with the Git argument array. The reason for an omitted policy 
 projection as `map` and can be combined with `--json`. Without `--map`, `check` writes no snapshot.
 An output write failure exits 2 and names `PATH`.
 
+`qg.py --repo DIR survey --map PATH` builds an in-memory policy from tracked
+files using supported language suffixes. It runs the enforced module graph
+with one module per top-level code folder and a `root` module for top-level
+code files. Each module exposes all its files and may depend on every other
+module. The map records the derived policy digest and reports graph findings
+with the usual evidence. Survey exits 0 whenever it writes the snapshot.
+
 `map RESULT.json [--output PATH]` projects a saved schema-3 or schema-4 check result.
 It writes one JSON document to stdout or to `PATH`. Invalid and missing inputs are usage
 errors that name the input. The projection uses the saved evidence and reads no checkout.
@@ -2582,6 +2589,7 @@ errors that name the input. The projection uses the saved evidence and reads no 
 | Field | Contents |
 | --- | --- |
 | `schema` | The string `repo-map/1`. |
+| `survey` | Boolean. True for `survey --map` and false for `check --map` or a saved check result projected with `map`. |
 | `revision`, `dirty`, `policy_sha256`, `decision`, `state` | The corresponding gate result fields. |
 | `scope` | `full` for full, prune or record runs, and `targeted` for targeted or partial runs. |
 | `result_scope` | The original scope spelling from the gate. |
@@ -2624,11 +2632,11 @@ satisfied. Remaining findings have kind `measurement`.
 | Module | `layer_debt` | An object with `status: "measured"` and `counts` keyed by layer when ownership is available. Each finding contributes once to its check's layer for each module owning one of its recorded paths. Counts cover the saved findings, and layers without attributed findings are omitted. |
 | Module | `size` | Required report-only object with `status: "measured"` and integer `files`, `text_files`, and `lines`. Counts cover every file in the node, including `unassigned`. All files count toward `files`. Only inventory rows with `kind: "text"` contribute to `text_files` and the sum of `lines`. |
 | Module | `fan_in` | Required report-only object with `status: "measured"` and `modules`, the sorted, distinct owners of source files with a `module_graph_edges` edge into a file owned by this module. Edges between files in the same module, edges without two owners, and history coupling are excluded. If `module_graph_edges` has `status: "not measured"`, this object carries the same status and `reason`. |
-| Module | `public_definitions` | Required report-only object with `status: "measured"` and an integer `count` of CRAP function rows with `public: true` when every function row in the module has a `public` flag. A module with no function rows reports zero. If any row lacks the flag, including in older saved results, the object has `status: "not measured"` and reason `no public-name rule for CHECK`, listing each affected check ID once in sorted order. |
+| Module | `public_definitions` | Required report-only object with `status: "measured"` and an integer `count` of CRAP function rows with `public: true` when every function row in the module has a `public` flag. A module with no function rows reports zero. If any row lacks the flag, including in older saved results, the object has `status: "not measured"` and reason `no public-name rule for CHECK`, listing each affected check ID once in sorted order. Survey counts source definitions by the language's public-name rule and reports `not measured` when a source has no public-name rule or the definitions could not be read. |
 | File or module | `finding_counts` | Counts keyed by `blocking`, `baselined`, and `measurement`. A finding contributes once per distinct file and once per distinct module it touches, including the `unassigned` bucket. |
 | Module | `files` | File nodes sorted by path. Includes all inventoried paths and paths evidenced by ownership, graph measurements and selections, the change scope, findings, or CRAP measurements. History overlays apply to those paths. |
 | File | `path` | Literal path from the result. |
-| File | `class`, `lines`, `kind` | Class, line count and kind from the inventory row. These fields come from recorded inventory evidence. |
+| File | `class`, `lines`, `kind` | Class, line count and kind from the inventory row. In survey maps, `kind: "unmeasured"` and null `lines` mark the checkout policy and unreadable content. |
 | File | `functions` | Scored subject nodes sorted by start line, end line and subject. |
 | Function | `subject`, `start_line`, `end_line` | Literal subject identifier and its inclusive source span. |
 | File or function | `crap` | Object keyed by measured or attempted CRAP check ID. A file with a scored subject has `status: "measured"`. A scored subject has that status and the original measurement row. Missing evidence has `status: "not measured"` and a reason. The map requires `measurement.function_measurements` on every recorded CRAP check. The array is empty when no scores were recorded. |

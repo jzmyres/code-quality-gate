@@ -233,7 +233,7 @@ class ArchitectureTests(unittest.TestCase):
         self.assertEqual(constructors, [], "adapters.py must compose descriptors supplied by checks")
 
     def _assert_language_drivers_belong_to_composition(self) -> None:
-        composition_callers = {"checks.py", "cli.py", "trust.py", "worklist.py"}
+        composition_callers = {"checks.py", "cli.py", "survey.py", "trust.py", "worklist.py"}
         for path in sorted((GATE / "quality_gate").rglob("*.py")):
             if path == Path(adapters.__file__):
                 continue
@@ -251,7 +251,7 @@ class ArchitectureTests(unittest.TestCase):
         core = {
             "__init__", "adapter_core", "adapters", "checks", "cli", "files", "gate_result",
             "graph_evidence", "json_input", "output_patterns", "payload", "policy", "ratchet", "regexrun",
-            "runner", "shell_syntax", "static_findings", "tools", "trust", "worklist",
+            "runner", "shell_syntax", "static_findings", "survey", "tools", "trust", "worklist",
         }
         for module in sorted(core | {"qg"}):
             path = GATE / "qg.py" if module == "qg" else GATE / "quality_gate" / f"{module}.py"

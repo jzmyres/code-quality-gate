@@ -233,7 +233,7 @@ class RepoMapCliTests(FixtureCase):
         self.assertEqual(written.stdout, "")
         snapshot = destination.read_bytes()
         self.assertEqual(stdout.stdout.encode("utf-8"), snapshot)
-        snapshot_sha256 = "c3bbb7572eeaa54c8251ca786ec1a1aaf97c11a908ea6e9d90e92359e71c662a"
+        snapshot_sha256 = "113fe8a040616e73f101e1bd26f545af3d2d2a8b5946604a41c3662dae042f6b"
         self.assertEqual(sha256(snapshot).hexdigest(), snapshot_sha256)
         edges = report_rows(self.parse_json(stdout), "module_graph_edges")
         self.assertEqual(edges, [

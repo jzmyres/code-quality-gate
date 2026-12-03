@@ -2636,6 +2636,7 @@ and could block fixes to module boundaries.
 
 ```sh
 python3 -I qg.py check --map repo-map.json
+python3 -I qg.py --repo DIR survey --map repo-map.json
 python3 -I qg.py map RESULT.json --output repo-map.json
 ```
 
@@ -2644,6 +2645,11 @@ Save a `check --json` result to supply `RESULT.json`. The map command also works
 checkout and writes to stdout by default. An unreadable or invalid result exits 2 and names the
 input file. This repository's `make check` maps the JSON from its full gate run and fails if
 the map refuses it.
+
+`survey --map PATH` maps a Git work tree from tracked files without reading its
+`quality-gate.toml`. It groups supported source files by top-level directory, with
+top-level source files in `root`. It writes the map to `PATH` and exits 0 when
+the snapshot is written, including when the graph reports findings.
 
 The `repo-map/1` snapshot records the revision, dirty state, policy digest, `state`, `decision`, run scope,
 diff base, failed checks, and checks whose evidence is missing. It preserves unresolved edges,

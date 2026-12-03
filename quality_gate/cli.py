@@ -32,6 +32,7 @@ from .gate_result import (
 )
 from .policy import HYGIENE, INVENTORY, LAYER_ORDER, Config, GateError, UsageError
 from .runner import ScratchCleanupError, apply_memory_limit, scratch_run
+from .survey import command_survey
 from .tools import (
     command_tools_fetch,
     command_tools_path,
@@ -44,6 +45,7 @@ from .worklist import command_debt, command_worklist
 
 _CHECK_COMMAND = "check"
 _MAP_COMMAND = "map"
+_SURVEY_COMMAND = "survey"
 
 
 class _Parser(argparse.ArgumentParser):
@@ -170,6 +172,8 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     mapping.add_argument("result", metavar="RESULT.json")
     mapping.add_argument("--output", metavar="PATH", help="write the map to PATH instead of stdout")
+    survey = commands.add_parser(_SURVEY_COMMAND, help="map a Git work tree using its tracked source files")
+    survey.add_argument("--map", dest="map_path", metavar="PATH", required=True, help="write the map to PATH")
     return parser
 
 
@@ -440,7 +444,7 @@ def _run_gate(root: Path, args: _Options, invocation: _Invocation) -> int:
 def _report_cli_error(
     error: GateError, root: Path | None, args: _Options, raw: list[str], invocation: _Invocation,
 ) -> int:
-    if not isinstance(error, UsageError) and args.command != _CHECK_COMMAND:
+    if not isinstance(error, UsageError) and args.command not in (_CHECK_COMMAND, _SURVEY_COMMAND):
         raise error
     if "--json" in raw and args.command != _MAP_COMMAND:
         _print_error_document(root, str(error), raw, args, invocation)
@@ -462,6 +466,9 @@ def _main(raw: list[str], args: _Options) -> int:
             standalone = _STANDALONE_COMMANDS.get(args.command)
             if standalone is not None:
                 return standalone(args)
+            if args.command == _SURVEY_COMMAND:
+                assert args.map_path is not None
+                return command_survey(resolve_repo(args.repo), args.map_path)
             with scratch_run():
                 _requested_check_scope(args, invocation)
                 root = resolve_repo(args.repo)
