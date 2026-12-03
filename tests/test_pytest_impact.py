@@ -138,6 +138,29 @@ class PytestImpactTests(FixtureCase):
     def impact(self, verdict: dict[str, object]) -> dict[str, object]:
         return report_object(self.check_by_id(verdict, "tests")["test_impact"])
 
+    def test_removal_accounts_for_tests_that_patch_the_name_without_calling_it(self) -> None:
+        self.add_file("example.py", _CHOOSE + "\ndef retired():\n    return 7\n")
+        self.add_file("tests/test_observer.py", (
+            "def test_patch(monkeypatch):\n"
+            "    monkeypatch.setattr('example.retired', lambda: 8)\n"
+        ))
+        self.add_file("tests/test_bound_observer.py", (
+            "import example as source\n"
+            "def test_attribute():\n"
+            "    assert callable(source.retired)\n"
+            "def test_literal_getattr():\n"
+            "    assert callable(getattr(source, 'retired'))\n"
+        ))
+        trusted = self.anchor()
+        self.add_file("example.py", _CHOOSE)
+        verdict = self.compare(trusted, expected=1)
+        evidence = self.impact(verdict)
+        self.assertEqual(evidence["mode"], "full")
+        reason = str(evidence["widening_reason"])
+        self.assertIn("static references to removed definitions", reason)
+        self.assertIn("tests/test_observer.py", reason)
+        self.assertIn("tests/test_bound_observer.py", reason)
+
     def test_history_replay_refuses_a_command_without_native_pytest(self) -> None:
         policy = _CONFIG.replace('"-m", "pytest", "tests"', '"-m", "unittest"')
         self.write_config(policy)
