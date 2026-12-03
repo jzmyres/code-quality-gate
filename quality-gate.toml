@@ -185,12 +185,10 @@ files = [
     "quality_gate/numeric_literals.py",
     "quality_gate/output_patterns.py",
     "quality_gate/payload.py",
-    "quality_gate/policy.py",
     "quality_gate/profile.py",
     "quality_gate/regexrun.py",
     "quality_gate/resources.py",
     "quality_gate/run_state.py",
-    "quality_gate/runner.py",
     "quality_gate/shell_syntax.py",
     "quality_gate/speculative_generality.py",
     "quality_gate/static_findings.py",
@@ -217,12 +215,10 @@ entry_points = [
     "quality_gate/numeric_literals.py",
     "quality_gate/output_patterns.py",
     "quality_gate/payload.py",
-    "quality_gate/policy.py",
     "quality_gate/profile.py",
     "quality_gate/regexrun.py",
     "quality_gate/resources.py",
     "quality_gate/run_state.py",
-    "quality_gate/runner.py",
     "quality_gate/shell_syntax.py",
     "quality_gate/speculative_generality.py",
     "quality_gate/static_findings.py",
@@ -232,13 +228,13 @@ entry_points = [
     "quality_gate/type_check.py",
     "quality_gate/untyped_interior.py",
 ]
-allowed_dependencies = ["ratchet"]
+allowed_dependencies = ["policy", "runner", "ratchet"]
 
 [modules.composition]
 files = ["quality_gate/adapters.py", "quality_gate/change_cost.py", "quality_gate/history.py", "quality_gate/test_cost.py"]
 entry_points = ["quality_gate/adapters.py", "quality_gate/change_cost.py", "quality_gate/history.py", "quality_gate/test_cost.py"]
 allowed_dependencies = [
-    "core", "python", "elisp", "shell", "other-adapters", "ratchet", "python-crap",
+    "policy", "runner", "core", "python", "elisp", "shell", "other-adapters", "ratchet", "python-crap",
     "elisp-crap", "shell-crap", "python-tests", "elisp-tests", "fails-first", "mutation",
     "python-syntax",
 ]
@@ -259,7 +255,7 @@ entry_points = [
     "quality_gate/trust.py",
     "quality_gate/worklist.py",
 ]
-allowed_dependencies = ["composition", "core", "ratchet"]
+allowed_dependencies = ["policy", "runner", "composition", "core", "ratchet"]
 
 [modules.python]
 files = [
@@ -278,7 +274,7 @@ entry_points = [
     "quality_gate/pytest_mutation_run.py",
     "quality_gate/variant_dispatch.py",
 ]
-allowed_dependencies = ["core", "other-adapters", "ratchet", "python-crap", "python-syntax"]
+allowed_dependencies = ["policy", "runner", "core", "other-adapters", "ratchet", "python-crap", "python-syntax"]
 
 [modules.python-syntax]
 files = ["quality_gate/python_syntax.py"]
@@ -310,7 +306,7 @@ entry_points = [
     "quality_gate/elisp/qg-elisp-variant.el",
     "quality_gate/elisp/qg-env-surface.el",
 ]
-allowed_dependencies = ["core", "elisp-tests", "elisp-crap"]
+allowed_dependencies = ["policy", "runner", "core", "elisp-tests", "elisp-crap"]
 
 [modules.shell]
 files = ["quality_gate/shell_lang.py", "quality_gate/shell_trace.sh"]
@@ -344,47 +340,57 @@ entry_points = [
     "quality_gate/surface_owner.py",
     "quality_gate/verification.py",
 ]
-allowed_dependencies = ["core", "elisp", "ratchet"]
+allowed_dependencies = ["policy", "runner", "core", "elisp", "ratchet"]
 
 [modules.mutation]
 files = ["quality_gate/mutation.py"]
 entry_points = ["quality_gate/mutation.py"]
-allowed_dependencies = ["core", "other-adapters", "ratchet", "python", "elisp-tests"]
+allowed_dependencies = ["policy", "runner", "core", "other-adapters", "ratchet", "python", "elisp-tests"]
+
+[modules.policy]
+files = ["quality_gate/policy.py"]
+entry_points = ["quality_gate/policy.py"]
+allowed_dependencies = []
+
+[modules.runner]
+files = ["quality_gate/runner.py"]
+entry_points = ["quality_gate/runner.py"]
+allowed_dependencies = ["policy"]
 
 [modules.ratchet]
 files = ["quality_gate/ratchet.py"]
 entry_points = ["quality_gate/ratchet.py"]
-allowed_dependencies = ["core"]
+allowed_dependencies = ["policy", "runner"]
 
 [modules.crap]
 files = ["quality_gate/crap.py"]
 entry_points = ["quality_gate/crap.py"]
-allowed_dependencies = ["core", "ratchet"]
+allowed_dependencies = ["policy", "core", "ratchet"]
 
 [modules.python-crap]
 files = ["quality_gate/coverage_tool.py", "quality_gate/python_crap.py"]
 entry_points = ["quality_gate/coverage_tool.py", "quality_gate/python_crap.py"]
-allowed_dependencies = ["core", "crap", "python-syntax"]
+allowed_dependencies = ["policy", "runner", "core", "crap", "python-syntax"]
 
 [modules.elisp-crap]
 files = ["quality_gate/elisp_crap.py", "quality_gate/elisp_rules.py"]
 entry_points = ["quality_gate/elisp_crap.py", "quality_gate/elisp_rules.py"]
-allowed_dependencies = ["core", "crap", "elisp-tests"]
+allowed_dependencies = ["policy", "runner", "core", "crap", "elisp-tests"]
 
 [modules.shell-crap]
 files = ["quality_gate/shell_crap.py"]
 entry_points = ["quality_gate/shell_crap.py"]
-allowed_dependencies = ["core", "crap"]
+allowed_dependencies = ["policy", "runner", "core", "crap"]
 
 [modules.python-tests]
 files = ["quality_gate/python_tests.py", "quality_gate/suite_probe.py", "quality_gate/pytest_cost.py", "quality_gate/test_shards.py"]
 entry_points = ["quality_gate/python_tests.py", "quality_gate/suite_probe.py", "quality_gate/pytest_cost.py", "quality_gate/test_shards.py"]
-allowed_dependencies = ["core", "python-crap"]
+allowed_dependencies = ["policy", "runner", "core", "python-crap"]
 
 [modules.elisp-tests]
 files = ["quality_gate/elisp_tests.py"]
 entry_points = ["quality_gate/elisp_tests.py"]
-allowed_dependencies = ["core", "elisp-shards"]
+allowed_dependencies = ["policy", "runner", "core", "elisp-shards"]
 
 [modules.elisp-shards]
 files = ["quality_gate/elisp_shards.py"]
@@ -394,13 +400,14 @@ allowed_dependencies = []
 [modules.fails-first]
 files = ["quality_gate/fails_first.py"]
 entry_points = ["quality_gate/fails_first.py"]
-allowed_dependencies = ["core"]
+allowed_dependencies = ["policy", "runner", "core"]
 
 [modules.tests]
 files = ["tests/*.py", "tests/elisp/*.el"]
 entry_points = []
 allowed_dependencies = [
-    "app", "core", "composition", "python", "elisp", "shell", "other-adapters", "ratchet", "crap", "python-crap", "elisp-crap",
+    "app", "policy", "runner", "core", "composition", "python", "elisp", "shell", "other-adapters", "ratchet",
+    "crap", "python-crap", "elisp-crap",
     "python-tests", "elisp-tests", "fails-first", "mutation",
 ]
 

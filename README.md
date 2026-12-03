@@ -151,10 +151,11 @@ PYTHONPATH=tests python3 -m unittest \
   test_pytest_mutation.OriginalReuseTests
 ```
 
-The implementation lives in the `quality_gate/` package next to `qg.py`: `policy.py` loads and validates
-the configuration, each check module defines its adapter descriptor alongside its parser and runner,
-`adapter_core.py` supplies their shared types and registration validation, `adapters.py` assembles
-the descriptors in the supported-adapter registry, `files.py` resolves the repository and runs inventory
+The implementation lives in the `quality_gate/` package next to `qg.py`. The `policy` module
+loads and validates the configuration in `policy.py`. The `runner` module runs bounded subprocesses
+in `runner.py` and depends on `policy`. Each check module defines its adapter descriptor alongside
+its parser and runner, `adapter_core.py` supplies their shared types and registration validation,
+`adapters.py` assembles the descriptors in the supported-adapter registry, `files.py` resolves the repository and runs inventory
 and hygiene,
 `tools.py` owns the pinned tool lock and extraction, `ratchet.py` owns baseline decisions and pruning,
 `clones.py` measures jscpd clones, `python_tests.py` and `covrun.py` run tests under coverage,
@@ -172,7 +173,7 @@ families of functions that differ only in literals using language readers such a
 `source_chars.py` rejects invisible control characters in selected source,
 `path_scope.py` detects hard-coded home and checkout paths and escaping relative paths,
 `coverage_tool.py` loads and combines the pinned wheel's data,
-`runner.py` is the one bounded subprocess runner, `checks.py` runs every adapter and assembles the
+`checks.py` runs every adapter and assembles the
 result, `gate_result.py` computes identity, obligations and the decision, `trust.py` owns
 `--policy-from` protected inputs, effective inputs and run identity, and `cli.py` holds the
 argument parser and dispatch. `qg.py` is only the entry point.
