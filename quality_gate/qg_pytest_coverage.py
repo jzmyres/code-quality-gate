@@ -10,7 +10,7 @@ from contextlib import contextmanager
 from importlib import import_module
 from pathlib import Path
 from types import ModuleType
-from typing import Protocol, TypedDict, runtime_checkable
+from typing import NotRequired, Protocol, TypedDict, runtime_checkable
 
 
 # This module is loaded by the optional pytest runner. The ordinary gate and
@@ -57,9 +57,14 @@ class _CollectionHooks(Protocol):
     pytest_deselected: Callable[..., object]
 
 
+class _Options(Protocol):
+    maxfail: int
+
+
 class _Config(Protocol):
     pluginmanager: _PluginManager
     hook: _CollectionHooks
+    option: _Options
     getoption: Callable[[str], str | None]
 
 
@@ -141,9 +146,11 @@ class _Audit(Protocol):
 
 
 class _Selection(TypedDict):
-    collection: dict[str, str]
+    collection: NotRequired[dict[str, str]]
     selected: list[str]
-    changed_tests: list[str]
+    changed_tests: NotRequired[list[str]]
+    priority: NotRequired[list[str]]
+    fail_fast: NotRequired[bool]
 
 
 def _selection() -> _Selection | None:
@@ -215,15 +222,15 @@ class _Evidence:
         self.deselected.extend(item.nodeid for item in items)
         self._paths(items)
 
-    @_hookimpl(wrapper=True, tryfirst=True)
-    def _select(self, config: _Config, items: list[_Item]) -> Generator[None]:
-        yield
-        if self.selection is None:
-            return
-        self._paths(items)
-        expected = self.selection["collection"]
-        changed_tests = set(self.selection["changed_tests"])
-        observed = {item.nodeid: self.paths[item.nodeid] for item in items}
+    def _required(self, observed: dict[str, str]) -> set[str]:
+        assert self.selection is not None
+        selected = set(self.selection["selected"])
+        expected = self.selection.get("collection")
+        if expected is None:
+            if missing := selected - observed.keys():
+                raise pytest.UsageError(f"preflight pytest did not collect {sorted(missing)!r}")
+            return selected
+        changed_tests = set(self.selection.get("changed_tests", []))
         if any(expected[node] != observed[node] for node in expected.keys() & observed.keys()):
             raise pytest.UsageError("targeted pytest collection moved an existing node")
         added = observed.keys() - expected.keys()
@@ -232,12 +239,24 @@ class _Evidence:
             expected[node] not in changed_tests for node in missing
         ):
             raise pytest.UsageError("targeted pytest collection changed outside edited tests")
-        required = set(self.selection["selected"]) | added
-        remaining = [item for item in items if item.nodeid in required]
-        unused = [item for item in items if item.nodeid not in required]
-        items[:] = remaining
         for node in missing:
             self.paths.pop(node, None)
+        return selected | added
+
+    @_hookimpl(wrapper=True, tryfirst=True)
+    def _select(self, config: _Config, items: list[_Item]) -> Generator[None]:
+        yield
+        if self.selection is None:
+            return
+        self._paths(items)
+        observed = {item.nodeid: self.paths[item.nodeid] for item in items}
+        required = self._required(observed)
+        remaining = [item for item in items if item.nodeid in required]
+        unused = [item for item in items if item.nodeid not in required]
+        priority = {node: index for index, node in enumerate(self.selection.get("priority", []))}
+        items[:] = sorted(remaining, key=lambda item: priority.get(item.nodeid, len(priority)))
+        if self.selection.get("fail_fast"):
+            config.option.maxfail = 1
         config.hook.pytest_deselected(items=unused)
 
     def _finish_collection(self, session: _Session) -> None:

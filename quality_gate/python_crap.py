@@ -16,10 +16,10 @@ from functools import partial
 from pathlib import Path
 from typing import Protocol
 
-from . import crap, policy
+from . import crap, impact_anchor, policy
 from .adapter_core import AdapterContext, AdapterDescriptor, adapter_selection, deferred_measurement
 from .coverage_tool import CoverageMode, coverage_config_data, import_coverage
-from .files import MeasurementUnavailableError, format_class_names
+from .files import MeasurementUnavailableError, format_class_names, git, live_diff_paths, split_nul
 from .gate_result import (
     MAP_CRAP_FIELDS,
     CheckResult,
@@ -1071,6 +1071,45 @@ def measure_records(
     return _analyse_coverage(root, selected, evidence, settings, parsed), []
 
 
+def _definitions(functions: list[_MeasuredFunction]) -> dict[str, _MeasuredFunction]:
+    return {
+        function.identity: function for function in functions
+        if isinstance(function.node, (ast.FunctionDef, ast.AsyncFunctionDef))
+    }
+
+
+def _diff_definitions(
+    current: list[_MeasuredFunction], prior: dict[str, _MeasuredFunction],
+) -> list[_MeasuredFunction]:
+    return [
+        function for identity, function in _definitions(current).items()
+        if identity not in prior or ast.dump(function.node) != ast.dump(prior[identity].node)
+    ]
+
+
+def _measure_diff_records(
+    root: Path, selected: list[str], evidence: Path, settings: str, *, base: str,
+) -> tuple[list[crap.Measurement], list[str]]:
+    changed = set(live_diff_paths(root, base, "preflight CRAP changed sources", include_deleted=False))
+    paths = [path for path in selected if path in changed]
+    parsed, failures = _parse_selected(root, paths)
+    if failures:
+        return [], failures
+    tree = git(root, ["ls-tree", "-rz", base], "preflight CRAP base tree")
+    regular = {row.partition("\t")[2] for row in split_nul(tree) if row.startswith("100")}
+    for path, (source, functions) in parsed.items():
+        before = git(root, ["show", f"{base}:{path}"], "preflight CRAP base blob") if path in regular else b""
+        prior = _definitions(_collect_all_functions(path, before.decode("utf-8")))
+        parsed[path] = (source, _diff_definitions(functions, prior))
+    measured = _analyse_coverage(root, paths, evidence, settings, parsed)
+    for record in measured:
+        if record.hits == 0:
+            raise MeasurementUnavailableError(
+                f"{record.identity}: preflight has no test that reached the changed definition"
+            )
+    return measured, []
+
+
 def _excluded_lines_by_file(records: list[crap.Measurement]) -> dict[str, tuple[int, ...]]:
     excluded_by_file: dict[str, set[int]] = {}
     for record in records:
@@ -1221,6 +1260,10 @@ def _run_python_crap(context: AdapterContext) -> CheckResult:
             evidence=RatchetEvidence(diagnostics=failure_diagnostics, reason=message),
         )
 
+    impact = impact_anchor.CURRENT_IMPACT.get()
+    diff_only = impact is not None and impact.diff_base is not None
+    if impact is not None and impact.diff_base is not None:
+        measure = partial(_measure_diff_records, base=impact.diff_base)
     measurement, failure = _crap_measure(
         root,
         measure,
@@ -1232,13 +1275,19 @@ def _run_python_crap(context: AdapterContext) -> CheckResult:
     if failure is not None:
         return failure
     assert measurement is not None
+    if diff_only:
+        assert check.threshold is not None
+        check = replace(check, threshold=min(check.threshold, 6.0))
     result = finish_crap_ratchet(
         check,
         prefix,
         start,
         record=CrapRecord(
             findings=measurement.findings,
-            domain_for=lambda _entries: crap.crap_domain(selected),
+            domain_for=lambda _entries: crap.crap_domain(
+                [finding.subject for finding in measurement.findings] if diff_only else selected,
+                by_subject=diff_only,
+            ),
             nouns=("functions", "function"),
             measurement=crap.report(measurement.findings),
         ),

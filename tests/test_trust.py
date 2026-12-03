@@ -1,7 +1,9 @@
 """Tests for --policy-from: protected inputs, effective inputs and identity."""
 from __future__ import annotations
 
+import contextlib
 import hashlib
+import io
 import json
 import os
 import shutil
@@ -31,9 +33,9 @@ from support_elisp_tests import MODULE, SUITE, config as elisp_tests_config
 from support_crap import crap_config
 from support_trust import CLONES_HEADER, TrustCase, with_protect
 
-from quality_gate import adapters, elisp_tests, ratchet, trust
+from quality_gate import adapters, checks, elisp_tests, preflight_history, ratchet, trust
 from quality_gate.adapters import load_config
-from quality_gate.files import DiffBase, DiffBaseOverride
+from quality_gate.files import CheckScope, DiffBase, DiffBaseOverride
 from quality_gate.lint import LintSpec
 from quality_gate.policy import UsageError
 from quality_gate.trust import prepare_trust
@@ -46,6 +48,101 @@ def without_protect(config: str) -> str:
     start = config.index("[protect]")
     end = config.index("[levels]")
     return config[:start] + config[end:]
+
+
+class PreflightTests(TrustCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.static_policy = _add_check_to_class(BASE_CONFIG, "python", "chars") + """
+[checks.chars]
+adapter = "source_chars"
+tier = 1
+enforcement = "enforced"
+"""
+        self.write_config(self.static_policy)
+
+    def run_preflight(
+        self, trusted: str, *args: str,
+    ) -> tuple[subprocess.CompletedProcess[str], dict[str, object]]:
+        result = self.run_qg(
+            "preflight", "--policy-from", trusted, "--json", *args,
+            env=self.env({"QG_AGENT": "1"}),
+        )
+        return result, self.parse_json(result)
+
+    def test_static_preflight_has_no_admission_decision(self) -> None:
+        trusted = self.directory_revision()
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+            code = checks.command_preflight(
+                self.repo, prepare_trust(self.repo, trusted, []),
+                options=checks.CheckOptions(
+                    scope=CheckScope("preflight"), only_ids=["chars"], json_output=True,
+                ),
+            )
+        self.assertEqual(code, 0, stderr.getvalue())
+        report = report_object(json.loads(stdout.getvalue()))
+        self.assertEqual(report["scope"], "preflight")
+        self.assertEqual(report["decision"], "partial")
+        proof = report_object(report["preflight"])
+        self.assertFalse(proof["acceptance"])
+        self.assertEqual(report_value(proof["failure_history"], "status"), "not measured")
+        self.assertIn("no acceptance verdict", stderr.getvalue())
+
+    def test_missing_failure_history_does_not_claim_an_empty_successful_replay(self) -> None:
+        passed, history = preflight_history.run_failure_history(
+            self.repo, load_config(self.repo), None, fail_fast=True,
+        )
+        self.assertTrue(passed)
+        self.assertEqual(history["status"], "not measured")
+        self.assertNotIn("outcomes", history)
+
+    def test_preflight_stops_at_the_first_failure_and_can_continue_for_diagnosis(self) -> None:
+        policy = _add_check_to_class(self.static_policy, "python", "later") + """
+[checks.later]
+adapter = "source_chars"
+tier = 1
+enforcement = "enforced"
+"""
+        self.write_config(policy)
+        trusted = self.directory_revision()
+        self.add_file("a.py", b"value = '\x1b'\n")
+        for arguments, ran in (((), ["chars"]), (("--no-fail-fast",), ["chars", "later"])):
+            with self.subTest(arguments=arguments):
+                result, report = self.run_preflight(trusted, "--only", "chars", "later", *arguments)
+                self.assertEqual(result.returncode, 1, output(result))
+                preflight = report_object(report["preflight"])
+                self.assertEqual(preflight["check_order"], ["inventory", "hygiene", *ran])
+                deferred = [] if "later" in ran else ["later"]
+                self.assertEqual(preflight["deferred_checks"], deferred)
+
+    def test_preflight_protected_change_blocks_before_static_work(self) -> None:
+        self.write_config(with_protect(self.static_policy, "a.py"))
+        trusted = self.directory_revision()
+        self.add_file("a.py", "print('changed')\n")
+        result, report = self.run_preflight(trusted, "--only", "chars")
+        self.assertEqual(result.returncode, 1, output(result))
+        self.assertEqual(report["decision"], "blocked")
+        self.assertEqual(report["checks"], [])
+        self.assertIn("protected input a.py", result.stderr)
+
+    def test_preflight_rejects_loosened_baseline_before_static_work(self) -> None:
+        self.write_config(with_clones())
+        self.add_file("b.py", "print('b')\n")
+        self.write_clones_baseline()
+        trusted = self.directory_revision()
+        self.write_clones_baseline(bound=5)
+        result, report = self.run_preflight(trusted, "--only", "clones")
+        self.assert_baseline_blocked(result, report, "quality-gate-clones.toml", ["fp1"])
+        self.assertEqual(report["checks"], [])
+
+    def test_preflight_refuses_command_checks_and_write_flags(self) -> None:
+        trusted = self.directory_revision()
+        for arguments in (("--only", "smoke"), ("--only", "chars", "--prune", "chars")):
+            with self.subTest(arguments=arguments):
+                result, report = self.run_preflight(trusted, *arguments)
+                self.assertEqual(result.returncode, 2, output(result))
+                self.assertEqual(report["decision"], "error")
 
 
 class LayerRevisionTests(FixtureCase):

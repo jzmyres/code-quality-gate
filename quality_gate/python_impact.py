@@ -179,12 +179,16 @@ class _ImpactPlan:
     changed_tests: set[str]
     touched: set[str]
 
-    def write_request(self, path: Path) -> None:
+    def write_request(
+        self, path: Path, *, priority: list[str] | None = None, fail_fast: bool = False,
+    ) -> None:
         """Pass the exact anchor collection and selected cases to pytest."""
         path.write_text(json.dumps({
             "collection": self.suite.paths,
             "selected": sorted(self.reasons),
             "changed_tests": sorted(self.changed_tests),
+            "priority": priority or [],
+            "fail_fast": fail_fast,
         }, sort_keys=True), encoding="utf-8")
 
     def report(self, observed: PytestEvidence) -> dict[str, object]:

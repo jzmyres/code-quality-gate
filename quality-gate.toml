@@ -242,15 +242,15 @@ allowed_dependencies = ["composition", "other-adapters", "ratchet", "elisp-tests
 [modules.composition]
 files = [
     "quality_gate/adapters.py", "quality_gate/change_cost.py",
-    "quality_gate/history.py", "quality_gate/shared_files.py",
+    "quality_gate/history.py", "quality_gate/preflight_history.py", "quality_gate/shared_files.py",
 ]
 entry_points = [
     "quality_gate/adapters.py", "quality_gate/change_cost.py",
-    "quality_gate/history.py", "quality_gate/shared_files.py",
+    "quality_gate/history.py", "quality_gate/preflight_history.py", "quality_gate/shared_files.py",
 ]
 allowed_dependencies = [
     "core", "python", "elisp", "shell", "other-adapters", "ratchet", "crap", "python-crap",
-    "elisp-crap", "shell-crap", "python-tests", "elisp-tests", "fails-first", "mutation",
+    "elisp-crap", "shell-crap", "python-tests", "elisp-tests", "test-results", "fails-first", "mutation",
 ]
 
 [modules.python]

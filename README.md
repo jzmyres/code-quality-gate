@@ -2159,6 +2159,33 @@ locate the cache. An unknown tool name exits 2.
 The default tools directory is shared by every repository using the gate on this machine. Set
 `QG_TOOLS_DIR` to use a different cache (for example in a container or a test).
 
+### preflight
+
+    QG_AGENT=1 python3 -I qg.py preflight --policy-from /absolute/trusted --only lint clones --json
+    python3 -I qg.py preflight --policy-from /absolute/trusted --only lint --history-ledger gate.jsonl
+
+Preflight checks protected inputs and baseline bounds against a trusted policy.
+It reports a partial result and makes no acceptance claim. Use a judged trusted
+`check` before admitting a candidate. Preflight cannot run arbitrary command
+checks or write baselines or ledger rows.
+
+Pass `--history-ledger PATH` with the judged runner's `check --ledger PATH`
+output. The gate selects the check kinds that account for at least 90% of
+classified rejections in the last 14 days and replays prior failed pytest nodes
+under the trusted suite definitions. Missing history reports `not measured`.
+A failed item stops preflight by default. Use `--no-fail-fast` for diagnosis.
+
+Use `--test-impact SHA256:ZIP` for supported changes, or repeat
+`--test-node CHECK=NODE` to collect fresh, bounded coverage for an added or
+moved definition. The tests are combined with any history nodes for that suite
+and run once. Preflight reports changed Python definition CRAP from the
+available evidence, including when a changed definition was not reached. It
+does not silently widen to the full test suite. Pass `--diff-base REV` to select
+the comparison revision if the candidate's first parent is not the intended base.
+
+Pass `--preflight-report PATH` to a judged `check` to report rejection kinds
+missed by the preflight for the same clean candidate and trusted inputs.
+
 ### check
 
     python3 -I qg.py check

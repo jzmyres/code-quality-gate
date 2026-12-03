@@ -20,7 +20,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from types import FrameType
 
-from . import coverage_export, impact_anchor
+from . import coverage_export, impact_anchor, preflight_history
 from . import gate_result as gate_result
 from .adapter_core import AdapterContext
 from .adapters import (
@@ -68,6 +68,10 @@ from .files import (
     resolve_scope as resolve_scope,
 )
 from .gate_result import (
+    CHECKS_FIELD,
+    KIND_FIELD,
+    PREFLIGHT_SCOPE,
+    REASON_FIELD,
     FAIL,
     NOT_APPLICABLE,
     budget_detail,
@@ -399,10 +403,17 @@ class CheckOptions:
     ledger_path: str | None = None
     coverage_export: str | None = None
     test_impact: str | None = None
+    preflight_report: str | None = None
+    preflight_nodes: list[str] = field(default_factory=list)
+    fail_fast: bool = False
     record: tuple[str, str] | None = None
 
 
 _DEFAULT_CHECK_OPTIONS = CheckOptions()
+
+
+_PREFLIGHT_FAIL_FAST: ContextVar[bool] = ContextVar("qg_preflight_fail_fast", default=False)
+_PREFLIGHT_ORDER: ContextVar[tuple[str, ...]] = ContextVar("qg_preflight_order", default=())
 
 
 _PRUNE_TARGETS: ContextVar[frozenset[str]] = ContextVar("qg_prune_targets", default=frozenset())
@@ -1020,6 +1031,8 @@ def _dispatch_configured_checks(
         if not _read_only_graph_check(check.adapter):
             dependencies.graph_cache.clear()
         prior[check.id] = outcome
+        if _PREFLIGHT_FAIL_FAST.get() and _preflight_failed(outcome):
+            break
 
 
 def _policy_results(
@@ -1050,6 +1063,8 @@ def _policy_results(
             workspace=workspace,
             recording=_DispatchResults(ledger=recording.ledger, results=results),
         )
+    if _PREFLIGHT_FAIL_FAST.get() and any(_preflight_failed(result) for result in results):
+        return results
     _dispatch_configured_checks(
         selection.selected_checks,
         directory,
@@ -1070,6 +1085,8 @@ def run_policy_checks(
     config = workspace.config
     results = recording.results
     selected = list(config.checks) if selection.selected_ids is None else selection.selected_ids
+    if priority := _PREFLIGHT_ORDER.get():
+        selected = _ordered_preflight_checks(config, selected, priority)
     selected_checks = [config.checks[identifier] for identifier in selected]
     run_directory = temporary_directory(prefix="qg-run-")
     contract_extraction = (
@@ -1690,7 +1707,10 @@ def _check_command(
             selection=CheckSelectionPlan(
                 selected_ids=configured,
                 base_override=selection.scope.judged,
-                module_contracts=config.module_contracts,
+                module_contracts=config.module_contracts and (
+                    selection.scope.name != PREFLIGHT_SCOPE
+                    or MODULE_CONTRACTS_ID in (selection.selected or [])
+                ),
             ),
             recording=_PolicyRecords(results=results, ledger=ledger, export=selection.export),
         )
@@ -1948,13 +1968,14 @@ def _run_check_engine(
             base = gate_result.change_cost_base(scope)
             if base is not None:
                 document["change_cost"] = measure_change_cost(root, base, document["revision"])
-            document["history"] = measure_history(
-                root, config.history, document["revision"], recording.results
-            )
-            if selection.json_output:
-                document["worklist_churn"] = gate_result.measure_worklist_churn(
-                    root, document["revision"], recording.results
+            if scope.name != PREFLIGHT_SCOPE:
+                document["history"] = measure_history(
+                    root, config.history, document["revision"], recording.results
                 )
+                if selection.json_output:
+                    document["worklist_churn"] = gate_result.measure_worklist_churn(
+                        root, document["revision"], recording.results
+                    )
             return code, document
     finally:
         RUN_DATE.reset(token)
@@ -2360,6 +2381,300 @@ def _finish_ledger(
     return completion.code
 
 
+_FAILURE_HISTORY_DAYS = preflight_history.HISTORY_DAYS
+_PREFLIGHT_IMPACT_BUDGET = 600
+
+
+def _preflight_failed(result: CheckResult) -> bool:
+    return result.enforces_policy() and not result.is_satisfied()
+
+
+@dataclass(frozen=True, kw_only=True)
+class _PreflightPlan:
+    checks: list[str]
+    counts: dict[str, int]
+    kinds: list[str]
+    unavailable: list[str]
+    recorded: bool
+    past_failures: dict[str, dict[str, str]] | None = None
+    impact_suites: frozenset[str] = frozenset()
+    crap_ids: list[str] = field(default_factory=list)
+    configured_crap_ids: list[str] = field(default_factory=list)
+    explicit_nodes: dict[str, dict[str, str]] = field(default_factory=dict)
+    membership: dict[preflight_history.Item, preflight_history.ItemHistory] = field(default_factory=dict)
+
+
+def _static_preflight_check(config: Config, identifier: str) -> bool:
+    for name in selected_check_ids(config, [identifier]) or []:
+        check = config.checks.get(name)
+        if check is not None:
+            descriptor = adapter_for(check.adapter)
+            if descriptor is None or descriptor.runs_suite or check.adapter == AdapterName.COMMAND:
+                return False
+    return True
+
+
+def _ordered_preflight_checks(config: Config, selected: list[str], priority: tuple[str, ...]) -> list[str]:
+    remaining = set(selected)
+    ordered: dict[str, None] = {}
+    for name in dict.fromkeys((*priority, *selected)):
+        if name in remaining:
+            for prerequisite in needed_order(config, [config.checks[name]]):
+                if prerequisite in remaining:
+                    ordered[prerequisite] = None
+                    remaining.remove(prerequisite)
+    return list(ordered)
+
+
+def _preflight_static_selection(config: Config, kinds: list[str]) -> list[str]:
+    rank = {kind: index for index, kind in enumerate(kinds)}
+    checks = [check for check in config.checks.values()
+              if check.adapter in rank and _static_preflight_check(config, check.id)]
+    return [check.id for check in sorted(checks, key=lambda check: rank[check.adapter])]
+
+
+def _preflight_nodes(root: Path, config: Config, requests: list[str]) -> dict[str, dict[str, str]]:
+    suites: dict[str, dict[str, str]] = {}
+    if not requests:
+        return suites
+    tracked = split_nul(git(root, ["ls-files", "--cached", "-z"], "preflight pytest inventory"))
+    for request in requests:
+        name, delimiter, node = request.partition("=")
+        check = config.checks.get(name)
+        if not delimiter or check is None or check.adapter != AdapterName.PYTHON_TESTS:
+            raise UsageError(f"preflight: expected a trusted Python suite and a pytest node, got {request!r}")
+        try:
+            path = preflight_history.pytest_node_path(node)
+        except ValueError as error:
+            raise UsageError(str(error)) from error
+        if path not in tracked:
+            raise UsageError(f"preflight: requested pytest node is not in a tracked file: {node!r}")
+        suites.setdefault(name, {})[node] = path
+    return suites
+
+
+def _preflight_demoted(
+    key: preflight_history.Item,
+    membership: dict[preflight_history.Item, preflight_history.ItemHistory],
+    today: datetime.date,
+) -> bool:
+    item = membership.get(key)
+    return item is not None and item.demoted(today)
+
+
+def _preflight_membership_tests(
+    recent: dict[str, dict[str, str]] | None,
+    membership: dict[preflight_history.Item, preflight_history.ItemHistory],
+    today: datetime.date,
+) -> dict[str, dict[str, str]] | None:
+    selected = {
+        suite: {node: path for node, path in nodes.items()
+                if not _preflight_demoted(("test", suite, node), membership, today)}
+        for suite, nodes in (recent or {}).items()
+    }
+    for key, item in sorted(membership.items(), key=lambda pair: (-pair[1].rate(), pair[0])):
+        if len(key) == 3 and key[0] == "test" and item.last_failure is not None and not item.demoted(today):
+            _, suite, node = key
+            try:
+                selected.setdefault(suite, {})[node] = preflight_history.pytest_node_path(node)
+            except ValueError as error:
+                raise UsageError(f"preflight: cannot reuse a recorded node: {error}") from error
+    return selected or recent
+
+
+def _preflight_plan(root: Path, config: Config, options: CheckOptions) -> _PreflightPlan:
+    path = Path(options.ledger_path) if options.ledger_path is not None else None
+    today = datetime.date.today()
+    history = preflight_history.read_ledger_history(path, today)
+    counts, kinds = history.selection()
+    membership = history.items
+    past_failures = _preflight_membership_tests(history.failures, membership, today)
+    selected_kinds = [kind for kind in kinds if not _preflight_demoted((KIND_FIELD, kind), membership, today)]
+    kind_rates = {
+        key[1]: item.rate() for key, item in membership.items() if len(key) == 2 and key[0] == KIND_FIELD
+    }
+    selected_kinds.sort(key=lambda kind: -kind_rates.get(kind, 0))
+    static = _preflight_static_selection(config, selected_kinds)
+    ids = list(dict.fromkeys([*(options.only_ids or []), *static]))
+    if config.module_contracts and MODULE_CONTRACTS_ID in kinds and MODULE_CONTRACTS_ID not in ids:
+        ids.append(MODULE_CONTRACTS_ID)
+    explicit = _preflight_nodes(root, config, options.preflight_nodes)
+    configured_crap_ids = [
+        check.id for check in config.checks.values() if check.adapter == AdapterName.PYTHON_CRAP
+    ]
+    crap_ids = [
+        name for name in configured_crap_ids
+        if options.test_impact is not None or set(config.checks[name].required) & explicit.keys()
+    ]
+    measured = {config.checks[name].adapter for name in ids if name in config.checks}
+    measured.update(("protected_input", "inventory", "hygiene"))
+    if MODULE_CONTRACTS_ID in ids:
+        measured.add(MODULE_CONTRACTS_ID)
+    if crap_ids:
+        measured.add(AdapterName.PYTHON_CRAP)
+    if past_failures is not None or crap_ids or explicit:
+        measured.add(AdapterName.PYTHON_TESTS)
+    suite_ids = set(explicit)
+    for identifier in crap_ids:
+        suite_ids.update(config.checks[identifier].required)
+    history_first = [suite for suite, nodes in (past_failures or {}).items() if nodes and suite in suite_ids]
+    return _PreflightPlan(
+        checks=list(dict.fromkeys([*history_first, *ids, *explicit, *crap_ids])), counts=counts, kinds=kinds,
+        unavailable=[kind for kind in kinds if kind not in measured], recorded=history.recorded,
+        past_failures=past_failures, impact_suites=frozenset(suite_ids), crap_ids=crap_ids,
+        configured_crap_ids=configured_crap_ids, explicit_nodes=explicit, membership=membership,
+    )
+
+
+def _preflight_evidence(
+    root: Path, trust: Trust, options: CheckOptions, results: list[CheckResult], *, plan: _PreflightPlan,
+) -> tuple[int, gate_result.RunDocument]:
+    config, scope = trust.config, options.scope
+    assert scope is not None
+    if trust.blocked_notices():
+        return _finalize_check(
+            root, config, results,
+            selection=_FinalizeSelection(prune_ids=[], selected=plan.checks, scope=scope),
+        )
+    base = scope.judged.base if scope.judged.base is not None else resolve_diff_base(root, "HEAD^").base
+    if plan.crap_ids and scope.judged.error is not None:
+        raise scope.judged.error
+    if plan.crap_ids and base is None:
+        raise UsageError("preflight: diff CRAP requires an existing comparison base")
+    bounded = bool(plan.crap_ids or plan.explicit_nodes)
+    impact = (
+        impact_anchor.use_impact(
+            root, options.test_impact, trust.identity_before,
+            bounded=impact_anchor.ImpactState(
+                deadline=time.monotonic() + _PREFLIGHT_IMPACT_BUDGET,
+                diff_base=base.commit if base else None, previous_failures=plan.past_failures,
+                explicit_nodes=plan.explicit_nodes, fail_fast=options.fail_fast,
+                test_rates=preflight_history.test_rates(plan.membership),
+            ),
+        ) if bounded else contextlib.nullcontext()
+    )
+    identity = gate_result.consumer_identity(root, strict=True) if bounded else None
+    if identity is not None and (not identity["revision"] or identity["dirty"] is not False):
+        raise UsageError("preflight coverage requires a clean candidate revision")
+    token = _PREFLIGHT_FAIL_FAST.set(options.fail_fast)
+    ordering = _PREFLIGHT_ORDER.set(tuple(plan.checks))
+    try:
+        with impact:
+            code, document = _run_check_engine(
+                root, config, selection=_RunSelection(
+                    requested=[], only_ids=plan.checks, scope=scope, json_output=options.json_output,
+                ),
+                recording=_RunRecords(results=results, ledger=None),
+            )
+        if identity is not None and gate_result.consumer_identity(root, strict=True) != identity:
+            raise UsageError("preflight candidate identity changed during coverage measurement")
+        return code, document
+    finally:
+        _PREFLIGHT_ORDER.reset(ordering)
+        _PREFLIGHT_FAIL_FAST.reset(token)
+
+
+def _preflight_report(
+    document: gate_result.RunDocument, plan: _PreflightPlan, *,
+    history: dict[str, object], times: tuple[float, float], fail_fast: bool,
+) -> None:
+    order = [row["id"] for row in document.get(CHECKS_FIELD, [])]
+    document[PREFLIGHT_SCOPE] = {
+        "acceptance": False,
+        "fail_fast": fail_fast,
+        "check_order": order,
+        "deferred_checks": [name for name in plan.checks if name not in order],
+        "history_stage_seconds": times[0],
+        "checks_stage_seconds": times[1],
+        "history_window_days": _FAILURE_HISTORY_DAYS,
+        "history_budget_seconds": preflight_history.HISTORY_BUDGET_SECONDS,
+        "impact_budget_seconds": _PREFLIGHT_IMPACT_BUDGET,
+        "failure_history": history,
+        "rejection_history": {
+            "status": "measured" if plan.recorded else "not measured",
+            "counts": plan.counts,
+            "coverage_target": 0.9,
+            "selected_kinds": plan.kinds,
+            "unavailable_kinds": plan.unavailable,
+        },
+        "diff_crap": _preflight_crap_report(document, plan.configured_crap_ids),
+        "membership": preflight_history.changes(plan.membership, datetime.date.today()),
+    }
+
+
+def _preflight_crap_report(document: gate_result.RunDocument, requested: list[str]) -> dict[str, object]:
+    measured = []
+    for row in document.get(CHECKS_FIELD, []):
+        evidence = row.get("measurement")
+        name = row["id"]
+        if isinstance(name, str) and name in requested and isinstance(evidence, dict):
+            if "function_measurements" in evidence:
+                measured.append(name)
+    complete = bool(requested) and set(measured) == set(requested)
+    return {
+        "status": "measured" if complete else "not measured",
+        CHECKS_FIELD: measured,
+        "unmeasured": sorted(set(requested) - set(measured)),
+        REASON_FIELD: None if complete else "no usable bounded pytest coverage for the changed definitions",
+    }
+
+
+def command_preflight(root: Path, trust: Trust, *, options: CheckOptions) -> int:
+    """Run the read-only candidate preflight and never issue an acceptance verdict."""
+    results: list[CheckResult] = []
+    notices: list[str] = []
+    with _check_trust(trust), trust.activate():
+        start = time.monotonic()
+        blocked = bool(trust.blocked_notices())
+        plan = (_PreflightPlan(checks=[], counts={}, kinds=[], unavailable=[], recorded=False)
+                if blocked else _preflight_plan(root, trust.config, options))
+        early = ({name: nodes for name, nodes in plan.past_failures.items() if name not in plan.impact_suites}
+                 if plan.past_failures is not None else None)
+        history_passed, history = preflight_history.run_failure_history(
+            root, trust.config, early, fail_fast=options.fail_fast,
+        )
+        checks_started = time.monotonic()
+        history_seconds = checks_started - start
+        if not history_passed and options.fail_fast:
+            assert options.scope is not None
+            code, document = _finalize_check(
+                root, trust.config, results,
+                selection=_FinalizeSelection(prune_ids=[], selected=plan.checks, scope=options.scope),
+            )
+        else:
+            code, document = _preflight_evidence(root, trust, options, results, plan=plan)
+            late = {
+                name: nodes for name, nodes in (plan.past_failures or {}).items()
+                if name in plan.impact_suites
+            }
+            if late:
+                late_outcomes = preflight_history.impact_history_outcomes(document, late)
+                early_outcomes = mapping(history.get("outcomes", {}), "preflight history outcomes")
+                history_passed = history_passed and all(
+                    value == "passed"
+                    for group in late_outcomes.values() for value in group.values()
+                )
+                reached = any(
+                    row["id"] in late and row.get("execution") != "not_run"
+                    for row in document.get(CHECKS_FIELD, [])
+                )
+                status = "passed" if history_passed else ("failed" if reached else "deferred")
+                history.update(status=status, outcomes={**early_outcomes, **late_outcomes})
+        if not history_passed and code != 2:
+            document["decision"] = gate_result.REJECTED
+            code = 1
+        _preflight_report(
+            document, plan, history=history, times=(history_seconds, time.monotonic() - checks_started),
+            fail_fast=options.fail_fast,
+        )
+        code, document = trust.finish(code, document, notices=notices)
+    print("preflight: limited verification only; no acceptance verdict", file=sys.stderr)
+    if notices and not results:
+        print(*notices, sep="\n", file=sys.stderr)
+    _publish_check(document, results, notices, json_output=options.json_output)
+    return code
+
+
 def command_check(
     root: Path,
     config: Config,
@@ -2410,6 +2725,10 @@ def _command_check(
         recording=_RunRecords(results=results, ledger=ledger, export=export),
         authorization=_CheckAuthorization(trust=trust, notices=notices, test_impact=options.test_impact),
     )
+    if options.preflight_report is not None:
+        document["preflight_comparison"] = preflight_history.compare_preflight(
+            Path(options.preflight_report), document, results,
+        )
     end = _sample_ledger_end(root, config, ledger, results, document)
     writes: list[bool] = []
     if record is None:

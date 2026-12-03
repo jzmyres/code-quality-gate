@@ -4,26 +4,157 @@ from __future__ import annotations
 import contextlib
 import importlib
 import io
+import json
 import sys
 import tempfile
 import time
 import unittest
+from datetime import date
 from pathlib import Path
 from unittest import mock
 
 from support import report_array
 from support import GATE
 
+from quality_gate.gate_result import RunDocument
+
 __all__ = ()
 
 sys.path.insert(0, str(GATE))
 gate_result = importlib.import_module("quality_gate.gate_result")
+preflight_history = importlib.import_module("quality_gate.preflight_history")
 adapters = importlib.import_module("quality_gate.adapters")
 crap = importlib.import_module("quality_gate.crap")
 runner = importlib.import_module("quality_gate.runner")
 files = importlib.import_module("quality_gate.files")
 policy = importlib.import_module("quality_gate.policy")
 ratchet = importlib.import_module("quality_gate.ratchet")
+
+
+class PreflightHistoryTests(unittest.TestCase):
+    def test_recent_rejections_cover_ninety_percent_and_exclude_nonjudged_runs(self) -> None:
+        rows = [
+            {"schema": 1, "complete": True, "scope": "full", "evaluation_date": "2026-01-30",
+             "rejection_kinds": ["python_crap", "clones"]},
+        ] * 9
+        rows += [
+            {**rows[0], "rejection_kinds": ["comments"]},
+            {**rows[0], "evaluation_date": "2026-01-15", "rejection_kinds": ["old"]},
+            {**rows[0], "scope": "partial", "rejection_kinds": ["not-judged"]},
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            ledger = Path(directory) / "runs.jsonl"
+            ledger.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+            recent = preflight_history.read_ledger_history(ledger, date(2026, 1, 30))
+        counts, selected = recent.selection()
+        self.assertEqual(counts, {"clones": 9, "python_crap": 9, "comments": 1})
+        self.assertEqual(selected, ["clones", "python_crap"])
+
+    def test_demotion_requires_both_streak_and_elapsed_time_and_escape_promotes(self) -> None:
+        key = ("test", "suite", "tests/test_example.py::test_case")
+        today = date(2026, 1, 30)
+        old = date(2026, 1, 1)
+        item = preflight_history.ItemHistory()
+        item.judged_failure(old, escaped=True)
+        for _ in range(19):
+            item.sample(passed=True, seconds=0.7, day=today)
+        self.assertFalse(item.demoted(today))
+        item.sample(passed=True, seconds=0.7, day=today)
+        self.assertFalse(item.demoted(date(2026, 1, 10)))
+        self.assertTrue(item.demoted(today))
+        item.judged_failure(today, escaped=True)
+        self.assertFalse(item.demoted(today))
+        proof = preflight_history.changes({key: item}, today)
+        self.assertEqual(proof["promoted"], [key])
+        self.assertEqual(item.escapes, 2)
+        mean = item.report(today)["mean_seconds"]
+        assert isinstance(mean, float)
+        self.assertAlmostEqual(mean, 0.7)
+
+    def test_judgment_without_preflight_restores_demoted_kind_and_node(self) -> None:
+        history = preflight_history.LedgerHistory()
+        node = "tests/test_example.py::test_case"
+        kind, test = ("kind", "python_tests"), ("test", "suite", node)
+        previous_failure, today = date(2026, 1, 1), date(2026, 1, 30)
+        for item in (kind, test):
+            history.items[item] = preflight_history.ItemHistory(
+                consecutive_passes=20, last_failure=previous_failure,
+            )
+            self.assertTrue(history.items[item].demoted(today))
+        history.add_judgment({
+            "rejection_kinds": ["python_tests"],
+            "checks": [{"id": "suite", "adapter": "python_tests", "test_collection": {},
+                        "test_results": [{"id": node, "outcome": "failed"}]}],
+        }, today, recent=True)
+        self.assertEqual(history.failures, {"suite": {node: "tests/test_example.py"}})
+        for item in (kind, test):
+            self.assertFalse(history.items[item].demoted(today))
+            self.assertEqual(history.items[item].escapes, 0)
+
+    def test_impact_history_keeps_an_undispatched_node_distinct_from_pass(self) -> None:
+        selected = {"suite": {
+            "tests/test_example.py::test_passed": "tests/test_example.py",
+            "tests/test_example.py::test_absent": "tests/test_example.py",
+        }}
+        document: RunDocument = {
+            "checks": [{"id": "suite", "test_results": [
+                {"id": "tests/test_example.py::test_passed", "outcome": "passed"},
+            ]}],
+        }
+        self.assertEqual(preflight_history.impact_history_outcomes(document, selected), {
+            "suite": {
+                "tests/test_example.py::test_passed": "passed",
+                "tests/test_example.py::test_absent": "not run",
+            },
+        })
+
+    def test_rejudging_a_preflight_report_counts_its_pass_only_once(self) -> None:
+        entry = {
+            "schema": 1, "complete": True, "scope": "full", "evaluation_date": "2026-01-30",
+            "rejection_kinds": [],
+            "preflight_comparison": {
+                "status": "measured", "evidence_sha256": "a" * 64,
+                "samples": [{"item": ["kind", "clones"], "passed": True, "seconds": 0.4}],
+                "escaped_items": [],
+            },
+        }
+        line = json.dumps(entry) + "\n"
+        today = date(2026, 1, 30)
+        with tempfile.TemporaryDirectory() as directory:
+            ledger = Path(directory) / "runs.jsonl"
+            self.assertFalse(preflight_history.read_ledger_history(ledger, today).recorded)
+            ledger.write_text(line * 3, encoding="utf-8")
+            history = preflight_history.read_ledger_history(ledger, today)
+        self.assertTrue(history.recorded)
+        clones = history.items["kind", "clones"]
+        self.assertEqual(clones.runs, 1)
+        self.assertEqual(clones.consecutive_passes, 1)
+
+    def test_comparison_reports_unpredicted_rejection_only_for_matching_trust(self) -> None:
+        authority: dict[str, object] = {"digest": "sealed", "identity_before": {"gate": "pinned"},
+                     "identity_after": {"gate": "pinned"}}
+        judged: RunDocument = {
+            "scope": "full", "decision": "rejected", "dirty": False, "revision": "a" * 40,
+            "gate_version": "revision", "policy_sha256": "policy", "trust": authority,
+        }
+        prior = {**judged, "scope": "preflight", "decision": "partial",
+                 "preflight": {"acceptance": False, "failure_history": {"status": "not measured"}}}
+        failure = gate_result.CheckResult(
+            id="clones", kind="check", tier=1, enforcement="enforced", adapter="clones",
+            evidence=(), metric_version="clones/1", outcome="fail", execution="completed",
+            duration_seconds=1.0, budget_seconds=5,
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "report.json"
+            path.write_text(json.dumps(prior), encoding="utf-8")
+            measured = preflight_history.compare_preflight(path, judged, [failure])
+            self.assertEqual(gate_result.rejection_kinds({"decision": "error"}, [failure]), ["clones"])
+            self.assertEqual(measured["status"], "measured")
+            self.assertEqual(measured["escaped"], ["clones"])
+            different = {**prior, "trust": {**authority, "digest": "different"}}
+            path.write_text(json.dumps(different), encoding="utf-8")
+            refused = preflight_history.compare_preflight(path, judged, [failure])
+            self.assertEqual(refused["status"], "not measured")
 
 
 class ChangeCostReportingTests(unittest.TestCase):

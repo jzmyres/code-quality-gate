@@ -65,7 +65,9 @@ from .ratchet import (
 from .ratchet import (
     evaluate as evaluate,
 )
-from .runner import EXECUTION_OUTCOMES, Diagnostics, RunLimits, execution_outcome, mark_step, publication_file
+from .runner import (
+    COMPLETED, EXECUTION_OUTCOMES, Diagnostics, RunLimits, execution_outcome, mark_step, publication_file,
+)
 
 PASS = "pass"
 FAIL = "fail"
@@ -1361,6 +1363,8 @@ class RunDocument(ScopeReport, LayerReport, total=False):
     change_cost: dict[str, int | dict[str, str]]
     layer_order: LayerOrderReport
     trust: dict[str, object]
+    preflight: dict[str, object]
+    preflight_comparison: dict[str, object]
 
 
 def add_scope(document: RunDocument, scope: CheckScope) -> None:
@@ -1490,6 +1494,14 @@ TARGET_FIELD: Final = "target"
 SUBJECT_FIELD: Final = "subject"
 NAME_FIELD: Final = "name"
 KIND_FIELD: Final = "kind"
+CHECKS_FIELD: Final = "checks"
+OUTCOME_FIELD: Final = "outcome"
+REASON_FIELD: Final = "reason"
+ADAPTER_FIELD: Final = "adapter"
+SCHEMA_FIELD: Final = "schema"
+PREFLIGHT_SCOPE: Final = "preflight"
+FULL_SCOPE: Final = "full"
+TARGETED_SCOPE: Final = "targeted"
 ACCESS_FIELD: Final = "access"
 KEY_FIELD: Final = "key"
 
@@ -1673,6 +1685,19 @@ def _exemptions(document: Mapping[str, object]) -> list[dict[str, object]]:
     ]
 
 
+def rejection_kinds(document: Mapping[str, object], results: Sequence[CheckResult]) -> list[str]:
+    """Identify independently rejecting check kinds for preflight history."""
+    if document.get("decision") == "blocked":
+        return ["protected_input"]
+    if document.get("decision") not in (REJECTED, ERROR):
+        return []
+    return sorted({
+        result.adapter for result in results
+        if result.enforces_policy() and not result.is_satisfied() and not result.caused_by
+        and result.execution == COMPLETED and result.outcome == FAIL
+    })
+
+
 def ledger_record(
     *,
     document: Mapping[str, object],
@@ -1702,6 +1727,8 @@ def ledger_record(
         "complete": termination is None,
         "termination": termination,
         "checks": rows,
+        "rejection_kinds": rejection_kinds(document, selection.results) if termination is None else [],
+        **_fields(document, ("preflight_comparison",)),
         "exemptions": _exemptions(document),
     }
 
