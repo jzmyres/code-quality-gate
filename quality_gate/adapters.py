@@ -226,7 +226,7 @@ def _shell_environment_reads(root: Path, path: str) -> Iterator[tuple[str, str, 
     return _environment_occurrences(shell_lang.measure_env_surface(root, [path], parse_shell=parse_shell))
 
 
-def _python_shape_facts(sources: languages.ShapeSources) -> shape.ShapeIndexes[python_lang.ShapeFunction]:
+def _python_shape_facts(sources: languages.ShapeSources) -> languages.ShapeIndexes[python_lang.ShapeFunction]:
     return python_lang.measure_shape_facts(sources, index_file=python_lang.file_index)
 
 

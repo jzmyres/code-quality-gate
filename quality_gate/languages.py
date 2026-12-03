@@ -346,6 +346,16 @@ class FileIndex(Generic[_ShapeFunction]):
     references: tuple[CallSite, ...] = ()
 
 
+class ShapeIndexes[Function: FunctionShape](dict[str, FileIndex[Function]]):
+    """Carry function value references alongside a batch of file indexes."""
+
+    def __init__(
+        self, files: Mapping[str, FileIndex[Function]], references: tuple[CallSite, ...],
+    ) -> None:
+        super().__init__(files)
+        self.references = references
+
+
 @dataclass(frozen=True)
 class Wrapper:
     """Represent an argument-preserving call and the constants supplied by the forwarding body."""

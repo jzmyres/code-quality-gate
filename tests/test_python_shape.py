@@ -70,7 +70,7 @@ from quality_gate import languages, policy, python_lang, shape
 from quality_gate.adapter_core import AdapterContext
 from quality_gate.adapters import language_drivers, load_config
 from quality_gate.files import SHEBANG_LIMIT, DiffBase, is_python_blob
-from quality_gate.languages import CallSite, FileIndex, FunctionShape, ShapeSources
+from quality_gate.languages import CallSite, FileIndex, FunctionShape, ShapeIndexes, ShapeSources
 from quality_gate.python_lang import (
     ShapeFunction,
     _arguments,
@@ -1975,7 +1975,7 @@ class HelperTests(unittest.TestCase):
         other = CallSite(
             "other", "other", "pkg/helper.py", 4, "main"
         )
-        indexes = shape.ShapeIndexes[FunctionShape]({
+        indexes = ShapeIndexes[FunctionShape]({
             "pkg/helper.py": FileIndex((), (site, other), frozenset({"render_json"})),
             "tests/test_helper.py": FileIndex((), (), frozenset({"helper"})),
         }, ())

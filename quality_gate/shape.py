@@ -80,6 +80,7 @@ from .languages import (
     FileIndex,
     FunctionShape,
     ShapeDriver,
+    ShapeIndexes,
     ShapeSources,
     is_native_test_path,
     is_test_path,
@@ -176,16 +177,6 @@ class Diff:
     paths: frozenset[str]
     added: dict[str, frozenset[int]]
     whole: frozenset[str]
-
-
-class ShapeIndexes[Function: FunctionShape](dict[str, FileIndex[Function]]):
-    """Carry function value references alongside a batch of file indexes."""
-
-    def __init__(
-        self, files: Mapping[str, FileIndex[Function]], references: tuple[CallSite, ...],
-    ) -> None:
-        super().__init__(files)
-        self.references = references
 
 
 @dataclass(frozen=True)

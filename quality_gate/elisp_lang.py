@@ -39,6 +39,7 @@ from .languages import (
     Mutation,
     NativeFunction,
     Owner,
+    ShapeIndexes,
     ShapeSources,
     Surface,
     SurfaceRole,
@@ -53,7 +54,6 @@ from .module_graph import Edge, ElispGraphRows, GraphSource, UnresolvedReference
 from .policy import DEFAULT_TESTS_BUDGET_SECONDS
 from .run_state import READ_MANIFEST, RunState, read_result
 from .runner import RunLimits, RunResult, execution_outcome, mark_step, read_child, run, temporary_directory
-from .shape import ShapeIndexes
 
 _ELISP_SCAN = r"""
 (progn

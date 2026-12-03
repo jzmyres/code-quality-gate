@@ -53,6 +53,7 @@ from .languages import (
     Mutants,
     Mutation,
     Owner,
+    ShapeIndexes,
     ShapeSources,
     Surface,
     SurfaceRole,
@@ -87,7 +88,6 @@ from .python_crap import (
 )
 from .python_syntax import assignment_names
 from .runner import COMPLETED, RunLimits, RunResult, mark_step, run
-from .shape import ShapeIndexes
 from .tools import tool_binary
 
 

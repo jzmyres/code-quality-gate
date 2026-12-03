@@ -7,11 +7,6 @@ bound = 1
 reason = "module-cycle architecture debt: queue row GAD"
 
 [[entry]]
-subject = '["module-cycle","elisp","other-adapters"]'
-bound = 1
-reason = "module-cycle architecture debt: queue row GAD"
-
-[[entry]]
 subject = '["open-interface","composition"]'
 bound = 1
 reason = "open-interface architecture debt: queue row GAD"

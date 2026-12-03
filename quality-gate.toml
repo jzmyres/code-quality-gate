@@ -310,12 +310,12 @@ entry_points = [
     "quality_gate/elisp/qg-elisp-variant.el",
     "quality_gate/elisp/qg-env-surface.el",
 ]
-allowed_dependencies = ["core", "other-adapters", "elisp-tests", "elisp-crap"]
+allowed_dependencies = ["core", "elisp-tests", "elisp-crap"]
 
 [modules.shell]
 files = ["quality_gate/shell_lang.py", "quality_gate/shell_trace.sh"]
 entry_points = ["quality_gate/shell_lang.py"]
-allowed_dependencies = ["core", "crap", "other-adapters"]
+allowed_dependencies = ["core", "crap"]
 
 [modules.other-adapters]
 files = [
@@ -374,12 +374,12 @@ allowed_dependencies = ["core", "crap", "elisp-tests"]
 [modules.shell-crap]
 files = ["quality_gate/shell_crap.py"]
 entry_points = ["quality_gate/shell_crap.py"]
-allowed_dependencies = ["core", "crap", "other-adapters"]
+allowed_dependencies = ["core", "crap"]
 
 [modules.python-tests]
 files = ["quality_gate/python_tests.py", "quality_gate/suite_probe.py", "quality_gate/pytest_cost.py", "quality_gate/test_shards.py"]
 entry_points = ["quality_gate/python_tests.py", "quality_gate/suite_probe.py", "quality_gate/pytest_cost.py", "quality_gate/test_shards.py"]
-allowed_dependencies = ["core", "python-crap", "other-adapters"]
+allowed_dependencies = ["core", "python-crap"]
 
 [modules.elisp-tests]
 files = ["quality_gate/elisp_tests.py"]
