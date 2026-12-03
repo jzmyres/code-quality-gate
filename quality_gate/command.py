@@ -1,6 +1,7 @@
 """Configure and run command checks, including tool and file expansion."""
 from __future__ import annotations
 
+import os
 import re
 import time
 from dataclasses import dataclass, replace
@@ -36,7 +37,9 @@ from .policy import (
     integer,
     string,
 )
-from .runner import Diagnostics, RunLimits, RunResult, execution_outcome, mark_step, run
+from .runner import (
+    WORKER_BUDGET_ENV, Diagnostics, RunLimits, RunResult, default_workers, execution_outcome, mark_step, run,
+)
 from .tools import tool_binary
 
 
@@ -426,9 +429,14 @@ def _run_command(context: AdapterContext) -> CheckResult:
     assert expanded is not None
     deadline = start + spec.budget_seconds
     mark_step("command")
+    try:
+        env = {**os.environ, WORKER_BUDGET_ENV: str(default_workers())}
+    except OSError as error:
+        return _command_failure(check, spec, start, prefix, str(error), outcome="error", execution="error")
     result = run(
         expanded,
         cwd=root,
+        env=env,
         limits=RunLimits(budget_seconds=max(0.0, deadline - time.monotonic())),
     )
     diagnostics = result.diagnostics()

@@ -38,6 +38,8 @@ from typing import IO
 
 from .policy import UsageError
 
+CPU_TOPOLOGY_ROOT = Path("/sys/devices/system/cpu")
+WORKER_BUDGET_ENV = "QG_WORKERS"
 CGROUP_ROOT = Path("/sys/fs/cgroup")
 CGROUP_MEMBERSHIP = Path("/proc/self/cgroup")
 CAPTURE_LIMIT = 1024 * 1024
@@ -340,9 +342,24 @@ def _cgroup_cpu_quota(root: Path, membership: Path) -> int | None:
     return min(quotas, default=None)
 
 
+def _physical_cores_in_affinity() -> int:
+    """Count Linux topology sibling masks for CPUs the process can use."""
+    cores: set[int] = set()
+    for cpu in os.sched_getaffinity(0):
+        path = CPU_TOPOLOGY_ROOT / f"cpu{cpu}" / "topology" / "thread_siblings"
+        try:
+            siblings = int(path.read_text(encoding="ascii").strip().replace(",", ""), 16)
+        except (OSError, ValueError):
+            return 1
+        if siblings <= 0 or not siblings & (1 << cpu):
+            return 1
+        cores.add(siblings)
+    return max(1, len(cores))
+
+
 def default_workers() -> int:
-    """Bound test concurrency using CPU affinity and any readable cgroup quota."""
-    affinity = len(os.sched_getaffinity(0))
+    """Size concurrency by physical cores in the affinity and the cgroup quota."""
+    affinity = _physical_cores_in_affinity()
     quota = _cgroup_cpu_quota(CGROUP_ROOT, CGROUP_MEMBERSHIP)
     return max(1, min(affinity, quota if quota is not None else affinity))
 
