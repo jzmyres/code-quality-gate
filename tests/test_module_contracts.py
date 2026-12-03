@@ -820,6 +820,23 @@ enforcement = "enforced"
         _, _, check = self.contract(0, "--only", "module-graph")
         self.assertEqual(report_rows(check, "findings"), [])
 
+    def test_rejects_a_test_import_without_a_dependency_allowance(self) -> None:
+        self.write_config(NO_ALLOWANCE)
+        self.add_file("app/main.py", "import app.helper\n")
+        self.add_file("app/test_main.py", "import library.private\n")
+        _, _, check = self.contract(1, "--only", "module-graph")
+        finding, = report_rows(check, "findings")
+        self.assertEqual(finding["rule"], "module-interface")
+        self.assertEqual(report_value(finding, "edge", "source"), "app/test_main.py")
+        self.assertEqual(report_value(finding, "edge", "target"), "library/private.py")
+        self.assertEqual(finding["failed_conditions"], ["dependency-not-allowed"])
+
+    def test_rejects_a_production_import_of_a_private_file(self) -> None:
+        self.add_file("app/main.py", "import app.helper\nimport library.private\n")
+        result, _, check = self.contract(1, "--only", "module-graph")
+        finding, = report_rows(check, "findings")
+        self.assert_interface(result, finding, target="library/private.py", failed=["target-not-entry-point"])
+
     def test_rejects_a_public_target_without_a_dependency_allowance(self) -> None:
         self.write_config(NO_ALLOWANCE)
         result, _, check = self.contract(1, "--only", "module-graph")
