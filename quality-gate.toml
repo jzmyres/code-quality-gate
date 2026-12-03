@@ -632,9 +632,9 @@ reasons = { threshold = "owner 2026-11-14: CRAP at most 6, with no baselines" }
 adapter = "test_cost"
 tier = 1
 enforcement = "enforced"
-max_test_cost_medians = 262.0
+max_test_cost_medians = 255.39594704084547
 baseline = "docs/test-cost-baseline.toml"
-reasons = { max_test_cost_medians = "GNP1 12-03: keeps the same over-ceiling tests as the former 24.0 CPU seconds at a measured suite median of 0.0916 s; 24.0 itself was not derived, derivation is queue row GTD" }
+reasons = { max_test_cost_medians = "GCM 12-03: keeps the same over-ceiling tests as the former 24.0 CPU seconds at a measured check median of 0.093971734 s; 24.0 itself was not derived, derivation is queue row GTD" }
 
 [checks.fails-first]
 adapter = "fails_first"

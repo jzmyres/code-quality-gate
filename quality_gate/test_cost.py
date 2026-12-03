@@ -1,4 +1,4 @@
-"""Ratchet per-test CPU cost in multiples of the measured suite median."""
+"""Ratchet per-test CPU cost in multiples of the measured check median."""
 from __future__ import annotations
 
 import time
@@ -61,7 +61,7 @@ def _parse_spec(raw: RawTable, root: Path, path: Path, key: str) -> ParsedSpec:
         raise config_error(path, f"{key}.direction", "max", repr(raw["direction"]))
     requires = string(raw, "requires", path, f"{key}.requires") if "requires" in raw else None
     return ParsedSpec(
-        _TestCostSpec(new_ceiling), "test-cost/2", ("static",),
+        _TestCostSpec(new_ceiling), "test-cost/3", ("static",),
         threshold=ceiling, baseline=baseline_path(raw, root, path, key), requires=requires,
     )
 
@@ -79,7 +79,6 @@ class _Cost(TypedDict):
     cpu_seconds: float
     wall_seconds: float
     cost_medians: float
-    median_cpu_seconds: float
 
 
 class _SuiteReport(TypedDict):
@@ -88,7 +87,6 @@ class _SuiteReport(TypedDict):
     reason: str | None
     measured_tests: int
     unmeasured_tests: list[str]
-    median_cpu_seconds: float | None
 
 
 _UNMEASURED_OUTCOMES = {Outcome.SKIPPED, Outcome.NOT_RUN, "ert-test-skipped"}
@@ -102,25 +100,20 @@ class _SuiteCosts:
     unmeasured: set[str] = field(default_factory=set)
     reason: str | None = None
     complete: bool = False
-    median_cpu_seconds: float | None = None
 
     def report(self) -> _SuiteReport:
         return {
             "suite": self.name, "status": "measured" if self.reason is None else "not measured",
             "reason": self.reason, "measured_tests": len(self.measured),
             "unmeasured_tests": sorted(self.unmeasured),
-            "median_cpu_seconds": self.median_cpu_seconds,
         }
 
-    def costs(self) -> list[_Cost]:
-        median_cpu = self.median_cpu_seconds
-        if median_cpu is None or median_cpu == 0:
-            return []
+    def costs(self, median_cpu: float) -> list[_Cost]:
         return [
             {
                 "suite": self.name, "id": name, "subject": f"{self.name}:{name}",
                 "cpu_seconds": timing.cpu_seconds, "wall_seconds": timing.wall_seconds,
-                "cost_medians": timing.cpu_seconds / median_cpu, "median_cpu_seconds": median_cpu,
+                "cost_medians": timing.cpu_seconds / median_cpu,
             }
             for name, timing in self.measured.items()
         ]
@@ -130,10 +123,6 @@ class _SuiteCosts:
             self._observe(row["id"], _case_timing(row))
         if not self.measured:
             self.reason = f"{self.name}: {_cpu_reason(prior)}"
-            return
-        self.median_cpu_seconds = median(timing.cpu_seconds for timing in self.measured.values())
-        if self.median_cpu_seconds == 0:
-            self.reason = f"{self.name}: suite median CPU time is zero"
             return
         self.complete = prior.outcome == "pass"
 
@@ -181,8 +170,7 @@ def _findings(
         findings.append(Finding(
             row["subject"], row["cost_medians"], f"suite {suite}",
             {"cost_medians": row["cost_medians"], "cpu_seconds": row["cpu_seconds"],
-             "median_cpu_seconds": row["median_cpu_seconds"], "wall_seconds": row["wall_seconds"],
-             "new": new},
+             "wall_seconds": row["wall_seconds"], "new": new},
             threshold=new_ceiling if new else None,
         ))
     return findings
@@ -218,6 +206,16 @@ def _historic_ids(context: AdapterContext, suites: list[_SuiteCosts]) -> _NewTes
     return _NewTests(commit=base.commit, known=known)
 
 
+def _check_median(check: CheckDef, suites: list[_SuiteCosts]) -> tuple[float | None, str | None]:
+    cpu_seconds = [timing.cpu_seconds for suite in suites for timing in suite.measured.values()]
+    if not cpu_seconds:
+        return None, None if suites else "requires an earlier check producing test evidence"
+    median_cpu = median(cpu_seconds)
+    if median_cpu == 0:
+        return median_cpu, f"{check.id}: check median CPU time is zero"
+    return median_cpu, None
+
+
 def _missing_evidence(suites: list[_SuiteCosts], historic: _NewTests) -> str | None:
     reasons = [suite.reason for suite in suites if suite.reason]
     match historic:
@@ -230,18 +228,21 @@ class _Measurement(TypedDict):
     suites: list[_SuiteReport]
     slowest_tests: list[_Cost]
     measured_tests: int
+    median_cpu_seconds: float | None
     max_new_test_cost_medians: float | None
     new_test_scope: dict[str, str] | None
 
 
 def _measurement(
     suites: list[_SuiteCosts], costs: list[_Cost], historic: _NewTests, new_ceiling: float | None,
+    median_cpu: float | None,
 ) -> _Measurement:
     ranked = sorted(costs, key=lambda row: (-row["cost_medians"], row["subject"]))
     return {
         "suites": [suite.report() for suite in suites],
         "slowest_tests": ranked[:10],
-        "measured_tests": len(costs),
+        "measured_tests": sum(len(suite.measured) for suite in suites),
+        "median_cpu_seconds": median_cpu,
         "max_new_test_cost_medians": new_ceiling,
         "new_test_scope": historic.report(),
     }
@@ -273,13 +274,14 @@ def _report_unmeasured(
 
 def _ratchet_record(
     check: CheckDef, suites: list[_SuiteCosts], historic: _NewTests, new_ceiling: float | None,
+    median_cpu: float | None,
 ) -> RatchetRecord:
-    costs = [row for suite in suites for row in suite.costs()]
+    costs = [row for suite in suites for row in suite.costs(median_cpu)] if median_cpu else []
     entries = load_check_baseline(check)
     return RatchetRecord(
         findings=_findings(costs, historic.known_by_suite(suites), new_ceiling), entries=entries,
         domain=_baseline_domain(suites, entries),
-        measurement=measurement_payload(_measurement(suites, costs, historic, new_ceiling)),
+        measurement=measurement_payload(_measurement(suites, costs, historic, new_ceiling, median_cpu)),
     )
 
 
@@ -289,15 +291,14 @@ def _run(context: AdapterContext) -> CheckResult:
     spec = check.spec
     assert isinstance(spec, _TestCostSpec)
     suites = [_suite_costs(context, name) for name in check.required]
+    median_cpu, median_reason = _check_median(check, suites)
     historic = _NewTests() if spec.new_ceiling is None else _historic_ids(context, suites)
-    record = _ratchet_record(check, suites, historic, spec.new_ceiling)
-    reason = (
-        _missing_evidence(suites, historic) if suites else "requires an earlier check producing test evidence"
-    )
-    if reason is not None:
+    record = _ratchet_record(check, suites, historic, spec.new_ceiling, median_cpu)
+    reason = ". ".join(filter(None, (median_reason, _missing_evidence(suites, historic))))
+    if reason:
         return _report_unmeasured(context, start, reason, record)
     return finish_ratchet(
-        check, context.prefix, start, f"measured CPU cost in suite medians for {len(record.findings)} tests",
+        check, context.prefix, start, f"measured CPU cost in check medians for {len(record.findings)} tests",
         record=record,
     )
 

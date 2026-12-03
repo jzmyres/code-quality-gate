@@ -1,7 +1,7 @@
 check = "test-cost"
-metric_version = "test-cost/2"
+metric_version = "test-cost/3"
 
 [[entry]]
 subject = "tests:test_affected_scope.GateDeltaTests.test_owner_cases"
-bound = 372.702603340
-reason = "Measured 308.065323275 suite medians while running the gate across the diff-scope fixture matrix."
+bound = 385.88139311737524
+reason = "Measured 312.339889269 check medians while running the gate across the diff-scope fixture matrix. The bound preserves 36.261943630 CPU seconds at the measured check median."

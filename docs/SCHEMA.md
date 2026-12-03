@@ -276,22 +276,22 @@ Each finding includes `path` for the source file, the one-based `line`, the offe
 
 `test_cost` consumes the existing result of every earlier check producing `tests` evidence.
 Set optional `requires` to limit it to one earlier suite check. Each test's cost is its CPU
-seconds divided by the median CPU seconds of the measured tests in its own suite in the same
-run. Set `max_test_cost_medians = 2.0` to allow twice the suite median and optionally
-`max_new_test_cost_medians = 1.0` to allow up to the suite median for new tests. Both values
+seconds divided by the median CPU seconds of all tests measured by the check in the same run,
+across suites. Set `max_test_cost_medians = 2.0` to allow twice the check median and optionally
+`max_new_test_cost_medians = 1.0` to allow up to the check median for new tests. Both values
 must be finite and nonnegative, and the new-test ceiling must be at most the required general
 ceiling. `baseline` is an optional path. This is a maximum-direction ratchet in the detail
 layer. `enforcement = "advisory"` reports violations,
 and `enforcement = "enforced"` requires each measured case to satisfy its limit or valid bound.
 
-Use `metric_version = "test-cost/2"` and set each reasoned baseline bound in suite medians.
+Use `metric_version = "test-cost/3"` and set each reasoned baseline bound in check medians.
 To migrate, replace `max_test_cpu_seconds` with `max_test_cost_medians` and
-`max_new_test_cpu_seconds` with `max_new_test_cost_medians`, set the values in suite medians,
-and re-record any baseline. The historical comparison reports the change from `test-cost/1`
-to `test-cost/2` and skips comparing the bounds across versions. An entry's `subject` is
+`max_new_test_cpu_seconds` with `max_new_test_cost_medians`, set the values in check medians,
+and re-record any baseline. The historical comparison reports the metric version change and
+skips comparing the bounds across versions. An entry's `subject` is
 `SUITE:TEST_ID`, where `SUITE` is the producing check ID and `TEST_ID` is its native case ID.
-For a repeated case, its highest measured CPU time counts once in the suite median and is
-used to calculate its cost. Pruning removes resolved entries and keeps surviving bounds
+For a repeated case within a suite, its highest measured CPU time counts once in the check
+median and is used to calculate its cost. Pruning removes resolved entries and keeps surviving bounds
 unchanged because CPU measurements can vary between runs on the same tree. Skipped,
 uninvoked and unmeasured cases preserve their entries.
 
@@ -299,11 +299,13 @@ The optional new-test ceiling uses native IDs collected on the judged diff base
 (`--diff-base`). A changed implementation of an existing test keeps the general
 ceiling. With no diff base the general ceiling still applies. The check runs no additional tests.
 
+`measurement.median_cpu_seconds` is the check median, or null when there are no CPU measurements.
+A zero median leaves the check `not measured` with a reason naming the check.
 `measurement.suites` lists each suite, its `status` (`measured` or `not measured`), reason,
-measurement count, known unmeasured case IDs and `median_cpu_seconds`. A suite with a zero
-median or no measured tests reports `not measured` with a reason naming the suite.
+`measured_tests` count and known `unmeasured_tests` case IDs.
+A suite with no measured tests reports `not measured` with a reason naming the suite.
 `measurement.slowest_tests` contains up to ten rows ranked by `cost_medians`, with suite,
-case ID, baseline subject, `cpu_seconds`, `median_cpu_seconds` and `wall_seconds`. Each
+case ID, baseline subject, `cpu_seconds` and `wall_seconds`. Each
 finding includes the same cost and timing fields in its `measurement`.
 `measurement.new_test_scope` is null when the optional ceiling is unset and otherwise carries
 the base commit or a reason it could not be measured. A missing CPU counter yields absent CPU
