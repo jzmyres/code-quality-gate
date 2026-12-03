@@ -33,15 +33,11 @@ class Boundary(NamedTuple):
     ended_at: float
 
 
-def _worker_pid[Value](pid: Value) -> int:
+def worker_pid[Value](pid: Value) -> int:
+    """Validate and return the positive process ID of a suite worker."""
     if type(pid) is not int or pid <= 0:
         raise ValueError(f"worker_pid: expected a positive int, got {pid!r}")
     return pid
-
-
-def validate_worker_pid[Value](pid: Value) -> None:
-    """Reject worker identity values that cannot name a valid process."""
-    _worker_pid(pid)
 
 
 def _valid_time[Value](value: Value, minimum: float) -> TypeGuard[int | float]:
@@ -50,12 +46,12 @@ def _valid_time[Value](value: Value, minimum: float) -> TypeGuard[int | float]:
 
 def boundary[PID, Start, End](pid: PID, start: Start, end: End) -> Boundary:
     """Validate a worker PID and the wall-clock interval of an invoked test."""
-    worker_pid = _worker_pid(pid)
+    validated_pid = worker_pid(pid)
     if not _valid_time(start, 0):
         raise ValueError(f"started_at: expected a finite time >= 0, got {start!r}")
     if not _valid_time(end, start):
         raise ValueError(f"ended_at: expected a finite time >= started_at ({start!r}), got {end!r}")
-    return Boundary(worker_pid, float(start), float(end))
+    return Boundary(validated_pid, float(start), float(end))
 
 
 def _process(directory: Path) -> _Process | None:

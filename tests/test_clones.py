@@ -1037,13 +1037,14 @@ class EligibilityInventoryTests(unittest.TestCase):
 
     def test_eligibility_row_requires_a_path_and_nonnegative_integer_tokens(self) -> None:
         row = {"path": "/repo/a.py", "format": "python", "tokens": 0}
-        self.assertEqual(clones._eligibility_row(row, self.report), ("/repo/a.py", 0, "python"))
+        expected = {"/repo/a.py": "python"}
+        self.assertEqual(clones._eligibility_tokens([row], expected, self.report), {"/repo/a.py": 0})
         with self.assertRaisesRegex(policy.UnsupportedError, "row is not an object"):
-            clones._eligibility_row([], self.report)
+            clones._eligibility_tokens([[]], expected, self.report)
         for changes in ({"path": 1}, {"tokens": False}, {"tokens": "2"}, {"tokens": -1}):
             with self.subTest(changes=changes):
                 with self.assertRaisesRegex(policy.UnsupportedError, "invalid source eligibility row"):
-                    clones._eligibility_row(row | changes, self.report)
+                    clones._eligibility_tokens([row | changes], expected, self.report)
 
     def test_eligibility_tokens_require_unique_selected_paths_with_matching_formats(self) -> None:
         expected = {"/repo/a.py": "python", "/repo/b.sh": "bash"}

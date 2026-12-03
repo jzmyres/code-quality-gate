@@ -12,7 +12,6 @@ import os
 import stat
 import sys
 from importlib import import_module
-from dataclasses import dataclass
 from pathlib import Path
 from types import ModuleType
 
@@ -184,42 +183,18 @@ def registry_dir(data_dir: Path) -> Path:
     return data_dir / REGISTRY_NAME
 
 
-def _valid_dataset_name(name: str) -> bool:
-    return (
-        bool(name)
-        and Path(name).name == name
-    )
-
-
-@dataclass(frozen=True)
-class _Registration:
-    dataset: str
-    program: str
-
-
 def _registry_dataset(path: Path, fields: JsonObject) -> str:
     dataset = fields.get("dataset")
     if dataset is None:
         raise UnsupportedError(
             f"coverage registry record {path} has no usable dataset"
         )
-    if not isinstance(dataset, str) or not _valid_dataset_name(dataset):
+    if not isinstance(dataset, str) or not dataset or Path(dataset).name != dataset:
         raise UnsupportedError(
             f"coverage registry record {path} names an unsafe dataset "
             f"{dataset!r}"
         )
     return dataset
-
-
-def _read_registration(path: Path) -> _Registration:
-    try:
-        document = load_json(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as error:
-        raise UnsupportedError(
-            f"coverage registry record {path} is unreadable: {error}"
-        ) from error
-    fields = document if isinstance(document, dict) else {}
-    return _Registration(_registry_dataset(path, fields), str(fields.get("program", "")))
 
 
 def _registered_datasets(data_dir: Path) -> list[tuple[str, str, Path]]:
@@ -232,8 +207,15 @@ def _registered_datasets(data_dir: Path) -> list[tuple[str, str, Path]]:
         )
     datasets: list[tuple[str, str, Path]] = []
     for record in records:
-        registration = _read_registration(record)
-        datasets.append((record.stem, registration.program, data_dir / registration.dataset))
+        try:
+            document = load_json(record.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as error:
+            raise UnsupportedError(
+                f"coverage registry record {record} is unreadable: {error}"
+            ) from error
+        fields = document if isinstance(document, dict) else {}
+        dataset = _registry_dataset(record, fields)
+        datasets.append((record.stem, str(fields.get("program", "")), data_dir / dataset))
     return datasets
 
 

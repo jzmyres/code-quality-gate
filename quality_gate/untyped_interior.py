@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import sys
-from collections.abc import Callable, Iterable
+from collections.abc import Callable
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
@@ -119,14 +119,6 @@ def _measure(
     return sorted(findings), unavailable
 
 
-def _domain(entries: Iterable[BaselineEntry], unavailable: dict[str, str]) -> ratchet.Domain:
-    if not unavailable:
-        return ratchet.Domain.all()
-    return ratchet.Domain.of_subjects(tuple(
-        entry.subject for entry in entries if entry.subject.rpartition(":")[0] not in unavailable
-    ))
-
-
 def _report_unavailable(prefix: str, unavailable: dict[str, str]) -> list[static_findings.UnavailableSource]:
     for reason in sorted(set(unavailable.values())):
         print(f"{prefix}: {reason}", file=sys.stderr)
@@ -146,7 +138,7 @@ def _finish(
         record=RatchetRecord(
             findings=static_findings.aggregate(_FAMILY, occurrences),
             entries=entries,
-            domain=_domain(entries, unavailable),
+            domain=static_findings.measured_subjects(entries, unavailable, ":"),
             measurement=measurement_payload({
                 "findings": [item.detail for item in occurrences],
                 "not_measured": _report_unavailable(context.prefix, unavailable),

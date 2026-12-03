@@ -1212,9 +1212,13 @@ reason = "synthetic compressed payload"
         span = prefix + b"x" * 64 + b'"'
         offset = len(span) - 1 - prefix.index(b'"')
         record_bytes = span[:offset] + span
-        self.assertIsNone(secrets._unique_value(record_bytes, prefix, 0, len(record_bytes)))
+        pattern = secrets._DigestPattern(minimum=0, prefix=prefix, suffix=b'"', width=64)
+        self.assertIsNone(
+            secrets._literal_digest_position(record_bytes, 0, len(record_bytes), pattern=pattern)
+        )
         self.assertEqual(
-            secrets._unique_value(record_bytes, prefix, 1, len(record_bytes)), offset + len(prefix),
+            secrets._literal_digest_position(record_bytes, 1, len(record_bytes), pattern=pattern),
+            offset + len(prefix),
         )
 
     def test_nonmatching_payload_and_wrong_pointer_leave_findings(self) -> None:
@@ -1558,6 +1562,28 @@ decoded_sha256 = "{decoded_pin or hashlib.sha256(record).hexdigest()}"
             with self.subTest(invalid=invalid):
                 replay.return_value = invalid
                 self.assertEqual(secrets._unique_direct_rows([parsed], {0}, replay, archive_depth=1), set())
+
+    def test_interrupted_verified_scan_discards_child_output(self) -> None:
+        child = runner.RunResult(
+            (), "budget", None, stdout=b"incomplete report", stderr=b"scanner output",
+            output_tail=b"scanner output", output_bytes=31,
+        )
+        launch = mock.Mock(return_value=child)
+        result = secrets._scan_verified(
+            Path(sys.executable),
+            [],
+            proofs=secrets._PayloadProofs(declarations=(), tracked=set()),
+            execution=secrets._VerifiedScannerExecution(
+                open_parent=files.parent_fd, run=launch,
+                git_run=partial(secrets._secrets_git_command, self.repo, 60),
+            ),
+            checkout=secrets._ScanCheckout(root=self.repo, directory=self.evidence),
+        )
+        self.assertEqual(
+            result.child, replace(child, stdout=b"", stderr=b"", output_tail=b"", output_bytes=0),
+        )
+        self.assertEqual((result.unresolved, result.verified, result.declared_digest_fields), (0, 0, ()))
+        launch.assert_called_once()
 
     def test_structured_report_must_be_complete_and_consistent(self) -> None:
         for code, report in ((0, b"bad"), (3, b"[]"), (0, b"[{}]"), (3, b"[{}]"), (1, b"[]")):

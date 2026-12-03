@@ -369,7 +369,7 @@ DECISIONS = (
     Decision(
         "trust_min_baseline_merge",
         "quality_gate/trust.py",
-        "_merge_revision_entry",
+        "_merge_entries",
         "comparison",
         'direction == "min"',
         "An omitted candidate minimum cannot remove the trusted floor.",

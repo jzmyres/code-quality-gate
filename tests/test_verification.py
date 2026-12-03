@@ -28,6 +28,7 @@ from support_verification import (
 
 from quality_gate.adapters import load_config
 from quality_gate.files import _shebang_line
+from quality_gate.policy import GateError
 from quality_gate.verification import _measure_exclusions
 
 __all__ = ()
@@ -672,6 +673,10 @@ class VerificationTests(FindingMixin, FixtureCase):
                 if _field(item["subject"], str).endswith(":no-cover")
             ]
         )
+
+    def test_measure_exclusions_names_file_when_tokenization_fails(self) -> None:
+        with self.assertRaisesRegex(GateError, r"cannot tokenize pkg/mod\.py: .*multi-line statement"):
+            _measure_exclusions("pkg/mod.py", "VALUE = (\n")
 
     def test_measure_exclusions_numbers_lines_at_newline_only(self) -> None:
         source = '"""doc\u2028more"""\nVALUE = 1  # noqa: E501\n'

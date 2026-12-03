@@ -261,8 +261,6 @@ def _run_builtin(root: Path, config: Config, args: _Options) -> int:
 def _dispatch(root: Path, config: Config, args: _Options, scope: CheckScope | None) -> int:
     if args.command in STANDALONE_BUILTINS:
         return _run_builtin(root, config, args)
-    if args.command == "worklist":
-        return command_worklist(root, config, args.check_ids, json_output=args.json)
     return checks.command_check(
         root,
         config,
@@ -290,16 +288,6 @@ def _run_tools(args: _Options) -> int:
     return command_tools_path(lock, args.name)
 
 
-def _map_json(args: _Options) -> str:
-    source = Path(args.result)
-    try:
-        projection = read_repository_map(source, checks.DECISION_MESSAGES, adapters=ADAPTERS)
-        snapshot = json.dumps(projection, indent=2, allow_nan=False)
-    except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError) as error:
-        raise UsageError(f"map: invalid check result {args.result}: {error}") from error
-    return snapshot + "\n"
-
-
 def _write_map(path: str, snapshot: str) -> None:
     try:
         Path(path).write_text(snapshot, encoding="utf-8")
@@ -308,7 +296,12 @@ def _write_map(path: str, snapshot: str) -> None:
 
 
 def _run_map(args: _Options) -> int:
-    snapshot = _map_json(args)
+    source = Path(args.result)
+    try:
+        projection = read_repository_map(source, checks.DECISION_MESSAGES, adapters=ADAPTERS)
+        snapshot = json.dumps(projection, indent=2, allow_nan=False) + "\n"
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError) as error:
+        raise UsageError(f"map: invalid check result {args.result}: {error}") from error
     if args.output is None:
         print(snapshot, end="")
     else:
@@ -356,6 +349,9 @@ def _run_trusted_inventory(root: Path, args: _Options, invocation: _Invocation) 
         return code
     finally:
         trust.close()
+
+
+_STANDALONE_COMMANDS = {"tools": _run_tools, _MAP_COMMAND: _run_map}
 
 
 _TRUSTED_COMMANDS = {
@@ -430,6 +426,8 @@ def _run_gate(root: Path, args: _Options, invocation: _Invocation) -> int:
     config = load_config(root)
     invocation.loaded_digest = config.policy_sha256
     load_tools(default_lock_path())
+    if args.command == "worklist":
+        return command_worklist(root, config, args.check_ids, json_output=args.json)
     return _dispatch(root, config, args, invocation.scope)
 
 
@@ -445,12 +443,6 @@ def _report_cli_error(
     return error.exit_code
 
 
-def _run_standalone(args: _Options) -> int:
-    if args.command == "tools":
-        return _run_tools(args)
-    return _run_map(args)
-
-
 def _resolve_check_scope(root: Path, args: _Options, invocation: _Invocation) -> None:
     if invocation.scope is not None:
         resolve_scope(root, invocation.scope, args.base, args.diff_base)
@@ -461,8 +453,9 @@ def _main(raw: list[str], args: _Options) -> int:
     invocation = _Invocation()
     try:
         with tool_cache_override(args.tools_dir):
-            if args.command in {"tools", _MAP_COMMAND}:
-                return _run_standalone(args)
+            standalone = _STANDALONE_COMMANDS.get(args.command)
+            if standalone is not None:
+                return standalone(args)
             with scratch_run():
                 _requested_check_scope(args, invocation)
                 root = resolve_repo(args.repo)

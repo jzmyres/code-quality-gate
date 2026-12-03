@@ -317,23 +317,20 @@ def _sarif_locations(
     return tuple(formatted), complete and len(formatted) >= 2
 
 
-def _sarif_clone(
-    result: RecordValue, index: int, root: Path, report: Path, aliases: dict[str, str],
-) -> _Clone:
-    where = f"runs[0].results[{index}]"
-    if not isinstance(result, dict):
-        raise _no_completed(report, f"{where} is not an object")
-    fingerprint = _sarif_fingerprint(result, where, report)
-    raw_locations = _sarif_location_list(result, where, report)
-    locations, complete = _sarif_locations(raw_locations, root, where, report, aliases)
-    return _Clone(fingerprint, locations, complete)
-
-
 def _parse_sarif(report: Path, root: Path, aliases: dict[str, str] | None = None) -> list[_Clone]:
     run = _sarif_run(_read_report(report), report)
     results = _sarif_results(run, report)
     source_paths = aliases or {}
-    return [_sarif_clone(result, index, root, report, source_paths) for index, result in enumerate(results)]
+    clones: list[_Clone] = []
+    for index, result in enumerate(results):
+        where = f"runs[0].results[{index}]"
+        if not isinstance(result, dict):
+            raise _no_completed(report, f"{where} is not an object")
+        fingerprint = _sarif_fingerprint(result, where, report)
+        raw_locations = _sarif_location_list(result, where, report)
+        locations, complete = _sarif_locations(raw_locations, root, where, report, source_paths)
+        clones.append(_Clone(fingerprint, locations, complete))
+    return clones
 
 
 def _format_source(raw: RecordValue) -> int | None:
@@ -397,13 +394,6 @@ def _jscpd_sources(report: Path) -> _SourceCounts:
 class _CloneLimits:
     min_tokens: int
     max_bytes: int
-
-
-@dataclass(frozen=True, kw_only=True)
-class _CloneInputSelection:
-    formats: dict[str, str]
-    aliases: dict[str, str]
-    eligible: Callable[[], int]
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -501,30 +491,21 @@ def _eligibility_command(command: list[str], output: Path, count: int) -> list[s
             *command[command.index("--"):]]
 
 
-class _EligibilityRow(NamedTuple):
-    path: str
-    tokens: int
-    format: str | None
-
-
-def _eligibility_row[Value](row: Value, report: Path) -> _EligibilityRow:
-    item = _required_object(row, report, "source eligibility row is not an object")
-    path, count = item.get(PATH_FIELD), item.get(_TOKENS_FIELD)
-    if not isinstance(path, str) or type(count) is not int or count < 0:
-        raise _no_completed(report, "invalid source eligibility row")
-    source_format = item.get(_FORMAT_FIELD)
-    return _EligibilityRow(path, count, source_format if isinstance(source_format, str) else None)
-
-
 def _eligibility_tokens[Value](
     files: list[Value], expected: dict[str, str], report: Path,
 ) -> dict[str, int]:
     tokens: dict[str, int] = {}
+    missing = object()
     for row in files:
-        path, count, source_format = _eligibility_row(row, report)
+        item = _required_object(row, report, "source eligibility row is not an object")
+        match item.get(PATH_FIELD), item.get(_TOKENS_FIELD):
+            case str() as path, int() as count if type(count) is int and count >= 0:
+                pass
+            case _:
+                raise _no_completed(report, "invalid source eligibility row")
         if path in tokens:
             raise _no_completed(report, "invalid source eligibility row")
-        if path not in expected or expected[path] != source_format:
+        if expected.get(path, missing) != item.get(_FORMAT_FIELD):
             raise _no_completed(report, f"unexpected source in eligibility inventory: {path}")
         tokens[path] = count
     return tokens
@@ -576,6 +557,8 @@ def _empty_jscpd_run(result: RunResult, sarif: Path, json_report: Path) -> bool:
 def _verify_empty_jscpd_run(
     result: RunResult, diagnostics: Diagnostics, clones: list[_Clone], json_report: Path,
 ) -> None:
+    if result.returncode == 0:
+        return
     if clones or _jscpd_sources(json_report).total != 0:
         _raise_jscpd_failure(result, diagnostics)
 
@@ -611,18 +594,15 @@ def _run_jscpd(
             _raise_jscpd_failure(result, diagnostics)
         try:
             mark_step("clone report analysis")
-            clones = _parse_reports(
+            if not sarif.is_file() or not json_report.is_file():
+                raise _no_completed(json_report, f"jscpd wrote no report at {sarif} or {json_report}")
+            _prove_source_count(
                 json_report,
-                sarif,
-                root,
-                selection=_CloneInputSelection(
-                    formats=formats,
-                    aliases=aliases,
-                    eligible=lambda: _count_eligible(command, root, output, inputs, min_tokens),
-                ),
+                formats,
+                lambda: _count_eligible(command, root, output, inputs, min_tokens),
             )
-            if empty:
-                _verify_empty_jscpd_run(result, diagnostics, clones, json_report)
+            clones = _parse_sarif(sarif, root, aliases)
+            _verify_empty_jscpd_run(result, diagnostics, clones, json_report)
         except _CloneEvidenceError:
             raise
         except (OSError, UnsupportedError) as error:
@@ -693,19 +673,6 @@ def _write_clone_config(config: Path, inputs: dict[str, str]) -> None:
     config.write_text(json.dumps({
         "formatsNames": {source_format: sorted(names) for source_format, names in formats.items()},
     }), encoding="utf-8")
-
-
-def _parse_reports(
-    json_report: Path,
-    sarif: Path,
-    root: Path,
-    *,
-    selection: _CloneInputSelection,
-) -> list[_Clone]:
-    if not sarif.is_file() or not json_report.is_file():
-        raise _no_completed(json_report, f"jscpd wrote no report at {sarif} or {json_report}")
-    _prove_source_count(json_report, selection.formats, selection.eligible)
-    return _parse_sarif(sarif, root, selection.aliases)
 
 
 def _prove_source_count(

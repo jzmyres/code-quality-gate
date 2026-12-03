@@ -513,63 +513,18 @@ def _match_prefix(finding: _Finding, *, python: bool) -> bytes | None:
     return match[1].encode("ascii") if match is not None else None
 
 
-def _unique_value(
-    content: bytes, prefix: bytes, start: int, line_end: int,
-) -> int | None:
-    """Locate the sole fixed-width raw value, including overlapping candidates."""
-    prefix_end = line_end - _DIGEST_WIDTH - 1
-    first = None
-    while (position := content.find(prefix, start, prefix_end)) != -1:
-        value_start = position + len(prefix)
-        if content[value_start + _DIGEST_WIDTH] == prefix[-1]:
-            if first is not None:
-                return None
-            first = value_start
-        start = position + 1
-    return first
-
-
 def _digest_start(record: _Record, line: int, bounds: tuple[int, int, int], prefix: bytes) -> int | None:
     """Require a unique Python match shape across the physical line."""
     start, line_end, width = bounds
     if width != len(prefix) + _DIGEST_WIDTH + 1:
         return None
     search_start = record.starts[line - 1] if record.python else start
-    first = _unique_value(record.content, prefix, search_start, line_end)
-    return first if first is not None and first - len(prefix) >= start else None
-
-
-def _matched_digest(finding: _Finding, record: _Record) -> _DigestSpan | None:
-    bounds = _finding_bounds(finding, record)
-    prefix = _match_prefix(finding, python=record.python)
-    if bounds is None or prefix is None:
-        return None
-    first = _digest_start(record, finding.coordinate.start_line, bounds, prefix)
-    if first is None:
-        return None
-    last = first + _DIGEST_WIDTH
-    digest = record.content[first:last]
-    if not _SHA256.fullmatch(digest):
-        return None
-    return first, last, digest.decode("ascii")
-
-
-def _marked_record(
-    content: bytes, spans: Iterable[_DigestSpan],
-) -> tuple[bytearray, dict[_DigestSpan, str]]:
-    """Give each candidate span its own fixed-width marker.
-
-    A matched digest sits between unescaped quotes, so distinct spans cannot
-    overlap in a valid document. The markers keep all other offsets intact.
-    """
-    marked_bytes = bytearray(content)
-    markers = {}
-    for span in spans:
-        start, end, _ = span
-        marker = f"{_MARKER}-{start}".ljust(_DIGEST_WIDTH, "-")
-        marked_bytes[start:end] = marker.encode("ascii")
-        markers[span] = marker
-    return marked_bytes, markers
+    return _literal_digest_position(
+        record.content,
+        search_start,
+        line_end,
+        pattern=_DigestPattern(minimum=start, prefix=prefix, suffix=prefix[-1:], width=_DIGEST_WIDTH),
+    )
 
 
 def _read_json_record(content: bytes | bytearray) -> RecordValue:
@@ -579,8 +534,18 @@ def _read_json_record(content: bytes | bytearray) -> RecordValue:
 
 
 def _proven_spans(record: _Record, spans: Iterable[_DigestSpan]) -> Iterable[_DigestSpan]:
-    """Bind each candidate span to the declared scalar in both record parses."""
-    marked_bytes, markers = _marked_record(record.content, spans)
+    """Bind each span to the declared scalar using a fixed-width marker.
+
+    A matched digest sits between unescaped quotes, so distinct spans cannot
+    overlap in a valid document. The markers keep all other offsets intact.
+    """
+    marked_bytes = bytearray(record.content)
+    markers = {}
+    for span in spans:
+        start, end, _ = span
+        marker = f"{_MARKER}-{start}".ljust(_DIGEST_WIDTH, "-")
+        marked_bytes[start:end] = marker.encode("ascii")
+        markers[span] = marker
     try:
         original = _read_json_record(record.content)
         marked = _read_json_record(marked_bytes)
@@ -589,7 +554,7 @@ def _proven_spans(record: _Record, spans: Iterable[_DigestSpan]) -> Iterable[_Di
     for span, marker in markers.items():
         digest = span[2]
         if any(
-            _pointer_value(original, pointer) == digest and _pointer_value(marked, pointer) == marker
+            (_pointer_value(original, pointer), _pointer_value(marked, pointer)) == (digest, marker)
             for pointer in record.pointers[digest]
         ):
             yield span
@@ -756,7 +721,15 @@ def _candidate_span(finding: _Finding, records: dict[str, _Record]) -> _DigestSp
     record = records.get(path)
     if record is None or not _raw_provenance_match(finding, path, python=record.python):
         return None
-    return _matched_digest(finding, record)
+    match _finding_bounds(finding, record), _match_prefix(finding, python=record.python):
+        case tuple() as bounds, bytes() as prefix:
+            first = _digest_start(record, finding.coordinate.start_line, bounds, prefix)
+            if first is None:
+                return None
+            last = first + _DIGEST_WIDTH
+            digest = record.content[first:last]
+            return (first, last, digest.decode("ascii")) if _SHA256.fullmatch(digest) else None
+    return None
 
 
 def _proven_record_rows(record: _Record, rows: dict[_DigestSpan, list[int]]) -> Iterable[int]:
@@ -890,19 +863,10 @@ def _digest_field_row(row: _Finding, path: str) -> bool:
     )
 
 
-def _digest_field_template(row: _Finding) -> tuple[bytes, bytes] | None:
-    template = row.template
-    if template is None:
-        return None
-    match = _DIGEST_FIELD_REDACTION.fullmatch(template)
-    if match is None:
-        return None
-    return match[1].encode("ascii"), match[2].encode("ascii")
-
-
 def _literal_digest_position(
     content: bytes, start: int, stop: int, *, pattern: _DigestPattern,
 ) -> int | None:
+    """Locate the sole fixed-width value, including overlapping candidates."""
     prefix = pattern.prefix
     found = -1
     while (position := content.find(prefix, start, stop - pattern.width - len(pattern.suffix))) != -1:
@@ -918,24 +882,27 @@ def _literal_digest_position(
 def _digest_field_span(
     row: _Finding, record: _Record, widths: frozenset[int],
 ) -> digest_fields.Span | None:
-    template, bounds = _digest_field_template(row), _finding_bounds(row, record)
-    if template is None or bounds is None:
-        return None
-    prefix, suffix = template
-    minimum, stop, width = bounds
-    value_width = width - len(prefix) - len(suffix)
-    if value_width not in widths:
-        return None
-    line_start = record.starts[row.coordinate.start_line - 1]
-    start = _literal_digest_position(
+    match row.template, _finding_bounds(row, record):
+        case str() as template, (minimum, stop, width):
+            matched = _DIGEST_FIELD_REDACTION.fullmatch(template)
+            if matched is None:
+                return None
+            prefix, suffix = matched[1].encode("ascii"), matched[2].encode("ascii")
+            value_width = width - len(prefix) - len(suffix)
+            if value_width not in widths:
+                return None
+            line_start = record.starts[row.coordinate.start_line - 1]
+            start = _literal_digest_position(
                 record.content,
                 line_start,
                 stop,
-                pattern=_DigestPattern(minimum=minimum, prefix=prefix, suffix=suffix, width=value_width))
-    if start is None:
-        return None
-    span = start, start + value_width
-    return span if digest_fields.is_lower_hex(record.content[slice(*span)]) else None
+                pattern=_DigestPattern(minimum=minimum, prefix=prefix, suffix=suffix, width=value_width),
+            )
+            if start is None:
+                return None
+            span = start, start + value_width
+            return span if digest_fields.is_lower_hex(record.content[slice(*span)]) else None
+    return None
 
 
 def _python_digest_fields(
@@ -998,6 +965,8 @@ def _verified_digest_field_rows(
     findings: Sequence[_Finding], directory: Path, run_report: _ReportRun,
     declarations: dict[str, tuple[digest_fields.Declaration, ...]],
 ) -> set[int]:
+    if not declarations:
+        return set()
     candidates = _digest_field_candidates(findings, directory, declarations)
     archives = {index for index in candidates if findings[index].coordinate.path.endswith(".json.gz")}
     return (
@@ -1009,6 +978,8 @@ def _verified_digest_field_rows(
 def _digest_field_declarations(
     paths: dict[str, bool], tracked: set[str], declarations: tuple[digest_fields.Declaration, ...],
 ) -> dict[str, tuple[digest_fields.Declaration, ...]]:
+    if not declarations:
+        return {}
     return {
         path: matches for path, regular in paths.items()
         if regular and path in tracked
@@ -1075,29 +1046,18 @@ def _scan_verified(
     def run_report(targets: Iterable[str], flags: tuple[str, ...]) -> RunResult:
         return execution.run([*argv, *flags, "--", *targets])
 
-    fields = (
-        _digest_field_declarations(paths, proofs.tracked, proofs.field_declarations)
-        if proofs.field_declarations
-        else {}
-    )
-    return _scan_reports(directory, sorted(paths) or ["."], pinned, run_report, fields)
-
-
-def _scan_reports(
-    directory: Path, paths: list[str], pinned: dict[str, list[_Provenance]],
-    run_report: _ReportRun, fields: dict[str, tuple[digest_fields.Declaration, ...]],
-) -> _VerifiedScan:
+    fields = _digest_field_declarations(paths, proofs.tracked, proofs.field_declarations)
     unresolved = verified = 0
     reports_by_exit = {}
     digest_locations: list[_Coordinate] = []
-    for targets in batched(paths, _MAX_FILES_PER_INVOCATION):
+    for targets in batched(sorted(paths) or ["."], _MAX_FILES_PER_INVOCATION):
         child = run_report(targets, ())
         safe_child = replace(child, stdout=b"", stderr=b"", output_tail=b"", output_bytes=0)
         if child.execution != COMPLETED:
             return _VerifiedScan(safe_child, unresolved, verified, tuple(sorted(digest_locations)))
         findings = _report(child)
         records = _verified_records(directory, targets, pinned)
-        field_rows = _verified_digest_field_rows(findings, directory, run_report, fields) if fields else set()
+        field_rows = _verified_digest_field_rows(findings, directory, run_report, fields)
         batch_unresolved, batch_verified = _report_findings(
             findings, records, run_report, field_rows=field_rows,
         )
@@ -1393,35 +1353,6 @@ def _trusted_proof_spec(context: AdapterContext) -> _SecretsSpec | None:
     return spec if spec.digests or spec.digest_fields else None
 
 
-def _scan_secrets(
-    context: AdapterContext, binary: Path, directory: Path, start: float, budget: int,
-) -> CheckResult:
-    root = context.root.resolve()
-    selected, tracked = _secrets_paths(root)
-    spec = _trusted_proof_spec(context)
-    launch = partial(run, cwd=directory, env={}, limits=RunLimits(budget_seconds=budget, capture_limit=None))
-    if spec is not None:
-        verified = _scan_verified(
-            binary,
-            selected,
-            proofs=_PayloadProofs(
-                declarations=spec.digests, tracked=tracked, field_declarations=spec.digest_fields
-            ),
-            execution=_VerifiedScannerExecution(
-                open_parent=parent_fd, run=launch, git_run=partial(_secrets_git_command, root, budget)
-            ),
-            checkout=_ScanCheckout(root=root, directory=directory),
-        )
-        return _verified_secrets_result(context, start, verified, budget, spec)
-    child = _scan(
-                binary,
-                root,
-                directory,
-                selected,
-                execution=_ScannerExecution(open_parent=parent_fd, run=launch))
-    return _secrets_result(context, start, child, budget)
-
-
 def _run_secrets(context: AdapterContext) -> CheckResult:
     start = time.monotonic()
     try:
@@ -1434,7 +1365,35 @@ def _run_secrets(context: AdapterContext) -> CheckResult:
     try:
         with temporary_directory(prefix="qg-secrets-", dir=context.evidence_dir) as directory:
             mark_step("snapshot and scan of Git-selected files")
-            return _scan_secrets(context, binary, Path(directory), start, RATCHET_BUDGET_SECONDS)
+            scan_dir = Path(directory)
+            budget = RATCHET_BUDGET_SECONDS
+            root = context.root.resolve()
+            selected, tracked = _secrets_paths(root)
+            spec = _trusted_proof_spec(context)
+            launch = partial(
+                run, cwd=scan_dir, env={}, limits=RunLimits(budget_seconds=budget, capture_limit=None),
+            )
+            if spec is not None:
+                verified = _scan_verified(
+                    binary,
+                    selected,
+                    proofs=_PayloadProofs(
+                        declarations=spec.digests, tracked=tracked, field_declarations=spec.digest_fields
+                    ),
+                    execution=_VerifiedScannerExecution(
+                        open_parent=parent_fd, run=launch, git_run=partial(_secrets_git_command, root, budget)
+                    ),
+                    checkout=_ScanCheckout(root=root, directory=scan_dir),
+                )
+                return _verified_secrets_result(context, start, verified, budget, spec)
+            child = _scan(
+                binary,
+                root,
+                scan_dir,
+                selected,
+                execution=_ScannerExecution(open_parent=parent_fd, run=launch),
+            )
+            return _secrets_result(context, start, child, budget)
     except (GateError, OSError, ValueError) as error:
         print(f"{context.prefix}: {error}", file=sys.stderr)
         return check_result(

@@ -653,6 +653,16 @@ class TrustedPruneTests(TrustCase):
         self.assertEqual(path.read_bytes(), b"old")
         self.assertEqual(list(path.parent.iterdir()), [path])
 
+    def test_candidate_baseline_publication_refuses_a_change_during_preparation(self) -> None:
+        relative = "ratchets/entries.toml"
+        path = self.add_file(relative, b"old")
+        expected = hashlib.sha256(b"old").hexdigest()
+        with mock.patch.object(files, "_read_regular_at", side_effect=[b"old", b"changed"]):
+            with self.assertRaisesRegex(ratchet.GateError, "baseline changed before replacement"):
+                files.replace_measured_file(self.repo, relative, b"new", expected)
+        self.assertEqual(path.read_bytes(), b"old")
+        self.assertEqual(list(path.parent.iterdir()), [path])
+
     def test_prune_publication_requires_a_finished_trust_measurement(self) -> None:
         self.write_config(with_clones())
         before = self.write_clones_baseline()

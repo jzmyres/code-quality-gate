@@ -8,7 +8,7 @@ from functools import partial
 from pathlib import Path
 from typing import TypedDict
 
-from . import elisp_tests, policy, ratchet, static_findings
+from . import elisp_tests, policy, static_findings
 from .adapter_core import (
     AdapterContext,
     AdapterDescriptor,
@@ -26,7 +26,7 @@ from .gate_result import (
     load_check_baseline,
     tests_result,
 )
-from .policy import BaselineEntry, GateError, ParsedSpec, RawTable, config_error, string
+from .policy import GateError, ParsedSpec, RawTable, config_error, string
 
 
 @dataclass(frozen=True)
@@ -139,14 +139,6 @@ def report(prefix: str, diagnostics: list[Diagnostic], unavailable: dict[str, st
     }
 
 
-def _baseline_domain(entries: list[BaselineEntry], unavailable: dict[str, str]) -> ratchet.Domain:
-    if not unavailable:
-        return ratchet.Domain.all()
-    return ratchet.Domain.of_subjects(tuple(
-        entry.subject for entry in entries if entry.subject.rpartition(":lint/")[0] not in unavailable
-    ))
-
-
 def _run(context: AdapterContext) -> CheckResult:
     """Measure tool diagnostics and compare them with the configured lint baseline."""
     driver_for: Callable[[str | None], DiagnosticDriver[LintSpec]] = partial(
@@ -173,7 +165,7 @@ def _run(context: AdapterContext) -> CheckResult:
         record=RatchetRecord(
             findings=findings,
             entries=entries,
-            domain=_baseline_domain(entries, unavailable),
+            domain=static_findings.measured_subjects(entries, unavailable, ":lint/"),
             measurement=measurement_payload(report(context.prefix, diagnostics, unavailable)),
         ),
     )

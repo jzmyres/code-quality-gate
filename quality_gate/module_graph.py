@@ -287,19 +287,11 @@ def resolve_ownership(
     return ownership, findings
 
 
-def _failed_interface_conditions(
-    modules: Mapping[str, ModuleDef], source: str, target: str, path: str,
-) -> list[str]:
-    failed = []
-    if target not in modules[source].allowed_dependencies:
-        failed.append("dependency-not-allowed")
-    if path not in modules[target].entry_points:
-        failed.append("target-not-entry-point")
-    return failed
-
-
-def _ordered_distinct_edges(edges: Iterable[Edge]) -> Iterator[Edge]:
-    distinct = {(edge.source, edge.line, edge.target, edge.kind): edge for edge in edges}
+def _ordered_distinct_edges(edges: Iterable[Edge], kinds: frozenset[str] | None) -> Iterator[Edge]:
+    distinct = {
+        (edge.source, edge.line, edge.target, edge.kind): edge for edge in edges
+        if kinds is None or edge.kind in kinds
+    }
     for key in sorted(distinct):
         yield distinct[key]
 
@@ -309,11 +301,15 @@ def interface_findings(
 ) -> list[InterfaceFinding]:
     """Check resolved intermodule edges against allowed dependencies and public entry files."""
     findings: list[InterfaceFinding] = []
-    for edge in _ordered_distinct_edges(edges):
+    for edge in _ordered_distinct_edges(edges, None):
         source, target = owners[edge.source], owners[edge.target]
         if source == target:
             continue
-        failed = _failed_interface_conditions(modules, source, target, edge.target)
+        failed = []
+        if target not in modules[source].allowed_dependencies:
+            failed.append("dependency-not-allowed")
+        if edge.target not in modules[target].entry_points:
+            failed.append("target-not-entry-point")
         if failed:
             findings.append(InterfaceFinding(
                 rule="module-interface", edge=edge.to_json(), source_module=source, target_module=target,
@@ -329,21 +325,15 @@ _CAPABILITY_CALL_KINDS = _PATH_LOAD_KINDS | {"require", "deferred-require", "sou
 _SOURCER_LOAD_KINDS = _CAPABILITY_CALL_KINDS - {"execute"}
 
 
-def _capabilities_by_target(capabilities: Mapping[str, CapabilityDef]) -> dict[str, list[tuple[str, str]]]:
-    by_target: dict[str, list[tuple[str, str]]] = defaultdict(list)
-    for name, capability in sorted(capabilities.items()):
-        for path in capability.entry_points:
-            by_target[path].append((name, capability.owner))
-    return by_target
-
-
 def capability_findings(
     capabilities: Mapping[str, CapabilityDef], owners: dict[str, str], edges: Iterable[Edge],
 ) -> Iterator[_CapabilityFinding]:
     """Report consumers that bypass the declared entry points of owned capabilities."""
-    by_target = _capabilities_by_target(capabilities)
-    calls = (edge for edge in edges if edge.kind in _CAPABILITY_CALL_KINDS)
-    for edge in _ordered_distinct_edges(calls):
+    by_target: dict[str, list[tuple[str, str]]] = defaultdict(list)
+    for name, capability in sorted(capabilities.items()):
+        for path in capability.entry_points:
+            by_target[path].append((name, capability.owner))
+    for edge in _ordered_distinct_edges(edges, _CAPABILITY_CALL_KINDS):
         source = owners[edge.source]
         for name, owner in by_target.get(edge.target, ()):
             if source != owner:

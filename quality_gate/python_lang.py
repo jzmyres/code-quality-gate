@@ -3586,13 +3586,7 @@ def _docstring_change(
 ) -> bool:
     """Whether TARGET is the first statement's string, the only docstring."""
     statement = _statement(target, parents)
-    return (
-        bool(function.body)
-        and function.body[0] is statement
-        and isinstance(statement, ast.Expr)
-        and isinstance(statement.value, ast.Constant)
-        and isinstance(statement.value.value, str)
-    )
+    return bool(function.body) and function.body[0] is statement and is_docstring(statement)
 
 
 def _constant_statement_change(

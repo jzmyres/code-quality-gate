@@ -291,12 +291,11 @@ def _unittest_record(
 
 
 def _fixture_worker(native: test_shards.ReportRecord) -> int:
-    worker_pid, started_at, ended_at = native[6:9]
-    resources.validate_worker_pid(worker_pid)
+    pid, started_at, ended_at = native[6:9]
+    worker_pid = resources.worker_pid(pid)
     for label, value in (("started_at", started_at), ("ended_at", ended_at)):
         if value is not None:
             raise ValueError(f"{label}: expected null for a fixture-prevented test, got {value!r}")
-    assert isinstance(worker_pid, int)
     return worker_pid
 
 
@@ -444,26 +443,6 @@ def _test_environment() -> dict[str, str]:
     return environment
 
 
-def _combine_tests_evidence(
-    settings: str,
-    data_dir: Path,
-    combined_file: Path,
-    diagnostics: Diagnostics,
-    *,
-    status: _PythonTestStatus,
-) -> CheckResult | None:
-    try:
-        mark_step("coverage combination")
-        combine_coverage(data_dir, combined_file, settings)
-    except (UnsupportedError, GateError) as error:
-        return tests_result(
-            f"coverage combination failed: {error}",
-            evidence=TestEvidence(outcome="unsupported", diagnostics=diagnostics, report=False),
-            source=TimedCheck(check=status.check, spec=status.spec, start=status.start, prefix=status.prefix),
-        )
-    return None
-
-
 def _tests_setup(
     root: Path,
     evidence_dir: Path,
@@ -538,15 +517,15 @@ def _tests_evidence(
         )
     combined_file = evidence_dir / "combined" / ".coverage"
     config_file = coverage_config_path(data_dir)
-    failure = _combine_tests_evidence(
-        settings,
-        data_dir,
-        combined_file,
-        diagnostics,
-        status=status,
-    )
-    if failure is not None:
-        return failure
+    try:
+        mark_step("coverage combination")
+        combine_coverage(data_dir, combined_file, settings)
+    except (UnsupportedError, GateError) as error:
+        return tests_result(
+            f"coverage combination failed: {error}",
+            evidence=TestEvidence(outcome="unsupported", diagnostics=diagnostics, report=False),
+            source=TimedCheck(check=status.check, spec=status.spec, start=status.start, prefix=status.prefix),
+        )
     return test_results.CoverageEvidence(combined_file, config_file, settings)
 
 

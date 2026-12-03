@@ -1582,9 +1582,7 @@ class PythonTestsCheckHelperTests(unittest.TestCase):
         data_dir = evidence_dir / "data"
         data_dir.mkdir()
         coverage_tool.write_coverage_config(data_dir, data_dir)
-        with mock.patch.object(
-            python_tests, "_combine_tests_evidence", return_value=None
-        ):
+        with mock.patch.object(python_tests, "combine_coverage", return_value=None):
             result = self.finish_suite("Ran 3 tests in 0.1s\nskipped=1", data_dir, data_dir)
         self.assertEqual(result.outcome, "pass")
         self.assertEqual(result.measurement, {"tests": 2})

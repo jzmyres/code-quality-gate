@@ -141,7 +141,7 @@ class MemoryLimitTests(FixtureCase):
             "    sys.stdout.write(result.stdout_text)\n"
             "    sys.stderr.write(result.stderr_text)\n"
             "    return result.returncode\n"
-            "cli._run_standalone = run_child\n"
+            "cli._STANDALONE_COMMANDS['map'] = run_child\n"
             "sys.argv[1:] = ['map', 'unused.json']\n"
             "raise SystemExit(cli.main())\n"
         )

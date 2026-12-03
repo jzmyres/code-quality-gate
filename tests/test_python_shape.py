@@ -2391,7 +2391,7 @@ def _format(value, indented):
 
 
 class ShippedPolicyTests(FixtureCase):
-    """The gate's own policy judges one change, named by its caller."""
+    """The gate's own policy measures shape across the tree."""
 
     def setUp(self) -> None:
         super().setUp()
@@ -2444,21 +2444,25 @@ class ShippedPolicyTests(FixtureCase):
             "--diff-base", base
         )
         self.assertEqual(result.returncode, 1, output(result))
-        subjects = [item["subject"] for item in report_rows(check, "findings")]
-        self.assertEqual(len(subjects), 1, subjects)
-        self.assertTrue(report_text(subjects[0]).startswith("PTW-SU quality_gate/mod.py:render "), subjects)
+        self.assertEqual(check["outcome"], "fail")
+        self.assertEqual(report_value(check, "measurement", "functions"), 3)
+        self.assertEqual(
+            [report_text(item["subject"]).split()[:2] for item in report_rows(check, "findings")],
+            [["PTW-SU", "quality_gate/mod.py:render"], ["UNCALLED", "quality_gate/mod.py:build"]],
+        )
         self.assertEqual(
             report_value(check, "measurement", "base"), {"commit": base, "source": "--diff-base"}
         )
 
-    def test_the_shipped_policy_does_not_measure_a_clean_tree_without_the_variable(self) -> None:
+    def test_the_shipped_policy_finds_an_untested_wrapper_on_a_clean_tree(self) -> None:
         self.add_wrapper()
+        self.assertEqual(self.git("status", "--porcelain").stdout, "")
         result, document, check = self.run_shipped_shape()
         self.assertEqual(result.returncode, 1, output(result))
         self.assertEqual(document["decision"], "rejected")
-        self.assertEqual(check["outcome"], "unsupported")
-        self.assertIn("not measured (no change from HEAD to judge on a clean tree;", result.stderr)
-        self.assertEqual(check["findings"], [])
+        self.assertEqual(check["outcome"], "fail")
+        self.assertEqual(report_value(check, "measurement", "functions"), 3)
+        self.assertIn("PTW-SU quality_gate/mod.py:render ", result.stderr)
 
 
 MUTATIONS = {

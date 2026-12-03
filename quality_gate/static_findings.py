@@ -20,7 +20,7 @@ from .gate_result import (
     load_check_baseline,
     ratchet_error,
 )
-from .policy import GateError
+from .policy import BaselineEntry, GateError
 from .ratchet import Finding, Location
 
 
@@ -73,6 +73,17 @@ def aggregate(family: str, occurrences: Iterable[Occurrence]) -> list[Finding]:
     for row in occurrences:
         grouped[row.subject(family)].append(row)
     return [_finding(subject, grouped[subject]) for subject in sorted(grouped)]
+
+
+def measured_subjects(
+    entries: Iterable[BaselineEntry], unavailable: Mapping[str, str], separator: str,
+) -> ratchet.Domain:
+    """Limit resolution to baseline subjects whose source was measured."""
+    if not unavailable:
+        return ratchet.Domain.all()
+    return ratchet.Domain.of_subjects(tuple(
+        entry.subject for entry in entries if entry.subject.rpartition(separator)[0] not in unavailable
+    ))
 
 
 type SourceMeasurement = dict[str, object]

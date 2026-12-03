@@ -1,4 +1,6 @@
 """Fixed burn-down order is evaluated against the judged Git revision."""
+import contextlib
+import io
 import subprocess
 from dataclasses import replace
 from unittest import mock
@@ -14,9 +16,9 @@ from support import (
     report_value,
 )
 
-from quality_gate import adapter_core, adapters, gate_result
+from quality_gate import adapter_core, adapters, checks, files, gate_result, ratchet
 from quality_gate import command as command_adapter
-from quality_gate.policy import AdapterName, BaselineEntry
+from quality_gate.policy import AdapterName, BaselineEntry, ConfigError
 from quality_gate.trust import RevisionPolicyView, read_revision_config, revision_staging_area
 
 __all__ = ()
@@ -356,6 +358,63 @@ class LayerOrderTests(FixtureCase):
         self.assertEqual(report_value(report, "layer_order", "status"), "not_measured")
         self.assertIn("no change from HEAD", result.stderr)
 
+    def test_layer_comparison_base_reports_missing_inputs_or_returns_revision(self) -> None:
+        config = adapters.load_config(self.repo)
+        missing = files.DiffBaseOverride(error=ConfigError("missing revision"))
+        unavailable = checks._layer_comparison_base(self.repo, config, {}, missing)
+        assert isinstance(unavailable, dict)
+        self.assertEqual((unavailable["status"], unavailable["base"], unavailable["reason"]),
+                         ("not_measured", None, "missing revision"))
+
+        no_debt = replace(config, checks={"smoke": config.checks["smoke"]})
+        skipped = checks._layer_comparison_base(self.repo, no_debt, {}, missing)
+        assert isinstance(skipped, dict)
+        self.assertEqual((skipped["status"], skipped["base"], skipped["reason"]), ("pass", None, None))
+
+        base = files.DiffBase("base-commit", "--diff-base")
+        choice = files.DiffBaseOverride(base=base)
+        invalid = checks._layer_comparison_base(self.repo, config, None, choice)
+        assert isinstance(invalid, dict)
+        self.assertEqual((invalid["status"], invalid["base"], invalid["reason"]),
+                         ("not_measured", base.measurement(), "candidate baselines are invalid"))
+        self.assertIs(checks._layer_comparison_base(self.repo, config, {}, choice), base)
+
+    def test_finish_check_layers_attaches_report_and_updates_decision(self) -> None:
+        config = adapters.load_config(self.repo)
+        baselines = {"tree": [BaselineEntry("tree-subject", 2, "fixture")]}
+        for status, bad_base, code, expected_code, decision, error, active in (
+            ("not_measured", True, 2, 2, "error", "existing error", "architecture"),
+            ("not_measured", True, 0, 2, "error", "missing revision", "architecture"),
+            ("fail", False, 0, 1, "rejected", None, "architecture"),
+            ("not_measured", False, 0, 0, "accepted", None, "architecture"),
+            ("pass", True, 0, 0, "accepted", None, None),
+        ):
+            with self.subTest(status=status, bad_base=bad_base, code=code):
+                judged = files.DiffBaseOverride(error=ConfigError("missing revision") if bad_base else None)
+                order = gate_result.LayerOrderReport(
+                    status=status, base=None, active_layer=None,
+                    reason="missing revision" if status == "not_measured" else None,
+                    refusals=[], removed_checks=[], metric_changes=[],
+                )
+                selection = checks._FinalizeSelection(
+                    prune_ids=[], selected=None, scope=files.CheckScope("full", judged=judged),
+                    baselines=baselines if active else None, layer_order=order,
+                )
+                document = gate_result.RunDocument(
+                    decision="error" if code == 2 else "accepted",
+                    error="existing error" if code == 2 else None,
+                )
+
+                final_code = checks._finish_check_layers(config, [], document, code=code, selection=selection)
+
+                self.assertEqual(final_code, expected_code)
+                self.assertEqual(document["decision"], decision)
+                self.assertEqual(document["error"], error)
+                self.assertIs(document["layer_order"], order)
+                self.assertEqual(document["active_layer"], active)
+                self.assertEqual(tuple(row["name"] for row in document["layers"]), ORDER)
+                self.assertEqual(document["layers"][1]["baseline_entries"], {"tree": 1} if active else {})
+
     def test_invalid_base_keeps_check_results_and_refuses_prune(self) -> None:
         original = self.read_file("tree.toml")
         result, report = self.check(2, "--prune", "all", "--diff-base", "unknown")
@@ -431,6 +490,64 @@ class LayerOrderTests(FixtureCase):
         result = self.run_qg("worklist", "detail")
         self.assertEqual(result.returncode, 0, output(result))
         self.assertIn("detail: check: command exited 1", result.stdout)
+
+    def test_report_pruned_records_write_and_prints_baseline_status(self) -> None:
+        config = adapters.load_config(self.repo)
+        destination = self.repo / "tree.toml"
+        retained = [BaselineEntry("tree-subject", 2, "fixture")]
+        for changed, entries, message in (
+            (False, retained, "unchanged"),
+            (True, retained, "updated"),
+            (True, [], "is now empty"),
+        ):
+            with self.subTest(changed=changed, entries=entries):
+                publication = checks._PrunePublication(writes=[], trust=None, entries={})
+                stdout = io.StringIO()
+                with contextlib.redirect_stdout(stdout):
+                    checks._report_pruned(
+                        config.checks["tree"], destination, entries, publication, changed=changed,
+                    )
+                self.assertEqual(publication.writes, [changed])
+                self.assertEqual(publication.entries, {"tree": entries})
+                self.assertEqual(stdout.getvalue(), f"check: tree: baseline {message} at {destination}\n")
+
+    def test_select_prunes_returns_refusals_or_partitions_targets(self) -> None:
+        config = adapters.load_config(self.repo)
+        tree = config.checks["tree"]
+        stale = replace(tree, id="stale", layer="shape")
+        config = replace(config, checks=config.checks | {"stale": stale})
+        ratcheted = ratchet.RatchetResult(
+            findings=[], resolved=[], unmeasured=[], entries=[], measured={},
+            outcome="pass", satisfied=True, exceptions=False,
+        )
+        results = [
+            gate_result.check_result(tree, None, "pass", ratchet=ratcheted),
+            gate_result.check_result(config.checks["crap"], None, "pass", ratchet=replace(
+                ratcheted, entries=[BaselineEntry("app.py:choose", 10, "fixture")],
+                resolved=["app.py:choose"],
+            )),
+            gate_result.check_result(stale, None, "pass", ratchet=replace(ratcheted, stale=("removed.py",))),
+        ]
+        requested = ["tree", "crap", "stale"]
+        layer = checks._PruneLayer(active="architecture", previous_layers={})
+        expected = checks._PruneSelection(
+            requested=requested, targets=["tree"], stale_only=["stale"],
+            waiting=[{"check": "crap", "layer": "detail"}], active="architecture",
+        )
+        self.assertEqual(checks._select_prunes(config, requested, results, layer=layer), expected)
+
+        for execution, identifier in (("error", "crap"), ("completed", "tree")):
+            with self.subTest(execution=execution):
+                refused = gate_result.check_result(
+                    config.checks[identifier], None, "fail", execution=execution,
+                )
+                with contextlib.redirect_stderr(io.StringIO()) as stderr:
+                    report = checks._select_prunes(config, requested, [refused], layer=layer)
+                self.assertEqual(report, {
+                    "requested": requested, "performed": False,
+                    "reason": "the check did not pass; nothing written",
+                })
+                self.assertIn(f"check: {identifier}: prune refused", stderr.getvalue())
 
     def test_prune_limits_writes_until_the_earlier_improvement_lands(self) -> None:
         before = self.read_file("crap.toml")

@@ -19,7 +19,6 @@ import tempfile
 from collections.abc import Iterator, Mapping
 from contextlib import AbstractContextManager
 from dataclasses import asdict, dataclass, field, replace
-from datetime import date
 from pathlib import Path, PurePosixPath
 from typing import Final, Literal, TypedDict
 
@@ -564,60 +563,33 @@ def _candidate_entries(
         return [], True
 
 
-def _tighter_expiry(
-    revision: date | None, candidate: date | None,
-) -> date | None:
-    if candidate is None or (revision is not None and revision <= candidate):
-        return revision
-    return candidate
-
-
-def _merge_entry(
-    entry: BaselineEntry,
-    chosen: BaselineEntry,
-    direction: str = "max",
-) -> tuple[BaselineEntry, bool, bool]:
-    merged = replace(
-        entry,
-        bound=tighter_bound(entry.bound, chosen.bound, direction),
-        expires=_tighter_expiry(entry.expires, chosen.expires),
-    )
-    return merged, merged != entry, merged != chosen
-
-
-def _merge_revision_entry(
-    entry: BaselineEntry,
-    remaining: dict[str, BaselineEntry],
-    _check: CheckDef | None,
-) -> tuple[list[BaselineEntry], list[str], bool]:
-    chosen = remaining.pop(entry.subject, None)
-    direction = entry.direction
-    if chosen is None:
-        if direction == "min":
-            return [entry], [entry.subject], False
-        return [], [], True
-    merged_entry, tightened, ignored = _merge_entry(
-        entry, chosen, direction
-    )
-    return [merged_entry], [entry.subject] if ignored else [], tightened
-
-
 def _merge_entries(
     revision: list[BaselineEntry],
     candidate: list[BaselineEntry],
-    check: CheckDef | None = None,
 ) -> tuple[list[BaselineEntry], tuple[str, ...], bool]:
     remaining = {entry.subject: entry for entry in candidate}
     merged: list[BaselineEntry] = []
     ignored: list[str] = []
     tightened = False
     for entry in revision:
-        entries, subjects, entry_tightened = _merge_revision_entry(
-            entry, remaining, check
+        chosen = remaining.pop(entry.subject, None)
+        direction = entry.direction
+        if chosen is None:
+            if direction == "min":
+                merged.append(entry)
+                ignored.append(entry.subject)
+            else:
+                tightened = True
+            continue
+        tightened_entry = replace(
+            entry,
+            bound=tighter_bound(entry.bound, chosen.bound, direction),
+            expires=min(entry.expires, chosen.expires, key=lambda expiry: (expiry is None, expiry)),
         )
-        merged.extend(entries)
-        ignored.extend(subjects)
-        tightened = tightened or entry_tightened
+        merged.append(tightened_entry)
+        if tightened_entry != chosen:
+            ignored.append(entry.subject)
+        tightened |= tightened_entry != entry
     ignored.extend(sorted(remaining))
     return merged, tuple(ignored), tightened
 
@@ -664,9 +636,7 @@ def _merged_baseline(
     if invalid:
         merged, ignored, tightened = revision_entries, (), False
     else:
-        merged, ignored, tightened = _merge_entries(
-            revision_entries, candidate_entries, check
-        )
+        merged, ignored, tightened = _merge_entries(revision_entries, candidate_entries)
     return (
         merged,
         _baseline_status(candidate.item, tightened=tightened, ignored=ignored, invalid=invalid),

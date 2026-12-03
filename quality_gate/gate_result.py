@@ -656,7 +656,7 @@ def layer_report(rows: tuple[LayerDebt, ...]) -> LayerReport:
 
 
 @dataclass(frozen=True)
-class Reduction:
+class _Reduction:
     """Identify a proposed disposition of debt with the layer and subject that own it."""
     check: str
     subject: str
@@ -678,22 +678,22 @@ class MetricChange(TypedDict):
 @dataclass(frozen=True)
 class BoundChanges:
     """Collect comparable bound changes and the metric changes that skipped comparison."""
-    reductions: list[Reduction]
+    reductions: list[_Reduction]
     growth: list[str]
     metric_changes: list[MetricChange]
 
 
 def _bound_change(
     check: str, layer: str, entry: BaselineEntry, new: BaselineEntry | None,
-) -> Reduction | str | None:
+) -> _Reduction | str | None:
     if new is None:
-        return Reduction(check, entry.subject, layer, "baseline bound removed")
+        return _Reduction(check, entry.subject, layer, "baseline bound removed")
     if new.direction != entry.direction:
         return f"{check}: {entry.subject} ({layer}): baseline direction changed"
     if new.bound == entry.bound:
         return None
     label = f"baseline bound {entry.bound:g} to {new.bound:g}"
-    change = Reduction(check, entry.subject, layer, label)
+    change = _Reduction(check, entry.subject, layer, label)
     if tighter_bound(entry.bound, new.bound, entry.direction) == new.bound:
         return change
     return f"{change.label()}; a baseline bound cannot grow"
@@ -745,15 +745,13 @@ def _candidate_bounds_by_subject(
 
 
 def _bound_changes(
-    prior: CheckDef, check: CheckDef | None,
-    candidate: list[BaselineEntry], previous: list[BaselineEntry],
-) -> tuple[list[Reduction], list[str]]:
-    current = _candidate_bounds_by_subject(prior, check, candidate, previous)
+    prior: CheckDef, current: dict[str, BaselineEntry], previous: list[BaselineEntry],
+) -> tuple[list[_Reduction], list[str]]:
     reductions, growth = [], []
     assert prior.layer is not None
     for entry in previous:
         change = _bound_change(prior.id, prior.layer, entry, current.get(entry.subject))
-        if isinstance(change, Reduction):
+        if isinstance(change, _Reduction):
             reductions.append(change)
         elif change is not None:
             growth.append(change)
@@ -778,21 +776,21 @@ def compare_layer_bounds(
         if check is not None:
             if (prior.enforcement, check.enforcement) == ("advisory", "enforced"):
                 changes.reductions.append(
-                    Reduction(prior.id, ENFORCEMENT_FIELD, prior.layer, "advisory check made enforced")
+                    _Reduction(prior.id, ENFORCEMENT_FIELD, prior.layer, "advisory check made enforced")
                 )
             metric_change = _metric_change(prior, check)
             if metric_change is not None:
                 changes.metric_changes.append(metric_change)
                 continue
-        tightened, widened = _bound_changes(
-            prior, check, current.get(prior.id, []), previous.get(prior.id, []),
-        )
+        before = previous.get(prior.id, [])
+        candidate = _candidate_bounds_by_subject(prior, check, current.get(prior.id, []), before)
+        tightened, widened = _bound_changes(prior, candidate, before)
         changes.reductions.extend(tightened)
         changes.growth.extend(widened)
     return changes
 
 
-def layer_refusals(reductions: list[Reduction], rows: tuple[LayerDebt, ...]) -> list[str]:
+def layer_refusals(reductions: list[_Reduction], rows: tuple[LayerDebt, ...]) -> list[str]:
     """Reject selected reductions that skip an earlier layer's unresolved debt."""
     active = active_layer(rows)
     if active is None:
@@ -802,7 +800,7 @@ def layer_refusals(reductions: list[Reduction], rows: tuple[LayerDebt, ...]) -> 
 
 
 def unmeasured_before(
-    rows: tuple[LayerDebt, ...], reductions: list[Reduction], *, include_active: bool,
+    rows: tuple[LayerDebt, ...], reductions: list[_Reduction], *, include_active: bool,
 ) -> list[str]:
     """Identify advisory checks whose missing evidence precludes the proposed reductions."""
     active = active_layer(rows)
@@ -1229,37 +1227,15 @@ TIER_EVIDENCE: dict[int, tuple[str, ...]] = {
 }
 
 
-def _tests_counted(result: CheckResult) -> bool:
+def _counts_for(result: CheckResult, required: tuple[str, ...]) -> bool:
+    disposition = result.kind, result.enforcement, result.outcome == NOT_APPLICABLE
+    if disposition != ("check", "enforced", False) or not result.is_satisfied():
+        return False
+    matching = set(result.evidence).intersection(required)
+    if TESTS_FIELD not in matching:
+        return bool(matching)
     executed = (result.measurement or {}).get(TESTS_FIELD)
     return isinstance(executed, int) and executed >= 1
-
-
-def _evidence_matches(result: CheckResult, required: tuple[str, ...]) -> bool:
-    matching = [item for item in result.evidence if item in required]
-    return bool(matching) and (
-        TESTS_FIELD not in matching or _tests_counted(result)
-    )
-
-
-def _counts_for(result: CheckResult, required: tuple[str, ...]) -> bool:
-    if result.kind != "check" or result.enforcement != "enforced":
-        return False
-    if result.outcome == NOT_APPLICABLE or not result.is_satisfied():
-        return False
-    return _evidence_matches(result, required)
-
-
-def _counted_checks(
-    class_def: ClassDef,
-    by_id: dict[str, CheckResult],
-    required: tuple[str, ...],
-) -> list[str]:
-    return [
-        check_id
-        for check_id in class_def.checks
-        if (result := by_id.get(check_id)) is not None
-        and _counts_for(result, required)
-    ]
 
 
 def _candidate_checks(
@@ -1381,7 +1357,8 @@ def _obligation_entry(
         entry.status = "exempted"
         entry.reason = checks.reasons[(class_name, tier)]
         return entry
-    counted = _counted_checks(requirement.class_def, checks.by_id, required)
+    candidates = _candidate_checks(requirement.class_def, checks.by_id, required)
+    counted = [check_id for check_id in candidates if _counts_for(checks.by_id[check_id], required)]
     entry.checks = counted
     if counted:
         entry.status = "satisfied"
@@ -2440,21 +2417,24 @@ def _finding_rows(node: _Node, check: str) -> list[_MapFinding]:
     return node["findings"].setdefault(check, {"status": "measured", "items": []})["items"]
 
 
-def _legacy_crap_row(finding: JsonObject) -> _Record:
-    counts = mapping(finding["measurement"], "CRAP measurement")
-    hit_key, points_key = (EXECUTED_FIELD, "statements") if EXECUTED_FIELD in counts else ("hits", "points")
-    hits, points = _map_number(counts, hit_key), _map_number(counts, points_key)
-    _require(condition=points > 0, field="CRAP coverage points")
-    location, = _map_locations(finding)
-    return {SUBJECT_FIELD: finding[SUBJECT_FIELD], "value": finding["value"], **location,
-            "measurement": {**counts, "coverage": hits / points}}
-
-
 def _crap_rows(check: _MapCheck) -> list[_Record]:
     rows = check["measurement"].get("function_measurements")
     if rows is not None:
         return _map_list(rows, dict, "measurement.function_measurements")
-    return [_legacy_crap_row(row) for row in check["findings"] if "measurement" in row]
+    legacy_rows = []
+    for finding in check["findings"]:
+        if "measurement" not in finding:
+            continue
+        counts = mapping(finding["measurement"], "CRAP measurement")
+        hit_key, points_key = (
+            (EXECUTED_FIELD, "statements") if EXECUTED_FIELD in counts else ("hits", "points")
+        )
+        hits, points = _map_number(counts, hit_key), _map_number(counts, points_key)
+        _require(condition=points > 0, field="CRAP coverage points")
+        location, = _map_locations(finding)
+        legacy_rows.append({SUBJECT_FIELD: finding[SUBJECT_FIELD], "value": finding["value"], **location,
+                            "measurement": {**counts, "coverage": hits / points}})
+    return legacy_rows
 
 
 def _validate_crap_row(row: _Record) -> None:
@@ -2463,18 +2443,6 @@ def _validate_crap_row(row: _Record) -> None:
     _require(condition=type(counts["cc"]) is int, field="function complexity")
     coverage = _map_number(counts, "coverage")
     _require(condition=0 <= coverage <= 1, field="function coverage")
-
-
-def _attach_crap(files: dict[str, _FileNode], check: _MapCheck) -> None:
-    if not _declares_measurement(check, "function_measurements"):
-        return
-    for row in _crap_rows(check):
-        _validate_crap_row(row)
-        file = _file_node(files, _map_text(row, PATH_FIELD))
-        node = _function_node(file, row)
-        key = check["id"]
-        node["crap"][key] = {"status": "measured", **row}
-        file["crap"][key] = {"status": "measured"}
 
 
 def _function_node[Value](file: _FileNode, row: Mapping[str, Value]) -> _FunctionNode:
@@ -2788,7 +2756,14 @@ def _map_tree(
     for check in source.checks:
         _attach_findings(files, check["id"], findings[check["id"]])
         _add_measured_paths(files, check)
-        _attach_crap(files, check)
+        if _declares_measurement(check, "function_measurements"):
+            for row in _crap_rows(check):
+                _validate_crap_row(row)
+                file = _file_node(files, _map_text(row, PATH_FIELD))
+                node = _function_node(file, row)
+                key = check["id"]
+                node["crap"][key] = {"status": "measured", **row}
+                file["crap"][key] = {"status": "measured"}
     _attach_history(files, source.history)
     _finish_files(files, source.checks, source.history)
     return _map_modules(files, owners, findings, source.layers)
@@ -2823,17 +2798,6 @@ def _map_run_fields(document: JsonObject) -> _Record:
         "result_scope": scope,
         "scope": MAP_SCOPES[scope],
     }
-
-
-def read_repository_map(
-    source: Path, success_decisions: Mapping[str, str], *, adapters: Mapping[str, PolicyAdapter],
-) -> _Record:
-    """Read a complete run document and validate its decision before projecting graph data."""
-    document = mapping(load_json(source.read_text(encoding="utf-8")), "check result")
-    decision = _map_text(document, "decision")
-    if decision not in {*success_decisions, "blocked", ERROR, REJECTED}:
-        raise ValueError("invalid decision")
-    return _repository_map(document, adapters=adapters)
 
 
 @dataclass(frozen=True)
@@ -3072,32 +3036,35 @@ def _map_check_reports(checks: list[_MapCheck]) -> _Record:
     )
 
 
-def _project_map(source: _MapInput) -> _Record:
-    checks, layers, history = source.checks, source.layers, source.history
+def read_repository_map(
+    source: Path, success_decisions: Mapping[str, str], *, adapters: Mapping[str, PolicyAdapter],
+) -> _Record:
+    """Read a complete run document and validate its decision before projecting graph data."""
+    document = mapping(load_json(source.read_text(encoding="utf-8")), "check result")
+    decision = _map_text(document, "decision")
+    if decision not in {*success_decisions, "blocked", ERROR, REJECTED}:
+        raise ValueError("invalid decision")
+    parsed = _read_map_input(document, adapters)
+    checks, layers, history = parsed.checks, parsed.layers, parsed.history
     findings = {check["id"]: _map_findings(check) for check in checks}
     return {
         SCHEMA_FIELD: "repo-map/1",
-        **source.run,
+        **parsed.run,
         **_omissions(checks, layers),
         **_map_check_reports(checks),
         **_map_finding_summary(findings),
         "unresolved_edges": _unresolved(checks),
-        "active_layer": source.active_layer,
+        "active_layer": parsed.active_layer,
         "layers": layers,
-        "plan": _map_plan(source, findings),
+        "plan": _map_plan(parsed, findings),
         "clone_groups": _clone_groups(checks),
         "baseline_entries": [row for check in checks for row in _map_baselines(check)],
         "inventory": _map_missing("check result does not record the complete file inventory"),
         "unreported_findings": _map_missing("check result does not establish measurement for this node"),
         **_map_edges(checks, history),
         "hotspot_formula": dict(HOTSPOT_FORMULA),
-        "modules": _map_tree(source, findings),
+        "modules": _map_tree(parsed, findings),
     }
-
-
-def _repository_map[Input](document: Input, *, adapters: Mapping[str, PolicyAdapter]) -> _Record:
-    """Project a decoded check result into the repository map schema."""
-    return _project_map(_read_map_input(mapping(document, "result object"), adapters))
 
 
 def _check_summary(check: _MapCheck) -> _Record:

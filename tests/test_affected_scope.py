@@ -12,6 +12,7 @@ import tomllib
 import tarfile
 import unittest
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 from types import FrameType
 from typing import Unpack
@@ -22,7 +23,7 @@ from support import report_array, report_object
 from support import report_rows, report_text, report_value
 from support import (
     BASE_CONFIG, GATE, PYTHON_TEST_HEADER, FixtureCase,
-    RunOptions, UncheckedGitLaunchError, baseline_text, output,
+    RunOptions, UncheckedGitLaunchError, baseline_text, fixture_check, output,
 )
 
 from quality_gate import (
@@ -319,6 +320,25 @@ run = ["python3", "-c", "raise SystemExit(1)"]
     def record_detail(self, reason: str = "seed detail debt") -> _CheckRun:
         return self.run_json("--full", "--record", "detail", "--reason", reason)
 
+    def test_recordable_check_requires_a_verdict_and_a_baseline_for_findings(self) -> None:
+        without_baseline = fixture_check("detail")
+        check = replace(without_baseline, baseline=self.repo / "detail.toml")
+        failure = gate_result.check_result(check, None, "fail")
+        self.assertIs(checks._recordable_check(check, failure), check)
+
+        incomplete = gate_result.check_result(check, None, "error", execution="error")
+        with self.assertRaisesRegex(checks.GateError, r"^detail: incomplete measurement \(error\)$"):
+            checks._recordable_check(check, incomplete)
+
+        passed = gate_result.check_result(without_baseline, None, "pass")
+        for missing in (None, without_baseline):
+            with self.subTest(has_check=missing is not None):
+                self.assertIsNone(checks._recordable_check(missing, passed))
+                with self.assertRaisesRegex(
+                    checks.GateError, "^detail: has findings but no baseline key in the policy$",
+                ):
+                    checks._recordable_check(missing, failure)
+
     def test_record_writes_only_detail_and_full_check_passes(self) -> None:
         self.record_fixture()
         policy = self.config_path.read_bytes()
@@ -388,6 +408,17 @@ run = ["python3", "-c", "raise SystemExit(1)"]
     def test_record_refuses_a_check_without_baseline_key(self) -> None:
         self.record_fixture(chars_baseline=False)
         self.assert_record_refused("no baseline")
+        self.assertFalse((self.repo / "character-baseline.toml").exists())
+
+    def test_record_skips_a_clean_check_without_baseline_key(self) -> None:
+        self.record_fixture(chars_baseline=False)
+        self.add_file("a.py", "# ordinary text\n")
+
+        result, report = self.record_detail()
+
+        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(self.check_by_id(report, "chars")["outcome"], "pass")
+        self.assertEqual(report_value(report, "record", "entries"), {"detail": 1})
         self.assertFalse((self.repo / "character-baseline.toml").exists())
 
     def test_record_refuses_an_unmeasured_subject(self) -> None:

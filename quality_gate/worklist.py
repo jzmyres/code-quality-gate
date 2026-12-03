@@ -177,11 +177,12 @@ def _findings_by_subject(
     return {finding.subject: finding for finding in findings}
 
 
-def _missing_entry_note(check_id: str, entry: BaselineEntry, ratchet: RatchetResult) -> _Note:
-    if entry.subject in ratchet.unmeasured:
-        return _Note(check_id, entry.subject, "unmeasured")
-    if entry.subject in ratchet.resolved:
-        return _Note(check_id, entry.subject, "no longer exists")
+def _missing_entry_note(
+    check_id: str, entry: BaselineEntry, classifications: tuple[tuple[list[str], str], ...],
+) -> _Note:
+    for subjects, reason in classifications:
+        if entry.subject in subjects:
+            return _Note(check_id, entry.subject, reason)
     raise GateError(f"{check_id}: {entry.subject}: missing ratchet classification")
 
 
@@ -201,7 +202,10 @@ def _entry_row(
 ) -> tuple[WorklistRow | None, _Note | None]:
     finding = finding_context.finding
     if entry.subject not in finding_context.ratchet.measured:
-        return None, _missing_entry_note(check_id, entry, finding_context.ratchet)
+        ratchet = finding_context.ratchet
+        return None, _missing_entry_note(
+            check_id, entry, ((ratchet.unmeasured, "unmeasured"), (ratchet.resolved, "no longer exists")),
+        )
     if finding is None:
         raise GateError(f"{check_id}: {entry.subject}: measured subject has no finding")
     file = _finding_file(finding)
@@ -268,51 +272,24 @@ def _collect(
     return rows, notes
 
 
-def _slack_for_check(check: CheckDef, result: CheckResult) -> tuple[list[_Slack], list[_Note]]:
-    ratchet = result.ratchet
-    if ratchet is None:
-        return [], []
-    return _slack_for_entries(check.id, ratchet)
-
-
-def _slack_for_entries(check_id: str, ratchet: RatchetResult) -> tuple[list[_Slack], list[_Note]]:
-    slack: list[_Slack] = []
-    notes: list[_Note] = []
-    for entry in _minimum_entries(ratchet.entries):
-        item, note = _slack_entry(check_id, entry, ratchet)
-        if item is not None:
-            slack.append(item)
-        if note is not None:
-            notes.append(note)
-    return slack, notes
-
-
-def _minimum_entries(entries: list[BaselineEntry]) -> list[BaselineEntry]:
-    return [entry for entry in entries if entry.direction == "min"]
-
-
-def _slack_entry(
-    check_id: str, entry: BaselineEntry, ratchet: RatchetResult,
-) -> tuple[_Slack | None, _Note | None]:
-    value = ratchet.measured.get(entry.subject)
-    if value is None:
-        if entry.subject in ratchet.resolved:
-            return None, _Note(check_id, entry.subject, "no longer exists")
-        if entry.subject in ratchet.unmeasured:
-            return None, _Note(check_id, entry.subject, "not measured")
-        raise GateError(f"{check_id}: {entry.subject}: missing ratchet classification")
-    return _Slack(check_id, entry.subject, entry.bound, value), None
-
-
 def _collect_slack(
     selected: list[CheckDef], results: dict[str, CheckResult]
 ) -> tuple[list[_Slack], list[_Note]]:
     slack: list[_Slack] = []
     notes: list[_Note] = []
     for check in selected:
-        check_slack, check_notes = _slack_for_check(check, results[check.id])
-        slack.extend(check_slack)
-        notes.extend(check_notes)
+        ratchet = results[check.id].ratchet
+        if ratchet is not None:
+            for entry in ratchet.entries:
+                if entry.direction == "min":
+                    value = ratchet.measured.get(entry.subject)
+                    if value is None:
+                        notes.append(_missing_entry_note(
+                            check.id, entry,
+                            ((ratchet.resolved, "no longer exists"), (ratchet.unmeasured, "not measured")),
+                        ))
+                    else:
+                        slack.append(_Slack(check.id, entry.subject, entry.bound, value))
     return slack, notes
 
 
@@ -361,11 +338,8 @@ def _worklist_measurement(
 
 
 def _worklist_report(
-    root: Path, config: Config, selected: list[CheckDef], measured: list[CheckResult],
+    root: Path, selected: list[CheckDef], results: dict[str, CheckResult],
 ) -> _Worklist:
-    if not selected:
-        return _Worklist([], [], [], [])
-    results = _worklist_measurement(root, config, selected, measured)
     ranked = [check for check in selected if _qualifies(check)]
     rows, notes = _collect(root, ranked, results)
     slack, slack_notes = _collect_slack(ranked, results)
@@ -480,7 +454,8 @@ def _worklist_output(
             status: gate_result.LayerReport = {}
         else:
             selected, measured, status = _default_worklist(root, config)
-        return 0, _worklist_report(root, config, selected, measured), status
+        results = _worklist_measurement(root, config, selected, measured) if selected else {}
+        return 0, _worklist_report(root, selected, results), status
     except UsageError:
         raise
     except (GateError, OSError) as error:

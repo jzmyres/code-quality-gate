@@ -799,34 +799,31 @@ def read_regular(root: Path, relative: str) -> bytes | None:
             os.close(parent)
 
 
-def _replace_at(parent: int, name: str, raw: bytes, expected: str) -> bool:
-    nonregular = f"{name}: expected a regular baseline"
-    prior = _read_regular_at(parent, name, nonregular=nonregular)
-    if hashlib.sha256(prior).hexdigest() != expected:
-        raise GateError(f"{name}: baseline changed after measurement")
-    if prior == raw:
-        return False
-    temporary = f".{name}.{os.urandom(12).hex()}"
-    handle = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=parent)
-    try:
-        with os.fdopen(handle, "wb") as stream:
-            stream.write(raw)
-        if _read_regular_at(parent, name, nonregular=nonregular) != prior:
-            raise GateError(f"{name}: baseline changed before replacement")
-        os.replace(temporary, name, src_dir_fd=parent, dst_dir_fd=parent)
-    except BaseException:
-        with suppress(OSError):
-            os.unlink(temporary, dir_fd=parent)
-        raise
-    return True
-
-
 def replace_measured_file(root: Path, relative: str, raw: bytes, expected: str) -> bool:
     """Replace an unchanged regular input via its open parent, preserving a byte no-op."""
     try:
         parent = parent_fd(root, relative)
         try:
-            return _replace_at(parent, PurePosixPath(relative).name, raw, expected)
+            name = PurePosixPath(relative).name
+            nonregular = f"{name}: expected a regular baseline"
+            prior = _read_regular_at(parent, name, nonregular=nonregular)
+            if hashlib.sha256(prior).hexdigest() != expected:
+                raise GateError(f"{name}: baseline changed after measurement")
+            if prior == raw:
+                return False
+            temporary = f".{name}.{os.urandom(12).hex()}"
+            handle = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=parent)
+            try:
+                with os.fdopen(handle, "wb") as stream:
+                    stream.write(raw)
+                if _read_regular_at(parent, name, nonregular=nonregular) != prior:
+                    raise GateError(f"{name}: baseline changed before replacement")
+                os.replace(temporary, name, src_dir_fd=parent, dst_dir_fd=parent)
+            except BaseException:
+                with suppress(OSError):
+                    os.unlink(temporary, dir_fd=parent)
+                raise
+            return True
         finally:
             os.close(parent)
     except OSError as error:

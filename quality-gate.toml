@@ -567,7 +567,7 @@ requires = "tests"
 adapter = "shape"
 tier = 1
 enforcement = "enforced"
-scope = "changed"
+scope = "tree"
 base = "HEAD"
 crap_check = "crap"
 
