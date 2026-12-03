@@ -72,10 +72,10 @@ class PreflightHistoryTests(unittest.TestCase):
         self.assertAlmostEqual(mean, 0.7)
 
     def test_judgment_without_preflight_restores_demoted_kind_and_node(self) -> None:
-        history = preflight_history.LedgerHistory()
         node = "tests/test_example.py::test_case"
         kind, test = ("kind", "python_tests"), ("test", "suite", node)
         previous_failure, today = date(2026, 1, 1), date(2026, 1, 30)
+        history = preflight_history.read_ledger_history(None, today)
         for item in (kind, test):
             history.items[item] = preflight_history.ItemHistory(
                 consecutive_passes=20, last_failure=previous_failure,

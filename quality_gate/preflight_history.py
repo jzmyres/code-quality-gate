@@ -247,7 +247,7 @@ def _judged_date(run: Mapping[str, object], today: date) -> date | None:
 
 
 @dataclass
-class LedgerHistory:
+class _LedgerHistory:
     """Keep the small planning projection of dated gate and preflight outcomes."""
 
     counts: Counter[str] = default_field(default_factory=Counter)
@@ -288,9 +288,9 @@ class LedgerHistory:
         return dict(ranked), selected
 
 
-def read_ledger_history(path: Path | None, today: date) -> LedgerHistory:
+def read_ledger_history(path: Path | None, today: date) -> _LedgerHistory:
     """Summarize the runner's recorded judgments in one streaming read."""
-    result = LedgerHistory()
+    result = _LedgerHistory()
     if path is None:
         return result
     replayed: set[str] = set()
