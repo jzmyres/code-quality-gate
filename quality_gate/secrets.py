@@ -72,7 +72,6 @@ from .runner import (
 from .static_findings import SourceMeasurement
 from .tools import tool_binary
 
-_MAX_SCANNER_WORKERS = 8
 _ARG_RESERVE = 8192
 _ARG_POINTER_BYTES = calcsize("P")
 _FINDINGS_EXIT = 3
@@ -267,7 +266,7 @@ def _balanced_targets(
 
 
 def _batch_workers(count: int) -> int:
-    return min(_MAX_SCANNER_WORKERS, default_workers(), max(1, count))
+    return min(default_workers(), max(1, count))
 
 
 def _scanner_targets(

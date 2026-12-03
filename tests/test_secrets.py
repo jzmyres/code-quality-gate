@@ -716,6 +716,9 @@ class SecretsTests(FixtureCase):
         self.assertEqual(result.scan_batches, 2)
 
     def test_batch_partition_respects_argument_budget_and_balances_bytes(self) -> None:
+        with mock.patch.object(secrets, "default_workers", return_value=19):
+            self.assertEqual(secrets._batch_workers(20), 19)
+            self.assertEqual(secrets._batch_workers(3), 3)
         files_by_size = {"a": 50, "b": 40, "c": 10, "d": 10}
         two_arguments = secrets._argv_bytes(["a", "b"])
         self.assertEqual(
