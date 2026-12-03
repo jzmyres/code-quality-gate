@@ -475,6 +475,7 @@ class _CheckParseInputs:
     path: Path
     candidate_root: Path
     parse_candidate_inputs: bool
+    historical: bool
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -484,6 +485,7 @@ class PolicyValidation:
     candidate_root: Path | None = None
     parse_candidate_inputs: bool = True
     layer_order_removals: dict[str, str] | None = None
+    historical: bool = False
 
 
 _DEFAULT_POLICY_VALIDATION = PolicyValidation()
@@ -1196,13 +1198,17 @@ def _adapter_spec(check: CheckDef, raw: RawTable, locations: _CheckParseInputs) 
     full_key = f"checks.{check.id}"
     descriptor = check.descriptor
     assert descriptor is not None
-    check_keys(raw, descriptor.allowed_keys(), path, full_key)
+    layer_fields = _layer_fields(raw) if locations.historical else {}
+    keys = set(descriptor.allowed_keys()).union(layer_fields)
+    check_keys(raw, tuple(keys), path, full_key)
     candidate = locations.candidate_root if locations.parse_candidate_inputs else None
-    return _parse_check_inputs(
-                raw,
-                full_key,
-                descriptor,
-                locations=_InputLocations(root=locations.root, candidate=candidate, path=path))
+    parsed = _parse_check_inputs(
+        raw, full_key, descriptor,
+        locations=_InputLocations(root=locations.root, candidate=candidate, path=path),
+    )
+    if "baseline" in layer_fields:
+        return replace(parsed, baseline=baseline_path(layer_fields, locations.root, path, full_key))
+    return parsed
 
 
 def _complete_check(
@@ -1256,11 +1262,8 @@ def _reject_builtin_check(name: str, raw: object, path: Path) -> None:
 
 
 def _historical_baseline(check: CheckDef, raw: RawTable, locations: _CheckParseInputs) -> CheckDef:
-    descriptor = check.descriptor
-    assert descriptor is not None
     key = f"checks.{check.id}"
-    check_keys(_layer_fields(raw), descriptor.allowed_keys(), locations.path, key)
-    baseline = baseline_path(raw, locations.root, locations.path, key)
+    baseline = baseline_path(_layer_fields(raw), locations.root, locations.path, key)
     if baseline is None:
         return check
     header = _baseline_header(baseline, required=True)
@@ -1392,6 +1395,7 @@ def _parse_checks(
     locations = _CheckParseInputs(
         root=root, path=path, candidate_root=validation.candidate_root or root,
         parse_candidate_inputs=validation.parse_candidate_inputs,
+        historical=validation.historical,
     )
     if removed is None:
         checks: dict[str, CheckDef] = {}

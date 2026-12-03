@@ -80,6 +80,45 @@ def baseline(check: str, metric: str, subject: str, bound: int | None) -> str:
     return header + f"\n[[entry]]\nsubject = '{subject}'\nbound = {bound}\nreason = 'Existing debt'\n"
 
 
+class HistoricalBaselineFieldsTests(FixtureCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.write_config(BASE_CONFIG + """
+[checks.model]
+adapter = "domain_model"
+tier = 1
+enforcement = "enforced"
+baseline = "model.toml"
+layer = "shape"
+""")
+        self.add_file("model.toml", baseline("model", "domain-model/1", "a.py", 2))
+
+    def test_revision_debt_counts_a_baseline_disallowed_by_the_current_descriptor(self) -> None:
+        self.commit_all("Store a domain model baseline")
+
+        result = self.run_qg("debt", "--json", "--revision", "HEAD")
+
+        self.assertEqual(result.returncode, 0, output(result))
+        debt = self.parse_json(result)
+        self.assertEqual(debt["debt"], 1)
+        self.assertEqual(self.check_by_id(debt, "model")["entries"], 1)
+
+    def test_layer_order_reads_a_baseline_disallowed_by_the_current_descriptor(self) -> None:
+        self.commit_all("Store a baseline for layer order")
+        view = RevisionPolicyView(candidate_root=self.repo, mode="layer_order")
+        with revision_staging_area() as temporary:
+            _, historical, _, _ = read_revision_config(self.repo, "HEAD", temporary, view=view)
+            entries = gate_result.load_check_baseline(historical.checks["model"])
+
+        self.assertEqual([entry.subject for entry in entries], ["a.py"])
+
+    def test_working_tree_rejects_a_baseline_disallowed_by_the_current_descriptor(self) -> None:
+        result = self.run_qg("inventory")
+
+        self.assertEqual(result.returncode, 2, output(result))
+        self.assertIn("checks.model.baseline: unknown key", result.stderr)
+
+
 class HistoricalBoundsTests(FixtureCase):
     def test_interface_removal_waits_for_tree_debt_in_architecture(self) -> None:
         interface = ADVISORY.replace("[checks.detail]", "[checks.interface]").replace(
