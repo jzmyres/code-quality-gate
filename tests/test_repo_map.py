@@ -316,7 +316,7 @@ class RepoMapTests(FixtureCase):
             "status": "not measured", "reason": "no graph checks in the saved result",
         })
 
-    def test_inventory_only_files_appear_in_the_map(self) -> None:
+    def test_inventory_only_files_record_their_kind_in_the_result_and_map(self) -> None:
         self.write_config(MAP_CONFIG + '''
 [classes.fixture]
 code = false
@@ -331,7 +331,11 @@ reason = "Test data"
         self.add_file("settings.toml", "[fixture]\nenabled = true\n")
         self.add_file("tests/data/example.txt", "first\nsecond\nthird\n")
         self.add_file("tests/data/binary.dat", b"first\n\x00second\n")
-        self.commit_all()
+        (self.repo / "tests/data/link.txt").symlink_to("example.txt")
+        head = self.git("rev-parse", "HEAD").stdout.strip()
+        self.git("add", "-A")
+        self.git("update-index", "--add", "--cacheinfo", f"160000,{head},tests/data/submodule")
+        self.git("commit", "-qm", "inventory fixture")
 
         document, snapshot = self.snapshot("--only", "tree")
         inventory = report_rows(self.check_by_id(document, "inventory"), "measurement", "inventory")
@@ -341,14 +345,41 @@ reason = "Test data"
                  for row in report_rows(module, "files")}
         by_path = {row["path"]: row for row in inventory}
         for path, fields in (
-            ("README.md", {"class": "doc", "lines": 1}),
-            ("settings.toml", {"class": "config", "lines": 2}),
-            ("tests/data/example.txt", {"class": "fixture", "lines": 3}),
-            ("tests/data/binary.dat", {"class": "fixture", "lines": None, "binary": True}),
+            ("README.md", {"class": "doc", "lines": 1, "kind": "text"}),
+            ("settings.toml", {"class": "config", "lines": 2, "kind": "text"}),
+            ("tests/data/example.txt", {"class": "fixture", "lines": 3, "kind": "text"}),
+            ("tests/data/binary.dat", {"class": "fixture", "lines": None, "kind": "binary"}),
+            ("tests/data/link.txt", {"class": "fixture", "lines": None, "kind": "not_regular"}),
+            ("tests/data/submodule", {"class": "fixture", "lines": None, "kind": "gitlink"}),
         ):
             with self.subTest(path=path):
                 self.assertEqual(by_path[path], {"path": path, **fields})
                 self.assertEqual({key: nodes[path][key] for key in fields}, fields)
+
+    def test_saved_result_rejects_invalid_inventory_kind_and_lines(self) -> None:
+        checked = self.run_qg("check", "--only", "tree", "--json")
+        self.assertEqual(checked.returncode, 0, output(checked))
+        document = self.parse_json(checked)
+        measurement = report_object(self.check_by_id(document, "inventory"), "measurement")
+        path = "quality-gate.toml"
+        source = self.base / "invalid-inventory.json"
+        for fields, field in (
+            ({"kind": "text", "lines": None}, "lines"),
+            ({"kind": "binary", "lines": 1}, "lines"),
+            ({"kind": "text", "lines": True}, "lines"),
+            ({"kind": "text", "lines": -1}, "lines"),
+            ({"kind": "text"}, "lines"),
+            ({"kind": "unknown", "lines": None}, "kind"),
+            ({"kind": [], "lines": None}, "kind"),
+            ({"lines": 1}, "kind"),
+        ):
+            with self.subTest(fields=fields):
+                measurement["inventory"] = [{"path": path, "class": "config", **fields}]
+                source.write_text(json.dumps(document), encoding="utf-8")
+                mapped = self.run_qg("map", str(source))
+                self.assertEqual(mapped.returncode, 2, output(mapped))
+                self.assertIn(path, mapped.stderr)
+                self.assertIn(f"inventory.{field}", mapped.stderr)
 
     def test_check_writes_the_map_of_its_json_result(self) -> None:
         destination = self.base / "live-map.json"

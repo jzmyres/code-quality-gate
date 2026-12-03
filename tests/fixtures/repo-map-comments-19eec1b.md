@@ -16,7 +16,7 @@
       "reason": null,
       "findings": [],
       "measurement": {
-        "inventory": [{"path": "quality-gate-speculative-generality.toml", "class": "make-toml", "lines": 644}]
+        "inventory": [{"path": "quality-gate-speculative-generality.toml", "class": "make-toml", "lines": 644, "kind": "text"}]
       }
     },
     {

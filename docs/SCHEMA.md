@@ -1940,10 +1940,17 @@ Check keys:
   (for example `no completed jscpd run`), or null when the adapter passed.
 * `measurement` - optional adapter facts, for example `{"tests": 12}`.
   The inventory check requires `measurement.inventory`, an array with one row per inventoried
-  path. Each row has `path`, `class`, and `lines`. `class` is the inventory class name, or null
-  when classification fails for that path. `lines` counts newline bytes in a regular text file.
-  A regular file containing a NUL byte has `lines: null` and `binary: true`. Symlinks, Gitlinks,
-  and files whose contents could not be read have `lines: null`.
+  path. Each row has `path`, `class`, `lines`, and `kind`. `class` is the inventory class name, or null
+  when classification fails for that path. The required `kind` determines the value of `lines`.
+
+  | `kind` | Entry | `lines` |
+  | --- | --- | --- |
+  | `text` | Regular file whose bytes contain no NUL. | Nonnegative integer counting newline bytes. |
+  | `binary` | Regular file containing a NUL byte. | Null. |
+  | `gitlink` | Git submodule entry. | Null. |
+  | `not_regular` | Path that could not be read as a regular file, including a symlink. | Null. |
+
+  A read error also produces an inventory violation.
 * `tool` - optional measured tool identity supplied by any adapter: an object with string
   `name` and `version` fields, for example `{"name": "Emacs", "version": "30.1"}` for an
   Emacs Lisp test, compile or checkdoc measurement. It is absent when no identity has been
@@ -2645,7 +2652,7 @@ satisfied. Remaining findings have kind `measurement`.
 | File or module | `finding_counts` | Counts keyed by `blocking`, `baselined`, and `measurement`. A finding contributes once per distinct file and once per distinct module it touches, including the `unassigned` bucket. |
 | Module | `files` | File nodes sorted by path. Includes all inventoried paths and paths evidenced by ownership, graph measurements and selections, the change scope, findings, or CRAP measurements. History overlays apply to those paths. |
 | File | `path` | Literal path from the result. |
-| File | `class`, `lines`, `binary` | Class and line count from the inventory row, with `binary: true` for binary files. These fields come from recorded inventory evidence. |
+| File | `class`, `lines`, `kind` | Class, line count and kind from the inventory row. These fields come from recorded inventory evidence. |
 | File | `functions` | Scored subject nodes sorted by start line, end line and subject. |
 | Function | `subject`, `start_line`, `end_line` | Literal subject identifier and its inclusive source span. |
 | File or function | `crap` | Object keyed by measured or attempted CRAP check ID. A file with a scored subject has `status: "measured"`. A scored subject has that status and the original measurement row. Missing evidence has `status: "not measured"` and a reason. The map requires `measurement.function_measurements` on every recorded CRAP check. The array is empty when no scores were recorded. |

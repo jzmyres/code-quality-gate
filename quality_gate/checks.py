@@ -73,6 +73,7 @@ from .files import (
 )
 from .gate_result import (
     FAIL,
+    KIND_FIELD,
     NOT_APPLICABLE,
     PATH_FIELD,
     budget_detail,
@@ -1308,11 +1309,12 @@ def _prune_choices(config: Config, identifier: str) -> list[str]:
 
 def _inventory_row(
     root: Path, path: str, classes: InventoryClasses, violations: list[str],
-) -> dict[str, str | int | bool | None]:
-    row: dict[str, str | int | bool | None] = {
-        PATH_FIELD: path, "class": classes.get(path), "lines": None,
+) -> dict[str, str | int | None]:
+    row: dict[str, str | int | None] = {
+        PATH_FIELD: path, "class": classes.get(path), "lines": None, KIND_FIELD: "not_regular",
     }
     if path in classes.gitlinks:
+        row[KIND_FIELD] = "gitlink"
         return row
     try:
         raw = read_regular(root, path)
@@ -1321,15 +1323,16 @@ def _inventory_row(
         return row
     if raw is not None:
         if b"\x00" in raw:
-            row["binary"] = True
+            row[KIND_FIELD] = "binary"
         else:
+            row[KIND_FIELD] = "text"
             row["lines"] = raw.count(b"\n")
     return row
 
 
 def _inventory_rows(
     root: Path, files: list[str], classes: InventoryClasses, violations: list[str],
-) -> list[dict[str, str | int | bool | None]]:
+) -> list[dict[str, str | int | None]]:
     return [_inventory_row(root, path, classes, violations) for path in files]
 
 

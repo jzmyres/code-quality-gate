@@ -2277,12 +2277,13 @@ class _FunctionNode(_Node):
 
 
 _InventoryFields = TypedDict(
-    "_InventoryFields", {"class": str | None, "lines": int | None, "binary": bool}, total=False,
+    "_InventoryFields", {"class": str | None, "lines": int | None}, total=False,
 )
 
 
 class _FileNode(_Node, _InventoryFields):
     path: str
+    kind: NotRequired[str]
     functions: dict[tuple[int, int, str], _FunctionNode] | list[_FunctionNode]
     finding_counts: NotRequired[dict[str, int]]
 
@@ -2682,23 +2683,26 @@ def _map_modules(
     ]
 
 
-def _inventory_lines(row: JsonObject) -> int | None:
+def _inventory_lines(row: JsonObject, path: str, kind: str) -> int | None:
     lines = row.get("lines")
-    _require(condition="lines" in row and (lines is None or type(lines) is int and lines >= 0),
-             field="inventory.lines")
-    return optional_field(lines, int, "inventory.lines")
+    field = f"inventory.lines for {path!r}"
+    valid = type(lines) is int and lines >= 0 if kind == "text" else "lines" in row and lines is None
+    _require(condition=valid, field=field)
+    return optional_field(lines, int, field)
 
 
 def _attach_inventory(files: dict[str, _FileNode], inventory: list[JsonObject]) -> None:
     for row in inventory:
-        file = _file_node(files, _map_text(row, PATH_FIELD))
-        _require(condition="class" in row, field="inventory.class")
-        file["class"] = optional_field(row["class"], str, "inventory.class")
-        lines = _inventory_lines(row)
-        file["lines"] = lines
-        if "binary" in row:
-            _require(condition=row["binary"] is True and lines is None, field="inventory.binary")
-            file["binary"] = True
+        path = _map_text(row, PATH_FIELD)
+        kind = row.get(KIND_FIELD)
+        if not isinstance(kind, str) or kind not in ("text", "binary", "gitlink", "not_regular"):
+            raise ValueError(f"invalid or missing inventory.kind for {path!r}")
+        file = _file_node(files, path)
+        class_field = f"inventory.class for {path!r}"
+        _require(condition="class" in row, field=class_field)
+        file["class"] = optional_field(row["class"], str, class_field)
+        file["lines"] = _inventory_lines(row, path, kind)
+        file[KIND_FIELD] = kind
 
 
 def _map_tree(
