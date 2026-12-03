@@ -2252,7 +2252,7 @@ class HelperInputTests(ShapeCase):
         self.add_file(path, after)
         context = self.shape_context([path, path, other, other])
         base = DiffBase(self.git("rev-parse", "HEAD").stdout.strip(), "base")
-        with mock.patch.object(python_lang, "parse_tree", wraps=python_lang.parse_tree) as parse:
+        with mock.patch.object(python_lang, "_parse_tree", wraps=python_lang._parse_tree) as parse:
             measured, = _shape_inputs(
                 context,
                 SHAPE_SPEC,

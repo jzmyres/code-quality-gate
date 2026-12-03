@@ -75,7 +75,7 @@ in how each one invokes the gate.
 
 | Consumer | Language | `[code]` | Classes, then checks | How it runs the gate |
 | --- | --- | --- | --- | --- |
-| This repository | Python, with Emacs Lisp helpers and a Git hook | `*.py`, `*.sh`, `*.el`; shebangs `sh`, `bash`, `python*` | `python`, `entry`, `test`, `hooks`, `elisp`, `elisp-suite`, `config`, `ci`, `make-toml`, `doc`, `fixture`. Checks in policy order are `module-contracts`, `secrets`, `dead-code`, `module-graph`, `module-tree`, `tree-edges`, `surface-owner`, `api-shape`, `lint`, `names`, `types`, `untyped-interior`, `clones`, `source-chars`, `path-scope`, `comments`, `swallowed_errors`, `compat_shims`, `speculative_generality`, `domain_model`, `env_surface`, `tests`, `crap`, `shell-crap`, `shape`, `native-shape`, `variant-dispatch`, `parallel-variants`, `verification`, `elisp-tests`, `elisp-crap`, `test-cost`, and `fails-first`. | `make check` runs `python3 -I qg.py check --full`. CI runs on pushes to `main` and on manual dispatch. |
+| This repository | Python, with Emacs Lisp helpers and a Git hook | `*.py`, `*.sh`, `*.el`; shebangs `sh`, `bash`, `python*` | `python`, `entry`, `test`, `hooks`, `elisp`, `elisp-suite`, `config`, `ci`, `make-toml`, `doc`, `fixture`. Checks in policy order are `module-contracts`, `secrets`, `module-graph`, `module-tree`, `tree-edges`, `surface-owner`, `api-shape`, `lint`, `names`, `types`, `untyped-interior`, `clones`, `source-chars`, `path-scope`, `comments`, `swallowed_errors`, `compat_shims`, `speculative_generality`, `domain_model`, `env_surface`, `tests`, `crap`, `shell-crap`, `shape`, `native-shape`, `variant-dispatch`, `parallel-variants`, `verification`, `elisp-tests`, `elisp-crap`, `test-cost`, and `fails-first`. | `make check` runs `python3 -I qg.py check --full`. CI runs on pushes to `main` and on manual dispatch. |
 | A shell and Python agent harness | Shell and Python | `*.py`, `*.sh`; shebangs `sh`, `bash`, `python*` | `python`, `test`, `shell-tested`, `shell-sourced`, `shell-probe`, `config`, `build`, `doc`, `gate`; command checks for Ruff, ShellCheck and JSON, `clones`, `tests` (`python_tests`), `crap` (`python_crap`), `verification` | A runner gates each candidate with `--policy-from` the last landed commit |
 | An Emacs Lisp editor configuration | Emacs Lisp, with shell helpers | Emacs Lisp sources and their shell helpers | `modules`, `tools`, `suites`, `startup`, `shell`, `config`, `data`, `docs`, `fixture`, `gate`; `emacs-tests`, `tooling-tests` (`elisp_tests`), `emacs-crap`, `tooling-crap` (`elisp_crap`), byte compilation, Checkdoc, `shellcheck` (`command`) | Ran beside its own older gate, recording parity first |
 
@@ -104,9 +104,8 @@ to the policy judging the current tree. A layer-order comparison can load a poli
 the profile. Historical input errors yield `layer_order.status` of `not_measured` and appear in
 `layer_order.reason`.
 When upgrading the gate pin, add an enforced `secrets` check to every consumer policy and install
-the pinned Betterleaks scanner. Consumers with Python also need an enforced `dead_code` check
-assigned to their production Python classes and an enforced `types` check assigned to their Python
-classes. They also need an enforced [`untyped_interior` check](#untyped-data-boundaries)
+the pinned Betterleaks scanner. Consumers with Python also need an enforced `types` check assigned
+to their Python classes. They also need an enforced [`untyped_interior` check](#untyped-data-boundaries)
 selecting Python. Consumers with Python or Emacs Lisp must configure
 the [naming policy](#source-names), assign enforced `names` and `api_shape` checks
 to their source classes, and declare the package error root under `[api_shape]`.
@@ -1568,7 +1567,8 @@ threshold of `0`. The adapter accepts no `baseline` key.
   definitions and surviving definitions that lost their last outside call or function value
   reference. A finding points to the current definition. Matching uses the callable's name, so an
   unrelated name with the same spelling can count as a use. A string such as `"handle"` in
-  `getattr(obj, "handle")` supplies no use evidence by itself.
+  `getattr(obj, "handle")` supplies no use evidence by itself. Private functions that call only
+  each other are not reported.
 
 Each language supplies function spans, complexity, calls, bodies and direct-test references.
 
@@ -2418,14 +2418,11 @@ Source spans are unavailable, so `locations` is null. Failure details stay in th
 
 The gate uses the same order for every repository.
 
-1. **Elimination** (`dead_code`). Deleting unused code shrinks everything the later layers measure.
+1. **Elimination**. Deleting unused code shrinks everything the later layers measure.
 2. **Architecture** (`module_contracts`, `module_graph`, `module_tree`, `tree_edges`, `surface_owner`). Module boundaries decide where code lives and which module owns an external operation.
 3. **Interface** (`variant_dispatch`, `env_surface`, `untyped_interior`, `clones`, `names`). This layer measures variants, inputs, duplication and names.
 4. **Shape** (`shape`, `speculative_generality`, `domain_model`). Function boundaries and signatures determine the units measured by detail checks.
 5. **Detail** (CRAP, verification, comments, source characters, Emacs lint and the other debt-capable adapters). These checks measure the code left after the earlier fixes.
-
-When `dead_code` selects Python source files and measures zero definitions, it reports
-`not measured` with the reason and rejects the gate run.
 
 Run `worklist`, fix the active layer, run `check --prune all`, land the improvement, and repeat.
 The active layer is the first with stored baseline debt or advisory debt findings. The order is

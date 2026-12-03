@@ -486,7 +486,6 @@ Repository-wide requirements without a language condition apply to every consume
 | `command` | No | Consumer-defined | — |
 | `comments` | Yes | Python, Emacs Lisp, Bash | 0 |
 | `compat_shims` | Yes, detector | Python, Emacs Lisp, Bash | 0 |
-| `dead_code` | Yes | Python | 0 |
 | `domain_model` | No | Python, Emacs Lisp | — |
 | `elisp_crap` | Yes | Emacs Lisp | 6 |
 | `elisp_tests` | Yes | Emacs Lisp | — |
@@ -535,8 +534,7 @@ registered lint driver.
 The comments adapter also reads selected Make, TOML, and YAML files.
 
 When upgrading the gate pin, every consumer must declare an enforced `secrets` check and install
-the pinned Betterleaks scanner. Consumers with detected Python files must also declare an enforced
-`dead_code` check and assign it to classes that select their tracked production Python files.
+the pinned Betterleaks scanner.
 Consumers with Python or Emacs Lisp must declare an enforced `names` check, assign it to
 the relevant classes, and supply the shared `[names]` table. These requirements apply to the editor
 repository on its next pin bump.
@@ -552,53 +550,6 @@ the decision by itself. The success summary counts it separately, for example
 covered languages are present. The reason names the selected classes and the inventory file counts.
 Suite checks run their configured test commands or suite files. The profile still requires an
 enforced suite check assigned to each applicable suite language present in the inventory.
-
-### Dead code
-
-A `dead_code` check measures the tracked production tree, even in an affected
-run. Add its check ID to the classes whose definitions it should examine. The
-metric `dead-code/1` supplies static evidence and produces a finding of `1`
-against threshold `0` for each supported definition with no production consumer.
-Baseline and finding subjects use `PATH:qualified_name`. Coverage and test-only
-references supply no consumer evidence. Files under `tests/`, files named
-`test_*.py` or `*_test.py`, and untracked files are excluded from the consumer scan.
-
-The supported definitions are unique, private Python functions with simple
-signatures. This covers functions defined directly in a module and those defined
-directly inside a module-level function. Signatures can have literal defaults
-and literal annotations. Public names, special methods, decorated definitions,
-methods and functions in other scopes are outside the measured syntax. The check
-follows possible references from production statements, including imports,
-attributes, callback registration and literal symbol names. A group of functions
-that only reference each other has no such root. Same-spelled references are
-conservative and can retain multiple definitions. Tracked production code in
-other languages and recognized manifest files can also retain a module-level name
-by spelling it explicitly.
-
-The JSON measurement lists recognized namespace and frame access, ambiguous
-definitions, exclusions and the number of definitions outside supported syntax.
-Recognized indirect module or frame access, such as passing a module object to
-an unknown caller, can leave definitions without a visible production consumer
-ambiguous. In a module with possible local reflection, same-file name loads
-still provide positive evidence when the name has no other visible binding.
-Literals, unrelated modules and calls reached only from ambiguous definitions
-do not establish this evidence. Ambiguous definitions appear in the measurement and leave their
-existing baseline subjects unmeasured. When the check selects Python source
-files and measures zero definitions, it reports `not measured` with the reason
-and rejects the gate run. Invalid production Python input is a check error.
-
-Declare native-only paths with a repository-relative pattern and a nonblank
-reason. Both fields are required. Patterns use the same case-sensitive matching
-as publication trees. Matching tracked paths remain production consumers and
-appear in `measurement.native_only_paths` with their reasons.
-
-```toml
-[checks.dead]
-adapter = "dead_code"
-tier = 1
-enforcement = "enforced"
-native_only = [{ pattern = "src/native/*.py", reason = "Qualified on the device backend" }]
-```
 
 ### Hygiene path policy
 

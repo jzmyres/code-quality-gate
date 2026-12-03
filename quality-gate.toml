@@ -23,12 +23,12 @@ paths = ["ruff.toml"]
 [classes.python]
 code = true
 description = "Python programs: the gate command itself"
-checks = ["api-shape", "lint", "types", "untyped-interior", "names", "clones", "tests", "crap", "shape", "variant-dispatch", "parallel-variants", "verification", "source-chars", "path-scope", "comments", "swallowed_errors", "compat_shims", "speculative_generality", "domain_model", "env_surface", "module-graph", "surface-owner", "dead-code", "fails-first"]
+checks = ["api-shape", "lint", "types", "untyped-interior", "names", "clones", "tests", "crap", "shape", "variant-dispatch", "parallel-variants", "verification", "source-chars", "path-scope", "comments", "swallowed_errors", "compat_shims", "speculative_generality", "domain_model", "env_surface", "module-graph", "surface-owner", "fails-first"]
 
 [classes.entry]
 code = true
 description = "Python entry point and its environment surface"
-checks = ["api-shape", "lint", "types", "names", "clones", "tests", "crap", "shape", "variant-dispatch", "parallel-variants", "verification", "source-chars", "path-scope", "comments", "swallowed_errors", "compat_shims", "speculative_generality", "domain_model", "env_surface", "module-graph", "surface-owner", "dead-code", "fails-first"]
+checks = ["api-shape", "lint", "types", "names", "clones", "tests", "crap", "shape", "variant-dispatch", "parallel-variants", "verification", "source-chars", "path-scope", "comments", "swallowed_errors", "compat_shims", "speculative_generality", "domain_model", "env_surface", "module-graph", "surface-owner", "fails-first"]
 
 [classes.test]
 code = true
@@ -250,7 +250,6 @@ allowed_dependencies = [
 
 [modules.python]
 files = [
-    "quality_gate/dead_code.py",
     "quality_gate/covrun.py",
     "quality_gate/python_api.py",
     "quality_gate/python_lang.py",
@@ -262,7 +261,6 @@ files = [
 ]
 entry_points = [
     "quality_gate/covrun.py",
-    "quality_gate/dead_code.py",
     "quality_gate/python_api.py",
     "quality_gate/python_lang.py",
     "quality_gate/python_syntax.py",
@@ -418,11 +416,6 @@ enforcement = "enforced"
 
 [checks.secrets]
 adapter = "secrets"
-tier = 1
-enforcement = "enforced"
-
-[checks.dead-code]
-adapter = "dead_code"
 tier = 1
 enforcement = "enforced"
 

@@ -10,7 +10,6 @@ from unittest import mock
 
 from support import (
     BASE_CONFIG,
-    DEAD_CODE_CHECK,
     GATE,
     SECRETS_CHECK,
     TOOLS_LOCK,
@@ -103,7 +102,7 @@ sources = []
 PROFILE_POLICY = BASE_CONFIG.replace(
     'checks = ["smoke"]',
     'checks = ["smoke", "lint", "comments", "swallowed", "shims", "generality", '
-    '"env", "variants", "tests", "crap", "shape", "verification", "clones", "chars", "dead", '
+    '"env", "variants", "tests", "crap", "shape", "verification", "clones", "chars", '
     '"fails-first", "names", "types", "api-shape", "untyped-interior", "surface-owner"]',
 ) + r'''
 [names]
@@ -253,7 +252,7 @@ requires = "tests"
 adapter = "domain_model"
 tier = 1
 enforcement = "advisory"
-''' + SECRETS_CHECK + DEAD_CODE_CHECK + TYPES_CHECK + API_SHAPE_CHECK + UNTYPED_INTERIOR_CHECK
+''' + SECRETS_CHECK + TYPES_CHECK + API_SHAPE_CHECK + UNTYPED_INTERIOR_CHECK
 
 
 ADVISORY_VARIANT_POLICY = PROFILE_POLICY.replace(
@@ -430,23 +429,11 @@ run = ["missing-command", "{files}"]
         with self.assertRaisesRegex(ConfigError, r"enforced secrets.*repository.*files detected"):
             load_config(self.repo)
 
-    def test_dead_code_must_be_enforced_and_select_python(self) -> None:
-        for name, text in (
-            ("advisory", PROFILE_POLICY.replace(
-                DEAD_CODE_CHECK, DEAD_CODE_CHECK.replace('"enforced"', '"advisory"'),
-            )),
-            ("unassigned", PROFILE_POLICY.replace(', "dead"', "")),
-        ):
-            with self.subTest(policy=name):
-                self.write_config(text)
-                with self.assertRaisesRegex(ConfigError, r"enforced dead_code.*python.*1 file"):
-                    load_config(self.repo)
-
     def test_empty_lint_is_not_applicable_when_shell_is_the_only_code(self) -> None:
         (self.repo / "a.py").unlink()
         policy = PROFILE_POLICY.replace(
             '[[rule]]\npattern = "*.py"\nclass = "python"\nreason = "Python source"\n', "",
-        ).replace(', "dead"', "").replace(DEAD_CODE_CHECK, "")
+        )
         self.write_config(policy.replace('files = ["*.py", "*.sh"]', 'files = ["*.sh"]'))
         result, document = self.run_json("--only", "lint")
         self.assertEqual(result.returncode, 0, output(result))

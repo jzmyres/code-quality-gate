@@ -128,7 +128,7 @@ class ModuleDirectoryInventoryTests(FixtureCase):
         self.write_config('module_dirs = ["src"]\n' + BASE_CONFIG)
         self.add_file("scripts/run", "#!/bin/sh\ntrue\n")
         config = load_config(self.repo)
-        entries = [files.GitFile("scripts/run", None)]
+        entries = [files._GitFile("scripts/run", None)]
         validator = files._InventoryValidator(
             self.repo, config, entries, [], [0] * len(config.rules), {}, set()
         )

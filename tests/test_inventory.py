@@ -12,7 +12,7 @@ from unittest import mock
 
 from support import BASE_CONFIG, GATE, FixtureCase, output
 from quality_gate.adapters import load_config
-from quality_gate.files import GitFile, _InventoryValidator
+from quality_gate.files import _GitFile, _InventoryValidator
 from quality_gate.policy import Config
 
 __all__ = ()
@@ -301,7 +301,7 @@ class InventoryTests(FixtureCase):
         )
 
     def inventory_validator(
-        self, config: Config, entries: list[GitFile] | None = None
+        self, config: Config, entries: list[_GitFile] | None = None
     ) -> _InventoryValidator:
         entries = [] if entries is None else entries
         return _InventoryValidator(
@@ -357,8 +357,8 @@ class InventoryTests(FixtureCase):
         validator = self.inventory_validator(
             load_config(self.repo),
             [
-                files.GitFile("a.py", "100644"),
-                files.GitFile("mystery.zzz", None),
+                files._GitFile("a.py", "100644"),
+                files._GitFile("mystery.zzz", None),
             ],
         )
         validator._classify_files()
@@ -378,8 +378,8 @@ class InventoryTests(FixtureCase):
         self.add_file("script", "#!/bin/sh\necho hi\n")
         config = load_config(self.repo)
         entries = [
-            files.GitFile("script", "100644"),
-            files.GitFile("script", "160000"),
+            files._GitFile("script", "100644"),
+            files._GitFile("script", "160000"),
         ]
         validator = self.inventory_validator(config, entries)
         validator._classify(entries[0], config.rules[-1])

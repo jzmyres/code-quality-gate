@@ -2786,7 +2786,7 @@ def measure_variant_shapes(
     uses: list[LiteralUse] = []
     readers: list[TableReader] = []
     for path, source in sources:
-        tree = parse_tree(path, source)
+        tree = _parse_tree(path, source)
         tables = _declared_tables(tree)
         owners.extend(_python_owners(path, tree, tables))
         trials.extend(_python_trials(path, tree, _format_literals(tables)))
@@ -2834,7 +2834,7 @@ def measure_shapes(root: Path, paths: list[str]) -> list[DefinitionShape]:
     """Measure Python definitions, including methods and asynchronous functions, with ast."""
     return [
         _definition_shape(path, function)
-        for path in paths for function in _all_functions(parse_tree(path, _read_source(root, path)))
+        for path in paths for function in _all_functions(_parse_tree(path, _read_source(root, path)))
     ]
 
 
@@ -2987,7 +2987,7 @@ def measure_surfaces(root: Path, paths: list[str]) -> list[Surface]:
     rows: list[Surface] = []
     for path in paths:
         reader = _SurfaceReader(path)
-        tree = parse_tree(path, (root / path).read_bytes())
+        tree = _parse_tree(path, (root / path).read_bytes())
         reader.scan(tree.body, {})
         rows.extend(reader.rows)
     return rows
@@ -3072,12 +3072,12 @@ def _collect_definitions(
         )
 
 
-def dotted(node: ast.AST) -> str | None:
+def _dotted(node: ast.AST) -> str | None:
     """The dotted spelling of a called name, so a wrapper names its callee."""
     if isinstance(node, ast.Name):
         return node.id
     if isinstance(node, ast.Attribute):
-        base = dotted(node.value)
+        base = _dotted(node.value)
         return f"{base}.{node.attr}" if base else node.attr
     return None
 
@@ -3123,7 +3123,7 @@ class _PythonShapeSites:
     ) -> None:
         """Visit each expression and record calls and loaded names in their scopes."""
         for child, owner, body_owners in _shape_children(node, caller, enclosing, self.identities):
-            if isinstance(child, ast.Call) and (target := dotted(child.func)) is not None:
+            if isinstance(child, ast.Call) and (target := _dotted(child.func)) is not None:
                 self.calls.append(CallSite(target.rpartition(".")[2], target, self.path, child.lineno, owner))
             if (value := _shape_value_location(child, node)) is not None:
                 name, line = value
@@ -3169,7 +3169,7 @@ def _inside_test(node: ast.AST, *, in_test: bool) -> bool:
     )
 
 
-def parse_tree(relative: str, source: str | bytes) -> ast.Module:
+def _parse_tree(relative: str, source: str | bytes) -> ast.Module:
     """Parse source text or bytes and identify the file in syntax or recursion failures."""
     try:
         return ast.parse(source, filename=relative)
@@ -3179,7 +3179,7 @@ def parse_tree(relative: str, source: str | bytes) -> ast.Module:
 
 def file_index(relative: str, source: str) -> FileIndex[ShapeFunction]:
     """Index definitions, calls, callable references and direct tests in one Python source."""
-    tree = parse_tree(relative, source)
+    tree = _parse_tree(relative, source)
     functions: list[ShapeFunction] = []
     tests: set[str] = set()
     try:
@@ -3237,7 +3237,7 @@ def _forwarded(
 
 def _wrapper_call(call: ast.Call, own: list[str]) -> Wrapper | None:
     """The wrapper the call makes, when its callee is not an own parameter."""
-    callee = dotted(call.func)
+    callee = _dotted(call.func)
     values = _arguments(call)
     if values is None or callee is None or callee in own:
         return None
@@ -3942,7 +3942,7 @@ def _test_references(
     relative: str, source: str,
 ) -> tuple[set[str], set[str]]:
     """The names a test file mentions and the modules it imports."""
-    tree = parse_tree(relative, source)
+    tree = _parse_tree(relative, source)
     names: set[str] = set()
     modules: set[str] = set()
     for node in ast.walk(tree):
@@ -4076,7 +4076,7 @@ def _test_function_calls(
 
 
 def _exact_test_functions(relative: str, source: str) -> dict[str, set[str]]:
-    tree = parse_tree(relative, source)
+    tree = _parse_tree(relative, source)
     if "::" in relative:
         return {}
     bindings = Counter(_test_binding(node) for node in ast.walk(tree))

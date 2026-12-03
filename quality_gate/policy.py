@@ -4,7 +4,7 @@ from __future__ import annotations
 import hashlib
 import math
 import tomllib
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import Field, dataclass, replace
 from dataclasses import field as dataclass_field
 from datetime import date
@@ -201,7 +201,7 @@ class CapabilityDef:
 
 
 @dataclass(frozen=True)
-class PublicationTree:
+class _PublicationTree:
     """Pair a hygiene path allowance with the reason generated output may be published."""
     pattern: str
     reason: str
@@ -249,7 +249,7 @@ class Config:
     python_import_roots: tuple[str, ...] = DEFAULT_PYTHON_IMPORT_ROOTS
     trusted_policy: bool = dataclass_field(default=False, kw_only=True)
     policy_from_trusted_directory: bool = dataclass_field(default=False, kw_only=True)
-    publication_trees: tuple[PublicationTree, ...] = ()
+    publication_trees: tuple[_PublicationTree, ...] = ()
     forbidden_paths: tuple[str, ...] = ()
     history: HistorySpec | None = None
     names: NamesPolicy | None = None
@@ -273,7 +273,7 @@ class _SpecRecord(Protocol):
     __dataclass_fields__: ClassVar[dict[str, Field[object]]]
 
 
-type AdapterSpec = _SpecRecord | tuple[PublicationTree, ...] | None
+type AdapterSpec = _SpecRecord | tuple[_PublicationTree, ...] | None
 type RawTable = dict[str, object]
 type PolicyParser = Callable[[RawTable, Path, Path, str], ParsedSpec]
 type MeasurementSource = Literal["tree", "history"]
@@ -1557,13 +1557,19 @@ def _declared_schema(document: dict[str, object], path: Path) -> int:
     return SUPPORTED_SCHEMA
 
 
-def reasoned_path_patterns(
-    parent: dict[str, object], path: Path, key: str, label: str
-) -> tuple[PublicationTree, ...]:
+def _reasoned_path_patterns(
+    parent: dict[str, object], path: Path
+) -> tuple[_PublicationTree, ...]:
     """Read path allowances that must each carry a reason for their inclusion."""
+    rows = parent.get("publication_trees", [])
+    label = "hygiene.publication_trees"
+    if not isinstance(rows, list):
+        raise config_error(path, label, "an array of tables", describe(rows))
     trees = []
     patterns: set[str] = set()
-    for item, raw in _table_rows(parent, path, key, label):
+    for index, row in enumerate(rows):
+        item = f"{label}[{index}]"
+        raw = read_scalar(path, item, row, POLICY_TABLE)
         check_keys(raw, ("pattern", REASON_FIELD), path, item)
         pattern = string(raw, "pattern", path, f"{item}.pattern")
         validate_module_path(path, f"{item}.pattern", pattern)
@@ -1575,13 +1581,13 @@ def reasoned_path_patterns(
                 path=path, where=item, expected="a unique pattern", actual=f"duplicate {pattern!r}"
             ),
         )
-        trees.append(PublicationTree(pattern, string(raw, REASON_FIELD, path, f"{item}.reason")))
+        trees.append(_PublicationTree(pattern, string(raw, REASON_FIELD, path, f"{item}.reason")))
     return tuple(trees)
 
 
 def _parse_hygiene(
     document: dict[str, object], path: Path
-) -> tuple[int, tuple[PublicationTree, ...], tuple[str, ...]]:
+) -> tuple[int, tuple[_PublicationTree, ...], tuple[str, ...]]:
     hygiene = optional_table(document, HYGIENE, path, HYGIENE) or {}
     check_keys(hygiene, ("max_bytes", "publication_trees", "forbidden_paths"), path, HYGIENE)
     max_bytes = integer(
@@ -1595,7 +1601,7 @@ def _parse_hygiene(
     forbidden = optional_string_list(hygiene, "forbidden_paths", path, key)
     for index, pattern in enumerate(forbidden):
         validate_module_path(path, f"{key}[{index}]", pattern)
-    trees = reasoned_path_patterns(hygiene, path, "publication_trees", "hygiene.publication_trees")
+    trees = _reasoned_path_patterns(hygiene, path)
     return max_bytes, trees, forbidden
 
 
@@ -1656,17 +1662,6 @@ def _parse_python_import_roots(document: dict[str, object], path: Path) -> tuple
             ),
         )
     return roots
-
-
-def _table_rows(
-    document: dict[str, object], path: Path, name: str, label: str,
-) -> Iterator[tuple[str, dict[str, object]]]:
-    raw = document.get(name, [])
-    if not isinstance(raw, list):
-        raise config_error(path, label, "an array of tables", describe(raw))
-    for index, row in enumerate(raw):
-        key = f"{label}[{index}]"
-        yield key, read_scalar(path, key, row, POLICY_TABLE)
 
 
 def _parse_history(

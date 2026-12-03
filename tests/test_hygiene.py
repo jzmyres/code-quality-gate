@@ -169,7 +169,7 @@ class HygieneTests(FixtureCase):
 
     def test_a_missing_worktree_entry_fails_size_measurement(self) -> None:
         violations = files._size_violations(
-            self.repo, [files.GitFile("missing.txt", None)], 10485760
+            self.repo, [files._GitFile("missing.txt", None)], 10485760
         )
         self.assertEqual(len(violations), 1)
         self.assertIn("missing.txt: cannot measure size", violations[0])

@@ -96,7 +96,7 @@ _TYPE_NAMES = {
 
 
 @dataclass(frozen=True)
-class GitFile:
+class _GitFile:
     """Hold the repository-relative name and index mode returned by Git enumeration."""
     path: str
     mode: str | None
@@ -342,21 +342,21 @@ def diff_base(
     return choice.for_scope(root, policy_base)
 
 
-def _staged_entries(root: Path) -> list[GitFile]:
+def _staged_entries(root: Path) -> list[_GitFile]:
     """Tracked and staged index records; only these carry a git mode."""
     raw = git(
         root,
         ["ls-files", "-s", "-z"],
         "file enumeration",
     )
-    entries: list[GitFile] = []
+    entries: list[_GitFile] = []
     for token in raw.decode("utf-8", "surrogateescape").split("\0"):
         if not token:
             continue
         metadata, _separator, name = token.partition("\t")
         fields = metadata.split()
         mode = fields[0] if fields else None
-        entries.append(GitFile(name, mode))
+        entries.append(_GitFile(name, mode))
     return entries
 
 
@@ -606,9 +606,9 @@ def untracked_files(
     )
 
 
-def _untracked_entries(root: Path) -> list[GitFile]:
+def _untracked_entries(root: Path) -> list[_GitFile]:
     return [
-        GitFile(name, None)
+        _GitFile(name, None)
         for name in untracked_files(root, "file enumeration")
     ]
 
@@ -626,7 +626,7 @@ def _deleted_paths(root: Path) -> set[str]:
     }
 
 
-def enumerate_entries(root: Path) -> list[GitFile]:
+def enumerate_entries(root: Path) -> list[_GitFile]:
     """Enumerate repository entries, including gitlinks with no worktree entry.
 
     A gitlink names a commit rather than a file.
@@ -978,9 +978,9 @@ def source_languages(
 
 
 def _reject_special_files(
-    root: Path, entries: list[GitFile]
-) -> tuple[list[GitFile], list[str]]:
-    kept: list[GitFile] = []
+    root: Path, entries: list[_GitFile]
+) -> tuple[list[_GitFile], list[str]]:
+    kept: list[_GitFile] = []
     violations: list[str] = []
     for entry in entries:
         if entry.gitlink:
@@ -1041,7 +1041,7 @@ def matching_rules(relative: str, rules: tuple[Rule, ...]) -> list[tuple[int, Ru
 class _InventoryValidator:
     root: Path
     config: Config
-    entries: list[GitFile]
+    entries: list[_GitFile]
     violations: list[str]
     matched: list[int]
     classes: dict[str, str]
@@ -1112,7 +1112,7 @@ class _InventoryValidator:
                 continue
             self._classify(entry, self.config.rules[indices[0]])
 
-    def _classify(self, entry: GitFile, rule: Rule) -> None:
+    def _classify(self, entry: _GitFile, rule: Rule) -> None:
         relative = entry.path
         class_def = self.config.classes.get(rule.class_name)
         if class_def is None:
@@ -1155,7 +1155,7 @@ def _outside_module_paths(paths: set[str], modules: tuple[str, ...]) -> list[str
     return [path for path in sorted(paths) if not path.startswith(prefixes)]
 
 
-def _tracked_paths(entries: list[GitFile]) -> set[str]:
+def _tracked_paths(entries: list[_GitFile]) -> set[str]:
     return {entry.path for entry in entries if entry.mode is not None}
 
 
@@ -1168,7 +1168,7 @@ def _unused_rule_violations(rules: tuple[Rule, ...], matched: list[int]) -> list
 
 
 def _unused_module_violations(
-    entries: list[GitFile], gitlinks: set[str], modules: tuple[str, ...]
+    entries: list[_GitFile], gitlinks: set[str], modules: tuple[str, ...]
 ) -> list[str]:
     tracked = _tracked_paths(entries) - gitlinks
     return [
@@ -1336,7 +1336,7 @@ def _size_violation(root: Path, relative: str, max_bytes: int) -> str | None:
     return None
 
 
-def _size_violations(root: Path, entries: list[GitFile], max_bytes: int) -> list[str]:
+def _size_violations(root: Path, entries: list[_GitFile], max_bytes: int) -> list[str]:
     violations = []
     for entry in entries:
         if not entry.gitlink:
@@ -1354,7 +1354,7 @@ def _publication_violations(ignored: list[str], config: Config) -> list[str]:
     ]
 
 
-def _forbidden_path_violations(entries: list[GitFile], patterns: tuple[str, ...]) -> list[str]:
+def _forbidden_path_violations(entries: list[_GitFile], patterns: tuple[str, ...]) -> list[str]:
     return [
         f"hygiene: forbidden artifact path: {entry.path}"
         for entry in entries if _matches_patterns(entry.path, patterns)
