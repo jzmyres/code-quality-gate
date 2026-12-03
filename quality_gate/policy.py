@@ -18,12 +18,10 @@ RATCHET_BUDGET_SECONDS = 600
 DEFAULT_MAX_BYTES = 10 * 1024 * 1024
 DEFAULT_BUDGET_SECONDS = 600
 DEFAULT_TESTS_BUDGET_SECONDS = 900
-DEFAULT_CRAP_THRESHOLD = 6.0
 DEFAULT_PYTHON_IMPORT_ROOTS = (".",)
 SUPPORTED_SCHEMA = 2
 DETAIL_LAYER = "detail"
 LAYER_ORDER = ("elimination", "architecture", "interface", "shape", DETAIL_LAYER)
-ELIMINATION_LAYER = LAYER_ORDER[0]
 ARCHITECTURE_LAYER = LAYER_ORDER[1]
 INTERFACE_LAYER = LAYER_ORDER[2]
 SHAPE_LAYER = LAYER_ORDER[3]
@@ -828,24 +826,6 @@ def _parse_capabilities(
     return capabilities
 
 
-def validated_names(
-    raw: dict[str, object],
-    key: str,
-    expected: tuple[str, ...],
-    path: Path,
-    full_key: str,
-) -> None:
-    """Read a name array and reject missing, duplicate or blank entries."""
-    if key not in raw:
-        return
-    values = string_list(raw, key, path, f"{full_key}.{key}")
-    if set(values) != set(expected) or len(values) != len(expected):
-        raise ConfigError(
-            f"{path}: {full_key}.{key}: expected exactly "
-            f"{', '.join(expected)}; got {', '.join(values) or 'nothing'}"
-        )
-
-
 def optional_string(
     parent: dict[str, object], key: str, default: str, path: Path, full_key: str
 ) -> str:
@@ -1013,7 +993,7 @@ def test_check_dependencies(
     ]
 
 
-def required_text(config: Config, check: CheckDef) -> list[str]:
+def required_text(check: CheckDef) -> list[str]:
     """Describe the prerequisite check in errors about missing or incompatible evidence."""
     return list(check.required)
 

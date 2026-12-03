@@ -13,7 +13,6 @@ from . import policy
 from .adapter_core import AdapterContext, AdapterDescriptor
 from .files import select_files, source_languages
 from .gate_result import (
-    EXECUTED_FIELD,
     CheckResult,
     RatchetEvidence,
     evaluate_ratchet,
@@ -34,6 +33,8 @@ from .policy import (
 )
 from .ratchet import Domain, Finding, Location
 from .runner import Diagnostics, mark_step
+
+EXECUTED_FIELD = "executed"
 
 
 @dataclass(frozen=True)

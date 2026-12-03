@@ -20,6 +20,7 @@ from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, replace
 from functools import partial
 from pathlib import Path
+from typing import Final
 
 from . import languages, module_graph, policy, python_lang, static_findings
 from .adapter_core import AdapterContext, AdapterDescriptor, LanguageRegistry
@@ -32,12 +33,7 @@ from .files import (
     source_languages,
 )
 from .gate_result import (
-    CALLER_FIELD,
-    FIRST_FIELD,
-    LITERALS_FIELD,
     OWNERS_FIELD,
-    OWNER_FIELD,
-    SECOND_FIELD,
     measurement_payload,
     KIND_FIELD,
     LINE_FIELD,
@@ -70,7 +66,17 @@ from .module_graph import ImportBinding, edge_driver, graph_languages, read_grap
 from .policy import CheckDef, ConfigError, GateError, ParsedSpec, RawTable, baseline_path, optional_string
 from .ratchet import Domain, Finding, FindingResult, Location
 from .runner import mark_step
-from .shape import CHANGED_SCOPE, SCOPES, TREE_SCOPE, Diff, diff_lines, touched
+from .shape import (
+    CALLER_FIELD,
+    CHANGED_SCOPE,
+    FIRST_FIELD,
+    SCOPES,
+    SECOND_FIELD,
+    TREE_SCOPE,
+    Diff,
+    diff_lines,
+    touched,
+)
 
 METRIC_VERSION = "variant-dispatch/3"
 _VSD_HEADER = (
@@ -79,6 +85,8 @@ _VSD_HEADER = (
     "difference through it."
 )
 _VOCABULARY_LITERAL = "vocabulary-literal"
+OWNER_FIELD: Final = "owner"
+LITERALS_FIELD: Final = "literals"
 
 FIXED_POSITIONS = {
     LISP: {

@@ -12,7 +12,6 @@ from . import adapter_core
 from .adapter_core import AdapterContext
 from .gate_result import ERROR, CheckResult, check_result
 from .policy import (
-    DEFAULT_CRAP_THRESHOLD,
     AdapterSpec,
     BaselineEntry,
     NumberBounds,
@@ -26,6 +25,7 @@ from .ratchet import Domain as Domain
 from .ratchet import Finding as Finding
 from .ratchet import Location
 
+DEFAULT_CRAP_THRESHOLD = 6.0
 STATEMENTS = "statements"
 EXECUTED = "executed"
 _CC_FIELD = "cc"

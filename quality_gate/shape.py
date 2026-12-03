@@ -17,7 +17,7 @@ import time
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Protocol
+from typing import Final, Protocol
 
 from . import policy
 from .adapter_core import AdapterContext, AdapterDescriptor, LanguageRegistry
@@ -44,27 +44,6 @@ from .files import (
 )
 from .gate_result import (
     ADDED_FIELD,
-    CALLEE_FIELD,
-    CALLER_FIELD,
-    CALL_SITES_FIELD,
-    CC_AFTER_FIELD,
-    CC_BEFORE_FIELD,
-    CHAIN_DEPTH_FIELD,
-    CHAIN_FIELD,
-    CONSTANTS_FIELD,
-    DIRECT_TEST_FIELD,
-    FIRST_FIELD,
-    FORWARDED_FIELD,
-    HELPER_FIELD,
-    HELPER_FILE_FIELD,
-    HELPER_NAME_FIELD,
-    LONGEST_FIELD,
-    MAX_TOKENS_FIELD,
-    MIN_TOKENS_FIELD,
-    RATIO_FIELD,
-    SECOND_FIELD,
-    SIMILARITY_FIELD,
-    TOKENS_FIELD,
     NAME_FIELD,
     CheckResult,
     RatchetRecord,
@@ -113,6 +92,27 @@ DEFAULT_MAX_CHAIN = 6
 DEFAULT_CLONE_MIN_TOKENS = 30
 DEFAULT_CLONE_SIMILARITY = 0.95
 CLONE_MAX_TOKENS = 49
+CALL_SITES_FIELD: Final = "call_sites"
+DIRECT_TEST_FIELD: Final = "direct_test"
+CALLER_FIELD: Final = "caller"
+HELPER_FIELD: Final = "helper"
+HELPER_FILE_FIELD: Final = "helper_file"
+HELPER_NAME_FIELD: Final = "helper_name"
+CC_BEFORE_FIELD: Final = "cc_before"
+CC_AFTER_FIELD: Final = "cc_after"
+FIRST_FIELD: Final = "first"
+SECOND_FIELD: Final = "second"
+SIMILARITY_FIELD: Final = "similarity"
+MIN_TOKENS_FIELD: Final = "min_tokens"
+MAX_TOKENS_FIELD: Final = "max_tokens"
+CALLEE_FIELD: Final = "callee"
+FORWARDED_FIELD: Final = "forwarded"
+CONSTANTS_FIELD: Final = "constants"
+CHAIN_DEPTH_FIELD: Final = "chain_depth"
+CHAIN_FIELD: Final = "chain"
+LONGEST_FIELD: Final = "longest"
+RATIO_FIELD: Final = "ratio"
+TOKENS_FIELD: Final = "tokens"
 
 
 @dataclass(frozen=True)

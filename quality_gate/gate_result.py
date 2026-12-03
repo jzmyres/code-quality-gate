@@ -91,7 +91,6 @@ SCHEMA_FIELD = TOP_LEVEL_KEYS[0]
 CHECKS_FIELD = TOP_LEVEL_KEYS[7]
 OUTCOME_FIELD: Final = "outcome"
 TESTS_FIELD = "tests"
-EXECUTED_FIELD = "executed"
 _GRAPH_SOURCE_FIELD = "source"
 _COMPLEXITY_FIELD = "cc"
 OWNERS_FIELD = "owners"
@@ -952,7 +951,7 @@ def not_measured(check: CheckDef, start: float, prefix: str, reason: str) -> Che
     )
 
 
-def _print_output(prefix: str, combined: str) -> None:
+def _print_output(combined: str) -> None:
     if combined.strip():
         print(combined.rstrip(), file=sys.stderr)
 
@@ -1003,7 +1002,7 @@ def tests_result(
     if evidence.report:
         print(f"{source.prefix}: {reason}", file=sys.stderr)
         if evidence.combined is not None:
-            _print_output(source.prefix, evidence.combined)
+            _print_output(evidence.combined)
     return check_result(
         source.check,
         source.start,
@@ -1075,7 +1074,7 @@ def finish_test_result(
     if result.reason is not None:
         print(f"{prefix}: {result.reason}", file=sys.stderr)
     if combined is not None:
-        _print_output(prefix, combined)
+        _print_output(combined)
     return result
 
 
@@ -1155,7 +1154,7 @@ def _root_causes(
 ) -> list[str]:
     """The root check ids an unsatisfied check's failure comes from."""
     roots: set[str] = set()
-    for required in required_text(config, config.checks[identifier]):
+    for required in required_text(config.checks[identifier]):
         if check_unsatisfied(by_id.get(required)):
             roots.update(_root_causes(config, required, by_id))
     if not roots:
@@ -1566,31 +1565,7 @@ SUBJECT_FIELD: Final = "subject"
 NAME_FIELD: Final = "name"
 KIND_FIELD: Final = "kind"
 ACCESS_FIELD: Final = "access"
-KEY_FIELD: Final = "key"
-OWNER_FIELD: Final = "owner"
 ADDED_FIELD: Final = "added"
-CALL_SITES_FIELD: Final = "call_sites"
-DIRECT_TEST_FIELD: Final = "direct_test"
-CALLER_FIELD: Final = "caller"
-HELPER_FIELD: Final = "helper"
-HELPER_FILE_FIELD: Final = "helper_file"
-HELPER_NAME_FIELD: Final = "helper_name"
-CC_BEFORE_FIELD: Final = "cc_before"
-CC_AFTER_FIELD: Final = "cc_after"
-LITERALS_FIELD: Final = "literals"
-FIRST_FIELD: Final = "first"
-SECOND_FIELD: Final = "second"
-SIMILARITY_FIELD: Final = "similarity"
-MIN_TOKENS_FIELD: Final = "min_tokens"
-MAX_TOKENS_FIELD: Final = "max_tokens"
-CALLEE_FIELD: Final = "callee"
-FORWARDED_FIELD: Final = "forwarded"
-CONSTANTS_FIELD: Final = "constants"
-CHAIN_DEPTH_FIELD: Final = "chain_depth"
-CHAIN_FIELD: Final = "chain"
-LONGEST_FIELD: Final = "longest"
-RATIO_FIELD: Final = "ratio"
-TOKENS_FIELD: Final = "tokens"
 
 
 _FILE_FIELD = "file"

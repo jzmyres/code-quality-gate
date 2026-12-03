@@ -42,7 +42,7 @@ from .policy import (
     baseline_path,
     optional_boolean,
     optional_string,
-    validated_names,
+    string_list,
 )
 from .ratchet import Domain, Finding, Location
 from .runner import mark_step
@@ -74,12 +74,30 @@ class _SourceCharsSpec:
     include_untracked: bool
 
 
+def _validated_names(
+    raw: RawTable,
+    key: str,
+    expected: tuple[str, ...],
+    path: Path,
+    full_key: str,
+) -> None:
+    """Read a name array and reject missing, duplicate or blank entries."""
+    if key not in raw:
+        return
+    values = string_list(raw, key, path, f"{full_key}.{key}")
+    if set(values) != set(expected) or len(values) != len(expected):
+        raise ConfigError(
+            f"{path}: {full_key}.{key}: expected exactly "
+            f"{', '.join(expected)}; got {', '.join(values) or 'nothing'}"
+        )
+
+
 def _parse_spec(
     raw: RawTable, root: Path, path: Path, full_key: str
 ) -> ParsedSpec:
     """Validate source selection controls and any allowed code points in policy."""
-    validated_names(raw, "allow", ALLOW_NAMES, path, full_key)
-    validated_names(raw, "deny", DENY_NAMES, path, full_key)
+    _validated_names(raw, "allow", ALLOW_NAMES, path, full_key)
+    _validated_names(raw, "deny", DENY_NAMES, path, full_key)
     baseline = baseline_path(raw, root, path, full_key)
     scope = optional_string(raw, "scope", "all", path, full_key)
     if scope not in ("all", "changed"):

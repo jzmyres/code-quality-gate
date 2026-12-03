@@ -147,7 +147,7 @@ def needed_order(config: Config, selected: list[CheckDef]) -> list[str]:
     needed = {check.id for check in selected}
     for check in reversed(list(config.checks.values())):
         if check.id in needed:
-            needed.update(required_text(config, check))
+            needed.update(required_text(check))
     return policy_order(config, needed)
 
 
@@ -205,13 +205,6 @@ class _BuiltinCompletion:
     ok: bool
     duration_seconds: float
     execution: str
-
-
-@dataclass(frozen=True, kw_only=True)
-class _ContractInventory:
-    classes: InventoryClasses
-    inventory_files: list[str]
-    graph_cache: GraphCache | None
 
 
 @dataclass(frozen=True, kw_only=True)

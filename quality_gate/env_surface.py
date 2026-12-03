@@ -10,7 +10,7 @@ from collections import Counter
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TypedDict, TypeGuard
+from typing import Final, TypedDict, TypeGuard
 
 from . import policy, ratchet, static_findings
 from .adapter_core import AdapterContext, AdapterDescriptor, adapter_selection, language_measurement
@@ -19,7 +19,6 @@ from .elisp_batch import batch_command
 from .files import ELISP_SUFFIX, PYTHON_SUFFIX, source_languages
 from .gate_result import (
     measurement_payload,
-    KEY_FIELD,
     CheckResult,
     check_result,
 )
@@ -28,6 +27,8 @@ from .policy import GateError, ParsedSpec, RawTable, baseline_path, check_keys, 
 from .run_state import RunState, read_result
 from .runner import read_child, temporary_directory
 from .shell_syntax import parse_shell
+
+KEY_FIELD: Final = "key"
 
 
 def _access_signature(node: ast.AST, key: ast.AST | str | None, access: str) -> str:
