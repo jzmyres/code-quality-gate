@@ -1290,32 +1290,29 @@ def evaluate(
     )
 
 
-def _prune_entry(
-    entry: BaselineEntry, value: float, result: RatchetResult
-) -> BaselineEntry:
-    direction = entry.direction
-    if direction == "min":
+def _prune_entry(entry: BaselineEntry, value: float | None) -> BaselineEntry:
+    if value is None:
+        return entry
+    if entry.direction == "min":
         return replace(entry, bound=max(entry.bound, value))
     return replace(entry, bound=min(entry.bound, value))
 
 
-def pruned_entries(result: RatchetResult) -> list[BaselineEntry]:
-    """Tighten or remove accepted bounds only when the measured evidence supports the change."""
+def pruned_entries(result: RatchetResult, *, sampled: bool = False) -> list[BaselineEntry]:
+    """Remove resolved entries and tighten surviving bounds for repeatable measurements."""
     if not result.satisfied:
         raise GateError("cannot prune while the check fails")
-    resolved = set(result.resolved)
-    unmeasured = set(result.unmeasured)
-    pruned: list[BaselineEntry] = []
-    for entry in result.entries:
-        if entry.subject in resolved:
-            continue
-        value = result.measured.get(entry.subject)
-        if value is None:
-            if entry.subject in unmeasured:
-                pruned.append(entry)
-            continue
-        pruned.append(_prune_entry(entry, value, result))
-    return pruned
+    if sampled:
+        measured: dict[str, float] = {}
+        eligible = {entry.subject for entry in result.entries}
+    else:
+        measured = result.measured
+        eligible = measured.keys() | set(result.unmeasured)
+    surviving = eligible.difference(result.resolved)
+    return [
+        _prune_entry(entry, measured.get(entry.subject))
+        for entry in result.entries if entry.subject in surviving
+    ]
 
 
 def _needs_recording(finding: FindingResult) -> bool:

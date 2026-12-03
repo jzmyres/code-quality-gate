@@ -313,4 +313,5 @@ ADAPTER = AdapterDescriptor(
     runs_suite=False,
     measures="tree",
     layer=DETAIL_LAYER,
+    sampled=True,
 )

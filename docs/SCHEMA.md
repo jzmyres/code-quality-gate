@@ -278,7 +278,8 @@ and re-record any baseline. The historical comparison reports the change from `t
 to `test-cost/2` and skips comparing the bounds across versions. An entry's `subject` is
 `SUITE:TEST_ID`, where `SUITE` is the producing check ID and `TEST_ID` is its native case ID.
 For a repeated case, its highest measured CPU time counts once in the suite median and is
-used to calculate its cost. Pruning tightens bounds or removes resolved entries. Skipped,
+used to calculate its cost. Pruning removes resolved entries and keeps surviving bounds
+unchanged because CPU measurements can vary between runs on the same tree. Skipped,
 uninvoked and unmeasured cases preserve their entries.
 
 The optional new-test ceiling uses native IDs collected on the judged diff base

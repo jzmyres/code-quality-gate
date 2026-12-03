@@ -5,6 +5,7 @@ import json
 import subprocess
 import sys
 import textwrap
+import tomllib
 import unittest
 from types import SimpleNamespace
 from unittest import mock
@@ -189,30 +190,40 @@ class TestCostTests(FixtureCase):
         self.assertIn("unknown key", result.stderr)
         self.assertIn("max_test_cpu_seconds", result.stderr)
 
-    def test_baseline_accepts_and_tightens_a_bound_then_rejects_a_regression(self) -> None:
-        """Accept reasoned debt within its bound and tighten the bound on prune."""
-        self._configure(ceiling=0.5, extra='baseline = "quality-gate-test-cost.toml"\n')
-        self._add_cases(("test_example", _CPU_BURN))
+    def test_prune_removes_resolved_entries_and_keeps_the_surviving_bound(self) -> None:
+        """Keep the accepted bound when one CPU measurement comes in below it."""
         baseline = "quality-gate-test-cost.toml"
+        self._configure(extra=f'baseline = "{baseline}"\n', run=_UNITTEST_RUN)
+        self._add_timed_cases(1.0, 2.0, 3.0)
+        subject = "tests:test_sample.Sample.test_case_2"
         self.add_file(baseline, textwrap.dedent(f"""\
             check = "test-cost"
             metric_version = "test-cost/2"
+
             [[entry]]
-            subject = "{_SUBJECT}"
+            subject = "tests:test_sample.Sample.test_case_0"
             bound = 2.0
-            reason = "A waited-for child burns CPU in this fixture"
+            reason = "Resolved fixture entry"
+
+            [[entry]]
+            subject = "{subject}"
+            bound = 2.0
+            reason = "Surviving fixture entry"
             """))
-        cost = self._measure(0)
-        finding, = report_rows(cost, "findings")
-        self.assertFalse(finding["blocking"])
-        result, _ = self.run_json("--prune", "test-cost", env=self.default_tool_env())
+        result, document = self.run_json("--prune", "test-cost", env=self.default_tool_env())
         self.assertEqual(result.returncode, 0, output(result))
-        self.assertIn("\nbound = 1\n", self.read_file(baseline))
-        self.add_file(baseline, self.read_file(baseline).split("bound =")[0] +
-                      'bound = 0.75\nreason = "Fixture bound"\n')
+        cost = self.check_by_id(document, "test-cost")
+        finding, = [row for row in report_rows(cost, "findings") if row["subject"] == subject]
+        self.assertEqual(finding["value"], 1.5)
+        self.assertFalse(finding["blocking"])
+        self.assertEqual(tomllib.loads(self.read_file(baseline))["entry"], [
+            {"subject": subject, "bound": 2.0, "reason": "Surviving fixture entry"},
+        ])
+        self.assertIn("bounds kept because the measurement varies between runs", result.stderr)
+        self._add_timed_cases(1.0, 2.0, 5.0)
         cost = self._measure(1)
-        finding, = report_rows(cost, "findings")
-        self.assertTrue(finding["blocking"])
+        finding, = [row for row in report_rows(cost, "findings") if row["blocking"]]
+        self.assertEqual(finding["subject"], subject)
 
     def test_only_new_test_uses_the_stricter_diff_ceiling(self) -> None:
         """Use the stricter limit only for identities absent from the judged base."""

@@ -37,7 +37,7 @@ from .runner import mark_step
 
 @dataclass(frozen=True)
 class AdapterDescriptor:
-    """Everything the core needs to know about one adapter."""
+    """Describe an adapter. A sampled measurement can vary on reruns of the same tree."""
 
     name: str
     keys: tuple[str, ...]
@@ -60,6 +60,7 @@ class AdapterDescriptor:
     layer: str | None = None
     map_fields: tuple[str, ...] = ()
     change_check: bool = False
+    sampled: bool = False
 
     def allowed_keys(self) -> tuple[str, ...]:
         """Return the common policy fields and adapter-specific fields accepted at load time."""

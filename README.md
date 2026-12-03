@@ -1063,8 +1063,9 @@ a diff base, the general ceiling applies and the report gives the reason the new
 was not measured.
 
 An over-budget test needs a baseline entry keyed by `SUITE:TEST_ID` with a bound and reason.
-`--prune test-cost` tightens improved bounds and removes resolved entries when the suite
-evidence supports it. Advisory mode reports over-budget tests without enforcing their ceilings.
+`--prune test-cost` removes resolved entries and keeps surviving bounds unchanged because CPU
+measurements can vary between runs on the same tree. Advisory mode reports over-budget tests
+without enforcing their ceilings.
 Enforced mode judges the measured cost in suite medians against the applicable ceiling and any
 accepted bound. Findings and the ten highest-cost tests in JSON and the ledger include
 `cost_medians`, `cpu_seconds`, `median_cpu_seconds` and wall time. A suite with a zero median
@@ -2498,8 +2499,9 @@ null for a root and for a satisfied entry. A satisfied check has null there even
 
 `prune` reports `requested` (the supplied ids or `all`), `performed` and `reason`. Repeat
 `--prune ID` to select baselines by check ID, or use `--prune all` to select every configured baseline.
-Prune removes resolved entries and tightens selected bounds in every layer. Each selected check
-must be satisfied, and `all` also requires every other check to be satisfied.
+Prune removes resolved entries in every layer and tightens selected bounds for measurements
+that are repeatable on the same tree. Each selected check must be satisfied, and `all` also
+requires every other check to be satisfied.
 The gate validates the entire request before writing, so a failed check refuses all requested prunes.
 The gate requires successful check execution and candidate identity sampling before writing any baseline.
 An unknown id or a check without a baseline exits 2. A refused or failed prune makes the command exit 1
@@ -3010,8 +3012,10 @@ Stale entries can be removed in any layer.
 Because the clone fingerprint covers the clone's token sequence, changing the duplicated code makes
 the old entry resolve and the new clone fail until a human accepts it.
 
-`--prune` tightens each bound to the measured value (lowers a `max` ceiling, raises a `min` floor)
-and drops resolved entries. It never weakens a bound or adds an entry, and it refuses (exit 1, writing
+`--prune` drops resolved entries and tightens bounds for repeatable measurements to the measured
+value (lowers a `max` ceiling, raises a `min` floor). It keeps surviving bounds for sampled
+measurements, such as test cost, because values can vary between runs on the same tree.
+It never weakens a bound or adds an entry, and it refuses (exit 1, writing
 nothing) while that check is not satisfied. A baseline whose entries all resolve keeps its header and
 no entries, and prune says the baseline is now empty.
 

@@ -1083,6 +1083,8 @@ def _report_pruned(
         print(f"check: {check.id}: baseline updated at {destination}")
     else:
         print(f"check: {check.id}: baseline is now empty at {destination}")
+    if _check_descriptor(check).sampled:
+        print(f"check: {check.id}: bounds kept because the measurement varies between runs")
 
 
 def _prune_refusal(prune_id: str, requested: list[str]) -> gate_result.PruneReport:
@@ -1189,7 +1191,8 @@ def _prune_plan(
         check = config.checks[identifier]
         ratchet = _prune_check_result(results, identifier).ratchet
         assert check.baseline is not None and ratchet is not None
-        plan.append((check, check.baseline, pruned_entries(ratchet)))
+        entries = pruned_entries(ratchet, sampled=_check_descriptor(check).sampled)
+        plan.append((check, check.baseline, entries))
     return plan
 
 

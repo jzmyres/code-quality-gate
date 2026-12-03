@@ -275,7 +275,7 @@ DECISIONS = (
         "quality_gate/ratchet.py",
         "_prune_entry",
         "comparison",
-        'direction == "min"',
+        'entry.direction == "min"',
         "Pruning raises floors and lowers ceilings.",
     ),
     Decision(
