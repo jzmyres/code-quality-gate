@@ -2658,8 +2658,9 @@ the map refuses it.
 `survey --map PATH` maps a Git work tree from tracked files without reading its
 `quality-gate.toml`. It assigns every tracked file, including Gitlinks, to its
 top-level folder, with top-level files in `root`, and reports only structural
-module-graph rules. It writes the map to `PATH` and exits 0 when the snapshot is
-written, including when the graph reports findings.
+module-graph rules. It measures history over up to 500 first-parent commits. It
+writes the map to `PATH` and exits 0 when the snapshot is written, including when
+the graph reports findings.
 
 The `repo-map/1` snapshot records the revision, dirty state, policy digest, `state`, `decision`, run scope,
 diff base, failed checks, and checks whose evidence is missing. It preserves unresolved edges,

@@ -29,6 +29,7 @@ INTERFACE_LAYER = LAYER_ORDER[2]
 SHAPE_LAYER = LAYER_ORDER[3]
 _DIRECTION_KEY = "direction"
 _HISTORY_KEY = "history"
+_SURVEY_HISTORY_COMMITS = 500
 MODULES_KEY = "modules"
 ADAPTER_FIELD = "adapter"
 TIER_FIELD = "tier"
@@ -1664,6 +1665,14 @@ def _parse_history(
     )
     _validate_threshold_reasons(raw, path, _HISTORY_KEY, historical=layer_order)
     return history
+
+
+def survey_history(path: Path) -> HistorySpec | None:
+    """Parse the survey's history policy using the loader's defaults."""
+    return _parse_history({_HISTORY_KEY: {
+        "commits": _SURVEY_HISTORY_COMMITS,
+        _REASONS_KEY: {"commits": "Use the gate's measured history window (GTD1 12-03)"},
+    }}, path)
 
 
 def _parse_names(

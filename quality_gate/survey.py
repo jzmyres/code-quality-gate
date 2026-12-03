@@ -10,7 +10,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from . import checks, gate_result, policy
-from .adapters import ADAPTERS, language_drivers, public_definition_count, survey_graph_check
+from .adapters import ADAPTERS, language_drivers, measure_history, public_definition_count, survey_graph_check
 from .files import (
     SOURCE_LANGUAGE_BY_SUFFIX,
     CheckScope,
@@ -48,7 +48,7 @@ def _survey_policy(root: Path, classified: dict[str, str], code: dict[str, str])
         ),
         max_bytes=policy.DEFAULT_MAX_BYTES, checks={_GRAPH: check},
         required_tiers=(), not_applicable=(), modules={}, modules_declared=False,
-        capabilities={}, policy_sha256=digest.hexdigest(),
+        capabilities={}, policy_sha256=digest.hexdigest(), history=policy.survey_history(path),
     )
 
 
@@ -166,6 +166,7 @@ def _survey_document(root: Path, config: policy.Config, classes: InventoryClasse
         decision=decision, state=decision, checks=[result.to_json() for result in results], obligations=[],
     )
     gate_result.add_scope(document, CheckScope("full"))
+    document["history"] = measure_history(root, config.history, document["revision"], results)
     return document
 
 

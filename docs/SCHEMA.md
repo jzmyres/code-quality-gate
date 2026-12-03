@@ -2435,7 +2435,9 @@ path with an embedded NUL is rejected the same way in either mode. It never repo
 ## History measurement
 
 The optional top-level `[history]` policy table configures the `history` report in the gate result.
-The report is independent of enforcement and the debt layers.
+The report is independent of enforcement and the debt layers. A survey measures
+history over up to 500 first-parent commits and uses the defaults below for the
+remaining measurement settings.
 
 | Key | Type and default | Meaning |
 | --- | --- | --- |

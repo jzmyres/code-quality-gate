@@ -6,7 +6,7 @@ import json
 from support import FixtureCase, output, report_array
 from support_json import report_object, report_rows
 
-from quality_gate import adapters, files, gate_result
+from quality_gate import adapters, files, gate_result, policy
 from quality_gate.json_input import JsonObject
 
 
@@ -19,6 +19,38 @@ class SurveyTests(FixtureCase):
         result = self.run_qg("survey", "--map", str(path))
         self.assertEqual(result.returncode, 0, output(result))
         return report_object(json.loads(path.read_text(encoding="utf-8")))
+
+    def test_survey_reports_file_churn_across_three_commits(self) -> None:
+        """Count each commit that touched a tracked file."""
+        self.config_path.unlink()
+        for value in range(3):
+            self.add_file("a/x.py", f"value = {value}\n")
+            self.commit_all()
+
+        snapshot = self.survey_snapshot()
+        modules = {row["name"]: row for row in report_rows(snapshot, "modules")}
+        file, = report_rows(modules["a"], "files")
+        self.assertEqual(file["path"], "a/x.py")
+        churn = report_object(file, "churn")
+        self.assertEqual(churn.get("revisions"), 3, churn)
+        self.assertEqual(file["hotspot"], {
+            "status": "not measured", "reason": "no function complexity in result for this node",
+        })
+
+    def test_survey_measures_one_commit_without_reporting_coupling(self) -> None:
+        """Require repeated shared revisions before reporting a pair."""
+        self.config_path.unlink()
+        (self.repo / ".gitignore").unlink()
+        self.commit_all()
+
+        snapshot = self.survey_snapshot()
+        self.assertEqual([edge for edge in report_rows(snapshot, "edges") if edge["source"] == "history"], [])
+        root, = report_rows(snapshot, "modules")
+        self.assertEqual(
+            {file["path"]: report_object(file, "churn")["status"] for file in report_rows(root, "files")},
+            {"README.md": "measured", "a.py": "measured"},
+        )
+        self.assertEqual(policy.survey_history(self.config_path), policy.HistorySpec(500, 5, 5, 30, 30))
 
     def test_survey_without_policy_reports_the_cycle_and_leaves_a_clean_tree(self) -> None:
         """Project the normal graph findings without changing the checkout."""
