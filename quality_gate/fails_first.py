@@ -29,7 +29,8 @@ from .files import (
     run_git as run_git,
 )
 from .gate_result import (
-    KIND_FIELD, SUBJECT_FIELD, CheckResult, FindingDocument, check_result, measurement_payload, not_measured,
+    KIND_FIELD, NOT_APPLICABLE, SUBJECT_FIELD, CheckResult, FindingDocument, check_result,
+    measurement_payload, not_measured,
 )
 from .languages import SuiteDriver, language_records
 from .policy import (
@@ -823,9 +824,12 @@ def _run(
     assert isinstance(spec, _FailsFirstSpec)
     spec.require_classes(context.config, context.check.id)
     choice = context.base_override or DiffBaseOverride()
+    if choice.error is not None:
+        return not_measured(context.check, start, context.prefix, str(choice.error))
     if choice.base is None:
-        reason = str(choice.error or "no diff base supplied via --diff-base")
-        return not_measured(context.check, start, context.prefix, reason)
+        reason = "no diff base: there is no change to judge"
+        print(f"{context.prefix}: {NOT_APPLICABLE}: {reason}", file=sys.stderr)
+        return check_result(context.check, start, NOT_APPLICABLE, reason=reason)
     policy = _SuitePolicy(_suite_drivers(context))
     suites, unsupported = policy.configured(context.config)
     sha = choice.base.commit
@@ -857,4 +861,5 @@ ADAPTER = AdapterDescriptor(
     measures="tree",
     location_coverage="partial",
     layer="no_debt",
+    change_check=True,
 )

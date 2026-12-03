@@ -59,6 +59,7 @@ class AdapterDescriptor:
     measures: MeasurementSource = field(kw_only=True)
     layer: str | None = None
     map_fields: tuple[str, ...] = ()
+    change_check: bool = False
 
     def allowed_keys(self) -> tuple[str, ...]:
         """Return the common policy fields and adapter-specific fields accepted at load time."""

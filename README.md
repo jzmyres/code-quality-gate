@@ -2240,9 +2240,10 @@ is empty. The result keeps `scope: targeted` and reports its widening reasons.
 The [gate delta acceptance cases](docs/GATE-DELTA-CASES.md) exercise coverage,
 corpus membership, runtime inputs, dependency binding, and input identity changes.
 
-`--diff-base REV` identifies the change judged by diff-sensitive checks in either
-complete scope. When the flag is omitted, the effective policy
-supplies each check's judged base. `--base` sets the scope reference independently.
+A plain `qg.py check` gives the tree's compliance status in the JSON result's
+`state` field. The gate judges a change only with `--diff-base REV`. Without that flag,
+the fails-first change check is `not_applicable` and diff-sensitive state checks
+use their configured bases. `--base` sets the scope reference independently.
 The debt order uses the same override and defaults to HEAD on a dirty tree. With baseline or advisory
 checks and no judged base on a clean tree, the result says the rule was not measured. When findings
 fail in multiple layers, the check summary identifies the first failing layer and names the later
@@ -2301,7 +2302,7 @@ helpers, partial-clone lazy fetching, and concurrent writers.
 
 `check --json` writes exactly one JSON result to stdout and sends all human-readable lines to stderr.
 The result schema is `3`; a `--policy-from` result is schema `4` and adds `trust` (see below). Its
-top-level keys are `schema`, `gate_version`, `revision`, `dirty`, `policy_sha256`, `decision`,
+top-level keys are `schema`, `gate_version`, `revision`, `dirty`, `policy_sha256`, `decision`, `state`,
 `checks`, `obligations` and `prune`; a `decision = "error"` document also has `error`, and a
 `check --only` document has `selected`.
 
@@ -2628,7 +2629,7 @@ checkout and writes to stdout by default. An unreadable or invalid result exits 
 input file. This repository's `make check` maps the JSON from its full gate run and fails if
 the map refuses it.
 
-The `repo-map/1` snapshot records the revision, dirty state, policy digest, decision, run scope,
+The `repo-map/1` snapshot records the revision, dirty state, policy digest, `state`, `decision`, run scope,
 diff base, failed checks, and checks whose evidence is missing. It preserves unresolved edges,
 global layer debt, clone groups, and the baseline entries reported by the result. Its
 module → file → function tree carries findings with source spans and measured CRAP, cyclomatic

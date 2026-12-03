@@ -1538,6 +1538,7 @@ class RunDocument(ScopeReport, LayerReport, total=False):
     dirty: bool | None
     policy_sha256: str | None
     decision: str
+    state: str
     checks: list[_CheckReport]
     obligations: list[ObligationReport]
     history: HistoryMeasurement | HistoryUnavailable
@@ -1588,6 +1589,7 @@ def error_document(
             _policy_sha256(policy) if policy is not None else None
         ),
         decision=ERROR,
+        state=ERROR,
         checks=[],
         obligations=[],
         history=HistoryUnavailable(status="not measured", reason=message),
@@ -2125,6 +2127,8 @@ def _graph_omission_reason(check: _MapCheck) -> str:
 
 
 def _missing_measurement_reason(check: _MapCheck) -> str | None:
+    if check["outcome"] == NOT_APPLICABLE:
+        return None
     if _graph_edges_missing(check):
         return _graph_omission_reason(check)
     return _check_reason(check) if _measurement_failed(check) else None
@@ -2726,7 +2730,7 @@ def _clone_groups(checks: list[_MapCheck]) -> list[_Record]:
 
 def _map_run_fields(document: JsonObject) -> _Record:
     scope = _map_text(document, "scope")
-    fields = ("revision", "dirty", "policy_sha256", "decision", "base", "resolved_base",
+    fields = ("revision", "dirty", "policy_sha256", "decision", "state", "base", "resolved_base",
               "diff_base", "policy_diff_bases", "widening_reasons")
     return {
         **{field: document.get(field) for field in fields},
@@ -2971,14 +2975,21 @@ def _map_check_reports(checks: list[_MapCheck]) -> _Record:
     )
 
 
+def _require_verdicts(document: JsonObject, success_decisions: Mapping[str, str]) -> None:
+    """Refuse a run document whose decision or state is not a known verdict."""
+    verdicts = {*success_decisions, ERROR, REJECTED}
+    if _map_text(document, "decision") not in {*verdicts, "blocked"}:
+        raise ValueError("invalid decision")
+    state = document.get("state")
+    _require(condition=isinstance(state, str) and state in verdicts, field="state")
+
+
 def read_repository_map(
     source: Path, success_decisions: Mapping[str, str], *, adapters: Mapping[str, PolicyAdapter],
 ) -> _Record:
-    """Read a complete run document and validate its decision before projecting graph data."""
+    """Read a complete run document and validate its decisions before projecting graph data."""
     document = mapping(load_json(source.read_text(encoding="utf-8")), "check result")
-    decision = _map_text(document, "decision")
-    if decision not in {*success_decisions, "blocked", ERROR, REJECTED}:
-        raise ValueError("invalid decision")
+    _require_verdicts(document, success_decisions)
     parsed = _read_map_input(document, adapters)
     checks, layers, history = parsed.checks, parsed.layers, parsed.history
     findings = {check["id"]: _map_findings(check) for check in checks}

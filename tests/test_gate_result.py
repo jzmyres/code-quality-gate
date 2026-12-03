@@ -124,10 +124,19 @@ class RepoMapProjectionTests(unittest.TestCase):
             _result_file(self, document), checks.DECISION_MESSAGES, adapters=adapters.ADAPTERS,
         )
         self.assertEqual(snapshot["decision"], "error")
+        self.assertEqual(snapshot["state"], "error")
         self.assertEqual(snapshot["scope"], "targeted")
         self.assertEqual(snapshot["base"], "main")
         self.assertEqual(snapshot["checks"], [])
         self.assertEqual(snapshot["modules"][0]["files"], [])
+
+    def test_projection_requires_state(self) -> None:
+        document: dict[str, object] = {**gate_result.error_document(None, "fixture failed"), "scope": "full"}
+        document.pop("state", None)
+        with self.assertRaisesRegex(ValueError, "invalid or missing state"):
+            gate_result.read_repository_map(
+                _result_file(self, document), checks.DECISION_MESSAGES, adapters=adapters.ADAPTERS,
+            )
 
     def test_projection_rejects_unknown_scope(self) -> None:
         document = {**gate_result.error_document(None, "fixture failed"), "scope": "unknown"}
@@ -135,6 +144,22 @@ class RepoMapProjectionTests(unittest.TestCase):
             gate_result.read_repository_map(
                 _result_file(self, document), checks.DECISION_MESSAGES, adapters=adapters.ADAPTERS,
             )
+
+
+class RepoMapVerdictTests(unittest.TestCase):
+    def test_blocked_decision_with_known_state_is_accepted(self) -> None:
+        gate_result._require_verdicts({"decision": "blocked", "state": "accepted"}, checks.DECISION_MESSAGES)
+
+    def test_unknown_decision_and_unusable_state_are_refused(self) -> None:
+        cases = (
+            ({"decision": "unknown", "state": "accepted"}, "invalid decision"),
+            ({"decision": "accepted"}, "invalid or missing state"),
+            ({"decision": "accepted", "state": ["accepted"]}, "invalid or missing state"),
+            ({"decision": "accepted", "state": "unknown"}, "invalid or missing state"),
+        )
+        for document, message in cases:
+            with self.subTest(document=document), self.assertRaisesRegex(ValueError, message):
+                gate_result._require_verdicts(document, checks.DECISION_MESSAGES)
 
 
 class RepoMapHistoryTests(unittest.TestCase):

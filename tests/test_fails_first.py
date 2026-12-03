@@ -138,9 +138,8 @@ class FailsFirstTests(FixtureCase):
         self.commit_all()
         self.base_sha = self.git("rev-parse", "HEAD").stdout.strip()
 
-    def check(self, *, diff: bool = True) -> dict[str, object]:
-        arguments = ["--diff-base", self.base_sha] if diff else []
-        process, document = self.run_json("--only", "fails-first", *arguments)
+    def check(self) -> dict[str, object]:
+        process, document = self.run_json("--only", "fails-first", "--diff-base", self.base_sha)
         self.assertIn("checks", document, process.stderr)
         return self.check_by_id(document, "fails-first")
 
@@ -1071,10 +1070,40 @@ new_value = 2
         self.assertEqual(report_value(result, "measurement", "red_tests"),
                          ["test_b.Cases.test_one", "test_b.Cases.test_two"])
 
-    def test_no_diff_base_is_not_measured(self) -> None:
-        result = self.check(diff=False)
+    def test_no_diff_base_is_not_applicable(self) -> None:
+        process, document = self.run_json(env=self.default_tool_env())
+        result = self.check_by_id(document, "fails-first")
+        self.assertEqual(result["outcome"], "not_applicable")
+        self.assertIs(result["satisfied"], expr2=True)
+        self.assertEqual(result["reason"], "no diff base: there is no change to judge")
+        self.assertEqual((process.returncode, document["decision"], document["state"]),
+                         (0, "accepted", "accepted"), process.stderr)
+        source = self.base / "result.json"
+        source.write_text(process.stdout, encoding="utf-8")
+        snapshot = self.parse_json(self.run_qg("map", str(source), include_repo=False))
+        self.assertEqual(snapshot["state"], "accepted")
+        self.assertEqual(self.check_by_id(snapshot, "fails-first")["outcome"], "not_applicable")
+        self.assertEqual(snapshot["not_measured"], [])
+
+    def test_invalid_diff_base_is_not_measured(self) -> None:
+        process, document = self.run_json("--diff-base", "missing-revision", env=self.default_tool_env())
+        result = self.check_by_id(document, "fails-first")
         self.assertEqual((result["execution"], result["outcome"]), ("not_run", "unsupported"))
-        self.assertIn("--diff-base", report_text(result, "reason"))
+        self.assertIs(result["satisfied"], expr2=False)
+        self.assertIn("--diff-base 'missing-revision'", report_text(result, "reason"))
+        self.assertEqual((process.returncode, document["decision"]), (1, "rejected"), process.stderr)
+        self.assertEqual(document["state"], "accepted")
+
+    def test_fails_first_rejection_keeps_state_accepted(self) -> None:
+        identifier = "regression-proof"
+        self.write_config(self.read_file("quality-gate.toml").replace("fails-first", identifier))
+        self.add_file("a.py", 'answer = int("1")\n')
+        self.add_file(TEST_FILE, PYTHON_TEST_HEADER + OLD_TEST + GREEN_TEST)
+
+        process, document = self.run_json("--diff-base", self.base_sha, env=self.default_tool_env())
+        self.assert_strict_failure(self.check_by_id(document, identifier), TEST_ID)
+        self.assertEqual((process.returncode, document["decision"]), (1, "rejected"), process.stderr)
+        self.assertEqual(document["state"], "accepted")
 
     def test_base_checkout_failure_is_not_measured(self) -> None:
         from quality_gate import fails_first

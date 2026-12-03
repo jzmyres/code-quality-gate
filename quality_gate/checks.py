@@ -1275,6 +1275,7 @@ def _result_document(
         dirty=identity["dirty"],
         policy_sha256=config.policy_sha256,
         decision=evidence.decision,
+        state=_state_decision(config, evidence.results, partial=selection.selected is not None),
         checks=[result.to_json() for result in evidence.results],
         obligations=[item.to_json() for item in evidence.obligations],
         prune=selection.prune,
@@ -1442,6 +1443,16 @@ def _check_decision(
     if any(result.execution == "not_run" for result in results):
         return "rejected", None
     return gate_result.decision(results, obligations, partial=partial), None
+
+
+def _state_decision(config: Config, results: list[CheckResult], *, partial: bool) -> str:
+    state_results = [
+        result for result in results
+        if result.kind != "check" or not _check_descriptor(config.checks[result.id]).change_check
+    ]
+    obligations = gate_result.obligations(config, state_results, partial=partial)
+    state, _ = _check_decision(state_results, obligations, partial=partial)
+    return state
 
 
 _FULL_MEASUREMENT_REASONS = {

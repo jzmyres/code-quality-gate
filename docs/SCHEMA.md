@@ -1683,6 +1683,7 @@ The example shows the configured tests result from the `checks` array.
   "dirty": false,
   "policy_sha256": "5a3781...",
   "decision": "accepted_with_exceptions",
+  "state": "accepted_with_exceptions",
   "checks": [
     {
       "id": "tests",
@@ -1742,8 +1743,13 @@ Top-level keys:
 * `policy_sha256` - the effective policy file's SHA-256, or null. With
   `--policy-from` and an unauthorized candidate policy, this is the trusted
   directory's policy; an authorized replacement is the candidate's.
-* `decision` - `accepted`, `accepted_with_exceptions`, `partial`,
+* `decision` - the landing decision, `accepted`, `accepted_with_exceptions`, `partial`,
   `rejected`, `blocked` or `error`.
+* `state` - the tree compliance decision, `accepted`, `accepted_with_exceptions`,
+  `partial`, `rejected` or `error`. The same decision rule evaluates built-in results,
+  checks without the adapter's change-check designation, and the tier obligations using those results.
+  Change checks and layer order are excluded. This field is required, including in error
+  documents. A result reader refuses an input with missing `state`.
 * `checks` - `inventory`, `hygiene`, `module-contracts` if enabled, and the remaining
   configured checks that ran, in that order.
 * `obligations` - one entry per effective policy code class and required tier.
@@ -1900,6 +1906,9 @@ Check keys:
   `satisfied = true`. An advisory check that runs may report findings without
   blocking the whole-tree judgement. A `not_applicable` check has
   `satisfied = true` and contributes no evidence to tier obligations.
+  When no `--diff-base` was requested, a change check reports `not_applicable`
+  with the reason `no diff base: there is no change to judge`. Its result satisfies
+  the landing decision. Fails-first is marked as a change check by its adapter.
 * `caused_by` - the root check ids this failure follows from, or null for a
   root and for a satisfied entry; see [Roots and consequences](#roots-and-consequences).
 * `duration_seconds`, `budget_seconds`. The module contract reports 600 seconds when it attempts
@@ -2039,9 +2048,9 @@ Under the strict rule, a failed or errored selected test is red evidence. When a
 check ID and adapter starts on the unmodified base, a replay startup or load
 failure is red evidence for the tests it prevents. The report names each such
 test and quotes the overlay error. If the base suite also fails to start, the
-reason includes both failures. Skips, missing results,
-and an absent or unusable base give `execution = "not_run"` and
-`outcome = "unsupported"`. When the replay requirement applies, a measured
+reason includes both failures. Skips, missing results, and an explicitly requested
+base that cannot be resolved leave the check not measured, with `execution = "not_run"`,
+`outcome = "unsupported"` and `satisfied = false`. When the replay requirement applies, a measured
 change with zero new and zero altered IDs passes and reports `no new tests`.
 
 Under the preserving rule, a passing test is allowed. An assertion failure
@@ -2570,14 +2579,14 @@ errors that name the input. The projection uses the saved evidence and reads no 
 | Field | Contents |
 | --- | --- |
 | `schema` | The string `repo-map/1`. |
-| `revision`, `dirty`, `policy_sha256`, `decision` | The corresponding gate result fields. |
+| `revision`, `dirty`, `policy_sha256`, `decision`, `state` | The corresponding gate result fields. |
 | `scope` | `full` for full, prune or record runs, and `targeted` for targeted or partial runs. |
 | `result_scope` | The original scope spelling from the gate. |
 | `base`, `resolved_base`, `diff_base`, `policy_diff_bases`, `widening_reasons` | Original base and widening fields, with null for missing values. |
 | `failed_checks` | Ordered IDs of checks whose `satisfied` field is false. |
 | `checks` | Rows with the result's `id`, `adapter`, `execution`, `outcome`, `satisfied` and `reason`. |
 | `not_run` | Rows with `check` and `reason` for checks whose execution was `not_run` and checks named in the layer ledger but absent from the result. |
-| `not_measured` | Rows with `check` and `reason` for checks whose execution or outcome indicates unavailable measurement, and for graph checks that lack an `edges` measurement. A partial measurement can still have measured nodes and edges. |
+| `not_measured` | Rows with `check` and `reason` for applicable checks whose execution or outcome indicates unavailable measurement, and for applicable graph checks that lack an `edges` measurement. A partial measurement can still have measured nodes and edges. |
 | `unresolved_edges` | Rows with `check` and the unchanged unresolved `edge` record from that check. |
 | `edges` | Combined list of recorded edge rows. History coupling pairs carry `source: "history"`, `left`, `right`, `shared_revisions` and `degree`. Measured module graph pairs also appear in this list. |
 | `module_graph_edges` | An array of pairs with `source: "module_graph"`, `from`, `to` and `count` when at least one saved contracts, graph or tree check recorded `measurement.edges`. The array is empty when those measurements found zero edges. When no check recorded that field, an object has `status: "not measured"` and a `reason` naming any graph checks in the result and their execution and outcome. Each graph occurrence is identified by endpoints, line and kind. Across reports, the greatest count for each occurrence contributes to its pair's total. |
