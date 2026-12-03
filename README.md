@@ -2686,6 +2686,8 @@ Files and modules report counts by kind. A finding contributes once to each modu
 and to its check's layer count for each owning module. Files with no owner go under
 `unassigned`. The saved result supplies file paths from ownership, graph evidence, selections,
 changed paths, and finding and function locations.
+Each module node reports `size` as its file count, text file count, and total text lines.
+Its `fan_in` lists the other modules that depend on it, based on recorded graph edges.
 
 The `plan` lists the gate's layers in order and marks each `done`, `active`, or `waiting`.
 Check entries report counts and reasons for failures and baseline debt. A check that could not

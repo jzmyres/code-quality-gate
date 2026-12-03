@@ -2690,8 +2690,10 @@ satisfied. Remaining findings have kind `measurement`.
 | Node | Field | Contents |
 | --- | --- | --- |
 | Module | `name` | Module name or the fallback bucket `unassigned`. |
-| Module | `ownership` | An object with `status: "measured"` when the result carries an ownership record. Without that record, all files go under `unassigned` and both module overlays have `status: "not measured"` and reason `module-contracts did not record ownership`. |
+| Module | `ownership` | An object with `status: "measured"` when the result carries an ownership record. Without that record, all files go under `unassigned` and `ownership` and `layer_debt` have `status: "not measured"` and reason `module-contracts did not record ownership`. |
 | Module | `layer_debt` | An object with `status: "measured"` and `counts` keyed by layer when ownership is available. Each finding contributes once to its check's layer for each module owning one of its recorded paths. Counts cover the saved findings, and layers without attributed findings are omitted. |
+| Module | `size` | Required report-only object with `status: "measured"` and integer `files`, `text_files`, and `lines`. Counts cover every file in the node, including `unassigned`. All files count toward `files`. Only inventory rows with `kind: "text"` contribute to `text_files` and the sum of `lines`. |
+| Module | `fan_in` | Required report-only object with `status: "measured"` and `modules`, the sorted, distinct owners of source files with a `module_graph_edges` edge into a file owned by this module. Edges between files in the same module, edges without two owners, and history coupling are excluded. If `module_graph_edges` has `status: "not measured"`, this object carries the same status and `reason`. |
 | File or module | `finding_counts` | Counts keyed by `blocking`, `baselined`, and `measurement`. A finding contributes once per distinct file and once per distinct module it touches, including the `unassigned` bucket. |
 | Module | `files` | File nodes sorted by path. Includes all inventoried paths and paths evidenced by ownership, graph measurements and selections, the change scope, findings, or CRAP measurements. History overlays apply to those paths. |
 | File | `path` | Literal path from the result. |

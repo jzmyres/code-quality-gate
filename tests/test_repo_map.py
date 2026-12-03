@@ -18,6 +18,8 @@ from support import (
     report_value,
 )
 
+from quality_gate.gate_result import format_repository_map
+
 __all__ = ()
 
 MAP_CONFIG = """\
@@ -316,6 +318,56 @@ class RepoMapTests(FixtureCase):
         self.assertEqual(snapshot["module_graph_edges"], {
             "status": "not measured", "reason": "no graph checks in the saved result",
         })
+
+    def test_module_size_and_fan_in_use_inventory_and_graph_edges(self) -> None:
+        self.write_config(MAP_CONFIG + "\n" + MODULE_MAP)
+        self.commit_all()
+        document, _ = self.snapshot("--only", "module-contracts")
+        inventory = report_array(self.check_by_id(document, "inventory"), "measurement", "inventory")
+        inventory.append({"path": "pkg/data.bin", "class": None, "kind": "binary", "lines": None})
+        contracts = report_object(self.check_by_id(document, "module-contracts"), "measurement")
+        report_object(contracts, "owners")["pkg/data.bin"] = "application"
+        edge = {"source": "pkg/a:literal.py", "target": "pkg/loader.py", "line": 1, "kind": "import"}
+        contracts["edges"] = [edge, {**edge, "line": 2}, {**edge, "target": "pkg/a:literal.py"}]
+        document["history"] = {"status": "measured", "files": {}, "functions": [], "coupling": [
+            {"left": "pkg/loader.py", "right": "pkg/a:literal.py", "shared_revisions": 1, "degree": 100},
+        ]}
+
+        snapshot = self._map_document(document)
+        application, library, unassigned = report_rows(snapshot, "modules")
+        with self.subTest(overlay="size"):
+            self.assertEqual(application.get("size"), {
+                "status": "measured", "files": 2, "text_files": 1, "lines": 2,
+            })
+            self.assertEqual(library.get("size"), {
+                "status": "measured", "files": 1, "text_files": 1, "lines": 1,
+            })
+            self.assertEqual(report_value(unassigned, "size", "files"), 5)
+        with self.subTest(overlay="fan_in"):
+            self.assertEqual(application.get("fan_in"), {"status": "measured", "modules": []})
+            self.assertEqual(library.get("fan_in"), {"status": "measured", "modules": ["application"]})
+            self.assertEqual(unassigned.get("fan_in"), {"status": "measured", "modules": []})
+
+    def test_module_fan_in_reuses_the_missing_graph_reason(self) -> None:
+        _, snapshot = self.snapshot("--only", "tests")
+        module, = report_rows(snapshot, "modules")
+        self.assertEqual(module.get("fan_in"), {
+            "status": "not measured", "reason": "no graph checks in the saved result",
+        })
+        self.assertEqual(module["fan_in"], snapshot["module_graph_edges"])
+        self.assertEqual(report_value(module, "size", "files"), len(report_rows(snapshot, "inventory")))
+        for field, malformed, invalid_key in (
+            ("size", {"status": "measured", "files": True, "text_files": 0, "lines": 0}, "files"),
+            ("fan_in", {"status": "not measured", "reason": 1}, "reason"),
+        ):
+            with self.subTest(field=field):
+                original = module.pop(field)
+                with self.assertRaisesRegex(ValueError, f"module {field}"):
+                    format_repository_map(snapshot)
+                module[field] = malformed
+                with self.assertRaisesRegex(ValueError, f"invalid or missing {invalid_key}"):
+                    format_repository_map(snapshot)
+                module[field] = original
 
     def test_inventory_only_files_record_their_kind_in_the_result_and_map(self) -> None:
         self.write_config(MAP_CONFIG + '''

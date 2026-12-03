@@ -2594,7 +2594,15 @@ def _graph_edges(checks: list[_MapCheck]) -> list[_Record]:
             for (left, right), count in sorted(counts.items())]
 
 
-def _map_edges(checks: list[_MapCheck], history: JsonObject) -> _Record:
+type _ModuleGraphEdges = list[_Record] | _Record
+
+
+class _MapEdges(TypedDict):
+    edges: list[_Record]
+    module_graph_edges: _ModuleGraphEdges
+
+
+def _map_edges(checks: list[_MapCheck], history: JsonObject) -> _MapEdges:
     measured = []
     missing = []
     for check in checks:
@@ -2676,11 +2684,20 @@ def _module_files(
 
 def _module_node(
     name: str | None, files: list[_FileNode], counts: dict[str, int], layer_counts: dict[str, int],
+    fan_in: _Record,
 ) -> _Record:
+    text_lines = [_map_integer(file, "lines") for file in files if file.get(KIND_FIELD) == "text"]
     return {
         NAME_FIELD: name if name is not None else "unassigned",
         "ownership": {"status": "measured"},
         "layer_debt": {"status": "measured", "counts": layer_counts},
+        "size": {
+            "status": "measured",
+            "files": len(files),
+            "text_files": len(text_lines),
+            "lines": sum(text_lines),
+        },
+        "fan_in": fan_in,
         "finding_counts": counts, "files": files,
     }
 
@@ -2690,19 +2707,45 @@ def _map_modules(
     owners: dict[str, str] | None,
     findings: dict[str, list[_MapFinding]],
     layers: list[JsonObject],
+    edges: _ModuleGraphEdges,
 ) -> list[_Record]:
-    by_module, debt = _module_findings(owners or {}, findings, layers)
+    file_owners = owners or {}
+    by_module, debt = _module_findings(file_owners, findings, layers)
+    incoming = _incoming_modules(edges, file_owners) if isinstance(edges, list) else {}
+    by_name = _module_files(files, file_owners)
+    status_fields = {}
     if owners is None:
+        by_name.setdefault(None, [])
         missing = _map_missing("module-contracts did not record ownership")
-        return [{NAME_FIELD: "unassigned", "ownership": missing, "layer_debt": missing,
-                 "finding_counts": _finding_counts(by_module[None]),
-                 "files": [files[path] for path in sorted(files)]}]
-    by_name = _module_files(files, owners)
+        status_fields = {"ownership": missing, "layer_debt": missing}
     names = sorted(by_name, key=lambda name: (name is None, name or ""))
     return [
-        _module_node(name, by_name[name], _finding_counts(by_module[name]), dict(debt[name]))
+        {
+            **_module_node(name, by_name[name], _finding_counts(by_module[name]), dict(debt[name]),
+                           _module_fan_in(name, edges, incoming)),
+            **status_fields,
+        }
         for name in names
     ]
+
+
+def _incoming_modules(edges: list[_Record], owners: dict[str, str]) -> dict[str, set[str]]:
+    incoming: dict[str, set[str]] = defaultdict(set)
+    for edge in edges:
+        source = owners.get(_map_text(edge, "from"))
+        target = owners.get(_map_text(edge, "to"))
+        if source is not None and target is not None and source != target:
+            incoming[target].add(source)
+    return incoming
+
+
+def _module_fan_in(
+    name: str | None, edges: _ModuleGraphEdges, incoming: dict[str, set[str]],
+) -> _Record:
+    if isinstance(edges, dict):
+        return edges.copy()
+    modules = sorted(incoming.get(name, ())) if name is not None else []
+    return {"status": "measured", "modules": modules}
 
 
 def _inventory_lines(row: JsonObject, path: str, kind: str) -> int | None:
@@ -2728,7 +2771,7 @@ def _attach_inventory(files: dict[str, _FileNode], inventory: list[JsonObject]) 
 
 
 def _map_tree(
-    source: _MapInput, findings: dict[str, list[_MapFinding]],
+    source: _MapInput, findings: dict[str, list[_MapFinding]], edges: _ModuleGraphEdges,
 ) -> list[_Record]:
     files: dict[str, _FileNode] = {}
     owners = _map_owners(source.checks)
@@ -2748,7 +2791,7 @@ def _map_tree(
                 file["crap"][key] = {"status": "measured"}
     _attach_history(files, source.history)
     _finish_files(files, source.checks, source.history)
-    return _map_modules(files, owners, findings, source.layers)
+    return _map_modules(files, owners, findings, source.layers, edges)
 
 
 def _map_baselines(check: _MapCheck) -> list[_Record]:
@@ -3053,6 +3096,7 @@ def project_repository_map(
     parsed = _read_map_input(document, adapters)
     checks, layers, history = parsed.checks, parsed.layers, parsed.history
     findings = {check["id"]: _map_findings(check) for check in checks}
+    edges = _map_edges(checks, history)
     return {
         SCHEMA_FIELD: "repo-map/1",
         **parsed.run,
@@ -3067,14 +3111,36 @@ def project_repository_map(
         "baseline_entries": [row for check in checks for row in _map_baselines(check)],
         INVENTORY: parsed.inventory,
         "unreported_findings": _map_missing("check result does not establish measurement for this node"),
-        **_map_edges(checks, history),
+        **edges,
         "hotspot_formula": dict(HOTSPOT_FORMULA),
-        "modules": _map_tree(parsed, findings),
+        "modules": _map_tree(parsed, findings, edges["module_graph_edges"]),
     }
+
+
+def _validate_module_size(size: JsonObject) -> None:
+    count_fields = ("files", "text_files", "lines")
+    _require(condition=size.keys() == {"status", *count_fields}, field="module size fields")
+    _require(condition=size["status"] == "measured", field="module size status")
+    for key in count_fields:
+        _require(condition=_map_integer(size, key) >= 0, field=f"module size {key}")
+
+
+def _validate_module_fan_in(fan_in: JsonObject) -> None:
+    if fan_in.get("status") == "not measured":
+        _require(condition=fan_in.keys() == {"status", REASON_FIELD}, field="module fan_in fields")
+        _map_text(fan_in, REASON_FIELD)
+        return
+    _require(condition=fan_in.keys() == {"status", "modules"}, field="module fan_in fields")
+    _require(condition=fan_in["status"] == "measured", field="module fan_in status")
+    modules = _map_list(fan_in["modules"], str, "module fan_in modules")
+    _require(condition=modules == sorted(set(modules)), field="module fan_in module order")
 
 
 def format_repository_map(snapshot: _Record) -> str:
     """Serialize a repository map for stdout or a file."""
+    for module in _map_list(snapshot.get("modules"), dict, "modules"):
+        _validate_module_size(mapping(module.get("size"), "module size"))
+        _validate_module_fan_in(mapping(module.get("fan_in"), "module fan_in"))
     return json.dumps(snapshot, indent=2, allow_nan=False) + "\n"
 
 
