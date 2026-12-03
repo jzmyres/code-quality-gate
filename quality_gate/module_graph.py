@@ -66,6 +66,7 @@ from .graph_evidence import (
 from .graph_evidence import (
     GRAPH_EDGES_FIELD,
     GRAPH_MODULES_FIELD,
+    EdgeRow,
     FunctionEvidence,
     LocatedDiagnostic,
     UnresolvedDiagnostic,
@@ -131,12 +132,12 @@ class _TreeRow(TypedDict):
 class _DirectoryEdges(TypedDict):
     source: str
     target: str
-    edges: list[dict[str, str | int]]
+    edges: list[EdgeRow]
 
 
 class _DirectoryCycle(TypedDict):
     component: list[str]
-    edges: list[dict[str, str | int]]
+    edges: list[EdgeRow]
 
 
 class _DirectoryRollup(TypedDict):
@@ -170,7 +171,7 @@ class _FileOwnership(_MessageFinding):
 
 class _InterfaceFinding(static_findings.FindingRule):
     """Describe why a dependency crosses a declared module interface."""
-    edge: dict[str, str | int]
+    edge: EdgeRow
     source_module: str
     target_module: str
     failed_conditions: list[str]
@@ -183,7 +184,7 @@ class _CapabilityFinding(_MessageFinding):
     capability: str
     owner: str
     source_module: str
-    edge: dict[str, str | int]
+    edge: EdgeRow
 
 
 class _SharedFileFinding(_MessageFinding):
@@ -709,7 +710,7 @@ def _internal_group(source: str, target: str, membership: dict[str, int]) -> boo
 
 def _directory_groups(
     pairs: list[tuple[str, str, Edge]],
-) -> dict[tuple[str, str], list[dict[str, str | int]]]:
+) -> dict[tuple[str, str], list[EdgeRow]]:
     groups = defaultdict(list)
     for source, target, edge in pairs:
         groups[source, target].append(edge.to_json())
@@ -1114,7 +1115,7 @@ def _module_graph_spec(raw: RawTable, root: Path, path: Path, key: str) -> Parse
 def _graph_finding(
     subject: str,
     edges: tuple[Edge, ...],
-    **measurement: str | list[str] | list[dict[str, str | int]] | dict[str, str | int] | None,
+    **measurement: str | list[str] | list[EdgeRow] | EdgeRow | None,
 ) -> ratchet.Finding:
     """Report measured edges under a stable graph subject."""
     locations = []

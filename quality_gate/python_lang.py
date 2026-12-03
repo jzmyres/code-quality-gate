@@ -593,18 +593,6 @@ def _static_import_bindings(
         yield discovery.origin(alias.name, directories), local, ()
 
 
-def _static_import_edges(
-    discovery: _PythonDiscovery, source: str, node: ast.Import | ast.ImportFrom, paths: dict[str, str],
-    *, bindings: list[ImportBinding] | None,
-) -> Iterator[Edge]:
-    for origin, local, member in _static_import_bindings(discovery, source, node, paths):
-        if origin in paths:
-            target = paths[origin]
-            if bindings is not None:
-                bindings.append(ImportBinding(source, target, local, member))
-            yield Edge(source, target, node.lineno)
-
-
 PATH_LOADERS = {
     "runpy.run_path": (signature(runpy.run_path), "path_name"),
     "importlib.util.spec_from_file_location": (signature(importlib.util.spec_from_file_location), "location"),
@@ -1092,6 +1080,105 @@ def _import_scope(node: ast.AST, parents: dict[ast.AST, ast.AST]) -> _ImportScop
     return node
 
 
+def _global_rebindings(table: symtable.SymbolTable, names: set[str]) -> set[str]:
+    if not names:
+        return set()
+    scopes = list(table.get_children())
+    rebound: set[str] = set()
+    for scope in scopes:
+        scopes.extend(scope.get_children())
+        declared = names & _symbol_names(scope, symtable.Symbol.is_declared_global)
+        if declared:
+            imported = _symbol_names(scope, symtable.Symbol.is_imported)
+            assigned = _symbol_names(scope, symtable.Symbol.is_assigned)
+            rebound.update(declared & (imported | assigned))
+    return rebound
+
+
+def _module_scope_imports(tree: ast.Module) -> list[ast.Import | ast.ImportFrom]:
+    nodes = list(ast.walk(tree))
+    parents = _syntax_parents(nodes)
+    return [
+        node for node in nodes if isinstance(node, _IMPORTS) and _import_scope(node, parents) is tree
+    ]
+
+
+def _same_name_imports(imports: list[ast.Import | ast.ImportFrom]) -> dict[str, ast.ImportFrom]:
+    candidates: dict[str, ast.ImportFrom] = {}
+    for node in imports:
+        match node:
+            case ast.ImportFrom(module=str(), level=level) if level:
+                candidates.update((alias.name, node) for alias in node.names if alias.name == alias.asname)
+    return candidates
+
+
+def _reexport_imports(tree: ast.Module, table: symtable.SymbolTable) -> dict[str, ast.ImportFrom]:
+    imports = _module_scope_imports(tree)
+    counts = _imported_heads(imports)
+    if counts["*"]:
+        return {}
+    candidates = _same_name_imports(imports)
+    declared = _symbol_names(table, symtable.Symbol.is_declared_global)
+    rebound = _global_rebindings(table, candidates.keys() & declared)
+    rebound.update(_symbol_names(table, symtable.Symbol.is_assigned))
+    return {
+        name: node for name, node in candidates.items()
+        if counts[name] == 1 and name not in rebound
+    }
+
+
+@dataclass
+class _PythonReexports:
+    discovery: _PythonDiscovery
+    paths: dict[str, str]
+    declarations: dict[str, dict[str, ast.ImportFrom]] = field(default_factory=dict)
+
+    def _lookup(self, path: str, name: str) -> ast.ImportFrom | None:
+        if path not in self.declarations:
+            root = self.discovery.imports.root
+            parsed = _read_repository_source(root, str(root / path), self.paths)
+            self.declarations[path] = _reexport_imports(*parsed) if parsed is not None else {}
+        return self.declarations[path].get(name)
+
+    def _reexport_target(self, path: str, node: ast.ImportFrom, name: str) -> tuple[str | None, bool]:
+        for alias, origin, member in _from_origins(self.discovery, Path(path), node, self.paths):
+            if alias.name == name:
+                return self.paths.get(origin or ""), bool(member)
+        return None, False
+
+    def follow(self, path: str, name: str) -> tuple[str, tuple[str, ...]]:
+        """Resolve a chain of measured re-exports and retain the intermediate files in order."""
+        target = path
+        via: dict[str, None] = {}
+        while (node := self._lookup(target, name)) is not None:
+            if target in via:
+                return path, ()
+            via[target] = None
+            destination, is_symbol = self._reexport_target(target, node, name)
+            if destination is None:
+                return path, ()
+            target = destination
+            if not is_symbol:
+                break
+        return target, tuple(via)
+
+    def edges(
+        self, source: str, node: ast.Import | ast.ImportFrom, bindings: list[ImportBinding] | None,
+    ) -> Iterator[Edge]:
+        """Keep lexical bindings and report the resolved destination of each measured import."""
+        for origin, local, member in _static_import_bindings(self.discovery, source, node, self.paths):
+            if origin not in self.paths:
+                continue
+            target = self.paths[origin]
+            if bindings is not None:
+                bindings.append(ImportBinding(source, target, local, member))
+            via: tuple[str, ...] = ()
+            match node:
+                case ast.ImportFrom(module=str()) if member:
+                    target, via = self.follow(target, member[0])
+            yield Edge(source, target, node.lineno, via=via)
+
+
 def _lexical_lines(call: ast.Call, parents: dict[ast.AST, ast.AST]) -> set[int]:
     scope: _ImportScope = _import_scope(call, parents)
     lines = {0}
@@ -1309,10 +1396,11 @@ def _python_edges(
     imports.identities(python_modules)
     discovery = _PythonDiscovery(imports, _repository_finder())
     paths = {str(imports.root / module): module for module in python_modules}
+    reexports = _PythonReexports(discovery, paths)
     for source in sorted(python_modules):
         facts = extract_python(imports.root, source, discovery=discovery, providers=paths)
         for node in facts.imports:
-            yield from _static_import_edges(discovery, source, node, paths, bindings=inputs.bindings)
+            yield from reexports.edges(source, node, inputs.bindings)
         yield from _dynamic_import_edges(discovery, source, facts.dynamic_imports, paths, refusals)
         inputs.outside.extend(_from_loader_diagnostics(source, facts.imports))
         yield from _path_loads(

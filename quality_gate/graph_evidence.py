@@ -11,6 +11,9 @@ from .json_input import JsonObject
 from .policy import DEFAULT_PYTHON_IMPORT_ROOTS, GateError, RawTable
 
 
+type EdgeRow = dict[str, str | int | list[str]]
+
+
 @dataclass(frozen=True, order=True)
 class Edge:
     """Locate a statically resolved dependency between two source paths."""
@@ -19,14 +22,17 @@ class Edge:
     line: int
     kind: str = "import"
     target_line: int | None = field(default=None, kw_only=True, compare=False)
+    via: tuple[str, ...] = field(default=(), kw_only=True, compare=False)
 
-    def to_json(self) -> dict[str, str | int]:
+    def to_json(self) -> EdgeRow:
         """Expose the resolved target, dependency kind and source location to graph consumers."""
-        row: dict[str, str | int] = {
+        row: EdgeRow = {
             "source": self.source, "target": self.target, "line": self.line, "kind": self.kind,
         }
         if self.target_line is not None:
             row["target_line"] = self.target_line
+        if self.via:
+            row["via"] = list(self.via)
         return row
 
 
@@ -80,7 +86,7 @@ class _DependencyReport(TypedDict):
     python_import_roots: list[str]
     outside_extractor: NotRequired[list[LocatedDiagnostic]]
     modules: NotRequired[list[str]]
-    edges: NotRequired[list[dict[str, str | int]]]
+    edges: NotRequired[list[EdgeRow]]
 
 
 def _outside_diagnostics(rows: list[ReaderDiagnostic]) -> list[LocatedDiagnostic]:

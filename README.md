@@ -810,6 +810,12 @@ and fan-in and fan-out counts of distinct neighboring files. A `sourcer-call` ed
 the definition in `target_line`. Legacy findings use one representative per source,
 target, and line. Located unresolved rows are advisory.
 
+When a Python import names a symbol bound solely by a same-name relative import
+such as `from .origin import name as name`, the graph follows the re-export chain
+to its defining file. The edge lists the intermediary files in `via`, starting with
+the file named by the caller. Imports of modules and symbols with other bindings
+retain their direct targets.
+
 Subprocess dependency discovery is tracked in `GATE-MODULE-GRAPH-SUBPROCESS`.
 
 #### Folder interfaces and cycles

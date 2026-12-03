@@ -401,6 +401,35 @@ class ModuleContractTests(FixtureCase):
         self.assertIn("module-interface", [row.get("rule") for row in report_rows(check, "findings")])
         self.assertEqual(result.returncode, 1, output(result))
 
+    def test_module_graph_checks_dependency_through_reexport(self) -> None:
+        self.write_config(CONTRACT_CONFIG.replace(
+            '"library/*.py"', '"library/api.py", "library/private.py", "library/z.py"',
+        ).replace(
+            'allowed_dependencies = []\n', 'allowed_dependencies = ["origin"]\n',
+        ) + """\
+[modules.origin]
+files = ["library/origin.py"]
+entry_points = ["library/origin.py"]
+allowed_dependencies = []
+""")
+        self.add_file("app/main.py", "from library.api import n\n")
+        self.add_file("library/api.py", "from .origin import n as n\n")
+        self.add_file("library/origin.py", "n = 1\n")
+        self.git("add", "-A")
+
+        result, document = self.run_json("--only", "module-graph")
+        check = self.check_by_id(document, "module-graph")
+        self.assertEqual(contract_rows(check), [{
+            "rule": "module-interface",
+            "edge": {"source": "app/main.py", "target": "library/origin.py", "line": 1,
+                     "kind": "import", "via": ["library/api.py"]},
+            "source_module": "app",
+            "target_module": "origin",
+            "failed_conditions": ["dependency-not-allowed"],
+            "permitted_entry_points": ["library/origin.py"],
+        }])
+        self.assertEqual(result.returncode, 1, output(result))
+
     def test_module_graph_baseline_refuses_module_interface_subject(self) -> None:
         config = BASE_CONFIG + MODULE_GRAPH_CHECK + CONTRACT_MAP
         self.write_config(config)

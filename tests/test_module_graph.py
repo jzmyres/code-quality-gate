@@ -276,6 +276,43 @@ class ModuleGraphTests(_GraphFixture):
             edge("src/pkg/runtime/util.py", "src/pkg/runtime/sibling.py", 1),
         ])
 
+    def test_import_follows_two_same_name_reexports(self) -> None:
+        self.configure_graph()
+        self.add_file("pkg/client.py", "from .first import n\n")
+        self.add_file("pkg/first.py", "from .second import n as n\n")
+        self.add_file("pkg/second.py", "from .origin import n as n\n")
+        self.add_file("pkg/origin.py", "n = 1\n")
+
+        self.assert_edge_rows(report_rows(self.graph(0), "measurement", "edges"), [
+            {**edge("pkg/client.py", "pkg/origin.py", 1), "via": ["pkg/first.py", "pkg/second.py"]},
+            {**edge("pkg/first.py", "pkg/origin.py", 1), "via": ["pkg/second.py"]},
+            edge("pkg/second.py", "pkg/origin.py", 1),
+        ])
+
+    def test_reexport_resolution_keeps_edges_when_it_cannot_prove_a_target(self) -> None:
+        sources = {
+            "pkg/first.py": "from .second import n as n\n",
+            "pkg/second.py": "from .first import n as n\n",
+            "pkg/missing.py": "from .absent import n as n\n",
+            "pkg/rebound.py": "from .first import n as n\ndef later():\n    global n\n    n = 2\n",
+            "pkg/starred.py": "from .first import n as n\nfrom .second import *\n",
+        }
+        for path, source in sources.items():
+            self.add_file(path, source)
+        imports = module_graph.PythonImports(self.repo, (".",))
+        discovery = python_lang._PythonDiscovery(imports, python_lang._repository_finder())
+        resolver = python_lang._PythonReexports(discovery, {str(self.repo / path): path for path in sources})
+
+        declaration = resolver._lookup("pkg/first.py", "n")
+        assert declaration is not None
+        self.assertEqual(resolver._reexport_target("pkg/first.py", declaration, "n"), ("pkg/second.py", True))
+        for path in ("pkg/rebound.py", "pkg/starred.py"):
+            with self.subTest(path=path):
+                self.assertIsNone(resolver._lookup(path, "n"))
+        for path in ("pkg/first.py", "pkg/missing.py"):
+            with self.subTest(path=path):
+                self.assertEqual(resolver.follow(path, "n"), (path, ()))
+
     def test_relative_import_cycle_outside_configured_roots(self) -> None:
         self.configure_graph()
         self.write_config('python_import_roots = ["src"]\n' + self.config_path.read_text())

@@ -593,6 +593,11 @@ An optional `baseline` uses metric version `module-graph/4`.
 A Python `from P import N` edge points to `P.N` when that module is in scope and
 otherwise points to `P` when it is in scope. Each measured alias uses the import
 statement's start line. The graph measures only edges between measured files.
+For a symbol import, when the target file binds the name solely through a same-name relative
+import such as `from .origin import N as N`, the graph follows that binding through measured
+files and uses the final target for the module interface check. The edge includes `via`, an
+ordered list of repository-relative re-exporting paths. Module imports such as `from . import x`,
+symbols with other bindings, and cyclic or unmeasured re-export chains retain the direct edge.
 
 Emacs Lisp `load` and `load-file` resolve `(expand-file-name "filename" BASE)`
 when `BASE` has a unique top-level `defconst`, `defvar`, or `defcustom` in
@@ -2089,7 +2094,8 @@ interface, capability and shared entry point diagnostics. Reader errors include 
 ownership resolution ran, including when dependency extraction was skipped or failed. An empty
 object records that no files received owners.
 Each distinct violating edge produces a `module-interface` finding ordered by source path, line,
-target path and edge kind. It has `rule`, `edge` (`source`, `line`, `target`, `kind`),
+target path and edge kind. It has `rule`, `edge` (`source`, `line`, `target`, `kind` and `via`
+for a re-routed import),
 `source_module`, `target_module`, `failed_conditions` and `permitted_entry_points`.
 `failed_conditions` lists each applicable condition, `dependency-not-allowed` and
 `target-not-entry-point`. `permitted_entry_points` is sorted and can be empty.
@@ -2109,7 +2115,7 @@ The module graph reports these fields in `measurement` when extraction is availa
 | Field | Contents |
 |---|---|
 | `modules` | Sorted repository-relative measured paths. |
-| `edges` | One row per resolved occurrence with `source`, `target`, one-based `line`, and `kind`. A `sourcer-call` also has one-based `target_line`. Sorted by source, target, line and kind, with identical rows retained. |
+| `edges` | One row per resolved occurrence with `source`, `target`, one-based `line`, and `kind`. A `sourcer-call` also has one-based `target_line`. A re-routed Python import also has `via`, the re-exporting files in traversal order. Sorted by source, target, line and kind, with identical rows retained. |
 | `unresolved` | Rows with `file`, one-based `line`, `kind`, `operand`, `reason`, and `message`; a missing shell operand is null. Sorted by file and line, in occurrence order within a line. |
 | `reader_refusals` | Located Emacs refusals with `file`, `line`, `message`, `kind = "reader-error"`, and `stage` (`preparation` or `reader`). |
 | `providers` | Accepted one-argument `provide` occurrences with `file`, `line`, and `feature`, in file and reader order. Accepted declarations with subfeatures still participate in lookup. |
