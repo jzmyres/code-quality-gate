@@ -84,7 +84,6 @@ class BindingReaderTests(FixtureCase):
         function = NativeFunction(path, "bindings-sample", 10, 18, 0, "", ())
         readers: dict[str, Callable[[], object]] = {
             "surface owner": partial(elisp_lang.measure_surfaces, self.repo, files),
-            "parallel variants": partial(elisp_lang.measure_shapes, self.repo, files),
             "variant dispatch": partial(
                 elisp_lang.measure_variant_shapes, self.repo, files,
                 fixed=variant_dispatch.FIXED_POSITIONS[LISP],
@@ -96,6 +95,11 @@ class BindingReaderTests(FixtureCase):
         for name, read_facts in readers.items():
             with self.subTest(reader=name):
                 read_facts()
+
+    def test_elisp_shape_reader_accepts_binding_forms(self) -> None:
+        path = "bindings.el"
+        self.add_file(path, BINDINGS)
+        elisp_lang.measure_shapes(self.repo, [path])
 
     def complexity_error(self, files: list[str]) -> str | None:
         report = self.base / "complexity.json"
