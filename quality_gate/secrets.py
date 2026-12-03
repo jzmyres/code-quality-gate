@@ -60,7 +60,6 @@ from .policy import (
 )
 from .runner import (
     COMPLETED,
-    EXECUTION_ERROR,
     default_workers,
     Diagnostics,
     RunLimits,
@@ -1001,16 +1000,20 @@ def _record_digest_field_rows(
     return _matched_digest_fields(record, spans, pointers, declarations)
 
 
-def _digest_field_indexes(
-    findings: Sequence[_Finding],
+def _digest_field_candidates(
+    findings: Sequence[_Finding], directory: Path,
     declarations: dict[str, tuple[digest_fields.Declaration, ...]],
-) -> dict[str, list[int]]:
+) -> set[int]:
     by_path = defaultdict(list)
     for index, row in enumerate(findings):
         path = row.coordinate.path
         if path in declarations and _digest_field_row(row, path):
             by_path[path].append(index)
-    return by_path
+    candidates = set()
+    for path, indexes in by_path.items():
+        if (record := _read_record(directory / path)) is not None:
+            candidates.update(_record_digest_field_rows(path, record, findings, indexes, declarations[path]))
+    return candidates
 
 
 def _verified_digest_field_rows(
@@ -1019,10 +1022,7 @@ def _verified_digest_field_rows(
 ) -> set[int]:
     if not declarations:
         return set()
-    candidates = set()
-    for path, indexes in _digest_field_indexes(findings, declarations).items():
-        if (record := _read_record(directory / path)) is not None:
-            candidates.update(_record_digest_field_rows(path, record, findings, indexes, declarations[path]))
+    candidates = _digest_field_candidates(findings, directory, declarations)
     archives = {index for index in candidates if findings[index].coordinate.path.endswith(".json.gz")}
     return (
         _unique_direct_rows(findings, candidates - archives, run_report, archive_depth=0)
@@ -1142,11 +1142,7 @@ def _scan_verified(
     def run_report(targets: Iterable[str], flags: tuple[str, ...]) -> RunResult:
         return execution.run([*argv, *flags, "--", *targets])
 
-    fields = (
-        _digest_field_declarations(paths, proofs.tracked, proofs.field_declarations)
-        if proofs.field_declarations
-        else {}
-    )
+    fields = _digest_field_declarations(paths, proofs.tracked, proofs.field_declarations)
     prefix = [*argv, "--"]
     targets = _scanner_targets(
         directory, sorted(paths), prefix, concurrent=execution.run_batch is not None,
@@ -1162,28 +1158,13 @@ def _scan_verified(
         return _VerifiedScan(
             _redacted_child(failure), 0, 0, scan_batches=len(commands), scan_seconds=scan_seconds,
         )
-    result = _scan_reports(directory, zip(targets, children, strict=True), pinned, run_report, fields)
-    return replace(result, scan_batches=len(commands), scan_seconds=scan_seconds)
-
-
-def _redacted_child(child: RunResult) -> RunResult:
-    return replace(child, stdout=b"", stderr=b"", output_tail=b"", output_bytes=0)
-
-
-def _scan_reports(
-    directory: Path, batches: Iterable[tuple[list[str], RunResult]],
-    pinned: dict[str, list[_Provenance]], run_report: _ReportRun,
-    fields: dict[str, tuple[digest_fields.Declaration, ...]],
-) -> _VerifiedScan:
     unresolved = verified = 0
     reports_by_exit = {}
     digest_locations: list[_Coordinate] = []
     unresolved_rows: list[_Finding] = []
-    safe_child = RunResult((), EXECUTION_ERROR, None, error="scanner returned no batch results")
-    for targets, child in batches:
-        safe_child = _redacted_child(child)
+    for group, child in zip(targets, children, strict=True):
         findings = sorted(_report(child), key=lambda finding: finding.coordinate)
-        records = _verified_records(directory, targets, pinned)
+        records = _verified_records(directory, group, pinned)
         field_rows = _verified_digest_field_rows(findings, directory, run_report, fields)
         batch_unresolved, batch_verified = _report_findings(
             findings, records, run_report, field_rows=field_rows, emit=unresolved_rows.extend,
@@ -1191,12 +1172,16 @@ def _scan_reports(
         unresolved += batch_unresolved
         verified += batch_verified
         digest_locations.extend(findings[index].coordinate for index in field_rows)
-        reports_by_exit[child.returncode] = safe_child
+        reports_by_exit[child.returncode] = child
     _emit_findings(sorted(unresolved_rows, key=lambda finding: finding.coordinate))
     return _VerifiedScan(
-        reports_by_exit.get(_FINDINGS_EXIT, safe_child), unresolved, verified,
-        tuple(sorted(digest_locations)),
+        _redacted_child(reports_by_exit.get(_FINDINGS_EXIT, children[-1])), unresolved, verified,
+        tuple(sorted(digest_locations)), scan_batches=len(commands), scan_seconds=scan_seconds,
     )
+
+
+def _redacted_child(child: RunResult) -> RunResult:
+    return replace(child, stdout=b"", stderr=b"", output_tail=b"", output_bytes=0)
 
 
 _POINTER_FIELD = "pointer"
