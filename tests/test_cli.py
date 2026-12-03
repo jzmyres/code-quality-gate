@@ -1,15 +1,11 @@
-"""CLI tests for the offline repository map command."""
+"""Command-line interface tests."""
 from __future__ import annotations
 
-import json
 import tomllib
-from hashlib import sha256
 from subprocess import CompletedProcess
 
 from support import BASE_CONFIG, FixtureCase, baseline_text, output, report_rows, report_value
 from support_crap import crap_config
-
-from quality_gate import gate_result
 
 __all__ = ()
 
@@ -166,84 +162,12 @@ baseline = "{SWALLOWED_BASELINE}"
 
 
 class RepoMapCliTests(FixtureCase):
-    def test_json_flag_spelling_is_a_literal_map_input(self) -> None:
-        result = self.run_qg("map", "--", "--json", include_repo=False, cwd=self.base)
+    def test_map_is_an_unknown_command(self) -> None:
+        source = self.add_file("result.json", "{}")
+        result = self.run_qg("map", str(source), include_repo=False)
         self.assertEqual(result.returncode, 2, output(result))
-        self.assertIn("invalid check result --json", result.stderr)
+        self.assertIn("argument command: invalid choice: 'map'", result.stderr)
         self.assertEqual(result.stdout, "")
-
-    def test_invalid_or_missing_document_names_input(self) -> None:
-        source = self.base / "invalid result.json"
-        for contents in (None, "{", "{}", '{"decision": "unknown"}'):
-            with self.subTest(contents=contents):
-                if contents is not None:
-                    source.write_text(contents, encoding="utf-8")
-                result = self.run_qg("map", str(source), include_repo=False, cwd=self.base)
-                self.assertEqual(result.returncode, 2, output(result))
-                self.assertIn(str(source), result.stderr)
-                self.assertEqual(result.stdout, "")
-
-        source.write_text('{"schema": 3, "schema": 3}', encoding="utf-8")
-        result = self.run_qg("map", str(source), include_repo=False, cwd=self.base)
-        self.assertEqual(result.returncode, 2, output(result))
-        self.assertIn(str(source), result.stderr)
-        self.assertIn("duplicate name 'schema'", result.stderr)
-        self.assertEqual(result.stdout, "")
-
-    def test_output_error_names_destination(self) -> None:
-        self.commit_all()
-        checked = self.run_qg("check", "--full", "--json")
-        self.assertEqual(checked.returncode, 0, output(checked))
-        source = self.add_file("result.json", checked.stdout)
-        result = self.run_qg("map", str(source), "--output", str(self.base), include_repo=False)
-        self.assertEqual(result.returncode, 2, output(result))
-        self.assertIn(str(self.base), result.stderr)
-        self.assertEqual(result.stdout, "")
-
-    def test_map_preserves_snapshot_and_rejects_codecharta_flag(self) -> None:
-        edge = {"source": "src/café.ts", "target": "helper.ts", "line": 1, "kind": "import"}
-        check = {
-            "execution": "completed", "outcome": "pass", "satisfied": True, "reason": None, "findings": [],
-        }
-        document = {
-            **gate_result.error_document(None, "fixture"),
-            "scope": "full",
-            "checks": [
-                {**check, "id": "inventory", "adapter": "inventory", "measurement": {"inventory": [
-                    {"path": "src/café.ts", "class": "typescript", "lines": 3, "kind": "text"},
-                    {"path": "README.md", "class": "doc", "lines": 1, "kind": "text"},
-                ]}},
-                {**check, "id": "second-graph", "adapter": "module_graph",
-                 "measurement": {"edges": [edge, edge], "modules": ["src/café.ts", "helper.ts"]}},
-                {**check, "id": "module-graph", "adapter": "module_graph",
-                 "measurement": {"edges": [edge, {**edge, "line": 3}]}},
-            ],
-        }
-        source = self.add_file("result.json", json.dumps(document))
-        destination = self.base / "map.json"
-
-        stdout = self.run_qg("map", str(source), include_repo=False, cwd=self.base)
-        written = self.run_qg(
-            "map", str(source), "--output", str(destination), include_repo=False, cwd=self.base,
-        )
-        self.assertEqual(stdout.returncode, 0, output(stdout))
-        self.assertEqual(written.returncode, 0, output(written))
-        self.assertEqual(stdout.stderr, "")
-        self.assertEqual(written.stderr, "")
-        self.assertEqual(written.stdout, "")
-        snapshot = destination.read_bytes()
-        self.assertEqual(stdout.stdout.encode("utf-8"), snapshot)
-        self.assertEqual(sha256(snapshot).hexdigest(),
-                         "e77e97be0c70885fab8dbc4780007f6de3bcdcf90bf791650d4cea5101a8c065")
-        edges = report_rows(self.parse_json(stdout), "module_graph_edges")
-        self.assertEqual(edges, [
-            {"source": "module_graph", "from": "src/café.ts", "to": "helper.ts", "count": 3},
-        ])
-
-        rejected = self.run_qg("map", str(source), "--codecharta", include_repo=False, cwd=self.base)
-        self.assertEqual(rejected.returncode, 2, output(rejected))
-        self.assertIn("unrecognized arguments: --codecharta", rejected.stderr)
-        self.assertEqual(rejected.stdout, "")
 
 
 class RecordCliTests(FixtureCase):

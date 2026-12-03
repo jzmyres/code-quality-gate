@@ -2622,14 +2622,11 @@ and could block fixes to module boundaries.
 ```sh
 python3 -I qg.py check --map repo-map.json
 python3 -I qg.py --repo DIR survey --map repo-map.json
-python3 -I qg.py map RESULT.json --output repo-map.json
 ```
 
-`check --map PATH` writes the snapshot of that run to `PATH`. The flag also works with `--json`.
-Save a `check --json` result to supply `RESULT.json`. The map command also works outside a
-checkout and writes to stdout by default. An unreadable or invalid result exits 2 and names the
-input file. This repository's `make check` maps the JSON from its full gate run and fails if
-the map refuses it.
+`check --map PATH` writes the repository map for that run to `PATH`. The flag also works
+with `--json`. This repository's `make check` writes the map to `/dev/null` in its full gate run
+and fails if projection fails.
 
 `survey --map PATH` maps a Git work tree from tracked files without reading its
 `quality-gate.toml`. It assigns every tracked file, including Gitlinks, to its

@@ -2826,22 +2826,13 @@ def _require_verdicts(document: JsonObject, success_decisions: Mapping[str, str]
     _require(condition=isinstance(state, str) and state in verdicts, field="state")
 
 
-def read_repository_map(
-    source: Path, success_decisions: Mapping[str, str], *, adapters: Mapping[str, PolicyAdapter],
-) -> _Record:
-    """Read a saved run document and project the repository map."""
-    return project_repository_map(source.read_text(encoding="utf-8"), success_decisions, adapters=adapters)
+class _RepositoryMapError(UsageError, ValueError):
+    """A map validation failure that the CLI reports as a command error."""
 
 
-def project_repository_map(
-    result: str, success_decisions: Mapping[str, str], *, adapters: Mapping[str, PolicyAdapter],
-    survey_definitions: Mapping[str, int | None] | None = None,
+def _project_map(
+    parsed: _MapInput, survey_definitions: Mapping[str, int | None] | None,
 ) -> _Record:
-    """Validate a run document and project its recorded evidence."""
-    document = mapping(load_json(result), "check result")
-    _require_verdicts(document, success_decisions)
-    survey = survey_definitions is not None
-    parsed = _read_map_input(document, adapters, survey_definitions)
     checks, layers, history = parsed.checks, parsed.layers, parsed.history
     findings = {check["id"]: _map_findings(check) for check in checks}
     edges = _map_edges(checks, history)
@@ -2849,7 +2840,7 @@ def project_repository_map(
         edges["module_graph_edges"] = []
     return {
         SCHEMA_FIELD: "repo-map/1",
-        "survey": survey,
+        "survey": survey_definitions is not None,
         **parsed.run,
         **_omissions(checks, layers),
         **_map_check_reports(checks),
@@ -2866,6 +2857,20 @@ def project_repository_map(
         "hotspot_formula": dict(HOTSPOT_FORMULA),
         "modules": _map_tree(parsed, findings, edges["module_graph_edges"], survey_definitions),
     }
+
+
+def project_repository_map(
+    result: str, success_decisions: Mapping[str, str], *, adapters: Mapping[str, PolicyAdapter],
+    survey_definitions: Mapping[str, int | None] | None = None,
+) -> _Record:
+    """Validate a run document and project its recorded evidence."""
+    try:
+        document = mapping(load_json(result), "check result")
+        _require_verdicts(document, success_decisions)
+        parsed = _read_map_input(document, adapters, survey_definitions)
+        return _project_map(parsed, survey_definitions)
+    except (KeyError, ValueError) as error:
+        raise _RepositoryMapError(f"map: cannot project check result: {error}") from error
 
 
 def _validate_module_size(size: JsonObject) -> None:
@@ -2900,8 +2905,8 @@ def _validate_public_definitions(public_definitions: JsonObject) -> None:
              field="module public_definitions count")
 
 
-def format_repository_map(snapshot: _Record) -> str:
-    """Serialize a repository map for stdout or a file."""
+def _format_repository_map(snapshot: _Record) -> str:
+    """Validate and serialize a repository map."""
     for module in _map_list(snapshot.get("modules"), dict, "modules"):
         ownership = mapping(module.get("ownership"), "module ownership")
         _require(
@@ -2916,9 +2921,11 @@ def format_repository_map(snapshot: _Record) -> str:
 def write_repository_map(path: str, snapshot: _Record) -> None:
     """Write a repository map to the requested path."""
     try:
-        Path(path).write_text(format_repository_map(snapshot), encoding="utf-8")
+        Path(path).write_text(_format_repository_map(snapshot), encoding="utf-8")
     except OSError as error:
         raise UsageError(f"map: cannot write {path}: {error}") from error
+    except ValueError as error:
+        raise _RepositoryMapError(f"map: cannot write {path}: {error}") from error
 
 
 def _check_summary(check: _MapCheck) -> _Record:

@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Never
 
 from . import checks
-from .adapters import ADAPTERS, load_config
+from .adapters import load_config
 from .files import (
     STANDALONE_BUILTINS,
     CheckScope,
@@ -21,15 +21,7 @@ from .files import (
     resolve_repo,
     resolve_scope,
 )
-from .gate_result import (
-    NAME_FIELD,
-    PATH_FIELD,
-    add_scope,
-    error_document,
-    format_repository_map,
-    read_repository_map,
-    write_repository_map,
-)
+from .gate_result import NAME_FIELD, PATH_FIELD, add_scope, error_document
 from .policy import HYGIENE, INVENTORY, LAYER_ORDER, Config, GateError, UsageError
 from .runner import ScratchCleanupError, apply_memory_limit, scratch_run
 from .survey import command_survey
@@ -44,7 +36,6 @@ from .trust import Trust, prepare_trust
 from .worklist import command_debt, command_worklist
 
 _CHECK_COMMAND = "check"
-_MAP_COMMAND = "map"
 _SURVEY_COMMAND = "survey"
 
 
@@ -165,12 +156,6 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="write one JSON debt document to stdout",
     )
-    mapping = commands.add_parser(
-        _MAP_COMMAND,
-        help="project a saved check result into a repository map with available churn and hotspots",
-    )
-    mapping.add_argument("result", metavar="RESULT.json")
-    mapping.add_argument("--output", metavar="PATH", help="write the map to PATH instead of stdout")
     survey = commands.add_parser(_SURVEY_COMMAND, help="map a Git work tree using its tracked source files")
     survey.add_argument("--map", dest="map_path", metavar="PATH", required=True, help="write the map to PATH")
     return parser
@@ -199,8 +184,6 @@ class _Options:
     reason: str | None = None
     check_ids: list[str] = field(default_factory=list)
     revision: str | None = None
-    result: str = ""
-    output: str | None = None
 
     def check_scope(self) -> CheckScope | None:
         if self.command != _CHECK_COMMAND:
@@ -302,19 +285,6 @@ def _run_tools(args: _Options) -> int:
     return command_tools_path(lock, args.name)
 
 
-def _run_map(args: _Options) -> int:
-    source = Path(args.result)
-    try:
-        projection = read_repository_map(source, checks.DECISION_MESSAGES, adapters=ADAPTERS)
-        if args.output is None:
-            print(format_repository_map(projection), end="")
-        else:
-            write_repository_map(args.output, projection)
-    except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError) as error:
-        raise UsageError(f"map: invalid check result {args.result}: {error}") from error
-    return 0
-
-
 def _load_trust(root: Path, args: _Options, invocation: _Invocation) -> Trust:
     assert args.policy_from is not None
     trust = prepare_trust(root, args.policy_from, args.allow_protected)
@@ -355,9 +325,6 @@ def _run_trusted_inventory(root: Path, args: _Options, invocation: _Invocation) 
         return code
     finally:
         trust.close()
-
-
-_STANDALONE_COMMANDS = {"tools": _run_tools, _MAP_COMMAND: _run_map}
 
 
 _TRUSTED_COMMANDS = {
@@ -442,7 +409,7 @@ def _report_cli_error(
 ) -> int:
     if not isinstance(error, UsageError) and args.command not in (_CHECK_COMMAND, _SURVEY_COMMAND):
         raise error
-    if "--json" in raw and args.command != _MAP_COMMAND:
+    if "--json" in raw:
         _print_error_document(root, str(error), raw, args, invocation)
     notes: tuple[str, ...] = tuple(vars(error).get("__notes__", ()))
     print(error, *notes, sep="\n", file=sys.stderr)
@@ -459,9 +426,8 @@ def _main(raw: list[str], args: _Options) -> int:
     invocation = _Invocation()
     try:
         with tool_cache_override(args.tools_dir):
-            standalone = _STANDALONE_COMMANDS.get(args.command)
-            if standalone is not None:
-                return standalone(args)
+            if args.command == "tools":
+                return _run_tools(args)
             if args.command == _SURVEY_COMMAND:
                 assert args.map_path is not None
                 return command_survey(resolve_repo(args.repo), args.map_path)

@@ -2473,9 +2473,9 @@ window, `check --prune change-hub` can remove the resolved entry.
 
 ## Repository map
 
-`check --map PATH` writes the repository map for the run that just executed. It uses the same
-projection as `map` and can be combined with `--json`. Without `--map`, `check` writes no snapshot.
-An output write failure exits 2 and names `PATH`.
+`check --map PATH` writes the repository map for the run that just executed. It can be
+combined with `--json`. `check` writes a snapshot only when `--map` is supplied.
+A map projection or write failure exits 2, even if the check also failed. A write failure names `PATH`.
 
 `qg.py --repo DIR survey --map PATH` builds an in-memory policy from tracked
 files using supported language suffixes. It runs the enforced module graph
@@ -2484,14 +2484,10 @@ file to its top-level folder and uses `root` for top-level files. It records
 the derived policy digest and reports graph findings with the usual evidence.
 Survey exits 0 whenever it writes the snapshot.
 
-`map RESULT.json [--output PATH]` projects a saved schema-3 or schema-4 check result.
-It writes one JSON document to stdout or to `PATH`. Invalid and missing inputs are usage
-errors that name the input. The projection uses the saved evidence and reads no checkout.
-
 | Field | Contents |
 | --- | --- |
 | `schema` | The string `repo-map/1`. |
-| `survey` | Boolean. True for `survey --map` and false for `check --map` or a saved check result projected with `map`. |
+| `survey` | Boolean. True for `survey --map` and false for `check --map`. |
 | `revision`, `dirty`, `policy_sha256`, `decision`, `state` | The corresponding gate result fields. |
 | `scope` | `full` for full, prune or record runs, and `targeted` for targeted or partial runs. |
 | `result_scope` | The original scope spelling from the gate. |

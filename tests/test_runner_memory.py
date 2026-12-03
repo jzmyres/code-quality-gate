@@ -141,8 +141,8 @@ class MemoryLimitTests(FixtureCase):
             "    sys.stdout.write(result.stdout_text)\n"
             "    sys.stderr.write(result.stderr_text)\n"
             "    return result.returncode\n"
-            "cli._STANDALONE_COMMANDS['map'] = run_child\n"
-            "sys.argv[1:] = ['map', 'unused.json']\n"
+            "cli._run_tools = run_child\n"
+            "sys.argv[1:] = ['tools', 'path', 'unused']\n"
             "raise SystemExit(cli.main())\n"
         )
         script = self.base / "memory-command.py"
