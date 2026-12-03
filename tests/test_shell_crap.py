@@ -69,7 +69,12 @@ class ShellCrapTests(FixtureCase):
         check = self.check_by_id(document, "shell-crap")
         rows = {row["subject"]: row for row in report_rows(check, "measurement", "function_measurements")}
         self.assertNotIn("public", rows["example.sh:hello"])
-        module, = report_rows(json.loads(destination.read_text(encoding="utf-8")), "modules")
+        modules = {
+            module["name"]: module
+            for module in report_rows(json.loads(destination.read_text(encoding="utf-8")), "modules")
+        }
+        module = modules.get("root", {})
+        self.assertEqual(module.get("ownership"), {"status": "derived", "rule": "top-level folder"})
         self.assertEqual(module.get("public_definitions"), {
             "status": "not measured", "reason": "no public-name rule for shell-crap",
         })

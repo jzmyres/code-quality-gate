@@ -38,10 +38,34 @@ class SurveyTests(FixtureCase):
         self.assertEqual(edges, {("a/one.py", "b/two.py"), ("b/two.py", "a/one.py")})
         self.assertIn("module-graph", report_array(snapshot, "failed_checks"))
         findings = report_rows(report_rows(first, "files")[0], "findings", "module-graph", "items")
-        measurements = [report_object(row, "finding", "measurement") for row in findings]
+        measurements = [measurement for row in findings
+                        if "component" in (measurement := report_object(row, "finding", "measurement"))]
         self.assertIn(["a/one.py", "b/two.py"], [row["component"] for row in measurements])
         self.assertIn("folder-cycle", [row.get("rule") for row in measurements])
         self.assertEqual(self.git("status", "--porcelain").stdout, "")
+
+    def test_survey_derives_modules_without_open_interface_findings(self) -> None:
+        """Project folder owners without declaring module interfaces in the survey."""
+        self.config_path.unlink()
+        (self.repo / "a.py").unlink()
+        self.add_file("a/one.py", "def one():\n    return 1\n")
+        self.add_file("a/two.py", "def two():\n    return 2\n")
+        self.add_file("script.sh", "#!/bin/sh\nprintf 'hello\\n'\n")
+        self.commit_all()
+        path = self.base / "survey.json"
+
+        result = self.run_qg("survey", "--map", str(path), env=self.default_tool_env())
+        self.assertEqual(result.returncode, 0, output(result))
+        snapshot = report_object(json.loads(path.read_text(encoding="utf-8")))
+        modules = {row["name"]: row for row in report_rows(snapshot, "modules")}
+        self.assertEqual({
+            node["name"]: [file["path"] for file in report_rows(node, "files")]
+            for node in modules.values() if node["name"] != "unassigned"
+        }, {"a": ["a/one.py", "a/two.py"], "root": ["script.sh"]})
+        for name in ("a", "root"):
+            self.assertEqual(modules[name]["ownership"], {"status": "derived", "rule": "top-level folder"})
+        self.assertNotIn("open-interface", path.read_text(encoding="utf-8"))
+        self.assertEqual(snapshot["failed_checks"], [], output(result))
 
     def test_survey_ignores_checkout_policy_and_untracked_sources(self) -> None:
         """Count public Python definitions and exclude untracked files."""
@@ -106,7 +130,7 @@ class SurveyTests(FixtureCase):
         self.assertIs(snapshot["survey"], expr2=False)
 
     def test_derived_policy_assigns_each_source_to_its_language_and_module(self) -> None:
-        """Derive classes, entry points and allowed dependencies from tracked paths."""
+        """Select the graph check by language and leave module ownership to the map."""
         from quality_gate import survey
 
         suffixes = survey._source_suffixes()
@@ -117,8 +141,8 @@ class SurveyTests(FixtureCase):
         config = survey._survey_policy(self.repo, {**code, "README.md": "other"}, code)
         self.assertEqual(files.selection_classes(config, config.checks["module-graph"]), ["bash", "python"])
         self.assertEqual(config.classes["other"].checks, ())
-        self.assertEqual(config.modules["a"].entry_points, ("a/one.py",))
-        self.assertEqual(config.modules["a"].allowed_dependencies, ("root",))
+        self.assertEqual(config.modules, {})
+        self.assertIs(config.modules_declared, expr2=False)
 
     def test_public_definition_counts_use_the_map_source(self) -> None:
         """Aggregate recorded function scores for check maps and survey counts for survey maps."""

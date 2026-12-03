@@ -2667,9 +2667,10 @@ input file. This repository's `make check` maps the JSON from its full gate run 
 the map refuses it.
 
 `survey --map PATH` maps a Git work tree from tracked files without reading its
-`quality-gate.toml`. It groups supported source files by top-level directory, with
-top-level source files in `root`. It writes the map to `PATH` and exits 0 when
-the snapshot is written, including when the graph reports findings.
+`quality-gate.toml`. It derives modules from top-level folders, with top-level
+source files in `root`, and reports only structural module-graph rules. It writes
+the map to `PATH` and exits 0 when the snapshot is written, including when the graph
+reports findings.
 
 The `repo-map/1` snapshot records the revision, dirty state, policy digest, `state`, `decision`, run scope,
 diff base, failed checks, and checks whose evidence is missing. It preserves unresolved edges,

@@ -5,7 +5,6 @@ import hashlib
 import json
 import os
 import tempfile
-from collections import defaultdict
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -30,23 +29,6 @@ _POLICY_FILE = "quality-gate.toml"
 _GLOB_LITERALS = str.maketrans({"[": "[[]", "*": "[*]", "?": "[?]"})
 
 
-def _module_members(code: dict[str, str]) -> dict[str, list[str]]:
-    groups: dict[str, list[str]] = defaultdict(list)
-    for path in code:
-        first, separator, _ = path.partition("/")
-        groups[first if separator else "root"].append(path)
-    return groups
-
-
-def _module_patterns(paths: list[str]) -> tuple[str, ...]:
-    patterns: dict[str, None] = {}
-    for path in paths:
-        first, separator, _ = path.partition("/")
-        pattern = first.translate(_GLOB_LITERALS) + ("/*" if separator else "")
-        patterns[pattern] = None
-    return tuple(patterns)
-
-
 def _survey_policy(root: Path, classified: dict[str, str], code: dict[str, str]) -> policy.Config:
     languages = sorted(set(code.values()))
     classes = {
@@ -54,14 +36,6 @@ def _survey_policy(root: Path, classified: dict[str, str], code: dict[str, str])
         for name in languages
     }
     classes[_OTHER] = policy.ClassDef(name=_OTHER, code=False, description="Other tracked files", checks=())
-    groups = _module_members(code)
-    modules = {
-        name: policy.ModuleDef(
-            files=_module_patterns(paths), entry_points=tuple(paths),
-            allowed_dependencies=tuple(sorted(groups.keys() - {name})),
-        )
-        for name, paths in groups.items()
-    }
     path = root / _POLICY_FILE
     check = survey_graph_check(root, path, languages)
     digest = hashlib.sha256(json.dumps([check.metric_version, classified], sort_keys=True).encode())
@@ -73,7 +47,7 @@ def _survey_policy(root: Path, classified: dict[str, str], code: dict[str, str])
             for index, (name, language) in enumerate(classified.items())
         ),
         max_bytes=policy.DEFAULT_MAX_BYTES, checks={_GRAPH: check},
-        required_tiers=(), not_applicable=(), modules=modules, modules_declared=True,
+        required_tiers=(), not_applicable=(), modules={}, modules_declared=False,
         capabilities={}, policy_sha256=digest.hexdigest(),
     )
 

@@ -2420,9 +2420,13 @@ def _unresolved(checks: list[_MapCheck]) -> list[_Record]:
     ]
 
 
-def _add_measured_paths(files: dict[str, _FileNode], check: _MapCheck) -> None:
+def _map_graph_paths(check: _MapCheck) -> list[str]:
     paths = check["measurement"].get(GRAPH_MODULES_FIELD, [])
-    for path in _map_list(paths, str, "measurement.modules"):
+    return _map_list(paths, str, "measurement.modules")
+
+
+def _add_measured_paths(files: dict[str, _FileNode], check: _MapCheck) -> None:
+    for path in _map_graph_paths(check):
         _finding_rows(_file_node(files, path), check["id"])
     selection = mapping(check.get("selection", {}), "selection")
     selected = selection.get("selected", {})
@@ -2635,6 +2639,9 @@ def _history_edges(measurement: JsonObject) -> list[_Record]:
     return edges
 
 
+_DERIVED_OWNERSHIP: Final[_Record] = {"status": "derived", RULE_FIELD: "top-level folder"}
+
+
 def _map_owners(checks: list[_MapCheck]) -> dict[str, str] | None:
     for check in checks:
         value = check["measurement"].get(OWNERS_FIELD)
@@ -2642,6 +2649,32 @@ def _map_owners(checks: list[_MapCheck]) -> dict[str, str] | None:
             owners = mapping(value, "measurement.owners")
             return {path: _map_text(owners, path) for path in owners}
     return None
+
+
+def _derive_map_owners(paths: Iterable[str]) -> dict[str, str]:
+    owners = {}
+    for path in paths:
+        folder, separator, _ = path.partition("/")
+        owners[path] = folder if separator else "root"
+    return owners
+
+
+def _inventory_code_paths(inventory: list[JsonObject], code_classes: set[str]) -> set[str]:
+    return {
+        _map_text(row, PATH_FIELD)
+        for row in inventory
+        if isinstance(name := row.get(OBLIGATION_CLASS_FIELD), str)
+        and name in code_classes and row.get(KIND_FIELD) != "gitlink"
+    }
+
+
+def _map_code_paths(
+    document: JsonObject, inventory: list[JsonObject], checks: list[_MapCheck],
+) -> set[str]:
+    obligations = _map_list(document["obligations"], dict, "obligations")
+    code_classes = {name for row in obligations if isinstance(name := row.get(OBLIGATION_CLASS_FIELD), str)}
+    paths = {path for check in checks for path in _map_graph_paths(check)}
+    return paths | _inventory_code_paths(inventory, code_classes)
 
 
 def _map_layer_checks(layer: JsonObject) -> list[str]:
@@ -2673,31 +2706,20 @@ def _module_findings(
 
 
 def _module_files(
-    files: dict[str, _FileNode], owners: dict[str, str],
+    files: dict[str, _FileNode], source: _MapInput,
 ) -> dict[str | None, list[_FileNode]]:
     by_module: dict[str | None, list[_FileNode]] = defaultdict(list)
     for path in sorted(files):
-        by_module[owners.get(path)].append(files[path])
+        by_module[source.owners.get(path)].append(files[path])
+    if not by_module and source.ownership == _DERIVED_OWNERSHIP:
+        by_module[None] = []
     return by_module
 
 
-def _module_node(
-    name: str | None, files: list[_FileNode], counts: dict[str, int], layer_counts: dict[str, int],
-    overlays: _Record,
-) -> _Record:
+def _module_size(files: list[_FileNode]) -> _Record:
     text_lines = [_map_integer(file, "lines") for file in files if file.get(KIND_FIELD) == "text"]
     return {
-        NAME_FIELD: name if name is not None else "unassigned",
-        "ownership": {"status": "measured"},
-        "layer_debt": {"status": "measured", "counts": layer_counts},
-        "size": {
-            "status": "measured",
-            "files": len(files),
-            "text_files": len(text_lines),
-            "lines": sum(text_lines),
-        },
-        **overlays,
-        "finding_counts": counts, "files": files,
+        "status": "measured", "files": len(files), "text_files": len(text_lines), "lines": sum(text_lines),
     }
 
 
@@ -2708,24 +2730,20 @@ def _map_modules(
     edges: _ModuleGraphEdges,
     definitions: Mapping[str | None, _Record],
 ) -> list[_Record]:
-    owners = source.owners
-    file_owners = owners or {}
-    by_module, debt = _module_findings(file_owners, findings, source.layers)
-    incoming = _incoming_modules(edges, file_owners) if isinstance(edges, list) else {}
-    by_name = _module_files(files, file_owners)
-    status_fields = {}
-    if owners is None:
-        by_name.setdefault(None, [])
-        missing = _map_missing("module-graph did not record ownership")
-        status_fields = {"ownership": missing, "layer_debt": missing}
+    by_module, debt = _module_findings(source.owners, findings, source.layers)
+    incoming = _incoming_modules(edges, source.owners) if isinstance(edges, list) else {}
+    by_name = _module_files(files, source)
     names = sorted(by_name, key=lambda name: (name is None, name or ""))
     return [
         {
-            **_module_node(name, by_name[name], _finding_counts(by_module[name]), dict(debt[name]), {
-                "fan_in": _module_fan_in(name, edges, incoming),
-                "public_definitions": definitions.get(name, {"status": "measured", "count": 0}),
-            }),
-            **status_fields,
+            NAME_FIELD: name if name is not None else "unassigned",
+            "ownership": source.ownership.copy(),
+            "layer_debt": {"status": "measured", "counts": dict(debt[name])},
+            "size": _module_size(by_name[name]),
+            "fan_in": _module_fan_in(name, edges, incoming),
+            "public_definitions": definitions.get(name, {"status": "measured", "count": 0}),
+            "finding_counts": _finding_counts(by_module[name]),
+            "files": by_name[name],
         }
         for name in names
     ]
@@ -2790,7 +2808,7 @@ def _map_tree(
 ) -> list[_Record]:
     files: dict[str, _FileNode] = {}
     function_rows: dict[str | None, list[tuple[str, _Record]]] = defaultdict(list)
-    owners = source.owners or {}
+    owners = source.owners
     for path in [*source.changed_paths, *owners]:
         _file_node(files, path)
     _attach_inventory(files, source.inventory, survey=survey_definitions is not None)
@@ -2877,7 +2895,8 @@ def _map_run_fields(document: JsonObject) -> _Record:
 class _MapInput:
     run: _Record
     checks: list[_MapCheck]
-    owners: dict[str, str] | None
+    owners: dict[str, str]
+    ownership: _Record
     inventory: list[JsonObject]
     layers: list[JsonObject]
     history: JsonObject
@@ -2893,17 +2912,34 @@ def _map_inventory(checks: list[_MapCheck]) -> list[JsonObject]:
     return []
 
 
+def _map_ownership(
+    document: JsonObject, inventory: list[JsonObject], checks: list[_MapCheck],
+    survey_definitions: Mapping[str, int | None] | None,
+) -> tuple[dict[str, str], _Record]:
+    owners = _map_owners(checks)
+    if owners is not None:
+        return owners, {"status": "measured"}
+    paths = (
+        survey_definitions if survey_definitions is not None else _map_code_paths(document, inventory, checks)
+    )
+    return _derive_map_owners(paths), _DERIVED_OWNERSHIP
+
+
 def _read_map_input(
-    document: JsonObject, adapters: Mapping[str, PolicyAdapter], *, survey: bool,
+    document: JsonObject, adapters: Mapping[str, PolicyAdapter],
+    survey_definitions: Mapping[str, int | None] | None,
 ) -> _MapInput:
     active = document.get("active_layer")
     if active is not None and not isinstance(active, str):
         raise ValueError("invalid active_layer")
-    checks = _map_validate(document, adapters, survey=survey)
+    checks = _map_validate(document, adapters, survey=survey_definitions is not None)
+    inventory = _map_inventory(checks)
+    owners, ownership = _map_ownership(document, inventory, checks, survey_definitions)
     return _MapInput(
         checks=checks,
-        owners=_map_owners(checks),
-        inventory=_map_inventory(checks),
+        owners=owners,
+        ownership=ownership,
+        inventory=inventory,
         layers=_map_list(document.get("layers", []), dict, "layers"),
         history=_history_measurement(document),
         run=_map_run_fields(document),
@@ -3147,10 +3183,12 @@ def project_repository_map(
     document = mapping(load_json(result), "check result")
     _require_verdicts(document, success_decisions)
     survey = survey_definitions is not None
-    parsed = _read_map_input(document, adapters, survey=survey)
+    parsed = _read_map_input(document, adapters, survey_definitions)
     checks, layers, history = parsed.checks, parsed.layers, parsed.history
     findings = {check["id"]: _map_findings(check) for check in checks}
     edges = _map_edges(checks, history)
+    if survey_definitions is not None and not survey_definitions:
+        edges["module_graph_edges"] = []
     return {
         SCHEMA_FIELD: "repo-map/1",
         "survey": survey,
@@ -3207,6 +3245,10 @@ def _validate_public_definitions(public_definitions: JsonObject) -> None:
 def format_repository_map(snapshot: _Record) -> str:
     """Serialize a repository map for stdout or a file."""
     for module in _map_list(snapshot.get("modules"), dict, "modules"):
+        ownership = mapping(module.get("ownership"), "module ownership")
+        _require(
+            condition=ownership in ({"status": "measured"}, _DERIVED_OWNERSHIP), field="module ownership",
+        )
         _validate_module_size(mapping(module.get("size"), "module size"))
         _validate_module_fan_in(mapping(module.get("fan_in"), "module fan_in"))
         _validate_public_definitions(mapping(module.get("public_definitions"), "module public_definitions"))

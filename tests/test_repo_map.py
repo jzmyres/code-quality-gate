@@ -167,7 +167,8 @@ class RepoMapTests(FixtureCase):
         ]
         snapshot = self._map_document(document)
         totals = {"blocking": 1, "baselined": 1, "measurement": 1}
-        module, = report_rows(snapshot, "modules")
+        module = next(row for row in report_rows(snapshot, "modules") if row["name"] == "pkg")
+        self.assertEqual(module["ownership"], {"status": "derived", "rule": "top-level folder"})
         self.assertEqual(module["finding_counts"], totals)
         file = next(row for row in report_rows(module, "files") if row["path"] == source)
         self.assertEqual(file["finding_counts"], totals)
@@ -279,12 +280,10 @@ class RepoMapTests(FixtureCase):
             {"check": "tree", "edge": report_array(tree, "measurement", "unresolved")[0]},
         ])
         self.assertEqual(report_value(source, "findings", "tree"), {"status": "measured", "items": []})
-        module, = report_rows(snapshot, "modules")
-        self.assertEqual(module["name"], "unassigned")
-        for overlay in ("ownership", "layer_debt"):
-            self.assertEqual(module[overlay], {
-                "status": "not measured", "reason": "module-graph did not record ownership",
-            })
+        module = next(row for row in report_rows(snapshot, "modules") if row["name"] == "pkg")
+        self.assertEqual(module["ownership"], {"status": "derived", "rule": "top-level folder"})
+        self.assertEqual(module["layer_debt"], {"status": "measured", "counts": {"detail": 3}})
+        self.assertEqual(module["public_definitions"], {"status": "measured", "count": 3})
 
     def test_modules_group_owned_files_and_count_layer_debt(self) -> None:
         self.write_config(MAP_CONFIG + "\n" + MODULE_MAP)
@@ -353,13 +352,17 @@ class RepoMapTests(FixtureCase):
 
     def test_module_fan_in_reuses_the_missing_graph_reason(self) -> None:
         _, snapshot = self.snapshot("--only", "tests")
-        module, = report_rows(snapshot, "modules")
+        modules = report_rows(snapshot, "modules")
+        module = next(row for row in modules if row["name"] == "pkg")
         self.assertEqual(module.get("fan_in"), {
             "status": "not measured", "reason": "no graph checks in the saved result",
         })
         self.assertEqual(module["fan_in"], snapshot["module_graph_edges"])
-        self.assertEqual(report_value(module, "size", "files"), len(report_rows(snapshot, "inventory")))
+        self.assertEqual(report_value(module, "size", "files"), 2)
         for field, malformed, invalid_key in (
+            ("ownership", {"status": "derived", "rule": "directory"}, "module ownership"),
+            ("ownership", {"status": "derived", "rule": "top-level folder", "extra": True},
+             "module ownership"),
             ("size", {"status": "measured", "files": True, "text_files": 0, "lines": 0}, "files"),
             ("fan_in", {"status": "not measured", "reason": 1}, "reason"),
         ):
@@ -491,6 +494,22 @@ reason = "Test data"
         unwritable = self.run_qg("check", "--only", "tree", "--map", str(self.base))
         self.assertEqual(unwritable.returncode, 2, output(unwritable))
         self.assertIn(f"map: cannot write {self.base}", unwritable.stderr)
+
+    def test_check_map_derives_modules_without_policy_modules(self) -> None:
+        destination = self.base / "live-map.json"
+        result = self.run_qg("check", "--full", "--map", str(destination), env=self.default_tool_env())
+        self.assertEqual(result.returncode, 0, output(result))
+        snapshot = report_object(json.loads(destination.read_text(encoding="utf-8")))
+        modules = {node["name"]: node for node in report_rows(snapshot, "modules")}
+        self.assertEqual(set(modules), {"pkg", "tests", "unassigned"})
+        for name in ("pkg", "tests"):
+            self.assertEqual(modules[name]["ownership"], {"status": "derived", "rule": "top-level folder"})
+        self.assertEqual([row["path"] for row in report_rows(modules["pkg"], "files")],
+                         ["pkg/a:literal.py", "pkg/loader.py"])
+        self.assertEqual([row["path"] for row in report_rows(modules["tests"], "files")],
+                         ["tests/test_sample.py"])
+        self.assertEqual(modules["pkg"]["layer_debt"], {"status": "measured", "counts": {"detail": 3}})
+        self.assertEqual(modules["pkg"]["public_definitions"], {"status": "measured", "count": 3})
 
     def test_failed_measurement_remains_unknown(self) -> None:
         self.add_file("tests/test_sample.py", "raise RuntimeError('coverage failed')\n")
