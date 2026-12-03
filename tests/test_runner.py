@@ -128,7 +128,6 @@ class WorkerCountTests(unittest.TestCase):
         self.enterContext(mock.patch.object(runner.os, "sched_getaffinity", return_value=set(range(12))))
 
     def test_default_workers_counts_affined_smt_siblings_once(self) -> None:
-        # Three cores, including one whose other sibling is outside the mask.
         for cpu, siblings in {2: 0x404, 10: 0x404, 5: 0x2020, 13: 0x2020, 7: 0x8080}.items():
             self._write_topology(cpu, siblings)
         with mock.patch.object(runner.os, "sched_getaffinity", return_value={2, 5, 7, 10, 13}):
