@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Callable, NamedTuple, NotRequired, Protocol, TypedDict, Unpack, runtime_checkable
 
 from . import policy, ratchet
-from .files import CheckSelection, DiffBaseOverride, MeasurementUnavailableError, select_files
+from .files import DiffBaseOverride, MeasurementUnavailableError, select_files
 from .gate_result import CheckResult
 from .graph_evidence import GraphCache
 from .policy import (
@@ -247,7 +247,6 @@ class AdapterContext:
     prior: dict[str, CheckResult]
     evidence_dir: Path
     base_override: DiffBaseOverride | None = None
-    selection: CheckSelection | None = None
     inventory_files: list[str] = field(kw_only=True)
     language_drivers: LanguageRegistry = field(kw_only=True)
     graph_cache: GraphCache | None = field(default=None, kw_only=True)

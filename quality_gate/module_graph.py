@@ -1469,7 +1469,7 @@ class _GraphRun:
         result = finish_ratchet(context.check, context.prefix, self.start, message, record=record)
         if contracts is not None:
             contracts.record(result)
-        reason = context.selection.reason if context.selection is not None else "full run"
+        reason = "full run"
         selection = CheckSelection(dict.fromkeys(source_kinds, reason), {}, reason)
         result.report_fields["selection"] = selection.report()
         return result
