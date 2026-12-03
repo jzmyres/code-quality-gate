@@ -8,7 +8,7 @@ import re
 import sys
 from collections import Counter
 from collections.abc import Callable, Iterable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TypedDict, TypeGuard
 
@@ -19,35 +19,15 @@ from .elisp_batch import batch_command
 from .files import ELISP_SUFFIX, PYTHON_SUFFIX, source_languages
 from .gate_result import (
     measurement_payload,
-    ACCESS_FIELD,
     KEY_FIELD,
-    LINE_FIELD,
-    NAME_FIELD,
-    PATH_FIELD,
     CheckResult,
     check_result,
 )
+from .languages import EnvironmentFinding
 from .policy import GateError, ParsedSpec, RawTable, baseline_path, check_keys, config_error, describe, string
 from .run_state import RunState, read_result
 from .runner import read_child, temporary_directory
 from .shell_syntax import parse_shell
-
-
-@dataclass(frozen=True)
-class Finding:
-    """Locate an environment read, write or computed access for policy comparison."""
-    name: str | None
-    path: str
-    line: int
-    access: str
-    signature: str | None = field(default=None, compare=False, repr=False)
-    keyed_read: bool = field(default=False, compare=False, repr=False)
-
-    def report(self) -> dict[str, str | int | None]:
-        """Export the access kind, variable spelling and source coordinates."""
-        return {
-            NAME_FIELD: self.name, PATH_FIELD: self.path, LINE_FIELD: self.line, ACCESS_FIELD: self.access,
-        }
 
 
 def _access_signature(node: ast.AST, key: ast.AST | str | None, access: str) -> str:
@@ -287,7 +267,7 @@ class _PythonReader(ast.NodeVisitor):
         self.names = PythonImports(tree.body).names
         self.constants = _string_constants(tree)
         self.path = path
-        self.findings: list[Finding] = []
+        self.findings: list[EnvironmentFinding] = []
         self.consumed: set[ast.AST] = set()
         _ChildEnvironments(tree).record(self, tree)
 
@@ -333,7 +313,9 @@ class _PythonReader(ast.NodeVisitor):
         signature = _access_signature(node, key, access)
         line: object = vars(node).get("lineno")
         assert isinstance(line, int)
-        self.findings.append(Finding(name, self.path, line, kind, signature, access == "read" and keyed))
+        self.findings.append(
+            EnvironmentFinding(name, self.path, line, kind, signature, access == "read" and keyed)
+        )
 
     def visit(self, node: ast.AST) -> None:
         if node not in self.consumed and self.environ(node):
@@ -465,14 +447,14 @@ def _string_constants(tree: ast.Module) -> dict[str, str]:
     return constants
 
 
-def _python_findings(root: Path, path: str) -> list[Finding]:
+def _python_findings(root: Path, path: str) -> list[EnvironmentFinding]:
     tree = ast.parse((root / path).read_bytes(), filename=path)
     reader = _PythonReader(tree, path)
     reader.visit(tree)
     return reader.findings
 
 
-def _elisp_findings(root: Path, files: list[str], budget: int) -> tuple[list[Finding], list[str]]:
+def _elisp_findings(root: Path, files: list[str], budget: int) -> tuple[list[EnvironmentFinding], list[str]]:
     helper = Path(__file__).with_name("elisp") / "qg-env-surface.el"
     names = " ".join(json.dumps(path, ensure_ascii=False) for path in files)
     try:
@@ -482,7 +464,7 @@ def _elisp_findings(root: Path, files: list[str], budget: int) -> tuple[list[Fin
             command = batch_command("emacs", helper, form)
             read_child(command, cwd=root, budget=budget)
             document = read_result(report, json.loads)
-        return [Finding(**row) for row in document["findings"]], document["errors"]
+        return [EnvironmentFinding(**row) for row in document["findings"]], document["errors"]
     except (OSError, TypeError, ValueError, KeyError) as error:
         return [], [f"cannot read Emacs Lisp files {', '.join(files)}: {error}"]
 
@@ -500,8 +482,8 @@ def _python_source(path: Path) -> bool:
 
 def measure(
     root: Path, files: list[str], *, budget: int = 30,
-    shell: tuple[Sequence[Finding], Sequence[str]] = ((), ()),
-) -> tuple[list[Finding], list[str]]:
+    shell: tuple[Sequence[EnvironmentFinding], Sequence[str]] = ((), ()),
+) -> tuple[list[EnvironmentFinding], list[str]]:
     """Read each selected file and return inventory rows and driver errors."""
     findings, errors = list(shell[0]), list(shell[1])
     elisp = []
@@ -539,7 +521,7 @@ class _EnvSurfaceSpec:
     allow: tuple[_AllowEntry, ...]
     allow_computed_python: bool
 
-    def permits(self, row: Finding) -> bool:
+    def permits(self, row: EnvironmentFinding) -> bool:
         if row.name is None:
             return self.allow_computed_python and not row.keyed_read and row.path.endswith(PYTHON_SUFFIX)
         return any(entry.matches(row.name) for entry in self.allow)
@@ -578,7 +560,7 @@ def _env_surface_spec(raw: RawTable, root: Path, path: Path, key: str) -> Parsed
                       baseline=baseline_path(raw, root, path, key))
 
 
-def _env_occurrence(row: Finding) -> static_findings.Occurrence:
+def _env_occurrence(row: EnvironmentFinding) -> static_findings.Occurrence:
     location = ratchet.Location(row.path, row.line, row.line)
     identity = (row.access, row.name, row.signature)
     return static_findings.Occurrence(row.path, identity, (location,), dict(row.report()))
@@ -597,7 +579,7 @@ class _EnvironmentMeasurement(TypedDict):
 
 def _env_result_without_baseline(
     context: AdapterContext, start: float, measurement: _EnvironmentMeasurement,
-    errors: list[str], violations: list[Finding],
+    errors: list[str], violations: list[EnvironmentFinding],
 ) -> CheckResult:
     for problem in errors:
         print(f"{context.prefix}: {problem}", file=sys.stderr)
@@ -630,7 +612,7 @@ def _run_env_surface(context: AdapterContext) -> CheckResult:
 
 def _measure_environment(
     context: AdapterContext, selected: list[str],
-) -> tuple[list[Finding], list[str]]:
+) -> tuple[list[EnvironmentFinding], list[str]]:
     try:
         sources = source_languages(context.root, selected, context.config, context.classes)
     except GateError as error:
@@ -645,7 +627,7 @@ def _measure_environment(
 
 
 type _EnvironmentDriver = Callable[
-    [Path, list[str], ShellCommentParser], tuple[list[Finding], list[str]],
+    [Path, list[str], ShellCommentParser], tuple[list[EnvironmentFinding], list[str]],
 ]
 
 

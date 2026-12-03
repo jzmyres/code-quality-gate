@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import itertools
 from collections.abc import Callable, Hashable, Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import StrEnum
 from functools import partial
 from pathlib import Path, PurePosixPath
@@ -22,6 +22,7 @@ from .comments import TOML as TOML
 from .comments import YAML as YAML
 from .comments import comment_language as comment_language
 from .files import select_files
+from .gate_result import ACCESS_FIELD, LINE_FIELD, NAME_FIELD, PATH_FIELD
 from .graph_evidence import EdgeDriver
 from .lint import DiagnosticDriver, LintSpec
 from .policy import AdapterSpec, CheckDef
@@ -32,8 +33,7 @@ if TYPE_CHECKING:
         api_shape, compat_shims, domain_model, names, numeric_literals,
         speculative_generality, swallowed_errors,
     )
-    from .env_surface import Finding as EnvironmentFinding
-    from .elisp_tests import SuiteProbe, SuiteTranslation
+    from .test_results import SuiteProbe, SuiteTranslation
     from .untyped_interior import Driver as UntypedInteriorDriver
 
 
@@ -131,6 +131,23 @@ class Language:
     surfaces: SurfaceDriver | None = None
     shapes: DefinitionShapeDriver | None = None
     numeric_literals: _CommentDriver[numeric_literals.Finding] | None = None
+
+
+@dataclass(frozen=True)
+class EnvironmentFinding:
+    """Locate an environment read, write or computed access for policy comparison."""
+    name: str | None
+    path: str
+    line: int
+    access: str
+    signature: str | None = field(default=None, compare=False, repr=False)
+    keyed_read: bool = field(default=False, compare=False, repr=False)
+
+    def report(self) -> dict[str, str | int | None]:
+        """Export the access kind, variable spelling and source coordinates."""
+        return {
+            NAME_FIELD: self.name, PATH_FIELD: self.path, LINE_FIELD: self.line, ACCESS_FIELD: self.access,
+        }
 
 
 type EnvironmentDriver = Callable[

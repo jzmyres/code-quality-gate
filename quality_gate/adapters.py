@@ -66,6 +66,7 @@ from .graph_evidence import DependencyEvidence as DependencyEvidence
 from .graph_evidence import ElispGraphRows
 from .graph_evidence import GraphCache as GraphCache
 from .json_input import JsonValue
+from .languages import EnvironmentFinding
 from .module_graph import validate_contract_selection as validate_contract_selection
 from .policy import Config
 from .policy import ConfigError as ConfigError
@@ -202,7 +203,7 @@ def _shell_outgoing_edges(root: Path, path: str) -> Iterator[tuple[str, str, str
 
 
 def _environment_occurrences(
-    result: tuple[list[env_surface.Finding], list[str]],
+    result: tuple[list[EnvironmentFinding], list[str]],
 ) -> Iterator[tuple[str, str, str | None]]:
     rows, errors = result
     if errors:

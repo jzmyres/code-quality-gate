@@ -1044,9 +1044,9 @@ Python and Emacs Lisp translate unittest and ERT records into the same per-test 
 `quality_gate/test_results.py` owns outcome classes, counts, verdicts, findings and report fields
 for both suite adapters. A suite with zero executed tests fails, including when every selected
 test is skipped. The report retains native outcomes and ERT expectedness and conditions.
-The gate's module contracts give each suite runner its own dependency boundary and prohibit
-direct imports of the ratchet finding type from either runner. The adapter registry supplies the
-shared judge's gate result and finding operations.
+The gate's module contracts give each suite runner its own dependency boundary. Both depend on
+core for shared test evidence. The adapter registry supplies the shared judge's gate result and
+finding operations.
 
 The parent gate samples the Python or ERT suite's process tree every 100 ms, using Linux
 `/proc` to read PSS and RSS. Workers report their PID and wall-clock test boundaries.
@@ -1514,8 +1514,7 @@ Python, Emacs Lisp and shell supply per-subject identities, source spans, comple
 points, points hit and reporting data. `quality_gate/crap.py` defines the score and builds findings.
 Coverage is points hit divided by measurable points, and CRAP is
 `CC^2 * (1 - cov)^3 + CC`. A zero-point measurement produces no finding and reports its supplied
-reason. The adapter registry supplies the generic finding and location constructors, and
-module contracts disallow direct ratchet imports by either measuring adapter.
+reason. The adapter registry supplies the generic finding and location constructors.
 Findings go through the generic
 ratchet with the identity as `subject` and the unrounded CRAP as `value`; the human report rounds to one
 decimal, comparisons do not. An untested CC-3 function has value `3^2 * 1^3 + 3 = 12`.

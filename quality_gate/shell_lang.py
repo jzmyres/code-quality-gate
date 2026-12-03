@@ -12,15 +12,15 @@ from functools import partial
 from pathlib import Path
 from types import NoneType
 
-from . import comments, compat_shims, crap, env_surface, numeric_literals, speculative_generality
+from . import comments, compat_shims, crap, numeric_literals, speculative_generality
 from . import swallowed_errors
 from .adapter_core import Measurement, Reporting
 from .comments import Finding, shebang_words
 from .graph_evidence import FunctionEvidence, FunctionSite
 from .json_input import JsonObject
 from .languages import (
-    BASH, KIND_FUNCTION, KIND_TABLE, CallSite, FileIndex, FunctionShape, LiteralUse, Mutation, Mutants,
-    NativeFunction, Owner,
+    BASH, KIND_FUNCTION, KIND_TABLE, CallSite, EnvironmentFinding, FileIndex, FunctionShape,
+    LiteralUse, Mutation, Mutants, NativeFunction, Owner,
     ShapeSources, TableReader, VariantShapes, Wrapper, has_letter, is_native_test_path,
     is_vocabulary_literal, source_mutation,
 )
@@ -589,12 +589,12 @@ _BASH_VARIABLES = frozenset("""
 class _ShellEnvironment:
     fields: _ShellFields
     assigned: set[str]
-    inferred: list[env_surface.Finding]
-    accesses: list[env_surface.Finding]
+    inferred: list[EnvironmentFinding]
+    accesses: list[EnvironmentFinding]
 
     def record(self, name: str | None, node: JsonObject, access: str, operation: str) -> None:
         line = self.fields.read(node, "Pos.Line", int)
-        row = env_surface.Finding(name, self.fields.source, line, access, operation)
+        row = EnvironmentFinding(name, self.fields.source, line, access, operation)
         (self.inferred if operation == "expansion" else self.accesses).append(row)
 
     def assignment(self, node: JsonObject, operation: str | None) -> None:
@@ -754,7 +754,7 @@ def _shell_environment(fields: _ShellFields, tree: JsonObject) -> _ShellEnvironm
 
 def measure_env_surface(
     root: Path, files: list[str], parse_shell: comments.ShellCommentParser,
-) -> tuple[list[env_surface.Finding], list[str]]:
+) -> tuple[list[EnvironmentFinding], list[str]]:
     """Extract static and computed environment accesses from parsed shell source."""
     findings, inferred, errors = [], [], []
     assigned: set[str] = set()

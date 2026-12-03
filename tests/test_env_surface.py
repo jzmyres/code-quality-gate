@@ -25,6 +25,7 @@ from support_json import report_object, report_rows
 
 from quality_gate import adapters, env_surface, policy, runner, shell_lang, shell_syntax
 from quality_gate.adapters import load_config
+from quality_gate.languages import EnvironmentFinding
 from quality_gate.ratchet import FindingResult
 
 __all__ = ()
@@ -84,7 +85,7 @@ reason = "selected shell fixture"
         rows, errors = env_surface.measure(self.repo, [path])
         self.assertEqual(errors, [])
         self.assertEqual(rows, [
-            env_surface.Finding(name, path, line, access)
+            EnvironmentFinding(name, path, line, access)
             for line, name, access in expected
         ])
 
@@ -186,7 +187,7 @@ class Example:
         self.assertFalse(reader.inherited(ast.Name(id="other")))
         reader.visit_Call(child)
         reader.environment_method(standalone, syntax_node(standalone.func, ast.Attribute))
-        self.assertEqual(reader.findings, [env_surface.Finding(None, "a.py", 3, "computed")])
+        self.assertEqual(reader.findings, [EnvironmentFinding(None, "a.py", 3, "computed")])
 
     def test_env_surface_mapping_reports_literal_and_computed_keys(self) -> None:
         tree = ast.parse(
@@ -373,8 +374,8 @@ def local(argv):
         for statement in body[2:]:
             reader.visit(statement)
         self.assertEqual(reader.findings, [
-            env_surface.Finding("READ", "a.py", 5, "read"),
-            env_surface.Finding("WRITE", "a.py", 6, "write"),
+            EnvironmentFinding("READ", "a.py", 5, "read"),
+            EnvironmentFinding("WRITE", "a.py", 6, "write"),
         ])
 
     def test_env_surface_star_import_visitor_ignores_non_os_imports(self) -> None:
@@ -382,7 +383,7 @@ def local(argv):
         reader = env_surface._PythonReader(tree, "a.py")
         for node in tree.body:
             reader.visit_ImportFrom(syntax_node(node, ast.ImportFrom))
-        self.assertEqual(reader.findings, [env_surface.Finding(None, "a.py", 3, "computed")])
+        self.assertEqual(reader.findings, [EnvironmentFinding(None, "a.py", 3, "computed")])
 
     def test_env_surface_python_shebang(self) -> None:
         self.assert_rows("script", '#!/usr/bin/env -S python3 -I\nimport os\nos.getenv("HOME")\n', [
@@ -476,9 +477,9 @@ def local(argv):
 
     def test_computed_python_maps_do_not_permit_unresolved_keyed_reads(self) -> None:
         spec = env_surface._EnvSurfaceSpec((), allow_computed_python=True)
-        self.assertTrue(spec.permits(env_surface.Finding(None, "a.py", 1, "computed")))
-        self.assertFalse(spec.permits(env_surface.Finding(None, "a.sh", 1, "computed")))
-        self.assertFalse(spec.permits(env_surface.Finding(None, "a.py", 1, "computed", keyed_read=True)))
+        self.assertTrue(spec.permits(EnvironmentFinding(None, "a.py", 1, "computed")))
+        self.assertFalse(spec.permits(EnvironmentFinding(None, "a.sh", 1, "computed")))
+        self.assertFalse(spec.permits(EnvironmentFinding(None, "a.py", 1, "computed", keyed_read=True)))
 
     def test_env_surface_shell_constructs(self) -> None:
         self.configure(shell=True)
@@ -528,9 +529,9 @@ def local(argv):
         environment.environment_command(b"env", report_rows(env, "Args")[1:], env)
         self.assertEqual(environment.assigned, {"INPUT", "CHILD"})
         self.assertEqual(environment.accesses, [
-            env_surface.Finding(None, path, 2, "computed"),
-            env_surface.Finding("LITERAL", path, 2, "read"),
-            env_surface.Finding("CHILD", path, 3, "write"),
+            EnvironmentFinding(None, path, 2, "computed"),
+            EnvironmentFinding("LITERAL", path, 2, "read"),
+            EnvironmentFinding("CHILD", path, 3, "write"),
         ])
 
     def test_shell_driver_diagnoses_invalid_assignment_fields(self) -> None:
@@ -545,7 +546,7 @@ def local(argv):
         rows, errors = shell_lang.measure_env_surface(
             self.repo, [broken, valid], parse_shell=mock.Mock(side_effect=[broken_tree, valid_tree]),
         )
-        self.assertEqual(rows, [env_surface.Finding("EXPORTED", valid, 1, "write")])
+        self.assertEqual(rows, [EnvironmentFinding("EXPORTED", valid, 1, "write")])
         self.assertEqual(errors, ["cannot read broken.sh: shfmt JSON field Naked must be bool"])
 
     def test_env_surface_shell_unparsable_names_the_file(self) -> None:
@@ -603,7 +604,7 @@ def local(argv):
         self.add_file("broken.el", "(getenv")
         self.add_file("valid.el", '(getenv "OK")')
         rows, errors = env_surface.measure(self.repo, ["broken.py", "broken.el", "valid.el"])
-        self.assertEqual(rows, [env_surface.Finding("OK", "valid.el", 1, "read")])
+        self.assertEqual(rows, [EnvironmentFinding("OK", "valid.el", 1, "read")])
         self.assertEqual(len(errors), 2)
         self.assertIn("broken.py", errors[0])
         self.assertIn("broken.el", errors[1])

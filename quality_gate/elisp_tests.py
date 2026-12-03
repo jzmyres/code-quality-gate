@@ -13,7 +13,7 @@ from itertools import zip_longest
 from pathlib import Path
 from typing import NotRequired, TypedDict, TypeGuard
 
-from quality_gate import policy, resources, test_results
+from quality_gate import lint, policy, resources, test_results
 from quality_gate.adapter_core import (
     AdapterContext,
     AdapterDescriptor,
@@ -36,16 +36,11 @@ from quality_gate.gate_result import (
 )
 from quality_gate.json_input import JsonObject, load_json
 from quality_gate.policy import (
-    DEFAULT_TESTS_BUDGET_SECONDS,
     AdapterSpec,
     GateError,
-    IntegerBounds,
     ParsedSpec,
     RawTable,
     UsageError,
-    config_error,
-    integer,
-    optional_string_list,
     string,
 )
 from quality_gate.run_state import RunState, read_result
@@ -147,55 +142,11 @@ def validate_report_version[Value](document: Value, version: str) -> None:
             raise ValueError(f"Emacs version {version} from preflight, got {shown!r}")
 
 
-def _resolved_path(root: Path, target: Path, path: Path, key: str, kind: str) -> Path:
-    try:
-        return (root / target).resolve()
-    except (OSError, RuntimeError) as error:
-        raise config_error(path, key, f"a repository-relative {kind}", str(error)) from error
-
-
-def _safe_relative(value: str, target: Path) -> bool:
-    return bool(value.strip()) and "\0" not in value and not target.is_absolute() and ".." not in target.parts
-
-
-def _relative_path(root: Path | None, value: str, path: Path, key: str, kind: str) -> None:
-    if root is None:
-        return
-    target = Path(value)
-    if not _safe_relative(value, target):
-        raise config_error(path, key, f"a repository-relative {kind}", repr(value))
-    resolved = _resolved_path(root, target, path, key, kind)
-    if not resolved.is_relative_to(root.resolve()):
-        raise config_error(path, key, f"a repository-relative {kind}", repr(value))
-    exists = resolved.is_file() if kind == "regular file" else resolved.is_dir()
-    if not exists:
-        raise config_error(path, key, f"a {kind}", f"{value!r} is missing or not a {kind}")
-
-
-def common_spec(
-    raw: RawTable, root: Path | None, path: Path, key: str
-) -> tuple[tuple[str, ...], str, int]:
-    """Read normalized Emacs load directories, executable and budget shared by lint and test checks."""
-    load_path = optional_string_list(raw, "load_path", path, f"{key}.load_path")
-    for index, directory in enumerate(load_path):
-        _relative_path(root, directory, path, f"{key}.load_path[{index}]", "directory")
-    emacs = string(raw, "emacs", path, f"{key}.emacs") if "emacs" in raw else "emacs"
-    if "\0" in emacs:
-        raise config_error(path, f"{key}.emacs", "a command without NUL", repr(emacs))
-    budget = integer(
-                 raw,
-                 "budget_seconds",
-                 path,
-                 f"{key}.budget_seconds",
-                 bounds=IntegerBounds(default=DEFAULT_TESTS_BUDGET_SECONDS, minimum=1))
-    return load_path, emacs, budget
-
-
 def _parse_spec(raw: RawTable, root: Path | None, path: Path, key: str) -> ElispTestsSpec:
     """Validate the ERT suite and its load settings against the configured source root."""
     suite = string(raw, "suite", path, f"{key}.suite")
-    _relative_path(root, suite, path, f"{key}.suite", "regular file")
-    return ElispTestsSpec(suite, *common_spec(raw, root, path, key))
+    lint.validate_relative_path(root, suite, path, f"{key}.suite", "regular file")
+    return ElispTestsSpec(suite, *lint.common_spec(raw, root, path, key))
 
 
 def _command(spec: ElispTestsSpec, root: Path, files: list[str], stage: Path, result: Path) -> list[str]:
@@ -232,8 +183,6 @@ class _ErtReport(TypedDict):
 
 
 type ErtTranslator = Callable[[list[_ErtResult]], list[test_results.TestRecord]]
-type SuiteProbe = Callable[[Path, AdapterSpec, Path, dict[str, str] | None], test_results.SuiteEvidence]
-type SuiteTranslation = Callable[..., list[test_results.TestRecord] | test_results.UnittestEvidence]
 
 
 def ert_records(rows: list[_ErtResult]) -> list[test_results.TestRecord]:

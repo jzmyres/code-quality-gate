@@ -40,7 +40,7 @@ from .gate_result import (
 from .json_input import (
     JsonValue, array, field as json_field, load_json,
 )
-from .policy import CheckDef, UsageError
+from .policy import AdapterSpec, CheckDef, UsageError
 from .ratchet import FindingResult
 from .resources import Boundary, Sampler
 from .run_state import Failure, FailureKind, read_result
@@ -530,6 +530,8 @@ def finish_ert(
 
 type PythonSummary = tuple[int | None, int | None, str | None, CheckResult | None]
 type UnittestEvidence = tuple[list[TestRecord] | None, str | None]
+type SuiteProbe = Callable[[Path, AdapterSpec, Path, dict[str, str] | None], SuiteEvidence]
+type SuiteTranslation = Callable[..., list[TestRecord] | UnittestEvidence]
 
 
 def _python_summary_reason(
