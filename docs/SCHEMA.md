@@ -2250,6 +2250,14 @@ CPU topology is unavailable. Command checks receive their allocation as
 `QG_WORKERS`, an integer set for the child process. The gate does not read
 this variable. The same worker count is the divisor for the process memory limit.
 
+The secrets measurement includes `scan_batches` and `scan_wall_seconds` for the
+initial scanner runs. Batches balance snapshot bytes within the process argument
+budget. Proof-bearing scans run in separate supervisors inside the inherited
+CPU allowance and emit redacted findings in coordinate order. The raw scanner
+mode preserves its byte stream in the fixed argument-batch order, independent
+of supervisor completion order. A timeout in any batch invalidates the
+measurement.
+
 ## Check ledger file
 
 With `check --ledger PATH`, the gate attempts one append of a compact JSON

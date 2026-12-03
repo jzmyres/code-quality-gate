@@ -16,12 +16,16 @@ import warnings
 import zlib
 from array import array
 from collections import Counter, defaultdict
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from contextlib import suppress
+from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures.process import BrokenProcessPool
 from dataclasses import dataclass, field, replace
 from functools import cached_property, partial
-from itertools import batched, chain
+from itertools import chain
+from multiprocessing import get_context
 from pathlib import Path
+from struct import calcsize
 from typing import Final, NamedTuple
 
 from . import digest_fields
@@ -56,6 +60,7 @@ from .policy import (
 )
 from .runner import (
     COMPLETED,
+    default_workers,
     Diagnostics,
     RunLimits,
     RunResult,
@@ -67,7 +72,8 @@ from .runner import (
 from .static_findings import SourceMeasurement
 from .tools import tool_binary
 
-_MAX_FILES_PER_INVOCATION = 24
+_ARG_RESERVE = 8192
+_ARG_POINTER_BYTES = calcsize("P")
 _FINDINGS_EXIT = 3
 _MAX_RECORD_BYTES = 16 << 20
 _MAX_COMPRESSED_BYTES = 16 << 20
@@ -107,6 +113,7 @@ _OpenParent = Callable[[Path, str], int]
 _DigestSpan = tuple[int, int, str]
 type _GitRun = Callable[[tuple[str, ...], dict[str, str], int], RunResult | None]
 type _ScanRun = Callable[[list[str]], RunResult]
+type _BatchRun = Callable[[list[list[str]]], list[RunResult]]
 type _ReportRun = Callable[[Iterable[str], tuple[str, ...]], RunResult]
 
 
@@ -221,11 +228,82 @@ def _scanner_argv(binary: Path) -> list[str]:
     ]
 
 
-@dataclass(frozen=True, kw_only=True)
-class _ScannerExecution:
-    """Supply a guarded directory opener and the callback that spawns the pinned scanner."""
-    open_parent: _OpenParent
-    run: _ScanRun
+@dataclass
+class _ScanBatch:
+    targets: list[str] = field(default_factory=list)
+    source_bytes: int = 0
+    argument_bytes: int = 0
+
+    def append(self, target: str, size: int, arguments: int) -> None:
+        self.targets.append(target)
+        self.source_bytes += size
+        self.argument_bytes += arguments
+
+
+def _argv_bytes(arguments: Iterable[str]) -> int:
+    return sum(len(os.fsencode(value)) + 1 + _ARG_POINTER_BYTES for value in arguments)
+
+
+def _arg_budget(prefix: list[str]) -> int:
+    return os.sysconf("SC_ARG_MAX") - _argv_bytes(prefix) - _ARG_RESERVE
+
+
+def _balanced_targets(
+    files: Mapping[str, int], *, workers: int, argument_budget: int,
+) -> list[list[str]]:
+    batches = [_ScanBatch() for _ in range(min(len(files), workers))]
+    for path, size in sorted(files.items(), key=lambda item: (-item[1], item[0])):
+        arguments = _argv_bytes([path])
+        if arguments > argument_budget:
+            raise GateError(f"{path!r}: scanner argument would exceed the process argument budget")
+        available = [batch for batch in batches if batch.argument_bytes + arguments <= argument_budget]
+        batch = min(available, key=lambda item: item.source_bytes, default=None)
+        if batch is None:
+            batch = _ScanBatch()
+            batches.append(batch)
+        batch.append(path, size, arguments)
+    return [sorted(batch.targets) for batch in batches if batch.targets]
+
+
+def _batch_workers(count: int) -> int:
+    return min(default_workers(), max(1, count))
+
+
+def _scanner_targets(
+    directory: Path, paths: list[str], prefix: list[str], *, concurrent: bool,
+) -> list[list[str]]:
+    targets = paths or ["."]
+    sizes = {path: (directory / path).stat().st_size for path in targets}
+    workers = _batch_workers(len(targets)) if concurrent else 1
+    return _balanced_targets(sizes, workers=workers, argument_budget=_arg_budget(prefix))
+
+
+@dataclass(frozen=True)
+class _ScannerProcess:
+    """Launch each bounded scan from a supervisor that owns its descendants."""
+
+    directory: Path
+    deadline: float
+
+    def run(self, argv: list[str]) -> RunResult:
+        budget = self.deadline - time.monotonic()
+        if budget <= 0:
+            return RunResult(tuple(argv), "budget", None, timed_out=True)
+        return run(
+            argv, cwd=self.directory, env={"GOMAXPROCS": "1"},
+            limits=RunLimits(budget_seconds=budget, capture_limit=None),
+        )
+
+    def batch(self, commands: list[list[str]]) -> list[RunResult]:
+        """Isolate each supervisor's adopted descendants from the other batches."""
+        workers = _batch_workers(len(commands))
+        if workers == 1:
+            return [self.run(command) for command in commands]
+        try:
+            with ProcessPoolExecutor(max_workers=workers, mp_context=get_context("spawn")) as pool:
+                return list(pool.map(self.run, commands))
+        except BrokenProcessPool as error:
+            raise GateError("scanner batch supervisor stopped before returning a verdict") from error
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -250,30 +328,7 @@ class _VerifiedScannerExecution:
     open_parent: _OpenParent
     run: _ScanRun
     git_run: _GitRun
-
-
-def _scan(
-    binary: Path,
-    root: Path,
-    directory: Path,
-    selected: Iterable[str],
-    *,
-    execution: _ScannerExecution,
-) -> RunResult:
-    """Snapshot selected files and run the pinned scanner on the preserved bytes."""
-    paths = sorted(_snapshot(root, directory, selected, execution.open_parent))
-    argv = [*_scanner_argv(binary), "--verbose", "--legacy-print", "--"]
-    failed = None
-    for targets in batched(paths or ["."], _MAX_FILES_PER_INVOCATION):
-        child = execution.run([*argv, *targets])
-        sys.stderr.buffer.write(child.stdout)
-        sys.stderr.buffer.write(child.stderr)
-        sys.stderr.buffer.flush()
-        if child.execution != COMPLETED:
-            return child
-        if child.returncode:
-            failed = child
-    return failed or child
+    run_batch: _BatchRun | None = None
 
 
 def _pointer_value(value: RecordValue, pointer: tuple[str, ...]) -> RecordValue:
@@ -987,22 +1042,25 @@ def _digest_field_declarations(
     }
 
 
-def _report_findings(
-    findings: Sequence[_Finding], records: dict[str, _Record], run_report: _ReportRun, *,
-    field_rows: Iterable[int] = (),
-) -> tuple[int, int]:
-    candidates = _verified_finding_rows(findings, records)
-    verified = _replayed_candidates(findings, records, candidates, run_report)
-    resolved = verified.union(field_rows)
-    for index, finding in enumerate(findings):
-        if index in resolved:
-            continue
+def _emit_findings(findings: Iterable[_Finding]) -> None:
+    for finding in findings:
         coordinate = finding.coordinate
         print(
             f"path: {coordinate.path!r}\nLine: {coordinate.start_line}"
             f"\nColumn: {coordinate.start_column}\nRuleID: {coordinate.rule}",
             file=sys.stderr,
         )
+
+
+def _report_findings(
+    findings: Sequence[_Finding], records: dict[str, _Record], run_report: _ReportRun, *,
+    field_rows: Iterable[int] = (),
+    emit: Callable[[Iterable[_Finding]], None] = _emit_findings,
+) -> tuple[int, int]:
+    candidates = _verified_finding_rows(findings, records)
+    verified = _replayed_candidates(findings, records, candidates, run_report)
+    resolved = verified.union(field_rows)
+    emit(finding for index, finding in enumerate(findings) if index not in resolved)
     return len(findings) - len(resolved), len(verified)
 
 
@@ -1013,6 +1071,44 @@ class _VerifiedScan:
     unresolved: int
     verified: int
     declared_digest_fields: tuple[_Coordinate, ...] = ()
+    scan_batches: int = 0
+    scan_seconds: float = 0.0
+
+
+@dataclass(frozen=True)
+class _RawScan:
+    child: RunResult
+    scan_batches: int
+    scan_seconds: float
+
+
+def _scan_raw(
+    binary: Path, directory: Path, *, root: Path, selected: Iterable[str], launch: _ScannerProcess,
+) -> _RawScan:
+    """Preserve the scanner's lossless raw stream when policy provides no proofs."""
+    paths = sorted(_snapshot(root, directory, selected, parent_fd))
+    argv = [*_scanner_argv(binary), "--verbose", "--legacy-print", "--"]
+    batches = _scanner_targets(directory, paths, argv, concurrent=False)
+    started = time.monotonic()
+    children = launch.batch([[*argv, *targets] for targets in batches])
+    failure = _batch_failure(children, len(batches))
+    failed = None
+    for child in children:
+        sys.stderr.buffer.write(child.stdout)
+        sys.stderr.buffer.write(child.stderr)
+        if child.returncode:
+            failed = child
+    sys.stderr.buffer.flush()
+    return _RawScan(failure or failed or children[-1], len(children), time.monotonic() - started)
+
+
+def _batch_failure(children: list[RunResult], expected: int) -> RunResult | None:
+    if not children or len(children) != expected:
+        raise GateError("scanner did not return one result per batch")
+    failed = [child for child in children if child.execution != COMPLETED]
+    if not failed:
+        return None
+    return next((child for child in failed if child.timed_out), failed[0])
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -1020,6 +1116,28 @@ class _ScanCheckout:
     """Pair the source checkout with the directory used for its isolated scan snapshot."""
     root: Path
     directory: Path
+
+
+@dataclass(frozen=True)
+class _VerifiedBatches:
+    reports: list[tuple[list[str], RunResult]]
+    failure: RunResult | None
+    scan_seconds: float
+
+
+def _run_verified_batches(
+    directory: Path, paths: list[str], argv: list[str], execution: _VerifiedScannerExecution,
+) -> _VerifiedBatches:
+    prefix = [*argv, "--"]
+    targets = _scanner_targets(directory, paths, prefix, concurrent=execution.run_batch is not None)
+    commands = [[*prefix, *group] for group in targets]
+    start = time.monotonic()
+    children = (
+        execution.run_batch(commands) if execution.run_batch else [execution.run(cmd) for cmd in commands]
+    )
+    scan_seconds = time.monotonic() - start
+    failure = _batch_failure(children, len(targets))
+    return _VerifiedBatches(list(zip(targets, children, strict=True)), failure, scan_seconds)
 
 
 def _scan_verified(
@@ -1047,28 +1165,36 @@ def _scan_verified(
         return execution.run([*argv, *flags, "--", *targets])
 
     fields = _digest_field_declarations(paths, proofs.tracked, proofs.field_declarations)
+    batches = _run_verified_batches(directory, sorted(paths), argv, execution)
+    if batches.failure is not None:
+        return _VerifiedScan(
+            _redacted_child(batches.failure), 0, 0,
+            scan_batches=len(batches.reports), scan_seconds=batches.scan_seconds,
+        )
     unresolved = verified = 0
     reports_by_exit = {}
     digest_locations: list[_Coordinate] = []
-    for targets in batched(sorted(paths) or ["."], _MAX_FILES_PER_INVOCATION):
-        child = run_report(targets, ())
-        safe_child = replace(child, stdout=b"", stderr=b"", output_tail=b"", output_bytes=0)
-        if child.execution != COMPLETED:
-            return _VerifiedScan(safe_child, unresolved, verified, tuple(sorted(digest_locations)))
-        findings = _report(child)
-        records = _verified_records(directory, targets, pinned)
+    unresolved_rows: list[_Finding] = []
+    for group, child in batches.reports:
+        findings = sorted(_report(child), key=lambda finding: finding.coordinate)
+        records = _verified_records(directory, group, pinned)
         field_rows = _verified_digest_field_rows(findings, directory, run_report, fields)
         batch_unresolved, batch_verified = _report_findings(
-            findings, records, run_report, field_rows=field_rows,
+            findings, records, run_report, field_rows=field_rows, emit=unresolved_rows.extend,
         )
         unresolved += batch_unresolved
         verified += batch_verified
         digest_locations.extend(findings[index].coordinate for index in field_rows)
-        reports_by_exit[child.returncode] = safe_child
+        reports_by_exit[child.returncode] = child
+    _emit_findings(sorted(unresolved_rows, key=lambda finding: finding.coordinate))
     return _VerifiedScan(
-        reports_by_exit.get(_FINDINGS_EXIT, safe_child), unresolved, verified,
-        tuple(sorted(digest_locations)),
+        _redacted_child(reports_by_exit.get(_FINDINGS_EXIT, batches.reports[-1][1])), unresolved, verified,
+        tuple(sorted(digest_locations)), scan_batches=len(batches.reports), scan_seconds=batches.scan_seconds,
     )
+
+
+def _redacted_child(child: RunResult) -> RunResult:
+    return replace(child, stdout=b"", stderr=b"", output_tail=b"", output_bytes=0)
 
 
 _POINTER_FIELD = "pointer"
@@ -1281,12 +1407,16 @@ def _secrets_spec(raw: RawTable, _root: Path, path: Path, key: str) -> ParsedSpe
     return ParsedSpec(spec, "secrets/1", ("static",))
 
 
-def _secrets_result(context: AdapterContext, start: float, child: RunResult, budget: int) -> CheckResult:
+def _secrets_result(
+    context: AdapterContext, start: float, scan: _RawScan, budget: int,
+) -> CheckResult:
+    child = scan.child
     passed = child.execution == COMPLETED and child.returncode == 0
     reason = None if passed else child.error or f"Betterleaks exited {child.returncode}"
     return check_result(
         context.check, start, "pass" if passed else "fail", execution=child.execution,
         reason=reason, diagnostics=child.diagnostics(), budget_seconds=budget,
+        measurement={"scan_batches": scan.scan_batches, "scan_wall_seconds": round(scan.scan_seconds, 6)},
     )
 
 
@@ -1296,7 +1426,11 @@ def _redacted_locations(coordinates: tuple[_Coordinate, ...]) -> list[dict[str, 
 
 
 def _scanner_measurement(scan: _VerifiedScan, spec: _SecretsSpec) -> SourceMeasurement:
-    measurement: SourceMeasurement = {"verified_sha256_provenance": scan.verified}
+    measurement: SourceMeasurement = {
+        "verified_sha256_provenance": scan.verified,
+        "scan_batches": scan.scan_batches,
+        "scan_wall_seconds": round(scan.scan_seconds, 6),
+    }
     if spec.digest_fields:
         measurement["verified_digest_fields"] = len(scan.declared_digest_fields)
         measurement["digest_field_locations"] = _redacted_locations(scan.declared_digest_fields)
@@ -1370,9 +1504,8 @@ def _run_secrets(context: AdapterContext) -> CheckResult:
             root = context.root.resolve()
             selected, tracked = _secrets_paths(root)
             spec = _trusted_proof_spec(context)
-            launch = partial(
-                run, cwd=scan_dir, env={}, limits=RunLimits(budget_seconds=budget, capture_limit=None),
-            )
+            deadline = min(start + budget, time.monotonic() + remaining_budget(budget))
+            launch = _ScannerProcess(scan_dir, deadline)
             if spec is not None:
                 verified = _scan_verified(
                     binary,
@@ -1381,19 +1514,14 @@ def _run_secrets(context: AdapterContext) -> CheckResult:
                         declarations=spec.digests, tracked=tracked, field_declarations=spec.digest_fields
                     ),
                     execution=_VerifiedScannerExecution(
-                        open_parent=parent_fd, run=launch, git_run=partial(_secrets_git_command, root, budget)
+                        open_parent=parent_fd, run=launch.run, run_batch=launch.batch,
+                        git_run=partial(_secrets_git_command, root, budget),
                     ),
                     checkout=_ScanCheckout(root=root, directory=scan_dir),
                 )
                 return _verified_secrets_result(context, start, verified, budget, spec)
-            child = _scan(
-                binary,
-                root,
-                scan_dir,
-                selected,
-                execution=_ScannerExecution(open_parent=parent_fd, run=launch),
-            )
-            return _secrets_result(context, start, child, budget)
+            scan = _scan_raw(binary, scan_dir, root=root, selected=selected, launch=launch)
+            return _secrets_result(context, start, scan, budget)
     except (GateError, OSError, ValueError) as error:
         print(f"{context.prefix}: {error}", file=sys.stderr)
         return check_result(
