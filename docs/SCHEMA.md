@@ -472,8 +472,9 @@ evidence. A check with unusable suite evidence reports why it could not measure 
 ### Standard profile
 
 The gate validates the effective policy against the languages detected in the tree it measures.
-The profile is defined in [`quality_gate/profile.py`](../quality_gate/profile.py). For each detected
-language, an enforced check for each applicable adapter must select files of that language.
+The profile is defined in [`quality_gate/profile.py`](../quality_gate/profile.py). An enforced
+coverage requirement means a check for the adapter must select files of each applicable detected
+language with enforcement set to `enforced`.
 Ordinary check selection comes from `[classes.NAME].checks`. The module graph uses
 `[checks.ID].classes`. The module tree and folder interface checks measure the whole tree.
 Repository-wide requirements without a language condition apply to every consumer.
@@ -484,7 +485,7 @@ Repository-wide requirements without a language condition apply to every consume
 | `clones` | Yes | All | 0 findings, `min_tokens` at most 50 |
 | `command` | No | Consumer-defined | — |
 | `comments` | Yes | Python, Emacs Lisp, Bash | 0 |
-| `compat_shims` | Yes | Python, Emacs Lisp, Bash | 0 |
+| `compat_shims` | Yes, detector | Python, Emacs Lisp, Bash | 0 |
 | `dead_code` | Yes | Python | 0 |
 | `domain_model` | No | Python, Emacs Lisp | — |
 | `elisp_crap` | Yes | Emacs Lisp | 6 |
@@ -501,23 +502,36 @@ Repository-wide requirements without a language condition apply to every consume
 | `mutation` | No | Python, Emacs Lisp, Bash | 0 |
 | `parallel_variants` | No | Python, Emacs Lisp | 0 findings |
 | `path_scope` | No | Selected text files | 0 findings |
-| `shape` | Yes | Python, Emacs Lisp, Bash | 0 findings, `max_chain` at most 6, `clone_min_tokens` at most 30, `clone_similarity` at most 0.95 |
+| `shape` | Yes, detector | Python, Emacs Lisp, Bash | 0 findings, `max_chain` at most 6, `clone_min_tokens` at most 30, `clone_similarity` at most 0.95 |
 | `python_tests` | Yes | Python | — |
 | `secrets` | Yes | Repository | — |
 | `shell_crap` | Yes | Bash | 6 |
 | `source_chars` | Yes | All | 0 |
-| `speculative_generality` | Yes | Python, Emacs Lisp, Bash | 0 |
+| `speculative_generality` | Yes, detector | Python, Emacs Lisp, Bash | 0 |
 | `surface_owner` | Yes | Python, Emacs Lisp | 0 |
-| `swallowed_errors` | Yes | Python, Emacs Lisp, Bash | 0 |
+| `swallowed_errors` | Yes, detector | Python, Emacs Lisp, Bash | 0 |
 | `types` | Yes | Python | 0 |
 | `untyped_interior` | Yes | Python | 0 |
-| `variant_dispatch` | Yes | Python, Emacs Lisp, Bash | 0 |
+| `variant_dispatch` | Yes, detector | Python, Emacs Lisp, Bash | 0 |
 | `verification` | Yes | Python | 0 |
 
-A missing check, an advisory check in place of an enforced check, or a class assignment that
-covers none of a detected language's files causes a load error naming the adapter, language and
-file count. A threshold looser than the standard causes a load error naming the check, its value
-and the standard. Use a baseline for existing debt. The shell has no registered lint driver.
+Detector rules require enforced coverage when `ALARMS` records reviews for that adapter on at least
+two distinct repositories and none of its reviews is open. Until then, any configured advisory or
+enforced check of that adapter satisfies the coverage requirement. If no check is configured, the
+load error says the profile requires `a {adapter} check`.
+
+Each `ALARMS` record is a review of one detector on one repository. It gives the adapter, repository
+name, review date, `findings`, `false_alarms`, and `fixes`. Each fix gives the gate commit and the
+unittest ID that reproduces the false alarm, such as `test_x.Class.test_name`. A review is open when
+`false_alarms` is positive and `fixes` is empty. A nonempty `fixes` list marks the review's false
+alarms fixed. Add a record when a new false alarm is found and leave it open until a fix with a
+reproducing test is recorded. The gate's tests verify that every recorded test ID resolves.
+
+For an enforced coverage requirement, a missing check, an advisory check, or a class assignment
+that covers none of a detected language's files causes a load error naming the adapter and, when
+applicable, the language and file count. A threshold looser than the standard causes a load error
+naming the check, its value and the standard. Use a baseline for existing debt. The shell has no
+registered lint driver.
 The comments adapter also reads selected Make, TOML, and YAML files.
 
 When upgrading the gate pin, every consumer must declare an enforced `secrets` check and install

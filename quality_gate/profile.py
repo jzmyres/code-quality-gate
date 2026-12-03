@@ -18,6 +18,7 @@ class ProfileRule:
     driver: str | None = None
     language: str | None = None
     repository_wide: bool = field(default=False, kw_only=True)
+    detector: bool = field(default=False, kw_only=True)
     limits: tuple[tuple[str, int | float], ...] = ()
     threshold_reason: str | None = field(default=None, kw_only=True)
     limit_reasons: Mapping[str, str] = field(default_factory=dict, kw_only=True)
@@ -60,6 +61,63 @@ _CRAP_REASON = "owner 2026-11-14: CRAP at most 6, with no baselines"
 _SHAPE_REASON = "not derived: no recorded origin; derivation is queue row GTD"
 
 
+@dataclass(frozen=True, kw_only=True)
+class _AlarmFix:
+    """Name a gate commit and the unittest that reproduces its false alarm."""
+
+    commit: str
+    test_id: str
+
+
+@dataclass(frozen=True, kw_only=True)
+class _AlarmReview:
+    """Record a review of one detector on one repository."""
+
+    adapter: str
+    repository: str
+    date: str
+    findings: int
+    false_alarms: int
+    fixes: tuple[_AlarmFix, ...] = ()
+
+
+ALARMS = (
+    _AlarmReview(
+        adapter=AdapterName.VARIANT_DISPATCH, repository="spacemacs-config", date="2026-12-01",
+        findings=143, false_alarms=76,
+        fixes=(
+            _AlarmFix(
+                commit="2afb8a8",
+                test_id="test_variant_dispatch.VocabularyLiteralTests."
+                "test_a_module_without_a_dependency_cannot_copy_the_table",
+            ),
+            _AlarmFix(
+                commit="812d9f6",
+                test_id="test_variant_dispatch.LispDispatchTests."
+                "test_fixed_arguments_preserve_a_dependent_copy",
+            ),
+        ),
+    ),
+    _AlarmReview(
+        adapter=AdapterName.SPECULATIVE_GENERALITY, repository="spacemacs-config", date="2026-12-01",
+        findings=37, false_alarms=18,
+        fixes=(_AlarmFix(
+            commit="0b638c0",
+            test_id="test_speculative_generality.SpeculativeGeneralityTests."
+            "test_elisp_revert_callback_signature_is_not_speculative",
+        ),),
+    ),
+    _AlarmReview(
+        adapter=AdapterName.SHAPE, repository="spacemacs-config", date="2026-12-01",
+        findings=10, false_alarms=9,
+        fixes=(_AlarmFix(
+            commit="0b638c0",
+            test_id="test_shape.SharedShapeTests.test_elisp_pcase_predicate_is_used",
+        ),),
+    ),
+)
+
+
 PROFILE = {
     AdapterName.API_SHAPE: ProfileRule(0, AdapterName.API_SHAPE, required=True),
     AdapterName.CLONES: ProfileRule(
@@ -72,7 +130,7 @@ PROFILE = {
     ),
     AdapterName.COMMAND: ProfileRule(required=False),
     AdapterName.COMMENTS: ProfileRule(0, "comments", required=True),
-    AdapterName.COMPAT_SHIMS: ProfileRule(0, "compat_shims", required=True),
+    AdapterName.COMPAT_SHIMS: ProfileRule(0, "compat_shims", required=True, detector=True),
     "dead_code": ProfileRule(0, required=True, language=languages.PYTHON),
     "domain_model": ProfileRule(required=False, driver="domain_model"),
     AdapterName.ELISP_CRAP: ProfileRule(
@@ -94,7 +152,7 @@ PROFILE = {
     ),
     AdapterName.MUTATION: ProfileRule(0, "mutants", required=False),
     AdapterName.SHAPE: ProfileRule(
-        0, "shape_facts", required=True,
+        0, "shape_facts", required=True, detector=True,
         limits=(("max_chain", 6), ("clone_min_tokens", 30), ("clone_similarity", 0.95)),
         limit_reasons={
             "max_chain": _SHAPE_REASON,
@@ -112,11 +170,13 @@ PROFILE = {
     AdapterName.SOURCE_CHARS: ProfileRule(0, required=True),
     AdapterName.SURFACE_OWNER: ProfileRule(0, "surfaces", required=True),
     AdapterName.TEST_COST: ProfileRule(required=False),
-    "speculative_generality": ProfileRule(0, "speculative_generality", required=True),
-    "swallowed_errors": ProfileRule(0, "swallowed_errors", required=True),
+    AdapterName.SPECULATIVE_GENERALITY: ProfileRule(
+        0, "speculative_generality", required=True, detector=True,
+    ),
+    AdapterName.SWALLOWED_ERRORS: ProfileRule(0, "swallowed_errors", required=True, detector=True),
     AdapterName.TYPES: ProfileRule(0, "types", languages.PYTHON, required=True),
     AdapterName.UNTYPED_INTERIOR: ProfileRule(0, "untyped_interior", required=True),
-    AdapterName.VARIANT_DISPATCH: ProfileRule(0, "variant_shapes", required=True),
+    AdapterName.VARIANT_DISPATCH: ProfileRule(0, "variant_shapes", required=True, detector=True),
     AdapterName.VERIFICATION: ProfileRule(0, required=True, language=languages.PYTHON),
 }
 
@@ -156,13 +216,35 @@ def _enforced_checks(config: Config) -> dict[str, set[str]]:
     return enforced
 
 
+def _detector_has_evidence(adapter: str) -> bool:
+    repositories: set[str] = set()
+    for review in ALARMS:
+        if review.adapter != adapter:
+            continue
+        if review.false_alarms > 0 and not review.fixes:
+            return False
+        repositories.add(review.repository)
+    return len(repositories) >= 2
+
+
+def _requires_enforced_check(config: Config, adapter: str, rule: ProfileRule, configured: set[str]) -> bool:
+    if not rule.required:
+        return False
+    if not rule.detector or _detector_has_evidence(adapter):
+        return True
+    if adapter not in configured:
+        raise ConfigError(f"{config.path}: standard profile requires a {adapter} check")
+    return False
+
+
 def _require_coverage(
     config: Config, inventory: InventoryClasses, drivers: Mapping[str, languages.Language],
 ) -> None:
     groups = _detected_languages(inventory)
     enforced = _enforced_checks(config)
+    configured = {check.adapter for check in config.checks.values()}
     for adapter, rule in PROFILE.items():
-        if not rule.required:
+        if not _requires_enforced_check(config, adapter, rule, configured):
             continue
         requirement = f"{config.path}: standard profile requires an enforced {adapter} check"
         if rule.is_language_specific():

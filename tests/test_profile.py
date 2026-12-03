@@ -3,7 +3,10 @@ from __future__ import annotations
 
 import json
 import shutil
+import sys
 import unittest
+from dataclasses import replace
+from unittest import mock
 
 from support import (
     BASE_CONFIG,
@@ -16,7 +19,7 @@ from support import (
 )
 from support_environment_skips import undeclared_skips
 
-from quality_gate import adapter_core, adapters, checks, gate_result, languages
+from quality_gate import adapter_core, adapters, checks, gate_result, languages, profile
 from quality_gate.adapters import load_config
 from quality_gate.files import validate_inventory
 from quality_gate.policy import ConfigError
@@ -34,6 +37,38 @@ class ProfileReasonsTests(unittest.TestCase):
                 for key, limit in rule.limits:
                     if limit:
                         self.assertTrue(rule.limit_reasons.get(key, "").strip(), key)
+
+
+class AlarmFixTests(unittest.TestCase):
+    """Verify that detector fix records name existing regression tests."""
+
+    def assert_fix_tests_resolve(self, review: profile._AlarmReview) -> None:
+        """Require each fix ID to load one test case from the gate's tests directory."""
+        with mock.patch.object(sys, "path", [str(GATE / "tests"), *sys.path]):
+            for fix in review.fixes:
+                message = f"{review.adapter} fix {fix.commit}: cannot resolve {fix.test_id}"
+                try:
+                    suite = unittest.TestLoader().loadTestsFromName(fix.test_id)
+                except (TypeError, ValueError) as error:
+                    raise AssertionError(message) from error
+                test_ids = [test.id() for test in suite if isinstance(test, unittest.TestCase)]
+                self.assertEqual(test_ids, [fix.test_id], message)
+
+    def test_seeded_alarm_fix_tests_resolve(self) -> None:
+        for review in profile.ALARMS:
+            self.assert_fix_tests_resolve(review)
+
+    def test_missing_alarm_fix_test_reports_adapter_commit_and_id(self) -> None:
+        review = profile._AlarmReview(
+            adapter="variant_dispatch", repository="editor", date="2026-12-01", findings=1, false_alarms=1,
+            fixes=(profile._AlarmFix(
+                commit="2afb8a8", test_id="test_profile.AlarmFixTests.test_missing_fixture",
+            ),),
+        )
+        with self.assertRaisesRegex(
+            AssertionError, r"variant_dispatch.*2afb8a8.*test_profile\.AlarmFixTests\.test_missing_fixture",
+        ):
+            self.assert_fix_tests_resolve(review)
 
 
 API_SHAPE_CHECK = """
@@ -221,6 +256,12 @@ enforcement = "advisory"
 ''' + SECRETS_CHECK + DEAD_CODE_CHECK + TYPES_CHECK + API_SHAPE_CHECK + UNTYPED_INTERIOR_CHECK
 
 
+ADVISORY_VARIANT_POLICY = PROFILE_POLICY.replace(
+    'adapter = "variant_dispatch"\ntier = 1\nenforcement = "enforced"',
+    'adapter = "variant_dispatch"\ntier = 1\nenforcement = "advisory"',
+)
+
+
 class ProfileTests(FixtureCase):
     enforce_profile = True
 
@@ -257,6 +298,27 @@ class ProfileTests(FixtureCase):
         ))
         with self.assertRaisesRegex(ConfigError, r"python_crap.*python.*1 file"):
             load_config(self.repo)
+
+    def test_advisory_variant_dispatch_satisfies_profile_without_evidence(self) -> None:
+        self.write_config(ADVISORY_VARIANT_POLICY)
+        self.assertEqual(load_config(self.repo).checks["variants"].enforcement, "advisory")
+        self.write_config(ADVISORY_VARIANT_POLICY.replace(', "variants"', "").replace(
+            '[checks.variants]\nadapter = "variant_dispatch"\ntier = 1\nenforcement = "advisory"\n', "",
+        ))
+        with self.assertRaisesRegex(ConfigError, r"requires a variant_dispatch check"):
+            load_config(self.repo)
+
+    def test_variant_dispatch_requires_enforcement_with_two_reviewed_repositories(self) -> None:
+        self.write_config(ADVISORY_VARIANT_POLICY)
+        editor = profile._AlarmReview(
+            adapter="variant_dispatch", repository="editor", date="2026-12-01", findings=1, false_alarms=0,
+        )
+        gate = replace(editor, repository="gate")
+        with mock.patch.object(profile, "ALARMS", (editor, gate)):
+            with self.assertRaisesRegex(ConfigError, r"requires an enforced variant_dispatch check"):
+                load_config(self.repo)
+        with mock.patch.object(profile, "ALARMS", (editor, replace(gate, false_alarms=1))):
+            self.assertEqual(load_config(self.repo).checks["variants"].enforcement, "advisory")
 
     def test_looser_crap_threshold_is_rejected(self) -> None:
         self.write_config(PROFILE_POLICY.replace("threshold = 6", "threshold = 8"))

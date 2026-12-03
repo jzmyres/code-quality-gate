@@ -85,10 +85,19 @@ Every consuming repository runs the gate's standard profile for the languages de
 inventory. The [profile table](docs/SCHEMA.md#standard-profile) lists the required adapters, the
 languages each can measure and the standard thresholds. The gate's own policy uses those thresholds.
 
-Policy loading fails if a required adapter lacks an enforced check selecting files of a detected
-language or if a check loosens a standard threshold. The error gives the adapter, language and
-file count, or the check, configured threshold and standard. A reasoned baseline can accept existing
-debt. Bash requires the available shell checks, and lint is required for Python and Emacs Lisp.
+Policy loading fails if a required adapter lacks the coverage described in the profile table or
+if a check loosens a standard threshold. A coverage error names the adapter and, when applicable,
+the language and file count. A threshold error names the check, configured threshold and standard.
+A reasoned baseline can accept existing debt. Bash requires the available shell checks, and lint
+is required for Python and Emacs Lisp.
+
+For `variant_dispatch`, `speculative_generality`, `shape`, `swallowed_errors`, and `compat_shims`,
+an advisory or enforced check satisfies the profile until the detector has reviews on at least two
+distinct repositories and no open review. Once it has that evidence, the profile requires enforced
+coverage. The `ALARMS` table beside `PROFILE` records the detector, repository, date, finding count,
+false-alarm count, and fixes for each review. When a new false alarm is found, add a review record.
+It stays open until a fix records the gate commit and the ID of a unittest that reproduces the
+false alarm.
 
 With `--policy-from` the trusted policy must cover the candidate tree. The profile applies only
 to the policy judging the current tree. A layer-order comparison can load a policy that predates
