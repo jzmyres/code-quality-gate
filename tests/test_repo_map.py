@@ -4,6 +4,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from quality_gate import checks, gate_result
+from quality_gate.adapters import ADAPTERS
 from support import (
     GATE,
     PYTHON_COMMON_RULE_LINES,
@@ -125,11 +127,8 @@ class RepoMapTests(FixtureCase):
 
     def _map_saved(self, source: Path) -> dict[str, object]:
         destination = self.base / "snapshot.json"
-        mapped = self.run_qg(
-            "map", str(source), "--output", str(destination), cwd=self.base, include_repo=False,
-        )
-        self.assertEqual(mapped.returncode, 0, output(mapped))
-        self.assertEqual(mapped.stdout, "")
+        projection = gate_result.read_repository_map(source, checks.DECISION_MESSAGES, adapters=ADAPTERS)
+        gate_result.write_repository_map(str(destination), projection)
         return report_object(json.loads(destination.read_text(encoding="utf-8")))
 
     def _map_document(self, document: dict[str, object]) -> dict[str, object]:
@@ -474,10 +473,10 @@ reason = "Test data"
             with self.subTest(fields=fields):
                 measurement["inventory"] = [{"path": path, "class": "config", **fields}]
                 source.write_text(json.dumps(document), encoding="utf-8")
-                mapped = self.run_qg("map", str(source))
-                self.assertEqual(mapped.returncode, 2, output(mapped))
-                self.assertIn(path, mapped.stderr)
-                self.assertIn(f"inventory.{field}", mapped.stderr)
+                with self.assertRaises(ValueError) as raised:
+                    gate_result.read_repository_map(source, checks.DECISION_MESSAGES, adapters=ADAPTERS)
+                self.assertIn(path, str(raised.exception))
+                self.assertIn(f"inventory.{field}", str(raised.exception))
 
     def test_check_writes_the_map_of_its_json_result(self) -> None:
         destination = self.base / "live-map.json"
@@ -487,8 +486,8 @@ reason = "Test data"
         self.assertEqual(result.returncode, 0, output(result))
         self.assertEqual(result.stderr.count("check: inventory\n"), 1)
         source.write_text(result.stdout, encoding="utf-8")
-        mapped = self.run_qg("map", str(source), "--output", str(saved))
-        self.assertEqual(mapped.returncode, 0, output(mapped))
+        projection = gate_result.read_repository_map(source, checks.DECISION_MESSAGES, adapters=ADAPTERS)
+        gate_result.write_repository_map(str(saved), projection)
         self.assertEqual(destination.read_bytes(), saved.read_bytes())
 
         unwritable = self.run_qg("check", "--only", "tree", "--map", str(self.base))
@@ -559,9 +558,8 @@ reason = "Test data"
         )
         source = self.base / "earlier.json"
         source.write_text(json.dumps(document), encoding="utf-8")
-        mapped = self.run_qg("map", str(source))
-        self.assertEqual(mapped.returncode, 0, output(mapped))
-        snapshot = self.parse_json(mapped)
+        projection = gate_result.read_repository_map(source, checks.DECISION_MESSAGES, adapters=ADAPTERS)
+        snapshot = report_object(json.loads(format_repository_map(projection)))
         self.assertEqual(snapshot["clone_groups"], [
             {"check": "clones", "finding": clone, "kind": "measurement"},
         ])
@@ -581,7 +579,7 @@ reason = "Test data"
                 prior = measurement.pop(field)
                 source = self.base / "incomplete.json"
                 source.write_text(json.dumps(document), encoding="utf-8")
-                mapped = self.run_qg("map", str(source))
-                self.assertEqual(mapped.returncode, 2, mapped.stderr)
-                self.assertIn(f"invalid or missing measurement.{field}", mapped.stderr)
+                with self.assertRaises(ValueError) as raised:
+                    gate_result.read_repository_map(source, checks.DECISION_MESSAGES, adapters=ADAPTERS)
+                self.assertIn(f"invalid or missing measurement.{field}", str(raised.exception))
                 measurement[field] = prior

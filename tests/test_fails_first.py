@@ -10,9 +10,10 @@ import unittest
 from types import SimpleNamespace
 from unittest import mock
 
-from quality_gate import fails_first
-from quality_gate.adapters import load_config
+from quality_gate import checks, fails_first
+from quality_gate.adapters import ADAPTERS, load_config
 from quality_gate.files import GitExecution, MeasurementUnavailableError
+from quality_gate.gate_result import format_repository_map, read_repository_map
 from quality_gate.runner import RunResult
 from support import (
     BASE_CONFIG,
@@ -21,6 +22,7 @@ from support import (
     FixtureCase,
     fixture_context,
     report_field,
+    report_object,
     report_rows,
     report_text,
     report_value,
@@ -1080,7 +1082,8 @@ new_value = 2
                          (0, "accepted", "accepted"), process.stderr)
         source = self.base / "result.json"
         source.write_text(process.stdout, encoding="utf-8")
-        snapshot = self.parse_json(self.run_qg("map", str(source), include_repo=False))
+        projection = read_repository_map(source, checks.DECISION_MESSAGES, adapters=ADAPTERS)
+        snapshot = report_object(json.loads(format_repository_map(projection)))
         self.assertEqual(snapshot["state"], "accepted")
         self.assertEqual(self.check_by_id(snapshot, "fails-first")["outcome"], "not_applicable")
         self.assertEqual(snapshot["not_measured"], [])
