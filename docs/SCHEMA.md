@@ -1164,8 +1164,8 @@ counts and makes the check unsupported.
 
 These verification `max` metrics have threshold 0, so a missing baseline entry
 accepts only 0; a `min` metric without an entry is unmeasured and fails until an
-entry exists. A file-wide suppression needs its own baseline entry with a
-non-empty reason, and the entry resolves when the count returns to 0. Replacing
+entry exists. A file-wide suppression needs its own baseline entry, and the
+entry resolves when the count returns to 0. Replacing
 inline `noqa` comments with a file-wide directive therefore still fails unless
 the file-wide subject is covered.
 
@@ -1372,6 +1372,7 @@ subject = "76c7cbddc2677be2"
 bound = 1
 files = ["src/a.el", "src/b.el"]   # adapter metadata; preserved by prune
 reason = "the two front ends deliberately mirror each other"
+accepted = true
 expires = 2026-12-31
 ```
 
@@ -1387,8 +1388,14 @@ expires = 2026-12-31
 * `bound` must be finite and is compared unrounded. For a `max` metric it
   is the largest accepted value; for a `min` metric it is the smallest. Exactly
   at the bound passes.
-* `reason` must be non-empty. An empty reason fails even when the value is
-  within the bound.
+* Omitting `accepted` records debt. Its `reason` is an optional string and may be empty.
+* `accepted = true` records a deliberate bound, such as an achieved minimum floor.
+  It requires a `reason` containing non-whitespace text. A missing or empty reason
+  is a configuration error naming the file, entry and subject. The only allowed
+  value for `accepted` is the TOML boolean `true`. Both entry kinds bound their
+  subjects in the same way.
+* The writer emits `reason` only when non-empty and `accepted` only when true.
+  `--prune` preserves the reason and kind of surviving entries.
 * `expires` is an optional TOML date. A date equal to today still covers
   today; only a date before today expires.
 * Each extra metadata key declared by the adapter descriptor (for example clone
@@ -1456,8 +1463,9 @@ Each layer has the following fields.
 | --- | --- |
 | `name` | Fixed layer name. |
 | `checks` | Configured check IDs in this layer. |
-| `baseline_entries` | Count of stored entries by check ID, including minimum floors and entries at or below a check's threshold. |
-| `advisory_findings` | Count of measured findings by advisory check ID. A completed opaque check failure counts as one finding. |
+| `baseline_entries` | Count of stored debt entries by check ID, including debt entries at or below a check's threshold and minimum bounds recorded as debt. |
+| `accepted` | Count of accepted entries by check ID. |
+| `advisory_findings` | Count of measured findings by advisory check ID, excluding findings covered by accepted entries. A completed opaque check failure counts as one finding. |
 | `unmeasured_advisory` | Advisory check IDs whose findings were unavailable, including checks omitted by a partial run. |
 | `debt` | Sum of the counts in `baseline_entries` and `advisory_findings`. |
 | `failing` | Check IDs with findings that failed the gate in this run. |
@@ -2422,12 +2430,13 @@ write what `check` writes. The worklist no longer runs its checks in a temporary
   "schema": 1,
   "active_layer": "detail",
   "layers": [
-    {"name": "elimination", "checks": [], "debt": 0, "baseline_entries": {}, "advisory_findings": {}, "unmeasured_advisory": [], "failing": []},
-    {"name": "architecture", "checks": [], "debt": 0, "baseline_entries": {}, "advisory_findings": {}, "unmeasured_advisory": [], "failing": []},
-    {"name": "interface", "checks": [], "debt": 0, "baseline_entries": {}, "advisory_findings": {}, "unmeasured_advisory": [], "failing": []},
-    {"name": "shape", "checks": [], "debt": 0, "baseline_entries": {}, "advisory_findings": {}, "unmeasured_advisory": [], "failing": []},
-    {"name": "detail", "checks": ["crap", "verification"], "debt": 7, "baseline_entries": {"crap": 5, "verification": 2}, "advisory_findings": {}, "unmeasured_advisory": [], "failing": []}
+    {"name": "elimination", "checks": [], "debt": 0, "baseline_entries": {}, "accepted": {}, "advisory_findings": {}, "unmeasured_advisory": [], "failing": []},
+    {"name": "architecture", "checks": [], "debt": 0, "baseline_entries": {}, "accepted": {}, "advisory_findings": {}, "unmeasured_advisory": [], "failing": []},
+    {"name": "interface", "checks": [], "debt": 0, "baseline_entries": {}, "accepted": {}, "advisory_findings": {}, "unmeasured_advisory": [], "failing": []},
+    {"name": "shape", "checks": [], "debt": 0, "baseline_entries": {}, "accepted": {}, "advisory_findings": {}, "unmeasured_advisory": [], "failing": []},
+    {"name": "detail", "checks": ["crap", "verification"], "debt": 7, "baseline_entries": {"crap": 5, "verification": 2}, "accepted": {"crap": 0, "verification": 0}, "advisory_findings": {}, "unmeasured_advisory": [], "failing": []}
   ],
+  "accepted": {"crap": 0, "verification": 0},
   "advisory_findings": [],
   "rows": [
     {
@@ -2465,10 +2474,12 @@ write what `check` writes. The worklist no longer runs its checks in a temporary
 
 `schema` is the integer version `1`. The required arrays `rows`, `slack`, `notes` and
 `advisory_findings` are empty when there are no entries to report. Each advisory finding includes
-its `check` ID. The default worklist also reports `active_layer` and the ordered `layers` ledger.
+its `check` ID. The `accepted` object gives accepted entry counts by check ID for the requested
+checks, or across the full ledger in the default worklist. The default worklist also reports
+`active_layer` and the ordered `layers` ledger.
 The ledger marks any later tree advisory checks skipped after the active layer was found.
 
-`rows` holds only `max` baseline entries whose bound is strictly above the check's threshold, whose
+`rows` holds only `max` debt entries whose bound is strictly above the check's threshold, whose
 subject is measured and whose finding's file has Git history. Rows are ranked by `churn_x_value`
 descending, with ties ordered by check ID and subject. Maximum bounds at or below the threshold
 do not appear in rows or notes.
@@ -2483,7 +2494,7 @@ do not appear in rows or notes.
 | `churn_x_value` | number | `churn * value`, used for ranking. |
 | `location` | string | Finding's display location, such as a file and line range. |
 
-`slack` holds every measured `min` baseline entry, independently of the check's threshold. Minimum
+`slack` holds every measured `min` debt entry, independently of the check's threshold. Minimum
 bounds do not appear in `rows` and need neither a source location nor churn. Maximum bounds have no
 `slack` field or entry; their rows report the current value and maximum bound instead.
 
@@ -2529,6 +2540,7 @@ prerequisites. It writes exactly one JSON document to stdout. Its schema is 1:
       "baseline": "quality-gate-crap.toml",
       "entries": 2,
       "debt": 1,
+      "accepted": 1,
       "rows": [
         {
           "subject": "pkg/alpha.py:alpha",
@@ -2542,11 +2554,11 @@ prerequisites. It writes exactly one JSON document to stdout. Its schema is 1:
   "debt": 1,
   "active_layer": "detail",
   "layers": [
-    {"name": "elimination", "checks": [], "debt": 0, "baseline_entries": {}, "advisory_findings": {}, "unmeasured_advisory": [], "failing": []},
-    {"name": "architecture", "checks": [], "debt": 0, "baseline_entries": {}, "advisory_findings": {}, "unmeasured_advisory": [], "failing": []},
-    {"name": "interface", "checks": [], "debt": 0, "baseline_entries": {}, "advisory_findings": {}, "unmeasured_advisory": [], "failing": []},
-    {"name": "shape", "checks": [], "debt": 0, "baseline_entries": {}, "advisory_findings": {}, "unmeasured_advisory": [], "failing": []},
-    {"name": "detail", "checks": ["crap"], "debt": 2, "baseline_entries": {"crap": 2}, "advisory_findings": {}, "unmeasured_advisory": [], "failing": []}
+    {"name": "elimination", "checks": [], "debt": 0, "baseline_entries": {}, "accepted": {}, "advisory_findings": {}, "unmeasured_advisory": [], "failing": []},
+    {"name": "architecture", "checks": [], "debt": 0, "baseline_entries": {}, "accepted": {}, "advisory_findings": {}, "unmeasured_advisory": [], "failing": []},
+    {"name": "interface", "checks": [], "debt": 0, "baseline_entries": {}, "accepted": {}, "advisory_findings": {}, "unmeasured_advisory": [], "failing": []},
+    {"name": "shape", "checks": [], "debt": 0, "baseline_entries": {}, "accepted": {}, "advisory_findings": {}, "unmeasured_advisory": [], "failing": []},
+    {"name": "detail", "checks": ["crap"], "debt": 1, "baseline_entries": {"crap": 1}, "accepted": {"crap": 1}, "advisory_findings": {}, "unmeasured_advisory": [], "failing": []}
   ]
 }
 ```
@@ -2562,13 +2574,14 @@ object per check with a baseline, including a check with no debt. A policy with 
 | `id` | string | Check id. |
 | `baseline` | string | Baseline path as the policy names it. |
 | `entries` | integer | Number of baseline entries. |
-| `debt` | integer | Number of entries that excuse a finding. |
+| `debt` | integer | Number of debt entries eligible for the baseline summary. |
+| `accepted` | integer | Number of accepted entries. |
 | `rows` | array | One object per debt entry, in baseline order. |
 
-An entry is debt when its direction is `max` and either the check has no threshold or its bound is
-strictly above the threshold. The baseline summary lists the eligible `max` entries. The layer ledger counts all stored entries. Every row has `subject`
-(string), `bound` (number), `threshold` (number, or null when the check has no threshold) and `reason`
-(string).
+The baseline summary lists debt entries with direction `max` when the check has no threshold or
+the bound is strictly above the threshold. The layer ledger counts all stored debt entries.
+Every row has `subject` (string), `bound` (number), `threshold` (number, or null when the check
+has no threshold) and `reason` (string, empty if absent from the entry).
 
 An unreadable revision, a policy or baseline that cannot be read or parsed, or a baseline the policy
 names that is missing at that revision exits 2 with a message naming the revision and path. A baseline

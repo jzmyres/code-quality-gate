@@ -1577,7 +1577,7 @@ baseline = "quality-gate-source-chars.toml"
         self.assertEqual(result.returncode, 0, output(result))
         self.assertEqual(document["decision"], "accepted_with_exceptions")
         canonical = (
-            '{"check":"source-chars","entries":[{"bound":1,"direction":"max","expires":null,'
+            '{"check":"source-chars","entries":[{"accepted":false,"bound":1,"direction":"max","expires":null,'
             f'"extras":{{}},"reason":"{reason}","subject":"{subject}"}}],"metric_version":"source-chars/1"}}'
         )
         expected = hashlib.sha256(canonical.encode("utf-8")).hexdigest()

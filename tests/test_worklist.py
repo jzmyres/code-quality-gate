@@ -340,6 +340,24 @@ class WorklistOrderTests(FixtureCase):
         super().setUp()
         write_debt_fixture(self)
 
+    def test_accepted_entry_is_counted_but_stays_out_of_debt_and_worklist(self) -> None:
+        path = "quality-gate-crap.toml"
+        self.add_file(path, self.read_file(path) + "accepted = true\n")
+        debt = run_debt(self, "--json")
+        self.assertEqual(debt.returncode, 0, output(debt))
+        document = self.parse_json(debt)
+        check, = report_rows(document, "checks")
+        layer = report_rows(document, "layers")[-1]
+        self.assertEqual((layer["debt"], layer["accepted"]), (1, {"crap": 1}))
+        self.assertEqual((check["entries"], check["debt"], check["accepted"]), (2, 1, 1))
+        self.assertEqual([row["subject"] for row in report_rows(check, "rows")], ["pkg/alpha.py:alpha"])
+
+        worklist = run_worklist(self, "--json", "crap")
+        self.assertEqual(worklist.returncode, 0, output(worklist))
+        ranked = self.parse_json(worklist)
+        self.assertEqual(ranked["accepted"], {"crap": 1})
+        self.assertEqual([row["subject"] for row in report_rows(ranked, "rows")], ["pkg/alpha.py:alpha"])
+
     def test_rows_ranked_by_unrounded_product(self) -> None:
         result = run_worklist(self, "--json", "crap")
         self.assertEqual(result.returncode, 0, output(result))
@@ -981,7 +999,7 @@ class DebtSelectionTests(FixtureCase):
     def test_human_report_has_one_line_per_baseline_and_a_total(self) -> None:
         result = run_debt(self)
         self.assertEqual(result.returncode, 0, output(result))
-        self.assertIn("crap: 1 debt entries of 2\n", result.stdout)
+        self.assertIn("crap: 1 debt entries of 2, 0 accepted\n", result.stdout)
         self.assertIn("debt: 1 entries\n", result.stdout)
 
 

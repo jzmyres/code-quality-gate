@@ -974,18 +974,16 @@ class VerificationTests(FindingMixin, FixtureCase):
         self.assertTrue(_field(document["prune"], dict)["performed"])
         self.assertNotIn('subject = "exclusions:pkg/mod.py:file-suppression"', self.read_file(BASELINE))
 
-    def test_file_suppression_requires_a_nonempty_baseline_reason(self) -> None:
+    def test_file_suppression_can_use_a_reasonless_debt_entry(self) -> None:
         self.add_tests(1)
         self.add_file("pkg/mod.py", "# flake8: noqa\nVALUE = 1\n")
         entry = exclusion_entry("pkg/mod.py", "file-suppression", 1)
         entry["reason"] = ""
         self.write_verification_baseline([executed_entry(1), entry])
-        result, _document, check = self.failed_verification()
-        self.assertEqual(
-            self.finding(check, "exclusions:pkg/mod.py:file-suppression")["error"],
-            "empty baseline reason",
-        )
-        self.assertIn("empty reason", result.stderr)
+        result, _document, check = self.run_verification()
+        self.assertEqual(result.returncode, 0, output(result))
+        finding = self.finding(check, "exclusions:pkg/mod.py:file-suppression")
+        self.assertTrue(finding["covered_by_baseline"])
 
     def test_prune_raises_the_executed_floor(self) -> None:
         self.add_tests(1)

@@ -361,7 +361,7 @@ filename format mappings from inventory, the configured `--min-tokens`, `--min-l
 pattern that matches nothing, `--no-gitignore` and a format list based on the languages recorded by
 inventory when they are all known. Inline jscpd ignore directives are refused: the check reads every selected file with
 the bounded regular-file reader and fails on any line containing either directive, naming the first file,
-line and directive and the total count. A clone is accepted only through a baseline entry with a reason.
+line and directive and the total count. A clone needs a baseline entry that covers its count.
 The JSON report's `statistics.total.sources` normally equals the number of selected files. On a
 count deficit, a second scan tokenizes every selected path without a minimum and proves that the
 missing count consists only of files below the configured token or line limit. An unproved deficit
@@ -377,10 +377,9 @@ by signal, the raw outcome is `fail` with that scan's execution and diagnostics.
 
 `check --prune clones` lowers each surviving bound in the `clones` check to the measured occurrence count
 and drops resolved entries. It never adds an entry and never raises a bound, and it refuses (exit 1,
-writing nothing) while that
-check fails. Add a new exception by hand, with a reason. A baseline whose entries all resolve keeps
-its header and no entries, and prune prints that the baseline is now empty, so the check's `baseline`
-key and file can then be deleted by hand.
+writing nothing) while that check fails. Add new entries by hand and supply a reason for each accepted
+entry. A baseline whose entries all resolve keeps its header and no entries, and prune prints that the
+baseline is now empty, so the check's `baseline` key and file can then be deleted by hand.
 
 ### Environment access
 
@@ -892,7 +891,7 @@ Each finding has a `subject` of `PATH:U+XXXX`, a `value` equal to the number of 
 `location` of `PATH:LINE:COLUMN` for the first occurrence, and a `measurement` containing that same
 path, line, column and code point plus every occurrence. A `PATH:not-scanned` finding has the path as
 its `location` and no line, and its `measurement` holds only that path. The threshold is `0`, so a new
-subject needs a baseline entry with a reason:
+subject needs a baseline entry:
 
     check = "source-chars"
     metric_version = "source-chars/1"
@@ -1065,7 +1064,7 @@ the optional new-test ceiling applies to native test IDs absent from base collec
 a diff base, the general ceiling applies and the report gives the reason the new-test ceiling
 was not measured.
 
-An over-budget test needs a baseline entry keyed by `SUITE:TEST_ID` with a bound and reason.
+An over-budget test needs a baseline entry keyed by `SUITE:TEST_ID` with a bound.
 `--prune test-cost` removes resolved entries and keeps surviving bounds unchanged because CPU
 measurements can vary between runs on the same tree. Advisory mode reports over-budget tests
 without enforcing their ceilings.
@@ -2419,7 +2418,7 @@ When `dead_code` selects Python source files and measures zero definitions, it r
 `not measured` with the reason and rejects the gate run.
 
 Run `worklist`, fix the active layer, run `check --prune all`, land the improvement, and repeat.
-The active layer is the first with stored baseline entries or advisory findings. The order is
+The active layer is the first with stored baseline debt or advisory debt findings. The order is
 advice for prioritizing work. Reductions can land in any layer regardless of earlier debt.
 Test runners and secrets
 are correctness checks. A command check with a baseline or advisory enforcement declares its
@@ -2443,16 +2442,16 @@ earlier test producer verification needs (all of them when `requires` is omitted
 and may write what `check` writes.
 The worklist no longer runs its checks in a temporary copy.
 
-The report lists every `max` baseline entry whose
+The report lists every `max` debt entry whose
 bound is above the check's threshold, ranked by churn times the current measured value, highest first.
 Churn is the complete number of commits `git log --follow` reports for the file in the finding's
 location; the filename is treated literally. A row gives churn, bound, current value, churn x value,
 subject and location. Unrounded values are compared; the human report displays them to one decimal.
 
-Alongside that debt, the report lists each measured `min` entry's bound, current value and slack
+Alongside that debt, the report lists each measured `min` debt entry's bound, current value and slack
 (current value minus bound). These floors do not need a source location or a churn count. `--json`
-adds a `slack` array containing `check`, `subject`, `bound`, `value` and `slack` for each floor;
-the existing `rows` for `max` entries are unchanged.
+adds a `slack` array containing `check`, `subject`, `bound`, `value` and `slack` for each floor.
+It also reports accepted entry counts by check ID in `accepted`.
 
 The ratchet distinguishes entries outside the measured domain from subjects absent from a completed
 measurement. A missing `max` subject outside the domain is a note reading `unmeasured`; an absent
@@ -2475,9 +2474,9 @@ default. With `--revision REV`, it reads policy and baseline contents from Git a
 checks in a temporary checkout of that commit. A policy with no advisory checks requires only policy
 and baseline reads. Advisory checks run their prerequisites to measure findings.
 
-The human report names the active layer and gives a count for each baseline. The JSON result
-has an ordered `layers` ledger and `active_layer`, which is null when the ledger has no debt.
-Its baseline summary lists the maximum bounds that still excuse a finding.
+The human report names the active layer and gives debt and accepted counts for each baseline.
+The JSON result has an ordered `layers` ledger and `active_layer`, which is null when the ledger has no debt.
+Its baseline summary lists the maximum debt bounds that still excuse a finding.
 A read, parse or staging failure reports the affected input and exits 2 with no result on stdout.
 [Debt result schema](docs/SCHEMA.md#result-debt---json)
 
@@ -2961,7 +2960,7 @@ Notes:
   counted separately as `exclusions:FILE:file-suppression`: Ruff's `# ruff: noqa`, with or without
   codes, `# ruff: file-ignore[...]`, Flake8's `# flake8: noqa` forms, and isort's `# isort: skip_file`
   (also recognized by Ruff). Directives are recognized in comment tokens, so text inside strings does
-  not count. An added file-wide suppression fails unless a baseline entry with a non-empty reason covers
+  not count. An added file-wide suppression fails unless a baseline entry covers
   its count; removing all such suppressions from the file resolves that entry. Replacing inline
   suppressions with a file-wide directive cannot use the inline baseline entry.
 * A check's optional `direction` is `max` (the default: the value must not exceed its bound and
@@ -2978,7 +2977,7 @@ Notes:
 
 An adapter that measures subjects returns findings with a `subject`, a numeric `value` and a
 `location`. The policy gives the check's `threshold` (clones use `0`, so the value is the number of
-extra occurrences) and, for measuring adapters, an optional `baseline` path. A check with no debt
+extra occurrences) and, for measuring adapters, an optional `baseline` path. A check with no entries
 needs no `baseline` key: without it the check accepts no baseline entries. A baseline begins with the
 check's identity and then holds `[[entry]]` tables:
 
@@ -2990,6 +2989,7 @@ check's identity and then holds `[[entry]]` tables:
     bound = 1
     files = ["src/a.el", "src/b.el"]
     reason = "the two front ends deliberately mirror each other"
+    accepted = true
     expires = 2026-12-31
 
 * `check` and `metric_version` must match the policy's check id and metric version. A missing or
@@ -2999,8 +2999,7 @@ check's identity and then holds `[[entry]]` tables:
 * Two checks may not name the same baseline path, including `./PATH` aliases. That is a configuration
   error, because pruning one would drop the other's subjects.
 * A `baseline` key must name a real file; one naming a missing file is a configuration error when
-  the policy loads, naming the check, the key and the path. A check with no debt has no `baseline`
-  key, so a refusal means the path is wrong rather than the debt gone. A consumer whose policy still
+  the policy loads, naming the check, the key and the path. A consumer whose policy still
   names a missing file must first update to a gate where the key is optional, then delete the key,
   and only then take this version. An existing file may start with only its header.
 * `subject` identifies the measured thing (a clone fingerprint, a Python function identity, or a file's
@@ -3011,7 +3010,13 @@ check's identity and then holds `[[entry]]` tables:
 * An entry and its finding use the adapter's direction for their subject, whether or not a finding
   exists yet. The adapter's per-subject rule, descriptor default or check's configured `direction`
   decides it. Evaluation, pruning and the trusted merge all use that same direction.
-* `reason` must be non-empty. An empty or missing reason fails the check even if the value is covered.
+* An entry without `accepted` records debt. Its `reason` is optional and may be empty.
+* `accepted = true` records a deliberate bound, such as an achieved minimum floor. It requires a
+  `reason` containing non-whitespace text. `accepted = false` and other values are refused.
+  Accepted entries appear in per-check `accepted` counts and are excluded from debt totals and
+  worklist rows. Both kinds bound their subjects in the same way. Prune preserves the entry kind
+  and reason of every entry it keeps. The writer emits `accepted` only when true and `reason` only
+  when non-empty.
 * `expires` is optional. A TOML date before today no longer covers its subject and is reported as
   expired. An entry expiring today still covers today.
 * Extra informational keys declared by the adapter descriptor are lists of strings and are
@@ -3024,9 +3029,9 @@ written with `allow_nan=False`.
 
 A `max` finding without a baseline entry passes at or below its threshold; an entry is needed only
 above it. A `min` metric needs an entry: without one it is unmeasured and fails, whatever its value.
-A finding above its `max` threshold passes when a baseline entry for its subject exists, has not
-expired, has a non-empty reason, and is within its bound; a `min` finding passes when such an entry
-exists and its value is at or above the entry's bound. Such a finding keeps its raw value and is
+A finding above its `max` threshold passes if its value is within the subject's unexpired
+baseline bound. A `min` finding passes if its value is at or above the subject's unexpired
+baseline bound. Such a finding keeps its raw value and is
 reported with `covered_by_baseline = true`, `blocking = false`, and check `satisfied = true` even
 though its raw `outcome` may remain `fail`. A finding outside both fails, naming subject, value,
 threshold or bound, and location. A baseline that is absent means no exception is accepted; a file
@@ -3297,5 +3302,5 @@ includes the test and CRAP adapters described above. The policy and baseline con
 at policy schema 2 (result schema 3, or 4 with a trust object) so M4 (tier 2 properties/fuzzing) and
 M5 (tiers 3/4 bounded/proof) add adapters without reworking the core.
 
-Every layer uses the same rule: a new exception is a hand-written baseline entry with a reason, and
-pruning only removes resolved entries or tightens bounds.
+In every layer, a hand-written accepted entry requires a reason. Pruning removes resolved entries
+and tightens surviving bounds.

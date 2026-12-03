@@ -11,7 +11,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from quality_gate import adapters, policy, ratchet
+from quality_gate import adapters, gate_result, policy, ratchet
 from quality_gate.adapters import _evaluate, _load_baseline
 
 __all__ = ()
@@ -122,13 +122,6 @@ class RatchetTests(unittest.TestCase):
         self.assertEqual(result.outcome, "fail")
         self.assertIn("5.1", errors)
         self.assertIn("bound 5", errors)
-
-    def test_empty_reason_fails_even_when_covered(self) -> None:
-        result, _out, errors = self.decide(
-            [("subject", 1)], [("subject", 10, "   ", None)]
-        )
-        self.assertEqual(result.outcome, "fail")
-        self.assertIn("empty reason", errors)
 
     def test_expired_entry_no_longer_covers(self) -> None:
         result, stdout, errors = self.decide(
@@ -414,6 +407,83 @@ class RatchetTests(unittest.TestCase):
 
 
 class BaselineFileTests(unittest.TestCase):
+    def load_metric_baseline(self, raw: bytes) -> list[policy.BaselineEntry]:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "baseline.toml"
+            path.write_bytes(raw)
+            return _load_baseline(path, check_id="metric", metric_version="metric/1")
+
+    def test_reasonless_debt_loads_and_bounds_its_subject(self) -> None:
+        for reason in (b"", b'reason = ""\n', b'reason = "   "\n'):
+            with self.subTest(reason=reason):
+                entries = self.load_metric_baseline(
+                    b'check = "metric"\nmetric_version = "metric/1"\n'
+                    b'[[entry]]\nsubject = "debt"\nbound = 2\n' + reason
+                )
+                result = _evaluate(
+                    [ratchet.Finding("debt", 2, "fixture")], entries, threshold=0,
+                    enforcement="enforced", prefix="check: metric", adapter="metric",
+                    domain=ratchet.Domain.all(),
+                )
+                self.assertTrue(result.satisfied)
+                self.assertTrue(result.findings[0].covered_by_baseline)
+
+    def test_accepted_entry_requires_reason_and_literal_true(self) -> None:
+        header = (
+            b'check = "metric"\nmetric_version = "metric/1"\n'
+            b'[[entry]]\nsubject = "accepted-subject"\nbound = 2\n'
+        )
+        location = r"baseline\.toml: entry\[0\].*accepted-subject"
+        for data, field in (
+            (b"accepted = true\n", "reason"),
+            (b'accepted = true\nreason = "   "\n', "reason"),
+            (b"accepted = true\nreason = 42\n", "reason"),
+            (b'accepted = false\nreason = "deliberate"\n', "accepted"),
+            (b'accepted = "true"\nreason = "deliberate"\n', "accepted"),
+        ):
+            with self.subTest(data=data):
+                with self.assertRaisesRegex(policy.GateError, f"{location}.*{field}"):
+                    self.load_metric_baseline(header + data)
+
+    def test_baseline_bytes_round_trips_both_entry_kinds_after_prune(self) -> None:
+        debt = ratchet.BaselineEntry("debt", 3, "")
+        debt_bytes = ratchet.baseline_bytes([debt], check_id="metric", metric_version="metric/1")
+        self.assertNotIn(b"reason =", debt_bytes)
+        entries = self.load_metric_baseline(
+            debt_bytes + b'\n[[entry]]\nsubject = "retained"\nbound = 4\n'
+            b'reason = "deliberate limit"\naccepted = true\n'
+        )
+        result = _evaluate(
+            [ratchet.Finding("debt", 2, "fixture"), ratchet.Finding("retained", 3, "fixture")],
+            entries, threshold=0, enforcement="enforced", prefix="check: metric",
+            adapter="metric", domain=ratchet.Domain.all(),
+        )
+        pruned = ratchet.pruned_entries(result)
+        raw = ratchet.baseline_bytes(pruned, check_id="metric", metric_version="metric/1")
+        self.assertEqual(
+            raw,
+            b'check = "metric"\nmetric_version = "metric/1"\n\n'
+            b'[[entry]]\nsubject = "debt"\nbound = 2\n\n'
+            b'[[entry]]\nsubject = "retained"\nbound = 3\nreason = "deliberate limit"\naccepted = true\n',
+        )
+        self.assertEqual(self.load_metric_baseline(raw), pruned)
+
+    def test_advisory_documents_hide_only_findings_covered_by_accepted_entries(self) -> None:
+        entries = self.load_metric_baseline(
+            b'check = "metric"\nmetric_version = "metric/1"\n'
+            b'[[entry]]\nsubject = "covered"\nbound = 2\nreason = "deliberate"\naccepted = true\n'
+            b'[[entry]]\nsubject = "regressed"\nbound = 2\nreason = "deliberate"\naccepted = true\n'
+            b'[[entry]]\nsubject = "debt"\nbound = 2\n'
+        )
+        scored = _evaluate(
+            [ratchet.Finding(subject, value, "fixture")
+             for subject, value in (("covered", 2), ("regressed", 3), ("debt", 2))],
+            entries, threshold=0, enforcement="advisory", prefix="check: metric",
+            adapter="metric", domain=ratchet.Domain.all(),
+        )
+        documents = gate_result._advisory_documents(list(scored.findings), scored)
+        self.assertCountEqual([document["subject"] for document in documents], ["regressed", "debt"])
+
     def test_scope_keeps_existing_unselected_entries(self) -> None:
         selected = ratchet.BaselineEntry("selected.py:func", 4, "selected")
         unselected = ratchet.BaselineEntry("unselected.py:func", 4, "unselected")
@@ -673,15 +743,9 @@ class BaselineExtrasTests(unittest.TestCase):
             )
 
     def empty_reason_errors(self, extra_lines: str) -> str:
-        entries = self.load_extras(extra_lines)
-        errors = io.StringIO()
-        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(errors):
-            result = _evaluate(
-                [], entries, threshold=0, enforcement="enforced",
-                prefix="check: metric", adapter="metric", domain=ratchet.Domain.all(),
-            )
-        self.assertFalse(result.satisfied)
-        return errors.getvalue()
+        with self.assertRaises(policy.GateError) as raised:
+            self.load_extras("accepted = true\n" + extra_lines)
+        return str(raised.exception)
 
     def test_non_files_extra_must_be_a_list(self) -> None:
         with self.assertRaisesRegex(
@@ -699,12 +763,10 @@ class BaselineExtrasTests(unittest.TestCase):
         errors = self.empty_reason_errors(
             'files = ["a.py", "b.py"]\ntags = ["review", "legacy"]\n'
         )
-        self.assertEqual(
-            errors,
-            "check: metric: baseline entry s: empty reason "
-            "(expected a non-empty reason)"
-            " (tags: review, legacy) (files: a.py, b.py)\n",
-        )
+        self.assertTrue(errors.endswith(
+            "baseline.toml: entry[0] (s).reason: expected a non-empty reason for an accepted entry, "
+            "got empty reason (tags: review, legacy) (files: a.py, b.py)"
+        ), errors)
 
     def test_empty_reason_omits_empty_extra_lists(self) -> None:
         for extra_lines, detail in (
@@ -713,11 +775,8 @@ class BaselineExtrasTests(unittest.TestCase):
             ('files = []\ntags = []\n', ""),
         ):
             with self.subTest(extra_lines=extra_lines):
-                self.assertEqual(
-                    self.empty_reason_errors(extra_lines),
-                    "check: metric: baseline entry s: empty reason "
-                    f"(expected a non-empty reason){detail}\n",
-                )
+                error = self.empty_reason_errors(extra_lines)
+                self.assertTrue(error.endswith(f"got empty reason{detail}"), error)
 
 
 if __name__ == "__main__":

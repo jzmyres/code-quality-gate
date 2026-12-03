@@ -9,7 +9,7 @@ import sys
 import tomllib
 from .policy import DuplicateKey
 from contextvars import ContextVar
-from dataclasses import dataclass, replace, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Protocol
 
@@ -370,7 +370,7 @@ def _extras(
 ) -> dict[str, list[str]]:
     return {
         name: _validate_extra(path, where, name, raw[name])
-        for name in allowed_extras if name in raw
+        for name in allowed_extras if name in raw and name != _BASELINE_ACCEPTED
     }
 
 
@@ -431,15 +431,23 @@ _BASELINE_SUBJECT = "subject"
 _BASELINE_BOUND = "bound"
 _BASELINE_REASON = "reason"
 _BASELINE_EXPIRY = "expires"
-_BASELINE_ENTRY_KEYS = (_BASELINE_SUBJECT, _BASELINE_BOUND, _BASELINE_REASON, _BASELINE_EXPIRY)
+_BASELINE_ACCEPTED = "accepted"
+_BASELINE_ENTRY_KEYS = (
+    _BASELINE_SUBJECT, _BASELINE_BOUND, _BASELINE_REASON, _BASELINE_EXPIRY, _BASELINE_ACCEPTED,
+)
 
 
-def _parse_baseline_entry(
-    path: Path,
-    where: str,
-    raw: object,
-    allowed_extras: tuple[str, ...],
-) -> BaselineEntry:
+def _require_accepted_reason(path: Path, where: str, entry: BaselineEntry) -> None:
+    if entry.accepted and not entry.reason.strip():
+        raise _baseline_error(
+            path, f"{where}.reason", "a non-empty reason for an accepted entry",
+            f"empty reason{_empty_reason_detail(entry)}",
+        )
+
+
+def _entry_table(
+    path: Path, where: str, raw: object, allowed_extras: tuple[str, ...],
+) -> dict[str, object]:
     if not isinstance(raw, dict):
         raise _baseline_error(path, where, "a table", describe(raw))
     allowed = (*_BASELINE_ENTRY_KEYS, *allowed_extras)
@@ -451,13 +459,30 @@ def _parse_baseline_entry(
                 f"a known key ({', '.join(allowed)})",
                 "unknown key",
             )
-    return BaselineEntry(
-        _entry_subject(path, where, raw),
-        _entry_bound(path, where, raw),
-        _entry_reason(path, where, raw),
-        _entry_expires(path, where, raw),
-        _extras(path, where, raw, allowed_extras),
+    return raw
+
+
+def _parse_baseline_entry(
+    path: Path, where: str, raw: object, allowed_extras: tuple[str, ...],
+) -> BaselineEntry:
+    table = _entry_table(path, where, raw, allowed_extras)
+    subject = _entry_subject(path, where, table)
+    accepted = _BASELINE_ACCEPTED in table
+    location = f"{where} ({subject})" if accepted else where
+    if accepted and table[_BASELINE_ACCEPTED] is not True:
+        raise _baseline_error(
+            path, f"{location}.accepted", "true or an omitted key", describe(table[_BASELINE_ACCEPTED]),
+        )
+    entry = BaselineEntry(
+        subject,
+        _entry_bound(path, where, table),
+        _entry_reason(path, location, table),
+        _entry_expires(path, where, table),
+        _extras(path, where, table, allowed_extras),
+        accepted=accepted,
     )
+    _require_accepted_reason(path, location, entry)
+    return entry
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -487,32 +512,15 @@ class _FailureSeverity:
 
 
 @dataclass(frozen=True, kw_only=True)
-class _UnmeasuredDomain:
-    measured: dict[str, float]
-    empty: set[str]
-    expired: set[str]
-    domain: Domain
-
-
-@dataclass(frozen=True, kw_only=True)
-class _UnmeasuredResults:
-    results: list[FindingResult]
-    resolved: list[str]
-    unmeasured: list[str]
-
-
-@dataclass(frozen=True, kw_only=True)
 class _FindingStatus:
     expired: bool
     valid_entry: bool
     blocking: bool
-    empty_reason_subjects: set[str]
 
 
 @dataclass(frozen=True, kw_only=True)
 class _FindingRule:
     threshold: float
-    enforcement: str
     direction: str
 
 
@@ -520,7 +528,6 @@ class _FindingRule:
 class _FailureStatus:
     expired: bool
     passes: bool
-    empty_reason_subjects: set[str]
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -543,7 +550,6 @@ class _VerdictRule:
 class _BaselineIndex:
     by_subject: dict[str, BaselineEntry]
     expired_subjects: set[str]
-    empty_reason_subjects: set[str]
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -551,13 +557,6 @@ class _RatchetMessages:
     failures: list[str]
     resolved: list[str]
     unmeasured: list[str]
-
-
-@dataclass(frozen=True, kw_only=True)
-class _PriorFailures:
-    failures: list[str]
-    raw_failure: bool
-    blocking_failure: bool
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -576,7 +575,7 @@ def load_baseline(
     *,
     metric: BaselineMetric,
 ) -> list[BaselineEntry]:
-    """Validate the file header, unique subjects and limits before returning accepted entries."""
+    """Validate the header, unique subjects, bounds and acceptance of baseline entries."""
     baseline = _read_baseline(path)
     for key in baseline:
         if key not in _BASELINE_KEYS:
@@ -679,10 +678,13 @@ def baseline_bytes(
         lines.append("[[entry]]")
         lines.append(f"subject = {_toml_value(entry.subject)}")
         lines.append(f"bound = {_toml_value(entry.bound)}")
-        lines.append(f"reason = {_toml_value(entry.reason)}")
+        if entry.reason:
+            lines.append(f"reason = {_toml_value(entry.reason)}")
+        if entry.accepted:
+            lines.append("accepted = true")
         if entry.expires is not None:
             lines.append(f"expires = {_toml_value(entry.expires)}")
-        for key in sorted(entry.extras):
+        for key in sorted(entry.extras.keys() - {_BASELINE_ACCEPTED}):
             lines.append(f"{key} = {_toml_value(entry.extras[key])}")
         lines.append("")
     return "\n".join(lines).encode("utf-8")
@@ -862,66 +864,29 @@ def _empty_reason_detail(entry: BaselineEntry) -> str:
 
 
 def _scan_entries(
-    entries: list[BaselineEntry],
-    today: datetime.date,
-    enforcement: str,
-    prefix: str,
-) -> tuple[set[str], set[str], list[str], bool, bool]:
+    entries: list[BaselineEntry], today: datetime.date, prefix: str,
+) -> set[str]:
     expired: set[str] = set()
-    empty: set[str] = set()
-    failures: list[str] = []
-    raw_failure = False
-    blocking_failure = False
     for entry in entries:
-        if not entry.reason.strip():
-            empty.add(entry.subject)
-            failures.append(
-                f"{prefix}: baseline entry {entry.subject}: empty reason "
-                f"(expected a non-empty reason){_empty_reason_detail(entry)}"
-            )
-            raw_failure = True
-            if enforcement == "enforced":
-                blocking_failure = True
         if entry.expires is not None and entry.expires < today:
             expired.add(entry.subject)
             print(
                 f"{prefix}: expired baseline entry {entry.subject} "
                 f"(expired {entry.expires.isoformat()})"
             )
-    return expired, empty, failures, raw_failure, blocking_failure
+    return expired
 
 
 def _record_unmeasured(
-    entries: list[BaselineEntry],
-    enforcement: str,
-    threshold: float,
-    *,
-    scope: _UnmeasuredDomain,
-    result: _UnmeasuredResults,
+    entries: list[BaselineEntry], domain: Domain, evaluation: _Evaluation,
 ) -> None:
     for entry in entries:
-        if entry.subject in scope.measured:
+        if entry.subject in evaluation.measured:
             continue
-        if entry.subject in scope.empty:
-            result.results.append(
-                FindingResult(
-                    subject=entry.subject,
-                    value=0,
-                    bound=entry.bound,
-                    threshold=threshold,
-                    baseline_reason=entry.reason,
-                    blocking=enforcement == "enforced",
-                    location="baseline",
-                    covered_by_baseline=False,
-                    expired=entry.subject in scope.expired,
-                    error="empty baseline reason",
-                    direction=entry.direction,
-                )
-            )
-        if scope.domain.contains(entry.subject):
-            result.resolved.append(entry.subject)
+        if domain.contains(entry.subject):
+            evaluation.resolved.append(entry.subject)
         else:
-            result.unmeasured.append(entry.subject)
+            evaluation.unmeasured.append(entry.subject)
 
 
 def _missing_min(
@@ -968,8 +933,6 @@ def _valid_entry(
 ) -> bool:
     if entry is None or expired:
         return False
-    if not entry.reason.strip():
-        return False
     return _within(value, entry.bound, direction)
 
 
@@ -980,7 +943,7 @@ def _finding_result(
     status: _FindingStatus,
     rule: _FindingRule,
 ) -> FindingResult:
-    result = FindingResult(
+    return FindingResult(
         subject=finding.subject,
         value=finding.value,
         bound=entry.bound if entry is not None else None,
@@ -996,10 +959,6 @@ def _finding_result(
         direction=rule.direction,
         kind=finding.kind,
     )
-    if finding.subject in status.empty_reason_subjects:
-        result.blocking = rule.enforcement == "enforced"
-        result.error = "empty baseline reason"
-    return result
 
 
 def _verdict_failure(
@@ -1009,11 +968,6 @@ def _verdict_failure(
     status: _FailureStatus,
     rule: _FailureRule,
 ) -> str | None:
-    if finding.subject in status.empty_reason_subjects:
-        return (
-            f"{rule.prefix}: baseline entry {finding.subject}: empty reason "
-            f"at {finding.location}"
-        )
     if status.passes:
         return None
     return _format_failure(
@@ -1034,7 +988,6 @@ def _max_verdict(
     entry: BaselineEntry | None,
     *,
     expired: bool,
-    empty_reason_subjects: set[str],
     rule: _VerdictRule,
 ) -> _Verdict:
     threshold = rule.threshold
@@ -1046,14 +999,14 @@ def _max_verdict(
         finding,
         entry,
         status=_FindingStatus(
-            expired=expired, valid_entry=valid, blocking=blocking, empty_reason_subjects=empty_reason_subjects
+            expired=expired, valid_entry=valid, blocking=blocking
         ),
-        rule=_FindingRule(threshold=threshold, enforcement=rule.enforcement, direction="max"),
+        rule=_FindingRule(threshold=threshold, direction="max"),
     )
     failure = _verdict_failure(
         finding,
         entry,
-        status=_FailureStatus(expired=expired, passes=passes, empty_reason_subjects=empty_reason_subjects),
+        status=_FailureStatus(expired=expired, passes=passes),
         rule=_FailureRule(
             threshold=threshold, descriptor=rule.descriptor, direction="max", prefix=rule.prefix
         ),
@@ -1062,7 +1015,7 @@ def _max_verdict(
         result=result,
         failure=failure,
         raw_failure=outside,
-        blocking_failure=blocking or result.blocking,
+        blocking_failure=blocking,
         resolved=entry is not None and not outside,
         exception=outside and valid,
     )
@@ -1073,7 +1026,6 @@ def _min_verdict(
     entry: BaselineEntry | None,
     *,
     expired: bool,
-    empty_reason_subjects: set[str],
     rule: _VerdictRule,
 ) -> _Verdict:
     valid = _valid_entry(entry, finding.value, "min", expired=expired)
@@ -1082,14 +1034,14 @@ def _min_verdict(
         finding,
         entry,
         status=_FindingStatus(
-            expired=expired, valid_entry=valid, blocking=blocking, empty_reason_subjects=empty_reason_subjects
+            expired=expired, valid_entry=valid, blocking=blocking
         ),
-        rule=_FindingRule(threshold=rule.threshold, enforcement=rule.enforcement, direction="min"),
+        rule=_FindingRule(threshold=rule.threshold, direction="min"),
     )
     failure = _verdict_failure(
         finding,
         entry,
-        status=_FailureStatus(expired=expired, passes=valid, empty_reason_subjects=empty_reason_subjects),
+        status=_FailureStatus(expired=expired, passes=valid),
         rule=_FailureRule(
             threshold=rule.threshold, descriptor=rule.descriptor, direction="min", prefix=rule.prefix
         ),
@@ -1098,7 +1050,7 @@ def _min_verdict(
         result=result,
         failure=failure,
         raw_failure=not valid,
-        blocking_failure=blocking or result.blocking,
+        blocking_failure=blocking,
     )
 
 
@@ -1122,14 +1074,12 @@ def _evaluate_finding(
             finding,
             entry,
             expired=finding.subject in baseline.expired_subjects,
-            empty_reason_subjects=baseline.empty_reason_subjects,
             rule=rule,
         )
     return _max_verdict(
         finding,
         entry,
         expired=finding.subject in baseline.expired_subjects,
-        empty_reason_subjects=baseline.empty_reason_subjects,
         rule=rule,
     )
 
@@ -1175,10 +1125,10 @@ def _evaluate_all(
     *,
     baseline: _BaselineIndex,
     rule: _VerdictRule,
-    initial: _PriorFailures,
 ) -> _Evaluation:
-    raw_failure = initial.raw_failure
-    blocking_failure = initial.blocking_failure
+    failures: list[str] = []
+    raw_failure = False
+    blocking_failure = False
     measured: dict[str, float] = {}
     results: list[FindingResult] = []
     resolved: list[str] = []
@@ -1197,7 +1147,7 @@ def _evaluate_all(
             rule=rule,
         )
         _accumulate_verdict(
-            verdict, results, resolved, unmeasured, initial.failures
+            verdict, results, resolved, unmeasured, failures
         )
         raw_failure |= verdict.raw_failure
         blocking_failure |= verdict.blocking_failure
@@ -1207,7 +1157,7 @@ def _evaluate_all(
         results=results,
         resolved=resolved,
         unmeasured=unmeasured,
-        failures=initial.failures,
+        failures=failures,
         raw_failure=raw_failure,
         blocking_failure=blocking_failure,
         exceptions=exceptions,
@@ -1237,37 +1187,16 @@ def evaluate(
         for entry in entries
     ]
     by_subject = {entry.subject: entry for entry in entries}
-    (
-        expired_subjects,
-        empty_reason_subjects,
-        failures,
-        raw_failure,
-        blocking_failure,
-    ) = _scan_entries(entries, today, enforcement, prefix)
+    expired_subjects = _scan_entries(entries, today, prefix)
     evaluation = _evaluate_all(
         findings,
         direction,
-        baseline=_BaselineIndex(
-            by_subject=by_subject,
-            expired_subjects=expired_subjects,
-            empty_reason_subjects=empty_reason_subjects,
-        ),
+        baseline=_BaselineIndex(by_subject=by_subject, expired_subjects=expired_subjects),
         rule=_VerdictRule(
             threshold=threshold, enforcement=enforcement, prefix=prefix, descriptor=criteria.descriptor
         ),
-        initial=_PriorFailures(failures=failures, raw_failure=raw_failure, blocking_failure=blocking_failure),
     )
-    _record_unmeasured(
-        entries,
-        enforcement,
-        threshold,
-        scope=_UnmeasuredDomain(
-            measured=evaluation.measured, empty=empty_reason_subjects, expired=expired_subjects, domain=domain
-        ),
-        result=_UnmeasuredResults(
-            results=evaluation.results, resolved=evaluation.resolved, unmeasured=evaluation.unmeasured
-        ),
-    )
+    _record_unmeasured(entries, domain, evaluation)
     _report(
         prefix,
         by_subject,

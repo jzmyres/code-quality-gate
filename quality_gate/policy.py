@@ -143,13 +143,14 @@ class ClassDef:
 
 @dataclass(frozen=True)
 class BaselineEntry:
-    """Hold an accepted subject bound and the reason, expiry and evidence supporting it."""
+    """Hold a subject bound with its acceptance status, reason, expiry and evidence."""
     subject: str
     bound: float
     reason: str
     expires: date | None = None
     extras: dict[str, list[str]] = dataclass_field(default_factory=dict)
     direction: str = "max"
+    accepted: bool = False
 
 
 BASELINE_FILES = "files"

@@ -241,10 +241,10 @@ DECISIONS = (
     Decision(
         "baseline_reason",
         "quality_gate/ratchet.py",
-        "_valid_entry",
+        "_require_accepted_reason",
         "negate",
         "not entry.reason.strip()",
-        "An exception needs a non-empty reason.",
+        "An accepted entry needs a non-empty reason.",
     ),
     Decision(
         "baseline_max_satisfaction",
@@ -259,7 +259,7 @@ DECISIONS = (
         "quality_gate/ratchet.py",
         "_record_unmeasured",
         "negate",
-        "scope.domain.contains(entry.subject)",
+        "domain.contains(entry.subject)",
         "Only a complete domain resolves an absent entry.",
     ),
     Decision(

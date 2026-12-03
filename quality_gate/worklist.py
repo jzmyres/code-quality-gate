@@ -1,4 +1,4 @@
-"""The churn x current-value worklist for reasoned baseline entries."""
+"""The churn x current-value worklist for baseline debt."""
 from __future__ import annotations
 
 import contextlib
@@ -161,12 +161,16 @@ def _churn(root: Path, file: str, cache: dict[str, int | None]) -> int | None:
     return cache[file]
 
 
+def _debt_only(entries: list[BaselineEntry]) -> list[BaselineEntry]:
+    return [entry for entry in entries if not entry.accepted]
+
+
 def _debt_entries(
     entries: list[BaselineEntry], threshold: float | None
 ) -> list[BaselineEntry]:
     return [
         entry
-        for entry in entries
+        for entry in _debt_only(entries)
         if worklist_max_bound(entry.direction, entry.bound, threshold)
     ]
 
@@ -273,21 +277,19 @@ def _collect(
 
 
 def _collect_slack(
-    selected: list[CheckDef], results: dict[str, CheckResult]
+    selected: list[CheckDef], results: dict[str, CheckResult],
 ) -> tuple[list[_Slack], list[_Note]]:
     slack: list[_Slack] = []
     notes: list[_Note] = []
     for check in selected:
         ratchet = results[check.id].ratchet
         if ratchet is not None:
-            for entry in ratchet.entries:
+            classifications = ((ratchet.resolved, "no longer exists"), (ratchet.unmeasured, "not measured"))
+            for entry in _debt_only(ratchet.entries):
                 if entry.direction == "min":
                     value = ratchet.measured.get(entry.subject)
                     if value is None:
-                        notes.append(_missing_entry_note(
-                            check.id, entry,
-                            ((ratchet.resolved, "no longer exists"), (ratchet.unmeasured, "not measured")),
-                        ))
+                        notes.append(_missing_entry_note(check.id, entry, classifications))
                     else:
                         slack.append(_Slack(check.id, entry.subject, entry.bound, value))
     return slack, notes
@@ -303,6 +305,7 @@ class _Advisory:
 
 class _WorklistReport(TypedDict):
     schema: int
+    accepted: dict[str, int]
     rows: list[WorklistRowReport]
     slack: list[_SlackReport]
     notes: list[_NoteReport]
@@ -315,11 +318,14 @@ class _Worklist:
     slack: list[_Slack]
     notes: list[_Note]
     advisory: list[_Advisory]
+    accepted: dict[str, int]
 
     def to_json(self) -> _WorklistReport:
-        report = _document(self.rows, self.slack, self.notes)
-        report["advisory_findings"] = [item.report for item in self.advisory]
-        return report
+        return _WorklistReport(
+            schema=1, accepted=self.accepted, rows=[row.to_json() for row in self.rows],
+            slack=[item.to_json() for item in self.slack], notes=[note.to_json() for note in self.notes],
+            advisory_findings=[item.report for item in self.advisory],
+        )
 
 
 def _worklist_measurement(
@@ -344,7 +350,11 @@ def _worklist_report(
     rows, notes = _collect(root, ranked, results)
     slack, slack_notes = _collect_slack(ranked, results)
     advisory = _worklist_advisories(selected, results)
-    return _Worklist(rank_worklist_rows(rows), slack, notes + slack_notes, advisory)
+    accepted = {
+        check.id: sum(entry.accepted for entry in ratchet.entries)
+        for check in selected if (ratchet := results[check.id].ratchet) is not None
+    }
+    return _Worklist(rank_worklist_rows(rows), slack, notes + slack_notes, advisory, accepted)
 
 
 def _worklist_advisories(
@@ -380,15 +390,18 @@ def _print_report(report: _Worklist) -> None:
             f"{row.product():>12.1f}  {row.check}  {row.subject}  "
             f"{row.location}"
         )
-    if report.slack:
-        _print_slack(report.slack)
-    if report.notes:
-        _print_notes(report.notes)
+    _print_slack(report.slack)
+    _print_notes(report.notes)
     for finding in report.advisory:
         print(f"{finding.check}: {finding.subject}: {finding.message}")
+    for check, count in report.accepted.items():
+        if count:
+            print(f"{check}: {count} accepted entries")
 
 
 def _print_slack(slack: list[_Slack]) -> None:
+    if not slack:
+        return
     print("")
     print("Minimum bounds:")
     print(f"{'BOUND':>7} {'VALUE':>7} {'SLACK':>7}  CHECK  SUBJECT")
@@ -398,17 +411,12 @@ def _print_slack(slack: list[_Slack]) -> None:
 
 
 def _print_notes(notes: list[_Note]) -> None:
+    if not notes:
+        return
     print("")
     print("Not ranked:")
     for note in notes:
         print(f"  {note.check}: {note.subject}: {_note_text(note)}")
-
-
-def _document(rows: list[WorklistRow], slack: list[_Slack], notes: list[_Note]) -> _WorklistReport:
-    return _WorklistReport(
-        schema=1, rows=[row.to_json() for row in rows],
-        slack=[item.to_json() for item in slack], notes=[note.to_json() for note in notes],
-    )
 
 
 def _print_layer_status(status: gate_result.LayerReport) -> None:
@@ -454,8 +462,11 @@ def _worklist_output(
             status: gate_result.LayerReport = {}
         else:
             selected, measured, status = _default_worklist(root, config)
-        results = _worklist_measurement(root, config, selected, measured) if selected else {}
-        return 0, _worklist_report(root, selected, results), status
+        results = _worklist_measurement(root, config, selected, measured)
+        report = _worklist_report(root, selected, results)
+        for layer in status.get("layers", []):
+            report.accepted.update(layer["accepted"])
+        return 0, report, status
     except UsageError:
         raise
     except (GateError, OSError) as error:
@@ -494,6 +505,7 @@ class _CheckDebtReport(TypedDict):
     baseline: str
     entries: int
     debt: int
+    accepted: int
     rows: list[_DebtRowReport]
 
 
@@ -521,6 +533,7 @@ class _CheckDebt:
     id: str
     baseline: str
     entries: int
+    accepted: int
     rows: tuple[_DebtRow, ...]
 
     @property
@@ -528,8 +541,10 @@ class _CheckDebt:
         return len(self.rows)
 
     def to_json(self) -> _CheckDebtReport:
-        return _CheckDebtReport(id=self.id, baseline=self.baseline, entries=self.entries,
-                                debt=self.debt, rows=[row.to_json() for row in self.rows])
+        return _CheckDebtReport(
+            id=self.id, baseline=self.baseline, entries=self.entries,
+            debt=self.debt, accepted=self.accepted, rows=[row.to_json() for row in self.rows],
+        )
 
 
 def _read_debt_baselines(
@@ -556,7 +571,8 @@ def _check_debts(config: Config, names: dict[str, str], baselines: gate_result.B
             _DebtRow(entry.subject, entry.bound, check.threshold, entry.reason)
             for entry in _debt_entries(entries, check.threshold)
         )
-        reports.append(_CheckDebt(identifier, names[identifier], len(entries), rows))
+        accepted = sum(entry.accepted for entry in entries)
+        reports.append(_CheckDebt(identifier, names[identifier], len(entries), accepted, rows))
     return reports
 
 
@@ -567,7 +583,7 @@ def _debt_total(reports: list[_CheckDebt]) -> int:
 def _print_debt_report(reports: list[_CheckDebt]) -> None:
     for report in reports:
         print(
-            f"{report.id}: {report.debt} debt entries of {report.entries}"
+            f"{report.id}: {report.debt} debt entries of {report.entries}, {report.accepted} accepted"
         )
     print(f"debt: {_debt_total(reports)} entries")
 

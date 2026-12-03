@@ -10,3 +10,4 @@ metric_version = "verification/1"
 subject = "tests:tests:executed"
 bound = 668
 reason = "measured after QF124 retired the worklist's copy, enumeration, special-file and argument-refusal tests (2026-11-04)"
+accepted = true

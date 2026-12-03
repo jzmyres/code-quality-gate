@@ -235,14 +235,13 @@ class CloneGateTests(FixtureCase):
         result = self.run_qg("check", env=env)
         self.assertEqual(result.returncode, 0, output(result))
 
-    def test_empty_baseline_reason_fails(self) -> None:
+    def test_empty_baseline_reason_covers_clone_debt(self) -> None:
         env = self.clone_env(
             [("fp1", [("a.py", 1, 8), ("b.py", 1, 8)])],
             [{"fingerprint": "fp1", "reason": "   "}],
         )
-        self.clone_failure(
-            env, "empty reason", "a.py:1-8", "b.py:1-8"
-        )
+        result = self.run_qg("check", env=env)
+        self.assertEqual(result.returncode, 0, output(result))
 
     def test_resolved_entry_is_reported_but_passes(self) -> None:
         env = self.clone_env(
@@ -253,13 +252,14 @@ class CloneGateTests(FixtureCase):
         self.assertEqual(result.returncode, 0, output(result))
         self.assertIn("resolved fp-old", result.stdout)
 
-    def test_resolved_entry_with_empty_reason_fails(self) -> None:
+    def test_resolved_entry_with_empty_reason_passes(self) -> None:
         env = self.clone_env(
             [],
             [{"fingerprint": "fp-old", "files": ["a.py"], "reason": "   "}],
         )
-        text = self.clone_failure(env, "empty reason", "resolved fp-old")
-        self.assertIn("files: a.py", text)
+        result = self.run_qg("check", env=env)
+        self.assertEqual(result.returncode, 0, output(result))
+        self.assertIn("resolved fp-old", result.stdout)
 
     def test_entry_outside_the_selected_files_is_unmeasured_and_kept(self) -> None:
         env = self.clone_env(
@@ -701,17 +701,18 @@ class CloneGateTests(FixtureCase):
         self.assertIn("occurs 2 times", text)
         self.assertIn("prune refused", text)
 
-    def test_prune_does_not_rewrite_with_an_empty_reason(self) -> None:
+    def test_prune_rewrites_a_baseline_with_an_empty_reason(self) -> None:
         env = self.clone_env(
             [("fp1", [("a.py", 1, 8), ("b.py", 1, 8)])],
             [
-                {"fingerprint": "fp1", "reason": "   "},
+                {"fingerprint": "fp1", "reason": ""},
                 {"fingerprint": "fp-old", "reason": "gone"},
             ],
         )
-        before = self.read_file("quality-gate-clones.toml")
-        self.clone_failure(env, "empty reason", prune=True)
-        self.assertEqual(self.read_file("quality-gate-clones.toml"), before)
+        result = self.run_qg("check", "--prune", "clones", env=env)
+        self.assertEqual(result.returncode, 0, output(result))
+        pruned = tomllib.loads(self.read_file("quality-gate-clones.toml"))
+        self.assertEqual(pruned["entry"], [{"subject": "fp1", "bound": 1}])
 
     def test_missing_tool_names_tools_fetch(self) -> None:
         self.write_config(with_clones())

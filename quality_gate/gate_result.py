@@ -444,10 +444,23 @@ def _is_advisory_finding(finding: ResultFinding) -> bool:
 
 def advisory_findings(result: CheckResult) -> list[FindingDocument]:
     """Count measured debt in an advisory result without treating failed execution as a pass."""
-    findings = [_finding_json(item) for item in result.findings if _is_advisory_finding(item)]
+    findings = [item for item in result.findings if _is_advisory_finding(item)]
     if not findings and (result.execution, result.outcome) == (COMPLETED, FAIL):
         return [{SUBJECT_FIELD: "check", "message": result.reason}]
-    return findings
+    return _advisory_documents(findings, result.ratchet)
+
+
+def _covered_by_accepted(finding: ResultFinding, subjects: set[str]) -> bool:
+    return isinstance(finding, FindingResult) and finding.covered_by_baseline and finding.subject in subjects
+
+
+def _advisory_documents(
+    findings: list[ResultFinding], ratchet: RatchetResult | None,
+) -> list[FindingDocument]:
+    accepted = {
+        entry.subject for entry in ratchet.entries if entry.accepted
+    } if ratchet is not None else set()
+    return [_finding_json(item) for item in findings if not _covered_by_accepted(item, accepted)]
 
 
 class _LayerDebtReport(TypedDict):
@@ -456,6 +469,7 @@ class _LayerDebtReport(TypedDict):
     checks: list[str]
     debt: int
     baseline_entries: dict[str, int]
+    accepted: dict[str, int]
     advisory_findings: dict[str, int]
     unmeasured_advisory: list[str]
     failing: list[str]
@@ -467,6 +481,7 @@ class LayerDebt:
     name: str
     checks: tuple[str, ...]
     baseline_entries: dict[str, int]
+    accepted: dict[str, int]
     advisory_findings: dict[str, int]
     unmeasured_advisory: tuple[str, ...]
     failing: tuple[str, ...]
@@ -480,7 +495,8 @@ class LayerDebt:
         """Expose layer totals, assigned checks and unmeasured advisory IDs."""
         return _LayerDebtReport(
             name=self.name, checks=list(self.checks), debt=self.debt,
-            baseline_entries=self.baseline_entries, advisory_findings=self.advisory_findings,
+            baseline_entries=self.baseline_entries, accepted=self.accepted,
+            advisory_findings=self.advisory_findings,
             unmeasured_advisory=list(self.unmeasured_advisory), failing=list(self.failing),
         )
 
@@ -505,6 +521,7 @@ def _layer_members(checks: tuple[str, ...], members: set[str]) -> tuple[str, ...
 class _LayerCounts:
     assigned: dict[str, str]
     baselines: dict[str, int]
+    accepted: dict[str, int]
     advisory: dict[str, int]
     unmeasured: set[str]
     failing: set[str]
@@ -609,6 +626,7 @@ def _layer_row(
     return LayerDebt(
         name, checks,
         _layer_counts(checks, counts.baselines),
+        _layer_counts(checks, counts.accepted),
         _layer_counts(checks, counts.advisory),
         _layer_members(checks, counts.unmeasured),
         _layer_members(checks, counts.failing),
@@ -622,10 +640,14 @@ def _unmeasured_advisories(config: Config, advisory: dict[str, int]) -> set[str]
 def layer_ledger(config: Config, baselines: Baselines, results: list[CheckResult]) -> tuple[LayerDebt, ...]:
     """Merge stored baseline debt with current measured advisory debt by policy layer."""
     assigned = configured_layers(config)
-    stored = {identifier: len(entries) for identifier, entries in baselines.items()}
+    accepted = {
+        identifier: sum(entry.accepted for entry in entries)
+        for identifier, entries in baselines.items()
+    }
+    stored = {identifier: len(entries) - accepted[identifier] for identifier, entries in baselines.items()}
     advisory = _advisory_counts(results)
     counts = _LayerCounts(
-        assigned=assigned, baselines=stored, advisory=advisory,
+        assigned=assigned, baselines=stored, accepted=accepted, advisory=advisory,
         unmeasured=_unmeasured_advisories(config, advisory), failing=_failed_with_findings(results),
     )
     return tuple(_layer_row(name, counts=counts) for name in LAYER_ORDER)
