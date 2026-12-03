@@ -232,7 +232,7 @@ allowed_dependencies = ["other-adapters", "ratchet", "elisp-tests"]
 files = ["quality_gate/adapters.py", "quality_gate/change_cost.py", "quality_gate/history.py", "quality_gate/test_cost.py"]
 entry_points = ["quality_gate/adapters.py", "quality_gate/change_cost.py", "quality_gate/history.py", "quality_gate/test_cost.py"]
 allowed_dependencies = [
-    "core", "python", "elisp", "shell", "other-adapters", "ratchet", "crap", "python-crap",
+    "core", "python", "elisp", "shell", "other-adapters", "ratchet", "python-crap",
     "elisp-crap", "shell-crap", "python-tests", "elisp-tests", "fails-first", "mutation", "test-results",
     "python-syntax",
 ]
@@ -262,7 +262,6 @@ files = [
     "quality_gate/python_lang.py",
     "quality_gate/python_types.py",
     "quality_gate/pytest_mutation_run.py",
-    "quality_gate/test_shards.py",
     "quality_gate/variant_dispatch.py",
 ]
 entry_points = [
@@ -271,10 +270,9 @@ entry_points = [
     "quality_gate/python_lang.py",
     "quality_gate/python_types.py",
     "quality_gate/pytest_mutation_run.py",
-    "quality_gate/test_shards.py",
     "quality_gate/variant_dispatch.py",
 ]
-allowed_dependencies = ["core", "other-adapters", "ratchet", "python-crap", "python-tests", "python-syntax"]
+allowed_dependencies = ["core", "other-adapters", "ratchet", "python-crap", "python-syntax"]
 
 [modules.python-syntax]
 files = ["quality_gate/python_syntax.py"]
@@ -306,7 +304,7 @@ entry_points = [
     "quality_gate/elisp/qg-elisp-variant.el",
     "quality_gate/elisp/qg-env-surface.el",
 ]
-allowed_dependencies = ["core", "other-adapters", "ratchet", "elisp-tests", "elisp-crap"]
+allowed_dependencies = ["core", "other-adapters", "elisp-tests", "elisp-crap"]
 
 [modules.shell]
 files = ["quality_gate/shell_lang.py", "quality_gate/shell_trace.sh"]
@@ -347,7 +345,7 @@ allowed_dependencies = ["core", "elisp", "ratchet"]
 [modules.mutation]
 files = ["quality_gate/mutation.py"]
 entry_points = ["quality_gate/mutation.py"]
-allowed_dependencies = ["core", "other-adapters", "ratchet", "python", "python-tests", "elisp-tests"]
+allowed_dependencies = ["core", "other-adapters", "ratchet", "python", "elisp-tests"]
 
 [modules.ratchet]
 files = ["quality_gate/ratchet.py"]
@@ -375,9 +373,9 @@ entry_points = ["quality_gate/shell_crap.py"]
 allowed_dependencies = ["core", "crap", "other-adapters"]
 
 [modules.python-tests]
-files = ["quality_gate/python_tests.py", "quality_gate/suite_probe.py", "quality_gate/pytest_cost.py"]
-entry_points = ["quality_gate/python_tests.py", "quality_gate/suite_probe.py", "quality_gate/pytest_cost.py"]
-allowed_dependencies = ["core", "python", "python-crap", "other-adapters", "test-results"]
+files = ["quality_gate/python_tests.py", "quality_gate/suite_probe.py", "quality_gate/pytest_cost.py", "quality_gate/test_shards.py"]
+entry_points = ["quality_gate/python_tests.py", "quality_gate/suite_probe.py", "quality_gate/pytest_cost.py", "quality_gate/test_shards.py"]
+allowed_dependencies = ["core", "python-crap", "other-adapters", "test-results"]
 
 [modules.elisp-tests]
 files = ["quality_gate/elisp_tests.py"]
@@ -410,7 +408,7 @@ allowed_dependencies = [
 [modules.hooks]
 files = ["scripts/pre-push"]
 entry_points = ["scripts/pre-push"]
-allowed_dependencies = ["core"]
+allowed_dependencies = []
 
 [capabilities.run-quality-gate]
 owner = "app"
