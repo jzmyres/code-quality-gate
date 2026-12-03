@@ -674,10 +674,6 @@ def baseline_bytes(
         f"check = {_toml_value(check_id)}",
         f"metric_version = {_toml_value(metric_version)}",
         "",
-        "# Reasoned ratchet baseline: each entry accepts a measured subject up to",
-        "# its bound, for the stated reason. Add entries with --record or by hand.",
-        "# --prune tightens bounds and removes resolved entries.",
-        "",
     ]
     for entry in entries:
         lines.append("[[entry]]")

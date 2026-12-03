@@ -2947,6 +2947,8 @@ check's identity and then holds `[[entry]]` tables:
 
 * `check` and `metric_version` must match the policy's check id and metric version. A missing or
   mismatched header is a configuration error; migration is a hand edit.
+* `--record` and `--prune` write exactly this layout: the two header keys, one blank line, then the
+  entries. The writer adds no comment lines.
 * Two checks may not name the same baseline path, including `./PATH` aliases. That is a configuration
   error, because pruning one would drop the other's subjects.
 * A `baseline` key must name a real file; one naming a missing file is a configuration error when

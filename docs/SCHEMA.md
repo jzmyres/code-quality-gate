@@ -1353,6 +1353,8 @@ expires = 2026-12-31
 * `check` and `metric_version` are mandatory and must match the policy's
   check id and metric version. A missing or mismatched header is a
   configuration error; migration is a hand edit of the baseline.
+* `--record` and `--prune` write exactly this layout: the two header keys, one
+  blank line, then the entries. The writer adds no comment lines.
 * `subject` is the measured thing. Adapters use clone fingerprints, Python
   function identities such as `PATH:Qualified.name`, `PATH:<lambda@LINE>`
   for a lambda outside every function, or `PATH:<module>` for code outside

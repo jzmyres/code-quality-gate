@@ -541,6 +541,16 @@ class BaselineFileTests(unittest.TestCase):
             str(raised.exception), "cannot write a non-finite baseline value"
         )
 
+    def test_baseline_bytes_writes_headers_one_blank_line_and_no_comments(self) -> None:
+        raw = ratchet.baseline_bytes(
+            [ratchet.BaselineEntry("subject", 2, "reason")], check_id="metric", metric_version="metric/1",
+        )
+        self.assertEqual(
+            raw,
+            b'check = "metric"\nmetric_version = "metric/1"\n\n'
+            b'[[entry]]\nsubject = "subject"\nbound = 2\nreason = "reason"\n',
+        )
+
     def test_write_and_load_round_trip(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "baseline.toml"
