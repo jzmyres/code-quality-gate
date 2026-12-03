@@ -23,7 +23,7 @@ from types import FrameType
 
 from . import coverage_export, impact_anchor, preflight_history
 from . import gate_result as gate_result
-from .adapter_core import AdapterContext, DeclaredInputsSpec
+from .adapter_core import AdapterContext, DeclaredInputsSpec, RequestedScopeSpec
 from .adapters import (
     AdapterDescriptor,
     ContractEvidence,
@@ -1804,6 +1804,7 @@ def _report_measurement_scopes(
         if "measurement_scope" in result.report_fields:
             continue
         check = config.checks.get(result.id)
+        spec = check.spec if check is not None else None
         descriptor = adapter_for(result.adapter)
         dependency = descriptor.dependency if descriptor is not None else "graph"
         mode = "full"
@@ -1826,7 +1827,8 @@ def _report_measurement_scopes(
                     _restore_unmeasured_exceptions(result, previous)
         elif (
             check is not None
-            and getattr(check.spec, "scope", None) == "changed"
+            and isinstance(spec, RequestedScopeSpec)
+            and spec.scope == "changed"
             and (scope.name not in _FULL_SCOPES or check.adapter == AdapterName.MUTATION)
         ):
             mode = "changed"

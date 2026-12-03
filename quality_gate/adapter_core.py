@@ -100,6 +100,15 @@ class _BudgetedSpec(Protocol):
 
 
 @runtime_checkable
+class RequestedScopeSpec(Protocol):
+    """An older adapter specification with an explicit comparison scope."""
+
+    @property
+    def scope(self) -> str:
+        """Return the scope requested by policy."""
+
+
+@runtime_checkable
 class DeclaredInputsSpec(Protocol):
     """A command specification that declares its complete file input set."""
 
