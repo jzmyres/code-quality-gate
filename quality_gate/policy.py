@@ -21,7 +21,6 @@ DEFAULT_TESTS_BUDGET_SECONDS = 900
 DEFAULT_CRAP_THRESHOLD = 6.0
 DEFAULT_PYTHON_IMPORT_ROOTS = (".",)
 SUPPORTED_SCHEMA = 2
-MODULE_CONTRACTS_ID = "module-contracts"
 DETAIL_LAYER = "detail"
 LAYER_ORDER = ("elimination", "architecture", "interface", "shape", DETAIL_LAYER)
 ELIMINATION_LAYER = LAYER_ORDER[0]
@@ -237,13 +236,11 @@ class Config:
     required_tiers: tuple[int, ...]
     not_applicable: tuple[_NotApplicable, ...]
     modules: dict[str, ModuleDef]
-    module_contracts: bool = dataclass_field(kw_only=True)
+    modules_declared: bool = dataclass_field(default=False, kw_only=True)
     capabilities: dict[str, CapabilityDef]
     policy_sha256: str
     protect_paths: tuple[str, ...] = ()
     module_dirs: tuple[str, ...] | None = None
-    module_contracts_layer: str | None = None
-    shared_base: str | None = None
     python_import_roots: tuple[str, ...] = DEFAULT_PYTHON_IMPORT_ROOTS
     trusted_policy: bool = dataclass_field(default=False, kw_only=True)
     policy_from_trusted_directory: bool = dataclass_field(default=False, kw_only=True)
@@ -252,6 +249,18 @@ class Config:
     history: HistorySpec | None = None
     names: NamesPolicy | None = None
     error_root: str | None = None
+
+    def checks_module_contracts(self, identifier: str) -> bool:
+        """Identify the configured check responsible for the declared contracts."""
+        return self.modules_declared and identifier == "module-graph"
+
+    @property
+    def shared_base(self) -> str | None:
+        """Return the diff reference for the declared module graph."""
+        check = self.checks.get("module-graph")
+        if check is None or check.adapter != AdapterName.MODULE_GRAPH:
+            return None
+        return check.diff_reference
 
 
 @dataclass(frozen=True)
@@ -813,7 +822,7 @@ def _capability_entry_points(raw: dict[str, object], path: Path, key: str) -> tu
 
 
 def _parse_capabilities(
-    document: dict[str, object], path: Path, modules: dict[str, ModuleDef], *, module_contracts: bool,
+    document: dict[str, object], path: Path, modules: dict[str, ModuleDef],
 ) -> dict[str, CapabilityDef]:
     declarations = _read_value(
                        document,
@@ -821,8 +830,8 @@ def _parse_capabilities(
                        POLICY_TABLE,
                        default={},
                        location=_PolicyLocation(path=path, full_key=CAPABILITIES_KEY))
-    if declarations and not module_contracts:
-        raise config_error(path, CAPABILITIES_KEY, "[checks.module-contracts]", "missing")
+    if declarations and MODULES_KEY not in document:
+        raise config_error(path, CAPABILITIES_KEY, "[modules] and [checks.module-graph]", "missing")
     capabilities = {}
     for name in declarations:
         key = f"capabilities.{name}"
@@ -1269,16 +1278,12 @@ def _validate_crap_before_verification(
             )
 
 
-def _reject_builtin_check(name: str, raw: object, path: Path) -> None:
-    configured = f"configured check {name!r} conflicts with built-in check {name!r}"
+def _reject_builtin_check(name: str, path: Path) -> None:
+    if name == "module-contracts":
+        raise ConfigError(f"{path}: checks.{name}: use [checks.module-graph] for declared module contracts")
     if name in STANDALONE_BUILTINS:
+        configured = f"configured check {name!r} conflicts with built-in check {name!r}"
         raise ConfigError(f"{path}: checks.{name}: {configured}")
-    adapter = raw.get(ADAPTER_FIELD) if isinstance(raw, dict) else None
-    if name == MODULE_CONTRACTS_ID and adapter not in (None, "module_contracts"):
-        raise config_error(
-            path, f"checks.{name}.adapter", "module_contracts for this reserved check id",
-            f"{adapter!r} ({configured})",
-        )
 
 
 def _historical_baseline(check: CheckDef, raw: RawTable, locations: _CheckParseInputs) -> CheckDef:
@@ -1295,32 +1300,27 @@ def _layer_fields(raw: RawTable) -> RawTable:
     return {key: raw[key] for key in ("layer", "baseline") if key in raw}
 
 
-def _check_definitions(
-    raw_checks: RawTable, path: Path, *, adapters: Mapping[str, PolicyAdapter], layer_order: bool,
-) -> tuple[dict[str, tuple[CheckDef, RawTable]], str | None]:
-    definitions: dict[str, tuple[CheckDef, RawTable]] = {}
-    shared_base = None
-    for name, raw in raw_checks.items():
-        _reject_builtin_check(name, raw, path)
-        if name == MODULE_CONTRACTS_ID:
-            shared_base = _validate_module_contract_check(raw_checks, path, layer_order=layer_order)
-        else:
-            definitions[name] = _check_definition(name, raw, adapters=adapters, path=path)
-    return definitions, shared_base
+def _configured_checks(document: RawTable, path: Path, *, historical: bool) -> RawTable:
+    raw_checks = optional_table(document, CHECKS_KEY, path, CHECKS_KEY) or {}
+    for name in raw_checks:
+        _reject_builtin_check(name, path)
+    if MODULES_KEY in document and not historical:
+        _require_module_graph(path, raw_checks)
+    return raw_checks
 
 
 def _parse_checks(
-    document: dict[str, object],
+    raw_checks: RawTable,
     root: Path,
     path: Path,
     *,
     adapters: Mapping[str, PolicyAdapter],
     validation: PolicyValidation = _DEFAULT_POLICY_VALIDATION,
-) -> tuple[dict[str, CheckDef], str | None]:
-    raw_checks = optional_table(document, CHECKS_KEY, path, CHECKS_KEY) or {}
-    definitions, shared_base = _check_definitions(
-        raw_checks, path, adapters=adapters, layer_order=validation.layer_order,
-    )
+) -> dict[str, CheckDef]:
+    definitions = {
+        name: _check_definition(name, raw, adapters=adapters, path=path)
+        for name, raw in raw_checks.items()
+    }
     locations = _CheckParseInputs(
         root=root, path=path, candidate_root=validation.candidate_root or root,
         parse_candidate_inputs=validation.parse_candidate_inputs,
@@ -1335,42 +1335,7 @@ def _parse_checks(
             checks[name] = _complete_check(check, _adapter_spec(check, table, locations), checks, path)
     _validate_crap_before_verification(checks, path)
     _validate_baselines(checks, path, validate_headers=validation.validate_headers)
-    return checks, shared_base
-
-
-def _validate_module_contract_check(
-    checks: dict[str, object], path: Path, *, layer_order: bool,
-) -> str | None:
-    key = f"checks.{MODULE_CONTRACTS_ID}"
-    raw = _read_value(
-              checks,
-              MODULE_CONTRACTS_ID,
-              POLICY_TABLE,
-              location=_PolicyLocation(path=path, full_key=key))
-    allowed = ("adapter", "tier", "enforcement", "shared_base", _REASONS_KEY)
-    checked = _layer_fields(raw) if layer_order else raw
-    check_keys(checked, allowed, path, key)
-    adapter = string(raw, ADAPTER_FIELD, path, f"{key}.adapter")
-    if adapter != "module_contracts":
-        raise config_error(
-            path, f"{key}.adapter", "module_contracts for this reserved check id", repr(adapter),
-        )
-    integer(raw, TIER_FIELD, path, f"{key}.tier", bounds=IntegerBounds(minimum=1, maximum=4))
-    enforcement = string(raw, ENFORCEMENT_FIELD, path, f"{key}.enforcement")
-    if enforcement != "enforced":
-        raise config_error(path, f"{key}.enforcement", "enforced", repr(enforcement))
-    _validate_threshold_reasons(raw, path, key, historical=layer_order)
-    return None if layer_order else _module_contract_base(raw, path, key)
-
-
-def _module_contract_base(raw: RawTable, path: Path, key: str) -> str | None:
-    if "shared_base" not in raw:
-        return None
-    base_key = f"{key}.shared_base"
-    shared_base = string(raw, "shared_base", path, base_key)
-    if "\x00" in shared_base:
-        raise config_error(path, base_key, "a revision without NUL characters", repr(shared_base))
-    return shared_base
+    return checks
 
 
 def _header_string(
@@ -1753,6 +1718,20 @@ def _parse_error_root(
     return None
 
 
+def _require_module_graph(path: Path, checks: RawTable) -> None:
+    check = checks.get("module-graph")
+    if check is None:
+        raise config_error(path, "[modules]", "[checks.module-graph]", "missing")
+    if not isinstance(check, dict):
+        raise config_error(path, "checks.module-graph", "a table", describe(check))
+    adapter = check.get(ADAPTER_FIELD)
+    if adapter != AdapterName.MODULE_GRAPH:
+        raise config_error(path, "checks.module-graph.adapter", "module_graph", describe(adapter))
+    enforcement = check.get(ENFORCEMENT_FIELD)
+    if enforcement != "enforced":
+        raise config_error(path, "checks.module-graph.enforcement", "enforced", repr(enforcement))
+
+
 def config_from_data(
     root: Path,
     path: Path,
@@ -1777,8 +1756,10 @@ def config_from_data(
     classes = _parse_classes(document, path)
     rules = parse_rules(document, path)
     max_bytes, publication_trees, forbidden_paths = _parse_hygiene(document, path)
-    checks, shared_base = _parse_checks(
-        document,
+    modules_declared = MODULES_KEY in document
+    modules = parse_modules(document, path) if modules_declared else {}
+    checks = _parse_checks(
+        _configured_checks(document, path, historical=validation.historical),
         root,
         path,
         adapters=adapters,
@@ -1788,10 +1769,6 @@ def config_from_data(
     not_applicable = _parse_not_applicable(document, classes, path)
     protect_paths = _parse_protect(document, path)
     module_dirs = _parse_module_dirs(document, path)
-    module_contracts = MODULE_CONTRACTS_ID in (optional_table(document, CHECKS_KEY, path, CHECKS_KEY) or {})
-    modules = (
-        parse_modules(document, path) if module_contracts or MODULES_KEY in document else {}
-    )
 
     return Config(
         path=path,
@@ -1814,10 +1791,8 @@ def config_from_data(
         protect_paths=protect_paths,
         module_dirs=module_dirs,
         modules=modules,
-        module_contracts=module_contracts,
-        module_contracts_layer=adapters["module_contracts"].layer if module_contracts else None,
-        capabilities=_parse_capabilities(document, path, modules, module_contracts=module_contracts),
-        shared_base=shared_base,
+        modules_declared=modules_declared,
+        capabilities=_parse_capabilities(document, path, modules),
         python_import_roots=_parse_python_import_roots(document, path),
     )
 

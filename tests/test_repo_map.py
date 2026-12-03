@@ -84,10 +84,11 @@ reason = "source"
 """ + "\n".join(PYTHON_COMMON_RULE_LINES)
 
 MODULE_MAP = """
-[checks.module-contracts]
-adapter = "module_contracts"
+[checks.module-graph]
+adapter = "module_graph"
 tier = 1
 enforcement = "enforced"
+classes = ["python", "test"]
 
 [modules.application]
 files = ["pkg/a:literal.py"]
@@ -95,7 +96,7 @@ entry_points = ["pkg/loader.py"]
 allowed_dependencies = []
 
 [modules.library]
-files = ["pkg/loader.py"]
+files = ["pkg/loader.py", "tests/*.py"]
 entry_points = []
 allowed_dependencies = []
 """
@@ -282,7 +283,7 @@ class RepoMapTests(FixtureCase):
         self.assertEqual(module["name"], "unassigned")
         for overlay in ("ownership", "layer_debt"):
             self.assertEqual(module[overlay], {
-                "status": "not measured", "reason": "module-contracts did not record ownership",
+                "status": "not measured", "reason": "module-graph did not record ownership",
             })
 
     def test_modules_group_owned_files_and_count_layer_debt(self) -> None:
@@ -296,9 +297,8 @@ class RepoMapTests(FixtureCase):
             node["name"]: [file["path"] for file in report_rows(node, "files")] for node in modules
         }, {
             "application": ["pkg/a:literal.py"],
-            "library": ["pkg/loader.py"],
-            "unassigned": [".gitignore", "README.md", "quality-gate-crap.toml", "quality-gate.toml",
-                           "tests/test_sample.py"],
+            "library": ["pkg/loader.py", "tests/test_sample.py"],
+            "unassigned": [".gitignore", "README.md", "quality-gate-crap.toml", "quality-gate.toml"],
         })
         self.assertEqual({node["name"]: node["ownership"] for node in modules},
                          dict.fromkeys(("application", "library", "unassigned"), {"status": "measured"}))
@@ -323,11 +323,13 @@ class RepoMapTests(FixtureCase):
     def test_module_size_and_fan_in_use_inventory_and_graph_edges(self) -> None:
         self.write_config(MAP_CONFIG + "\n" + MODULE_MAP)
         self.commit_all()
-        document, _ = self.snapshot("--only", "module-contracts")
+        document, _ = self.snapshot("--only", "module-graph")
         inventory = report_array(self.check_by_id(document, "inventory"), "measurement", "inventory")
         inventory.append({"path": "pkg/data.bin", "class": None, "kind": "binary", "lines": None})
-        contracts = report_object(self.check_by_id(document, "module-contracts"), "measurement")
-        report_object(contracts, "owners")["pkg/data.bin"] = "application"
+        contracts = report_object(self.check_by_id(document, "module-graph"), "measurement")
+        owners = report_object(contracts, "owners")
+        del owners["tests/test_sample.py"]
+        owners["pkg/data.bin"] = "application"
         edge = {"source": "pkg/a:literal.py", "target": "pkg/loader.py", "line": 1, "kind": "import"}
         contracts["edges"] = [edge, {**edge, "line": 2}, {**edge, "target": "pkg/a:literal.py"}]
         document["history"] = {"status": "measured", "files": {}, "functions": [], "coupling": [
@@ -373,8 +375,8 @@ class RepoMapTests(FixtureCase):
     def test_module_public_definitions_use_the_file_languages(self) -> None:
         self.write_config(MAP_CONFIG + "\n" + MODULE_MAP)
         self.commit_all()
-        document, _ = self.snapshot("--only", "module-contracts")
-        owners = report_object(self.check_by_id(document, "module-contracts"), "measurement", "owners")
+        document, _ = self.snapshot("--only", "module-graph")
+        owners = report_object(self.check_by_id(document, "module-graph"), "measurement", "owners")
         fixtures = (
             ("application", "pkg/a:literal.py", "python_crap",
              (("run", True), ("_helper", False), ("Api.call", True), ("_Hidden.call", False)),

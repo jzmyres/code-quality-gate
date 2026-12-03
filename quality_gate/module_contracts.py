@@ -1,81 +1,88 @@
-"""Check declared module ownership, entry points and capabilities."""
+"""Check changes to protected module entry points."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from collections.abc import Iterable
 from pathlib import Path
+from typing import TypedDict
 
-from . import module_graph, policy
-from .adapter_core import AdapterDescriptor, LanguageRegistry
-from .files import InventoryClasses
-from .gate_result import MAP_GRAPH_FIELDS
-from .graph_evidence import DependencyEvidence, GraphCache
-from .module_graph import ContractGraphInputs, extract_graph, graph_languages
-from .policy import Config
+from .files import DiffBase, DiffBaseOverride, changed_paths, git, split_nul, untracked_files
+from .policy import Config, GateError, UsageError
+from .ratchet import SHARED_ENTRY_POINT
 
 
-def module_ownership(
-    config: Config, files: list[str], classes: InventoryClasses,
-) -> tuple[dict[str, str], list[module_graph.OwnershipFinding]]:
-    """Assign inventoried paths to policy modules and report ambiguous or missing ownership."""
-    return module_graph.resolve_ownership(
-        config.modules, files, classes.code_paths, config.capabilities.items(),
+class SharedEntryPointFinding(TypedDict):
+    """Record an owned feature changed alongside a protected path."""
+
+    rule: str
+    file: str
+    module: str
+    protected_path: str
+    message: str
+
+
+def _tree_entry_modes(root: Path, commit: str, paths: Iterable[str]) -> dict[str, str]:
+    raw = git(
+        root, ["--literal-pathspecs", "ls-tree", "-t", "-z", "--full-tree", commit, "--", *paths],
+        "base tree inspection",
     )
+    entries = {}
+    for record in split_nul(raw):
+        metadata, _, path = record.partition("\t")
+        entries[path] = metadata.split()[0]
+    return entries
 
 
-@dataclass(frozen=True, kw_only=True)
-class ContractInventory:
-    """Carry the classified repository paths and the cache shared by graph consumers."""
-    classes: InventoryClasses
-    inventory_files: list[str]
-    graph_cache: GraphCache | None
-    language_drivers: LanguageRegistry
+def _validate_protected_tree(root: Path, config: Config, base: DiffBase) -> None:
+    declarations = {
+        path: f"modules.{name}.protected_paths[{index}]"
+        for name, module in config.modules.items()
+        for index, path in enumerate(module.protected_paths)
+    }
+    if not declarations:
+        return
+    modes = _tree_entry_modes(root, base.commit, declarations)
+    entry_kinds = {None: "no entry for", "040000": "directory", "120000": "symlink", "160000": "gitlink"}
+    for path, item in declarations.items():
+        mode = modes.get(path)
+        if mode not in ("100644", "100755"):
+            kind = entry_kinds[mode]
+            raise UsageError(
+                f"{config.path}: {item}: expected a regular file in diff base {base.commit}, "
+                f"got {kind} {path!r}"
+            )
 
 
-@dataclass(frozen=True, kw_only=True)
-class ContractEvidence:
-    """Hold the output directory and the partial graph data available if extraction fails."""
-    evidence_dir: Path
-    partial: DependencyEvidence
+def shared_changed_paths(
+    root: Path, config: Config, diff: DiffBaseOverride,
+) -> tuple[set[str] | frozenset[str], str | None]:
+    """Find changes to protected and owned paths from the selected revision."""
+    shared_base = config.shared_base
+    if shared_base is None:
+        return frozenset(), None
+    try:
+        base = diff.for_scope(root, shared_base)
+        _validate_protected_tree(root, config, base)
+        paths = changed_paths(root, base.commit, "changed-file selection")
+        paths.update(untracked_files(root))
+        return paths, base.commit
+    except UsageError:
+        raise
+    except GateError as error:
+        raise UsageError(f"module-graph: {error}") from error
 
 
-def extract_contract_graph(
-    root: Path,
-    config: Config,
-    owners: dict[str, str],
-    *,
-    inventory: ContractInventory,
-    evidence: ContractEvidence,
-) -> module_graph.Extraction:
-    """Resolve dependencies for owned source files into edges with source locations."""
-    context = ContractGraphInputs(
-        root,
-        config,
-        inventory.classes,
-        evidence.evidence_dir,
-        inventory.graph_cache,
-        sorted(owners),
-        inventory.inventory_files,
-        inventory.language_drivers,
-    )
-    return extract_graph(context, graph_languages(context, context.files), evidence.partial)
-
-
-def module_contract_findings(
-    config: Config, owners: dict[str, str], graph: module_graph.Extraction,
-    tracked_code_paths: frozenset[str],
-) -> list[module_graph.ContractFinding]:
-    """Compare dependency edges with allowed module and capability entry points."""
-    findings: list[module_graph.ContractFinding] = list(
-        module_graph.interface_findings(config.modules, owners, graph.edges)
-    )
-    if config.capabilities:
-        findings.extend(module_graph.capability_findings(config.capabilities, owners, graph.edges))
-    if config.shared_base is not None:
-        findings.extend(module_graph.multi_module_findings(owners, graph.edges, tracked_code_paths))
-    return findings
-
-
-ADAPTER = AdapterDescriptor(
-    "module_contracts", (), None, None, runs_suite=False, measures="tree", layer=policy.ARCHITECTURE_LAYER,
-    map_fields=(*MAP_GRAPH_FIELDS, "owners"),
-)
+def shared_entry_point_findings(
+    config: Config, owners: dict[str, str], changed: set[str] | frozenset[str],
+) -> list[SharedEntryPointFinding]:
+    """Report when the same change touches an owned file and a protected path."""
+    protected = {path for module in config.modules.values() for path in module.protected_paths}
+    edited_protected = sorted(protected.intersection(changed))
+    features = sorted((changed - protected).intersection(owners))
+    return [
+        SharedEntryPointFinding(
+            rule=SHARED_ENTRY_POINT, file=feature, module=owners[feature], protected_path=path,
+            message=f"{feature} changes with protected path {path}. Put the registration or "
+                    f"documentation beside {feature} in module {owners[feature]}.",
+        )
+        for feature in features for path in edited_protected
+    ]

@@ -209,20 +209,15 @@ class ArchitectureTests(unittest.TestCase):
         occurrence_adapters = {"comments", "compat_shims", "swallowed_errors"}
         for descriptor in adapters.ADAPTERS.values():
             with self.subTest(adapter=descriptor.name):
-                if descriptor.name == "module_contracts":
-                    self.assertIsNone(descriptor.parse)
-                    self.assertIsNone(descriptor.run)
-                    owner = sys.modules.get("quality_gate.module_contracts")
+                parse = (
+                    descriptor.parse.func if isinstance(descriptor.parse, partial) else descriptor.parse
+                )
+                run = descriptor.run.func if isinstance(descriptor.run, partial) else descriptor.run
+                owner = inspect.getmodule(run)
+                if descriptor.name in occurrence_adapters:
+                    self.assertIs(parse, occurrence_spec)
                 else:
-                    parse = (
-                        descriptor.parse.func if isinstance(descriptor.parse, partial) else descriptor.parse
-                    )
-                    run = descriptor.run.func if isinstance(descriptor.run, partial) else descriptor.run
-                    owner = inspect.getmodule(run)
-                    if descriptor.name in occurrence_adapters:
-                        self.assertIs(parse, occurrence_spec)
-                    else:
-                        self.assertIs(inspect.getmodule(parse), owner)
+                    self.assertIs(inspect.getmodule(parse), owner)
                 self.assertIsNotNone(owner)
                 self.assertIsNot(owner, adapters)
                 self.assertTrue(any(value is descriptor for value in vars(owner).values()))

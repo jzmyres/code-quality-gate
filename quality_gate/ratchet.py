@@ -11,7 +11,7 @@ from .policy import DuplicateKey
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Protocol
+from typing import Final, Protocol
 
 from .policy import BaselineEntry as BaselineEntry
 from .policy import GateError as GateError
@@ -21,6 +21,28 @@ from .runner import publication_directory
 RUN_DATE: ContextVar[datetime.date | None] = ContextVar("qg_ratchet_date", default=None)
 UNSELECTED_SUBJECTS: ContextVar[frozenset[str]] = ContextVar("qg_unselected_subjects", default=frozenset())
 STALE_BASELINE_ENTRY = "stale baseline entry"
+
+AMBIGUOUS_OWNERSHIP: Final = "ambiguous-ownership"
+CAPABILITY_OWNER: Final = "capability-owner"
+INVALID_ENTRY_POINT: Final = "invalid-entry-point"
+MODULE_EXTRACTION: Final = "module-extraction"
+MODULE_INTERFACE: Final = "module-interface"
+MULTI_MODULE_FILE: Final = "multi-module-file"
+SHARED_ENTRY_POINT: Final = "shared-entry-point"
+UNCOVERED_FILE: Final = "uncovered-file"
+UNUSED_PATTERN: Final = "unused-pattern"
+
+MODULE_CONTRACT_RULES = (
+    AMBIGUOUS_OWNERSHIP,
+    CAPABILITY_OWNER,
+    INVALID_ENTRY_POINT,
+    MODULE_EXTRACTION,
+    MODULE_INTERFACE,
+    MULTI_MODULE_FILE,
+    SHARED_ENTRY_POINT,
+    UNCOVERED_FILE,
+    UNUSED_PATTERN,
+)
 
 
 class _RatchetDescriptor(Protocol):
@@ -307,11 +329,19 @@ def _date_value(value: object) -> datetime.date | None:
 def _read_baseline(path: Path) -> dict[str, object]:
     try:
         with path.open("rb") as stream:
-            return tomllib.load(stream)
+            baseline = tomllib.load(stream)
     except OSError as error:
         raise GateError(f"cannot read baseline {path}: {error}") from error
     except (tomllib.TOMLDecodeError, UnicodeDecodeError) as error:
         raise GateError(f"invalid baseline {path}: {error}") from error
+
+    for key in baseline:
+        if key not in _BASELINE_KEYS:
+            allowed = ", ".join(_BASELINE_KEYS)
+            raise GateError(
+                f"{path}: {key}: unknown key; allowed keys: {allowed}"
+            )
+    return baseline
 
 
 def _check_header(
@@ -563,12 +593,6 @@ def load_baseline(
 ) -> list[BaselineEntry]:
     """Validate the header, unique subjects, bounds and acceptance of baseline entries."""
     baseline = _read_baseline(path)
-    for key in baseline:
-        if key not in _BASELINE_KEYS:
-            allowed = ", ".join(_BASELINE_KEYS)
-            raise GateError(
-                f"{path}: {key}: unknown key; allowed keys: {allowed}"
-            )
     _check_header(path, baseline, metric.check_id, metric.metric_version)
     raw_entries = baseline.get(_BASELINE_ENTRIES, [])
     if not isinstance(raw_entries, list):
@@ -581,6 +605,11 @@ def load_baseline(
         entry = _parse_baseline_entry(
             path, f"entry[{index}]", raw, metric.allowed_extras
         )
+        if metric.metric_version.startswith("module-graph/") and entry.subject in MODULE_CONTRACT_RULES:
+            raise _baseline_error(
+                path, f"entry[{index}].subject", "a baseline-eligible subject",
+                f"absolute module contract rule {entry.subject!r}",
+            )
         entry = replace(
             entry,
             direction=_subject_direction(metric.descriptor, metric.direction, entry.subject),

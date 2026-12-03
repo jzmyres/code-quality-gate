@@ -58,8 +58,8 @@ the reasoned exceptions and `[protect]` adds further paths the trust root guards
 **Tools.** `tools fetch` installs the pinned tools once, and every later run is offline and verifies
 each install before it is used. See [tools](#tools).
 
-**Run.** `python3 -I qg.py check` runs inventory, hygiene, module contracts if enabled, and the
-remaining configured checks in policy order,
+**Run.** `python3 -I qg.py check` runs inventory, hygiene, and the
+configured checks in policy order,
 with `--json` for one result document and `--only` for a partial run; a caller that must not trust
 the candidate passes `--policy-from DIR` so the policy, baselines, tools lock and protected paths come
 from a trusted directory outside the candidate. See [check](#check) and [Trust root](#trust-root).
@@ -75,7 +75,7 @@ in how each one invokes the gate.
 
 | Consumer | Language | `[code]` | Classes, then checks | How it runs the gate |
 | --- | --- | --- | --- | --- |
-| This repository | Python, with Emacs Lisp helpers and a Git hook | `*.py`, `*.sh`, `*.el`; shebangs `sh`, `bash`, `python*` | `python`, `entry`, `test`, `hooks`, `elisp`, `elisp-suite`, `config`, `ci`, `make-toml`, `doc`, `fixture`. Checks in policy order are `module-contracts`, `secrets`, `module-graph`, `surface-owner`, `api-shape`, `lint`, `names`, `types`, `untyped-interior`, `clones`, `source-chars`, `path-scope`, `comments`, `swallowed_errors`, `compat_shims`, `speculative_generality`, `domain_model`, `env_surface`, `tests`, `crap`, `shell-crap`, `shape`, `native-shape`, `variant-dispatch`, `parallel-variants`, `verification`, `elisp-tests`, `elisp-crap`, `test-cost`, and `fails-first`. | `make check` runs `python3 -I qg.py check --full`. CI runs on pushes to `main` and on manual dispatch. |
+| This repository | Python, with Emacs Lisp helpers and a Git hook | `*.py`, `*.sh`, `*.el`; shebangs `sh`, `bash`, `python*` | `python`, `entry`, `test`, `hooks`, `elisp`, `elisp-suite`, `config`, `ci`, `make-toml`, `doc`, `fixture`. Checks in policy order are `secrets`, `module-graph`, `surface-owner`, `api-shape`, `lint`, `names`, `types`, `untyped-interior`, `clones`, `source-chars`, `path-scope`, `comments`, `swallowed_errors`, `compat_shims`, `speculative_generality`, `domain_model`, `env_surface`, `tests`, `crap`, `shell-crap`, `shape`, `native-shape`, `variant-dispatch`, `parallel-variants`, `verification`, `elisp-tests`, `elisp-crap`, `test-cost`, and `fails-first`. | `make check` runs `python3 -I qg.py check --full`. CI runs on pushes to `main` and on manual dispatch. |
 | A shell and Python agent harness | Shell and Python | `*.py`, `*.sh`; shebangs `sh`, `bash`, `python*` | `python`, `test`, `shell-tested`, `shell-sourced`, `shell-probe`, `config`, `build`, `doc`, `gate`; command checks for Ruff, ShellCheck and JSON, `clones`, `tests` (`python_tests`), `crap` (`python_crap`), `verification` | A runner gates each candidate with `--policy-from` the last landed commit |
 | An Emacs Lisp editor configuration | Emacs Lisp, with shell helpers | Emacs Lisp sources and their shell helpers | `modules`, `tools`, `suites`, `startup`, `shell`, `config`, `data`, `docs`, `fixture`, `gate`; `emacs-tests`, `tooling-tests` (`elisp_tests`), `emacs-crap`, `tooling-crap` (`elisp_crap`), byte compilation, Checkdoc, `shellcheck` (`command`) | Ran beside its own older gate, recording parity first |
 
@@ -118,28 +118,11 @@ contains a language it covers, the check fails and names the classes and the det
 
 ### Upgrading consumer pins for module contracts
 
-Land support for the module policy keys before enabling the check on this repository or in a
-consumer. To enable contracts, cut over the harness's gate pin and trusted policy snapshot
-together. The snapshot selected by `--policy-from` must include the check declaration, a valid
-module map and any required shfmt pin. The trusted lane validates that snapshot before
-considering an authorized candidate policy replacement. An enabled trusted policy with a
-missing map therefore fails even if the candidate supplies one. Cut over the editor's gate pin
-and local policy together. Both consumers can start with one explicit module using
-`files = ["*"]` and empty `entry_points` and `allowed_dependencies` arrays.
-
-When either consumer introduces a second module, every enabled `check` with successful inventory
-and a valid map extracts the full owned-code graph. This includes three pinned shfmt invocations per
-selected shell file and one Emacs batch when Lisp is selected. Trusted runs use the effective
-tool lock. Measure the incremental runtime when each consumer introduces its split.
-
-The loader requires `[modules]` whenever the policy enables the check, including for
-standalone inventory and hygiene and historical `debt --revision` reads. Historical policies
-that predate the opt-in still load.
-
-#### Later slices
-
-* Step 2 declares the gate's own five-module map and enables `module-contracts` after the trusted
-  gate recognizes the policy keys.
+At the next gate pin bump, move any `shared_base` setting into `[checks.module-graph]`,
+delete `[checks.module-contracts]`, and update any module graph baseline header to
+`module-graph/3`. With a `[modules]` declaration, set the graph's enforcement to
+`"enforced"` and include every class that contains owned code. Update the policy
+selected by `--policy-from` together with the gate pin.
 
 ## Requirements
 
@@ -672,8 +655,7 @@ Files with a Python shebang are read as Python even when their names end in `.el
 
 For a project with packages under `src/`, add `python_import_roots = ["src"]` at the top level of
 `quality-gate.toml`. The default is `["."]` for packages at the repository root. A mixed layout can
-list both directories. Module graph reports, module contracts, and Python
-mutation test association share this setting. See the [policy schema](docs/SCHEMA.md#python-import-roots).
+list both directories. Module graph extraction and Python mutation test association share this setting. See the [policy schema](docs/SCHEMA.md#python-import-roots).
 
 Python recognizes two forms for `path-load` edges.
 
@@ -809,7 +791,7 @@ Subprocess dependency discovery is tracked in `GATE-MODULE-GRAPH-SUBPROCESS`.
 
 The graph evaluates the three folder rules from the same dependency extraction as its file rules.
 Each folder finding includes its `rule`. The JSON `measurement.rules` lists all evaluated rules,
-and `measurement.value` counts findings before applying the optional `module-graph/2` baseline.
+and `measurement.value` counts findings before applying the optional `module-graph/3` baseline.
 
 | Rule | Finding |
 | --- | --- |
@@ -833,15 +815,33 @@ participate in folder cycle detection at every depth.
 
 A complete extraction resolves absent baseline subjects. With an Emacs reader refusal,
 observed findings still enforce the baseline and absent subjects remain unmeasured in the
-result and worklist. Prune retains unmeasured entries. Module contracts enforce interface
-and capability rules on the same dependency kinds. They measure resolved owners, while
-the configured graph measures its selected inventory classes. The graph and contracts
-reuse completed extraction when their language partitions and Python roots match.
-Dispatching another configured adapter ends that reuse, so later graph consumers reread inventoried paths.
+result and worklist. Prune retains unmeasured entries.
 
-At their next gate pin bump, consumers delete the `[checks.module-tree]` table and
-use `module-graph/2` for the graph baseline. The policy loader refuses the removed
-`module_tree` adapter.
+If the consumer still configures the removed `module_tree` adapter, delete
+`[checks.module-tree]` at the next gate pin bump.
+
+#### Declared module contracts
+
+When policy declares `[modules]`, the enforced `module-graph` check also applies the
+following rules to its inventory and dependency graph. It reports the rule on each finding
+and includes the ownership map in `measurement.owners`. Ownership findings stop evaluation
+of cross-module edges. Class selection must include every owned code file.
+
+| Rule | Finding |
+| --- | --- |
+| `unused-pattern` | A declared file pattern matches no inventoried code. |
+| `invalid-entry-point` | A module or capability entry point is absent, is non-code, or lacks the required unique owner. |
+| `ambiguous-ownership` | More than one module claims a code file. |
+| `uncovered-file` | An inventoried code file has no declared owner. |
+| `module-interface` | A cross-module edge lacks a dependency allowance or targets a private file. |
+| `capability-owner` | A different module invokes a capability entry point. |
+| `module-extraction` | The extractor cannot fully read dependency evidence. |
+| `shared-entry-point` | A change touches both an owned feature and a protected path. |
+| `multi-module-file` | An index-tracked code file has direct callers in multiple modules. |
+
+The last two rules require `shared_base` in `[checks.module-graph]`. Module contract findings
+always fail the check. A baseline can cover file or folder graph findings. Loading a baseline
+entry whose subject names a contract rule is an error.
 
 See the [module graph policy](docs/SCHEMA.md#module-graph-policy) and
 [baseline format](docs/SCHEMA.md#module-graph-baselines).
@@ -2214,24 +2214,10 @@ Use `python3 -I qg.py --tools-dir DIR tools fetch` to select a different cache.
     python3 -I qg.py check --policy-from DIR
     python3 -I qg.py check --policy-from DIR --allow-protected ruff.toml
 
-`check` runs `inventory` and `hygiene`, then `module-contracts` if enabled, followed by the
-remaining configured checks in policy order. It prints progress on stdout and failures on stderr.
-When inventory fails, hygiene still runs, and the subsequent checks report that inventory blocked
-them. A malformed module declaration or a missing map for an enabled check exits 2 before checks start.
-
-Enable `module-contracts` with `[checks.module-contracts]` and a `[modules]` table. The check
-validates ownership over every inventoried code file using the effective policy.
-One optional module can declare `residual = true` to own all inventoried code files that match
-no module's `files` patterns. Explicit matches in multiple modules still reject the map. See the
-[module declaration schema](docs/SCHEMA.md#module-contracts-and-consumer-cutover).
-The inventory includes present tracked and staged files and nonignored untracked files. Gitlinks and
-non-code files are outside the ownership set. A direct cross-module edge must target an entry point
-of a module that the source module allows. Ownership, edge and required extraction failures reject
-with exit 1. The check validates ownership even for code without a supported extractor. A valid map
-with zero or one module requires no extraction. With two or more modules the gate extracts the
-graph for the full owned-code tree on every scope, including an empty targeted diff. The extractors
-cover Python, Emacs Lisp and shell. Emacs preparation and reader errors block the contract.
-`worklist` runs its selected configured checks and omits `module-contracts`.
+`check` runs `inventory` and `hygiene`, followed by the configured checks in policy order.
+It prints progress on stdout and failures on stderr. When inventory fails, hygiene still runs
+and subsequent checks report that inventory blocked them. A policy with `[modules]` requires
+an enforced `[checks.module-graph]` table. See the [module declaration schema](docs/SCHEMA.md#module-contracts-and-consumer-cutover).
 
 Bare `check` requests targeted verification against the local merge base with `main`.
 `check --base REV` selects another reference for that merge base. Git resolves and pins
@@ -2286,7 +2272,7 @@ The final line `check: failed (...)` names the roots in the usual order. When co
 `check: consequences (ENTRY because CAUSE[, CAUSE...]; ...)`, where each entry is spelled as the
 summary spells it and `CAUSE` is a root check id. A consequence still rejects and still exits 1.
 
-`check --only CHECK [CHECK ...]` runs inventory, hygiene and module contracts if enabled, then the
+`check --only CHECK [CHECK ...]` runs inventory and hygiene, then the
 selected checks and their requirements in policy order. It remains partial when combined
 with `--base`, which records the scope reference for diagnostics. The suite runner
 uses the policy's configured arguments in both cases. An unknown or repeated check id
@@ -2318,9 +2304,9 @@ top-level keys are `schema`, `gate_version`, `revision`, `dirty`, `policy_sha256
 `checks`, `obligations` and `prune`; a `decision = "error"` document also has `error`, and a
 `check --only` document has `selected`.
 
-`checks` contains inventory, hygiene, module contracts if enabled, and the remaining configured
+`checks` contains inventory, hygiene, and the configured
 checks, in that order. Each check has `id`,
-`kind` (`inventory`, `hygiene`, `module-contracts` or `check`), `tier` (null for built-ins), `enforcement`, `adapter`,
+`kind` (`inventory`, `hygiene` or `check`), `tier` (null for built-ins), `enforcement`, `adapter`,
 `evidence` (the evidence names the adapter produces), `metric_version`, `execution`, `outcome`,
 `satisfied`, `caused_by`, `duration_seconds`, `budget_seconds`, `diagnostics`, `findings`,
 `resolved_baseline_entries`, `unmeasured_baseline_entries`, `location_coverage` and `reason` (a structured explanation of
@@ -2328,7 +2314,7 @@ a non-passing adapter verdict, null otherwise); a measuring check may also carry
 object (for example `{"tests": 12}`). Any adapter can report its measured tool identity as
 `tool`, an object with string `name` and `version` fields; it is absent when no identity is reported.
 
-`module-contracts` reports complete ownership, extraction and interface findings in `findings`.
+With `[modules]`, `module-graph` reports ownership, extraction and interface findings in `findings`.
 A `module-interface` finding includes the file edge with its line and kind, both module owners,
 the failed conditions and the destination's sorted public entry points. If inventory failed,
 the contract has `caused_by = ["inventory"]`.
@@ -2341,9 +2327,8 @@ policy obligation is met after baselines and enforcement: a finding inside a val
 judgement. Missing evidence is `unsupported`, never `pass`. The policy checks have one wall-clock
 run limit: the sum of every check's configured budget (command, Python test and Emacs Lisp checks use
 their configured budgets; clone, CRAP and verification checks each have 600 seconds) plus a
-300-second allowance. After successful inventory, enabling module contracts with at least two
-declared modules adds 600 seconds for contract extraction and edge evaluation. The contract
-reports that budget when it attempts extraction. The allowance covers in-process analysis over bounded input and keeps the
+300-second allowance. Module graph extraction and contract evaluation share one 600-second
+check budget. The allowance covers in-process analysis over bounded input and keeps the
 backstop from racing a subprocess budget, which must end its check and never the run. The check loop
 arms one timer before the first check and restores the previous `SIGALRM` handler after the last,
 releasing test evidence in between. A run that exceeds the limit ends with `decision = "error"`
@@ -2395,7 +2380,7 @@ Source spans are unavailable, so `locations` is null. Failure details stay in th
 The gate uses the same order for every repository.
 
 1. **Elimination**. Deleting unused code shrinks everything the later layers measure.
-2. **Architecture** (`module_contracts`, `module_graph`, `surface_owner`). Module boundaries decide where code lives and which module owns an external operation.
+2. **Architecture** (`module_graph`, `surface_owner`). Module boundaries decide where code lives and which module owns an external operation.
 3. **Interface** (`variant_dispatch`, `env_surface`, `untyped_interior`, `clones`, `names`). This layer measures variants, inputs, duplication and names.
 4. **Shape** (`shape`, `speculative_generality`, `domain_model`). Function boundaries and signatures determine the units measured by detail checks.
 5. **Detail** (CRAP, verification, comments, source characters, Emacs lint and the other debt-capable adapters). These checks measure the code left after the earlier fixes.
@@ -2525,7 +2510,7 @@ in full.
 The decision is `error` (exit 2) for invalid policy, usage or configuration, when the run exceeds
 its limit, when the run directory cannot be removed, or when a test check cannot remove its temporary
 suite directory, `rejected` (exit 1) when
-inventory, hygiene, module contracts, any enforced check or any obligation is not satisfied,
+inventory, hygiene, any enforced check or any obligation is not satisfied,
 `partial` (exit 0) when a run scoped by `--only` satisfies its built-ins and enforced
 checks, and `accepted_with_exceptions` (exit 0) when every obligation and enforced check is
 satisfied but at least one finding passes only through a baseline entry or an advisory check does
@@ -2741,10 +2726,11 @@ and the allowed keys. The complete shape is:
     code = false
     description = "Configuration and pinned data"
 
-    [checks.module-contracts]
-    adapter = "module_contracts"
+    [checks.module-graph]
+    adapter = "module_graph"
     tier = 1
     enforcement = "enforced"
+    classes = ["python", "test"]
 
     [checks.lint]
     adapter = "lint"
@@ -2867,7 +2853,7 @@ Notes:
   module. Module `files` patterns use the same case-sensitive repository-relative matching as inventory rules. Every module pattern
   must match code, and multiple patterns may match the same file within one module. Entry points
   are exact owned code paths. Dependency allowances name declared modules. Use an explicit empty
-  `[modules]` table for a code-free tree. The check ID `module-contracts` is reserved.
+  `[modules]` table for a code-free tree.
 * `reason` is mandatory and must be non-empty for every rule. `description` is mandatory and non-empty
   for every class.
 * A class with `code = true` may hold code files. A code file may not be placed in a class with

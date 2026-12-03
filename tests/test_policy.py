@@ -22,10 +22,11 @@ policy = importlib.import_module("quality_gate.policy")
 shards = importlib.import_module("quality_gate.test_shards")
 
 MODULE_CHECK = """\
-[checks.module-contracts]
-adapter = "module_contracts"
+[checks.module-graph]
+adapter = "module_graph"
 tier = 1
 enforcement = "enforced"
+classes = ["python"]
 """
 MODULE_POLICY = BASE_CONFIG + MODULE_CHECK + """
 [modules.fixture]
@@ -121,7 +122,7 @@ reasons.commits = "exercise a custom history window"
 
     def test_check_requires_modules_and_resolves_dependency_names(self) -> None:
         for text, key, detail in (
-            (BASE_CONFIG + MODULE_CHECK, "[modules]", "missing"),
+            (MODULE_POLICY.replace(MODULE_CHECK, ""), "[modules]", "module-graph"),
             (MODULE_POLICY.replace("allowed_dependencies = []", 'allowed_dependencies = ["unknown"]'),
              "modules.fixture.allowed_dependencies[0]", "unknown module 'unknown'"),
         ):
@@ -207,14 +208,16 @@ allowed_dependencies = []
             "checks.module-contracts",
         )
 
-    def test_module_contracts_rejects_another_adapter_or_advisory_enforcement(self) -> None:
+    def test_module_graph_rejects_another_adapter_or_advisory_enforcement(self) -> None:
         for original, replacement, field in (
-            ('adapter = "module_contracts"', 'adapter = "command"', "adapter"),
+            ('adapter = "module_graph"', 'adapter = "comments"', "adapter"),
             ('enforcement = "enforced"', 'enforcement = "advisory"', "enforcement"),
         ):
             with self.subTest(field=field):
-                config = BASE_CONFIG + MODULE_CHECK.replace(original, replacement)
-                self.config_error(config, f"checks.module-contracts.{field}")
+                config = MODULE_POLICY.replace(original, replacement)
+                if field == "adapter":
+                    config = config.replace('classes = ["python"]\n', "")
+                self.config_error(config, f"checks.module-graph.{field}")
 
     def config_error(self, text: str, *needles: str) -> str:
         self.write_config(text)

@@ -70,10 +70,11 @@ checks = ["lint", "types", "api-shape", "clones", "tests", "crap"]
 code = false
 description = "Configuration"
 
-[checks.module-contracts]
-adapter = "module_contracts"
+[checks.module-graph]
+adapter = "module_graph"
 tier = 1
 enforcement = "enforced"
+classes = ["python"]
 
 [checks.lint]
 adapter = "lint"
@@ -178,9 +179,9 @@ Rules:
 * `schema = 2` is mandatory. Unknown keys are configuration errors.
 * Optional top-level `python_import_roots` configures Python import analysis. See
   [Python import roots](#python-import-roots).
-* `[checks.module-contracts]` enables the built-in and requires `[modules]`. The shared loader
-  applies that requirement to standalone commands and historical `debt --revision` reads.
-  Existing policies can omit both tables.
+* `[modules]` requires `[checks.module-graph]` with `adapter = "module_graph"` and
+  `enforcement = "enforced"`. Its `classes` selection must include each owned code file.
+  A `[checks.module-contracts]` table is a configuration error.
 * Each `[modules.NAME]` requires `entry_points` and `allowed_dependencies` arrays of unique
   strings. It also requires a nonempty `files` array of unique patterns unless the module
   declares `residual = true`. `files` uses case-sensitive `fnmatchcase` over the full
@@ -191,15 +192,13 @@ Rules:
   in the table. The optional `protected_paths` array uses the same path validation and names
   exact, case-sensitive repository-relative files without glob syntax. Each path may be
   declared only once across all modules. Non-code paths are allowed. Invalid declarations exit 2.
-  The `module-contracts` check ID requires `adapter = "module_contracts"`, a tier from 1 to 4
-  and `enforcement = "enforced"`.
-  It produces a built-in result with a null tier and supplies no class obligation evidence.
-  An optional nonblank `shared_base` revision opts into both shared entry point rules.
+  An optional nonblank `shared_base` revision without NUL characters in `[checks.module-graph]`
+  opts into both shared entry point rules.
 * Optional `[capabilities.NAME]` tables declare a nonblank capability name and exactly two
   required fields. `owner` is a nonblank string naming a declared module. `entry_points` is a
   nonempty array of distinct, exact, case-sensitive repository-relative paths. The paths reject
   glob syntax, empty, `.` and `..` components, and NUL characters. Declaring any capability
-  requires `[checks.module-contracts]`. An omitted or empty `[capabilities]` declares none.
+  requires `[modules]` and the enforced graph check. An omitted or empty `[capabilities]` declares none.
 * `tier` is an integer from 1 to 4. `enforcement` is `enforced` or
   `advisory`. `direction` is `max` (the default) or `min`: a `max`
   metric's value must not exceed its bound and tightening lowers the bound,
@@ -492,7 +491,6 @@ Repository-wide requirements without a language condition apply to every consume
 | `env_surface` | Yes | Python, Emacs Lisp, Bash | 0 |
 | `fails_first` | Yes | Python, Emacs Lisp | 0 |
 | `lint` | Yes | Python, Emacs Lisp | 0 |
-| `module_contracts` | Yes | Repository | — |
 | `module_graph` | Yes | Python, Emacs Lisp, Bash | 0 |
 | `names` | Yes | Python, Emacs Lisp | 0 |
 | `python_crap` | Yes | Python | 6 |
@@ -571,7 +569,7 @@ Set the top-level key `python_import_roots = ["src"]` when `src/pkg/mod.py` is i
 paths. Use `.` for the repository root. It defaults to `["."]`. Roots must exist as directories
 without symlink components when the analysis runs.
 
-The module graph and module contracts search those directories
+The module graph searches those directories
 in order for absolute imports and then search the importing file's directory. A relative import
 starts from the package containing the importing file under its most specific configured root.
 When no configured root contains the file, relative imports resolve from the file's own directory.
@@ -589,7 +587,7 @@ The `module_graph` adapter requires `classes`, a nonempty array of inventory cla
 It reads supported Python, Emacs Lisp, and Bash files in those classes. The optional
 `suites` and `programs` arrays contain case-sensitive `fnmatch` patterns for
 repository-relative paths and default to empty arrays. The fixed maximum threshold is zero.
-An optional `baseline` uses metric version `module-graph/2`.
+An optional `baseline` uses metric version `module-graph/3`.
 
 A Python `from P import N` edge points to `P.N` when that module is in scope and
 otherwise points to `P` when it is in scope. Each measured alias uses the import
@@ -622,7 +620,7 @@ shows that pair as its cycle witness, with both coordinates in the finding's
 #### Folder rules
 
 At their next gate pin bump, consumers delete the `[checks.module-tree]` table and use
-`module-graph/2` for the graph baseline. A policy using `adapter = "module_tree"` is refused
+`module-graph/3` for the graph baseline. A policy using `adapter = "module_tree"` is refused
 with the check's ID in the error.
 
 The same extraction supplies the file and folder rules. The check's `measurement.rules`
@@ -658,12 +656,11 @@ occurrence within that component.
 
 ### Static dependency extraction
 
-Module graph and module contracts use the same extraction. Completed evidence can be reused
-when their sorted Python, Lisp, and Bash partitions and effective Python roots match.
-Inventory supplies membership and language classification. The graph uses its policy
-classes, and module contracts use resolved ownership paths. Dispatching another configured
-adapter invalidates completed extraction and diagnostic reuse. Later consumers reread source
-bytes from the same inventory. Inventory or language changes require a new invocation.
+The graph uses its policy classes and the inventory's language classification. File, folder
+and contract rules share the same extraction. Configured graph checks can reuse completed
+evidence for matching language partitions and effective Python roots. Dispatching another
+adapter invalidates extraction and diagnostic reuse. Later consumers reread sources from the
+same inventory.
 
 The supported dependency forms and their operands are described in the [module graph
 guide](../README.md#module-graph). Each recognized occurrence produces an edge or
@@ -677,10 +674,9 @@ outside the measured inventory are outside static resolution.
 A valid Emacs preparation or reader refusal replaces a file's outgoing evidence and
 providers with one located refusal. Incoming literal path edges may still resolve.
 A computed Python dynamic import produces a refusal at the call site. Other imports
-in that file remain measurable. Refusals block module contracts and limit the tree's measured baseline domain. Inventory
-or policy failure can prevent extraction. Binding runs over all current files and includes unresolved
-lookup operands. Graph,
-tree, folder interface checks, and module contracts evaluate their rules over the reconstructed graph.
+in that file remain measurable. Refusals produce a contract finding when `[modules]` is
+declared and limit the graph's measured baseline domain. Inventory or policy failure can
+prevent extraction.
 
 ### Untyped data boundaries
 
@@ -1545,7 +1541,7 @@ ASCII-escaped JSON arrays. Line moves and repeated occurrences preserve folder-r
 
 ```toml
 check = "module-graph"
-metric_version = "module-graph/2"
+metric_version = "module-graph/3"
 
 [[entry]]
 subject = "Cyclic import (pkg/a.py -> pkg/b.py -> pkg/a.py), component [pkg/a.py, pkg/b.py]"
@@ -1561,11 +1557,12 @@ reason = "Existing dependency accepted during the migration"
 A complete extraction measures the entire subject domain, so absent subjects resolve
 and are eligible for prune. A reader refusal limits the domain to observed subjects.
 Absent entries appear as unmeasured in the result and worklist and are retained by prune.
-Hard extraction failures evaluate no baseline.
+Hard extraction failures evaluate no baseline. The loader refuses an `entry` whose
+`subject` names a module contract rule.
 
 ### Module contracts and consumer cutover
 
-`module-contracts` assigns each inventoried code file exactly one module. It uses present tracked
+With `[modules]` declared, `module-graph` assigns each inventoried code file exactly one module. It uses present tracked
 and staged files and nonignored untracked files, excluding gitlinks and non-code files. Each
 pattern must match code. Patterns within one module may overlap. A match in multiple modules is
 an ownership error. The optional residual module owns exactly the code files that match no module
@@ -1592,13 +1589,12 @@ can be private to that module, and multiple capabilities can name the same file 
 
 A cross-module direct edge must satisfy both requirements. The source must list the destination
 in `allowed_dependencies`, and the target must appear in the destination's `entry_points`. The
-enabled check runs after inventory and hygiene and before the other configured checks in full,
-`--only` and `--base` runs, including an empty diff.
-With successful inventory and a valid map declaring at least two modules, it extracts the full
-owned-code graph using the existing Python, Emacs Lisp and shell extractors. Required extraction
-failures, including Emacs preparation and reader errors, reject with exit 1, as do ownership,
-interface and capability violations. Ordinary outside-extractor records are nonblocking. A valid zero- or
-one-module map requires no extraction. `worklist` omits the built-in.
+configured graph runs in policy order and measures its full class selection, including on an
+empty diff. Ownership findings stop interface, capability and multi-module edge evaluation.
+The ownership rules are `unused-pattern`, `invalid-entry-point`, `ambiguous-ownership` and
+`uncovered-file`. Cross-module interface violations use `module-interface`. Required extraction
+failures, including Emacs preparation and reader errors, use `module-extraction`. The findings
+always reject. Ordinary unresolved dependency records are advisory.
 
 Only the declared owner can invoke a capability entry point. The `capability-owner` rule matches
 the exact resolved target on `path-load` edges from Python `runpy.run_path` and
@@ -1630,18 +1626,10 @@ dependents in at least two declared modules in the full extracted graph, even wi
 empty diff. Callers in the target's own module count, and each caller module counts once.
 Both rules block with exit 1 and use the effective policy, including trusted policy.
 
-Land policy support before enabling module contracts. When the harness enables the check,
-cut over its gate pin and trusted policy snapshot together. Include the check declaration,
-a valid map and any required shfmt pin in the `--policy-from` snapshot. The trusted lane
-validates the snapshot before considering an authorized candidate policy. An enabled
-snapshot must therefore supply its own map. Cut over the editor's gate pin and local policy
-together. Either consumer can start with one explicit module with `files = ["*"]` and both
-other arrays empty.
-
-When either consumer adds a second module, every enabled check run with successful inventory
-and a valid map extracts the full owned-code graph. Allow for three shfmt calls per selected shell
-file and one Emacs batch when Lisp is selected. Trusted runs use the effective policy and tool lock.
-Measure the incremental runtime when each consumer introduces its split.
+At their next gate pin bump, consumers move `shared_base` to `[checks.module-graph]`
+and delete `[checks.module-contracts]`. Update the graph baseline header to
+`module-graph/3` and make the same policy changes in the trusted snapshot if using
+`--policy-from`.
 
 ## Result: `check --json`
 
@@ -1722,15 +1710,14 @@ Top-level keys:
   checks without the adapter's change-check designation, and the tier obligations using those results.
   Change checks and layer order are excluded. This field is required, including in error
   documents. A result reader refuses an input with missing `state`.
-* `checks` - `inventory`, `hygiene`, `module-contracts` if enabled, and the remaining
-  configured checks that ran, in that order.
+* `checks` - `inventory`, `hygiene`, and the configured checks that ran, in that order.
 * `obligations` - one entry per effective policy code class and required tier.
   In finalized partial runs, every pair, including each configured exemption,
   has `status: "not_evaluated"`, the tier's evidence names in `required`,
   `checks: []`, `caused_by: null`, and `reason: "partial run"`.
   Preflight error documents have an empty array.
 * `selected` - present only on a `check --only` result. Lists the requested check IDs and
-  prerequisites in policy order, with `module-contracts` first when requested by ID.
+  prerequisites in policy order.
 * `scope` - `targeted` for bare `check` or `--base`, `full` for explicit full
   verification, `prune` for pruning (including with `--full`), `record` for baseline recording,
   and `partial` for `--only`.
@@ -1861,15 +1848,15 @@ A `--policy-from` result adds one `trust` object and declares schema 4:
 
 Check keys:
 
-* `id`, `kind` (`inventory`, `hygiene`, `module-contracts` or `check`), `tier` (null for
+* `id`, `kind` (`inventory`, `hygiene` or `check`), `tier` (null for
   built-ins), `enforcement`, `adapter`, `evidence` (array),
   `metric_version`.
 * `execution` - `completed`, `budget` (a budget expired),
   `signal`, `error` or `not_run` (the check could not measure). It says how the
   attempt to produce evidence ended, independently of its verdict. A run that exceeds its overall limit (the sum
   of selected check budgets plus a 300-second allowance) produces a
-  decision error instead of a check result. The run limit adds 600 seconds
-  when module contracts are enabled, inventory succeeds and the policy declares at least two modules.
+  decision error instead of a check result. The module graph shares its 600-second budget
+  across extraction and all its rules.
 * `outcome` - the adapter's raw verdict: `pass`, `fail`, `not_applicable`,
   `unsupported` or `error`. Tier 3 adapters later add `proved`, `no_counterexample`
   and `unknown`.
@@ -2066,9 +2053,9 @@ checkout, discovery and replay.
 
 #### Module contract evidence
 
-`module-contracts` uses matching `id`, `kind` and `adapter`, `enforcement = "enforced"`,
-and `metric_version = "module-contracts/1"`. Failed inventory makes the contract unsatisfied
-with `caused_by = ["inventory"]`. Its `findings` array retains ownership, extraction,
+The configured `module-graph` check uses `adapter = "module_graph"` and
+`metric_version = "module-graph/3"`. With `[modules]` declared, failed inventory makes it
+unsatisfied with `caused_by = ["inventory"]`. Its `findings` array retains ownership, extraction,
 interface, capability and shared entry point diagnostics. Reader errors include `file`, `stage`,
 `line` and `message`.
 `measurement.owners` maps file paths to their resolved module names. It is present whenever
@@ -2090,8 +2077,7 @@ Each `shared-entry-point` finding has the feature `file`, its `module`, the
 then protected path. Each `multi-module-file` finding has the target `file`, sorted
 dependent `modules` and a diagnostic `message`. Findings are ordered by target path.
 
-The module graph and module contracts share these fields in `measurement` when extraction
-is available.
+The module graph reports these fields in `measurement` when extraction is available.
 
 | Field | Contents |
 |---|---|
@@ -2106,7 +2092,7 @@ is available.
 A hard failure after a validated refusal can report refusal evidence without a completed
 edge report. The module graph emits ordinary diagnostics once per completed extraction
 per reuse segment, including repeats within that emission. Contract findings keep their
-own diagnostics. Targeted graph and contract measurements report `module_count`, `edge_count` and
+own diagnostics. Targeted graph measurements report `module_count`, `edge_count` and
 `provider_count`, preserve the findings and diagnostics, and omit the full path and edge lists.
 Where applicable they also report `fan_in_total`, `fan_out_total`, and directory rollup counts
 and cycle evidence.
@@ -2118,8 +2104,9 @@ or `require` over a coincident `path-load`. Cycle findings contain their sorted
 sequence breaking ties. A component with a sourcer cycle chooses among cycles with
 a `sourcer-call` edge. Cycle findings cover components with at least two files and
 each self-dependency. Suite and program findings include their offending `edge`.
-The reported rule IDs are `ancestor-internal`, `cycle`, `folder-cycle`,
-`program-dependency`, `subtree-internal`, and `suite-import`.
+The reported file and folder rule IDs are `ancestor-internal`, `cycle`, `folder-cycle`,
+`program-dependency`, `subtree-internal`, and `suite-import`. When `[modules]`
+is declared, `rules` also lists the contract rule IDs.
 
 #### Directory measurement
 
@@ -2229,7 +2216,7 @@ the existing order. When consequences exist, the line before the verdict is
 is spelled as the summary spells it: a check id or `obligation CLASS tier
 TIER`. A consequence still rejects and still exits 1.
 
-The decision is `rejected` when inventory, hygiene or module contracts fail, when an enforced
+The decision is `rejected` when inventory or hygiene fails, when an enforced
 check is not satisfied, when a check reports `execution: "not_run"`, or when any evaluated
 obligation is `unsatisfied`. Full and targeted
 runs apply the same obligations. A run scoped by `--only` reports each obligation as unevaluated.
@@ -2284,7 +2271,7 @@ schema-3 and schema-4 result documents keep their existing formats.
 | `evaluation_date`, `widening_reasons` | The ratchet evaluation date and reasons for widening targeted measurement. |
 | `decision`, `exit_status` | The final decision and command status, including overrides from trusted-input checks. An unwind records `error` and the status when handled by the CLI, or null if no command status has been selected. |
 | `complete`, `termination` | A normal engine return has `complete: true`, including rejected, blocked, and errored decisions. An unwind has `complete: false` and the exception class in `termination`. Otherwise `termination` is null. |
-| `checks` | Rows in scheduler order, including inventory, hygiene, enabled module contracts, and any configured result or explicit skip. |
+| `checks` | Rows in scheduler order, including inventory, hygiene, and any configured result or explicit skip. |
 | `exemptions` | Evaluated policy exemptions identified by `class` and `tier`, from the finalized obligations. |
 
 Each returned check contributes exactly one row with `id`, `adapter`,
@@ -2588,7 +2575,7 @@ errors that name the input. The projection uses the saved evidence and reads no 
 | `baseline_entries` | Reported baseline evidence. Each row has `check` and `status`. A `reported` entry has its original `finding` and `kind`. A `resolved` or `not measured` entry has its `subject`. |
 | `inventory` | The inventory check's `measurement.inventory` array. An error result without an inventory check has an empty array. |
 | `unreported_findings` | The unavailable-overlay object that applies to a check missing from a node's `findings` object. |
-| `modules` | Module nodes sorted by name, followed by an `unassigned` node if needed. Module names and members come from `module-contracts` ownership evidence. Files without an owner go under `unassigned`. |
+| `modules` | Module nodes sorted by name, followed by an `unassigned` node if needed. Module names and members come from `module-graph` ownership evidence. Files without an owner go under `unassigned`. |
 
 Every unavailable-overlay object has `status: "not measured"` and a string `reason`.
 File and function churn and hotspot overlays use the unavailable `history` report's reason.
@@ -2606,7 +2593,7 @@ satisfied. Remaining findings have kind `measurement`.
 | Node | Field | Contents |
 | --- | --- | --- |
 | Module | `name` | Module name or the fallback bucket `unassigned`. |
-| Module | `ownership` | An object with `status: "measured"` when the result carries an ownership record. Without that record, all files go under `unassigned` and `ownership` and `layer_debt` have `status: "not measured"` and reason `module-contracts did not record ownership`. |
+| Module | `ownership` | An object with `status: "measured"` when the result carries an ownership record. Without that record, all files go under `unassigned` and `ownership` and `layer_debt` have `status: "not measured"` and reason `module-graph did not record ownership`. |
 | Module | `layer_debt` | An object with `status: "measured"` and `counts` keyed by layer when ownership is available. Each finding contributes once to its check's layer for each module owning one of its recorded paths. Counts cover the saved findings, and layers without attributed findings are omitted. |
 | Module | `size` | Required report-only object with `status: "measured"` and integer `files`, `text_files`, and `lines`. Counts cover every file in the node, including `unassigned`. All files count toward `files`. Only inventory rows with `kind: "text"` contribute to `text_files` and the sum of `lines`. |
 | Module | `fan_in` | Required report-only object with `status: "measured"` and `modules`, the sorted, distinct owners of source files with a `module_graph_edges` edge into a file owned by this module. Edges between files in the same module, edges without two owners, and history coupling are excluded. If `module_graph_edges` has `status: "not measured"`, this object carries the same status and `reason`. |
@@ -2664,7 +2651,7 @@ counts. For older results, windowed churn supports ranking for paths in the save
 * Metric versions: `command-exit/1`, `test-count/1`,
   `jscpd-clone-occurrences/1`, `python-lines/1`, `elisp-edebug/1`, `shell-xtrace/1`,
   `elisp-lint/1`, `verification/1`,
-  `inventory/1`, `hygiene/1`, `module-contracts/1`.
+  `inventory/1`, `hygiene/1`, `module-graph/3`.
 
 The following proposals in the historical plans are superseded and are not part
 of the version-2 contract:

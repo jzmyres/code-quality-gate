@@ -35,7 +35,7 @@ enforcement = "enforced"
         check = self.check_by_id(document, "module-graph")
         if evaluated_rule is not None:
             self.assertIn(evaluated_rule, report_array(check, "measurement", "rules"))
-        return report_rows(check, "findings")
+        return [row for row in report_rows(check, "findings") if "subject" in row]
 
     def assert_finding(self, rule: str, *parts: str, shell: bool = False) -> None:
         """Require one finding that names the edge and its expected interface."""
@@ -68,12 +68,12 @@ enforcement = "enforced"
             ["ancestor-internal", "cycle", "folder-cycle",
              "program-dependency", "subtree-internal", "suite-import"],
         )
-        self.assertEqual(check["metric_version"], "module-graph/2")
+        self.assertEqual(check["metric_version"], "module-graph/3")
 
         cycle, = [finding for finding in findings if "cycle" in report_object(finding, "measurement")]
         self.assertEqual(report_array(cycle, "measurement", "component"), ["a/x.py", "a/y.py"])
 
-        baseline = 'check = "module-graph"\nmetric_version = "module-graph/2"\n'
+        baseline = 'check = "module-graph"\nmetric_version = "module-graph/3"\n'
         for finding in findings:
             baseline += (
                 f'\n[[entry]]\nsubject = {json.dumps(finding["subject"])}\n'
@@ -118,6 +118,11 @@ enforcement = "enforced"
 
     def test_declaration_replaces_the_conventional_interface(self) -> None:
         self.write_config(self.policy + """
+[modules.remaining]
+residual = true
+entry_points = []
+allowed_dependencies = ["public"]
+
 [modules.public]
 files = ["b/*.py"]
 entry_points = ["b/api.py"]
@@ -130,6 +135,11 @@ allowed_dependencies = []
 
     def test_a_folder_declaration_can_expose_a_nested_entry_point(self) -> None:
         self.write_config(self.policy + """
+[modules.remaining]
+residual = true
+entry_points = []
+allowed_dependencies = ["b"]
+
 [modules.b]
 files = ["b/*.py"]
 entry_points = ["b/internal/z.py"]
@@ -141,6 +151,11 @@ allowed_dependencies = []
 
     def test_an_explicitly_closed_folder_rejects_its_initializer(self) -> None:
         self.write_config(self.policy + """
+[modules.remaining]
+residual = true
+entry_points = []
+allowed_dependencies = ["b"]
+
 [modules.b]
 files = ["b/*.py"]
 entry_points = []
@@ -190,7 +205,7 @@ reason = "Measure shell dependencies"
         self.add_file("b/helper.py", "")
         finding, = self.gate_findings(1)
         self.add_file("edges.toml", (
-            'check = "module-graph"\nmetric_version = "module-graph/2"\n'
+            'check = "module-graph"\nmetric_version = "module-graph/3"\n'
             f'[[entry]]\nsubject = {json.dumps(finding["subject"])}\n'
             'bound = 1\nreason = "Existing fixture edge"\n'
         ))

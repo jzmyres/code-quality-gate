@@ -7,6 +7,7 @@ from pathlib import Path
 
 from . import languages
 from .files import InventoryClasses, selection_classes, partition_languages, validate_inventory
+from .module_graph import validate_contract_selection
 from .policy import AdapterName, CheckDef, Config, ConfigError
 
 
@@ -139,7 +140,6 @@ PROFILE = {
     AdapterName.ENV_SURFACE: ProfileRule(0, "environment_reads", required=True),
     "fails_first": ProfileRule(0, "suite", required=True),
     AdapterName.LINT: ProfileRule(0, "lint", required=True),
-    "module_contracts": ProfileRule(required=True, repository_wide=True),
     AdapterName.MODULE_GRAPH: ProfileRule(0, "module_edges", required=True),
     AdapterName.NAMES: ProfileRule(0, AdapterName.NAMES, required=True),
     AdapterName.PARALLEL_VARIANTS: ProfileRule(0, "shapes", required=False),
@@ -208,8 +208,6 @@ def _enforced_checks(config: Config) -> dict[str, set[str]]:
     for check in config.checks.values():
         if check.enforcement == "enforced":
             enforced.setdefault(check.adapter, set()).update(selection_classes(config, check))
-    if config.module_contracts:
-        enforced["module_contracts"] = set()
     return enforced
 
 
@@ -305,5 +303,6 @@ def validate(root: Path | None, config: Config, drivers: Mapping[str, languages.
     if root is not None and (root / ".git").exists():
         _, inventory, _ = validate_inventory(root, config)
         assert isinstance(inventory, InventoryClasses)
+        validate_contract_selection(config, inventory)
         _require_coverage(config, inventory, drivers)
     return config

@@ -1019,7 +1019,6 @@ def fixture_config(
         {},
         {},
         "",
-        module_contracts=False,
     )
 
 

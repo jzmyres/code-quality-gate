@@ -336,6 +336,12 @@ run = ["python3", "-c", "raise SystemExit(1)"]
                 ):
                     checks._recordable_check(missing, failure)
 
+    def test_record_refuses_an_absolute_module_contract_finding(self) -> None:
+        check = fixture_check("module-graph")
+        result = gate_result.check_result(check, None, "fail", findings=[{"rule": "module-interface"}])
+        with self.assertRaisesRegex(checks.GateError, "module-interface.*cannot be recorded"):
+            checks._require_recordable_result(result)
+
     def test_record_writes_only_detail_and_full_check_passes(self) -> None:
         self.record_fixture()
         policy = self.config_path.read_bytes()
@@ -586,7 +592,7 @@ class GateDeltaTests(FixtureCase):
             left, right = targeted[key], full[key]
             if key == "measurement":
                 if isinstance(right, dict) and "modules" in right and full["adapter"] in {
-                    "module_graph", "module-contracts",
+                    "module_graph",
                 }:
                     right = _graph_aggregates(right)
             elif key == "test_results":
@@ -1200,13 +1206,13 @@ reasons.commits = "include the commits in the fixture history"
         cycles = {
             report_text(row, "subject")
             for row in report_rows(graph, "findings")
-            if "cycle" in report_object(row, "measurement")
+            if "measurement" in row and "cycle" in report_object(row, "measurement")
         }
         folder_check = self.check_by_id(document, "module-tree") if historical else graph
         folders = {
             report_text(row, "subject")
             for row in report_rows(folder_check, "findings")
-            if report_object(row, "measurement").get("rule") in {
+            if "measurement" in row and report_object(row, "measurement").get("rule") in {
                 "subtree-internal", "ancestor-internal", "folder-cycle",
             }
         }

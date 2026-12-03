@@ -14,13 +14,14 @@ from dataclasses import dataclass, replace
 from fnmatch import fnmatchcase
 from operator import itemgetter
 from pathlib import Path, PurePosixPath
-from typing import Final, NamedTuple, NotRequired, TypedDict
+from typing import Final, NamedTuple, NotRequired, TypedDict, TypeGuard
 
 from . import languages, policy, ratchet, static_findings
 from .adapter_core import AdapterContext, AdapterDescriptor, LanguageRegistry
 from .files import (
     PYTHON_SUFFIX,
     CheckSelection,
+    DiffBaseOverride,
     InventoryClasses,
     MeasurementUnavailableError,
     partition_languages,
@@ -30,6 +31,13 @@ from .files import (
     source_languages as source_languages,
 )
 from .gate_result import (
+    ERROR,
+    FAIL,
+    LINE_FIELD,
+    budget_detail,
+    check_result,
+    check_unsatisfied,
+    configuration_error,
     measurement_payload,
     MAP_GRAPH_FIELDS,
     PATH_FIELD,
@@ -38,6 +46,7 @@ from .gate_result import (
     finish_ratchet,
     load_check_baseline,
     ratchet_error,
+    tail_diagnostics,
 )
 from .graph_evidence import (
     DependencyEvidence as DependencyEvidence,
@@ -67,21 +76,26 @@ from .graph_evidence import (
 from .graph_evidence import (
     GraphSource as GraphSource,
 )
+from .module_contracts import SharedEntryPointFinding, shared_entry_point_findings
+from .module_contracts import shared_changed_paths as shared_changed_paths
 from .policy import (
     DEFAULT_PYTHON_IMPORT_ROOTS,
     RATCHET_BUDGET_SECONDS,
     CapabilityDef,
     Config,
+    ConfigError,
     GateError,
+    UsageError,
     ModuleDef,
     ParsedSpec,
     RawTable,
     baseline_path,
     config_error,
     optional_string_list,
+    string,
     string_list,
 )
-from .runner import mark_step, remaining_budget
+from .runner import BUDGET_EXCEEDED, mark_step, remaining_budget
 from .json_input import JsonObject
 from .shell_syntax import GRAPH_SHELL_PARSER
 
@@ -154,7 +168,7 @@ class _FileOwnership(_MessageFinding):
     owners: NotRequired[list[str]]
 
 
-class InterfaceFinding(static_findings.FindingRule):
+class _InterfaceFinding(static_findings.FindingRule):
     """Describe why a dependency crosses a declared module interface."""
     edge: dict[str, str | int]
     source_module: str
@@ -178,7 +192,7 @@ class _SharedFileFinding(_MessageFinding):
 
 
 type OwnershipFinding = _UnusedPattern | _InvalidEntry | _FileOwnership
-type ContractFinding = InterfaceFinding | _CapabilityFinding | _SharedFileFinding
+type ContractFinding = _InterfaceFinding | _CapabilityFinding | _SharedFileFinding
 
 
 @dataclass(frozen=True)
@@ -214,7 +228,7 @@ def _pattern_owners(
             if not paths:
                 key = f"modules.{name}.files[{index}]"
                 findings.append(_UnusedPattern(
-                    rule="unused-pattern", module=name, key=key, pattern=pattern,
+                    rule=ratchet.UNUSED_PATTERN, module=name, key=key, pattern=pattern,
                     message=f"{key}: pattern {pattern!r} matches no inventoried code file",
                 ))
         for path in owned:
@@ -242,7 +256,7 @@ def _entry_point_findings(
         if reason := _entry_point_reason(path, owner, present, matches):
             item = f"{key}.entry_points[{index}]"
             yield _InvalidEntry(
-                rule="invalid-entry-point", module=owner, key=item, file=path,
+                rule=ratchet.INVALID_ENTRY_POINT, module=owner, key=item, file=path,
                 reason=reason, message=f"{item}: {path}: {reason}",
             )
 
@@ -272,12 +286,12 @@ def resolve_ownership(
             ownership[path] = owners[0]
         elif owners:
             findings.append(_FileOwnership(
-                rule="ambiguous-ownership", file=path, owners=owners,
+                rule=ratchet.AMBIGUOUS_OWNERSHIP, file=path, owners=owners,
                 message=f"{path}: multiple module owners: {', '.join(owners)}",
             ))
         else:
             findings.append(_FileOwnership(
-                rule="uncovered-file", file=path, message=f"{path}: no declared module owner",
+                rule=ratchet.UNCOVERED_FILE, file=path, message=f"{path}: no declared module owner",
             ))
     present = set(files)
     for name, module in sorted(modules.items()):
@@ -298,11 +312,11 @@ def _ordered_distinct_edges(edges: Iterable[Edge], kinds: frozenset[str] | None)
         yield distinct[key]
 
 
-def interface_findings(
+def _module_interface_findings(
     modules: Mapping[str, ModuleDef], owners: dict[str, str], edges: Iterable[Edge],
-) -> list[InterfaceFinding]:
+) -> list[_InterfaceFinding]:
     """Check resolved intermodule edges against allowed dependencies and public entry files."""
-    findings: list[InterfaceFinding] = []
+    findings: list[_InterfaceFinding] = []
     for edge in _ordered_distinct_edges(edges, None):
         source, target = owners[edge.source], owners[edge.target]
         if source == target:
@@ -313,8 +327,9 @@ def interface_findings(
         if edge.target not in modules[target].entry_points:
             failed.append("target-not-entry-point")
         if failed:
-            findings.append(InterfaceFinding(
-                rule="module-interface", edge=edge.to_json(), source_module=source, target_module=target,
+            findings.append(_InterfaceFinding(
+                rule=ratchet.MODULE_INTERFACE, edge=edge.to_json(),
+                source_module=source, target_module=target,
                 failed_conditions=failed, permitted_entry_points=sorted(modules[target].entry_points),
             ))
     return findings
@@ -327,7 +342,7 @@ _CAPABILITY_CALL_KINDS = _PATH_LOAD_KINDS | {"require", "deferred-require", "sou
 _SOURCER_LOAD_KINDS = _CAPABILITY_CALL_KINDS - {"execute"}
 
 
-def capability_findings(
+def _capability_findings(
     capabilities: Mapping[str, CapabilityDef], owners: dict[str, str], edges: Iterable[Edge],
 ) -> Iterator[_CapabilityFinding]:
     """Report consumers that bypass the declared entry points of owned capabilities."""
@@ -340,13 +355,13 @@ def capability_findings(
         for name, owner in by_target.get(edge.target, ()):
             if source != owner:
                 yield _CapabilityFinding(
-                    rule="capability-owner", file=edge.source, line=edge.line,
+                    rule=ratchet.CAPABILITY_OWNER, file=edge.source, line=edge.line,
                     capability=name, owner=owner, source_module=source, edge=edge.to_json(),
                     message=f"capability {name!r} can only be invoked by its owner {owner!r}",
                 )
 
 
-def multi_module_findings(
+def _multi_module_findings(
     owners: dict[str, str], edges: Iterable[Edge], tracked_code_paths: frozenset[str],
 ) -> list[_SharedFileFinding]:
     """Find cycles among active modules using edges from tracked production code."""
@@ -356,7 +371,7 @@ def multi_module_findings(
             dependents.setdefault(edge.target, set()).add(owners[edge.source])
     return [
         _SharedFileFinding(
-            rule="multi-module-file", file=path, modules=sorted(modules),
+            rule=ratchet.MULTI_MODULE_FILE, file=path, modules=sorted(modules),
             message=f"{path}: direct dependents in modules {', '.join(sorted(modules))}",
         )
         for path, modules in sorted(dependents.items()) if len(modules) >= 2
@@ -571,7 +586,15 @@ def _measure_graph(
     sourcer_pairs = _sourcer_pairs(extraction)
     reverse_edges = [reverse for _, reverse in sourcer_pairs]
     outgoing, incoming = _adjacency(modules, [*edges, *reverse_edges])
-    cycles = _graph_cycles(outgoing, incoming, sourcer_pairs)
+    components = _components(outgoing, incoming)
+    membership = _cycle_membership(components)
+    sourcer_cycles: dict[int, tuple[Edge, ...]] = {}
+    for pair in sorted(tuple(sorted(pair)) for pair in sourcer_pairs):
+        sourcer_cycles.setdefault(membership[pair[0].source], pair)
+    cycles = [
+        (component, sourcer_cycles.get(index) or _shortest_cycle(component, outgoing))
+        for index, component in enumerate(components)
+    ]
     cycles.extend(_self_cycles(outgoing))
     cycles.sort(key=itemgetter(0))
     suite_edges = _suite_imports(edges, _matched_paths(modules, spec.suites))
@@ -606,20 +629,6 @@ def _sourcer_pairs(extraction: Extraction) -> list[tuple[Edge, Edge]]:
     return [
         pair for evidence in extraction.evidence.functions.values()
         for pair in _calls_to_loaders(evidence, loads)
-    ]
-
-
-def _graph_cycles(
-    outgoing: Outgoing, incoming: Incoming, sourcer_pairs: list[tuple[Edge, Edge]],
-) -> list[Cycle]:
-    components = _components(outgoing, incoming)
-    membership = _cycle_membership(components)
-    sourcer_cycles: dict[int, tuple[Edge, ...]] = {}
-    for pair in sorted(tuple(sorted(pair)) for pair in sourcer_pairs):
-        sourcer_cycles.setdefault(membership[pair[0].source], pair)
-    return [
-        (component, sourcer_cycles.get(index) or _shortest_cycle(component, outgoing))
-        for index, component in enumerate(components)
     ]
 
 
@@ -997,6 +1006,17 @@ def parse_source(root: Path, source: str) -> tuple[ast.Module, symtable.SymbolTa
     return tree, table
 
 
+def _shared_base(raw: RawTable, path: Path, key: str) -> str | None:
+    """Read the optional revision used by the shared entry point rules."""
+    if "shared_base" not in raw:
+        return None
+    base_key = f"{key}.shared_base"
+    shared_base = string(raw, "shared_base", path, base_key)
+    if "\x00" in shared_base:
+        raise config_error(path, base_key, "a revision without NUL characters", repr(shared_base))
+    return shared_base
+
+
 def _module_graph_spec(raw: RawTable, root: Path, path: Path, key: str) -> ParsedSpec:
     classes = string_list(raw, _CLASSES_KEY, path, f"{key}.classes")
     if not classes:
@@ -1004,8 +1024,11 @@ def _module_graph_spec(raw: RawTable, root: Path, path: Path, key: str) -> Parse
     suites = optional_string_list(raw, "suites", path, f"{key}.suites")
     programs = optional_string_list(raw, "programs", path, f"{key}.programs")
     spec = _GraphSpec(classes, suites, programs)
-    ceiling = policy.zero_ceiling_spec(raw, path, key, "module-graph/2", allow_min=True)
-    return replace(ceiling, spec=spec, baseline=baseline_path(raw, root, path, key))
+    ceiling = policy.zero_ceiling_spec(raw, path, key, "module-graph/3", allow_min=True)
+    return replace(
+        ceiling, spec=spec, baseline=baseline_path(raw, root, path, key),
+        diff_reference=_shared_base(raw, path, key),
+    )
 
 
 def _graph_finding(
@@ -1070,20 +1093,7 @@ def _graph_candidates(context: AdapterContext, spec: _GraphSpec) -> list[str]:
     return selected
 
 
-@dataclass(frozen=True)
-class ContractGraphInputs:
-    """Carry the policy and inventory needed to read the module contract graph."""
-    root: Path
-    config: Config
-    classes: InventoryClasses
-    evidence_dir: Path
-    graph_cache: GraphCache | None
-    files: list[str]
-    inventory_files: list[str]
-    language_drivers: LanguageRegistry
-
-
-def graph_languages(context: AdapterContext | ContractGraphInputs, candidates: list[str]) -> dict[str, str]:
+def graph_languages(context: AdapterContext, candidates: list[str]) -> dict[str, str]:
     """Classify graph inputs, propagating cached source classification errors."""
     if context.graph_cache is not None:
         errors = context.graph_cache.classification_errors
@@ -1101,7 +1111,7 @@ def _require_graph_budget() -> None:
 
 
 def read_graph(
-    context: AdapterContext | ContractGraphInputs, sources: dict[str, str],
+    context: AdapterContext, sources: dict[str, str],
     execution: GraphExecution,
 ) -> Extraction:
     """Read a dependency graph within the active check budget."""
@@ -1119,8 +1129,8 @@ def read_graph(
     return extraction
 
 
-def extract_graph(
-    context: AdapterContext | ContractGraphInputs, sources: dict[str, str], partial: DependencyEvidence,
+def _extract_graph(
+    context: AdapterContext, sources: dict[str, str], partial: DependencyEvidence,
 ) -> Extraction:
     """Reuse a complete extraction for the same classified inputs and import roots."""
     key = tuple(sorted(sources.items())), context.config.python_import_roots
@@ -1139,14 +1149,16 @@ def extract_graph(
 
 def _print_graph_diagnostics(context: AdapterContext, rows: Iterable[LocatedDiagnostic]) -> None:
     for row in rows:
-        print(f"{context.prefix}: {row['file']}:{row['line']}: {row['message']}", file=sys.stderr)
+        print(f"{context.prefix}: {row['file']}:{row[LINE_FIELD]}: {row['message']}", file=sys.stderr)
 
 
-def _report_graph_diagnostics(context: AdapterContext, graph: Extraction) -> None:
+def _report_graph_diagnostics(
+    context: AdapterContext, graph: Extraction, rows: Iterable[LocatedDiagnostic],
+) -> None:
     """Emit reader diagnostics once for each cached complete graph."""
     cache = context.graph_cache
     if cache is None or id(graph) not in cache.diagnosed:
-        _print_graph_diagnostics(context, graph.evidence.diagnostics())
+        _print_graph_diagnostics(context, rows)
         if cache is not None and not graph.evidence.reader_refusals:
             cache.diagnosed.add(id(graph))
 
@@ -1167,18 +1179,230 @@ _GRAPH_RULES = (
 )
 
 
-def _run_module_graph(context: AdapterContext) -> CheckResult:
-    start = time.monotonic()
-    check = context.check
-    spec = check.spec
-    assert isinstance(spec, _GraphSpec)
-    partial = DependencyEvidence(python_import_roots=context.config.python_import_roots)
-    try:
-        mark_step("baseline loading")
-        entries = load_check_baseline(check)
-        source_kinds = graph_languages(context, _graph_candidates(context, spec))
-        graph = extract_graph(context, source_kinds, partial)
-        test_sources = frozenset(path for path in graph.modules if languages.is_test_path(path))
+class _ExtractionFinding(TypedDict):
+    rule: str
+    message: str
+    file: NotRequired[str]
+    line: NotRequired[int]
+    kind: NotRequired[str]
+    stage: NotRequired[str]
+    reason: NotRequired[str]
+    operand: NotRequired[str | None]
+
+
+type _ContractRow = OwnershipFinding | ContractFinding | SharedEntryPointFinding | _ExtractionFinding
+
+
+def _is_interface_finding(finding: _ContractRow) -> TypeGuard[_InterfaceFinding]:
+    return finding["rule"] == ratchet.MODULE_INTERFACE
+
+
+def _contract_message(finding: _ContractRow) -> str:
+    if _is_interface_finding(finding):
+        edge = finding["edge"]
+        failed = ", ".join(finding["failed_conditions"])
+        permitted = json.dumps(finding["permitted_entry_points"], ensure_ascii=False)
+        return (
+            f"{ratchet.MODULE_INTERFACE}: {edge['source']}:{edge[LINE_FIELD]} -> "
+            f"{edge['target']} ({edge['kind']}), "
+            f"{finding['source_module']} -> {finding['target_module']}: {failed}; "
+            f"permitted entry points: {permitted}"
+        )
+    row = dict(finding)
+    location = f"{row['file']}:{row[LINE_FIELD]}: " if LINE_FIELD in row else ""
+    return f"{row['rule']}: {location}{row['message']}"
+
+
+def _record_contracts(result: CheckResult, identifier: str, findings: list[_ContractRow]) -> None:
+    if not findings:
+        return
+    messages = [f"{identifier}: {_contract_message(finding)}" for finding in findings]
+    print(*messages, sep="\n", file=sys.stderr)
+    result.findings = [*map(dict, findings), *result.findings]
+    result.diagnostics = tail_diagnostics(messages, argv=None, exit_code=1)
+    result.reason = result.reason or result.diagnostics.output_tail
+    if result.completed_with_verdict():
+        result.outcome = FAIL
+    result.satisfied = False
+
+
+@dataclass
+class _ModuleContracts:
+    owners: dict[str, str]
+    findings: list[_ContractRow]
+    resolved_base: str | None = None
+    ownership_failed: bool = False
+
+    def record(self, result: CheckResult) -> None:
+        """Attach ownership and absolute findings to the graph result."""
+        measurement = dict(result.measurement or {})
+        measurement.update(owners=self.owners, rules=sorted((*_GRAPH_RULES, *ratchet.MODULE_CONTRACT_RULES)))
+        measurement["value"] = len(result.findings) + len(self.findings)
+        result.measurement = measurement_payload(measurement)
+        result.resolved_base = self.resolved_base
+        _record_contracts(result, result.id, self.findings)
+
+
+def _module_contracts(context: AdapterContext) -> _ModuleContracts | None:
+    config = context.config
+    if not config.checks_module_contracts(context.check.id):
+        return None
+    classes = context.classes
+    assert isinstance(classes, InventoryClasses)
+    validate_contract_selection(config, classes)
+    owners, findings = resolve_ownership(
+        config.modules, context.inventory_files, classes.code_paths, config.capabilities.items(),
+    )
+    changed, resolved_base = shared_changed_paths(
+        context.root, config, context.base_override or DiffBaseOverride(),
+    )
+    return _ModuleContracts(
+        owners, [*findings, *shared_entry_point_findings(config, owners, changed)], resolved_base,
+        ownership_failed=bool(findings),
+    )
+
+
+def _blocked_module_graph(context: AdapterContext, start: float, spec: _GraphSpec) -> CheckResult:
+    config = context.config
+    changed, resolved_base = shared_changed_paths(
+        context.root, config, context.base_override or DiffBaseOverride(),
+    )
+    message = f"{context.check.id}: graph checks skipped because inventory failed"
+    print(message, file=sys.stderr)
+    result = check_result(context.check, start, FAIL, execution=ERROR, reason=message)
+    result.resolved_base = resolved_base
+    if changed and isinstance(context.classes, InventoryClasses):
+        owners, _ = resolve_ownership(config.modules, context.inventory_files, context.classes.code_paths)
+        contracts = _ModuleContracts(
+            owners, list(shared_entry_point_findings(config, owners, changed)), resolved_base,
+        )
+        contracts.record(result)
+        missing = _owners_outside_selection(config, context.classes, spec)
+        if missing:
+            result.configuration_error = True
+            result.reason = str(_missing_owners(config, missing))
+            print(result.reason, file=sys.stderr)
+    return result
+
+
+def _missing_owners(config: Config, missing: set[str]) -> ConfigError:
+    return ConfigError(
+        f"{config.path}: checks.module-graph.classes: expected to select every file owned by [modules], "
+        f"missing {', '.join(sorted(missing))}"
+    )
+
+
+def validate_contract_selection(config: Config, classes: dict[str, str]) -> None:
+    """Refuse a module graph selection that excludes inventoried paths claimed by modules."""
+    if not isinstance(classes, InventoryClasses):
+        return
+    check = config.checks.get("module-graph")
+    if check is None or not isinstance(check.spec, _GraphSpec):
+        return
+    if claimed := _owners_outside_selection(config, classes, check.spec):
+        raise _missing_owners(config, claimed)
+
+
+def _owners_outside_selection(config: Config, classes: InventoryClasses, spec: _GraphSpec) -> set[str]:
+    selected_classes = set(spec.classes)
+    outside = frozenset(path for path in classes.code_paths if classes.get(path) not in selected_classes)
+    if not outside:
+        return set()
+    matches = _pattern_owners(config.modules, outside, [])
+    _assign_residual_ownership(config.modules, matches)
+    return {path for path, owners in matches.items() if owners}
+
+
+def _evaluate_contract_edges(context: AdapterContext, contracts: _ModuleContracts, graph: Extraction) -> None:
+    if contracts.ownership_failed:
+        return
+    config = context.config
+    owners = contracts.owners
+    edges = [edge for edge in graph.edges if edge.source in owners and edge.target in owners]
+    edge_findings: list[_ContractRow] = list(
+        _module_interface_findings(config.modules, owners, edges),
+    )
+    edge_findings.extend(_capability_findings(config.capabilities, owners, edges))
+    if config.shared_base is not None:
+        classes = context.classes
+        assert isinstance(classes, InventoryClasses)
+        edge_findings.extend(_multi_module_findings(owners, edges, classes.tracked_code_paths))
+    contracts.findings[:0] = edge_findings
+    _require_graph_budget()
+
+
+def _reader_findings(evidence: DependencyEvidence) -> list[_ContractRow]:
+    return [_ExtractionFinding(rule=ratchet.MODULE_EXTRACTION, **row) for row in evidence.reader_refusals]
+
+
+def _contract_graph_error(
+    context: AdapterContext, start: float, error: Exception, partial: DependencyEvidence, stage: str,
+) -> CheckResult:
+    execution = ERROR
+    message = str(error)
+    if remaining_budget(RATCHET_BUDGET_SECONDS) <= 0:
+        execution = BUDGET_EXCEEDED
+        message = budget_detail(f"{stage}: {error}", start, RATCHET_BUDGET_SECONDS)
+    result = check_result(
+        context.check, start, ERROR, execution=execution, budget_seconds=RATCHET_BUDGET_SECONDS,
+        measurement=measurement_payload(partial.report()) if partial.reader_refusals else None,
+    )
+    _record_contracts(result, context.check.id, [
+        *_reader_findings(partial),
+        _ExtractionFinding(rule=ratchet.MODULE_EXTRACTION, stage=stage, message=message),
+    ])
+    return result
+
+
+@dataclass
+class _GraphRun:
+    context: AdapterContext
+    start: float
+    partial: DependencyEvidence
+    contracts: _ModuleContracts | None = None
+    stage: str = "baseline loading"
+
+    def _step(self, stage: str) -> None:
+        self.stage = stage
+        mark_step(stage)
+
+    def _read(self, candidates: list[str]) -> tuple[Extraction, dict[str, str]]:
+        self._step("module graph inputs")
+        source_kinds = graph_languages(self.context, candidates)
+        self._step("module graph dependencies")
+        return _extract_graph(self.context, source_kinds, self.partial), source_kinds
+
+    def _finish(
+        self, graph: Extraction, source_kinds: dict[str, str], record: RatchetRecord,
+    ) -> CheckResult:
+        context = self.context
+        contracts = self.contracts
+        rows = graph.evidence.diagnostics() if contracts is None else graph.evidence.unresolved
+        _report_graph_diagnostics(context, graph, rows)
+        has_contract_findings = contracts is not None and contracts.findings
+        message = None if has_contract_findings else f"{len(graph.modules)} modules measured"
+        result = finish_ratchet(context.check, context.prefix, self.start, message, record=record)
+        if contracts is not None:
+            contracts.record(result)
+        reason = context.selection.reason if context.selection is not None else "full run"
+        selection = CheckSelection(dict.fromkeys(source_kinds, reason), {}, reason)
+        result.report_fields["selection"] = selection.report()
+        return result
+
+    def measure(self, spec: _GraphSpec) -> CheckResult:
+        context = self.context
+        mark_step(self.stage)
+        entries = load_check_baseline(context.check)
+        if check_unsatisfied(context.prior.get("inventory")):
+            return _blocked_module_graph(context, self.start, spec)
+        candidates = _graph_candidates(context, spec)
+        self.contracts = _module_contracts(context)
+        graph, source_kinds = self._read(candidates)
+        if self.contracts is not None:
+            self._step("module interface evaluation")
+            _evaluate_contract_edges(context, self.contracts, graph)
+            self.contracts.findings[:0] = _reader_findings(graph.evidence)
+        test_sources = frozenset(filter(languages.is_test_path, graph.modules))
         measurement, cycles, suite_edges, program_edges = _measure_graph(
             graph, spec, test_sources=test_sources,
         )
@@ -1192,23 +1416,32 @@ def _run_module_graph(context: AdapterContext) -> CheckResult:
             _TREE: _module_tree(graph.modules, source_kinds),
             _DIRECTORY_ROLLUPS: [_directory_rollup(layer) for layer in layers],
         }
-    except (GateError, ValueError, RecursionError) as error:
-        return _graph_error(context, start, error, partial)
-    _report_graph_diagnostics(context, graph)
-    result = finish_ratchet(
-        check,
-        context.prefix,
-        start,
-        f"{len(graph.modules)} modules measured",
-        record=RatchetRecord(
+        return self._finish(graph, source_kinds, RatchetRecord(
             findings=findings, entries=entries, measurement=measurement_payload(measurement),
             domain=_graph_domain(graph.evidence, findings),
-        ),
-    )
-    reason = context.selection.reason if context.selection is not None else "full run"
-    selection = CheckSelection(dict.fromkeys(source_kinds, reason), {}, reason)
-    result.report_fields["selection"] = selection.report()
-    return result
+        ))
+
+    def failed(self, error: Exception) -> CheckResult:
+        if self.contracts is None:
+            return _graph_error(self.context, self.start, error, self.partial)
+        result = _contract_graph_error(self.context, self.start, error, self.partial, self.stage)
+        self.contracts.record(result)
+        return result
+
+
+def _run_module_graph(context: AdapterContext) -> CheckResult:
+    spec = context.check.spec
+    assert isinstance(spec, _GraphSpec)
+    partial = DependencyEvidence(python_import_roots=context.config.python_import_roots)
+    run = _GraphRun(context, time.monotonic(), partial)
+    try:
+        return run.measure(spec)
+    except ConfigError as error:
+        return configuration_error(context.check, run.start, context.prefix, error)
+    except UsageError:
+        raise
+    except (GateError, ValueError, TimeoutError, RecursionError) as error:
+        return run.failed(error)
 
 
 def _graph_domain(evidence: DependencyEvidence, findings: list[ratchet.Finding]) -> ratchet.Domain:
@@ -1225,7 +1458,7 @@ def edge_driver(registry: LanguageRegistry) -> Callable[[str | None], EdgeDriver
 
 ADAPTER = AdapterDescriptor(
     policy.AdapterName.MODULE_GRAPH,
-    (_CLASSES_KEY, "suites", "programs", "baseline"),
+    (_CLASSES_KEY, "suites", "programs", "baseline", "shared_base"),
     _module_graph_spec,
     _run_module_graph,
     location_coverage="complete",
@@ -1233,5 +1466,5 @@ ADAPTER = AdapterDescriptor(
     runs_suite=False,
     measures="tree",
     layer=policy.ARCHITECTURE_LAYER,
-    map_fields=MAP_GRAPH_FIELDS,
+    map_fields=(*MAP_GRAPH_FIELDS, "owners"),
 )

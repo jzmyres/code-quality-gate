@@ -215,7 +215,6 @@ entry_points = [
     "quality_gate/json_input.py",
     "quality_gate/languages.py",
     "quality_gate/lint.py",
-    "quality_gate/module_contracts.py",
     "quality_gate/module_graph.py",
     "quality_gate/names.py",
     "quality_gate/output_patterns.py",
@@ -408,11 +407,6 @@ entry_points = ["qg.py"]
 [capabilities.run-coverage-driver]
 owner = "python"
 entry_points = ["quality_gate/covrun.py"]
-
-[checks.module-contracts]
-adapter = "module_contracts"
-tier = 1
-enforcement = "enforced"
 
 [checks.secrets]
 adapter = "secrets"

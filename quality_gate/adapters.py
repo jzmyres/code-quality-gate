@@ -27,7 +27,6 @@ from . import (
     history,
     languages,
     lint,
-    module_contracts,
     module_graph,
     mutation,
     names,
@@ -65,26 +64,7 @@ from .graph_evidence import DependencyEvidence as DependencyEvidence
 from .graph_evidence import ElispGraphRows
 from .graph_evidence import GraphCache as GraphCache
 from .json_input import JsonValue
-from .module_contracts import (
-    ContractEvidence as ContractEvidence,
-)
-from .module_contracts import (
-    ContractInventory as ContractInventory,
-)
-from .module_contracts import (
-    extract_contract_graph as extract_contract_graph,
-)
-from .module_contracts import (
-    module_contract_findings as module_contract_findings,
-)
-from .module_contracts import (
-    module_ownership as module_ownership,
-)
-from .module_graph import (
-    ContractFinding as ContractFinding,
-    InterfaceFinding as InterfaceFinding,
-    OwnershipFinding as OwnershipFinding,
-)
+from .module_graph import validate_contract_selection as validate_contract_selection
 from .policy import Config
 from .policy import ConfigError as ConfigError
 from .policy import ParsedSpec as ParsedSpec
@@ -372,7 +352,6 @@ def measure_change_cost(root: Path, base: str, head: str | None) -> change_cost.
 
 
 for _descriptor in (
-    module_contracts.ADAPTER,
     command.ADAPTER,
     clones.ADAPTER,
     source_chars.ADAPTER,
@@ -430,6 +409,8 @@ def _has_elisp_crap_evidence(context: AdapterContext) -> bool:
 def empty_class_selection(context: AdapterContext) -> tuple[list[str], str | None] | None:
     """Explain when a check has no selected files despite covering an inventoried language."""
     check = context.check
+    if context.config.checks_module_contracts(check.id):
+        return None
     rule = profile.PROFILE.get(check.adapter)
     if rule is None or not _selection_can_skip_adapter(context, rule):
         return None

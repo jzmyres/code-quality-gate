@@ -103,7 +103,7 @@ class RepoMapProjectionTests(unittest.TestCase):
 
         edge = {"source": "a.py", "target": "b.py", "line": 1, "kind": "import"}
         report_array(document, "checks").append({
-            **finished, "id": "module-contracts", "adapter": "module-contracts",
+            **finished, "id": "module-graph", "adapter": "module_graph",
             "outcome": "fail", "satisfied": False, "measurement": {"edges": [edge]},
         })
 

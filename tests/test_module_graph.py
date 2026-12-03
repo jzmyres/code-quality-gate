@@ -554,7 +554,7 @@ class ModuleGraphTests(_GraphFixture):
         self.configure_graph('baseline = "graph.toml"\n', elisp=True)
         self.add_file("graph.toml", baseline_text(
             [{"subject": finding["subject"], "bound": 1, "reason": "fixture debt"}],
-            check="module-graph", metric_version="module-graph/2",
+            check="module-graph", metric_version="module-graph/3",
         ))
         self.assertTrue(self.graph(0)["satisfied"])
 
@@ -2791,7 +2791,7 @@ enforcement = "enforced"
         self.assert_edge_rows(report_rows(report, "edges"), occurrences)
         self.assert_edge_rows(report_rows(report, "unresolved"), unresolved, evidence_label)
         cycle, = report_rows(check, "findings")
-        self.assertEqual(check["metric_version"], "module-graph/2")
+        self.assertEqual(check["metric_version"], "module-graph/3")
         self.assertTrue(cycle["blocking"])
         self.assertTrue(report_rows(cycle, "measurement", "cycle"))
 
@@ -2830,7 +2830,7 @@ enforcement = "enforced"
         return result, document
 
     def tree_baseline(self, subjects: set[str]) -> None:
-        baseline = 'check = "module-graph"\nmetric_version = "module-graph/2"\n'
+        baseline = 'check = "module-graph"\nmetric_version = "module-graph/3"\n'
         for name in sorted(subjects):
             baseline += (
                 f"\n[[entry]]\nsubject = {json.dumps(name)}\nbound = 1\nreason = 'Fixture dependency'\n"
@@ -3066,7 +3066,7 @@ enforcement = "enforced"
         self.assertEqual(report_value(report, "modules"), leaves)
         self.assertEqual(set(report_object(check, "selection", "selected")), set(leaves))
         self.assertEqual(report_value(check, "selection", "left_out"), {})
-        self.assertEqual(check["metric_version"], "module-graph/2")
+        self.assertEqual(check["metric_version"], "module-graph/3")
         self.assertEqual(check["location_coverage"], "complete")
         self.assert_edge_rows(report_rows(report, "edges"), expected)
         self.assertEqual(report_value(report, "unresolved"), [])
@@ -3237,7 +3237,7 @@ reason = "Extensionless executable link"
         self.configure_graph(elisp=True, shell=True)
         for path in languages:
             self.add_file(path, "")
-        with mock.patch.object(module_graph, "extract_graph", return_value=extraction):
+        with mock.patch.object(module_graph, "_extract_graph", return_value=extraction):
             result = module_graph._run_module_graph(self.graph_context(list(languages)))
         report = _measurement(result)
         cycle, = [finding.measurement["cycle"] for finding in _ratchet_rows(result)
@@ -3257,7 +3257,7 @@ reason = "Extensionless executable link"
         self.assertEqual(result.returncode, 1, output(result))
         check = self.check_by_id(document, "module-graph")
         self.assertEqual(check["outcome"], "error")
-        self.assertEqual(check["metric_version"], "module-graph/2")
+        self.assertEqual(check["metric_version"], "module-graph/3")
         self.assertIn("broken.py: expected readable, valid Python source", report_text(check, "reason"))
         refusal, = report_rows(check, "measurement", "reader_refusals")
         self.assertEqual((refusal["file"], refusal["line"], refusal["stage"]), ("broken.el", 2, "reader"))
@@ -3583,12 +3583,12 @@ sh ./caller.sh
     def test_module_graph_invalid_baseline_blocks_extraction(self) -> None:
         self.configure_graph('baseline = "tree-baseline.toml"')
         self.add_file(
-            "tree-baseline.toml", 'check = "module-graph"\nmetric_version = "module-graph/2"\n[[entry\n',
+            "tree-baseline.toml", 'check = "module-graph"\nmetric_version = "module-graph/3"\n[[entry\n',
         )
         with mock.patch.object(module_graph, '_dependencies') as extract:
             check = self.tree(1)
         self.assertEqual(check["outcome"], "error")
-        self.assertEqual(check["metric_version"], "module-graph/2")
+        self.assertEqual(check["metric_version"], "module-graph/3")
         self.assertIn("tree-baseline.toml", report_text(check, "reason"))
         self.assertNotIn("measurement", check)
         extract.assert_not_called()
@@ -3603,35 +3603,24 @@ sh ./caller.sh
         self.assertIn("unclassified.data", result.stderr)
         check = self.check_by_id(document, "module-graph")
         self.assertEqual(check["outcome"], "unsupported")
-        self.assertEqual(check["metric_version"], "module-graph/2")
+        self.assertEqual(check["metric_version"], "module-graph/3")
         self.assertEqual(check["reason"], "skipped because inventory failed")
         self.assertNotIn("measurement", check)
         extract.assert_not_called()
 
     def test_module_graph_reader_refusal_keeps_baseline_unmeasured(self) -> None:
-        interfaces = """
-[modules.root]
-files = ["caller.el"]
-entry_points = ["caller.el"]
-allowed_dependencies = []
-
-[modules.closed]
-files = ["closed/*.el"]
-entry_points = ["closed/target.el"]
-allowed_dependencies = []
-"""
-        self.configure_graph(interfaces, elisp=True)
-        self.add_file("caller.el", '(provide \'caller)\n(load-file "closed/target.el")\n(require \'target)\n')
+        self.configure_graph("", elisp=True)
+        self.add_file("repo.el", '(provide \'caller)\n(load-file "closed/closed.el")\n(require \'target)\n')
         self.add_file("consumer.el", "(require 'caller)\n")
-        self.add_file("closed/target.el", "(provide 'target)\n(require 'caller)\n")
+        self.add_file("closed/closed.el", "(provide 'target)\n(require 'caller)\n")
         self.add_file("solo.py", "import solo\n")
         unaffected = edge("solo.py", "solo.py", 1)
         observed = "Cyclic import (solo.py -> solo.py), component [solo.py]"
         unobserved = "Cyclic import (a.py -> a.py), component [a.py]"
         original = self.tree(1)
         dependent = {
-            "Cyclic dependency (caller.el -> closed/target.el -> caller.el), "
-            "component [caller.el, closed/target.el]",
+            "Cyclic dependency (closed/closed.el -> repo.el -> closed/closed.el), "
+            "component [closed/closed.el, repo.el]",
             '["folder-cycle",".","closed"]',
         }
         self.assertEqual(
@@ -3640,7 +3629,7 @@ allowed_dependencies = []
         absent = {unobserved, *dependent}
         retained = {observed, *absent}
         self.tree_baseline(retained)
-        self.configure_graph('baseline = "tree-baseline.toml"\n' + interfaces, elisp=True)
+        self.configure_graph('baseline = "tree-baseline.toml"\n', elisp=True)
         self.commit_all()
         worklist = self.run_qg("worklist", "module-graph", "--json")
         self.assertEqual(worklist.returncode, 0, output(worklist))
@@ -3648,7 +3637,7 @@ allowed_dependencies = []
             [row["subject"] for row in report_rows(self.parse_json(worklist), "rows")],
             {observed, *dependent},
         )
-        self.add_file("closed/target.el", "(provide 'target)\n(")
+        self.add_file("closed/closed.el", "(provide 'target)\n(")
         check = self.tree(0)
         self.assertEqual({row["subject"] for row in report_rows(check, "findings")}, {observed})
         self.assertTrue(report_value(report_array(check, "findings")[0], "covered_by_baseline"))
@@ -3656,28 +3645,28 @@ allowed_dependencies = []
         self.assertEqual(check["resolved_baseline_entries"], [])
         report = check["measurement"]
         self.assertIn("folder-cycle", report_array(report, "rules"))
-        self.assertIn("closed/target.el", self.assert_tree_leaves(report_object(report, "tree")))
+        self.assertIn("closed/closed.el", self.assert_tree_leaves(report_object(report, "tree")))
         self.assert_edge_rows(report_rows(report, "edges"), [
-            edge("caller.el", "closed/target.el", 2, "path-load"),
-            edge("consumer.el", "caller.el", 1, "require"),
+            edge("repo.el", "closed/closed.el", 2, "path-load"),
+            edge("consumer.el", "repo.el", 1, "require"),
             unaffected,
         ])
         refusal, = report_rows(report, "reader_refusals")
         self.assertEqual(
-            (refusal["file"], refusal["line"], refusal["stage"]), ("closed/target.el", 2, "reader"),
+            (refusal["file"], refusal["line"], refusal["stage"]), ("closed/closed.el", 2, "reader"),
         )
         self.assertEqual(
-            report_value(report, "providers"), [{"file": "caller.el", "line": 1, "feature": "caller"}]
+            report_value(report, "providers"), [{"file": "repo.el", "line": 1, "feature": "caller"}]
         )
         unresolved, = report_rows(report, "unresolved")
         self.assertEqual(unresolved, {
-            "file": "caller.el", "line": 3, "kind": "require", "operand": "target",
+            "file": "repo.el", "line": 3, "kind": "require", "operand": "target",
             "reason": "require feature 'target' has no measured provider",
             "message": "require feature 'target' has no measured provider and is outside the extractor",
         })
         self.assertEqual(report_value(report, "outside_extractor"), [
-            {key: unresolved[key] for key in ("file", "line", "message")},
             {key: refusal[key] for key in ("file", "line", "message")},
+            {key: unresolved[key] for key in ("file", "line", "message")},
         ])
         worklist = self.run_qg("worklist", "module-graph", "--json")
         self.assertEqual(worklist.returncode, 0, output(worklist))
@@ -3692,7 +3681,7 @@ allowed_dependencies = []
         self.assertEqual({row["subject"] for row in report_rows(observed_check, "findings")}, {observed})
         self.assertTrue(report_value(report_array(observed_check, "findings")[0], "blocking"))
         self.tree_baseline(retained)
-        self.add_file("closed/target.el", "(provide 'target)\n")
+        self.add_file("closed/closed.el", "(provide 'target)\n")
         check = self.tree(0)
         self.assertEqual({row["subject"] for row in report_rows(check, "findings")}, {observed})
         self.assertIn("folder-cycle", report_array(check, "measurement", "rules"))
@@ -3715,7 +3704,7 @@ allowed_dependencies = []
         baseline = tomllib.loads(self.read_file("tree-baseline.toml"))
         self.assertEqual(
             {key: baseline[key] for key in ("check", "metric_version")},
-            {"check": "module-graph", "metric_version": "module-graph/2"},
+            {"check": "module-graph", "metric_version": "module-graph/3"},
         )
         self.assertCountEqual(baseline["entry"], [
             {"subject": name, "bound": 1, "reason": "Fixture dependency"} for name in subjects
@@ -3795,7 +3784,7 @@ allowed_dependencies = []
                 with mock.patch.object(python_lang, "_python_edges") as extract:
                     check = self.tree(1)
                 self.assertEqual(check["outcome"], "error")
-                self.assertEqual(check["metric_version"], "module-graph/2")
+                self.assertEqual(check["metric_version"], "module-graph/3")
                 self.assertIn("Emacs reader", report_text(check, "reason"))
                 self.assertNotIn("measurement", check)
                 extract.assert_not_called()
@@ -3810,7 +3799,7 @@ allowed_dependencies = []
         with mock.patch.object(elisp_batch, "MODULE_GRAPH_READER", reader):
             check = self.tree(1)
         self.assertEqual(check["outcome"], "error")
-        self.assertEqual(check["metric_version"], "module-graph/2")
+        self.assertEqual(check["metric_version"], "module-graph/3")
         self.assertIn("forced walker failure", report_text(check, "reason"))
         self.assertNotIn("measurement", check)
 
@@ -3950,7 +3939,7 @@ class ModuleGraphOccurrenceTests(_GraphFixture):
         ]
         self.assertEqual(check["outcome"], "pass")
         self.assertEqual(check["findings"], [])
-        self.assertEqual(check["metric_version"], "module-graph/2")
+        self.assertEqual(check["metric_version"], "module-graph/3")
         report = check["measurement"]
         self.assert_edge_rows(report_rows(report, "edges"), [
             edge("client.el", "a.py", 1, "path-load"),

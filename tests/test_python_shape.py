@@ -2415,7 +2415,7 @@ class ShippedPolicyTests(FixtureCase):
     def setUp(self) -> None:
         super().setUp()
         start = SHIPPED_POLICY.index("[modules.core]")
-        end = SHIPPED_POLICY.index("[checks.module-contracts]", start)
+        end = SHIPPED_POLICY.index("[checks.secrets]", start)
         self.write_config(SHIPPED_POLICY[:start] + SHIPPED_FIXTURE_MODULES + SHIPPED_POLICY[end:])
         (self.repo / "a.py").unlink()
         for relative, content in SHIPPED_FILES.items():
@@ -2442,10 +2442,10 @@ class ShippedPolicyTests(FixtureCase):
         self, *args: str
     ) -> tuple[subprocess.CompletedProcess[str], dict[str, object], dict[str, object]]:
         result = self.run_qg_process(
-            "check", "--json", "--only", "shape", *args, env=self.default_tool_env(),
+            "check", "--json", "--only", "shape", "module-graph", *args, env=self.default_tool_env(),
         )
         document = self.parse_json(result)
-        contract = self.check_by_id(document, "module-contracts")
+        contract = self.check_by_id(document, "module-graph")
         self.assertEqual(contract["outcome"], "pass", output(result))
         self.assertIsNotNone(contract["budget_seconds"])
         self.assertNotIn("history", {check["id"] for check in report_rows(document, "checks")})

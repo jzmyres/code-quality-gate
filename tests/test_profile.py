@@ -132,12 +132,7 @@ files = ["*.py", "*.sh"]
 entry_points = []
 allowed_dependencies = []
 
-[checks.module-contracts]
-adapter = "module_contracts"
-tier = 1
-enforcement = "enforced"
-
-[checks.graph]
+[checks.module-graph]
 adapter = "module_graph"
 classes = ["python", "shell"]
 tier = 1
@@ -518,10 +513,10 @@ enforcement = "enforced"
                 self.assertEqual(getattr(check.spec, setting), standard, setting)
         self.assertEqual(
             {name: rule.threshold for name, rule in PROFILE.items() if rule.required},
-            {"module_contracts": None, **{
+            {
                 check.adapter: check.threshold for check in config.checks.values()
                 if check.enforcement == "enforced" and PROFILE[check.adapter].required
-            }},
+            },
         )
         with self.subTest(policy="test skip declarations"):
             unlisted = list(undeclared_skips(GATE / "tests"))

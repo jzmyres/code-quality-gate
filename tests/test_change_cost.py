@@ -78,7 +78,7 @@ class ChangeCostTests(FixtureCase):
         scope = checks.requested_scope(full=True)
         checks.resolve_scope(self.repo, scope, None, "HEAD^")
         with (
-            mock.patch.object(module_graph, 'extract_graph') as extract,
+            mock.patch.object(module_graph, '_extract_graph') as extract,
             mock.patch.object(module_graph, '_dependencies') as dependencies,
             mock.patch.object(change_cost, "run_git", wraps=change_cost.run_git) as git,
             mock.patch("sys.stdout"),
@@ -99,6 +99,12 @@ class ChangeCostTests(FixtureCase):
 
     def test_first_and_last_owned_file_and_repin_count_in_both_directions(self) -> None:
         config = BASE_CONFIG + """
+[checks.module-graph]
+adapter = "module_graph"
+tier = 1
+enforcement = "enforced"
+classes = ["python"]
+
 [modules.old]
 files = ["old*.py"]
 entry_points = []
@@ -125,7 +131,7 @@ allowed_dependencies = []
         self.add_file("tools.lock.toml", lock.replace('version = "5.4.1"', 'version = "5.4.2"'))
         self.commit_all()
 
-        run, result = self.run_json("--full", "--diff-base", "HEAD^")
+        run, result = self.run_json("--only", "smoke", "--diff-base", "HEAD^")
         self.assertEqual(run.returncode, 0, run.stderr)
         cost = report_object(result, "change_cost")
         self.assertEqual((report_value(cost, "files_added"), report_value(cost, "files_removed")), (2, 1))

@@ -85,7 +85,7 @@ INTERPRETER_LANGUAGE = dict.fromkeys(
 ) | {"python": "python", "emacs": "lisp"}
 _PYTHON_INTERPRETER = re.compile(r"python(?:3(?:\.[0-9]+)?)?")
 _INTERPRETER_VERSION = re.compile(r"[0-9]+(?:\.[0-9]+)*$")
-BUILTIN_RESULT_KINDS = (*STANDALONE_BUILTINS, "module-contracts")
+BUILTIN_RESULT_KINDS = STANDALONE_BUILTINS
 _SHEBANG_ENV = "env"
 _TYPE_NAMES = {
     stat.S_IFIFO: "FIFO",

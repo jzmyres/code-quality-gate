@@ -44,7 +44,6 @@ from .policy import (
     INVENTORY,
     TOP_LEVEL_KEYS,
     LAYER_ORDER,
-    MODULE_CONTRACTS_ID,
     OBLIGATION_CLASS_FIELD,
     REASON_FIELD,
     RATCHET_BUDGET_SECONDS,
@@ -420,11 +419,8 @@ Baselines = dict[str, list[BaselineEntry]]
 
 
 def configured_layers(config: Config) -> dict[str, str]:
-    """Index effective layer assignments, including the built-in module contract check."""
-    by_check = {check.id: check.layer for check in config.checks.values() if check.layer is not None}
-    if config.module_contracts_layer is not None:
-        by_check[MODULE_CONTRACTS_ID] = config.module_contracts_layer
-    return by_check
+    """Index effective layer assignments for configured checks."""
+    return {check.id: check.layer for check in config.checks.values() if check.layer is not None}
 
 
 def baseline_entries(config: Config) -> Baselines:
@@ -918,27 +914,23 @@ def finish_ratchet(
     check: CheckDef,
     prefix: str,
     start: float,
-    message: str,
+    message: str | None,
     *,
     record: RatchetRecord,
 ) -> CheckResult:
     """Evaluate complete occurrence evidence and emit the pass summary when policy is satisfied."""
-    measurement = record.measurement
     ratchet, failure = evaluate_ratchet(
         record.findings, record.entries, check, prefix, record.domain
     )
     if ratchet is None:
-        outcome = failure or "error"
-        measurement = None
-    else:
-        outcome = ratchet.outcome
+        return ratchet_result(check, start, failure or ERROR, evidence=RatchetEvidence(reason=failure))
     result = ratchet_result(
         check,
         start,
-        outcome,
-        evidence=RatchetEvidence(ratchet=ratchet, measurement=measurement, reason=failure),
+        ratchet.outcome,
+        evidence=RatchetEvidence(ratchet=ratchet, measurement=record.measurement, reason=failure),
     )
-    if ratchet is not None and ratchet.satisfied:
+    if message is not None and ratchet.satisfied:
         print(f"{prefix}: {message}", flush=True)
     return result
 
@@ -1222,7 +1214,8 @@ def _candidate_checks(
     ]
 
 
-def _unsatisfied(result: CheckResult | None) -> bool:
+def check_unsatisfied(result: CheckResult | None) -> bool:
+    """Identify a prior check that ran and did not satisfy policy."""
     return result is not None and not result.is_satisfied()
 
 
@@ -1232,7 +1225,7 @@ def _root_causes(
     """The root check ids an unsatisfied check's failure comes from."""
     roots: set[str] = set()
     for required in required_text(config, config.checks[identifier]):
-        if _unsatisfied(by_id.get(required)):
+        if check_unsatisfied(by_id.get(required)):
             roots.update(_root_causes(config, required, by_id))
     if not roots:
         return [identifier]
@@ -1243,7 +1236,7 @@ def _check_causes(
     config: Config, identifier: str, by_id: dict[str, CheckResult]
 ) -> list[str] | None:
     """A check's root causes: ids for a consequence, null for a root."""
-    if identifier == "module-contracts" and _unsatisfied(by_id.get("inventory")):
+    if config.checks_module_contracts(identifier) and check_unsatisfied(by_id.get("inventory")):
         return ["inventory"]
     if identifier not in config.checks:
         return None
@@ -2093,7 +2086,7 @@ def _map_validate_header(document: JsonObject) -> None:
 def _with_map_adapter(check: _MapCheck, adapters: Mapping[str, PolicyAdapter]) -> _MapCheck:
     name = check["adapter"]
     row = check.copy()
-    adapter = adapters.get("module_contracts" if name == MODULE_CONTRACTS_ID else name)
+    adapter = adapters.get(name)
     row["map_adapter"] = adapter
     fields = adapter.map_fields if adapter else ()
     if check["id"] == INVENTORY:
@@ -2718,7 +2711,7 @@ def _map_modules(
     status_fields = {}
     if owners is None:
         by_name.setdefault(None, [])
-        missing = _map_missing("module-contracts did not record ownership")
+        missing = _map_missing("module-graph did not record ownership")
         status_fields = {"ownership": missing, "layer_debt": missing}
     names = sorted(by_name, key=lambda name: (name is None, name or ""))
     return [

@@ -19,29 +19,21 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from types import FrameType
-from typing import Final, Literal, NotRequired, TextIO, TypedDict, TypeGuard
+from typing import Final, Literal, TextIO
 
 from . import gate_result as gate_result
 from .adapter_core import AdapterContext
 from .adapters import (
     ADAPTERS,
     AdapterDescriptor,
-    ContractEvidence,
-    ContractInventory,
-    ContractFinding,
-    DependencyEvidence,
     GraphCache,
-    InterfaceFinding,
-    OwnershipFinding,
     adapter_for,
     bounded_graph_report,
     empty_class_selection,
-    extract_contract_graph,
     language_drivers,
     measure_change_cost,
     measure_history,
-    module_contract_findings,
-    module_ownership,
+    validate_contract_selection,
 )
 from .files import (
     BUILTIN_RESULT_KINDS,
@@ -50,15 +42,11 @@ from .files import (
     DiffBaseOverride,
     GitInspectionError,
     InventoryClasses,
-    changed_paths,
     format_class_names,
-    git,
     read_regular,
     resolve_diff_base,
     select_files,
     source_languages,
-    split_nul,
-    untracked_files,
     validate_inventory,
 )
 from .files import (
@@ -75,7 +63,6 @@ from .gate_result import (
     KIND_FIELD,
     NOT_APPLICABLE,
     PATH_FIELD,
-    budget_detail,
     check_result,
     load_check_baseline,
     measurement_payload,
@@ -84,16 +71,12 @@ from .gate_result import (
 from .gate_result import (
     CheckResult as CheckResult,
 )
-from .graph_evidence import Extraction
 from .json_input import optional_field
 from .policy import (
     HYGIENE,
-    MODULE_CONTRACTS_ID,
-    RATCHET_BUDGET_SECONDS,
     AdapterName,
     CheckDef,
     Config,
-    ConfigError,
     INVENTORY,
     UsageError,
     policy_order,
@@ -103,6 +86,7 @@ from .policy import (
     GateError as GateError,
 )
 from .ratchet import (
+    MODULE_CONTRACT_RULES,
     RUN_DATE,
     UNSELECTED_SUBJECTS,
     BaselineEntry,
@@ -118,16 +102,13 @@ from .ratchet import (
     write_baseline as write_baseline,
 )
 from .runner import (
-    BUDGET_EXCEEDED,
     COMPLETED,
     EXECUTION_ERROR,
     CheckDeadline,
     RunTimeoutError,
     check_deadline,
     execution_outcome,
-    mark_step,
     publication_directory,
-    remaining_budget,
     temporary_directory,
 )
 from .trust import (
@@ -264,7 +245,6 @@ class _DispatchResults:
 class _PolicySelection:
     selected_checks: list[CheckDef]
     base_override: DiffBaseOverride | None
-    module_contracts: bool
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -278,10 +258,9 @@ _DEFAULT_POLICY_RECORDS = _PolicyRecords()
 
 @dataclass(frozen=True, kw_only=True)
 class CheckSelectionPlan:
-    """Choose the check IDs, comparison base and whether to extract module contracts."""
+    """Choose the check IDs, comparison base."""
     selected_ids: list[str] | None = None
     base_override: DiffBaseOverride | None = None
-    module_contracts: bool = False
 
 
 _DEFAULT_CHECK_SELECTION_PLAN = CheckSelectionPlan()
@@ -405,13 +384,11 @@ def _apply_stale_baseline(context: AdapterContext, result: CheckResult, scope: B
     if not scope.stale or _resolve_stale_baseline(context, result, scope):
         return
     findings = stale_findings(context.check, context.prefix, scope.stale)
+    result.findings = [*result.findings, *findings]
     if result.ratchet is not None:
         result.ratchet.findings.extend(findings)
         result.ratchet.satisfied = False
         result.ratchet.outcome = FAIL
-        result.findings = result.ratchet.findings
-    else:
-        result.findings = [*result.findings, *findings]
     if result.outcome in (gate_result.PASS, NOT_APPLICABLE):
         result.outcome = FAIL
     result.satisfied = False
@@ -481,8 +458,9 @@ def _run_check(
     destination: _CheckDestination,
 ) -> CheckResult:
     _check_descriptor(check)
-    start = time.monotonic()
-    with check_deadline(check.id, start, _check_budget(check)):
+    deadline: CheckDeadline
+    with check_deadline(check.id, time.monotonic(), _check_budget(check)) as deadline:
+        start = deadline.started
         result = _adapter_runner(
             check,
             workspace=workspace,
@@ -546,7 +524,7 @@ def _prune_option_error(
     )
 
 
-def _run_limit(selected_checks: Iterable[CheckDef], *, contract_extraction: bool = False) -> float:
+def _run_limit(selected_checks: Iterable[CheckDef]) -> float:
     """In-process analysis takes time even over bounded inputs, so the run
     allowance lets a subprocess exhaust its own budget and end the check.
     The run timer starts before any subprocess, so a limit of exactly the
@@ -554,7 +532,6 @@ def _run_limit(selected_checks: Iterable[CheckDef], *, contract_extraction: bool
     """
     return (
         sum(_check_budget(check) for check in selected_checks)
-        + RATCHET_BUDGET_SECONDS * contract_extraction
         + RUN_ALLOWANCE_SECONDS
     )
 
@@ -589,265 +566,6 @@ def _remove_run_directory(directory: tempfile.TemporaryDirectory[str], *, report
             print(message, file=sys.stderr)
         else:
             raise _RunCleanupError(message) from error
-
-
-class _ExtractionFinding(TypedDict):
-    rule: str
-    message: str
-    file: NotRequired[str]
-    line: NotRequired[int]
-    kind: NotRequired[str]
-    stage: NotRequired[str]
-    reason: NotRequired[str]
-    operand: NotRequired[str | None]
-
-
-class _SharedEntryPointFinding(TypedDict):
-    rule: str
-    file: str
-    module: str
-    protected_path: str
-    message: str
-
-
-type _ContractFinding = (
-    OwnershipFinding
-    | ContractFinding
-    | _ExtractionFinding
-    | _SharedEntryPointFinding
-)
-type _ContractGraph = Extraction | DependencyEvidence
-
-
-def _is_interface_finding(finding: _ContractFinding) -> TypeGuard[InterfaceFinding]:
-    return finding["rule"] == "module-interface"
-
-
-def _contract_message(finding: _ContractFinding) -> str:
-    if _is_interface_finding(finding):
-        edge = finding["edge"]
-        failed = ", ".join(finding["failed_conditions"])
-        permitted = json.dumps(finding["permitted_entry_points"], ensure_ascii=False)
-        return (
-            f"module-interface: {edge['source']}:{edge['line']} -> {edge['target']} ({edge['kind']}), "
-            f"{finding['source_module']} -> {finding['target_module']}: {failed}; "
-            f"permitted entry points: {permitted}"
-        )
-    row = dict(finding)
-    location = f"{row['file']}:{row['line']}: " if gate_result.LINE_FIELD in row else ""
-    return f"{row['rule']}: {location}{row['message']}"
-
-
-def _require_contract_budget() -> None:
-    if remaining_budget(RATCHET_BUDGET_SECONDS) <= 0:
-        raise TimeoutError("module contract budget exceeded")
-
-
-def _contract_extraction_error(
-    error: Exception, deadline: CheckDeadline, partial: DependencyEvidence, findings: list[_ContractFinding],
-) -> tuple[_ContractGraph | None, str]:
-    message = str(error)
-    execution = EXECUTION_ERROR
-    if remaining_budget(deadline.seconds) <= 0:
-        message = budget_detail(f"{deadline.step}: {message}", deadline.started, deadline.seconds)
-        execution = BUDGET_EXCEEDED
-    findings.append(_ExtractionFinding(rule="module-extraction", stage=deadline.step, message=message))
-    return (partial if partial.reader_refusals else None), execution
-
-
-@dataclass(frozen=True, kw_only=True)
-class _ContractDestination:
-    evidence_dir: Path
-    findings: list[_ContractFinding]
-
-
-def _extract_module_contracts(
-    root: Path,
-    config: Config,
-    owners: dict[str, str],
-    *,
-    inventory: _ContractInventory,
-    destination: _ContractDestination,
-) -> tuple[_ContractGraph | None, str]:
-    findings = destination.findings
-    start = time.monotonic()
-    budget = RATCHET_BUDGET_SECONDS
-    partial = DependencyEvidence(python_import_roots=config.python_import_roots)
-    with check_deadline("module-contracts", start, budget) as deadline:
-        try:
-            mark_step("module graph inputs")
-            _require_contract_budget()
-            graph = extract_contract_graph(
-                root,
-                config,
-                owners,
-                inventory=ContractInventory(
-                    classes=inventory.classes,
-                    inventory_files=inventory.inventory_files,
-                    graph_cache=inventory.graph_cache,
-                    language_drivers=language_drivers(),
-                ),
-                evidence=ContractEvidence(evidence_dir=destination.evidence_dir, partial=partial),
-            )
-            _require_contract_budget()
-            mark_step("module interface evaluation")
-            findings.extend(
-                module_contract_findings(config, owners, graph, inventory.classes.tracked_code_paths)
-            )
-            _require_contract_budget()
-        except RunTimeoutError:
-            raise
-        except (GateError, ValueError, TimeoutError, RecursionError) as error:
-            return _contract_extraction_error(error, deadline, partial, findings)
-        finally:
-            findings[:0] = [
-                _ExtractionFinding(rule="module-extraction", **row) for row in partial.reader_refusals
-            ]
-    return graph, COMPLETED
-
-
-def _tree_entry_modes(root: Path, commit: str, paths: Iterable[str]) -> dict[str, str]:
-    raw = git(
-        root, ["--literal-pathspecs", "ls-tree", "-t", "-z", "--full-tree", commit, "--", *paths],
-        "base tree inspection",
-    )
-    entries = {}
-    for record in split_nul(raw):
-        metadata, _, path = record.partition("\t")
-        entries[path] = metadata.split()[0]
-    return entries
-
-
-def _validate_protected_tree(root: Path, config: Config, base: DiffBase) -> None:
-    declarations = {
-        path: f"modules.{name}.protected_paths[{index}]"
-        for name, module in config.modules.items()
-        for index, path in enumerate(module.protected_paths)
-    }
-    if not declarations:
-        return
-    modes = _tree_entry_modes(root, base.commit, declarations)
-    entry_kinds = {None: "no entry for", "040000": "directory", "120000": "symlink", "160000": "gitlink"}
-    for path, item in declarations.items():
-        mode = modes.get(path)
-        if mode not in ("100644", "100755"):
-            kind = entry_kinds[mode]
-            raise ConfigError(
-                f"{config.path}: {item}: expected a regular file in diff base {base.commit}, "
-                f"got {kind} {path!r}"
-            )
-
-
-def _shared_changed_paths(
-    root: Path, config: Config, diff: DiffBaseOverride,
-) -> tuple[set[str] | frozenset[str], str | None]:
-    if config.shared_base is None:
-        return frozenset(), None
-    try:
-        base = diff.for_scope(root, config.shared_base)
-        _validate_protected_tree(root, config, base)
-        paths = changed_paths(root, base.commit, "changed-file selection")
-        paths.update(untracked_files(root))
-        return paths, base.commit
-    except UsageError:
-        raise
-    except GateError as error:
-        raise UsageError(f"module-contracts: {error}") from error
-
-
-def _shared_entry_point_findings(
-    config: Config, owners: dict[str, str], changed: set[str] | frozenset[str],
-) -> list[_SharedEntryPointFinding]:
-    protected = {path for module in config.modules.values() for path in module.protected_paths}
-    edited_protected = sorted(protected.intersection(changed))
-    features = sorted((changed - protected).intersection(owners))
-    return [
-        _SharedEntryPointFinding(
-            rule="shared-entry-point", file=feature, module=owners[feature], protected_path=path,
-            message=f"{feature} changes with protected path {path}. Put the registration or "
-                    f"documentation beside {feature} in module {owners[feature]}.",
-        )
-        for feature in features for path in edited_protected
-    ]
-
-
-def _inventory_blocked_contracts(
-    config: Config, files: list[str], classes: dict[str, str], changed: set[str] | frozenset[str],
-) -> tuple[str, dict[str, str] | None]:
-    skipped = "skipped" if config.shared_base is None else "graph checks skipped"
-    message = f"module-contracts: {skipped} because inventory failed"
-    owners = None
-    if changed and isinstance(classes, InventoryClasses):
-        owners, _ = module_ownership(config, files, classes)
-    return message, owners
-
-
-def _record_contract_ownership(
-    config: Config, owners: dict[str, str] | None, changed: set[str] | frozenset[str],
-    graph: _ContractGraph | None, findings: list[_ContractFinding],
-) -> gate_result.Measurement | None:
-    report = graph.report() if graph is not None else None
-    if owners is None:
-        return measurement_payload(report)
-    findings.extend(_shared_entry_point_findings(config, owners, changed))
-    return measurement_payload(dict(report or {}, owners=owners))
-
-
-def _run_module_contracts(
-    evidence_dir: Path,
-    diff: DiffBaseOverride,
-    graph_cache: GraphCache | None = None,
-    *,
-    workspace: CheckInventory,
-) -> CheckResult:
-    config = workspace.config
-    files = workspace.files
-    classes = workspace.classes
-    print("check: module-contracts", flush=True)
-    start = time.monotonic()
-    findings: list[_ContractFinding] = []
-    execution = COMPLETED
-    graph = None
-    budget = None
-    messages = []
-    changed, resolved_base = _shared_changed_paths(workspace.root, config, diff)
-    if workspace.inventory_code != 0:
-        execution = EXECUTION_ERROR
-        message, owners = _inventory_blocked_contracts(config, files, classes, changed)
-        messages.append(message)
-    else:
-        assert isinstance(classes, InventoryClasses)
-        owners, ownership_findings = module_ownership(config, files, classes)
-        findings.extend(ownership_findings)
-        if not findings and len(config.modules) >= 2:
-            budget = RATCHET_BUDGET_SECONDS
-            graph, execution = _extract_module_contracts(
-                workspace.root,
-                config,
-                owners,
-                inventory=_ContractInventory(classes=classes, inventory_files=files, graph_cache=graph_cache),
-                destination=_ContractDestination(evidence_dir=evidence_dir, findings=findings),
-            )
-    measurement = _record_contract_ownership(config, owners, changed, graph, findings)
-    finding_rows: list[gate_result.FindingDocument] = []
-    for finding in findings:
-        messages.append(f"module-contracts: {_contract_message(finding)}")
-        finding_rows.append(dict(finding))
-    for message in messages:
-        print(message, file=sys.stderr)
-    result = _builtin_result(
-        "module-contracts",
-        messages=messages,
-        argv=None,
-        completion=_BuiltinCompletion(
-            ok=not messages, duration_seconds=time.monotonic() - start, execution=execution
-        ),
-    )
-    result.findings = finding_rows
-    result.budget_seconds = budget
-    result.resolved_base = resolved_base
-    result.measurement = measurement
-    return result
 
 
 @dataclass
@@ -899,7 +617,10 @@ def _run_selected_check(
     workspace: CheckInventory,
     dependencies: _DispatchDependencies,
 ) -> CheckResult:
-    if workspace.inventory_code != 0:
+    shared_graph = check.id == "module-graph" and workspace.config.shared_base is not None
+    if workspace.inventory_code != 0 and not shared_graph:
+        if check.id == "module-graph":
+            validate_contract_selection(workspace.config, workspace.classes)
         result = _skipped(check)
         print(f"check: {check.id}: {result.reason}", file=sys.stderr)
         return result
@@ -939,13 +660,12 @@ def _policy_graph_cache(
     config: Config,
     checks: list[CheckDef],
     *,
-    module_contracts: bool,
     inventory: _InventoryCodes,
 ) -> GraphCache:
     cache = GraphCache()
     if inventory.inventory_code != 0:
         return cache
-    if module_contracts or any(_read_only_graph_check(check.adapter) for check in checks):
+    if any(_read_only_graph_check(check.adapter) for check in checks):
         _snapshot_graph_languages(root, config, inventory.classes, cache)
     return cache
 
@@ -958,7 +678,7 @@ def _dispatch_configured_checks(
     dependencies: _DispatchDependencies,
     recording: _DispatchResults,
 ) -> None:
-    prior: dict[str, CheckResult] = {}
+    prior = {result.id: result for result in recording.results if result.id == INVENTORY}
     for check in checks:
         with _dispatch_attempt(recording.ledger, check.id, check):
             outcome = _run_selected_check(
@@ -991,15 +711,8 @@ def _policy_results(
         workspace.root,
         workspace.config,
         selection.selected_checks,
-        module_contracts=selection.module_contracts,
         inventory=_InventoryCodes(classes=workspace.classes, inventory_code=workspace.inventory_code),
     )
-    if selection.module_contracts:
-        with _dispatch_attempt(recording.ledger, "module-contracts"):
-            evidence_dir = directory / "module-contracts"
-            evidence_dir.mkdir()
-            result = _run_module_contracts(evidence_dir, base_override, graph_cache, workspace=workspace)
-            results.append(result)
     _dispatch_configured_checks(
         selection.selected_checks,
         directory,
@@ -1022,10 +735,7 @@ def run_policy_checks(
     selected = list(config.checks) if selection.selected_ids is None else selection.selected_ids
     selected_checks = [config.checks[identifier] for identifier in selected]
     run_directory = temporary_directory(prefix="qg-run-")
-    contract_extraction = (
-        selection.module_contracts and workspace.inventory_code == 0 and len(config.modules) >= 2
-    )
-    previous = _arm_run_limit(_run_limit(selected_checks, contract_extraction=contract_extraction))
+    previous = _arm_run_limit(_run_limit(selected_checks))
     try:
         try:
             results = _policy_results(
@@ -1034,7 +744,6 @@ def run_policy_checks(
                 selection=_PolicySelection(
                     selected_checks=selected_checks,
                     base_override=selection.base_override,
-                    module_contracts=selection.module_contracts,
                 ),
                 recording=_PolicyRecords(results=results, ledger=recording.ledger),
             )
@@ -1511,7 +1220,7 @@ def _bounded_results(results: list[CheckResult], scope: CheckScope) -> None:
         reason = _full_measurement_reason(result)
         if reason:
             scope.reasons.append(f"{result.id}: {reason}")
-        if result.adapter == "module-contracts" or _read_only_graph_check(result.adapter):
+        if _read_only_graph_check(result.adapter):
             _bounded_graph_result(result, scope)
 
 
@@ -1542,8 +1251,6 @@ def _finalize_check(
 
 def _reject_unknown_checks(config: Config, identifiers: list[str]) -> None:
     known = list(config.checks)
-    if config.module_contracts:
-        known.insert(0, MODULE_CONTRACTS_ID)
     for identifier in identifiers:
         if identifier not in known:
             raise UsageError(
@@ -1557,10 +1264,7 @@ def _selected_check_ids(config: Config, only_ids: list[str] | None) -> list[str]
         return None
     require_distinct("check", only_ids)
     _reject_unknown_checks(config, only_ids)
-    selected = needed_order(config, [config.checks[name] for name in only_ids if name in config.checks])
-    if MODULE_CONTRACTS_ID in only_ids:
-        selected.insert(0, MODULE_CONTRACTS_ID)
-    return selected
+    return needed_order(config, [config.checks[name] for name in only_ids])
 
 
 def _run_builtins(
@@ -1583,9 +1287,8 @@ def _check_command(
     selection: _FinalizeSelection,
 ) -> None:
     files, classes, code = _run_builtins(root, config, results, ledger)
-    configured = (
-        None if selection.selected is None else [name for name in selection.selected if name in config.checks]
-    )
+    if selection.selected is not None and "module-graph" not in selection.selected:
+        validate_contract_selection(config, classes)
     token = _PRUNE_TARGETS.set(frozenset(_expand_prune_ids(config, selection.prune_ids)))
     try:
         run_policy_checks(
@@ -1593,9 +1296,8 @@ def _check_command(
                 root=root, config=config, files=files, classes=classes, inventory_code=code,
             ),
             selection=CheckSelectionPlan(
-                selected_ids=configured,
+                selected_ids=selection.selected,
                 base_override=selection.scope.judged,
-                module_contracts=config.module_contracts,
             ),
             recording=_PolicyRecords(results=results, ledger=ledger),
         )
@@ -1629,8 +1331,6 @@ def _check_diff_reference(check: CheckDef | None) -> str | None:
 
 
 def _policy_diff_references(config: Config, selected: list[str] | None) -> Iterable[str]:
-    if config.shared_base is not None:
-        yield config.shared_base
     identifiers = config.checks if selected is None else selected
     for identifier in identifiers:
         if base := _check_diff_reference(config.checks.get(identifier)):
@@ -2034,9 +1734,16 @@ def _record_ratchet(check: CheckDef, result: CheckResult, reason: str) -> list[B
         raise GateError(f"{check.id}: {error}") from error
 
 
-def _recordable_check(check: CheckDef | None, result: CheckResult) -> CheckDef | None:
+def _require_recordable_result(result: CheckResult) -> None:
     if not result.completed_with_verdict():
         raise GateError(f"{result.id}: incomplete measurement ({result.outcome})")
+    for finding in result.findings:
+        if isinstance(finding, dict) and (rule := finding.get("rule")) in MODULE_CONTRACT_RULES:
+            raise GateError(f"{result.id}: module contract rule {rule!r} cannot be recorded in a baseline")
+
+
+def _recordable_check(check: CheckDef | None, result: CheckResult) -> CheckDef | None:
+    _require_recordable_result(result)
     if check is not None and check.baseline is not None:
         return check
     if gate_result.advisory_findings(result):

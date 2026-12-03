@@ -213,7 +213,7 @@ class RepoMapCliTests(FixtureCase):
                     {"path": "src/café.ts", "class": "typescript", "lines": 3, "kind": "text"},
                     {"path": "README.md", "class": "doc", "lines": 1, "kind": "text"},
                 ]}},
-                {**check, "id": "module-contracts", "adapter": "module-contracts",
+                {**check, "id": "second-graph", "adapter": "module_graph",
                  "measurement": {"edges": [edge, edge], "modules": ["src/café.ts", "helper.ts"]}},
                 {**check, "id": "module-graph", "adapter": "module_graph",
                  "measurement": {"edges": [edge, {**edge, "line": 3}]}},
@@ -233,8 +233,12 @@ class RepoMapCliTests(FixtureCase):
         self.assertEqual(written.stdout, "")
         snapshot = destination.read_bytes()
         self.assertEqual(stdout.stdout.encode("utf-8"), snapshot)
-        snapshot_sha256 = "a5461d4ba8a5d58f771e498ded88f5da98aac26eb7ee0899e3b7c9a249d0537f"
+        snapshot_sha256 = "c3bbb7572eeaa54c8251ca786ec1a1aaf97c11a908ea6e9d90e92359e71c662a"
         self.assertEqual(sha256(snapshot).hexdigest(), snapshot_sha256)
+        edges = report_rows(self.parse_json(stdout), "module_graph_edges")
+        self.assertEqual(edges, [
+            {"source": "module_graph", "from": "src/café.ts", "to": "helper.ts", "count": 3},
+        ])
 
         rejected = self.run_qg("map", str(source), "--codecharta", include_repo=False, cwd=self.base)
         self.assertEqual(rejected.returncode, 2, output(rejected))

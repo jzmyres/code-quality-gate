@@ -494,10 +494,11 @@ def _ledger_command_block(*arguments: str) -> str:
 class GateLedgerTests(FixtureCase):
     ledger_count = 0
     module_policy = """
-[checks.module-contracts]
-adapter = "module_contracts"
+[checks.module-graph]
+adapter = "module_graph"
 tier = 1
 enforcement = "enforced"
+classes = ["python"]
 shared_base = "HEAD"
 
 [modules.source]
@@ -534,8 +535,6 @@ allowed_dependencies = []
     def expected_ids(self, *, only: list[str] | None = None, policy_text: str | None = None) -> set[str]:
         declared = tomllib.loads(policy_text or self.read_file("quality-gate.toml"))["checks"]
         builtins = {"inventory", "hygiene"}
-        if "module-contracts" in declared:
-            builtins.add("module-contracts")
         pending = list(declared if only is None else only)
         expected = set(builtins)
         while pending:
@@ -833,7 +832,7 @@ reason = "fixture exemption"
             self.assertEqual(record["scope"], "full")
             self.assertIsNone(record["resolved_base"])
             self.assertEqual(
-                self.check_by_id(record, "module-contracts")["resolved_base"],
+                self.check_by_id(record, "module-graph")["resolved_base"],
                 report_value(record, "start", "revision"),
             )
             self.assertEqual(record["exemptions"], [{"class": "python", "tier": 1}])
@@ -975,7 +974,7 @@ enforcement = "enforced"
         self.commit_all()
         result, document = self.run_json()
         record = self.assert_json_ledger(result, document, status=1)
-        findings = self.check_by_id(record, "module-contracts")["findings"]
+        findings = self.check_by_id(record, "module-graph")["findings"]
         self.assertEqual({row["rule"]: row["locations"] for row in report_rows(findings)}, {
             "unused-pattern": None,
             "uncovered-file": [{"path": "a.py", "start_line": None, "end_line": None}],
@@ -1062,7 +1061,7 @@ enforcement = "enforced"
         self.assert_json_evidence(successful, document, record)
 
     def test_builtin_ids_are_reserved_by_the_policy_loader(self) -> None:
-        for identifier in ("inventory", "hygiene", "module-contracts"):
+        for identifier in ("inventory", "hygiene"):
             with self.subTest(identifier=identifier):
                 self.write_config(_policy_with(("smoke", identifier), [_command_block(identifier, "pass")]))
                 with self.assertRaises(policy.ConfigError) as raised:
@@ -1268,15 +1267,15 @@ enforcement = "enforced"
         self.commit_all()
         self.add_file("a.py", "print('a')\n# private fixture marker\n")
         with mock.patch.dict(adapters.ADAPTERS, {CHAIN_STUB.name: CHAIN_STUB}):
-            result, document = self.run_json("--base", "HEAD", "--only", "last", "comments")
+            result, document = self.run_json("--base", "HEAD", "--only", "last", "comments", "module-graph")
         record = self.read_ledger(result.stdout, result.stderr)
-        expected_order = ["inventory", "hygiene", "module-contracts", "smoke", "later", "last", "comments"]
+        expected_order = ["inventory", "hygiene", "smoke", "later", "last", "comments", "module-graph"]
         self.assert_ids(record, set(expected_order))
         self.assertEqual([row["id"] for row in report_rows(record, "checks")], expected_order)
         self.assertEqual(result.returncode, 1, output(result))
         self.assert_json_evidence(result, document, record)
         self.assertEqual(record["scope"], "partial")
-        self.assertEqual(record["selected"], ["smoke", "later", "last", "comments"])
+        self.assertEqual(record["selected"], ["smoke", "later", "last", "comments", "module-graph"])
         self.assertEqual(record["base"], document["base"])
         self.assertEqual(record["changed_paths"], document["changed_paths"])
         self.assertEqual(record["changed_paths"], ["a.py"])
@@ -1315,7 +1314,7 @@ enforcement = "enforced"
         self.assertEqual(record["diff_base"], {"commit": head, "source": "--diff-base"})
         self.assertEqual(document["scope"], "full")
         self.assertEqual([row["status"] for row in report_rows(document, "obligations")], ["satisfied"])
-        self.assertEqual(self.check_by_id(record, "module-contracts")["resolved_base"], head)
+        self.assertEqual(self.check_by_id(record, "module-graph")["resolved_base"], head)
 
     def test_dispatch_unwind_preserves_the_observed_prefix(self) -> None:
         self.write_config(_policy_with(("smoke", "abort", "later"), [
