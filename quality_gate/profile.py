@@ -73,6 +73,7 @@ PROFILE = {
     AdapterName.TREE_EDGES: ProfileRule(0, "module_edges", required=True, repository_wide=True),
     AdapterName.NAMES: ProfileRule(0, AdapterName.NAMES, required=True),
     AdapterName.PARALLEL_VARIANTS: ProfileRule(0, "shapes", required=False),
+    AdapterName.PATH_SCOPE: ProfileRule(0, required=False),
     AdapterName.PYTHON_CRAP: ProfileRule(6, "crap", languages.PYTHON, required=True),
     AdapterName.MUTATION: ProfileRule(0, "mutants", required=False),
     AdapterName.SHAPE: ProfileRule(

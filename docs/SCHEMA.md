@@ -234,6 +234,31 @@ Rules:
 * A command check may also declare `tests_pattern` and `skipped_pattern`.
   It then has `tests` evidence and counts executed tests the same way:
   `executed = ran - skipped`, and zero executed tests fail.
+### Path scope
+
+Declare a check such as `[checks.path-scope]` with `adapter = "path_scope"`,
+`tier = 1`, and `enforcement = "enforced"`. Assign its ID through `[classes.NAME].checks`.
+The adapter supplies static evidence in the detail layer with metric version `path-scope/1`
+and a zero-finding threshold. The standard profile makes it optional.
+
+The check scans regular text files in the selected inventory classes. Paths in a user
+directory under Linux's `/home` or macOS's `/Users`, or in the Linux root user's home, fail.
+An absolute path equal to or inside the checkout's real path also fails. A relative path
+with a parent segment fails if it resolves outside the checkout from the directory of the
+file that contains it. The standard system paths `/dev/null`, `/bin/sh`, `/usr/bin/env`,
+and `/tmp`, and URLs of the form `scheme://…`, are allowed.
+
+`test_classes` is an optional array of declared class names and defaults to empty.
+In those classes, only absolute checkout paths fail. Home-root paths and escaping relative
+paths are allowed.
+With `--diff-base REV`, the adapter judges only added lines, including all lines in new files.
+With no diff base, it scans the whole selected tree.
+
+Each finding includes `path` for the source file, the one-based `line`, the offending
+`literal`, `locations`, and the `message`.
+
+    FILE:LINE: 'PATH': expected a path relative to the checkout, or a location from $HOME, XDG or a named variable
+
 ### Test cost
 
 `test_cost` consumes the existing result of every earlier check producing `tests` evidence.
@@ -448,6 +473,7 @@ Repository-wide requirements without a language condition apply to every consume
 | `python_crap` | Yes | Python | 6 |
 | `mutation` | No | Python, Emacs Lisp, Bash | 0 |
 | `parallel_variants` | No | Python, Emacs Lisp | 0 findings |
+| `path_scope` | No | Selected text files | 0 findings |
 | `shape` | Yes | Python, Emacs Lisp, Bash | 0 findings, `max_chain` at most 6, `clone_min_tokens` at most 30, `clone_similarity` at most 0.95 |
 | `python_tests` | Yes | Python | — |
 | `secrets` | Yes | Repository | — |
@@ -1042,6 +1068,7 @@ The same `tests` evidence identifies producers for verification and its
 | `python_crap` | `crap` |
 | `shape` | `duplication` |
 | `parallel_variants` | `static` |
+| `path_scope` | `static` |
 | `module_graph` | `static` |
 | `module_tree` | `static` |
 | `tree_edges` | `static` |

@@ -75,7 +75,7 @@ in how each one invokes the gate.
 
 | Consumer | Language | `[code]` | Classes, then checks | How it runs the gate |
 | --- | --- | --- | --- | --- |
-| This repository | Python, with Emacs Lisp helpers and a Git hook | `*.py`, `*.sh`, `*.el`; shebangs `sh`, `bash`, `python*` | `python`, `entry`, `test`, `hooks`, `elisp`, `elisp-suite`, `config`, `build`, `make-toml`, `doc`, `fixture`. Checks in policy order are `module-contracts`, `secrets`, `dead-code`, `module-graph`, `module-tree`, `tree-edges`, `surface-owner`, `api-shape`, `lint`, `names`, `types`, `untyped-interior`, `clones`, `source-chars`, `comments`, `swallowed_errors`, `compat_shims`, `speculative_generality`, `domain_model`, `env_surface`, `tests`, `crap`, `shell-crap`, `shape`, `native-shape`, `variant-dispatch`, `parallel-variants`, `verification`, `elisp-tests`, `elisp-crap`, `test-cost`, and `fails-first`. | `make check` runs `python3 -I qg.py check --full`. CI runs on pushes to `main` and on manual dispatch. |
+| This repository | Python, with Emacs Lisp helpers and a Git hook | `*.py`, `*.sh`, `*.el`; shebangs `sh`, `bash`, `python*` | `python`, `entry`, `test`, `hooks`, `elisp`, `elisp-suite`, `config`, `ci`, `make-toml`, `doc`, `fixture`. Checks in policy order are `module-contracts`, `secrets`, `dead-code`, `module-graph`, `module-tree`, `tree-edges`, `surface-owner`, `api-shape`, `lint`, `names`, `types`, `untyped-interior`, `clones`, `source-chars`, `path-scope`, `comments`, `swallowed_errors`, `compat_shims`, `speculative_generality`, `domain_model`, `env_surface`, `tests`, `crap`, `shell-crap`, `shape`, `native-shape`, `variant-dispatch`, `parallel-variants`, `verification`, `elisp-tests`, `elisp-crap`, `test-cost`, and `fails-first`. | `make check` runs `python3 -I qg.py check --full`. CI runs on pushes to `main` and on manual dispatch. |
 | A shell and Python agent harness | Shell and Python | `*.py`, `*.sh`; shebangs `sh`, `bash`, `python*` | `python`, `test`, `shell-tested`, `shell-sourced`, `shell-probe`, `config`, `build`, `doc`, `gate`; command checks for Ruff, ShellCheck and JSON, `clones`, `tests` (`python_tests`), `crap` (`python_crap`), `verification` | A runner gates each candidate with `--policy-from` the last landed commit |
 | An Emacs Lisp editor configuration | Emacs Lisp, with shell helpers | Emacs Lisp sources and their shell helpers | `modules`, `tools`, `suites`, `startup`, `shell`, `config`, `data`, `docs`, `fixture`, `gate`; `emacs-tests`, `tooling-tests` (`elisp_tests`), `emacs-crap`, `tooling-crap` (`elisp_crap`), byte compilation, Checkdoc, `shellcheck` (`command`) | Ran beside its own older gate, recording parity first |
 
@@ -178,6 +178,7 @@ families of functions that differ only in literals using language readers such a
 `elisp_lint.py` and `elisp/qg-elisp-lint.el` run byte compilation and checkdoc,
 `verification.py` measures test counts and source exclusions,
 `source_chars.py` rejects invisible control characters in selected source,
+`path_scope.py` detects hard-coded home and checkout paths and escaping relative paths,
 `coverage_tool.py` loads and combines the pinned wheel's data,
 `runner.py` is the one bounded subprocess runner, `checks.py` runs every adapter and assembles the
 result, `gate_result.py` computes identity, obligations and the decision, `trust.py` owns
@@ -904,6 +905,29 @@ A file that does not decode as UTF-8 is a finding, never a pass. It uses the sub
 `PATH:decode`, reports the first invalid byte offset and its line and column, and can be baselined
 like any other subject. Do not baseline a bare CR that changes line-ending behaviour: replace it
 with an explicit escape or remove it.
+
+### Path scope
+
+    [checks.path-scope]
+    adapter = "path_scope"
+    tier = 1
+    enforcement = "enforced"
+    test_classes = ["test", "fixture"]
+
+Add `path-scope` to `[classes.NAME].checks` for the code, documentation, and configuration
+you want to scan. The check reports absolute paths under the conventional Linux and macOS
+home roots, absolute paths equal to or inside the checkout's real path, and relative paths
+whose parent-directory segments resolve outside the checkout from the containing file's directory.
+Standard system paths such as `/dev/null`, `/bin/sh`, `/usr/bin/env`, and `/tmp` are allowed, as
+are URLs with a scheme.
+
+The optional `test_classes` list defaults to empty. In listed classes, only absolute checkout
+paths fail. Fixtures may use home-root paths and escaping relative paths.
+With `--diff-base REV`, the check judges added lines. Without a diff base, it scans the whole
+selected tree. The standard profile leaves this check optional.
+
+The diagnostic reads `FILE:LINE: 'PATH': expected a path relative to the checkout, or a location from $HOME, XDG or a named variable`.
+See the [policy and finding fields](docs/SCHEMA.md#path-scope).
 
 ### Python tests
 

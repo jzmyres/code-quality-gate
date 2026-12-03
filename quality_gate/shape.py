@@ -209,14 +209,17 @@ class _ShapeInput:
 
 
 def _after_path(header: str) -> str | None:
-    """The after path of a diff header, or None when the diff deletes the file."""
+    """The after path of a diff header, or None when the diff deletes the file.
+
+    Git appends a tab to unquoted headers for paths containing spaces.
+    """
     if header == "/dev/null":
         return None
     if header.startswith('"'):
         raise GateError(
             f"shape diff: quoted path {header}; expected an unquoted path"
         )
-    return header.removeprefix("b/")
+    return header.removeprefix("b/").removesuffix("\t")
 
 
 def _added_lines(header: str) -> range:

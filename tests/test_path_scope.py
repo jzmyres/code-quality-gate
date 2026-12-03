@@ -1,0 +1,98 @@
+"""Exercise path-scope through the gate on disposable repositories."""
+from __future__ import annotations
+
+from support import BASE_CONFIG, FixtureCase, _add_check_to_class, output, report_rows
+
+__all__ = ()
+
+CHECK = "path-scope"
+SOURCE = "pkg/settings.md"
+TEST_DATA = "tests/paths.txt"
+PARENT = ".."
+
+
+class PathScopeTests(FixtureCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.add_file(TEST_DATA, "")
+        self.write_config(_add_check_to_class(BASE_CONFIG, "doc", CHECK) + """
+[classes.test-data]
+code = false
+description = "Paths used to exercise the check"
+checks = ["path-scope"]
+
+[[rule]]
+pattern = "tests/*.txt"
+class = "test-data"
+reason = "test fixtures"
+
+[checks.path-scope]
+adapter = "path_scope"
+tier = 1
+enforcement = "enforced"
+test_classes = ["test-data"]
+""")
+
+    def assert_paths(self, expected: list[tuple[str, int, str]], *args: str) -> None:
+        result, document = self.run_json("--only", CHECK, *args)
+        self.assertEqual(result.returncode, int(bool(expected)), output(result))
+        check = self.check_by_id(document, CHECK)
+        self.assertEqual(check["outcome"], "fail" if expected else "pass", output(result))
+        findings = report_rows(check, "findings")
+        self.assertEqual(
+            [(row["path"], row["line"], row["literal"]) for row in findings], expected,
+        )
+        for path, line, literal in expected:
+            self.assertIn(f"{path}:{line}: {literal!r}", result.stderr)
+            self.assertIn(
+                "expected a path relative to the checkout, or a location from $HOME, XDG or a named variable",
+                result.stderr,
+            )
+
+    def test_home_root_paths_are_found(self) -> None:
+        literals = ["/home/alice/settings", "/Users/bob/settings", "/root/settings"]
+        self.add_file(SOURCE, "".join(f'settings = "{literal}"\n' for literal in literals))
+        self.commit_all()
+        self.assert_paths([(SOURCE, line, literal) for line, literal in enumerate(literals, 1)])
+
+    def test_absolute_checkout_paths_are_found(self) -> None:
+        root = self.repo.resolve()
+        local = root / "pkg" / "local settings"
+        self.add_file(TEST_DATA, f'root = "{root}"\nlocal = "{local}"\n')
+        self.commit_all()
+        self.assert_paths([(TEST_DATA, 1, str(root)), (TEST_DATA, 2, str(local))])
+
+    def test_escaping_relative_path_is_found(self) -> None:
+        literal = f"cache/{PARENT}/{PARENT}/{PARENT}/settings"
+        self.add_file(SOURCE, f'settings = "{literal}"\n')
+        self.commit_all()
+        self.assert_paths([(SOURCE, 1, literal)])
+
+    def test_inside_relative_path_is_allowed(self) -> None:
+        self.add_file(SOURCE, f"settings = {PARENT}/local/settings\n")
+        self.commit_all()
+        self.assert_paths([])
+
+    def test_test_class_allows_home_and_escaping_paths(self) -> None:
+        self.add_file(TEST_DATA, "remote = /home/alice\nescape = ../../settings\n")
+        self.commit_all()
+        self.assert_paths([])
+
+    def test_system_paths_and_urls_are_allowed(self) -> None:
+        self.add_file(SOURCE, """
+/dev/null /bin/sh /usr/bin/env /tmp
+https://example.com/home/alice/settings
+https://[::1]/home/alice/settings
+file:///Users/alice/settings
+custom+scheme://example.com/../../outside
+$HOME/settings ${XDG_CONFIG_HOME}/home/alice/settings
+""")
+        self.commit_all()
+        self.assert_paths([])
+
+    def test_delta_ignores_unchanged_line(self) -> None:
+        path = "pkg/local settings.md"
+        self.add_file(path, "/home/alice/old\nsettings = default\n")
+        self.commit_all()
+        self.add_file(path, "/home/alice/old\nsettings = /home/alice/new\n")
+        self.assert_paths([(path, 2, "/home/alice/new")], "--diff-base", "HEAD")

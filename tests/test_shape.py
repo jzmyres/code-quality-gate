@@ -103,6 +103,16 @@ render_dynamic one
 
 
 class SharedShapeTests(FixtureCase):
+    def test_diff_lines_handles_unquoted_path_with_spaces(self) -> None:
+        path = "src/local settings.py"
+        self.add_file(path, "keep\nold\n")
+        self.commit_all()
+        self.add_file(path, "keep\nnew\n")
+
+        diff = shape.diff_lines(self.repo, "HEAD")
+
+        self.assertEqual(diff.added, {path: frozenset({2})})
+
     def configure_shape(self, suffix: str, *, adapter: str = "shape") -> None:
         code = self.read_file("quality-gate.toml")
         self.write_config(code + f"""
