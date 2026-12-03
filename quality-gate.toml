@@ -507,7 +507,6 @@ test_classes = ["test", "elisp-suite", "fixture"]
 adapter = "comments"
 tier = 1
 enforcement = "enforced"
-baseline = "quality-gate-comments.toml"
 
 [checks.swallowed_errors]
 adapter = "swallowed_errors"

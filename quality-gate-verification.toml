@@ -1,11 +1,6 @@
 check = "verification"
 metric_version = "verification/1"
 
-# Reasoned ratchet baseline: each entry accepts a measured subject up to
-# its bound, for the stated reason. Add entries by hand; --prune only
-# tightens bounds (lowers a max bound, raises a min bound) and removes
-# resolved entries.
-
 [[entry]]
 subject = "tests:tests:executed"
 bound = 668
