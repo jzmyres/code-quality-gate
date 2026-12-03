@@ -2398,7 +2398,7 @@ The gate uses the same order for every repository.
 When `dead_code` selects Python source files and measures zero definitions, it reports
 `not measured` with the reason and rejects the gate run.
 
-Run `worklist`, fix the active layer, run `check --prune all`, land the improvement, and repeat.
+Run a [debt-cleanup session](#debt-cleanup-session) for the active layer.
 Each adapter declares whether it measures the checked-out tree or commit history. The active
 layer is the first with stored baseline entries or advisory findings from tree checks. Layer
 order uses the base revision's policy, baselines, and tree advisory findings. A later layer's
@@ -2407,6 +2407,53 @@ measures history. Check results, `worklist`, and `debt` report its debt as `hist
 the map plan labels it `decaying`. Test runners and secrets are correctness checks. A command
 check with a baseline or advisory enforcement declares its layer in policy.
 [Layer ledger and order rules](docs/SCHEMA.md#fixed-debt-burn-down-order)
+
+### Debt-cleanup session
+
+Use one train for a group of compatible fixes from the active layer.
+
+1. At the admitted base, run `qg.py worklist --json`. Record a packet or time
+   budget and the ranked subjects each packet addresses. A packet is a commit
+   or a short commit range based on this same base. Close the train when the
+   active worklist is exhausted or its recorded budget is reached.
+2. In each packet's checkout, run:
+
+   ```sh
+   python3 -I qg.py preflight --json --policy-from TRUSTED --diff-base BASE
+   ```
+
+   Replace `TRUSTED` with the trusted policy directory and `BASE` with the
+   admitted base commit. Keep both fixed for the entire train and pass the
+   history and coverage evidence available to your runner. Return a failed
+   packet with its check and subject. Prechecks can run concurrently where the
+   host permits.
+3. Start a disposable branch at the base and cherry-pick the passing packets
+   in worklist order. If a packet conflicts, abort that packet's cherry-pick and
+   record the conflict for a later train. Keep the original packet ref.
+4. Commit the composed tree and preflight it once against the same snapshot.
+   A failed composition is returned for rework before a judged run.
+5. Judge the clean composed candidate with one trusted check:
+
+   ```sh
+   python3 -I qg.py check --full --json --policy-from TRUSTED --diff-base BASE
+   ```
+
+   Pass the composed preflight with `--preflight-report` if you record escapes.
+   Once the judge accepts, run `qg.py check --prune all --diff-base BASE` once. Use the
+   same trusted snapshot for the prune when the installed pin supports trusted
+   pruning. If required proofs depend on the snapshot, defer pruning until
+   trusted pruning is available. Land through the normal admission path,
+   including verification of the pruned bytes when they change.
+6. On a judged rejection, intersect each blocking finding's source paths or
+   failed test's repository path with each packet's changed paths. Drop all
+   packets implicated by any finding and rebuild the remaining train from the
+   same base. Run the composed preflight again before re-judging. If any
+   blocking failure has no provable packet owner, land nothing and report the
+   unmatched finding. Preserve the exact rejected receipt and the original
+   packet commits.
+
+See [train evidence and rejection attribution](docs/SCHEMA.md#debt-cleanup-session-evidence)
+for the fields that support that decision.
 
 ### worklist
 
