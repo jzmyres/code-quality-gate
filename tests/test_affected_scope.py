@@ -927,7 +927,7 @@ reasons.commits = "include the commits in the fixture history"
         self.assertEqual(measurement["range"], {"newest": document["revision"], "oldest": base, "commits": 2})
         self.assertEqual(
             fixture_mapping(measurement["files"], "history files")["pkg/a.py"],
-            {"revisions": 2, "added": 2, "deleted": 1},
+            {"revisions": 2, "added": 2, "deleted": 1, "cross_module_changes": 1},
         )
         self.assertEqual(measurement["functions"], [])
 

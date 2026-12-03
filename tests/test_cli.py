@@ -234,7 +234,7 @@ class RepoMapCliTests(FixtureCase):
         snapshot = destination.read_bytes()
         self.assertEqual(stdout.stdout.encode("utf-8"), snapshot)
         self.assertEqual(sha256(snapshot).hexdigest(),
-                         "9aac811293da85f133ee693f589042d09f79026fb857a9ada4420ec2a8ed65f5")
+                         "e77e97be0c70885fab8dbc4780007f6de3bcdcf90bf791650d4cea5101a8c065")
         edges = report_rows(self.parse_json(stdout), "module_graph_edges")
         self.assertEqual(edges, [
             {"source": "module_graph", "from": "src/café.ts", "to": "helper.ts", "count": 3},

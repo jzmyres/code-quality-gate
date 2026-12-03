@@ -125,6 +125,29 @@ class RepoMapTests(FixtureCase):
         source.write_text(result.stdout, encoding="utf-8")
         return document, self._map_saved(source)
 
+    def test_change_hub_overlay_explains_missing_module_ownership(self) -> None:
+        for path in ("pkg/a:literal.py", "pkg/loader.py", "tests/test_sample.py"):
+            (self.repo / path).unlink()
+        self.write_config(MAP_CONFIG + """
+
+[history]
+commits = 1
+reasons.commits = "include the documentation-only fixture commit"
+""")
+        self.add_file("README.md", "# Documentation-only change\n")
+        self.commit_all()
+
+        _, snapshot = self.snapshot("--only", "tree")
+
+        readme = next(
+            file for module in report_rows(snapshot, "modules") for file in report_rows(module, "files")
+            if file["path"] == "README.md"
+        )
+        hub = report_object(readme, "hub")
+        self.assertEqual(hub["status"], "not measured")
+        self.assertIn("ownership", report_text(hub, "reason"))
+        self.assertNotIn("cross_module_changes", hub)
+
     def _map_saved(self, source: Path) -> dict[str, object]:
         destination = self.base / "snapshot.json"
         projection = gate_result.read_repository_map(source, checks.DECISION_MESSAGES, adapters=ADAPTERS)

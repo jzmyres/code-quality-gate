@@ -1,6 +1,7 @@
 """History report tests on disposable Git repositories."""
 from __future__ import annotations
 
+import json
 from types import SimpleNamespace
 from unittest import mock
 
@@ -9,6 +10,7 @@ from support import (
     BASE_CONFIG,
     PYTHON_TEST_HEADER,
     FixtureCase,
+    baseline_text,
     fixture_check,
     output,
     report_array,
@@ -30,6 +32,100 @@ reasons.commits = "include the commits in the fixture history"
 
 
 class HistoryReportTests(FixtureCase):
+    def _write_hub_fixture(self) -> None:
+        (self.repo / "a.py").unlink()
+        self.write_config(BASE_CONFIG + HISTORY.replace("commits = 5", "commits = 7") + """
+max_changeset_size = 4
+reasons.max_changeset_size = "include the small fixture commits"
+
+[checks.module-graph]
+adapter = "module_graph"
+tier = 1
+enforcement = "enforced"
+classes = ["python"]
+
+[modules.left]
+files = ["left/*.py"]
+entry_points = []
+allowed_dependencies = []
+
+[modules.right]
+files = ["right/*.py"]
+entry_points = []
+allowed_dependencies = []
+""")
+        self.add_file("left/local.py", "VALUE = 0\n")
+        self.commit_all("initial fixture")
+        self.add_file("left/local.py", "VALUE = 1\n")
+        self.add_file("left/a0.py", "VALUE = 0\n")
+        self.commit_all("within one module")
+        for change in range(5):
+            self.add_file("README.md", f"# Shared change {change}\n")
+            self.add_file(f"left/a{change}.py", "VALUE = 1\n")
+            self.add_file(f"right/b{change}.py", "VALUE = 1\n")
+            if change:
+                self.add_file("extra.md", f"# Second shared file {change}\n")
+            self.commit_all("cross-module change")
+
+    def test_change_hub_history_counts_cross_module_commits(self) -> None:
+        self._write_hub_fixture()
+        for path in ("README.md", "extra.md", "left/local.py", "left/a0.py", "right/b0.py"):
+            self.add_file(path, "# Sweep over five files\n")
+        self.commit_all("ignore a large changeset")
+
+        destination = self.base / "history-map.json"
+        result, document = self.run_json("--only", "module-graph", "--map", str(destination))
+
+        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(report_value(document, "history", "files", "README.md",
+                                      "cross_module_changes"), 5)
+        self.assertEqual(report_value(document, "history", "files", "left/local.py",
+                                      "cross_module_changes"), 0)
+        snapshot = report_object(json.loads(destination.read_text(encoding="utf-8")))
+        overlays = {
+            file["path"]: report_object(file, "hub")
+            for module in report_rows(snapshot, "modules") for file in report_rows(module, "files")
+        }
+        self.assertEqual(overlays["README.md"], {"status": "measured", "cross_module_changes": 5})
+        self.assertEqual(overlays["left/local.py"], {"status": "measured", "cross_module_changes": 0})
+
+    def test_change_hub_check_blocks_new_hubs_and_prunes_resolved_hubs(self) -> None:
+        self._write_hub_fixture()
+        self.write_config(self.read_file("quality-gate.toml") + """
+[checks.change-hub]
+adapter = "change_hub"
+tier = 1
+enforcement = "enforced"
+min_cross_module_changes = 5
+reasons.min_cross_module_changes = "exercise the inclusive cutoff"
+baseline = "hubs.toml"
+""")
+        hubs = [{"subject": "README.md", "reason": "fixture debt"}]
+        self.add_file("hubs.toml", baseline_text(hubs, check="change-hub", metric_version="change-hub/1"))
+        self.commit_all("record the existing hub")
+        accepted, document = self.run_json("--only", "change-hub")
+        self.assertEqual(accepted.returncode, 0, output(accepted))
+        shared, = report_rows(self.check_by_id(document, "change-hub"), "findings")
+        self.assertEqual((shared["subject"], shared["blocking"]), ("README.md", False))
+
+        for path in ("README.md", "extra.md", "left/a0.py", "right/b0.py"):
+            self.add_file(path, "# Another cross-module change\n")
+        self.commit_all("grow a recorded hub and introduce a new hub")
+        refused, document = self.run_json("--only", "change-hub")
+        self.assertEqual(refused.returncode, 1, output(refused))
+        findings = report_rows(self.check_by_id(document, "change-hub"), "findings")
+        self.assertEqual({row["subject"]: row["blocking"] for row in findings},
+                         {"README.md": False, "extra.md": True})
+        self.assertEqual({row["subject"]: report_value(row, "measurement", "cross_module_changes")
+                          for row in findings}, {"README.md": 6, "extra.md": 5})
+
+        for change in range(7):
+            self.add_file("left/local.py", f"VALUE = {change + 2}\n")
+            self.commit_all("age the cross-module changes out of the window")
+        pruned, _ = self.run_json("--prune", "change-hub")
+        self.assertEqual(pruned.returncode, 0, output(pruned))
+        self.assertNotIn("README.md", self.read_file("hubs.toml"))
+
     def test_scripted_history_measures_churn_coupling_and_function_offsets(self) -> None:
         (self.repo / "a.py").unlink()
         policy = BASE_CONFIG.replace('checks = ["smoke"]', 'checks = ["tests", "crap"]')
@@ -115,10 +211,12 @@ class Sample(unittest.TestCase):
         })
         self.assertFalse(report_value(measured, "follow_renames"))
         self.assertEqual(
-            report_value(measured, "files", "pkg/sample.py"), {"revisions": 4, "added": 11, "deleted": 1}
+            report_value(measured, "files", "pkg/sample.py"),
+            {"revisions": 4, "added": 11, "deleted": 1, "cross_module_changes": 0},
         )
         self.assertEqual(
-            report_value(measured, "files", "pkg/other.py"), {"revisions": 4, "added": 4, "deleted": 4}
+            report_value(measured, "files", "pkg/other.py"),
+            {"revisions": 4, "added": 4, "deleted": 4, "cross_module_changes": 0},
         )
         functions = {row["subject"]: row for row in report_rows(measured, "functions")}
         choose = functions["pkg/sample.py:choose"]
@@ -155,10 +253,12 @@ class Sample(unittest.TestCase):
             report_value(measurement, "range"), {"newest": document["revision"], "oldest": root, "commits": 3}
         )
         self.assertEqual(
-            report_value(measurement, "files", "README.md"), {"revisions": 2, "added": 2, "deleted": 1}
+            report_value(measurement, "files", "README.md"),
+            {"revisions": 2, "added": 2, "deleted": 1, "cross_module_changes": 1},
         )
         self.assertEqual(
-            report_value(measurement, "files", "binary.md"), {"revisions": 2, "added": 0, "deleted": 0}
+            report_value(measurement, "files", "binary.md"),
+            {"revisions": 2, "added": 0, "deleted": 0, "cross_module_changes": 1},
         )
 
     def test_shallow_checkout_reports_only_the_available_commits(self) -> None:
@@ -178,7 +278,10 @@ class Sample(unittest.TestCase):
         self.assertEqual(
             report_value(report, "range"), {"newest": document["revision"], "oldest": oldest, "commits": 2}
         )
-        self.assertEqual(report_value(report, "files", "a.py"), {"revisions": 2, "added": 2, "deleted": 1})
+        self.assertEqual(
+            report_value(report, "files", "a.py"),
+            {"revisions": 2, "added": 2, "deleted": 1, "cross_module_changes": 0},
+        )
 
     def test_cut_and_pasted_function_keeps_its_original_lineage(self) -> None:
         path = "moved source.py"

@@ -792,9 +792,10 @@ requires = "python-suite"
 
 class AdapterRegistrationTests(unittest.TestCase):
     def test_adapters_declare_what_they_measure(self) -> None:
-        for name, descriptor in adapters.ADAPTERS.items():
+        measures = {name: descriptor.measures for name, descriptor in adapters.ADAPTERS.items()}
+        for name in sorted(measures.keys() | {"change_hub"}):
             with self.subTest(adapter=name):
-                self.assertEqual(descriptor.measures, "tree")
+                self.assertEqual(measures.get(name), "history" if name == "change_hub" else "tree")
 
     def test_lint_registration(self) -> None:
         descriptor = adapters.ADAPTERS["lint"]

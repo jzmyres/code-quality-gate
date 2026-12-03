@@ -82,6 +82,7 @@ _register_adapter = adapter_core.register_adapter
 _remove_adapter = adapter_core.remove_adapter
 bounded_graph_report = module_graph.bounded_report
 measure_history = history.measure
+history_owners = history.history_owners
 
 
 def _python_definitions(root: Path, path: str) -> list[str]:
@@ -414,6 +415,7 @@ for _descriptor in (
     shell_crap.ADAPTER,
     verification.ADAPTER,
     module_graph.ADAPTER,
+    history.CHANGE_HUB_ADAPTER,
     surface_owner.ADAPTER,
     env_surface.ADAPTER,
     untyped_interior.ADAPTER,
@@ -426,6 +428,10 @@ for _descriptor in (
     secrets.ADAPTER,
 ):
     adapter_core.register_adapter(_descriptor)
+
+profile.PROFILE[policy.AdapterName.CHANGE_HUB] = profile.ProfileRule(
+    0, required=False, repository_wide=True, detector=True,
+)
 
 
 def _selection_can_skip_adapter(context: AdapterContext, rule: profile.ProfileRule) -> bool:

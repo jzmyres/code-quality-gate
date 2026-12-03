@@ -1,0 +1,107 @@
+check = "change-hub"
+metric_version = "change-hub/1"
+
+[[entry]]
+subject = "README.md"
+bound = 1
+reason = "change hub: fix queued"
+
+[[entry]]
+subject = "docs/SCHEMA.md"
+bound = 1
+reason = "change hub: fix queued"
+
+[[entry]]
+subject = "docs/TRUST.md"
+bound = 1
+reason = "change hub: fix queued"
+
+[[entry]]
+subject = "quality-gate.toml"
+bound = 1
+reason = "change hub: fix queued"
+
+[[entry]]
+subject = "quality_gate/adapters.py"
+bound = 1
+reason = "change hub: fix queued"
+
+[[entry]]
+subject = "quality_gate/checks.py"
+bound = 1
+reason = "change hub: fix queued"
+
+[[entry]]
+subject = "quality_gate/cli.py"
+bound = 1
+reason = "change hub: fix queued"
+
+[[entry]]
+subject = "quality_gate/elisp_tests.py"
+bound = 1
+reason = "change hub: fix queued"
+
+[[entry]]
+subject = "quality_gate/files.py"
+bound = 1
+reason = "change hub: fix queued"
+
+[[entry]]
+subject = "quality_gate/gate_result.py"
+bound = 1
+reason = "change hub: fix queued"
+
+[[entry]]
+subject = "quality_gate/module_graph.py"
+bound = 1
+reason = "change hub: fix queued"
+
+[[entry]]
+subject = "quality_gate/policy.py"
+bound = 1
+reason = "change hub: fix queued"
+
+[[entry]]
+subject = "quality_gate/python_tests.py"
+bound = 1
+reason = "change hub: fix queued"
+
+[[entry]]
+subject = "quality_gate/ratchet.py"
+bound = 1
+reason = "change hub: fix queued"
+
+[[entry]]
+subject = "quality_gate/trust.py"
+bound = 1
+reason = "change hub: fix queued"
+
+[[entry]]
+subject = "tests/mutate_gate.py"
+bound = 1
+reason = "change hub: fix queued"
+
+[[entry]]
+subject = "tests/test_adapters.py"
+bound = 1
+reason = "change hub: fix queued"
+
+[[entry]]
+subject = "tests/test_module_graph.py"
+bound = 1
+reason = "change hub: fix queued"
+
+[[entry]]
+subject = "tests/test_python_crap.py"
+bound = 1
+reason = "change hub: fix queued"
+
+[[entry]]
+subject = "tests/test_python_tests.py"
+bound = 1
+reason = "change hub: fix queued"
+
+[[entry]]
+subject = "tests/test_trust.py"
+bound = 1
+reason = "change hub: fix queued"

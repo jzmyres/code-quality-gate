@@ -1385,16 +1385,26 @@ class _WorklistChurn(TypedDict):
 
 class HistoryUnavailable(TypedDict):
     """Explain why churn could not be measured."""
-    status: str
+    status: Literal["not measured"]
     reason: str
     command: NotRequired[list[str]]
 
 
-class ChurnCounts(TypedDict):
-    """Count revisions and the lines they add or delete."""
+class FileChurn(TypedDict):
+    """Count file churn and, when ownership is available, cross-module changes."""
     revisions: int
     added: int
     deleted: int
+    cross_module_changes: NotRequired[int]
+
+
+class HistoryHubStatus(TypedDict):
+    """Record whether the history window could be measured against module ownership."""
+    status: Literal["measured", "not measured"]
+    reason: NotRequired[str]
+
+
+CROSS_MODULE_CHANGES: Final = "cross_module_changes"
 
 
 class HistoryStop(TypedDict):
@@ -1432,10 +1442,11 @@ class HistoryCoupling(TypedDict):
 
 class HistoryMeasurement(TypedDict):
     """Report churn and coupling for the measured Git history."""
-    status: str
+    status: Literal["measured"]
     range: HistoryRange
     follow_renames: bool
-    files: dict[str, ChurnCounts]
+    files: dict[str, FileChurn]
+    hub: HistoryHubStatus
     functions: list[FunctionChurn]
     coupling: list[HistoryCoupling]
     skipped_large_changesets: int
@@ -1947,6 +1958,7 @@ class _FileNode(_Node, _InventoryFields):
     kind: NotRequired[str]
     functions: dict[tuple[int, int, str], _FunctionNode] | list[_FunctionNode]
     finding_counts: NotRequired[dict[str, int]]
+    hub: NotRequired[_Record]
 
 
 def _file_functions(file: _FileNode) -> dict[tuple[int, int, str], _FunctionNode]:
@@ -1961,6 +1973,12 @@ def _file_node(files: dict[str, _FileNode], path: str) -> _FileNode:
 
 
 def _map_findings(check: _MapCheck) -> list[_MapFinding]:
+    if check["adapter"] == AdapterName.CHANGE_HUB:
+        return [
+            _MapFinding(finding=finding, kind=_finding_kind(finding, check["outcome"]),
+                        locations=[_range(_map_text(finding, SUBJECT_FIELD), None, None)])
+            for finding in check["findings"]
+        ]
     return [
         _MapFinding(finding=finding, kind=_finding_kind(finding, check["outcome"]),
                     locations=_map_locations(finding))
@@ -2188,6 +2206,25 @@ def _attach_history(files: dict[str, _FileNode], measurement: JsonObject) -> Non
         node["churn"] = {**_churn_overlay(row), "stopped": row["stopped"]}
 
 
+def _attach_hubs(files: dict[str, _FileNode], history: JsonObject) -> None:
+    if history["status"] == "not measured":
+        status = history
+    else:
+        status = mapping(history.get("hub", _map_missing("no hub measurement in result")), "history hub")
+    if status.get("status") == "not measured":
+        reason = _map_text(status, REASON_FIELD)
+        for file in files.values():
+            file["hub"] = _map_missing(reason)
+        return
+    _require(condition=status.get("status") == "measured", field="history hub status")
+    churn = mapping(history["files"], "history files")
+    for path, file in files.items():
+        row = mapping(churn.get(path, {CROSS_MODULE_CHANGES: 0}), "history file")
+        count = _map_integer(row, CROSS_MODULE_CHANGES)
+        _require(condition=count >= 0, field=CROSS_MODULE_CHANGES)
+        file["hub"] = {"status": "measured", CROSS_MODULE_CHANGES: count}
+
+
 def _function_complexity(node: _FunctionNode) -> int | None:
     for row in node["crap"].values():
         if row["status"] == "measured":
@@ -2292,7 +2329,8 @@ def _map_owners(checks: list[_MapCheck]) -> dict[str, str] | None:
     return None
 
 
-def _derive_map_owners(paths: Iterable[str]) -> dict[str, str]:
+def derive_module_owners(paths: Iterable[str]) -> dict[str, str]:
+    """Assign paths to top-level folders, using root for top-level files."""
     owners = {}
     for path in paths:
         folder, separator, _ = path.partition("/")
@@ -2460,6 +2498,7 @@ def _map_tree(
         if _declares_measurement(check, "function_measurements"):
             _attach_function_measurements(files, check, owners, function_rows)
     _attach_history(files, source.history)
+    _attach_hubs(files, source.history)
     _finish_files(files, source.checks, source.history)
     definitions = _map_public_definitions(owners, function_rows, survey_definitions)
     return _map_modules(files, findings, source, edges, definitions)
@@ -2559,12 +2598,12 @@ def _map_ownership(
     document: JsonObject, inventory: list[JsonObject], checks: list[_MapCheck], *, survey: bool,
 ) -> tuple[dict[str, str], _Record]:
     if survey:
-        return _derive_map_owners(_map_text(row, PATH_FIELD) for row in inventory), _DERIVED_OWNERSHIP
+        return derive_module_owners(_map_text(row, PATH_FIELD) for row in inventory), _DERIVED_OWNERSHIP
     owners = _map_owners(checks)
     if owners is not None:
         return owners, {"status": "measured"}
     paths = _map_code_paths(document, inventory, checks)
-    return _derive_map_owners(paths), _DERIVED_OWNERSHIP
+    return derive_module_owners(paths), _DERIVED_OWNERSHIP
 
 
 def _read_map_input(

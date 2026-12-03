@@ -73,6 +73,7 @@ class AdapterName:
     """Adapter identifiers shared by policy and reporting."""
 
     API_SHAPE = "api_shape"
+    CHANGE_HUB = "change_hub"
     CLONES = "clones"
     COMMAND = "command"
     COMMENTS = "comments"

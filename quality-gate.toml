@@ -433,6 +433,14 @@ classes = ["entry", "python", "test", "hooks", "elisp", "elisp-suite"]
 suites = ["tests/test_*.py", "tests/elisp/*-tests.el"]
 baseline = "quality-gate-module-graph.toml"
 
+[checks.change-hub]
+adapter = "change_hub"
+tier = 1
+enforcement = "enforced"
+min_cross_module_changes = 31
+reasons.min_cross_module_changes = "GHS 12-03: in the 500 first-parent commits through 415e933, 482 changed at most 30 files. Parallel replay found conflicts in 167 of 499 adjacent pairs, with 711 file hits. All top 20 files had a hit, and the 31-change cutoff also includes the tied 21st file. These 21 files account for 344 of the 711 hits."
+baseline = "quality-gate-change-hub.toml"
+
 [checks.surface-owner]
 adapter = "surface_owner"
 tier = 1
