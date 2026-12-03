@@ -1631,6 +1631,26 @@ decoded_sha256 = "{decoded_pin or hashlib.sha256(record).hexdigest()}"
                 replay.return_value = invalid
                 self.assertEqual(secrets._unique_direct_rows([parsed], {0}, replay, archive_depth=1), set())
 
+    def test_verified_batches_pair_targets_and_prefer_the_timeout(self) -> None:
+        completed = runner.RunResult((), "completed", 0)
+        timeout = runner.RunResult((), "budget", None)
+        launch = mock.Mock(return_value=[completed, timeout])
+        execution = secrets._VerifiedScannerExecution(
+            open_parent=files.parent_fd, run=mock.Mock(), run_batch=launch,
+            git_run=partial(secrets._secrets_git_command, self.repo, 60),
+        )
+        targets = [["first.json"], ["second.json"]]
+        with mock.patch.object(secrets, "_scanner_targets", return_value=targets):
+            batches = secrets._run_verified_batches(
+                self.evidence, ["first.json", "second.json"], ["scanner"], execution,
+            )
+        self.assertEqual(batches.reports, list(zip(targets, [completed, timeout], strict=True)))
+        self.assertEqual(batches.failure, timeout)
+        launch.assert_called_once_with(
+            [["scanner", "--", "first.json"], ["scanner", "--", "second.json"]],
+        )
+        execution.run.assert_not_called()
+
     def test_interrupted_verified_scan_discards_child_output(self) -> None:
         child = runner.RunResult(
             (), "budget", None, stdout=b"incomplete report", stderr=b"scanner output",
