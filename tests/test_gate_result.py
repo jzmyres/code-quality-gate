@@ -82,7 +82,7 @@ class RepoMapProjectionTests(unittest.TestCase):
             "satisfied": False, "reason": "driver unavailable", "findings": [],
         }
         finished = {
-            "id": "tree", "adapter": "module_tree", "execution": "completed", "outcome": "pass",
+            "id": "tree", "adapter": "module_graph", "execution": "completed", "outcome": "pass",
             "satisfied": True, "reason": None, "findings": [], "measurement": {"modules": ["a.py"]},
         }
         document["checks"] = [skipped, finished]

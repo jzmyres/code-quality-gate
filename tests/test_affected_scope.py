@@ -137,10 +137,6 @@ tier = 1
 enforcement = "enforced"
 classes = ["source"]
 
-[checks.tree]
-adapter = "module_tree"
-tier = 1
-enforcement = "enforced"
 """
 
 CHARACTERS = """
@@ -590,7 +586,7 @@ class GateDeltaTests(FixtureCase):
             left, right = targeted[key], full[key]
             if key == "measurement":
                 if isinstance(right, dict) and "modules" in right and full["adapter"] in {
-                    "module_graph", "module_tree", "module-contracts",
+                    "module_graph", "module-contracts",
                 }:
                     right = _graph_aggregates(right)
             elif key == "test_results":
@@ -1187,17 +1183,17 @@ reasons.commits = "include the commits in the fixture history"
         self.assertFalse(fixture_mapping(report["prune"], "prune")["performed"])
         self.assertEqual(path.read_bytes(), before)
 
-    def graph_findings(self, root: Path) -> tuple[set[str], set[str]]:
+    def graph_findings(self, root: Path, *, historical: bool = False) -> tuple[set[str], set[str]]:
+        checks = ("module-graph", "module-tree") if historical else ("module-graph",)
         result = subprocess.run(
-            [*self.python_prefix(), str(root / "qg.py"), "check",
-             "--only", "module-graph", "module-tree", "--json"],
+            [*self.python_prefix(), str(root / "qg.py"), "check", "--only", *checks, "--json"],
             cwd=root, env=self.env(self.tool_env()), capture_output=True, text=True, timeout=120,
         )
         document = self.parse_json(result)
         self.assertTrue(document["checks"], output(result))
         graph = self.check_by_id(document, "module-graph")
-        tree = self.check_by_id(document, "module-tree")
-        for check in (graph, tree):
+        for identifier in checks:
+            check = self.check_by_id(document, identifier)
             self.assertEqual(check["execution"], "completed", output(result))
             self.assertTrue(report_value(check, "measurement", "edges"), output(result))
             self.assertFalse(report_value(check, "measurement", "reader_refusals"), output(result))
@@ -1206,7 +1202,15 @@ reasons.commits = "include the commits in the fixture history"
             for row in report_rows(graph, "findings")
             if "cycle" in report_object(row, "measurement")
         }
-        return cycles, {report_text(row, "subject") for row in report_rows(tree, "findings")}
+        folder_check = self.check_by_id(document, "module-tree") if historical else graph
+        folders = {
+            report_text(row, "subject")
+            for row in report_rows(folder_check, "findings")
+            if report_object(row, "measurement").get("rule") in {
+                "subtree-internal", "ancestor-internal", "folder-cycle",
+            }
+        }
+        return cycles, folders
 
     def test_no_new_graph_cycle_or_tree_finding_relative_to_db07ec9(self) -> None:
         self.repo = self.base / "graph-base"
@@ -1216,7 +1220,7 @@ reasons.commits = "include the commits in the fixture history"
             archive.extractall(self.repo, filter="data")
         files.git(self.repo, ["init", "-q"], "gate delta base repository")
         files.git(self.repo, ["add", "-A"], "gate delta base inventory")
-        base_cycles, base_tree = self.graph_findings(self.repo)
+        base_cycles, base_tree = self.graph_findings(self.repo, historical=True)
         cycles, tree = self.graph_findings(GATE)
         self.assertEqual(cycles - base_cycles, set())
         self.assertEqual(tree - base_tree, set())

@@ -46,7 +46,6 @@ from .adapters import (
 from .files import (
     BUILTIN_RESULT_KINDS,
     CheckScope,
-    CheckSelection,
     DiffBase,
     DiffBaseOverride,
     GitInspectionError,
@@ -430,9 +429,7 @@ def _measure_baseline(context: AdapterContext, descriptor: AdapterDescriptor) ->
         entries = load_check_baseline(check)
     except GateError:
         return _measure_adapter(context, descriptor)
-    selected = context.files
-    if check.adapter != AdapterName.MODULE_TREE:
-        selected, _ = select_files(context.config, check, context.files, context.classes)
+    selected, _ = select_files(context.config, check, context.files, context.classes)
     scope = baseline_scope(context.root, check.adapter, entries, set(selected))
     effective = replace(check, effective_baseline=tuple(scope.entries))
     token = UNSELECTED_SUBJECTS.set(scope.unselected)
@@ -905,8 +902,6 @@ def _run_selected_check(
     if workspace.inventory_code != 0:
         result = _skipped(check)
         print(f"check: {check.id}: {result.reason}", file=sys.stderr)
-        if check.adapter == "module_tree":
-            result.report_fields["selection"] = CheckSelection({}, {}, "inventory failed").report()
         return result
     evidence_dir = directory / check.id
     evidence_dir.mkdir()
@@ -925,7 +920,7 @@ def _run_selected_check(
 
 
 def _read_only_graph_check(adapter: str) -> bool:
-    return adapter in {AdapterName.MODULE_GRAPH, AdapterName.MODULE_TREE}
+    return adapter == AdapterName.MODULE_GRAPH
 
 
 def _snapshot_graph_languages(root: Path, config: Config, classes: dict[str, str], cache: GraphCache) -> None:

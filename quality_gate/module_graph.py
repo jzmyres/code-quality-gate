@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import ast
+import json
 import os.path
 import symtable
 import sys
@@ -9,16 +10,17 @@ import time
 import tokenize
 from collections import defaultdict, deque
 from collections.abc import Callable, Iterable, Iterator, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from fnmatch import fnmatchcase
 from operator import itemgetter
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Final, NamedTuple, NotRequired, TypedDict
 
 from . import languages, policy, ratchet, static_findings
 from .adapter_core import AdapterContext, AdapterDescriptor, LanguageRegistry
 from .files import (
     PYTHON_SUFFIX,
+    CheckSelection,
     InventoryClasses,
     MeasurementUnavailableError,
     partition_languages,
@@ -570,6 +572,8 @@ def _measure_graph(
     reverse_edges = [reverse for _, reverse in sourcer_pairs]
     outgoing, incoming = _adjacency(modules, [*edges, *reverse_edges])
     cycles = _graph_cycles(outgoing, incoming, sourcer_pairs)
+    cycles.extend(_self_cycles(outgoing))
+    cycles.sort(key=itemgetter(0))
     suite_edges = _suite_imports(edges, _matched_paths(modules, spec.suites))
     programs = _matched_paths(modules, spec.programs)
     program_edges = _program_dependencies(edges, programs, test_sources)
@@ -617,6 +621,12 @@ def _graph_cycles(
         (component, sourcer_cycles.get(index) or _shortest_cycle(component, outgoing))
         for index, component in enumerate(components)
     ]
+
+
+def _self_cycles(outgoing: Outgoing) -> Iterator[Cycle]:
+    for path, neighbors in outgoing.items():
+        if path in neighbors:
+            yield [path], (neighbors[path],)
 
 
 def _legacy_edges(edges: list[Edge]) -> list[Edge]:
@@ -678,8 +688,8 @@ def _directory_layer(depth: int, parents: dict[str, tuple[str, ...]], edges: lis
     return _DirectoryLayer(depth, directories, pairs, components)
 
 
-def directory_layers(extraction: Extraction) -> Iterator[_DirectoryLayer]:
-    """Visit the folder projections used by the module tree in increasing depth."""
+def _directory_layers(extraction: Extraction) -> Iterator[_DirectoryLayer]:
+    """Visit the folder projections used by the folder rules in increasing depth."""
     parents = {path: Path(path).parts[:-1] for path in extraction.modules}
     edges = sorted(extraction.edges)
     for depth in range(max(map(len, parents.values()), default=-1) + 1):
@@ -699,28 +709,143 @@ def _directory_rollup(layer: _DirectoryLayer) -> _DirectoryRollup:
     )
 
 
-def _file_cycles(edges: list[Edge], components: list[list[str]]) -> list[tuple[Edge, ...]]:
-    membership = _cycle_membership(components)
-    groups = defaultdict(list)
-    for edge in edges:
-        if edge.source == edge.target or _internal_group(edge.source, edge.target, membership):
-            groups[edge.source, edge.target, edge.kind].append(edge)
-    return [tuple(groups[key]) for key in sorted(groups)]
+def _conventional_interfaces(
+    source_initializers: Mapping[str, str | None], root_name: str,
+) -> dict[str, set[str]]:
+    conventional: dict[str, set[str]] = defaultdict(set)
+    for path, initializer in source_initializers.items():
+        file = PurePosixPath(path)
+        folder_name = file.parent.name or root_name
+        if folder_name in (file.name, file.stem) or file.name == initializer:
+            conventional[file.parent.as_posix()].add(path)
+    return conventional
 
 
-def measure_tree(
-    extraction: Extraction, languages: Mapping[str, str | None],
-) -> tuple[static_findings.ReportFields, list[tuple[Edge, ...]]]:
-    """Project resolved edges into file relationships and directory rollups."""
-    modules = extraction.modules
-    edges = sorted(extraction.edges)
-    outgoing, incoming = _adjacency(modules, edges)
-    cycles = _file_cycles(edges, _components(outgoing, incoming))
-    return {
-        **_graph_report(extraction, outgoing, incoming, len(cycles)),
-        _TREE: _module_tree(modules, languages),
-        _DIRECTORY_ROLLUPS: [_directory_rollup(layer) for layer in directory_layers(extraction)],
-    }, cycles
+def _declared_interfaces(
+    folders: set[str], modules: Mapping[str, ModuleDef],
+) -> dict[str, set[str]]:
+    declared: dict[str, set[str]] = defaultdict(set)
+    for name, module in modules.items():
+        if name in folders:
+            declared[name].update(
+                path for path in module.entry_points if PurePosixPath(path).is_relative_to(name)
+            )
+        for path in module.entry_points:
+            declared[PurePosixPath(path).parent.as_posix()].add(path)
+    return declared
+
+
+_ANCESTOR_INTERNAL: Final = "ancestor-internal"
+_SUBTREE_INTERNAL: Final = "subtree-internal"
+_FOLDER_CYCLE: Final = "folder-cycle"
+
+
+def _bypassed_boundary(
+    edge: Edge, interfaces: Mapping[str, set[str]],
+) -> tuple[str, str] | None:
+    target_folder = PurePosixPath(edge.target).parent
+    source_folder = PurePosixPath(edge.source).parent
+    if target_folder in source_folder.parents:
+        folder = target_folder.as_posix()
+        return None if edge.target in interfaces.get(folder, ()) else (_ANCESTOR_INTERNAL, folder)
+    for boundary in reversed((target_folder, *target_folder.parents)):
+        folder = boundary.as_posix()
+        if not source_folder.is_relative_to(boundary) and edge.target not in interfaces.get(folder, ()):
+            return _SUBTREE_INTERNAL, folder
+    return None
+
+
+def _entry_points(folder: str, interfaces: Mapping[str, set[str]]) -> str:
+    return ", ".join(sorted(interfaces.get(folder, ()))) or "no entry points"
+
+
+def _located_edges(edges: list[Edge]) -> tuple[ratchet.Location, ...]:
+    return tuple(dict.fromkeys(ratchet.Location(edge.source, edge.line, edge.line) for edge in edges))
+
+
+def _subject(parts: tuple[str, ...]) -> str:
+    """Keep a relationship subject distinct from the ratchet's path-qualified file subjects."""
+    return json.dumps(parts, separators=(",", ":")).replace(":", r"\u003a")
+
+
+def _interface_finding(
+    identity: tuple[str, str, str, str, str], edges: list[Edge], interfaces: Mapping[str, set[str]],
+) -> ratchet.Finding:
+    rule, folder, source, target, _ = identity
+    locations = _located_edges(edges)
+    entry_points = sorted(interfaces.get(folder, ()))
+    relation = "ancestor" if rule == _ANCESTOR_INTERNAL else "subtree"
+    message = (f"{', '.join(map(str, locations))} -> {target} bypasses {relation} {folder} "
+               f"interface ({_entry_points(folder, interfaces)})")
+    return ratchet.Finding(
+        _subject(identity), 1, message,
+        dict(rule=rule, folder=folder, source=source, target=target, interface=entry_points,
+             occurrences=[edge.to_json() for edge in edges]), locations,
+    )
+
+
+def _interface_findings(
+    edges: list[Edge], interfaces: Mapping[str, set[str]], test_suites: frozenset[str],
+) -> list[ratchet.Finding]:
+    groups: dict[tuple[str, str, str, str, str], list[Edge]] = defaultdict(list)
+    for edge in sorted(edges):
+        if languages.is_native_test_path(edge.source, test_suites):
+            continue
+        if boundary := _bypassed_boundary(edge, interfaces):
+            groups[(*boundary, edge.source, edge.target, edge.kind)].append(edge)
+    return [_interface_finding(identity, edges, interfaces) for identity, edges in sorted(groups.items())]
+
+
+def _folder_cycle_finding(
+    component: tuple[str, ...], pairs: list[tuple[str, str, Edge]], interfaces: Mapping[str, set[str]],
+) -> ratchet.Finding:
+    entry_points = {folder: sorted(interfaces.get(folder, ())) for folder in component}
+    edges = [edge for _, _, edge in pairs]
+    details = dict.fromkeys(
+        f"{edge.source}:{edge.line} -> {edge.target} "
+        f"({target} interface: {_entry_points(target, interfaces)})"
+        for _, target, edge in pairs
+    )
+    message = f"Folder cycle [{', '.join(component)}] via {', '.join(details)}"
+    return ratchet.Finding(
+        _subject((_FOLDER_CYCLE, *component)), 1, message,
+        dict(rule=_FOLDER_CYCLE, component=list(component), interfaces=entry_points,
+             occurrences=[edge.to_json() for edge in edges]), _located_edges(edges),
+    )
+
+
+def _folder_cycle_findings(
+    layers: list[_DirectoryLayer], interfaces: Mapping[str, set[str]],
+) -> list[ratchet.Finding]:
+    cycles: dict[tuple[str, ...], list[tuple[str, str, Edge]]] = {}
+    for layer in layers:
+        for component, pairs in layer.cyclic_pairs().items():
+            cycles.setdefault(component, pairs)
+    return [
+        _folder_cycle_finding(component, pairs, interfaces)
+        for component, pairs in sorted(cycles.items())
+    ]
+
+
+def _folder_findings(
+    context: AdapterContext, graph: Extraction, source_kinds: dict[str, str],
+    layers: list[_DirectoryLayer],
+) -> list[ratchet.Finding]:
+    suites = frozenset(
+        suite for language in set(source_kinds.values())
+        for suite in languages.shape_suites(context, language)
+    )
+    records = languages.language_records(context.language_drivers)
+    initializers = {
+        path: records[language].module_initializer for path, language in source_kinds.items()
+    }
+    interfaces = _conventional_interfaces(initializers, context.root.name)
+    folders = {parent.as_posix() for path in source_kinds for parent in PurePosixPath(path).parents}
+    interfaces.update(_declared_interfaces(folders, context.config.modules))
+    return [
+        *_interface_findings(graph.edges, interfaces, suites),
+        *_folder_cycle_findings(layers, interfaces),
+    ]
 
 
 _GRAPH_COUNTS = {
@@ -879,11 +1004,11 @@ def _module_graph_spec(raw: RawTable, root: Path, path: Path, key: str) -> Parse
     suites = optional_string_list(raw, "suites", path, f"{key}.suites")
     programs = optional_string_list(raw, "programs", path, f"{key}.programs")
     spec = _GraphSpec(classes, suites, programs)
-    return ParsedSpec(spec, "module-graph/1", ("static",), threshold=0,
-                      baseline=baseline_path(raw, root, path, key))
+    ceiling = policy.zero_ceiling_spec(raw, path, key, "module-graph/2", allow_min=True)
+    return replace(ceiling, spec=spec, baseline=baseline_path(raw, root, path, key))
 
 
-def graph_finding(
+def _graph_finding(
     subject: str,
     edges: tuple[Edge, ...],
     **measurement: str | list[str] | list[dict[str, str | int]] | dict[str, str | int] | None,
@@ -907,7 +1032,7 @@ def _graph_cycle_finding(component: list[str], cycle: tuple[Edge, ...]) -> ratch
     route = " -> ".join([*(edge.source for edge in cycle), cycle[0].source])
     kinds = {edge.kind for edge in cycle}
     kind = cycle[0].kind if len(kinds) == 1 else "dependency"
-    return graph_finding(
+    return _graph_finding(
         f"Cyclic {kind} ({route}), component [{', '.join(component)}]", cycle,
         component=component, cycle=[edge.to_json() for edge in cycle],
     )
@@ -919,14 +1044,14 @@ def _graph_findings(
 ) -> list[ratchet.Finding]:
     findings = [_graph_cycle_finding(component, cycle) for component, cycle in cycles]
     findings.extend(
-        graph_finding(
+        _graph_finding(
             f"Suite {edge.kind} ({edge.source} -> {edge.target}) at line {edge.line}",
             (edge,), edge=edge.to_json(),
         )
         for edge in suite_edges
     )
     findings.extend(
-        graph_finding(
+        _graph_finding(
             f"Dependency on program ({edge.source} -> {edge.target}) at line {edge.line}",
             (edge,), edge=edge.to_json(),
         )
@@ -1017,7 +1142,7 @@ def _print_graph_diagnostics(context: AdapterContext, rows: Iterable[LocatedDiag
         print(f"{context.prefix}: {row['file']}:{row['line']}: {row['message']}", file=sys.stderr)
 
 
-def report_graph_diagnostics(context: AdapterContext, graph: Extraction) -> None:
+def _report_graph_diagnostics(context: AdapterContext, graph: Extraction) -> None:
     """Emit reader diagnostics once for each cached complete graph."""
     cache = context.graph_cache
     if cache is None or id(graph) not in cache.diagnosed:
@@ -1026,7 +1151,7 @@ def report_graph_diagnostics(context: AdapterContext, graph: Extraction) -> None
             cache.diagnosed.add(id(graph))
 
 
-def graph_error(
+def _graph_error(
     context: AdapterContext, start: float, error: Exception, partial: DependencyEvidence,
 ) -> CheckResult:
     """Include the dependency evidence collected before a graph error."""
@@ -1035,6 +1160,11 @@ def graph_error(
         result.measurement = measurement_payload(partial.report())
         _print_graph_diagnostics(context, partial.reader_refusals)
     return result
+
+
+_GRAPH_RULES = (
+    _ANCESTOR_INTERNAL, "cycle", _FOLDER_CYCLE, "program-dependency", _SUBTREE_INTERNAL, "suite-import",
+)
 
 
 def _run_module_graph(context: AdapterContext) -> CheckResult:
@@ -1052,23 +1182,36 @@ def _run_module_graph(context: AdapterContext) -> CheckResult:
         measurement, cycles, suite_edges, program_edges = _measure_graph(
             graph, spec, test_sources=test_sources,
         )
+        layers = list(_directory_layers(graph))
+        findings = _graph_findings(cycles, suite_edges, program_edges)
+        findings.extend(_folder_findings(context, graph, source_kinds, layers))
+        measurement = {
+            **measurement,
+            "rules": list(_GRAPH_RULES),
+            "value": len(findings),
+            _TREE: _module_tree(graph.modules, source_kinds),
+            _DIRECTORY_ROLLUPS: [_directory_rollup(layer) for layer in layers],
+        }
     except (GateError, ValueError, RecursionError) as error:
-        return graph_error(context, start, error, partial)
-    report_graph_diagnostics(context, graph)
-    findings = _graph_findings(cycles, suite_edges, program_edges)
-    return finish_ratchet(
+        return _graph_error(context, start, error, partial)
+    _report_graph_diagnostics(context, graph)
+    result = finish_ratchet(
         check,
         context.prefix,
         start,
         f"{len(graph.modules)} modules measured",
         record=RatchetRecord(
             findings=findings, entries=entries, measurement=measurement_payload(measurement),
-            domain=tree_domain(graph.evidence, findings),
+            domain=_graph_domain(graph.evidence, findings),
         ),
     )
+    reason = context.selection.reason if context.selection is not None else "full run"
+    selection = CheckSelection(dict.fromkeys(source_kinds, reason), {}, reason)
+    result.report_fields["selection"] = selection.report()
+    return result
 
 
-def tree_domain(evidence: DependencyEvidence, findings: list[ratchet.Finding]) -> ratchet.Domain:
+def _graph_domain(evidence: DependencyEvidence, findings: list[ratchet.Finding]) -> ratchet.Domain:
     """Use the graph's coverage to determine which file subjects were measured."""
     if evidence.reader_refusals:
         return ratchet.Domain.of_subjects([finding.subject for finding in findings])

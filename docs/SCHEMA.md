@@ -476,7 +476,7 @@ The profile is defined in [`quality_gate/profile.py`](../quality_gate/profile.py
 coverage requirement means a check for the adapter must select files of each applicable detected
 language with enforcement set to `enforced`.
 Ordinary check selection comes from `[classes.NAME].checks`. The module graph uses
-`[checks.ID].classes`. The module tree and folder interface checks measure the whole tree.
+`[checks.ID].classes`.
 Repository-wide requirements without a language condition apply to every consumer.
 
 | Adapter | Required | Languages or scope | Standard threshold |
@@ -494,7 +494,6 @@ Repository-wide requirements without a language condition apply to every consume
 | `lint` | Yes | Python, Emacs Lisp | 0 |
 | `module_contracts` | Yes | Repository | — |
 | `module_graph` | Yes | Python, Emacs Lisp, Bash | 0 |
-| `module_tree` | Yes | Python, Emacs Lisp, Bash, across the whole tree | 0 |
 | `names` | Yes | Python, Emacs Lisp | 0 |
 | `python_crap` | Yes | Python | 6 |
 | `mutation` | No | Python, Emacs Lisp, Bash | 0 |
@@ -572,7 +571,7 @@ Set the top-level key `python_import_roots = ["src"]` when `src/pkg/mod.py` is i
 paths. Use `.` for the repository root. It defaults to `["."]`. Roots must exist as directories
 without symlink components when the analysis runs.
 
-The module graph, module tree, and module contracts search those directories
+The module graph and module contracts search those directories
 in order for absolute imports and then search the importing file's directory. A relative import
 starts from the package containing the importing file under its most specific configured root.
 When no configured root contains the file, relative imports resolve from the file's own directory.
@@ -590,7 +589,7 @@ The `module_graph` adapter requires `classes`, a nonempty array of inventory cla
 It reads supported Python, Emacs Lisp, and Bash files in those classes. The optional
 `suites` and `programs` arrays contain case-sensitive `fnmatch` patterns for
 repository-relative paths and default to empty arrays. The fixed maximum threshold is zero.
-An optional `baseline` uses metric version `module-graph/1`.
+An optional `baseline` uses metric version `module-graph/2`.
 
 A Python `from P import N` edge points to `P.N` when that module is in scope and
 otherwise points to `P` when it is in scope. Each measured alias uses the import
@@ -620,22 +619,15 @@ line and `target_line` is the definition line. A cyclic component with such a pa
 shows that pair as its cycle witness, with both coordinates in the finding's
 `locations`. The reverse edge participates in the module graph's cycle and fan counts.
 
-### Module tree policy
+#### Folder rules
 
-The `module_tree` adapter measures the entire supported inventory, including files in
-classes whose `checks` array omits it. It measures those paths whenever selected,
-including with `--base` or `--only`. It reports static evidence with complete finding
-locations in the `architecture` layer, metric version `module-tree/2`, and a fixed maximum
-threshold of zero. The optional `baseline` path uses the standard baseline format. Only
-the common check fields and `baseline` are accepted. Specify `direction = "max"` or omit it.
+At their next gate pin bump, consumers delete the `[checks.module-tree]` table and use
+`module-graph/2` for the graph baseline. A policy using `adapter = "module_tree"` is refused
+with the check's ID in the error.
 
-The check uses one dependency extraction for its four rules. Ordinary unresolved
-evidence is advisory. Consumers delete their `[checks.tree-edges]` table at their next
-gate pin bump. The policy loader refuses the removed `tree_edges` adapter.
-
-The check's `measurement.rules` lists the evaluated rule IDs in sorted order,
-including rules that produced no findings. `measurement.value` counts findings from
-all four rules before applying the baseline.
+The same extraction supplies the file and folder rules. The check's `measurement.rules`
+lists the evaluated rule IDs in sorted order, including rules that produced no findings.
+`measurement.value` counts findings before applying the baseline.
 
 Every folder containing measured sources directly or transitively has an interface.
 It exposes Python `__init__.py` and measured files whose name or stem matches the folder
@@ -653,27 +645,24 @@ paths), and `occurrences` (resolved file edges).
 
 | `rule` | Diagnostic |
 | --- | --- |
-| `file-cycle` | A distinct cyclic file edge, including a self-loop. |
 | `subtree-internal` | `a/x.py:1 -> b/internal/z.py bypasses subtree b interface (b/__init__.py)` |
 | `ancestor-internal` | `a/child/x.py:2 -> a/helper.py bypasses ancestor a interface (a/__init__.py)` |
 | `folder-cycle` | `Folder cycle [a, b] via a/x.py:1 -> b/b.py (b interface: b/b.py), b/x.py:1 -> a/a.py (a interface: a/a.py)` |
 
 Test paths and configured suite paths are exempt from the two bypass rules. Folder cycles
 include every resolved edge, including edges from tests and between entry points. The
-check uses the module tree's directory rollups and reports each distinct cyclic folder
+check uses the graph's directory rollups and reports each distinct cyclic folder
 component once, at its first depth. Cycle `measurement` has `rule`, sorted `component`, an
 `interfaces` map from folder to sorted entry point paths, and every cross-folder edge
 occurrence within that component.
 
 ### Static dependency extraction
 
-Graph, tree, folder interface checks, and module contracts use the same extraction. Completed
-evidence can be reused when their
-sorted Python, Lisp, and Bash partitions and effective Python roots match. Inventory
-supplies membership and language classification. Configured graph uses its policy
-classes, module contracts use resolved ownership paths, and tree uses the whole
-supported inventory. Dispatching a configured check other than graph or
-tree invalidates completed extraction and diagnostic reuse. Later consumers reread source
+Module graph and module contracts use the same extraction. Completed evidence can be reused
+when their sorted Python, Lisp, and Bash partitions and effective Python roots match.
+Inventory supplies membership and language classification. The graph uses its policy
+classes, and module contracts use resolved ownership paths. Dispatching another configured
+adapter invalidates completed extraction and diagnostic reuse. Later consumers reread source
 bytes from the same inventory. Inventory or language changes require a new invocation.
 
 The supported dependency forms and their operands are described in the [module graph
@@ -1058,7 +1047,6 @@ The same `tests` evidence identifies producers for verification and its
 | `parallel_variants` | `static` |
 | `path_scope` | `static` |
 | `module_graph` | `static` |
-| `module_tree` | `static` |
 | `surface_owner` | `static` |
 | `env_surface` | `static` |
 | `comments` | `static` |
@@ -1544,23 +1532,23 @@ starting with parameter syntax. The report uses the following message format.
 When every literal has the same value, the position list is empty and the
 message gives `none`.
 
-### Module tree baselines
+### Module graph baselines
 
-A module-tree baseline uses compact ASCII-escaped JSON arrays as subjects.
-Each subject has value `1`. Line moves and repeated occurrences preserve the subject.
+Each subject has value `1`. File-cycle subjects use the reported cycle route and component.
+Suite and program subjects include the reported edge line. Folder-rule subjects use compact
+ASCII-escaped JSON arrays. Line moves and repeated occurrences preserve folder-rule subjects.
 
 | Rule | Subject |
 | --- | --- |
-| `file-cycle` | `["file-cycle",null,source,target,kind]`. The second element is reserved and always JSON `null`. Changes to the cycle witness and rollup depth preserve the subject. |
 | `subtree-internal` and `ancestor-internal` | `[rule,folder,source,target,kind]`. Colons within paths are escaped as `\u003a`. |
 | `folder-cycle` | `["folder-cycle",folder,...]` with sorted folder paths. Colons within paths are escaped as `\u003a`. |
 
 ```toml
-check = "module-tree"
-metric_version = "module-tree/2"
+check = "module-graph"
+metric_version = "module-graph/2"
 
 [[entry]]
-subject = '["file-cycle",null,"pkg/a.py","pkg/b.py","import"]'
+subject = "Cyclic import (pkg/a.py -> pkg/b.py -> pkg/a.py), component [pkg/a.py, pkg/b.py]"
 bound = 1
 reason = "These modules share initialization during the migration"
 
@@ -2102,7 +2090,7 @@ Each `shared-entry-point` finding has the feature `file`, its `module`, the
 then protected path. Each `multi-module-file` finding has the target `file`, sorted
 dependent `modules` and a diagnostic `message`. Findings are ordered by target path.
 
-Graph, tree, folder interface checks, and module contracts share these fields in `measurement` when extraction
+The module graph and module contracts share these fields in `measurement` when extraction
 is available.
 
 | Field | Contents |
@@ -2116,23 +2104,24 @@ is available.
 | `outside_extractor` | The located `file`, `line`, and `message` projection of unresolved rows and refusals. Omitted when empty. |
 
 A hard failure after a validated refusal can report refusal evidence without a completed
-edge report. Graph and tree emit ordinary diagnostics once per completed extraction
+edge report. The module graph emits ordinary diagnostics once per completed extraction
 per reuse segment, including repeats within that emission. Contract findings keep their
-own diagnostics. Targeted graph, tree, and contract measurements report `module_count`, `edge_count` and
+own diagnostics. Targeted graph and contract measurements report `module_count`, `edge_count` and
 `provider_count`, preserve the findings and diagnostics, and omit the full path and edge lists.
 Where applicable they also report `fan_in_total`, `fan_out_total`, and directory rollup counts
 and cycle evidence.
 
-Graph and tree also report `fan_in` and `fan_out` as counts of distinct source and
-target neighbors, along with `value` and `threshold`. Graph `value` counts legacy
-findings. Those findings use one edge per source, target and line, preferring `import`
+The graph also reports `fan_in` and `fan_out` as counts of distinct source and
+target neighbors, along with `value` and `threshold`. File rules use one edge per source, target and line, preferring `import`
 or `require` over a coincident `path-load`. Cycle findings contain their sorted
 `component` and the shortest witness `cycle`, with lexicographically first edge
 sequence breaking ties. A component with a sourcer cycle chooses among cycles with
-a `sourcer-call` edge. Cycle findings apply to components with at least two files. Suite and
-program findings include their offending `edge`.
+a `sourcer-call` edge. Cycle findings cover components with at least two files and
+each self-dependency. Suite and program findings include their offending `edge`.
+The reported rule IDs are `ancestor-internal`, `cycle`, `folder-cycle`,
+`program-dependency`, `subtree-internal`, and `suite-import`.
 
-#### Module tree measurement
+#### Directory measurement
 
 `tree` is rooted at `.`. Each directory node has `path`, `directories`, and `files`.
 Each file node has `path` and the inventory `language` (`python`, `lisp`, or `bash`).
@@ -2147,17 +2136,7 @@ lists sorted strongly connected `component` arrays in component order. Each cycl
 `edges` includes all its internal cross-directory occurrences in file-edge order.
 An empty inventory gives an empty root and no rollups.
 
-A file edge is cyclic when the target can reach the source. File-cycle findings group all
-such occurrences by source, target and kind, including self-loops, chords and parallel
-kinds. Findings sort by that key. Each has `value = 1`, a
-[module-tree baseline subject](#module-tree-baselines), and `measurement` with
-`rule = "file-cycle"`, `boundary = null`, and the full `occurrences` array.
-There is one source line range per occurrence, in the same order. The tree's
-`measurement.value` counts findings from all four rules before applying the baseline.
-
-Tree `selection` lists all measured supported inventory paths with the run reason and
-an empty `left_out`. Extraction errors after input selection retain that selection.
-On inventory failure the result is unsupported with empty selection and no measurement.
+Graph `selection` lists the measured supported paths from the configured classes.
 
 An `env_surface` check reports `measurement.findings`, an array sorted by
 repository-relative `path` and one-based `line`. Each row has `name`, `path`,

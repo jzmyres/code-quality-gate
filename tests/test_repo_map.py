@@ -67,7 +67,8 @@ reasons.threshold = "make the small coverage fixture produce a finding"
 baseline = "quality-gate-crap.toml"
 
 [checks.tree]
-adapter = "module_tree"
+adapter = "module_graph"
+classes = ["python", "test"]
 tier = 1
 enforcement = "enforced"
 

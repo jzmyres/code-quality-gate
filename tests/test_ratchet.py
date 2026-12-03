@@ -538,9 +538,6 @@ class BaselineFileTests(unittest.TestCase):
                 ("command", "command", {}, False),
                 ("elisp_crap", "part:name.el:pkg:choose", {}, False),
                 ("elisp_crap", "deleted.el:pkg:choose", {}, True),
-                ("module_tree", '["file-cycle",null,"part:name.el","deleted.el","load"]', {}, True),
-                ("module_tree", "opaque-subject", {}, False),
-                ("module_tree", '["other",null,"deleted.el","missing.el","load"]', {}, False),
                 ("clones", "fingerprint", {"files": ["part:name.el", "deleted.el"]}, True),
                 ("clones", "fingerprint", {}, False),
             )

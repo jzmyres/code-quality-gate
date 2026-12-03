@@ -89,7 +89,8 @@ enforcement = "advisory"
 classes = ["python"]
 
 [checks.tree]
-adapter = "module_tree"
+adapter = "module_graph"
+classes = ["python"]
 tier = 1
 enforcement = "advisory"
 

@@ -26,7 +26,8 @@ __all__ = ()
 ORDER = ("elimination", "architecture", "interface", "shape", "detail")
 CHECKS = r"""
 [checks.tree]
-adapter = "module_tree"
+adapter = "module_graph"
+classes = ["python"]
 tier = 1
 enforcement = "enforced"
 baseline = "tree.toml"
@@ -128,13 +129,14 @@ class HistoricalBoundsTests(FixtureCase):
         advisory = ADVISORY + 'baseline = "detail.toml"\n'
         candidate = BASE_CONFIG + advisory + interface + 'baseline = "interface.toml"\n' + """
 [checks.tree]
-adapter = "module_tree"
+adapter = "module_graph"
+classes = ["python"]
 tier = 1
 enforcement = "enforced"
 baseline = "tree.toml"
 """
         self.write_config(candidate + RETIRED_CHECK)
-        self.add_file("tree.toml", baseline("tree", "module-tree/2", "a.py", 2))
+        self.add_file("tree.toml", baseline("tree", "module-graph/2", "a.py", 2))
         self.add_file("detail.toml", baseline("detail", "command-exit/0", "command", 1))
         self.add_file("interface.toml", baseline("interface", "command-exit/1", "command", 1))
         self.commit_all("Store architecture and interface bounds")
@@ -180,7 +182,7 @@ baseline = "graph.toml"
         self.write_config(self.config + self.graph_classes)
         self.graph_bound(2)
 
-    def graph_bound(self, bound: int | None, *, metric: str = "module-graph/1") -> None:
+    def graph_bound(self, bound: int | None, *, metric: str = "module-graph/2") -> None:
         self.add_file("graph.toml", baseline("graph", metric, "a.py", bound))
 
     def write_graph_policy(self, enforcement: str) -> None:
@@ -220,7 +222,7 @@ baseline = "graph.toml"
                 self.assertEqual(result.returncode, 0, output(result))
                 self.assertEqual(order["growth"], [])
                 self.assertEqual(order["metric_changes"], [
-                    {"id": "graph", "base_version": "module-graph/0", "head_version": "module-graph/1"},
+                    {"id": "graph", "base_version": "module-graph/0", "head_version": "module-graph/2"},
                 ])
 
     def test_layer_order_reads_the_stored_version_of_a_base_advisory(self) -> None:
@@ -240,7 +242,7 @@ baseline = "graph.toml"
         self.assertEqual(result.returncode, 0, output(result))
         self.assertEqual(order["status"], "pass", output(result))
         self.assertEqual(report_array(order, "metric_changes"), [
-            {"id": "graph", "base_version": "module-graph/0", "head_version": "module-graph/1"},
+            {"id": "graph", "base_version": "module-graph/0", "head_version": "module-graph/2"},
         ])
 
     def test_layer_order_allows_a_tightened_bound_when_another_metric_changes(self) -> None:
@@ -277,7 +279,7 @@ enforcement = "advisory"
             "unavailable (adapter unavailable_adapter no longer registered)", RETIRED_NOTICE,
         ])
         self.assertEqual(report_array(order, "metric_changes"), [
-            {"id": "graph", "base_version": "module-graph/0", "head_version": "module-graph/1"},
+            {"id": "graph", "base_version": "module-graph/0", "head_version": "module-graph/2"},
         ])
 
     def test_layer_order_refuses_a_raised_bound_with_equal_metric_versions(self) -> None:
@@ -335,7 +337,7 @@ class LayerOrderTests(FixtureCase):
         self.commit_all("Store architecture and detail debt")
 
     def tree(self, bound: int | None) -> None:
-        self.add_file("tree.toml", baseline("tree", "module-tree/2", "tree-subject", bound))
+        self.add_file("tree.toml", baseline("tree", "module-graph/2", "tree-subject", bound))
 
     def crap(self, bound: int | None) -> None:
         self.add_file("crap.toml", baseline("crap", "python-lines/1", "app.py:choose", bound))

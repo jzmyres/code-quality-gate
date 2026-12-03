@@ -13,7 +13,6 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Protocol
 
-from .json_input import load_json
 from .policy import BaselineEntry as BaselineEntry
 from .policy import GateError as GateError
 from .policy import BASELINE_FILES, AdapterName, CheckDef, PolicyAdapter, UnsupportedError, describe, unique
@@ -178,17 +177,6 @@ class RatchetResult:
     stale: tuple[str, ...] = ()
 
 
-def _cycle_paths(subject: str) -> tuple[str, ...]:
-    try:
-        row = load_json(subject)
-    except (ValueError, RecursionError):
-        return ()
-    match row:
-        case ["file-cycle", None, str(source), str(target), str()]:
-            return source, target
-    return ()
-
-
 def _longest_subject_path(root: Path, path: str) -> str:
     """Look for the longest existing path when the definition name contains colons."""
     candidate = path
@@ -211,8 +199,6 @@ def _file_subject_paths(subject: str, root: Path, adapter: str) -> tuple[str, ..
 def _subject_paths(entry: BaselineEntry, root: Path, adapter: str) -> tuple[str, ...]:
     if adapter == AdapterName.CLONES:
         return tuple(entry.extras.get(BASELINE_FILES, ()))
-    if adapter == AdapterName.MODULE_TREE:
-        return _cycle_paths(entry.subject)
     if adapter in {AdapterName.COMMAND, AdapterName.TEST_COST}:
         return ()
     return _file_subject_paths(entry.subject, root, adapter)

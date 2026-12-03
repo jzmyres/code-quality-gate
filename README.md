@@ -75,7 +75,7 @@ in how each one invokes the gate.
 
 | Consumer | Language | `[code]` | Classes, then checks | How it runs the gate |
 | --- | --- | --- | --- | --- |
-| This repository | Python, with Emacs Lisp helpers and a Git hook | `*.py`, `*.sh`, `*.el`; shebangs `sh`, `bash`, `python*` | `python`, `entry`, `test`, `hooks`, `elisp`, `elisp-suite`, `config`, `ci`, `make-toml`, `doc`, `fixture`. Checks in policy order are `module-contracts`, `secrets`, `module-graph`, `module-tree`, `surface-owner`, `api-shape`, `lint`, `names`, `types`, `untyped-interior`, `clones`, `source-chars`, `path-scope`, `comments`, `swallowed_errors`, `compat_shims`, `speculative_generality`, `domain_model`, `env_surface`, `tests`, `crap`, `shell-crap`, `shape`, `native-shape`, `variant-dispatch`, `parallel-variants`, `verification`, `elisp-tests`, `elisp-crap`, `test-cost`, and `fails-first`. | `make check` runs `python3 -I qg.py check --full`. CI runs on pushes to `main` and on manual dispatch. |
+| This repository | Python, with Emacs Lisp helpers and a Git hook | `*.py`, `*.sh`, `*.el`; shebangs `sh`, `bash`, `python*` | `python`, `entry`, `test`, `hooks`, `elisp`, `elisp-suite`, `config`, `ci`, `make-toml`, `doc`, `fixture`. Checks in policy order are `module-contracts`, `secrets`, `module-graph`, `surface-owner`, `api-shape`, `lint`, `names`, `types`, `untyped-interior`, `clones`, `source-chars`, `path-scope`, `comments`, `swallowed_errors`, `compat_shims`, `speculative_generality`, `domain_model`, `env_surface`, `tests`, `crap`, `shell-crap`, `shape`, `native-shape`, `variant-dispatch`, `parallel-variants`, `verification`, `elisp-tests`, `elisp-crap`, `test-cost`, and `fails-first`. | `make check` runs `python3 -I qg.py check --full`. CI runs on pushes to `main` and on manual dispatch. |
 | A shell and Python agent harness | Shell and Python | `*.py`, `*.sh`; shebangs `sh`, `bash`, `python*` | `python`, `test`, `shell-tested`, `shell-sourced`, `shell-probe`, `config`, `build`, `doc`, `gate`; command checks for Ruff, ShellCheck and JSON, `clones`, `tests` (`python_tests`), `crap` (`python_crap`), `verification` | A runner gates each candidate with `--policy-from` the last landed commit |
 | An Emacs Lisp editor configuration | Emacs Lisp, with shell helpers | Emacs Lisp sources and their shell helpers | `modules`, `tools`, `suites`, `startup`, `shell`, `config`, `data`, `docs`, `fixture`, `gate`; `emacs-tests`, `tooling-tests` (`elisp_tests`), `emacs-crap`, `tooling-crap` (`elisp_crap`), byte compilation, Checkdoc, `shellcheck` (`command`) | Ran beside its own older gate, recording parity first |
 
@@ -757,8 +757,8 @@ whole file. One located refusal replaces its outgoing evidence and provider decl
 Incoming literal path loads can still resolve to that file. Launch, protocol, extraction,
 and Python syntax failures are hard errors.
 
-The graph reports one finding per strongly connected component with at least two modules
-and shows a shortest cycle with its edge locations. Deferred dependencies count in all graph
+The graph reports one finding per strongly connected component with at least two files
+and one finding for each file that depends on itself. A finding shows the cycle witness and its edge locations. Deferred dependencies count in all graph
 checks, including cycle detection. A shell library sourced with `source` or `.`, or a Lisp
 library read by `require`, `load` or `load-file`, forms a cycle when it calls a function
 defined only in the file that directly loads it. The graph uses static named calls and
@@ -771,7 +771,7 @@ suites. Suite patterns match repository-relative paths, so suites can share supp
 outside those patterns. The gate's own policy declares `tests/test_*.py` and
 `tests/elisp/*-tests.el` as suites.
 
-Rule 3 reports each dependency from a non-program module to a policy-declared program.
+The graph also reports each dependency from a non-program module to a policy-declared program.
 Each finding names both modules and gives the source file and line of the edge.
 The optional `programs` list uses the same repository-relative path matching as `suites`.
 Only matching modules are programs. Test files are exempt as sources for this rule.
@@ -805,29 +805,14 @@ target, and line. Located unresolved rows are advisory.
 
 Subprocess dependency discovery is tracked in `GATE-MODULE-GRAPH-SUBPROCESS`.
 
-### Module tree
+#### Folder interfaces and cycles
 
-Add a `module_tree` check to measure the full inventory of Python, Emacs Lisp, and Bash files.
-It measures that inventory whenever selected, including on targeted runs and when no
-inventory class lists the check.
-
-```toml
-[checks.module-tree]
-adapter = "module_tree"
-tier = 1
-enforcement = "enforced"
-# baseline = "module-tree-baseline.toml"
-```
-
-Run it with `python3 -I qg.py check --only module-tree --json`. The check uses one
-dependency extraction and reports the directory tree, dependency occurrences and fan
-counts, and directory rollups. Its fixed maximum threshold is zero.
-`measurement.value` counts findings from all four rules before applying the optional
-`module-tree/2` baseline.
+The graph evaluates the three folder rules from the same dependency extraction as its file rules.
+Each folder finding includes its `rule`. The JSON `measurement.rules` lists all evaluated rules,
+and `measurement.value` counts findings before applying the optional `module-graph/2` baseline.
 
 | Rule | Finding |
 | --- | --- |
-| `file-cycle` | One finding per cyclic source, target, and dependency kind, including self-loops. All occurrences contribute locations. |
 | `subtree-internal` | An edge enters a subtree through a file outside its interface. |
 | `ancestor-internal` | An edge reaches into an ancestor folder through a file outside its interface. |
 | `folder-cycle` | One finding per cyclic folder component, with the source lines, targets, and destination interfaces of its edges. |
@@ -850,16 +835,16 @@ A complete extraction resolves absent baseline subjects. With an Emacs reader re
 observed findings still enforce the baseline and absent subjects remain unmeasured in the
 result and worklist. Prune retains unmeasured entries. Module contracts enforce interface
 and capability rules on the same dependency kinds. They measure resolved owners, while
-the configured graph measures its selected inventory classes. The graph, tree, and contracts
+the configured graph measures its selected inventory classes. The graph and contracts
 reuse completed extraction when their language partitions and Python roots match.
-A configured check other than graph or tree ends that reuse segment, so later graph
-consumers reread inventoried paths.
+Dispatching another configured adapter ends that reuse, so later graph consumers reread inventoried paths.
 
-Consumers, including the editor, delete the `[checks.tree-edges]` table at their next gate
-pin bump. The policy loader refuses the removed `tree_edges` adapter.
+At their next gate pin bump, consumers delete the `[checks.module-tree]` table and
+use `module-graph/2` for the graph baseline. The policy loader refuses the removed
+`module_tree` adapter.
 
-See the [module tree schema](docs/SCHEMA.md#module-tree-policy) and
-[baseline format](docs/SCHEMA.md#module-tree-baselines).
+See the [module graph policy](docs/SCHEMA.md#module-graph-policy) and
+[baseline format](docs/SCHEMA.md#module-graph-baselines).
 
 ### Source-character checks
 
@@ -2410,7 +2395,7 @@ Source spans are unavailable, so `locations` is null. Failure details stay in th
 The gate uses the same order for every repository.
 
 1. **Elimination**. Deleting unused code shrinks everything the later layers measure.
-2. **Architecture** (`module_contracts`, `module_graph`, `module_tree`, `surface_owner`). Module boundaries decide where code lives and which module owns an external operation.
+2. **Architecture** (`module_contracts`, `module_graph`, `surface_owner`). Module boundaries decide where code lives and which module owns an external operation.
 3. **Interface** (`variant_dispatch`, `env_surface`, `untyped_interior`, `clones`, `names`). This layer measures variants, inputs, duplication and names.
 4. **Shape** (`shape`, `speculative_generality`, `domain_model`). Function boundaries and signatures determine the units measured by detail checks.
 5. **Detail** (CRAP, verification, comments, source characters, Emacs lint and the other debt-capable adapters). These checks measure the code left after the earlier fixes.
@@ -3108,7 +3093,7 @@ This repository gates itself with `quality-gate.toml`:
   `tests/elisp/qg-elisp-tests.el` exercises the complexity, child and lint helpers, `elisp-crap` scores
   every helper function from that run at or below CRAP 6 with no baseline entries, and the suite's
   `elisp-suite` class includes `lint`. The suite is never instrumented.
-* `module-graph` and `module-tree` are enforced at tier 1.
+* `module-graph` is enforced at tier 1.
   The graph rejects dependency cycles across the configured Python, Emacs Lisp, and shell classes.
   The tree rejects cyclic file edges, bypassed folder interfaces, and folder cycles across
   the full source inventory. The JSON reports record the dependency locations.

@@ -143,11 +143,6 @@ classes = ["python", "shell"]
 tier = 1
 enforcement = "enforced"
 
-[checks.tree]
-adapter = "module_tree"
-tier = 1
-enforcement = "enforced"
-
 [checks.lint]
 adapter = "lint"
 tier = 1

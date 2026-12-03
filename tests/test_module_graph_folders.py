@@ -10,15 +10,16 @@ from quality_gate import module_graph
 __all__ = ()
 
 
-class ModuleTreeTests(FixtureCase):
+class FolderRuleTests(FixtureCase):
     """Run the adapter against real dependency edges in temporary repositories."""
 
     def setUp(self) -> None:
         super().setUp()
         (self.repo / "a.py").rename(self.repo / "fixture.py")
         self.policy = BASE_CONFIG + """
-[checks.module-tree]
-adapter = "module_tree"
+[checks.module-graph]
+adapter = "module_graph"
+classes = ["python"]
 tier = 1
 enforcement = "enforced"
 """
@@ -29,9 +30,9 @@ enforcement = "enforced"
     ) -> list[dict[str, object]]:
         """Run the folder check and return its findings after verifying the exit code."""
         env = self.default_tool_env() if shell else None
-        result, document = self.run_json("--only", "module-tree", env=env)
+        result, document = self.run_json("--only", "module-graph", env=env)
         self.assertEqual(result.returncode, exit_code, output(result))
-        check = self.check_by_id(document, "module-tree")
+        check = self.check_by_id(document, "module-graph")
         if evaluated_rule is not None:
             self.assertIn(evaluated_rule, report_array(check, "measurement", "rules"))
         return report_rows(check, "findings")
@@ -44,30 +45,35 @@ enforcement = "enforced"
         for part in parts:
             self.assertIn(part, str(finding["location"]))
 
-    def test_module_tree_reports_file_cycles_and_subtree_bypasses_together(self) -> None:
+    def test_module_graph_reports_file_cycles_and_subtree_bypasses_together(self) -> None:
         self.add_file("a/x.py", "import a.y\nimport b.internal.z\n")
         self.add_file("a/y.py", "import a.x\n")
         self.add_file("b/__init__.py", "")
         self.add_file("b/internal/z.py", "")
 
         with mock.patch.object(module_graph, "_dependencies", wraps=module_graph._dependencies) as extract:
-            result, document = self.run_json("--only", "module-tree")
+            result, document = self.run_json("--only", "module-graph")
         extract.assert_called_once()
         self.assertEqual(result.returncode, 1, output(result))
-        check = self.check_by_id(document, "module-tree")
+        check = self.check_by_id(document, "module-graph")
         findings = report_rows(check, "findings")
         self.assertCountEqual(
-            [report_object(finding, "measurement")["rule"] for finding in findings],
-            ["file-cycle", "file-cycle", "subtree-internal"],
+            [measurement["rule"] for finding in findings
+             if "rule" in (measurement := report_object(finding, "measurement"))],
+            ["subtree-internal"],
         )
-        self.assertEqual(report_object(check, "measurement")["value"], 3)
+        self.assertEqual(report_object(check, "measurement")["value"], 2)
         self.assertEqual(
             report_array(check, "measurement", "rules"),
-            ["ancestor-internal", "file-cycle", "folder-cycle", "subtree-internal"],
+            ["ancestor-internal", "cycle", "folder-cycle",
+             "program-dependency", "subtree-internal", "suite-import"],
         )
-        self.assertEqual(check["metric_version"], "module-tree/2")
+        self.assertEqual(check["metric_version"], "module-graph/2")
 
-        baseline = 'check = "module-tree"\nmetric_version = "module-tree/2"\n'
+        cycle, = [finding for finding in findings if "cycle" in report_object(finding, "measurement")]
+        self.assertEqual(report_array(cycle, "measurement", "component"), ["a/x.py", "a/y.py"])
+
+        baseline = 'check = "module-graph"\nmetric_version = "module-graph/2"\n'
         for finding in findings:
             baseline += (
                 f'\n[[entry]]\nsubject = {json.dumps(finding["subject"])}\n'
@@ -75,10 +81,10 @@ enforcement = "enforced"
             )
         self.add_file("tree.toml", baseline)
         self.write_config(self.policy + 'baseline = "tree.toml"\n')
-        result, document = self.run_json("--only", "module-tree")
+        result, document = self.run_json("--only", "module-graph")
         self.assertEqual(result.returncode, 0, output(result))
-        check = self.check_by_id(document, "module-tree")
-        self.assertEqual(report_object(check, "measurement")["value"], 3)
+        check = self.check_by_id(document, "module-graph")
+        self.assertEqual(report_object(check, "measurement")["value"], 2)
 
     def test_python_cannot_bypass_the_outer_folder_interface(self) -> None:
         self.add_file("a/x.py", "import b.internal.z\n")
@@ -184,7 +190,7 @@ reason = "Measure shell dependencies"
         self.add_file("b/helper.py", "")
         finding, = self.gate_findings(1)
         self.add_file("edges.toml", (
-            'check = "module-tree"\nmetric_version = "module-tree/2"\n'
+            'check = "module-graph"\nmetric_version = "module-graph/2"\n'
             f'[[entry]]\nsubject = {json.dumps(finding["subject"])}\n'
             'bound = 1\nreason = "Existing fixture edge"\n'
         ))
