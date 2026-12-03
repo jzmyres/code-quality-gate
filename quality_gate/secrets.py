@@ -1118,6 +1118,28 @@ class _ScanCheckout:
     directory: Path
 
 
+@dataclass(frozen=True)
+class _VerifiedBatches:
+    reports: list[tuple[list[str], RunResult]]
+    failure: RunResult | None
+    scan_seconds: float
+
+
+def _run_verified_batches(
+    directory: Path, paths: list[str], argv: list[str], execution: _VerifiedScannerExecution,
+) -> _VerifiedBatches:
+    prefix = [*argv, "--"]
+    targets = _scanner_targets(directory, paths, prefix, concurrent=execution.run_batch is not None)
+    commands = [[*prefix, *group] for group in targets]
+    start = time.monotonic()
+    children = (
+        execution.run_batch(commands) if execution.run_batch else [execution.run(cmd) for cmd in commands]
+    )
+    scan_seconds = time.monotonic() - start
+    failure = _batch_failure(children, len(targets))
+    return _VerifiedBatches(list(zip(targets, children, strict=True)), failure, scan_seconds)
+
+
 def _scan_verified(
     binary: Path,
     selected: Iterable[str],
@@ -1143,26 +1165,17 @@ def _scan_verified(
         return execution.run([*argv, *flags, "--", *targets])
 
     fields = _digest_field_declarations(paths, proofs.tracked, proofs.field_declarations)
-    prefix = [*argv, "--"]
-    targets = _scanner_targets(
-        directory, sorted(paths), prefix, concurrent=execution.run_batch is not None,
-    )
-    commands = [[*prefix, *group] for group in targets]
-    scan_start = time.monotonic()
-    children = (
-        execution.run_batch(commands) if execution.run_batch else [execution.run(cmd) for cmd in commands]
-    )
-    scan_seconds = time.monotonic() - scan_start
-    failure = _batch_failure(children, len(targets))
-    if failure is not None:
+    batches = _run_verified_batches(directory, sorted(paths), argv, execution)
+    if batches.failure is not None:
         return _VerifiedScan(
-            _redacted_child(failure), 0, 0, scan_batches=len(commands), scan_seconds=scan_seconds,
+            _redacted_child(batches.failure), 0, 0,
+            scan_batches=len(batches.reports), scan_seconds=batches.scan_seconds,
         )
     unresolved = verified = 0
     reports_by_exit = {}
     digest_locations: list[_Coordinate] = []
     unresolved_rows: list[_Finding] = []
-    for group, child in zip(targets, children, strict=True):
+    for group, child in batches.reports:
         findings = sorted(_report(child), key=lambda finding: finding.coordinate)
         records = _verified_records(directory, group, pinned)
         field_rows = _verified_digest_field_rows(findings, directory, run_report, fields)
@@ -1175,8 +1188,8 @@ def _scan_verified(
         reports_by_exit[child.returncode] = child
     _emit_findings(sorted(unresolved_rows, key=lambda finding: finding.coordinate))
     return _VerifiedScan(
-        _redacted_child(reports_by_exit.get(_FINDINGS_EXIT, children[-1])), unresolved, verified,
-        tuple(sorted(digest_locations)), scan_batches=len(commands), scan_seconds=scan_seconds,
+        _redacted_child(reports_by_exit.get(_FINDINGS_EXIT, batches.reports[-1][1])), unresolved, verified,
+        tuple(sorted(digest_locations)), scan_batches=len(batches.reports), scan_seconds=batches.scan_seconds,
     )
 
 
