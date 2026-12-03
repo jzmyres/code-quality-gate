@@ -65,15 +65,15 @@ enforcement = "enforced"
         self.assertEqual(report_object(check, "measurement")["value"], 2)
         self.assertEqual(
             report_array(check, "measurement", "rules"),
-            ["ancestor-internal", "cycle", "folder-cycle",
+            ["ancestor-internal", "cycle", "folder-cycle", "module-cycle", "open-interface",
              "program-dependency", "subtree-internal", "suite-import"],
         )
-        self.assertEqual(check["metric_version"], "module-graph/3")
+        self.assertEqual(check["metric_version"], "module-graph/4")
 
         cycle, = [finding for finding in findings if "cycle" in report_object(finding, "measurement")]
         self.assertEqual(report_array(cycle, "measurement", "component"), ["a/x.py", "a/y.py"])
 
-        baseline = 'check = "module-graph"\nmetric_version = "module-graph/3"\n'
+        baseline = 'check = "module-graph"\nmetric_version = "module-graph/4"\n'
         for finding in findings:
             baseline += (
                 f'\n[[entry]]\nsubject = {json.dumps(finding["subject"])}\n'
@@ -205,7 +205,7 @@ reason = "Measure shell dependencies"
         self.add_file("b/helper.py", "")
         finding, = self.gate_findings(1)
         self.add_file("edges.toml", (
-            'check = "module-graph"\nmetric_version = "module-graph/3"\n'
+            'check = "module-graph"\nmetric_version = "module-graph/4"\n'
             f'[[entry]]\nsubject = {json.dumps(finding["subject"])}\n'
             'bound = 1\nreason = "Existing fixture edge"\n'
         ))

@@ -1,2 +1,47 @@
 check = "module-graph"
-metric_version = "module-graph/3"
+metric_version = "module-graph/4"
+
+[[entry]]
+subject = '["module-cycle","composition","core","crap","elisp","elisp-crap","elisp-tests","fails-first","mutation","other-adapters","python","python-crap","python-tests","ratchet","shell","shell-crap","test-results"]'
+bound = 1
+reason = "module-cycle architecture debt: queue row GAD"
+
+[[entry]]
+subject = '["open-interface","composition"]'
+bound = 1
+reason = "open-interface architecture debt: queue row GAD"
+
+[[entry]]
+subject = '["open-interface","elisp"]'
+bound = 1
+reason = "open-interface architecture debt: queue row GAD"
+
+[[entry]]
+subject = '["open-interface","elisp-crap"]'
+bound = 1
+reason = "open-interface architecture debt: queue row GAD"
+
+[[entry]]
+subject = '["open-interface","other-adapters"]'
+bound = 1
+reason = "open-interface architecture debt: queue row GAD"
+
+[[entry]]
+subject = '["open-interface","python"]'
+bound = 1
+reason = "open-interface architecture debt: queue row GAD"
+
+[[entry]]
+subject = '["open-interface","python-crap"]'
+bound = 1
+reason = "open-interface architecture debt: queue row GAD"
+
+[[entry]]
+subject = '["open-interface","python-tests"]'
+bound = 1
+reason = "open-interface architecture debt: queue row GAD"
+
+[[entry]]
+subject = '["open-interface","test-results"]'
+bound = 1
+reason = "open-interface architecture debt: queue row GAD"

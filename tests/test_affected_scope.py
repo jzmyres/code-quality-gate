@@ -1207,6 +1207,7 @@ reasons.commits = "include the commits in the fixture history"
             report_text(row, "subject")
             for row in report_rows(graph, "findings")
             if "measurement" in row and "cycle" in report_object(row, "measurement")
+            and report_object(row, "measurement").get("rule") != "module-cycle"
         }
         folder_check = self.check_by_id(document, "module-tree") if historical else graph
         folders = {

@@ -120,7 +120,7 @@ contains a language it covers, the check fails and names the classes and the det
 
 At the next gate pin bump, move any `shared_base` setting into `[checks.module-graph]`,
 delete `[checks.module-contracts]`, and update any module graph baseline header to
-`module-graph/3`. With a `[modules]` declaration, set the graph's enforcement to
+`module-graph/4`. With a `[modules]` declaration, set the graph's enforcement to
 `"enforced"` and include every class that contains owned code. Update the policy
 selected by `--policy-from` together with the gate pin.
 
@@ -809,7 +809,7 @@ Subprocess dependency discovery is tracked in `GATE-MODULE-GRAPH-SUBPROCESS`.
 
 The graph evaluates the three folder rules from the same dependency extraction as its file rules.
 Each folder finding includes its `rule`. The JSON `measurement.rules` lists all evaluated rules,
-and `measurement.value` counts findings before applying the optional `module-graph/3` baseline.
+and `measurement.value` counts findings before applying the optional `module-graph/4` baseline.
 
 | Rule | Finding |
 | --- | --- |
@@ -838,6 +838,21 @@ result and worklist. Prune retains unmeasured entries.
 If the consumer still configures the removed `module_tree` adapter, delete
 `[checks.module-tree]` at the next gate pin bump.
 
+#### Declared module structure
+
+`module-cycle` reports one finding per strongly connected component of two or more
+declared modules. It uses resolved file dependencies projected onto their owning modules.
+The subject lists the component's sorted module names, and the locations identify one
+witness file edge for each step of a cycle within the component.
+
+`open-interface` reports a declared module that owns at least two code files and exposes
+every one as an entry point. The subject names the module and the location points to its
+declaration in the policy file.
+
+Both rules appear in `measurement.rules` and accept existing debt through the
+`module-graph/4` baseline. The editor's policy had neither finding in the design review
+measurement. The editor's next gate pin bump measures both rules again.
+
 #### Declared module contracts
 
 When policy declares `[modules]`, the enforced `module-graph` check also applies the
@@ -858,8 +873,7 @@ of cross-module edges. Class selection must include every owned code file.
 | `multi-module-file` | An index-tracked code file has direct callers in multiple modules. |
 
 The last two rules require `shared_base` in `[checks.module-graph]`. Module contract findings
-always fail the check. A baseline can cover file or folder graph findings. Loading a baseline
-entry whose subject names a contract rule is an error.
+always fail the check. Loading a baseline entry whose subject names a contract rule is an error.
 
 See the [module graph policy](docs/SCHEMA.md#module-graph-policy) and
 [baseline format](docs/SCHEMA.md#module-graph-baselines).

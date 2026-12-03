@@ -588,7 +588,7 @@ The `module_graph` adapter requires `classes`, a nonempty array of inventory cla
 It reads supported Python, Emacs Lisp, and Bash files in those classes. The optional
 `suites` and `programs` arrays contain case-sensitive `fnmatch` patterns for
 repository-relative paths and default to empty arrays. The fixed maximum threshold is zero.
-An optional `baseline` uses metric version `module-graph/3`.
+An optional `baseline` uses metric version `module-graph/4`.
 
 A Python `from P import N` edge points to `P.N` when that module is in scope and
 otherwise points to `P` when it is in scope. Each measured alias uses the import
@@ -621,7 +621,7 @@ shows that pair as its cycle witness, with both coordinates in the finding's
 #### Folder rules
 
 At their next gate pin bump, consumers delete the `[checks.module-tree]` table and use
-`module-graph/3` for the graph baseline. A policy using `adapter = "module_tree"` is refused
+`module-graph/4` for the graph baseline. A policy using `adapter = "module_tree"` is refused
 with the check's ID in the error.
 
 The same extraction supplies the file and folder rules. The check's `measurement.rules`
@@ -1552,17 +1552,20 @@ message gives `none`.
 ### Module graph baselines
 
 Each subject has value `1`. File-cycle subjects use the reported cycle route and component.
-Suite and program subjects include the reported edge line. Folder-rule subjects use compact
-ASCII-escaped JSON arrays. Line moves and repeated occurrences preserve folder-rule subjects.
+Suite and program subjects include the reported edge line. Folder and declared-module
+structural subjects use compact ASCII-escaped JSON arrays. Line moves and repeated
+occurrences preserve these subjects. Colons within names and paths are escaped as `\u003a`.
 
 | Rule | Subject |
 | --- | --- |
-| `subtree-internal` and `ancestor-internal` | `[rule,folder,source,target,kind]`. Colons within paths are escaped as `\u003a`. |
-| `folder-cycle` | `["folder-cycle",folder,...]` with sorted folder paths. Colons within paths are escaped as `\u003a`. |
+| `subtree-internal` and `ancestor-internal` | `[rule,folder,source,target,kind]`. |
+| `folder-cycle` | `["folder-cycle",folder,...]` with sorted folder paths. |
+| `module-cycle` | `["module-cycle",module,...]` with sorted module names. |
+| `open-interface` | `["open-interface",module]`. |
 
 ```toml
 check = "module-graph"
-metric_version = "module-graph/3"
+metric_version = "module-graph/4"
 
 [[entry]]
 subject = "Cyclic import (pkg/a.py -> pkg/b.py -> pkg/a.py), component [pkg/a.py, pkg/b.py]"
@@ -1649,7 +1652,7 @@ Both rules block with exit 1 and use the effective policy, including trusted pol
 
 At their next gate pin bump, consumers move `shared_base` to `[checks.module-graph]`
 and delete `[checks.module-contracts]`. Update the graph baseline header to
-`module-graph/3` and make the same policy changes in the trusted snapshot if using
+`module-graph/4` and make the same policy changes in the trusted snapshot if using
 `--policy-from`.
 
 ## Result: `check --json`
@@ -2075,7 +2078,7 @@ checkout, discovery and replay.
 #### Module contract evidence
 
 The configured `module-graph` check uses `adapter = "module_graph"` and
-`metric_version = "module-graph/3"`. With `[modules]` declared, failed inventory makes it
+`metric_version = "module-graph/4"`. With `[modules]` declared, failed inventory makes it
 unsatisfied with `caused_by = ["inventory"]`. Its `findings` array retains ownership, extraction,
 interface, capability and shared entry point diagnostics. Reader errors include `file`, `stage`,
 `line` and `message`.
@@ -2125,9 +2128,22 @@ or `require` over a coincident `path-load`. Cycle findings contain their sorted
 sequence breaking ties. A component with a sourcer cycle chooses among cycles with
 a `sourcer-call` edge. Cycle findings cover components with at least two files and
 each self-dependency. Suite and program findings include their offending `edge`.
-The reported file and folder rule IDs are `ancestor-internal`, `cycle`, `folder-cycle`,
-`program-dependency`, `subtree-internal`, and `suite-import`. When `[modules]`
-is declared, `rules` also lists the contract rule IDs.
+The reported structural rule IDs are `ancestor-internal`, `cycle`, `folder-cycle`,
+`module-cycle`, `open-interface`, `program-dependency`, `subtree-internal`, and
+`suite-import`. When `[modules]` is declared, `rules` also lists the contract rule IDs.
+
+After successful ownership validation, `module-cycle` reports one finding per strongly
+connected component of at least two declared modules. Its edges come from the same resolved
+file dependencies as `module-interface`, mapped through the ownership record. The finding's
+`measurement` includes `rule`, the sorted `component`, and a `cycle` containing one witness
+file edge for each step of a cycle within that component. `locations` holds the source line
+of each witness.
+
+`open-interface` reports a declared module that owns at least two inventoried code files
+and lists every one as an entry point. Its `measurement` includes `rule` and `module`,
+and `locations` points to the module declaration in the effective policy. Both declared-module
+structural rules participate in the `module-graph/4` baseline. The editor's policy had neither
+finding in the design review measurement. The next editor pin bump runs both rules again.
 
 #### Directory measurement
 
@@ -2686,7 +2702,7 @@ counts. For older results, windowed churn supports ranking for paths in the save
 * Metric versions: `command-exit/1`, `test-count/1`,
   `jscpd-clone-occurrences/1`, `python-lines/1`, `elisp-edebug/1`, `shell-xtrace/1`,
   `elisp-lint/1`, `verification/1`,
-  `inventory/1`, `hygiene/1`, `module-graph/3`.
+  `inventory/1`, `hygiene/1`, `module-graph/4`.
 
 The following proposals in the historical plans are superseded and are not part
 of the version-2 contract:

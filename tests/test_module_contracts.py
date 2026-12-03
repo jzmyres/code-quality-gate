@@ -133,6 +133,96 @@ def contract_rows(check: _Report) -> list[_Report]:
     return [row for row in report_rows(check, "findings") if row.get("rule") in ratchet.MODULE_CONTRACT_RULES]
 
 
+class DeclaredModuleGraphTests(FixtureCase):
+    def test_module_cycle_reports_one_finding_with_file_witnesses(self) -> None:
+        self.write_config(BASE_CONFIG + MODULE_GRAPH_CHECK + """
+[modules.beta]
+files = ["b.py"]
+entry_points = ["b.py"]
+allowed_dependencies = ["alpha"]
+
+[modules.alpha]
+files = ["a.py"]
+entry_points = ["a.py"]
+allowed_dependencies = ["beta"]
+""")
+        self.add_file("a.py", "import b\n")
+        self.add_file("b.py", "import a\n")
+
+        result, document = self.run_json("--only", "module-graph")
+        self.assertEqual(result.returncode, 1, output(result))
+        check = self.check_by_id(document, "module-graph")
+        cycles = [row for row in report_rows(check, "findings")
+                  if report_object(row, "measurement").get("rule") == "module-cycle"]
+        self.assertEqual(len(cycles), 1, cycles)
+        cycle, = cycles
+        self.assertEqual(cycle["subject"], '["module-cycle","alpha","beta"]')
+        self.assertEqual(report_array(cycle, "measurement", "component"), ["alpha", "beta"])
+        self.assertEqual(report_rows(cycle, "locations"), [
+            ratchet.Location(path, 1, 1).to_json() for path in ("a.py", "b.py")
+        ])
+
+        self.add_file("b.py", "")
+        result, document = self.run_json("--only", "module-graph")
+        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(report_rows(self.check_by_id(document, "module-graph"), "findings"), [])
+
+    def test_open_interface_requires_multiple_owned_files(self) -> None:
+        declarations = """\
+[modules.single]
+files = ["a.py"]
+entry_points = ["a.py"]
+allowed_dependencies = []
+
+[modules."open"]
+files = ["b.py", "c.py"]
+entry_points = [
+    "b.py",
+    "c.py",
+]
+allowed_dependencies = []
+"""
+        graph_config = BASE_CONFIG + MODULE_GRAPH_CHECK
+        config = graph_config + declarations
+        self.write_config(config)
+        for path in ("b.py", "c.py"):
+            self.add_file(path, "")
+
+        result, document = self.run_json("--only", "module-graph")
+        check = self.check_by_id(document, "module-graph")
+        findings = report_rows(check, "findings")
+        self.assertEqual([row["subject"] for row in findings], ['["open-interface","open"]'])
+        self.assertEqual(result.returncode, 1, output(result))
+        finding, = findings
+        self.assertEqual(report_object(finding, "measurement")["rule"], "open-interface")
+        line = config.splitlines().index('[modules."open"]') + 1
+        self.assertEqual(report_rows(finding, "locations"), [
+            ratchet.Location("quality-gate.toml", line, line).to_json()
+        ])
+
+        self.add_file("graph.toml", '''check = "module-graph"
+metric_version = "module-graph/4"
+[[entry]]
+subject = '["open-interface","open"]'
+bound = 1
+reason = "Existing fixture finding"
+''')
+        self.write_config(graph_config + 'baseline = "graph.toml"\n' + declarations)
+        result, document = self.run_json("--only", "module-graph")
+        self.assertEqual(result.returncode, 0, output(result))
+        baselined, = report_rows(self.check_by_id(document, "module-graph"), "findings")
+        self.assertTrue(baselined["covered_by_baseline"])
+
+    def test_module_graph_lists_declared_structural_rules(self) -> None:
+        self.write_config(BASE_CONFIG + MODULE_GRAPH_CHECK)
+        result, document = self.run_json("--only", "module-graph")
+        self.assertEqual(result.returncode, 0, output(result))
+        check = self.check_by_id(document, "module-graph")
+        rules = report_array(check, "measurement", "rules")
+        self.assertTrue({"module-cycle", "open-interface"}.issubset(rules), rules)
+        self.assertEqual(check["metric_version"], "module-graph/4")
+
+
 class ShippedCapabilityTests(unittest.TestCase):
     def test_shipped_capability_ownership(self) -> None:
         sources = {
@@ -1024,7 +1114,7 @@ enforcement = "enforced"
         contracts.assert_not_called()
         self.assertEqual(result.returncode, 0, output(result))
         self.assertNotIn("module-graph", output(result))
-        self.assertEqual(load_config(self.repo).checks["module-graph"].metric_version, "module-graph/3")
+        self.assertEqual(load_config(self.repo).checks["module-graph"].metric_version, "module-graph/4")
 
     def test_python_extraction_failure_blocks(self) -> None:
         self.add_file("app/main.py", "import (\n")
@@ -1393,7 +1483,9 @@ class SharedSurfaceTests(FixtureCase):
         self.add_file("library/z.py", "value = 2\n")
         self.config = CONTRACT_CONFIG.replace(
             MODULE_GRAPH_CHECK, MODULE_GRAPH_CHECK.rstrip() + '\nshared_base = "HEAD"\n\n',
-        ).replace("[modules.app]\n", '[modules.app]\nprotected_paths = ["README.md"]\n')
+        ).replace("[modules.app]\n", '[modules.app]\nprotected_paths = ["README.md"]\n').replace(
+            'entry_points = ["library/z.py", "library/api.py"]', 'entry_points = ["library/api.py"]',
+        )
         self.write_config(self.config)
         self.commit_all()
 

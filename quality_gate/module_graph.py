@@ -508,6 +508,35 @@ def _shortest_cycle(component: list[str], outgoing: Outgoing) -> tuple[Edge, ...
     )
 
 
+_MODULE_CYCLE: Final = "module-cycle"
+_OPEN_INTERFACE: Final = "open-interface"
+
+
+def _cross_module_witnesses(owners: dict[str, str], edges: list[Edge]) -> dict[tuple[str, str], Edge]:
+    """Pick the first resolved file edge for each directed pair of distinct owners."""
+    witnesses: dict[tuple[str, str], Edge] = {}
+    for edge in sorted(edges):
+        source, target = owners[edge.source], owners[edge.target]
+        if source != target:
+            witnesses.setdefault((source, target), edge)
+    return witnesses
+
+
+def _module_cycle_findings(owners: dict[str, str], edges: list[Edge]) -> Iterator[ratchet.Finding]:
+    """Find cyclic components of declared modules and retain a file edge for each step."""
+    witnesses = _cross_module_witnesses(owners, edges)
+    projected = [Edge(source, target, edge.line) for (source, target), edge in witnesses.items()]
+    outgoing, incoming = _adjacency(sorted(set(owners.values())), projected)
+    for component in _components(outgoing, incoming):
+        cycle = [witnesses[edge.source, edge.target] for edge in _shortest_cycle(component, outgoing)]
+        evidence = ", ".join(f"{edge.source}:{edge.line} -> {edge.target}" for edge in cycle)
+        yield ratchet.Finding(
+            _subject((_MODULE_CYCLE, *component)), 1, f"Module cycle [{', '.join(component)}] via {evidence}",
+            dict(rule=_MODULE_CYCLE, component=component, cycle=[edge.to_json() for edge in cycle]),
+            _located_edges(cycle),
+        )
+
+
 def _matched_paths(modules: Iterable[str], patterns: tuple[str, ...]) -> set[str]:
     return {module for module in modules if any(fnmatchcase(module, pattern) for pattern in patterns)}
 
@@ -777,6 +806,57 @@ def _subject(parts: tuple[str, ...]) -> str:
     return json.dumps(parts, separators=(",", ":")).replace(":", r"\u003a")
 
 
+def _module_declaration_lines(path: Path, text: str, names: set[str]) -> dict[str, int]:
+    """Locate the first statement declaring each requested module in a validated policy."""
+    locations: dict[str, int] = {}
+    header = statement = ""
+    start = 1
+    for line, content in enumerate(text.split("\n"), 1):
+        statement += content + "\n"
+        try:
+            parsed = policy.decode_policy((header + statement).encode("utf-8"), str(path))
+        except ConfigError:
+            continue
+        if statement.lstrip().startswith("["):
+            header = statement
+        statement = ""
+        declarations = policy.optional_table(parsed.document, policy.MODULES_KEY, path, policy.MODULES_KEY)
+        for name in names.intersection(declarations or ()):
+            locations.setdefault(name, start)
+        start = line + 1
+    return locations
+
+
+def _open_modules(modules: Mapping[str, ModuleDef], owners: dict[str, str]) -> set[str]:
+    by_module: dict[str, set[str]] = defaultdict(set)
+    for path, name in owners.items():
+        by_module[name].add(path)
+    return {name for name, paths in by_module.items()
+            if len(paths) > 1 and paths.issubset(modules[name].entry_points)}
+
+
+def _open_interface_findings(config: Config, owners: dict[str, str]) -> Iterator[ratchet.Finding]:
+    """Report modules that expose every owned code file and have no private files."""
+    names = _open_modules(config.modules, owners)
+    if not names:
+        return
+    path = config.path
+    try:
+        lines = _module_declaration_lines(path, path.read_text(encoding="utf-8"), names)
+    except (OSError, UnicodeError) as error:
+        raise GateError(f"Cannot locate module declarations in {path}: {error}") from error
+    if lines.keys() != names:
+        missing = ", ".join(sorted(names - lines.keys()))
+        raise GateError(f"Cannot locate module declarations in {path}: {missing}")
+    for name in sorted(names):
+        line = lines[name]
+        location = ratchet.Location(path.name, line, line)
+        yield ratchet.Finding(
+            _subject((_OPEN_INTERFACE, name)), 1, f"{location}: module {name} exposes every owned code file",
+            dict(rule=_OPEN_INTERFACE, module=name), (location,),
+        )
+
+
 def _interface_finding(
     identity: tuple[str, str, str, str, str], edges: list[Edge], interfaces: Mapping[str, set[str]],
 ) -> ratchet.Finding:
@@ -1024,7 +1104,7 @@ def _module_graph_spec(raw: RawTable, root: Path, path: Path, key: str) -> Parse
     suites = optional_string_list(raw, "suites", path, f"{key}.suites")
     programs = optional_string_list(raw, "programs", path, f"{key}.programs")
     spec = _GraphSpec(classes, suites, programs)
-    ceiling = policy.zero_ceiling_spec(raw, path, key, "module-graph/3", allow_min=True)
+    ceiling = policy.zero_ceiling_spec(raw, path, key, "module-graph/4", allow_min=True)
     return replace(
         ceiling, spec=spec, baseline=baseline_path(raw, root, path, key),
         diff_reference=_shared_base(raw, path, key),
@@ -1175,7 +1255,8 @@ def _graph_error(
 
 
 _GRAPH_RULES = (
-    _ANCESTOR_INTERNAL, "cycle", _FOLDER_CYCLE, "program-dependency", _SUBTREE_INTERNAL, "suite-import",
+    _ANCESTOR_INTERNAL, "cycle", _FOLDER_CYCLE, _MODULE_CYCLE, _OPEN_INTERFACE,
+    "program-dependency", _SUBTREE_INTERNAL, "suite-import",
 )
 
 
@@ -1313,9 +1394,11 @@ def _owners_outside_selection(config: Config, classes: InventoryClasses, spec: _
     return {path for path, owners in matches.items() if owners}
 
 
-def _evaluate_contract_edges(context: AdapterContext, contracts: _ModuleContracts, graph: Extraction) -> None:
+def _evaluate_contract_edges(
+    context: AdapterContext, contracts: _ModuleContracts, graph: Extraction,
+) -> list[ratchet.Finding]:
     if contracts.ownership_failed:
-        return
+        return []
     config = context.config
     owners = contracts.owners
     edges = [edge for edge in graph.edges if edge.source in owners and edge.target in owners]
@@ -1328,7 +1411,9 @@ def _evaluate_contract_edges(context: AdapterContext, contracts: _ModuleContract
         assert isinstance(classes, InventoryClasses)
         edge_findings.extend(_multi_module_findings(owners, edges, classes.tracked_code_paths))
     contracts.findings[:0] = edge_findings
+    findings = [*_module_cycle_findings(owners, edges), *_open_interface_findings(config, owners)]
     _require_graph_budget()
+    return findings
 
 
 def _reader_findings(evidence: DependencyEvidence) -> list[_ContractRow]:
@@ -1398,9 +1483,10 @@ class _GraphRun:
         candidates = _graph_candidates(context, spec)
         self.contracts = _module_contracts(context)
         graph, source_kinds = self._read(candidates)
+        declared_findings = []
         if self.contracts is not None:
             self._step("module interface evaluation")
-            _evaluate_contract_edges(context, self.contracts, graph)
+            declared_findings = _evaluate_contract_edges(context, self.contracts, graph)
             self.contracts.findings[:0] = _reader_findings(graph.evidence)
         test_sources = frozenset(filter(languages.is_test_path, graph.modules))
         measurement, cycles, suite_edges, program_edges = _measure_graph(
@@ -1409,6 +1495,7 @@ class _GraphRun:
         layers = list(_directory_layers(graph))
         findings = _graph_findings(cycles, suite_edges, program_edges)
         findings.extend(_folder_findings(context, graph, source_kinds, layers))
+        findings.extend(declared_findings)
         measurement = {
             **measurement,
             "rules": list(_GRAPH_RULES),

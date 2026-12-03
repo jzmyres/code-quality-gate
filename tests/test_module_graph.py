@@ -554,7 +554,7 @@ class ModuleGraphTests(_GraphFixture):
         self.configure_graph('baseline = "graph.toml"\n', elisp=True)
         self.add_file("graph.toml", baseline_text(
             [{"subject": finding["subject"], "bound": 1, "reason": "fixture debt"}],
-            check="module-graph", metric_version="module-graph/3",
+            check="module-graph", metric_version="module-graph/4",
         ))
         self.assertTrue(self.graph(0)["satisfied"])
 
@@ -1589,7 +1589,7 @@ reason = "Shell option lookalike measured by the graph"
             "value": 0,
             "threshold": 0,
             "rules": [
-                "ancestor-internal", "cycle", "folder-cycle",
+                "ancestor-internal", "cycle", "folder-cycle", "module-cycle", "open-interface",
                 "program-dependency", "subtree-internal", "suite-import",
             ],
             "tree": {
@@ -2569,7 +2569,7 @@ enforcement = "enforced"
         self.assertEqual(_measurement(result), {
             **measurement, "tree": {"path": ".", "directories": [], "files": []}, "directory_rollups": [],
             "rules": [
-                "ancestor-internal", "cycle", "folder-cycle",
+                "ancestor-internal", "cycle", "folder-cycle", "module-cycle", "open-interface",
                 "program-dependency", "subtree-internal", "suite-import",
             ],
         })
@@ -2791,7 +2791,7 @@ enforcement = "enforced"
         self.assert_edge_rows(report_rows(report, "edges"), occurrences)
         self.assert_edge_rows(report_rows(report, "unresolved"), unresolved, evidence_label)
         cycle, = report_rows(check, "findings")
-        self.assertEqual(check["metric_version"], "module-graph/3")
+        self.assertEqual(check["metric_version"], "module-graph/4")
         self.assertTrue(cycle["blocking"])
         self.assertTrue(report_rows(cycle, "measurement", "cycle"))
 
@@ -2830,7 +2830,7 @@ enforcement = "enforced"
         return result, document
 
     def tree_baseline(self, subjects: set[str]) -> None:
-        baseline = 'check = "module-graph"\nmetric_version = "module-graph/3"\n'
+        baseline = 'check = "module-graph"\nmetric_version = "module-graph/4"\n'
         for name in sorted(subjects):
             baseline += (
                 f"\n[[entry]]\nsubject = {json.dumps(name)}\nbound = 1\nreason = 'Fixture dependency'\n"
@@ -3066,7 +3066,7 @@ enforcement = "enforced"
         self.assertEqual(report_value(report, "modules"), leaves)
         self.assertEqual(set(report_object(check, "selection", "selected")), set(leaves))
         self.assertEqual(report_value(check, "selection", "left_out"), {})
-        self.assertEqual(check["metric_version"], "module-graph/3")
+        self.assertEqual(check["metric_version"], "module-graph/4")
         self.assertEqual(check["location_coverage"], "complete")
         self.assert_edge_rows(report_rows(report, "edges"), expected)
         self.assertEqual(report_value(report, "unresolved"), [])
@@ -3257,7 +3257,7 @@ reason = "Extensionless executable link"
         self.assertEqual(result.returncode, 1, output(result))
         check = self.check_by_id(document, "module-graph")
         self.assertEqual(check["outcome"], "error")
-        self.assertEqual(check["metric_version"], "module-graph/3")
+        self.assertEqual(check["metric_version"], "module-graph/4")
         self.assertIn("broken.py: expected readable, valid Python source", report_text(check, "reason"))
         refusal, = report_rows(check, "measurement", "reader_refusals")
         self.assertEqual((refusal["file"], refusal["line"], refusal["stage"]), ("broken.el", 2, "reader"))
@@ -3583,12 +3583,12 @@ sh ./caller.sh
     def test_module_graph_invalid_baseline_blocks_extraction(self) -> None:
         self.configure_graph('baseline = "tree-baseline.toml"')
         self.add_file(
-            "tree-baseline.toml", 'check = "module-graph"\nmetric_version = "module-graph/3"\n[[entry\n',
+            "tree-baseline.toml", 'check = "module-graph"\nmetric_version = "module-graph/4"\n[[entry\n',
         )
         with mock.patch.object(module_graph, '_dependencies') as extract:
             check = self.tree(1)
         self.assertEqual(check["outcome"], "error")
-        self.assertEqual(check["metric_version"], "module-graph/3")
+        self.assertEqual(check["metric_version"], "module-graph/4")
         self.assertIn("tree-baseline.toml", report_text(check, "reason"))
         self.assertNotIn("measurement", check)
         extract.assert_not_called()
@@ -3603,7 +3603,7 @@ sh ./caller.sh
         self.assertIn("unclassified.data", result.stderr)
         check = self.check_by_id(document, "module-graph")
         self.assertEqual(check["outcome"], "unsupported")
-        self.assertEqual(check["metric_version"], "module-graph/3")
+        self.assertEqual(check["metric_version"], "module-graph/4")
         self.assertEqual(check["reason"], "skipped because inventory failed")
         self.assertNotIn("measurement", check)
         extract.assert_not_called()
@@ -3704,7 +3704,7 @@ sh ./caller.sh
         baseline = tomllib.loads(self.read_file("tree-baseline.toml"))
         self.assertEqual(
             {key: baseline[key] for key in ("check", "metric_version")},
-            {"check": "module-graph", "metric_version": "module-graph/3"},
+            {"check": "module-graph", "metric_version": "module-graph/4"},
         )
         self.assertCountEqual(baseline["entry"], [
             {"subject": name, "bound": 1, "reason": "Fixture dependency"} for name in subjects
@@ -3784,7 +3784,7 @@ sh ./caller.sh
                 with mock.patch.object(python_lang, "_python_edges") as extract:
                     check = self.tree(1)
                 self.assertEqual(check["outcome"], "error")
-                self.assertEqual(check["metric_version"], "module-graph/3")
+                self.assertEqual(check["metric_version"], "module-graph/4")
                 self.assertIn("Emacs reader", report_text(check, "reason"))
                 self.assertNotIn("measurement", check)
                 extract.assert_not_called()
@@ -3799,7 +3799,7 @@ sh ./caller.sh
         with mock.patch.object(elisp_batch, "MODULE_GRAPH_READER", reader):
             check = self.tree(1)
         self.assertEqual(check["outcome"], "error")
-        self.assertEqual(check["metric_version"], "module-graph/3")
+        self.assertEqual(check["metric_version"], "module-graph/4")
         self.assertIn("forced walker failure", report_text(check, "reason"))
         self.assertNotIn("measurement", check)
 
@@ -3939,7 +3939,7 @@ class ModuleGraphOccurrenceTests(_GraphFixture):
         ]
         self.assertEqual(check["outcome"], "pass")
         self.assertEqual(check["findings"], [])
-        self.assertEqual(check["metric_version"], "module-graph/3")
+        self.assertEqual(check["metric_version"], "module-graph/4")
         report = check["measurement"]
         self.assert_edge_rows(report_rows(report, "edges"), [
             edge("client.el", "a.py", 1, "path-load"),
