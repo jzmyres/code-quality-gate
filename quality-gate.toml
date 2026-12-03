@@ -197,7 +197,6 @@ files = [
     "quality_gate/static_findings.py",
     "quality_gate/swallowed_errors.py",
     "quality_gate/tools.py",
-    "quality_gate/tree_edges.py",
     "quality_gate/type_check.py",
     "quality_gate/untyped_interior.py",
     "quality_gate/trust.py",
@@ -232,7 +231,6 @@ entry_points = [
     "quality_gate/static_findings.py",
     "quality_gate/swallowed_errors.py",
     "quality_gate/tools.py",
-    "quality_gate/tree_edges.py",
     "quality_gate/type_check.py",
     "quality_gate/untyped_interior.py",
     "quality_gate/trust.py",
@@ -429,11 +427,6 @@ baseline = "quality-gate-module-graph.toml"
 
 [checks.module-tree]
 adapter = "module_tree"
-tier = 1
-enforcement = "enforced"
-
-[checks.tree-edges]
-adapter = "tree_edges"
 tier = 1
 enforcement = "enforced"
 

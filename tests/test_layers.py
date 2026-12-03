@@ -134,7 +134,7 @@ enforcement = "enforced"
 baseline = "tree.toml"
 """
         self.write_config(candidate + RETIRED_CHECK)
-        self.add_file("tree.toml", baseline("tree", "module-tree/1", "a.py", 2))
+        self.add_file("tree.toml", baseline("tree", "module-tree/2", "a.py", 2))
         self.add_file("detail.toml", baseline("detail", "command-exit/0", "command", 1))
         self.add_file("interface.toml", baseline("interface", "command-exit/1", "command", 1))
         self.commit_all("Store architecture and interface bounds")
@@ -335,7 +335,7 @@ class LayerOrderTests(FixtureCase):
         self.commit_all("Store architecture and detail debt")
 
     def tree(self, bound: int | None) -> None:
-        self.add_file("tree.toml", baseline("tree", "module-tree/1", "tree-subject", bound))
+        self.add_file("tree.toml", baseline("tree", "module-tree/2", "tree-subject", bound))
 
     def crap(self, bound: int | None) -> None:
         self.add_file("crap.toml", baseline("crap", "python-lines/1", "app.py:choose", bound))

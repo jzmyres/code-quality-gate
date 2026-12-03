@@ -24,7 +24,7 @@ from .gate_result import (
     ratchet_error,
     measurement_payload,
 )
-from .policy import GateError, ParsedSpec, RawTable, config_error
+from .policy import GateError, ParsedSpec, RawTable, zero_ceiling_spec
 
 _STOP_WORDS = frozenset("return returns the a an of for to and".split())
 _TEST_DIRECTORY = "tests"
@@ -130,9 +130,7 @@ def _report(
 
 def _parse_spec(raw: RawTable, _root: Path, path: Path, key: str) -> ParsedSpec:
     """Require a zero ceiling on findings when parsing the check's policy table."""
-    if raw.get("direction") == "min":
-        raise config_error(path, f"{key}.direction", "'max'", "'min'")
-    return ParsedSpec(None, "api-shape/1", ("static",), threshold=0)
+    return zero_ceiling_spec(raw, path, key, "api-shape/1")
 
 
 def _run(context: AdapterContext) -> CheckResult:

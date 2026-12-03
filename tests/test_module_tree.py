@@ -2,32 +2,39 @@
 from __future__ import annotations
 
 import json
+from unittest import mock
 
-from support import BASE_CONFIG, FixtureCase, output, report_object, report_rows
+from support import BASE_CONFIG, FixtureCase, output, report_array, report_object, report_rows
+from quality_gate import module_graph
 
 __all__ = ()
 
 
-class TreeEdgesTests(FixtureCase):
+class ModuleTreeTests(FixtureCase):
     """Run the adapter against real dependency edges in temporary repositories."""
 
     def setUp(self) -> None:
         super().setUp()
         (self.repo / "a.py").rename(self.repo / "fixture.py")
         self.policy = BASE_CONFIG + """
-[checks.tree-edges]
-adapter = "tree_edges"
+[checks.module-tree]
+adapter = "module_tree"
 tier = 1
 enforcement = "enforced"
 """
         self.write_config(self.policy)
 
-    def gate_findings(self, exit_code: int, *, shell: bool = False) -> list[dict[str, object]]:
+    def gate_findings(
+        self, exit_code: int, *, shell: bool = False, evaluated_rule: str | None = None,
+    ) -> list[dict[str, object]]:
         """Run the folder check and return its findings after verifying the exit code."""
         env = self.default_tool_env() if shell else None
-        result, document = self.run_json("--only", "tree-edges", env=env)
+        result, document = self.run_json("--only", "module-tree", env=env)
         self.assertEqual(result.returncode, exit_code, output(result))
-        return report_rows(self.check_by_id(document, "tree-edges"), "findings")
+        check = self.check_by_id(document, "module-tree")
+        if evaluated_rule is not None:
+            self.assertIn(evaluated_rule, report_array(check, "measurement", "rules"))
+        return report_rows(check, "findings")
 
     def assert_finding(self, rule: str, *parts: str, shell: bool = False) -> None:
         """Require one finding that names the edge and its expected interface."""
@@ -36,6 +43,42 @@ enforcement = "enforced"
         self.assertEqual(measurement["rule"], rule)
         for part in parts:
             self.assertIn(part, str(finding["location"]))
+
+    def test_module_tree_reports_file_cycles_and_subtree_bypasses_together(self) -> None:
+        self.add_file("a/x.py", "import a.y\nimport b.internal.z\n")
+        self.add_file("a/y.py", "import a.x\n")
+        self.add_file("b/__init__.py", "")
+        self.add_file("b/internal/z.py", "")
+
+        with mock.patch.object(module_graph, "_dependencies", wraps=module_graph._dependencies) as extract:
+            result, document = self.run_json("--only", "module-tree")
+        extract.assert_called_once()
+        self.assertEqual(result.returncode, 1, output(result))
+        check = self.check_by_id(document, "module-tree")
+        findings = report_rows(check, "findings")
+        self.assertCountEqual(
+            [report_object(finding, "measurement")["rule"] for finding in findings],
+            ["file-cycle", "file-cycle", "subtree-internal"],
+        )
+        self.assertEqual(report_object(check, "measurement")["value"], 3)
+        self.assertEqual(
+            report_array(check, "measurement", "rules"),
+            ["ancestor-internal", "file-cycle", "folder-cycle", "subtree-internal"],
+        )
+        self.assertEqual(check["metric_version"], "module-tree/2")
+
+        baseline = 'check = "module-tree"\nmetric_version = "module-tree/2"\n'
+        for finding in findings:
+            baseline += (
+                f'\n[[entry]]\nsubject = {json.dumps(finding["subject"])}\n'
+                'bound = 1\nreason = "Existing fixture finding"\n'
+            )
+        self.add_file("tree.toml", baseline)
+        self.write_config(self.policy + 'baseline = "tree.toml"\n')
+        result, document = self.run_json("--only", "module-tree")
+        self.assertEqual(result.returncode, 0, output(result))
+        check = self.check_by_id(document, "module-tree")
+        self.assertEqual(report_object(check, "measurement")["value"], 3)
 
     def test_python_cannot_bypass_the_outer_folder_interface(self) -> None:
         self.add_file("a/x.py", "import b.internal.z\n")
@@ -46,7 +89,7 @@ enforcement = "enforced"
     def test_python_can_use_a_sibling_initializer(self) -> None:
         self.add_file("a/x.py", "import b\n")
         self.add_file("b/__init__.py", "")
-        self.assertEqual(self.gate_findings(0), [])
+        self.assertEqual(self.gate_findings(0, evaluated_rule="subtree-internal"), [])
 
     def test_python_cannot_reach_into_an_ancestor(self) -> None:
         self.add_file("a/__init__.py", "")
@@ -57,7 +100,7 @@ enforcement = "enforced"
     def test_python_can_use_an_ancestor_initializer(self) -> None:
         self.add_file("a/__init__.py", "")
         self.add_file("a/child/x.py", "import a\n")
-        self.assertEqual(self.gate_findings(0), [])
+        self.assertEqual(self.gate_findings(0, evaluated_rule="ancestor-internal"), [])
 
     def test_interfaces_can_form_a_folder_cycle_without_a_file_cycle(self) -> None:
         self.add_file("parent/a/x.py", "import parent.b\n")
@@ -88,7 +131,7 @@ allowed_dependencies = []
 """)
         self.add_file("a/x.py", "import b.internal.z\n")
         self.add_file("b/internal/z.py", "")
-        self.assertEqual(self.gate_findings(0), [])
+        self.assertEqual(self.gate_findings(0, evaluated_rule="subtree-internal"), [])
 
     def test_an_explicitly_closed_folder_rejects_its_initializer(self) -> None:
         self.write_config(self.policy + """
@@ -128,7 +171,7 @@ reason = "Measure shell dependencies"
     def test_tests_can_reach_internals(self) -> None:
         self.add_file("a/test_x.py", "import b.internal.z\n")
         self.add_file("b/internal/z.py", "")
-        self.assertEqual(self.gate_findings(0), [])
+        self.assertEqual(self.gate_findings(0, evaluated_rule="subtree-internal"), [])
 
     def test_tests_still_contribute_to_folder_cycles(self) -> None:
         self.add_file("a/test_x.py", "import b.helper\n")
@@ -141,7 +184,7 @@ reason = "Measure shell dependencies"
         self.add_file("b/helper.py", "")
         finding, = self.gate_findings(1)
         self.add_file("edges.toml", (
-            'check = "tree-edges"\nmetric_version = "tree-edges/1"\n'
+            'check = "module-tree"\nmetric_version = "module-tree/2"\n'
             f'[[entry]]\nsubject = {json.dumps(finding["subject"])}\n'
             'bound = 1\nreason = "Existing fixture edge"\n'
         ))

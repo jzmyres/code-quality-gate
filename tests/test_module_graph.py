@@ -2623,7 +2623,7 @@ enforcement = "enforced"
         self.assertEqual(direct["edges"], occurrences)
         tree = self.check_by_id(document, "module-tree")
         self.assertEqual(tree["outcome"], "fail")
-        self.assertEqual(report_value(tree, "measurement", "value"), len(witness))
+        self.assertEqual(report_value(tree, "measurement", "value"), 5)
         self.assertEqual(report_value(tree, "measurement", "edges"), occurrences)
         self.assert_cycle_subjects(tree, occurrences)
         expected: list[tuple[str, Sequence[_Row], _Row]] = [
@@ -2645,14 +2645,14 @@ enforcement = "enforced"
             source, target, kind = (report_text(row, key) for key in ("source", "target", "kind"))
             if reachable(pairs, target, source):
                 expected[subject(source, target, kind)].append(row)
-        self.assertEqual(
-            [finding["subject"] for finding in report_rows(check, "findings")],
-            sorted(expected, key=json.loads),
-        )
-        for finding in report_rows(check, "findings"):
+        findings = [
+            finding for finding in report_rows(check, "findings")
+            if report_value(finding, "measurement", "rule") == "file-cycle"
+        ]
+        self.assertEqual([finding["subject"] for finding in findings], sorted(expected, key=json.loads))
+        for finding in findings:
             rows = expected[report_text(finding, "subject")]
             self.assertEqual(finding["value"], 1)
-            self.assertEqual(report_value(finding, "measurement", "rule"), "file-cycle")
             self.assertIsNone(report_value(finding, "measurement", "boundary"))
             self.assertEqual(finding["locations"], locations(sorted(rows, key=edge_order)))
             self.assert_edge_rows(report_rows(finding, "measurement", "occurrences"), rows)
@@ -2819,7 +2819,7 @@ enforcement = "enforced"
         return self.check_by_id(document, "module-tree")
 
     def tree_baseline(self, subjects: set[str]) -> None:
-        baseline = 'check = "module-tree"\nmetric_version = "module-tree/1"\n'
+        baseline = 'check = "module-tree"\nmetric_version = "module-tree/2"\n'
         for name in sorted(subjects):
             baseline += (
                 f"\n[[entry]]\nsubject = {json.dumps(name)}\nbound = 1\nreason = 'Fixture dependency'\n"
@@ -2840,7 +2840,7 @@ enforcement = "enforced"
         self.assertEqual(graph["unresolved"], [])
         self.declare_check("module-tree", "module_tree", tier=1, enforcement="enforced")
         self.add_file("lib/outside.py", "")
-        tree = self.tree(0)["measurement"]
+        tree = self.tree(1)["measurement"]
         targets = {1: "lib/outside.py", 2: "lib/outside.py", 3: "lib/__init__.py"}
         self.assert_edge_rows(report_rows(tree, "edges"), [
             edge("caller.py", target, line) for line, target in targets.items()
@@ -3046,13 +3046,13 @@ enforcement = "enforced"
             expected.extend(edge(source, target, line) for line, (_, target) in enumerate(declarations, 1))
         self.commit_all()
         self.add_file("a.py", "print('changed')\n")
-        check = self.tree(0, "--base", "HEAD")
+        check = self.tree(1, "--base", "HEAD")
         report = check["measurement"]
         leaves = self.assert_tree_leaves(report_object(report, "tree"))
         self.assertEqual(report_value(report, "modules"), leaves)
         self.assertEqual(set(report_object(check, "selection", "selected")), set(leaves))
         self.assertEqual(report_value(check, "selection", "left_out"), {})
-        self.assertEqual(check["metric_version"], "module-tree/1")
+        self.assertEqual(check["metric_version"], "module-tree/2")
         self.assertEqual(check["location_coverage"], "complete")
         self.assert_edge_rows(report_rows(report, "edges"), expected)
         self.assertEqual(report_value(report, "unresolved"), [])
@@ -3064,7 +3064,10 @@ enforcement = "enforced"
         })
         self.assert_rollups(report_rows(report, "directory_rollups"), leaves, expected)
         self.assertTrue(report_value(report_array(report, "directory_rollups")[1], "cycles"))
-        self.assertEqual(check["findings"], [])
+        self.assertCountEqual(
+            [report_value(row, "measurement", "rule") for row in report_rows(check, "findings")],
+            ["folder-cycle"] + ["subtree-internal"] * 4,
+        )
 
     def test_module_tree_dependency_occurrence_coverage(self) -> None:
         self.configure_tree(elisp=True, shell=True)
@@ -3241,7 +3244,7 @@ reason = "Extensionless executable link"
         spec = module_tree._module_tree_spec(
             {"direction": "max", "baseline": "tree.toml"}, self.repo, self.config_path, key,
         )
-        self.assertEqual(spec.metric_version, "module-tree/1")
+        self.assertEqual(spec.metric_version, "module-tree/2")
         self.assertEqual(spec.threshold, 0)
         self.assertEqual(spec.evidence, ("static",))
         self.assertEqual(spec.baseline, self.repo / "tree.toml")
@@ -3259,9 +3262,16 @@ reason = "Extensionless executable link"
             language_drivers=adapters.language_drivers(),
             inventory_files=["isolated.py"],
         )
-        result = module_tree.run_module_tree(context)
+        run = module_tree.ADAPTER.run
+        assert run is not None
+        result = run(context)
         self.assertEqual(result.outcome, "pass")
-        self.assertEqual(_measurement(result)["tree"], {
+        measurement = _measurement(result)
+        self.assertEqual(
+            report_array(measurement, "rules"),
+            ["ancestor-internal", "file-cycle", "folder-cycle", "subtree-internal"],
+        )
+        self.assertEqual(measurement["tree"], {
             "path": ".", "directories": [], "files": [{"path": "isolated.py", "language": "python"}],
         })
         self.assertEqual(result.report_fields["selection"], {
@@ -3318,7 +3328,7 @@ reason = "Extensionless executable link"
         self.assertEqual(report_value(check, "measurement", "providers"), [])
         self.assertIn(f"check: module-tree: broken.el:2: {refusal['message']}", result.stderr)
 
-    def test_module_tree_allows_acyclic_private_package_dependency(self) -> None:
+    def test_module_tree_reports_acyclic_private_package_dependencies(self) -> None:
         self.configure_tree(elisp=True)
         self.add_file("pkg/__init__.py", "")
         self.add_file("pkg/_nested/__init__.py", "")
@@ -3326,15 +3336,18 @@ reason = "Extensionless executable link"
         self.add_file("a.py", "import pkg._nested._hidden\n")
         self.add_file("outside.el", '(load-file "pkg/_nested/__init__.py")\n')
         self.add_file("pkg/_nested/caller.el", '(load-file "_hidden.py")\n')
-        check = self.tree(0)
+        check = self.tree(1)
         report = check["measurement"]
         self.assert_edge_rows(report_rows(report, "edges"), [
             edge("a.py", "pkg/_nested/_hidden.py", 1),
             edge("outside.el", "pkg/_nested/__init__.py", 1, "path-load"),
             edge("pkg/_nested/caller.el", "pkg/_nested/_hidden.py", 1, "path-load"),
         ])
-        self.assertEqual(check["findings"], [])
-        self.assertEqual(report_value(report, "value"), 0)
+        self.assertEqual(
+            [report_value(row, "measurement", "rule") for row in report_rows(check, "findings")],
+            ["subtree-internal", "subtree-internal"],
+        )
+        self.assertEqual(report_value(report, "value"), 2)
         self.assertNotIn("boundary_incomplete", report_object(report))
 
     def test_module_tree_shell_continued_heads(self) -> None:
@@ -3420,14 +3433,17 @@ sh ./caller.sh
             with self.subTest(word=word):
                 self.add_file(target, "")
                 head = '"source"' if line % 2 else "'.'"
-                self.add_file("caller.sh", f"{head} {word}\n{head} '{target}'\n")
+                self.add_file("caller_test.sh", f"{head} {word}\n{head} '{target}'\n")
                 check = self.tree(0, env=self.default_tool_env())
                 self.assertEqual(check["outcome"], "pass")
                 self.assertEqual(check["findings"], [])
                 report = check["measurement"]
-                self.assert_edge_rows(report_rows(report, "edges"), [edge("caller.sh", target, 2, "source")])
+                self.assertIn("subtree-internal", report_array(report, "rules"))
+                self.assert_edge_rows(
+                    report_rows(report, "edges"), [edge("caller_test.sh", target, 2, "source")]
+                )
                 self.assertEqual(report_value(report, "unresolved"), [{
-                    "file": "caller.sh", "line": 1, "kind": "source", "operand": word,
+                    "file": "caller_test.sh", "line": 1, "kind": "source", "operand": word,
                     "reason": "path word is computed or cannot be verified",
                     "message": "shell source: target is outside the parser",
                 }])
@@ -3443,23 +3459,27 @@ sh ./caller.sh
         for computed, literal in declarations:
             with self.subTest(computed=computed):
                 self.add_file(computed, "")
-                self.add_file("caller.sh", f'"source" {literal}\n')
+                self.add_file("caller_test.sh", f'"source" {literal}\n')
                 result, document = self.run_json("--only", "module-tree", env=self.default_tool_env())
                 self.assertEqual(result.returncode, 0, output(result))
                 report = self.check_by_id(document, "module-tree")["measurement"]
-                self.assertEqual(report_value(report, "edges"), [edge("caller.sh", computed, 1, "source")])
+                self.assertIn("subtree-internal", report_array(report, "rules"))
+                self.assertEqual(
+                    report_value(report, "edges"), [edge("caller_test.sh", computed, 1, "source")]
+                )
                 self.assertEqual(report_value(report, "unresolved"), [])
 
-                self.add_file("caller.sh", f'"source" {computed}\n')
+                self.add_file("caller_test.sh", f'"source" {computed}\n')
                 result, document = self.run_json("--only", "module-tree", env=self.default_tool_env())
                 self.assertEqual(result.returncode, 0, output(result))
                 check = self.check_by_id(document, "module-tree")
                 self.assertEqual(check["findings"], [])
                 report = check["measurement"]
+                self.assertIn("subtree-internal", report_array(report, "rules"))
                 self.assertEqual(report_value(report, "edges"), [])
                 unresolved, = report_rows(report, "unresolved")
                 self.assertEqual(unresolved, {
-                    "file": "caller.sh", "line": 1, "kind": "source", "operand": computed,
+                    "file": "caller_test.sh", "line": 1, "kind": "source", "operand": computed,
                     "reason": "path word is computed or cannot be verified",
                     "message": "shell source: target is outside the parser",
                 })
@@ -3478,7 +3498,7 @@ sh ./caller.sh
         )
         original = self.assert_cycle_subjects(check, occurrences)
         self.assertEqual(len(original), 5)
-        self.tree_baseline(original)
+        self.tree_baseline({report_text(finding, "subject") for finding in report_rows(check, "findings")})
         self.configure_tree('baseline = "tree-baseline.toml"', elisp=True, shell=True)
         self.declare_check("module-graph", "module_graph", tier=1, enforcement="advisory", classes=["python"])
         self.commit_all()
@@ -3502,7 +3522,9 @@ sh ./caller.sh
         self.assert_edge_rows(report_rows(check, "measurement", "edges"), occurrences)
         added = self.assert_cycle_subjects(check, occurrences) - original
         self.assertEqual(added, {subject("lisp/core.el", "apps/start.py", "require")})
-        self.assertEqual({row["subject"] for row in report_rows(check, "findings") if row["blocking"]}, added)
+        self.assertEqual({row["subject"] for row in report_rows(check, "findings") if row["blocking"]}, {
+            *added, '["subtree-internal","apps","lisp/core.el","apps/start.py","require"]',
+        })
 
     def test_module_tree_singleton_self_loop_requires_own_baseline(self) -> None:
         self.configure_tree('baseline = "tree-baseline.toml"')
@@ -3560,22 +3582,24 @@ sh ./caller.sh
             "extra": None,
             "disputed": None,
         }
-        self.add_file("caller.el", "".join([*loads, *(f"(require '{name})\n" for name in required)]))
+        caller = "caller-test.el"
+        self.add_file(caller, "".join([*loads, *(f"(require '{name})\n" for name in required)]))
         check = self.tree(0)
         self.assertEqual(check["findings"], [])
+        self.assertIn("subtree-internal", report_array(check, "measurement", "rules"))
         occurrences = [
-            edge("caller.el", path, line, "path-load") for line, path in enumerate(declarations, 1)
+            edge(caller, path, line, "path-load") for line, path in enumerate(declarations, 1)
         ]
         unresolved = []
         for line, (name, target) in enumerate(required.items(), len(loads) + 1):
             if target:
-                occurrences.append(edge("caller.el", target, line, "require"))
+                occurrences.append(edge(caller, target, line, "require"))
             else:
                 failure = (
                     "has multiple measured providers" if name == "disputed" else "has no measured provider"
                 )
                 reason = f"require feature '{name}' {failure}"
-                unresolved.append(("caller.el", line, "require", name, reason, f"{reason} and"))
+                unresolved.append((caller, line, "require", name, reason, f"{reason} and"))
         unsupported = "provide with unsupported arguments"
         nested = "load-file in an unsupported evaluation context"
         provider_evidence = [
@@ -3657,7 +3681,7 @@ sh ./caller.sh
     def test_module_tree_invalid_baseline_blocks_extraction(self) -> None:
         self.configure_tree('baseline = "tree-baseline.toml"')
         self.add_file(
-            "tree-baseline.toml", 'check = "module-tree"\nmetric_version = "module-tree/1"\n[[entry\n',
+            "tree-baseline.toml", 'check = "module-tree"\nmetric_version = "module-tree/2"\n[[entry\n',
         )
         with mock.patch.object(module_graph, '_dependencies') as extract:
             check = self.tree(1)
@@ -3683,7 +3707,18 @@ sh ./caller.sh
         extract.assert_not_called()
 
     def test_module_tree_reader_refusal_keeps_baseline_unmeasured(self) -> None:
-        self.configure_tree(elisp=True)
+        interfaces = """
+[modules.root]
+files = ["caller.el"]
+entry_points = ["caller.el"]
+allowed_dependencies = []
+
+[modules.closed]
+files = ["closed/*.el"]
+entry_points = ["closed/target.el"]
+allowed_dependencies = []
+"""
+        self.configure_tree(interfaces, elisp=True)
         self.add_file("caller.el", '(provide \'caller)\n(load-file "closed/target.el")\n(require \'target)\n')
         self.add_file("consumer.el", "(require 'caller)\n")
         self.add_file("closed/target.el", "(provide 'target)\n(require 'caller)\n")
@@ -3696,6 +3731,7 @@ sh ./caller.sh
             subject("caller.el", "closed/target.el", "path-load"),
             subject("caller.el", "closed/target.el", "require"),
             subject("closed/target.el", "caller.el", "require"),
+            '["folder-cycle",".","closed"]',
         }
         self.assertEqual(
             {row["subject"] for row in report_rows(original, "findings")}, {observed, *dependent}
@@ -3703,7 +3739,7 @@ sh ./caller.sh
         absent = {unobserved, *dependent}
         retained = {observed, *absent}
         self.tree_baseline(retained)
-        self.configure_tree('baseline = "tree-baseline.toml"', elisp=True)
+        self.configure_tree('baseline = "tree-baseline.toml"\n' + interfaces, elisp=True)
         self.commit_all()
         worklist = self.run_qg("worklist", "module-tree", "--json")
         self.assertEqual(worklist.returncode, 0, output(worklist))
@@ -3718,6 +3754,7 @@ sh ./caller.sh
         self.assertCountEqual(report_array(check, "unmeasured_baseline_entries"), absent)
         self.assertEqual(check["resolved_baseline_entries"], [])
         report = check["measurement"]
+        self.assertIn("folder-cycle", report_array(report, "rules"))
         self.assertIn("closed/target.el", self.assert_tree_leaves(report_object(report, "tree")))
         self.assert_edge_rows(report_rows(report, "edges"), [
             edge("caller.el", "closed/target.el", 2, "path-load"),
@@ -3757,6 +3794,7 @@ sh ./caller.sh
         self.add_file("closed/target.el", "(provide 'target)\n")
         check = self.tree(0)
         self.assertEqual(self.assert_cycle_subjects(check, [unaffected]), {observed})
+        self.assertIn("folder-cycle", report_array(check, "measurement", "rules"))
         self.assertCountEqual(report_array(check, "resolved_baseline_entries"), absent)
         self.assertEqual(check["unmeasured_baseline_entries"], [])
         worklist = self.run_qg("worklist", "module-tree", "--json")
@@ -3776,7 +3814,7 @@ sh ./caller.sh
         baseline = tomllib.loads(self.read_file("tree-baseline.toml"))
         self.assertEqual(
             {key: baseline[key] for key in ("check", "metric_version")},
-            {"check": "module-tree", "metric_version": "module-tree/1"},
+            {"check": "module-tree", "metric_version": "module-tree/2"},
         )
         self.assertCountEqual(baseline["entry"], [
             {"subject": name, "bound": 1, "reason": "Fixture dependency"} for name in subjects
@@ -3819,7 +3857,7 @@ sh ./caller.sh
         self.assert_edge_rows(report_rows(legacy, "measurement", "edges"), expected)
         self.assert_rollups(report_rows(tree, "measurement", "directory_rollups"), leaves, expected)
         self.assert_cycle_subjects(tree, expected)
-        self.assertEqual(report_value(tree, "measurement", "value"), 6)
+        self.assertEqual(report_value(tree, "measurement", "value"), 15)
         witness, = report_rows(legacy, "findings")
         self.assertEqual(witness["measurement"], {
             "component": ["left/a.py", "left/deep/b.py", "right/c.py"],
@@ -3876,7 +3914,7 @@ sh ./caller.sh
 
     def test_module_tree_elisp_load_normalizes_names_and_refuses_escape(self) -> None:
         self.configure_tree(elisp=True)
-        caller = "lisp/nested/caller.el"
+        caller = "lisp/nested/caller-test.el"
         target = "lib/space name.py"
         self.add_file(target, "")
         for path in ("lib/choice.el", "lib/choice.el.el", "lib/$DEC0Y.el", "lib/c:drive.el",
@@ -3901,6 +3939,7 @@ sh ./caller.sh
         ]
         self.add_file(caller, "".join(f"{form}\n" for form, _, _ in declarations))
         report = self.tree(0)["measurement"]
+        self.assertIn("subtree-internal", report_array(report, "rules"))
         self.assert_edge_rows(report_rows(report, "edges"), [
             edge(caller, destination, line, "path-load")
             for line, (_, destination, _) in enumerate(declarations, 1) if destination is not None
@@ -3921,7 +3960,7 @@ sh ./caller.sh
 
     def test_module_tree_shell_options_expansions_and_mismatched_parts(self) -> None:
         self.configure_tree(shell=True)
-        caller = "caller.sh"
+        caller = "caller_test.sh"
         computed = "path word is computed or cannot be verified"
         cases = [
             ("-flag.sh", "'-flag.sh'", "path operand is an option"),
@@ -3939,6 +3978,7 @@ sh ./caller.sh
         commands.extend(f"source '{filename}'" for filename, _, why in cases if why == computed)
         self.add_file(caller, "\n".join(commands) + "\n")
         report = self.tree(0, env=self.default_tool_env())["measurement"]
+        self.assertIn("subtree-internal", report_array(report, "rules"))
         self.assert_edge_rows(report_rows(report, "edges"), [
             edge(caller, filename, line, "source")
             for line, (filename, _, _) in enumerate(cases[2:], len(cases) + 1)

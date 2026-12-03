@@ -50,6 +50,18 @@ requires = "tests"
 
 
 class PolicyTests(FixtureCase):
+    def test_removed_tree_edges_adapter_is_refused(self) -> None:
+        self.write_config(BASE_CONFIG + """
+[checks.legacy-tree]
+adapter = "tree_edges"
+tier = 1
+enforcement = "enforced"
+""")
+        with self.assertRaisesRegex(
+            policy.ConfigError, r"checks\.legacy-tree\.adapter: expected one of .*, got str 'tree_edges'$",
+        ):
+            load_config(self.repo)
+
     def test_nonzero_check_threshold_requires_a_reason(self) -> None:
         fixture = BASE_CONFIG + """
 [checks.clones]

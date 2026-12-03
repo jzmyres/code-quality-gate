@@ -495,7 +495,6 @@ Repository-wide requirements without a language condition apply to every consume
 | `module_contracts` | Yes | Repository | — |
 | `module_graph` | Yes | Python, Emacs Lisp, Bash | 0 |
 | `module_tree` | Yes | Python, Emacs Lisp, Bash, across the whole tree | 0 |
-| `tree_edges` | Yes | Python, Emacs Lisp, Bash, across the whole tree | 0 |
 | `names` | Yes | Python, Emacs Lisp | 0 |
 | `python_crap` | Yes | Python | 6 |
 | `mutation` | No | Python, Emacs Lisp, Bash | 0 |
@@ -626,20 +625,17 @@ shows that pair as its cycle witness, with both coordinates in the finding's
 The `module_tree` adapter measures the entire supported inventory, including files in
 classes whose `checks` array omits it. It measures those paths whenever selected,
 including with `--base` or `--only`. It reports static evidence with complete finding
-locations, metric version `module-tree/1`, and a fixed maximum threshold of zero. The
-optional `baseline` path uses the standard baseline format. Only the common check
-fields and `baseline` are accepted. Specify `direction = "max"` or omit it.
+locations in the `architecture` layer, metric version `module-tree/2`, and a fixed maximum
+threshold of zero. The optional `baseline` path uses the standard baseline format. Only
+the common check fields and `baseline` are accepted. Specify `direction = "max"` or omit it.
 
-A tree finding represents a distinct cyclic file edge, including a self-loop.
-Directory cycles and ordinary unresolved evidence are advisory. Module interfaces,
-allowed dependencies, and capabilities are configured through module contracts.
+The check uses one dependency extraction for its four rules. Ordinary unresolved
+evidence is advisory. Consumers delete their `[checks.tree-edges]` table at their next
+gate pin bump. The policy loader refuses the removed `tree_edges` adapter.
 
-### Folder interface policy
-
-`tree_edges` measures the same supported inventory as `module_tree`, including on targeted
-runs and when classes omit the check. It reports static evidence with complete finding
-locations in the `architecture` layer. Its metric version is `tree-edges/1`, with a fixed
-maximum threshold of zero and an optional `baseline` path. Use `direction = "max"` or omit it.
+The check's `measurement.rules` lists the evaluated rule IDs in sorted order,
+including rules that produced no findings. `measurement.value` counts findings from
+all four rules before applying the baseline.
 
 Every folder containing measured sources directly or transitively has an interface.
 It exposes Python `__init__.py` and measured files whose name or stem matches the folder
@@ -657,6 +653,7 @@ paths), and `occurrences` (resolved file edges).
 
 | `rule` | Diagnostic |
 | --- | --- |
+| `file-cycle` | A distinct cyclic file edge, including a self-loop. |
 | `subtree-internal` | `a/x.py:1 -> b/internal/z.py bypasses subtree b interface (b/__init__.py)` |
 | `ancestor-internal` | `a/child/x.py:2 -> a/helper.py bypasses ancestor a interface (a/__init__.py)` |
 | `folder-cycle` | `Folder cycle [a, b] via a/x.py:1 -> b/b.py (b interface: b/b.py), b/x.py:1 -> a/a.py (a interface: a/a.py)` |
@@ -666,8 +663,7 @@ include every resolved edge, including edges from tests and between entry points
 check uses the module tree's directory rollups and reports each distinct cyclic folder
 component once, at its first depth. Cycle `measurement` has `rule`, sorted `component`, an
 `interfaces` map from folder to sorted entry point paths, and every cross-folder edge
-occurrence within that component. The check-level `measurement.value` is the number of
-findings before applying the baseline.
+occurrence within that component.
 
 ### Static dependency extraction
 
@@ -1063,7 +1059,6 @@ The same `tests` evidence identifies producers for verification and its
 | `path_scope` | `static` |
 | `module_graph` | `static` |
 | `module_tree` | `static` |
-| `tree_edges` | `static` |
 | `surface_owner` | `static` |
 | `env_surface` | `static` |
 | `comments` | `static` |
@@ -1551,37 +1546,23 @@ message gives `none`.
 
 ### Module tree baselines
 
-A module-tree baseline identifies each cyclic file edge with the compact ASCII-escaped JSON
-array `["file-cycle",null,source,target,kind]`. The second element is reserved and always
-JSON `null`. Each subject has value `1`. Line moves, repeated occurrences, changes in
-the legacy cycle witness, and directory rollup depth leave the subject unchanged.
+A module-tree baseline uses compact ASCII-escaped JSON arrays as subjects.
+Each subject has value `1`. Line moves and repeated occurrences preserve the subject.
+
+| Rule | Subject |
+| --- | --- |
+| `file-cycle` | `["file-cycle",null,source,target,kind]`. The second element is reserved and always JSON `null`. Changes to the cycle witness and rollup depth preserve the subject. |
+| `subtree-internal` and `ancestor-internal` | `[rule,folder,source,target,kind]`. Colons within paths are escaped as `\u003a`. |
+| `folder-cycle` | `["folder-cycle",folder,...]` with sorted folder paths. Colons within paths are escaped as `\u003a`. |
 
 ```toml
 check = "module-tree"
-metric_version = "module-tree/1"
+metric_version = "module-tree/2"
 
 [[entry]]
 subject = '["file-cycle",null,"pkg/a.py","pkg/b.py","import"]'
 bound = 1
 reason = "These modules share initialization during the migration"
-```
-
-A complete extraction measures the entire subject domain, so absent subjects resolve
-and are eligible for prune. A reader refusal limits the domain to observed subjects.
-Observed cycles still use the ordinary baseline rules. Absent entries appear as
-unmeasured in the result and worklist and are retained by prune. Hard errors evaluate no
-baseline. Directory cycles have no baseline subjects.
-
-### Folder interface baselines
-
-`tree-edges/1` uses compact ASCII-escaped JSON arrays as baseline subjects. A bypass is
-`[rule,folder,source,target,kind]`. A folder cycle is `["folder-cycle",folder,...]` with sorted
-folder paths. Colons within paths are escaped as `\u003a`. Each subject has a value of 1.
-Line moves and repeated occurrences preserve the subject.
-
-```toml
-check = "tree-edges"
-metric_version = "tree-edges/1"
 
 [[entry]]
 subject = '["subtree-internal","b","a/x.py","b/internal/z.py","import"]'
@@ -1589,8 +1570,9 @@ bound = 1
 reason = "Existing dependency accepted during the migration"
 ```
 
-Complete extraction resolves absent subjects. A reader refusal limits the measured baseline
-domain to observed subjects, so absent entries remain unmeasured and prune retains them.
+A complete extraction measures the entire subject domain, so absent subjects resolve
+and are eligible for prune. A reader refusal limits the domain to observed subjects.
+Absent entries appear as unmeasured in the result and worklist and are retained by prune.
 Hard extraction failures evaluate no baseline.
 
 ### Module contracts and consumer cutover
@@ -2165,13 +2147,13 @@ lists sorted strongly connected `component` arrays in component order. Each cycl
 `edges` includes all its internal cross-directory occurrences in file-edge order.
 An empty inventory gives an empty root and no rollups.
 
-A file edge is cyclic when the target can reach the source. Tree findings group all
+A file edge is cyclic when the target can reach the source. File-cycle findings group all
 such occurrences by source, target and kind, including self-loops, chords and parallel
 kinds. Findings sort by that key. Each has `value = 1`, a
 [module-tree baseline subject](#module-tree-baselines), and `measurement` with
 `rule = "file-cycle"`, `boundary = null`, and the full `occurrences` array.
 There is one source line range per occurrence, in the same order. The tree's
-`measurement.value` counts groups before the baseline is applied.
+`measurement.value` counts findings from all four rules before applying the baseline.
 
 Tree `selection` lists all measured supported inventory paths with the run reason and
 an empty `left_out`. Extraction errors after input selection retain that selection.

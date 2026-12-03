@@ -29,9 +29,8 @@ from .module_graph import (
     report_graph_diagnostics,
     tree_domain,
 )
-from .policy import GateError, ModuleDef, ParsedSpec, RawTable, baseline_path, config_error
+from .policy import GateError, ModuleDef, ParsedSpec, RawTable, baseline_path, zero_ceiling_spec
 from .runner import mark_step
-from .static_findings import ReportFields
 
 
 def _conventional_interfaces(
@@ -154,37 +153,29 @@ def _findings(
             *_cycle_findings(extraction, interfaces)]
 
 
-def tree_spec(
-    raw: RawTable, root: Path, path: Path, key: str, *, metric_version: str,
-) -> ParsedSpec:
-    """Read a baseline for a tree check with a fixed zero ceiling."""
-    if raw.get("direction") == "min":
-        raise config_error(path, f"{key}.direction", "'max'", "'min'")
-    return ParsedSpec(None, metric_version, ("static",), threshold=0,
-                      baseline=baseline_path(raw, root, path, key))
-
-
 def _module_tree_spec(raw: RawTable, root: Path, path: Path, key: str) -> ParsedSpec:
-    return tree_spec(raw, root, path, key, metric_version="module-tree/1")
+    baseline = None if raw.get("direction") == "min" else baseline_path(raw, root, path, key)
+    return zero_ceiling_spec(raw, path, key, "module-tree/2", baseline=baseline)
 
 
-def run_module_tree(context: AdapterContext) -> CheckResult:
-    """Extract a shared graph and report the configured tree findings."""
+def _run_module_tree(context: AdapterContext) -> CheckResult:
+    """Extract a shared graph and report file cycles, interface bypasses, and folder cycles."""
     start = time.monotonic()
     partial = DependencyEvidence(python_import_roots=context.config.python_import_roots)
     source_kinds = {}
-    measurement: ReportFields
     try:
         source_kinds = graph_languages(context, sorted(context.inventory_files))
         mark_step("baseline loading")
         entries = load_check_baseline(context.check)
         graph = extract_graph(context, source_kinds, partial)
-        if context.check.adapter == policy.AdapterName.TREE_EDGES:
-            _findings = _tree_edge_findings(context, graph, source_kinds)
-            measurement = {**graph.report(), "value": len(_findings), "threshold": 0}
-        else:
-            measurement, cycles = module_graph.measure_tree(graph, source_kinds)
-            _findings = [_tree_cycle_finding(edges) for edges in cycles]
+        tree, cycles = module_graph.measure_tree(graph, source_kinds)
+        findings = [_tree_cycle_finding(edges) for edges in cycles]
+        findings.extend(_folder_findings(context, graph, source_kinds))
+        measurement = {
+            **tree,
+            "value": len(findings),
+            "rules": ["ancestor-internal", "file-cycle", "folder-cycle", "subtree-internal"],
+        }
     except (GateError, ValueError, RecursionError) as error:
         result = graph_error(context, start, error, partial)
     else:
@@ -192,8 +183,8 @@ def run_module_tree(context: AdapterContext) -> CheckResult:
         result = finish_ratchet(
             context.check, context.prefix, start, f"{len(graph.modules)} modules measured",
             record=RatchetRecord(
-                findings=_findings, entries=entries, measurement=measurement_payload(measurement),
-                domain=tree_domain(graph.evidence, _findings),
+                findings=findings, entries=entries, measurement=measurement_payload(measurement),
+                domain=tree_domain(graph.evidence, findings),
             ),
         )
     reason = context.selection.reason if context.selection is not None else "full run"
@@ -210,7 +201,7 @@ def _tree_cycle_finding(edges: tuple[module_graph.Edge, ...]) -> ratchet.Finding
     )
 
 
-def _tree_edge_findings(
+def _folder_findings(
     context: AdapterContext, graph: module_graph.Extraction, source_kinds: dict[str, str],
 ) -> list[ratchet.Finding]:
     suites = frozenset(
@@ -230,7 +221,7 @@ ADAPTER = AdapterDescriptor(
     policy.AdapterName.MODULE_TREE,
     ("baseline",),
     _module_tree_spec,
-    run_module_tree,
+    _run_module_tree,
     location_coverage="complete",
     default_direction="max",
     runs_suite=False,

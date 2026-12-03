@@ -83,7 +83,6 @@ class AdapterName:
     LINT = "lint"
     MODULE_GRAPH = "module_graph"
     MODULE_TREE = "module_tree"
-    TREE_EDGES = "tree_edges"
     MUTATION = "mutation"
     NAMES = "names"
     PARALLEL_VARIANTS = "parallel_variants"
@@ -267,6 +266,15 @@ class ParsedSpec:
     baseline: Path | None = None
     requires: str | None = None
     diff_reference: str | None = None
+
+
+def zero_ceiling_spec(
+    raw: RawTable, path: Path, key: str, metric_version: str, *, baseline: Path | None = None,
+) -> ParsedSpec:
+    """Require a zero ceiling on findings from a static check."""
+    if raw.get(_DIRECTION_KEY) == "min":
+        raise config_error(path, f"{key}.direction", "'max'", "'min'")
+    return ParsedSpec(None, metric_version, ("static",), threshold=0, baseline=baseline)
 
 
 class _SpecRecord(Protocol):
