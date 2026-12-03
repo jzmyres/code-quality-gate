@@ -23,12 +23,12 @@ paths = ["ruff.toml"]
 [classes.python]
 code = true
 description = "Python programs: the gate command itself"
-checks = ["api-shape", "lint", "types", "untyped-interior", "names", "clones", "tests", "crap", "shape", "variant-dispatch", "parallel-variants", "verification", "source-chars", "path-scope", "comments", "swallowed_errors", "compat_shims", "speculative_generality", "domain_model", "env_surface", "module-graph", "surface-owner", "fails-first"]
+checks = ["api-shape", "lint", "types", "untyped-interior", "names", "clones", "tests", "crap", "shape", "variant-dispatch", "verification", "source-chars", "path-scope", "comments", "swallowed_errors", "compat_shims", "speculative_generality", "domain_model", "env_surface", "module-graph", "surface-owner", "fails-first"]
 
 [classes.entry]
 code = true
 description = "Python entry point and its environment surface"
-checks = ["api-shape", "lint", "types", "names", "clones", "tests", "crap", "shape", "variant-dispatch", "parallel-variants", "verification", "source-chars", "path-scope", "comments", "swallowed_errors", "compat_shims", "speculative_generality", "domain_model", "env_surface", "module-graph", "surface-owner", "fails-first"]
+checks = ["api-shape", "lint", "types", "names", "clones", "tests", "crap", "shape", "variant-dispatch", "verification", "source-chars", "path-scope", "comments", "swallowed_errors", "compat_shims", "speculative_generality", "domain_model", "env_surface", "module-graph", "surface-owner", "fails-first"]
 
 [classes.test]
 code = true
@@ -38,12 +38,12 @@ checks = ["lint", "types", "names", "clones", "tests", "test-cost", "verificatio
 [classes.hooks]
 code = true
 description = "Git hooks and Bash startup code for the Python integration tests"
-checks = ["native-shape", "tests", "shell-crap", "source-chars", "path-scope", "comments", "swallowed_errors", "compat_shims", "speculative_generality", "domain_model", "env_surface", "variant-dispatch", "parallel-variants", "surface-owner"]
+checks = ["native-shape", "tests", "shell-crap", "source-chars", "path-scope", "comments", "swallowed_errors", "compat_shims", "speculative_generality", "domain_model", "env_surface", "variant-dispatch", "surface-owner"]
 
 [classes.elisp]
 code = true
 description = "Emacs Lisp measurement helpers, measured by the gate's own Elisp checks"
-checks = ["api-shape", "native-shape", "variant-dispatch", "parallel-variants", "elisp-tests", "elisp-crap", "lint", "names", "source-chars", "path-scope", "comments", "swallowed_errors", "compat_shims", "speculative_generality", "domain_model", "env_surface", "module-graph", "surface-owner", "fails-first"]
+checks = ["api-shape", "native-shape", "variant-dispatch", "elisp-tests", "elisp-crap", "lint", "names", "source-chars", "path-scope", "comments", "swallowed_errors", "compat_shims", "speculative_generality", "domain_model", "env_surface", "module-graph", "surface-owner", "fails-first"]
 
 [classes.elisp-suite]
 code = true
@@ -297,7 +297,6 @@ files = [
     "quality_gate/command.py",
     "quality_gate/digest_fields.py",
     "quality_gate/env_surface.py",
-    "quality_gate/parallel_variants.py",
     "quality_gate/path_scope.py",
     "quality_gate/secrets.py",
     "quality_gate/shape.py",
@@ -309,7 +308,6 @@ entry_points = [
     "quality_gate/clones.py",
     "quality_gate/command.py",
     "quality_gate/env_surface.py",
-    "quality_gate/parallel_variants.py",
     "quality_gate/path_scope.py",
     "quality_gate/secrets.py",
     "quality_gate/shape.py",
@@ -572,16 +570,6 @@ adapter = "variant_dispatch"
 tier = 1
 enforcement = "enforced"
 scope = "tree"
-
-[checks.parallel-variants]
-adapter = "parallel_variants"
-tier = 1
-enforcement = "enforced"
-min_family = 3
-min_nodes = 5
-[checks.parallel-variants.reasons]
-min_family = "rule of three: a repeated shape becomes a family at its third occurrence"
-min_nodes = "GTD1 12-03: at min_nodes 1 every candidate family has 2- or 4-node bodies (gate 21 and 28 members, editor none); 5 is the smallest cutoff above them, and every cutoff from 5 to 40 finds nothing on either tree"
 
 [checks.verification]
 adapter = "verification"

@@ -30,7 +30,6 @@ from .json_input import field as json_field
 from .languages import (
     LISP,
     CallSite,
-    DefinitionShape,
     FileIndex,
     FunctionShape,
     LiteralUse,
@@ -306,24 +305,6 @@ def measure_surfaces(root: Path, paths: list[str]) -> list[Surface]:
     command = elisp_batch.batch_command("emacs", helper, "(qg-elisp-surface-owner-main)")
     reports = _form_reports(_run_reader(root, paths, command, 30), paths)
     return [row for path in reports for row in _surface_rows(reports, path)]
-
-
-def measure_shapes(root: Path, paths: list[str]) -> list[DefinitionShape]:
-    """Measure defun and cl-defun forms with the batch Emacs reader."""
-    mark_step("Emacs Lisp parallel variants")
-    helper = _ELISP_HELPERS / "qg-elisp-shape.el"
-    command = elisp_batch.batch_command("emacs", helper, "(qg-elisp-shape-main)")
-    reports = _form_reports(_run_reader(root, paths, command, 30), paths)
-    shapes = []
-    for path in paths:
-        for row in _form_rows(reports, path):
-            match row:
-                case [int() as line, str() as name, str() as syntax, int() as nodes, list() as literals]:
-                    spellings = _elisp_text_list(literals, "parallel variant literal")
-                    shapes.append(DefinitionShape(path, line, name, syntax, nodes, tuple(spellings)))
-                case _:
-                    raise ValueError(f"{path}: invalid Emacs function shape")
-    return shapes
 
 
 def _elisp_names_file(reports: _FormReports, _source: Path, path: str) -> list[naming.Binding]:

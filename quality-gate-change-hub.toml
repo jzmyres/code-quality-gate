@@ -117,3 +117,9 @@ subject = "tests/test_trust.py"
 bound = 1
 reason = "accepted: tests of the generic core; owner hubs A"
 accepted = true
+
+[[entry]]
+subject = "quality_gate/python_lang.py"
+bound = 1
+reason = "accepted: a language driver, co-edited with the generic core; owner hubs A"
+accepted = true

@@ -30,7 +30,6 @@ from importlib.machinery import (
 from inspect import Parameter, Signature, signature
 from itertools import filterfalse
 from pathlib import Path
-from types import EllipsisType
 from typing import Protocol, TypeGuard, override, runtime_checkable
 
 from . import comments, compat_shims, domain_model, module_graph, names
@@ -46,7 +45,6 @@ from .languages import (
     KIND_FUNCTION,
     KIND_TABLE,
     CallSite,
-    DefinitionShape,
     FileIndex,
     FunctionShape,
     LiteralUse,
@@ -2884,49 +2882,6 @@ def measure_variant_shapes(
     return VariantShapes(owners, tuple(trials), tuple(uses), tuple(readers))
 
 
-type _ParallelAtom = str | bytes | int | float | complex | EllipsisType | None
-type _ParallelAstField = ast.AST | _ParallelAtom | list[_ParallelAstField]
-type _ParallelSyntax = (
-    _ParallelAtom | tuple[str] | tuple[str, tuple[tuple[str, _ParallelSyntax], ...]] | list[_ParallelSyntax]
-)
-
-
-def _parallel_ast_fields(node: ast.AST, literals: list[str]) -> tuple[tuple[str, _ParallelSyntax], ...]:
-    return tuple(
-        (name, _parallel_syntax(child, literals))
-        for name, child in ast.iter_fields(node) if child is not None and child != []
-    )
-
-
-def _parallel_syntax(value: _ParallelAstField, literals: list[str]) -> _ParallelSyntax:
-    """Serialize syntax fields independently of ast.dump formatting."""
-    if isinstance(value, ast.Constant) and type(value.value) in (str, bytes, int, float, complex):
-        literals.append(repr(value.value))
-        return ("literal",)
-    if isinstance(value, ast.AST):
-        return (type(value).__name__, _parallel_ast_fields(value, literals))
-    if isinstance(value, list):
-        return [_parallel_syntax(child, literals) for child in value]
-    return value
-
-
-def _definition_shape(path: str, function: _Function) -> DefinitionShape:
-    literals: list[str] = []
-    arguments = _parallel_syntax(function.args, literals)
-    body = [_parallel_syntax(statement, literals) for statement in function.body]
-    syntax = (type(function).__name__, arguments, body)
-    nodes = sum(1 for statement in function.body for _node in ast.walk(statement))
-    return DefinitionShape(path, function.lineno, function.name, repr(syntax), nodes, tuple(literals))
-
-
-def measure_shapes(root: Path, paths: list[str]) -> list[DefinitionShape]:
-    """Measure Python definitions, including methods and asynchronous functions, with ast."""
-    return [
-        _definition_shape(path, function)
-        for path in paths for function in _all_functions(_parse_tree(path, _read_source(root, path)))
-    ]
-
-
 _EXEC_ARGV_LAUNCHES = frozenset({"os.execv", "os.execve", "os.execvp", "os.execvpe"})
 _FILE_OPEN_PARAMETERS = {
     "open": "file", "builtins.open": "file", "io.open": "file", "os.open": "path",
@@ -3595,7 +3550,7 @@ def _raw_changes(function: ast.FunctionDef | ast.AsyncFunctionDef) -> list[_Chan
     )
 
 
-def _child_nodes(value: _ParallelAstField) -> list[ast.AST]:
+def _child_nodes(value: _AstField) -> list[ast.AST]:
     if isinstance(value, list):
         return [child for child in value if isinstance(child, ast.AST)]
     return [value] if isinstance(value, ast.AST) else []

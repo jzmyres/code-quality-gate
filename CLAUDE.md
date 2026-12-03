@@ -13,8 +13,7 @@ implementation is the `quality_gate/` package (`policy`, `adapters`, `command`, 
 `adapter_core.py` provides the shared adapter types, registration validation, and helpers.
 `adapters.py` assembles the descriptors in registry order, loads policy, and owns the immutable
 language driver table. Imports between modules follow the module contracts in `quality-gate.toml`.
-Checks receive the drivers through their run context. The Emacs Lisp
-definition shape reader lives in `elisp/qg-elisp-shape.el`.
+Checks receive the drivers through their run context.
 `check --policy-from DIR` takes its policy, baselines, tool lock and protected paths from an
 absolute trusted directory; `docs/TRUST.md` is the contract. This repository's own
 `quality-gate.toml` enables `variant_dispatch` in the `python`, `entry`, `hooks`, and `elisp`

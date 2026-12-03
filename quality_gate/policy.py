@@ -83,7 +83,6 @@ class AdapterName:
     MODULE_GRAPH = "module_graph"
     MUTATION = "mutation"
     NAMES = "names"
-    PARALLEL_VARIANTS = "parallel_variants"
     PATH_SCOPE = "path_scope"
     PYTHON_CRAP = "python_crap"
     PYTHON_TESTS = "python_tests"

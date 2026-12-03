@@ -96,11 +96,6 @@ class BindingReaderTests(FixtureCase):
             with self.subTest(reader=name):
                 read_facts()
 
-    def test_elisp_shape_reader_accepts_binding_forms(self) -> None:
-        path = "bindings.el"
-        self.add_file(path, BINDINGS)
-        elisp_lang.measure_shapes(self.repo, [path])
-
     def complexity_error(self, files: list[str]) -> str | None:
         report = self.base / "complexity.json"
         command = elisp_crap._command("emacs", self.repo, files, report, DEFAULT_RULES)

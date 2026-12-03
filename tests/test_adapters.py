@@ -319,6 +319,24 @@ class PolicyAdapterBoundaryTests(FixtureCase):
                 self.assertEqual(result.returncode, 2, result.stderr)
                 self.assertIn(f"checks.smoke.{key}: unknown key", result.stderr)
 
+    def test_retired_family_adapter_is_unknown(self) -> None:
+        identifier = "parallel-variants"
+        adapter = identifier.replace("-", "_")
+        self.write_config(BASE_CONFIG + f"""
+[checks.{identifier}]
+adapter = "{adapter}"
+tier = 1
+enforcement = "enforced"
+min_family = 3
+min_nodes = 5
+reasons.min_family = "require three members in a family"
+reasons.min_nodes = "filter out small functions"
+""")
+        with self.assertRaisesRegex(
+            policy.ConfigError, rf"checks[.]{identifier}[.]adapter: expected one of .*got str '{adapter}'",
+        ):
+            load_config(self.repo)
+
     def test_swallowed_error_runner_reports_the_selected_file(self) -> None:
         name = "swallowed_errors"
         config_text = STUB_CONFIG.replace('adapter = "stub"', f'adapter = "{name}"')

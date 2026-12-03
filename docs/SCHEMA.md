@@ -251,7 +251,6 @@ Repository-wide requirements without a language condition apply to every consume
 | `names` | Yes | Python, Emacs Lisp | 0 |
 | `python_crap` | Yes | Python | 6 |
 | `mutation` | No | Python, Emacs Lisp, Bash | 0 |
-| `parallel_variants` | No | Python, Emacs Lisp | 0 findings |
 | `path_scope` | No | Selected text files | 0 findings |
 | `shape` | Yes, detector | Python, Emacs Lisp, Bash | 0 findings, `max_chain` at most 6, `clone_min_tokens` at most 30, `clone_similarity` at most 0.95 |
 | `python_tests` | Yes | Python | — |
@@ -357,7 +356,6 @@ The same `tests` evidence identifies producers for verification and its
 | `clones` | `duplication` |
 | `python_crap` | `crap` |
 | `shape` | `duplication` |
-| `parallel_variants` | `static` |
 | `path_scope` | `static` |
 | `module_graph` | `static` |
 | `surface_owner` | `static` |

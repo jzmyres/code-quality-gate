@@ -31,7 +31,6 @@ from . import (
     module_graph,
     mutation,
     names,
-    parallel_variants,
     path_scope,
     policy,
     profile,
@@ -274,7 +273,6 @@ LANGUAGE_DRIVERS = MappingProxyType({
         mutants=elisp_lang.measure_mutants,
         api_shape=elisp_lang.measure_api_shape,
         surfaces=elisp_lang.measure_surfaces,
-        shapes=elisp_lang.measure_shapes,
     ),
     languages.BASH: languages.Language(
         shell_lang.measure_comments,
@@ -321,7 +319,6 @@ LANGUAGE_DRIVERS = MappingProxyType({
         untyped_interior=python_lang.measure_untyped_interior,
         module_initializer="__init__.py",
         surfaces=python_lang.measure_surfaces,
-        shapes=python_lang.measure_shapes,
     ),
 })
 
@@ -410,7 +407,6 @@ for _descriptor in (
     shape.ADAPTER,
     mutation.ADAPTER,
     variant_dispatch.ADAPTER,
-    parallel_variants.ADAPTER,
     elisp_crap.ADAPTER,
     shell_crap.ADAPTER,
     verification.ADAPTER,
