@@ -187,7 +187,6 @@ class ModuleDef:
     files: tuple[str, ...]
     entry_points: tuple[str, ...]
     allowed_dependencies: tuple[str, ...]
-    protected_paths: tuple[str, ...] = ()
     residual: bool = False
 
 
@@ -254,14 +253,6 @@ class Config:
     def checks_module_contracts(self, identifier: str) -> bool:
         """Identify the configured check responsible for the declared contracts."""
         return self.modules_declared and identifier == "module-graph"
-
-    @property
-    def shared_base(self) -> str | None:
-        """Return the diff reference for the declared module graph."""
-        check = self.checks.get("module-graph")
-        if check is None or check.adapter != AdapterName.MODULE_GRAPH:
-            return None
-        return check.diff_reference
 
 
 @dataclass(frozen=True)
@@ -763,8 +754,7 @@ def parse_modules(document: dict[str, object], path: Path) -> dict[str, ModuleDe
                       MODULES_KEY,
                       POLICY_TABLE,
                       location=_PolicyLocation(path=path, full_key="[modules]"))
-    fields = ("files", "entry_points", "allowed_dependencies", "protected_paths", "residual")
-    protected: set[str] = set()
+    fields = ("files", "entry_points", "allowed_dependencies", "residual")
     residual_owner = None
     modules = {}
     for name in raw_modules:
@@ -780,24 +770,10 @@ def parse_modules(document: dict[str, object], path: Path) -> dict[str, ModuleDe
                 raise config_error(path, f"{key}.residual", "at most one residual module",
                                     f"already declared by {residual_owner!r}")
             residual_owner = name
-        protected_key = f"{key}.protected_paths"
-        paths = optional_string_list(raw, "protected_paths", path, protected_key)
-        for index, value in enumerate(paths):
-            item = f"{protected_key}[{index}]"
-            validate_exact_path(path, item, value)
-            unique(
-                protected,
-                value,
-                config_error,
-                problem=DuplicateKey(
-                    path=path, where=item, expected="a unique protected path", actual=f"duplicate {value!r}"
-                ),
-            )
         modules[name] = ModuleDef(
             files=_module_file_patterns(raw, name, path, raw_modules, residual=residual),
             entry_points=_module_values(raw, name, "entry_points", path, raw_modules),
             allowed_dependencies=_module_values(raw, name, "allowed_dependencies", path, raw_modules),
-            protected_paths=paths,
             residual=residual,
         )
     return modules

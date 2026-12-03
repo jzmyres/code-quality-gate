@@ -63,6 +63,7 @@ from .gate_result import (
     NOT_APPLICABLE,
     PATH_FIELD,
     check_result,
+    check_unsatisfied,
     load_check_baseline,
     measurement_payload,
     tail_diagnostics,
@@ -523,8 +524,7 @@ def _run_selected_check(
     workspace: CheckInventory,
     dependencies: _DispatchDependencies,
 ) -> CheckResult:
-    shared_graph = check.id == "module-graph" and workspace.config.shared_base is not None
-    if workspace.inventory_code != 0 and not shared_graph:
+    if workspace.inventory_code != 0:
         if check.id == "module-graph":
             validate_contract_selection(workspace.config, workspace.classes)
         result = _skipped(check)
@@ -972,7 +972,7 @@ def inventory_check(root: Path, config: Config) -> tuple[CheckResult, list[str],
         ),
     )
     result.measurement = measurement_payload({INVENTORY: rows})
-    return result, files, classes, int(bool(messages))
+    return result, files, classes, int(check_unsatisfied(result))
 
 
 def _hygiene_check(root: Path, config: Config) -> CheckResult:

@@ -336,10 +336,9 @@ def diff_base(
     whose scope judges the whole tree keeps its policy base.  A run passes its
     one RESOLVED value to every check, so a moving branch cannot change it.
     """
-    choice = (
-        resolved if resolved is not None else resolve_diff_base(root)
-    )
-    return choice.for_scope(root, policy_base)
+    if resolved is None:
+        return DiffBaseOverride().for_scope(root, policy_base)
+    return resolved.for_scope(root, policy_base)
 
 
 def _staged_entries(root: Path) -> list[_GitFile]:
@@ -1053,15 +1052,10 @@ class _InventoryValidator:
         self._check_classes()
         self._check_rules()
         self._classify_files()
-        paths = set(files) - self.gitlinks
-        outside: list[str] = []
         modules = self.config.module_dirs
         if modules is not None:
-            outside = self._check_module_placement(paths, modules)
+            self._check_module_placement(set(files) - self.gitlinks, modules)
             self.violations.extend(_unused_module_violations(self.entries, self.gitlinks, modules))
-        if self.config.shared_base is not None:
-            for relative in sorted(paths.difference(self.classes, outside)):
-                self._record_source(relative)
         self.violations.extend(_unused_rule_violations(self.config.rules, self.matched))
         classes = InventoryClasses(
             self.classes, self.sources, _tracked_paths(self.entries), gitlinks=self.gitlinks,
@@ -1136,10 +1130,9 @@ class _InventoryValidator:
         self.sources[relative] = source
         return source
 
-    def _check_module_placement(self, paths: set[str], modules: tuple[str, ...]) -> list[str]:
+    def _check_module_placement(self, paths: set[str], modules: tuple[str, ...]) -> None:
         declared = _known_names(map(repr, modules))
-        outside = _outside_module_paths(paths, modules)
-        for relative in outside:
+        for relative in _outside_module_paths(paths, modules):
             if relative not in self.classes:
                 self._record_source(relative)
             source = self.sources.get(relative)
@@ -1147,7 +1140,6 @@ class _InventoryValidator:
                 self.violations.append(
                     f"{relative}: code file outside declared module directories ({declared})"
                 )
-        return outside
 
 
 def _outside_module_paths(paths: set[str], modules: tuple[str, ...]) -> list[str]:

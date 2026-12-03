@@ -208,6 +208,16 @@ allowed_dependencies = []
             "checks.module-contracts",
         )
 
+    def test_module_graph_rejects_shared_base_as_an_unknown_key(self) -> None:
+        self.write_config(MODULE_POLICY.replace(MODULE_CHECK, MODULE_CHECK + 'shared_base = "HEAD"\n'))
+        with self.assertRaisesRegex(policy.ConfigError, r"checks\.module-graph\.shared_base: unknown key"):
+            load_config(self.repo)
+
+    def test_module_rejects_protected_paths_as_an_unknown_key(self) -> None:
+        self.write_config(MODULE_POLICY + 'protected_paths = ["README.md"]\n')
+        with self.assertRaisesRegex(policy.ConfigError, r"modules\.fixture\.protected_paths: unknown key"):
+            load_config(self.repo)
+
     def test_module_graph_rejects_another_adapter_or_advisory_enforcement(self) -> None:
         for original, replacement, field in (
             ('adapter = "module_graph"', 'adapter = "comments"', "adapter"),

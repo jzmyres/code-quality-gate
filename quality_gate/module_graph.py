@@ -21,7 +21,6 @@ from .adapter_core import AdapterContext, AdapterDescriptor, LanguageRegistry
 from .files import (
     PYTHON_SUFFIX,
     CheckSelection,
-    DiffBaseOverride,
     InventoryClasses,
     MeasurementUnavailableError,
     partition_languages,
@@ -36,7 +35,6 @@ from .gate_result import (
     LINE_FIELD,
     budget_detail,
     check_result,
-    check_unsatisfied,
     configuration_error,
     measurement_payload,
     MAP_GRAPH_FIELDS,
@@ -77,8 +75,6 @@ from .graph_evidence import (
 from .graph_evidence import (
     GraphSource as GraphSource,
 )
-from .module_contracts import SharedEntryPointFinding, shared_entry_point_findings
-from .module_contracts import shared_changed_paths as shared_changed_paths
 from .policy import (
     DEFAULT_PYTHON_IMPORT_ROOTS,
     RATCHET_BUDGET_SECONDS,
@@ -93,7 +89,6 @@ from .policy import (
     baseline_path,
     config_error,
     optional_string_list,
-    string,
     string_list,
 )
 from .runner import BUDGET_EXCEEDED, mark_step, remaining_budget
@@ -187,13 +182,8 @@ class _CapabilityFinding(_MessageFinding):
     edge: EdgeRow
 
 
-class _SharedFileFinding(_MessageFinding):
-    file: str
-    modules: list[str]
-
-
 type OwnershipFinding = _UnusedPattern | _InvalidEntry | _FileOwnership
-type ContractFinding = _InterfaceFinding | _CapabilityFinding | _SharedFileFinding
+type ContractFinding = _InterfaceFinding | _CapabilityFinding
 
 
 @dataclass(frozen=True)
@@ -360,23 +350,6 @@ def _capability_findings(
                     capability=name, owner=owner, source_module=source, edge=edge.to_json(),
                     message=f"capability {name!r} can only be invoked by its owner {owner!r}",
                 )
-
-
-def _multi_module_findings(
-    owners: dict[str, str], edges: Iterable[Edge], tracked_code_paths: frozenset[str],
-) -> list[_SharedFileFinding]:
-    """Find cycles among active modules using edges from tracked production code."""
-    dependents: dict[str, set[str]] = {}
-    for edge in edges:
-        if edge.target in tracked_code_paths:
-            dependents.setdefault(edge.target, set()).add(owners[edge.source])
-    return [
-        _SharedFileFinding(
-            rule=ratchet.MULTI_MODULE_FILE, file=path, modules=sorted(modules),
-            message=f"{path}: direct dependents in modules {', '.join(sorted(modules))}",
-        )
-        for path, modules in sorted(dependents.items()) if len(modules) >= 2
-    ]
 
 
 def measured_path(root: Path, source: str, paths: dict[str, str], operand: str) -> str | None:
@@ -1087,17 +1060,6 @@ def parse_source(root: Path, source: str) -> tuple[ast.Module, symtable.SymbolTa
     return tree, table
 
 
-def _shared_base(raw: RawTable, path: Path, key: str) -> str | None:
-    """Read the optional revision used by the shared entry point rules."""
-    if "shared_base" not in raw:
-        return None
-    base_key = f"{key}.shared_base"
-    shared_base = string(raw, "shared_base", path, base_key)
-    if "\x00" in shared_base:
-        raise config_error(path, base_key, "a revision without NUL characters", repr(shared_base))
-    return shared_base
-
-
 def _module_graph_spec(raw: RawTable, root: Path, path: Path, key: str) -> ParsedSpec:
     classes = string_list(raw, _CLASSES_KEY, path, f"{key}.classes")
     if not classes:
@@ -1106,10 +1068,7 @@ def _module_graph_spec(raw: RawTable, root: Path, path: Path, key: str) -> Parse
     programs = optional_string_list(raw, "programs", path, f"{key}.programs")
     spec = _GraphSpec(classes, suites, programs)
     ceiling = policy.zero_ceiling_spec(raw, path, key, "module-graph/4", allow_min=True)
-    return replace(
-        ceiling, spec=spec, baseline=baseline_path(raw, root, path, key),
-        diff_reference=_shared_base(raw, path, key),
-    )
+    return replace(ceiling, spec=spec, baseline=baseline_path(raw, root, path, key))
 
 
 def _graph_finding(
@@ -1272,7 +1231,7 @@ class _ExtractionFinding(TypedDict):
     operand: NotRequired[str | None]
 
 
-type _ContractRow = OwnershipFinding | ContractFinding | SharedEntryPointFinding | _ExtractionFinding
+type _ContractRow = OwnershipFinding | ContractFinding | _ExtractionFinding
 
 
 def _is_interface_finding(finding: _ContractRow) -> TypeGuard[_InterfaceFinding]:
@@ -1312,7 +1271,6 @@ def _record_contracts(result: CheckResult, identifier: str, findings: list[_Cont
 class _ModuleContracts:
     owners: dict[str, str]
     findings: list[_ContractRow]
-    resolved_base: str | None = None
     ownership_failed: bool = False
 
     def record(self, result: CheckResult) -> None:
@@ -1321,7 +1279,6 @@ class _ModuleContracts:
         measurement.update(owners=self.owners, rules=sorted((*_GRAPH_RULES, *ratchet.MODULE_CONTRACT_RULES)))
         measurement["value"] = len(result.findings) + len(self.findings)
         result.measurement = measurement_payload(measurement)
-        result.resolved_base = self.resolved_base
         _record_contracts(result, result.id, self.findings)
 
 
@@ -1335,36 +1292,7 @@ def _module_contracts(context: AdapterContext) -> _ModuleContracts | None:
     owners, findings = resolve_ownership(
         config.modules, context.inventory_files, classes.code_paths, config.capabilities.items(),
     )
-    changed, resolved_base = shared_changed_paths(
-        context.root, config, context.base_override or DiffBaseOverride(),
-    )
-    return _ModuleContracts(
-        owners, [*findings, *shared_entry_point_findings(config, owners, changed)], resolved_base,
-        ownership_failed=bool(findings),
-    )
-
-
-def _blocked_module_graph(context: AdapterContext, start: float, spec: _GraphSpec) -> CheckResult:
-    config = context.config
-    changed, resolved_base = shared_changed_paths(
-        context.root, config, context.base_override or DiffBaseOverride(),
-    )
-    message = f"{context.check.id}: graph checks skipped because inventory failed"
-    print(message, file=sys.stderr)
-    result = check_result(context.check, start, FAIL, execution=ERROR, reason=message)
-    result.resolved_base = resolved_base
-    if changed and isinstance(context.classes, InventoryClasses):
-        owners, _ = resolve_ownership(config.modules, context.inventory_files, context.classes.code_paths)
-        contracts = _ModuleContracts(
-            owners, list(shared_entry_point_findings(config, owners, changed)), resolved_base,
-        )
-        contracts.record(result)
-        missing = _owners_outside_selection(config, context.classes, spec)
-        if missing:
-            result.configuration_error = True
-            result.reason = str(_missing_owners(config, missing))
-            print(result.reason, file=sys.stderr)
-    return result
+    return _ModuleContracts(owners, list(findings), ownership_failed=bool(findings))
 
 
 def _missing_owners(config: Config, missing: set[str]) -> ConfigError:
@@ -1407,10 +1335,6 @@ def _evaluate_contract_edges(
         _module_interface_findings(config.modules, owners, edges),
     )
     edge_findings.extend(_capability_findings(config.capabilities, owners, edges))
-    if config.shared_base is not None:
-        classes = context.classes
-        assert isinstance(classes, InventoryClasses)
-        edge_findings.extend(_multi_module_findings(owners, edges, classes.tracked_code_paths))
     contracts.findings[:0] = edge_findings
     findings = [*_module_cycle_findings(owners, edges), *_open_interface_findings(config, owners)]
     _require_graph_budget()
@@ -1479,8 +1403,6 @@ class _GraphRun:
         context = self.context
         mark_step(self.stage)
         entries = load_check_baseline(context.check)
-        if check_unsatisfied(context.prior.get("inventory")):
-            return _blocked_module_graph(context, self.start, spec)
         candidates = _graph_candidates(context, spec)
         self.contracts = _module_contracts(context)
         graph, source_kinds = self._read(candidates)
@@ -1546,7 +1468,7 @@ def edge_driver(registry: LanguageRegistry) -> Callable[[str | None], EdgeDriver
 
 ADAPTER = AdapterDescriptor(
     policy.AdapterName.MODULE_GRAPH,
-    (_CLASSES_KEY, "suites", "programs", "baseline", "shared_base"),
+    (_CLASSES_KEY, "suites", "programs", "baseline"),
     _module_graph_spec,
     _run_module_graph,
     location_coverage="complete",

@@ -118,9 +118,8 @@ contains a language it covers, the check fails and names the classes and the det
 
 ### Upgrading consumer pins for module contracts
 
-At the next gate pin bump, move any `shared_base` setting into `[checks.module-graph]`,
-delete `[checks.module-contracts]`, and update any module graph baseline header to
-`module-graph/4`. With a `[modules]` declaration, set the graph's enforcement to
+At the next gate pin bump, delete `[checks.module-contracts]` and update any module graph baseline
+header to `module-graph/4`. With a `[modules]` declaration, set the graph's enforcement to
 `"enforced"` and include every class that contains owned code. Update the policy
 selected by `--policy-from` together with the gate pin.
 
@@ -882,11 +881,9 @@ of cross-module edges. Class selection must include every owned code file.
 | `module-interface` | A cross-module edge lacks a dependency allowance or targets a private file. |
 | `capability-owner` | A different module invokes a capability entry point. |
 | `module-extraction` | The extractor cannot fully read dependency evidence. |
-| `shared-entry-point` | A change touches both an owned feature and a protected path. |
-| `multi-module-file` | An index-tracked code file has direct callers in multiple modules. |
 
-The last two rules require `shared_base` in `[checks.module-graph]`. Module contract findings
-always fail the check. Loading a baseline entry whose subject names a contract rule is an error.
+Module contract findings always fail the check. Loading a baseline entry whose subject names a
+contract rule is an error.
 
 See the [module graph policy](docs/SCHEMA.md#module-graph-policy) and
 [baseline format](docs/SCHEMA.md#module-graph-baselines).

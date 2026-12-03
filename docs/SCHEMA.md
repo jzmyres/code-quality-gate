@@ -189,11 +189,7 @@ Rules:
   residual module. Its `files` array must be omitted or empty. `residual` is a boolean and
   defaults to `false`. `entry_points` names exact repository-relative files. Both path arrays reject
   empty, `.` and `..` components and NUL characters. `allowed_dependencies` names modules anywhere
-  in the table. The optional `protected_paths` array uses the same path validation and names
-  exact, case-sensitive repository-relative files without glob syntax. Each path may be
-  declared only once across all modules. Non-code paths are allowed. Invalid declarations exit 2.
-  An optional nonblank `shared_base` revision without NUL characters in `[checks.module-graph]`
-  opts into both shared entry point rules.
+  in the table. Invalid declarations exit 2.
 * Optional `[capabilities.NAME]` tables declare a nonblank capability name and exactly two
   required fields. `owner` is a nonblank string naming a declared module. `entry_points` is a
   nonempty array of distinct, exact, case-sensitive repository-relative paths. The paths reject
@@ -1614,7 +1610,7 @@ allowed_dependencies = ["application"]
 ```
 
 Entry points must be present, uniquely owned code files of the declaring module. The residual
-module uses the same entry point, dependency, capability and protected path rules as other modules.
+module uses the same entry point, dependency and capability rules as other modules.
 Capability entry points are validated during the same ownership pass, including in a single-module
 map. Each must be an inventoried code file uniquely owned by the capability's `owner`. The file
 can be private to that module, and multiple capabilities can name the same file with that owner.
@@ -1622,7 +1618,7 @@ can be private to that module, and multiple capabilities can name the same file 
 A cross-module direct edge must satisfy both requirements. The source must list the destination
 in `allowed_dependencies`, and the target must appear in the destination's `entry_points`. The
 configured graph runs in policy order and measures its full class selection, including on an
-empty diff. Ownership findings stop interface, capability and multi-module edge evaluation.
+empty diff. Ownership findings stop interface and capability edge evaluation.
 The ownership rules are `unused-pattern`, `invalid-entry-point`, `ambiguous-ownership` and
 `uncovered-file`. Cross-module interface violations use `module-interface`. Required extraction
 failures, including Emacs preparation and reader errors, use `module-extraction`. The findings
@@ -1633,34 +1629,11 @@ the exact resolved target on `path-load` edges from Python `runpy.run_path` and
 `importlib.util.spec_from_file_location`, `require` edges from Emacs Lisp, and `source` and
 `execute` edges from the shell. Python `import` edges follow the module interface rule. The rule
 uses only resolved graph edges, so an unresolved operand produces no capability finding. Capability
-violations are checked across the full graph, regardless of the diff, `shared_base`, allowed
+violations are checked across the full graph, regardless of the diff, allowed
 dependencies or module entry points. A call can violate both the interface and capability rules.
 
-With `shared_base` enabled, the check uses the run's resolved `--diff-base` override. When no override is supplied it uses the policy's `shared_base`.
-Use `shared_base = "HEAD"` to judge staged and unstaged edits. The path union includes
-committed, staged, and unstaged tracked changes, both names of a rename, and untracked
-paths visible to inventory. Invalid judged bases and failed Git enumeration are command
-errors even when inventory reports violations.
-
-For opted-in policies, Git must report each declared protected path as a regular file in the
-selected base commit's tree. Directories, symlinks, gitlinks and missing entries in that tree
-are configuration errors. The candidate worktree does not determine whether a declaration is valid.
-Policies without `shared_base` skip the base tree validation and both shared entry point rules.
-
-The `shared-entry-point` rule blocks each pair of a changed protected path and a changed,
-present, uniquely owned code file outside the declared protected paths. A content edit, deletion,
-rename away or replacement by a directory or symlink counts when Git reports the protected path
-in the diff. The rule can report these pairs even when inventory enumeration succeeds with
-violations. Put the registration or documentation beside the feature file in its owning module.
-
-The `multi-module-file` rule blocks each present, index-tracked code file with direct
-dependents in at least two declared modules in the full extracted graph, even with an
-empty diff. Callers in the target's own module count, and each caller module counts once.
-Both rules block with exit 1 and use the effective policy, including trusted policy.
-
-At their next gate pin bump, consumers move `shared_base` to `[checks.module-graph]`
-and delete `[checks.module-contracts]`. Update the graph baseline header to
-`module-graph/4` and make the same policy changes in the trusted snapshot if using
+At their next gate pin bump, consumers delete `[checks.module-contracts]`. Update the graph baseline
+header to `module-graph/4` and make the same policy changes in the trusted snapshot if using
 `--policy-from`.
 
 ## Result: `check --json`
@@ -2088,7 +2061,7 @@ checkout, discovery and replay.
 The configured `module-graph` check uses `adapter = "module_graph"` and
 `metric_version = "module-graph/4"`. With `[modules]` declared, failed inventory makes it
 unsatisfied with `caused_by = ["inventory"]`. Its `findings` array retains ownership, extraction,
-interface, capability and shared entry point diagnostics. Reader errors include `file`, `stage`,
+interface and capability diagnostics. Reader errors include `file`, `stage`,
 `line` and `message`.
 `measurement.owners` maps file paths to their resolved module names. It is present whenever
 ownership resolution ran, including when dependency extraction was skipped or failed. An empty
@@ -2105,10 +2078,6 @@ Invalid capability paths report `invalid-entry-point` with `key` set to
 `owner`, `source_module`, `edge` (`source`, `line`, `target`, `kind`), and `message` naming the
 capability and owner. Findings are unique and sorted by caller path, line, target path, edge kind
 and capability name. Stderr includes the caller location.
-Each `shared-entry-point` finding has the feature `file`, its `module`, the
-`protected_path` and a diagnostic `message`. Findings are ordered by feature path,
-then protected path. Each `multi-module-file` finding has the target `file`, sorted
-dependent `modules` and a diagnostic `message`. Findings are ordered by target path.
 
 The module graph reports these fields in `measurement` when extraction is available.
 
