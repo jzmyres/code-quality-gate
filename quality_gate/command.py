@@ -437,7 +437,9 @@ def _run_command(context: AdapterContext) -> CheckResult:
     try:
         env = {**os.environ, WORKER_BUDGET_ENV: str(default_workers())}
     except OSError as error:
-        return _command_failure(check, spec, start, prefix, str(error), outcome=ERROR, execution=EXECUTION_ERROR)
+        return _command_failure(
+            check, spec, start, prefix, str(error), outcome=ERROR, execution=EXECUTION_ERROR,
+        )
     result = run(
         expanded,
         cwd=root,
