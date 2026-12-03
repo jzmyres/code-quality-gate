@@ -931,8 +931,10 @@ class InventoryClasses(dict[str, str]):
 
     def __init__(
         self, classes: dict[str, str], sources: dict[str, _SourceClassification], tracked: set[str],
+        *, gitlinks: set[str],
     ) -> None:
         super().__init__(classes)
+        self.gitlinks = gitlinks
         self.code_paths = frozenset(path for path, source in sources.items() if source.code)
         self.tracked_code_paths = self.code_paths & tracked
         self.languages: dict[str, str | None] = {}
@@ -1061,7 +1063,9 @@ class _InventoryValidator:
             for relative in sorted(paths.difference(self.classes, outside)):
                 self._record_source(relative)
         self.violations.extend(_unused_rule_violations(self.config.rules, self.matched))
-        classes = InventoryClasses(self.classes, self.sources, _tracked_paths(self.entries))
+        classes = InventoryClasses(
+            self.classes, self.sources, _tracked_paths(self.entries), gitlinks=self.gitlinks,
+        )
         return files, classes, self.violations
 
     def _check_classes(self) -> None:

@@ -14,7 +14,10 @@
       "outcome": "pass",
       "satisfied": true,
       "reason": null,
-      "findings": []
+      "findings": [],
+      "measurement": {
+        "inventory": [{"path": "quality-gate-speculative-generality.toml", "class": "make-toml", "lines": 644}]
+      }
     },
     {
       "id": "hygiene",

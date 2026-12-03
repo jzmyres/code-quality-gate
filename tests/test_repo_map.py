@@ -293,7 +293,8 @@ class RepoMapTests(FixtureCase):
         }, {
             "application": ["pkg/a:literal.py"],
             "library": ["pkg/loader.py"],
-            "unassigned": ["tests/test_sample.py"],
+            "unassigned": [".gitignore", "README.md", "quality-gate-crap.toml", "quality-gate.toml",
+                           "tests/test_sample.py"],
         })
         self.assertEqual({node["name"]: node["ownership"] for node in modules},
                          dict.fromkeys(("application", "library", "unassigned"), {"status": "measured"}))
@@ -314,6 +315,56 @@ class RepoMapTests(FixtureCase):
         self.assertEqual(snapshot["module_graph_edges"], {
             "status": "not measured", "reason": "no graph checks in the saved result",
         })
+
+    def test_inventory_only_files_appear_in_the_map(self) -> None:
+        self.write_config(MAP_CONFIG + '''
+[classes.fixture]
+code = false
+description = "Test data"
+
+[[rule]]
+pattern = "tests/data/*"
+class = "fixture"
+reason = "Test data"
+''')
+        self.add_file("README.md", "# Fixture\nUnterminated last line")
+        self.add_file("settings.toml", "[fixture]\nenabled = true\n")
+        self.add_file("tests/data/example.txt", "first\nsecond\nthird\n")
+        self.add_file("tests/data/binary.dat", b"first\n\x00second\n")
+        self.commit_all()
+
+        document, snapshot = self.snapshot("--only", "tree")
+        inventory = report_rows(self.check_by_id(document, "inventory"), "measurement", "inventory")
+        self.assertEqual(snapshot["inventory"], inventory)
+        self.assertCountEqual([row["path"] for row in inventory], self.git("ls-files").stdout.splitlines())
+        nodes = {row["path"]: row for module in report_rows(snapshot, "modules")
+                 for row in report_rows(module, "files")}
+        by_path = {row["path"]: row for row in inventory}
+        for path, fields in (
+            ("README.md", {"class": "doc", "lines": 1}),
+            ("settings.toml", {"class": "config", "lines": 2}),
+            ("tests/data/example.txt", {"class": "fixture", "lines": 3}),
+            ("tests/data/binary.dat", {"class": "fixture", "lines": None, "binary": True}),
+        ):
+            with self.subTest(path=path):
+                self.assertEqual(by_path[path], {"path": path, **fields})
+                self.assertEqual({key: nodes[path][key] for key in fields}, fields)
+
+    def test_check_writes_the_map_of_its_json_result(self) -> None:
+        destination = self.base / "live-map.json"
+        source = self.base / "result.json"
+        saved = self.base / "saved-map.json"
+        result = self.run_qg("check", "--only", "tree", "--json", "--map", str(destination))
+        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(result.stderr.count("check: inventory\n"), 1)
+        source.write_text(result.stdout, encoding="utf-8")
+        mapped = self.run_qg("map", str(source), "--output", str(saved))
+        self.assertEqual(mapped.returncode, 0, output(mapped))
+        self.assertEqual(destination.read_bytes(), saved.read_bytes())
+
+        unwritable = self.run_qg("check", "--only", "tree", "--map", str(self.base))
+        self.assertEqual(unwritable.returncode, 2, output(unwritable))
+        self.assertIn(f"map: cannot write {self.base}", unwritable.stderr)
 
     def test_failed_measurement_remains_unknown(self) -> None:
         self.add_file("tests/test_sample.py", "raise RuntimeError('coverage failed')\n")
@@ -352,7 +403,6 @@ class RepoMapTests(FixtureCase):
         result = self.run_qg("check", "--json", "--full", env=self.default_tool_env())
         document = self.parse_json(result)
         crap = self.check_by_id(document, "crap")
-        report_object(crap, "measurement").pop("function_measurements")
         clone = {
             "subject": "fixture-group",
             "locations": [{"path": "pkg/a:literal.py", "start_line": 1, "end_line": 2},
@@ -376,3 +426,16 @@ class RepoMapTests(FixtureCase):
         node = report_rows(files["pkg/a:literal.py"], "functions")[-1]
         self.assertEqual(report_value(node, "crap", "crap", "measurement", "coverage"), 0)
         self.assertEqual(report_rows(node, "clone_groups", "items")[0]["finding"], clone)
+
+    def test_saved_result_requires_inventory_and_function_measurements(self) -> None:
+        document, _ = self.snapshot("--full")
+        for identifier, field in (("crap", "function_measurements"), ("inventory", "inventory")):
+            with self.subTest(field=field):
+                measurement = report_object(self.check_by_id(document, identifier), "measurement")
+                prior = measurement.pop(field)
+                source = self.base / "incomplete.json"
+                source.write_text(json.dumps(document), encoding="utf-8")
+                mapped = self.run_qg("map", str(source))
+                self.assertEqual(mapped.returncode, 2, mapped.stderr)
+                self.assertIn(f"invalid or missing measurement.{field}", mapped.stderr)
+                measurement[field] = prior

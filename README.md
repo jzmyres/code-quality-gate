@@ -2633,9 +2633,11 @@ and could block fixes to module boundaries.
 ### Repository map
 
 ```sh
+python3 -I qg.py check --map repo-map.json
 python3 -I qg.py map RESULT.json --output repo-map.json
 ```
 
+`check --map PATH` writes the snapshot of that run to `PATH`. The flag also works with `--json`.
 Save a `check --json` result to supply `RESULT.json`. The map command also works outside a
 checkout and writes to stdout by default. An unreadable or invalid result exits 2 and names the
 input file. This repository's `make check` maps the JSON from its full gate run and fails if
@@ -2644,7 +2646,8 @@ the map refuses it.
 The `repo-map/1` snapshot records the revision, dirty state, policy digest, `state`, `decision`, run scope,
 diff base, failed checks, and checks whose evidence is missing. It preserves unresolved edges,
 global layer debt, clone groups, and the baseline entries reported by the result. Its
-module → file → function tree carries findings with source spans and measured CRAP, cyclomatic
+module → file → function tree includes the full check inventory with file classes and line counts.
+It carries findings with source spans and measured CRAP, cyclomatic
 complexity and coverage. The map reads measurement fields declared by each adapter. Paths and
 messages are literal JSON strings.
 

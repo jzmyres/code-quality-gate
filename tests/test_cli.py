@@ -209,6 +209,10 @@ class RepoMapCliTests(FixtureCase):
             **gate_result.error_document(None, "fixture"),
             "scope": "full",
             "checks": [
+                {**check, "id": "inventory", "adapter": "inventory", "measurement": {"inventory": [
+                    {"path": "src/café.ts", "class": "typescript", "lines": 3},
+                    {"path": "README.md", "class": "doc", "lines": 1},
+                ]}},
                 {**check, "id": "module-contracts", "adapter": "module-contracts",
                  "measurement": {"edges": [edge, edge], "modules": ["src/café.ts", "helper.ts"]}},
                 {**check, "id": "module-graph", "adapter": "module_graph",
@@ -229,7 +233,7 @@ class RepoMapCliTests(FixtureCase):
         self.assertEqual(written.stdout, "")
         snapshot = destination.read_bytes()
         self.assertEqual(stdout.stdout.encode("utf-8"), snapshot)
-        snapshot_sha256 = "d71144ef579eae633f695802f902ed58015ccf6d8142cab0bd837a65ec406174"
+        snapshot_sha256 = "c9e369038e7eb3493692150839ca25456c9488bd59ce439880ea0ea56ee24c17"
         self.assertEqual(sha256(snapshot).hexdigest(), snapshot_sha256)
 
         rejected = self.run_qg("map", str(source), "--codecharta", include_repo=False, cwd=self.base)

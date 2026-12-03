@@ -1939,6 +1939,11 @@ Check keys:
 * `reason` - a structured explanation of a non-passing adapter verdict
   (for example `no completed jscpd run`), or null when the adapter passed.
 * `measurement` - optional adapter facts, for example `{"tests": 12}`.
+  The inventory check requires `measurement.inventory`, an array with one row per inventoried
+  path. Each row has `path`, `class`, and `lines`. `class` is the inventory class name, or null
+  when classification fails for that path. `lines` counts newline bytes in a regular text file.
+  A regular file containing a NUL byte has `lines: null` and `binary: true`. Symlinks, Gitlinks,
+  and files whose contents could not be read have `lines: null`.
 * `tool` - optional measured tool identity supplied by any adapter: an object with string
   `name` and `version` fields, for example `{"name": "Emacs", "version": "30.1"}` for an
   Emacs Lisp test, compile or checkdoc measurement. It is absent when no identity has been
@@ -2586,6 +2591,10 @@ output, `command` with the Git argument array. The reason for an omitted policy 
 
 ## Repository map
 
+`check --map PATH` writes the repository map for the run that just executed. It uses the same
+projection as `map` and can be combined with `--json`. Without `--map`, `check` writes no snapshot.
+An output write failure exits 2 and names `PATH`.
+
 `map RESULT.json [--output PATH]` projects a saved schema-3 or schema-4 check result.
 It writes one JSON document to stdout or to `PATH`. Invalid and missing inputs are usage
 errors that name the input. The projection uses the saved evidence and reads no checkout.
@@ -2611,7 +2620,7 @@ errors that name the input. The projection uses the saved evidence and reads no 
 | `plan` | The ordered [clean-up plan](#repository-map-plan) and its ranking evidence. |
 | `clone_groups` | Reported clone groups, each with `check`, `kind`, and the original `finding`. |
 | `baseline_entries` | Reported baseline evidence. Each row has `check` and `status`. A `reported` entry has its original `finding` and `kind`. A `resolved` or `not measured` entry has its `subject`. |
-| `inventory` | An unavailable-overlay object because the check result omits the full inventory. |
+| `inventory` | The inventory check's `measurement.inventory` array. An error result without an inventory check has an empty array. |
 | `unreported_findings` | The unavailable-overlay object that applies to a check missing from a node's `findings` object. |
 | `modules` | Module nodes sorted by name, followed by an `unassigned` node if needed. Module names and members come from `module-contracts` ownership evidence. Files without an owner go under `unassigned`. |
 
@@ -2634,11 +2643,12 @@ satisfied. Remaining findings have kind `measurement`.
 | Module | `ownership` | An object with `status: "measured"` when the result carries an ownership record. Without that record, all files go under `unassigned` and both module overlays have `status: "not measured"` and reason `module-contracts did not record ownership`. |
 | Module | `layer_debt` | An object with `status: "measured"` and `counts` keyed by layer when ownership is available. Each finding contributes once to its check's layer for each module owning one of its recorded paths. Counts cover the saved findings, and layers without attributed findings are omitted. |
 | File or module | `finding_counts` | Counts keyed by `blocking`, `baselined`, and `measurement`. A finding contributes once per distinct file and once per distinct module it touches, including the `unassigned` bucket. |
-| Module | `files` | File nodes sorted by path. Includes paths evidenced by ownership, graph measurements and selections, the change scope, findings, or CRAP measurements. History overlays apply to those paths. |
+| Module | `files` | File nodes sorted by path. Includes all inventoried paths and paths evidenced by ownership, graph measurements and selections, the change scope, findings, or CRAP measurements. History overlays apply to those paths. |
 | File | `path` | Literal path from the result. |
+| File | `class`, `lines`, `binary` | Class and line count from the inventory row, with `binary: true` for binary files. These fields come from recorded inventory evidence. |
 | File | `functions` | Scored subject nodes sorted by start line, end line and subject. |
 | Function | `subject`, `start_line`, `end_line` | Literal subject identifier and its inclusive source span. |
-| File or function | `crap` | Object keyed by measured or attempted CRAP check ID. A file with a scored subject has `status: "measured"`. A scored subject has that status and the original measurement row. Missing evidence has `status: "not measured"` and a reason. Older results supply the row from their CRAP finding and coverage counts when available. |
+| File or function | `crap` | Object keyed by measured or attempted CRAP check ID. A file with a scored subject has `status: "measured"`. A scored subject has that status and the original measurement row. Missing evidence has `status: "not measured"` and a reason. The map requires `measurement.function_measurements` on every recorded CRAP check. The array is empty when no scores were recorded. |
 | File or function | `churn` | `status: "measured"` with integer `revisions`, `added` and `deleted`. A function also has `stopped` from its history row. An evidenced file untouched during a measured history window has zero counts. A function with no matching history row has an unavailable overlay. |
 | File or function | `hotspot` | `status: "measured"` with the integer `score` from the formula when both churn and measured complexity are available. A file sums complexity once per distinct subject and span. An unavailable overlay explains missing churn or complexity. |
 | File or function | `findings` | Object keyed by check ID. Each entry has `status: "measured"` and `items`. Each item contains `kind`, the original `finding`, all `locations` for the node and the first of those locations in `location`. Each location gives `path`, `start_line`, and `end_line`. A function receives each finding with at least one overlapping span once. A missing key means `not measured` for this overlay. |

@@ -39,8 +39,9 @@ from .files import (
     verified_commit,
 )
 from .graph_evidence import GRAPH_EDGES_FIELD, GRAPH_MODULES_FIELD
-from .json_input import JsonObject, JsonValue, load_json, mapping
+from .json_input import JsonObject, JsonValue, load_json, mapping, optional_field
 from .policy import (
+    INVENTORY,
     TOP_LEVEL_KEYS,
     LAYER_ORDER,
     MODULE_CONTRACTS_ID,
@@ -371,8 +372,11 @@ class CheckResult:
         if self.tool is not None:
             document["tool"] = self.tool
         document = {**document, **self.report_fields}
-        if self.measurement is not None:
-            document["measurement"] = self.measurement
+        measurement = self.measurement
+        if self.adapter in (*CRAP_ADAPTERS, AdapterName.SHELL_CRAP):
+            measurement = {"function_measurements": [], **(measurement or {})}
+        if measurement is not None:
+            document["measurement"] = measurement
         return document
 
     def _location_coverage(self) -> str:
@@ -2069,7 +2073,10 @@ def _with_map_adapter(check: _MapCheck, adapters: Mapping[str, PolicyAdapter]) -
     row = check.copy()
     adapter = adapters.get("module_contracts" if name == MODULE_CONTRACTS_ID else name)
     row["map_adapter"] = adapter
-    row["measurement"] = _fields(check.get("measurement", {}), adapter.map_fields) if adapter else {}
+    fields = adapter.map_fields if adapter else ()
+    if check["id"] == INVENTORY:
+        fields = (INVENTORY,)
+    row["measurement"] = _fields(check.get("measurement", {}), fields)
     return row
 
 
@@ -2269,7 +2276,12 @@ class _FunctionNode(_Node):
     end_line: int
 
 
-class _FileNode(_Node):
+_InventoryFields = TypedDict(
+    "_InventoryFields", {"class": str | None, "lines": int | None, "binary": bool}, total=False,
+)
+
+
+class _FileNode(_Node, _InventoryFields):
     path: str
     functions: dict[tuple[int, int, str], _FunctionNode] | list[_FunctionNode]
     finding_counts: NotRequired[dict[str, int]]
@@ -2358,22 +2370,7 @@ def _finding_rows(node: _Node, check: str) -> list[_MapFinding]:
 
 def _crap_rows(check: _MapCheck) -> list[_Record]:
     rows = check["measurement"].get("function_measurements")
-    if rows is not None:
-        return _map_list(rows, dict, "measurement.function_measurements")
-    legacy_rows = []
-    for finding in check["findings"]:
-        if "measurement" not in finding:
-            continue
-        counts = mapping(finding["measurement"], "CRAP measurement")
-        hit_key, points_key = (
-            (EXECUTED_FIELD, "statements") if EXECUTED_FIELD in counts else ("hits", "points")
-        )
-        hits, points = _map_number(counts, hit_key), _map_number(counts, points_key)
-        _require(condition=points > 0, field="CRAP coverage points")
-        location, = _map_locations(finding)
-        legacy_rows.append({SUBJECT_FIELD: finding[SUBJECT_FIELD], "value": finding["value"], **location,
-                            "measurement": {**counts, "coverage": hits / points}})
-    return legacy_rows
+    return _map_list(rows, dict, "measurement.function_measurements")
 
 
 def _validate_crap_row(row: _Record) -> None:
@@ -2685,6 +2682,25 @@ def _map_modules(
     ]
 
 
+def _inventory_lines(row: JsonObject) -> int | None:
+    lines = row.get("lines")
+    _require(condition="lines" in row and (lines is None or type(lines) is int and lines >= 0),
+             field="inventory.lines")
+    return optional_field(lines, int, "inventory.lines")
+
+
+def _attach_inventory(files: dict[str, _FileNode], inventory: list[JsonObject]) -> None:
+    for row in inventory:
+        file = _file_node(files, _map_text(row, PATH_FIELD))
+        _require(condition="class" in row, field="inventory.class")
+        file["class"] = optional_field(row["class"], str, "inventory.class")
+        lines = _inventory_lines(row)
+        file["lines"] = lines
+        if "binary" in row:
+            _require(condition=row["binary"] is True and lines is None, field="inventory.binary")
+            file["binary"] = True
+
+
 def _map_tree(
     source: _MapInput, findings: dict[str, list[_MapFinding]],
 ) -> list[_Record]:
@@ -2692,6 +2708,7 @@ def _map_tree(
     owners = _map_owners(source.checks)
     for path in [*source.changed_paths, *(owners or {})]:
         _file_node(files, path)
+    _attach_inventory(files, source.inventory)
     for check in source.checks:
         _attach_findings(files, check["id"], findings[check["id"]])
         _add_measured_paths(files, check)
@@ -2743,6 +2760,7 @@ def _map_run_fields(document: JsonObject) -> _Record:
 class _MapInput:
     run: _Record
     checks: list[_MapCheck]
+    inventory: list[JsonObject]
     layers: list[JsonObject]
     history: JsonObject
     changed_paths: list[str]
@@ -2750,12 +2768,21 @@ class _MapInput:
     worklist_churn: JsonObject | None
 
 
+def _map_inventory(checks: list[_MapCheck]) -> list[JsonObject]:
+    for check in checks:
+        if check["id"] == INVENTORY:
+            return _map_list(check["measurement"].get(INVENTORY), dict, "measurement.inventory")
+    return []
+
+
 def _read_map_input(document: JsonObject, adapters: Mapping[str, PolicyAdapter]) -> _MapInput:
     active = document.get("active_layer")
     if active is not None and not isinstance(active, str):
         raise ValueError("invalid active_layer")
+    checks = _map_validate(document, adapters)
     return _MapInput(
-        checks=_map_validate(document, adapters),
+        checks=checks,
+        inventory=_map_inventory(checks),
         layers=_map_list(document.get("layers", []), dict, "layers"),
         history=_history_measurement(document),
         run=_map_run_fields(document),
@@ -2987,8 +3014,15 @@ def _require_verdicts(document: JsonObject, success_decisions: Mapping[str, str]
 def read_repository_map(
     source: Path, success_decisions: Mapping[str, str], *, adapters: Mapping[str, PolicyAdapter],
 ) -> _Record:
-    """Read a complete run document and validate its decisions before projecting graph data."""
-    document = mapping(load_json(source.read_text(encoding="utf-8")), "check result")
+    """Read a saved run document and project the repository map."""
+    return project_repository_map(source.read_text(encoding="utf-8"), success_decisions, adapters=adapters)
+
+
+def project_repository_map(
+    result: str, success_decisions: Mapping[str, str], *, adapters: Mapping[str, PolicyAdapter],
+) -> _Record:
+    """Validate a run document and project its recorded evidence."""
+    document = mapping(load_json(result), "check result")
     _require_verdicts(document, success_decisions)
     parsed = _read_map_input(document, adapters)
     checks, layers, history = parsed.checks, parsed.layers, parsed.history
@@ -3005,12 +3039,25 @@ def read_repository_map(
         "plan": _map_plan(parsed, findings),
         "clone_groups": _clone_groups(checks),
         "baseline_entries": [row for check in checks for row in _map_baselines(check)],
-        "inventory": _map_missing("check result does not record the complete file inventory"),
+        INVENTORY: parsed.inventory,
         "unreported_findings": _map_missing("check result does not establish measurement for this node"),
         **_map_edges(checks, history),
         "hotspot_formula": dict(HOTSPOT_FORMULA),
         "modules": _map_tree(parsed, findings),
     }
+
+
+def format_repository_map(snapshot: _Record) -> str:
+    """Serialize a repository map for stdout or a file."""
+    return json.dumps(snapshot, indent=2, allow_nan=False) + "\n"
+
+
+def write_repository_map(path: str, snapshot: _Record) -> None:
+    """Write a repository map to the requested path."""
+    try:
+        Path(path).write_text(format_repository_map(snapshot), encoding="utf-8")
+    except OSError as error:
+        raise UsageError(f"map: cannot write {path}: {error}") from error
 
 
 def _check_summary(check: _MapCheck) -> _Record:

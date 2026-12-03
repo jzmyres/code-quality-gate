@@ -24,6 +24,7 @@ from typing import Final, Literal, NotRequired, TextIO, TypedDict, TypeGuard
 from . import gate_result as gate_result
 from .adapter_core import AdapterContext
 from .adapters import (
+    ADAPTERS,
     AdapterDescriptor,
     ContractEvidence,
     ContractInventory,
@@ -73,6 +74,7 @@ from .files import (
 from .gate_result import (
     FAIL,
     NOT_APPLICABLE,
+    PATH_FIELD,
     budget_detail,
     check_result,
     load_check_baseline,
@@ -92,6 +94,7 @@ from .policy import (
     CheckDef,
     Config,
     ConfigError,
+    INVENTORY,
     UsageError,
     policy_order,
     required_text,
@@ -312,6 +315,7 @@ class _RunSelection:
     only_ids: list[str] | None
     scope: CheckScope
     json_output: bool
+    map_requested: bool = False
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -372,6 +376,7 @@ class CheckOptions:
     only_ids: list[str] | None = None
     scope: CheckScope | None = None
     ledger_path: str | None = None
+    map_path: str | None = None
     record: tuple[str, str] | None = None
 
 
@@ -529,26 +534,6 @@ def _builtin_result(
         reason=None if ok else diagnostics.output_tail,
         diagnostics=diagnostics,
     )
-
-
-def _run_inventory(
-    root: Path, config: Config
-) -> tuple[int, list[str], dict[str, str], list[str], str, float, list[str] | None]:
-    start = time.monotonic()
-    try:
-        files, classes, violations = validate_inventory(root, config)
-    except GateError as error:
-        message = f"inventory: {error}"
-        print(message, file=sys.stderr)
-        argv = error.argv if isinstance(error, GitInspectionError) else None
-        return 1, [], {}, [message], "error", time.monotonic() - start, argv
-    if violations:
-        messages = [f"inventory: {violation}" for violation in violations]
-        for message in messages:
-            print(message, file=sys.stderr)
-        return 1, files, classes, messages, "completed", time.monotonic() - start, None
-    print(f"inventory: {len(files)} files match {len(config.rules)} rules")
-    return 0, files, classes, [], "completed", time.monotonic() - start, None
 
 
 def _prune_option_error(
@@ -1321,28 +1306,63 @@ def _prune_choices(config: Config, identifier: str) -> list[str]:
     return [identifier]
 
 
+def _inventory_row(
+    root: Path, path: str, classes: InventoryClasses, violations: list[str],
+) -> dict[str, str | int | bool | None]:
+    row: dict[str, str | int | bool | None] = {
+        PATH_FIELD: path, "class": classes.get(path), "lines": None,
+    }
+    if path in classes.gitlinks:
+        return row
+    try:
+        raw = read_regular(root, path)
+    except GateError as error:
+        violations.append(str(error))
+        return row
+    if raw is not None:
+        if b"\x00" in raw:
+            row["binary"] = True
+        else:
+            row["lines"] = raw.count(b"\n")
+    return row
+
+
+def _inventory_rows(
+    root: Path, files: list[str], classes: InventoryClasses, violations: list[str],
+) -> list[dict[str, str | int | bool | None]]:
+    return [_inventory_row(root, path, classes, violations) for path in files]
+
+
 def inventory_check(root: Path, config: Config) -> tuple[CheckResult, list[str], dict[str, str], int]:
-    """Classify the candidate files and convert inventory failures into a built-in check result."""
+    """Record the candidate inventory and report any classification or read failures."""
     print("check: inventory", flush=True)
-    (
-        inventory_code,
-        files,
-        classes,
-        inventory_messages,
-        inventory_execution,
-        inventory_duration,
-        argv,
-    ) = _run_inventory(root, config)
+    start = time.monotonic()
+    argv = None
+    execution = COMPLETED
+    files: list[str] = []
+    classes: dict[str, str] = {}
+    rows = []
+    try:
+        files, classified, violations = validate_inventory(root, config)
+        classes = classified
+        rows = _inventory_rows(root, files, classified, violations)
+    except GateError as error:
+        violations = [str(error)]
+        argv = error.argv if isinstance(error, GitInspectionError) else None
+        execution = EXECUTION_ERROR
+    messages = [f"inventory: {violation}" for violation in violations]
+    for message in messages:
+        print(message, file=sys.stderr)
+    if not messages:
+        print(f"inventory: {len(files)} files match {len(config.rules)} rules")
     result = _builtin_result(
-        "inventory",
-        messages=inventory_messages,
-        argv=argv,
+        INVENTORY, messages=messages, argv=argv,
         completion=_BuiltinCompletion(
-            ok=inventory_code == 0, duration_seconds=inventory_duration, execution=inventory_execution
+            ok=not messages, duration_seconds=time.monotonic() - start, execution=execution,
         ),
     )
-
-    return result, files, classes, inventory_code
+    result.measurement = measurement_payload({INVENTORY: rows})
+    return result, files, classes, int(bool(messages))
 
 
 def _hygiene_check(root: Path, config: Config) -> CheckResult:
@@ -1717,6 +1737,23 @@ def _layer_comparison_base(
     return base
 
 
+def _attach_run_measurements(
+    root: Path,
+    config: Config,
+    document: gate_result.RunDocument,
+    results: list[CheckResult],
+    *,
+    selection: _RunSelection,
+) -> None:
+    revision = document["revision"]
+    base = gate_result.change_cost_base(selection.scope)
+    if base is not None:
+        document["change_cost"] = measure_change_cost(root, base, revision)
+    document["history"] = measure_history(root, config.history, revision, results)
+    if selection.json_output or selection.map_requested:
+        document["worklist_churn"] = gate_result.measure_worklist_churn(root, revision, results)
+
+
 def _run_check_engine(
     root: Path,
     config: Config,
@@ -1768,16 +1805,7 @@ def _run_check_engine(
             code = _finish_check_layers(
                 config, results, document, code=code, selection=finalize_selection,
             )
-            base = gate_result.change_cost_base(scope)
-            if base is not None:
-                document["change_cost"] = measure_change_cost(root, base, document["revision"])
-            document["history"] = measure_history(
-                root, config.history, document["revision"], recording.results
-            )
-            if selection.json_output:
-                document["worklist_churn"] = gate_result.measure_worklist_churn(
-                    root, document["revision"], recording.results
-                )
+            _attach_run_measurements(root, config, document, results, selection=selection)
             return code, document
     finally:
         RUN_DATE.reset(token)
@@ -1911,6 +1939,17 @@ def _check_scope(
     if recording:
         return replace(scope, name=gate_result.MAP_RECORD_SCOPE)
     return replace(scope, name="prune") if prune else scope
+
+
+def _check_selection(root: Path, options: CheckOptions) -> _RunSelection:
+    requested = options.prune_ids or []
+    scope = _check_scope(
+        root, options.scope, options.only_ids, requested, recording=options.record is not None,
+    )
+    return _RunSelection(
+        requested=requested, only_ids=options.only_ids, scope=scope,
+        json_output=options.json_output, map_requested=options.map_path is not None,
+    )
 
 
 def _sample_ledger_end(
@@ -2139,6 +2178,14 @@ def _finish_ledger(
     return completion.code
 
 
+def _publish_check_map(document: gate_result.RunDocument, path: str | None) -> None:
+    if path is not None:
+        snapshot = gate_result.project_repository_map(
+            json.dumps(document, allow_nan=False), DECISION_MESSAGES, adapters=ADAPTERS,
+        )
+        gate_result.write_repository_map(path, snapshot)
+
+
 def command_check(
     root: Path,
     config: Config,
@@ -2147,12 +2194,10 @@ def command_check(
     options: CheckOptions = _DEFAULT_CHECK_OPTIONS,
 ) -> int:
     """Run policy checks and publish the chosen report, returning the corresponding process status."""
-    json_output = options.json_output
-    scope = options.scope
+    selection = _check_selection(root, options)
+    json_output = selection.json_output
     ledger_path = options.ledger_path
     record = options.record
-    requested = options.prune_ids or []
-    scope = _check_scope(root, scope, options.only_ids, requested, recording=record is not None)
     ledger = _LedgerRun(Path.cwd() / ledger_path, ledger_path) if ledger_path is not None else None
     results: list[CheckResult] = []
     notices: list[str] = []
@@ -2163,9 +2208,7 @@ def command_check(
                 code, document = _run_check_engine(
                     root,
                     config,
-                    selection=_RunSelection(
-                        requested=requested, only_ids=options.only_ids, scope=scope, json_output=json_output,
-                    ),
+                    selection=selection,
                     recording=_RunRecords(results=results, ledger=ledger),
                 )
             if trust is not None:
@@ -2181,7 +2224,7 @@ def command_check(
     if record is None:
         code = _finish_prune(
             config,
-            requested,
+            selection.requested,
             results,
             document,
             completion=_PruneCompletion(
@@ -2199,5 +2242,6 @@ def command_check(
         config, ledger, results, document,
         completion=_LedgerCompletion(end=end, code=code, writes=writes),
     )
+    _publish_check_map(document, options.map_path)
     _publish_check(document, results, notices, json_output=json_output)
     return code

@@ -21,7 +21,15 @@ from .files import (
     resolve_repo,
     resolve_scope,
 )
-from .gate_result import NAME_FIELD, PATH_FIELD, add_scope, error_document, read_repository_map
+from .gate_result import (
+    NAME_FIELD,
+    PATH_FIELD,
+    add_scope,
+    error_document,
+    format_repository_map,
+    read_repository_map,
+    write_repository_map,
+)
 from .policy import HYGIENE, INVENTORY, LAYER_ORDER, Config, GateError, UsageError
 from .runner import ScratchCleanupError, apply_memory_limit, scratch_run
 from .tools import (
@@ -105,6 +113,9 @@ def _build_parser() -> argparse.ArgumentParser:
     check.add_argument("--diff-base", metavar="REV", help="judge diff-sensitive checks from REV")
     check.add_argument("--ledger", metavar="PATH", help="append per-check evidence to PATH")
     check.add_argument(
+        "--map", dest="map_path", metavar="PATH", help="write this run's repository map to PATH",
+    )
+    check.add_argument(
         "--json",
         action="store_true",
         help="write one JSON result document to stdout",
@@ -178,6 +189,7 @@ class _Options:
     full: bool = False
     diff_base: str | None = None
     ledger: str | None = None
+    map_path: str | None = None
     json: bool = False
     only: list[str] | None = None
     prune: list[str] = field(default_factory=list)
@@ -270,6 +282,7 @@ def _dispatch(root: Path, config: Config, args: _Options, scope: CheckScope | No
             only_ids=args.only,
             scope=scope,
             ledger_path=args.ledger,
+            map_path=args.map_path,
             record=(args.record, args.reason)
             if args.record is not None and args.reason is not None
             else None,
@@ -288,24 +301,16 @@ def _run_tools(args: _Options) -> int:
     return command_tools_path(lock, args.name)
 
 
-def _write_map(path: str, snapshot: str) -> None:
-    try:
-        Path(path).write_text(snapshot, encoding="utf-8")
-    except OSError as error:
-        raise UsageError(f"map: cannot write {path}: {error}") from error
-
-
 def _run_map(args: _Options) -> int:
     source = Path(args.result)
     try:
         projection = read_repository_map(source, checks.DECISION_MESSAGES, adapters=ADAPTERS)
-        snapshot = json.dumps(projection, indent=2, allow_nan=False) + "\n"
+        if args.output is None:
+            print(format_repository_map(projection), end="")
+        else:
+            write_repository_map(args.output, projection)
     except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError) as error:
         raise UsageError(f"map: invalid check result {args.result}: {error}") from error
-    if args.output is None:
-        print(snapshot, end="")
-    else:
-        _write_map(args.output, snapshot)
     return 0
 
 
@@ -331,6 +336,7 @@ def _run_trusted_check(root: Path, args: _Options, invocation: _Invocation) -> i
             only_ids=args.only,
             scope=invocation.scope,
             ledger_path=args.ledger,
+            map_path=args.map_path,
         ),
     )
 
