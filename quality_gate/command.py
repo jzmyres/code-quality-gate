@@ -40,7 +40,7 @@ from .policy import (
     string,
 )
 from .runner import (
-    COMPLETED, WORKER_BUDGET_ENV, Diagnostics, RunLimits, RunResult, default_workers,
+    COMPLETED, EXECUTION_ERROR, WORKER_BUDGET_ENV, Diagnostics, RunLimits, RunResult, default_workers,
     execution_outcome, mark_step, run,
 )
 from .tools import tool_binary
@@ -437,7 +437,7 @@ def _run_command(context: AdapterContext) -> CheckResult:
     try:
         env = {**os.environ, WORKER_BUDGET_ENV: str(default_workers())}
     except OSError as error:
-        return _command_failure(check, spec, start, prefix, str(error), outcome="error", execution="error")
+        return _command_failure(check, spec, start, prefix, str(error), outcome=ERROR, execution=EXECUTION_ERROR)
     result = run(
         expanded,
         cwd=root,
