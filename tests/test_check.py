@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import importlib
 import io
 import json
@@ -14,7 +15,6 @@ import time
 import unittest
 import weakref
 from pathlib import Path
-from types import SimpleNamespace
 from unittest import mock
 
 from support import (
@@ -51,10 +51,15 @@ policy = importlib.import_module("quality_gate.policy")
 tools = importlib.import_module("quality_gate.tools")
 
 
+@dataclasses.dataclass(frozen=True)
+class _RequiresSpec:
+    requires: str
+
+
 def _parse_requires(raw: dict[str, object], root: Path, path: Path, full_key: str) -> ParsedSpec:
     required = policy.string(raw, "requires", path, f"{full_key}.requires")
     return ParsedSpec(
-        SimpleNamespace(requires=required), "requires/1", ("static",),
+        _RequiresSpec(requires=required), "requires/1", ("static",),
         requires=required,
     )
 

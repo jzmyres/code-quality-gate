@@ -119,8 +119,9 @@ def _process_environment(call: ast.Call, target: str) -> ast.expr | None:
     return _os_process_environment(call, target)
 
 
+DICT_GET = dict.get.__name__
 _KEYED_METHODS = {
-    "get": "read", "__getitem__": "read",
+    DICT_GET: "read", "__getitem__": "read",
     "pop": "write", "setdefault": "write", "__setitem__": "write", "__delitem__": "write",
 }
 

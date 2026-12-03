@@ -99,7 +99,7 @@ TESTS_FIELD = "tests"
 EXECUTED_FIELD = "executed"
 _GRAPH_SOURCE_FIELD = "source"
 _COMPLEXITY_FIELD = "cc"
-_OWNERS_FIELD = "owners"
+OWNERS_FIELD = "owners"
 _OCCURRENCES_FIELD = "occurrences"
 
 
@@ -1767,12 +1767,36 @@ NAME_FIELD: Final = "name"
 KIND_FIELD: Final = "kind"
 ACCESS_FIELD: Final = "access"
 KEY_FIELD: Final = "key"
+OWNER_FIELD: Final = "owner"
+ADDED_FIELD: Final = "added"
+CALL_SITES_FIELD: Final = "call_sites"
+DIRECT_TEST_FIELD: Final = "direct_test"
+CALLER_FIELD: Final = "caller"
+HELPER_FIELD: Final = "helper"
+HELPER_FILE_FIELD: Final = "helper_file"
+HELPER_NAME_FIELD: Final = "helper_name"
+CC_BEFORE_FIELD: Final = "cc_before"
+CC_AFTER_FIELD: Final = "cc_after"
+LITERALS_FIELD: Final = "literals"
+FIRST_FIELD: Final = "first"
+SECOND_FIELD: Final = "second"
+SIMILARITY_FIELD: Final = "similarity"
+MIN_TOKENS_FIELD: Final = "min_tokens"
+MAX_TOKENS_FIELD: Final = "max_tokens"
+CALLEE_FIELD: Final = "callee"
+FORWARDED_FIELD: Final = "forwarded"
+CONSTANTS_FIELD: Final = "constants"
+CHAIN_DEPTH_FIELD: Final = "chain_depth"
+CHAIN_FIELD: Final = "chain"
+LONGEST_FIELD: Final = "longest"
+RATIO_FIELD: Final = "ratio"
+TOKENS_FIELD: Final = "tokens"
 
 
 _FINDING_IDENTITY_FIELDS = (RULE_FIELD, NAME_FIELD)
 _FINDING_FIELDS = (
-    SUBJECT_FIELD, *_FINDING_IDENTITY_FIELDS, "module", "key", "pattern", "owners", "source_module",
-    "target_module", "failed_conditions", "permitted_entry_points", "capability", "owner", "modules",
+    SUBJECT_FIELD, *_FINDING_IDENTITY_FIELDS, "module", "key", "pattern", OWNERS_FIELD, "source_module",
+    "target_module", "failed_conditions", "permitted_entry_points", "capability", OWNER_FIELD, "modules",
     "protected_path", "stage", "kind", "access",
 )
 _EDGE_FIELDS = ("source", "target", "line", "kind")
@@ -1780,10 +1804,11 @@ _FILE_FIELD = "file"
 _FUNCTION_FIELD = "function"
 _MEASUREMENT_FIELDS = (
     "path", _FILE_FIELD, "line", "column", "codepoint", "byte_offset", "cc", "statements", "executed",
-    "excluded_lines", "points", "hits", *_FINDING_IDENTITY_FIELDS, "component", "call_sites", "direct_test",
-    "caller", "helper", "helper_file", "helper_name", "cc_before", "cc_after", _FUNCTION_FIELD, "operator",
-    "outcome", "tests", "literals", "first", "second", "similarity", "min_tokens", "max_tokens",
-    "callee", "forwarded", "constants", "chain_depth", "chain", "longest", "ratio", "tokens",
+    "excluded_lines", "points", "hits", *_FINDING_IDENTITY_FIELDS, "component", CALL_SITES_FIELD,
+    DIRECT_TEST_FIELD, CALLER_FIELD, HELPER_FIELD, HELPER_FILE_FIELD, HELPER_NAME_FIELD, CC_BEFORE_FIELD,
+    CC_AFTER_FIELD, _FUNCTION_FIELD, "operator", "outcome", TESTS_FIELD, LITERALS_FIELD, FIRST_FIELD,
+    SECOND_FIELD, SIMILARITY_FIELD, MIN_TOKENS_FIELD, MAX_TOKENS_FIELD, CALLEE_FIELD, FORWARDED_FIELD,
+    CONSTANTS_FIELD, CHAIN_DEPTH_FIELD, CHAIN_FIELD, LONGEST_FIELD, RATIO_FIELD, TOKENS_FIELD,
 )
 
 
@@ -1794,7 +1819,7 @@ def _fields[Value](record: Mapping[str, Value], names: Iterable[str]) -> dict[st
 _MEASUREMENT_SEQUENCES = {
     "cycle": _EDGE_FIELDS,
     "occurrences": ("path", "line", "column", "codepoint"),
-    "owners": ("path", "line", "name", "kind", "literals"),
+    OWNERS_FIELD: ("path", "line", "name", "kind", LITERALS_FIELD),
 }
 
 
@@ -2554,7 +2579,7 @@ HOTSPOT_FORMULA = {
     _FUNCTION_FIELD: "revisions * complexity",
 }
 _REVISIONS_FIELD = "revisions"
-CHURN_FIELDS = (_REVISIONS_FIELD, "added", "deleted")
+CHURN_FIELDS = (_REVISIONS_FIELD, ADDED_FIELD, "deleted")
 _HISTORY_SOURCE = "history"
 
 
@@ -2678,7 +2703,7 @@ def _history_edges(measurement: JsonObject) -> list[_Record]:
 
 def _map_owners(checks: list[_MapCheck]) -> dict[str, str] | None:
     for check in checks:
-        value = check["measurement"].get(_OWNERS_FIELD)
+        value = check["measurement"].get(OWNERS_FIELD)
         if value is not None:
             owners = mapping(value, "measurement.owners")
             return {path: _map_text(owners, path) for path in owners}

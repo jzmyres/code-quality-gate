@@ -54,6 +54,20 @@ class CompatShimsTests(FixtureCase):
         self.add_file("sample.py", "class Old: pass\nNew: type = Old\n")
         self.assert_shim("sample.py", 2, "New", "Old")
 
+    def test_python_type_statement_alias(self) -> None:
+        self.add_file("sample.py", "class New: pass\n"
+                      "type Old = New\n"
+                      "type Union = New | None\n"
+                      "type Generic = list[New]\n"
+                      "type Constant = None\n"
+                      "def local():\n    type Local = New\n")
+        self.assert_shim("sample.py", 2, "Old", "New")
+
+    def test_python_dotted_type_statement_alias(self) -> None:
+        self.add_file("sample_target.py", "class Namespace:\n    class New: pass\n")
+        self.add_file("sample.py", "import sample_target\ntype Old = sample_target.Namespace.New\n")
+        self.assert_shim("sample.py", 2, "Old", "sample_target.Namespace.New")
+
     def test_python_import_reexport(self) -> None:
         self.add_file("sample_target.py", "class Old: pass\n")
         self.add_file("sample.py", 'from sample_target import Old as New\n__all__ = ["New"]\n')

@@ -8,7 +8,7 @@ import sys
 import tempfile
 import time
 import unittest
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from functools import partial
 from pathlib import Path
 from types import SimpleNamespace, TracebackType
@@ -1663,6 +1663,11 @@ class GeneratorTests(unittest.TestCase):
         )
 
 
+@dataclass(frozen=True)
+class _DiscoverySpec:
+    run: tuple[str, ...]
+
+
 class ContractTests(unittest.TestCase):
     """Direct tests of the adapter's helpers, one contract each."""
 
@@ -2013,7 +2018,7 @@ class ContractTests(unittest.TestCase):
     def test_test_discovery_pairs_the_directory_and_pattern(self) -> None:
         check = fixture_check(
             "tests", "python_tests",
-            spec=SimpleNamespace(run=(
+            spec=_DiscoverySpec(run=(
                 "python", "-m", "unittest", "discover", "-s", "tests",
                 "-p", "check_*.py",
             )),
@@ -2058,7 +2063,7 @@ class ContractTests(unittest.TestCase):
     def test_fallback_uses_the_configured_pattern_without_a_directory(self) -> None:
         check = fixture_check(
             "tests", "python_tests",
-            spec=SimpleNamespace(run=(
+            spec=_DiscoverySpec(run=(
                 "python", "-m", "unittest", "discover", "-p", "check_*.py",
             )),
         )
@@ -2079,7 +2084,7 @@ class ContractTests(unittest.TestCase):
     def test_test_file_paths_keeps_python_files_sorted(self) -> None:
         check = fixture_check(
             "tests", "python_tests",
-            spec=SimpleNamespace(run=("-s", "checks", "-p", "check*")),
+            spec=_DiscoverySpec(run=("-s", "checks", "-p", "check*")),
         )
         context = fixture_context(
             config=fixture_config(checks={"tests": check}),

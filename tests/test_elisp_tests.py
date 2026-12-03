@@ -7,6 +7,7 @@ import shlex
 import subprocess
 import unittest
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
 from typing import Unpack
@@ -67,9 +68,9 @@ def assert_report_version_mismatch(case: unittest.TestCase, check: object, versi
     case.assertLess(len(reason), 256)
 
 
+@dataclass(frozen=True)
 class _EvidenceConsumer:
-    def __init__(self, requires: str) -> None:
-        self.requires = requires
+    requires: str
 
 
 def _evidence_consumer_parse(

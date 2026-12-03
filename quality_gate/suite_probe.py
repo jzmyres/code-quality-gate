@@ -9,6 +9,7 @@ import json
 import sys
 from argparse import Namespace
 from collections.abc import Container
+from dataclasses import dataclass
 from getopt import gnu_getopt
 from importlib import import_module
 from itertools import compress
@@ -216,14 +217,34 @@ PYTEST = "pytest"
 PROBES = {PYTEST: _pytest_probe, doctest.__name__: _doctest_probe}
 
 
+@dataclass(frozen=True)
+class _ProbeRequest:
+    kind: str
+    selection: dict[str, str] | None
+    report: Path
+    arguments: list[str]
+
+    @classmethod
+    def parse(cls, argv: list[str]) -> _ProbeRequest:
+        kind, request, report, *arguments = argv
+        text = Path(request).read_text(encoding="utf-8")
+        if text.startswith("\ufeff"):
+            raise json.JSONDecodeError("Unexpected UTF-8 BOM (decode using utf-8-sig)", text, 0)
+        selection = json.JSONDecoder().decode(text)
+        if selection is not None and (
+            not isinstance(selection, dict)
+            or not all(isinstance(value, str) for value in selection.values())
+        ):
+            raise ValueError("expected a test selection keyed by test ID with source paths")
+        return cls(kind, selection, Path(report), arguments)
+
+
 def _probe_main(argv: list[str]) -> None:
-    root = Path.cwd()
-    sys.path.insert(0, str(root))
-    kind, request, report, *arguments = argv
-    selection = json.loads(Path(request).read_text(encoding="utf-8"))
-    probe = PROBES[kind]
-    evidence = probe(arguments, selection)
-    Path(report).write_text(json.dumps(evidence), encoding="utf-8")
+    sys.path.insert(0, str(Path.cwd()))
+    request = _ProbeRequest.parse(argv)
+    probe = PROBES[request.kind]
+    evidence = probe(request.arguments, request.selection)
+    request.report.write_text(json.dumps(evidence), encoding="utf-8")
 
 
 def _pytest_run(argv: list[str]) -> int:

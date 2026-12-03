@@ -36,11 +36,11 @@ from typing import Protocol, TypeGuard, override, runtime_checkable
 from . import comments, compat_shims, domain_model, module_graph, names, swallowed_errors, untyped_interior
 from . import speculative_generality as generality
 from .adapter_core import AdapterContext
-from .env_surface import PYTHON_NAMESPACE_FIELDS, SUBPROCESS_LAUNCHES
+from .env_surface import DICT_GET, PYTHON_NAMESPACE_FIELDS, SUBPROCESS_LAUNCHES
 from .env_surface import PythonImports as ScopedImports
 from .files import PYTHON_SUFFIX, read_utf8
 from .graph_evidence import ReaderDiagnostic, UnresolvedDiagnostic
-from .json_input import load_json
+from .json_input import JsonObject, load_json
 from .languages import (
     KIND_FUNCTION,
     KIND_TABLE,
@@ -83,17 +83,20 @@ from .python_crap import (
     literal_flags,
     start_line,
 )
-from .runner import RunLimits, RunResult, mark_step, run
+from .runner import COMPLETED, RunLimits, RunResult, mark_step, run
 from .shape import ShapeIndexes
 from .tools import tool_binary
 
 
-def _ruff_diagnostic(row: object, paths: dict[Path, str]) -> Diagnostic:
-    match row:
-        case {
-            "filename": str(filename), "location": {"row": line},
-            "code": str(rule), "message": str(message),
-        } if rule and message and type(line) is int and line > 0:
+DIAGNOSTIC_CODE_FIELD = "code"
+
+
+def _ruff_diagnostic(row: JsonObject, paths: dict[Path, str]) -> Diagnostic:
+    fields = row.get("filename"), row.get("location"), row.get(DIAGNOSTIC_CODE_FIELD), row.get("message")
+    match fields:
+        case str(filename), {"row": line}, str(rule), str(message) if (
+            rule and message and type(line) is int and line > 0
+        ):
             path = paths.get(Path(filename))
             if path is not None:
                 return Diagnostic(path, line, rule, message)
@@ -105,7 +108,7 @@ def _run_ruff(root: Path, files: list[str], budget_seconds: int, *, config: str)
     child = run([str(binary), "check", "--no-cache", "--config", config,
                  "--output-format", "json", "--", *files],
                 cwd=root, limits=RunLimits(budget_seconds=budget_seconds))
-    if child.execution != "completed" or child.returncode not in (0, 1):
+    if child.execution != COMPLETED or child.returncode not in (0, 1):
         status = f"{child.execution}, exit {child.returncode}"
         details = child.error or child.stderr_text.strip()
         raise ValueError(f"{status}: {details}")
@@ -116,7 +119,7 @@ def _ruff_report(child: RunResult, paths: dict[Path, str]) -> list[Diagnostic]:
     rows = load_json(child.stdout.decode("utf-8"))
     if child.output_truncated or not isinstance(rows, list) or bool(rows) != (child.returncode == 1):
         raise ValueError("expected complete Ruff JSON matching the exit status")
-    return [_ruff_diagnostic(row, paths) for row in rows]
+    return [_ruff_diagnostic(row if isinstance(row, dict) else {}, paths) for row in rows]
 
 
 def measure_lint(root: Path, files: list[str], spec: LintSpec) -> list[Diagnostic]:
@@ -1406,6 +1409,12 @@ def _shim_python_bindings(
 def _record_shim_bindings(
     path: str, statement: ast.stmt, names: dict[str, _ShimBinding],
 ) -> Iterator[tuple[compat_shims.Finding, _ShimBinding]]:
+    match statement:
+        case ast.TypeAlias(name=ast.Name(id=name), value=value):
+            target = ".".join(callee_parts(value))
+            if target not in ("", name):
+                yield compat_shims.Finding(path, statement.lineno, name, target), True
+            return
     for name, original in _shim_ordinary_bindings(statement):
         if isinstance(original, str):
             binding = names.get(original, _PYTHON_BUILTINS.get(original))
@@ -1435,7 +1444,7 @@ def _shim_module_spec(
 
 
 def _external_shim_binding(spec: ModuleSpec, target: str) -> bool | None:
-    if spec.origin is None or not spec.origin.endswith(".py"):
+    if spec.origin is None or not spec.origin.endswith(PYTHON_SUFFIX):
         return None
     try:
         (_, tree), = _shim_python_tree(Path(spec.origin), spec.origin)
@@ -1484,7 +1493,7 @@ def _shim_python_target(
 def measure_compat_shims(
     context: compat_shims.Source, files: list[str],
 ) -> tuple[list[compat_shims.Finding], list[comments.ReadError]]:
-    """Find forwarding imports and aliases whose targets can be resolved by static inspection."""
+    """Find forwarding imports, assignments, and direct type aliases by static inspection."""
     imports = PythonImports(context.root, context.python_import_roots)
     discovery = _PythonDiscovery(imports, _repository_finder())
     trees, errors = comments.read_files(
@@ -1505,12 +1514,16 @@ def measure_compat_shims(
     return findings, errors
 
 
+type _GeneralityBinding = ast.stmt | ast.expr | ast.arg | _GeneralityImport | None
+type _GeneralityTarget = _GeneralityBinding | _GeneralityInstance
+
+
 @dataclass(eq=False)
 class _GeneralityScope:
     path: str
     parent: _GeneralityScope | None = None
     owner: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef | None = None
-    bindings: dict[str, list[object]] = field(default_factory=lambda: defaultdict(list))
+    bindings: dict[str, list[_GeneralityBinding]] = field(default_factory=lambda: defaultdict(list))
     globals: set[str] = field(default_factory=set)
     nonlocals: set[str] = field(default_factory=set)
 
@@ -1532,7 +1545,7 @@ class _GeneralityScope:
             scope = scope.parent
         return scope
 
-    def lookup(self, name: str) -> tuple[_GeneralityScope, object | None]:
+    def lookup(self, name: str) -> tuple[_GeneralityScope, _GeneralityBinding]:
         if name in self.globals:
             return self.module().lookup(name)
         if name not in self.nonlocals and name in self.bindings:
@@ -1752,7 +1765,7 @@ class _GeneralityPython(ast.NodeVisitor):
     def definition(scope: _GeneralityScope, node: ast.stmt | ast.expr, name: str) -> generality.Definition:
         return generality.Definition(scope.path, node.lineno, scope.qualified(name))
 
-    def _imported(self, binding: _GeneralityImport, seen: frozenset[_SeenBinding]) -> object:
+    def _imported(self, binding: _GeneralityImport, seen: frozenset[_SeenBinding]) -> _GeneralityTarget:
         origin = self.discovery.origin(binding.module, binding.directories)
         scope = self.modules.get(origin) if origin is not None else None
         if scope is None or not binding.name:
@@ -1762,7 +1775,7 @@ class _GeneralityPython(ast.NodeVisitor):
 
     def _attribute(
         self, scope: _GeneralityScope, node: ast.Attribute, seen: frozenset[_SeenBinding],
-    ) -> object:
+    ) -> _GeneralityTarget:
         owner = self.resolve(scope, node.value, seen)
         if isinstance(owner, _GeneralityImport):
             module = f"{owner.module}.{owner.name}" if owner.name else owner.module
@@ -1775,7 +1788,9 @@ class _GeneralityPython(ast.NodeVisitor):
                 return self.resolve(self.scopes[owner], bindings[0], seen)
         return None
 
-    def _parameter_type(self, scope: _GeneralityScope, arg: ast.arg, seen: frozenset[_SeenBinding]) -> object:
+    def _parameter_type(
+        self, scope: _GeneralityScope, arg: ast.arg, seen: frozenset[_SeenBinding],
+    ) -> _GeneralityInstance | None:
         function = scope.owner
         parent = scope.parent
         assert parent is not None and isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef))
@@ -1785,7 +1800,9 @@ class _GeneralityPython(ast.NodeVisitor):
             return _GeneralityInstance(owner)
         return self._instance(parent, arg.annotation, seen)
 
-    def _instance(self, scope: _GeneralityScope, expression: object, seen: frozenset[_SeenBinding]) -> object:
+    def _instance(
+        self, scope: _GeneralityScope, expression: ast.expr | None, seen: frozenset[_SeenBinding],
+    ) -> _GeneralityInstance | None:
         expression = expression.value if isinstance(expression, ast.Subscript) else expression
         resolved = self.resolve(scope, expression, seen)
         return _GeneralityInstance(resolved) if isinstance(resolved, ast.ClassDef) else None
@@ -1797,14 +1814,16 @@ class _GeneralityPython(ast.NodeVisitor):
         )
 
     def resolve(
-        self, scope: _GeneralityScope, node: object, seen: frozenset[_SeenBinding] = frozenset(),
-    ) -> object:
+        self, scope: _GeneralityScope, node: _GeneralityBinding, seen: frozenset[_SeenBinding] = frozenset(),
+    ) -> _GeneralityTarget:
         key = (scope, id(node))
         if key in seen:
             return None
         return self._resolve_node(scope, node, seen | {key})
 
-    def _resolve_node(self, scope: _GeneralityScope, node: object, seen: frozenset[_SeenBinding]) -> object:
+    def _resolve_node(
+        self, scope: _GeneralityScope, node: _GeneralityBinding, seen: frozenset[_SeenBinding],
+    ) -> _GeneralityTarget:
         match node:
             case ast.Name(id=name):
                 owner, value = scope.lookup(name)
@@ -1823,7 +1842,9 @@ class _GeneralityPython(ast.NodeVisitor):
         match node:
             case ast.Subscript(value=table, ctx=ast.Load()):
                 self._record_table(scope, table)
-            case ast.Call(func=ast.Attribute(value=table, attr="get" | "pop" | "setdefault")):
+            case ast.Call(func=ast.Attribute(value=table, attr=method)) if method in (
+                DICT_GET, dict.pop.__name__, dict.setdefault.__name__,
+            ):
                 self._record_table(scope, table)
             case ast.Compare(ops=ops, comparators=operands):
                 for operator, table in zip(ops, operands, strict=True):
@@ -1851,7 +1872,7 @@ class _GeneralityPython(ast.NodeVisitor):
             callee_parts(decorator)[-1:] == ("classmethod",) for decorator in target.decorator_list
         )
 
-    def _call_definition(self, target: object) -> _Function | None:
+    def _call_definition(self, target: _GeneralityTarget) -> _Function | None:
         if isinstance(target, ast.ClassDef):
             methods = self.scopes[target].bindings.get("__init__", [])
             target = methods[0] if len(methods) == 1 else None
@@ -1887,7 +1908,7 @@ class _GeneralityPython(ast.NodeVisitor):
         })
 
     def _possible_targets(
-        self, scope: _GeneralityScope, expression: ast.expr, seen: set[object],
+        self, scope: _GeneralityScope, expression: ast.expr, seen: set[_GeneralityTarget],
     ) -> Iterator[_Function]:
         target = self.resolve(scope, expression)
         if target in seen:
@@ -1908,7 +1929,7 @@ class _GeneralityPython(ast.NodeVisitor):
         if not targets:
             result.unavailable(self.definition(scope, call, "<call>"), "computed call target")
 
-    def _base_class(self, scope: _GeneralityScope, expression: ast.expr) -> object:
+    def _base_class(self, scope: _GeneralityScope, expression: ast.expr) -> _GeneralityTarget:
         if isinstance(expression, ast.Subscript):
             expression = expression.value
         return self.resolve(scope, expression)
@@ -1918,7 +1939,7 @@ class _GeneralityPython(ast.NodeVisitor):
             _generality_protocol(self._base_class(self.classes[cls], base)) for base in cls.bases
         )
 
-    def _typed_implementations(self) -> Iterator[tuple[object, ast.ClassDef]]:
+    def _typed_implementations(self) -> Iterator[tuple[_GeneralityTarget, ast.ClassDef]]:
         protocols = {cls for cls in self.classes if self._protocol(cls)}
         for scope, annotation in self.annotations:
             protocol = self._base_class(scope, annotation.annotation)
@@ -1926,7 +1947,7 @@ class _GeneralityPython(ast.NodeVisitor):
             if protocol in protocols and isinstance(implementation, _GeneralityInstance):
                 yield protocol, implementation.cls
 
-    def _implementation_counts(self) -> Counter[object]:
+    def _implementation_counts(self) -> Counter[_GeneralityTarget]:
         relationships = {
             (self._base_class(scope, base), cls) for cls, scope in self.classes.items() for base in cls.bases
         }
@@ -1971,7 +1992,7 @@ class _GeneralityPython(ast.NodeVisitor):
 TYPING_MODULES = ("typing", "typing_extensions")
 
 
-def _generality_protocol(binding: object) -> bool:
+def _generality_protocol(binding: _GeneralityTarget) -> bool:
     return (
         isinstance(binding, _GeneralityImport)
         and binding.module in TYPING_MODULES
@@ -2104,7 +2125,7 @@ def _selection_parts(
     if (
         isinstance(node, ast.Call)
         and isinstance(node.func, ast.Attribute)
-        and node.func.attr == "get"
+        and node.func.attr == DICT_GET
         and node.args
     ):
         return node.func.value, node.args[0]
@@ -3502,7 +3523,7 @@ def _raw_changes(function: ast.FunctionDef | ast.AsyncFunctionDef) -> list[_Chan
     )
 
 
-def _child_nodes(value: object) -> list[ast.AST]:
+def _child_nodes(value: _ParallelAstField) -> list[ast.AST]:
     if isinstance(value, list):
         return [child for child in value if isinstance(child, ast.AST)]
     return [value] if isinstance(value, ast.AST) else []

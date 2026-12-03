@@ -12,6 +12,7 @@ from quality_gate.elisp_tests import probe_suite
 from quality_gate.json_input import load_json
 from quality_gate.run_state import READ_MANIFEST, RunState, read_result
 from quality_gate.runner import read_child
+from quality_gate.suite_probe import _ProbeRequest
 
 __all__ = ()
 
@@ -51,6 +52,30 @@ class RunStateTests(FixtureCase):
         request.write_text("{", encoding="utf-8")
         with self.assertRaisesRegex(OSError, r"JSONDecodeError: Expecting property name"):
             read_child(command, cwd=self.repo, budget=30)
+
+    def test_probe_request_parses_discovery_and_replay(self) -> None:
+        """Read both supported selection forms from the persisted request."""
+        state = RunState(self.base)
+        for selection in (None, {"example.txt::1": "example.txt"}):
+            with self.subTest(selection=selection):
+                request = state.write_request(selection)
+                arguments = ["-v", "example.txt"]
+                parsed = _ProbeRequest.parse(["doctest", str(request), str(state.result), *arguments])
+                self.assertEqual(parsed, _ProbeRequest("doctest", selection, state.result, arguments))
+
+    def test_probe_request_rejects_invalid_selections(self) -> None:
+        """Reject malformed requests before a test probe reads the selection."""
+        cases = (
+            ("[]", ValueError, "expected a test selection"),
+            ('{"example.txt::1": 1}', ValueError, "expected a test selection"),
+            ("\ufeffnull", json.JSONDecodeError, "Unexpected UTF-8 BOM"),
+        )
+        for content, error_type, message in cases:
+            with self.subTest(content=content):
+                request = self.add_file("request.json", content)
+                argv = ["doctest", str(request), str(self.base / "result.json"), "example.txt"]
+                with self.assertRaisesRegex(error_type, message):
+                    _ProbeRequest.parse(argv)
 
     def test_result_round_trip(self) -> None:
         """Keep the merged report encoding and the readers' JSON validation rules."""

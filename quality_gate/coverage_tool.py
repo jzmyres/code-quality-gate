@@ -12,10 +12,11 @@ import os
 import stat
 import sys
 from importlib import import_module
+from dataclasses import dataclass
 from pathlib import Path
 from types import ModuleType
 
-from .json_input import load_json
+from .json_input import JsonObject, load_json
 from .policy import GateError, UnsupportedError, UsageError
 from .tools import installed_tool_dir
 
@@ -190,8 +191,14 @@ def _valid_dataset_name(name: str) -> bool:
     )
 
 
-def _registry_dataset(path: Path, document: object) -> str:
-    dataset: object = document.get("dataset") if isinstance(document, dict) else None
+@dataclass(frozen=True)
+class _Registration:
+    dataset: str
+    program: str
+
+
+def _registry_dataset(path: Path, fields: JsonObject) -> str:
+    dataset = fields.get("dataset")
     if dataset is None:
         raise UnsupportedError(
             f"coverage registry record {path} has no usable dataset"
@@ -204,16 +211,15 @@ def _registry_dataset(path: Path, document: object) -> str:
     return dataset
 
 
-def _read_registration(path: Path) -> tuple[str, str]:
+def _read_registration(path: Path) -> _Registration:
     try:
         document = load_json(path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as error:
         raise UnsupportedError(
             f"coverage registry record {path} is unreadable: {error}"
         ) from error
-    dataset = _registry_dataset(path, document)
-    program = document.get("program", "") if isinstance(document, dict) else ""
-    return dataset, str(program)
+    fields = document if isinstance(document, dict) else {}
+    return _Registration(_registry_dataset(path, fields), str(fields.get("program", "")))
 
 
 def _registered_datasets(data_dir: Path) -> list[tuple[str, str, Path]]:
@@ -226,8 +232,8 @@ def _registered_datasets(data_dir: Path) -> list[tuple[str, str, Path]]:
         )
     datasets: list[tuple[str, str, Path]] = []
     for record in records:
-        dataset, program = _read_registration(record)
-        datasets.append((record.stem, program, data_dir / dataset))
+        registration = _read_registration(record)
+        datasets.append((record.stem, registration.program, data_dir / registration.dataset))
     return datasets
 
 

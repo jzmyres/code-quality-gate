@@ -596,12 +596,14 @@ It uses the inventory language and the shared language registry.
 
 | Language | Finding |
 | --- | --- |
-| Python | A module-level name assigned from a name bound to a function or class in a measured file, or a renamed `from` import of such a definition with its new name in `__all__` |
+| Python | A module-level `type NAME = OTHER` with a bare or dotted target, a module-level name assigned from a name bound to a function or class in a measured file, or a renamed `from` import of such a definition with its new name in `__all__` |
 | Emacs Lisp | `defalias`, `defvaralias`, `define-obsolete-function-alias`, `define-obsolete-variable-alias`, `make-obsolete`, or `make-obsolete-variable` targeting a symbol defined in a measured file |
 | Shell | A function whose entire body is one command calling another measured function with only `"$@"` |
 
-Resolved external symbols pass. Unresolved targets report `not measured` and fail
-the check. Parse failures and missing drivers also fail and name the file.
+For Python `type` statements, unions, subscripted generics, and literals build
+types and pass. For constructs that resolve a target, resolved external symbols
+pass and unresolved targets report `not measured` and fail the check. Parse
+failures and missing drivers also fail and name the file.
 For an intentional public name, give its exact repository-relative path a
 reasoned rule in a class that omits the check. Inline comments have no effect.
 A reasoned baseline can cover existing occurrences up to their stored counts.
@@ -1334,7 +1336,6 @@ to the rest of the program.
     enforcement = "enforced"
     boundary = ["src/input.py"]
     sources = ["json.loads", "json.load", "tomllib.loads", "tomllib.load"]
-    baseline = "quality-gate-untyped-interior.toml"
 
 Both `boundary` and `sources` are required. They accept empty arrays and have no
 defaults. `boundary` lists exact repository-relative module paths. `sources` lists
@@ -2990,8 +2991,8 @@ This repository gates itself with `quality-gate.toml`:
   `D100`–`D103`. `RUF100` reports a `# noqa` directive that suppresses no diagnostic.
 * `api_shape` checks the production Python and Emacs Lisp interfaces, with
   `quality_gate.policy.GateError` as the error root;
-* `untyped_interior` checks the `python` class and records existing findings in
-  `quality-gate-untyped-interior.toml`;
+* `untyped_interior` checks the `python` class and `variant_dispatch` checks the
+  source tree, both with a threshold of zero and no baseline;
 * `clones` uses jscpd with `min_tokens = 50` and the generic baseline format;
 * `tests` runs the gate's own unittest suite under the pinned coverage wheel;
 * `crap` measures every function and each module/class body in `qg.py` and `quality_gate/*.py` and

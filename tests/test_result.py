@@ -16,8 +16,8 @@ import tomllib
 import unittest
 from collections import Counter
 from collections.abc import Mapping
+from dataclasses import dataclass
 from pathlib import Path
-from types import SimpleNamespace
 from typing import TypedDict, Unpack
 from unittest import mock
 
@@ -77,10 +77,15 @@ class _SelectedCheckOptions(TypedDict):
     dependencies: _DispatchDependencies
 
 
+@dataclass(frozen=True)
+class _ChainSpec:
+    requires: str
+
+
 def _parse_chain(raw: dict[str, object], root: Path, path: Path, full_key: str) -> ParsedSpec:
     requires = policy.string(raw, "requires", path, f"{full_key}.requires")
     return ParsedSpec(
-        SimpleNamespace(requires=requires), "chain/1", ("static",),
+        _ChainSpec(requires=requires), "chain/1", ("static",),
         requires=requires,
     )
 
@@ -88,8 +93,8 @@ def _parse_chain(raw: dict[str, object], root: Path, path: Path, full_key: str) 
 def _run_chain(context: AdapterContext) -> CheckResult:
     result: CheckResult = stub_check_result(context.check, 60)
     spec = context.check.spec
-    assert isinstance(spec, SimpleNamespace)
-    required: str = spec.requires
+    assert isinstance(spec, _ChainSpec)
+    required = spec.requires
     if not context.prior[required].is_satisfied():
         result.outcome = "unsupported"
         result.reason = f"{required} did not pass"
@@ -135,7 +140,7 @@ def _chain_block(identifier: str, requires: str) -> str:
 def _parse_test_chain(raw: dict[str, object], root: Path, path: Path, full_key: str) -> ParsedSpec:
     requires = policy.string(raw, "requires", path, f"{full_key}.requires")
     return ParsedSpec(
-        SimpleNamespace(requires=requires), "chain/1", ("tests",),
+        _ChainSpec(requires=requires), "chain/1", ("tests",),
         requires=requires,
     )
 

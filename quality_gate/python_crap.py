@@ -38,7 +38,7 @@ from .gate_result import (
     ratchet_result,
     tail_diagnostics,
 )
-from .policy import CheckDef, GateError, ParsedSpec, UnsupportedError
+from .policy import CheckDef, GateError, ParsedSpec, RawTable, UnsupportedError
 from .runner import Diagnostics, mark_step
 
 
@@ -48,7 +48,7 @@ class _PythonCrapSpec:
 
 
 def _parse_spec(
-    raw: dict[str, object], root: Path, path: Path, full_key: str
+    raw: RawTable, root: Path, path: Path, full_key: str
 ) -> ParsedSpec:
     """Validate the Python suite dependency, threshold and optional score baseline."""
     return crap.crap_spec(
@@ -98,7 +98,7 @@ class _CrapMeasurement:
     partial_report: crap.CoverageReport | None = None
 
 
-_REPORTING = Reporting("statements", "executed", "no coverage statements in the measured span")
+_REPORTING = Reporting(crap.STATEMENTS, crap.EXECUTED, "no coverage statements in the measured span")
 
 
 def _bool_operands(node: ast.BoolOp) -> int:
@@ -726,7 +726,7 @@ def _outside_nodes(tree: ast.Module) -> list[ast.AST]:
 def _node_lines(nodes: list[ast.AST]) -> list[int]:
     lines: set[int] = set()
     for node in nodes:
-        line: object = vars(node).get("lineno")
+        line = vars(node).get("lineno")
         if isinstance(line, int) and line > 0:
             lines.add(line)
     return sorted(lines)
@@ -735,7 +735,7 @@ def _node_lines(nodes: list[ast.AST]) -> list[int]:
 def _last_end_line(nodes: list[ast.AST], default: int) -> int:
     ends: list[int] = []
     for node in nodes:
-        node_end: object = vars(node).get("end_lineno")
+        node_end = vars(node).get("end_lineno")
         if isinstance(node_end, int):
             ends.append(node_end)
     if not ends:
@@ -873,7 +873,7 @@ def _coverage_measurement(
 ) -> Measurement:
     return Measurement(
         function.identity, function.path, function.start_line, function.end_line,
-        function.cc, points, hits, reporting, {"excluded_lines": sorted(excluded_lines)},
+        function.cc, points, hits, reporting, {crap.EXCLUDED_LINES: sorted(excluded_lines)},
     )
 
 
@@ -1029,7 +1029,7 @@ def measure_records(
 def _excluded_lines_by_file(records: list[Measurement]) -> dict[str, tuple[int, ...]]:
     excluded_by_file: dict[str, set[int]] = {}
     for record in records:
-        lines = record.extra_fields["excluded_lines"]
+        lines = record.extra_fields[crap.EXCLUDED_LINES]
         assert isinstance(lines, (tuple, list))
         excluded_by_file.setdefault(record.path, set()).update(
             line for line in lines if isinstance(line, int)

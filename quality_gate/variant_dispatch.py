@@ -32,7 +32,16 @@ from .files import (
     source_languages,
 )
 from .gate_result import (
+    CALLER_FIELD,
+    FIRST_FIELD,
+    LITERALS_FIELD,
+    OWNERS_FIELD,
+    OWNER_FIELD,
+    SECOND_FIELD,
     measurement_payload,
+    KIND_FIELD,
+    LINE_FIELD,
+    NAME_FIELD,
     PATH_FIELD,
     CheckResult,
     RatchetEvidence,
@@ -58,7 +67,7 @@ from .languages import (
 )
 from .languages import shape_suites as _shape_suites
 from .module_graph import ImportBinding, edge_driver, graph_languages, read_graph
-from .policy import CheckDef, ConfigError, GateError, ParsedSpec, baseline_path, optional_string
+from .policy import CheckDef, ConfigError, GateError, ParsedSpec, RawTable, baseline_path, optional_string
 from .ratchet import Domain, Finding, FindingResult, Location
 from .runner import mark_step
 from .shape import CHANGED_SCOPE, SCOPES, TREE_SCOPE, Diff, diff_lines, touched
@@ -121,7 +130,7 @@ _DependencyEdges = Callable[[AdapterContext], tuple[list[Edge], list[ImportBindi
 
 
 def _parse_spec(
-    raw: dict[str, object], root: Path, path: Path, full_key: str
+    raw: RawTable, root: Path, path: Path, full_key: str
 ) -> ParsedSpec:
     """Validate the comparison scope and optional vocabulary baseline for the adapter."""
     scope = optional_string(raw, "scope", TREE_SCOPE, path, full_key)
@@ -199,13 +208,13 @@ def _vsd_finding(group: list[Owner]) -> Finding:
         subject,
         1,
         f"{first.path}:{first.start_line}",
-        {"literals": shared, "owners": [
+        {LITERALS_FIELD: shared, OWNERS_FIELD: [
             {
                 PATH_FIELD: owner.path,
-                "line": owner.start_line,
-                "name": owner.name,
-                "kind": owner.kind,
-                "literals": sorted(owner.literals),
+                LINE_FIELD: owner.start_line,
+                NAME_FIELD: owner.name,
+                KIND_FIELD: owner.kind,
+                LITERALS_FIELD: sorted(owner.literals),
             }
             for owner in ordered
         ]},
@@ -230,9 +239,9 @@ def _trial_finding(trial: Trial) -> Finding:
         1,
         f"{span.path}:{span.start_line}",
         {
-            "caller": span.name,
-            "first": first,
-            "second": second,
+            CALLER_FIELD: span.name,
+            FIRST_FIELD: first,
+            SECOND_FIELD: second,
             "argument": argument_text,
         },
         (Location(span.path, span.start_line, span.end_line),),
@@ -249,9 +258,9 @@ def _literal_candidate(use: LiteralUse, owner: Owner) -> _Candidate:
     return _Candidate(Finding(
         message, 1, str(location),
         {
-            "code": _VOCABULARY_LITERAL,
+            python_lang.DIAGNOSTIC_CODE_FIELD: _VOCABULARY_LITERAL,
             "literal": use.literal,
-            "owner": {PATH_FIELD: owner.path, "line": owner.start_line, "name": owner.name},
+            OWNER_FIELD: {PATH_FIELD: owner.path, LINE_FIELD: owner.start_line, NAME_FIELD: owner.name},
             "message": message,
         },
         (location,),
@@ -446,7 +455,7 @@ def _measure(
     assert isinstance(spec, _VariantSpec)
     diff = None
     base = None
-    if spec.scope == "changed":
+    if spec.scope == CHANGED_SCOPE:
         base = diff_base(
             context.root, spec.base, resolved=context.base_override
         )
@@ -467,7 +476,7 @@ def _variant_occurrence(candidate: _Candidate) -> static_findings.Occurrence:
     detail = candidate.finding.measurement or {}
     locations = candidate.finding.locations or ()
     identity: static_findings.FindingIdentity = detail
-    if "owners" in detail:
+    if OWNERS_FIELD in detail:
         identity = sorted(
             (owner.path, owner.name, owner.kind, tuple(sorted(owner.literals)))
             for owner in candidate.owners
@@ -524,7 +533,7 @@ def _finish(
     ratchet, failure = evaluate_ratchet(
         findings, load_check_baseline(check), check, context.prefix, domain
     )
-    measurement: dict[str, object] = {"owners": count}
+    measurement: dict[str, int | dict[str, str]] = {OWNERS_FIELD: count}
     if base is not None:
         measurement["base"] = base.measurement()
     if ratchet is None:

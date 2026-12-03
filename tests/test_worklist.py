@@ -10,6 +10,7 @@ import subprocess
 import time
 import unittest
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Never
 from unittest import mock
@@ -222,9 +223,9 @@ def commit_revision(case: FixtureCase, message: str) -> str:
     return case.git("rev-parse", "HEAD").stdout.strip()
 
 
+@dataclass(frozen=True)
 class _BridgeSpec:
-    def __init__(self, requires: str) -> None:
-        self.requires = requires
+    requires: str
 
 
 def _bridge_parse(raw: dict[str, object], root: Path, path: Path, full_key: str) -> policy.ParsedSpec:
@@ -242,12 +243,11 @@ def _bridge_run(context: AdapterContext) -> CheckResult:
 
 
 def _no_threshold_parse(raw: dict[str, object], root: Path, path: Path, full_key: str) -> policy.ParsedSpec:
-    from types import SimpleNamespace
     baseline = Path(policy.string(raw, "baseline", path, f"{full_key}.baseline"))
     if not baseline.is_absolute():
         baseline = root / baseline
     return adapters.ParsedSpec(
-        SimpleNamespace(), "python-lines/1", ("crap",), baseline=baseline
+        None, "python-lines/1", ("crap",), baseline=baseline
     )
 
 

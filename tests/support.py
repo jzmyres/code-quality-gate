@@ -30,7 +30,7 @@ if TYPE_CHECKING:
     from quality_gate.adapter_core import AdapterContext
     from quality_gate.gate_result import CheckResult, CoverageEvidence
     from quality_gate.languages import Language
-    from quality_gate.policy import CheckDef, ClassDef, Config
+    from quality_gate.policy import AdapterSpec, CheckDef, ClassDef, Config
     from quality_gate.python_lang import ShapeFunction
     from quality_gate.runner import RunLimits
 
@@ -995,7 +995,7 @@ def assert_temporary_listing_error(
     case.assertFalse(suite_tmpdir.exists())
 
 
-def fixture_check(name: str = "fixture", adapter: str = "command", spec: object = None,
+def fixture_check(name: str = "fixture", adapter: str = "command", spec: AdapterSpec = None,
                   *, threshold: float = 0) -> CheckDef:
     from quality_gate.policy import CheckDef
 

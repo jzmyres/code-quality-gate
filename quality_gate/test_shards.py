@@ -526,7 +526,7 @@ def _validate_schedule(ids: list[str], expected: list[int], records: list[Report
         raise ValueError(f"out-of-order terminal records: {_position_labels(ids, positions)}")
 
 
-def _validate_record_shapes(ids: list[str], records: object) -> None:
+def _validate_record_shapes(ids: list[str], records: object) -> list[ReportRecord]:
     if not isinstance(records, list):
         raise ValueError("expected a list of terminal records")
     for record in records:
@@ -534,6 +534,7 @@ def _validate_record_shapes(ids: list[str], records: object) -> None:
         if len(record) not in (9, 10):
             raise ValueError(f"{_position_label(ids, position)}: invalid terminal record shape")
         record_cpu(record)
+    return records
 
 
 def _setup_fixtures(fixtures: object) -> set[tuple[str, str]]:
@@ -556,7 +557,7 @@ def _validate_started(
 
 
 def validate_records(
-    records: list[ReportRecord],
+    records: object,
     fixtures: object,
     *,
     selection: ExpectedOccurrences,
@@ -566,13 +567,13 @@ def validate_records(
     expected = selection.expected
     if not valid_ids(ids):
         raise ValueError("expected a discovery ID list of strings")
-    _validate_record_shapes(ids, records)
+    terminal = _validate_record_shapes(ids, records)
     expected = list(expected)
-    _validate_schedule(ids, expected if selection.complete else expected[:len(records)], records)
+    _validate_schedule(ids, expected if selection.complete else expected[:len(terminal)], terminal)
     fixture_events = _setup_fixtures(fixtures)
-    for record in records:
+    for record in terminal:
         _validate_terminal(ids, record, fixture_events)
-    _validate_started(ids, expected, records, selection.started)
+    _validate_started(ids, expected, terminal, selection.started)
 
 
 def _validate_reports(ids: list[str], reports: list[_WorkerReport]) -> None:

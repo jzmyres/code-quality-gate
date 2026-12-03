@@ -693,7 +693,6 @@ tier = 1
 enforcement = "enforced"
 boundary = ["src/input.py"]
 sources = ["json.loads", "tomllib.load", "argparse.ArgumentParser.parse_args"]
-baseline = "quality-gate-untyped-interior.toml"
 ```
 
 * `boundary` is an array of exact repository-relative Python module paths. The
@@ -943,7 +942,9 @@ enforcement = "enforced"
 
 The [source guide](../README.md#compatibility-shims) lists the constructs.
 Python reads module-body bindings and static `__all__` entries, resolving
-imports using [Python import roots](#python-import-roots). Emacs Lisp matches
+imports using [Python import roots](#python-import-roots). A module-level
+`type` statement yields a finding when it renames a bare or dotted target.
+Type expressions such as unions and subscripted generics pass. Emacs Lisp matches
 function and variable names in their respective namespaces and recognizes
 external bindings visible in clean batch Emacs. The shell driver uses the
 shared shfmt parser and recognizes external Bash builtins and executables.

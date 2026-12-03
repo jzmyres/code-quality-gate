@@ -5,11 +5,11 @@ import hashlib
 import math
 import tomllib
 from collections.abc import Iterable, Iterator, Mapping
-from dataclasses import dataclass, replace
+from dataclasses import Field, dataclass, replace
 from dataclasses import field as dataclass_field
 from datetime import date
 from pathlib import Path
-from typing import Callable, Final, Generic, Literal, Protocol, TypeGuard, TypeVar
+from typing import Callable, ClassVar, Final, Generic, Literal, Protocol, TypeGuard, TypeVar
 
 INVENTORY = "inventory"
 HYGIENE = "hygiene"
@@ -265,7 +265,11 @@ class ParsedSpec:
     diff_reference: str | None = None
 
 
-type AdapterSpec = object
+class _SpecRecord(Protocol):
+    __dataclass_fields__: ClassVar[dict[str, Field[object]]]
+
+
+type AdapterSpec = _SpecRecord | tuple[PublicationTree, ...] | None
 type RawTable = dict[str, object]
 type PolicyParser = Callable[[RawTable, Path, Path, str], ParsedSpec]
 type MeasurementSource = Literal["tree", "history"]
@@ -352,7 +356,7 @@ class PolicyAdapter(Protocol):
         """Format a measured number for the adapter's result and comparison messages."""
         ...
 
-    def budget(self, spec: object, /) -> int:
+    def budget(self, spec: AdapterSpec, /) -> int:
         """Return the maximum execution allowance for the parsed adapter specification."""
         ...
 

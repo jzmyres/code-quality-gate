@@ -10,6 +10,7 @@ from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path, PurePath
+from typing import Final
 
 from . import policy, ratchet, static_findings
 from .adapter_core import (
@@ -72,12 +73,17 @@ class ReadError:
 
 
 _SHEBANG = r"#![ \t]*/[^ \t\r\n]+(?:[ \t]+[^\r\n]*)?"
+_SHEBANG_SECTION: Final = "shebang"
+_HEADER: Final = "header"
+_COMMENTARY: Final = "commentary"
+_CODE: Final = "code"
+_FOOTER: Final = "footer"
 _ALLOWED_LINES = {
-    "shebang": _SHEBANG,
-    "header": r";;; {name} --- (?=\S)[^\r\n]*\S  -\*- lexical-binding: t; -\*-",
-    "commentary": r";;; Commentary:",
-    "code": r";;; Code:",
-    "footer": r";;; {name} ends here",
+    _SHEBANG_SECTION: _SHEBANG,
+    _HEADER: r";;; {name} --- (?=\S)[^\r\n]*\S  -\*- lexical-binding: t; -\*-",
+    _COMMENTARY: r";;; Commentary:",
+    _CODE: r";;; Code:",
+    _FOOTER: r";;; {name} ends here",
 }
 
 
@@ -87,7 +93,7 @@ def _allowed(kind: str, text: str, name: str = "") -> bool:
 
 def shebang_words(line: str) -> list[str]:
     """Split an eligible interpreter directive, yielding no words for ordinary comments."""
-    return line[2:].split() if _allowed("shebang", line) else []
+    return line[2:].split() if _allowed(_SHEBANG_SECTION, line) else []
 
 
 def _elisp_sections(
@@ -95,11 +101,11 @@ def _elisp_sections(
 ) -> dict[str, int]:
     if commentary is None or commentary >= first_code:
         return {}
-    if not _allowed("commentary", physical_lines.get(commentary, "")):
+    if not _allowed(_COMMENTARY, physical_lines.get(commentary, "")):
         return {}
-    sections = {"commentary": commentary}
+    sections = {_COMMENTARY: commentary}
     if code is not None and commentary < code:
-        sections["code"] = code
+        sections[_CODE] = code
     return sections
 
 
@@ -113,7 +119,7 @@ def elisp_exempt_lines(
     """Recognize conventional Elisp markers only at their reader-confirmed positions."""
     last, first_code, commentary, code = positions
     physical_lines = {line: physical for line, _, physical in rows}
-    eligible = {"header": 2 if emacs_script else 1, "footer": last}
+    eligible = {_HEADER: 2 if emacs_script else 1, _FOOTER: last}
     eligible.update(_elisp_sections(physical_lines, first_code, commentary, code))
     return {
         line for kind, line in eligible.items()
@@ -146,7 +152,7 @@ def _python_findings(source: Path, path: str) -> list[Finding]:
     return [
         Finding.from_text(path, token.start[0], token.string)
         for token in tokens if token.type == tokenize.COMMENT
-        and not (token.start[0] == 1 and not has_bom and _allowed("shebang", token.line.rstrip("\n")))
+        and not (token.start[0] == 1 and not has_bom and _allowed(_SHEBANG_SECTION, token.line.rstrip("\n")))
     ]
 
 

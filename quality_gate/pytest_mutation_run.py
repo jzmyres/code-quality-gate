@@ -9,6 +9,7 @@ import json
 import os
 import sys
 from collections.abc import Callable, Generator
+from dataclasses import dataclass
 from operator import attrgetter
 from pathlib import Path as Path
 from types import ModuleType
@@ -135,7 +136,7 @@ class _Evidence:
         path = item.path.resolve()
         module = item.getparent(self.test_module)
         if module is not None:
-            filename: object = _collected_filename(module)
+            filename = _collected_filename(module)
             assert isinstance(filename, (str, os.PathLike))
             if Path(filename).resolve() != path:
                 self.errors.add(f"pytest loaded a test module outside its copied file: {item.nodeid}")
@@ -215,22 +216,47 @@ def _load_pytest() -> ModuleType:
     raise AssertionError("pytest runs in the mutation child")
 
 
-def _main(argv: list[str]) -> int:
-    pytest = _load_pytest()
+@dataclass(frozen=True)
+class _Invocation:
+    original: Path
+    copy: Path
+    report: Path
+    relative_target: str
+    import_path: list[str]
+    tests: list[str]
+
+
+def _parse_invocation(argv: list[str]) -> _Invocation:
     source, report, relative_target, roots, *tests = argv
     original = Path(source).resolve()
     copy = Path.cwd().resolve()
-    sys.path[:] = _import_path(copy, original, json.loads(roots))
-    files, functions = _selected_tests(copy, tests)
+    if roots.startswith("\ufeff"):
+        raise json.JSONDecodeError("Unexpected UTF-8 BOM (decode using utf-8-sig)", roots, 0)
+    decoded_roots = json.JSONDecoder().decode(roots)
+    if not isinstance(decoded_roots, list) or not all(isinstance(root, str) for root in decoded_roots):
+        raise ValueError("expected a list of pytest mutation import roots")
+    return _Invocation(
+        original, copy, Path(report), relative_target, _import_path(copy, original, decoded_roots), tests,
+    )
+
+
+def _main(argv: list[str]) -> int:
+    pytest = _load_pytest()
+    invocation = _parse_invocation(argv)
+    sys.path[:] = invocation.import_path
+    files, functions = _selected_tests(invocation.copy, invocation.tests)
     evidence = _Evidence(
         files, pytest.Module, pytest.fail.Exception, expected_functions=functions,
         test_function=pytest.Function if functions else object,
     )
     pytest.hookimpl(hookwrapper=True, tryfirst=True)(_Evidence.pytest_runtest_makereport)
-    status: object = pytest.main(
-        [f"--rootdir={copy}", "--", *(f"./{test}" for test in tests)], plugins=[evidence],
+    status = pytest.main(
+        [f"--rootdir={invocation.copy}", "--", *(f"./{test}" for test in invocation.tests)],
+        plugins=[evidence],
     )
-    evidence.write(Path(report), original, (copy / relative_target).resolve())
+    evidence.write(
+        invocation.report, invocation.original, (invocation.copy / invocation.relative_target).resolve(),
+    )
     assert isinstance(status, int)
     return status
 

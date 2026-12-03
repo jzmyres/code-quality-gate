@@ -483,7 +483,6 @@ boundary = [
     "quality_gate/tools.py",
 ]
 sources = ["json.loads", "json.load", "tomllib.loads", "tomllib.load", "argparse.ArgumentParser.parse_args"]
-baseline = "quality-gate-untyped-interior.toml"
 
 [checks.clones]
 adapter = "clones"
@@ -585,7 +584,6 @@ adapter = "variant_dispatch"
 tier = 1
 enforcement = "enforced"
 scope = "tree"
-baseline = "quality-gate-variant-dispatch.toml"
 
 [checks.parallel-variants]
 adapter = "parallel_variants"

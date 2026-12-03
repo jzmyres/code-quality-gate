@@ -6,13 +6,14 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from itertools import chain
 from pathlib import Path
-from typing import TypedDict, TypeGuard
+from typing import Final, TypedDict, TypeGuard
 
 from . import adapter_core
 from .adapter_core import AdapterContext
 from .gate_result import ERROR, CheckResult, check_result
 from .policy import (
     DEFAULT_CRAP_THRESHOLD,
+    AdapterSpec,
     BaselineEntry,
     NumberBounds,
     ParsedSpec,
@@ -28,7 +29,7 @@ from .ratchet import Location
 STATEMENTS = "statements"
 EXECUTED = "executed"
 _CC_FIELD = "cc"
-_EXCLUDED_LINES = "excluded_lines"
+EXCLUDED_LINES: Final = "excluded_lines"
 POINTS = "points"
 HITS = "hits"
 
@@ -40,7 +41,7 @@ class CrapMetric[Spec]:
     version: str
 
 
-def crap_spec[Spec](
+def crap_spec[Spec: AdapterSpec](
     raw: RawTable,
     root: Path,
     path: Path,
@@ -149,7 +150,7 @@ def partial_report(findings: list[Finding]) -> CoverageReport | None:
 
 
 def _is_function_coverage[Value](counts: Mapping[str, Value]) -> TypeGuard[_FunctionCoverage]:
-    excluded = counts.get(_EXCLUDED_LINES, ())
+    excluded = counts.get(EXCLUDED_LINES, ())
     numbers = (counts.get(key, 0) for key in (_CC_FIELD, STATEMENTS, EXECUTED, POINTS, HITS))
     return (
         isinstance(excluded, (list, tuple))

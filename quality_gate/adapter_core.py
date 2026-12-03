@@ -100,7 +100,8 @@ class _BudgetedSpec(Protocol):
 def spec_budget(spec: AdapterSpec) -> int:
     """Read the execution limit from a parsed specification."""
     assert isinstance(spec, _BudgetedSpec)
-    return spec.budget_seconds
+    budgeted: _BudgetedSpec = spec
+    return budgeted.budget_seconds
 
 
 OCCURRENCE_FAILURE_WORDING = "occurrences"

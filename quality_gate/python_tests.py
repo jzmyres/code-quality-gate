@@ -25,10 +25,11 @@ from .coverage_tool import (
     write_coverage_config,
 )
 from .files import MeasurementUnavailableError
-from .gate_result import CheckResult, TestEvidence, TimedCheck, tests_result
+from .gate_result import ERROR, TESTS_FIELD, CheckResult, TestEvidence, TimedCheck, tests_result
 from .json_input import JsonObject, array, field, load_json, mapping, optional_field
 from .policy import (
     DEFAULT_TESTS_BUDGET_SECONDS,
+    AdapterSpec,
     CheckDef,
     IntegerBounds,
     ParsedSpec,
@@ -42,13 +43,10 @@ from .policy import (
     GateError as GateError,
 )
 from .run_state import RunState
-from .runner import Diagnostics, RunLimits, RunResult, default_workers, mark_step
+from .runner import Diagnostics, RunLimits, RunResult, default_workers, execution_outcome, mark_step
 from .runner import run as run
 from .test_results import finish_temporary, read_cleanup_errors, temporary_test_directory
 from .tools import installed_tool, python_tool_args, tool_cache_dir
-
-type SuiteEvidence = test_results.SuiteEvidence
-type UnittestEvidence = test_results.UnittestEvidence
 
 
 @dataclass(frozen=True)
@@ -62,7 +60,7 @@ class _PythonTestsSpec:
 
 
 def _parse_spec(
-    raw: dict[str, object], path: Path, full_key: str
+    raw: RawTable, path: Path, full_key: str
 ) -> _PythonTestsSpec:
     """Validate the suite command, count patterns and time budget for Python coverage."""
     run = policy.command_argv(raw, path, full_key)
@@ -200,14 +198,14 @@ def _instrumented_python(argv: tuple[str, ...], executable: str) -> tuple[str, .
 
 class _UnittestReport(TypedDict):
     ids: list[str]
-    records: list[list[object]]
+    records: list[test_shards.ReportRecord]
     fixtures: list[Sequence[str]]
 
 
 def _read_result_report(path: Path) -> _UnittestReport:
     try:
         document = load_json(path.read_text(encoding="utf-8"))
-        if not _validate_result_document(document):
+        if not isinstance(document, dict) or not _validate_result_document(document):
             raise ValueError("expected only the ids, records and fixtures keys")
     except FileNotFoundError as error:
         raise ValueError(f"{path}: test result report is missing") from error
@@ -216,8 +214,8 @@ def _read_result_report(path: Path) -> _UnittestReport:
     return document
 
 
-def _validate_result_document(document: object) -> TypeGuard[_UnittestReport]:
-    if not isinstance(document, dict) or set(document) != {"ids", "records", "fixtures"}:
+def _validate_result_document(document: JsonObject) -> TypeGuard[_UnittestReport]:
+    if set(document) != {"ids", "records", "fixtures"}:
         return False
     ids = document["ids"]
     if not test_shards.valid_ids(ids):
@@ -229,16 +227,17 @@ def _validate_result_document(document: object) -> TypeGuard[_UnittestReport]:
     return True
 
 
-def _unittest_outcome(native: str) -> str:
-    if native == "blocked":
-        return "not run"
-    if native == "error":
-        return "errored"
+def _unittest_outcome(native: str) -> test_results.Outcome:
+    if native == ERROR:
+        return test_results.Outcome.ERRORED
     if native in test_shards.FAILED_OUTCOMES:
-        return "failed"
-    if test_shards.FIXTURE_OUTCOMES.get(native, native) == "skipped":
-        return "skipped"
-    return "passed"
+        return test_results.Outcome.FAILED
+    fixture = test_shards.FIXTURE_OUTCOMES.get(native, native)
+    if fixture == ERROR:
+        return test_results.Outcome.NOT_RUN
+    if fixture == test_results.Outcome.SKIPPED.value:
+        return test_results.Outcome.SKIPPED
+    return test_results.Outcome.PASSED
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -277,7 +276,7 @@ def _unittest_record(
     *,
     boundary_details: _TestOccurrence = _DEFAULT_TEST_OCCURRENCE,
 ) -> test_results.TestRecord:
-    outcome = test_results.Outcome(_unittest_outcome(native))
+    outcome = _unittest_outcome(native)
     return test_results.TestRecord(
         name,
         outcome,
@@ -291,7 +290,8 @@ def _unittest_record(
     )
 
 
-def _fixture_worker(worker_pid: object, started_at: object, ended_at: object) -> int:
+def _fixture_worker(native: test_shards.ReportRecord) -> int:
+    worker_pid, started_at, ended_at = native[6:9]
     resources.validate_worker_pid(worker_pid)
     for label, value in (("started_at", started_at), ("ended_at", ended_at)):
         if value is not None:
@@ -300,13 +300,13 @@ def _fixture_worker(worker_pid: object, started_at: object, ended_at: object) ->
     return worker_pid
 
 
-def _unittest_terminal_record(native: list[object]) -> test_results.TestRecord:
+def _unittest_terminal_record(native: test_shards.ReportRecord) -> test_results.TestRecord:
     position = test_shards.record_position(native)
     _, name, outcome, events, duration, fixture, worker_pid, started_at, ended_at = native[:9]
     assert isinstance(name, str) and isinstance(outcome, str)
     try:
         if fixture is not None:
-            pid = _fixture_worker(worker_pid, started_at, ended_at)
+            pid = _fixture_worker(native)
             return _unittest_record(
                        name,
                        outcome,
@@ -376,7 +376,9 @@ def _pytest_result_report(path: Path | None) -> test_results.UnittestEvidence:
         return None, f"{path}: invalid pytest result report: {error}"
 
 
-def _read_unittest_run(path: Path | None, child: RunResult, driver: _Translator) -> UnittestEvidence:
+def _read_unittest_run(
+    path: Path | None, child: RunResult, driver: _Translator,
+) -> test_results.UnittestEvidence:
     if child.returncode and path is not None and not path.exists():
         return None, None
     return driver(path)
@@ -396,7 +398,7 @@ def _tests_summary(
         max(0.0, deadline - time.monotonic()),
     )
     if matches is None:
-        if evaluation is not None and evaluation.execution == "budget":
+        if evaluation is not None and execution_outcome(evaluation.execution).budget:
             reason = "test summary matching exceeded the remaining budget"
             return (
                 None,
@@ -404,7 +406,9 @@ def _tests_summary(
                 reason,
                 tests_result(
                     reason,
-                    evidence=TestEvidence(execution="budget", diagnostics=diagnostics, report=False),
+                    evidence=TestEvidence(
+                        execution=evaluation.execution, diagnostics=diagnostics, report=False,
+                    ),
                     source=TimedCheck(
                         check=status.check, spec=spec, start=status.start, prefix=status.prefix
                     ),
@@ -418,14 +422,14 @@ def _tests_summary(
             tests_result(
                 reason,
                 evidence=TestEvidence(
-                    outcome="error", execution="error", diagnostics=diagnostics, report=False
+                    outcome=ERROR, execution=ERROR, diagnostics=diagnostics, report=False
                 ),
                 source=TimedCheck(check=status.check, spec=spec, start=status.start, prefix=status.prefix),
             ),
         )
     mark_step("test count analysis")
     ran, skipped, error = output_patterns.summarize_matches(
-        spec, matches.get("tests", []), matches.get("skipped", []),
+        spec, matches.get(TESTS_FIELD, []), matches.get(test_results.Outcome.SKIPPED.value, []),
     )
     return ran, skipped, error, None
 
@@ -487,7 +491,7 @@ def _tests_setup(
         return tests_result(
             str(error),
             evidence=TestEvidence(
-                outcome="unsupported", execution="error", diagnostics=Diagnostics(error=str(error))
+                outcome="unsupported", execution=ERROR, diagnostics=Diagnostics(error=str(error))
             ),
             source=TimedCheck(check=check, spec=spec, start=start, prefix=prefix),
         )
@@ -496,7 +500,7 @@ def _tests_setup(
             str(error),
             configuration_error=True,
             evidence=TestEvidence(
-                outcome="error", execution="error", diagnostics=Diagnostics(error=str(error))
+                outcome=ERROR, execution=ERROR, diagnostics=Diagnostics(error=str(error))
             ),
             source=TimedCheck(check=check, spec=spec, start=start, prefix=prefix),
         )
@@ -504,7 +508,7 @@ def _tests_setup(
         message = f"cannot {operation}: {error}"
         return tests_result(
             message,
-            evidence=TestEvidence(outcome="error", execution="error", diagnostics=Diagnostics(error=message)),
+            evidence=TestEvidence(outcome=ERROR, execution=ERROR, diagnostics=Diagnostics(error=message)),
             source=TimedCheck(check=check, spec=spec, start=start, prefix=prefix),
         )
     return data_dir, python_prefix
@@ -528,7 +532,7 @@ def _tests_evidence(
             problem,
             configuration_error=True,
             evidence=TestEvidence(
-                outcome="error", execution="error", diagnostics=Diagnostics(error=problem), report=False
+                outcome=ERROR, execution=ERROR, diagnostics=Diagnostics(error=problem), report=False
             ),
             source=TimedCheck(check=status.check, spec=status.spec, start=status.start, prefix=status.prefix),
         )
@@ -579,7 +583,7 @@ def _run_suite(context: AdapterContext, sampler: resources.Sampler) -> CheckResu
         return tests_result(
             reason,
             configuration_error=True,
-            evidence=TestEvidence(outcome="error", execution="error", diagnostics=Diagnostics(error=reason)),
+            evidence=TestEvidence(outcome=ERROR, execution=ERROR, diagnostics=Diagnostics(error=reason)),
             source=TimedCheck(check=check, spec=spec, start=start, prefix=prefix),
         )
     shards = result_report == evidence_dir / "data" / "test-results.json"
@@ -724,7 +728,7 @@ def _probe_command(root: Path, argv: tuple[str, ...]) -> tuple[str, str, tuple[s
 
 
 def probe_suite(
-    root: Path, spec: object, directory: Path, selection: dict[str, str] | None,
+    root: Path, spec: AdapterSpec, directory: Path, selection: dict[str, str] | None,
 ) -> test_results.SuiteEvidence:
     """Discover Python test IDs or replay selected cases for a base-versus-candidate comparison."""
     assert isinstance(spec, _PythonTestsSpec)

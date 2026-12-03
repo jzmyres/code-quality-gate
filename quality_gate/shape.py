@@ -41,7 +41,36 @@ from .files import (
     split_nul,
     untracked_files,
 )
-from .gate_result import CheckResult, RatchetRecord, configuration_error, finish_ratchet, not_measured
+from .gate_result import (
+    ADDED_FIELD,
+    CALLEE_FIELD,
+    CALLER_FIELD,
+    CALL_SITES_FIELD,
+    CC_AFTER_FIELD,
+    CC_BEFORE_FIELD,
+    CHAIN_DEPTH_FIELD,
+    CHAIN_FIELD,
+    CONSTANTS_FIELD,
+    DIRECT_TEST_FIELD,
+    FIRST_FIELD,
+    FORWARDED_FIELD,
+    HELPER_FIELD,
+    HELPER_FILE_FIELD,
+    HELPER_NAME_FIELD,
+    LONGEST_FIELD,
+    MAX_TOKENS_FIELD,
+    MIN_TOKENS_FIELD,
+    RATIO_FIELD,
+    SECOND_FIELD,
+    SIMILARITY_FIELD,
+    TOKENS_FIELD,
+    NAME_FIELD,
+    CheckResult,
+    RatchetRecord,
+    configuration_error,
+    finish_ratchet,
+    not_measured,
+)
 from .languages import (
     BASH,
     PYTHON,
@@ -65,6 +94,7 @@ from .policy import (
     IntegerBounds,
     NumberBounds,
     ParsedSpec,
+    RawTable,
     integer,
     optional_string,
     policy_number,
@@ -94,10 +124,10 @@ class _ShapeSpec:
 
 
 def _parse_spec(
-    raw: dict[str, object], root: Path, path: Path, full_key: str
+    raw: RawTable, root: Path, path: Path, full_key: str
 ) -> ParsedSpec:
     """Validate the comparison scope, complexity prerequisite and structural cutoffs."""
-    scope = optional_string(raw, "scope", "changed", path, full_key)
+    scope = optional_string(raw, "scope", CHANGED_SCOPE, path, full_key)
     if scope not in SCOPES:
         raise ConfigError(
             f"{path}: {full_key}.scope: expected one of changed, tree; "
@@ -619,7 +649,7 @@ def _current_uses(
 def _prior_uses(
     previous: ShapeIndexes[FunctionShape], spec: _ShapeSpec,
 ) -> dict[str, tuple[CallSite, ...]]:
-    if spec.scope != "changed":
+    if spec.scope != CHANGED_SCOPE:
         return {}
     prior = _uses(previous, None)
     return {
@@ -805,9 +835,9 @@ def _uncalled_findings(shape: _ShapeInput) -> list[Finding]:
         measurement = {
             RULE_FIELD: "UNCALLED",
             "file": function.path,
-            "name": function.name,
-            "call_sites": 0,
-            "direct_test": False,
+            NAME_FIELD: function.name,
+            CALL_SITES_FIELD: 0,
+            DIRECT_TEST_FIELD: False,
         }
         findings[function.identity] = Finding(
             subject, 1, _span(function), measurement,
@@ -835,16 +865,16 @@ def _cpf_findings(shape: _ShapeInput) -> list[Finding]:
             )
             measurement = {
                 RULE_FIELD: "CPF",
-                "call_sites": 1,
-                "direct_test": False,
+                CALL_SITES_FIELD: 1,
+                DIRECT_TEST_FIELD: False,
                 "file": function.path,
-                "name": function.name,
-                "caller": function.identity,
-                "helper": helper.identity,
-                "helper_file": helper.path,
-                "helper_name": helper.name,
-                "cc_before": before,
-                "cc_after": function.cc,
+                NAME_FIELD: function.name,
+                CALLER_FIELD: function.identity,
+                HELPER_FIELD: helper.identity,
+                HELPER_FILE_FIELD: helper.path,
+                HELPER_NAME_FIELD: helper.name,
+                CC_BEFORE_FIELD: before,
+                CC_AFTER_FIELD: function.cc,
                 "limit": shape.limit,
             }
             findings.append(Finding(
@@ -861,14 +891,14 @@ def _cpf_findings(shape: _ShapeInput) -> list[Finding]:
         )
         measurement = {
             RULE_FIELD: "CPF",
-            "call_sites": 1,
-            "direct_test": False,
+            CALL_SITES_FIELD: 1,
+            DIRECT_TEST_FIELD: False,
             "file": helper.path,
-            "name": helper.name,
-            "caller": site.caller,
-            "helper": helper.identity,
-            "helper_file": helper.path,
-            "helper_name": helper.name,
+            NAME_FIELD: helper.name,
+            CALLER_FIELD: site.caller,
+            HELPER_FIELD: helper.identity,
+            HELPER_FILE_FIELD: helper.path,
+            HELPER_NAME_FIELD: helper.name,
         }
         findings.append(Finding(
             subject, 1, _span(helper), measurement,
@@ -896,12 +926,12 @@ def _ptw_findings(shape: _ShapeInput) -> list[Finding]:
             measurement = {
                 RULE_FIELD: "PTW-SU",
                 "file": function.path,
-                "name": function.name,
-                "callee": wrapper.callee,
-                "forwarded": list(wrapper.forwarded),
-                "constants": wrapper.constants,
-                "call_sites": 1,
-                "direct_test": False,
+                NAME_FIELD: function.name,
+                CALLEE_FIELD: wrapper.callee,
+                FORWARDED_FIELD: list(wrapper.forwarded),
+                CONSTANTS_FIELD: wrapper.constants,
+                CALL_SITES_FIELD: 1,
+                DIRECT_TEST_FIELD: False,
             }
             findings.append(Finding(
                 subject, 1, _span(function), measurement,
@@ -954,8 +984,8 @@ def _scc_findings(shape: _ShapeInput) -> list[Finding]:
             )
             measurement = {
                 RULE_FIELD: "SCC",
-                "chain_depth": len(chain),
-                "chain": list(chain),
+                CHAIN_DEPTH_FIELD: len(chain),
+                CHAIN_FIELD: list(chain),
                 "limit": limit,
             }
             members = [candidates[identity] for identity in chain]
@@ -1044,15 +1074,15 @@ def _clone_finding(
     )
     measurement = {
         RULE_FIELD: "LTC",
-        "first": first.identity,
-        "second": second.identity,
-        "longest": run,
-        "ratio": ratio,
-        "tokens": [len(first_tokens), len(second_tokens)],
+        FIRST_FIELD: first.identity,
+        SECOND_FIELD: second.identity,
+        LONGEST_FIELD: run,
+        RATIO_FIELD: ratio,
+        TOKENS_FIELD: [len(first_tokens), len(second_tokens)],
         "limit": {
-            "min_tokens": shape.spec.clone_min_tokens,
-            "max_tokens": CLONE_MAX_TOKENS,
-            "similarity": shape.spec.clone_similarity,
+            MIN_TOKENS_FIELD: shape.spec.clone_min_tokens,
+            MAX_TOKENS_FIELD: CLONE_MAX_TOKENS,
+            SIMILARITY_FIELD: shape.spec.clone_similarity,
         },
     }
     return Finding(
@@ -1109,7 +1139,7 @@ def _run_shape(
     try:
         limit = _crap_limit(context.config, spec)
         base = diff_base(context.root, spec.base, resolved=context.base_override)
-        if spec.scope == "changed" and base.is_implicit_clean_head(context.root):
+        if spec.scope == CHANGED_SCOPE and base.is_implicit_clean_head(context.root):
             return not_measured(
                 check, start, context.prefix,
                 "no change from HEAD to judge on a clean tree; pass --diff-base",
@@ -1146,14 +1176,14 @@ def _finish_shape(
         _shape_summary(spec, base, len(functions)),
         record=RatchetRecord(findings=findings, entries=[], domain=measured, measurement={
             "functions": len(functions),
-            "added": sum(len(shape.added) for shape in shapes),
+            ADDED_FIELD: sum(len(shape.added) for shape in shapes),
             "base": base.measurement(),
         }),
     )
 
 
 def _shape_summary(spec: _ShapeSpec, base: DiffBase, count: int) -> str:
-    if spec.scope == "changed" and base.source != "base" and count == 0:
+    if spec.scope == CHANGED_SCOPE and base.source != "base" and count == 0:
         return f"judged {base.commit}: no changed definitions"
     return f"{count} functions measured"
 
