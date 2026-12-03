@@ -20,8 +20,6 @@ from support import (
     report_value,
 )
 
-from quality_gate.gate_result import format_repository_map
-
 __all__ = ()
 
 MAP_CONFIG = """\
@@ -150,7 +148,9 @@ reasons.commits = "include the documentation-only fixture commit"
 
     def _map_saved(self, source: Path) -> dict[str, object]:
         destination = self.base / "snapshot.json"
-        projection = gate_result.read_repository_map(source, checks.DECISION_MESSAGES, adapters=ADAPTERS)
+        projection = gate_result.project_repository_map(
+            source.read_text(encoding="utf-8"), checks.DECISION_MESSAGES, adapters=ADAPTERS,
+        )
         gate_result.write_repository_map(str(destination), projection)
         return report_object(json.loads(destination.read_text(encoding="utf-8")))
 
@@ -158,6 +158,13 @@ reasons.commits = "include the documentation-only fixture commit"
         source = self.base / "saved.json"
         source.write_text(json.dumps(document), encoding="utf-8")
         return self._map_saved(source)
+
+    def projection_error(self, document: dict[str, object]) -> str:
+        with self.assertRaises(ValueError) as raised:
+            gate_result.project_repository_map(
+                json.dumps(document), checks.DECISION_MESSAGES, adapters=ADAPTERS,
+            )
+        return str(raised.exception)
 
     def test_real_comment_finding_counts_once_on_its_file(self) -> None:
         source = GATE / "tests" / "fixtures" / "repo-map-comments-19eec1b.md"
@@ -262,13 +269,12 @@ reasons.commits = "include the documentation-only fixture commit"
         self.assertEqual(baseline["top_items"], worklist["rows"])
 
     def test_saved_result_rejects_an_unknown_decision(self) -> None:
-        from quality_gate.checks import DECISION_MESSAGES
-        from quality_gate.gate_result import read_repository_map
-
         source = self.base / "result.json"
         source.write_text('{"decision": "unknown"}', encoding="utf-8")
         with self.assertRaisesRegex(ValueError, "invalid decision"):
-            read_repository_map(source, DECISION_MESSAGES, adapters={})
+            gate_result.project_repository_map(
+                source.read_text(encoding="utf-8"), checks.DECISION_MESSAGES, adapters={},
+            )
 
     def test_full_run_preserves_measured_function_and_scope(self) -> None:
         document, snapshot = self.snapshot("--full")
@@ -381,6 +387,7 @@ reasons.commits = "include the documentation-only fixture commit"
         })
         self.assertEqual(module["fan_in"], snapshot["module_graph_edges"])
         self.assertEqual(report_value(module, "size", "files"), 2)
+        destination = self.base / "invalid-map.json"
         for field, malformed, invalid_key in (
             ("ownership", {"status": "derived", "rule": "directory"}, "module ownership"),
             ("ownership", {"status": "derived", "rule": "top-level folder", "extra": True},
@@ -391,10 +398,10 @@ reasons.commits = "include the documentation-only fixture commit"
             with self.subTest(field=field):
                 original = module.pop(field)
                 with self.assertRaisesRegex(ValueError, f"module {field}"):
-                    format_repository_map(snapshot)
+                    gate_result.write_repository_map(str(destination), snapshot)
                 module[field] = malformed
                 with self.assertRaisesRegex(ValueError, f"invalid or missing {invalid_key}"):
-                    format_repository_map(snapshot)
+                    gate_result.write_repository_map(str(destination), snapshot)
                 module[field] = original
 
     def test_module_public_definitions_use_the_file_languages(self) -> None:
@@ -434,7 +441,7 @@ reasons.commits = "include the documentation-only fixture commit"
         self.assertEqual(modules["unassigned"].get("public_definitions"), {"status": "measured", "count": 0})
         modules["unassigned"].pop("public_definitions")
         with self.assertRaisesRegex(ValueError, "module public_definitions"):
-            format_repository_map(snapshot)
+            gate_result.write_repository_map(str(self.base / "invalid-map.json"), snapshot)
 
     def test_inventory_only_files_record_their_kind_in_the_result_and_map(self) -> None:
         self.write_config(MAP_CONFIG + '''
@@ -482,7 +489,6 @@ reason = "Test data"
         document = self.parse_json(checked)
         measurement = report_object(self.check_by_id(document, "inventory"), "measurement")
         path = "quality-gate.toml"
-        source = self.base / "invalid-inventory.json"
         for fields, field in (
             ({"kind": "text", "lines": None}, "lines"),
             ({"kind": "binary", "lines": 1}, "lines"),
@@ -495,11 +501,9 @@ reason = "Test data"
         ):
             with self.subTest(fields=fields):
                 measurement["inventory"] = [{"path": path, "class": "config", **fields}]
-                source.write_text(json.dumps(document), encoding="utf-8")
-                with self.assertRaises(ValueError) as raised:
-                    gate_result.read_repository_map(source, checks.DECISION_MESSAGES, adapters=ADAPTERS)
-                self.assertIn(path, str(raised.exception))
-                self.assertIn(f"inventory.{field}", str(raised.exception))
+                error = self.projection_error(document)
+                self.assertIn(path, error)
+                self.assertIn(f"inventory.{field}", error)
 
     def test_check_writes_the_map_of_its_json_result(self) -> None:
         destination = self.base / "live-map.json"
@@ -509,7 +513,9 @@ reason = "Test data"
         self.assertEqual(result.returncode, 0, output(result))
         self.assertEqual(result.stderr.count("check: inventory\n"), 1)
         source.write_text(result.stdout, encoding="utf-8")
-        projection = gate_result.read_repository_map(source, checks.DECISION_MESSAGES, adapters=ADAPTERS)
+        projection = gate_result.project_repository_map(
+            source.read_text(encoding="utf-8"), checks.DECISION_MESSAGES, adapters=ADAPTERS,
+        )
         gate_result.write_repository_map(str(saved), projection)
         self.assertEqual(destination.read_bytes(), saved.read_bytes())
 
@@ -581,8 +587,7 @@ reason = "Test data"
         )
         source = self.base / "earlier.json"
         source.write_text(json.dumps(document), encoding="utf-8")
-        projection = gate_result.read_repository_map(source, checks.DECISION_MESSAGES, adapters=ADAPTERS)
-        snapshot = report_object(json.loads(format_repository_map(projection)))
+        snapshot = self._map_saved(source)
         self.assertEqual(snapshot["clone_groups"], [
             {"check": "clones", "finding": clone, "kind": "measurement"},
         ])
@@ -600,9 +605,6 @@ reason = "Test data"
             with self.subTest(field=field):
                 measurement = report_object(self.check_by_id(document, identifier), "measurement")
                 prior = measurement.pop(field)
-                source = self.base / "incomplete.json"
-                source.write_text(json.dumps(document), encoding="utf-8")
-                with self.assertRaises(ValueError) as raised:
-                    gate_result.read_repository_map(source, checks.DECISION_MESSAGES, adapters=ADAPTERS)
-                self.assertIn(f"invalid or missing measurement.{field}", str(raised.exception))
+                error = self.projection_error(document)
+                self.assertIn(f"invalid or missing measurement.{field}", error)
                 measurement[field] = prior

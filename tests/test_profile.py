@@ -337,8 +337,8 @@ enforcement = "enforced"
         self.assertIn("passed with 1 not applicable", result.stderr)
         source = self.base / "result.json"
         source.write_text(json.dumps(document), encoding="utf-8")
-        exported = gate_result.read_repository_map(
-            source, checks.DECISION_MESSAGES, adapters=adapters.ADAPTERS,
+        exported = gate_result.project_repository_map(
+            source.read_text(encoding="utf-8"), checks.DECISION_MESSAGES, adapters=adapters.ADAPTERS,
         )
         row = next(item for item in report_rows(exported, "checks") if item["id"] == "unused")
         self.assertEqual(row["outcome"], "not_applicable")

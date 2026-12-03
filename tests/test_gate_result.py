@@ -92,8 +92,9 @@ class RepoMapProjectionTests(unittest.TestCase):
             {"check": "tree", "reason": "no edges measurement (execution completed, outcome pass)"},
         ]
 
-        snapshot = gate_result.read_repository_map(
-            _result_file(self, document), checks.DECISION_MESSAGES, adapters=adapters.ADAPTERS,
+        snapshot = gate_result.project_repository_map(
+            _result_file(self, document).read_text(encoding="utf-8"),
+            checks.DECISION_MESSAGES, adapters=adapters.ADAPTERS,
         )
         self.assertEqual(snapshot["not_measured"], omissions)
         self.assertEqual(snapshot["module_graph_edges"], {
@@ -107,8 +108,9 @@ class RepoMapProjectionTests(unittest.TestCase):
             "outcome": "fail", "satisfied": False, "measurement": {"edges": [edge]},
         })
 
-        snapshot = gate_result.read_repository_map(
-            _result_file(self, document), checks.DECISION_MESSAGES, adapters=adapters.ADAPTERS,
+        snapshot = gate_result.project_repository_map(
+            _result_file(self, document).read_text(encoding="utf-8"),
+            checks.DECISION_MESSAGES, adapters=adapters.ADAPTERS,
         )
         self.assertEqual(snapshot["module_graph_edges"], [
             {"source": "module_graph", "from": "a.py", "to": "b.py", "count": 1},
@@ -120,8 +122,9 @@ class RepoMapProjectionTests(unittest.TestCase):
             **gate_result.error_document(None, "fixture failed"),
             **files.CheckScope("targeted", "main").report(),
         }
-        snapshot = gate_result.read_repository_map(
-            _result_file(self, document), checks.DECISION_MESSAGES, adapters=adapters.ADAPTERS,
+        snapshot = gate_result.project_repository_map(
+            _result_file(self, document).read_text(encoding="utf-8"),
+            checks.DECISION_MESSAGES, adapters=adapters.ADAPTERS,
         )
         self.assertEqual(snapshot["decision"], "error")
         self.assertEqual(snapshot["state"], "error")
@@ -134,15 +137,17 @@ class RepoMapProjectionTests(unittest.TestCase):
         document: dict[str, object] = {**gate_result.error_document(None, "fixture failed"), "scope": "full"}
         document.pop("state", None)
         with self.assertRaisesRegex(ValueError, "invalid or missing state"):
-            gate_result.read_repository_map(
-                _result_file(self, document), checks.DECISION_MESSAGES, adapters=adapters.ADAPTERS,
+            gate_result.project_repository_map(
+                _result_file(self, document).read_text(encoding="utf-8"),
+                checks.DECISION_MESSAGES, adapters=adapters.ADAPTERS,
             )
 
     def test_projection_rejects_unknown_scope(self) -> None:
         document = {**gate_result.error_document(None, "fixture failed"), "scope": "unknown"}
         with self.assertRaisesRegex(ValueError, "invalid or missing scope"):
-            gate_result.read_repository_map(
-                _result_file(self, document), checks.DECISION_MESSAGES, adapters=adapters.ADAPTERS,
+            gate_result.project_repository_map(
+                _result_file(self, document).read_text(encoding="utf-8"),
+                checks.DECISION_MESSAGES, adapters=adapters.ADAPTERS,
             )
 
 
@@ -190,8 +195,9 @@ class RepoMapHistoryTests(unittest.TestCase):
             }], "coupling": [pair],
         }
 
-        snapshot = gate_result.read_repository_map(
-            _result_file(self, document), checks.DECISION_MESSAGES, adapters=adapters.ADAPTERS,
+        snapshot = gate_result.project_repository_map(
+            _result_file(self, document).read_text(encoding="utf-8"),
+            checks.DECISION_MESSAGES, adapters=adapters.ADAPTERS,
         )
 
         first_file, second_file = snapshot["modules"][0]["files"]
@@ -223,8 +229,9 @@ class RepoMapHistoryTests(unittest.TestCase):
                     "functions": function_rows, "coupling": [],
                 }
 
-                snapshot = gate_result.read_repository_map(
-                    _result_file(self, document), checks.DECISION_MESSAGES, adapters=adapters.ADAPTERS,
+                snapshot = gate_result.project_repository_map(
+                    _result_file(self, document).read_text(encoding="utf-8"),
+                    checks.DECISION_MESSAGES, adapters=adapters.ADAPTERS,
                 )
 
                 nodes = {node["path"]: node for module in snapshot["modules"] for node in module["files"]}
@@ -237,8 +244,9 @@ class RepoMapHistoryTests(unittest.TestCase):
                 document = self.result()
                 document["history"] = report
                 with self.assertRaisesRegex(ValueError, f"history {field}"):
-                    gate_result.read_repository_map(
-                        _result_file(self, document), checks.DECISION_MESSAGES, adapters=adapters.ADAPTERS,
+                    gate_result.project_repository_map(
+                        _result_file(self, document).read_text(encoding="utf-8"),
+                        checks.DECISION_MESSAGES, adapters=adapters.ADAPTERS,
                     )
 
     def test_unavailable_history_is_explicit_on_files_and_functions(self) -> None:
@@ -252,8 +260,9 @@ class RepoMapHistoryTests(unittest.TestCase):
                     document.pop("history", None)
                 else:
                     document["history"] = {**unavailable, "command": ["git", "log"]}
-                snapshot = gate_result.read_repository_map(
-                    _result_file(self, document), checks.DECISION_MESSAGES, adapters=adapters.ADAPTERS,
+                snapshot = gate_result.project_repository_map(
+                    _result_file(self, document).read_text(encoding="utf-8"),
+                    checks.DECISION_MESSAGES, adapters=adapters.ADAPTERS,
                 )
                 file, = snapshot["modules"][0]["files"]
                 for node in (file, *file["functions"]):
