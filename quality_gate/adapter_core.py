@@ -99,6 +99,19 @@ class _BudgetedSpec(Protocol):
         ...
 
 
+@runtime_checkable
+class DeclaredInputsSpec(Protocol):
+    """A command specification that declares its complete file input set."""
+
+    @property
+    def inputs(self) -> tuple[str, ...]:
+        """Return the repository-relative patterns affecting execution."""
+
+    @property
+    def run(self) -> tuple[str, ...]:
+        """Return the command arguments before expansion."""
+
+
 def spec_budget(spec: object) -> int:
     """Read the execution limit from a parsed specification."""
     assert isinstance(spec, _BudgetedSpec)

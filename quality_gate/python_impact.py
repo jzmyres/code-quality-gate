@@ -97,7 +97,7 @@ def _retired_names(plan: _ImpactPlan, changed: Mapping[str, str], roots: tuple[s
         if status in ("D", "M") and path.endswith(".py") and path not in plan.suite.paths.values()
     ]
     identities = PythonImports.from_repository(root, roots).identities(source_paths)
-    names = set()
+    names: set[str] = set()
     for path in source_paths:
         before = _definition_names(ast.parse(_old_bytes(plan.anchor, path), filename=path).body)
         current = read_regular(root, path) if changed[path] == "M" else None

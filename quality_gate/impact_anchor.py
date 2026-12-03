@@ -62,7 +62,8 @@ class ImpactAnchor:
         verdict = self.verdict
         if verdict.get("evaluation_date") != datetime.date.today().isoformat():
             return None
-        for row in array(verdict.get("checks"), "impact checks"):
+        for value in array(verdict.get("checks"), "impact checks"):
+            row = mapping(value, "impact check")
             match row:
                 case {"id": name, "execution": "completed", "outcome": outcome, "satisfied": True,
                       "measurement_scope": {"mode": "full"}} if name == identifier:

@@ -235,7 +235,7 @@ reason = "Independent application fixture"
         crap = self.check_by_id(report, "crap")
         self.assertEqual(report_object(crap, "measurement_scope")["mode"], "changed", self.impact(report))
         self.assertEqual(crap["unmeasured_baseline_entries"], ["other.py:spare"])
-        self.assertNotIn("other.py:spare", crap["resolved_baseline_entries"])
+        self.assertNotIn("other.py:spare", report_field(crap, list, "resolved_baseline_entries"))
         self.assertEqual(report["decision"], "accepted_with_exceptions")
 
     def test_preflight_measures_changed_crap_without_acceptance_or_widening(self) -> None:

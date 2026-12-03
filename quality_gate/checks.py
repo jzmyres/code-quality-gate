@@ -23,7 +23,7 @@ from types import FrameType
 
 from . import coverage_export, impact_anchor, preflight_history
 from . import gate_result as gate_result
-from .adapter_core import AdapterContext
+from .adapter_core import AdapterContext, DeclaredInputsSpec
 from .adapters import (
     AdapterDescriptor,
     ContractEvidence,
@@ -1040,10 +1040,12 @@ class _CommandMeasurement:
 def _command_scope(check: CheckDef, config: Config) -> _CommandMeasurement | None:
     if _check_descriptor(check).dependency != "declared-inputs":
         return None
-    patterns = getattr(check.spec, "inputs", ())
-    if not patterns or check.baseline is not None or "tests" in check.evidence:
+    spec = check.spec
+    if not isinstance(spec, DeclaredInputsSpec) or not spec.inputs:
         return None
-    if "{files}" in getattr(check.spec, "run", ()) or any(
+    if check.baseline is not None or "tests" in check.evidence:
+        return None
+    if "{files}" in spec.run or any(
         check.id in other.required for other in config.checks.values()
     ):
         return None
@@ -1053,7 +1055,7 @@ def _command_scope(check: CheckDef, config: Config) -> _CommandMeasurement | Non
     anchor, previous = evidence
     if previous.get("outcome") != "pass":
         return None
-    affected = any(fnmatchcase(path, pattern) for path in anchor.changes for pattern in patterns)
+    affected = any(fnmatchcase(path, pattern) for path in anchor.changes for pattern in spec.inputs)
     return _CommandMeasurement(anchor, affected)
 
 
