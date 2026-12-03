@@ -1635,8 +1635,9 @@ decoded_sha256 = "{decoded_pin or hashlib.sha256(record).hexdigest()}"
         completed = runner.RunResult((), "completed", 0)
         timeout = runner.RunResult((), "budget", None)
         launch = mock.Mock(return_value=[completed, timeout])
+        single_launch = mock.Mock()
         execution = secrets._VerifiedScannerExecution(
-            open_parent=files.parent_fd, run=mock.Mock(), run_batch=launch,
+            open_parent=files.parent_fd, run=single_launch, run_batch=launch,
             git_run=partial(secrets._secrets_git_command, self.repo, 60),
         )
         targets = [["first.json"], ["second.json"]]
@@ -1649,7 +1650,7 @@ decoded_sha256 = "{decoded_pin or hashlib.sha256(record).hexdigest()}"
         launch.assert_called_once_with(
             [["scanner", "--", "first.json"], ["scanner", "--", "second.json"]],
         )
-        execution.run.assert_not_called()
+        single_launch.assert_not_called()
 
     def test_interrupted_verified_scan_discards_child_output(self) -> None:
         child = runner.RunResult(
