@@ -1091,7 +1091,7 @@ An over-budget test needs a baseline entry keyed by `SUITE:TEST_ID` with a bound
 measurements can vary between runs on the same tree. Advisory mode reports over-budget tests
 without enforcing their ceilings.
 Enforced mode judges the measured cost in check medians against the applicable ceiling and any
-accepted bound. Findings and the ten highest-cost tests in JSON and the ledger include
+accepted bound. Findings and the ten highest-cost tests in check JSON include
 `cost_medians`, `cpu_seconds` and wall time. The check reports `median_cpu_seconds` once in its
 measurement. A zero median leaves the check `not measured` with a reason naming the check.
 A suite with no measured tests reports `not measured` with a reason naming the suite.
@@ -1103,10 +1103,10 @@ Re-record any baseline in the same unit with `metric_version = "test-cost/3"`.
 The editor will replace the keys at its next gate pin bump.
 See the [test cost schema](docs/SCHEMA.md#test-cost).
 
-Each check writes `test-resources.json` in its temporary evidence directory. Check JSON and
-the ledger include the run peaks, live process counts at the peaks, worker RSS peaks, and
-the ten slowest and ten highest-memory tests. Both passing and failing console summaries
-show peak total PSS and its process count, followed by the top three tests in each ranking.
+Each check writes `test-resources.json` in its temporary evidence directory. Check JSON includes
+the run peaks, live process counts at the peaks, worker RSS peaks, and the ten slowest and ten
+highest-memory tests. Both passing and failing console summaries show peak total PSS and its
+process count, followed by the top three tests in each ranking.
 See the [result schema](docs/SCHEMA.md#result-check---json).
 
 Every `python_tests` check runs its command with `TMPDIR` set to a fresh directory with a short
@@ -2318,23 +2318,9 @@ is a usage error. `--full` excludes `--only` and `--base`. `--only` also exclude
 `--prune` and `--policy-from`. Pruning uses complete measurements and reports `scope: prune`,
 including when combined with `--full`.
 
-Add `--ledger PATH` to a `check` invocation to append a single JSON Lines record
-of the checks reached, their evidence, and the final decision. A check's validated `test_results`
-array appears identically in check JSON and the ledger. Each row gives `position`, `id`,
-`outcome`, `duration_seconds`, available `cpu_seconds`, worker and timing metadata, and sampled RSS.
-`test_resources` carries the run and worker peaks and the two test rankings. ERT also reports
-`expected` and includes `condition` for
-unexpected results. An empty array means zero validated terminal occurrences. Checks with
-unavailable evidence or opaque test commands omit the field. A relative path
-is resolved from the directory where you invoke the gate, independently of
-`--repo`. Its parent directory must already exist. See the
-[check ledger schema](docs/SCHEMA.md#check-ledger-file) for record fields and
-failure behavior.
-
 Gate-authored Git inspection suppresses optional Git writes, including index
-stat refreshes. This guarantee excludes the opted-in ledger append, explicit
-`--prune` writes, policy checks and their subprocesses, Git-configured external
-helpers, partial-clone lazy fetching, and concurrent writers.
+stat refreshes. This guarantee excludes explicit `--prune` writes, policy checks and their
+subprocesses, Git-configured external helpers, partial-clone lazy fetching, and concurrent writers.
 
 `check --json` writes exactly one JSON result to stdout and sends all human-readable lines to stderr.
 The result schema is `3`; a `--policy-from` result is schema `4` and adds `trust` (see below). Its
@@ -2379,7 +2365,7 @@ compilation output stay in that root. The gate holds an exclusive lock on the ro
 through removal after success, failure, `KeyboardInterrupt`, or `SIGTERM`. Each run also collects
 unlocked roots older than six hours and reports the number of roots and disk bytes removed on stderr.
 Atomic output publication uses the destination filesystem when it differs from the scratch root's
-filesystem. The ledger uses unnamed staging on filesystems that support it.
+filesystem.
 
 `diagnostics` carries `argv`, `exit_code` or `signal`, `output_bytes`, `output_tail` (at most 4 KiB),
 `output_truncated` and, when execution failed, `error`. Every subprocess the gate starts (git

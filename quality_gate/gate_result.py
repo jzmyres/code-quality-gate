@@ -1,12 +1,9 @@
 """Check results, gate identity, consumer revision, and the decision rule."""
 from __future__ import annotations
 
-import errno
-import fcntl
 import hashlib
 import json
 import os
-import stat
 import sys
 import time
 from collections import Counter, defaultdict
@@ -36,7 +33,6 @@ from .files import (
     GitExecution,
     ScopeReport,
     run_git,
-    verified_commit,
 )
 from .graph_evidence import GRAPH_EDGES_FIELD, GRAPH_MODULES_FIELD
 from .json_input import JsonObject, JsonValue, load_json, mapping, optional_field
@@ -57,7 +53,6 @@ from .policy import (
     Config,
     GateError,
     PolicyAdapter,
-    RawTable,
     UnsupportedError,
     UsageError,
     policy_order,
@@ -85,7 +80,6 @@ from .runner import (
     RunLimits,
     execution_outcome,
     mark_step,
-    publication_file,
 )
 
 PASS = "pass"
@@ -101,7 +95,6 @@ EXECUTED_FIELD = "executed"
 _GRAPH_SOURCE_FIELD = "source"
 _COMPLEXITY_FIELD = "cc"
 OWNERS_FIELD = "owners"
-_OCCURRENCES_FIELD = "occurrences"
 
 
 def change_cost_base(scope: CheckScope) -> str | None:
@@ -573,45 +566,6 @@ _DEFAULT_TEST_EVIDENCE = TestEvidence()
 class _ObligationChecks:
     by_id: dict[str, CheckResult]
     reasons: dict[tuple[str, int], str]
-
-
-@dataclass(frozen=True, kw_only=True)
-class LedgerIdentity:
-    """Identify a ledger run using its beginning, end, gate version and policy digest."""
-    run_id: str
-    start: ConsumerIdentity
-    end: ConsumerIdentity
-    version: str
-    digest: str
-
-
-@dataclass(frozen=True, kw_only=True)
-class LedgerSelection:
-    """Carry check selection, scope and executed results for the terminal ledger row."""
-    selected: list[str] | None
-    scope: CheckScope
-    results: list[CheckResult]
-
-
-class InterruptedCheck(TypedDict):
-    """Record the check that halted before producing its result."""
-
-    id: str
-    adapter: str
-    metric_version: str
-    execution: str
-    outcome: None
-    satisfied: None
-    duration_seconds: float
-    termination: str
-
-
-@dataclass(frozen=True, kw_only=True)
-class LedgerTerminal:
-    """Describe whether and how an evidence run ended before publication."""
-    interrupted: InterruptedCheck | None
-    status: int | None
-    termination: str | None
 
 
 def _layer_row(
@@ -1138,41 +1092,17 @@ def _consumer_head(root: Path) -> str | None:
     return head.stdout_text.strip() or None
 
 
-def _index_supports_clean_status(root: Path) -> bool:
-    index = run_git(root, ["ls-files", "-v", "-z"], "git ls-files")
-    flags = (entry[:1] for entry in index.stdout.split(b"\0"))
-    return not any(flag == b"S" or flag.islower() for flag in flags)
-
-
-def _consumer_dirty(root: Path, options: list[str]) -> bool | None:
-    status = run_git(root, ["status", "--porcelain", *options], "git status")
-    if status.stdout_text.strip():
-        return True
-    if options and not _index_supports_clean_status(root):
-        return None
-    return False
-
-
-class ConsumerIdentity(TypedDict):
+class _ConsumerIdentity(TypedDict):
     """Represent the candidate revision and dirty state included in run reports."""
     revision: str | None
     dirty: bool | None
 
 
-def consumer_identity(root: Path, *, strict: bool = False) -> ConsumerIdentity:
+def consumer_identity(root: Path) -> _ConsumerIdentity:
     """Inspect Git to capture the candidate revision and working-tree status."""
-    if strict:
-        revision, _ = verified_commit(root, "HEAD")
-        options = ["--untracked-files=all", "--ignore-submodules=none"]
-    else:
-        revision = _consumer_head(root)
-        options = []
-    return {"revision": revision, "dirty": _consumer_dirty(root, options)}
-
-
-def unknown_identity() -> ConsumerIdentity:
-    """Provide an explicit unknown revision and dirty state for failed identity collection."""
-    return {"revision": None, "dirty": None}
+    revision = _consumer_head(root)
+    status = run_git(root, ["status", "--porcelain"], "git status")
+    return {"revision": revision, "dirty": bool(status.stdout_text.strip())}
 
 
 def _policy_sha256(path: Path) -> str | None:
@@ -1618,81 +1548,6 @@ def error_document(
     )
 
 
-def _write_record(fd: int, line: bytes) -> None:
-    if os.write(fd, line) != len(line):
-        raise OSError(errno.EIO, "short ledger write")
-
-
-def _open_ledger(path: Path) -> int:
-    return os.open(path, os.O_RDWR | os.O_APPEND | os.O_NONBLOCK)
-
-
-def _lock_ledger(fd: int) -> None:
-    if not stat.S_ISREG(os.fstat(fd).st_mode):
-        raise OSError(errno.EINVAL, "ledger destination must be a regular file")
-    fcntl.flock(fd, fcntl.LOCK_EX)
-    size = os.fstat(fd).st_size
-    if size and os.pread(fd, 1, size - 1) != b"\n":
-        raise OSError(errno.EINVAL, "ledger ends with an incomplete record")
-
-
-def _append_record(fd: int, line: bytes) -> None:
-    try:
-        _lock_ledger(fd)
-        _write_record(fd, line)
-    finally:
-        os.close(fd)
-
-
-def _publish_first_record(path: Path, line: bytes) -> None:
-    with publication_file(dir=path.parent) as (fd, publish):
-        _write_record(fd, line)
-        try:
-            publish(path)
-        except FileExistsError:
-            _append_record(_open_ledger(path), line)
-
-
-def _publish_record(path: Path, line: bytes) -> None:
-    try:
-        fd = _open_ledger(path)
-    except FileNotFoundError:
-        _publish_first_record(path, line)
-    else:
-        _append_record(fd, line)
-
-
-def _prepare_ledger(path: Path) -> None:
-    try:
-        fd = _open_ledger(path)
-    except FileNotFoundError:
-        if path.is_symlink():
-            raise
-        with publication_file(dir=path.parent):
-            return
-    try:
-        _lock_ledger(fd)
-    finally:
-        os.close(fd)
-
-
-def prepare_ledger(path: Path, supplied: str) -> None:
-    """Validate the destination before any terminal evidence row is written."""
-    try:
-        _prepare_ledger(path)
-    except OSError as error:
-        raise UsageError(f"check: cannot write the gate ledger to {supplied}: {error}") from error
-
-
-def append_ledger[Value](path: Path, supplied: str, record: Mapping[str, Value]) -> None:
-    """Append one terminal record to the validated ledger without discarding earlier records."""
-    line = (json.dumps(record, separators=(",", ":"), allow_nan=False) + "\n").encode("utf-8")
-    try:
-        _publish_record(path, line)
-    except OSError as error:
-        raise UsageError(f"check: cannot write the gate ledger to {supplied}: {error}") from error
-
-
 PATH_FIELD: Final = "path"
 LINE_FIELD: Final = "line"
 TARGET_FIELD: Final = "target"
@@ -1727,59 +1582,12 @@ RATIO_FIELD: Final = "ratio"
 TOKENS_FIELD: Final = "tokens"
 
 
-_FINDING_IDENTITY_FIELDS = (RULE_FIELD, NAME_FIELD)
-_FINDING_FIELDS = (
-    SUBJECT_FIELD, *_FINDING_IDENTITY_FIELDS, "module", "key", "pattern", OWNERS_FIELD, "source_module",
-    "target_module", "failed_conditions", "permitted_entry_points", "capability", OWNER_FIELD, "modules",
-    "protected_path", "stage", "kind", "access",
-)
-_EDGE_FIELDS = ("source", "target", "line", "kind")
 _FILE_FIELD = "file"
 _FUNCTION_FIELD = "function"
-_MEASUREMENT_FIELDS = (
-    "path", _FILE_FIELD, "line", "column", "codepoint", "byte_offset", "cc", "statements", "executed",
-    "excluded_lines", "points", "hits", *_FINDING_IDENTITY_FIELDS, "component", CALL_SITES_FIELD,
-    DIRECT_TEST_FIELD, CALLER_FIELD, HELPER_FIELD, HELPER_FILE_FIELD, HELPER_NAME_FIELD, CC_BEFORE_FIELD,
-    CC_AFTER_FIELD, _FUNCTION_FIELD, "operator", "outcome", TESTS_FIELD, LITERALS_FIELD, FIRST_FIELD,
-    SECOND_FIELD, SIMILARITY_FIELD, MIN_TOKENS_FIELD, MAX_TOKENS_FIELD, CALLEE_FIELD, FORWARDED_FIELD,
-    CONSTANTS_FIELD, CHAIN_DEPTH_FIELD, CHAIN_FIELD, LONGEST_FIELD, RATIO_FIELD, TOKENS_FIELD,
-)
 
 
 def _fields[Value](record: Mapping[str, Value], names: Iterable[str]) -> dict[str, Value]:
     return {key: record[key] for key in names if key in record}
-
-
-_MEASUREMENT_SEQUENCES = {
-    "cycle": _EDGE_FIELDS,
-    "occurrences": ("path", "line", "column", "codepoint"),
-    OWNERS_FIELD: ("path", "line", "name", "kind", LITERALS_FIELD),
-}
-
-
-def _measurement_sequences[Value](record: Mapping[str, Value]) -> dict[str, list[RawTable]]:
-    sequences = _MEASUREMENT_SEQUENCES
-    if record.get(RULE_FIELD) == "file-cycle":
-        sequences = {**sequences, _OCCURRENCES_FIELD: _EDGE_FIELDS}
-    return {
-        key: [_fields(row, fields) for row in _map_list(record[key], dict, key)]
-        for key, fields in sequences.items() if key in record
-    }
-
-
-def _measurement_values[Value](record: Mapping[str, Value]) -> RawTable:
-    fields: tuple[str, ...] = _MEASUREMENT_FIELDS
-    if record.get(RULE_FIELD) == "file-cycle":
-        fields = (*fields, "boundary")
-    projected: RawTable = _fields(record, fields)
-    if "edge" in record:
-        projected["edge"] = _fields(mapping(record["edge"], "edge"), _EDGE_FIELDS)
-    if "limit" in record:
-        limit = record["limit"]
-        projected["limit"] = (
-            _fields(limit, ("min_tokens", "max_tokens", "similarity")) if isinstance(limit, dict) else limit
-        )
-    return projected
 
 
 class _LocationRange(TypedDict):
@@ -1790,45 +1598,6 @@ class _LocationRange(TypedDict):
 
 def _range(path: str, start: int | None, end: int | None) -> _LocationRange:
     return {PATH_FIELD: path, "start_line": start, "end_line": end}
-
-
-class _LedgerMetricFinding(TypedDict):
-    subject: str
-    value: float
-    bound: float | None
-    threshold: float
-    covered_by_baseline: bool
-    blocking: bool
-    expired: bool
-    baseline_expires: str | None
-    locations: list[_LocationRange] | None
-    location: NotRequired[str]
-    measurement: NotRequired[RawTable]
-
-
-def _ratchet_finding(finding: FindingResult) -> _LedgerMetricFinding:
-    expiry = finding.baseline_expires
-    row: _LedgerMetricFinding = {
-        SUBJECT_FIELD: finding.subject,
-        "value": finding.value,
-        "bound": finding.bound,
-        "threshold": finding.threshold,
-        "covered_by_baseline": finding.covered_by_baseline,
-        "blocking": finding.blocking,
-        "expired": finding.expired,
-        "baseline_expires": expiry.isoformat() if expiry else None,
-        "locations": None,
-    }
-    if finding.locations is None:
-        row["location"] = finding.location
-    else:
-        row["locations"] = [_range(item.path, item.start_line, item.end_line) for item in finding.locations]
-    if finding.measurement is not None:
-        row["measurement"] = {
-            **_measurement_values(finding.measurement),
-            **_measurement_sequences(finding.measurement),
-        }
-    return row
 
 
 def _location_line[Value](value: Value, key: str) -> int | None:
@@ -1854,134 +1623,6 @@ def _finding_locations[Value, EdgeValue](
     assert isinstance(path, str)
     line = _location_line(finding.get(LINE_FIELD, edge.get(LINE_FIELD)), LINE_FIELD)
     return [_range(path, line, line)]
-
-
-def _ledger_finding(finding: ResultFinding) -> _LedgerMetricFinding | FindingDocument:
-    if isinstance(finding, FindingResult):
-        return _ratchet_finding(finding)
-    row = _fields(finding, _FINDING_FIELDS)
-    edge = mapping(finding.get("edge") or {}, "edge")
-    if edge:
-        row["edge"] = _fields(edge, _EDGE_FIELDS)
-    row["locations"] = _finding_locations(finding, edge)
-    if row["locations"] is None:
-        row.update(_fields(finding, ("location",)))
-    return row
-
-
-def _reported_findings(result: CheckResult) -> Sequence[ResultFinding]:
-    if result.adapter in (AdapterName.COMMENTS, AdapterName.ENV_SURFACE) and result.measurement is not None:
-        rows = _map_list(result.measurement.get("findings", []), dict, "measurement.findings")
-        return [*result.findings, *rows]
-    return result.findings
-
-
-def _check_base(result: CheckResult) -> str | None:
-    if result.resolved_base is not None:
-        return result.resolved_base
-    reported = (result.measurement or {}).get("base")
-    commit = reported.get("commit") if isinstance(reported, dict) else None
-    return commit if isinstance(commit, str) else None
-
-
-class _LedgerCheckReport(_SuiteReportFields):
-    id: str
-    adapter: str
-    metric_version: str
-    execution: str
-    outcome: str
-    duration_seconds: float
-    satisfied: bool
-    enforcement: str
-    location_coverage: str
-    resolved_baseline_entries: list[str]
-    unmeasured_baseline_entries: list[str]
-    resolved_base: str | None
-    selection: dict[str, list[str]] | None
-    findings: list[_LedgerMetricFinding | FindingDocument]
-    measurement: NotRequired[Measurement | None]
-
-
-def _ledger_check(result: CheckResult) -> _LedgerCheckReport:
-    fields = result.report_fields.copy()
-    selection = fields.pop("selection", None)
-    fields.pop("definitions", None)
-    suite: _SuiteReportFields = fields
-    row = _LedgerCheckReport(
-        id=result.id,
-        adapter=result.adapter,
-        metric_version=result.metric_version,
-        execution=result.execution,
-        outcome=result.outcome,
-        duration_seconds=round(result.duration_seconds, 6),
-        satisfied=result.is_satisfied(),
-        enforcement=result.enforcement,
-        location_coverage=result._location_coverage(),
-        resolved_baseline_entries=result.resolved_baseline_entries,
-        unmeasured_baseline_entries=result.unmeasured_baseline_entries,
-        resolved_base=_check_base(result),
-        selection=None if selection is None else {
-            "selected": list(selection["selected"]),
-            "left_out": list(selection["left_out"]),
-        },
-        findings=[_ledger_finding(item) for item in _reported_findings(result)],
-    )
-    row = {**row, **suite}
-    if result.adapter == AdapterName.TEST_COST:
-        row["measurement"] = result.measurement
-    return row
-
-
-def _exemptions(document: RunDocument) -> list[ObligationReport]:
-    return [
-        _fields(item, (OBLIGATION_CLASS_FIELD, TIER_FIELD))
-        for item in document.get("obligations", [])
-        if item["status"] == "exempted"
-    ]
-
-
-class _LedgerReport(ScopeReport):
-    """Expose the observed outcome, attribution and supporting check evidence of a run."""
-    schema: int
-    run_id: str
-    gate_version: str
-    policy_sha256: str | None
-    start: ConsumerIdentity
-    end: ConsumerIdentity
-    attribution_revision: str | None
-    selected: list[str] | None
-    decision: str
-    exit_status: int | None
-    complete: bool
-    termination: str | None
-    checks: list[_LedgerCheckReport | InterruptedCheck]
-    exemptions: list[ObligationReport]
-
-
-def ledger_record(
-    *,
-    document: RunDocument,
-    identity: LedgerIdentity,
-    selection: LedgerSelection,
-    terminal: LedgerTerminal,
-) -> _LedgerReport:
-    """Build the durable terminal row from the report, selected checks and run fingerprints."""
-    start = identity.start
-    termination = terminal.termination
-    attributable = start == identity.end and start["dirty"] is False
-    rows: list[_LedgerCheckReport | InterruptedCheck] = [
-        _ledger_check(result) for result in selection.results
-    ]
-    if terminal.interrupted is not None:
-        rows.append(terminal.interrupted)
-    return _LedgerReport(
-        schema=1, run_id=identity.run_id, gate_version=identity.version, policy_sha256=identity.digest,
-        start=start, end=identity.end, attribution_revision=start["revision"] if attributable else None,
-        **selection.scope.report(),
-        selected=selection.selected, decision=document["decision"] if termination is None else ERROR,
-        exit_status=terminal.status, complete=termination is None, termination=termination,
-        checks=rows, exemptions=_exemptions(document),
-    )
 
 
 CRAP_ADAPTERS = {AdapterName.PYTHON_CRAP, AdapterName.ELISP_CRAP}

@@ -137,9 +137,9 @@ class OneResolutionTests(FixtureCase):
         return measurements
 
     def test_a_run_with_both_diffing_adapters_resolves_the_variable_once(self) -> None:
-        original = files.verified_commit
+        original = files._verified_commit
         with mock.patch.object(
-            files, "verified_commit", wraps=original
+            files, "_verified_commit", wraps=original
         ) as checked:
             result, document = self.run_all(self.base_commit)
         self.assertEqual(result.returncode, 1, output(result))
@@ -225,7 +225,7 @@ class OneResolutionTests(FixtureCase):
 
     def test_a_branch_that_moves_after_resolution_keeps_one_commit(self) -> None:
         self.git("branch", "moving", self.base_commit)
-        original = files.verified_commit
+        original = files._verified_commit
 
         def verify_then_move(root: Path, value: str) -> tuple[str | None, str]:
             commit, problem = original(root, value)
@@ -234,7 +234,7 @@ class OneResolutionTests(FixtureCase):
             return commit, problem
 
         with mock.patch.object(
-            files, "verified_commit", side_effect=verify_then_move
+            files, "_verified_commit", side_effect=verify_then_move
         ):
             result, document = self.run_all("moving")
         self.assertEqual(result.returncode, 1, output(result))

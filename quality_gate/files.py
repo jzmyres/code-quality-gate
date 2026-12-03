@@ -240,7 +240,7 @@ class DiffBase:
 
     def is_implicit_clean_head(self, root: Path) -> bool:
         """Whether a policy base names HEAD in a checkout with no pending changes."""
-        if self.source != "base" or self.commit != verified_commit(root, "HEAD")[0]:
+        if self.source != "base" or self.commit != _verified_commit(root, "HEAD")[0]:
             return False
         operation = "judged-diff clean-tree detection"
         status = git(
@@ -252,7 +252,7 @@ class DiffBase:
         )
 
 
-def verified_commit(root: Path, value: str) -> tuple[str | None, str]:
+def _verified_commit(root: Path, value: str) -> tuple[str | None, str]:
     """The commit VALUE names, and why it does not when it names none."""
     checked = run_git(
         root, ["rev-parse", "--verify", "--quiet", "--end-of-options", f"{value}^{{commit}}"],
@@ -280,7 +280,7 @@ class DiffBaseOverride:
     def policy_revision(self, root: Path, reference: str) -> tuple[str | None, str]:
         """Resolve a policy reference once before using it to judge changes."""
         if reference not in self.policy_bases:
-            self.policy_bases[reference] = verified_commit(root, reference)
+            self.policy_bases[reference] = _verified_commit(root, reference)
         return self.policy_bases[reference]
 
     def for_scope(self, root: Path, policy_base: str) -> DiffBase:
@@ -311,7 +311,7 @@ def resolve_diff_base(root: Path, value: str | None = None) -> DiffBaseOverride:
                 "got an empty value"
             )
         )
-    commit, problem = verified_commit(root, value)
+    commit, problem = _verified_commit(root, value)
     if commit is None:
         return DiffBaseOverride(
             error=ConfigError(
@@ -558,7 +558,7 @@ def resolve_scope(root: Path, scope: CheckScope, explicit_base: str | None, judg
     scope.judged = resolve_diff_base(root, judged)
     if scope.reference is None:
         return
-    commit, problem = verified_commit(root, scope.reference)
+    commit, problem = _verified_commit(root, scope.reference)
     if commit is None:
         _unresolved_scope(scope, explicit_base, problem)
         return

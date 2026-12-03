@@ -876,7 +876,6 @@ class GateDeltaTests(FixtureCase):
             "test_diff_base.OneResolutionTests.test_full_diff_base_wins_and_evaluates_tiers",
             "test_diff_base.OneResolutionTests.test_partial_keeps_a_separate_targeted_reference",
             "test_diff_base.OneResolutionTests.test_policy_diff_base_is_pinned_before_dispatch",
-            "test_gate_result.LedgerProjectionTests.test_unwind_record_keeps_unknown_scope_details_and_active_dispatch",
             "test_result.GateLedgerTests.test_empty_targeted_diff_keeps_runtime_and_records_real_execution",
             "test_result.GateLedgerTests.test_shared_override_is_taken_from_the_scheduler",
             "test_result.GateLedgerTests.test_trusted_targeted_uses_merge_base_and_records_final_trust_decision",
@@ -1032,18 +1031,6 @@ reasons.commits = "include the commits in the fixture history"
         self.commit_all()
         return path
 
-    def test_prune_rejects_missing_ledger_parent_before_writing_baseline(self) -> None:
-        path = self.prune_fixture()
-        before = path.read_bytes()
-        ledger = self.base / "missing" / "prune.jsonl"
-
-        result, report = self.run_gate("--prune", "chars", "--ledger", str(ledger))
-
-        self.assertEqual(result.returncode, 2, output(result))
-        self.assertIn(str(ledger), _text(report["error"]))
-        self.assertFalse(fixture_mapping(report["prune"], "prune")["performed"])
-        self.assertEqual(path.read_bytes(), before)
-
     def test_prune_records_dirty_ledger_end_after_changing_a_clean_baseline(self) -> None:
         path = self.prune_fixture()
         before = path.read_bytes()
@@ -1097,24 +1084,6 @@ reasons.commits = "include the commits in the fixture history"
                     f"{failed_check}: {error}" if changed else error,
                 )
                 self.assertEqual(result.returncode, 2 if changed else 1, output(result))
-
-    def test_prune_reports_performed_when_ledger_publication_fails(self) -> None:
-        path = self.prune_fixture()
-        before = path.read_bytes()
-        ledger = self.base / "prune.jsonl"
-
-        with mock.patch.object(
-            checks.gate_result, "_publish_first_record",
-            side_effect=PermissionError("fixture ledger failure"),
-        ) as publish:
-            result, report = self.run_gate("--prune", "chars", "--ledger", str(ledger))
-
-        self.assertEqual(result.returncode, 2, output(result))
-        self.assertEqual(report["decision"], "error")
-        self.assertIn("fixture ledger failure", _text(report["error"]))
-        self.assertTrue(fixture_mapping(report["prune"], "prune")["performed"])
-        self.assertNotEqual(path.read_bytes(), before)
-        publish.assert_called_once_with(ledger, mock.ANY)
 
     def test_prune_leaves_baseline_unchanged_when_candidate_status_fails(self) -> None:
         path = self.prune_fixture()

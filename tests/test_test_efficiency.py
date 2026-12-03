@@ -211,15 +211,10 @@ class TestEvidenceTests(FixtureCase):
         self.assertEqual(differences, [])
 
     def gate_rows(self, identifier: str, *args: str, status: int = 0) -> dict[str, object]:
-        ledger = self.base / "ledger.jsonl"
         env = self.default_tool_env()
-        result, document = self.run_json("--only", identifier, "--ledger", str(ledger), *args, env=env)
+        result, document = self.run_json("--only", identifier, *args, env=env)
         self.assertEqual(result.returncode, status, output(result))
-        check = self.check_by_id(document, identifier)
-        entry = self.check_by_id(json.loads(ledger.read_text(encoding="utf-8").splitlines()[-1]), identifier)
-        self.assertEqual("test_results" in check, "test_results" in entry)
-        self.assertEqual(check.get("test_results"), entry.get("test_results"))
-        return check
+        return self.check_by_id(document, identifier)
 
     def setup_python(self) -> None:
         (self.repo / "a.py").unlink()

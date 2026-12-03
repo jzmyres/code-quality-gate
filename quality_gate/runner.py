@@ -17,7 +17,6 @@ from __future__ import annotations
 import contextlib
 import contextvars
 import ctypes
-import errno
 import fcntl
 import json
 import os
@@ -30,9 +29,8 @@ import subprocess
 import sys
 import tempfile
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from dataclasses import dataclass, field
-from functools import partial
 from pathlib import Path
 from types import FrameType
 from typing import IO, NotRequired, TypedDict
@@ -97,31 +95,6 @@ def _publication_parent(destination: Path) -> Path:
 def publication_directory(*, prefix: str, dir: Path) -> tempfile.TemporaryDirectory[str]:
     """Stage a publication on the filesystem that will perform the rename."""
     return temporary_directory(prefix=prefix, dir=_publication_parent(dir))
-
-
-@contextlib.contextmanager
-def publication_file(*, dir: Path) -> Iterator[tuple[int, Callable[[Path], None]]]:
-    """Stage an unpublished ledger, using an unnamed inode wherever supported."""
-    try:
-        fd = os.open(dir, os.O_RDWR | os.O_TMPFILE, 0o600)
-    except OSError as error:
-        if error.errno not in (errno.EISDIR, errno.EINVAL, errno.EOPNOTSUPP):
-            raise
-        with tempfile.NamedTemporaryFile(dir=_publication_parent(dir), prefix=".qg-ledger-") as temporary:
-            yield temporary.fileno(), partial(os.link, temporary.name)
-    else:
-        try:
-            yield fd, partial(_link_anonymous, fd)
-        finally:
-            os.close(fd)
-
-
-def _link_anonymous(fd: int, path: Path) -> None:
-    directory = os.open("/proc/self/fd", os.O_RDONLY | os.O_DIRECTORY)
-    try:
-        os.link(str(fd), path, src_dir_fd=directory, follow_symlinks=True)
-    finally:
-        os.close(directory)
 
 
 def make_directories_writable(directory: Path) -> None:

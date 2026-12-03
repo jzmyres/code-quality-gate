@@ -113,7 +113,6 @@ def _build_parser() -> argparse.ArgumentParser:
     check.add_argument("--base", metavar="REV", help="target the merge base with REV (default: main)")
     check.add_argument("--full", action="store_true", help="run full verification")
     check.add_argument("--diff-base", metavar="REV", help="judge diff-sensitive checks from REV")
-    check.add_argument("--ledger", metavar="PATH", help="append per-check evidence to PATH")
     check.add_argument(
         "--map", dest="map_path", metavar="PATH", help="write this run's repository map to PATH",
     )
@@ -192,7 +191,6 @@ class _Options:
     base: str | None = None
     full: bool = False
     diff_base: str | None = None
-    ledger: str | None = None
     map_path: str | None = None
     json: bool = False
     only: list[str] | None = None
@@ -285,7 +283,6 @@ def _dispatch(root: Path, config: Config, args: _Options, scope: CheckScope | No
             prune_ids=args.prune,
             only_ids=args.only,
             scope=scope,
-            ledger_path=args.ledger,
             map_path=args.map_path,
             record=(args.record, args.reason)
             if args.record is not None and args.reason is not None
@@ -339,7 +336,6 @@ def _run_trusted_check(root: Path, args: _Options, invocation: _Invocation) -> i
             prune_ids=args.prune,
             only_ids=args.only,
             scope=invocation.scope,
-            ledger_path=args.ledger,
             map_path=args.map_path,
         ),
     )

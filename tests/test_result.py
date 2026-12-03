@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import contextlib
-import errno
 import hashlib
 import importlib
 import io
@@ -13,13 +12,11 @@ import sys
 import tempfile
 import tomllib
 import unittest
-from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TypedDict, Unpack
 from unittest import mock
 
-from support import fixture_mapping
 from support import (
     BASE_CONFIG,
     GATE,
@@ -402,6 +399,11 @@ class ResultTests(FixtureCase):
         self.assertIn("unrecognized arguments", report_text(document, "error"))
         self.assertIn("unrecognized arguments", result.stderr)
 
+    def test_check_rejects_removed_ledger_option(self) -> None:
+        result = self.run_qg("check", "--ledger", str(self.base / "evidence.jsonl"))
+        self.assertEqual(result.returncode, 2, output(result))
+        self.assertIn("unrecognized arguments: --ledger", result.stderr)
+
     def test_usage_error_with_repo_equals_still_finds_policy(self) -> None:
         result = self.run_qg(
             f"--repo={self.repo}",
@@ -490,7 +492,6 @@ def _failing_file_command_block(*arguments: str) -> str:
 
 
 class GateLedgerTests(FixtureCase):
-    ledger_count = 0
     module_policy = """
 [checks.module-graph]
 adapter = "module_graph"
@@ -504,27 +505,6 @@ files = ["*.py"]
 entry_points = []
 allowed_dependencies = []
 """
-
-    @property
-    def ledger_path(self) -> Path:
-        return self.base / "evidence.jsonl"
-
-    @property
-    def ledger_args(self) -> tuple[str, str]:
-        return ("--ledger", str(self.ledger_path))
-
-    def read_ledger(self, *streams: str) -> _Record:
-        for stream in streams:
-            self.assertNotIn("qg-ledger: ", stream)
-            self.assertNotIn('"run_id":', stream)
-        self.assertTrue(self.ledger_path.is_file(), self.ledger_path)
-        lines = self.ledger_path.read_text(encoding="utf-8").splitlines()
-        self.ledger_count += 1
-        self.assertEqual(len(lines), self.ledger_count)
-        record = fixture_mapping(json.loads(lines[-1]), "ledger record")
-        self.assertEqual(record["schema"], 1)
-        self.assertTrue(record["run_id"])
-        return record
 
     def expected_ids(self) -> set[str]:
         declared = tomllib.loads(self.read_file("quality-gate.toml"))["checks"]
@@ -540,53 +520,6 @@ allowed_dependencies = []
                 pending.append(declared[identifier]["requires"])
         return expected
 
-    def assert_ids(self, record: _Record, expected: set[str]) -> None:
-        counts = Counter(report_text(row, "id") for row in report_rows(record, "checks"))
-        missing = sorted(expected - counts.keys())
-        extra = sorted(counts.keys() - expected)
-        repeated = {name: count for name, count in counts.items() if count > 1}
-        self.assertFalse(
-            missing or extra or repeated, f"missing={missing}, extra={extra}, repeated={repeated}",
-        )
-
-    def assert_json_evidence(
-        self, result: subprocess.CompletedProcess[str], document: _Record, record: _Record,
-    ) -> None:
-        self.assertEqual(record["exit_status"], result.returncode)
-        for key in ("decision", "gate_version", "policy_sha256"):
-            self.assertEqual(record[key], document[key], key)
-        self.assertEqual(
-            record["exemptions"],
-            [{"class": row["class"], "tier": row["tier"]}
-             for row in report_rows(document, "obligations") if row["status"] == "exempted"],
-        )
-        self.assertTrue(record["complete"])
-        self.assertIsNone(record["termination"])
-        self.assertEqual(
-            [row["id"] for row in report_rows(record, "checks")],
-            [row["id"] for row in report_rows(document, "checks")],
-        )
-        for row, check in zip(report_rows(record, "checks"), report_rows(document, "checks"), strict=True):
-            with self.subTest(check=check["id"]):
-                for key in (
-                    "adapter", "metric_version", "execution", "outcome", "satisfied",
-                    "location_coverage", "enforcement", "duration_seconds",
-                ):
-                    self.assertEqual(row[key], check[key], key)
-                selected = check.get("selection")
-                self.assertEqual(row["selection"], None if selected is None else {
-                    key: list(fixture_mapping(report_value(selected, key), key))
-                    for key in ("selected", "left_out")
-                })
-                self.assertTrue({"argv", "diagnostics", "reason"}.isdisjoint(row))
-
-    def assert_identity(self, record: _Record, *, dirty: bool | None = False) -> None:
-        revision = self.git("rev-parse", "--verify", "HEAD^{commit}").stdout.strip()
-        identity = {"revision": revision, "dirty": dirty}
-        self.assertEqual(record["start"], identity)
-        self.assertEqual(record["end"], identity)
-        self.assertEqual(record["attribution_revision"], revision if dirty is False else None)
-
     def assert_result_identity(self, document: _Record) -> None:
         revision = self.git("rev-parse", "HEAD").stdout.strip()
         status = subprocess.run(
@@ -597,31 +530,11 @@ allowed_dependencies = []
         self.assertEqual({"revision": document["revision"], "dirty": document["dirty"]},
                          {"revision": revision, "dirty": dirty})
 
-    def assert_json_ledger(
-        self, result: subprocess.CompletedProcess[str], document: _Record, *, status: int = 0,
-    ) -> _Record:
-        self.assertEqual(result.returncode, status, output(result))
-        record = self.read_ledger(result.stdout, result.stderr)
-        self.assert_ids(record, self.expected_ids())
-        self.assert_json_evidence(result, document, record)
-        return record
-
     def assert_identity_run(self, *args: str) -> _Record:
         result, document = self.run_json(*args)
         self.assertEqual(result.returncode, 0, output(result))
         self.assert_result_identity(document)
         return document
-
-    def assert_ledger_identity_run(self, *args: str, dirty: bool | None) -> _Record:
-        result, _ = self.run_json(*self.ledger_args, *args)
-        record = self.read_ledger(result.stdout, result.stderr)
-        self.assertEqual(result.returncode, 0, output(result))
-        self.assert_ids(record, self.expected_ids())
-        self.assert_identity(record, dirty=dirty)
-        if report_value(record, "end", "revision") is not None:
-            revision = self.git("rev-parse", "HEAD").stdout.strip()
-            self.assertEqual(report_value(record, "end", "revision"), revision)
-        return record
 
     def test_empty_targeted_diff_keeps_runtime_and_records_real_execution(self) -> None:
         argv = ["{python}", str(GATE / "quality_gate" / "test_shards.py"), "-s", "tests"]
@@ -943,26 +856,6 @@ enforcement = "enforced"
         result, _ = self.run_json()
         self.assertEqual(result.returncode, 0, output(result))
 
-    def test_unwritable_ledger_path_preserves_the_gate_exit_status(self) -> None:
-        self.ledger_path.mkdir()
-        prefix = f"check: cannot write the gate ledger to {self.ledger_path}:"
-        for args in ((), ("--json",)):
-            with self.subTest(args=args):
-                log = self.merged_check(*self.ledger_args, *args, status=2)
-                self.assertNotIn("check: passed", log)
-                message = log.splitlines()[-1]
-                self.assertTrue(message.startswith(prefix), message)
-                self.assertIn(os.strerror(errno.EISDIR), message)
-        result, document = self.run_json(*self.ledger_args)
-        self.assertEqual(result.returncode, 2, output(result))
-        self.assertTrue(report_text(document, "error").startswith(prefix), document["error"])
-        self.assertEqual(result.stderr.splitlines()[-1], document["error"])
-        self.ledger_path.rmdir()
-        successful, document = self.run_json(*self.ledger_args)
-        record = self.read_ledger(successful.stdout, successful.stderr)
-        self.assert_ids(record, self.expected_ids())
-        self.assert_json_evidence(successful, document, record)
-
     def merged_check(self, *args: str, status: int = 0) -> str:
         argv = self.gate_arguments(("check", *args), repo=None, include_repo=True)
         log = subprocess.run(
@@ -1007,41 +900,6 @@ enforcement = "enforced"
         ]))
         log = self.merged_check(status=1)
         self.assertIn("fixture diagnostic", log)
-
-    def test_failed_ledger_write_preserves_an_unwind(self) -> None:
-        error = policy.GateError("original check error")
-        self.ledger_path.mkdir()
-        with mock.patch.object(checks, "_run_check", side_effect=error):
-            result, document = self.run_json(*self.ledger_args)
-        self.assertEqual(result.returncode, 1, output(result))
-        self.assertEqual(document["error"], str(error))
-        message, = error.__notes__
-        self.assertIn(f"check: cannot write the gate ledger to {self.ledger_path}:", message)
-        self.assertIn(os.strerror(errno.EISDIR), message)
-        self.assertEqual(result.stderr.splitlines()[-1], message)
-
-    def test_failed_git_sample_preserves_an_unwind_and_its_ledger(self) -> None:
-        self.commit_all()
-        error = policy.GateError("original check error")
-        diagnostic = "fatal: cannot sample the endpoint"
-        argv = files.git_argv(self.repo, "status", "--porcelain")
-        sample_error = files.GitInspectionError(diagnostic, argv)
-        start = gate_result.consumer_identity(self.repo, strict=True)
-        with (
-            mock.patch.object(checks, "_run_check", side_effect=error),
-            mock.patch.object(gate_result, "consumer_identity", side_effect=(start, sample_error)),
-        ):
-            result, document = self.run_json(*self.ledger_args, "--full")
-        record = self.read_ledger(result.stdout, result.stderr)
-        self.assertEqual(result.returncode, 1, output(result))
-        self.assertEqual(document["error"], str(error))
-        self.assertIn(diagnostic, result.stderr)
-        self.assertEqual((record["decision"], record["termination"]), ("error", "GateError"))
-        self.assertEqual(record["start"], start)
-        self.assertEqual(record["end"], {"revision": None, "dirty": None})
-        self.assertFalse(record["complete"])
-        self.assertIsNone(record["attribution_revision"])
-
 
     def test_authorized_trusted_run_uses_the_candidate_policy_digest(self) -> None:
         self.add_file("tools.lock.toml", "")
@@ -1170,120 +1028,6 @@ enforcement = "enforced"
 
 
 class LedgerBoundaryTests(FixtureCase):
-    def test_preflight_never_calls_writer(self) -> None:
-        path = self.base / "evidence.jsonl"
-        with mock.patch.object(gate_result, "append_ledger", create=True) as append:
-            for previous in (None, b'{"schema":1}\n'):
-                if previous is not None:
-                    path.write_bytes(previous)
-                for options in (("--only", "missing"), ("--base", "missing"), ("--prune", "missing")):
-                    result, document = self.run_json("--ledger", str(path), *options)
-                    self.assertEqual(result.returncode, 2, output(result))
-                    self.assertIn("missing", report_text(document, "error"))
-                    self.assertNotIn("unrecognized arguments", report_text(document, "error"))
-                    append.assert_not_called()
-                    self.assertEqual(path.read_bytes() if path.exists() else None, previous)
-
-    def test_refused_first_publication_leaves_destination_absent(self) -> None:
-        path = self.base / "evidence.jsonl"
-        error = PermissionError(errno.EACCES, os.strerror(errno.EACCES))
-        with mock.patch.object(os, "link", side_effect=error) as publish:
-            result, document = self.run_json("--ledger", "../evidence.jsonl")
-        publish.assert_called_once()
-        self.assertFalse(path.exists())
-        self.assertEqual(result.returncode, 2, output(result))
-        self.assertIn("../evidence.jsonl", report_text(document, "error"))
-        self.assertIn(os.strerror(errno.EACCES), report_text(document, "error"))
-        self.assertNotIn("check: passed", result.stderr)
-
-    def test_short_write_leaves_partial_tail_and_later_appends_refuse_it(self) -> None:
-        path = self.base / "evidence.jsonl"
-        args = ("--ledger", str(path))
-        before, _ = self.run_json(*args)
-        self.assertEqual(before.returncode, 0, output(before))
-        original = path.read_bytes()
-        write = os.write
-
-        def short_write(fd: int, output_bytes: bytes) -> int:
-            return write(fd, output_bytes[:5])
-
-        with mock.patch.object(gate_result.os, "write", side_effect=short_write):
-            result, document = self.run_json(*args)
-        self.assertEqual(result.returncode, 2, output(result))
-        self.assertIn("short ledger write", report_text(document, "error"))
-        self.assertIn(str(path), report_text(document, "error"))
-        self.assertNotIn("check: passed", result.stderr)
-        self.assertEqual(path.read_bytes(), original + b'{"sch')
-        result, document = self.run_json(*args)
-        self.assertEqual(result.returncode, 2, output(result))
-        self.assertIn("incomplete record", report_text(document, "error"))
-        self.assertEqual(path.read_bytes(), original + b'{"sch')
-
-    def test_first_record_race_appends_to_the_destination_published_by_another_writer(self) -> None:
-        path = self.base / "evidence.jsonl"
-        first = b'{"schema":1,"run_id":"another"}\n'
-        link = os.link
-
-        def publish_after_another_writer(
-            source: Path | str, destination: Path, *,
-            src_dir_fd: int | None = None, follow_symlinks: bool = True,
-        ) -> None:
-            path.write_bytes(first)
-            link(source, destination, src_dir_fd=src_dir_fd, follow_symlinks=follow_symlinks)
-
-        with mock.patch.object(os, "link", side_effect=publish_after_another_writer):
-            result, document = self.run_json("--ledger", str(path))
-        self.assertEqual(result.returncode, 0, output(result))
-        previous, appended = path.read_bytes().splitlines(keepends=True)
-        self.assertEqual(previous, first)
-        self.assertEqual(json.loads(appended)["decision"], document["decision"])
-
-    def test_unhandled_unwind_keeps_a_null_status(self) -> None:
-        path = self.base / "evidence.jsonl"
-        config = load_config(self.repo)
-        error = RuntimeError("unhandled dispatch")
-        with (
-            mock.patch.object(checks, "_run_check", side_effect=error),
-            contextlib.redirect_stdout(io.StringIO()),
-            self.assertRaises(RuntimeError) as raised,
-        ):
-            checks.command_check(self.repo, config, options=checks.CheckOptions(ledger_path=str(path)))
-        self.assertIs(raised.exception, error)
-        line, = path.read_bytes().splitlines()
-        record = json.loads(line)
-        self.assertIsNone(record["exit_status"])
-        self.assertEqual(record["termination"], "RuntimeError")
-        self.assertFalse(record["complete"])
-
-    def test_invalid_path_objects_and_missing_parents_are_refused(self) -> None:
-        link = self.base / "dangling"
-        missing = self.base / "target"
-        link.symlink_to(missing)
-        fifo = self.base / "fifo"
-        os.mkfifo(fifo)
-        absent = self.base / "absent" / "ledger"
-        for path in (link, fifo, absent):
-            with self.subTest(path=path):
-                result, document = self.run_json("--ledger", str(path))
-                self.assertEqual(result.returncode, 2, output(result))
-                self.assertIn(str(path), report_text(document, "error"))
-                self.assertNotIn("check: passed", result.stderr)
-        self.assertTrue(link.is_symlink())
-        self.assertFalse(missing.exists())
-        self.assertTrue(fifo.is_fifo())
-        self.assertFalse(absent.parent.exists())
-
-    def test_relative_destination_uses_invocation_directory(self) -> None:
-        cwd = self.base / "invocation"
-        cwd.mkdir()
-        result = self.run_qg("check", "--json", "--ledger", "evidence.jsonl", cwd=cwd, repo=self.repo)
-        document = self.parse_json(result)
-        self.assertEqual(result.returncode, 0, output(result))
-        lines = (cwd / "evidence.jsonl").read_bytes().splitlines()
-        self.assertEqual(len(lines), 1)
-        self.assertEqual(json.loads(lines[0])["decision"], document["decision"])
-        self.assertFalse((self.repo / "evidence.jsonl").exists())
-
     def test_builtin_error_argv_comes_from_the_failed_probe(self) -> None:
         run = files.run
         failed = []

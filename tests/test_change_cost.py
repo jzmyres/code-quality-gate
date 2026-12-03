@@ -87,7 +87,7 @@ class ChangeCostTests(FixtureCase):
                 self.repo,
                 config,
                 selection=checks._RunSelection(requested=[], only_ids=None, scope=scope, json_output=False),
-                recording=checks._RunRecords(results=[], ledger=None),
+                results=[],
             )
         extract.assert_not_called()
         dependencies.assert_not_called()

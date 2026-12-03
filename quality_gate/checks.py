@@ -13,10 +13,9 @@ import signal
 import sys
 import tempfile
 import time
-import uuid
 from collections.abc import Callable, Iterable, Iterator
 from contextvars import ContextVar
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 from types import FrameType
 from typing import Final, Literal, TextIO
@@ -236,24 +235,9 @@ class _InventoryCodes:
 
 
 @dataclass(frozen=True, kw_only=True)
-class _DispatchResults:
-    results: list[CheckResult]
-    ledger: _LedgerRun | None
-
-
-@dataclass(frozen=True, kw_only=True)
 class _PolicySelection:
     selected_checks: list[CheckDef]
     base_override: DiffBaseOverride | None
-
-
-@dataclass(frozen=True, kw_only=True)
-class _PolicyRecords:
-    results: list[CheckResult] | None = None
-    ledger: _LedgerRun | None = None
-
-
-_DEFAULT_POLICY_RECORDS = _PolicyRecords()
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -298,31 +282,9 @@ class _RunSelection:
 
 
 @dataclass(frozen=True, kw_only=True)
-class _RunRecords:
-    results: list[CheckResult]
-    ledger: _LedgerRun | None
-
-
-@dataclass(frozen=True, kw_only=True)
-class _CheckTerminal:
-    end: gate_result.ConsumerIdentity
-    status: int | None
-    termination: str | None = None
-
-
-@dataclass(frozen=True, kw_only=True)
-class _InterruptedRun:
-    results: list[CheckResult]
-    document: gate_result.RunDocument
-    error: BaseException
-
-
-@dataclass(frozen=True, kw_only=True)
 class _PruneCompletion:
     code: int
     json_output: bool
-    ledger: _LedgerRun | None
-    writes: list[bool]
     trust: Trust | None
 
 
@@ -334,27 +296,12 @@ class _PrunePublication:
 
 
 @dataclass(frozen=True, kw_only=True)
-class _RecordedCompletion:
-    code: int
-    ledger: _LedgerRun | None
-    writes: list[bool]
-
-
-@dataclass(frozen=True, kw_only=True)
-class _LedgerCompletion:
-    end: gate_result.ConsumerIdentity | None
-    code: int
-    writes: list[bool]
-
-
-@dataclass(frozen=True, kw_only=True)
 class CheckOptions:
-    """Represent parsed command controls for output, selection, mutation and the ledger."""
+    """Represent parsed command controls for output, selection and mutation."""
     json_output: bool = False
     prune_ids: list[str] | None = None
     only_ids: list[str] | None = None
     scope: CheckScope | None = None
-    ledger_path: str | None = None
     map_path: str | None = None
     record: tuple[str, str] | None = None
 
@@ -568,47 +515,6 @@ def _remove_run_directory(directory: tempfile.TemporaryDirectory[str], *, report
             raise _RunCleanupError(message) from error
 
 
-@dataclass
-class _LedgerRun:
-    destination: Path
-    supplied: str
-    run_id: str | None = None
-    selected: list[str] | None = None
-    scope: CheckScope = field(default_factory=requested_scope)
-    start: gate_result.ConsumerIdentity = field(default_factory=gate_result.unknown_identity)
-    interrupted: gate_result.InterruptedCheck | None = None
-
-    @contextlib.contextmanager
-    def dispatch(self, identifier: str, check: CheckDef | None) -> Iterator[None]:
-        started = time.monotonic()
-        try:
-            yield
-        except BaseException as error:
-            self.interrupted = gate_result.InterruptedCheck(
-                id=identifier, adapter=check.adapter if check else identifier,
-                metric_version=check.metric_version if check else f"{identifier}/1",
-                execution="interrupted", outcome=None, satisfied=None,
-                duration_seconds=round(time.monotonic() - started, 6),
-                termination=type(error).__name__,
-            )
-            raise
-
-
-def _begin_ledger(
-    ledger: _LedgerRun, root: Path, selected: list[str] | None, scope: CheckScope,
-) -> None:
-    ledger.selected = selected
-    ledger.scope = scope
-    ledger.run_id = str(uuid.uuid4())
-    ledger.start = gate_result.consumer_identity(root, strict=True)
-
-
-def _dispatch_attempt(
-    ledger: _LedgerRun | None, identifier: str, check: CheckDef | None = None,
-) -> contextlib.AbstractContextManager[None]:
-    return ledger.dispatch(identifier, check) if ledger is not None else contextlib.nullcontext()
-
-
 def _run_selected_check(
     check: CheckDef,
     directory: Path,
@@ -676,19 +582,18 @@ def _dispatch_configured_checks(
     *,
     workspace: CheckInventory,
     dependencies: _DispatchDependencies,
-    recording: _DispatchResults,
+    results: list[CheckResult],
 ) -> None:
-    prior = {result.id: result for result in recording.results if result.id == INVENTORY}
+    prior = {result.id: result for result in results if result.id == INVENTORY}
     for check in checks:
-        with _dispatch_attempt(recording.ledger, check.id, check):
-            outcome = _run_selected_check(
-                check,
-                directory,
-                prior,
-                workspace=workspace,
-                dependencies=dependencies,
-            )
-            recording.results.append(outcome)
+        outcome = _run_selected_check(
+            check,
+            directory,
+            prior,
+            workspace=workspace,
+            dependencies=dependencies,
+        )
+        results.append(outcome)
         if not _read_only_graph_check(check.adapter):
             dependencies.graph_cache.clear()
         prior[check.id] = outcome
@@ -699,10 +604,9 @@ def _policy_results(
     *,
     workspace: CheckInventory,
     selection: _PolicySelection,
-    recording: _PolicyRecords = _DEFAULT_POLICY_RECORDS,
+    results: list[CheckResult] | None = None,
 ) -> list[CheckResult]:
     base_override = selection.base_override
-    results = recording.results
     if results is None:
         results = []
     if base_override is None:
@@ -718,7 +622,7 @@ def _policy_results(
         directory,
         workspace=workspace,
         dependencies=_DispatchDependencies(diff=base_override, graph_cache=graph_cache),
-        recording=_DispatchResults(results=results, ledger=recording.ledger),
+        results=results,
     )
     return results
 
@@ -727,11 +631,10 @@ def run_policy_checks(
     *,
     workspace: CheckInventory,
     selection: CheckSelectionPlan = _DEFAULT_CHECK_SELECTION_PLAN,
-    recording: _PolicyRecords = _DEFAULT_POLICY_RECORDS,
+    results: list[CheckResult] | None = None,
 ) -> list[CheckResult]:
     """Execute selected adapters in policy order inside a temporary evidence directory."""
     config = workspace.config
-    results = recording.results
     selected = list(config.checks) if selection.selected_ids is None else selection.selected_ids
     selected_checks = [config.checks[identifier] for identifier in selected]
     run_directory = temporary_directory(prefix="qg-run-")
@@ -745,7 +648,7 @@ def run_policy_checks(
                     selected_checks=selected_checks,
                     base_override=selection.base_override,
                 ),
-                recording=_PolicyRecords(results=results, ledger=recording.ledger),
+                results=results,
             )
         except BaseException:
             _remove_run_directory(run_directory, report=True)
@@ -1268,13 +1171,11 @@ def _selected_check_ids(config: Config, only_ids: list[str] | None) -> list[str]
 
 
 def _run_builtins(
-    root: Path, config: Config, results: list[CheckResult], ledger: _LedgerRun | None,
+    root: Path, config: Config, results: list[CheckResult],
 ) -> tuple[list[str], dict[str, str], int]:
-    with _dispatch_attempt(ledger, "inventory"):
-        inventory, files, classes, code = inventory_check(root, config)
-        results.append(inventory)
-    with _dispatch_attempt(ledger, HYGIENE):
-        results.append(_hygiene_check(root, config))
+    inventory, files, classes, code = inventory_check(root, config)
+    results.append(inventory)
+    results.append(_hygiene_check(root, config))
     return files, classes, code
 
 
@@ -1282,11 +1183,10 @@ def _check_command(
     root: Path,
     config: Config,
     results: list[CheckResult],
-    ledger: _LedgerRun | None,
     *,
     selection: _FinalizeSelection,
 ) -> None:
-    files, classes, code = _run_builtins(root, config, results, ledger)
+    files, classes, code = _run_builtins(root, config, results)
     if selection.selected is not None and "module-graph" not in selection.selected:
         validate_contract_selection(config, classes)
     token = _PRUNE_TARGETS.set(frozenset(_expand_prune_ids(config, selection.prune_ids)))
@@ -1299,7 +1199,7 @@ def _check_command(
                 selected_ids=selection.selected,
                 base_override=selection.scope.judged,
             ),
-            recording=_PolicyRecords(results=results, ledger=ledger),
+            results=results,
         )
     finally:
         _PRUNE_TARGETS.reset(token)
@@ -1457,7 +1357,7 @@ def _run_check_engine(
     config: Config,
     *,
     selection: _RunSelection,
-    recording: _RunRecords,
+    results: list[CheckResult],
 ) -> tuple[int, gate_result.RunDocument]:
     requested = selection.requested
     scope = selection.scope
@@ -1470,8 +1370,6 @@ def _run_check_engine(
     scope.judged.pin(root, _policy_diff_references(config, selected))
     day = datetime.date.today()
     scope.evaluation_date = day.isoformat()
-    if recording.ledger is not None:
-        _begin_ledger(recording.ledger, root, selected, scope)
     token = RUN_DATE.set(day)
     try:
         with _check_output(json_output=selection.json_output):
@@ -1487,8 +1385,7 @@ def _run_check_engine(
             finalize_selection = _FinalizeSelection(
                 prune_ids=requested, selected=selected, scope=scope, baselines=baselines, layer_order=order,
             )
-            results = recording.results
-            _check_command(root, config, results, recording.ledger, selection=finalize_selection)
+            _check_command(root, config, results, selection=finalize_selection)
             _assign_causes(config, results)
             partial = selected is not None
             obligations = gate_result.obligations(config, results, partial=partial)
@@ -1531,75 +1428,6 @@ def _finish_check_layers(
         document["decision"] = "rejected"
         return 1
     return code
-
-
-def _append_check_evidence(
-    config: Config,
-    ledger: _LedgerRun,
-    results: list[CheckResult],
-    document: gate_result.RunDocument,
-    *,
-    terminal: _CheckTerminal,
-) -> None:
-    assert ledger.run_id is not None
-    version = document["gate_version"] if "gate_version" in document else gate_result.gate_version()
-    record = gate_result.ledger_record(
-        document=document,
-        identity=gate_result.LedgerIdentity(
-            run_id=ledger.run_id,
-            start=ledger.start,
-            end=terminal.end,
-            version=version,
-            digest=config.policy_sha256,
-        ),
-        selection=gate_result.LedgerSelection(selected=ledger.selected, scope=ledger.scope, results=results),
-        terminal=gate_result.LedgerTerminal(
-            interrupted=ledger.interrupted,
-            status=terminal.status, termination=terminal.termination,
-        ),
-    )
-    gate_result.append_ledger(ledger.destination, ledger.supplied, record)
-
-
-def _unwind_identity(root: Path, error: BaseException) -> gate_result.ConsumerIdentity:
-    if not isinstance(error, GitInspectionError):
-        try:
-            return gate_result.consumer_identity(root, strict=True)
-        except GitInspectionError as sample_error:
-            error.add_note(str(sample_error))
-    return gate_result.unknown_identity()
-
-
-def _unwind_terminal(root: Path, error: BaseException) -> _CheckTerminal:
-    end = _unwind_identity(root, error)
-    status = error.exit_code if isinstance(error, GateError) else None
-    termination = "RunCleanupError" if isinstance(error, _RunCleanupError) else type(error).__name__
-    return _CheckTerminal(end=end, status=status, termination=termination)
-
-
-def _append_during_unwind(
-    root: Path,
-    config: Config,
-    ledger: _LedgerRun | None,
-    *,
-    interrupted: _InterruptedRun,
-) -> None:
-    document = interrupted.document
-    error = interrupted.error
-    if ledger is None or ledger.run_id is None:
-        return
-    if isinstance(error, GitInspectionError):
-        document = {"gate_version": "unknown: verification did not complete", **document}
-    try:
-        _append_check_evidence(
-            config,
-            ledger,
-            interrupted.results,
-            document,
-            terminal=_unwind_terminal(root, error),
-        )
-    except Exception as append_error:
-        error.add_note(str(append_error))
 
 
 def _publish_check(
@@ -1650,23 +1478,6 @@ def _check_selection(root: Path, options: CheckOptions) -> _RunSelection:
     )
 
 
-def _sample_ledger_end(
-    root: Path, config: Config, ledger: _LedgerRun | None,
-    results: list[CheckResult], document: gate_result.RunDocument,
-) -> gate_result.ConsumerIdentity | None:
-    if ledger is None or ledger.run_id is None:
-        return None
-    try:
-        return gate_result.consumer_identity(root, strict=True)
-    except GitInspectionError as error:
-        _append_during_unwind(
-            root,
-            config,
-            ledger,
-            interrupted=_InterruptedRun(results=results, document=document, error=error))
-        raise
-
-
 def _finish_prune(
     config: Config,
     requested: list[str],
@@ -1684,9 +1495,8 @@ def _finish_prune(
     if document["decision"] == "blocked":
         document["prune"]["reason"] = "protected inputs were not authorized"
         return code
-    _prepare_baseline_ledger(completion.ledger)
     order = document["layer_order"]
-    publication = _PrunePublication(writes=completion.writes, trust=completion.trust, entries={})
+    publication = _PrunePublication(writes=[], trust=completion.trust, entries={})
     with _check_output(json_output=completion.json_output):
         if _layer_comparison_failed(order):
             document["prune"]["reason"] = "layer order unavailable or refused"
@@ -1716,11 +1526,6 @@ def _pruned_result(
     if prune["performed"] and prune["reason"] is not None:
         return 2
     return _decision_exit_code(document["decision"], requested, prune)
-
-
-def _prepare_baseline_ledger(ledger: _LedgerRun | None) -> None:
-    if ledger is not None:
-        gate_result.prepare_ledger(ledger.destination, ledger.supplied)
 
 
 def _record_ratchet(check: CheckDef, result: CheckResult, reason: str) -> list[BaselineEntry]:
@@ -1830,15 +1635,14 @@ def _finish_record(
     results: list[CheckResult],
     document: gate_result.RunDocument,
     *,
-    completion: _RecordedCompletion,
+    code: int,
 ) -> int:
     layer, reason = request
     record = gate_result.RecordReport(layer=layer, entries={}, reason=None)
     document["record"] = record
-    _prepare_baseline_ledger(completion.ledger)
-    if completion.code == 2:
+    if code == 2:
         record["reason"] = document["error"]
-        return completion.code
+        return code
     try:
         candidates = _record_candidates(config, layer, reason, results)
         _write_recorded(config, results, candidates)
@@ -1847,40 +1651,7 @@ def _finish_record(
         print(f"check: record {layer}: {error}", file=sys.stderr)
         return 1
     record["entries"] = {identifier: len(entries) for identifier, entries in candidates.items()}
-    if candidates:
-        completion.writes.append(True)
     return 0
-
-
-def _finish_ledger(
-    config: Config,
-    ledger: _LedgerRun | None,
-    results: list[CheckResult],
-    document: gate_result.RunDocument,
-    *,
-    completion: _LedgerCompletion,
-) -> int:
-    if completion.end is None:
-        return completion.code
-    assert ledger is not None
-    if any(completion.writes):
-        completion.end["dirty"] = True
-    try:
-        _append_check_evidence(
-            config,
-            ledger,
-            results,
-            document,
-            terminal=_CheckTerminal(end=completion.end, status=completion.code))
-    except UsageError as error:
-        if not completion.writes:
-            raise
-        if gate_result.MAP_RECORD_SCOPE not in document:
-            document["prune"]["performed"] = True
-        document["decision"] = "error"
-        document["error"] = str(error)
-        return error.exit_code
-    return completion.code
 
 
 def _publish_check_map(document: gate_result.RunDocument, path: str | None) -> None:
@@ -1901,31 +1672,14 @@ def command_check(
     """Run policy checks and publish the chosen report, returning the corresponding process status."""
     selection = _check_selection(root, options)
     json_output = selection.json_output
-    ledger_path = options.ledger_path
     record = options.record
-    ledger = _LedgerRun(Path.cwd() / ledger_path, ledger_path) if ledger_path is not None else None
     results: list[CheckResult] = []
     notices: list[str] = []
-    document: gate_result.RunDocument = {}
-    try:
-        with _check_trust(trust) as activation:
-            with activation:
-                code, document = _run_check_engine(
-                    root,
-                    config,
-                    selection=selection,
-                    recording=_RunRecords(results=results, ledger=ledger),
-                )
-            if trust is not None:
-                code, document = trust.finish(code, document, notices=notices)
-    except BaseException as error:
-        _append_during_unwind(
-            root, config, ledger,
-            interrupted=_InterruptedRun(results=results, document=document, error=error),
-        )
-        raise
-    end = _sample_ledger_end(root, config, ledger, results, document)
-    writes: list[bool] = []
+    with _check_trust(trust) as activation:
+        with activation:
+            code, document = _run_check_engine(root, config, selection=selection, results=results)
+        if trust is not None:
+            code, document = trust.finish(code, document, notices=notices)
     if record is None:
         code = _finish_prune(
             config,
@@ -1933,20 +1687,11 @@ def command_check(
             results,
             document,
             completion=_PruneCompletion(
-                code=code, json_output=json_output, ledger=ledger, writes=writes, trust=trust,
+                code=code, json_output=json_output, trust=trust,
             ),
         )
     else:
-        code = _finish_record(
-                   config,
-                   record,
-                   results,
-                   document,
-                   completion=_RecordedCompletion(code=code, ledger=ledger, writes=writes))
-    code = _finish_ledger(
-        config, ledger, results, document,
-        completion=_LedgerCompletion(end=end, code=code, writes=writes),
-    )
+        code = _finish_record(config, record, results, document, code=code)
     _publish_check_map(document, options.map_path)
     _publish_check(document, results, notices, json_output=json_output)
     return code
