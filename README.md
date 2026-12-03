@@ -75,7 +75,7 @@ in how each one invokes the gate.
 
 | Consumer | Language | `[code]` | Classes, then checks | How it runs the gate |
 | --- | --- | --- | --- | --- |
-| This repository | Python, with Emacs Lisp helpers and a Git hook | `*.py`, `*.sh`, `*.el`; shebangs `sh`, `bash`, `python*` | `entry`, `python`, `test`, `hooks`, `elisp`, `elisp-suite`, `config`, `build`, `doc`; `lint`, `clones`, `tests` (`python_tests`), `crap` (`python_crap`), `shape`, `variant-dispatch` (`variant_dispatch`), `parallel-variants` (`parallel_variants`), `verification`, `elisp-tests`, `elisp-crap`, `secrets`, `dead-code` (`dead_code`) | `make check` runs `python3 -I qg.py check --full`. CI runs on pushes to `main` and on manual dispatch. |
+| This repository | Python, with Emacs Lisp helpers and a Git hook | `*.py`, `*.sh`, `*.el`; shebangs `sh`, `bash`, `python*` | `python`, `entry`, `test`, `hooks`, `elisp`, `elisp-suite`, `config`, `build`, `make-toml`, `doc`, `fixture`. Checks in policy order are `module-contracts`, `secrets`, `dead-code`, `module-graph`, `module-tree`, `tree-edges`, `surface-owner`, `api-shape`, `lint`, `names`, `types`, `untyped-interior`, `clones`, `source-chars`, `comments`, `swallowed_errors`, `compat_shims`, `speculative_generality`, `domain_model`, `env_surface`, `tests`, `crap`, `shell-crap`, `shape`, `native-shape`, `variant-dispatch`, `parallel-variants`, `verification`, `elisp-tests`, `elisp-crap`, `test-cost`, and `fails-first`. | `make check` runs `python3 -I qg.py check --full`. CI runs on pushes to `main` and on manual dispatch. |
 | A shell and Python agent harness | Shell and Python | `*.py`, `*.sh`; shebangs `sh`, `bash`, `python*` | `python`, `test`, `shell-tested`, `shell-sourced`, `shell-probe`, `config`, `build`, `doc`, `gate`; command checks for Ruff, ShellCheck and JSON, `clones`, `tests` (`python_tests`), `crap` (`python_crap`), `verification` | A runner gates each candidate with `--policy-from` the last landed commit |
 | An Emacs Lisp editor configuration | Emacs Lisp, with shell helpers | Emacs Lisp sources and their shell helpers | `modules`, `tools`, `suites`, `startup`, `shell`, `config`, `data`, `docs`, `fixture`, `gate`; `emacs-tests`, `tooling-tests` (`elisp_tests`), `emacs-crap`, `tooling-crap` (`elisp_crap`), byte compilation, Checkdoc, `shellcheck` (`command`) | Ran beside its own older gate, recording parity first |
 
@@ -1492,10 +1492,12 @@ threshold of `0`. The adapter accepts no `baseline` key.
 * **PTW-SU**, pass-through wrapper, single-use, untested. An added function's body, after an
   optional docstring, is exactly one call (or `return CALL`, with or without `await`) that forwards
   each of its own parameters exactly once and whose other values are constants, the callee is not
-  its own parameter, and the function has exactly one call site and no direct test. A method's
+  its own parameter, and the function has exactly one outside call site, no outside function
+  value reference, and no direct test. A method's
   leading `self` or `cls` is not a parameter.
 * **SCC**, single-caller chain. Among the added functions, an edge `f -> g` exists when `g`'s only
-  call site is inside `f`; a chain deeper than `max_chain` fails, naming every function in it. A
+  outside call site is inside `f` and `g` has no outside function value reference. A chain
+  deeper than `max_chain` fails, naming every function in it. A
   chain head that branches reports only its deepest path, so each function appears in one finding.
 * **LTC**, lower-threshold token clone. Two functions added by the same commit, both production and
   neither an ancestor of the other, whose bodies share a normalised token run of
@@ -1508,7 +1510,7 @@ threshold of `0`. The adapter accepts no `baseline` key.
   argument (including a keyword argument), registry or mapping entry, assignment, or return value
   counts. In Emacs Lisp, any occurrence of the function's symbol outside its own definition
   counts, including quoted data, `pcase` patterns, and property lists. Comments and strings supply
-  no use evidence. PTW-SU and SCC count direct call sites. In changed scope, UNCALLED checks added
+  no use evidence. In changed scope, UNCALLED checks added
   definitions and surviving definitions that lost their last outside call or function value
   reference. A finding points to the current definition. Matching uses the callable's name, so an
   unrelated name with the same spelling can count as a use. A string such as `"handle"` in

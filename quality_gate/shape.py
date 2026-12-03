@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import itertools
 import time
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol
@@ -22,6 +22,7 @@ from typing import Protocol
 from . import policy
 from .adapter_core import AdapterContext, AdapterDescriptor, LanguageRegistry
 from .files import (
+    GitInspectionError,
     INTERPRETER_LANGUAGE,
     SOURCE_LANGUAGE_BY_SUFFIX,
     DiffBase,
@@ -243,8 +244,15 @@ def _hunks(raw: bytes) -> tuple[set[str], dict[str, set[int]]]:
     return paths, added
 
 
+def _base_blob(root: Path, base: str, path: str) -> bytes:
+    try:
+        return git(root, ["show", f"{base}:{path}"], "git show")
+    except GitInspectionError as error:
+        raise GateError(f"python-shape: base content for {path}: {error}") from error
+
+
 def _live_added_lines(root: Path, base: str, path: str, source_bytes: bytes) -> set[int]:
-    previous = git(root, ["show", f"{base}:{path}"], "shape base content")
+    previous = _base_blob(root, base, path)
     with temporary_directory(prefix="qg-live-diff-") as directory:
         before, after = Path(directory) / "before", Path(directory) / "after"
         before.write_bytes(previous)
@@ -319,10 +327,7 @@ class BaseSources:
 
     def blob(self, relative: str) -> bytes:
         """Read a file from the pinned base tree without using working-tree contents."""
-        return git(
-            self.root, ["show", f"{self.base}:{relative}"],
-            f"shape base content for {relative}",
-        )
+        return _base_blob(self.root, self.base, relative)
 
 
 def _base_caller_paths(
@@ -526,7 +531,7 @@ def _orphaned_functions(
         definitions = index_definitions(previous, [path])[path]
         for function in functions:
             before = definitions.get(function.identity)
-            if before is not None and _called_outside(prior_uses, before):
+            if before is not None and any(_outside_sites(prior_uses.get(before.final_name, ()), before)):
                 orphans.append(function)
     return tuple(orphans)
 
@@ -756,11 +761,13 @@ def _crap_limit(config: Config, spec: _ShapeSpec) -> float:
 
 
 def _single_call_site(shape: _ShapeInput, function: FunctionShape) -> CallSite | None:
-    """The function's one call site outside its own body, if it has exactly one."""
-    sites = [
-        site for site in shape.uses.calls.get(function.final_name, ())
-        if _outside(site, function)
-    ]
+    """Return the sole outside call when there are no other outside uses."""
+    name = function.final_name
+    references = shape.uses.references.get(name, ())
+    values = (reference for reference in references if not reference.direct_callee)
+    if any(_outside_sites(values, function)):
+        return None
+    sites = list(_outside_sites(shape.uses.calls.get(name, ()), function))
     return sites[0] if len(sites) == 1 else None
 
 
@@ -772,28 +779,22 @@ def _outside(site: CallSite, function: FunctionShape) -> bool:
 
 def _cpf_call_site(shape: _ShapeInput, helper: FunctionShape) -> CallSite | None:
     """Find the single production call to a helper with no test or outside value reference."""
-    if helper.final_name in shape.uses.tests or any(
-        not reference.direct_callee and _outside(reference, helper)
-        for reference in shape.uses.references.get(helper.final_name, ())
-    ):
+    if helper.final_name in shape.uses.tests:
         return None
     return _single_call_site(shape, helper)
 
 
-def _called_outside(
-    calls: dict[str, tuple[CallSite, ...]], function: FunctionShape,
-) -> bool:
-    """Whether a site outside the function's own body names it."""
-    return any(
-        _outside(site, function) for site in calls.get(function.final_name, ())
-    )
+def _outside_sites(sites: Iterable[CallSite], function: FunctionShape) -> Iterator[CallSite]:
+    """Select occurrences outside the callable's own body."""
+    return (site for site in sites if _outside(site, function))
 
 
 def _has_no_use(function: FunctionShape, uses: _ShapeUses) -> bool:
+    name = function.final_name
     return not (
-        function.final_name in uses.tests
-        or _called_outside(uses.calls, function)
-        or _called_outside(uses.references, function)
+        name in uses.tests
+        or any(_outside_sites(uses.calls.get(name, ()), function))
+        or any(_outside_sites(uses.references.get(name, ()), function))
     )
 
 

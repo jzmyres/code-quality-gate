@@ -1476,6 +1476,26 @@ reason = "Shell option lookalike measured by the graph"
                 )
                 self.assertNotIn("measurement", check)
 
+    def test_module_graph_shell_resolves_source_in_block(self) -> None:
+        self.configure_graph(shell=True)
+        script = "{ source ./sibling.sh; }\n"
+        self.add_file("main.sh", script)
+        self.add_file("sibling.sh", "")
+        statement = shell_call(1, "source", "./sibling.sh", script=script)
+        trees = {
+            "main.sh": shell_tree({"Cmd": {"Type": "Block", "Stmts": [statement]}}),
+            "sibling.sh": shell_tree(),
+        }
+        check = self.shell_graph(0, trees)
+        self.assertEqual(
+            report_value(check, "measurement", "edges"), [edge("main.sh", "sibling.sh", 1, "source")]
+        )
+        trees["main.sh"] = shell_tree({"Cmd": {"Type": "Block"}})
+        damaged = self.shell_graph(1, trees, replay={
+            "main.sh": runner.RunResult((), "completed", 0, stdout=b"{ }\n"),
+        })
+        self.assertIn("shfmt parser tree does not reproduce the file", report_text(damaged, "reason"))
+
     def test_module_graph_shell_fails_when_shfmt_cannot_print_json(self) -> None:
         self.configure_graph(shell=True)
         self.add_file("main.sh", "true\n")

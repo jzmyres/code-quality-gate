@@ -280,15 +280,11 @@ def render_json(data):
 """
 
 PTW_PARAMETER_CALLEE = """\
-def main(render):
+def invoke(render):
     return render(render)
 
 
-def render(render):
-    return render(render)
-
-
-main(render)
+invoke(str)
 """
 
 PTW_UNFORWARDED = """\
@@ -852,7 +848,7 @@ class RuleTests(ShapeCase):
     def test_a_pass_through_wrapper_with_one_untested_call_site_fails(self) -> None:
         self.base_commit({"pkg/app.py": PTW_BASE})
         self.commit({
-            "pkg/app.py": PTW_WRAPPED + "\nRENDERER = render_json\n",
+            "pkg/app.py": PTW_WRAPPED,
             "tests/test_app.py": self.names_test("main"),
         })
         finding = self.rejected()
@@ -865,6 +861,15 @@ class RuleTests(ShapeCase):
         self.assertEqual(report_value(finding, "measurement", "forwarded"), ["data"])
         self.assertEqual(report_value(finding, "measurement", "constants"), 2)
         self.assertEqual(finding["location"], "pkg/app.py:8-9")
+
+    def test_a_wrapper_also_passed_as_a_value_is_not_single_use(self) -> None:
+        self.base_commit({"pkg/app.py": PTW_BASE})
+        self.commit({
+            "pkg/app.py": PTW_WRAPPED + '\nRENDERERS = {"json": render_json}\n',
+            "tests/test_app.py": self.names_test("main"),
+        })
+        check = self.accepted()
+        self.assertEqual(report_value(check, "measurement", "added"), 1)
 
     def test_a_wrapper_whose_body_is_more_than_one_statement_passes(self) -> None:
         self.base_commit({"pkg/app.py": PTW_BASE})
@@ -907,7 +912,7 @@ class RuleTests(ShapeCase):
 
     def test_a_chain_deeper_than_the_limit_fails(self) -> None:
         self.base_commit({"pkg/chain.py": "VALUE = 0\n"})
-        self.commit({"pkg/chain.py": chain_module(6) + "\nSTEP = _chain_1\n"})
+        self.commit({"pkg/chain.py": chain_module(6)})
         finding = self.rejected()
         subject = finding["subject"]
         self.assertTrue(report_text(subject).startswith("SCC chain depth 7: "), subject)
@@ -917,6 +922,12 @@ class RuleTests(ShapeCase):
         self.assertEqual(report_value(finding, "measurement", "chain_depth"), 7)
         self.assertEqual(report_value(finding, "measurement", "limit"), 6)
         self.assertEqual(len(report_array(finding, "locations")), 7)
+
+    def test_a_value_reference_breaks_a_single_caller_chain(self) -> None:
+        self.base_commit({"pkg/chain.py": "VALUE = 0\n"})
+        self.commit({"pkg/chain.py": chain_module(6) + "\nSTEP = _chain_1\n"})
+        check = self.accepted()
+        self.assertEqual(report_value(check, "measurement", "added"), 7)
 
     def test_a_chain_at_the_limit_passes(self) -> None:
         self.base_commit({"pkg/chain.py": "VALUE = 0\n"})
@@ -1309,6 +1320,13 @@ class UncalledTests(ShapeCase):
 
 class DiffBaseTests(ShapeCase):
     """--diff-base names the change, and the measurement says which one."""
+
+    def test_base_content_read_error_names_the_check_and_path(self) -> None:
+        self.base_commit({"pkg/app.py": PTW_BASE})
+        base = self.git("rev-parse", "HEAD").stdout.strip()
+        sources = shape.BaseSources(self.repo, base)
+        with self.assertRaisesRegex(policy.GateError, r"^python-shape: base content for pkg/missing\.py:"):
+            sources.blob("pkg/missing.py")
 
     def setUp(self) -> None:
         super().setUp()
