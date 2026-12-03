@@ -33,7 +33,7 @@ from pathlib import Path
 from types import EllipsisType
 from typing import Protocol, TypeGuard, override, runtime_checkable
 
-from . import comments, compat_shims, domain_model, module_graph, names, numeric_literals
+from . import comments, compat_shims, domain_model, module_graph, names
 from . import swallowed_errors, untyped_interior
 from . import speculative_generality as generality
 from .adapter_core import AdapterContext
@@ -369,77 +369,6 @@ def measure_swallowed_errors(
     """Report exception handlers that discard failures the gate expects code to retain."""
     return comments.read_files(
         context.root, files, _python_swallowed, (OSError, SyntaxError, ValueError, RecursionError),
-    )
-
-
-_CONSTANT_NAME = re.compile(r"_?[A-Z][A-Z0-9_]*")
-
-
-def _constant_value(node: ast.AST) -> ast.expr | None:
-    match node:
-        case ast.Assign(targets=[ast.Name(id=name)], value=value) | ast.AnnAssign(
-            target=ast.Name(id=name), value=value,
-        ) if _CONSTANT_NAME.fullmatch(name):
-            return value
-    return None
-
-
-def _python_number(node: ast.AST) -> numeric_literals.Number | None:
-    match node:
-        case ast.Constant(value=(int() | float() | complex()) as value) if not isinstance(value, bool):
-            return value
-        case ast.UnaryOp(
-            op=ast.USub(), operand=ast.Constant(value=(int() | float() | complex()) as value),
-        ) if not isinstance(value, bool):
-            return -value
-    return None
-
-
-def _constant_members(nodes: list[ast.AST], parents: dict[ast.AST, ast.AST]) -> set[ast.AST]:
-    return {
-        member
-        for node in nodes
-        if (value := _constant_value(node)) is not None
-        and isinstance(_import_scope(node, parents), (ast.Module, ast.ClassDef))
-        for member in ast.walk(value)
-    }
-
-
-def _is_fixed_index(node: ast.AST, parent: ast.AST) -> bool:
-    return isinstance(parent, ast.Subscript) and node is parent.slice
-
-
-def _python_numbers(tree: ast.Module) -> Iterator[tuple[ast.expr, numeric_literals.Number]]:
-    nodes = list(ast.walk(tree))
-    parents = _syntax_parents(nodes)
-    constants = _constant_members(nodes, parents)
-    for node, parent in parents.items():
-        number = _python_number(node)
-        if number is None:
-            continue
-        assert isinstance(node, ast.expr)
-        if node not in constants and _python_number(parent) is None and not _is_fixed_index(node, parent):
-            yield node, number
-
-
-def _python_numeric_file(source: Path, path: str) -> list[numeric_literals.Finding]:
-    with tokenize.open(source) as stream:
-        content = stream.read()
-    tree = ast.parse(content, filename=path)
-    numbers = sorted(_python_numbers(tree), key=lambda item: (item[0].lineno, item[0].col_offset))
-    return [
-        numeric_literals.Finding(path, node.lineno, "python", literal, number)
-        for node, number in numbers
-        if (literal := ast.get_source_segment(content, node)) is not None
-    ]
-
-
-def measure_numeric_literals(
-    context: comments.CommentSource, files: list[str],
-) -> tuple[list[numeric_literals.Finding], list[comments.ReadError]]:
-    """Find numeric expressions outside module and class constant definitions."""
-    return comments.read_files(
-        context.root, files, _python_numeric_file, (OSError, SyntaxError, ValueError, RecursionError),
     )
 
 

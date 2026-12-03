@@ -30,7 +30,7 @@ from .type_check import TypesSpec
 
 if TYPE_CHECKING:
     from . import (
-        api_shape, compat_shims, domain_model, names, numeric_literals,
+        api_shape, compat_shims, domain_model, names,
         speculative_generality, swallowed_errors,
     )
     from .test_results import SuiteProbe, SuiteTranslation
@@ -130,7 +130,6 @@ class Language:
     module_initializer: str | None = None
     surfaces: SurfaceDriver | None = None
     shapes: DefinitionShapeDriver | None = None
-    numeric_literals: _CommentDriver[numeric_literals.Finding] | None = None
 
 
 @dataclass(frozen=True)

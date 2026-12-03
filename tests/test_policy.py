@@ -51,6 +51,19 @@ requires = "tests"
 
 
 class PolicyTests(FixtureCase):
+    def test_removed_numeric_literals_check_is_refused(self) -> None:
+        self.write_config(BASE_CONFIG + """
+[checks.numeric-literals]
+adapter = "numeric_literals"
+tier = 1
+enforcement = "advisory"
+""")
+        with self.assertRaisesRegex(
+            policy.ConfigError,
+            r"checks\.numeric-literals\.adapter: expected one of .*, got str 'numeric_literals'$",
+        ):
+            load_config(self.repo)
+
     def test_removed_tree_edges_adapter_is_refused(self) -> None:
         self.write_config(BASE_CONFIG + """
 [checks.legacy-tree]

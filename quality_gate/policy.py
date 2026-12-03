@@ -94,7 +94,6 @@ class AdapterName:
     SPECULATIVE_GENERALITY = "speculative_generality"
     SURFACE_OWNER = "surface_owner"
     SWALLOWED_ERRORS = "swallowed_errors"
-    NUMERIC_LITERALS = "numeric_literals"
     TEST_COST = "test_cost"
     TYPES = "types"
     UNTYPED_INTERIOR = "untyped_interior"
@@ -1200,13 +1199,7 @@ def _threshold_keys(raw: RawTable) -> set[str]:
     return {
         key for key, value in raw.items()
         if key != TIER_FIELD and type(value) in (int, float) and value != 0
-    } | ({"allowed_values"} & raw.keys())
-
-
-def _threshold_reason_expected(key: str) -> str:
-    if key == "allowed_values":
-        return "a configured list of numbers"
-    return "a key with a nonzero numeric value"
+    }
 
 
 def _validate_threshold_reasons(raw: RawTable, path: Path, full_key: str, *, historical: bool) -> None:
@@ -1218,7 +1211,9 @@ def _validate_threshold_reasons(raw: RawTable, path: Path, full_key: str, *, his
     for key, reason in reasons.items():
         reason_key = f"{reasons_key}.{key}"
         if key not in thresholds:
-            raise config_error(path, reason_key, _threshold_reason_expected(key), describe(raw.get(key)))
+            raise config_error(
+                path, reason_key, "a key with a nonzero numeric value", describe(raw.get(key)),
+            )
         read_scalar(path, reason_key, reason, REQUIRED_STRING)
     for key in sorted(thresholds - reasons.keys()):
         raise config_error(path, f"{full_key}.{key}", f"a non-empty reason in {reasons_key}", repr(raw[key]))

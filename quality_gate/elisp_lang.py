@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import json
-import re
 from collections import Counter, defaultdict
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -10,7 +9,7 @@ from functools import partial
 from pathlib import Path, PurePosixPath
 
 from . import compat_shims, domain_model, elisp_batch, gate_result, graph_evidence, module_graph
-from . import numeric_literals, swallowed_errors
+from . import swallowed_errors
 from . import names as naming
 from . import speculative_generality as generality
 from .api_shape import ApiFinding, ApiSources, placeholder_docstring
@@ -373,40 +372,6 @@ def measure_swallowed_errors(
     except (OSError, ValueError, TypeError) as error:
         return [], [ReadError(path, f"cannot read {path}: {error}") for path in files]
     return read_files(context.root, files, partial(_swallowed_file, reports))
-
-
-def _elisp_numeric_value(number: str) -> int | float:
-    """Parse Emacs numbers, including mantissa-prefixed NaN and infinity."""
-    try:
-        return int(number)
-    except ValueError:
-        return float(re.sub(r"[0-9]+e\+(?=NaN$|INF$)", "", number))
-
-
-def _numeric_file(reports: _FormReports, _source: Path, path: str) -> list[numeric_literals.Finding]:
-    findings = []
-    for row in _form_rows(reports, path):
-        match row:
-            case [int() as line, str() as literal, str() as number]:
-                value = _elisp_numeric_value(number)
-                findings.append(numeric_literals.Finding(path, line, "lisp", literal, value))
-            case _:
-                raise ValueError("invalid Emacs numeric literal row")
-    return findings
-
-
-def measure_numeric_literals(
-    context: CommentSource, files: list[str],
-) -> tuple[list[numeric_literals.Finding], list[ReadError]]:
-    """Read positioned numeric literals from batch Emacs."""
-    try:
-        report = _form_batch(
-            context, files, _ELISP_HELPERS / "qg-elisp-numeric.el", "(qg-elisp-numeric-main)",
-        )
-        reports = _form_reports(report, files)
-    except (OSError, ValueError, TypeError) as error:
-        return [], [ReadError(path, f"cannot read {path}: {error}") for path in files]
-    return read_files(context.root, files, partial(_numeric_file, reports))
 
 
 def _elisp_shim_file(

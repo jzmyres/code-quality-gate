@@ -82,12 +82,6 @@ class _AlarmReview:
     fixes: tuple[_AlarmFix, ...] = ()
 
 
-_NUMERIC_LITERAL_FIX = (
-    ":/^behaviour change [(]numeric-literals exempts fixed positions, "
-    "constant definitions and stream descriptors[)]"
-)
-
-
 ALARMS = (
     _AlarmReview(
         adapter=AdapterName.VARIANT_DISPATCH, repository="spacemacs-config", date="2026-12-01",
@@ -122,26 +116,6 @@ ALARMS = (
             test_id="test_shape.SharedShapeTests.test_elisp_pcase_predicate_is_used",
         ),),
     ),
-    _AlarmReview(
-        adapter=AdapterName.NUMERIC_LITERALS, repository="code-quality-gate", date="2026-12-03",
-        findings=125, false_alarms=107,
-        fixes=(
-            _AlarmFix(
-                commit=_NUMERIC_LITERAL_FIX,
-                test_id="test_numeric_literals.NumericLiteralTests."
-                "test_python_exempts_fixed_indices_and_constant_values",
-            ),
-            _AlarmFix(
-                commit=_NUMERIC_LITERAL_FIX,
-                test_id="test_numeric_literals.NumericLiteralTests."
-                "test_elisp_exempts_fixed_indices_and_constant_values",
-            ),
-            _AlarmFix(
-                commit=_NUMERIC_LITERAL_FIX,
-                test_id="test_numeric_literals.NumericLiteralTests.test_shell_exempts_redirection_descriptors",
-            ),
-        ),
-    ),
 )
 
 
@@ -168,7 +142,6 @@ PROFILE = {
     AdapterName.LINT: ProfileRule(0, "lint", required=True),
     AdapterName.MODULE_GRAPH: ProfileRule(0, "module_edges", required=True),
     AdapterName.NAMES: ProfileRule(0, AdapterName.NAMES, required=True),
-    AdapterName.NUMERIC_LITERALS: ProfileRule(0, "numeric_literals", required=False, detector=True),
     AdapterName.PARALLEL_VARIANTS: ProfileRule(0, "shapes", required=False),
     AdapterName.PATH_SCOPE: ProfileRule(0, required=False),
     AdapterName.PYTHON_CRAP: ProfileRule(
