@@ -60,6 +60,7 @@ from .policy import (
 )
 from .runner import (
     COMPLETED,
+    EXECUTION_ERROR,
     default_workers,
     Diagnostics,
     RunLimits,
@@ -1000,20 +1001,16 @@ def _record_digest_field_rows(
     return _matched_digest_fields(record, spans, pointers, declarations)
 
 
-def _digest_field_candidates(
-    findings: Sequence[_Finding], directory: Path,
+def _digest_field_indexes(
+    findings: Sequence[_Finding],
     declarations: dict[str, tuple[digest_fields.Declaration, ...]],
-) -> set[int]:
+) -> dict[str, list[int]]:
     by_path = defaultdict(list)
     for index, row in enumerate(findings):
         path = row.coordinate.path
         if path in declarations and _digest_field_row(row, path):
             by_path[path].append(index)
-    candidates = set()
-    for path, indexes in by_path.items():
-        if (record := _read_record(directory / path)) is not None:
-            candidates.update(_record_digest_field_rows(path, record, findings, indexes, declarations[path]))
-    return candidates
+    return by_path
 
 
 def _verified_digest_field_rows(
@@ -1022,7 +1019,10 @@ def _verified_digest_field_rows(
 ) -> set[int]:
     if not declarations:
         return set()
-    candidates = _digest_field_candidates(findings, directory, declarations)
+    candidates = set()
+    for path, indexes in _digest_field_indexes(findings, declarations).items():
+        if (record := _read_record(directory / path)) is not None:
+            candidates.update(_record_digest_field_rows(path, record, findings, indexes, declarations[path]))
     archives = {index for index in candidates if findings[index].coordinate.path.endswith(".json.gz")}
     return (
         _unique_direct_rows(findings, candidates - archives, run_report, archive_depth=0)
@@ -1179,7 +1179,7 @@ def _scan_reports(
     reports_by_exit = {}
     digest_locations: list[_Coordinate] = []
     unresolved_rows: list[_Finding] = []
-    safe_child = RunResult((), "error", None, error="scanner returned no batch results")
+    safe_child = RunResult((), EXECUTION_ERROR, None, error="scanner returned no batch results")
     for targets, child in batches:
         safe_child = _redacted_child(child)
         findings = sorted(_report(child), key=lambda finding: finding.coordinate)
