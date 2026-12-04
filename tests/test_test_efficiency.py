@@ -314,6 +314,7 @@ class TestEvidenceTests(FixtureCase):
 
     def test_completed_shard_command_requires_valid_evidence(self) -> None:
         self.setup_python()
+        self.enterContext(mock.patch.object(python_tests, "default_workers", return_value=1))
         name = "test_other.Repeated.test_pass"
         for defect in ("absent", "missing", "duplicated", "wrong-id", "duration"):
             with self.subTest(defect=defect):
