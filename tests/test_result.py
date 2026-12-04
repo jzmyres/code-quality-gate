@@ -1285,7 +1285,7 @@ enforcement = "enforced"
         expected_fields = {
             "id", "adapter", "metric_version", "execution", "outcome", "duration_seconds", "satisfied",
             "enforcement", "location_coverage", "resolved_baseline_entries", "unmeasured_baseline_entries",
-            "resolved_base", "selection", "findings",
+            "resolved_base", "selection", "measurement_scope", "findings",
         }
         for row, rendered in zip(report_rows(record, "checks"), report_rows(document, "checks"), strict=True):
             with self.subTest(check=row["id"]):
