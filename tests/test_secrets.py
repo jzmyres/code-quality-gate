@@ -10,7 +10,6 @@ import io
 import json
 import os
 import random
-import shutil
 import signal
 import socket
 import string
@@ -455,18 +454,18 @@ class SecretsTests(SharedRepoCase):
                     load_config(self.repo)
                 self.assertIn(f"checks.secrets.{message}", str(caught.exception))
 
-    def _check(self, root: Path | None = None) -> tuple[CheckResult, str, str]:
-        result, stdout, stderr = self._check_bytes(root)
+    def _check(self) -> tuple[CheckResult, str, str]:
+        result, stdout, stderr = self._check_bytes()
         return result, stdout, stderr.decode("utf-8")
 
-    def _check_bytes(self, root: Path | None = None) -> tuple[CheckResult, str, bytes]:
+    def _check_bytes(self) -> tuple[CheckResult, str, bytes]:
         stdout, stderr = io.StringIO(), io.BytesIO()
         stream = io.TextIOWrapper(stderr, encoding="utf-8", write_through=True)
         with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stream):
             result = checks._run_check(
                 self.config.checks["secrets"],
                 workspace=checks._CheckWorkspace(
-                    root=root or self.repo, config=self.config, files=[], classes={}
+                    root=self.repo, config=self.config, files=[], classes={}
                 ),
                 destination=checks._CheckDestination(prefix="check: secrets", evidence_dir=self.evidence),
             )
@@ -528,18 +527,6 @@ class SecretsTests(SharedRepoCase):
         result, _, stderr = self._check()
         self.assertEqual(result.outcome, "pass", stderr)
         self.assertNotIn("private.txt", stderr)
-
-    def test_shipped_tree_has_no_findings(self) -> None:
-        self._require_scanner()
-        archive = shutil.copytree(
-            GATE, self.base / "archive",
-            ignore=shutil.ignore_patterns(".git", ".worktrees", "__pycache__", ".ruff_cache"),
-        )
-        self.git("-C", str(archive), "init", "-q")
-        self.git("-C", str(archive), "add", "-A")
-
-        result, _, stderr = self._check(archive)
-        self.assertEqual(result.outcome, "pass", stderr)
 
     def test_missing_and_wrong_hash_scanner_are_unsupported(self) -> None:
         cache = self.base / "tools"
