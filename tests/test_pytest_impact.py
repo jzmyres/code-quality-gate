@@ -200,7 +200,7 @@ enforcement = "enforced"
                    "--test-impact", f"{digest}:{self.archive}")
         self.add_file("example.py", _CHOOSE.replace("return 1", "return 2"))
         self.commit_all()
-        measured = self.run_qg(*command, env=self.env(self.default_tool_env() | {"QG_AGENT": "1"}))
+        measured = self.run_qg(*command, env=self.default_tool_env())
         report = self.parse_json(measured)
         self.assertEqual(measured.returncode, 0, output(measured))
         self.assertEqual(report["decision"], "partial")
@@ -232,7 +232,7 @@ enforcement = "enforced"
         result = self.run_qg(
             "preflight", "--policy-from", str(trusted), "--json",
             "--test-node", "tests=tests/test_added.py::test_added",
-            env=self.env(self.default_tool_env() | {"QG_AGENT": "1"}),
+            env=self.default_tool_env(),
         )
         report = self.parse_json(result)
         self.assertEqual(result.returncode, 0, output(result))
@@ -397,9 +397,10 @@ enforcement = "enforced"
     def test_omitted_covering_case_falls_back_and_rejects(self) -> None:
         self.add_file("tests/test_choose.py", _TRUE.replace("in (1, 2)", "== 1") + _FALSE)
         self.add_file("tests/conftest.py", (
-            "import os\n"
+            "from pathlib import Path\n"
+            "import qg_pytest_coverage\n"
             "def pytest_collection_finish(session):\n"
-            "    if os.getenv('QG_PYTEST_SELECTION'):\n"
+            "    if Path(qg_pytest_coverage.__file__).with_name('pytest-selection.json').is_file():\n"
             "        session.items[:] = [item for item in session.items if item.name != 'test_true']\n"
         ))
         trusted = self.anchor()
@@ -410,10 +411,12 @@ enforcement = "enforced"
     def test_skipped_covering_case_falls_back_and_rejects(self) -> None:
         self.add_file("tests/test_choose.py", _TRUE.replace("in (1, 2)", "== 1") + _FALSE)
         self.add_file("tests/conftest.py", (
-            "import os\n"
+            "from pathlib import Path\n"
             "import pytest\n"
+            "import qg_pytest_coverage\n"
             "def pytest_runtest_setup(item):\n"
-            "    if os.getenv('QG_PYTEST_SELECTION') and item.name == 'test_true':\n"
+            "    selection = Path(qg_pytest_coverage.__file__).with_name('pytest-selection.json')\n"
+            "    if selection.is_file() and item.name == 'test_true':\n"
             "        pytest.skip('simulate a missing coverage witness')\n"
         ))
         trusted = self.anchor()
@@ -462,9 +465,9 @@ enforcement = "enforced"
 
     def test_identity_drift_refuses_a_targeted_verdict(self) -> None:
         self.add_file("tests/test_choose.py", (
-            "import os\n"
-            "from pathlib import Path\n" + _TRUE
-            + "    if os.getenv('QG_PYTEST_SELECTION'):\n"
+            "from pathlib import Path\n"
+            "import qg_pytest_coverage\n" + _TRUE
+            + "    if Path(qg_pytest_coverage.__file__).with_name('pytest-selection.json').is_file():\n"
             "        Path('case.toml').write_text('value = 9\\n')\n\n" + _FALSE
         ))
         trusted = self.anchor()

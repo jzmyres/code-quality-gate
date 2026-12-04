@@ -4,7 +4,6 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from functools import partial
-from pathlib import Path
 
 from . import policy, ratchet, static_findings
 from .adapter_core import (
@@ -66,10 +65,6 @@ def _measure_language(
     return driver(source, paths)
 
 
-def _swallowed_errors_spec(raw: policy.RawTable, root: Path, path: Path, key: str) -> policy.ParsedSpec:
-    return occurrence_spec(raw, root, path, key, metric_version="swallowed-errors/1")
-
-
 def _swallowed_occurrence(row: Finding) -> static_findings.Occurrence:
     location = ratchet.Location(row.path, row.line, row.line)
     identity = (row.language, row.construct, row.signature)
@@ -99,8 +94,11 @@ def _run_swallowed_errors(context: AdapterContext) -> CheckResult:
 
 
 
+_swallowed_errors_spec = partial(occurrence_spec, adapter=policy.AdapterName.SWALLOWED_ERRORS)
+
+
 ADAPTER = AdapterDescriptor(
-    "swallowed_errors",
+    policy.AdapterName.SWALLOWED_ERRORS,
     ("baseline",),
     _swallowed_errors_spec,
     _run_swallowed_errors,

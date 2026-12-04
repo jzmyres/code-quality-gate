@@ -59,7 +59,6 @@ _DEFAULT_OUTPUT_PATTERNS = _OutputPatterns()
 
 @dataclass(frozen=True, kw_only=True)
 class _CommandSelection:
-    enforcement: str = "enforced"
     classes: tuple[str, ...] = ("python",)
 
 
@@ -69,7 +68,6 @@ _DEFAULT_COMMAND_SELECTION = _CommandSelection()
 def with_command(
     run: str,
     *,
-    identifier: str = "lint",
     budget: int | None = None,
     patterns: _OutputPatterns = _DEFAULT_OUTPUT_PATTERNS,
     selection: _CommandSelection = _DEFAULT_COMMAND_SELECTION,
@@ -77,17 +75,16 @@ def with_command(
     must_match = patterns.must_match
     tests_pattern = patterns.tests_pattern
     skipped_pattern = patterns.skipped_pattern
-    enforcement = selection.enforcement
     classes = selection.classes
     text = BASE_CONFIG
     for name in classes:
-        text = _add_check_to_class(text, name, identifier)
+        text = _add_check_to_class(text, name, "lint")
     lines = [
         "",
-        f"[checks.{identifier}]",
+        "[checks.lint]",
         'adapter = "command"',
         "tier = 1",
-        f'enforcement = "{enforcement}"',
+        'enforcement = "enforced"',
         f"run = {run}",
     ]
     if budget is not None:
@@ -102,10 +99,8 @@ def with_command(
 
 
 class CommandCheckTests(FixtureCase):
-    def failed_lint(
-        self, *, env: dict[str, str] | None = None
-    ) -> tuple[subprocess.CompletedProcess[str], dict[str, object]]:
-        result, document = self.run_json(env=env)
+    def failed_lint(self) -> tuple[subprocess.CompletedProcess[str], dict[str, object]]:
+        result, document = self.run_json()
         self.assertEqual(result.returncode, 1, output(result))
         return result, self.check_by_id(document, "lint")
 
@@ -246,9 +241,8 @@ class CommandCheckTests(FixtureCase):
 
     def test_unfetched_tool_is_unsupported(self) -> None:
         self.write_config(with_command('["{tool:ruff}", "--version"]'))
-        result, check = self.failed_lint(
-            env={"QG_TOOLS_DIR": str(self.base / "empty-tools")}
-        )
+        self.use_tool_cache(self.base / "empty-tools")
+        result, check = self.failed_lint()
         self.assertEqual(check["outcome"], "unsupported")
         self.assertIn("not installed", result.stderr)
         self.assertIn("tools fetch", result.stderr)

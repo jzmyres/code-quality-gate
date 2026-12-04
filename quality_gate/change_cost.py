@@ -1,7 +1,6 @@
 """Measure the cost of a Git diff from its changed blobs and path metadata."""
 from __future__ import annotations
 
-import tomllib
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
@@ -30,6 +29,9 @@ _LOCK = "tools.lock.toml"
 GIT_DIFF_OPTIONS = ("--no-renames", "--no-ext-diff", "--no-textconv", "--ignore-submodules=none")
 NUL_OUTPUT = "-z"
 _DIFF = ["diff", *GIT_DIFF_OPTIONS, NUL_OUTPUT]
+
+
+type _PolicyKey = tuple[str | int, ...]
 
 
 @dataclass(frozen=True)
@@ -63,16 +65,21 @@ class _Endpoint:
         return run_git(self.repo, ["show", f"{self.revision}:{path}"], f"change cost of {path}").stdout
 
     @cached_property
-    def policy_data(self) -> dict[str, object]:
+    def policy_data(self) -> policy.RawTable:
         mode = self.modes.get(_POLICY)
         if mode is None:
             raw = run_git(self.repo, ["ls-tree", self.revision, "--", _POLICY], "change-cost policy").stdout
-            mode = raw.decode("ascii").partition(" ")[0] if raw else "000000"
-        if mode == "000000":
+            mode = raw.decode("ascii").partition(" ")[0]
+        if mode in {"", "000000"}:
             return {}
         if not mode.startswith("100"):
             raise MeasurementUnavailableError(f"{_POLICY}: expected a regular file")
-        return tomllib.loads(self.blob(_POLICY).decode("utf-8"))
+        try:
+            loaded = policy.decode_policy(self.blob(_POLICY), _POLICY)
+        except policy.ConfigError as error:
+            assert error.__cause__ is not None
+            raise error.__cause__ from None
+        return loaded.document
 
     @cached_property
     def tree_paths(self) -> set[str]:
@@ -82,7 +89,9 @@ class _Endpoint:
     @cached_property
     def source_policy(self) -> _SourcePolicy:
         path = Path(_POLICY)
-        code = policy.read_scalar(path, "code", self.policy_data.get("code", {}), policy.POLICY_TABLE)
+        code = policy.read_scalar(
+            path, policy.CODE_KEY, self.policy_data.get(policy.CODE_KEY, {}), policy.POLICY_TABLE
+        )
         return _SourcePolicy(
             policy.optional_string_list(code, "patterns", path, "code.patterns"),
             policy.optional_string_list(code, "shebangs", path, "code.shebangs"),
@@ -118,28 +127,31 @@ class _Endpoint:
 
     @cached_property
     def module_map(self) -> dict[str, policy.ModuleDef]:
-        if "modules" in self.policy_data:
+        if policy.MODULES_KEY in self.policy_data:
             return policy.parse_modules(self.policy_data, Path(_POLICY))
         return {}
 
-    def occupied_modules(self) -> set[str]:
-        if not self.module_map:
-            return set()
-        rules = policy.parse_rules(self.policy_data, Path(_POLICY))
+    @cached_property
+    def code_rules(self) -> tuple[policy.Rule, ...]:
+        path = Path(_POLICY)
+        document = self.policy_data
+        rules = policy.parse_rules(document, path)
         classes = policy.read_scalar(
-            Path(_POLICY), "classes", self.policy_data.get("classes", {}), policy.POLICY_TABLE,
+            path, policy.CLASSES_KEY, document.get(policy.CLASSES_KEY, {}), policy.POLICY_TABLE
         )
         code_rules = []
         for rule in rules:
             row = policy.read_scalar(
-                Path(_POLICY),
-                f"classes.{rule.class_name}",
-                classes.get(rule.class_name, {}),
-                policy.POLICY_TABLE,
+                path, f"classes.{rule.class_name}", classes.get(rule.class_name, {}), policy.POLICY_TABLE,
             )
-            if row.get("code") is True:
+            if row.get(policy.CODE_KEY) is True:
                 code_rules.append(rule)
-        patterns = tuple(code_rules)
+        return tuple(code_rules)
+
+    def occupied_modules(self) -> set[str]:
+        if not self.module_map:
+            return set()
+        patterns = self.code_rules
         paths = frozenset(path for path in self.tree_paths if matching_rules(path, patterns))
         owners, _ = module_graph.resolve_ownership(self.module_map, paths, paths)
         return set(owners.values())
@@ -152,7 +164,7 @@ class _Endpoint:
         return load_tools(self.stage_blob(_LOCK)).values()
 
 
-def _policy_keys(table: dict[str, object], prefix: tuple[str | int, ...] = ()) -> Iterator[Hashable]:
+def _policy_keys(table: policy.RawTable, prefix: _PolicyKey = ()) -> Iterator[_PolicyKey]:
     for key, value in table.items():
         path = (*prefix, key)
         yield path
@@ -206,13 +218,19 @@ def _tool_change(before: _Endpoint, after: _Endpoint) -> Counts:
     return _compare(before.tool_pins(), after.tool_pins())
 
 
+_LINES = "lines"
+_FILES = "files"
+_MODULES = "modules"
+_IMPORT_EDGES = "import_edges"
+_POLICY_KEYS = "policy_keys"
+_TOOL_PINS = "tool_pins"
 DEFINITIONS = "definitions"
 OUTGOING_EDGES = "outgoing_edges"
 ENVIRONMENT_READS = "environment_reads"
 
 _FIELDS = (
-    "lines", DEFINITIONS, "files", "modules", "import_edges", "policy_keys",
-    "cli_options", ENVIRONMENT_READS, "tool_pins",
+    _LINES, DEFINITIONS, _FILES, _MODULES, _IMPORT_EDGES, _POLICY_KEYS,
+    "cli_options", ENVIRONMENT_READS, _TOOL_PINS,
 )
 
 
@@ -254,24 +272,24 @@ def _measure_diff(
     after = _Endpoint(root, head, stage / "after", {row.path: row.new_mode for row in paths})
     files = _files(paths)
     measures: dict[str, Callable[[], Counts]] = {
-        "lines": lambda: _lines(root, base, head),
+        _LINES: lambda: _lines(root, base, head),
         DEFINITIONS: lambda: _source_change(before, after, DEFINITIONS, driver_for),
-        "files": lambda: files,
-        "modules": partial(_modules, before, after, paths),
-        "import_edges": lambda: _source_change(before, after, OUTGOING_EDGES, driver_for),
-        "policy_keys": partial(_policy_change, before, after),
+        _FILES: lambda: files,
+        _MODULES: partial(_modules, before, after, paths),
+        _IMPORT_EDGES: lambda: _source_change(before, after, OUTGOING_EDGES, driver_for),
+        _POLICY_KEYS: partial(_policy_change, before, after),
         ENVIRONMENT_READS: partial(_environment_change, before, after, driver_for),
-        "tool_pins": partial(_tool_change, before, after),
+        _TOOL_PINS: partial(_tool_change, before, after),
     }
-    unavailable = {"status": "not measured", "reason": "no language-neutral CLI option driver"}
+    unavailable = _unavailable("no language-neutral CLI option driver")
     report: Cost = {"cli_options_added": unavailable, "cli_options_removed": unavailable}
     for name, measure in measures.items():
         _record(report, name, measure)
     return report
 
 
-def _unavailable(error: Exception) -> dict[str, str]:
-    return {"status": "not measured", "reason": str(error).strip() or type(error).__name__}
+def _unavailable(reason: str | Exception) -> dict[str, str]:
+    return dict(status="not measured", reason=str(reason).strip() or type(reason).__name__)
 
 
 def measure(root: Path, base: str, head: str | None, *, driver_for: DriverLookup) -> Cost:

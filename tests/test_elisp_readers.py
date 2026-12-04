@@ -11,9 +11,11 @@ from quality_gate import variant_dispatch
 from quality_gate.api_shape import ApiSources
 from quality_gate.elisp_rules import DEFAULT_RULES
 from quality_gate.graph_evidence import DependencyEvidence, GraphSource
+from quality_gate.json_input import JsonObject
 from quality_gate.languages import LISP, NativeFunction, ShapeSources
 from quality_gate.lint import LintSpec
 from quality_gate.runner import read_child
+from quality_gate.shell_syntax import ShellFields
 
 __all__ = ()
 
@@ -66,7 +68,7 @@ class BindingReaderTests(FixtureCase):
             "module graph": lambda: elisp_lang._elisp_reader_errors(
                 elisp_lang._read_graph_elisp(graph, files),
             ),
-            "environment surface": lambda: env_surface._elisp_findings(self.repo, files, "emacs", 30)[1],
+            "environment surface": lambda: env_surface._elisp_findings(self.repo, files, 30)[1],
             "complexity": partial(self.complexity_error, files),
             "compile and checkdoc": partial(elisp_lint.measure, self.repo, files, LintSpec((), "emacs", 30)),
         }
@@ -103,6 +105,6 @@ class BindingReaderTests(FixtureCase):
 
     @staticmethod
     def unused_shell_parser(
-        _source: bytes, _path: str, _validate: Callable[[dict[str, object]], dict[str, type]],
-    ) -> dict[str, object]:
+        _source: bytes, _path: str, _validate: ShellFields,
+    ) -> JsonObject:
         raise AssertionError("an Emacs Lisp reader called the shell parser")

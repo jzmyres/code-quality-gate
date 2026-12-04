@@ -1,6 +1,7 @@
-"""One gate run resolves QG_DIFF_BASE once and shares that commit."""
+"""One gate run resolves --diff-base once and shares that commit."""
 from __future__ import annotations
 
+import os
 import subprocess
 import unittest
 from pathlib import Path
@@ -78,8 +79,10 @@ class ImplicitCleanHeadTests(FixtureCase):
         self.commit_all("change")
         head = self.git("rev-parse", "HEAD").stdout.strip()
 
+        with mock.patch.dict(os.environ, {"QG_DIFF_BASE": head}):
+            self.assertIsNone(files.resolve_diff_base(self.repo).base)
         self.assertTrue(files.DiffBase(head, "base").is_implicit_clean_head(self.repo))
-        for commit, source in ((previous, "base"), (head, "--diff-base"), (head, files.DIFF_BASE_ENV)):
+        for commit, source in ((previous, "base"), (head, "--diff-base")):
             with self.subTest(commit=commit, source=source):
                 base = files.DiffBase(commit, source)
                 self.assertFalse(base.is_implicit_clean_head(self.repo))
@@ -119,11 +122,10 @@ class OneResolutionTests(FixtureCase):
         self.commit_all("change")
 
     def run_all(
-        self, env: dict[str, str] | None = None
+        self, base: str | None = None
     ) -> tuple[subprocess.CompletedProcess[str], dict[str, object]]:
-        return self.run_json(
-            "--only", "source-chars", "shape", env=env
-        )
+        args = () if base is None else ("--diff-base", base)
+        return self.run_json("--only", "source-chars", "shape", *args)
 
     def measurements(self, document: dict[str, object]) -> list[dict[str, str]]:
         measurements = []
@@ -138,7 +140,7 @@ class OneResolutionTests(FixtureCase):
         with mock.patch.object(
             files, "verified_commit", wraps=original
         ) as checked:
-            result, document = self.run_all(env={"QG_DIFF_BASE": self.base_commit})
+            result, document = self.run_all(self.base_commit)
         self.assertEqual(result.returncode, 1, output(result))
         self.assertEqual(checked.call_count, 1)
         self.assertEqual(
@@ -149,7 +151,7 @@ class OneResolutionTests(FixtureCase):
     def test_full_diff_base_wins_and_evaluates_tiers(self) -> None:
         result, document = self.run_json(
             "--full", "--diff-base", self.base_commit,
-            env=self.default_tool_env() | {"QG_DIFF_BASE": "invalid", "QG_AGENT": "0"},
+            env=self.default_tool_env(),
         )
         self.assertEqual(result.returncode, 1, output(result))
         self.assertEqual(document["scope"], "full")
@@ -202,21 +204,21 @@ class OneResolutionTests(FixtureCase):
 
     def test_an_existing_tree_is_not_a_base_commit(self) -> None:
         tree = self.git("rev-parse", "HEAD^{tree}").stdout.strip()
-        result, document = self.run_all(env={"QG_DIFF_BASE": tree})
+        result, document = self.run_all(tree)
         self.assertEqual(result.returncode, 2, output(result))
         self.assertEqual(document["decision"], "error")
         self.assertIn(
-            f"{files.DIFF_BASE_ENV} {tree!r}: expected an existing commit",
+            f"--diff-base {tree!r}: expected an existing commit",
             report_text(document, "error"),
         )
 
     def test_an_existing_blob_is_not_a_base_commit(self) -> None:
         blob = self.git("rev-parse", "HEAD:pkg/mod.py").stdout.strip()
-        result, document = self.run_all(env={"QG_DIFF_BASE": blob})
+        result, document = self.run_all(blob)
         self.assertEqual(result.returncode, 2, output(result))
         self.assertEqual(document["decision"], "error")
         self.assertIn(
-            f"{files.DIFF_BASE_ENV} {blob!r}: expected an existing commit",
+            f"--diff-base {blob!r}: expected an existing commit",
             report_text(document, "error"),
         )
 
@@ -233,11 +235,11 @@ class OneResolutionTests(FixtureCase):
         with mock.patch.object(
             files, "verified_commit", side_effect=verify_then_move
         ):
-            result, document = self.run_all(env={"QG_DIFF_BASE": "moving"})
+            result, document = self.run_all("moving")
         self.assertEqual(result.returncode, 1, output(result))
         self.assertEqual(
             self.measurements(document),
-            [{"commit": self.base_commit, "source": "QG_DIFF_BASE"}] * 2,
+            [{"commit": self.base_commit, "source": "--diff-base"}] * 2,
         )
 
 

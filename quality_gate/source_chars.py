@@ -13,7 +13,7 @@ import re
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TypeVar
+from typing import TypedDict, TypeVar
 
 from . import policy
 from .adapter_core import OCCURRENCE_FAILURE_WORDING, AdapterContext, AdapterDescriptor
@@ -38,6 +38,7 @@ from .policy import (
     ConfigError,
     GateError,
     ParsedSpec,
+    RawTable,
     baseline_path,
     optional_boolean,
     optional_string,
@@ -74,7 +75,7 @@ class _SourceCharsSpec:
 
 
 def _parse_spec(
-    raw: dict[str, object], root: Path, path: Path, full_key: str
+    raw: RawTable, root: Path, path: Path, full_key: str
 ) -> ParsedSpec:
     """Validate source selection controls and any allowed code points in policy."""
     validated_names(raw, "allow", ALLOW_NAMES, path, full_key)
@@ -133,12 +134,34 @@ def _rejected_findings(
     ]
 
 
+class _CharacterLocation(TypedDict):
+    path: str
+    line: int
+    column: int
+    codepoint: str
+
+
+class _CharacterMeasurement(TypedDict):
+    path: str
+    line: int
+    column: int
+    codepoint: str
+    occurrences: list[_CharacterLocation]
+
+
+class _DecodeMeasurement(TypedDict):
+    path: str
+    byte_offset: int
+    line: int
+    column: int
+
+
 def _finding(
     relative: str, code: int, positions: list[tuple[int, int]]
 ) -> Finding:
     label = _label(code)
     occurrences = [
-        {PATH_FIELD: relative, "line": line, "column": column, "codepoint": label}
+        _CharacterLocation(path=relative, line=line, column=column, codepoint=label)
         for line, column in positions
     ]
     first_line, first_column = positions[0]
@@ -146,7 +169,7 @@ def _finding(
         _subject(relative, label),
         len(occurrences),
         f"{relative}:{first_line}:{first_column}",
-        measurement={**occurrences[0], "occurrences": occurrences},
+        measurement=dict(_CharacterMeasurement(**occurrences[0], occurrences=occurrences)),
         locations=tuple(
             Location(relative, line, line) for line, _column in positions
         ),
@@ -162,12 +185,9 @@ def _decode_finding(
         _subject(relative, "decode"),
         1,
         f"{relative}:byte {error.start}",
-        measurement={
-            PATH_FIELD: relative,
-            "byte_offset": error.start,
-            "line": line,
-            "column": column,
-        },
+        measurement=dict(_DecodeMeasurement(
+            path=relative, byte_offset=error.start, line=line, column=column,
+        )),
         locations=(Location(relative, line, line),),
         kind="decode",
     )

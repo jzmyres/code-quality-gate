@@ -225,9 +225,9 @@ DECISIONS = (
     Decision(
         "crap_threshold",
         "quality_gate/ratchet.py",
-        "_outside",
+        "_max_verdict",
         "comparison",
-        "value > threshold",
+        "finding.value > threshold",
         "CRAP and other maximum thresholds include equality.",
     ),
     Decision(
@@ -355,7 +355,7 @@ DECISIONS = (
         "quality_gate/gate_result.py",
         "_run_passes",
         "comparison",
-        'item["status"] != "unsatisfied"',
+        'item.status != "unsatisfied"',
         "An unsatisfied obligation rejects the gate.",
     ),
     Decision(
@@ -369,7 +369,7 @@ DECISIONS = (
     Decision(
         "trust_min_baseline_merge",
         "quality_gate/trust.py",
-        "_merge_revision_entry",
+        "_merge_entries",
         "comparison",
         'direction == "min"',
         "An omitted candidate minimum cannot remove the trusted floor.",
@@ -586,11 +586,12 @@ def _instrument(
     lines = source.splitlines(keepends=True)
     preamble = (
         "\n"
-        "import json as _qg_mutation_json, os as _qg_mutation_os\n"
+        "import json as _qg_mutation_json, sys as _qg_mutation_sys\n"
         f"_qg_mutation_marker = {str(marker)!r}\n"
         f"_qg_mutation_token = {token!r}\n"
         "def _qg_mutation_record(event, detail=''):\n"
-        "    test = _qg_mutation_os.environ.get('QG_MUTATION_TEST') or 'unattributed'\n"
+        "    test = (getattr(_qg_mutation_sys, '_qg_mutation_test', None)\n"
+        "            or _qg_mutation_sys._xoptions.get('qg-mutation-test') or 'unattributed')\n"
         "    with open(_qg_mutation_marker, 'a', encoding='utf-8') as _qg_mutation_file:\n"
         "        record = {'token': _qg_mutation_token, 'event': event, 'detail': detail, 'test': test}\n"
         "        _qg_mutation_file.write(_qg_mutation_json.dumps(record) + '\\n')\n"
@@ -621,7 +622,7 @@ def _prepare(source_root: Path, decisions: tuple[Decision, ...]) -> list[tuple[D
     return prepared
 
 
-_CURRENT_TEST_ENV = "QG_MUTATION_TEST"
+_CURRENT_TEST_ATTRIBUTE = "_qg_mutation_test"
 
 
 if TYPE_CHECKING:
@@ -640,17 +641,17 @@ class _TestResult(_TextResult):
 
     def startTest(self, test: unittest.TestCase) -> None:
         self.ids.append(test.id())
-        self.previous_tests.append(os.environ.get(_CURRENT_TEST_ENV))
-        os.environ[_CURRENT_TEST_ENV] = test.id()
+        self.previous_tests.append(getattr(sys, _CURRENT_TEST_ATTRIBUTE, None))
+        setattr(sys, _CURRENT_TEST_ATTRIBUTE, test.id())
         super().startTest(test)
 
     def stopTest(self, test: unittest.TestCase) -> None:
         super().stopTest(test)
         previous = self.previous_tests.pop()
         if previous is None:
-            os.environ.pop(_CURRENT_TEST_ENV, None)
+            delattr(sys, _CURRENT_TEST_ATTRIBUTE)
         else:
-            os.environ[_CURRENT_TEST_ENV] = previous
+            setattr(sys, _CURRENT_TEST_ATTRIBUTE, previous)
 
 
 def _filter_suite(suite: unittest.TestSuite, selected: set[str]) -> unittest.TestSuite:
@@ -751,7 +752,7 @@ def _run_suite(
     env = {
         key: value
         for key, value in os.environ.items()
-        if key not in ("QG_PYTHON", _CURRENT_TEST_ENV) and not key.startswith("COVERAGE_")
+        if not key.startswith("COVERAGE_")
     }
     try:
         with tempfile.TemporaryFile() as output:
@@ -1097,11 +1098,11 @@ def run_mutations(
     source_root: Path,
     decisions: tuple[Decision, ...],
     *,
-    tests: str = "tests",
     timeout: float = 900,
     workers: int = 2,
 ) -> Report:
     source_root = source_root.resolve()
+    tests = "tests"
     started = time.monotonic()
     probe_seconds = 0.0
     if timeout <= 0 or workers < 1:

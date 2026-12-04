@@ -1,6 +1,7 @@
 """Differential tests for the shared unittest runner."""
 from __future__ import annotations
 
+import argparse
 import contextlib
 import importlib
 import io
@@ -61,9 +62,11 @@ class ShardsTests(unittest.TestCase):
     ) -> tuple[subprocess.CompletedProcess[str], dict[str, list[int]]]:
         data_dir = self.temporary / name
         prefix = python_tests._coverage_prefix(self.root, data_dir)
+        if command[0] == str(self.script):
+            command = [*command, "--python-prefix", json.dumps(prefix)]
         result = subprocess.run(
             [*prefix, *command], cwd=self.root,
-            env=python_tests.test_environment(prefix), capture_output=True, text=True, timeout=30,
+            env=python_tests._test_environment(), capture_output=True, text=True, timeout=30,
         )
         self.assertEqual(len(coverage_tool._registered_datasets(data_dir)), invocations)
         combined = data_dir / "combined" / ".coverage"
@@ -123,8 +126,6 @@ class ShardsTests(unittest.TestCase):
     def test_shards_outcomes_are_equal_per_id(self) -> None:
         self.enterContext(mock.patch.dict(sys.modules))
         self.enterContext(mock.patch.object(sys, "path", sys.path.copy()))
-        environment = self.enterContext(mock.patch.dict(os.environ))
-        environment.pop("QG_PYTHON", None)
         start = self.root / "tests"
         suite = unittest.TestLoader().discover(str(start))
         ids = []
@@ -153,7 +154,9 @@ class ShardsTests(unittest.TestCase):
                 self.subTest(workers=workers),
                 mock.patch.object(shards, "_summary", return_value=1) as summary,
             ):
-                self.assertEqual(shards.main(["-s", str(start), "-j", str(workers)]), 1)
+                argv = ["-s", str(start), "-j", str(workers),
+                        "--python-prefix", json.dumps([sys.executable, "-I", "-B"])]
+                self.assertEqual(shards.main(argv), 1)
                 reports, _ = summary.call_args.args
                 self.assertEqual(reports[0]["ids"], ids)
                 records = [row[:3] for report in reports for row in report["records"]]
@@ -430,9 +433,8 @@ class ShardsTests(unittest.TestCase):
 
     def test_shards_worker_prefix_rejects_invalid_input(self) -> None:
         for value in ("none", "[]", '["python", 1]'):
-            with mock.patch.dict(os.environ, {"QG_PYTHON": value}):
-                with self.assertRaisesRegex(ValueError, "QG_PYTHON: expected.*got"):
-                    shards._worker_prefix()
+            with self.assertRaisesRegex(argparse.ArgumentTypeError, "expected.*got"):
+                shards._worker_prefix(value)
 
     def test_worker_plan_validates_discovery_ids_and_assignments(self) -> None:
         path = self.temporary / "plan.json"
@@ -498,11 +500,9 @@ class ShardsTests(unittest.TestCase):
             argv.extend(["-m", "unittest", "discover"])
         else:
             argv.extend([str(self.script), "-j", str(workers)])
-        environment = os.environ.copy()
-        environment.pop("QG_PYTHON", None)
         return subprocess.run(
             [*argv, "-s", "tests", "-p", pattern, *report_args],
-            cwd=self.root, env=environment, text=True, capture_output=True, timeout=15,
+            cwd=self.root, text=True, capture_output=True, timeout=15,
         )
 
     def test_shards_inherit_serial_warning_filters(self) -> None:

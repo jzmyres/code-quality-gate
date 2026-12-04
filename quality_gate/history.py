@@ -3,10 +3,9 @@ from __future__ import annotations
 
 import ast
 import re
-import sys
 from collections import Counter
 from collections.abc import Callable, Iterable
-from dataclasses import asdict, dataclass, field
+from dataclasses import dataclass, field
 from itertools import combinations
 from pathlib import Path
 from typing import TypeVar
@@ -14,8 +13,20 @@ from typing import TypeVar
 from .change_cost import GIT_DIFF_OPTIONS, NUL_OUTPUT
 from .files import GitInspectionError, git_argv
 from .files import run_git as run_git
-from .gate_result import CRAP_ADAPTERS, PATH_FIELD, CheckResult
-from .json_input import array, mapping
+from .gate_result import (
+    CRAP_ADAPTERS,
+    PATH_FIELD,
+    SUBJECT_FIELD,
+    CheckResult,
+    ChurnCounts,
+    FunctionChurn,
+    HistoryCoupling,
+    HistoryMeasurement,
+    HistoryRange,
+    HistoryStop,
+    HistoryUnavailable,
+)
+from .json_input import JsonValue, array, mapping
 from .json_input import field as json_field
 from .policy import HistorySpec
 from .runner import mark_step
@@ -44,6 +55,9 @@ class _Churn:
         self.revisions += 1
         self.added += added
         self.deleted += deleted
+
+    def report(self) -> ChurnCounts:
+        return ChurnCounts(revisions=self.revisions, added=self.added, deleted=self.deleted)
 
 
 @dataclass(frozen=True)
@@ -86,12 +100,12 @@ def _parse_log(log_bytes: bytes, limit: int) -> list[_Commit]:
     return commits
 
 
-def _file_churn(commits: list[_Commit]) -> dict[str, dict[str, int]]:
+def _file_churn(commits: list[_Commit]) -> dict[str, ChurnCounts]:
     files: dict[str, _Churn] = {}
     for commit in commits:
         for path, counts in commit.files.items():
             files.setdefault(path, _Churn()).record(*(counts or (0, 0)))
-    return {path: asdict(files[path]) for path in sorted(files)}
+    return {path: files[path].report() for path in sorted(files)}
 
 
 def _shared_revisions(
@@ -107,19 +121,19 @@ def _eligible_commits(commits: list[_Commit], maximum: int) -> list[_Commit]:
     return [commit for commit in commits if len(commit.files) <= maximum]
 
 
-def _coupling(commits: list[_Commit], spec: HistorySpec) -> tuple[list[dict[str, str | int]], int]:
+def _coupling(commits: list[_Commit], spec: HistorySpec) -> tuple[list[HistoryCoupling], int]:
     eligible = _eligible_commits(commits, spec.max_changeset_size)
     revisions: Counter[str] = Counter()
     for commit in eligible:
         revisions.update(commit.files.keys())
     shared = _shared_revisions(eligible, revisions, spec.min_revs)
-    pairs: list[dict[str, str | int]] = []
+    pairs: list[HistoryCoupling] = []
     for (left, right), count in sorted(shared.items()):
         if count < spec.min_shared_revs:
             continue
         degree = 200 * count // (revisions[left] + revisions[right])
         if degree >= spec.min_coupling:
-            pairs.append({"left": left, "right": right, "shared_revisions": count, "degree": degree})
+            pairs.append(HistoryCoupling(left=left, right=right, shared_revisions=count, degree=degree))
     return pairs, len(commits) - len(eligible)
 
 
@@ -240,19 +254,6 @@ def _git_output(root: Path, args: list[str], parse: Callable[[bytes], Evidence])
         raise GitInspectionError(f"{command}: invalid output: {error}", git_argv(root, *args)) from error
 
 
-def _read_commits(root: Path, revision: str, limit: int | None = None) -> list[_Commit]:
-    window = [] if limit is None else [f"--max-count={limit}"]
-    maximum = sys.maxsize if limit is None else limit
-    return _git_output(
-        root, [*LOG, *window, revision, "--"], lambda output: _parse_log(output, maximum),
-    )
-
-
-def changesets(root: Path) -> Iterable[frozenset[str]]:
-    """Read literal changed paths for first-parent commits at HEAD, newest first."""
-    return (frozenset(commit.files) for commit in _read_commits(root, "HEAD"))
-
-
 @dataclass
 class _FunctionHistory:
     path: str
@@ -262,17 +263,20 @@ class _FunctionHistory:
     start: int
     end: int
     churn: _Churn = field(default_factory=_Churn)
-    stopped: dict[str, str | None] | None = None
+    stopped: HistoryStop | None = None
 
-    def report(self) -> dict[str, object]:
-        return {PATH_FIELD: self.path, "subject": self.subject, "start_line": self.start_line,
-                "end_line": self.end_line, **asdict(self.churn), "stopped": self.stopped}
+    def report(self) -> FunctionChurn:
+        return FunctionChurn(
+            path=self.path, subject=self.subject, start_line=self.start_line, end_line=self.end_line,
+            **self.churn.report(),
+            stopped=self.stopped,
+        )
 
 
-def _read_subject(value: object) -> _FunctionHistory:
+def _read_subject(value: JsonValue) -> _FunctionHistory:
     row = mapping(value, "function measurement")
     path = json_field(row[PATH_FIELD], str, PATH_FIELD)
-    subject = json_field(row["subject"], str, "subject")
+    subject = json_field(row[SUBJECT_FIELD], str, SUBJECT_FIELD)
     start = json_field(row["start_line"], int, "start_line")
     end = json_field(row["end_line"], int, "end_line")
     return _FunctionHistory(path, subject, start, end, start, end)
@@ -358,14 +362,14 @@ def _map_whole_span(function: _FunctionHistory, patch: _Patch, commit: str | Non
         return
     if commit is not None:
         function.churn.record(*counts)
-    function.stopped = {"commit": commit, "reason": "range replaced whole"}
+    function.stopped = HistoryStop(commit=commit, reason="range replaced whole")
 
 
 def _walk_patch(function: _FunctionHistory, patch: _Patch, commit: str | None) -> None:
     start, end = function.start, function.end
     counts = _touched_lines(patch.hunks, start, end)
     if patch.deleted:
-        function.stopped = {"commit": commit, "reason": "file deleted"}
+        function.stopped = HistoryStop(commit=commit, reason="file deleted")
         return
     if counts is not None:
         if counts[0] == end - start + 1:
@@ -388,7 +392,7 @@ def _working_patches(root: Path, revision: str, paths: set[str]) -> dict[str, _P
 
 def _historical_patches(root: Path, commits: list[_Commit], paths: set[str]) -> list[dict[str, _Patch]]:
     args = [
-        "log", *PATCH, "--no-walk=unsorted", "--root",
+        "log", *PATCH, "--no-walk=unsorted", "--full-history", "--root",
         "--diff-merges=first-parent", "--no-notes", "--no-show-signature", "--format=%x00%H",
         *(commit.sha for commit in commits), *_pathspecs(paths),
     ]
@@ -407,7 +411,7 @@ def _walk_commit(
 
 def _walk_function(row: _FunctionHistory, commit: _Commit, patch: _Patch | None) -> None:
     if commit.files[row.path] is None:
-        row.stopped = {"commit": commit.sha, "reason": "binary change has no line mapping"}
+        row.stopped = HistoryStop(commit=commit.sha, reason="binary change has no line mapping")
     elif patch is not None:
         _walk_patch(row, patch, commit.sha)
 
@@ -431,7 +435,7 @@ def _walk_history(root: Path, commits: list[_Commit], subjects: dict[str, list[_
 
 def _function_churn(
     root: Path, commits: list[_Commit], results: Iterable[CheckResult],
-) -> list[dict[str, object]]:
+) -> list[FunctionChurn]:
     subjects = _subjects(results)
     if not subjects:
         return []
@@ -442,27 +446,28 @@ def _function_churn(
 
 def _measure(
     root: Path, spec: HistorySpec, revision: str, results: Iterable[CheckResult],
-) -> dict[str, object]:
-    commits = _read_commits(root, revision, spec.commits)
+) -> HistoryMeasurement:
+    args = [*LOG, f"--max-count={spec.commits}", revision, "--"]
+    commits = _git_output(root, args, lambda log_bytes: _parse_log(log_bytes, spec.commits))
     coupling, skipped = _coupling(commits, spec)
-    return {
-        "status": "measured",
-        "range": {"newest": commits[0].sha, "oldest": commits[-1].sha, "commits": len(commits)},
-        "follow_renames": False,
-        "files": _file_churn(commits),
-        "functions": _function_churn(root, commits, results),
-        "coupling": coupling,
-        "skipped_large_changesets": skipped,
-    }
+    return HistoryMeasurement(
+        status="measured",
+        range=HistoryRange(newest=commits[0].sha, oldest=commits[-1].sha, commits=len(commits)),
+        follow_renames=False,
+        files=_file_churn(commits),
+        functions=_function_churn(root, commits, results),
+        coupling=coupling,
+        skipped_large_changesets=skipped,
+    )
 
 
 def measure(
     root: Path, spec: HistorySpec | None, revision: str | None, results: Iterable[CheckResult],
-) -> dict[str, object]:
+) -> HistoryMeasurement | HistoryUnavailable:
     """Report churn for the measured revision and the available CRAP function ranges."""
     if spec is None:
-        return {"status": "not measured", "reason": "the policy declares no [history]"}
+        return HistoryUnavailable(status="not measured", reason="the policy declares no [history]")
     try:
         return _measure(root, spec, revision or "HEAD", results)
     except GitInspectionError as error:
-        return {"status": "not measured", "reason": str(error), "command": error.argv}
+        return HistoryUnavailable(status="not measured", reason=str(error), command=error.argv)
