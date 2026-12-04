@@ -14,13 +14,14 @@
 
 The `lint` check belongs to the `detail` layer. It selects files from the classes that list it and
 uses the language registry to gather diagnostics. For Python it runs pinned Ruff with an explicit
-config file and reads JSON output. The default is the repository-root `ruff.toml`. Set `ruff_config`
-to `pyproject.toml`, `ruff.toml` or `.ruff.toml` to explicitly select a protected config. List the
-selected filename literally in `[protect] paths`. The file must be regular and self-contained,
-and `pyproject.toml` must contain `[tool.ruff]`. For Emacs Lisp it runs the batch byte compiler and
-Checkdoc with the configured `load_path`. Each file compiles in a fresh Emacs process, with warnings
-treated as errors and generated `.elc` files written to a temporary directory. Checkdoc runs once on
-the selected Elisp batch. Shell inputs are reported as `bash: lint not measured`.
+config file and reads the Ruff JSON output in full. The default is the repository-root
+`ruff.toml`. Set `ruff_config` to `pyproject.toml`, `ruff.toml` or `.ruff.toml` to explicitly select
+a protected config. List the selected filename literally in `[protect] paths`. The file must be
+regular and self-contained, and `pyproject.toml` must contain `[tool.ruff]`. For Emacs Lisp it runs
+the batch byte compiler and Checkdoc with the configured `load_path`. It reads the Emacs
+byte-compile output in full. Each file compiles in a fresh Emacs process, with warnings treated as
+errors and generated `.elc` files written to a temporary directory. Checkdoc runs once on the
+selected Elisp batch. Shell inputs are reported as `bash: lint not measured`.
 
 Lint uses a threshold of zero and supports an optional baseline with metric version `lint/1`.
 With a trusted policy, the gate resolves the baseline from the policy root and validates

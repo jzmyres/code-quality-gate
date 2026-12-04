@@ -878,8 +878,10 @@ Check keys:
   extraction, covering extraction and edge evaluation. Built-ins otherwise report a null budget.
 * `diagnostics` - `argv` (array or null), `exit_code` (integer or null),
   `signal` (integer or null), `output_bytes`, `output_tail` (at most 4 KiB),
-  `output_truncated`, and `error` when execution failed. Check subprocess
-  output is captured up to 1 MiB; later bytes are counted and discarded.
+  `output_truncated`, and `error` when execution failed. The gate reads the tool
+  reports it parses in full (Ruff JSON, mypy JSON and Emacs byte-compile output).
+  For other check subprocess output, it captures up to 1 MiB and counts and
+  discards any later bytes.
 * `findings`, `resolved_baseline_entries`, `unmeasured_baseline_entries`.
   Numeric findings for minimum metrics include `direction: "min"`.
 * `location_coverage` - `complete`, `partial` or `none` for the check's

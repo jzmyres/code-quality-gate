@@ -592,9 +592,10 @@ gone. An interrupt is always re-raised; if its cleanup cannot be shown gone, the
 note naming the process group and saying the cleanup was not confirmed, and the runner prints that
 note on stderr. Cleanup therefore never succeeds silently. A group whose remaining members are all
 zombies counts as stopped, because a zombie cannot run and a container's PID 1 may never reap it.
-Termination and reaping can add a small amount of time after the budget. Check output is captured
-up to 1 MiB; later bytes are counted and discarded. A consumer therefore never has to parse stderr to
-learn why a check failed.
+Termination and reaping can add a small amount of time after the budget. The gate reads the tool
+reports it parses in full (Ruff JSON, mypy JSON and Emacs byte-compile output). For other check
+output, it captures up to 1 MiB and counts and discards any later bytes. A consumer therefore never
+has to parse stderr to learn why a check failed.
 
 A `--only` result's `selected` lists the selected check ids in policy order, including
 prerequisites. Every finalized partial run lists all unevaluated class and tier pairs in its

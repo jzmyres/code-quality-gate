@@ -9,12 +9,12 @@
 
 Add this check and list it in your Python classes at your next gate pin bump. The standard
 profile requires it for Python. It belongs to the `interface` layer, has threshold zero, and
-accepts no baseline. The Python driver runs pinned mypy with `--strict` and reports each error's
-path, line, code and message. A launch or output error fails the check and names mypy and the input
-files. The driver reports calls to `typing.cast` with code `cast` and calls to `getattr` and
-`hasattr` with a string-literal attribute name with code `dynamic-attribute`. Parse unchecked
-inputs into typed records where they enter the program. Emacs Lisp and shell report
-`types not measured`.
+accepts no baseline. The Python driver runs pinned mypy with `--strict`, reads the mypy JSON output
+in full, and reports each error's path, line, code and message. A launch or output error fails the
+check and names mypy and the input files. The driver reports calls to `typing.cast` with code
+`cast` and calls to `getattr` and `hasattr` with a string-literal attribute name with code
+`dynamic-attribute`. Parse unchecked inputs into typed records where they enter the program.
+Emacs Lisp and shell report `types not measured`.
 
 ## Policy
 
