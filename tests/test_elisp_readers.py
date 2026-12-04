@@ -95,15 +95,6 @@ class BindingReaderTests(FixtureCase):
             with self.subTest(reader=name):
                 read_facts()
 
-    def test_elisp_domain_model_reader_accepts_binding_forms(self) -> None:
-        path = "bindings.el"
-        self.add_file(path, BINDINGS)
-        source = speculative_generality.Source(
-            self.repo, self.unused_shell_parser, float, "emacs", 30, (), speculative_generality.Policy(),
-        )
-        _, read_errors = elisp_lang.measure_domain_model(source, [path])
-        self.assertFalse(read_errors)
-
     def complexity_error(self, files: list[str]) -> str | None:
         report = self.base / "complexity.json"
         command = elisp_crap._command("emacs", self.repo, files, report, DEFAULT_RULES)

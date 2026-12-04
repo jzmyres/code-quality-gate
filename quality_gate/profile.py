@@ -132,7 +132,6 @@ PROFILE = {
     AdapterName.COMMAND: ProfileRule(required=False),
     AdapterName.COMMENTS: ProfileRule(0, "comments", required=True),
     AdapterName.COMPAT_SHIMS: ProfileRule(0, "compat_shims", required=True, detector=True),
-    "domain_model": ProfileRule(required=False, driver="domain_model"),
     AdapterName.ELISP_CRAP: ProfileRule(
         6, "crap", languages.LISP, required=True, threshold_reason=_CRAP_REASON,
     ),

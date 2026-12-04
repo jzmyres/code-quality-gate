@@ -40,7 +40,6 @@ from quality_gate import (
     clones,
     command,
     compat_shims,
-    domain_model,
     elisp_crap,
     elisp_lang,
     elisp_tests,
@@ -337,6 +336,19 @@ reasons.min_nodes = "filter out small functions"
         ):
             load_config(self.repo)
 
+    def test_retired_domain_model_adapter_is_unknown(self) -> None:
+        self.write_config(BASE_CONFIG + """
+[checks.domain-model]
+adapter = "domain_model"
+tier = 1
+enforcement = "advisory"
+""")
+        with self.assertRaisesRegex(
+            policy.ConfigError,
+            r"checks[.]domain-model[.]adapter: expected one of .*got str 'domain_model'",
+        ):
+            load_config(self.repo)
+
     def test_swallowed_error_runner_reports_the_selected_file(self) -> None:
         name = "swallowed_errors"
         config_text = STUB_CONFIG.replace('adapter = "stub"', f'adapter = "{name}"')
@@ -365,32 +377,6 @@ reasons.min_nodes = "filter out small functions"
             result = swallowed_errors._run_swallowed_errors(context)
         self.assertFalse(result.satisfied)
         self.assertIn("baseline.toml", result.reason or "")
-
-    def test_domain_model_runner_counts_findings_for_selected_files(self) -> None:
-        self.write_config(STUB_CONFIG.replace('adapter = "stub"', 'adapter = "domain_model"')
-                          .replace('enforcement = "enforced"', 'enforcement = "advisory"')
-                          .replace(STUB_COUNT, ""))
-        path = "a.py"
-        self.add_file(path, "def render(text: str, size: int, zoom: float, visible: bool): pass\n")
-        self.add_file("b.py", "def ignored(first, second, third, fourth): pass\n")
-        config = load_config(self.repo)
-        classes = {path: "python", "b.py": "python"}
-        context = adapters.AdapterContext(
-            self.repo, config, config.checks["stub"], [path], classes, "stub", {}, self.repo,
-            language_drivers=adapters.language_drivers(),
-            inventory_files=list(classes),
-        )
-        with contextlib.redirect_stderr(io.StringIO()) as diagnostics:
-            result = domain_model._run_domain_model(context)
-        self.assertTrue(result.is_satisfied())
-        self.assertEqual(result.outcome, "fail")
-        self.assertEqual(
-            report_value(result.measurement, "counts"), {"data_clump": 0, "primitive_heavy_signature": 1}
-        )
-        self.assertEqual(
-            [row["subject"] for row in report_rows(result.to_json(), "findings")], ["a.py:render"]
-        )
-        self.assertIn("a.py:1 render", diagnostics.getvalue())
 
     def crap_policy(self) -> policy.Config:
         text = COVERAGE_CONFIG.split("[checks.elisp-suite]")[0].replace(
@@ -825,16 +811,6 @@ class AdapterRegistrationTests(unittest.TestCase):
         self.assertFalse(descriptor.runs_suite)
         self.assertEqual(descriptor.location_coverage, "complete")
         self.assertTrue({"elisp_compile", "elisp_checkdoc"}.isdisjoint(adapters.ADAPTERS))
-
-    def test_domain_model_registration(self) -> None:
-        descriptor = adapters.ADAPTERS["domain_model"]
-        assert descriptor.parse is not None
-        parsed = descriptor.parse({}, GATE, GATE / "quality-gate.toml", "checks.domain_model")
-        self.assertEqual(descriptor.layer, "shape")
-        self.assertEqual(parsed.metric_version, "domain-model/1")
-        self.assertEqual(parsed.evidence, ("static",))
-        self.assertIsNone(parsed.threshold)
-        self.assertFalse(descriptor.runs_suite)
 
     def test_source_finding_registration(self) -> None:
         for name, parser, layer, supports_baseline in (

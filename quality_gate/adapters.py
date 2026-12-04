@@ -17,7 +17,6 @@ from . import (
     command,
     comments,
     compat_shims,
-    domain_model,
     elisp_batch,
     elisp_crap,
     elisp_lang,
@@ -257,7 +256,6 @@ LANGUAGE_DRIVERS = MappingProxyType({
         elisp_lang.measure_swallowed_errors,
         elisp_lang.measure_compat_shims,
         elisp_lang.measure_speculative_generality,
-        domain_model=elisp_lang.measure_domain_model,
         definitions=_elisp_definitions,
         outgoing_edges=_elisp_outgoing_edges,
         environment_reads=_elisp_environment_reads,
@@ -300,7 +298,6 @@ LANGUAGE_DRIVERS = MappingProxyType({
         python_lang.measure_swallowed_errors,
         python_lang.measure_compat_shims,
         python_lang.measure_speculative_generality,
-        domain_model=python_lang.measure_domain_model,
         definitions=_python_definitions,
         outgoing_edges=_python_outgoing_edges,
         environment_reads=_python_environment_reads,
@@ -420,7 +417,6 @@ for _descriptor in (
     compat_shims.ADAPTER,
     speculative_generality.ADAPTER,
     names.ADAPTER,
-    domain_model.ADAPTER,
     secrets.ADAPTER,
 ):
     adapter_core.register_adapter(_descriptor)

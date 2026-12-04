@@ -23,32 +23,32 @@ paths = ["ruff.toml"]
 [classes.python]
 code = true
 description = "Python programs: the gate command itself"
-checks = ["api-shape", "lint", "types", "untyped-interior", "names", "clones", "tests", "crap", "shape", "variant-dispatch", "verification", "source-chars", "path-scope", "comments", "swallowed_errors", "compat_shims", "speculative_generality", "domain_model", "env_surface", "module-graph", "surface-owner", "fails-first"]
+checks = ["api-shape", "lint", "types", "untyped-interior", "names", "clones", "tests", "crap", "shape", "variant-dispatch", "verification", "source-chars", "path-scope", "comments", "swallowed_errors", "compat_shims", "speculative_generality", "env_surface", "module-graph", "surface-owner", "fails-first"]
 
 [classes.entry]
 code = true
 description = "Python entry point and its environment surface"
-checks = ["api-shape", "lint", "types", "names", "clones", "tests", "crap", "shape", "variant-dispatch", "verification", "source-chars", "path-scope", "comments", "swallowed_errors", "compat_shims", "speculative_generality", "domain_model", "env_surface", "module-graph", "surface-owner", "fails-first"]
+checks = ["api-shape", "lint", "types", "names", "clones", "tests", "crap", "shape", "variant-dispatch", "verification", "source-chars", "path-scope", "comments", "swallowed_errors", "compat_shims", "speculative_generality", "env_surface", "module-graph", "surface-owner", "fails-first"]
 
 [classes.test]
 code = true
 description = "Python tests that execute the gate on fixture repositories"
-checks = ["lint", "types", "names", "clones", "tests", "test-cost", "verification", "source-chars", "path-scope", "comments", "swallowed_errors", "compat_shims", "speculative_generality", "domain_model", "env_surface", "module-graph", "fails-first"]
+checks = ["lint", "types", "names", "clones", "tests", "test-cost", "verification", "source-chars", "path-scope", "comments", "swallowed_errors", "compat_shims", "speculative_generality", "env_surface", "module-graph", "fails-first"]
 
 [classes.hooks]
 code = true
 description = "Git hooks and Bash startup code for the Python integration tests"
-checks = ["native-shape", "tests", "shell-crap", "source-chars", "path-scope", "comments", "swallowed_errors", "compat_shims", "speculative_generality", "domain_model", "env_surface", "variant-dispatch", "surface-owner"]
+checks = ["native-shape", "tests", "shell-crap", "source-chars", "path-scope", "comments", "swallowed_errors", "compat_shims", "speculative_generality", "env_surface", "variant-dispatch", "surface-owner"]
 
 [classes.elisp]
 code = true
 description = "Emacs Lisp measurement helpers, measured by the gate's own Elisp checks"
-checks = ["api-shape", "native-shape", "variant-dispatch", "elisp-tests", "elisp-crap", "lint", "names", "source-chars", "path-scope", "comments", "swallowed_errors", "compat_shims", "speculative_generality", "domain_model", "env_surface", "module-graph", "surface-owner", "fails-first"]
+checks = ["api-shape", "native-shape", "variant-dispatch", "elisp-tests", "elisp-crap", "lint", "names", "source-chars", "path-scope", "comments", "swallowed_errors", "compat_shims", "speculative_generality", "env_surface", "module-graph", "surface-owner", "fails-first"]
 
 [classes.elisp-suite]
 code = true
 description = "The ERT suite that exercises the Emacs Lisp helpers"
-checks = ["lint", "names", "test-cost", "source-chars", "path-scope", "comments", "swallowed_errors", "compat_shims", "speculative_generality", "domain_model", "env_surface", "module-graph", "fails-first"]
+checks = ["lint", "names", "test-cost", "source-chars", "path-scope", "comments", "swallowed_errors", "compat_shims", "speculative_generality", "env_surface", "module-graph", "fails-first"]
 
 [classes.config]
 code = false
@@ -172,7 +172,6 @@ files = [
     "quality_gate/api_shape.py",
     "quality_gate/comments.py",
     "quality_gate/compat_shims.py",
-    "quality_gate/domain_model.py",
     "quality_gate/files.py",
     "quality_gate/gate_result.py",
     "quality_gate/graph_evidence.py",
@@ -201,7 +200,6 @@ entry_points = [
     "quality_gate/api_shape.py",
     "quality_gate/comments.py",
     "quality_gate/compat_shims.py",
-    "quality_gate/domain_model.py",
     "quality_gate/files.py",
     "quality_gate/gate_result.py",
     "quality_gate/graph_evidence.py",
@@ -501,11 +499,6 @@ enforcement = "enforced"
 adapter = "speculative_generality"
 tier = 1
 enforcement = "enforced"
-
-[checks.domain_model]
-adapter = "domain_model"
-tier = 1
-enforcement = "advisory"
 
 [checks.env_surface]
 adapter = "env_surface"

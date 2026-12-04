@@ -30,7 +30,7 @@ from .type_check import TypesSpec
 
 if TYPE_CHECKING:
     from . import (
-        api_shape, compat_shims, domain_model, names,
+        api_shape, compat_shims, names,
         speculative_generality, swallowed_errors,
     )
     from .test_results import SuiteProbe, SuiteTranslation
@@ -101,7 +101,6 @@ class Language:
     compat_shims: _ShimDriver | None = None
     speculative_generality: _GeneralityDriver | None = None
     env_surface: EnvironmentDriver | None = None
-    domain_model: _CommentDriver[domain_model.Signature] | None = None
     definitions: SourceDriver | None = None
     outgoing_edges: SourceDriver | None = None
     environment_reads: SourceDriver | None = None

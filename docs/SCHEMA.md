@@ -241,7 +241,6 @@ Repository-wide requirements without a language condition apply to every consume
 | `command` | No | Consumer-defined | — |
 | `comments` | Yes | Python, Emacs Lisp, Bash | 0 |
 | `compat_shims` | Yes, detector | Python, Emacs Lisp, Bash | 0 |
-| `domain_model` | No | Python, Emacs Lisp | — |
 | `elisp_crap` | Yes | Emacs Lisp | 6 |
 | `elisp_tests` | Yes | Emacs Lisp | — |
 | `env_surface` | Yes | Python, Emacs Lisp, Bash | 0 |
@@ -364,7 +363,6 @@ The same `tests` evidence identifies producers for verification and its
 | `swallowed_errors` | `static` |
 | `compat_shims` | `static` |
 | `speculative_generality` | `static` |
-| `domain_model` | `static` |
 | `mutation` | `static` |
 | `fails_first` | `static` |
 | `elisp_crap` | `crap` |

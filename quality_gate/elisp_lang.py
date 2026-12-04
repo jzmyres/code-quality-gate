@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path, PurePosixPath
 
-from . import compat_shims, domain_model, elisp_batch, gate_result, graph_evidence, module_graph
+from . import compat_shims, elisp_batch, gate_result, graph_evidence, module_graph
 from . import swallowed_errors
 from . import names as naming
 from . import speculative_generality as generality
@@ -641,22 +641,6 @@ def _generality_elisp_reports(context: CommentSource, files: list[str]) -> _Form
         return _form_reports(report_bytes, files)
     except (OSError, ValueError, TypeError) as error:
         return dict.fromkeys(files, ((), str(error)))
-
-
-def measure_domain_model(
-    context: CommentSource, files: list[str],
-) -> tuple[list[domain_model.Signature], list[ReadError]]:
-    """Extract callable signatures and their parameter groups from selected Lisp source."""
-    reports = _generality_elisp_reports(context, files)
-    events, errors = read_files(context.root, files, partial(_generality_elisp_file, reports))
-    functions = _elisp_group(events).functions
-    return [
-        domain_model.Signature(
-            domain_model.Function(path, line, name),
-            tuple(param[0] for param in parameters if param is not None and param[1] != "&aux"),
-        )
-        for path, line, name, parameters in functions
-    ], errors
 
 
 def _elisp_key_arguments(
