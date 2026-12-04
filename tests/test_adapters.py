@@ -248,8 +248,8 @@ class ArchitectureTests(unittest.TestCase):
     def test_core_imports_only_core_modules(self) -> None:
         core = {
             "__init__", "adapter_core", "adapters", "checks", "cli", "files", "gate_result",
-            "graph_evidence", "json_input", "output_patterns", "payload", "policy", "ratchet", "regexrun",
-            "runner", "shell_syntax", "static_findings", "survey", "tools", "trust", "worklist",
+            "graph_evidence", "guidance", "json_input", "output_patterns", "payload", "policy", "ratchet",
+            "regexrun", "runner", "shell_syntax", "static_findings", "survey", "tools", "trust", "worklist",
         }
         for module in sorted(core | {"qg"}):
             path = GATE / "qg.py" if module == "qg" else GATE / "quality_gate" / f"{module}.py"

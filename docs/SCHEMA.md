@@ -701,6 +701,11 @@ Top-level keys:
   Change checks and layer order are excluded. This field is required, including in error
   documents. A result reader refuses an input with missing `state`.
 * `checks` - `inventory`, `hygiene`, and the configured checks that ran, in that order.
+* `guidance` - required except when `decision` is `error`, when it may be absent.
+  `general` contains the bundled `order`, `principles`, and `refused` arrays of strings.
+  `adapters` maps every adapter in `checks` to its `principle`, ordered `fixes`, and
+  `refused` array, regardless of the check's outcome. It includes the guidance for
+  baselined findings used in the cleanup plan.
 * `obligations` - one entry per effective policy code class and required tier.
   In finalized partial runs, every pair, including each configured exemption,
   has `status: "not_evaluated"`, the tier's evidence names in `required`,
@@ -1481,6 +1486,7 @@ Survey exits 0 whenever it writes the snapshot.
 | `base`, `resolved_base`, `diff_base`, `policy_diff_bases`, `widening_reasons` | Original base and widening fields, with null for missing values. |
 | `failed_checks` | Ordered IDs of checks whose `satisfied` field is false. |
 | `checks` | Rows with the result's `id`, `adapter`, `execution`, `outcome`, `satisfied` and `reason`. |
+| `guidance` | The run's general fix order, principles and refusals, and the adapter guidance for every adapter in `checks`. May be absent when `decision` is `error`. |
 | `not_run` | Rows with `check` and `reason` for checks whose execution was `not_run` and checks named in the layer ledger but absent from the result. |
 | `not_measured` | Rows with `check` and `reason` for applicable checks whose execution or outcome indicates unavailable measurement, and for applicable graph checks that lack an `edges` measurement. A partial measurement can still have measured nodes and edges. |
 | `unresolved_edges` | Rows with `check` and the unchanged unresolved `edge` record from that check. |

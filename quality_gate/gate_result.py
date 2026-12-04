@@ -26,6 +26,7 @@ from typing import (
     runtime_checkable,
 )
 
+from . import guidance
 from .files import (
     BUILTIN_RESULT_KINDS,
     CheckScope,
@@ -35,6 +36,7 @@ from .files import (
     run_git,
 )
 from .graph_evidence import GRAPH_EDGES_FIELD, GRAPH_MODULES_FIELD
+from .guidance import Guidance
 from .json_input import JsonObject, JsonValue, load_json, mapping, optional_field
 from .policy import (
     HYGIENE,
@@ -89,6 +91,7 @@ REJECTED = "rejected"
 ERROR = "error"
 SCHEMA_FIELD = TOP_LEVEL_KEYS[0]
 CHECKS_FIELD = TOP_LEVEL_KEYS[7]
+_GUIDANCE_FIELD = "guidance"
 OUTCOME_FIELD: Final = "outcome"
 TESTS_FIELD = "tests"
 _GRAPH_SOURCE_FIELD = "source"
@@ -1502,6 +1505,7 @@ class RunDocument(ScopeReport, LayerReport, total=False):
     decision: str
     state: str
     checks: list[_CheckReport]
+    guidance: Guidance
     obligations: list[ObligationReport]
     history: HistoryMeasurement | HistoryUnavailable
     worklist_churn: _WorklistChurn
@@ -1711,6 +1715,7 @@ def _map_validate_header(document: JsonObject) -> None:
         value = document[key]
         _require(condition=value is None or isinstance(value, str), field=key)
     _map_list(document.get("obligations"), dict, "obligations")
+    guidance.validate_field(document)
 
 
 def _with_map_adapter(check: _MapCheck, adapters: Mapping[str, PolicyAdapter]) -> _MapCheck:
@@ -2577,11 +2582,14 @@ def _map_run_fields(document: JsonObject) -> _Record:
     scope = _map_text(document, "scope")
     fields = ("revision", "dirty", "policy_sha256", "decision", "state", "base", "resolved_base",
               "diff_base", "policy_diff_bases", "widening_reasons")
-    return {
+    run: _Record = {
         **{field: document.get(field) for field in fields},
         "result_scope": scope,
         "scope": MAP_SCOPES[scope],
     }
+    if _GUIDANCE_FIELD in document:
+        run[_GUIDANCE_FIELD] = document[_GUIDANCE_FIELD]
+    return run
 
 
 @dataclass(frozen=True)

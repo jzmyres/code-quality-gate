@@ -1,0 +1,177 @@
+[general]
+order = [
+    "Fix the highest failing layer first: elimination, then architecture, interface, shape, and detail last. A fix in a higher layer often removes findings below it.",
+    "Within a layer, start with the plan's top items: the most-changed subjects with the largest values.",
+]
+principles = [
+    "State what must be guaranteed, derive the minimal design that guarantees it, then compare it with the existing one.",
+    "Elimination comes before patching: first ask whether the mechanism behind the finding should exist at all. Prefer deleting it, then replacing it with a simpler design that removes the whole failure class. Patch only a necessary, sound mechanism with a local defect.",
+    "Every fix passes three tests: Principled (it addresses the cause), Simplest (no smaller change works) and General (it is not tuned to one case).",
+    "Simpler wins, all else equal: removing code with equal results is a keep.",
+    "Rely on what components guarantee, never on their versions, output formats or internals.",
+    "Every fix is enforced by code, so it cannot recur silently: a check, a validating writer, a test that fails on the original defect, or a runtime refusal. Show the enforcement failing on the original case.",
+    "Scope found while fixing that the goal does not need becomes its own item.",
+    "A behaviour-preserving refactor keeps semantics, defaults, ordering, side effects, return values and error messages. Behaviour changes go in separate commits.",
+]
+refused = [
+    "Raising a threshold or bound, or adding a baseline entry, to make a finding pass.",
+    "Suppressing, skipping or excluding the finding's subject.",
+    "Fragmenting code to meet a number: pass-through wrappers, line-moving single-use helpers, long sequential call chains or speculative indirection.",
+    "Compatibility layers, fallbacks, shims, aliases or migrations kept for old inputs.",
+    "A silent fallback or default where an input is missing or invalid.",
+]
+
+[adapters.api_shape]
+principle = "Expose only the contract production callers need and keep implementation details private."
+fixes = ["Remove unused public definitions or make them private.", "Route cross-module calls through the owning module's public interface.", "Use the declared error hierarchy and document guarantees that names alone cannot express."]
+refused = ["Making internals public solely for a test or a bypass.", "Adding a docstring that repeats the definition's name."]
+
+[adapters.change_hub]
+principle = "A file that changes with many unrelated files needs clearer ownership of its concerns."
+fixes = ["Remove the shared mechanism if callers do not need it.", "Separate unrelated concerns, or give a shared concern one owner behind a stable interface."]
+refused = ["Moving unrelated work together into a new hub.", "Adding forwarding layers that preserve the same coupling."]
+
+[adapters.clones]
+principle = "Give each quantity or behavior one definition and make every mirror track it."
+fixes = ["Delete the duplicate or the need for it.", "Give the common behavior one owner and have each caller use it.", "Derive required copies from their authoritative definition."]
+refused = ["Renaming, reordering or splitting copies to escape detection.", "Replacing two copies with two wrappers that still implement the same rule."]
+
+[adapters.command]
+principle = "Make the command verify a real guarantee and reliably signal success or failure."
+fixes = ["Remove redundant work when another check already proves the same guarantee.", "Correct the underlying behavior or the command's arguments and required inputs.", "For test commands, count actual executed tests and exercise the original failure."]
+refused = ["Ignoring a nonzero exit or making the command always succeed.", "Counting skipped tests as executed or fabricating test totals."]
+
+[adapters.comments]
+principle = "Express intent through code, names, types or tests so it stays tied to behavior."
+fixes = ["Delete comments that repeat the code or describe obsolete behavior.", "Rename or simplify the code to express its intent directly.", "Encode a guarantee in a type, validation or test where it can be enforced."]
+refused = ["Moving the same comment to another place to avoid the check.", "Preserving disabled code in comments."]
+
+[adapters.compat_shims]
+principle = "Keep one current contract and remove obsolete compatibility paths."
+fixes = ["Delete the obsolete path and update callers to the current contract.", "For a necessary default, state the real reason it exists and enforce its contract."]
+refused = ["Keeping old behavior through a fallback, shim, alias or migration.", "Using compatibility as the rationale for a default."]
+
+[adapters.elisp_crap]
+principle = "Reduce decision complexity through cohesive design and cover real behavior."
+fixes = ["Delete decisions that no requirement needs.", "Move remaining decisions into tables, maps, pattern dispatch or configuration values.", "Give related state and behavior one owner with a small interface.", "Extract a meaningfully named helper when it is reused or independently tested.", "Add a test for an uncovered behavior or failure path."]
+refused = ["Fragmenting a function to move complexity outside its reported span.", "Exercising lines without asserting behavior."]
+
+[adapters.elisp_tests]
+principle = "Run the actual suite and count completed tests as evidence of behavior."
+fixes = ["Delete redundant tests when another test proves the same behavior.", "Repair the behavior, suite inputs or registration that prevents the required tests from running.", "Assert the guarantee and its failure path with the native runner."]
+refused = ["Counting skipped, quit or aborted cases as completed tests.", "Treating an empty suite or an incomplete report as a pass."]
+
+[adapters.env_surface]
+principle = "Give callers explicit choices through arguments or flags and keep the environment to declared external interfaces."
+fixes = ["Remove a private environment variable and its readers and writers.", "Pass a caller's choice directly as an argument or flag.", "Declare the real owner of a required external environment interface."]
+refused = ["Inventing or renaming a private environment variable.", "Using a broad declaration to hide undeclared access."]
+
+[adapters.fails_first]
+principle = "Every new or altered test for a behavior change must fail on the base for the defect it proves."
+fixes = ["Remove a redundant test when existing evidence already proves its guarantee.", "Execute the real surface and assert its observable behavior, including failure paths.", "Replay the test on the base and verify that the original defect causes the failure."]
+refused = ["Treating a string search as evidence that an executable surface works.", "Relying on unrelated setup failures, skips or changed fixtures for a red result."]
+
+[adapters.hygiene]
+principle = "Keep only required, appropriately sized source and inputs in the repository's declared file scope."
+fixes = ["Delete accidental, obsolete or generated files that can be reproduced.", "Keep required generated outputs in their designated publication location and make required inputs as small as their purpose permits."]
+refused = ["Raising the size limit to admit a file that does not belong.", "Renaming or relocating a file only to bypass its scope rule."]
+
+[adapters.inventory]
+principle = "Every repository file belongs to exactly one class that reflects its purpose and required checks."
+fixes = ["Delete files the repository does not need.", "Place the file under an existing rule that accurately describes its role.", "Add a precise rule for a genuinely new kind of file and resolve any overlap."]
+refused = ["Using a catch-all rule to conceal an unclassified file.", "Classifying executable source as documentation or data to avoid its checks."]
+
+[adapters.lint]
+principle = "Resolve the source issue reported by the language tool while preserving behavior."
+fixes = ["Delete unused constructs or redundant expressions.", "Rewrite the construct in the language's supported, idiomatic form.", "Restore the declared tool and its required inputs if the check could not run."]
+refused = ["Disabling or suppressing the diagnostic.", "Treating an unavailable tool or unreadable report as a pass."]
+
+[adapters.module_graph]
+principle = "Keep dependencies acyclic and route access through the target module's declared or conventional interface."
+fixes = ["Remove an unnecessary dependency.", "Direct callers to the module that owns the capability through its public entry point.", "Move related state and behavior behind one interface to break cycles or upward dependencies."]
+refused = ["Bypassing an interface through a private import or dynamic load.", "Declaring every implementation file public to preserve the edges."]
+
+[adapters.mutation]
+principle = "A behavioral test should detect a meaningful change to the behavior it claims to protect."
+fixes = ["Delete redundant behavior that the surviving mutation shows has no consumer.", "Add the smallest input and assertion that distinguishes the original behavior from the mutation.", "Check the observable result, including boundaries and failure paths."]
+refused = ["Asserting implementation spellings or reproducing the mutated expression in the test.", "Treating a runner failure or timeout as evidence that the test caught a mutation."]
+
+[adapters.names]
+principle = "Names should reveal a binding's role and follow the language's public and private conventions."
+fixes = ["Delete unused bindings.", "Rename vague or underspecified bindings for their domain role.", "Use the owning module's naming convention for public and private definitions."]
+refused = ["Padding a vague name to reach the required length.", "Using a spelling that hides private intent."]
+
+[adapters.path_scope]
+principle = "Tracked files must work independently of anyone's home directory or checkout location."
+fixes = ["Delete machine-specific paths and unused path settings.", "Resolve repository inputs relative to a known root or the owning file.", "Accept a caller-specific location as an explicit input when needed."]
+refused = ["Substituting a different user's or machine's absolute path.", "Obscuring a hard-coded location with string construction."]
+
+[adapters.python_crap]
+principle = "Reduce decision complexity through cohesive design and cover real behavior."
+fixes = ["Delete decisions that no requirement needs.", "Move remaining decisions into tables, maps, pattern dispatch or configuration values.", "Give related state and behavior one owner with a small interface.", "Extract a meaningfully named helper when it is reused or independently tested.", "Add a test for an uncovered behavior or failure path."]
+refused = ["Fragmenting a function to move complexity outside its reported span.", "Exercising lines without asserting behavior."]
+
+[adapters.python_tests]
+principle = "Run the designated suite and require executed cases that prove real behavior."
+fixes = ["Delete redundant cases whose guarantee is already demonstrated.", "Repair failing behavior, test discovery or fixture setup so required cases execute.", "Assert the observable guarantee and exercise its failure paths."]
+refused = ["Counting skipped or undiscovered tests as evidence.", "Swallowing runner failures or supplying fabricated totals."]
+
+[adapters.secrets]
+principle = "Keep credentials out of tracked content and establish provenance for public values that resemble secrets."
+fixes = ["Remove the credential from tracked content and revoke or rotate it if exposed.", "Supply required credentials through a dedicated secret store or runtime interface.", "For a public digest, prove its provenance from its payload or its trusted writer."]
+refused = ["Encoding, splitting or renaming a credential to conceal it.", "Exempting an unverified value or an entire file."]
+
+[adapters.shape]
+principle = "Improve the shape of a change by removing duplication and giving each abstraction a real purpose."
+fixes = ["Delete unused definitions and redundant forwarding functions.", "Replace cloned behavior with one cohesive implementation.", "Shorten single-caller chains and keep a helper only when it owns a clear responsibility."]
+refused = ["Shattering a duplicate into smaller clones.", "Moving lines into untested single-use helpers to qualify on complexity."]
+
+[adapters.shell_crap]
+principle = "Reduce decision complexity through cohesive design and cover real behavior."
+fixes = ["Delete decisions that no requirement needs.", "Move remaining decisions into tables, maps, pattern dispatch or configuration values.", "Give related state and behavior one owner with a small interface.", "Extract a meaningfully named helper when it is reused or independently tested.", "Add a test for an uncovered behavior or failure path."]
+refused = ["Fragmenting a function to move complexity outside its reported span.", "Exercising lines without asserting behavior."]
+
+[adapters.source_chars]
+principle = "Keep source text readable and use visible, deliberate representations of special characters."
+fixes = ["Remove unintended invisible, control or deceptive characters.", "Use the language's explicit escape when a character is intentional data.", "Normalize source encoding or line endings where they violate the declared format."]
+refused = ["Replacing a flagged character with another visually deceptive character.", "Disabling source scanning to preserve ambiguous text."]
+
+[adapters.speculative_generality]
+principle = "Choose the simplest implementation that fully meets current requirements."
+fixes = ["Retire code with no real consumer, including code used only by its own tests.", "Inline indirection that adds no responsibility and remove speculative options.", "Keep only abstractions required by real callers."]
+refused = ["Adding plugin layers, hooks or settings for hypothetical needs.", "Keeping a test-only consumer to justify an unnecessary feature."]
+
+[adapters.surface_owner]
+principle = "Give each externally visible surface one owner that can maintain its contract."
+fixes = ["Remove duplicate or obsolete external entry points.", "Put the operation and its declaration under the module that owns the capability.", "Have other components use that public interface."]
+refused = ["Adding a second owner for the same surface.", "Using an open-ended ownership declaration to preserve a bypass."]
+
+[adapters.swallowed_errors]
+principle = "Make missing or invalid inputs explicit failures and exercise deliberate degraded behavior."
+fixes = ["Remove an unnecessary catch or fallback so the original error reaches its owner.", "Report what failed, the offending input and the expected and actual values.", "If degraded operation is required, report that mode and test it."]
+refused = ["Catching broadly to return an empty or default result.", "Continuing silently after a required operation fails."]
+
+[adapters.test_cost]
+principle = "Reduce the work required to prove the same test guarantee."
+fixes = ["Delete expensive redundant tests whose guarantee is already proven elsewhere.", "Use a smaller input that still reproduces the behavior.", "Share suitable setup or reduce the production work the test needs."]
+refused = ["Splitting the test to move work between measurements without reducing it.", "Skipping assertions or raising the budget to accommodate the same work."]
+
+[adapters.types]
+principle = "Use precise types to make the actual contract and possible failures visible."
+fixes = ["Remove unnecessary variants or type conversions.", "Align declarations, returned values and callers with the real contract.", "Narrow external values with validation before passing them to typed code."]
+refused = ["Using an unchecked cast to silence a mismatch.", "Widening a type or ignoring diagnostics to hide invalid cases."]
+
+[adapters.untyped_interior]
+principle = "Validate untyped input at the boundary and carry a precise type through the implementation."
+fixes = ["Remove unnecessary untyped representations and conversions.", "Parse and validate external values once into an explicit type.", "Express internal records and contracts with precise field and value types."]
+refused = ["Passing unchecked untyped values through the implementation.", "Using a cast or alias to disguise an unvalidated shape."]
+
+[adapters.variant_dispatch]
+principle = "Give each variant vocabulary one definition and route decisions through it."
+fixes = ["Remove unnecessary variants or collapse branches that share the same behavior.", "Declare the vocabulary in one table or exhaustive dispatch and have callers use it.", "Make unknown values fail explicitly at the boundary."]
+refused = ["Repeating the same variant tests across scattered conditionals.", "Using a silent default to hide a missing case."]
+
+[adapters.verification]
+principle = "Every documented guarantee needs a test that executes the relevant surface and asserts the behavior."
+fixes = ["Delete an obsolete guarantee along with the behavior it described.", "Exercise the real interface and assert both the promised result and the failure path.", "Show that the new or altered test fails on the original defect."]
+refused = ["Searching for text or implementation details in place of executing the surface.", "Claiming a guarantee backed only by a test that would also pass on the defect."]

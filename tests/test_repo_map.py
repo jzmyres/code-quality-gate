@@ -168,11 +168,20 @@ reasons.commits = "include the documentation-only fixture commit"
             )
         return str(raised.exception)
 
+    def add_guidance(self, document: dict[str, object]) -> None:
+        """Attach guidance for the adapter rows supplied by the fixture."""
+        from quality_gate.guidance import load_guidance, run_guidance
+
+        document["guidance"] = run_guidance(
+            load_guidance(ADAPTERS), (report_text(row, "adapter") for row in report_rows(document, "checks")),
+        )
+
     def test_real_comment_finding_counts_once_on_its_file(self) -> None:
         source = GATE / "tests" / "fixtures" / "repo-map-comments-19eec1b.md"
         document = report_object(json.loads(source.read_text(encoding="utf-8")))
         finding, = report_rows(self.check_by_id(document, "comments"), "findings")
-        snapshot = self._map_saved(source)
+        self.add_guidance(document)
+        snapshot = self._map_document(document)
         file, = report_rows(report_rows(snapshot, "modules")[0], "files")
         rows = report_rows(file, "findings", "comments", "items")
         self.assertEqual([row["finding"] for row in rows], [finding])
@@ -246,6 +255,7 @@ reasons.commits = "include the documentation-only fixture commit"
             }],
         }
         report_array(document, "checks").extend([shape, violation, {**shape, "id": "fails-first"}])
+        self.add_guidance(document)
         ledger = report_rows(document, "layers")
         ledger[-2]["checks"] = ["shape", "shape-limits"]
         ledger[-1]["checks"] = ["crap"]
@@ -492,6 +502,7 @@ allowed_dependencies = []
                 ]},
             })
         checks.append({**report_object(checks[-1]), "id": "legacy-scores", "adapter": "python_crap"})
+        self.add_guidance(document)
 
         snapshot = self._map_document(document)
         modules = {row["name"]: row for row in report_rows(snapshot, "modules")}
@@ -645,6 +656,7 @@ reason = "Test data"
         report_array(document, "checks").append(
             {**crap, "adapter": "clones", "id": "clones", "findings": [clone]}
         )
+        self.add_guidance(document)
         source = self.base / "earlier.json"
         source.write_text(json.dumps(document), encoding="utf-8")
         snapshot = self._map_saved(source)

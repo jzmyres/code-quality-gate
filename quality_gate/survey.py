@@ -21,6 +21,7 @@ from .files import (
     source_language,
     split_nul,
 )
+from .guidance import load_guidance, run_guidance
 from .runner import COMPLETED, scratch_run, temporary_directory
 
 _GRAPH = "module-graph"
@@ -151,6 +152,7 @@ def _survey_scratch(root: Path) -> Iterator[None]:
 
 
 def _survey_document(root: Path, config: policy.Config, classes: InventoryClasses) -> gate_result.RunDocument:
+    catalog = load_guidance(ADAPTERS)
     graph, = checks.run_policy_checks(
         workspace=checks.CheckInventory(
             root=root, config=config, files=list(classes), classes=classes, inventory_code=0,
@@ -164,6 +166,7 @@ def _survey_document(root: Path, config: policy.Config, classes: InventoryClasse
         schema=3, gate_version=gate_result.gate_version(),
         revision=identity["revision"], dirty=identity["dirty"], policy_sha256=config.policy_sha256,
         decision=decision, state=decision, checks=[result.to_json() for result in results], obligations=[],
+        guidance=run_guidance(catalog, (result.adapter for result in results)),
     )
     gate_result.add_scope(document, CheckScope("full"))
     document["history"] = measure_history(root, config.history, document["revision"], results)

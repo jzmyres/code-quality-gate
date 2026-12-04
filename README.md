@@ -908,6 +908,14 @@ Without a history measurement,
 both overlays have `status: "not measured"` and give the reason. A hotspot also requires measured
 complexity. See the [repository map field reference](docs/SCHEMA.md#repository-map).
 
+### Fix guidance
+
+The gate bundles its fix order, general principles, and adapter-specific guidance in
+[`quality_gate/guidance.toml`](quality_gate/guidance.toml). The JSON run document and repository-map
+snapshot include guidance for every reported adapter. Rejected checks print the general guidance
+and the recommended and refused fixes for each failing check. Every registered adapter must have
+a guidance table for the gate to run.
+
 ### Exit codes
 
 * `0` - the command passed, possibly with exceptions;

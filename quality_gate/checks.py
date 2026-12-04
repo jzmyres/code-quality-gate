@@ -72,6 +72,7 @@ from .gate_result import (
 from .gate_result import (
     CheckResult as CheckResult,
 )
+from .guidance import Guidance, fix_lines, load_guidance, run_guidance
 from .json_input import optional_field
 from .policy import (
     HYGIENE,
@@ -824,10 +825,10 @@ def _failure_entries(
 
 
 def _rejection_lines(
-    results: list[CheckResult], obligations: list[gate_result.ObligationReport], *,
+    results: list[CheckResult], obligations: list[gate_result.ObligationReport], guidance: Guidance, *,
     layer_failed: bool = False,
 ) -> list[str]:
-    """A consequences line when there is one, then the rejection summary."""
+    """Report consequences and fix guidance before the rejection verdict."""
     entries = _failure_entries(results, obligations)
     roots: list[str] = []
     consequences: list[str] = []
@@ -841,6 +842,7 @@ def _rejection_lines(
         roots.append("layer order")
     if consequences:
         lines.append(f"check: consequences ({'; '.join(consequences)})")
+    lines.extend(fix_lines(guidance, results))
     lines.append(f"check: failed ({', '.join(roots)})")
     return lines
 
@@ -1047,7 +1049,10 @@ def _print_check_report(
     elif decision == gate_result.ERROR:
         print(f"check: error: {document.get(gate_result.ERROR)}", file=sys.stderr)
     elif decision == "rejected":
-        print(*_rejection_lines(results, obligations, layer_failed=layer_failed), sep="\n", file=sys.stderr)
+        print(
+            *_rejection_lines(results, obligations, document["guidance"], layer_failed=layer_failed),
+            sep="\n", file=sys.stderr,
+        )
     else:
         _print_pass_summary(decision, results)
 
@@ -1674,9 +1679,11 @@ def command_check(
     notices: list[str] = []
     with _check_trust(trust) as activation:
         with activation:
+            catalog = load_guidance(ADAPTERS)
             code, document = _run_check_engine(root, config, selection=selection, results=results)
         if trust is not None:
             code, document = trust.finish(code, document, notices=notices)
+    document["guidance"] = run_guidance(catalog, (row["adapter"] for row in document["checks"]))
     if record is None:
         code = _finish_prune(
             config,
