@@ -65,7 +65,7 @@ enforcement = "enforced"
         self.assertEqual(report_object(check, "measurement")["value"], 2)
         self.assertEqual(
             report_array(check, "measurement", "rules"),
-            ["ancestor-internal", "cycle", "folder-cycle", "module-cycle", "open-interface",
+            ["ancestor-internal", "cycle", "folder-cycle", "module-cycle",
              "program-dependency", "subtree-internal", "suite-import"],
         )
         self.assertEqual(check["metric_version"], "module-graph/4")

@@ -192,13 +192,9 @@ declared modules. It uses resolved file dependencies projected onto their owning
 The subject lists the component's sorted module names, and the locations identify one
 witness file edge for each step of a cycle within the component.
 
-`open-interface` reports a declared module that owns at least two code files and exposes
-every one as an entry point. The subject names the module and the location points to its
-declaration in the policy file.
-
-Both rules appear in `measurement.rules` and accept existing debt through the
-`module-graph/4` baseline. The editor's policy had neither finding in the design review
-measurement. The editor's next gate pin bump measures both rules again.
+The rule appears in `measurement.rules` and accepts existing debt through the
+`module-graph/4` baseline. The repository map reports interface width for each declared
+module with the number of owned code files and how many are declared entry points.
 
 ### Declared module contracts
 
@@ -388,7 +384,6 @@ occurrences preserve these subjects. Colons within names and paths are escaped a
 | `subtree-internal` and `ancestor-internal` | `[rule,folder,source,target,kind]`. |
 | `folder-cycle` | `["folder-cycle",folder,...]` with sorted folder paths. |
 | `module-cycle` | `["module-cycle",module,...]` with sorted module names. |
-| `open-interface` | `["open-interface",module]`. |
 
 ```toml
 check = "module-graph"

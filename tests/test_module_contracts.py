@@ -168,51 +168,19 @@ allowed_dependencies = ["beta"]
         self.assertEqual(result.returncode, 0, output(result))
         self.assertEqual(report_rows(self.check_by_id(document, "module-graph"), "findings"), [])
 
-    def test_open_interface_requires_multiple_owned_files(self) -> None:
-        declarations = """\
-[modules.single]
-files = ["a.py"]
-entry_points = ["a.py"]
+    def test_open_interface_rule_is_gone(self) -> None:
+        self.write_config(BASE_CONFIG + MODULE_GRAPH_CHECK + """
+[modules.public]
+files = ["a.py", "b.py"]
+entry_points = ["a.py", "b.py"]
 allowed_dependencies = []
-
-[modules."open"]
-files = ["b.py", "c.py"]
-entry_points = [
-    "b.py",
-    "c.py",
-]
-allowed_dependencies = []
-"""
-        graph_config = BASE_CONFIG + MODULE_GRAPH_CHECK
-        config = graph_config + declarations
-        self.write_config(config)
-        for path in ("b.py", "c.py"):
-            self.add_file(path, "")
+""")
+        self.add_file("b.py", "")
 
         result, document = self.run_json("--only", "module-graph")
         check = self.check_by_id(document, "module-graph")
-        findings = report_rows(check, "findings")
-        self.assertEqual([row["subject"] for row in findings], ['["open-interface","open"]'])
-        self.assertEqual(result.returncode, 1, output(result))
-        finding, = findings
-        self.assertEqual(report_object(finding, "measurement")["rule"], "open-interface")
-        line = config.splitlines().index('[modules."open"]') + 1
-        self.assertEqual(report_rows(finding, "locations"), [
-            ratchet.Location("quality-gate.toml", line, line).to_json()
-        ])
-
-        self.add_file("graph.toml", '''check = "module-graph"
-metric_version = "module-graph/4"
-[[entry]]
-subject = '["open-interface","open"]'
-bound = 1
-reason = "Existing fixture finding"
-''')
-        self.write_config(graph_config + 'baseline = "graph.toml"\n' + declarations)
-        result, document = self.run_json("--only", "module-graph")
+        self.assertEqual(report_rows(check, "findings"), [])
         self.assertEqual(result.returncode, 0, output(result))
-        baselined, = report_rows(self.check_by_id(document, "module-graph"), "findings")
-        self.assertTrue(baselined["covered_by_baseline"])
 
     def test_module_graph_lists_declared_structural_rules(self) -> None:
         self.write_config(BASE_CONFIG + MODULE_GRAPH_CHECK)
@@ -220,7 +188,11 @@ reason = "Existing fixture finding"
         self.assertEqual(result.returncode, 0, output(result))
         check = self.check_by_id(document, "module-graph")
         rules = report_array(check, "measurement", "rules")
-        self.assertTrue({"module-cycle", "open-interface"}.issubset(rules), rules)
+        self.assertNotIn("open-interface", rules)
+        self.assertEqual(rules, [
+            "ancestor-internal", "cycle", "folder-cycle", "module-cycle",
+            "program-dependency", "subtree-internal", "suite-import",
+        ])
         self.assertEqual(check["metric_version"], "module-graph/4")
 
 
@@ -1540,7 +1512,7 @@ reason = "Lisp source"
             report = report_object(self.check_by_id(document, identifier), "measurement")
             self.assertNotIn("owners", report)
             for key, value in report_object(contract, "measurement").items():
-                if key not in ("owners", "rules"):
+                if key not in ("owners", "module_interfaces", "rules"):
                     self.assertEqual(report[key], value, f"{identifier}.{key}")
 
     def test_validated_refusal_survives_failure_and_next_consumer_retries(self) -> None:

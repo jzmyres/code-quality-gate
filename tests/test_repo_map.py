@@ -83,13 +83,15 @@ class = "python"
 reason = "source"
 """ + "\n".join(PYTHON_COMMON_RULE_LINES)
 
-MODULE_MAP = """
+MODULE_GRAPH_CHECK = """
 [checks.module-graph]
 adapter = "module_graph"
 tier = 1
 enforcement = "enforced"
 classes = ["python", "test"]
+"""
 
+MODULE_MAP = MODULE_GRAPH_CHECK + """
 [modules.application]
 files = ["pkg/a:literal.py"]
 entry_points = ["pkg/loader.py"]
@@ -346,6 +348,64 @@ reasons.commits = "include the documentation-only fixture commit"
         self.assertEqual(snapshot["module_graph_edges"], {
             "status": "not measured", "reason": "no graph checks in the saved result",
         })
+
+    def test_module_node_reports_interface_width(self) -> None:
+        self.write_config(MAP_CONFIG + MODULE_GRAPH_CHECK + """
+[modules.application]
+files = ["pkg/*.py", "tests/*.py"]
+entry_points = ["pkg/loader.py"]
+allowed_dependencies = []
+""")
+        self.commit_all()
+
+        document, snapshot = self.snapshot("--only", "module-graph")
+        module = next(row for row in report_rows(snapshot, "modules") if row["name"] == "application")
+        self.assertEqual(module.get("interface"), {"status": "measured", "entry_files": 1, "files": 3})
+        check = self.check_by_id(document, "module-graph")
+        self.assertEqual(report_value(check, "measurement", "module_interfaces", "application"),
+                         {"entry_files": 1, "files": 3})
+
+        _, targeted = self.snapshot("--only", "tests")
+        self.assertTrue(report_rows(targeted, "modules"))
+        for node in report_rows(targeted, "modules"):
+            self.assertEqual(node["interface"], {"status": "not measured", "reason": "not selected"})
+
+        measurement = report_object(check, "measurement")
+        widths = measurement.pop("module_interfaces")
+        legacy = self._map_document(document)
+        module = next(row for row in report_rows(legacy, "modules") if row["name"] == "application")
+        self.assertEqual(module["interface"], {
+            "status": "not measured", "reason": "no interface width in the saved result",
+        })
+
+        measurement["module_interfaces"] = widths
+        check.update(execution="not_run", reason="inventory failed")
+        skipped = self._map_document(document)
+        module = next(row for row in report_rows(skipped, "modules") if row["name"] == "application")
+        self.assertEqual(module["interface"], {"status": "not measured", "reason": "inventory failed"})
+
+        destination = self.base / "invalid-map.json"
+        del module["interface"]
+        with self.assertRaisesRegex(ValueError, "module interface"):
+            gate_result.write_repository_map(str(destination), skipped)
+        module["interface"] = {"status": "measured", "entry_files": 4, "files": 3}
+        with self.assertRaisesRegex(ValueError, "module interface counts"):
+            gate_result.write_repository_map(str(destination), skipped)
+
+    def test_survey_module_interface_is_not_measured(self) -> None:
+        self.write_config(MAP_CONFIG + MODULE_GRAPH_CHECK)
+        self.commit_all()
+        _, check_map = self.snapshot("--only", "module-graph")
+
+        path = self.base / "survey.json"
+        result = self.run_qg("survey", "--map", str(path), env=self.default_tool_env())
+        self.assertEqual(result.returncode, 0, output(result))
+        survey_map = report_object(json.loads(path.read_text(encoding="utf-8")))
+        for snapshot in (survey_map, check_map):
+            module = next(row for row in report_rows(snapshot, "modules") if row["name"] == "pkg")
+            self.assertEqual(module.get("interface"), {
+                "status": "not measured", "reason": "no declared entry points",
+            })
 
     def test_module_size_and_fan_in_use_inventory_and_graph_edges(self) -> None:
         self.write_config(MAP_CONFIG + "\n" + MODULE_MAP)

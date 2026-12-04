@@ -38,6 +38,8 @@ from .gate_result import (
     configuration_error,
     measurement_payload,
     MAP_GRAPH_FIELDS,
+    MODULE_INTERFACES_FIELD,
+    OWNERS_FIELD,
     PATH_FIELD,
     CheckResult,
     RatchetRecord,
@@ -491,7 +493,6 @@ def _shortest_cycle(component: list[str], outgoing: Outgoing) -> tuple[Edge, ...
 
 
 _MODULE_CYCLE: Final = "module-cycle"
-_OPEN_INTERFACE: Final = "open-interface"
 
 
 def _cross_module_witnesses(owners: dict[str, str], edges: list[Edge]) -> dict[tuple[str, str], Edge]:
@@ -786,57 +787,6 @@ def _located_edges(edges: list[Edge]) -> tuple[ratchet.Location, ...]:
 def _subject(parts: tuple[str, ...]) -> str:
     """Keep a relationship subject distinct from the ratchet's path-qualified file subjects."""
     return json.dumps(parts, separators=(",", ":")).replace(":", r"\u003a")
-
-
-def _module_declaration_lines(path: Path, text: str, names: set[str]) -> dict[str, int]:
-    """Locate the first statement declaring each requested module in a validated policy."""
-    locations: dict[str, int] = {}
-    header = statement = ""
-    start = 1
-    for line, content in enumerate(text.split("\n"), 1):
-        statement += content + "\n"
-        try:
-            parsed = policy.decode_policy((header + statement).encode("utf-8"), str(path))
-        except ConfigError:
-            continue
-        if statement.lstrip().startswith("["):
-            header = statement
-        statement = ""
-        declarations = policy.optional_table(parsed.document, policy.MODULES_KEY, path, policy.MODULES_KEY)
-        for name in names.intersection(declarations or ()):
-            locations.setdefault(name, start)
-        start = line + 1
-    return locations
-
-
-def _open_modules(modules: Mapping[str, ModuleDef], owners: dict[str, str]) -> set[str]:
-    by_module: dict[str, set[str]] = defaultdict(set)
-    for path, name in owners.items():
-        by_module[name].add(path)
-    return {name for name, paths in by_module.items()
-            if len(paths) > 1 and paths.issubset(modules[name].entry_points)}
-
-
-def _open_interface_findings(config: Config, owners: dict[str, str]) -> Iterator[ratchet.Finding]:
-    """Report modules that expose every owned code file and have no private files."""
-    names = _open_modules(config.modules, owners)
-    if not names:
-        return
-    path = config.path
-    try:
-        lines = _module_declaration_lines(path, path.read_text(encoding="utf-8"), names)
-    except (OSError, UnicodeError) as error:
-        raise GateError(f"Cannot locate module declarations in {path}: {error}") from error
-    if lines.keys() != names:
-        missing = ", ".join(sorted(names - lines.keys()))
-        raise GateError(f"Cannot locate module declarations in {path}: {missing}")
-    for name in sorted(names):
-        line = lines[name]
-        location = ratchet.Location(path.name, line, line)
-        yield ratchet.Finding(
-            _subject((_OPEN_INTERFACE, name)), 1, f"{location}: module {name} exposes every owned code file",
-            dict(rule=_OPEN_INTERFACE, module=name), (location,),
-        )
 
 
 def _interface_finding(
@@ -1226,7 +1176,7 @@ def _graph_error(
 
 
 _GRAPH_RULES = (
-    _ANCESTOR_INTERNAL, "cycle", _FOLDER_CYCLE, _MODULE_CYCLE, _OPEN_INTERFACE,
+    _ANCESTOR_INTERNAL, "cycle", _FOLDER_CYCLE, _MODULE_CYCLE,
     "program-dependency", _SUBTREE_INTERNAL, "suite-import",
 )
 
@@ -1281,6 +1231,7 @@ def _record_contracts(result: CheckResult, identifier: str, findings: list[_Cont
 @dataclass
 class _ModuleContracts:
     owners: dict[str, str]
+    interfaces: dict[str, dict[str, int]]
     findings: list[_ContractRow]
     ownership_failed: bool = False
 
@@ -1288,6 +1239,7 @@ class _ModuleContracts:
         """Attach ownership and absolute findings to the graph result."""
         measurement = dict(result.measurement or {})
         measurement.update(owners=self.owners, rules=sorted((*_GRAPH_RULES, *ratchet.MODULE_CONTRACT_RULES)))
+        measurement[MODULE_INTERFACES_FIELD] = self.interfaces
         measurement["value"] = len(result.findings) + len(self.findings)
         result.measurement = measurement_payload(measurement)
         _record_contracts(result, result.id, self.findings)
@@ -1303,7 +1255,17 @@ def _module_contracts(context: AdapterContext) -> _ModuleContracts | None:
     owners, findings = resolve_ownership(
         config.modules, context.inventory_files, classes.code_paths, config.capabilities.items(),
     )
-    return _ModuleContracts(owners, list(findings), ownership_failed=bool(findings))
+    by_module: dict[str, set[str]] = defaultdict(set)
+    for path, name in owners.items():
+        by_module[name].add(path)
+    interfaces = {
+        name: {
+            "entry_files": len(by_module[name].intersection(module.entry_points)),
+            "files": len(by_module[name]),
+        }
+        for name, module in sorted(config.modules.items())
+    }
+    return _ModuleContracts(owners, interfaces, list(findings), ownership_failed=bool(findings))
 
 
 def _missing_owners(config: Config, missing: set[str]) -> ConfigError:
@@ -1347,7 +1309,7 @@ def _evaluate_contract_edges(
     )
     edge_findings.extend(_capability_findings(config.capabilities, owners, edges))
     contracts.findings[:0] = edge_findings
-    findings = [*_module_cycle_findings(owners, edges), *_open_interface_findings(config, owners)]
+    findings = list(_module_cycle_findings(owners, edges))
     _require_graph_budget()
     return findings
 
@@ -1488,5 +1450,5 @@ ADAPTER = AdapterDescriptor(
     runs_suite=False,
     measures="tree",
     layer=policy.ARCHITECTURE_LAYER,
-    map_fields=(*MAP_GRAPH_FIELDS, "owners"),
+    map_fields=(*MAP_GRAPH_FIELDS, OWNERS_FIELD, MODULE_INTERFACES_FIELD),
 )

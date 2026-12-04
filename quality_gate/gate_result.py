@@ -94,6 +94,8 @@ TESTS_FIELD = "tests"
 _GRAPH_SOURCE_FIELD = "source"
 _COMPLEXITY_FIELD = "cc"
 OWNERS_FIELD = "owners"
+MODULE_INTERFACES_FIELD = "module_interfaces"
+_MODULE_INTERFACE_FIELD = "interface"
 
 
 def change_cost_base(scope: CheckScope) -> str | None:
@@ -2377,6 +2379,36 @@ def _module_size(files: list[_FileNode]) -> _Record:
     }
 
 
+def _graph_module_interfaces(
+    check: _MapCheck, undeclared: _Record,
+) -> tuple[dict[str, _Record], _Record]:
+    measurement = check["measurement"]
+    if check["execution"] != "not_run" and MODULE_INTERFACES_FIELD in measurement:
+        rows = mapping(measurement[MODULE_INTERFACES_FIELD], f"measurement.{MODULE_INTERFACES_FIELD}")
+        return {
+            name: {"status": "measured", **mapping(row, f"module interface for {name!r}")}
+            for name, row in rows.items()
+        }, undeclared
+    if _measurement_failed(check):
+        return {}, _map_missing(_check_reason(check))
+    if OWNERS_FIELD in measurement:
+        return {}, _map_missing("no interface width in the saved result")
+    return {}, undeclared
+
+
+def _map_module_interfaces(source: _MapInput) -> tuple[dict[str, _Record], _Record]:
+    undeclared = _map_missing("no declared entry points")
+    if source.survey:
+        return {}, undeclared
+    graph_id = "module-graph"
+    for check in source.checks:
+        if check["id"] == graph_id:
+            return _graph_module_interfaces(check, undeclared)
+    if any(row["check"] == graph_id for row in _not_selected(source.checks, source.layers)):
+        return {}, _map_missing("not selected")
+    return {}, undeclared
+
+
 def _map_modules(
     files: dict[str, _FileNode],
     findings: dict[str, list[_MapFinding]],
@@ -2388,12 +2420,14 @@ def _map_modules(
     incoming = _incoming_modules(edges, source.owners) if isinstance(edges, list) else {}
     by_name = _module_files(files, source)
     names = sorted(by_name, key=lambda name: (name is None, name or ""))
+    interfaces, missing_interface = _map_module_interfaces(source)
     return [
         {
             NAME_FIELD: name if name is not None else "unassigned",
             "ownership": source.ownership.copy(),
             "layer_debt": {"status": "measured", "counts": dict(debt[name])},
             "size": _module_size(by_name[name]),
+            _MODULE_INTERFACE_FIELD: interfaces.get(name or "", missing_interface).copy(),
             "fan_in": _module_fan_in(name, edges, incoming, definitions, survey=source.survey),
             "public_definitions": definitions.get(name, {"status": "measured", "count": 0}),
             "finding_counts": _finding_counts(by_module[name]),
@@ -2881,6 +2915,19 @@ def _validate_module_size(size: JsonObject) -> None:
         _require(condition=_map_integer(size, key) >= 0, field=f"module size {key}")
 
 
+def _validate_module_interface(interface: JsonObject) -> None:
+    if interface.get("status") == "not measured":
+        _require(condition=interface.keys() == {"status", REASON_FIELD}, field="module interface fields")
+        _map_text(interface, REASON_FIELD)
+        return
+    _require(
+        condition=interface.keys() == {"status", "entry_files", "files"}, field="module interface fields",
+    )
+    _require(condition=interface["status"] == "measured", field="module interface status")
+    entry_files, files = _map_integer(interface, "entry_files"), _map_integer(interface, "files")
+    _require(condition=0 <= entry_files <= files, field="module interface counts")
+
+
 def _validate_module_fan_in(fan_in: JsonObject) -> None:
     if fan_in.get("status") == "not measured":
         _require(condition=fan_in.keys() == {"status", REASON_FIELD}, field="module fan_in fields")
@@ -2913,6 +2960,7 @@ def _format_repository_map(snapshot: _Record) -> str:
             condition=ownership in ({"status": "measured"}, _DERIVED_OWNERSHIP), field="module ownership",
         )
         _validate_module_size(mapping(module.get("size"), "module size"))
+        _validate_module_interface(mapping(module.get(_MODULE_INTERFACE_FIELD), "module interface"))
         _validate_module_fan_in(mapping(module.get("fan_in"), "module fan_in"))
         _validate_public_definitions(mapping(module.get("public_definitions"), "module public_definitions"))
     return json.dumps(snapshot, indent=2, allow_nan=False) + "\n"

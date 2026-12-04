@@ -1626,7 +1626,7 @@ reason = "Shell option lookalike measured by the graph"
             "value": 0,
             "threshold": 0,
             "rules": [
-                "ancestor-internal", "cycle", "folder-cycle", "module-cycle", "open-interface",
+                "ancestor-internal", "cycle", "folder-cycle", "module-cycle",
                 "program-dependency", "subtree-internal", "suite-import",
             ],
             "tree": {
@@ -2606,7 +2606,7 @@ enforcement = "enforced"
         self.assertEqual(_measurement(result), {
             **measurement, "tree": {"path": ".", "directories": [], "files": []}, "directory_rollups": [],
             "rules": [
-                "ancestor-internal", "cycle", "folder-cycle", "module-cycle", "open-interface",
+                "ancestor-internal", "cycle", "folder-cycle", "module-cycle",
                 "program-dependency", "subtree-internal", "suite-import",
             ],
         })

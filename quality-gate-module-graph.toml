@@ -1,14 +1,2 @@
 check = "module-graph"
 metric_version = "module-graph/4"
-
-[[entry]]
-subject = "[\"open-interface\",\"elisp-crap\"]"
-bound = 1
-reason = "accepted: two-file module, both files are imported from outside (owner GAD6 a)"
-accepted = true
-
-[[entry]]
-subject = "[\"open-interface\",\"python-crap\"]"
-bound = 1
-reason = "accepted: two-file module, both files are imported from outside (owner GAD6 a)"
-accepted = true

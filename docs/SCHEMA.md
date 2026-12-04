@@ -1059,7 +1059,7 @@ sequence breaking ties. A component with a sourcer cycle chooses among cycles wi
 a `sourcer-call` edge. Cycle findings cover components with at least two files and
 each self-dependency. Suite and program findings include their offending `edge`.
 The reported structural rule IDs are `ancestor-internal`, `cycle`, `folder-cycle`,
-`module-cycle`, `open-interface`, `program-dependency`, `subtree-internal`, and
+`module-cycle`, `program-dependency`, `subtree-internal`, and
 `suite-import`. When `[modules]` is declared, `rules` also lists the contract rule IDs.
 
 After successful ownership validation, `module-cycle` reports one finding per strongly
@@ -1069,11 +1069,9 @@ file dependencies as `module-interface`, mapped through the ownership record. Th
 file edge for each step of a cycle within that component. `locations` holds the source line
 of each witness.
 
-`open-interface` reports a declared module that owns at least two inventoried code files
-and lists every one as an entry point. Its `measurement` includes `rule` and `module`,
-and `locations` points to the module declaration in the effective policy. Both declared-module
-structural rules participate in the `module-graph/4` baseline. The editor's policy had neither
-finding in the design review measurement. The next editor pin bump runs both rules again.
+When ownership is measured, `measurement.module_interfaces` maps each declared module
+name to integer counts `files` for owned code files and `entry_files` for declared entry
+points among those files.
 
 #### Directory measurement
 
@@ -1483,6 +1481,7 @@ satisfied. Remaining findings have kind `measurement`.
 | Module | `layer_debt` | An object with `status: "measured"` and `counts` keyed by layer. Each finding contributes once to its check's layer for each module owning one of its recorded paths through recorded or derived ownership. Counts cover the saved findings, and layers without attributed findings are omitted. |
 | Module | `size` | Required report-only object with `status: "measured"` and integer `files`, `text_files`, and `lines`. Counts cover every file in the node, including `unassigned`. All files count toward `files`. Only inventory rows with `kind: "text"` contribute to `text_files` and the sum of `lines`. |
 | Module | `fan_in` | Required report-only object with `status: "measured"` and `modules`, the sorted, distinct owners of source files with a `module_graph_edges` edge into a file owned by this module. Edges between files in the same module, edges without two owners, and history coupling are excluded. A survey module with no source files selected for graph measurement reports an empty `modules` list. Otherwise, if `module_graph_edges` has `status: "not measured"`, this object carries the same status and `reason`. |
+| Module | `interface` | Required report-only object with `status: "measured"`, integer `entry_files`, and integer `files` from `measurement.module_interfaces`. The counts satisfy `0 <= entry_files <= files`. Derived modules, including all survey modules, report `status: "not measured"` with reason `no declared entry points` when module ownership is not declared. If the graph check did not run, a check map reports the run's reason. Older saved results with declared ownership and no width measurement report `no interface width in the saved result`. |
 | Module | `public_definitions` | Required report-only object with `status: "measured"` and an integer `count` of CRAP function rows with `public: true` when every function row in the module has a `public` flag. A module with no function rows reports zero. If any row lacks the flag, including in older saved results, the object has `status: "not measured"` and reason `no public-name rule for CHECK`, listing each affected check ID once in sorted order. Survey counts source definitions by the language's public-name rule and reports `not measured` when a source has no public-name rule or the definitions could not be read. |
 | File or module | `finding_counts` | Counts keyed by `blocking`, `baselined`, and `measurement`. A finding contributes once per distinct file and once per distinct module it touches, including the `unassigned` bucket. |
 | Module | `files` | File nodes sorted by path. Includes all inventoried paths and paths evidenced by ownership, graph measurements and selections, the change scope, findings, or CRAP measurements. History overlays apply to those paths. |
