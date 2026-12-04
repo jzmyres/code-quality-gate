@@ -24,6 +24,9 @@ _ALLOWED_SKIPS = {
     "test_test_shards.py:ShardsTests."
     "test_shards_store_null_fixture_durations_and_invoked_subtest_evidence.Mixed.runTest":
         "A nested fixture exercises a skipped subtest.",
+    "test_fails_first.py:FailsFirstTests."
+    "test_pytest_probe_runs_with_real_pytest_and_captures_startup_errors":
+        "The regression test invokes the real pytest probe when pytest is installed.",
 }
 
 
