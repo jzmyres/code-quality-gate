@@ -7,11 +7,15 @@ import os
 import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TypedDict
+from typing import Final, TypedDict
 
 from .files import run_git, split_nul
 from .gate_result import CheckResult, CoverageEvidence, RunDocument, consumer_identity
 from .policy import GateError, UsageError
+
+
+ARCHIVE_SCHEMA: Final = 1
+ARCHIVE_SCHEMA_KEY: Final = "schema"
 
 
 def _sha256(content: bytes) -> str:
@@ -113,7 +117,7 @@ class CoverageExport:
         with zipfile.ZipFile(self.archive, "a", compression=zipfile.ZIP_DEFLATED) as bundle:
             self._write(bundle, "verdict.json", _json_bytes(document))
             manifest = _Manifest(
-                schema=1, revision=self.revision, tree=_tree(self.root, self.revision),
+                schema=ARCHIVE_SCHEMA, revision=self.revision, tree=_tree(self.root, self.revision),
                 checks=self.suites, files=self.files,
             )
             bundle.writestr("manifest.json", _json_bytes(manifest))

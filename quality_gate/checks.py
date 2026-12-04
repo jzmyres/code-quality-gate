@@ -21,7 +21,7 @@ from pathlib import Path
 from types import FrameType
 from typing import Final, NotRequired, TextIO, TypedDict, TypeGuard
 
-from . import coverage_export
+from . import coverage_export, impact_anchor
 from . import gate_result as gate_result
 from .adapter_core import AdapterContext
 from .adapters import (
@@ -400,6 +400,7 @@ class CheckOptions:
     scope: CheckScope | None = None
     ledger_path: str | None = None
     coverage_export: str | None = None
+    test_impact: str | None = None
     record: tuple[str, str] | None = None
 
 
@@ -704,6 +705,13 @@ def _contract_extraction_error(
 class _ContractDestination:
     evidence_dir: Path
     findings: list[_ContractFinding]
+
+
+@dataclass(frozen=True, kw_only=True)
+class _CheckAuthorization:
+    test_impact: str | None = None
+    trust: Trust | None
+    notices: list[str]
 
 
 def _extract_module_contracts(
@@ -1462,10 +1470,9 @@ def _hygiene_check(root: Path, config: Config) -> CheckResult:
         ),
     )
 
-_ACCEPTED_WITH_EXCEPTIONS = "accepted_with_exceptions"
 DECISION_MESSAGES = {
-    "accepted": "check: passed",
-    _ACCEPTED_WITH_EXCEPTIONS: "check: passed with exceptions",
+    gate_result.ACCEPTED: "check: passed",
+    gate_result.ACCEPTED_WITH_EXCEPTIONS: "check: passed with exceptions",
     "partial": "check: partial run passed",
 }
 
@@ -1503,7 +1510,7 @@ def _print_pass_summary(decision: str, results: list[CheckResult]) -> None:
     omitted = sum(result.outcome == NOT_APPLICABLE for result in results)
     verdict = DECISION_MESSAGES[decision]
     if omitted:
-        joiner = " and" if decision == _ACCEPTED_WITH_EXCEPTIONS else " with"
+        joiner = " and" if decision == gate_result.ACCEPTED_WITH_EXCEPTIONS else " with"
         verdict = f"{verdict}{joiner} {omitted} not applicable"
     print(f"{verdict} ({len(results) - omitted} checks)", flush=True)
 
@@ -1563,6 +1570,12 @@ _FULL_MEASUREMENT_REASONS = {
 def _full_measurement_reason(result: CheckResult) -> str | None:
     if result.execution == "not_run" or result.outcome == NOT_APPLICABLE:
         return None
+    if result.adapter == AdapterName.PYTHON_TESTS:
+        match result.report_fields.get("test_impact"):
+            case {"mode": "delta"}:
+                return None
+            case {"mode": "full", "widening_reason": str(reason)}:
+                return reason
     return _FULL_MEASUREMENT_REASONS.get(result.adapter)
 
 
@@ -2067,6 +2080,40 @@ def _check_scope(
     return replace(scope, name="prune") if prune else scope
 
 
+def _execute_check_run(
+    root: Path,
+    config: Config,
+    *,
+    selection: _RunSelection,
+    recording: _RunRecords,
+    authorization: _CheckAuthorization,
+) -> tuple[int, gate_result.RunDocument]:
+    trust = authorization.trust
+    document: gate_result.RunDocument = {}
+    try:
+        with _check_trust(trust) as activation:
+            trusted = trust.identity_before if trust is not None else None
+            impact = (
+                impact_anchor.use_impact(root, authorization.test_impact, trusted)
+                if selection.scope.name == "targeted" else contextlib.nullcontext()
+            )
+            with activation, impact:
+                code, document = _run_check_engine(
+                    root,
+                    config,
+                    selection=selection,
+                    recording=recording,
+                )
+            if trust is not None:
+                code, document = trust.finish(code, document, notices=authorization.notices)
+    except BaseException as error:
+        _append_during_unwind(
+            root,
+            config,
+            recording.ledger,
+            interrupted=_InterruptedRun(results=recording.results, document=document, error=error))
+        raise
+    return code, document
 def _sample_ledger_end(
     root: Path, config: Config, ledger: _LedgerRun | None,
     results: list[CheckResult], document: gate_result.RunDocument,
@@ -2345,26 +2392,15 @@ def _command_check(
     ledger = _LedgerRun(Path.cwd() / ledger_path, ledger_path) if ledger_path is not None else None
     results: list[CheckResult] = []
     notices: list[str] = []
-    document: gate_result.RunDocument = {}
-    try:
-        with _check_trust(trust) as activation:
-            with activation:
-                code, document = _run_check_engine(
-                    root,
-                    config,
-                    selection=_RunSelection(
-                        requested=requested, only_ids=options.only_ids, scope=scope, json_output=json_output,
-                    ),
-                    recording=_RunRecords(results=results, ledger=ledger, export=export),
-                )
-            if trust is not None:
-                code, document = trust.finish(code, document, notices=notices)
-    except BaseException as error:
-        _append_during_unwind(
-            root, config, ledger,
-            interrupted=_InterruptedRun(results=results, document=document, error=error),
-        )
-        raise
+    code, document = _execute_check_run(
+        root,
+        config,
+        selection=_RunSelection(
+            requested=requested, only_ids=options.only_ids, scope=scope, json_output=json_output,
+        ),
+        recording=_RunRecords(results=results, ledger=ledger, export=export),
+        authorization=_CheckAuthorization(trust=trust, notices=notices, test_impact=options.test_impact),
+    )
     end = _sample_ledger_end(root, config, ledger, results, document)
     writes: list[bool] = []
     if record is None:

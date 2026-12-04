@@ -1155,6 +1155,32 @@ and read hashes for tracked regular files discovered in its evidence. Python aud
 observe file opens and child launches. Native I/O and processes launched without the
 gate prefix can require separate evidence for impact selection.
 
+### Targeted pytest runs
+
+An operator can supply a previously accepted full coverage archive and its SHA-256
+digest for a trusted targeted check:
+
+    python3 -I qg.py --repo CANDIDATE check --policy-from TRUSTED --test-impact SHA256:FULL.zip
+
+The digest comes from the trusted run's archived evidence. The gate validates the full
+verdict, tree, ancestor, effective policy, tools, and gate identity before using the
+archive. It compares the ancestor directly with the candidate, including after earlier
+targeted runs.
+
+For bounded Python function-body edits, the gate selects all recorded covering cases.
+It also selects cases from test modules with ordinary test function edits and readers
+of changed runtime data. Changes to imports, fixtures, or other test-module setup
+run the full suite, as do new or renamed modules. Pytest checks its complete collection
+before running the selected cases. An unexpected collection change, missing attribution,
+missing result, or unsupported dependency widens to the ordinary suite and reports why.
+
+Coverage from selected and deleted cases is discarded from the anchor. Fresh coverage
+replaces it while the other cases' coverage carries forward. Coverage-derived checks
+use the combined data across the full source selection, including functions outside
+the changed files. The result identifies the anchor, selection reasons, observed cases,
+and touched functions. A trusted explicit `--full` remains required for an accepting
+full verification and for publishing a fresh archive.
+
 ### Tests that fail on the base
 
     [checks.fails-first]

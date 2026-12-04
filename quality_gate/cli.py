@@ -106,6 +106,7 @@ def _build_parser() -> argparse.ArgumentParser:
     check.add_argument(
         "--coverage-export", metavar="ZIP", help="publish native coverage from a trusted full check",
     )
+    check.add_argument("--test-impact", metavar="SHA256:ZIP", help="use trusted coverage for targeted pytest")
     check.add_argument("--ledger", metavar="PATH", help="append per-check evidence to PATH")
     check.add_argument(
         "--json",
@@ -182,6 +183,7 @@ class _Options:
     diff_base: str | None = None
     ledger: str | None = None
     coverage_export: str | None = None
+    test_impact: str | None = None
     json: bool = False
     only: list[str] | None = None
     prune: list[str] = field(default_factory=list)
@@ -275,6 +277,7 @@ def _dispatch(root: Path, config: Config, args: _Options, scope: CheckScope | No
             scope=scope,
             ledger_path=args.ledger,
             coverage_export=args.coverage_export,
+            test_impact=args.test_impact,
             record=(args.record, args.reason)
             if args.record is not None and args.reason is not None
             else None,
@@ -337,6 +340,7 @@ def _run_trusted_check(root: Path, args: _Options, invocation: _Invocation) -> i
             scope=invocation.scope,
             ledger_path=args.ledger,
             coverage_export=args.coverage_export,
+            test_impact=args.test_impact,
         ),
     )
 

@@ -92,6 +92,9 @@ FAIL = "fail"
 NOT_APPLICABLE = "not_applicable"
 REJECTED = "rejected"
 ERROR = "error"
+ACCEPTED = "accepted"
+ACCEPTED_WITH_EXCEPTIONS = "accepted_with_exceptions"
+ACCEPTING_DECISIONS = (ACCEPTED, ACCEPTED_WITH_EXCEPTIONS)
 SCHEMA_FIELD = TOP_LEVEL_KEYS[0]
 CHECKS_FIELD = TOP_LEVEL_KEYS[7]
 OUTCOME_FIELD: Final = "outcome"
@@ -251,6 +254,7 @@ class _SuiteReportFields(TypedDict, total=False):
     test_results: list[TestResultRow]
     test_resources: TestResourceReport
     test_collection: dict[str, list[str]]
+    test_impact: Measurement
 
 
 class _CheckReportFields(_SuiteReportFields, total=False):
@@ -1457,7 +1461,7 @@ def decision(
         return REJECTED
     if partial:
         return "partial"
-    return "accepted_with_exceptions" if _has_exceptions(results) else "accepted"
+    return ACCEPTED_WITH_EXCEPTIONS if _has_exceptions(results) else ACCEPTED
 
 
 class DeferredPrune(TypedDict):
