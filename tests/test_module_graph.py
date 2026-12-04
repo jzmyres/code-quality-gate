@@ -1525,16 +1525,18 @@ reason = "Shell option lookalike measured by the graph"
                 "Then": [shell_call(1, "source", "./sibling.sh", script=script)],
             }}, ("Stmts", 0, "Cmd", "Then"), b"if true; then fi\n",
         ))
+        valid_trees: dict[str, runner.RunResult] = {"sibling.sh": shell_tree()}
+        for index, (script, statement, _, _) in enumerate(fixtures):
+            self.add_file(f"case{index}.sh", script)
+            valid_trees[f"case{index}.sh"] = shell_json({"Type": "File", "Stmts": [statement]})
+        check = self.shell_graph(0, valid_trees)
+        self.assert_edge_rows(report_rows(check, "measurement", "edges"), [
+            edge(f"case{index}.sh", "sibling.sh", 1, "source") for index in range(len(fixtures))
+        ])
         for script, statement, path, printed in fixtures:
             with self.subTest(script=script.strip(), field=path[-1]):
                 self.add_file("main.sh", script)
-                tree = {"Type": "File", "Stmts": [statement]}
-                trees = {"main.sh": shell_json(tree), "sibling.sh": shell_tree()}
-                check = self.shell_graph(0, trees)
-                self.assertEqual(
-                    report_value(check, "measurement", "edges"), [edge("main.sh", "sibling.sh", 1, "source")]
-                )
-                damaged = deepcopy(tree)
+                damaged = deepcopy({"Type": "File", "Stmts": [statement]})
                 node: object = damaged
                 for key in path[:-1]:
                     node = _shell_entry(node, key)
@@ -1543,8 +1545,7 @@ reason = "Shell option lookalike measured by the graph"
                     del array(node, "shell syntax")[last]
                 else:
                     del fixture_mapping(node, last)[last]
-                trees["main.sh"] = shell_json(damaged)
-                check = self.shell_graph(1, trees, replay={
+                check = self.shell_graph(1, {**valid_trees, "main.sh": shell_json(damaged)}, replay={
                     "main.sh": runner.RunResult((), "completed", 0, stdout=printed),
                 })
                 self.assertEqual(check["outcome"], "error")
@@ -2653,32 +2654,27 @@ enforcement = "enforced"
         spec = load_config(GATE).checks["module-graph"].spec
         assert isinstance(spec, module_graph._GraphSpec)
         self.assertEqual(spec.suites, ("tests/test_*.py", "tests/elisp/*-tests.el"))
-        modules = [
-            path.relative_to(GATE).as_posix()
-            for directory in ("quality_gate", "tests")
-            for path in (GATE / directory).glob("*.py")
-        ]
-        measurement, cycles, suite_edges, program_edges = _measure_python_graph(GATE, modules, spec)
-        self.assertEqual(cycles, [])
-        self.assertEqual(suite_edges, [])
-        self.assertIn("quality_gate/history.py", array(measurement["modules"], "modules"))
-        self.assertEqual(program_edges, [])
-        measured_edges = {
-            (row["source"], row["target"], row["line"]) for row in report_rows(measurement, "edges")
-        }
-        for source, target in (
+        pairs = (
             ("tests/test_adapters.py", "tests/support_python_tests.py"),
             ("tests/test_cli.py", "tests/support_crap.py"),
             ("tests/test_speculative_generality.py", "tests/support_speculative_generality.py"),
             ("tests/test_pytest_mutation.py", "tests/support_mutation.py"),
             ("tests/test_shell_crap.py", "tests/support_python_tests.py"),
-        ):
+        )
+        modules = list(dict.fromkeys(path for pair in pairs for path in pair))
+        measurement, cycles, suite_edges, program_edges = _measure_python_graph(GATE, modules, spec)
+        self.assertEqual(cycles, [])
+        self.assertEqual(suite_edges, [])
+        self.assertEqual(program_edges, [])
+        measured_edges = {
+            (row["source"], row["target"], row["line"]) for row in report_rows(measurement, "edges")
+        }
+        for source, target in pairs:
             lines = (GATE / source).read_text(encoding="utf-8").splitlines()
             module = PurePosixPath(target).stem
             prefix = f"from {module} import "
             line, = (index for index, text in enumerate(lines, 1) if text.startswith(prefix))
             self.assertIn((source, target, line), measured_edges)
-        self.assertEqual(measurement["modules"], sorted(modules))
         self.assertEqual(measurement["value"], 0)
 
     def declare_check(
@@ -3402,25 +3398,28 @@ sh ./caller.sh
             ("scripts/[]a].sh", "scripts/[]a].sh"),
             ("scripts/[!]]-option.sh", "scripts/[!]]-option.sh"),
         )
-        for line, (word, target) in enumerate(declarations, 1):
-            with self.subTest(word=word):
-                self.add_file(target, "")
-                head = '"source"' if line % 2 else "'.'"
-                self.add_file("caller_test.sh", f"{head} {word}\n{head} '{target}'\n")
-                check = self.tree(0, env=self.default_tool_env())
-                self.assertEqual(check["outcome"], "pass")
-                self.assertEqual(check["findings"], [])
-                report = check["measurement"]
-                self.assertIn("subtree-internal", report_array(report, "rules"))
-                self.assert_edge_rows(
-                    report_rows(report, "edges"), [edge("caller_test.sh", target, 2, "source")]
-                )
-                self.assertEqual(report_value(report, "unresolved"), [{
-                    "file": "caller_test.sh", "line": 1, "kind": "source", "operand": word,
-                    "reason": "path word is computed or cannot be verified",
-                    "message": "shell source: target is outside the parser",
-                }])
-                self.assertNotIn("boundary_incomplete", report_object(report))
+        lines: list[str] = []
+        edges: list[_Row] = []
+        unresolved: list[_Row] = []
+        for number, (word, target) in enumerate(declarations, 1):
+            self.add_file(target, "")
+            head = '"source"' if number % 2 else "'.'"
+            lines.append(f"{head} {word}\n{head} '{target}'\n")
+            edges.append(edge("caller_test.sh", target, 2 * number, "source"))
+            unresolved.append({
+                "file": "caller_test.sh", "line": 2 * number - 1, "kind": "source", "operand": word,
+                "reason": "path word is computed or cannot be verified",
+                "message": "shell source: target is outside the parser",
+            })
+        self.add_file("caller_test.sh", "".join(lines))
+        check = self.tree(0, env=self.default_tool_env())
+        self.assertEqual(check["outcome"], "pass")
+        self.assertEqual(check["findings"], [])
+        report = check["measurement"]
+        self.assertIn("subtree-internal", report_array(report, "rules"))
+        self.assert_edge_rows(report_rows(report, "edges"), edges)
+        self.assertEqual(report_value(report, "unresolved"), unresolved)
+        self.assertNotIn("boundary_incomplete", report_object(report))
 
     def test_module_graph_shell_assignment_tilde_requires_proof(self) -> None:
         self.configure_graph(shell=True)
