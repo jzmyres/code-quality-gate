@@ -234,7 +234,7 @@ enforcement = "enforced"
 requires = "tests"
 
 [checks.unused]
-adapter = "domain_model"
+adapter = "path_scope"
 tier = 1
 enforcement = "advisory"
 ''' + SECRETS_CHECK + TYPES_CHECK + API_SHAPE_CHECK + UNTYPED_INTERIOR_CHECK

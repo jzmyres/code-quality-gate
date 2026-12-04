@@ -87,16 +87,16 @@ class HistoricalBaselineFieldsTests(FixtureCase):
         super().setUp()
         self.write_config(BASE_CONFIG + """
 [checks.model]
-adapter = "domain_model"
+adapter = "speculative_generality"
 tier = 1
 enforcement = "enforced"
 baseline = "model.toml"
 layer = "shape"
 """)
-        self.add_file("model.toml", baseline("model", "domain-model/1", "a.py", 2))
+        self.add_file("model.toml", baseline("model", "speculative-generality/1", "a.py", 2))
 
     def test_revision_debt_counts_a_baseline_disallowed_by_the_current_descriptor(self) -> None:
-        self.commit_all("Store a domain model baseline")
+        self.commit_all("Store a historical baseline")
 
         result = self.run_qg("debt", "--json", "--revision", "HEAD")
 
