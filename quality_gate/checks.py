@@ -576,15 +576,13 @@ def _snapshot_graph_languages(root: Path, config: Config, classes: dict[str, str
 def _policy_graph_cache(
     root: Path,
     config: Config,
-    checks: list[CheckDef],
     *,
     inventory: _InventoryCodes,
 ) -> GraphCache:
     cache = GraphCache()
     if inventory.inventory_code != 0:
         return cache
-    if any(_read_only_graph_check(check.adapter) for check in checks):
-        _snapshot_graph_languages(root, config, inventory.classes, cache)
+    _snapshot_graph_languages(root, config, inventory.classes, cache)
     return cache
 
 
@@ -769,7 +767,6 @@ def _prepare_dispatch(
     graph_cache = _policy_graph_cache(
         workspace.root,
         workspace.config,
-        selection.selected_checks,
         inventory=_InventoryCodes(classes=workspace.classes, inventory_code=workspace.inventory_code),
     )
     return _ConfiguredDispatch(

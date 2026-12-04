@@ -42,6 +42,7 @@ from support_crap import crap_config
 
 from quality_gate.adapter_core import AdapterContext, AdapterDescriptor
 from quality_gate.checks import _UnitDelivery
+from quality_gate.files import InventoryClasses
 from quality_gate.gate_result import CheckResult
 from quality_gate.policy import ParsedSpec
 from support_trust import TrustCase
@@ -890,6 +891,22 @@ class ConcurrentCheckTests(TrustCase):
         self.assertEqual(result.returncode, 0, output(result))
         self.assert_check_runs("first", "graph-one", "graph-two")
         self.assertEqual(result.stderr.splitlines().count("graph diagnostic"), 1)
+
+    def test_deferred_link_language_is_resolved_before_first_check(self) -> None:
+        target = self.add_file("script.py", "#!/usr/bin/env python3\n")
+        (self.repo / "script.toml").symlink_to(target.name)
+
+        def run(context: AdapterContext) -> CheckResult:
+            classes = context.classes
+            assert isinstance(classes, InventoryClasses)
+            self.assertNotIn("script.toml", classes.deferred_links)
+            self.assertEqual(classes.languages["script.toml"], "python")
+            return stub_check_result(context.check, 60)
+
+        self.configure_checks({"first": 'adapter = "pooled-stub"'}, run)
+        result = self.run_qg("check")
+        self.assertEqual(result.returncode, 0, output(result))
+        self.assert_check_runs("first")
 
     def test_worker_exceptions_match_sequential_errors_and_output(self) -> None:
         parent = os.getpid()
