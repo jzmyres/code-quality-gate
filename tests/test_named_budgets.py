@@ -47,3 +47,28 @@ class NamedBudgetsTests(unittest.TestCase):
             for finding in _scan(path.read_bytes(), path.relative_to(root).as_posix())
         ]
         self.assertFalse(findings, "\n".join(findings))
+
+    def test_scan_flags_a_literal_and_accepts_a_name(self) -> None:
+        literals = """\
+RunLimits(budget_seconds=5)
+run(x, timeout=3)
+time.sleep(0.1)
+runner.RunLimits(-5, capture_limit=+10)
+"""
+        names = """\
+RunLimits(budget_seconds=RUN_BUDGET_SECONDS)
+run(x, timeout=RUN_TIMEOUT_SECONDS)
+time.sleep(POLL_INTERVAL_SECONDS)
+runner.RunLimits(RUN_BUDGET_SECONDS, capture_limit=CAPTURE_LIMIT)
+RunLimits(capture_limit=True)
+run(3, timeout=False)
+sleep(POLL_INTERVAL_SECONDS, 1)
+"""
+        self.assertEqual(_scan(literals, "example.py"), [
+            "example.py:1: numeric literal in RunLimits",
+            "example.py:2: numeric literal in timeout=",
+            "example.py:3: numeric literal in sleep",
+            "example.py:4: numeric literal in RunLimits",
+            "example.py:4: numeric literal in RunLimits",
+        ])
+        self.assertEqual(_scan(names, "example.py"), [])
