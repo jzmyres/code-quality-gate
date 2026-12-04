@@ -5,6 +5,7 @@ import contextlib
 import importlib
 import io
 import os
+import resource
 import selectors
 import signal
 import subprocess
@@ -12,6 +13,8 @@ import sys
 import tempfile
 import time
 import unittest
+from collections import deque
+from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
 from contextlib import AbstractContextManager
@@ -21,10 +24,61 @@ from unittest import mock
 from support import GATE
 from support_runner import _detached_child_program, _kill_and_reap, _run_detached
 
+from quality_gate.runner import _Worker
+
 __all__ = ()
 
 sys.path.insert(0, str(GATE))
 runner = importlib.import_module("quality_gate.runner")
+
+
+class CheckPoolTests(unittest.TestCase):
+    def test_memory_limit_sets_and_reports_the_check_pool(self) -> None:
+        self.assertEqual(runner.CHECK_POOL, 1)
+        unlimited = resource.RLIM_INFINITY
+        for workers, inherited, expected_pool, expected_line in (
+            (7, unlimited, 3, "memory: 73 MiB per process (512 MiB available / 7 workers)"
+                              "; checks run up to 3 at once"),
+            (1, unlimited, 1, "memory: 512 MiB per process (512 MiB available / 1 workers)"
+                              "; checks run up to 1 at once"),
+            (7, 2**30, 1, "memory: 73 MiB per process (512 MiB available / 7 workers)"
+                          "; checks run one at a time (inherited data limit)"),
+            (7, 2**20, 1, "memory: kept inherited limit of 1 MiB per process"
+                          "; checks run one at a time (inherited data limit)"),
+        ):
+            with (
+                self.subTest(workers=workers, inherited=inherited),
+                mock.patch.object(runner, "CHECK_POOL", 1),
+                mock.patch.object(runner, "default_workers", return_value=workers),
+                mock.patch.object(runner, "_mem_available", return_value=2**30),
+                mock.patch.object(runner, "_cgroup_ancestors", return_value=(Path("/cgroup"),)),
+                mock.patch.object(runner, "_memory_headroom", return_value=2**29),
+                mock.patch.object(resource, "getrlimit", return_value=(inherited, inherited)),
+                mock.patch.object(resource, "setrlimit"),
+            ):
+                line = runner.apply_memory_limit()
+                self.assertEqual(runner.CHECK_POOL, expected_pool)
+                self.assertEqual(line, expected_line)
+
+    def test_workers_in_flight_never_exceed_the_pool(self) -> None:
+        pool = 2
+        values = ("first", "second", "third", "fourth", "fifth")
+        in_flight = []
+        start = runner._start_worker
+
+        def track_start(
+            workers: deque[_Worker[str]], name: str, work: str, execute: Callable[[str], str],
+        ) -> None:
+            start(workers, name, work, execute)
+            in_flight.append(len(workers))
+
+        with (
+            mock.patch.object(runner, "CHECK_POOL", pool),
+            mock.patch.object(runner, "_start_worker", side_effect=track_start),
+            runner.concurrent_workers(((value, value) for value in values), str) as deliveries,
+        ):
+            self.assertEqual(tuple(deliveries), values)
+        self.assertEqual(max(in_flight), pool, in_flight)
 
 
 ORPHAN_PROGRAM = """

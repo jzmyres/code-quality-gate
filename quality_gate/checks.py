@@ -7,20 +7,25 @@ from __future__ import annotations
 
 import contextlib
 import datetime
+import io
 import json
 import os
+import shutil
 import signal
 import sys
 import tempfile
 import time
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Buffer, Callable, Iterable, Iterator
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
+from functools import partial
+from itertools import groupby
 from pathlib import Path
 from types import FrameType
 from typing import Final, Literal, TextIO
 
 from . import gate_result as gate_result
+from . import runner
 from .adapter_core import AdapterContext
 from .adapters import (
     ADAPTERS,
@@ -109,9 +114,11 @@ from .runner import (
     RunTimeoutError,
     check_deadline,
     execution_outcome,
+    make_directories_writable,
     publication_directory,
     temporary_directory,
 )
+from .tools import TOOL_RESOLUTIONS, ResolvedTool
 from .trust import (
     RevisionPolicyError,
     RevisionPolicyView,
@@ -581,42 +588,182 @@ def _policy_graph_cache(
     return cache
 
 
-def _dispatch_configured_checks(
-    checks: list[CheckDef],
-    directory: Path,
-    *,
-    workspace: CheckInventory,
-    dependencies: _DispatchDependencies,
-    results: list[CheckResult],
-) -> None:
-    completed = {result.id: result for result in results if result.id == INVENTORY}
-    closures = _requirement_closures(workspace.config)
-    for check in checks:
-        visible = (closures[check.id] | {INVENTORY}).intersection(completed)
-        prior = {identifier: completed[identifier] for identifier in visible}
-        outcome = _run_selected_check(
-            check,
-            directory,
-            prior,
-            workspace=workspace,
-            dependencies=dependencies,
-        )
-        results.append(outcome)
-        if not _read_only_graph_check(check.adapter):
-            dependencies.graph_cache.clear()
-        completed[check.id] = outcome
+_Unit = tuple[CheckDef, ...]
+_StreamName = Literal["stdout", "stderr"]
+_OutputCall = tuple[_StreamName, bool, str | bytes | None]
 
 
-def _policy_results(
+class _RecordedBuffer(io.BytesIO):
+    def __init__(self, log: list[_OutputCall], name: _StreamName) -> None:
+        super().__init__()
+        self.log = log
+        self.name = name
+
+    def write(self, chunk: Buffer, /) -> int:
+        payload = bytes(chunk)
+        self.log.append((self.name, True, payload))
+        return len(payload)
+
+    def flush(self) -> None:
+        self.log.append((self.name, True, None))
+
+
+class _RecordedStream(io.StringIO):
+    def __init__(self, log: list[_OutputCall], name: _StreamName) -> None:
+        super().__init__()
+        self.log = log
+        self.name = name
+        self._recorded_buffer = _RecordedBuffer(log, name)
+
+    @property
+    def buffer(self) -> _RecordedBuffer:
+        return self._recorded_buffer
+
+    def write(self, chunk: str, /) -> int:
+        self.log.append((self.name, False, chunk))
+        return len(chunk)
+
+    def flush(self) -> None:
+        self.log.append((self.name, False, None))
+
+
+@dataclass(frozen=True)
+class _UnitDelivery:
+    results: list[CheckResult] | None
+    output: list[_OutputCall]
+    resolutions: dict[str, ResolvedTool] | None
+
+    def replay(self) -> None:
+        for name, binary, chunk in self.output:
+            stream = sys.stdout if name == "stdout" else sys.stderr
+            if isinstance(chunk, bytes):
+                stream.buffer.write(chunk)
+            elif isinstance(chunk, str):
+                stream.write(chunk)
+            elif binary:
+                stream.buffer.flush()
+            else:
+                stream.flush()
+
+
+def _merge_tool_resolutions(resolutions: dict[str, ResolvedTool] | None) -> None:
+    parent = TOOL_RESOLUTIONS.get()
+    if parent is not None and resolutions is not None:
+        for tool_name, resolution in resolutions.items():
+            parent.setdefault(tool_name, resolution)
+
+
+def _measure_unit_in_worker(
+    unit: _Unit, *, dispatch: _ConfiguredDispatch, stdout_name: _StreamName,
+) -> _UnitDelivery:
+    output: list[_OutputCall] = []
+    streams = {"stdout": _RecordedStream(output, "stdout"), "stderr": _RecordedStream(output, "stderr")}
+    try:
+        with contextlib.redirect_stdout(streams[stdout_name]), contextlib.redirect_stderr(streams["stderr"]):
+            results = list(dispatch.measure(unit))
+    except BaseException:
+        return _UnitDelivery(None, [], None)
+    return _UnitDelivery(results, output, TOOL_RESOLUTIONS.get())
+
+
+@dataclass(frozen=True)
+class _ConfiguredDispatch:
+    directory: Path
+    workspace: CheckInventory
+    dependencies: _DispatchDependencies
+    completed: dict[str, CheckResult]
+    closures: dict[str, set[str]]
+
+    def measure(self, unit: _Unit) -> Iterator[CheckResult]:
+        self.dependencies.graph_cache.clear()
+        for check in unit:
+            visible = (self.closures[check.id] | {INVENTORY}).intersection(self.completed)
+            prior = {identifier: self.completed[identifier] for identifier in visible}
+            outcome = _run_selected_check(
+                check,
+                self.directory,
+                prior,
+                workspace=self.workspace,
+                dependencies=self.dependencies,
+            )
+            self.completed[check.id] = outcome
+            yield outcome
+
+    def discard(self, unit: _Unit) -> None:
+        for check in unit:
+            path = self.directory / check.id
+            if path.exists():
+                make_directories_writable(path)
+                shutil.rmtree(path)
+
+
+def _unit_runs_alone(unit: _Unit) -> bool:
+    return any(_check_descriptor(check).runs_suite for check in unit)
+
+
+def _independent_batches(units: Iterator[_Unit], closures: dict[str, set[str]]) -> Iterator[list[_Unit]]:
+    batch: list[_Unit] = []
+    included: set[str] = set()
+    for unit in units:
+        if any(closures[check.id] & included for check in unit):
+            yield batch
+            batch, included = [], set()
+        batch.append(unit)
+        included.update(check.id for check in unit)
+    if batch:
+        yield batch
+
+
+def _policy_batches(checks: list[CheckDef], closures: dict[str, set[str]]) -> Iterator[list[_Unit]]:
+    groups = groupby(checks, lambda check: True if _read_only_graph_check(check.adapter) else check.id)
+    units = (tuple(group) for _, group in groups)
+    for alone, group in groupby(units, _unit_runs_alone):
+        if alone:
+            yield from ([unit] for unit in group)
+        else:
+            yield from _independent_batches(group, closures)
+
+
+def _dispatch_workers(dispatch: _ConfiguredDispatch, batch: list[_Unit], results: list[CheckResult]) -> int:
+    stdout_name: _StreamName = "stderr" if sys.stdout is sys.stderr else "stdout"
+    execute = partial(_measure_unit_in_worker, dispatch=dispatch, stdout_name=stdout_name)
+    jobs = ((unit[0].id, unit) for unit in batch)
+    with check_deadline(batch[0][0].id, time.monotonic(), 0.0) as deadline:
+        deadline.step = "concurrent batch"
+        with runner.concurrent_workers(jobs, execute) as deliveries:
+            for index, delivery in enumerate(deliveries):
+                if delivery.results is None:
+                    return index
+                deadline.check = batch[min(index + 1, len(batch) - 1)][0].id
+                delivery.replay()
+                _merge_tool_resolutions(delivery.resolutions)
+                results.extend(delivery.results)
+                dispatch.completed.update({result.id: result for result in delivery.results})
+    return len(batch)
+
+
+def _dispatch_batch(dispatch: _ConfiguredDispatch, batch: list[_Unit], results: list[CheckResult]) -> None:
+    while runner.CHECK_POOL > 1 and len(batch) > 1:
+        delivered = _dispatch_workers(dispatch, batch, results)
+        if delivered == len(batch):
+            return
+        failed, *batch = batch[delivered:]
+        dispatch.discard(failed)
+        results.extend(dispatch.measure(failed))
+        for unit in batch:
+            dispatch.discard(unit)
+    for unit in batch:
+        results.extend(dispatch.measure(unit))
+
+
+def _prepare_dispatch(
     directory: Path,
     *,
     workspace: CheckInventory,
     selection: _PolicySelection,
-    results: list[CheckResult] | None = None,
-) -> list[CheckResult]:
+    results: list[CheckResult],
+) -> _ConfiguredDispatch:
     base_override = selection.base_override
-    if results is None:
-        results = []
     if base_override is None:
         base_override = resolve_diff_base(workspace.root)
     graph_cache = _policy_graph_cache(
@@ -625,14 +772,28 @@ def _policy_results(
         selection.selected_checks,
         inventory=_InventoryCodes(classes=workspace.classes, inventory_code=workspace.inventory_code),
     )
-    _dispatch_configured_checks(
-        selection.selected_checks,
-        directory,
-        workspace=workspace,
-        dependencies=_DispatchDependencies(diff=base_override, graph_cache=graph_cache),
-        results=results,
+    return _ConfiguredDispatch(
+        directory, workspace,
+        _DispatchDependencies(diff=base_override, graph_cache=graph_cache),
+        {result.id: result for result in results if result.id == INVENTORY},
+        _requirement_closures(workspace.config),
     )
-    return results
+
+
+@contextlib.contextmanager
+def _policy_run_directory(selected_checks: list[CheckDef]) -> Iterator[Path]:
+    run_directory = temporary_directory(prefix="qg-run-")
+    previous = _arm_run_limit(_run_limit(selected_checks))
+    try:
+        try:
+            yield Path(run_directory.name)
+        except BaseException:
+            _remove_run_directory(run_directory, report=True)
+            raise
+        else:
+            _remove_run_directory(run_directory)
+    finally:
+        _disarm_run_limit(previous)
 
 
 def run_policy_checks(
@@ -645,26 +806,19 @@ def run_policy_checks(
     config = workspace.config
     selected = list(config.checks) if selection.selected_ids is None else selection.selected_ids
     selected_checks = [config.checks[identifier] for identifier in selected]
-    run_directory = temporary_directory(prefix="qg-run-")
-    previous = _arm_run_limit(_run_limit(selected_checks))
-    try:
-        try:
-            results = _policy_results(
-                Path(run_directory.name),
-                workspace=workspace,
-                selection=_PolicySelection(
-                    selected_checks=selected_checks,
-                    base_override=selection.base_override,
-                ),
-                results=results,
-            )
-        except BaseException:
-            _remove_run_directory(run_directory, report=True)
-            raise
-        else:
-            _remove_run_directory(run_directory)
-    finally:
-        _disarm_run_limit(previous)
+    if results is None:
+        results = []
+    with _policy_run_directory(selected_checks) as directory:
+        dispatch = _prepare_dispatch(
+            directory,
+            workspace=workspace,
+            selection=_PolicySelection(
+                selected_checks=selected_checks, base_override=selection.base_override,
+            ),
+            results=results,
+        )
+        for batch in _policy_batches(selected_checks, dispatch.closures):
+            _dispatch_batch(dispatch, batch, results)
     return results
 
 

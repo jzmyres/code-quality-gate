@@ -182,13 +182,20 @@ Define a new check's `ADAPTER` in its own module and add it to the tuple in `ada
 An adapter is a descriptor, not a branch in the core. It declares its name, configuration keys and
 parser, run function, location coverage, number display, subject noun, failure wording,
 direction rule, extra baseline keys ("extra trusted inputs"), baseline handling, budget and whether it
-runs a test suite (`runs_suite`). The parser declares each
-configured check's evidence; a check produces tests exactly when that evidence includes `tests`.
+runs a test suite or other repository code (`runs_suite`). Checks with `runs_suite` run alone.
+The parser declares each configured check's evidence. A check produces tests exactly when that evidence
+includes `tests`.
 The registry is the only list of supported adapters. A test adapter reports how many tests ran and
 were skipped, and its outcome. A metric adapter returns findings. Verification's
 test prerequisite is every earlier check with `tests` evidence: `python_tests`, `elisp_tests`,
 and `command` checks with `tests_pattern`; a policy lists every `python_crap` check before its
 `verification` check, and checks run in policy order.
+
+Independent checks can run concurrently in forked workers. Adjacent `module_graph` checks
+share a worker when dispatched concurrently, and results and output are delivered in policy
+order. At CLI startup, the worker pool is half the detected worker count rounded down, with
+a minimum of one. An inherited data limit keeps checks sequential, as do in-process calls
+that skip memory-limit setup. The CLI's `memory:` line reports the dispatch limit.
 
 The parent process decodes JSON evidence documents and tool results through one strict loader before
 validating their adapter-specific shape. Duplicate object names at any depth are invalid, even when

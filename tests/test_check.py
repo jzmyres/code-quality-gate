@@ -7,13 +7,16 @@ import importlib
 import io
 import json
 import os
+import re
 import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 import weakref
+from collections.abc import Callable
 from pathlib import Path
 from unittest import mock
 
@@ -26,6 +29,7 @@ from support import (
     output,
     report_array,
     report_field,
+    report_object,
     report_rows,
     report_text,
     report_value,
@@ -36,9 +40,11 @@ from support import (
 from support_adapters import SLEEP_STUB
 from support_crap import crap_config
 
-from quality_gate.adapter_core import AdapterContext
+from quality_gate.adapter_core import AdapterContext, AdapterDescriptor
+from quality_gate.checks import _UnitDelivery
 from quality_gate.gate_result import CheckResult
 from quality_gate.policy import ParsedSpec
+from support_trust import TrustCase
 
 __all__ = ()
 
@@ -49,6 +55,7 @@ gate_result = importlib.import_module("quality_gate.gate_result")
 cli = importlib.import_module("quality_gate.cli")
 policy = importlib.import_module("quality_gate.policy")
 tools = importlib.import_module("quality_gate.tools")
+runner = importlib.import_module("quality_gate.runner")
 
 
 @dataclasses.dataclass(frozen=True)
@@ -596,6 +603,449 @@ class RunDirectoryTests(FixtureCase):
         directories = _run_directories(self.temporary_root)
         self.assertEqual(len(directories), 1)
         self.assertIn(str(directories[0]), result.stderr)
+
+
+def _wait_for_marker(path: Path) -> None:
+    deadline = time.monotonic() + 2
+    while not path.exists():
+        if time.monotonic() >= deadline:
+            raise AssertionError(f"missing marker {path.name}")
+        time.sleep(0.01)
+
+
+def _without_durations(stdout: bytes) -> bytes:
+    return re.sub(rb'(?m)^( +"duration_seconds": )[-+\d.eE]+', rb'\g<1>0', stdout)
+
+
+class ConcurrentCheckTests(TrustCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.run_log = self.base / "adapter-runs"
+
+    def record_check_run(self, context: AdapterContext) -> None:
+        with self.run_log.open("a", encoding="ascii") as log:
+            log.write(f"{context.check.id} {os.getpid()}\n")
+
+    def assert_check_runs(self, *expected: str) -> dict[str, int]:
+        entries = [line.split() for line in self.run_log.read_text(encoding="ascii").splitlines()]
+        self.run_log.unlink()
+        self.assertCountEqual([identifier for identifier, _pid in entries], expected, entries)
+        return {identifier: int(pid) for identifier, pid in entries}
+
+    def configure_checks(self, entries: dict[str, str], run: Callable[[AdapterContext], CheckResult]) -> None:
+        prefix, checks_and_rules = BASE_CONFIG.split("[checks.smoke]", 1)
+        _, rules = checks_and_rules.split("[[rule]]", 1)
+        self.write_config(
+            prefix.replace('checks = ["smoke"]', f"checks = {json.dumps(list(entries))}")
+            + "[[rule]]" + rules
+            + "".join(
+                f'\n[checks.{name}]\ntier = 1\nenforcement = "enforced"\n{settings}\n'
+                for name, settings in entries.items()
+            )
+        )
+
+        def parse_stub(_raw: dict[str, object], _root: Path, _path: Path, _key: str) -> ParsedSpec:
+            return ParsedSpec(_RequiresSpec(requires=""), "requires/1", ("tests",))
+
+        def run_logged(context: AdapterContext) -> CheckResult:
+            self.record_check_run(context)
+            return run(context)
+
+        def run_stub(context: AdapterContext) -> CheckResult:
+            result = run_logged(context)
+            if "tests" in result.evidence:
+                result.measurement = gate_result.measurement_payload({"tests": 1})
+            return result
+
+        pooled = adapters.AdapterDescriptor(
+            "pooled-stub", (), parse_stub, run_stub, runs_suite=False, measures="tree",
+        )
+        self.enterContext(mock.patch.dict(adapters.ADAPTERS, {
+            "pooled-stub": pooled,
+            "suite-stub": dataclasses.replace(pooled, name="suite-stub", runs_suite=True),
+            "module_graph": dataclasses.replace(adapters.ADAPTERS["module_graph"], run=run_logged),
+            REQUIRES_STUB.name: dataclasses.replace(REQUIRES_STUB, run=run_logged),
+            "test_cost": dataclasses.replace(adapters.ADAPTERS["test_cost"], run=run_logged),
+        }))
+
+    def use_independent_checks(self, run: Callable[[AdapterContext], CheckResult]) -> None:
+        self.configure_checks(dict.fromkeys(("first", "second"), 'adapter = "pooled-stub"'), run)
+
+    def run_independent_checks(self, run: Callable[[AdapterContext], CheckResult]) -> str:
+        self.use_independent_checks(run)
+        with mock.patch.object(runner, "CHECK_POOL", 2, create=True):
+            result = self.run_qg("check")
+        self.assertEqual(result.returncode, 0, output(result))
+        self.assert_check_runs("first", "second")
+        return result.stdout
+
+    def test_independent_checks_wait_for_each_others_start(self) -> None:
+        def run(context: AdapterContext) -> CheckResult:
+            identifier = context.check.id
+            (self.base / identifier).touch()
+            peer = "second" if identifier == "first" else "first"
+            _wait_for_marker(self.base / peer)
+            return stub_check_result(context.check, 60)
+
+        self.run_independent_checks(run)
+
+    def test_out_of_order_finishes_keep_each_checks_output_together(self) -> None:
+        finished = self.base / "second-finished"
+
+        def run(context: AdapterContext) -> CheckResult:
+            identifier = context.check.id
+            print(f"{identifier} start")
+            if identifier == "first":
+                _wait_for_marker(finished)
+            print(f"{identifier} finish")
+            if identifier == "second":
+                finished.touch()
+            return stub_check_result(context.check, 60)
+
+        stdout = self.run_independent_checks(run)
+        self.assertEqual(
+            [line for line in stdout.splitlines() if line.endswith((" start", " finish"))],
+            ["first start", "first finish", "second start", "second finish"],
+        )
+
+    def test_suite_and_command_run_alone_in_the_parent(self) -> None:
+        parent = os.getpid()
+        finished = [self.base / name for name in ("first-finished", "peer-finished")]
+        suite_done = self.base / "suite-done"
+        command_done = self.base / "command-done"
+        command = (
+            "from pathlib import Path; "
+            f"assert Path({str(suite_done)!r}).exists(); "
+            f"Path({str(command_done)!r}).touch()"
+        )
+
+        def run(context: AdapterContext) -> CheckResult:
+            match context.check.id:
+                case "suite":
+                    self.assertEqual(os.getpid(), parent)
+                    self.assertTrue(all(path.exists() for path in finished))
+                    suite_done.touch()
+                case "last":
+                    self.assertTrue(command_done.exists())
+                case _:
+                    (self.base / f"{context.check.id}-finished").touch()
+            return stub_check_result(context.check, 60)
+
+        self.configure_checks({
+            "first": 'adapter = "pooled-stub"',
+            "peer": 'adapter = "pooled-stub"',
+            "suite": 'adapter = "suite-stub"',
+            "command": f'adapter = "command"\nrun = {json.dumps([sys.executable, "-c", command])}',
+            "last": 'adapter = "pooled-stub"',
+        }, run)
+        descriptor: AdapterDescriptor = adapters.ADAPTERS["command"]
+        original = descriptor.run
+        assert original is not None
+
+        def run_command(context: AdapterContext) -> CheckResult:
+            self.record_check_run(context)
+            self.assertEqual(os.getpid(), parent)
+            return original(context)
+
+        with (
+            mock.patch.dict(adapters.ADAPTERS, {"command": dataclasses.replace(descriptor, run=run_command)}),
+            mock.patch.object(runner, "CHECK_POOL", 2, create=True),
+        ):
+            result = self.run_qg("check")
+        self.assertEqual(result.returncode, 0, output(result))
+        pids = self.assert_check_runs("first", "peer", "suite", "command", "last")
+        self.assertEqual(pids["suite"], parent)
+        self.assertEqual(pids["command"], parent)
+
+    def test_test_cost_runs_alone_in_the_parent(self) -> None:
+        self.configure_checks({
+            "cost": 'adapter = "test_cost"\nmax_test_cost_medians = 4.0'
+                    '\nreasons.max_test_cost_medians = "exercise test cost dispatch"',
+            "first": 'adapter = "pooled-stub"',
+            "second": 'adapter = "pooled-stub"',
+        }, lambda context: stub_check_result(context.check, 60))
+        with mock.patch.object(runner, "CHECK_POOL", 3):
+            result = self.run_qg("check")
+        self.assertEqual(result.returncode, 0, output(result))
+        pids = self.assert_check_runs("cost", "first", "second")
+        self.assertEqual(pids["cost"], os.getpid())
+        self.assertNotEqual(pids["first"], os.getpid())
+        self.assertNotEqual(pids["second"], os.getpid())
+
+    def test_pool_sizes_produce_equivalent_text_and_json(self) -> None:
+        def run(context: AdapterContext) -> CheckResult:
+            identifier = context.check.id
+            print(f"{identifier} stdout", end="")
+            sys.stdout.flush()
+            print(f"{identifier} stderr", file=sys.stderr, flush=True)
+            sys.stderr.buffer.write(f"{identifier} binary\n".encode())
+            sys.stderr.buffer.flush()
+            print(" end")
+            return stub_check_result(context.check, 60)
+
+        main: Callable[[list[str]], int] = cli.main
+
+        def run_with_buffered_stderr(argv: list[str]) -> int:
+            stderr = io.TextIOWrapper(sys.stderr.buffer, encoding="utf-8")
+            try:
+                with contextlib.redirect_stderr(stderr):
+                    return main(argv)
+            finally:
+                stderr.detach()
+
+        self.configure_checks(dict.fromkeys(("first", "second", "third"), 'adapter = "pooled-stub"'), run)
+        for extra in ((), ("--json",)):
+            with (
+                self.subTest(extra=extra),
+                mock.patch.object(cli, "main", side_effect=run_with_buffered_stderr),
+                mock.patch.object(runner, "CHECK_POOL", 1),
+            ):
+                serial = self.run_qg("check", *extra)
+                self.assert_check_runs("first", "second", "third")
+                with mock.patch.object(runner, "CHECK_POOL", 2):
+                    pooled = self.run_qg("check", *extra)
+                self.assert_check_runs("first", "second", "third")
+                self.assertEqual(serial.returncode, 0, output(serial))
+                self.assertEqual(pooled.returncode, 0, output(pooled))
+                self.assertEqual(serial.stderr.encode(), pooled.stderr.encode())
+                serial_stdout, pooled_stdout = serial.stdout.encode(), pooled.stdout.encode()
+                if extra:
+                    serial_stdout = _without_durations(serial_stdout)
+                    pooled_stdout = _without_durations(pooled_stdout)
+                self.assertEqual(serial_stdout, pooled_stdout)
+
+    def test_dependent_check_reads_its_prerequisite(self) -> None:
+        def run(context: AdapterContext) -> CheckResult:
+            if context.check.id == "dependent":
+                self.assertEqual(context.prior["first"].outcome, "pass")
+            return stub_check_result(context.check, 60)
+
+        self.configure_checks({
+            "first": 'adapter = "pooled-stub"',
+            "second": 'adapter = "pooled-stub"',
+            "dependent": 'adapter = "requires-stub"\nrequires = "first"',
+        }, run)
+        with mock.patch.object(runner, "CHECK_POOL", 3):
+            result = self.run_qg("check")
+        self.assertEqual(result.returncode, 0, output(result))
+        self.assert_check_runs("first", "second", "dependent")
+
+    def test_trusted_tool_identities_keep_sequential_order(self) -> None:
+        names = {"first": "ruff", "second": "jscpd"}
+        parent = os.getpid()
+        second_resolved = self.base / "second-resolved"
+
+        def run(context: AdapterContext) -> CheckResult:
+            identifier = context.check.id
+            if os.getpid() != parent and identifier == "first":
+                _wait_for_marker(second_resolved)
+            tools.installed_tool(names[identifier])
+            if os.getpid() != parent and identifier == "second":
+                second_resolved.touch()
+            return stub_check_result(context.check, 60)
+
+        self.use_independent_checks(run)
+        revision = self.directory_revision()
+        for name in names.values():
+            pin = tools.load_tools(self.gate / "tools.lock.toml")[name]
+            binary = self.home / ".local/share/code-quality-gate/tools" / f"{name}-{pin.version}" / pin.binary
+            binary.parent.mkdir(parents=True, exist_ok=True)
+            binary.touch()
+
+        identities = []
+        with mock.patch.object(
+            tools, "tool_payload_digest", side_effect=lambda pin, _path: pin.payload_sha256,
+        ):
+            for pool in (1, 2):
+                with mock.patch.object(runner, "CHECK_POOL", pool):
+                    result = self.run_qg("check", "--full", "--json", "--policy-from", revision)
+                self.assertEqual(result.returncode, 0, output(result))
+                self.assert_check_runs("first", "second")
+                document = self.parse_json(result)
+                identities.append([
+                    list(report_object(document, "trust", snapshot, "tools").items())
+                    for snapshot in ("identity_before", "identity_after")
+                ])
+        self.assertEqual(identities[0], identities[1])
+        for identity in identities[1]:
+            self.assertEqual([name for name, _value in identity], list(names.values()))
+
+    def test_adjacent_module_graph_checks_report_diagnostics_once(self) -> None:
+        def run(context: AdapterContext) -> CheckResult:
+            if context.check.adapter == "module_graph":
+                cache = context.graph_cache
+                assert cache is not None
+                if 1 not in cache.diagnosed:
+                    print("graph diagnostic", file=sys.stderr)
+                    cache.diagnosed.add(1)
+            return stub_check_result(context.check, 60)
+
+        self.configure_checks({
+            "first": 'adapter = "pooled-stub"',
+            "graph-one": 'adapter = "module_graph"\nclasses = ["python"]',
+            "graph-two": 'adapter = "module_graph"\nclasses = ["python"]',
+        }, run)
+        with mock.patch.object(runner, "CHECK_POOL", 2):
+            result = self.run_qg("check")
+        self.assertEqual(result.returncode, 0, output(result))
+        self.assert_check_runs("first", "graph-one", "graph-two")
+        self.assertEqual(result.stderr.splitlines().count("graph diagnostic"), 1)
+
+    def test_worker_exceptions_match_sequential_errors_and_output(self) -> None:
+        parent = os.getpid()
+        started = self.base / "third-started"
+        for error_type in (policy.GateError, ValueError):
+            with self.subTest(error=error_type.__name__):
+                started.unlink(missing_ok=True)
+
+                def run(context: AdapterContext, error: type[Exception] = error_type) -> CheckResult:
+                    print(f"{context.check.id} output", flush=True)
+                    if context.check.id == "third":
+                        started.touch()
+                    if context.check.id == "second":
+                        if os.getpid() != parent:
+                            _wait_for_marker(started)
+                        raise error("adapter raised")
+                    return stub_check_result(context.check, 60)
+
+                self.configure_checks(
+                    dict.fromkeys(("first", "second", "third"), 'adapter = "pooled-stub"'), run,
+                )
+                with mock.patch.object(runner, "CHECK_POOL", 1):
+                    serial = self.run_qg("check")
+                self.assert_check_runs("first", "second")
+                with mock.patch.object(runner, "CHECK_POOL", 3):
+                    pooled = self.run_qg("check")
+                self.assert_check_runs("first", "second", "second", "third")
+                self.assertEqual(serial.returncode, pooled.returncode)
+                self.assertEqual(serial.stdout, pooled.stdout)
+                self.assertNotIn("third output", pooled.stdout)
+                self.assertEqual(
+                    serial.stderr.partition("Traceback")[0], pooled.stderr.partition("Traceback")[0],
+                )
+                self.assertEqual(serial.stderr.splitlines()[-1], pooled.stderr.splitlines()[-1])
+                self.assertIn("adapter raised", pooled.stderr)
+
+        started.unlink()
+        fourth_started = self.base / "fourth-started"
+
+        def recover(context: AdapterContext) -> CheckResult:
+            identifier = context.check.id
+            if os.getpid() != parent:
+                if identifier == "third":
+                    started.touch()
+                if identifier == "fourth":
+                    fourth_started.touch()
+                if identifier == "second":
+                    _wait_for_marker(started)
+                    _wait_for_marker(fourth_started)
+                    raise policy.GateError("only the worker raises")
+            print(f"{identifier} delivered")
+            return stub_check_result(context.check, 60)
+
+        self.configure_checks(
+            dict.fromkeys(("first", "second", "third", "fourth"), 'adapter = "pooled-stub"'), recover,
+        )
+        with mock.patch.object(runner, "CHECK_POOL", 3):
+            result = self.run_qg("check")
+        self.assertEqual(result.returncode, 0, output(result))
+        self.assert_check_runs("first", "second", "second", "third", "third", "fourth", "fourth")
+        self.assertEqual(
+            [line for line in result.stdout.splitlines() if line.endswith(" delivered")],
+            ["first delivered", "second delivered", "third delivered", "fourth delivered"],
+        )
+
+    def test_missing_delivery_names_the_check_and_worker_status(self) -> None:
+        parent = os.getpid()
+        started = self.base / "second-started"
+
+        def run(context: AdapterContext) -> CheckResult:
+            if context.check.id == "second":
+                started.touch()
+            elif os.getpid() != parent:
+                _wait_for_marker(started)
+                os._exit(17)
+            return stub_check_result(context.check, 60)
+
+        self.use_independent_checks(run)
+        with mock.patch.object(runner, "CHECK_POOL", 2):
+            result = self.run_qg("check")
+        self.assert_check_runs("first", "second")
+        self.assertEqual(result.returncode, 2, output(result))
+        self.assertIn("first", result.stderr)
+        self.assertIn("exit status 17", result.stderr)
+
+    def test_run_limit_cleans_up_workers_and_tool(self) -> None:
+        parent = os.getpid()
+        peer = self.base / "peer-pid"
+        worker = self.base / "worker-pid"
+        tool = self.base / "tool-pid"
+        delivered = self.base / "first-delivered"
+        grace = 0.2
+        program = (
+            "import os, signal, time\n"
+            "from pathlib import Path\n"
+            f"Path({str(tool)!r}).write_text(str(os.getpid()))\n"
+            f"while not Path({str(delivered)!r}).exists():\n"
+            "    time.sleep(0.01)\n"
+            f"os.kill({parent}, signal.SIGALRM)\n"
+            "time.sleep(5)\n"
+        )
+
+        def run(context: AdapterContext) -> CheckResult:
+            match context.check.id:
+                case "first":
+                    _wait_for_marker(tool)
+                    _wait_for_marker(peer)
+                    print("first delivered")
+                case "second":
+                    worker.write_text(str(os.getpid()), encoding="utf-8")
+                    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+                    runner.run([sys.executable, "-c", program], limits=runner.RunLimits(budget_seconds=10))
+                case "third":
+                    peer.write_text(str(os.getpid()), encoding="utf-8")
+                    signal.pause()
+            return stub_check_result(context.check, 60)
+
+        replay = checks._UnitDelivery.replay
+        released_at: float | None = None
+
+        def release_tool(delivery: _UnitDelivery) -> None:
+            nonlocal released_at
+            replay(delivery)
+            released_at = time.monotonic()
+            delivered.touch()
+
+        self.configure_checks(dict.fromkeys(("first", "second", "third"), 'adapter = "pooled-stub"'), run)
+        with (
+            mock.patch.object(runner, "CHECK_POOL", 3),
+            mock.patch.object(runner, "GRACE_SECONDS", grace),
+            mock.patch.object(checks._UnitDelivery, "replay", release_tool),
+        ):
+            result = self.run_qg("check")
+        finished_at = time.monotonic()
+        self.assert_check_runs("first", "second", "third")
+        self.assertEqual(result.returncode, 2, output(result))
+        self.assertIn("first delivered", result.stdout.splitlines())
+        self.assertIn("during second: concurrent batch", result.stderr)
+        assert released_at is not None
+        self.assertLess(finished_at - released_at, grace + runner.CLEANUP_SECONDS)
+        for marker in (worker, peer, tool):
+            pid = int(marker.read_text(encoding="utf-8"))
+            with self.assertRaises(ProcessLookupError):
+                os.kill(pid, 0)
+
+    def test_live_extra_thread_prevents_forking(self) -> None:
+        stop = threading.Event()
+        thread = threading.Thread(name="extra-live-thread", target=stop.wait)
+        with runner.concurrent_workers(iter((("first", "value"),)), str) as deliveries:
+            thread.start()
+            try:
+                with self.assertRaisesRegex(policy.UsageError, "extra-live-thread"):
+                    next(deliveries)
+            finally:
+                stop.set()
+                thread.join()
 
 
 class RunLimitTests(FixtureCase):

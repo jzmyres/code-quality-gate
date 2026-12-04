@@ -19,6 +19,7 @@ import contextvars
 import ctypes
 import fcntl
 import json
+import multiprocessing
 import os
 import resource
 import selectors
@@ -28,12 +29,17 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
-from collections.abc import Iterator
+from collections import deque
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
+from itertools import islice
+from multiprocessing.connection import Connection, wait
+from multiprocessing.process import BaseProcess
 from pathlib import Path
 from types import FrameType
-from typing import IO, NotRequired, TypedDict
+from typing import IO, Generic, NotRequired, TypedDict, TypeVar
 
 from .policy import UsageError
 
@@ -44,6 +50,7 @@ _MIB = 1024 * 1024
 CAPTURE_LIMIT = 1024 * 1024
 TAIL_LIMIT = 4096
 GRACE_SECONDS = 5.0
+CHECK_POOL = 1
 CLEANUP_SECONDS = 1.0
 _ADOPTED_CHILD_POLL_INTERVAL_SECONDS = 0.01
 _PROCESS_GROUP_POLL_INTERVAL_SECONDS = 0.01
@@ -350,22 +357,37 @@ def _memory_headroom(directory: Path) -> int | None:
         return None
 
 
-def apply_memory_limit() -> str:
-    """Lower both data limits for this process and its descendants and return the log line."""
+def _available_memory() -> int:
     budget = _mem_available(MEMINFO)
-    workers = default_workers()
     for ancestor in _cgroup_ancestors(CGROUP_ROOT, CGROUP_MEMBERSHIP):
         headroom = _memory_headroom(ancestor)
         if headroom is not None:
             budget = min(budget, headroom)
+    return budget
+
+
+def apply_memory_limit() -> str:
+    """Lower both data limits for this process and its descendants and return the log line."""
+    global CHECK_POOL
+    budget = _available_memory()
+    workers = default_workers()
     share = budget // workers
     soft, hard = resource.getrlimit(resource.RLIMIT_DATA)
     limit = share if soft == resource.RLIM_INFINITY else min(soft, share)
     if (soft, hard) != (limit, limit):
         resource.setrlimit(resource.RLIMIT_DATA, (limit, limit))
+    inherited = (soft, hard) != (resource.RLIM_INFINITY, resource.RLIM_INFINITY)
+    CHECK_POOL = 1 if inherited else max(1, workers // 2)
+    dispatch = (
+        "checks run one at a time (inherited data limit)" if inherited
+        else f"checks run up to {CHECK_POOL} at once"
+    )
     if limit < share:
-        return f"memory: kept inherited limit of {limit // _MIB} MiB per process"
-    return f"memory: {limit // _MIB} MiB per process ({budget // _MIB} MiB available / {workers} workers)"
+        return f"memory: kept inherited limit of {limit // _MIB} MiB per process; {dispatch}"
+    return (
+        f"memory: {limit // _MIB} MiB per process ({budget // _MIB} MiB available / {workers} workers)"
+        f"; {dispatch}"
+    )
 
 
 @dataclass
@@ -740,6 +762,153 @@ def _stop_adopted(known: set[int]) -> str | None:
             time.sleep(_ADOPTED_CHILD_POLL_INTERVAL_SECONDS)
             continue
         return _stop_remaining(known)
+
+
+_Work = TypeVar("_Work")
+_Delivery = TypeVar("_Delivery")
+_WORKER_SIGNALS = {signal.SIGALRM, signal.SIGINT, signal.SIGTERM}
+
+
+def _worker_entry(
+    work: _Work,
+    execute: Callable[[_Work], _Delivery],
+    sender: Connection,
+    receiver: Connection,
+    mask: set[int | signal.Signals],
+) -> None:
+    status = 1
+    try:
+        receiver.close()
+        signal.signal(signal.SIGTERM, _terminate_run)
+        signal.pthread_sigmask(signal.SIG_SETMASK, mask)
+        sender.send(execute(work))
+        status = 0
+    finally:
+        os._exit(status)
+
+
+@dataclass(frozen=True)
+class _Worker(Generic[_Delivery]):
+    name: str
+    process: BaseProcess
+    receiver: Connection
+
+    def close(self) -> None:
+        self.process.join()
+        self.process.close()
+        self.receiver.close()
+
+
+@contextlib.contextmanager
+def _blocked_worker_signals() -> Iterator[set[int | signal.Signals]]:
+    previous_mask = signal.pthread_sigmask(signal.SIG_BLOCK, _WORKER_SIGNALS)
+    try:
+        yield previous_mask
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, previous_mask)
+
+
+def _missing_delivery(worker: _Worker[_Delivery]) -> UsageError:
+    worker.process.join()
+    return UsageError(
+        f"check: {worker.name}: worker ended without a delivery (exit status {worker.process.exitcode})"
+    )
+
+
+def _receive_worker(worker: _Worker[_Delivery]) -> _Delivery:
+    ready = wait((worker.receiver, worker.process.sentinel))
+    if worker.receiver not in ready:
+        raise _missing_delivery(worker)
+    try:
+        delivery: _Delivery = worker.receiver.recv()
+    except (EOFError, OSError) as error:
+        raise _missing_delivery(worker) from error
+    return delivery
+
+
+def _stop_workers(workers: deque[_Worker[_Delivery]], known: set[int]) -> str | None:
+    with _blocked_worker_signals():
+        for worker in workers:
+            worker.process.terminate()
+        deadline = time.monotonic() + GRACE_SECONDS
+        for worker in workers:
+            worker.process.join(max(0.0, deadline - time.monotonic()))
+        for worker in workers:
+            worker.process.kill()
+        for worker in workers:
+            worker.close()
+        return _stop_adopted(known)
+
+
+def _start_worker(
+    workers: deque[_Worker[_Delivery]], name: str, work: _Work, execute: Callable[[_Work], _Delivery],
+) -> None:
+    context = multiprocessing.get_context("fork")
+    with _blocked_worker_signals() as previous_mask:
+        _require_single_thread()
+        receiver, sender = context.Pipe(duplex=False)
+        try:
+            with sender:
+                process = context.Process(
+                    target=_worker_entry, args=(work, execute, sender, receiver, previous_mask),
+                )
+                with contextlib.redirect_stdout(None), contextlib.redirect_stderr(None):
+                    process.start()
+                workers.append(_Worker(name, process, receiver))
+        except BaseException:
+            receiver.close()
+            raise
+
+
+def _worker_deliveries(
+    jobs: Iterator[tuple[str, _Work]],
+    execute: Callable[[_Work], _Delivery],
+    workers: deque[_Worker[_Delivery]],
+) -> Iterator[_Delivery]:
+    for job in islice(jobs, CHECK_POOL):
+        _start_worker(workers, *job, execute)
+    while workers:
+        worker = workers[0]
+        result = _receive_worker(worker)
+        worker.process.join()
+        with _blocked_worker_signals():
+            workers.popleft().close()
+        yield result
+        if (next_job := next(jobs, None)) is not None:
+            _start_worker(workers, *next_job, execute)
+
+
+def _require_single_thread() -> None:
+    threads = set(threading.enumerate()) - {threading.main_thread()}
+    if threads:
+        names = ", ".join(sorted(thread.name for thread in threads))
+        raise UsageError(f"check: cannot fork with live threads: {names}")
+
+
+def _batch_child_snapshot() -> set[int]:
+    if (detail := _subreaper_failure()) is not None:
+        raise UsageError(f"check: cannot make the batch a child subreaper: {detail}")
+    try:
+        return _children(os.getpid())
+    except OSError as error:
+        raise UsageError(_enumeration_error(error)) from error
+
+
+@contextlib.contextmanager
+def concurrent_workers(
+    jobs: Iterator[tuple[str, _Work]], execute: Callable[[_Work], _Delivery],
+) -> Iterator[Iterator[_Delivery]]:
+    """Deliver forked work in policy order and clean up the batch on exit."""
+    known = _batch_child_snapshot()
+    workers: deque[_Worker[_Delivery]] = deque()
+    try:
+        yield _worker_deliveries(jobs, execute, workers)
+    finally:
+        if (detail := _stop_workers(workers, known)) is not None:
+            if (error := sys.exception()) is not None:
+                error.add_note(detail)
+            else:
+                raise UsageError(detail)
 
 
 @dataclass

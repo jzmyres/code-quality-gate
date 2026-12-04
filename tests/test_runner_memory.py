@@ -33,7 +33,9 @@ class MemoryLimitTests(FixtureCase):
     def test_memavailable_is_smaller_than_cgroup_headroom(self) -> None:
         self.write_cgroup(self.leaf, str(512 * _MIB), 64 * _MIB)
         self.assert_memory_log(
-            self.run_with_limit("pass"), "memory: 128 MiB per process (256 MiB available / 2 workers)",
+            self.run_with_limit("pass", inherited=(128 * _MIB, 128 * _MIB)),
+            "memory: 128 MiB per process (256 MiB available / 2 workers)"
+            "; checks run one at a time (inherited data limit)",
         )
 
     def test_tightest_cgroup_ancestor_headroom_wins(self) -> None:
@@ -41,7 +43,9 @@ class MemoryLimitTests(FixtureCase):
         self.write_cgroup(self.leaf.parent, str(256 * _MIB), 64 * _MIB)
         self.write_cgroup(self.root, str(256 * _MIB), 112 * _MIB)
         self.assert_memory_log(
-            self.run_with_limit("pass"), "memory: 72 MiB per process (144 MiB available / 2 workers)",
+            self.run_with_limit("pass", inherited=(128 * _MIB, 128 * _MIB)),
+            "memory: 72 MiB per process (144 MiB available / 2 workers)"
+            "; checks run one at a time (inherited data limit)",
         )
 
     def test_skips_unlimited_and_unreadable_cgroup_files(self) -> None:
@@ -50,7 +54,9 @@ class MemoryLimitTests(FixtureCase):
         (self.leaf / "memory.max").write_text(str(_MIB), encoding="ascii")
         (self.leaf / "memory.current").mkdir()
         self.assert_memory_log(
-            self.run_with_limit("pass"), "memory: 128 MiB per process (256 MiB available / 2 workers)",
+            self.run_with_limit("pass", inherited=(128 * _MIB, 128 * _MIB)),
+            "memory: 128 MiB per process (256 MiB available / 2 workers)"
+            "; checks run one at a time (inherited data limit)",
         )
 
     def test_missing_memavailable_stops_the_command(self) -> None:
@@ -68,7 +74,11 @@ class MemoryLimitTests(FixtureCase):
                     "import resource; print(*resource.getrlimit(resource.RLIMIT_DATA))",
                     inherited=(64 * _MIB, hard),
                 )
-                self.assert_memory_log(result, "memory: kept inherited limit of 64 MiB per process")
+                self.assert_memory_log(
+                    result,
+                    "memory: kept inherited limit of 64 MiB per process"
+                    "; checks run one at a time (inherited data limit)",
+                )
                 self.assertEqual(result.stdout, f"{64 * _MIB} {64 * _MIB}\n")
 
     def test_already_capped_process_needs_no_limit_update(self) -> None:
@@ -82,7 +92,9 @@ class MemoryLimitTests(FixtureCase):
             mock.patch.object(resource, "setrlimit") as setrlimit,
         ):
             self.assertEqual(
-                runner.apply_memory_limit(), "memory: kept inherited limit of 64 MiB per process",
+                runner.apply_memory_limit(),
+                "memory: kept inherited limit of 64 MiB per process"
+                "; checks run one at a time (inherited data limit)",
             )
         setrlimit.assert_not_called()
 
