@@ -598,8 +598,9 @@ adapter = "test_cost"
 tier = 1
 enforcement = "enforced"
 max_test_cost_medians = 255.39594704084547
+max_new_test_cost_medians = 38.0
 baseline = "docs/test-cost-baseline.toml"
-reasons = { max_test_cost_medians = "GCM 12-03: keeps the same over-ceiling tests as the former 24.0 CPU seconds at a measured check median of 0.093971734 s; 24.0 itself was not derived, derivation is queue row GTD" }
+reasons = { max_test_cost_medians = "GCM 12-03: keeps the same over-ceiling tests as the former 24.0 CPU seconds at a measured check median of 0.093971734 s; 24.0 itself was not derived, derivation is queue row GTD", max_new_test_cost_medians = "99th percentile of per-test cost, 38 check medians over 2,567 gate tests at milestone 1320096 (owner 12-03 via Fable review); existing tests keep max_test_cost_medians" }
 
 [checks.fails-first]
 adapter = "fails_first"
