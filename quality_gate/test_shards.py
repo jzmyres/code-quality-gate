@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import faulthandler
+import fcntl
 import functools
 import inspect
 import itertools
@@ -11,6 +12,7 @@ import json
 import os
 import resource
 import shlex
+import struct
 import subprocess
 import sys
 import time
@@ -28,6 +30,7 @@ from types import ModuleType, TracebackType
 from typing import (
     override,
     TYPE_CHECKING,
+    BinaryIO,
     NotRequired,
     Protocol,
     TextIO,
@@ -365,13 +368,9 @@ def _fixture_module(test: unittest.TestCase, test_id: str) -> str:
     return type(test).__module__
 
 
-def _assign_shares(tests: Sequence[unittest.TestCase], ids: Sequence[str], workers: int) -> list[list[int]]:
+def _ordered_blocks(tests: Sequence[unittest.TestCase], ids: Sequence[str]) -> list[list[int]]:
     modules = [_fixture_module(test, test_id) for test, test_id in zip(tests, ids, strict=True)]
-    blocks = list(_module_blocks(modules))
-    shares: list[list[int]] = [[] for _ in range(min(workers, len(blocks)))]
-    for block in sorted(blocks, key=len, reverse=True):
-        min(shares, key=len).extend(block)
-    return [sorted(share) for share in shares]
+    return [list(block) for block in sorted(_module_blocks(modules), key=len, reverse=True)]
 
 
 @contextlib.contextmanager
@@ -416,12 +415,8 @@ def _run_cases(
     return result
 
 
-def _execute(
-    tests: Sequence[unittest.TestCase], ids: list[str], positions: Sequence[int] | None = None,
-    observe: Observe | None = None,
-) -> _WorkerReport:
-    selected = range(len(tests)) if positions is None else positions
-    result = _run_cases(tests, ids, selected, observe)
+def _execute(tests: Sequence[unittest.TestCase], ids: list[str]) -> _WorkerReport:
+    result = _run_cases(tests, ids, range(len(tests)), None)
     return {"ids": ids, "records": result.records, "fixtures": result.fixtures, "started": result.started}
 
 
@@ -548,7 +543,10 @@ def _record_problem_detail(ids: list[str], expected: list[int], records: list[Re
     )
 
 
-def _validate_schedule(ids: list[str], expected: list[int], records: list[ReportRecord]) -> None:
+def _validate_schedule(
+    ids: list[str], claimed: Iterable[Iterable[int]], records: list[ReportRecord],
+) -> list[int]:
+    expected = list(itertools.chain.from_iterable(claimed))
     details = _record_problem_detail(ids, expected, records)
     if details:
         raise ValueError(
@@ -557,6 +555,7 @@ def _validate_schedule(ids: list[str], expected: list[int], records: list[Report
     positions = list(map(record_position, records))
     if positions != expected:
         raise ValueError(f"out-of-order terminal records: {_position_labels(ids, positions)}")
+    return expected
 
 
 def _validate_record_shapes(ids: list[str], records: object) -> list[ReportRecord]:
@@ -597,16 +596,20 @@ def validate_records(
 ) -> None:
     """Reject terminal records that disagree with their assigned positions or fixture evidence."""
     ids = selection.ids
-    expected = selection.expected
     if not valid_ids(ids):
         raise ValueError("expected a discovery ID list of strings")
+    _validate_records(ids, records, fixtures, [selection.expected], started=selection.started)
+
+
+def _validate_records(
+    ids: list[str], records: object, fixtures: object, claimed: Iterable[Iterable[int]], *, started: object,
+) -> None:
     terminal = _validate_record_shapes(ids, records)
-    expected = list(expected)
-    _validate_schedule(ids, expected, terminal)
+    expected = _validate_schedule(ids, claimed, terminal)
     fixture_events = _setup_fixtures(fixtures)
     for record in terminal:
         _validate_terminal(ids, record, fixture_events)
-    _validate_started(ids, expected, terminal, selection.started)
+    _validate_started(ids, expected, terminal, started)
 
 
 def _validate_reports(ids: list[str], reports: list[_WorkerReport]) -> None:
@@ -658,14 +661,14 @@ def _valid_prefix(prefix: object) -> TypeGuard[list[str]]:
 
 class _WorkerPlan(TypedDict):
     ids: list[str]
-    shares: list[list[int]]
+    blocks: list[list[int]]
 
 
-def _valid_shares(shares: object) -> TypeGuard[list[list[int]]]:
-    if not isinstance(shares, list):
+def _valid_blocks(blocks: object) -> TypeGuard[list[list[int]]]:
+    if not isinstance(blocks, list):
         return False
-    for share in shares:
-        if not isinstance(share, list) or not _valid_positions(share):
+    for block in blocks:
+        if not isinstance(block, list) or not block or not _valid_positions(block):
             return False
     return True
 
@@ -673,16 +676,50 @@ def _valid_shares(shares: object) -> TypeGuard[list[list[int]]]:
 def _read_worker_plan(path: Path) -> _WorkerPlan:
     document: object = json.loads(path.read_text(encoding="utf-8"))
     match document:
-        case {"ids": ids, "shares": shares}:
-            if _valid_shares(shares) and valid_ids(ids):
-                return {"ids": ids, "shares": shares}
-    raise ValueError(f"{path}: expected discovery IDs and worker assignments")
+        case {"ids": ids, "blocks": blocks}:
+            if _valid_blocks(blocks) and valid_ids(ids):
+                return {"ids": ids, "blocks": blocks}
+    raise ValueError(f"{path}: expected discovery IDs and module blocks")
+
+
+_CLAIM = struct.Struct("!I")
+
+
+def _claim_block(counter: BinaryIO, worker: int, block_count: int) -> int | None:
+    """Append one owner entry and return its index in the block plan."""
+    fcntl.flock(counter, fcntl.LOCK_EX)
+    try:
+        index = counter.seek(0, os.SEEK_END) // _CLAIM.size
+        if index >= block_count:
+            return None
+        counter.write(_CLAIM.pack(worker))
+        counter.flush()
+        return index
+    finally:
+        fcntl.flock(counter, fcntl.LOCK_UN)
+
+
+def _claimed_blocks(counter: Path, worker: int, blocks: list[list[int]]) -> list[list[int]]:
+    with counter.open("rb") as stream:
+        fcntl.flock(stream, fcntl.LOCK_SH)
+        owners = stream.read()
+    return [blocks[index] for index, (owner,) in enumerate(_CLAIM.iter_unpack(owners)) if owner == worker]
 
 
 @runtime_checkable
 class _LineBuffered(Protocol):
     def reconfigure(self, *, line_buffering: bool) -> None:
         ...
+
+
+def _run_claimed_blocks(
+    tests: Sequence[unittest.TestCase], plan: _WorkerPlan, counter_path: Path, index: int, journal: TextIO,
+) -> None:
+    with counter_path.open("ab") as counter:
+        blocks = plan["blocks"]
+        observe = functools.partial(_journal_event, journal)
+        while (block := _claim_block(counter, index, len(blocks))) is not None:
+            _run_cases(tests, plan["ids"], blocks[block], observe)
 
 
 def _worker(options: _ShardOptions) -> None:
@@ -695,9 +732,9 @@ def _worker(options: _ShardOptions) -> None:
     plan = _read_worker_plan(Path(plan_file))
     tests = _discover(options.start, options.pattern)
     ids = _test_ids(tests)
-    selected = plan["shares"][int(index)] if ids == plan["ids"] else []
     with path.with_suffix(".jsonl").open("w", encoding="utf-8") as journal:
-        _execute(tests, ids, selected, functools.partial(_journal_event, journal))
+        if ids == plan["ids"]:
+            _run_claimed_blocks(tests, plan, path.with_name("counter"), int(index), journal)
     path.write_text(json.dumps(ids), encoding="utf-8")
 
 
@@ -763,10 +800,8 @@ def _worker_records(path: Path, ids: list[str], positions: list[int], status: in
         raise _worker_failure(path, ids, positions, [], reason) from error
 
 
-def _read_worker(
-    process: subprocess.Popen[bytes], path: Path, ids: list[str], positions: list[int],
-) -> _WorkerReport:
-    status = process.wait()
+def _read_worker(status: int, path: Path, ids: list[str], claimed: list[list[int]]) -> _WorkerReport:
+    positions = list(itertools.chain.from_iterable(claimed))
     events = _worker_records(path, ids, positions, status)
     records, fixtures, started = events["terminal"], events["fixture"], events["started"]
     try:
@@ -774,10 +809,7 @@ def _read_worker(
             raise ValueError(f"expected exit status 0, got {status}")
         discovered = _load_worker_report(path)
         if ids == discovered:
-            validate_records(
-                records,
-                fixtures,
-                selection=ExpectedOccurrences(ids=ids, expected=positions, started=started))
+            _validate_records(ids, records, fixtures, claimed, started=started)
         return {"ids": discovered, "records": records, "fixtures": fixtures, "started": started}
     except ValueError as error:
         raise _worker_failure(path, ids, positions, records, str(error)) from error
@@ -802,20 +834,26 @@ def _parallel(
 ) -> list[_WorkerReport]:
     from .runner import temporary_directory
     assert options.workers is not None
-    shares = _assign_shares(tests, ids, options.workers)
+    blocks = _ordered_blocks(tests, ids)
     prefix = options.python_prefix or [sys.executable, "-I", "-B"]
     command = [*prefix, str(Path(__file__).resolve()), "-s", options.start, "-p", options.pattern]
     with temporary_directory(prefix="qg-shards-") as directory, contextlib.ExitStack() as workers:
         plan = Path(directory) / "plan.json"
-        plan.write_text(json.dumps({"ids": ids, "shares": shares}), encoding="utf-8")
+        counter = plan.with_name("counter")
+        counter.touch()
+        plan.write_text(json.dumps({"ids": ids, "blocks": blocks}), encoding="utf-8")
         processes = []
-        for index, positions in enumerate(shares):
+        for index in range(min(options.workers, len(blocks))):
             argv = [*command, "--worker", str(plan), str(index)]
             path = plan.with_name(f"worker-{index}.json")
             process = _spawn_worker(argv, path.with_suffix(".log"))
             workers.callback(_stop_worker, process)
-            processes.append((process, path, ids, positions))
-        return [_read_worker(*worker) for worker in processes]
+            processes.append((process, path))
+        reports = []
+        for index, (process, path) in enumerate(processes):
+            status = process.wait()
+            reports.append(_read_worker(status, path, ids, _claimed_blocks(counter, index, blocks)))
+        return reports
 
 
 def _print_details(events: Iterable[CaseEvent]) -> None:

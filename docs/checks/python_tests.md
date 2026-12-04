@@ -26,11 +26,11 @@ affinity size. A cgroup read error, including an unreadable or unparsable `cpu.m
 makes the check report an error naming the file. If the process's cgroup directory is missing, the
 error names the directory.
 
-The runner uses standard unittest discovery in every worker. It keeps discovered instances from
-`load_tests` and assigns whole classes to workers, keeping tests that share module fixtures
-together. Within each worker it runs the assigned tests in discovery order. Tests running in
-different workers need to be independent. The runner reports failures and errors with tracebacks
-and prints the usual unittest counts. Empty discovery prints `NO TESTS RAN` and exits 5.
+The runner uses standard unittest discovery in every worker and keeps discovered instances from
+`load_tests`. Workers claim whole module blocks in order, largest first by test count, as they
+finish. Each block runs in discovery order, keeping tests that share module fixtures together.
+Tests running in different workers need to be independent. The runner reports failures and errors
+with tracebacks and prints the usual unittest counts. Empty discovery prints `NO TESTS RAN` and exits 5.
 The runner refuses suites that override `run` or `__call__`. Each worker uses the gate's coverage
 prefix. If a worker crashes or leaves test records missing, the runner lists the unrecorded tests
 and shows the last 50 lines of that worker's output.

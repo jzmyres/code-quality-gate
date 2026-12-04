@@ -235,19 +235,83 @@ class ShardsTests(unittest.TestCase):
         self.assertIn("usage:", result.stderr)
         self.assertFalse(plan.with_suffix(".result.jsonl").exists())
 
-    def test_shards_assign_shares_keeps_modules_and_classes_together(self) -> None:
+    def test_shards_claimed_blocks_keep_modules_and_classes_together(self) -> None:
         self.enterContext(mock.patch.dict(sys.modules))
         self.enterContext(mock.patch.object(sys, "path", sys.path.copy()))
-        tests = shards._discover(str(self.root / "tests"), "test*.py")
+        start = str(self.root / "tests")
+        tests = shards._discover(start, "test*.py")
+        ids = shards._test_ids(tests)
+        modules = [shards._fixture_module(test, name) for test, name in zip(tests, ids, strict=True)]
+        classes = [type(test) for test in tests]
         for workers in (2, 4):
-            first = shards._assign_shares(tests, shards._test_ids(tests), workers)
-            rediscovered = shards._discover(str(self.root / "tests"), "test*.py")
-            second = shards._assign_shares(rediscovered, shards._test_ids(rediscovered), workers)
-            self.assertEqual(first, second)
-            self.assertEqual(sorted(pos for share in first for pos in share), list(range(len(tests))))
-            for share in first:
-                parameters = [pos for pos in share if type(tests[pos]).__module__ == "test_parameters"]
-                self.assertIn(len(parameters), (0, 4))
+            with (
+                self.subTest(workers=workers),
+                mock.patch.object(shards, "_read_worker", wraps=shards._read_worker) as read_worker,
+            ):
+                options = shards._options(["-s", start, "-j", str(workers)])
+                shards._parallel(options, tests, ids)
+                claimed = [block for call in read_worker.call_args_list for block in call.args[3]]
+                self.assertEqual(sorted(pos for block in claimed for pos in block), list(range(len(tests))))
+                for group in (modules, classes):
+                    for member in set(group):
+                        containing = sum(member in {group[pos] for pos in block} for block in claimed)
+                        self.assertEqual(containing, 1, member)
+
+    def test_shards_worker_takes_the_next_block_after_finishing(self) -> None:
+        modules = {
+            "a": """import unittest
+from pathlib import Path
+
+def setUpModule():
+    Path('module-started').touch(exist_ok=False)
+
+def tearDownModule():
+    assert Path('class-finished').exists()
+    Path('module-finished').touch(exist_ok=False)
+
+class First(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        assert Path('module-started').exists()
+        Path('class-started').touch(exist_ok=False)
+
+    @classmethod
+    def tearDownClass(cls):
+        Path('class-finished').touch(exist_ok=False)
+
+    def test_one(self): pass
+    def test_two(self): pass
+    def test_three(self): pass
+""",
+            "b": """import time
+import unittest
+from pathlib import Path
+
+class Waiting(unittest.TestCase):
+    def test_a_wait(self):
+        marker = Path('released')
+        deadline = time.monotonic() + 20
+        while not marker.exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertTrue(marker.exists(), 'releasing module did not run while waiting')
+
+    def test_b_finish(self): pass
+""",
+            "c": """import unittest
+from pathlib import Path
+
+class Releasing(unittest.TestCase):
+    def test_release(self):
+        self.assertTrue(Path('module-finished').exists())
+        Path('released').touch()
+""",
+        }
+        for name, source in modules.items():
+            (self.root / "tests" / f"claim_{name}.py").write_text(source, encoding="utf-8")
+        result = self._run_fixture("claim_*.py", 2, timeout=30)
+        report = result.stdout + result.stderr
+        self.assertEqual(result.returncode, 0, report)
+        self.assertIn("Ran 6 tests in", report)
 
     def test_shards_fixture_setup_and_subtest_outcomes(self) -> None:
         class Blocked(unittest.TestCase):
@@ -436,16 +500,18 @@ class ShardsTests(unittest.TestCase):
             with self.assertRaisesRegex(argparse.ArgumentTypeError, "expected.*got"):
                 shards._worker_prefix(value)
 
-    def test_worker_plan_validates_discovery_ids_and_assignments(self) -> None:
+    def test_worker_plan_validates_discovery_ids_and_blocks(self) -> None:
         path = self.temporary / "plan.json"
-        plan = {"ids": ["case.one", "case.two"], "shares": [[0], [1]]}
+        plan = {"ids": ["case.one", "case.two"], "blocks": [[0], [1]]}
         path.write_text(json.dumps(plan), encoding="utf-8")
         self.assertEqual(shards._read_worker_plan(path), plan)
         bad_plans: tuple[object, ...] = (
             [],
-            {"ids": [0], "shares": [[0]]},
-            {"ids": ["case.one"], "shares": [0]},
-            {"ids": ["case.one"], "shares": [[True]]},
+            {"ids": [0], "blocks": [[0]]},
+            {"ids": ["case.one"], "blocks": None},
+            {"ids": ["case.one"], "blocks": [0]},
+            {"ids": ["case.one"], "blocks": [[]]},
+            {"ids": ["case.one"], "blocks": [[True]]},
         )
         for bad_plan in bad_plans:
             with self.subTest(plan=bad_plan):
@@ -459,13 +525,11 @@ class ShardsTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "absent-interpreter.*expected to start"):
             shards._spawn_worker(["absent-interpreter"], log)
         process = mock.Mock()
-        process.wait.return_value = 7
         log.write_text("worker diagnostic", encoding="utf-8")
         with self.assertRaisesRegex(ValueError, r"worker.json.*expected exit status 0, got 7"):
-            shards._read_worker(process, path, ["case.a"], [0])
-        process.wait.return_value = 0
+            shards._read_worker(7, path, ["case.a"], [[0]])
         with self.assertRaisesRegex(ValueError, r"expected a readable JSON report.*worker.json"):
-            shards._read_worker(process, path, ["case.a"], [0])
+            shards._read_worker(0, path, ["case.a"], [[0]])
         process.poll.return_value = None
         shards._stop_worker(process)
         process.kill.assert_called_once()
@@ -475,7 +539,6 @@ class ShardsTests(unittest.TestCase):
         path = self.temporary / "worker.json"
         log.write_text("worker diagnostic", encoding="utf-8")
         journal = path.with_suffix(".jsonl")
-        process = mock.Mock()
         for status, frame in (
             (-15, '["terminal", []]\n'),
             (0, '[]\n'),
@@ -483,17 +546,16 @@ class ShardsTests(unittest.TestCase):
             (0, '["extra", 0]\n'),
         ):
             with self.subTest(status=status, frame=frame):
-                process.wait.return_value = status
                 journal.write_text(frame, encoding="utf-8")
                 with self.assertRaises(ValueError) as caught:
-                    shards._read_worker(process, path, ["case.a"], [0])
+                    shards._read_worker(status, path, ["case.a"], [[0]])
                 self.assertIn("worker.json", str(caught.exception))
                 self.assertIn("invalid worker journal", str(caught.exception))
                 if status:
                     self.assertIn(f"got {status}", str(caught.exception))
 
     def _run_fixture(
-        self, pattern: str, workers: int | None = None, *report_args: str,
+        self, pattern: str, workers: int | None = None, *report_args: str, timeout: int = 15,
     ) -> subprocess.CompletedProcess[str]:
         argv = [sys.executable, "-I", "-B", "-X", "faulthandler"]
         if workers is None:
@@ -502,7 +564,7 @@ class ShardsTests(unittest.TestCase):
             argv.extend([str(self.script), "-j", str(workers)])
         return subprocess.run(
             [*argv, "-s", "tests", "-p", pattern, *report_args],
-            cwd=self.root, text=True, capture_output=True, timeout=15,
+            cwd=self.root, text=True, capture_output=True, timeout=timeout,
         )
 
     def test_shards_inherit_serial_warning_filters(self) -> None:
