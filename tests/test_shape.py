@@ -26,20 +26,22 @@ ELISP_CASES = {
 (measure t)
 """,
     ),
-    "PTW-SU": ("", '(cl-defun render (item) "Render ITEM." (format "%s" item))\n(render 1)\n'),
-    "SCC": ("", """(defun first () (second))
-(defun second () (third))
-(defmacro third () 3)
-(first)
+    "PTW-SU": ("", """(cl-defun shape--render (item) "Render ITEM." (format "%s" item))
+(shape--render 1)
 """),
-    "LTC": ("", """(defun first (item)
+    "SCC": ("", """(defun scc-first () (scc--second))
+(defun scc--second () (scc--third))
+(defmacro scc--third () 3)
+(scc-first)
+"""),
+    "LTC": ("", """(defun ltc-first (item)
   (when item (+ item 1) (- item 2) (* item 3) (message "%s" item) (list item 5) (max item 6)))
-(defun second (value)
+(defun ltc-second (value)
   (when value (+ value 6) (- value 7) (* value 8) (message "%d" value) (list value 9) (max value 8)))
-(first 1)
-(second 2)
+(ltc-first 1)
+(ltc-second 2)
 """),
-    "UNCALLED": ("", "(defmacro forgotten () (list #'forgotten))\n"),
+    "UNCALLED": ("", "(defmacro shape--forgotten () (list #'shape--forgotten))\n"),
     "clean": ("", "(defun export-value (item) (format \"%s\" item))\n"),
 }
 
@@ -182,8 +184,37 @@ reasons.max_chain = "make the fixture chain exceed the cutoff"
                     self.git("checkout", "--", path)
 
     def test_elisp_rules(self) -> None:
-        self.add_file("tests/shape-suite.el", "(ert-deftest exports-value () (should (export-value 1)))\n")
-        self.assert_rules("el", ELISP_CASES)
+        self.configure_shape("el")
+        self.add_file("tests/shape-suite.el", """\
+(ert-deftest shape-exports ()
+  (should (measure t))
+  (should (scc-first))
+  (should (ltc-first 1))
+  (should (ltc-second 2))
+  (should (export-value 1)))
+""")
+        self.add_file("src/cpf.el", ELISP_CASES["CPF"][0])
+        self.commit_all("fixture base")
+        for rule, (_, after) in ELISP_CASES.items():
+            self.add_file(f"src/{rule.lower()}.el", after)
+
+        result, document = self.run_json("--only", "shape", env=self.default_tool_env())
+        check = self.check_by_id(document, "shape")
+        findings = report_rows(check, "findings")
+        expected = {
+            "src/cpf.el": "CPF",
+            "src/ptw-su.el": "PTW-SU",
+            "src/scc.el": "SCC",
+            "src/ltc.el": "LTC",
+            "src/uncalled.el": "UNCALLED",
+        }
+        self.assertEqual({
+            report_text(report_rows(item, "locations")[0], "path"): report_text(item, "measurement", "rule")
+            for item in findings
+        }, expected, output(result))
+        self.assertEqual(len(findings), len(expected), output(result))
+        self.assertEqual(check["outcome"], "fail", output(result))
+        self.assertEqual(report_field(check, int, "measurement", "functions"), 10, output(result))
 
     def test_elisp_cpf_counts_value_references(self) -> None:
         self.assert_elisp_cpf_reference("#'my-tabs-update-tab-line")
