@@ -60,9 +60,8 @@ PASSING_RESULT: collector._ErtResult = {
 }
 
 
-def assert_report_version_mismatch(case: unittest.TestCase, check: object, version: object) -> None:
-    reason = report_text(check, "reason")
-    case.assertIn("expected Emacs version 30.1 from preflight", reason)
+def assert_report_version_mismatch(case: unittest.TestCase, reason: str, version: object) -> None:
+    case.assertIn("Emacs version 30.1 from preflight", reason)
     shown = str(version)[:128] + ("..." if len(str(version)) > 128 else "")
     case.assertIn(repr(shown), reason)
     case.assertLess(len(reason), 256)
@@ -702,15 +701,22 @@ enforcement = "enforced"
         self.add_file("tests/suite.el", SUITE + f"(defun json-encode (_object) {encoded})\n")
 
     def test_report_version_must_equal_preflight_before_use(self) -> None:
-        self.use_workers(1)
         for version in REPORT_VERSION_MISMATCHES:
-            for exit_code in (0, 7):
-                with self.subTest(version=str(version)[:32], exit_code=exit_code):
-                    self.report_version(version, exit_code=exit_code)
-                    result, check = self.assert_outcome("unsupported")
-                    assert_report_version_mismatch(self, check, version)
-                    self.assertLess(len(result.stderr), 4096)
-                    self.assertNotIn("tool", check)
+            with self.subTest(version=str(version)[:32]):
+                with self.assertRaises(ValueError) as raised:
+                    collector.validate_report_version({"emacs_version": version}, "30.1")
+                assert_report_version_mismatch(self, str(raised.exception), version)
+
+        self.use_workers(1)
+        for version, exit_code in (("29.3", 0), ("29.3", 7), ("9" * 45000, 0)):
+            with self.subTest(version=version[:32], exit_code=exit_code):
+                self.report_version(version, exit_code=exit_code)
+                result, check = self.assert_outcome("unsupported")
+                reason = report_text(check, "reason")
+                self.assertIn("expected Emacs version 30.1 from preflight", reason)
+                assert_report_version_mismatch(self, reason, version)
+                self.assertLess(len(result.stderr), 4096)
+                self.assertNotIn("tool", check)
 
     def test_report_matching_preflight_is_accepted(self) -> None:
         self.use_workers(1)
@@ -754,11 +760,8 @@ enforcement = "enforced"
                  "skipped": 0, "selected_ids": ["passing"],
                  "test_results": [PASSING_RESULT], "definitions": []}
         documents = [
-            [],
             {"missing": "keys"},
-            {"error": ""},
             {"error": 1},
-            {**valid, "emacs_version": ""},
             {**valid, "selected": True},
             {**valid, "passed": 0},
             {**valid, "selected_ids": ["different"]},
@@ -780,7 +783,17 @@ enforcement = "enforced"
             {**valid, "definitions": [{"symbol": "x", "file": "tests/suite.el", "position": 1,
                                         "stop_points": 1, "reached": 1}]},
         ]
+        selection = collector._ShardSelection(selected=["src/core.el"])
         for document in documents:
+            with self.subTest(document=document):
+                with self.assertRaises(ValueError):
+                    collector._validate_document(document, selection=selection)
+
+        with self.assertRaises(ValueError) as raised:
+            collector.validate_report_version({**valid, "emacs_version": ""}, "30.1")
+        assert_report_version_mismatch(self, str(raised.exception), "")
+
+        for document in ([], {"error": ""}):
             with self.subTest(document=document):
                 encoded = json.dumps(json.dumps(document))
                 self.add_file("tests/suite.el", SUITE + f"(defun json-encode (_object) {encoded})\n")
