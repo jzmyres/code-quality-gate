@@ -46,8 +46,14 @@ class LanguageRegistryTests(unittest.TestCase):
         self.assertIsNone(shell.suite_translation)
         self.assertEqual(
             self.drivers.keys(),
-            {languages.PYTHON, languages.LISP, languages.BASH, languages.MAKE, languages.TOML},
+            {
+                languages.PYTHON, languages.LISP, languages.BASH,
+                languages.MAKE, languages.TOML, languages.YAML,
+            },
         )
+        yaml = self.drivers[languages.YAML]
+        self.assertIs(yaml.comments, comments.measure_yaml)
+        self.assertIsNone(yaml.module_edges)
         for name in (languages.PYTHON, languages.LISP, languages.BASH):
             with self.subTest(language=name):
                 self.assertIsNotNone(self.drivers[name].comments)

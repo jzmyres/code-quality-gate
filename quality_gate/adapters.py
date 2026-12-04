@@ -6,6 +6,7 @@ from collections.abc import Iterable, Iterator, Mapping
 from functools import partial
 from pathlib import Path
 from types import MappingProxyType
+from typing import NamedTuple, TypedDict, TypeGuard
 
 from . import (
     adapter_core,
@@ -38,17 +39,18 @@ from . import (
     python_api,
     python_crap,
     python_lang,
+    python_syntax,
     python_tests,
     python_types,
     secrets,
     shape,
-    shared_files,
     shell_crap,
     shell_lang,
     source_chars,
     speculative_generality,
     surface_owner,
     swallowed_errors,
+    test_cost,
     tree_edges,
     type_check,
     untyped_interior,
@@ -60,8 +62,11 @@ from .adapter_core import AdapterContext as AdapterContext
 from .adapter_core import AdapterDescriptor as AdapterDescriptor
 from .adapter_core import adapter_for as adapter_for
 from .files import select_files
+from .gate_result import PASS
 from .graph_evidence import DependencyEvidence as DependencyEvidence
+from .graph_evidence import ElispGraphRows
 from .graph_evidence import GraphCache as GraphCache
+from .json_input import JsonValue
 from .module_contracts import (
     ContractEvidence as ContractEvidence,
 )
@@ -77,12 +82,17 @@ from .module_contracts import (
 from .module_contracts import (
     module_ownership as module_ownership,
 )
+from .module_graph import (
+    ContractFinding as ContractFinding,
+    InterfaceFinding as InterfaceFinding,
+    OwnershipFinding as OwnershipFinding,
+)
 from .policy import Config
 from .policy import ConfigError as ConfigError
 from .policy import ParsedSpec as ParsedSpec
 from .policy import RATCHET_BUDGET_SECONDS, GateError
 from .run_state import RunState
-from .runner import RunLimits, run, temporary_directory
+from .runner import COMPLETED, RunLimits, run, temporary_directory
 from .shell_syntax import GRAPH_SHELL_PARSER, parse_shell
 
 _adapter_names = adapter_core.adapter_names
@@ -92,6 +102,7 @@ _register_adapter = adapter_core.register_adapter
 _remove_adapter = adapter_core.remove_adapter
 bounded_graph_report = module_graph.bounded_report
 measure_history = history.measure
+replay_pytest_failures = python_tests.replay_pytest_failures
 
 
 def _python_definitions(root: Path, path: str) -> list[str]:
@@ -116,13 +127,13 @@ def _python_outgoing_edges(root: Path, path: str) -> Iterator[tuple[str, str, st
 
 
 def _python_declared_dynamic_imports(
-    root: Path, path: str, calls: Iterable[ast.Call],
+    root: Path, path: str, calls: Iterable[python_lang.DynamicImport],
 ) -> Iterator[tuple[str, str, str]]:
     imports = module_graph.PythonImports(root, (".",))
-    for call in calls:
-        base = python_lang.dynamic_import_base(imports, Path(path), call)
+    for reference in calls:
+        base = python_lang.dynamic_import_base(imports, Path(path), reference)
         if base is None:
-            raise ValueError(f"line {call.lineno}: relative dynamic import has no package")
+            raise ValueError(f"line {reference.call.lineno}: relative dynamic import has no package")
         yield path, "import", base[0]
 
 
@@ -136,8 +147,36 @@ def _python_declared_path_loads(
                 raise ValueError(f"line {reference.node.lineno}: path-load target is computed")
             yield path, "path-load", target
 
+class _ElispLookup(TypedDict, total=False):
+    kind: str
+    form: str
+    name: str
+    exact: bool
+    append: bool
+    message: str
+    deferred: JsonValue
 
-def _elisp_edge_rows(root: Path, path: str) -> list[dict[str, object]]:
+
+class _ElispFeatureEdge(NamedTuple):
+    path: str
+    form: str
+    feature: tuple[int, ...]
+    deferred: JsonValue
+
+
+class _ElispFilenameEdge(NamedTuple):
+    path: str
+    form: str
+    name: str
+    exact: bool
+    append: bool
+    deferred: JsonValue
+
+
+type _ElispEdge = _ElispFeatureEdge | _ElispFilenameEdge
+
+
+def _elisp_outgoing_edges(root: Path, path: str) -> Iterator[_ElispEdge]:
     with temporary_directory(prefix="qg-change-elisp-") as directory:
         state = RunState(Path(directory))
         report = state.result
@@ -148,23 +187,28 @@ def _elisp_edge_rows(root: Path, path: str) -> list[dict[str, object]]:
             cwd=root,
             limits=RunLimits(budget_seconds=RATCHET_BUDGET_SECONDS),
         )
-        if (child.execution, child.returncode) != ("completed", 0):
+        if (child.execution, child.returncode) != (COMPLETED, 0):
             raise GateError(child.error or child.stderr_text.strip() or f"Emacs reader: {child.execution}")
-        return elisp_lang.graph_elisp_report(report, [path], set())[path]
+        rows = elisp_lang.graph_elisp_report(report, [path], set())
+    yield from _elisp_edge_lookups(path, rows)
 
 
-type _ElispEdge = tuple[str, str, tuple[int, ...], object] | tuple[str, str, str, bool, bool, object]
+def _is_elisp_lookup[Value](row: Mapping[str, Value]) -> TypeGuard[_ElispLookup]:
+    return isinstance(row.get("deferred"), (str, int, float, type(None), list, dict))
 
 
-def _elisp_outgoing_edges(root: Path, path: str) -> Iterator[_ElispEdge]:
-    for row in _elisp_edge_rows(root, path):
+def _elisp_edge_lookups(path: str, rows: ElispGraphRows) -> Iterator[_ElispEdge]:
+    for row in rows[path]:
+        assert _is_elisp_lookup(row)
+        deferred = row.get("deferred", False)
         match row:
-            case {"kind": "feature-lookup"}:
-                yield path, "require", elisp_lang.feature_key(row), row.get("deferred", False)
-            case {"kind": "filename-lookup", "form": str() as form, "name": str() as name,
+            case {elisp_lang.GraphField.KIND: "feature-lookup"}:
+                yield _ElispFeatureEdge(path, "require", elisp_lang.feature_key(row), deferred)
+            case {elisp_lang.GraphField.KIND: "filename-lookup", "form": str() as form,
+                  elisp_lang.GraphField.NAME: str() as name,
                   "exact": bool() as exact, "append": bool() as append}:
-                yield path, form, name, exact, append, row.get("deferred", False)
-            case {"kind": "reader-error" | "outside", "message": str() as reason} if (
+                yield _ElispFilenameEdge(path, form, name, exact, append, deferred)
+            case {elisp_lang.GraphField.KIND: "reader-error" | "outside", "message": str() as reason} if (
                 row.get("form") != "provide"
             ):
                 raise ValueError(reason)
@@ -194,7 +238,7 @@ def _python_environment_reads(root: Path, path: str) -> Iterator[tuple[str, str,
 
 
 def _elisp_environment_reads(root: Path, path: str) -> Iterator[tuple[str, str, str | None]]:
-    result = env_surface.measure(root, [path], "emacs", RATCHET_BUDGET_SECONDS)
+    result = env_surface.measure(root, [path], budget=RATCHET_BUDGET_SECONDS)
     return _environment_occurrences(result)
 
 
@@ -204,6 +248,25 @@ def _shell_environment_reads(root: Path, path: str) -> Iterator[tuple[str, str, 
 
 def _python_shape_facts(sources: languages.ShapeSources) -> shape.ShapeIndexes[python_lang.ShapeFunction]:
     return python_lang.measure_shape_facts(sources, index_file=python_lang.file_index)
+
+
+def _python_suite_definitions(
+    _spec: policy.AdapterSpec, root: Path, files: list[str],
+) -> Iterator[tuple[str, str]]:
+    for path in files:
+        if path.endswith(".py"):
+            for name, scope in python_syntax.definition_names(root / path):
+                yield name, f"{path}:{scope}"
+
+
+def _elisp_suite_definitions(
+    spec: policy.AdapterSpec, root: Path, files: list[str],
+) -> Iterator[tuple[str, str]]:
+    assert isinstance(spec, adapter_core.ElispTestsSpec)
+    sources = [path for path in files if path.endswith(".el")]
+    if sources:
+        for name in elisp_lang.definition_names(root, sources, spec.emacs, spec.budget_seconds):
+            yield name, ""
 
 
 LANGUAGE_DRIVERS = MappingProxyType({
@@ -224,7 +287,7 @@ LANGUAGE_DRIVERS = MappingProxyType({
         ),
         lint=elisp_lint.measure,
         suite=languages.SuiteDriver(
-            "elisp_tests", elisp_tests.probe_suite
+            "elisp_tests", elisp_tests.probe_suite, _elisp_suite_definitions,
         ),
         names=elisp_lang.measure_names,
         shape_facts=elisp_lang.measure_shape_facts,
@@ -268,7 +331,7 @@ LANGUAGE_DRIVERS = MappingProxyType({
         ),
         lint=lambda root, files, spec: python_lang.measure_lint(root, files, spec),
         suite=languages.SuiteDriver(
-            "python_tests", python_tests.probe_suite
+            "python_tests", python_tests.probe_suite, _python_suite_definitions,
         ),
         names=python_lang.measure_names,
         shape_facts=_python_shape_facts,
@@ -286,6 +349,7 @@ _DRIVER_REGISTRY = MappingProxyType({
     **LANGUAGE_DRIVERS,
     languages.MAKE: languages.Language(comments.measure_make, None, None, None, None),
     languages.TOML: languages.Language(comments.measure_toml, None, None, None, None),
+    languages.YAML: languages.Language(comments.measure_yaml, None, None, None, None),
 })
 
 
@@ -317,6 +381,7 @@ for _descriptor in (
     source_chars.ADAPTER,
     python_tests.ADAPTER,
     elisp_tests.ADAPTER,
+    test_cost.ADAPTER,
     fails_first.ADAPTER,
     api_shape.ADAPTER,
     lint.ADAPTER,
@@ -334,7 +399,6 @@ for _descriptor in (
     module_tree.ADAPTER,
     tree_edges.ADAPTER,
     surface_owner.ADAPTER,
-    shared_files.ADAPTER,
     env_surface.ADAPTER,
     untyped_interior.ADAPTER,
     comments.ADAPTER,
@@ -365,7 +429,7 @@ def _has_elisp_crap_evidence(context: AdapterContext) -> bool:
     spec = context.check.spec
     assert isinstance(spec, elisp_crap.ElispCrapSpec)
     suite = context.prior.get(spec.requires)
-    return suite is not None and suite.outcome == "pass" and suite.adapter_data is not None
+    return suite is not None and suite.outcome == PASS and suite.adapter_data is not None
 
 
 def empty_class_selection(context: AdapterContext) -> tuple[list[str], str | None] | None:
@@ -380,17 +444,13 @@ def empty_class_selection(context: AdapterContext) -> tuple[list[str], str | Non
     return names, rule.empty_selection_reason(context.inventory_files, context.classes, LANGUAGE_DRIVERS)
 
 
-def load_config(root: Path, *, validate_headers: bool = True,
-                candidate_root: Path | None = None, parse_candidate_inputs: bool = True) -> Config:
-    """Read the repository policy and enforce the standard profile against the candidate inventory."""
-    config = policy.load_config(
-        root, adapters=ADAPTERS, validate_headers=validate_headers,
-        candidate_root=candidate_root, parse_candidate_inputs=parse_candidate_inputs,
-    )
-    return profile.validate(candidate_root or root, config, LANGUAGE_DRIVERS)
-
-
 _DEFAULT_POLICY_VALIDATION = policy.PolicyValidation()
+
+
+def load_config(root: Path, *, validation: policy.PolicyValidation = _DEFAULT_POLICY_VALIDATION) -> Config:
+    """Read the repository policy and enforce the standard profile against the candidate inventory."""
+    config = policy.load_config(root, adapters=ADAPTERS, validation=validation)
+    return profile.validate(validation.candidate_root or root, config, LANGUAGE_DRIVERS)
 
 
 def config_from_document(

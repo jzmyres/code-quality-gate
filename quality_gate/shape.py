@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import itertools
 import time
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Protocol
@@ -22,6 +22,7 @@ from typing import Protocol
 from . import impact_anchor, policy
 from .adapter_core import AdapterContext, AdapterDescriptor, LanguageRegistry
 from .files import (
+    GitInspectionError,
     INTERPRETER_LANGUAGE,
     SOURCE_LANGUAGE_BY_SUFFIX,
     DiffBase,
@@ -40,7 +41,36 @@ from .files import (
     split_nul,
     untracked_files,
 )
-from .gate_result import CheckResult, RatchetRecord, configuration_error, finish_ratchet, not_measured
+from .gate_result import (
+    ADDED_FIELD,
+    CALLEE_FIELD,
+    CALLER_FIELD,
+    CALL_SITES_FIELD,
+    CC_AFTER_FIELD,
+    CC_BEFORE_FIELD,
+    CHAIN_DEPTH_FIELD,
+    CHAIN_FIELD,
+    CONSTANTS_FIELD,
+    DIRECT_TEST_FIELD,
+    FIRST_FIELD,
+    FORWARDED_FIELD,
+    HELPER_FIELD,
+    HELPER_FILE_FIELD,
+    HELPER_NAME_FIELD,
+    LONGEST_FIELD,
+    MAX_TOKENS_FIELD,
+    MIN_TOKENS_FIELD,
+    RATIO_FIELD,
+    SECOND_FIELD,
+    SIMILARITY_FIELD,
+    TOKENS_FIELD,
+    NAME_FIELD,
+    CheckResult,
+    RatchetRecord,
+    configuration_error,
+    finish_ratchet,
+    not_measured,
+)
 from .languages import (
     BASH,
     PYTHON,
@@ -56,6 +86,7 @@ from .languages import (
 from .languages import driver_lookup
 from .languages import shape_suites as _shape_suites
 from .policy import (
+    RULE_FIELD,
     AdapterName,
     Config,
     ConfigError,
@@ -63,6 +94,7 @@ from .policy import (
     IntegerBounds,
     NumberBounds,
     ParsedSpec,
+    RawTable,
     integer,
     optional_string,
     policy_number,
@@ -92,10 +124,10 @@ class _ShapeSpec:
 
 
 def _parse_spec(
-    raw: dict[str, object], root: Path, path: Path, full_key: str
+    raw: RawTable, root: Path, path: Path, full_key: str
 ) -> ParsedSpec:
     """Validate the comparison scope, complexity prerequisite and structural cutoffs."""
-    scope = optional_string(raw, "scope", "changed", path, full_key)
+    scope = optional_string(raw, "scope", CHANGED_SCOPE, path, full_key)
     if scope not in SCOPES:
         raise ConfigError(
             f"{path}: {full_key}.scope: expected one of changed, tree; "
@@ -211,8 +243,15 @@ def _hunks(raw: bytes) -> tuple[set[str], dict[str, set[int]]]:
     return paths, added
 
 
+def _base_blob(root: Path, base: str, path: str) -> bytes:
+    try:
+        return git(root, ["show", f"{base}:{path}"], "git show")
+    except GitInspectionError as error:
+        raise GateError(f"python-shape: base content for {path}: {error}") from error
+
+
 def _live_added_lines(root: Path, base: str, path: str, source_bytes: bytes) -> set[int]:
-    previous = git(root, ["show", f"{base}:{path}"], "shape base content")
+    previous = _base_blob(root, base, path)
     with temporary_directory(prefix="qg-live-diff-") as directory:
         before, after = Path(directory) / "before", Path(directory) / "after"
         before.write_bytes(previous)
@@ -287,10 +326,7 @@ class BaseSources:
 
     def blob(self, relative: str) -> bytes:
         """Read a file from the pinned base tree without using working-tree contents."""
-        return git(
-            self.root, ["show", f"{self.base}:{relative}"],
-            f"shape base content for {relative}",
-        )
+        return _base_blob(self.root, self.base, relative)
 
 
 def _base_caller_paths(
@@ -494,7 +530,7 @@ def _orphaned_functions(
         definitions = index_definitions(previous, [path])[path]
         for function in functions:
             before = definitions.get(function.identity)
-            if before is not None and _called_outside(prior_uses, before):
+            if before is not None and any(_outside_sites(prior_uses.get(before.final_name, ()), before)):
                 orphans.append(function)
     return tuple(orphans)
 
@@ -617,7 +653,7 @@ def _current_uses(
 def _prior_uses(
     previous: ShapeIndexes[FunctionShape], spec: _ShapeSpec,
 ) -> dict[str, tuple[CallSite, ...]]:
-    if spec.scope != "changed":
+    if spec.scope != CHANGED_SCOPE:
         return {}
     prior = _uses(previous, None)
     return {
@@ -724,11 +760,13 @@ def _crap_limit(config: Config, spec: _ShapeSpec) -> float:
 
 
 def _single_call_site(shape: _ShapeInput, function: FunctionShape) -> CallSite | None:
-    """The function's one call site outside its own body, if it has exactly one."""
-    sites = [
-        site for site in shape.uses.calls.get(function.final_name, ())
-        if _outside(site, function)
-    ]
+    """Return the sole outside call when there are no other outside uses."""
+    name = function.final_name
+    references = shape.uses.references.get(name, ())
+    values = (reference for reference in references if not reference.direct_callee)
+    if any(_outside_sites(values, function)):
+        return None
+    sites = list(_outside_sites(shape.uses.calls.get(name, ()), function))
     return sites[0] if len(sites) == 1 else None
 
 
@@ -740,28 +778,22 @@ def _outside(site: CallSite, function: FunctionShape) -> bool:
 
 def _cpf_call_site(shape: _ShapeInput, helper: FunctionShape) -> CallSite | None:
     """Find the single production call to a helper with no test or outside value reference."""
-    if helper.final_name in shape.uses.tests or any(
-        not reference.direct_callee and _outside(reference, helper)
-        for reference in shape.uses.references.get(helper.final_name, ())
-    ):
+    if helper.final_name in shape.uses.tests:
         return None
     return _single_call_site(shape, helper)
 
 
-def _called_outside(
-    calls: dict[str, tuple[CallSite, ...]], function: FunctionShape,
-) -> bool:
-    """Whether a site outside the function's own body names it."""
-    return any(
-        _outside(site, function) for site in calls.get(function.final_name, ())
-    )
+def _outside_sites(sites: Iterable[CallSite], function: FunctionShape) -> Iterator[CallSite]:
+    """Select occurrences outside the callable's own body."""
+    return (site for site in sites if _outside(site, function))
 
 
 def _has_no_use(function: FunctionShape, uses: _ShapeUses) -> bool:
+    name = function.final_name
     return not (
-        function.final_name in uses.tests
-        or _called_outside(uses.calls, function)
-        or _called_outside(uses.references, function)
+        name in uses.tests
+        or any(_outside_sites(uses.calls.get(name, ()), function))
+        or any(_outside_sites(uses.references.get(name, ()), function))
     )
 
 
@@ -801,11 +833,11 @@ def _uncalled_findings(shape: _ShapeInput) -> list[Finding]:
             "or the decision kept as data in its one owner)"
         )
         measurement = {
-            "rule": "UNCALLED",
+            RULE_FIELD: "UNCALLED",
             "file": function.path,
-            "name": function.name,
-            "call_sites": 0,
-            "direct_test": False,
+            NAME_FIELD: function.name,
+            CALL_SITES_FIELD: 0,
+            DIRECT_TEST_FIELD: False,
         }
         findings[function.identity] = Finding(
             subject, 1, _span(function), measurement,
@@ -832,17 +864,17 @@ def _cpf_findings(shape: _ShapeInput) -> list[Finding]:
                 "test or a second caller, or the function to stay unsplit)"
             )
             measurement = {
-                "rule": "CPF",
-                "call_sites": 1,
-                "direct_test": False,
+                RULE_FIELD: "CPF",
+                CALL_SITES_FIELD: 1,
+                DIRECT_TEST_FIELD: False,
                 "file": function.path,
-                "name": function.name,
-                "caller": function.identity,
-                "helper": helper.identity,
-                "helper_file": helper.path,
-                "helper_name": helper.name,
-                "cc_before": before,
-                "cc_after": function.cc,
+                NAME_FIELD: function.name,
+                CALLER_FIELD: function.identity,
+                HELPER_FIELD: helper.identity,
+                HELPER_FILE_FIELD: helper.path,
+                HELPER_NAME_FIELD: helper.name,
+                CC_BEFORE_FIELD: before,
+                CC_AFTER_FIELD: function.cc,
                 "limit": shape.limit,
             }
             findings.append(Finding(
@@ -858,15 +890,15 @@ def _cpf_findings(shape: _ShapeInput) -> list[Finding]:
             "test, a second caller, or the function to stay with its caller)"
         )
         measurement = {
-            "rule": "CPF",
-            "call_sites": 1,
-            "direct_test": False,
+            RULE_FIELD: "CPF",
+            CALL_SITES_FIELD: 1,
+            DIRECT_TEST_FIELD: False,
             "file": helper.path,
-            "name": helper.name,
-            "caller": site.caller,
-            "helper": helper.identity,
-            "helper_file": helper.path,
-            "helper_name": helper.name,
+            NAME_FIELD: helper.name,
+            CALLER_FIELD: site.caller,
+            HELPER_FIELD: helper.identity,
+            HELPER_FILE_FIELD: helper.path,
+            HELPER_NAME_FIELD: helper.name,
         }
         findings.append(Finding(
             subject, 1, _span(helper), measurement,
@@ -892,14 +924,14 @@ def _ptw_findings(shape: _ShapeInput) -> list[Finding]:
                 "test; expected a direct test, a second caller, or no wrapper)"
             )
             measurement = {
-                "rule": "PTW-SU",
+                RULE_FIELD: "PTW-SU",
                 "file": function.path,
-                "name": function.name,
-                "callee": wrapper.callee,
-                "forwarded": list(wrapper.forwarded),
-                "constants": wrapper.constants,
-                "call_sites": 1,
-                "direct_test": False,
+                NAME_FIELD: function.name,
+                CALLEE_FIELD: wrapper.callee,
+                FORWARDED_FIELD: list(wrapper.forwarded),
+                CONSTANTS_FIELD: wrapper.constants,
+                CALL_SITES_FIELD: 1,
+                DIRECT_TEST_FIELD: False,
             }
             findings.append(Finding(
                 subject, 1, _span(function), measurement,
@@ -951,9 +983,9 @@ def _scc_findings(shape: _ShapeInput) -> list[Finding]:
                 "single-caller functions)"
             )
             measurement = {
-                "rule": "SCC",
-                "chain_depth": len(chain),
-                "chain": list(chain),
+                RULE_FIELD: "SCC",
+                CHAIN_DEPTH_FIELD: len(chain),
+                CHAIN_FIELD: list(chain),
                 "limit": limit,
             }
             members = [candidates[identity] for identity in chain]
@@ -1041,16 +1073,16 @@ def _clone_finding(
         "run below the clone detector's 50-token minimum)"
     )
     measurement = {
-        "rule": "LTC",
-        "first": first.identity,
-        "second": second.identity,
-        "longest": run,
-        "ratio": ratio,
-        "tokens": [len(first_tokens), len(second_tokens)],
+        RULE_FIELD: "LTC",
+        FIRST_FIELD: first.identity,
+        SECOND_FIELD: second.identity,
+        LONGEST_FIELD: run,
+        RATIO_FIELD: ratio,
+        TOKENS_FIELD: [len(first_tokens), len(second_tokens)],
         "limit": {
-            "min_tokens": shape.spec.clone_min_tokens,
-            "max_tokens": CLONE_MAX_TOKENS,
-            "similarity": shape.spec.clone_similarity,
+            MIN_TOKENS_FIELD: shape.spec.clone_min_tokens,
+            MAX_TOKENS_FIELD: CLONE_MAX_TOKENS,
+            SIMILARITY_FIELD: shape.spec.clone_similarity,
         },
     }
     return Finding(
@@ -1109,10 +1141,10 @@ def _run_shape(
     try:
         limit = _crap_limit(context.config, spec)
         base = diff_base(context.root, spec.base, resolved=context.base_override)
-        if spec.scope == "changed" and base.is_implicit_clean_head(context.root):
+        if spec.scope == CHANGED_SCOPE and base.is_implicit_clean_head(context.root):
             return not_measured(
                 check, start, context.prefix,
-                "no change from HEAD to judge on a clean tree; pass --diff-base or QG_DIFF_BASE",
+                "no change from HEAD to judge on a clean tree; pass --diff-base",
             )
         mark_step("shape analysis")
         driver_for = _shape_driver(context.language_drivers)
@@ -1146,14 +1178,14 @@ def _finish_shape(
         _shape_summary(spec, base, len(functions)),
         record=RatchetRecord(findings=findings, entries=[], domain=measured, measurement={
             "functions": len(functions),
-            "added": sum(len(shape.added) for shape in shapes),
+            ADDED_FIELD: sum(len(shape.added) for shape in shapes),
             "base": base.measurement(),
         }),
     )
 
 
 def _shape_summary(spec: _ShapeSpec, base: DiffBase, count: int) -> str:
-    if spec.scope == "changed" and base.source != "base" and count == 0:
+    if spec.scope == CHANGED_SCOPE and base.source != "base" and count == 0:
         return f"judged {base.commit}: no changed definitions"
     return f"{count} functions measured"
 

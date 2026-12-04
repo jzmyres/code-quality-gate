@@ -9,6 +9,7 @@
 (declare-function qg-elisp-swallowed-children "qg-elisp-swallowed")
 (declare-function qg-elisp-swallowed-list-body "qg-elisp-swallowed")
 (declare-function qg-elisp-swallowed-body-reader "qg-elisp-swallowed")
+(declare-function qg-elisp-swallowed-binding-order "qg-elisp-swallowed")
 (defvar qg-elisp-swallowed-definition-forms)
 
 (defvar qg-elisp-generality--locals nil
@@ -130,7 +131,9 @@
   (let* ((target (cadr form))
          (name (qg-elisp-generality--target target))
          (operands (cddr form))
-         (arguments (if (eq head 'apply) (qg-elisp-generality--apply-arguments operands) operands)))
+         (arguments (if (eq head (cadr qg-elisp-complexity-indirect-call-forms))
+                        (qg-elisp-generality--apply-arguments operands)
+                      operands)))
     (list (cond
            ((not name) (qg-elisp-generality--computed head target))
            ((eq arguments :dynamic) (qg-elisp-generality--row head "unpacked" (symbol-name name)))
@@ -169,10 +172,14 @@
     (plist-get 1 "plist") (plist-member 1 "plist") (lax-plist-get 1 "plist"))
   "Lookup forms with their table operand and table kind.")
 
+(defconst qg-elisp-generality--function-kind 'function
+  "Symbol for the function definition event and function quote form.")
+
 (defun qg-elisp-generality-function (head form)
   "Record the signature of function FORM at HEAD."
-  (list (qg-elisp-generality--row head "function" (symbol-name (cadr form))
-                          (qg-elisp-generality--parameters (nth 2 form)))))
+  (list (qg-elisp-generality--row
+         head (symbol-name qg-elisp-generality--function-kind)
+         (symbol-name (cadr form)) (qg-elisp-generality--parameters (nth 2 form)))))
 
 (defun qg-elisp-generality-custom (head form)
   "Record the customization variable in FORM at HEAD."
@@ -273,7 +280,7 @@
   (cons (cadr form) (apply #'append (mapcar #'cdr-safe (cddr form)))))
 
 (defconst qg-elisp-generality--body-readers
-  '((function . ignore)
+  `((,qg-elisp-generality--function-kind . ignore)
     (cond . qg-elisp-generality-cond-body)
     (pcase . qg-elisp-generality--pattern-body) (cl-case . qg-elisp-generality--pattern-body))
   "Readers for evaluated expressions in forms with special syntax.")
@@ -327,7 +334,9 @@
              (head (car-safe current)))
         (when (consp current)
           (if (memq head '(let let*))
-              (setq rows (nconc (qg-elisp-generality--let current (eq head 'let*)) rows))
+              (setq rows (nconc (qg-elisp-generality--let
+                                 current (eq (qg-elisp-swallowed-binding-order head) 'sequential))
+                                rows))
             (when (and (symbol-with-pos-p head) (proper-list-p current))
               (setq rows (nconc (qg-elisp-generality--events current head) rows)))
             (setq pending (nconc (qg-elisp-generality--children current head) pending))))))

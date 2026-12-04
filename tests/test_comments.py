@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import json
 import time
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from importlib import import_module
 from unittest import mock
@@ -14,7 +14,8 @@ from quality_gate import adapters, comments, languages, runner, shell_lang, shel
 from quality_gate import files as inventory
 from quality_gate.adapters import load_config
 from quality_gate.gate_result import CheckResult
-from quality_gate.json_input import mapping
+from quality_gate.json_input import JsonObject
+from quality_gate.shell_syntax import ShellFields
 
 __all__ = ()
 
@@ -68,9 +69,8 @@ enforcement = "enforced"
     def test_comments_none_adapter_spec_and_selected_files(self) -> None:
         config = load_config(self.repo)
         check = config.checks["comments"]
-        parsed = comments._comments_spec({}, self.repo, self.repo / "quality-gate.toml", "checks.comments")
-        self.assertEqual(check.metric_version, parsed.metric_version)
-        self.assertEqual(parsed.evidence, ("static",))
+        self.assertEqual(check.metric_version, "comments/1")
+        self.assertEqual(check.evidence, ("static",))
         self.add_file("sample.py", "# selected\n")
         context = adapters.AdapterContext(
             self.repo, config, check, ["a.py", "sample.py", "ignored.py"],
@@ -247,13 +247,13 @@ enforcement = "enforced"
         comment_nodes = shell_lang._shell_comment_nodes
 
         def decode(
-            encoded: bytes, filename: str, required: Callable[[dict[str, object]], dict[str, type]],
-        ) -> shell_lang.ShellNode:
-            parsed = decode_tree(encoded, filename, required)
+            encoded: bytes, filename: str, required: ShellFields,
+        ) -> JsonObject:
+            parsed: JsonObject = decode_tree(encoded, filename, required)
             deadline.seconds = decode_budget
-            return mapping(parsed, "shell parser tree")
+            return parsed
 
-        def scan(parsed: shell_lang.ShellNode) -> Iterator[shell_lang.ShellNode]:
+        def scan(parsed: JsonObject) -> Iterator[JsonObject]:
             yield from comment_nodes(parsed)
             if scan_expires:
                 deadline.seconds = 0
@@ -484,6 +484,109 @@ reason = "Reference outside the repository"
         )
         self.add_file("sample.toml", source)
         self.assertEqual(report_rows(self.check_comments_none(0), "measurement", "findings"), [])
+
+    def test_comments_yaml_reports_comment_locations(self) -> None:
+        self.add_file("workflow.yaml", "# unselected\n")
+        self.write_config(self.read_file("quality-gate.toml") + '''
+[[rule]]
+pattern = "*.yaml"
+class = "doc"
+reason = "Unmeasured configuration"
+''')
+        self.add_file("sample.yml", (
+            "# full line\n"
+            "url: https://example.org/path#fragment # trailing\n"
+            "title: It's a workflow # plain scalar\n"
+            "items: [one, 'two # literal'] # flow\n"
+        ))
+        check = self.check_comments_none(1)
+        self.assertEqual(report_rows(check, "measurement", "findings"), [
+            {"path": "sample.yml", "line": 1, "text": "# full line"},
+            {"path": "sample.yml", "line": 2, "text": "# trailing"},
+            {"path": "sample.yml", "line": 3, "text": "# plain scalar"},
+            {"path": "sample.yml", "line": 4, "text": "# flow"},
+        ])
+        self.assertIn("sample.yml:2: # trailing", report_text(check, "reason"))
+
+    def test_comments_yaml_respects_quoted_and_block_scalars(self) -> None:
+        self.add_file("sample.yaml", (
+            "---\n"
+            "name: !!str 'It''s # literal'\n"
+            'value: "escaped \\" # literal\n'
+            '# still quoted"\n'
+            "items: [plain,\n"
+            "  'quoted # literal', {key: 'nested # literal'}\n"
+            "]\n"
+            "description: plain scalar\n"
+            "  'part of the plain scalar # trailing\n"
+            "steps:\n"
+            "  - run: |2- # header\n"
+            "      # shell comment\n"
+            "      printf '%s\\n' '# literal'\n"
+            "    # outside the block\n"
+            "    name: >+\n"
+            "\n"
+            "      # folded text\n"
+            "  # outside the folded block\n"
+        ))
+        self.assertEqual(report_rows(self.check_comments_none(1), "measurement", "findings"), [
+            {"path": "sample.yaml", "line": 9, "text": "# trailing"},
+            {"path": "sample.yaml", "line": 11, "text": "# header"},
+            {"path": "sample.yaml", "line": 14, "text": "# outside the block"},
+            {"path": "sample.yaml", "line": 18, "text": "# outside the folded block"},
+        ])
+
+    def test_yaml_plain_continuation_keeps_quotes_as_text(self) -> None:
+        scanner = comments._YamlComments(plain_parent=0)
+        continuation = "  'plain text # trailing"
+        self.assertTrue(scanner._continues_plain(continuation, 2))
+        self.assertEqual(scanner._start(continuation, 2), continuation.index("#"))
+        self.assertIsNone(scanner.quote)
+        self.assertFalse(scanner._continues_plain("  # comment", 2))
+        self.assertFalse(scanner._continues_plain("next: value", 0))
+
+    def test_yaml_flow_separator_allows_tight_mapping_entries(self) -> None:
+        scanner = comments._YamlComments(flow_depth=1)
+        self.assertTrue(scanner._separator(':"value"', 0))
+        self.assertFalse(comments._YamlComments()._separator(':"value"', 0))
+        line = '  {"key":"# quoted"}] # trailing'
+        self.assertEqual(scanner._scan_line(line, 2, 2), line.index("# trailing"))
+        self.assertEqual(scanner.flow_depth, 0)
+
+    def test_yaml_block_reader_uses_the_parent_indent(self) -> None:
+        scanner = comments._YamlComments()
+        line = "    run: |+2 # header"
+        start = line.index("|")
+        self.assertEqual(scanner._node_end(line, start, 4), line.index(" #"))
+        self.assertIsNone(scanner.scan("      # block text"))
+        self.assertEqual(scanner.scan("     # dedented comment"), 5)
+
+        inferred = comments._YAML_BLOCK_HEADER.fullmatch(">-")
+        assert inferred is not None
+        scanner._set_block(inferred, 4)
+        self.assertIsNone(scanner.scan(""))
+        self.assertIsNone(scanner.scan("       # first content line"))
+        self.assertEqual(scanner.scan("      # dedented comment"), 6)
+
+    def test_comments_policy_covers_the_clean_workflow(self) -> None:
+        path = ".github/workflows/check.yml"
+        workflow = (GATE / path).read_text(encoding="utf-8").splitlines()
+        self.assertEqual([
+            f"{path}:{number}: {line.strip()}"
+            for number, line in enumerate(workflow, 1) if line.startswith("    # Fixed at about ")
+        ], [])
+        config = load_config(GATE)
+        check = config.checks["comments"]
+        _, classes, _ = inventory.validate_inventory(GATE, config)
+        selected, _ = inventory.select_files(config, check, [path], classes)
+        self.assertEqual(selected, [path])
+        context = adapters.AdapterContext(
+            GATE, config, check, [path], classes, "check", {}, self.repo,
+            language_drivers=adapters.language_drivers(), inventory_files=[path],
+        )
+        result = comments._run_comments(context)
+        self.assertEqual(result.outcome, "pass", result.reason)
+        self.assertEqual(result.measurement, {"findings": []})
 
     def test_comment_language_preserves_inventory_and_recognizes_config_paths(self) -> None:
         self.assertEqual(languages.comment_language("sample.toml", "bash"), "bash")

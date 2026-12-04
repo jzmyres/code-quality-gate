@@ -5,8 +5,10 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from operator import itemgetter
 from pathlib import Path
+from typing import Final, NotRequired, TypedDict
 
-from .policy import GateError
+from .json_input import JsonObject
+from .policy import DEFAULT_PYTHON_IMPORT_ROOTS, GateError, RawTable
 
 
 @dataclass(frozen=True, order=True)
@@ -28,12 +30,62 @@ class Edge:
         return row
 
 
+class LocatedDiagnostic(TypedDict):
+    """Locate a dependency reader diagnostic in the original source."""
+
+    file: str
+    line: int
+    message: str
+
+
+class UnresolvedDiagnostic(LocatedDiagnostic):
+    """Retain the lookup operand and why it could not be resolved."""
+
+    kind: str
+    operand: str | None
+    reason: str
+
+
+READER_STAGE_FIELD: Final = "stage"
+
+
+class ReaderRefusal(LocatedDiagnostic):
+    """Identify the graph reader stage that could not complete."""
+
+    kind: str
+    stage: str
+
+
+class Provider(TypedDict):
+    """Record the feature made available at one source location."""
+
+    file: str
+    line: int
+    feature: str
+
+
+type ReaderDiagnostic = UnresolvedDiagnostic | ReaderRefusal
+
 _LOCATED_ORDER = itemgetter("file", "line")
+GRAPH_MODULES_FIELD: Final = "modules"
+GRAPH_EDGES_FIELD: Final = "edges"
 
 
-def _outside_diagnostics(rows: list[dict[str, object]]) -> list[dict[str, object]]:
+class _DependencyReport(TypedDict):
+    """Serialize graph extraction evidence, including partial reader results."""
+
+    unresolved: list[UnresolvedDiagnostic]
+    reader_refusals: list[ReaderDiagnostic]
+    providers: list[Provider]
+    python_import_roots: list[str]
+    outside_extractor: NotRequired[list[LocatedDiagnostic]]
+    modules: NotRequired[list[str]]
+    edges: NotRequired[list[dict[str, str | int]]]
+
+
+def _outside_diagnostics(rows: list[ReaderDiagnostic]) -> list[LocatedDiagnostic]:
     return [
-        {key: row[key] for key in ("file", "line", "message")}
+        LocatedDiagnostic(file=row["file"], line=row["line"], message=row["message"])
         for row in sorted(rows, key=_LOCATED_ORDER)
     ]
 
@@ -56,25 +108,27 @@ class FunctionEvidence:
 @dataclass
 class DependencyEvidence:
     """Accumulate providers and unresolved references while dependency extraction is in progress."""
-    unresolved: list[dict[str, object]] = field(default_factory=list)
-    reader_refusals: list[dict[str, object]] = field(default_factory=list)
-    providers: list[dict[str, object]] = field(default_factory=list)
-    python_import_roots: tuple[str, ...] = (".",)
+    unresolved: list[UnresolvedDiagnostic] = field(default_factory=list)
+    reader_refusals: list[ReaderDiagnostic] = field(default_factory=list)
+    providers: list[Provider] = field(default_factory=list)
+    python_import_roots: tuple[str, ...] = DEFAULT_PYTHON_IMPORT_ROOTS
     functions: dict[str, FunctionEvidence] = field(default_factory=dict)
 
-    def diagnostics(self) -> list[dict[str, object]]:
+    def diagnostics(self) -> list[LocatedDiagnostic]:
         """Render unresolved dependencies and reader refusals as human-readable messages."""
         return _outside_diagnostics([*self.unresolved, *self.reader_refusals])
 
-    def report(self) -> dict[str, object]:
+    def report(self) -> _DependencyReport:
         """Serialize source resolution facts that remain available after incomplete extraction."""
-        roots = list(self.python_import_roots) if self.python_import_roots != (".",) else []
-        report: dict[str, object] = {
-            "unresolved": [row.copy() for row in sorted(self.unresolved, key=_LOCATED_ORDER)],
-            "reader_refusals": [row.copy() for row in self.reader_refusals],
-            "providers": [row.copy() for row in self.providers],
-            "python_import_roots": roots,
-        }
+        roots = (
+            list(self.python_import_roots) if self.python_import_roots != DEFAULT_PYTHON_IMPORT_ROOTS else []
+        )
+        report = _DependencyReport(
+            unresolved=[row.copy() for row in sorted(self.unresolved, key=_LOCATED_ORDER)],
+            reader_refusals=[row.copy() for row in self.reader_refusals],
+            providers=[row.copy() for row in self.providers],
+            python_import_roots=roots,
+        )
         outside = self.diagnostics()
         if outside:
             report["outside_extractor"] = outside
@@ -89,11 +143,11 @@ class Extraction:
     edges: list[Edge]
     evidence: DependencyEvidence
 
-    def report(self) -> dict[str, object]:
+    def report(self) -> _DependencyReport:
         """Combine resolved source edges and unresolved reader evidence for a graph result."""
         return {
-            "modules": self.modules.copy(),
-            "edges": [edge.to_json() for edge in sorted(self.edges)],
+            GRAPH_MODULES_FIELD: self.modules.copy(),
+            GRAPH_EDGES_FIELD: [edge.to_json() for edge in sorted(self.edges)],
             **self.evidence.report(),
         }
 
@@ -108,12 +162,12 @@ class GraphSource:
     modules: list[str]
     paths: dict[str, str]
     evidence: DependencyEvidence
-    parse_shell: Callable[[bytes, str], dict[str, object]] | None
+    parse_shell: Callable[[bytes, str], JsonObject] | None
     evidence_dir: Path | None
     budget: int
 
 
-ElispGraphRows = dict[str, list[dict[str, object]]]
+ElispGraphRows = dict[str, list[RawTable]]
 EdgeDriver = Callable[[GraphSource, list[str], ElispGraphRows | None], Iterable[Edge]]
 
 

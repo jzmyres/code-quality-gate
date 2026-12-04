@@ -3,9 +3,10 @@ from __future__ import annotations
 
 from support import BASE_CONFIG, GATE, FixtureCase, baseline_text, output
 from support_lint import LINT_CONFIG, LISP_SOURCE
+from support_trust import TrustCase, with_protect
 
 from quality_gate.adapters import load_config
-from quality_gate.policy import ConfigError
+from quality_gate.policy import ConfigError, PolicyValidation
 
 __all__ = ()
 
@@ -186,7 +187,7 @@ _label(enabled=_Ticket(enabled=True).enabled)
         ]
         self.add_file("lint-baseline.toml", baseline_text(entries, check="lint", metric_version="lint/1"))
         self.write_config(config('baseline = "lint-baseline.toml"\n'))
-        loaded = load_config(self.repo, parse_candidate_inputs=False)
+        loaded = load_config(self.repo, validation=PolicyValidation(parse_candidate_inputs=False))
         self.assertEqual(loaded.checks["lint"].baseline, self.repo / "lint-baseline.toml")
         self.add_file("a.py", "\nimport os\n")
         result, document = self.run_json(env=self.default_tool_env())
@@ -199,10 +200,12 @@ _label(enabled=_Ticket(enabled=True).enabled)
     def test_missing_and_failing_ruff_name_the_tool_and_file(self) -> None:
         from support import report_text
 
-        for env in ({"QG_TOOLS_DIR": str(self.base / "missing")}, self.default_tool_env()):
-            with self.subTest(env=env):
+        from quality_gate.tools import tool_cache_dir
+
+        for cache in (self.base / "missing", tool_cache_dir().resolve()):
+            with self.subTest(cache=cache):
                 self.add_file("ruff.toml", "invalid configuration\n")
-                result, document = self.run_json(env=env)
+                result, document = self.run_json(tools_dir=cache)
                 self.assertEqual(result.returncode, 1, output(result))
                 check = self.check_by_id(document, "lint")
                 self.assertEqual(check["outcome"], "fail")
@@ -225,3 +228,88 @@ _label(enabled=_Ticket(enabled=True).enabled)
         check = self.check_by_id(document, "lint")
         self.assertEqual(check["outcome"], "fail")
         self.assertIn("no files selected", report_text(check, "reason"))
+
+
+class RuffConfigTests(TrustCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.lint_policy = BASE_CONFIG.replace('checks = ["smoke"]', 'checks = ["smoke", "lint"]')
+        self.lint_policy += LINT_CONFIG + 'ruff_config = "pyproject.toml"\n'
+        self.write_config(with_protect(self.lint_policy, "pyproject.toml"))
+
+    def test_declared_pyproject_controls_the_pinned_ruff_check(self) -> None:
+        from support import report_rows
+
+        self.add_file("ruff.toml", '[lint]\nselect = ["F401"]\n')
+        self.add_file("pyproject.toml", '[tool.ruff.lint]\nselect = ["F821"]\n')
+        self.add_file("a.py", "import os\nmissing_name()\n")
+        result, document = self.run_json("--only", "lint", env=self.default_tool_env())
+        check = self.check_by_id(document, "lint")
+        self.assertEqual(
+            (result.returncode, [row["rule"] for row in report_rows(check, "measurement", "diagnostics")]),
+            (1, ["F821"]),
+            output(result),
+        )
+
+    def test_config_path_must_name_a_supported_root_file(self) -> None:
+        for invalid in ("../ruff.toml", "settings/ruff.toml", "/ruff.toml", "lint.toml"):
+            with self.subTest(invalid=invalid):
+                self.write_config(self.lint_policy.replace("pyproject.toml", invalid))
+                with self.assertRaisesRegex(
+                    ConfigError, r"checks\.lint\.ruff_config: expected a repository-root config",
+                ):
+                    load_config(self.repo)
+
+    def test_declared_config_requires_literal_protection(self) -> None:
+        from support import report_text
+
+        self.add_file("pyproject.toml", "[tool.ruff]\n")
+        self.write_config(with_protect(self.lint_policy, "*.toml"))
+        revision = self.directory_revision()
+        result, document = self.trust_json(revision)
+        self.assertEqual(result.returncode, 1, output(result))
+        check = self.check_by_id(document, "lint")
+        self.assertIn("pyproject.toml: Ruff config must be listed literally", report_text(check, "reason"))
+
+    def test_missing_incomplete_or_extending_config_fails(self) -> None:
+        from support import report_text
+
+        self.add_file("other.toml", '[lint]\nselect = []\n')
+        cases = (
+            (None, "No such file or directory"),
+            ("[project]\nname = 'example'\n", "expected a [tool.ruff] table"),
+            ("[tool.ruff\n", "expected valid TOML"),
+            ("[tool.ruff]\nextend = 'other.toml'\n", "extend is unsupported"),
+        )
+        for content, reason in cases:
+            with self.subTest(content=content):
+                if content is not None:
+                    self.add_file("pyproject.toml", content)
+                result, document = self.run_json("--only", "lint")
+                self.assertEqual(result.returncode, 1, output(result))
+                check = self.check_by_id(document, "lint")
+                self.assertIn("pyproject.toml", report_text(check, "reason"))
+                self.assertIn(reason, report_text(check, "reason"))
+
+    def test_trusted_lint_blocks_an_unauthorized_config_change(self) -> None:
+        self.add_file("pyproject.toml", '[tool.ruff.lint]\nselect = ["F401"]\n')
+        self.add_file("a.py", "import os\n")
+        revision = self.directory_revision()
+        self.add_file("pyproject.toml", '[tool.ruff.lint]\nselect = []\n')
+        result, document = self.trust_json(revision, env=self.default_tool_env())
+        self.assertEqual(result.returncode, 1, output(result))
+        self.assertEqual(document["decision"], "blocked")
+        self.assertEqual(self.protected(document, "pyproject.toml")["status"], "blocked")
+        self.assertEqual(self.check_by_id(document, "lint")["outcome"], "pass", output(result))
+
+    def test_trusted_lint_refuses_a_config_symlink(self) -> None:
+        config_path = self.add_file("pyproject.toml", "[tool.ruff]\n")
+        revision = self.directory_revision()
+        outside = self.base / "outside.toml"
+        outside.write_bytes(config_path.read_bytes())
+        config_path.unlink()
+        config_path.symlink_to(outside)
+        result = self.run_qg("check", "--policy-from", revision)
+        self.assertEqual(result.returncode, 2, output(result))
+        self.assertIn("pyproject.toml", result.stderr)
+        self.assertIn("a symlink", result.stderr)

@@ -55,7 +55,7 @@ def _covered_language_counts(
 
 
 PROFILE = {
-    AdapterName.API_SHAPE: ProfileRule(0, "api_shape", required=True),
+    AdapterName.API_SHAPE: ProfileRule(0, AdapterName.API_SHAPE, required=True),
     AdapterName.CLONES: ProfileRule(0, required=True, limits=(("min_tokens", 50),)),
     AdapterName.COMMAND: ProfileRule(required=False),
     AdapterName.COMMENTS: ProfileRule(0, "comments", required=True),
@@ -71,8 +71,7 @@ PROFILE = {
     AdapterName.MODULE_GRAPH: ProfileRule(0, "module_edges", required=True),
     AdapterName.MODULE_TREE: ProfileRule(0, "module_edges", required=True, repository_wide=True),
     AdapterName.TREE_EDGES: ProfileRule(0, "module_edges", required=True, repository_wide=True),
-    AdapterName.SHARED_FILES: ProfileRule(required=False, repository_wide=True),
-    AdapterName.NAMES: ProfileRule(0, "names", required=True),
+    AdapterName.NAMES: ProfileRule(0, AdapterName.NAMES, required=True),
     AdapterName.PARALLEL_VARIANTS: ProfileRule(0, "shapes", required=False),
     AdapterName.PYTHON_CRAP: ProfileRule(6, "crap", languages.PYTHON, required=True),
     AdapterName.MUTATION: ProfileRule(0, "mutants", required=False),
@@ -87,6 +86,7 @@ PROFILE = {
     AdapterName.SHELL_CRAP: ProfileRule(6, "crap", languages.BASH, required=True),
     AdapterName.SOURCE_CHARS: ProfileRule(0, required=True),
     AdapterName.SURFACE_OWNER: ProfileRule(0, "surfaces", required=True),
+    AdapterName.TEST_COST: ProfileRule(required=False),
     "speculative_generality": ProfileRule(0, "speculative_generality", required=True),
     "swallowed_errors": ProfileRule(0, "swallowed_errors", required=True),
     AdapterName.TYPES: ProfileRule(0, "types", languages.PYTHON, required=True),
@@ -97,7 +97,7 @@ PROFILE = {
 
 
 def _threshold_error(
-    config: Config, check: CheckDef, key: str, value: object, standard: object,
+    config: Config, check: CheckDef, key: str, value: str | int | float, standard: str | int | float,
 ) -> ConfigError:
     return ConfigError(f"{config.path}: checks.{check.id}.{key}: {value}, standard is {standard}")
 

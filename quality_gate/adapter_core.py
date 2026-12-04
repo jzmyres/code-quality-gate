@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from datetime import date
 from functools import partial
 from pathlib import Path
-from typing import Callable, Literal, NotRequired, Protocol, TypedDict, Unpack, runtime_checkable
+from typing import Callable, Literal, NamedTuple, NotRequired, Protocol, TypedDict, Unpack, runtime_checkable
 
 from . import policy, ratchet
 from .files import CheckSelection, DiffBaseOverride, MeasurementUnavailableError, select_files
@@ -17,12 +17,14 @@ from .policy import (
     COMMON_CHECK_KEYS,
     RATCHET_BUDGET_SECONDS,
     REQUIRED_STRING,
+    AdapterSpec,
     CheckDef,
     Config,
     ConfigError,
     DuplicateKey,
     MeasurementSource,
     ParsedSpec,
+    PolicyParser,
     RawTable,
     baseline_path,
     config_error,
@@ -35,18 +37,13 @@ from .runner import mark_step
 DependencyKind = Literal["file", "definition", "declared-inputs", "graph"]
 
 
-def default_budget(_spec: object) -> int:
-    """Supply the standard budget for checks without a policy-specific limit."""
-    return RATCHET_BUDGET_SECONDS
-
-
 @dataclass(frozen=True)
 class AdapterDescriptor:
     """Everything the core needs to know about one adapter."""
 
     name: str
     keys: tuple[str, ...]
-    parse: Callable[[dict[str, object], Path, Path, str], ParsedSpec] | None
+    parse: PolicyParser | None
     run: Callable[[AdapterContext], CheckResult] | None
     location_coverage: str = "none"
     display: Callable[[float], str] = ratchet.baseline_number
@@ -56,7 +53,7 @@ class AdapterDescriptor:
     extras: tuple[str, ...] = ()
     requires_adapter: str | None = None
     requires_tests: bool = False
-    budget: Callable[[object], int] = default_budget
+    budget: Callable[[AdapterSpec], int] | None = None
     entry_direction: Callable[[str, str], str] | None = None
     parse_candidate_inputs: bool = False
     no_tests_hint: str = ""
@@ -74,6 +71,10 @@ class AdapterDescriptor:
         """Return the common policy fields and adapter-specific fields accepted at load time."""
         return (*COMMON_CHECK_KEYS, *self.keys)
 
+    def budget_seconds(self, spec: AdapterSpec) -> int:
+        """Return the configured execution limit or the standard budget."""
+        return RATCHET_BUDGET_SECONDS if self.budget is None else self.budget(spec)
+
     def direction_for_subject(self, subject: str, configured: str) -> str:
         """Apply any subject-specific direction before comparing the measurement to its bounds."""
         if self.entry_direction is not None:
@@ -85,11 +86,13 @@ class AdapterDescriptor:
     ) -> tuple[str, ...]:
         """The earlier check ids a check of this adapter depends on."""
         if not self.requires_tests or self.name == policy.AdapterName.MUTATION:
-            return () if requires is None else (requires,)
-        return (
-            *test_check_dependencies(requires, earlier),
-            *(check.id for check in earlier if check.adapter == "python_crap"),
-        )
+            return tuple(test_check_dependencies(requires, ()))
+        dependencies = test_check_dependencies(requires, earlier)
+        if self.name != policy.AdapterName.TEST_COST:
+            dependencies.extend(
+                check.id for check in earlier if check.adapter == policy.AdapterName.PYTHON_CRAP
+            )
+        return tuple(dependencies)
 
 
 @runtime_checkable
@@ -121,10 +124,11 @@ class DeclaredInputsSpec(Protocol):
         """Return the command arguments before expansion."""
 
 
-def spec_budget(spec: object) -> int:
+def spec_budget(spec: AdapterSpec) -> int:
     """Read the execution limit from a parsed specification."""
     assert isinstance(spec, _BudgetedSpec)
-    return spec.budget_seconds
+    budgeted: _BudgetedSpec = spec
+    return budgeted.budget_seconds
 
 
 OCCURRENCE_FAILURE_WORDING = "occurrences"
@@ -138,7 +142,7 @@ def register_adapter(descriptor: AdapterDescriptor) -> AdapterDescriptor:
     if name in ADAPTERS:
         raise ValueError(f"{label}: duplicate name")
     _validate_adapter_keys(descriptor.keys, label)
-    if not callable(descriptor.budget):
+    if descriptor.budget is not None and not callable(descriptor.budget):
         raise ValueError(f"{label}: budget must be callable")
     if descriptor.measures not in ("tree", "history"):
         raise ValueError(f"{label}: measures must be 'tree' or 'history'")
@@ -225,6 +229,38 @@ def adapter_names() -> tuple[str, ...]:
     return tuple(ADAPTERS)
 
 
+@dataclass(frozen=True)
+class Reporting:
+    """Choose the language-specific fields that expose coverage counts and empty measurements."""
+    points_key: str
+    hits_key: str
+    zero_points_reason: str
+    line_only: bool = False
+
+
+class _CoverageDetails(TypedDict, total=False):
+    """Additional coverage observations supplied by a language driver."""
+
+    excluded_lines: list[int] | tuple[int, ...]
+    branches: int
+    covered_branches: int
+
+
+@dataclass(frozen=True)
+class Measurement:
+    """Describe one source entity with its complexity and the coverage evidence used to score it."""
+    identity: str
+    path: str
+    start_line: int
+    end_line: int
+    cc: int
+    points: int
+    hits: int
+    reporting: Reporting
+    extra_fields: _CoverageDetails = field(default_factory=_CoverageDetails)
+    score_coverage: float | None = None
+
+
 type LanguageRegistry = Mapping[str, object]
 
 
@@ -249,9 +285,16 @@ class AdapterContext:
     whole_tree: bool = field(default=False, kw_only=True)
 
 
-def adapter_selection(
-    context: AdapterContext,
-) -> tuple[object, float, list[str], list[str]]:
+class _AdapterSelection(NamedTuple):
+    """Keep the parsed adapter spec with the timing and inventory used to execute it."""
+
+    spec: AdapterSpec
+    start: float
+    files: list[str]
+    classes: list[str]
+
+
+def adapter_selection(context: AdapterContext) -> _AdapterSelection:
     """Capture the check start time and return the policy specification and selected files."""
     check = context.check
     spec = check.spec
@@ -260,7 +303,7 @@ def adapter_selection(
     selected, names = select_files(
         context.config, check, context.files, context.classes
     )
-    return spec, start, selected, names
+    return _AdapterSelection(spec, start, selected, names)
 
 
 @dataclass(frozen=True)
@@ -275,12 +318,21 @@ class ElispTestsSpec:
 suite_spec = partial(ParsedSpec, metric_version="test-count/1", evidence=("tests",))
 
 
+_OCCURRENCE_METRIC_VERSIONS = {
+    policy.AdapterName.COMMENTS: "comments/1",
+    policy.AdapterName.COMPAT_SHIMS: "compat-shims/1",
+    policy.AdapterName.SWALLOWED_ERRORS: "swallowed-errors/1",
+}
+
+
 def occurrence_spec(
-    raw: RawTable, root: Path, path: Path, key: str, *, metric_version: str,
+    raw: RawTable, root: Path, path: Path, key: str, *, adapter: str,
 ) -> ParsedSpec:
     """Read the baseline for a static occurrence check with a zero threshold."""
-    return ParsedSpec(None, metric_version, ("static",), threshold=0,
-                      baseline=baseline_path(raw, root, path, key))
+    return ParsedSpec(
+        None, _OCCURRENCE_METRIC_VERSIONS[adapter], ("static",), threshold=0,
+        baseline=baseline_path(raw, root, path, key),
+    )
 
 
 _MEASUREMENT_LABELS = {
@@ -303,7 +355,7 @@ def language_measurement[**Args, Result](
 ) -> Callable[Args, Result]:
     """Resolve a callable measurement from the supplied language records."""
     record = registry.get(language) if language is not None else None
-    driver: object = getattr(record, kind, None)
+    driver: Callable[Args, Result] | None = getattr(record, kind, None)
     if not callable(driver):
         raise unavailable_measurement(kind, language)
     return driver

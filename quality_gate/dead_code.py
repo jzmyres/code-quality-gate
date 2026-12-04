@@ -10,9 +10,11 @@ from dataclasses import dataclass, field
 from fnmatch import fnmatchcase
 from itertools import chain
 from pathlib import Path
+from typing import TypedDict
 
-from . import policy
+from . import policy, static_findings
 from .adapter_core import AdapterContext, AdapterDescriptor
+from .env_surface import PYTHON_NAMESPACE_FIELDS
 from .files import (
     GitFile,
     InventoryClasses,
@@ -22,6 +24,7 @@ from .files import (
     select_files,
 )
 from .gate_result import (
+    measurement_payload,
     CheckResult,
     RatchetRecord,
     configuration_error,
@@ -34,6 +37,7 @@ from .policy import (
     GateError,
     ParsedSpec,
     PublicationTree,
+    RawTable,
     baseline_path,
     config_error,
     reasoned_path_patterns,
@@ -49,10 +53,9 @@ _LOOKUP = frozenset({"getattr", "setattr", "hasattr", "delattr"})
 _IMPORT = frozenset({"__import__", "import_module"})
 _LOCAL_NAMESPACE = frozenset({"vars", "eval", "exec"})
 _LOCAL = _LOCAL_NAMESPACE | {"globals", "locals"}
-_NAMESPACE = frozenset({
-    "__all__", "__builtins__", "__dict__", "__globals__", "__getattribute__", "__subclasses__",
-    "f_globals", "get_type_hints", "modules", "run_module", "run_path",
-})
+_NAMESPACE = PYTHON_NAMESPACE_FIELDS | {
+    "__all__", "__subclasses__", "get_type_hints", "run_module", "run_path",
+}
 _FRAME = frozenset({
     "__closure__", "cell_contents", "currentframe", "f_back", "f_locals", "_getframe", "_current_frames",
     "ag_frame", "cr_frame", "gi_frame", "tb_frame", "getclosurevars", "getinnerframes", "getouterframes",
@@ -63,7 +66,7 @@ _REFLECTION = _LOCAL | _NAMESPACE | _FRAME | _LOOKUP | _IMPORT
 _MANIFEST_SUFFIXES = frozenset({".cfg", ".ini", ".json", ".toml", ".yaml", ".yml"})
 
 
-def _parse_spec(raw: dict[str, object], root: Path, path: Path, key: str) -> ParsedSpec:
+def _parse_spec(raw: RawTable, root: Path, path: Path, key: str) -> ParsedSpec:
     """Validate the native-source declarations and optional baseline for private consumer analysis."""
     if raw.get("direction") == "min":
         raise config_error(path, f"{key}.direction", "'max'", "'min'")
@@ -164,6 +167,7 @@ def _escaped_modules(tree: ast.Module, names: set[str]) -> set[str]:
 @dataclass
 class _References:
     names: set[str] = field(default_factory=set)
+    direct_loads: set[str] = field(default_factory=set)
     local: set[str] = field(default_factory=set)
     namespace: set[str] = field(default_factory=set)
     frame: set[str] = field(default_factory=set)
@@ -184,6 +188,8 @@ class _References:
     def record_symbol(self, node: ast.AST, *, literal_call: bool) -> None:
         name = _symbol(node)
         self.names.update(_WORDS.findall(name))
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
+            self.direct_loads.add(node.id)
         local = _LOCAL - {"eval"} if isinstance(node, ast.Attribute) else _LOCAL
         self.local.update(local & {name})
         self.frame.update(_FRAME & {name})
@@ -250,7 +256,7 @@ def _function_finding(group: _Group, node: ast.FunctionDef | ast.AsyncFunctionDe
     location = Location(group.path, node.lineno, node.end_lineno or node.lineno)
     return Finding(
         group.subject(node.name), 1, str(location),
-        {"rule": "no-tracked-production-consumer"}, (location,),
+        dict(static_findings.FindingRule(rule="no-tracked-production-consumer")), (location,),
     )
 
 
@@ -412,6 +418,36 @@ def _module_reachable(
     return _reachable(dependencies, roots)
 
 
+def _binding_name(node: ast.AST) -> str | None:
+    match node:
+        case (
+            ast.Name(id=name, ctx=ast.Store() | ast.Del()) | ast.arg(arg=name)
+            | ast.MatchAs(name=name) | ast.MatchStar(name=name) | ast.MatchMapping(rest=name)
+            | ast.ExceptHandler(name=name) | ast.TypeVar(name=name)
+            | ast.TypeVarTuple(name=name) | ast.ParamSpec(name=name)
+            | ast.FunctionDef(name=name) | ast.AsyncFunctionDef(name=name) | ast.ClassDef(name=name)
+        ):
+            return name
+        case ast.alias(name=name, asname=alias):
+            return alias or name.partition(".")[0]
+        case _:
+            return None
+
+
+def _direct_module_consumers(tree: ast.Module, group: _Group) -> set[str]:
+    """Follow same-file loads when there is no competing statically visible binding."""
+    candidates = group.candidates()
+    definitions = frozenset(candidates.values())
+    contested = {_binding_name(node) for node in ast.walk(tree) if node not in definitions}
+    if "*" in contested:
+        return set()
+    roots = _references(group.body, definitions).direct_loads
+    dependencies = {
+        name: _references(candidates[name].body).direct_loads for name in candidates.keys() - contested
+    }
+    return _reachable(dependencies, roots)
+
+
 def _local_hazards(facts: dict[str, _References], attribute: str) -> dict[str, list[str]]:
     return {path: sorted(names) for path, refs in facts.items() if (names := getattr(refs, attribute))}
 
@@ -419,6 +455,20 @@ def _local_hazards(facts: dict[str, _References], attribute: str) -> dict[str, l
 def _source_groups(inventory: _Inventory) -> dict[str, list[_Group]]:
     selected = inventory.selected & inventory.trees.keys() - inventory.native.keys()
     return {path: list(_groups(path, inventory.trees[path])) for path in sorted(selected)}
+
+
+class _ConsumerReport(TypedDict, total=False):
+    namespace_access: dict[str, list[str]]
+    frame_access: dict[str, list[str]]
+    opaque_consumer_paths: list[str]
+    python_consumer_files: int
+    other_consumer_files: int
+    test_files_excluded: int
+    other_tracked_paths_outside_consumer_scope: int
+    native_only_paths: dict[str, list[str]]
+    measured_definitions: int
+    ambiguous_definitions: dict[str, list[str]]
+    outside_supported_definition_syntax: int
 
 
 @dataclass(frozen=True)
@@ -444,7 +494,7 @@ class _ConsumerEvidence:
             _local_hazards(facts, "namespace"), external, opaque,
         )
 
-    def measurement(self, inventory: _Inventory) -> dict[str, object]:
+    def measurement(self, inventory: _Inventory) -> _ConsumerReport:
         return {
             "namespace_access": self.namespaces, "frame_access": self.frames,
             "opaque_consumer_paths": self.opaque,
@@ -455,6 +505,15 @@ class _ConsumerEvidence:
         }
 
 
+def _global_uncertainty(evidence: _ConsumerEvidence) -> tuple[set[str], set[str]]:
+    """Apply global consumer uncertainty to the module and frame domains."""
+    module = set()
+    if evidence.namespaces or evidence.frames or evidence.opaque:
+        module.add("possible indirect module namespace access")
+    frame = {"possible indirect frame access"} if evidence.frames else set()
+    return module, frame
+
+
 def _measure_scopes(
     inventory: _Inventory, evidence: _ConsumerEvidence, scopes: dict[str, list[_Group]],
 ) -> _Analysis:
@@ -462,27 +521,19 @@ def _measure_scopes(
         path: scopes[path][0].candidates() for path in scopes.keys() - evidence.local.keys()
     }
     known_names = _module_reachable(inventory, module_candidates, evidence.external_names)
-    uncertainty_rules = (
-        (
-            "possible indirect module namespace access",
-            (evidence.namespaces, evidence.frames, evidence.opaque),
-        ),
-        ("possible indirect frame access", (evidence.frames,)),
-    )
-    module_uncertainty, frame_uncertainty = (
-        {reason} if any(sources) else set() for reason, sources in uncertainty_rules
-    )
+    module_uncertainty, frame_uncertainty = _global_uncertainty(evidence)
     output = _Analysis()
     for path, (module, *nested) in scopes.items():
         local = set(evidence.local.get(path, ()))
-        module_names = known_names & module_candidates.get(path, {}).keys()
+        module_names = (_direct_module_consumers(inventory.trees[path], module) if local
+                        else known_names & module_candidates[path].keys())
         output.measure_scope(module, module_names, local | module_uncertainty)
         for group in nested:
             output.measure_scope(group, known_names, local | frame_uncertainty)
     return output
 
 
-def _analyze(inventory: _Inventory, root: Path) -> tuple[_Analysis, dict[str, object]]:
+def _analyze(inventory: _Inventory, root: Path) -> tuple[_Analysis, _ConsumerReport]:
     evidence = _ConsumerEvidence.read(inventory, root)
     scopes = _source_groups(inventory)
     output = _measure_scopes(inventory, evidence, scopes)
@@ -492,11 +543,10 @@ def _analyze(inventory: _Inventory, root: Path) -> tuple[_Analysis, dict[str, ob
     for subjects in definitions.values():
         output.present.update(subjects)
     total = sum(len(definitions[path]) for path in scopes)
-    measurement = evidence.measurement(inventory) | {
-        "measured_definitions": len(output.measured),
-        "ambiguous_definitions": output.ambiguous,
-        "outside_supported_definition_syntax": total - len(output.measured) - len(output.ambiguous),
-    }
+    measurement = evidence.measurement(inventory)
+    measurement["measured_definitions"] = len(output.measured)
+    measurement["ambiguous_definitions"] = output.ambiguous
+    measurement["outside_supported_definition_syntax"] = total - len(output.measured) - len(output.ambiguous)
     return output, measurement
 
 
@@ -517,7 +567,7 @@ def _run_dead_code(context: AdapterContext) -> CheckResult:
             if analysis.ambiguous else "no supported private Python definitions in scope after exclusions"
         )
         result = not_measured(context.check, start, context.prefix, reason)
-        result.measurement = measurement
+        result.measurement = measurement_payload(measurement)
         result.unmeasured_baseline_entries = sorted(entry.subject for entry in entries)
         return result
     summary = f"{len(analysis.measured)} private Python definitions measured"
@@ -530,7 +580,7 @@ def _run_dead_code(context: AdapterContext) -> CheckResult:
             findings=analysis.findings,
             entries=entries,
             domain=analysis.domain(inventory, entries),
-            measurement=measurement,
+            measurement=measurement_payload(measurement),
         ),
     )
 

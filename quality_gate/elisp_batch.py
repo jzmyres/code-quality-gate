@@ -83,7 +83,23 @@ _POSITIONED_READER = r"""
 """
 
 
-NAMES_READER = _POSITIONED_READER + READ_MANIFEST + r"""
+_NAMES_FILE_READER = _POSITIONED_READER + READ_MANIFEST + r"""
+  (defun qg-reader-names-file (path read-forms)
+    (let ((input (qg-reader-file path)))
+      (if (stringp (car input))
+          (qg-reader-at-source
+           (car input)
+           (lambda () (vector path (vconcat (funcall read-forms (cadr input))) nil)))
+        (vector path nil (nth 3 (car input))))))
+
+  (defun qg-reader-print-names (read-forms)
+    (princ (json-encode
+            (vconcat (mapcar (lambda (path) (qg-reader-names-file path read-forms))
+                             (qg-reader-manifest))))))
+"""
+
+
+NAMES_READER = _NAMES_FILE_READER + r"""
   (defun qg-names-row (symbol global)
     (when (and (symbolp symbol) (symbol-with-pos-p symbol))
       (let ((name (symbol-name symbol)))
@@ -199,20 +215,31 @@ NAMES_READER = _POSITIONED_READER + READ_MANIFEST + r"""
     (when (proper-list-p forms)
       (mapcan #'qg-names-form forms)))
 
-  (defun qg-names-file (path)
-    (let ((input (qg-reader-file path)))
-      (if (stringp (car input))
-          (qg-reader-at-source
-           (car input)
-           (lambda ()
-             (vector path (vconcat (delq nil (qg-names-forms (cadr input)))) nil)))
-        (vector path nil (nth 3 (car input))))))
+  (qg-reader-print-names (lambda (forms) (delq nil (qg-names-forms forms)))))
+"""
 
-  (princ (json-encode (vconcat (mapcar #'qg-names-file (qg-reader-manifest))))))
+
+DEFINITION_NAMES_READER = _NAMES_FILE_READER + r"""
+  (defun qg-definition-names (form)
+    (when (and (consp form) (proper-list-p form))
+      (pcase (car form)
+        ((or 'defun 'cl-defun 'defmacro 'defvar 'defconst 'defcustom)
+         (when (and (cdr form) (symbolp (cadr form)))
+           (list (symbol-name (cadr form)))))
+        ((or 'quote 'function '\`) nil)
+        (_ (mapcan #'qg-definition-names (cdr form))))))
+
+  (qg-reader-print-names (lambda (forms) (mapcan #'qg-definition-names forms))))
 """
 
 
 MODULE_GRAPH_READER = _POSITIONED_READER + READ_MANIFEST + r"""
+  (defvar qg-graph-bound-variables nil
+    "Variables bound in the evaluation position currently being visited.")
+
+  (defvar qg-graph-file-load-bases nil
+    "File-relative variables visible through the current file's declarations and requires.")
+
   (defun qg-graph-quoted-symbol-p (form)
     (and (eq (proper-list-p form) 2)
          (eq (car form) 'quote)
@@ -303,41 +330,147 @@ MODULE_GRAPH_READER = _POSITIONED_READER + READ_MANIFEST + r"""
              (qg-graph-outside line 'provide operand "provide with unsupported arguments"))
             (t (list 'provide line feature (= arity 2))))))
 
-  (defun qg-graph-load-name (filename prefix)
-    (when (and (stringp filename) (not (string-empty-p filename))
-               (not (string-prefix-p "/" filename))
-               (not (string-prefix-p "~" filename))
-               (not (string-match-p "[$:[:cntrl:]]" filename))
-               (not (string-search "\\" filename)))
-      (catch 'escape
-        (let ((parts (reverse prefix)))
-          (dolist (part (split-string filename "/" t))
-            (cond ((equal part "."))
-                  ((equal part "..") (unless (pop parts) (throw 'escape nil)))
-                  (t (push part parts))))
-          (when parts (mapconcat #'identity (nreverse parts) "/"))))))
+  (defun qg-graph-relative-path-p (path)
+    (and (stringp path) (not (string-empty-p path))
+         (not (string-prefix-p "/" path))
+         (not (string-prefix-p "~" path))
+         (not (string-match-p "[$:[:cntrl:]]" path))
+         (not (string-search "\\" path))))
 
-  (defun qg-graph-load (form line head operand path)
+  (defun qg-graph-path-parts (path prefix)
+    (catch 'escape
+      (let ((parts (reverse prefix)))
+        (dolist (part (split-string path "/" t))
+          (cond ((equal part "."))
+                ((equal part "..") (unless (pop parts) (throw 'escape 'escape)))
+                (t (push part parts))))
+        (nreverse parts))))
+
+  (defun qg-graph-file-directory-p (form)
+    (and (eq (car-safe form) 'file-name-directory)
+         (eq (proper-list-p form) 2)
+         (let ((source (cadr form)))
+           (or (eq source 'load-file-name)
+               (member source '((or load-file-name buffer-file-name)
+                                (or load-file-name byte-compile-current-file)))))))
+
+  (defun qg-graph-load-base (form directory)
+    (cond
+     ((qg-graph-file-directory-p form) directory)
+     ((and (eq (car-safe form) 'expand-file-name)
+           (eq (proper-list-p form) 3)
+           (qg-graph-file-directory-p (nth 2 form)))
+      (let ((path (cadr form)))
+        (cond ((qg-graph-relative-path-p path) (qg-graph-path-parts path directory))
+              ((and (stringp path) (file-name-absolute-p path)) 'absolute)
+              (t 'computed))))
+     ((and (stringp form) (file-name-absolute-p form)) 'absolute)
+     (t 'computed)))
+
+  (defun qg-graph-load-bases (forms directory)
+    (let ((bases (make-hash-table :test 'eq)))
+      (dolist (form forms)
+        (when (proper-list-p form)
+          (pcase (car form)
+            ((or 'defconst 'defvar 'defcustom)
+             (when (symbolp (cadr form))
+               (let ((name (bare-symbol (cadr form))))
+                 (puthash name
+                          (if (eq (gethash name bases 'absent) 'absent)
+                              (qg-graph-load-base (car-safe (cddr form)) directory)
+                            'computed)
+                          bases))))
+            ((or 'setq 'setq-default 'setopt)
+             (let ((pairs (cdr form)))
+               (while pairs
+                 (when (symbolp (car pairs))
+                   (puthash (bare-symbol (car pairs)) 'computed bases))
+                 (setq pairs (cddr pairs))))))))
+      bases))
+
+  (defun qg-graph-base-providers (forms path providers)
+    (while (consp forms)
+      (let ((form (pop forms)))
+        (when (and (eq (car-safe form) 'provide) (memq (proper-list-p form) '(2 3)))
+          (let ((row (qg-graph-provide form 1 "" (length form))))
+            (when (eq (car row) 'provide)
+              (let ((feature (nth 2 row)))
+                (cl-pushnew path (gethash feature providers) :test #'equal))))))))
+
+  (defun qg-graph-imported-bases (forms path definitions providers)
+    (let ((visible (copy-hash-table (gethash path definitions)))
+          (seen (list path)))
+      (dolist (form forms)
+        (when (and (eq (car-safe form) 'require)
+                   (memq (proper-list-p form) '(2 3 4))
+                   (null (nth 2 form)))
+          (let* ((operand (cadr form))
+                 (feature (qg-graph-feature operand))
+                 (files (gethash feature providers))
+                 (provider (car files)))
+            (when (and (not (qg-graph-feature-problem operand feature))
+                       (not (cdr files)) provider (not (member provider seen)))
+              (push provider seen)
+              (maphash
+               (lambda (name base)
+                 (puthash name (if (eq (gethash name visible 'absent) 'absent) base 'ambiguous)
+                          visible))
+               (gethash provider definitions))))))
+      visible))
+
+  (defun qg-graph-expanded-load (filename bases)
+    (let* ((literal (car-safe (cdr filename)))
+           (variable (car-safe (cdr-safe (cdr filename))))
+           (base (if (and (symbolp variable) (not (memq variable qg-graph-bound-variables)))
+                     (gethash (bare-symbol variable) bases 'computed)
+                   'computed)))
+      (cond
+       ((not (and (eq (proper-list-p filename) 3) (stringp literal)))
+        "computed expanded load filename")
+       ((eq base 'escape) "expanded load base escapes the checkout")
+       ((eq base 'absolute) "expanded load base is not checkout-relative")
+       ((eq base 'ambiguous) "ambiguous expanded load base")
+       ((eq base 'computed) "computed expanded load base")
+       ((or (not (qg-graph-relative-path-p literal))
+            (member (car (last (split-string literal "/"))) '("" "." "..")))
+        "unusable expanded load filename")
+       (t
+        (let ((parts (qg-graph-path-parts literal base)))
+          (cond ((eq parts 'escape) "expanded load filename escapes the checkout")
+                (parts parts)
+                (t "unusable expanded load filename")))))))
+
+  (defun qg-graph-load (form line head operand role directory bases)
     (let* ((file-call (eq head 'load-file))
            (filename (cadr form))
            (no-suffix (nth 4 form))
            (must-suffix (nth 5 form))
-           (prefix (and file-call (butlast (split-string path "/" t))))
-           (name (qg-graph-load-name filename prefix)))
+           (parts (cond
+                   ((eq (car-safe filename) 'expand-file-name)
+                    (qg-graph-expanded-load filename bases))
+                   ((qg-graph-relative-path-p filename)
+                    (qg-graph-path-parts filename (and file-call directory)))))
+           (name (and (consp parts) (string-join parts "/"))))
       (cond ((not (and (memq no-suffix '(nil t)) (memq must-suffix '(nil t))))
              (qg-graph-outside line head operand "load with unsupported arguments"))
             ((not name)
-             (qg-graph-outside line head operand (format "%s with an unusable filename" head)))
-            (t (qg-graph-filename-lookup
-                line head operand filename name (not (or file-call no-suffix)) must-suffix)))))
+             (qg-graph-outside line head operand
+                               (if (stringp parts) parts (format "%s with an unusable filename" head))))
+            (t
+             (let ((lookup (qg-graph-filename-lookup
+                            line head operand (if (stringp filename) filename name) name
+                            (not (or file-call no-suffix)) must-suffix)))
+               (if (eq role 'deferred) (cons '(deferred . t) lookup) lookup))))))
 
-  (defun qg-graph-declaration (form head role path)
+  (defun qg-graph-declaration (form head role directory bases)
     (let* ((line (qg-graph-head-line form))
            (operand (qg-graph-operand (car-safe (cdr form))))
-           (arity (proper-list-p form)))
+           (arity (proper-list-p form))
+           (expanded-load (and (memq head '(load load-file))
+                               (eq (car-safe (car-safe (cdr form))) 'expand-file-name))))
       (cond
        ((not (or (eq role 'top)
-                 (and (eq role 'deferred) (eq head 'require))
+                 (and (eq role 'deferred) (or (eq head 'require) expanded-load))
                  (if (eq head 'provide) (eq role 'provider) (eq role 'dependency))))
         (qg-graph-outside line head operand (format "%s in an unsupported evaluation context" head)))
        ((not (and arity (<= 2 arity (pcase head
@@ -345,7 +478,7 @@ MODULE_GRAPH_READER = _POSITIONED_READER + READ_MANIFEST + r"""
         (qg-graph-outside line head operand (format "%s with unsupported arguments" head)))
        ((eq head 'provide) (qg-graph-provide form line operand arity))
        ((eq head 'require) (qg-graph-require form line operand role))
-       (t (qg-graph-load form line head operand path)))))
+       (t (qg-graph-load form line head operand role directory bases)))))
 
   (defun qg-graph-walk-template (form depth visit role)
     (cond
@@ -379,7 +512,9 @@ MODULE_GRAPH_READER = _POSITIONED_READER + READ_MANIFEST + r"""
         head)))
 
   (defun qg-graph-walk (forms path)
-    (let (rows locals)
+    (let* ((directory (butlast (split-string path "/" t)))
+           (qg-graph-bound-variables nil)
+           rows locals)
       (cl-labels
           ((body (forms role)
              (while (consp forms) (visit (pop forms) role)))
@@ -394,22 +529,37 @@ MODULE_GRAPH_READER = _POSITIONED_READER + READ_MANIFEST + r"""
                (pcase (car-safe form)
                  ((and (or 'require 'provide 'load 'load-file) head)
                   (unless (eq role 'calls)
-                    (push (qg-graph-declaration form (bare-symbol head) role path) rows))
+                    (push (qg-graph-declaration
+                           form (bare-symbol head) role directory qg-graph-file-load-bases) rows))
                   (body (cdr form) deferred))
                  ((or 'quote 'declare 'declare-function) nil)
                  ((or 'let 'let*)
-                  (let ((bindings (car-safe (cdr form))))
-                    (while (consp bindings)
-                      (let ((binding (pop bindings)))
-                        (visit (car-safe (cdr-safe binding)) deferred))))
-                  (body (qg-graph-tail form 2) deferred))
+                  (let ((entries (car-safe (cdr form)))
+                        (qg-graph-bound-variables qg-graph-bound-variables)
+                        names)
+                    (while (consp entries)
+                      (let* ((entry (pop entries)) (name (if (consp entry) (car entry) entry)))
+                        (visit (car-safe (cdr-safe entry)) deferred)
+                        (if (eq (car form) 'let*)
+                            (push name qg-graph-bound-variables)
+                          (push name names))))
+                    (setq qg-graph-bound-variables (append names qg-graph-bound-variables))
+                    (body (qg-graph-tail form 2) deferred)))
                  ((or 'defun 'defmacro 'defsubst 'cl-defun 'cl-defmacro 'cl-defsubst)
                   (let ((name (car-safe (cdr form))))
                     (push (qg-graph-function-site "definition" name name) rows))
-                  (body (qg-graph-tail form 3)
-                        (if (and (not (eq role 'calls)) (memq (car form) '(defun defmacro)))
-                            'deferred 'calls)))
-                 ((or 'lambda 'with-eval-after-load)
+                  (let* ((arguments (car-safe (qg-graph-tail form 2)))
+                         (qg-graph-bound-variables
+                          (append (and (proper-list-p arguments) arguments) qg-graph-bound-variables)))
+                    (body (qg-graph-tail form 3)
+                          (if (and (not (eq role 'calls)) (memq (car form) '(defun defmacro)))
+                              'deferred 'calls))))
+                 ('lambda
+                  (let* ((arguments (car-safe (cdr form)))
+                         (qg-graph-bound-variables
+                          (append (and (proper-list-p arguments) arguments) qg-graph-bound-variables)))
+                    (body (qg-graph-tail form 2) (if (eq role 'calls) role 'deferred))))
+                 ('with-eval-after-load
                   (body (qg-graph-tail form 2) (if (eq role 'calls) role 'deferred)))
                  ((or 'cl-flet 'cl-labels 'cl-macrolet)
                   (let ((bindings (car-safe (cdr form))) (locals locals))
@@ -424,7 +574,8 @@ MODULE_GRAPH_READER = _POSITIONED_READER + READ_MANIFEST + r"""
                     (when (eq (car-safe function) 'lambda) (visit function deferred))))
                  ('condition-case
                   (visit (car-safe (qg-graph-tail form 2)) deferred)
-                  (let ((handlers (qg-graph-tail form 3)))
+                  (let ((handlers (qg-graph-tail form 3))
+                        (qg-graph-bound-variables (cons (car-safe (cdr form)) qg-graph-bound-variables)))
                     (while (consp handlers) (body (cdr-safe (pop handlers)) deferred))))
                  ('cond
                   (let ((clauses (cdr form)))
@@ -457,15 +608,28 @@ MODULE_GRAPH_READER = _POSITIONED_READER + READ_MANIFEST + r"""
   (let* ((inputs (qg-reader-manifest :object-type 'alist))
          (report (pop command-line-args-left))
          (paths (alist-get 'sources inputs))
-         (results (make-hash-table :test 'equal)))
+         (results (make-hash-table :test 'equal))
+         (definitions (make-hash-table :test 'equal))
+         (providers (make-hash-table :test 'eq)))
     (dolist (path paths)
-      (puthash path (qg-reader-file path) results))
+      (let ((input (qg-reader-file path)))
+        (puthash path input results)
+        (when (stringp (car input))
+          (let ((forms (cadr input)) (symbols-with-pos-enabled t))
+            (puthash path (qg-graph-load-bases forms (butlast (split-string path "/" t))) definitions)
+            (qg-graph-base-providers forms path providers)
+            (dolist (form forms)
+              (when (eq (car-safe form) 'progn)
+                (qg-graph-base-providers (cdr form) path providers)))))))
     (dolist (path paths)
       (let* ((input (gethash path results))
              (rows (if (stringp (car input))
                        (qg-reader-at-source
                         (car input)
-                        (lambda () (qg-graph-walk (cadr input) path)))
+                        (lambda ()
+                          (let ((qg-graph-file-load-bases
+                                 (qg-graph-imported-bases (cadr input) path definitions providers)))
+                            (qg-graph-walk (cadr input) path))))
                      input)))
         (puthash path (vconcat (delq nil (mapcar #'qg-graph-protocol rows))) results)))
     (let ((coding-system-for-write 'utf-8-unix))

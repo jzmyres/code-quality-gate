@@ -5,13 +5,15 @@ import re
 import time
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import TypedDict, Unpack
+from typing import Final, TypedDict, Unpack
 
 from . import output_patterns, policy, ratchet
 from .adapter_core import AdapterContext, AdapterDescriptor, spec_budget, adapter_selection
 from .files import format_class_names
 from .gate_result import (
+    ERROR,
     FAIL,
+    NAME_FIELD,
     CheckResult,
     RatchetRecord,
     TestEvidence,
@@ -36,7 +38,7 @@ from .policy import (
     integer,
     string,
 )
-from .runner import Diagnostics, RunLimits, RunResult, execution_outcome, mark_step, run
+from .runner import COMPLETED, Diagnostics, RunLimits, RunResult, execution_outcome, mark_step, run
 from .tools import tool_binary
 
 
@@ -55,7 +57,7 @@ class CommandSpec:
 
 
 def _parse_spec(
-    raw: dict[str, object], root: Path, path: Path, full_key: str
+    raw: RawTable, root: Path, path: Path, full_key: str
 ) -> ParsedSpec:
     """Validate the argument template and compile output patterns with their policy locations."""
     spec = _parse_command(raw, path, full_key)
@@ -64,7 +66,7 @@ def _parse_spec(
 
 
 def _parse_command(
-    raw: dict[str, object], path: Path, full_key: str
+    raw: RawTable, path: Path, full_key: str
 ) -> CommandSpec:
     run = policy.command_argv(raw, path, full_key)
     if not run:
@@ -117,7 +119,9 @@ def is_files_argument(argument: str) -> bool:
     return argument == "{files}"
 
 
-_TOOL_ARGUMENT = re.compile(r"\{tool:(?P<name>[^{}]+)\}")
+_TOOL_ARGUMENT = re.compile(rf"\{{tool:(?P<{NAME_FIELD}>[^{{}}]+)\}}")
+_OUTCOME_FIELD: Final = "outcome"
+_TEST_COUNT = "tests"
 
 
 def _expand_run(
@@ -132,7 +136,7 @@ def _expand_run(
         match = _TOOL_ARGUMENT.fullmatch(argument)
         if match is not None:
             try:
-                expanded.append(str(tool_binary(match.group("name"))))
+                expanded.append(str(tool_binary(match.group(NAME_FIELD))))
             except UnsupportedError as error:
                 return [], str(error)
             continue
@@ -163,8 +167,8 @@ def _command_failure(
     **fields: Unpack[_FailureFields],
 ) -> CheckResult:
     evidence = TestEvidence(
-        outcome=fields.get("outcome", "fail"),
-        execution=fields.get("execution", "completed"),
+        outcome=fields.get(_OUTCOME_FIELD, FAIL),
+        execution=fields.get("execution", COMPLETED),
         diagnostics=fields.get("diagnostics"),
         measurement=fields.get("measurement"),
         combined=fields.get("combined"),
@@ -192,8 +196,8 @@ def _expanded_or_failure(
             start,
             prefix,
             str(error),
-            outcome="error",
-            execution="error",
+            outcome=ERROR,
+            execution=ERROR,
             diagnostics=Diagnostics(error=str(error)),
         )
     if unsupported is not None:
@@ -204,7 +208,7 @@ def _expanded_or_failure(
             prefix,
             unsupported,
             outcome="unsupported",
-            execution="error",
+            execution=ERROR,
             diagnostics=Diagnostics(error=unsupported),
         )
     return expanded, None
@@ -237,7 +241,7 @@ def _termination_failure(
             start,
             prefix,
             result.error or "cannot run command",
-            outcome="error",
+            outcome=ERROR,
             execution=outcome.name,
             diagnostics=diagnostics,
         )
@@ -283,14 +287,14 @@ def _pattern_failure(
     *,
     status: _CommandStart,
 ) -> CheckResult:
-    if evaluation is not None and evaluation.execution == "budget":
+    if evaluation is not None and execution_outcome(evaluation.execution).budget:
         return _command_failure(
             status.check,
             status.spec,
             status.start,
             status.prefix,
             "output matching exceeded the remaining budget",
-            execution="budget",
+            execution=evaluation.execution,
             diagnostics=diagnostics,
         )
     return _command_failure(
@@ -299,8 +303,8 @@ def _pattern_failure(
         status.start,
         status.prefix,
         "output matching failed",
-        outcome="error",
-        execution="error",
+        outcome=ERROR,
+        execution=ERROR,
         diagnostics=diagnostics,
     )
 
@@ -317,7 +321,7 @@ def _command_test_fields(
         return {}, None
     mark_step("test count analysis")
     ran, skipped, count_error = output_patterns.summarize_matches(
-        spec, matches.get("tests", []), matches.get("skipped", []),
+        spec, matches.get(_TEST_COUNT, []), matches.get("skipped", []),
     )
     if count_error is not None:
         return {}, _command_failure(
@@ -341,11 +345,11 @@ def _command_test_fields(
             f"no test executed: {ran} ran, {skipped} skipped; "
             "zero tests is not a pass",
             diagnostics=diagnostics,
-            measurement={"tests": 0},
+            measurement={_TEST_COUNT: 0},
             combined=combined,
         )
     return {
-        "measurement": {"tests": executed},
+        "measurement": {_TEST_COUNT: executed},
         "tests_ran": ran,
         "tests_skipped": skipped,
     }, None

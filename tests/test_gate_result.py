@@ -16,6 +16,7 @@ from unittest import mock
 from support import report_array
 from support import GATE
 
+from quality_gate.adapter_core import Measurement, Reporting
 from quality_gate.gate_result import RunDocument
 
 __all__ = ()
@@ -24,6 +25,7 @@ sys.path.insert(0, str(GATE))
 gate_result = importlib.import_module("quality_gate.gate_result")
 preflight_history = importlib.import_module("quality_gate.preflight_history")
 adapters = importlib.import_module("quality_gate.adapters")
+checks = importlib.import_module("quality_gate.checks")
 crap = importlib.import_module("quality_gate.crap")
 runner = importlib.import_module("quality_gate.runner")
 files = importlib.import_module("quality_gate.files")
@@ -157,6 +159,14 @@ class PreflightHistoryTests(unittest.TestCase):
             self.assertEqual(refused["status"], "not measured")
 
 
+def _result_file(test: unittest.TestCase, document: dict[str, object]) -> Path:
+    temporary = tempfile.TemporaryDirectory()
+    test.addCleanup(temporary.cleanup)
+    path = Path(temporary.name) / "result.json"
+    path.write_text(json.dumps(document), encoding="utf-8")
+    return path
+
+
 class ChangeCostReportingTests(unittest.TestCase):
     def test_change_cost_base_prefers_explicit_then_single_policy_then_scope(self) -> None:
         for override, policy_bases, error, expected in (
@@ -211,7 +221,9 @@ class RepoMapProjectionTests(unittest.TestCase):
             {"check": "tree", "reason": "no edges measurement (execution completed, outcome pass)"},
         ]
 
-        snapshot = gate_result._repository_map(document, adapters=adapters.ADAPTERS)
+        snapshot = gate_result.read_repository_map(
+            _result_file(self, document), checks.DECISION_MESSAGES, adapters=adapters.ADAPTERS,
+        )
         self.assertEqual(snapshot["not_measured"], omissions)
         self.assertEqual(snapshot["module_graph_edges"], {
             "status": "not measured",
@@ -224,7 +236,9 @@ class RepoMapProjectionTests(unittest.TestCase):
             "outcome": "fail", "satisfied": False, "measurement": {"edges": [edge]},
         })
 
-        snapshot = gate_result._repository_map(document, adapters=adapters.ADAPTERS)
+        snapshot = gate_result.read_repository_map(
+            _result_file(self, document), checks.DECISION_MESSAGES, adapters=adapters.ADAPTERS,
+        )
         self.assertEqual(snapshot["module_graph_edges"], [
             {"source": "module_graph", "from": "a.py", "to": "b.py", "count": 1},
         ])
@@ -235,7 +249,9 @@ class RepoMapProjectionTests(unittest.TestCase):
             **gate_result.error_document(None, "fixture failed"),
             **files.CheckScope("targeted", "main").report(),
         }
-        snapshot = gate_result._repository_map(document, adapters=adapters.ADAPTERS)
+        snapshot = gate_result.read_repository_map(
+            _result_file(self, document), checks.DECISION_MESSAGES, adapters=adapters.ADAPTERS,
+        )
         self.assertEqual(snapshot["decision"], "error")
         self.assertEqual(snapshot["scope"], "targeted")
         self.assertEqual(snapshot["base"], "main")
@@ -245,7 +261,9 @@ class RepoMapProjectionTests(unittest.TestCase):
     def test_projection_rejects_unknown_scope(self) -> None:
         document = {**gate_result.error_document(None, "fixture failed"), "scope": "unknown"}
         with self.assertRaisesRegex(ValueError, "invalid or missing scope"):
-            gate_result._repository_map(document, adapters=adapters.ADAPTERS)
+            gate_result.read_repository_map(
+                _result_file(self, document), checks.DECISION_MESSAGES, adapters=adapters.ADAPTERS,
+            )
 
 
 class RepoMapHistoryTests(unittest.TestCase):
@@ -276,7 +294,9 @@ class RepoMapHistoryTests(unittest.TestCase):
             }], "coupling": [pair],
         }
 
-        snapshot = gate_result._repository_map(document, adapters=adapters.ADAPTERS)
+        snapshot = gate_result.read_repository_map(
+            _result_file(self, document), checks.DECISION_MESSAGES, adapters=adapters.ADAPTERS,
+        )
 
         first_file, second_file = snapshot["modules"][0]["files"]
         self.assertEqual(first_file["churn"], {"status": "measured", **churn})
@@ -307,7 +327,9 @@ class RepoMapHistoryTests(unittest.TestCase):
                     "functions": function_rows, "coupling": [],
                 }
 
-                snapshot = gate_result._repository_map(document, adapters=adapters.ADAPTERS)
+                snapshot = gate_result.read_repository_map(
+                    _result_file(self, document), checks.DECISION_MESSAGES, adapters=adapters.ADAPTERS,
+                )
 
                 nodes = {node["path"]: node for module in snapshot["modules"] for node in module["files"]}
                 self.assertEqual(set(nodes), {"a.py"})
@@ -319,7 +341,9 @@ class RepoMapHistoryTests(unittest.TestCase):
                 document = self.result()
                 document["history"] = report
                 with self.assertRaisesRegex(ValueError, f"history {field}"):
-                    gate_result._repository_map(document, adapters=adapters.ADAPTERS)
+                    gate_result.read_repository_map(
+                        _result_file(self, document), checks.DECISION_MESSAGES, adapters=adapters.ADAPTERS,
+                    )
 
     def test_unavailable_history_is_explicit_on_files_and_functions(self) -> None:
         for reason in (None, "the policy declares no [history]", "git log: failed"):
@@ -332,7 +356,9 @@ class RepoMapHistoryTests(unittest.TestCase):
                     document.pop("history", None)
                 else:
                     document["history"] = {**unavailable, "command": ["git", "log"]}
-                snapshot = gate_result._repository_map(document, adapters=adapters.ADAPTERS)
+                snapshot = gate_result.read_repository_map(
+                    _result_file(self, document), checks.DECISION_MESSAGES, adapters=adapters.ADAPTERS,
+                )
                 file, = snapshot["modules"][0]["files"]
                 for node in (file, *file["functions"]):
                     self.assertEqual(node["churn"], unavailable)
@@ -367,10 +393,10 @@ class CrapMeasurementTests(unittest.TestCase):
             ("pkg/a.py", "statements", "executed"),
             ("lib/b.el", "points", "hits"),
         ):
-            rows.append(crap.Measurement(f"{path}:passes", path, 1, 3, 2, 2, 2,
-                                         crap.Reporting(points, hits, "no coverage")))
-            rows.append(crap.Measurement(f"{path}:fails", path, 4, 6, 3, 2, 0,
-                                         crap.Reporting(points, hits, "no coverage")))
+            rows.append(Measurement(f"{path}:passes", path, 1, 3, 2, 2, 2,
+                                         Reporting(points, hits, "no coverage")))
+            rows.append(Measurement(f"{path}:fails", path, 4, 6, 3, 2, 0,
+                                         Reporting(points, hits, "no coverage")))
         report = crap.report(crap.score(rows).findings)
         self.assertEqual(report["functions"], 4)
         by_subject = {row["subject"]: row for row in report["function_measurements"]}
@@ -392,8 +418,8 @@ class LayerDebtTests(unittest.TestCase):
     def test_layer_refusals_name_only_reductions_after_the_active_layer(self) -> None:
         active = gate_result.LayerDebt("architecture", ("tree",), {"tree": 2}, {}, (), ())
         reductions = [
-            gate_result.Reduction("tree", "module", "architecture", "bound removed"),
-            gate_result.Reduction("crap", "app.py:choose", "detail", "bound removed"),
+            gate_result._Reduction("tree", "module", "architecture", "bound removed"),
+            gate_result._Reduction("crap", "app.py:choose", "detail", "bound removed"),
         ]
         self.assertEqual(gate_result.layer_refusals(reductions, ()), [])
         self.assertEqual(gate_result.layer_refusals(reductions, (active,)), [
@@ -406,7 +432,7 @@ class LayerDebtTests(unittest.TestCase):
             gate_result.LayerDebt("architecture", ("tree",), {}, {}, ("tree",), ()),
             gate_result.LayerDebt("interface", ("clones",), {"clones": 1}, {}, ("clones",), ()),
         )
-        reduction = gate_result.Reduction("tree", "module", "architecture", "bound removed")
+        reduction = gate_result._Reduction("tree", "module", "architecture", "bound removed")
         self.assertEqual(gate_result.unmeasured_before(rows, [reduction], include_active=False), [])
         self.assertEqual(gate_result.unmeasured_before(rows, [], include_active=True), ["tree", "clones"])
 
@@ -431,6 +457,15 @@ class LayerDebtTests(unittest.TestCase):
 
 
 class TestResultReportingTests(unittest.TestCase):
+    def test_tier_counts_non_test_evidence_without_an_execution_count(self) -> None:
+        check = policy.CheckDef(
+            id="properties", adapter="fixture", tier=2, enforcement="enforced",
+            metric_version="fixture/1", evidence=("properties",), spec=None,
+            threshold=0, baseline=None,
+        )
+        result = gate_result.check_result(check, None, "pass")
+        self.assertTrue(gate_result._counts_for(result, ("properties", "fuzzing")))
+
     def test_temporary_failure_preserves_the_suite_reason_and_output(self) -> None:
         check = policy.CheckDef(
             id="suite", adapter="elisp_tests", tier=1, enforcement="enforced",

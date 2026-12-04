@@ -605,17 +605,17 @@ allowed_dependencies = []
              "/policy.toml: value: expected a finite number, got float nan"),
             (policy.policy_number, {"value": 0.5}, {"bounds": policy.NumberBounds(minimum=1)},
              "/policy.toml: value: expected a finite number >= 1, got 0.5"),
-            (policy._integer_list, {}, {},
+            (policy._read_value, {}, {"rule": policy._INTEGER_LIST},
              "/policy.toml: value: expected a list of integers, got missing"),
-            (policy._integer_list, {"value": "x"}, {},
+            (policy._read_value, {"value": "x"}, {"rule": policy._INTEGER_LIST},
              "/policy.toml: value: expected a list of integers, got str 'x'"),
-            (policy._integer_list, {"value": [1.5]}, {},
+            (policy._read_value, {"value": [1.5]}, {"rule": policy._INTEGER_LIST},
              "/policy.toml: value[0]: expected an integer, got float 1.5"),
-            (policy._integer_list, {"value": [float("inf")]}, {},
+            (policy._read_value, {"value": [float("inf")]}, {"rule": policy._INTEGER_LIST},
              "/policy.toml: value[0]: expected an integer, got float inf"),
-            (policy._integer_list, {"value": [0]}, {},
+            (policy._read_value, {"value": [0]}, {"rule": policy._INTEGER_LIST},
              "/policy.toml: value[0]: expected an integer from 1 to 4, got 0"),
-            (policy._integer_list, {"value": [5]}, {},
+            (policy._read_value, {"value": [5]}, {"rule": policy._INTEGER_LIST},
              "/policy.toml: value[0]: expected an integer from 1 to 4, got 5"),
             (policy.string, {}, {},
              "/policy.toml: value: expected a non-empty string, got missing"),
@@ -660,7 +660,11 @@ allowed_dependencies = []
             policy.string_list({"value": []}, "value", path, "value"), ()
         )
         self.assertEqual(
-            policy._integer_list({"value": []}, "value", path, "value"), ()
+            policy._read_value(
+                {"value": []}, "value", policy._INTEGER_LIST,
+                location=policy._PolicyLocation(path=path, full_key="value"),
+            ),
+            (),
         )
 
     def test_readers_accept_subclasses_as_before(self) -> None:
@@ -702,8 +706,9 @@ allowed_dependencies = []
         self.assertIs(strings[0], members[0])
         self.assertIs(strings[1], members[1])
         integers = [IntSubclass(1), IntSubclass(4)]
-        integer_list = policy._integer_list(
-            {"value": ListSubclass(integers)}, "value", path, "value"
+        integer_list = policy._read_value(
+            {"value": ListSubclass(integers)}, "value", policy._INTEGER_LIST,
+            location=policy._PolicyLocation(path=path, full_key="value"),
         )
         self.assertEqual(integer_list, (1, 4))
         self.assertIs(integer_list[0], integers[0])

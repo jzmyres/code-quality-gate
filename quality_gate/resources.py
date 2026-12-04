@@ -10,7 +10,10 @@ import time as time
 from collections import defaultdict
 from operator import itemgetter
 from pathlib import Path
-from typing import NamedTuple, TypedDict, TypeGuard
+from types import TracebackType
+from typing import NamedTuple, TypeGuard
+
+from .gate_result import MemorySummary, TestMemory, WorkerMemory
 
 INTERVAL_SECONDS = 0.1
 _PROC = Path("/proc")
@@ -30,52 +33,25 @@ class Boundary(NamedTuple):
     ended_at: float
 
 
-TestMemory = TypedDict("TestMemory", {
-    "peak_rss_mib": float | None,
-    "samples": int,
-    "memory_reason": str | None,
-})
-
-
-class _WorkerMemory(TypedDict):
-    worker_pid: int
-    peak_rss_mib: float | None
-    memory_reason: str | None
-
-
-MemorySummary = TypedDict("MemorySummary", {
-    "peak_pss_mib": float | None,
-    "peak_rss_mib": float | None,
-    "processes_at_peak_pss": int | None,
-    "processes_at_peak_rss": int | None,
-    "memory_reason": str | None,
-    "workers": list[_WorkerMemory],
-})
-
-
-def _worker_pid(pid: object) -> int:
+def worker_pid[Value](pid: Value) -> int:
+    """Validate and return the positive process ID of a suite worker."""
     if type(pid) is not int or pid <= 0:
         raise ValueError(f"worker_pid: expected a positive int, got {pid!r}")
     return pid
 
 
-def validate_worker_pid(pid: object) -> None:
-    """Reject worker identity values that cannot name a valid process."""
-    _worker_pid(pid)
-
-
-def _valid_time(value: object, minimum: float) -> TypeGuard[int | float]:
+def _valid_time[Value](value: Value, minimum: float) -> TypeGuard[int | float]:
     return (type(value) is int or type(value) is float) and minimum <= value <= sys.float_info.max
 
 
-def boundary(pid: object, start: object, end: object) -> Boundary:
+def boundary[PID, Start, End](pid: PID, start: Start, end: End) -> Boundary:
     """Validate a worker PID and the wall-clock interval of an invoked test."""
-    worker_pid = _worker_pid(pid)
+    validated_pid = worker_pid(pid)
     if not _valid_time(start, 0):
         raise ValueError(f"started_at: expected a finite time >= 0, got {start!r}")
     if not _valid_time(end, start):
         raise ValueError(f"ended_at: expected a finite time >= started_at ({start!r}), got {end!r}")
-    return Boundary(worker_pid, float(start), float(end))
+    return Boundary(validated_pid, float(start), float(end))
 
 
 def _process(directory: Path) -> _Process | None:
@@ -209,7 +185,10 @@ class Sampler:
             self.error = str(error)
         return self
 
-    def __exit__(self, *_: object) -> None:
+    def __exit__(
+        self, _kind: type[BaseException] | None, _error: BaseException | None,
+        _traceback: TracebackType | None,
+    ) -> None:
         if self._thread is not None:
             self._thread.stop_requested.set()
             if self._thread.ident is not None:
@@ -316,7 +295,7 @@ class Sampler:
             "workers": [self._worker(pid) for pid in sorted(workers)],
         }
 
-    def _worker(self, pid: int) -> _WorkerMemory:
+    def _worker(self, pid: int) -> WorkerMemory:
         samples = self._samples.get(pid, ())
         reason = self.error or ("no worker sample" if not samples else None)
         return {

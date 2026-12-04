@@ -6,10 +6,11 @@ import hashlib
 import json
 import re
 import sys
-from collections.abc import Callable, Sequence
+from collections import Counter
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TypeGuard
+from typing import TypedDict, TypeGuard
 
 from . import policy, ratchet, static_findings
 from .adapter_core import AdapterContext, AdapterDescriptor, adapter_selection, language_measurement
@@ -17,6 +18,7 @@ from .comments import ShellCommentParser
 from .elisp_batch import batch_command
 from .files import ELISP_SUFFIX, PYTHON_SUFFIX, source_languages
 from .gate_result import (
+    measurement_payload,
     ACCESS_FIELD,
     KEY_FIELD,
     LINE_FIELD,
@@ -25,7 +27,7 @@ from .gate_result import (
     CheckResult,
     check_result,
 )
-from .policy import GateError, ParsedSpec, baseline_path, check_keys, config_error, describe, string
+from .policy import GateError, ParsedSpec, RawTable, baseline_path, check_keys, config_error, describe, string
 from .run_state import RunState, read_result
 from .runner import read_child, temporary_directory
 from .shell_syntax import parse_shell
@@ -39,6 +41,7 @@ class Finding:
     line: int
     access: str
     signature: str | None = field(default=None, compare=False, repr=False)
+    keyed_read: bool = field(default=False, compare=False, repr=False)
 
     def report(self) -> dict[str, str | int | None]:
         """Export the access kind, variable spelling and source coordinates."""
@@ -116,10 +119,165 @@ def _process_environment(call: ast.Call, target: str) -> ast.expr | None:
     return _os_process_environment(call, target)
 
 
+DICT_GET = dict.get.__name__
 _KEYED_METHODS = {
-    "get": "read", "__getitem__": "read",
+    DICT_GET: "read", "__getitem__": "read",
     "pop": "write", "setdefault": "write", "__setitem__": "write", "__delitem__": "write",
 }
+
+
+SUBPROCESS_LAUNCHES = frozenset({
+    "subprocess.Popen", "subprocess.run", "subprocess.call",
+    "subprocess.check_call", "subprocess.check_output",
+})
+PYTHON_NAMESPACE_FIELDS = frozenset({
+    "__builtins__", "__dict__", "__getattribute__", "__globals__", "f_globals", "modules",
+})
+_NAMESPACE_FIELDS = PYTHON_NAMESPACE_FIELDS | {"__setattr__", "__delattr__", "f_builtins", "f_locals"}
+_DYNAMIC_NAMES = _NAMESPACE_FIELDS | {
+    "*", "eval", "exec", "globals", "locals", "vars", "setattr", "delattr", "patch",
+}
+_PROCESS_ATTRIBUTES = {target.removeprefix("subprocess.") for target in SUBPROCESS_LAUNCHES} | {
+    "environ", "copy", "dict", "__code__",
+}
+_IDENTIFIER_FIELDS = {
+    ast.Name: "id", ast.arg: "arg", ast.FunctionDef: "name", ast.AsyncFunctionDef: "name",
+    ast.ClassDef: "name",
+    ast.ExceptHandler: "name", ast.MatchAs: "name", ast.MatchStar: "name", ast.MatchMapping: "rest",
+    ast.TypeVar: "name", ast.TypeVarTuple: "name", ast.ParamSpec: "name",
+}
+
+
+def _identifier(node: ast.AST) -> str | None:
+    if isinstance(node, ast.alias):
+        return node.asname or node.name.partition(".")[0]
+    field = _IDENTIFIER_FIELDS.get(type(node))
+    name = getattr(node, field) if field is not None else None
+    return name if isinstance(name, str) else None
+
+
+def _binding_counts(nodes: Iterable[ast.AST]) -> Counter[str]:
+    return Counter(
+        name for node in nodes if not (isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load))
+        if (name := _identifier(node)) is not None
+    )
+
+
+def _dynamic_binding(node: ast.AST) -> bool:
+    match node:
+        case ast.Attribute(attr=attr, ctx=ctx):
+            names = _DYNAMIC_NAMES if isinstance(ctx, ast.Load) else _DYNAMIC_NAMES | _PROCESS_ATTRIBUTES
+            return attr in names
+        case ast.Constant(value=value):
+            return value in _NAMESPACE_FIELDS
+        case ast.alias(name=name):
+            return name in _DYNAMIC_NAMES or _identifier(node) in _DYNAMIC_NAMES
+    return _identifier(node) in _DYNAMIC_NAMES
+
+
+def _direct_imports(statement: ast.stmt, bindings: Counter[str], names: dict[str, str]) -> None:
+    if isinstance(statement, (ast.Import, ast.ImportFrom)):
+        names.update(
+            (name, target) for name, target in PythonImports([statement]).names.items() if bindings[name] == 1
+        )
+
+
+def _qualified(node: ast.AST | None, names: dict[str, str]) -> str:
+    if isinstance(node, ast.Name):
+        return names.get(node.id, "")
+    if isinstance(node, ast.Attribute):
+        return f"{_qualified(node.value, names)}.{node.attr}"
+    return ""
+
+
+def _explicit_keywords(call: ast.Call) -> bool:
+    return all(keyword.arg is not None for keyword in call.keywords)
+
+
+def _copy_source(node: ast.expr) -> ast.expr | None:
+    match node:
+        case ast.Call(func=ast.Attribute(value=source, attr="copy"), args=[], keywords=[]):
+            return source
+    return None
+
+
+def _literal_inheritance(value: ast.Dict, names: dict[str, str]) -> ast.expr | None:
+    unpacked = []
+    for key, item in zip(value.keys, value.values, strict=True):
+        match key:
+            case None:
+                unpacked.append(item)
+            case ast.Constant(value=str()):
+                pass
+            case _:
+                return None
+    if len(unpacked) == 1 and _qualified(unpacked[0], names) == "os.environ":
+        return unpacked[0]
+    return None
+
+
+def _forwarded_mapping(
+    value: ast.expr, names: dict[str, str], *, builtin_dict: bool,
+) -> ast.expr | None:
+    match value:
+        case ast.Dict():
+            return _literal_inheritance(value, names)
+        case ast.Call(func=ast.Name(id="dict"), args=[source]) if builtin_dict and _explicit_keywords(value):
+            return source if _qualified(source, names) == "os.environ" else None
+    copied = _copy_source(value)
+    return copied if _qualified(copied, names) == "os.environ" else None
+
+
+def _forwarded_argument(statement: ast.stmt, names: dict[str, str]) -> ast.Name | None:
+    match statement:
+        case (ast.Assign(value=ast.Call() as call) | ast.Expr(value=ast.Call() as call)
+              | ast.Return(value=ast.Call() as call)):
+            target = _qualified(call.func, names)
+            if target in SUBPROCESS_LAUNCHES and _explicit_keywords(call):
+                argument = _process_environment(call, target)
+                return argument if isinstance(argument, ast.Name) else None
+    return None
+
+
+class _ChildEnvironments:
+    def __init__(self, tree: ast.Module) -> None:
+        self.nodes = list(ast.walk(tree))
+        self.bindings = _binding_counts(self.nodes)
+
+    def record(self, reader: _PythonReader, tree: ast.Module) -> None:
+        if any(_dynamic_binding(node) for node in self.nodes):
+            return
+        names: dict[str, str] = {}
+        for statement in tree.body:
+            _direct_imports(statement, self.bindings, names)
+            for node in ast.walk(statement):
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    self.function(reader, node, names.copy())
+
+    def function(
+        self, reader: _PythonReader, function: ast.FunctionDef | ast.AsyncFunctionDef, names: dict[str, str],
+    ) -> None:
+        nodes = list(ast.walk(function))
+        if any(isinstance(node, (ast.Global, ast.Nonlocal)) for node in nodes):
+            return
+        uses = Counter(map(_identifier, nodes))
+        for source, destination in zip(function.body, function.body[1:], strict=False):
+            _direct_imports(source, self.bindings, names)
+            self.assignment(reader, source, destination, names, uses)
+
+    def assignment(
+        self, reader: _PythonReader, source: ast.stmt, destination: ast.stmt,
+        names: dict[str, str], uses: Counter[str | None],
+    ) -> None:
+        match source:
+            case ast.Assign(targets=[ast.Name(id=name)], value=value) if uses[name] == 2:
+                argument = _forwarded_argument(destination, names)
+                if argument is None or argument.id != name:
+                    return
+                inherited = _forwarded_mapping(value, names, builtin_dict=self.bindings["dict"] == 0)
+                if inherited is not None:
+                    reader.consumed.update((argument, inherited))
+                    reader.child_writes(value)
 
 
 class _PythonReader(ast.NodeVisitor):
@@ -127,9 +285,11 @@ class _PythonReader(ast.NodeVisitor):
 
     def __init__(self, tree: ast.Module, path: str) -> None:
         self.names = PythonImports(tree.body).names
+        self.constants = _string_constants(tree)
         self.path = path
         self.findings: list[Finding] = []
         self.consumed: set[ast.AST] = set()
+        _ChildEnvironments(tree).record(self, tree)
 
     def visit_body(self, body: list[ast.stmt], names: dict[str, str]) -> None:
         previous = self.names
@@ -159,23 +319,21 @@ class _PythonReader(ast.NodeVisitor):
         self.visit_body(node.body, self.names)
 
     def qualified(self, node: ast.AST | None) -> str:
-        if isinstance(node, ast.Name):
-            return self.names.get(node.id, "")
-        if isinstance(node, ast.Attribute):
-            return f"{self.qualified(node.value)}.{node.attr}"
-        return ""
+        return _qualified(node, self.names)
 
     def environ(self, node: ast.AST | None) -> bool:
         return self.qualified(node) in ("os.environ", "os.environb")
 
-    def record(self, node: ast.AST, key: ast.AST | str | None, access: str) -> None:
+    def record(self, node: ast.AST, key: ast.AST | str | None, access: str, *, keyed: bool = False) -> None:
         value = key.value if isinstance(key, ast.Constant) else key
+        if isinstance(key, ast.Name):
+            value = self.constants.get(key.id)
         name = value if isinstance(value, str) else None
         kind = access if name is not None else "computed"
         signature = _access_signature(node, key, access)
         line: object = vars(node).get("lineno")
         assert isinstance(line, int)
-        self.findings.append(Finding(name, self.path, line, kind, signature))
+        self.findings.append(Finding(name, self.path, line, kind, signature, access == "read" and keyed))
 
     def visit(self, node: ast.AST) -> None:
         if node not in self.consumed and self.environ(node):
@@ -184,7 +342,7 @@ class _PythonReader(ast.NodeVisitor):
 
     def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
         if not node.level and node.module == "os" and node.names[0].name == "*":
-            self.record(node, None, "read")
+            self.record(node, None, "read", keyed=True)
 
     def visit_Assign(self, node: ast.Assign | ast.AnnAssign) -> None:
         if node.value is not None and self.environ(node.value):
@@ -200,7 +358,7 @@ class _PythonReader(ast.NodeVisitor):
     def visit_Subscript(self, node: ast.Subscript) -> None:
         if self.environ(node.value):
             self.consumed.add(node.value)
-            self.record(node, node.slice, "read" if isinstance(node.ctx, ast.Load) else "write")
+            self.record(node, node.slice, "read" if isinstance(node.ctx, ast.Load) else "write", keyed=True)
         self.generic_visit(node)
 
     def visit_Compare(self, node: ast.Compare) -> None:
@@ -208,10 +366,12 @@ class _PythonReader(ast.NodeVisitor):
         for left, op, right in zip(operands[:-1], node.ops, node.comparators, strict=True):
             if isinstance(op, (ast.In, ast.NotIn)) and self.environ(right):
                 self.consumed.add(right)
-                self.record(node, left, "read")
+                self.record(node, left, "read", keyed=True)
         self.generic_visit(node)
 
     def inherited(self, value: ast.expr) -> bool:
+        if value in self.consumed:
+            return True
         if self.environ(value):
             self.consumed.add(value)
             return True
@@ -247,15 +407,23 @@ class _PythonReader(ast.NodeVisitor):
             self.record(call, None, "write")
 
     def is_copy(self, node: ast.expr) -> TypeGuard[ast.Call]:
-        return (
-            isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
-            and node.func.attr == "copy" and self.environ(node.func.value)
-            and not node.args and not node.keywords
-        )
+        return self.environ(_copy_source(node))
+
+    def child_writes(self, value: ast.expr) -> None:
+        match value:
+            case ast.Dict():
+                for key in value.keys:
+                    if key is not None:
+                        self.record(key, key, "write")
+            case ast.Call(func=ast.Name()):
+                self.keyword_writes(value)
 
     def update(self, node: ast.Call) -> None:
         for value in node.args:
             self.mapping(node, value, inherited=False)
+        self.keyword_writes(node)
+
+    def keyword_writes(self, node: ast.Call) -> None:
         for arg in node.keywords:
             self.record(arg, arg.arg, "write")
 
@@ -268,13 +436,13 @@ class _PythonReader(ast.NodeVisitor):
         else:
             access = _KEYED_METHODS.get(method.attr)
             key = _argument(node, 0, KEY_FIELD) if access else None
-            self.record(node, key, access or "read")
+            self.record(node, key, access or "read", keyed=access is not None)
 
     def visit_Call(self, node: ast.Call) -> None:
         target = self.qualified(node.func)
         if target in ("os.getenv", "os.getenvb", "os.putenv", "os.unsetenv"):
             access = "read" if target.startswith("os.getenv") else "write"
-            self.record(node, _argument(node, 0, KEY_FIELD), access)
+            self.record(node, _argument(node, 0, KEY_FIELD), access, keyed=True)
         elif isinstance(node.func, ast.Attribute) and self.environ(node.func.value):
             self.environment_method(node, node.func)
         else:
@@ -284,6 +452,19 @@ class _PythonReader(ast.NodeVisitor):
         self.generic_visit(node)
 
 
+def _string_constants(tree: ast.Module) -> dict[str, str]:
+    """Resolve string constants with a single binding in the module."""
+    bindings = _binding_counts(ast.walk(tree))
+    constants: dict[str, str] = {}
+    for statement in tree.body:
+        match statement:
+            case (ast.Assign(targets=[ast.Name(id=name)], value=ast.Constant(value=str() as value))
+                  | ast.AnnAssign(target=ast.Name(id=name), value=ast.Constant(value=str() as value))):
+                if bindings[name] == 1:
+                    constants[name] = value
+    return constants
+
+
 def _python_findings(root: Path, path: str) -> list[Finding]:
     tree = ast.parse((root / path).read_bytes(), filename=path)
     reader = _PythonReader(tree, path)
@@ -291,14 +472,14 @@ def _python_findings(root: Path, path: str) -> list[Finding]:
     return reader.findings
 
 
-def _elisp_findings(root: Path, files: list[str], emacs: str, budget: int) -> tuple[list[Finding], list[str]]:
+def _elisp_findings(root: Path, files: list[str], budget: int) -> tuple[list[Finding], list[str]]:
     helper = Path(__file__).with_name("elisp") / "qg-env-surface.el"
     names = " ".join(json.dumps(path, ensure_ascii=False) for path in files)
     try:
         with temporary_directory(prefix="qg-env-surface-") as temporary:
             report = RunState(Path(temporary)).result
             form = f"(qg-env-surface-run '({names}) {json.dumps(str(report), ensure_ascii=False)})"
-            command = batch_command(emacs, helper, form)
+            command = batch_command("emacs", helper, form)
             read_child(command, cwd=root, budget=budget)
             document = read_result(report, json.loads)
         return [Finding(**row) for row in document["findings"]], document["errors"]
@@ -318,7 +499,7 @@ def _python_source(path: Path) -> bool:
 
 
 def measure(
-    root: Path, files: list[str], emacs: str = "emacs", budget: int = 30, *,
+    root: Path, files: list[str], *, budget: int = 30,
     shell: tuple[Sequence[Finding], Sequence[str]] = ((), ()),
 ) -> tuple[list[Finding], list[str]]:
     """Read each selected file and return inventory rows and driver errors."""
@@ -335,7 +516,7 @@ def measure(
         except (OSError, SyntaxError, ValueError) as error:
             errors.append(f"cannot read {path}: {error}")
     if elisp:
-        rows, failures = _elisp_findings(root, elisp, emacs, budget)
+        rows, failures = _elisp_findings(root, elisp, budget)
         findings.extend(rows)
         errors.extend(failures)
     return sorted(findings, key=lambda row: (row.path, row.line)), errors
@@ -353,21 +534,35 @@ class _AllowEntry:
         return name == self.name
 
 
-def _env_allow_entry(raw: object, path: Path, key: str) -> _AllowEntry:
+@dataclass(frozen=True)
+class _EnvSurfaceSpec:
+    allow: tuple[_AllowEntry, ...]
+    allow_computed_python: bool
+
+    def permits(self, row: Finding) -> bool:
+        if row.name is None:
+            return self.allow_computed_python and not row.keyed_read and row.path.endswith(PYTHON_SUFFIX)
+        return any(entry.matches(row.name) for entry in self.allow)
+
+
+_ALLOW_OWNER = "owner"
+
+
+def _env_allow_entry[Value](raw: Value, path: Path, key: str) -> _AllowEntry:
     if not isinstance(raw, dict):
         raise config_error(path, key, "an allowlist table", describe(raw))
-    check_keys(raw, ("name", "prefix", "owner"), path, key)
+    check_keys(raw, ("name", "prefix", _ALLOW_OWNER), path, key)
     selectors = raw.keys() & {"name", "prefix"}
     if len(selectors) != 1:
         raise config_error(path, key, "exactly one of name or prefix", repr(raw))
     selector, = selectors
     return _AllowEntry(
-        string(raw, "owner", path, f"{key}.owner"),
+        string(raw, _ALLOW_OWNER, path, f"{key}.owner"),
         **{selector: string(raw, selector, path, f"{key}.{selector}")},
     )
 
 
-def _env_surface_spec(raw: dict[str, object], root: Path, path: Path, key: str) -> ParsedSpec:
+def _env_surface_spec(raw: RawTable, root: Path, path: Path, key: str) -> ParsedSpec:
     """Parse an allowlist, defaulting to no allowed names."""
     entries = raw.get("allow", [])
     if not isinstance(entries, list):
@@ -376,24 +571,11 @@ def _env_surface_spec(raw: dict[str, object], root: Path, path: Path, key: str) 
         _env_allow_entry(entry, path, f"{key}.allow[{index}]")
         for index, entry in enumerate(entries)
     )
-    return ParsedSpec(allowed, "env-surface/1", ("static",), threshold=0,
+    computed = raw.get("allow_computed_python", False)
+    if not isinstance(computed, bool):
+        raise config_error(path, f"{key}.allow_computed_python", "a boolean", describe(computed))
+    return ParsedSpec(_EnvSurfaceSpec(allowed, computed), "env-surface/1", ("static",), threshold=0,
                       baseline=baseline_path(raw, root, path, key))
-
-
-def _env_violations(
-    findings: list[Finding], allow: tuple[_AllowEntry, ...]
-) -> list[Finding]:
-    return [
-        row for row in findings
-        if row.name is None or not any(entry.matches(row.name) for entry in allow)
-    ]
-
-
-def _env_problems(findings: list[Finding], allow: tuple[_AllowEntry, ...]) -> list[str]:
-    return [
-        f"{row.path}:{row.line}: {row.access} {row.name!r}"
-        for row in _env_violations(findings, allow)
-    ]
 
 
 def _env_occurrence(row: Finding) -> static_findings.Occurrence:
@@ -409,32 +591,41 @@ def _env_failure_reason(errors: list[str], violations: int) -> str | None:
     return "\n".join(messages) or None
 
 
-def _is_environment_allowlist(value: object) -> TypeGuard[tuple[_AllowEntry, ...]]:
-    return isinstance(value, tuple) and all(isinstance(entry, _AllowEntry) for entry in value)
+class _EnvironmentMeasurement(TypedDict):
+    findings: list[dict[str, str | int | None]]
+
+
+def _env_result_without_baseline(
+    context: AdapterContext, start: float, measurement: _EnvironmentMeasurement,
+    errors: list[str], violations: list[Finding],
+) -> CheckResult:
+    for problem in errors:
+        print(f"{context.prefix}: {problem}", file=sys.stderr)
+    for row in violations:
+        print(f"{context.prefix}: {row.path}:{row.line}: {row.access} {row.name!r}", file=sys.stderr)
+    reason = _env_failure_reason(errors, len(violations))
+    return check_result(
+        context.check, start, "fail" if reason else "pass", reason=reason,
+        measurement=measurement_payload(measurement),
+    )
 
 
 def _run_env_surface(context: AdapterContext) -> CheckResult:
     """Report the complete inventory and fail on unapproved access or unread files."""
-    allow, start, selected, _classes = adapter_selection(context)
-    assert _is_environment_allowlist(allow)
+    spec, start, selected, _classes = adapter_selection(context)
+    assert isinstance(spec, _EnvSurfaceSpec)
     findings, errors = _measure_environment(context, selected)
-    measurement: dict[str, object] = {"findings": [row.report() for row in findings]}
+    measurement: _EnvironmentMeasurement = {"findings": [row.report() for row in findings]}
+    violations = [row for row in findings if not spec.permits(row)]
     if context.check.baseline is not None:
-        occurrences = (_env_occurrence(row) for row in _env_violations(findings, allow))
+        occurrences = map(_env_occurrence, violations)
         return static_findings.source_occurrences(
                    context,
                    start,
-                   measurement,
+                   dict(measurement),
                    "environment",
                    evidence=static_findings.SourceEvidence(rows=occurrences, errors=errors))
-    violations = _env_problems(findings, allow)
-    for problem in [*errors, *violations]:
-        print(f"{context.prefix}: {problem}", file=sys.stderr)
-    reason = _env_failure_reason(errors, len(violations))
-    return check_result(
-        context.check, start, "fail" if reason else "pass", reason=reason,
-        measurement=measurement,
-    )
+    return _env_result_without_baseline(context, start, measurement, errors, violations)
 
 
 def _measure_environment(
@@ -460,7 +651,7 @@ type _EnvironmentDriver = Callable[
 
 ADAPTER = AdapterDescriptor(
     policy.AdapterName.ENV_SURFACE,
-    ("allow", "baseline"),
+    ("allow", "allow_computed_python", "baseline"),
     _env_surface_spec,
     _run_env_surface,
     runs_suite=False,

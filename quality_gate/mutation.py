@@ -25,7 +25,14 @@ from .files import (
     select_files,
     source_languages,
 )
-from .gate_result import CheckResult, RatchetEvidence, evaluate_ratchet, ratchet_error, ratchet_result
+from .gate_result import (
+    CheckResult,
+    RatchetEvidence,
+    evaluate_ratchet,
+    ratchet_error,
+    ratchet_result,
+    measurement_payload,
+)
 from .json_input import load_json
 from .languages import (
     SHAPE_SUITE_PATHS,
@@ -72,7 +79,7 @@ from .runner import (
 from .runner import (
     run as run,
 )
-from .tools import tool_binary, tool_cache_dir
+from .tools import python_tool_args, tool_binary, tool_cache_dir
 
 METRIC_VERSION = "mutation/1"
 DEFAULT_MUTANT_SECONDS = 10
@@ -445,29 +452,20 @@ def _inherited_path(source_root: Path, copy_root: Path) -> str:
     return os.pathsep.join(entries)
 
 
-def _environment(
-    source_root: Path, copy_root: Path, tools_dir: Path,
-) -> dict[str, str]:
+def _environment(source_root: Path, copy_root: Path) -> dict[str, str]:
     """The allowlisted environment for a test running inside the copy."""
-    from .python_tests import test_environment
-
-    exported = test_environment([sys.executable, "-I", "-B"])
     environment = {
-        name: os.environ[name]
-        for name in ("LANG", "LC_ALL")
-        if name in os.environ
+        name: value for name, value in (
+            ("LANG", os.getenv("LANG")), ("LC_ALL", os.getenv("LC_ALL")),
+        ) if value is not None
     }
     if "PATH" in os.environ:
         environment["PATH"] = _inherited_path(source_root, copy_root)
-    environment.update({
-        name: exported[name]
-        for name in ("QG_PYTHON", "PYTHONDONTWRITEBYTECODE")
-    })
+    environment["PYTHONDONTWRITEBYTECODE"] = "1"
     environment["PWD"] = str(copy_root)
     workspace = copy_root.with_name(f"{copy_root.name}-environment")
     environment["HOME"] = str(_copy_directory(workspace, "home"))
     environment["TMPDIR"] = str(_copy_directory(workspace, "tmp"))
-    environment["QG_TOOLS_DIR"] = str(tools_dir)
     return environment
 
 
@@ -480,11 +478,11 @@ unittest.main(module=None)
 """
 
 
-def _discover_argv(relative: str) -> list[str]:
+def _discover_argv(relative: str, tools_dir: Path) -> list[str]:
     path = PurePosixPath(relative)
     start = path.parent.as_posix() or "."
     return [
-        sys.executable, "-I", "-B", "-c", _UNITTEST_DISCOVERY, "discover",
+        sys.executable, "-I", "-B", *python_tool_args(tools_dir), "-c", _UNITTEST_DISCOVERY, "discover",
         "-s", start, "-p", path.name,
     ]
 
@@ -499,12 +497,12 @@ def _run_one_test(
     source_root: Path, copy_root: Path, relative: str, deadline: float,
     tools_dir: Path,
 ) -> RunResult:
-    argv = _discover_argv(relative)
+    argv = _discover_argv(relative, tools_dir)
     remaining = deadline - time.monotonic()
     if remaining <= 0:
         return _budget_result(argv)
     return run(
-        argv, cwd=copy_root, env=_environment(source_root, copy_root, tools_dir),
+        argv, cwd=copy_root, env=_environment(source_root, copy_root),
         limits=RunLimits(budget_seconds=remaining),
     )
 
@@ -558,10 +556,10 @@ def _read_pytest_evidence(report: Path, returncode: int | None) -> _PytestEviden
     receipt = load_json(report.read_text(encoding="utf-8"))
     if not isinstance(receipt, dict):
         raise ValueError("invalid pytest evidence")
-    errors = _pytest_names(receipt, "errors")
+    errors = _pytest_names(dict(receipt), "errors")
     if errors:
         raise ValueError("; ".join(errors[:3]))
-    cohorts = {key: _pytest_names(receipt, key) for key in _PytestEvidence.__annotations__}
+    cohorts = {key: _pytest_names(dict(receipt), key) for key in _PytestEvidence.__annotations__}
     evidence = _PytestEvidence(**cohorts)
     _validate_pytest_evidence(evidence, returncode)
     return evidence
@@ -588,10 +586,11 @@ def _run_pytest(
     report = copy_root.with_suffix(".pytest.json")
     result = run(
         [
-            sys.executable, "-I", "-B", str(script), str(session.source_root),
+            sys.executable, "-I", "-B", *python_tool_args(session.tools_dir),
+            str(script), str(session.source_root),
             str(report), target, json.dumps(session.import_roots), *tests,
         ],
-        cwd=copy_root, env=_environment(session.source_root, copy_root, session.tools_dir),
+        cwd=copy_root, env=_environment(session.source_root, copy_root),
         limits=RunLimits(budget_seconds=session.seconds),
     )
     subject = f"mutation: pytest {stage} for {target}"
@@ -715,7 +714,7 @@ def _run_required(
 ) -> RunResult:
     return run(
         list(suite.command), cwd=copy_root,
-        env=_environment(session.root, copy_root, session.tools_dir),
+        env=_environment(session.root, copy_root),
         limits=RunLimits(budget_seconds=allowance),
     )
 
@@ -1362,12 +1361,12 @@ def _mutation_result(
             check,
             start,
             ratchet.outcome,
-            evidence=RatchetEvidence(ratchet=ratchet, measurement={
+            evidence=RatchetEvidence(ratchet=ratchet, measurement=measurement_payload({
                 "functions": len(measurement.functions),
                 "mutants": measurement.records,
                 "test_files": measurement.test_files,
                 "base": measurement.base.measurement(),
-            }),
+            })),
         )
     spec = check.spec
     assert isinstance(spec, _MutationSpec)
@@ -1522,10 +1521,11 @@ def _mutation_command_argument(argument: str, files: list[str]) -> Iterable[str]
 
 
 def _python_mutation_argv(root: Path, run: tuple[str, ...]) -> tuple[str, ...]:
-    prefix = (sys.executable, "-I", "-B")
-    argv = tuple(arg for token in run for arg in (prefix if token == "{python}" else (token,)))
+    prefix = (sys.executable, "-I", "-B", *python_tool_args(tool_cache_dir().resolve()))
+    parts = {"{python}": prefix, "{python-prefix}": (json.dumps(prefix),)}
+    argv = tuple(arg for token in run for arg in parts.get(token, (token,)))
     if _uses_unittest_shards(root, run):
-        return (*argv, "--workers", str(default_workers()))
+        return (*argv, "--workers", str(default_workers()), "--python-prefix", json.dumps(prefix))
     return argv
 
 

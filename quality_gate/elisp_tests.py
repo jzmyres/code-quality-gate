@@ -4,18 +4,14 @@ from __future__ import annotations
 import json
 import os
 import re
-import subprocess
 import sys
 import tempfile
 import time
-from collections.abc import Callable
-from dataclasses import asdict, dataclass, replace
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, replace
 from itertools import zip_longest
 from pathlib import Path
 from typing import NotRequired, TypedDict, TypeGuard
-
-if __name__ == "__main__":
-    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from quality_gate import policy, resources, test_results
 from quality_gate.adapter_core import (
@@ -26,18 +22,23 @@ from quality_gate.adapter_core import (
     suite_spec,
 )
 from quality_gate.adapter_core import ElispTestsSpec as ElispTestsSpec
+from quality_gate.elisp_shards import lisp_string as lisp_string
+from quality_gate.elisp_shards import STAGE_FILENAME, selected_worker_count, stage_worker
 from quality_gate.files import MeasurementUnavailableError, select_files
 from quality_gate.gate_result import (
     CheckResult,
+    EdebugDefinition,
+    Outcome,
     TestEvidence,
     TimedCheck,
     check_result,
     finish_test_result,
     tests_result,
 )
-from quality_gate.json_input import load_json
+from quality_gate.json_input import JsonObject, load_json
 from quality_gate.policy import (
     DEFAULT_TESTS_BUDGET_SECONDS,
+    AdapterSpec,
     GateError,
     IntegerBounds,
     ParsedSpec,
@@ -50,6 +51,8 @@ from quality_gate.policy import (
 )
 from quality_gate.run_state import RunState, read_result
 from quality_gate.runner import (
+    COMPLETED,
+    EXECUTION_OUTCOMES,
     Diagnostics,
     RunLimits,
     RunResult,
@@ -71,12 +74,14 @@ from quality_gate.test_results import (
 
 ELISP_MINIMUM_VERSION = "30.1"
 _VERSION_TEXT_LIMIT = 128
+_ERT_SKIPPED = "ert-test-skipped"
+_EXECUTION_ERROR = next(outcome.name for outcome in EXECUTION_OUTCOMES.values() if outcome.error)
 _ERT_OUTCOMES = {
-    "ert-test-passed": (test_results.Outcome.PASSED, test_results.Outcome.FAILED),
-    "ert-test-failed": (test_results.Outcome.PASSED, test_results.Outcome.FAILED),
-    "ert-test-skipped": (test_results.Outcome.SKIPPED, test_results.Outcome.SKIPPED),
-    "ert-test-quit": (test_results.Outcome.NOT_RUN, test_results.Outcome.ERRORED),
-    "ert-test-aborted-with-non-local-exit": (test_results.Outcome.NOT_RUN, test_results.Outcome.ERRORED),
+    "ert-test-passed": (Outcome.PASSED, Outcome.FAILED),
+    "ert-test-failed": (Outcome.PASSED, Outcome.FAILED),
+    _ERT_SKIPPED: (Outcome.SKIPPED, Outcome.SKIPPED),
+    "ert-test-quit": (Outcome.NOT_RUN, Outcome.ERRORED),
+    "ert-test-aborted-with-non-local-exit": (Outcome.NOT_RUN, Outcome.ERRORED),
 }
 
 def _numeric_version(version: str) -> bool:
@@ -90,7 +95,7 @@ def _version_excerpt(version: str) -> str:
 
 
 def _version_probe_reason(child: RunResult, emacs: str) -> str | None:
-    if child.execution != "completed" or child.returncode != 0:
+    if child.execution != COMPLETED or child.returncode != 0:
         shown = _version_excerpt(child.error or child.combined_text)
         return (f"expected Emacs command {emacs!r} to report its version, got "
                 f"exit {child.returncode}, execution {child.execution}: {shown}")
@@ -121,7 +126,7 @@ def probe_version(context: AdapterContext, emacs: str) -> tuple[str | None, Chec
     start = time.monotonic()
     descriptor = context.check.descriptor
     assert descriptor is not None
-    budget = descriptor.budget(context.check.spec)
+    budget = descriptor.budget_seconds(context.check.spec)
     mark_step("Emacs version check")
     child = run([emacs, "-Q", "--batch", "--eval", "(princ emacs-version)"],
                 cwd=context.root, limits=RunLimits(budget_seconds=budget))
@@ -129,12 +134,12 @@ def probe_version(context: AdapterContext, emacs: str) -> tuple[str | None, Chec
     if reason is None:
         return child.combined_text.strip(), None
     print(f"{context.prefix}: {reason}", file=sys.stderr)
-    return None, check_result(context.check, start, "fail" if child.execution == "budget" else "unsupported",
-                               execution=child.execution, budget_seconds=budget, reason=reason,
-                               diagnostics=child.diagnostics())
+    outcome = "fail" if execution_outcome(child.execution).budget else "unsupported"
+    return None, check_result(context.check, start, outcome, execution=child.execution,
+                              budget_seconds=budget, reason=reason, diagnostics=child.diagnostics())
 
 
-def validate_report_version(document: object, version: str) -> None:
+def validate_report_version[Value](document: Value, version: str) -> None:
     """Reject a child report whose interpreter version does not match the parent probe."""
     if isinstance(document, dict) and "emacs_version" in document:
         reported = document["emacs_version"]
@@ -169,7 +174,7 @@ def _relative_path(root: Path | None, value: str, path: Path, key: str, kind: st
 
 
 def common_spec(
-    raw: dict[str, object], root: Path | None, path: Path, key: str
+    raw: RawTable, root: Path | None, path: Path, key: str
 ) -> tuple[tuple[str, ...], str, int]:
     """Read normalized Emacs load directories, executable and budget shared by lint and test checks."""
     load_path = optional_string_list(raw, "load_path", path, f"{key}.load_path")
@@ -187,16 +192,11 @@ def common_spec(
     return load_path, emacs, budget
 
 
-def _parse_spec(raw: dict[str, object], root: Path | None, path: Path, key: str) -> ElispTestsSpec:
+def _parse_spec(raw: RawTable, root: Path | None, path: Path, key: str) -> ElispTestsSpec:
     """Validate the ERT suite and its load settings against the configured source root."""
     suite = string(raw, "suite", path, f"{key}.suite")
     _relative_path(root, suite, path, f"{key}.suite", "regular file")
     return ElispTestsSpec(suite, *common_spec(raw, root, path, key))
-
-
-def lisp_string(value: str) -> str:
-    """Quote a Python string for literal interpolation into a batch Emacs form."""
-    return json.dumps(value, ensure_ascii=False)
 
 
 def _command(spec: ElispTestsSpec, root: Path, files: list[str], stage: Path, result: Path) -> list[str]:
@@ -207,15 +207,6 @@ def _command(spec: ElispTestsSpec, root: Path, files: list[str], stage: Path, re
     return [spec.emacs, "-Q", "--batch", *directories, "-l", str(stage), "--eval", form]
 
 
-def _stage(directory: Path, index: int, workers: int, ready: Path) -> None:
-    source = Path(__file__).with_name("elisp") / "qg-elisp-child.el"
-    stage = directory / "stage.el"
-    text = source.read_text(encoding="utf-8").replace("qg-elisp-child", "qg-elisp-stage")
-    if workers > 1:
-        text += f"\n(setq qg-elisp-stage--shard '({index} {workers} {lisp_string(str(ready))}))\n"
-    stage.write_text(text, encoding="utf-8")
-
-
 class _ErtResult(TypedDict):
     """Preserve the occurrence identity, native state and timing reported for one ERT case."""
     position: int
@@ -223,34 +214,27 @@ class _ErtResult(TypedDict):
     outcome: str
     expected: bool
     duration_seconds: int | float
-    worker_pid: object
-    started_at: object
-    ended_at: object
+    cpu_seconds: NotRequired[int | float]
+    worker_pid: int
+    started_at: int | float
+    ended_at: int | float
     condition: NotRequired[str]
 
 
-class _ErtDefinition(TypedDict):
-    symbol: str
-    file: str
-    position: int
-    stop_points: int
-    reached: int
-    visits: NotRequired[list[int]]
-
-
 class _ErtReport(TypedDict):
-    emacs_version: object
+    emacs_version: str
     selected: int
     passed: int
     failed: int
     skipped: int
     selected_ids: list[str]
     test_results: list[_ErtResult]
-    definitions: list[_ErtDefinition]
+    definitions: list[EdebugDefinition]
 
 
-type TestRecord = test_results.TestRecord
-type ErtTranslator = Callable[[list[_ErtResult]], list[TestRecord]]
+type ErtTranslator = Callable[[list[_ErtResult]], list[test_results.TestRecord]]
+type SuiteProbe = Callable[[Path, AdapterSpec, Path, dict[str, str] | None], test_results.SuiteEvidence]
+type SuiteTranslation = Callable[..., list[test_results.TestRecord] | test_results.UnittestEvidence]
 
 
 def ert_records(rows: list[_ErtResult]) -> list[test_results.TestRecord]:
@@ -276,99 +260,34 @@ class _Shards:
 
     def command(self, index: int) -> list[str]:
         workdir = self.workdir(index)
-        return _command(self.spec, self.root, self.selected, workdir / "stage.el", RunState(workdir).result)
-
-    def tmpdir(self, index: int) -> Path:
-        return self.temporary / f"qg-t-{index}"
-
-
-def _write_status(workdir: Path, status: int | str) -> None:
-    staged = workdir / "exit.tmp"
-    staged.write_text(json.dumps(status), encoding="utf-8")
-    staged.rename(workdir / "exit.json")
-
-
-def _launch(shards: _Shards, index: int, workers: int) -> subprocess.Popen[bytes] | None:
-    workdir = shards.workdir(index)
-    workdir.mkdir()
-    try:
-        temporary = shards.tmpdir(index)
-        temporary.mkdir(mode=0o700)
-        _stage(workdir, index, workers, shards.ready)
-        return subprocess.Popen(
-            emacs_scratch_command(tuple(shards.command(index)), workdir),
-            cwd=shards.root, stdin=subprocess.DEVNULL,
-            env=os.environ | {"TMPDIR": str(temporary)},
+        return _command(
+            self.spec, self.root, self.selected, workdir / STAGE_FILENAME, RunState(workdir).result,
         )
-    except OSError as error:
-        _write_status(workdir, str(error))
-        return None
-
-
-def _selected_worker_count(path: Path, limit: int) -> int | None:
-    try:
-        workers = load_json(path.read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        return None
-    if not isinstance(workers, int) or not _count(workers) or not 1 <= workers <= limit:
-        raise ValueError(f"expected worker count 1 through {limit}, got {workers!r}")
-    return workers
-
-
-def _record_exits(shards: _Shards, pending: dict[int, subprocess.Popen[bytes]]) -> None:
-    for index, process in list(pending.items()):
-        status = process.poll()
-        if status is not None:
-            _write_status(shards.workdir(index), status)
-            del pending[index]
-
-
-def _launch_followers(shards: _Shards, pending: dict[int, subprocess.Popen[bytes]], workers: int) -> None:
-    for index in range(1, workers):
-        child = _launch(shards, index, workers)
-        if child is not None:
-            pending[index] = child
-
-
-def _supervise() -> None:
-    raw_spec, root, selected, directory, temporary, limit = json.load(sys.stdin)
-    shards = _Shards(ElispTestsSpec(**raw_spec), Path(root), selected, Path(directory), Path(temporary))
-    first = _launch(shards, 0, limit)
-    if first is None:
-        return
-    pending = {0: first}
-    workers = None
-    while pending:
-        time.sleep(0.01)
-        _record_exits(shards, pending)
-        if workers is not None:
-            continue
-        workers = _selected_worker_count(shards.ready, limit)
-        if workers is not None:
-            _launch_followers(shards, pending, workers)
-
 
 def _run_shards(shards: _Shards, limit: int) -> RunResult:
-    argv = [sys.executable, "-I", str(Path(__file__).resolve())]
-    request = [asdict(shards.spec), str(shards.root), shards.selected, str(shards.directory),
-               str(shards.temporary), limit]
+    argv = [sys.executable, "-I", str(Path(__file__).with_name("elisp_shards.py"))]
+    commands = [
+        emacs_scratch_command(tuple(shards.command(index)), shards.workdir(index))
+        for index in range(limit)
+    ]
+    request = [str(shards.directory), str(shards.temporary), commands]
     return run(argv, cwd=shards.root, stdin=json.dumps(request).encode("utf-8"),
                limits=RunLimits(budget_seconds=shards.spec.budget_seconds))
 
 
-def _count(value: object) -> TypeGuard[int]:
+def _count[Value](value: Value) -> TypeGuard[int]:
     return isinstance(value, int) and not isinstance(value, bool) and value >= 0
 
 
-def _definition_shape(item: object) -> TypeGuard[dict[str, object]]:
+def _definition_shape[Value](item: Value) -> TypeGuard[JsonObject]:
     return isinstance(item, dict) and set(item) == {"symbol", "file", "position", "stop_points", "reached"}
 
 
-def _definition_names(item: dict[str, object]) -> bool:
+def _definition_names(item: JsonObject) -> bool:
     return isinstance(item["symbol"], str) and isinstance(item["file"], str) and bool(item["file"])
 
 
-def _definition_file(item: dict[str, object], selected: list[str]) -> bool:
+def _definition_file(item: JsonObject, selected: list[str]) -> bool:
     file = item["file"]
     assert isinstance(file, str)
     filename = Path(file)
@@ -377,18 +296,18 @@ def _definition_file(item: dict[str, object], selected: list[str]) -> bool:
     return file in selected
 
 
-def _definition_counts(item: dict[str, object]) -> bool:
+def _definition_counts(item: JsonObject) -> bool:
     position, stop_points, reached = item["position"], item["stop_points"], item["reached"]
     return (_count(position) and _count(stop_points) and _count(reached)
             and position > 0 and reached <= stop_points)
 
 
-def _definition(item: object, selected: list[str]) -> bool:
+def _definition[Value](item: Value, selected: list[str]) -> bool:
     return (_definition_shape(item) and _definition_names(item)
             and _definition_file(item, selected) and _definition_counts(item))
 
 
-def _validate_shape(document: object) -> TypeGuard[dict[str, object]]:
+def _validate_shape[Value](document: Value) -> TypeGuard[JsonObject]:
     if not isinstance(document, dict):
         raise ValueError("a JSON object")
     keys = {
@@ -400,12 +319,12 @@ def _validate_shape(document: object) -> TypeGuard[dict[str, object]]:
     return True
 
 
-def _validate_counts(document: dict[str, object]) -> None:
+def _validate_counts(document: JsonObject) -> None:
     if not all(_count(document[key]) for key in ("selected", "passed", "failed", "skipped")):
         raise ValueError("non-negative integer test counts")
 
 
-def _result_keys(row: object, label: str) -> TypeGuard[dict[str, object]]:
+def _result_keys[Value](row: Value, label: str) -> TypeGuard[JsonObject]:
     keys = {
         "position", "id", "outcome", "expected", "duration_seconds",
         "worker_pid", "started_at", "ended_at",
@@ -414,23 +333,32 @@ def _result_keys(row: object, label: str) -> TypeGuard[dict[str, object]]:
         raise ValueError(f"{label}: expected a result row with boolean expectedness")
     if not row["expected"]:
         keys.add("condition")
-    if set(row) != keys:
-        raise ValueError(f"{label}: expected result keys {sorted(keys)}, got {sorted(row)}")
+    if set(row) - {"cpu_seconds"} != keys:
+        raise ValueError(
+            f"{label}: expected result keys {sorted(keys)} with optional cpu_seconds, got {sorted(row)}"
+        )
     return True
 
 
-def _result_duration(duration: object) -> bool:
+def _result_duration[Value](duration: Value) -> bool:
     return (isinstance(duration, (int, float)) and type(duration) in (int, float)
             and 0 <= duration <= sys.float_info.max)
 
 
-def _validate_unexpected_result(row: dict[str, object], label: str) -> None:
+def _validate_result_times[Value](row: Mapping[str, Value], label: str) -> None:
+    if not _result_duration(row["duration_seconds"]):
+        raise ValueError(f"{label}: invalid duration {row['duration_seconds']!r}")
+    if not _result_duration(row.get("cpu_seconds", 0)):
+        raise ValueError(f"{label}: invalid CPU time {row['cpu_seconds']!r}")
+
+
+def _validate_unexpected_result(row: JsonObject, label: str) -> None:
     condition = row["condition"]
-    if row["outcome"] == "ert-test-skipped" or not isinstance(condition, str) or not condition:
+    if row["outcome"] == _ERT_SKIPPED or not isinstance(condition, str) or not condition:
         raise ValueError(f"{label}: invalid unexpected result condition")
 
 
-def _validate_result(row: object, position: int, name: str) -> TypeGuard[_ErtResult]:
+def _validate_result[Value](row: Value, position: int, name: str) -> TypeGuard[_ErtResult]:
     label = f"ERT selection position {position} ({name!r})"
     if not _result_keys(row, label):
         raise AssertionError("validation returned without a verdict")
@@ -440,21 +368,17 @@ def _validate_result(row: object, position: int, name: str) -> TypeGuard[_ErtRes
     return True
 
 
-def _validate_result_outcome(row: dict[str, object], label: str) -> None:
+def _validate_result_outcome(row: JsonObject, label: str) -> None:
     outcome = row["outcome"]
     if not isinstance(outcome, str) or outcome not in _ERT_OUTCOMES:
         raise ValueError(f"{label}: invalid native outcome {outcome!r}")
-    if not _result_duration(row["duration_seconds"]):
-        raise ValueError(f"{label}: invalid duration {row['duration_seconds']!r}")
+    _validate_result_times(row, label)
     if not row["expected"]:
         _validate_unexpected_result(row, label)
 
 
 def _ert_record(row: _ErtResult) -> test_results.TestRecord:
-    try:
-        interval = resources.boundary(row["worker_pid"], row["started_at"], row["ended_at"])
-    except ValueError as error:
-        raise ValueError(f"ERT selection position {row['position']} ({row['id']!r}): {error}") from error
+    interval = resources.Boundary(row["worker_pid"], float(row["started_at"]), float(row["ended_at"]))
     native, expected = row["outcome"], row["expected"]
     expected_outcome, unexpected_outcome = _ERT_OUTCOMES[native]
     outcome = expected_outcome if expected else unexpected_outcome
@@ -467,10 +391,11 @@ def _ert_record(row: _ErtResult) -> test_results.TestRecord:
         row["position"],
         interval,
         expected=expected,
+        cpu_seconds=row.get("cpu_seconds"),
     )
 
 
-def _validate_selected_ids(ids: list[object]) -> TypeGuard[list[str]]:
+def _validate_selected_ids[Value](ids: list[Value]) -> TypeGuard[list[str]]:
     seen = set()
     for position, name in enumerate(ids):
         if not isinstance(name, str) or not name or name in seen:
@@ -479,17 +404,19 @@ def _validate_selected_ids(ids: list[object]) -> TypeGuard[list[str]]:
     return True
 
 
-def _validate_rows(ids: list[str], rows: list[object], positions: range) -> TypeGuard[list[_ErtResult]]:
+def _validated_rows[Value](ids: list[str], rows: list[Value], positions: range) -> list[_ErtResult]:
+    validated: list[_ErtResult] = []
     for offset, position in enumerate(positions):
         name = ids[position]
         if offset >= len(rows):
             raise ValueError(f"ERT selection position {position} ({name!r}): missing result")
         row = rows[offset]
-        _validate_result(row, position, name)
+        if _validate_result(row, position, name):
+            validated.append(row)
     if len(rows) > len(positions):
         raise ValueError(f"unexpected ERT result beyond {len(positions)} assigned rows: "
                          f"{rows[len(positions)]!r}")
-    return True
+    return validated
 
 
 def _compare_selection(expected: list[str], actual: list[str]) -> None:
@@ -500,8 +427,13 @@ def _compare_selection(expected: list[str], actual: list[str]) -> None:
 
 
 def _validate_result_totals(
-    document: dict[str, object], selected: int, rows: list[_ErtResult], translate: ErtTranslator
+    document: JsonObject, selected: int, rows: list[_ErtResult], translate: ErtTranslator
 ) -> None:
+    for row in rows:
+        try:
+            resources.boundary(row["worker_pid"], row["started_at"], row["ended_at"])
+        except ValueError as error:
+            raise ValueError(f"ERT selection position {row['position']} ({row['id']!r}): {error}") from error
     counts = test_results.ert_native_counts(test_results.translate(translate, rows))
     native_counts = {key: document[key] for key in counts}
     if (selected, counts) != (document["selected"], native_counts):
@@ -511,7 +443,7 @@ def _validate_result_totals(
 
 
 def _validate_results(
-    document: dict[str, object],
+    document: JsonObject,
     index: int,
     workers: int,
     expected: list[str] | None,
@@ -527,21 +459,19 @@ def _validate_results(
     if expected is not None:
         _compare_selection(expected, ids)
     positions = range(index, len(ids), workers)
-    if not _validate_rows(ids, rows, positions):
-        raise AssertionError("validation returned without a verdict")
-    _validate_result_totals(document, len(positions), rows, translate)
+    _validate_result_totals(document, len(positions), _validated_rows(ids, rows, positions), translate)
 
 
 def _reached(visits: list[int]) -> int:
     return sum(count > 0 for count in visits)
 
 
-def _valid_visits(item: dict[str, object], visits: object) -> bool:
+def _valid_visits[Value](item: JsonObject, visits: Value) -> bool:
     return (isinstance(visits, list) and len(visits) == item["stop_points"]
             and all(map(_count, visits)) and _reached(visits) == item["reached"])
 
 
-def _definition_report(item: object, selected: list[str], workers: int) -> bool:
+def _definition_report[Value](item: Value, selected: list[str], workers: int) -> bool:
     if workers == 1 or not isinstance(item, dict):
         return _definition(item, selected)
     fields = item.copy()
@@ -549,7 +479,7 @@ def _definition_report(item: object, selected: list[str], workers: int) -> bool:
     return _definition(fields, selected) and _valid_visits(fields, visits)
 
 
-def _validate_definitions(document: dict[str, object], selected: list[str], workers: int) -> None:
+def _validate_definitions(document: JsonObject, selected: list[str], workers: int) -> None:
     definitions = document["definitions"]
     if not isinstance(definitions, list):
         raise ValueError("a list of valid instrumented definitions")
@@ -590,8 +520,8 @@ class _ErtCompletion:
     sampler: resources.Sampler
 
 
-def _validate_document(
-    document: object,
+def _validate_document[Value](
+    document: Value,
     *,
     translate: ErtTranslator = ert_records,
     selection: _ShardSelection,
@@ -611,8 +541,8 @@ def _validate_document(
     return document
 
 
-def _valid_document(
-    document: object,
+def _valid_document[Value](
+    document: Value,
     translate: ErtTranslator,
     *,
     selection: _ErtValidation,
@@ -629,31 +559,32 @@ class _ErrorReport(TypedDict):
     error: str
 
 
-def _error_document(document: object) -> TypeGuard[_ErrorReport]:
+def _error_document[Value](document: Value) -> TypeGuard[_ErrorReport]:
     if not isinstance(document, dict) or set(document) != {"error"}:
         return False
     error = document["error"]
     return isinstance(error, str) and bool(error)
 
 
-def _read_document(path: Path) -> object:
+def _read_document(path: Path) -> JsonObject | None:
     try:
-        return read_result(path, load_json)
+        document = read_result(path, load_json)
+        return document if isinstance(document, dict) else None
     except (OSError, ValueError, RecursionError) as error:
         raise ValueError(f"a JSON result document, got {error}") from error
 
 
-def _definition_location(item: _ErtDefinition) -> tuple[str, int, str]:
+def _definition_location(item: EdebugDefinition) -> tuple[str, int, str]:
     return item["file"], item["position"], item["symbol"]
 
 
-def _definition_signature(item: _ErtDefinition | None) -> tuple[str, int, str, int] | None:
+def _definition_signature(item: EdebugDefinition | None) -> tuple[str, int, str, int] | None:
     if item is not None:
         return (*_definition_location(item), item["stop_points"])
     return None
 
 
-def _sum_definitions(first: list[_ErtDefinition], current: list[_ErtDefinition]) -> None:
+def _sum_definitions(first: list[EdebugDefinition], current: list[EdebugDefinition]) -> None:
     expected = sorted(first, key=_definition_location)
     actual = sorted(current, key=_definition_location)
     for previous, definition in zip_longest(expected, actual):
@@ -702,7 +633,7 @@ def _suite_collision(context: AdapterContext, selected: list[str], start: float)
             return tests_result(
                        reason,
                        configuration_error=True,
-                       evidence=TestEvidence(outcome="error"),
+                       evidence=TestEvidence(outcome=_EXECUTION_ERROR),
                        source=TimedCheck(check=context.check, spec=spec, start=start, prefix=context.prefix))
     return None
 
@@ -710,7 +641,7 @@ def _suite_collision(context: AdapterContext, selected: list[str], start: float)
 def _missing_child_status(child: RunResult, path: Path) -> RunResult:
     if not execution_outcome(child.execution).completed:
         return child
-    return replace(child, returncode=None, execution="error",
+    return replace(child, returncode=None, execution=_EXECUTION_ERROR,
                    error=f"missing status {path.name}, supervisor exit {child.returncode}")
 
 
@@ -722,10 +653,10 @@ def _child_status(shards: _Shards, index: int, group: RunResult) -> RunResult:
     except FileNotFoundError:
         return _missing_child_status(child, path)
     if isinstance(status, str):
-        return replace(child, returncode=None, execution="error", error=status)
+        return replace(child, returncode=None, execution=_EXECUTION_ERROR, error=status)
     if type(status) is not int:
         raise ValueError(f"expected an exit status, got {status!r}")
-    return replace(child, returncode=status, execution="signal" if status < 0 else "completed")
+    return replace(child, returncode=status, execution="signal" if status < 0 else COMPLETED)
 
 
 class _ChildProcessError(GateError):
@@ -745,7 +676,7 @@ def _require_child_execution(child: RunResult, command: str) -> None:
         raise _ChildProcessError(f"expected Emacs command {command!r}, got {child.error}")
 
 
-def _read_child_document(path: Path, child: RunResult, version: str) -> object:
+def _read_child_document(path: Path, child: RunResult, version: str) -> JsonObject | None:
     try:
         document = _read_document(path)
     except ValueError as error:
@@ -828,7 +759,7 @@ def _group_failures(group: RunResult) -> list[_ShardFailure]:
 def _shard_reports(
     shards: _Shards, limit: int, version: str, group: RunResult
 ) -> tuple[list[_ErtReport], list[_ShardFailure]]:
-    reported_workers = _selected_worker_count(shards.ready, limit)
+    reported_workers = selected_worker_count(shards.ready, limit)
     workers = reported_workers or 1
     documents: dict[int, _ErtReport] = {}
     failures: list[_ShardFailure] = []
@@ -865,7 +796,7 @@ def _finish_shards(
     if failures:
         reason = "; ".join(f"child {index}: {detail}" for index, detail, _, _ in failures)
         _, _, outcome, child = max(
-            failures, key=lambda item: (item[3].execution == "budget", item[2] == "fail"),
+            failures, key=lambda item: (execution_outcome(item[3].execution).budget, item[2] == "fail"),
         )
         result = tests_result(
             reason,
@@ -937,7 +868,9 @@ def _run_suite(context: AdapterContext, sampler: resources.Sampler) -> CheckResu
         return tests_result(
             reason,
             configuration_error=True,
-            evidence=TestEvidence(outcome="error", execution="error", diagnostics=Diagnostics(error=reason)),
+            evidence=TestEvidence(
+                outcome=_EXECUTION_ERROR, execution=_EXECUTION_ERROR, diagnostics=Diagnostics(error=reason),
+            ),
             source=TimedCheck(check=context.check, spec=spec, start=start, prefix=context.prefix),
         )
     temporary = temporary_test_directory()
@@ -970,18 +903,37 @@ _SUITE_PROBE = r"""
         (puthash id file tests)))
     selected))
 
-(defun qg-elisp-probe--outcomes (selected outcomes)
+(defun qg-elisp-probe--assertions (form)
+  (when (consp form)
+    (pcase (car form)
+      ((or 'should 'should-not 'should-error) (list form))
+      ('quote nil)
+      (_ (cl-loop for tail on form while (consp tail)
+                  nconc (qg-elisp-probe--assertions (car tail)))))))
+
+(defun qg-elisp-probe--failure (condition)
+  (pcase condition
+    (`(ert-test-failed . ,_) [["assertion" nil nil]])
+    (`(,(or 'void-function 'void-variable) ,(and name (pred symbolp)))
+     (vector (vector "missing_definition" (symbol-name name) nil)))
+    (_ [["other" nil nil]])))
+
+(defun qg-elisp-probe--outcomes (selected outcomes failures)
   (when selected
-    (let* ((stats (ert-run-tests-batch (cons 'member selected)))
-           (results (alist-get 'test_results (qg-elisp-stage--test-results stats))))
-      (mapc
-       (lambda (row)
-         (puthash (alist-get 'id row)
-                  (cond ((equal (alist-get 'outcome row) "ert-test-skipped") "skipped")
-                        ((eq (alist-get 'expected row) :json-false) "failed")
-                        (t "passed"))
-                  outcomes))
-       results))))
+    (let ((stats (ert-run-tests-batch (cons 'member selected))))
+      (cl-loop for test across (ert--stats-tests stats)
+               for result across (ert--stats-test-results stats)
+               for id = (qg-elisp-stage--test-id test)
+               when (ert-test-result-p result)
+               do (puthash id
+                           (cond ((ert-test-skipped-p result) "skipped")
+                                 ((ert-test-result-expected-p test result) "passed")
+                                 (t "failed"))
+                           outcomes)
+               when (ert-test-result-with-condition-p result)
+               do (puthash id (qg-elisp-probe--failure
+                               (ert-test-result-with-condition-condition result))
+                           failures)))))
 
 (defun qg-elisp-probe (root suite report request)
   (let* ((requested (with-temp-buffer
@@ -990,9 +942,20 @@ _SUITE_PROBE = r"""
          (origins (make-hash-table :test 'equal))
          (errors (make-hash-table :test 'equal))
          (tests (make-hash-table :test 'equal))
+         (forms (make-hash-table :test 'equal))
+         (definitions (make-hash-table :test 'equal))
+         (assertions (make-hash-table :test 'equal))
          (outcomes (make-hash-table :test 'equal))
+         (failures (make-hash-table :test 'equal))
+         (collection-failures (make-hash-table :test 'equal))
+         (expand (cdr (symbol-function 'ert-deftest)))
          (register (symbol-function 'ert-set-test)))
-    (cl-letf (((symbol-function 'ert-set-test)
+    (cl-letf (((symbol-function 'ert-deftest)
+               (cons 'macro
+                     (lambda (&rest definition)
+                       (puthash (symbol-name (car definition)) definition forms)
+                       (apply expand definition))))
+              ((symbol-function 'ert-set-test)
                (lambda (name test)
                  (when load-file-name
                    (puthash (symbol-name name) (file-relative-name load-file-name root) origins))
@@ -1002,29 +965,41 @@ _SUITE_PROBE = r"""
            root suite
            (lambda (selector)
              (let ((selected (qg-elisp-probe--collect (or selector t) origins tests)))
-               (when (hash-table-p requested)
-                 (qg-elisp-probe--outcomes
-                  (cl-remove-if-not
-                   (lambda (test)
-                     (let ((id (qg-elisp-stage--test-id test)))
-                       (equal (gethash id requested) (gethash id tests))))
-                   selected)
-                  outcomes)))))
-        (error (puthash "<suite startup>" (error-message-string failure) errors))))
+               (if (hash-table-p requested)
+                   (qg-elisp-probe--outcomes
+                    (cl-remove-if-not
+                     (lambda (test)
+                       (let ((id (qg-elisp-stage--test-id test)))
+                         (equal (gethash id requested) (gethash id tests))))
+                     selected)
+                    outcomes failures)
+                 (maphash (lambda (id _file)
+                            (when-let* ((form (gethash id forms)))
+                              (let ((print-length nil) (print-level nil) (print-circle t))
+                                (puthash id (prin1-to-string (cons 'ert-deftest form)) definitions)
+                                (puthash id (secure-hash
+                                             'sha256 (prin1-to-string
+                                                      (qg-elisp-probe--assertions (cddr form))))
+                                         assertions))))
+                          tests)))))
+        (error (puthash "<suite startup>" (error-message-string failure) errors)
+               (puthash "<suite startup>" (qg-elisp-probe--failure failure) collection-failures))))
     (qg-elisp-stage--write report
                            `((tests . ,tests) (outcomes . ,outcomes)
-                             (collection_errors . ,errors)))))
+                             (collection_errors . ,errors) (definitions . ,definitions)
+                             (assertions . ,assertions) (failures . ,failures)
+                             (collection_failures . ,collection-failures)))))
 """
 
 def probe_suite(
-    root: Path, spec: object, directory: Path, selection: dict[str, str] | None,
+    root: Path, spec: AdapterSpec, directory: Path, selection: dict[str, str] | None,
 ) -> test_results.SuiteEvidence:
     """Read discovered ERT IDs or run a selected subset and return comparable outcome evidence."""
     assert isinstance(spec, ElispTestsSpec)
     state = RunState(directory)
     report = state.result
-    stage = directory / "stage.el"
-    _stage(directory, 0, 1, report)
+    stage = directory / STAGE_FILENAME
+    stage_worker(directory, 0, 1, report)
     with stage.open("a", encoding="utf-8") as stream:
         stream.write(_SUITE_PROBE)
     request = state.write_request(selection, excluded=())
@@ -1057,7 +1032,3 @@ ADAPTER = AdapterDescriptor(
     measures="tree",
     layer="no_debt",
 )
-
-
-if __name__ == "__main__":
-    _supervise()

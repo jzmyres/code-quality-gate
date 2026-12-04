@@ -5,7 +5,6 @@ import argparse
 import contextlib
 import io
 import json
-import os
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -22,68 +21,28 @@ from .files import (
     resolve_repo,
     resolve_scope,
 )
-from .gate_result import PATH_FIELD, PREFLIGHT_SCOPE, add_scope, error_document, read_repository_map
-from .policy import LAYER_ORDER, AdapterName, CheckDef, Config, GateError, UsageError
-from .runner import ScratchCleanupError, scratch_run
+from .gate_result import (
+    NAME_FIELD,
+    PATH_FIELD,
+    PREFLIGHT_SCOPE,
+    add_scope,
+    error_document,
+    read_repository_map,
+)
+from .policy import HYGIENE, INVENTORY, LAYER_ORDER, AdapterName, Config, GateError, UsageError
+from .runner import ScratchCleanupError, apply_memory_limit, scratch_run
 from .tools import (
     command_tools_fetch,
     command_tools_path,
     default_lock_path,
     load_tools,
+    tool_cache_override,
 )
-from .trust import prepare_trust
+from .trust import Trust, prepare_trust
 from .worklist import command_debt, command_worklist
 
-AGENT_SANDBOX_ENV = "QG_AGENT"
-AGENT_REFUSAL = (
-    "qg.py: check: refused inside an agent sandbox (QG_AGENT=1): "
-    "selected checks run a test suite: {refused}. "
-    "the runner's gate runs the test suites once per candidate and returns "
-    "its log; run focused tests directly, or a static check with --only NAME; "
-    "allowed here: {allowed}"
-)
-
-
-def _agent_allowed_check_names(config: Config) -> str:
-    """The policy's check ids whose adapters do not run a suite."""
-    return ", ".join(
-        check.id for check in config.checks.values()
-        if not ADAPTERS[check.adapter].runs_suite
-    )
-
-
-def _agent_selected_checks(
-    config: Config, only_ids: list[str] | None
-) -> list[CheckDef]:
-    """The checks `check` selects, exactly as the check command selects them."""
-    if only_ids is None:
-        return list(config.checks.values())
-    identifiers = checks.selected_check_ids(config, only_ids)
-    assert identifiers is not None
-    return [config.checks[identifier] for identifier in identifiers if identifier in config.checks]
-
-
-def _agent_refusal(config: Config, selected: list[CheckDef]) -> str | None:
-    """The refusal message when a selected check runs a whole test suite."""
-    refused = [
-        check for check in selected
-        if ADAPTERS[check.adapter].runs_suite
-    ]
-    if not refused:
-        return None
-    return AGENT_REFUSAL.format(
-        refused=", ".join(f"{check.id} ({check.adapter})" for check in refused),
-        allowed=_agent_allowed_check_names(config) or "none",
-    )
-
-
-def _refuse_in_agent_sandbox(config: Config, only_ids: list[str] | None) -> None:
-    """Refuse a suite-running check inside an agent sandbox, before it runs."""
-    if os.environ.get(AGENT_SANDBOX_ENV) != "1":
-        return
-    message = _agent_refusal(config, _agent_selected_checks(config, only_ids))
-    if message is not None:
-        raise UsageError(message)
+_CHECK_COMMAND = "check"
+_MAP_COMMAND = "map"
 
 
 class _Parser(argparse.ArgumentParser):
@@ -123,17 +82,18 @@ def _build_parser() -> argparse.ArgumentParser:
         metavar="DIR",
         help="top level of the git work tree (default: current directory)",
     )
+    parser.add_argument("--tools-dir", metavar="DIR", help="cache directory for pinned tools")
     commands = parser.add_subparsers(
         dest="command", required=True, parser_class=_Parser
     )
 
-    inventory = commands.add_parser("inventory", help="classify every file")
+    inventory = commands.add_parser(INVENTORY, help="classify every file")
     inventory.add_argument(
         "--list", dest="list_class", metavar="CLASS", help="print one class's files"
     )
     _add_policy_from_argument(inventory)
     _add_allow_protected_argument(inventory)
-    commands.add_parser("hygiene", help="check ignored and oversized files")
+    commands.add_parser(HYGIENE, help="check ignored and oversized files")
     tools = commands.add_parser("tools", help="manage pinned external tools")
     tool_commands = tools.add_subparsers(
         dest="tools_command", required=True, parser_class=_Parser
@@ -146,8 +106,8 @@ def _build_parser() -> argparse.ArgumentParser:
         help="verify cached installs offline (use python3 -BI for no bytecode writes)",
     )
     path = tool_commands.add_parser(PATH_FIELD, help="print a pinned tool's binary")
-    path.add_argument("name", metavar="NAME")
-    check = commands.add_parser("check", help="run every configured check")
+    path.add_argument(NAME_FIELD, metavar="NAME")
+    check = commands.add_parser(_CHECK_COMMAND, help="run every configured check")
     check.add_argument("--base", metavar="REV", help="target the merge base with REV (default: main)")
     check.add_argument("--full", action="store_true", help="run full verification")
     check.add_argument("--diff-base", metavar="REV", help="judge diff-sensitive checks from REV")
@@ -235,7 +195,8 @@ def _build_parser() -> argparse.ArgumentParser:
         help="write one JSON debt document to stdout",
     )
     mapping = commands.add_parser(
-        "map", help="project a saved check result into a repository map with available churn and hotspots",
+        _MAP_COMMAND,
+        help="project a saved check result into a repository map with available churn and hotspots",
     )
     mapping.add_argument("result", metavar="RESULT.json")
     mapping.add_argument("--output", metavar="PATH", help="write the map to PATH instead of stdout")
@@ -245,6 +206,7 @@ def _build_parser() -> argparse.ArgumentParser:
 @dataclass(frozen=True)
 class _Options:
     repo: str | None = None
+    tools_dir: str | None = None
     command: str = ""
     list_class: str | None = None
     policy_from: str | None = None
@@ -276,7 +238,7 @@ class _Options:
     def check_scope(self) -> CheckScope | None:
         if self.command == PREFLIGHT_SCOPE:
             return CheckScope(PREFLIGHT_SCOPE)
-        if self.command != "check":
+        if self.command != _CHECK_COMMAND:
             return None
         return requested_scope(full=self.full, only=self.only, base=self.base, prune=bool(self.prune))
 
@@ -342,7 +304,7 @@ def _reject_nul(raw: list[str]) -> None:
 
 
 def _run_builtin(root: Path, config: Config, args: _Options) -> int:
-    if args.command == "inventory":
+    if args.command == INVENTORY:
         return command_inventory(root, config, args.list_class)
     return command_hygiene(root, config)
 
@@ -350,9 +312,6 @@ def _run_builtin(root: Path, config: Config, args: _Options) -> int:
 def _dispatch(root: Path, config: Config, args: _Options, scope: CheckScope | None) -> int:
     if args.command in STANDALONE_BUILTINS:
         return _run_builtin(root, config, args)
-    if args.command == "worklist":
-        return command_worklist(root, config, args.check_ids, json_output=args.json)
-    _refuse_in_agent_sandbox(config, args.only)
     return checks.command_check(
         root,
         config,
@@ -383,16 +342,6 @@ def _run_tools(args: _Options) -> int:
     return command_tools_path(lock, args.name)
 
 
-def _map_json(args: _Options) -> str:
-    source = Path(args.result)
-    try:
-        projection = read_repository_map(source, checks.DECISION_MESSAGES, adapters=ADAPTERS)
-        snapshot = json.dumps(projection, indent=2, allow_nan=False)
-    except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError) as error:
-        raise UsageError(f"map: invalid check result {args.result}: {error}") from error
-    return snapshot + "\n"
-
-
 def _write_map(path: str, snapshot: str) -> None:
     try:
         Path(path).write_text(snapshot, encoding="utf-8")
@@ -401,7 +350,12 @@ def _write_map(path: str, snapshot: str) -> None:
 
 
 def _run_map(args: _Options) -> int:
-    snapshot = _map_json(args)
+    source = Path(args.result)
+    try:
+        projection = read_repository_map(source, checks.DECISION_MESSAGES, adapters=ADAPTERS)
+        snapshot = json.dumps(projection, indent=2, allow_nan=False) + "\n"
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError) as error:
+        raise UsageError(f"map: invalid check result {args.result}: {error}") from error
     if args.output is None:
         print(snapshot, end="")
     else:
@@ -409,19 +363,18 @@ def _run_map(args: _Options) -> int:
     return 0
 
 
-def _run_trusted_check(root: Path, args: _Options, invocation: _Invocation) -> int:
-    if args.prune:
-        raise UsageError(
-            "qg.py: --prune: cannot be combined with --policy-from"
-        )
+def _load_trust(root: Path, args: _Options, invocation: _Invocation) -> Trust:
     assert args.policy_from is not None
     trust = prepare_trust(root, args.policy_from, args.allow_protected)
     invocation.loaded_digest = trust.config.policy_sha256
-    try:
-        _refuse_in_agent_sandbox(trust.config, args.only)
-    except UsageError:
+    return trust
+
+
+def _run_trusted_check(root: Path, args: _Options, invocation: _Invocation) -> int:
+    trust = _load_trust(root, args, invocation)
+    if args.prune and not trust.config.policy_from_trusted_directory:
         trust.close()
-        raise
+        raise UsageError("--prune: put the reviewed replacement policy in the trusted directory first")
     return checks.command_check(
         root,
         trust.config,
@@ -440,9 +393,7 @@ def _run_trusted_check(root: Path, args: _Options, invocation: _Invocation) -> i
 
 
 def _run_trusted_inventory(root: Path, args: _Options, invocation: _Invocation) -> int:
-    assert args.policy_from is not None
-    trust = prepare_trust(root, args.policy_from, args.allow_protected)
-    invocation.loaded_digest = trust.config.policy_sha256
+    trust = _load_trust(root, args, invocation)
     try:
         if trust.report_blocked():
             return 1
@@ -462,7 +413,13 @@ def _run_trusted_preflight(root: Path, args: _Options, invocation: _Invocation) 
     trust = prepare_trust(root, args.policy_from, args.allow_protected)
     invocation.loaded_digest = trust.config.policy_sha256
     try:
-        selected = _agent_selected_checks(trust.config, args.only or [])
+        identifiers = checks.selected_check_ids(trust.config, args.only or [])
+        assert identifiers is not None
+        selected = [
+            trust.config.checks[identifier]
+            for identifier in identifiers
+            if identifier in trust.config.checks
+        ]
         refused = [
             check.id for check in selected
             if ADAPTERS[check.adapter].runs_suite or check.adapter == AdapterName.COMMAND
@@ -481,10 +438,13 @@ def _run_trusted_preflight(root: Path, args: _Options, invocation: _Invocation) 
     )
 
 
+_STANDALONE_COMMANDS = {"tools": _run_tools, _MAP_COMMAND: _run_map}
+
+
 _TRUSTED_COMMANDS = {
-    "check": _run_trusted_check,
-    "inventory": _run_trusted_inventory,
-    "preflight": _run_trusted_preflight,
+    _CHECK_COMMAND: _run_trusted_check,
+    INVENTORY: _run_trusted_inventory,
+    PREFLIGHT_SCOPE: _run_trusted_preflight,
 }
 
 
@@ -554,25 +514,21 @@ def _run_gate(root: Path, args: _Options, invocation: _Invocation) -> int:
     config = load_config(root)
     invocation.loaded_digest = config.policy_sha256
     load_tools(default_lock_path())
+    if args.command == "worklist":
+        return command_worklist(root, config, args.check_ids, json_output=args.json)
     return _dispatch(root, config, args, invocation.scope)
 
 
 def _report_cli_error(
     error: GateError, root: Path | None, args: _Options, raw: list[str], invocation: _Invocation,
 ) -> int:
-    if not isinstance(error, UsageError) and args.command not in {"check", PREFLIGHT_SCOPE}:
+    if not isinstance(error, UsageError) and args.command not in {_CHECK_COMMAND, PREFLIGHT_SCOPE}:
         raise error
-    if "--json" in raw and args.command != "map":
+    if "--json" in raw and args.command != _MAP_COMMAND:
         _print_error_document(root, str(error), raw, args, invocation)
     notes: tuple[str, ...] = tuple(vars(error).get("__notes__", ()))
     print(error, *notes, sep="\n", file=sys.stderr)
     return error.exit_code
-
-
-def _run_standalone(args: _Options) -> int:
-    if args.command == "tools":
-        return _run_tools(args)
-    return _run_map(args)
 
 
 def _resolve_check_scope(root: Path, args: _Options, invocation: _Invocation) -> None:
@@ -580,22 +536,19 @@ def _resolve_check_scope(root: Path, args: _Options, invocation: _Invocation) ->
         resolve_scope(root, invocation.scope, args.base, args.diff_base)
 
 
-def _main(raw: list[str]) -> int:
+def _main(raw: list[str], args: _Options) -> int:
     root: Path | None = None
-    args = _Options()
     invocation = _Invocation()
     try:
-        _reject_nul(raw)
-        args, error = _read_options(raw)
-        if error is not None:
-            raise error
-        if args.command in {"tools", "map"}:
-            return _run_standalone(args)
-        with scratch_run():
-            _requested_check_scope(args, invocation)
-            root = resolve_repo(args.repo)
-            _resolve_check_scope(root, args, invocation)
-            return _run_gate(root, args, invocation)
+        with tool_cache_override(args.tools_dir):
+            standalone = _STANDALONE_COMMANDS.get(args.command)
+            if standalone is not None:
+                return standalone(args)
+            with scratch_run():
+                _requested_check_scope(args, invocation)
+                root = resolve_repo(args.repo)
+                _resolve_check_scope(root, args, invocation)
+                return _run_gate(root, args, invocation)
     except ScratchCleanupError as error:
         print(error, file=sys.stderr)
         return error.exit_code
@@ -604,4 +557,16 @@ def _main(raw: list[str]) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    return _main(list(sys.argv[1:] if argv is None else argv))
+    """Run a gate command, applying the process-wide memory limit at CLI startup."""
+    raw = list(sys.argv[1:] if argv is None else argv)
+    args = _Options()
+    try:
+        _reject_nul(raw)
+        args, error = _read_options(raw)
+        if error is not None:
+            raise error
+        if argv is None:
+            print(apply_memory_limit(), file=sys.stderr)
+    except UsageError as error:
+        return _report_cli_error(error, None, args, raw, _Invocation())
+    return _main(raw, args)
