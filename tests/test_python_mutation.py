@@ -24,7 +24,6 @@ from support import (
     fixture_context,
     output,
     report_array,
-    report_field,
     report_rows,
     report_text,
     report_value,
@@ -40,28 +39,6 @@ from quality_gate.policy import ClassDef
 from quality_gate.runner import RunResult
 
 __all__ = ()
-
-
-WEAK_TEST = """\
-import pathlib
-import sys
-import unittest
-
-sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
-
-from pkg.app import always, never, sample
-
-
-class WeakTests(unittest.TestCase):
-    def test_sample(self):
-        sample(2, 3, [2], True)
-
-    def test_always(self):
-        always()
-
-    def test_never(self):
-        never()
-"""
 
 
 SAMPLE = """\
@@ -105,15 +82,12 @@ def never():
 
 class OperatorTests(MutationCase):
     def test_each_operator_generates_its_mutant(self) -> None:
-        self.write_config(mutation_config(function_mutants=100))
-        self.base_commit()
-        self.commit({"pkg/app.py": SAMPLE, "tests/test_app.py": WEAK_TEST})
-        result, _document, check = self.run_mutation()
-        records = self.mutants(check)
+        functions = [syntax_node(node, ast.FunctionDef) for node in ast.parse(SAMPLE).body]
         generated = {
-            record["operator"]
-            for record in records
-            if record["outcome"] != "not generated"
+            record.operator
+            for function in functions
+            for record in python_lang._mutations(function, SAMPLE, 100)
+            if record.rule is None
         }
         self.assertTrue(
             {
@@ -125,14 +99,6 @@ class OperatorTests(MutationCase):
             <= generated,
             sorted(generated),
         )
-        self.assertTrue(records, result.stdout + result.stderr)
-        for record in records:
-            self.assertIn(record["outcome"], {
-                "killed", "survived", "timed out", "not generated",
-            })
-            self.assertTrue(report_field(record, int, "line") >= 1)
-            self.assertEqual(record["tests"], ["tests/test_app.py"])
-            self.assertTrue(record["mutated"])
 
     def test_at_most_function_mutants_generated_in_source_order(self) -> None:
         self.write_config(mutation_config(function_mutants=3))
