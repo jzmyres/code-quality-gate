@@ -72,8 +72,8 @@ measure
 """,
     ),
     "PTW-SU": ("", 'render() { printf "%s" "$@"; }\nrender one\n'),
-    "SCC": ("", "first() { second; }\nsecond() { third; }\nthird() { :; }\nfirst\n"),
-    "LTC": ("", """first() {
+    "SCC": ("", "scc_first() { scc_second; }\nscc_second() { scc_third; }\nscc_third() { :; }\nscc_first\n"),
+    "LTC": ("", """ltc_first() {
     printf '%s' "$1"
     if test -n "$1"; then
         printf '%s' "$2"
@@ -82,7 +82,7 @@ measure
     fi
     printf '%s' "$1"
 }
-second() {
+ltc_second() {
     printf '%d' "$2"
     if test -n "$2"; then
         printf '%d' "$3"
@@ -91,8 +91,8 @@ second() {
     fi
     printf '%d' "$2"
 }
-first 1 2 3
-second 1 2 3
+ltc_first 1 2 3
+ltc_second 1 2 3
 """),
     "UNCALLED": ("", "forgotten() { :; }\n"),
     "clean": ("", """export_value() { printf "%s" "$1"; }
@@ -159,9 +159,9 @@ max_chain = 2
 reasons.max_chain = "make the fixture chain exceed the cutoff"
 """)
 
-    def assert_rules(self, suffix: str, cases: dict[str, tuple[str, str]]) -> None:
-        self.configure_shape(suffix)
-        path = f"src/sample.{suffix}"
+    def assert_rules(self, cases: dict[str, tuple[str, str]]) -> None:
+        self.configure_shape("el")
+        path = "src/sample.el"
         self.commit_all("base")
         for rule, (before, after) in cases.items():
             with self.subTest(rule=rule):
@@ -183,6 +183,18 @@ reasons.max_chain = "make the fixture chain exceed the cutoff"
                 finally:
                     self.git("checkout", "--", path)
 
+    def assert_single_shape_run(self, expected: dict[str, str], functions: int) -> None:
+        result, document = self.run_json("--only", "shape", env=self.default_tool_env())
+        check = self.check_by_id(document, "shape")
+        findings = report_rows(check, "findings")
+        self.assertEqual({
+            report_text(report_rows(item, "locations")[0], "path"): report_text(item, "measurement", "rule")
+            for item in findings
+        }, expected, output(result))
+        self.assertEqual(len(findings), len(expected), output(result))
+        self.assertEqual(check["outcome"], "fail", output(result))
+        self.assertEqual(report_field(check, int, "measurement", "functions"), functions, output(result))
+
     def test_elisp_rules(self) -> None:
         self.configure_shape("el")
         self.add_file("tests/shape-suite.el", """\
@@ -198,23 +210,13 @@ reasons.max_chain = "make the fixture chain exceed the cutoff"
         for rule, (_, after) in ELISP_CASES.items():
             self.add_file(f"src/{rule.lower()}.el", after)
 
-        result, document = self.run_json("--only", "shape", env=self.default_tool_env())
-        check = self.check_by_id(document, "shape")
-        findings = report_rows(check, "findings")
-        expected = {
+        self.assert_single_shape_run({
             "src/cpf.el": "CPF",
             "src/ptw-su.el": "PTW-SU",
             "src/scc.el": "SCC",
             "src/ltc.el": "LTC",
             "src/uncalled.el": "UNCALLED",
-        }
-        self.assertEqual({
-            report_text(report_rows(item, "locations")[0], "path"): report_text(item, "measurement", "rule")
-            for item in findings
-        }, expected, output(result))
-        self.assertEqual(len(findings), len(expected), output(result))
-        self.assertEqual(check["outcome"], "fail", output(result))
-        self.assertEqual(report_field(check, int, "measurement", "functions"), 10, output(result))
+        }, 10)
 
     def test_elisp_cpf_counts_value_references(self) -> None:
         self.assert_elisp_cpf_reference("#'my-tabs-update-tab-line")
@@ -231,11 +233,11 @@ reasons.max_chain = "make the fixture chain exceed the cutoff"
         hook = f"(add-hook 'after-change-major-mode-hook {reference})"
         source = after.replace("(step value)", f"(my-tabs-update-tab-line value) {hook}")
         source = source.replace("(defun step ", "(defun my-tabs-update-tab-line ")
-        self.assert_rules("el", {"clean": (before, source)})
+        self.assert_rules({"clean": (before, source)})
 
     def test_elisp_function_references_in_hooks(self) -> None:
         self.add_file("tests/shape-suite.el", "")
-        self.assert_rules("el", {"clean": ("", """\
+        self.assert_rules({"clean": ("", """\
 (defun refresh () (message "refresh")) (add-hook 'after-save-hook #'refresh)
 (defun finish () (message "finish"))
 (add-hook 'after-save-hook 'finish)
@@ -243,7 +245,7 @@ reasons.max_chain = "make the fixture chain exceed the cutoff"
 
     def assert_elisp_references(self, source: str) -> None:
         self.add_file("tests/shape-suite.el", "")
-        self.assert_rules("el", {"clean": ("", source)})
+        self.assert_rules({"clean": ("", source)})
 
     def test_elisp_pcase_predicate_is_used(self) -> None:
         self.assert_elisp_references("""\
@@ -281,14 +283,27 @@ reasons.max_chain = "make the fixture chain exceed the cutoff"
 (message "sample-forgotten")
 """
         self.add_file("tests/shape-suite.el", "")
-        self.assert_rules("el", {
+        self.assert_rules({
             "UNCALLED": ("", source),
             "clean": ("", source + "'(sample-forgotten)\n"),
         })
 
     def test_shell_rules(self) -> None:
         self.add_file("tests/shape-suite.sh", "#!/bin/bash\nforgotten\n")
-        self.assert_rules("sh", SHELL_CASES)
+        self.configure_shape("sh")
+        for rule, (before, _) in SHELL_CASES.items():
+            self.add_file(f"src/{rule.lower()}.sh", before)
+        self.commit_all("fixture base")
+        for rule, (_, after) in SHELL_CASES.items():
+            self.add_file(f"src/{rule.lower()}.sh", after)
+
+        self.assert_single_shape_run({
+            "src/cpf.sh": "CPF",
+            "src/ptw-su.sh": "PTW-SU",
+            "src/scc.sh": "SCC",
+            "src/ltc.sh": "LTC",
+            "src/uncalled.sh": "UNCALLED",
+        }, 11)
 
     def test_shell_reader_uses_only_declared_suite_references(self) -> None:
         path = "suite.sh"
