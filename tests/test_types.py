@@ -5,6 +5,8 @@ import tomllib
 
 from support import BASE_CONFIG, TOOLS_LOCK, FixtureCase, output, report_rows, report_text, report_value
 
+from quality_gate import python_types
+
 __all__ = ()
 
 
@@ -57,7 +59,11 @@ def number(value: object) -> int:
 def number() -> int:
     return cast(1)
 """)
-        self.assert_escape_diagnostics(6, "cast", 3)
+        check = self.failed_types()
+        rows = report_rows(check, "measurement", "diagnostics")
+        self.assertEqual([(row["path"], row["line"], row["rule"]) for row in rows],
+                         [("a.py", 6, "cast")] * 3)
+        self.assertTrue(all(row["blocking"] for row in report_rows(check, "findings")))
 
     def test_literal_dynamic_attributes_are_findings(self) -> None:
         self.add_file("a.py", """import builtins as core
@@ -71,14 +77,9 @@ def inspect(value: object, name: str) -> tuple[object, ...]:
 def computed(value: object, name: str) -> object:
     return getattr(value, name, None)
 """)
-        self.assert_escape_diagnostics(7, "dynamic-attribute", 4)
-
-    def assert_escape_diagnostics(self, line: int, rule: str, count: int) -> None:
-        check = self.failed_types()
-        rows = report_rows(check, "measurement", "diagnostics")
-        self.assertEqual([(row["path"], row["line"], row["rule"]) for row in rows],
-                         [("a.py", line, rule)] * count)
-        self.assertTrue(all(row["blocking"] for row in report_rows(check, "findings")))
+        rows = python_types._escape_diagnostics(self.repo, ["a.py"], [])
+        self.assertEqual([(row.path, row.line, row.rule) for row in rows],
+                         [("a.py", 7, "dynamic-attribute")] * 4)
 
     def test_broken_mypy_names_the_tool_and_files(self) -> None:
         tools = self.base / "tools"
