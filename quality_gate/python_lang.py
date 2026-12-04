@@ -108,7 +108,7 @@ def _run_ruff(root: Path, files: list[str], budget_seconds: int, *, config: str)
     binary = tool_binary("ruff")
     child = run([str(binary), "check", "--no-cache", "--config", config,
                  "--output-format", "json", "--", *files],
-                cwd=root, limits=RunLimits(budget_seconds=budget_seconds))
+                cwd=root, limits=RunLimits(budget_seconds=budget_seconds, capture_limit=None))
     if child.execution != COMPLETED or child.returncode not in (0, 1):
         status = f"{child.execution}, exit {child.returncode}"
         details = child.error or child.stderr_text.strip()
@@ -118,7 +118,7 @@ def _run_ruff(root: Path, files: list[str], budget_seconds: int, *, config: str)
 
 def _ruff_report(child: RunResult, paths: dict[Path, str]) -> list[Diagnostic]:
     rows = load_json(child.stdout.decode("utf-8"))
-    if child.output_truncated or not isinstance(rows, list) or bool(rows) != (child.returncode == 1):
+    if not isinstance(rows, list) or bool(rows) != (child.returncode == 1):
         raise ValueError("expected complete Ruff JSON matching the exit status")
     return [_ruff_diagnostic(row if isinstance(row, dict) else {}, paths) for row in rows]
 

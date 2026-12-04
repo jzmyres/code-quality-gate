@@ -27,7 +27,7 @@ _BOOTSTRAP = (
     "runpy.run_module('mypy', run_name='__main__')\n"
 )
 _BLOCKER = re.compile(r"(.+):([1-9][0-9]*): error: (.+)  \[([\w-]+)\]")
-_MYPY_REPORTS = frozenset((COMPLETED, code, False) for code in (0, 1, 2))
+_MYPY_REPORTS = frozenset((COMPLETED, code) for code in (0, 1, 2))
 _ESCAPE_NAMES = {
     "builtins": ("getattr", "hasattr"),
     **dict.fromkeys(TYPING_MODULES, ("cast",)),
@@ -160,7 +160,7 @@ def _mypy_json_report(lines: list[str], root: Path, *, errors_expected: bool) ->
 
 
 def _mypy_report(child: RunResult, root: Path) -> list[Diagnostic]:
-    if (child.execution, child.returncode, child.output_truncated) not in _MYPY_REPORTS:
+    if (child.execution, child.returncode) not in _MYPY_REPORTS:
         details = child.error or child.stderr_text.strip()
         raise ValueError(f"{child.execution}, exit {child.returncode}: {details}")
     lines = child.stdout.decode("utf-8").strip().splitlines()
@@ -187,7 +187,7 @@ def measure(root: Path, files: list[str], spec: TypesSpec) -> list[Diagnostic]:
         child = run(
             ["python3", "-I", "-B", "-S", "-c", _BOOTSTRAP, *packages, "--strict", "--config-file=",
              "--cache-dir=/dev/null", "--output=json", "--no-error-summary", "--", *files],
-            cwd=root, limits=RunLimits(budget_seconds=spec.budget_seconds),
+            cwd=root, limits=RunLimits(budget_seconds=spec.budget_seconds, capture_limit=None),
         )
         diagnostics = _mypy_report(child, root)
         return diagnostics + _escape_diagnostics(root, files, diagnostics)

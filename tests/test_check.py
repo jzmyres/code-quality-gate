@@ -40,11 +40,14 @@ from support import (
 from support_adapters import SLEEP_STUB
 from support_crap import crap_config
 
+from quality_gate import elisp_lint, python_lang, python_types
 from quality_gate.adapter_core import AdapterContext, AdapterDescriptor
 from quality_gate.checks import _UnitDelivery
 from quality_gate.files import InventoryClasses
 from quality_gate.gate_result import CheckResult
+from quality_gate.lint import LintSpec
 from quality_gate.policy import ParsedSpec
+from quality_gate.type_check import TypesSpec
 from support_trust import TrustCase
 
 __all__ = ()
@@ -212,6 +215,72 @@ class RuffRuleTests(unittest.TestCase):
         )
         self.assertEqual(scan.returncode, 0, output(scan))
         self.assertEqual(json.loads(scan.stdout), [], output(scan))
+
+
+class ToolReportTests(FixtureCase):
+    def _executable(self, name: str, source: str) -> Path:
+        path = self.add_file(name, f"#!{sys.executable}\n{source}")
+        path.chmod(0o755)
+        return path
+
+    def test_lint_reads_a_complete_large_ruff_report(self) -> None:
+        binary = self._executable("ruff", """\
+import json
+from pathlib import Path
+
+print(json.dumps([
+    {"filename": str(Path("a.py").resolve()), "location": {"row": line},
+     "code": "F821", "message": "Undefined name 'missing_variable'"}
+    for line in range(1, 12_001)
+]))
+raise SystemExit(1)
+""")
+        spec = LintSpec(load_path=(), emacs="emacs", budget_seconds=10)
+        with mock.patch.object(python_lang, "tool_binary", return_value=binary):
+            diagnostics = python_lang.measure_lint(self.repo, ["a.py"], spec)
+        self.assertEqual(len(diagnostics), 12_000)
+
+    def test_types_reads_a_complete_large_mypy_report(self) -> None:
+        self.add_file("mypy/__init__.py", "")
+        self.add_file("mypy/__main__.py", """\
+import json
+
+for line in range(1, 10_001):
+    print(json.dumps({"file": "a.py", "line": line, "severity": "error",
+                      "code": "name-defined", "message": "Name 'missing_variable' is not defined"}))
+raise SystemExit(1)
+""")
+        with mock.patch.object(python_types, "installed_tool", return_value=(None, self.repo)):
+            diagnostics = python_types.measure(self.repo, ["a.py"], TypesSpec(budget_seconds=10))
+        self.assertEqual(len(diagnostics), 10_000)
+
+    def test_elisp_lint_reads_a_complete_large_compiler_report(self) -> None:
+        self.add_file("sample.el", '(message "fixture")\n')
+        binary = self._executable("emacs", """\
+import json
+import sys
+from pathlib import Path
+
+form = sys.argv[-1]
+version = "30.1"
+if form == "(princ emacs-version)":
+    print(version)
+    raise SystemExit(0)
+
+mode = "compile" if form.startswith("(qg-elisp-lint-compile ") else "checkdoc"
+files = ["sample.el"]
+failed = files if mode == "compile" else []
+report = Path(form.rsplit('"', 2)[1])
+report.write_text(json.dumps({"emacs_version": version, "mode": mode, "files": files,
+                              "failed": failed, "issues": []}), encoding="utf-8")
+if failed:
+    for line in range(1, 16_001):
+        print(f"sample.el:{line}:1: Warning: reference to free variable 'missing-variable'",
+              file=sys.stderr)
+""")
+        spec = LintSpec(load_path=(), emacs=str(binary), budget_seconds=10)
+        diagnostics = elisp_lint.measure(self.repo, ["sample.el"], spec)
+        self.assertEqual(len(diagnostics), 16_000)
 
 
 class CheckTests(FixtureCase):

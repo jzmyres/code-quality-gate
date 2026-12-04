@@ -88,7 +88,7 @@ def _read_document(path: Path, files: list[str], mode: LintMode, version: str) -
 def _compile_diagnostics(path: str, child: RunResult) -> list[Diagnostic]:
     pattern = rf"^{re.escape(path)}:([1-9][0-9]*):(?:[0-9]+:)? (.+)"
     matches = re.findall(pattern, child.combined_text, re.MULTILINE)
-    if child.output_truncated or not matches:
+    if not matches:
         raise ValueError(f"could not read a location from compiler output: {child.combined_text.strip()}")
     return [Diagnostic(path, int(line), "byte-compile", message) for line, message in matches]
 
@@ -109,7 +109,7 @@ def _batch_diagnostics(
     child = run(
         _command(spec, mode, files, directory, report),
         cwd=root,
-        limits=RunLimits(budget_seconds=spec.budget_seconds),
+        limits=RunLimits(budget_seconds=spec.budget_seconds, capture_limit=None),
     )
     try:
         if (child.execution, child.returncode) != (COMPLETED, 0):
