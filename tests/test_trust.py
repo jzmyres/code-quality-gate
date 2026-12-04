@@ -93,6 +93,7 @@ enforcement = "enforced"
     def test_missing_failure_history_does_not_claim_an_empty_successful_replay(self) -> None:
         passed, history = preflight_history.run_failure_history(
             self.repo, load_config(self.repo), None, fail_fast=True,
+            replay=adapters.replay_pytest_failures,
         )
         self.assertTrue(passed)
         self.assertEqual(history["status"], "not measured")

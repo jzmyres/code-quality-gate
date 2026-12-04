@@ -43,6 +43,7 @@ from .adapters import (
     measure_history,
     module_contract_findings,
     module_ownership,
+    replay_pytest_failures,
 )
 from .files import (
     BUILTIN_RESULT_KINDS,
@@ -2647,6 +2648,7 @@ def command_preflight(root: Path, trust: Trust, *, options: CheckOptions) -> int
                  if plan.past_failures is not None else None)
         history_passed, history = preflight_history.run_failure_history(
             root, trust.config, early, fail_fast=options.fail_fast,
+            replay=replay_pytest_failures,
         )
         checks_started = time.monotonic()
         history_seconds = checks_started - start

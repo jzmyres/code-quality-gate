@@ -28,7 +28,7 @@ from .coverage_tool import (
     write_coverage_config,
 )
 from .files import MeasurementUnavailableError
-from .gate_result import ERROR, TESTS_FIELD, CheckResult, TestEvidence, TimedCheck, tests_result
+from .gate_result import ERROR, TESTS_FIELD, CheckResult, Outcome, TestEvidence, TimedCheck, tests_result
 from .json_input import JsonObject, array, field, load_json, mapping, optional_field
 from .policy import (
     DEFAULT_TESTS_BUDGET_SECONDS,
@@ -262,17 +262,17 @@ def _validate_result_document(document: JsonObject) -> TypeGuard[_UnittestReport
     return True
 
 
-def _unittest_outcome(native: str) -> test_results.Outcome:
+def _unittest_outcome(native: str) -> Outcome:
     if native == ERROR:
-        return test_results.Outcome.ERRORED
+        return Outcome.ERRORED
     if native in test_shards.FAILED_OUTCOMES:
-        return test_results.Outcome.FAILED
+        return Outcome.FAILED
     fixture = test_shards.FIXTURE_OUTCOMES.get(native, native)
     if fixture == ERROR:
-        return test_results.Outcome.NOT_RUN
-    if fixture == test_results.Outcome.SKIPPED.value:
-        return test_results.Outcome.SKIPPED
-    return test_results.Outcome.PASSED
+        return Outcome.NOT_RUN
+    if fixture == Outcome.SKIPPED.value:
+        return Outcome.SKIPPED
+    return Outcome.PASSED
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -385,10 +385,10 @@ def result_report(path: Path | None) -> test_results.UnittestEvidence:
 def _pytest_record(row: JsonObject, position: int) -> test_results.TestRecord:
     label = f"pytest result {position}"
     name = field(row["id"], str, label)
-    outcome = test_results.Outcome(field(row["outcome"], str, label))
+    outcome = Outcome(field(row["outcome"], str, label))
     condition = optional_field(row["condition"], str, label)
     cpu, duration = row["cpu_seconds"], row["duration_seconds"]
-    if (cpu, duration, outcome) == (None, None, test_results.Outcome.NOT_RUN):
+    if (cpu, duration, outcome) == (None, None, Outcome.NOT_RUN):
         return test_results.TestRecord(name, outcome, None, condition, outcome.value, position)
     if not test_shards.valid_duration(cpu) or not test_shards.valid_duration(duration):
         raise ValueError(f"{label} ({name!r}): expected finite nonnegative CPU and wall seconds")
@@ -463,7 +463,7 @@ def _tests_summary(
         )
     mark_step("test count analysis")
     ran, skipped, error = output_patterns.summarize_matches(
-        spec, matches.get(TESTS_FIELD, []), matches.get(test_results.Outcome.SKIPPED.value, []),
+        spec, matches.get(TESTS_FIELD, []), matches.get(Outcome.SKIPPED.value, []),
     )
     return ran, skipped, error, None
 
@@ -737,7 +737,7 @@ def _run_delta(context: AdapterContext, anchor: impact_anchor.ImpactAnchor) -> C
     result = _run_suite(attempt, sampler, selection=request)
     report = directory / "data" / pytest_evidence.REPORT_NAME
     observed = pytest_evidence.read_pytest_evidence(report, complete=result.outcome == "pass")
-    if any(record.outcome in (test_results.Outcome.FAILED, test_results.Outcome.ERRORED)
+    if any(record.outcome in (Outcome.FAILED, Outcome.ERRORED)
            for record in observed.records):
         if not anchor.still_current():
             raise MeasurementUnavailableError("candidate identity changed during the targeted suite")
@@ -928,7 +928,7 @@ def _pytest_summary(
     if native is None:
         return None, None, error, None
     ran = len(native.records)
-    skipped = sum(record.outcome == test_results.Outcome.SKIPPED for record in native.records)
+    skipped = sum(record.outcome == Outcome.SKIPPED for record in native.records)
     if recorded is not None:
         counts = recorded()
         if counts[2] is not None or counts[3] is not None:

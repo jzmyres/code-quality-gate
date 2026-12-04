@@ -11,6 +11,7 @@ import sys
 import time
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field, replace
+from enum import StrEnum
 from pathlib import Path
 from types import NoneType
 from typing import (
@@ -218,6 +219,15 @@ class MemorySummary(TypedDict):
     processes_at_peak_rss: int | None
     memory_reason: str | None
     workers: list[WorkerMemory]
+
+
+class Outcome(StrEnum):
+    """Name the portable terminal outcomes shared by native suite adapters."""
+    PASSED = "passed"
+    FAILED = "failed"
+    SKIPPED = "skipped"
+    ERRORED = "errored"
+    NOT_RUN = "not run"
 
 
 class TestResultRow(TypedDict):

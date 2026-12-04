@@ -11,6 +11,7 @@ from .fails_first import discover_base_ids
 from .gate_result import (
     measurement_payload,
     CheckResult,
+    Outcome,
     RatchetRecord,
     TestResultRow,
     evaluate_ratchet,
@@ -32,7 +33,7 @@ from .policy import (
     string,
 )
 from .ratchet import Domain, Finding
-from .test_results import Outcome, reported_test_rows
+from .test_results import reported_test_rows
 
 
 @dataclass(frozen=True)
