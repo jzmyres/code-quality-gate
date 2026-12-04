@@ -11,6 +11,7 @@ import sys
 import time
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field, replace
+from enum import StrEnum
 from pathlib import Path
 from types import NoneType
 from typing import (
@@ -218,6 +219,15 @@ class MemorySummary(TypedDict):
     processes_at_peak_rss: int | None
     memory_reason: str | None
     workers: list[WorkerMemory]
+
+
+class Outcome(StrEnum):
+    """Name the portable terminal outcomes shared by native suite adapters."""
+    PASSED = "passed"
+    FAILED = "failed"
+    SKIPPED = "skipped"
+    ERRORED = "errored"
+    NOT_RUN = "not run"
 
 
 class TestResultRow(TypedDict):
@@ -1619,6 +1629,8 @@ class RunDocument(ScopeReport, LayerReport, total=False):
     change_cost: dict[str, int | dict[str, str]]
     layer_order: LayerOrderReport
     trust: TrustReport
+    preflight: Measurement
+    preflight_comparison: Measurement
 
 
 def add_scope(document: RunDocument, scope: CheckScope) -> None:
@@ -1747,6 +1759,10 @@ TARGET_FIELD: Final = "target"
 SUBJECT_FIELD: Final = "subject"
 NAME_FIELD: Final = "name"
 KIND_FIELD: Final = "kind"
+ADAPTER_FIELD: Final = "adapter"
+PREFLIGHT_SCOPE: Final = "preflight"
+FULL_SCOPE: Final = "full"
+TARGETED_SCOPE: Final = "targeted"
 ACCESS_FIELD: Final = "access"
 KEY_FIELD: Final = "key"
 OWNER_FIELD: Final = "owner"
@@ -1988,6 +2004,19 @@ def _exemptions(document: RunDocument) -> list[ObligationReport]:
     ]
 
 
+def rejection_kinds(document: RunDocument, results: Sequence[CheckResult]) -> list[str]:
+    """Identify independently rejecting check kinds for preflight history."""
+    if document.get("decision") == "blocked":
+        return ["protected_input"]
+    if document.get("decision") not in (REJECTED, ERROR):
+        return []
+    return sorted({
+        result.adapter for result in results
+        if result.enforces_policy() and not result.is_satisfied() and not result.caused_by
+        and result.execution == COMPLETED and result.outcome == FAIL
+    })
+
+
 class _LedgerReport(ScopeReport):
     """Expose the observed outcome, attribution and supporting check evidence of a run."""
     schema: int
@@ -2003,6 +2032,8 @@ class _LedgerReport(ScopeReport):
     complete: bool
     termination: str | None
     checks: list[_LedgerCheckReport | InterruptedCheck]
+    rejection_kinds: list[str]
+    preflight_comparison: NotRequired[Measurement]
     exemptions: list[ObligationReport]
 
 
@@ -2022,14 +2053,19 @@ def ledger_record(
     ]
     if terminal.interrupted is not None:
         rows.append(terminal.interrupted)
-    return _LedgerReport(
+    row = _LedgerReport(
         schema=1, run_id=identity.run_id, gate_version=identity.version, policy_sha256=identity.digest,
         start=start, end=identity.end, attribution_revision=start["revision"] if attributable else None,
         **selection.scope.report(),
         selected=selection.selected, decision=document["decision"] if termination is None else ERROR,
         exit_status=terminal.status, complete=termination is None, termination=termination,
-        checks=rows, exemptions=_exemptions(document),
+        checks=rows,
+        rejection_kinds=rejection_kinds(document, selection.results) if termination is None else [],
+        exemptions=_exemptions(document),
     )
+    if "preflight_comparison" in document:
+        row["preflight_comparison"] = document["preflight_comparison"]
+    return row
 
 
 CRAP_ADAPTERS = {AdapterName.PYTHON_CRAP, AdapterName.ELISP_CRAP}

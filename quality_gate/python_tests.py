@@ -8,7 +8,7 @@ import shutil
 import sys
 import time
 import unittest
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from functools import partial
 from pathlib import Path
@@ -28,7 +28,7 @@ from .coverage_tool import (
     write_coverage_config,
 )
 from .files import MeasurementUnavailableError
-from .gate_result import ERROR, TESTS_FIELD, CheckResult, TestEvidence, TimedCheck, tests_result
+from .gate_result import ERROR, TESTS_FIELD, CheckResult, Outcome, TestEvidence, TimedCheck, tests_result
 from .json_input import JsonObject, array, field, load_json, mapping, optional_field
 from .policy import (
     DEFAULT_TESTS_BUDGET_SECONDS,
@@ -46,7 +46,15 @@ from .policy import (
     GateError as GateError,
 )
 from .run_state import RunState
-from .runner import Diagnostics, RunLimits, RunResult, default_workers, execution_outcome, mark_step
+from .runner import (
+    Diagnostics,
+    RunLimits,
+    RunResult,
+    default_workers,
+    execution_outcome,
+    mark_step,
+    temporary_directory,
+)
 from .runner import run as run
 from .test_results import finish_temporary, read_cleanup_errors, temporary_test_directory
 from .tools import installed_tool, python_tool_args, tool_cache_dir
@@ -254,17 +262,17 @@ def _validate_result_document(document: JsonObject) -> TypeGuard[_UnittestReport
     return True
 
 
-def _unittest_outcome(native: str) -> test_results.Outcome:
+def _unittest_outcome(native: str) -> Outcome:
     if native == ERROR:
-        return test_results.Outcome.ERRORED
+        return Outcome.ERRORED
     if native in test_shards.FAILED_OUTCOMES:
-        return test_results.Outcome.FAILED
+        return Outcome.FAILED
     fixture = test_shards.FIXTURE_OUTCOMES.get(native, native)
     if fixture == ERROR:
-        return test_results.Outcome.NOT_RUN
-    if fixture == test_results.Outcome.SKIPPED.value:
-        return test_results.Outcome.SKIPPED
-    return test_results.Outcome.PASSED
+        return Outcome.NOT_RUN
+    if fixture == Outcome.SKIPPED.value:
+        return Outcome.SKIPPED
+    return Outcome.PASSED
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -377,10 +385,10 @@ def result_report(path: Path | None) -> test_results.UnittestEvidence:
 def _pytest_record(row: JsonObject, position: int) -> test_results.TestRecord:
     label = f"pytest result {position}"
     name = field(row["id"], str, label)
-    outcome = test_results.Outcome(field(row["outcome"], str, label))
+    outcome = Outcome(field(row["outcome"], str, label))
     condition = optional_field(row["condition"], str, label)
     cpu, duration = row["cpu_seconds"], row["duration_seconds"]
-    if (cpu, duration, outcome) == (None, None, test_results.Outcome.NOT_RUN):
+    if (cpu, duration, outcome) == (None, None, Outcome.NOT_RUN):
         return test_results.TestRecord(name, outcome, None, condition, outcome.value, position)
     if not test_shards.valid_duration(cpu) or not test_shards.valid_duration(duration):
         raise ValueError(f"{label} ({name!r}): expected finite nonnegative CPU and wall seconds")
@@ -455,7 +463,7 @@ def _tests_summary(
         )
     mark_step("test count analysis")
     ran, skipped, error = output_patterns.summarize_matches(
-        spec, matches.get(TESTS_FIELD, []), matches.get(test_results.Outcome.SKIPPED.value, []),
+        spec, matches.get(TESTS_FIELD, []), matches.get(Outcome.SKIPPED.value, []),
     )
     return ran, skipped, error, None
 
@@ -610,6 +618,15 @@ def _run_python_tests(context: AdapterContext) -> CheckResult:
                         evidence=TestEvidence(outcome=ERROR, execution=ERROR), source=source,
                     )
                 reason = str(error)
+        explicit = context.check.id in (impact.explicit_nodes or {})
+        if explicit and not (context.evidence_dir / "delta").exists():
+            return _run_explicit_preflight(context, impact)
+    if impact is not None and impact.deadline is not None:
+        return tests_result(
+            reason or "bounded preflight requires native pytest impact evidence",
+            evidence=TestEvidence(outcome="unsupported", execution=ERROR),
+            source=TimedCheck(check=context.check, spec=spec, start=time.monotonic(), prefix=context.prefix),
+        )
     sampler = resources.Sampler()
     result = _run_suite(context, sampler)
     if reason is not None:
@@ -617,20 +634,110 @@ def _run_python_tests(context: AdapterContext) -> CheckResult:
     return test_results.report_resources(context, result, sampler)
 
 
+def _preflight_check_budget(check: CheckDef, deadline: float | None) -> CheckDef:
+    if deadline is None:
+        return check
+    spec = check.spec
+    assert isinstance(spec, _PythonTestsSpec)
+    remaining = int(deadline - time.monotonic())
+    if remaining < 1:
+        raise MeasurementUnavailableError("preflight targeted test budget exhausted")
+    return replace(check, spec=replace(spec, budget_seconds=min(spec.budget_seconds, remaining)))
+
+
+def _preflight_test_order(
+    suite: str, planned: Mapping[str, object], state: impact_anchor.ImpactState,
+) -> list[str]:
+    previous = (state.previous_failures or {}).get(suite, {})
+    rates = (state.test_rates or {}).get(suite, {})
+    return sorted(planned, key=lambda node: (node not in previous, -rates.get(node, 0), node))
+
+
+def _fresh_preflight(
+    context: AdapterContext, state: impact_anchor.ImpactState, *,
+    selected: list[str], deferred: list[str],
+) -> CheckResult:
+    request = context.evidence_dir / "preflight-selection.json"
+    request.write_text(json.dumps({
+        "selected": selected, "priority": selected, "fail_fast": state.fail_fast,
+    }), encoding="utf-8")
+    sampler = resources.Sampler()
+    attempt = replace(context, check=_preflight_check_budget(context.check, state.deadline))
+    result = _run_suite(attempt, sampler, selection=request)
+    result.report_fields["test_impact"] = {
+        "mode": "preflight_explicit", "selected": selected, "deferred": deferred,
+    }
+    return test_results.report_resources(context, result, sampler)
+
+
+def _run_explicit_preflight(context: AdapterContext, state: impact_anchor.ImpactState) -> CheckResult:
+    assert state.explicit_nodes is not None
+    name = context.check.id
+    previous = (state.previous_failures or {}).get(name, {})
+    selected = _preflight_test_order(name, dict.fromkeys([*previous, *state.explicit_nodes[name]]), state)
+    return _fresh_preflight(context, state, selected=selected, deferred=[])
+
+
+def _budgeted_anchor_nodes(
+    suite: str, planned: Mapping[str, object], durations: Mapping[str, float],
+    state: impact_anchor.ImpactState,
+) -> tuple[list[str], list[str]]:
+    assert state.deadline is not None
+    ordered = _preflight_test_order(suite, planned, state)
+    previous = (state.previous_failures or {}).get(suite, {})
+    retained = []
+    deferred = []
+    # Leave part of the wall allowance for import, collection and coverage.
+    remaining = max(0.0, (state.deadline - time.monotonic()) * 0.8)
+    for node in ordered:
+        duration = durations.get(node)
+        cost = max(0.1, duration) if duration is not None else 30.0
+        if cost <= remaining or node in previous:
+            retained.append(node)
+            remaining -= cost
+        else:
+            deferred.append(node)
+    return retained, deferred
+
+
 def _run_delta(context: AdapterContext, anchor: impact_anchor.ImpactAnchor) -> CheckResult:
-    if _needs_complete_suite(context):
+    impact = impact_anchor.CURRENT_IMPACT.get()
+    if (impact is None or impact.deadline is None) and _needs_complete_suite(context):
         raise MeasurementUnavailableError("another check requires complete suite execution evidence")
     plan = python_impact.plan_suite(anchor, context.check.id, context.evidence_dir / "anchor")
+    previous = (impact.previous_failures or {}).get(context.check.id, {}) if impact else {}
+    for node in previous:
+        if node not in plan.suite.paths:
+            raise MeasurementUnavailableError(
+                f"recently failing test is absent from the impact collection: {node}"
+            )
+        plan.reasons.setdefault(node, set()).add("recent gate failure")
+    explicit = (impact.explicit_nodes or {}).get(context.check.id, {}) if impact else {}
+    for node in explicit:
+        if node not in plan.suite.paths:
+            raise MeasurementUnavailableError(
+                f"named preflight test is absent from the impact collection: {node}"
+            )
+        plan.reasons.setdefault(node, set()).add("explicit diff witness")
     directory = context.evidence_dir / "delta"
     directory.mkdir()
     request = directory / "selection.json"
-    plan.write_request(request)
+    priority = list(previous)
+    if impact is not None and impact.deadline is not None:
+        durations = {record.name: record.duration for record in plan.suite.records}
+        priority, deferred = _budgeted_anchor_nodes(context.check.id, plan.reasons, durations, impact)
+        if deferred:
+            if not priority:
+                raise MeasurementUnavailableError("preflight found no impacted test within the budget")
+            return _fresh_preflight(context, impact, selected=priority, deferred=deferred)
+    plan.write_request(request, priority=priority, fail_fast=bool(impact and impact.fail_fast))
     sampler = resources.Sampler()
-    attempt = replace(context, evidence_dir=directory)
+    check = _preflight_check_budget(context.check, impact.deadline if impact else None)
+    attempt = replace(context, evidence_dir=directory, check=check)
     result = _run_suite(attempt, sampler, selection=request)
     report = directory / "data" / pytest_evidence.REPORT_NAME
     observed = pytest_evidence.read_pytest_evidence(report, complete=result.outcome == "pass")
-    if any(record.outcome in (test_results.Outcome.FAILED, test_results.Outcome.ERRORED)
+    if any(record.outcome in (Outcome.FAILED, Outcome.ERRORED)
            for record in observed.records):
         if not anchor.still_current():
             raise MeasurementUnavailableError("candidate identity changed during the targeted suite")
@@ -821,7 +928,7 @@ def _pytest_summary(
     if native is None:
         return None, None, error, None
     ran = len(native.records)
-    skipped = sum(record.outcome == test_results.Outcome.SKIPPED for record in native.records)
+    skipped = sum(record.outcome == Outcome.SKIPPED for record in native.records)
     if recorded is not None:
         counts = recorded()
         if counts[2] is not None or counts[3] is not None:
@@ -904,6 +1011,19 @@ def probe_suite(
         return replace(evidence, assertions=suite_probe.assertion_digests(evidence.definitions))
     return evidence
 
+
+def replay_pytest_failures(
+    root: Path, spec: object, selection: dict[str, str], *, budget: int,
+) -> test_results.SuiteEvidence:
+    """Run only previously failing pytest nodes under the trusted suite definition."""
+    assert isinstance(spec, _PythonTestsSpec)
+    if spec.coverage != CoverageMode.PYTEST or _probe_command(root, spec.run)[1] != suite_probe.PYTEST:
+        raise MeasurementUnavailableError("failure history requires a native pytest command")
+    with temporary_directory(prefix="qg-failure-history-") as directory:
+        return probe_suite(
+            root, replace(spec, budget_seconds=min(spec.budget_seconds, budget)),
+            Path(directory), selection,
+        )
 
 
 def _python_tests_spec(raw: RawTable, _root: Path, path: Path, key: str) -> ParsedSpec:

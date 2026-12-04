@@ -12,7 +12,8 @@ from unittest import skipUnless
 
 from support import FixtureCase, output, report_field, report_object
 
-from quality_gate import impact_anchor, python_impact
+from quality_gate import impact_anchor, python_impact, python_tests
+from quality_gate.adapters import load_config
 from quality_gate.files import MeasurementUnavailableError
 
 __all__ = ()
@@ -137,6 +138,50 @@ class PytestImpactTests(FixtureCase):
     def impact(self, verdict: dict[str, object]) -> dict[str, object]:
         return report_object(self.check_by_id(verdict, "tests")["test_impact"])
 
+    def test_history_replay_refuses_a_command_without_native_pytest(self) -> None:
+        policy = _CONFIG.replace('"-m", "pytest", "tests"', '"-m", "unittest"')
+        self.write_config(policy)
+        suite = load_config(self.repo).checks["tests"]
+        path = "tests/test_choose.py"
+        with self.assertRaisesRegex(MeasurementUnavailableError, "requires a native pytest command"):
+            python_tests.replay_pytest_failures(self.repo, suite.spec, {f"{path}::test_true": path}, budget=1)
+
+    def test_preflight_replays_only_recorded_failures(self) -> None:
+        config = _CONFIG.replace('checks = ["tests", "crap"]', 'checks = ["tests", "crap", "chars"]')
+        self.write_config(config + """
+[checks.chars]
+adapter = "source_chars"
+tier = 1
+enforcement = "enforced"
+""")
+        self.add_file("tests/test_retry.py", "def test_retry():\n    assert False\n")
+        self.commit_all()
+        trusted = self.trusted_directory("HEAD")
+        ledger = self.base / "runs.jsonl"
+        failed, _ = self.run_json(
+            "--full", "--policy-from", str(trusted), "--ledger", str(ledger),
+            env=self.default_tool_env(),
+        )
+        self.assertEqual(failed.returncode, 1, output(failed))
+        retry = ("preflight", "--policy-from", str(trusted), "--only", "chars",
+                 "--history-ledger", str(ledger), "--json")
+        self.add_file("tests/test_unselected.py", "def test_unselected():\n    assert False\n")
+        for outcome, status in (("False", 1), ("True", 0)):
+            with self.subTest(outcome=outcome):
+                self.add_file("tests/test_retry.py", f"def test_retry():\n    assert {outcome}\n")
+                result = self.run_qg(*retry, env=self.default_tool_env())
+                self.assertEqual(result.returncode, status, output(result))
+                proof = report_object(self.parse_json(result)["preflight"])
+                replay = report_object(proof["failure_history"])
+                expected = "passed" if status == 0 else "failed"
+                self.assertEqual(replay["outcomes"], {"tests": {"tests/test_retry.py::test_retry": expected}})
+        self.add_file("tests/test_retry.py", "def test_replaced():\n    assert True\n")
+        missing = self.run_qg(*retry, env=self.default_tool_env())
+        self.assertEqual(missing.returncode, 1, output(missing))
+        proof = report_object(self.parse_json(missing)["preflight"])
+        self.assertEqual(report_object(proof["failure_history"])["outcomes"],
+                         {"tests": {"tests/test_retry.py::test_retry": "not run"}})
+
     def test_supported_definition_edit_runs_its_covering_cases(self) -> None:
         trusted = self.anchor()
         self.add_file("example.py", _CHOOSE.replace("return 1", "return 2"))
@@ -147,6 +192,67 @@ class PytestImpactTests(FixtureCase):
             "tests/test_choose.py::test_true", "tests/test_choose.py::test_false",
         })
         self.assertIn("example.py:choose", report_field(impact, list, "touched_definitions"))
+
+    def test_preflight_measures_changed_crap_without_acceptance_or_widening(self) -> None:
+        trusted = self.anchor()
+        digest = hashlib.sha256(self.archive.read_bytes()).hexdigest()
+        command = ("preflight", "--policy-from", str(trusted), "--json",
+                   "--test-impact", f"{digest}:{self.archive}")
+        self.add_file("example.py", _CHOOSE.replace("return 1", "return 2"))
+        self.commit_all()
+        measured = self.run_qg(*command, env=self.default_tool_env())
+        report = self.parse_json(measured)
+        self.assertEqual(measured.returncode, 0, output(measured))
+        self.assertEqual(report["decision"], "partial")
+        self.assertEqual(report["scope"], "preflight")
+        self.assertEqual(self.impact(report)["mode"], "delta")
+        fields = report_object(report["preflight"])
+        self.assertFalse(fields["acceptance"])
+        self.assertEqual(report_object(fields["diff_crap"])["status"], "measured")
+        self.add_file("example.py", _CHOOSE + "\nnew_value = True\n")
+        self.commit_all()
+        refused = self.run_qg(*command, env=self.default_tool_env())
+        failure = self.parse_json(refused)
+        self.assertEqual(refused.returncode, 1, output(refused))
+        body = report_object(failure["preflight"])
+        self.assertEqual(report_object(body["diff_crap"])["status"], "not measured")
+        self.assertEqual(self.check_by_id(failure, "tests")["outcome"], "unsupported")
+
+    def test_preflight_fresh_coverage_measures_an_added_function(self) -> None:
+        trusted = self.anchor()
+        self.add_file("example.py", _CHOOSE + "\ndef added(value):\n    return value + 1\n")
+        self.add_file("tests/test_added.py", (
+            "from example import added\n"
+            "def test_added():\n"
+            "    assert added(1) == 2\n"
+            "def test_unrequested():\n"
+            "    assert False\n"
+        ))
+        self.commit_all()
+        result = self.run_qg(
+            "preflight", "--policy-from", str(trusted), "--json",
+            "--test-node", "tests=tests/test_added.py::test_added",
+            env=self.default_tool_env(),
+        )
+        report = self.parse_json(result)
+        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(report["decision"], "partial")
+        self.assertEqual(self.impact(report)["selected"], ["tests/test_added.py::test_added"])
+        diff = report_object(report, "preflight", "diff_crap")
+        self.assertEqual(diff["status"], "measured")
+        self.assertEqual(diff["checks"], ["crap"])
+        measured = report_object(self.check_by_id(report, "crap")["measurement"])
+        self.assertEqual(measured["functions"], 1)
+
+        unrelated = self.run_qg(
+            "preflight", "--policy-from", str(trusted), "--json",
+            "--test-node", "tests=tests/test_steady.py::test_steady",
+            env=self.default_tool_env(),
+        )
+        report = self.parse_json(unrelated)
+        self.assertEqual(unrelated.returncode, 1, output(unrelated))
+        self.assertEqual(report_object(report, "preflight", "diff_crap")["status"], "not measured")
+        self.assertIn("no test that reached the changed definition", unrelated.stderr)
 
     def test_missing_selected_result_is_rejected_by_merge(self) -> None:
         self.anchor()

@@ -12,11 +12,11 @@ from typing import Protocol
 
 from .coverage_tool import import_coverage
 from .files import SOURCE_LANGUAGE_BY_SUFFIX, MeasurementUnavailableError, read_regular, run_git, split_nul
+from .gate_result import Outcome
 from .impact_anchor import ImpactAnchor
 from .json_input import array, field, load_json, mapping
 from .languages import PYTHON
 from .pytest_evidence import REPORT_NAME, PytestEvidence, context_node, read_pytest_evidence
-from .test_results import Outcome
 
 class _CoverageData(Protocol):
     read: Callable[[], None]
@@ -179,12 +179,16 @@ class _ImpactPlan:
     changed_tests: set[str]
     touched: set[str]
 
-    def write_request(self, path: Path) -> None:
+    def write_request(
+        self, path: Path, *, priority: list[str] | None = None, fail_fast: bool = False,
+    ) -> None:
         """Pass the exact anchor collection and selected cases to pytest."""
         path.write_text(json.dumps({
             "collection": self.suite.paths,
             "selected": sorted(self.reasons),
             "changed_tests": sorted(self.changed_tests),
+            "priority": priority or [],
+            "fail_fast": fail_fast,
         }, sort_keys=True), encoding="utf-8")
 
     def report(self, observed: PytestEvidence) -> dict[str, object]:

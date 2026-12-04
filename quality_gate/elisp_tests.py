@@ -28,6 +28,7 @@ from quality_gate.files import MeasurementUnavailableError, select_files
 from quality_gate.gate_result import (
     CheckResult,
     EdebugDefinition,
+    Outcome,
     TestEvidence,
     TimedCheck,
     check_result,
@@ -76,11 +77,11 @@ _VERSION_TEXT_LIMIT = 128
 _ERT_SKIPPED = "ert-test-skipped"
 _EXECUTION_ERROR = next(outcome.name for outcome in EXECUTION_OUTCOMES.values() if outcome.error)
 _ERT_OUTCOMES = {
-    "ert-test-passed": (test_results.Outcome.PASSED, test_results.Outcome.FAILED),
-    "ert-test-failed": (test_results.Outcome.PASSED, test_results.Outcome.FAILED),
-    _ERT_SKIPPED: (test_results.Outcome.SKIPPED, test_results.Outcome.SKIPPED),
-    "ert-test-quit": (test_results.Outcome.NOT_RUN, test_results.Outcome.ERRORED),
-    "ert-test-aborted-with-non-local-exit": (test_results.Outcome.NOT_RUN, test_results.Outcome.ERRORED),
+    "ert-test-passed": (Outcome.PASSED, Outcome.FAILED),
+    "ert-test-failed": (Outcome.PASSED, Outcome.FAILED),
+    _ERT_SKIPPED: (Outcome.SKIPPED, Outcome.SKIPPED),
+    "ert-test-quit": (Outcome.NOT_RUN, Outcome.ERRORED),
+    "ert-test-aborted-with-non-local-exit": (Outcome.NOT_RUN, Outcome.ERRORED),
 }
 
 def _numeric_version(version: str) -> bool:

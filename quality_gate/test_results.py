@@ -9,7 +9,6 @@ import time
 from collections import Counter
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
-from enum import StrEnum
 from pathlib import Path
 from typing import Literal, Protocol, TypedDict, runtime_checkable
 
@@ -23,6 +22,7 @@ from .gate_result import (
     CheckResult,
     EdebugDefinition,
     MemorySummary,
+    Outcome,
     TestEvidence,
     TestResourceReport,
     TestResultRow,
@@ -146,15 +146,6 @@ def finish_temporary(directory: Path) -> list[str]:
     if listing_error is not None:
         raise UsageError(listing_error)
     return paths
-
-
-class Outcome(StrEnum):
-    """Name the portable terminal outcomes shared by native suite adapters."""
-    PASSED = "passed"
-    FAILED = "failed"
-    SKIPPED = "skipped"
-    ERRORED = "errored"
-    NOT_RUN = "not run"
 
 
 @dataclass(frozen=True)

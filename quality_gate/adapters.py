@@ -102,6 +102,7 @@ _register_adapter = adapter_core.register_adapter
 _remove_adapter = adapter_core.remove_adapter
 bounded_graph_report = module_graph.bounded_report
 measure_history = history.measure
+replay_pytest_failures = python_tests.replay_pytest_failures
 
 
 def _python_definitions(root: Path, path: str) -> list[str]:

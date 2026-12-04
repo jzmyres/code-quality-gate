@@ -784,8 +784,8 @@ reason = "Test support"
 
     def test_preserving_verdict_requires_a_failed_assertion_or_a_missing_definition(self) -> None:
         from quality_gate.fails_first import _BaseResult, _DefinitionChanges
+        from quality_gate.gate_result import Outcome
         from quality_gate.run_state import Failure, FailureKind
-        from quality_gate.test_results import Outcome
 
         missing = Failure(FailureKind.MISSING_DEFINITION, "move")
         assertion = Failure(FailureKind.ASSERTION)
@@ -832,8 +832,8 @@ reason = "Test support"
 
     def test_preserving_finding_includes_the_missing_names_on_the_test(self) -> None:
         from quality_gate.fails_first import _BaseResult, _DefinitionChanges, _JudgedTest, _preserving_finding
+        from quality_gate.gate_result import Outcome
         from quality_gate.run_state import Failure, FailureKind
-        from quality_gate.test_results import Outcome
 
         test = _JudgedTest(TEST_ID, TEST_FILE, "new")
         definitions = _DefinitionChanges({}, {"render": {"a.py:"}})
@@ -847,8 +847,9 @@ reason = "Test support"
 
     def test_replay_attributes_startup_failures_only_to_tests_they_prevent(self) -> None:
         from quality_gate.fails_first import _BaseResult, _JudgedTest, _Replay, _Suite
+        from quality_gate.gate_result import Outcome
         from quality_gate.run_state import Failure, FailureKind
-        from quality_gate.test_results import Outcome, SuiteEvidence
+        from quality_gate.test_results import SuiteEvidence
 
         moved = _JudgedTest("moved", TEST_FILE, "new")
         passed = _JudgedTest("passed", "tests/test_other.py", "new")
@@ -876,7 +877,8 @@ reason = "Test support"
 
     def test_replay_evidence_distinguishes_startup_proofs_and_missing_results(self) -> None:
         from quality_gate import fails_first
-        from quality_gate.test_results import Outcome, SuiteEvidence
+        from quality_gate.gate_result import Outcome
+        from quality_gate.test_results import SuiteEvidence
 
         file, other = TEST_FILE, "tests/test_other.py"
         altered = fails_first._JudgedTest(OLD_TEST_ID, file, "altered")
@@ -1561,8 +1563,8 @@ literal""", str(value))
     )
     def test_pytest_probe_runs_with_real_pytest_and_captures_startup_errors(self) -> None:
         from quality_gate import python_tests
+        from quality_gate.gate_result import Outcome
         from quality_gate.run_state import Failure, FailureKind
-        from quality_gate.test_results import Outcome
 
         sample = "tests/test_sample.py"
         self.add_file(sample, (

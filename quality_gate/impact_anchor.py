@@ -8,7 +8,7 @@ import stat
 import zipfile
 from collections.abc import Iterator, Mapping
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from . import coverage_export
@@ -55,14 +55,20 @@ class ImpactAnchor:
 
 
 @dataclass(frozen=True)
-class _ImpactState:
+class ImpactState:
     """Carry an authenticated anchor or a full-suite widening reason."""
 
     anchor: ImpactAnchor | None = None
     reason: str | None = None
+    deadline: float | None = None
+    diff_base: str | None = None
+    previous_failures: Mapping[str, Mapping[str, str]] | None = None
+    explicit_nodes: Mapping[str, Mapping[str, str]] | None = None
+    fail_fast: bool = False
+    test_rates: Mapping[str, Mapping[str, float]] | None = None
 
 
-CURRENT_IMPACT: ContextVar[_ImpactState | None] = ContextVar("impact", default=None)
+CURRENT_IMPACT: ContextVar[ImpactState | None] = ContextVar("impact", default=None)
 
 
 def _member_names(artifact: zipfile.ZipFile, declared: Mapping[str, object]) -> dict[str, str]:
@@ -136,11 +142,14 @@ def _read_anchor(artifact: zipfile.ZipFile, authority: _ImpactAuthority, digest:
 
 @contextlib.contextmanager
 def use_impact(
-    root: Path, supplied: str | None, trusted: Mapping[str, object] | None,
+    root: Path, supplied: str | None, trusted: Mapping[str, object] | None, *,
+    bounded: ImpactState | None = None,
 ) -> Iterator[None]:
     """Use only a caller-authorized SHA-256 archive for the duration of one targeted run."""
     with contextlib.ExitStack() as stack:
         state = _prepare(root, supplied, trusted, stack)
+        if bounded is not None:
+            state = replace(bounded, anchor=state.anchor, reason=state.reason)
         token = CURRENT_IMPACT.set(state)
         try:
             yield
@@ -151,14 +160,14 @@ def use_impact(
 def _prepare(
     root: Path, supplied: str | None, trusted: Mapping[str, object] | None,
     stack: contextlib.ExitStack,
-) -> _ImpactState:
+) -> ImpactState:
     if supplied is None:
-        return _ImpactState(reason="no trusted full impact archive supplied")
+        return ImpactState(reason="no trusted full impact archive supplied")
     if trusted is None:
-        return _ImpactState(reason="test impact requires trusted policy")
+        return ImpactState(reason="test impact requires trusted policy")
     digest, separator, filename = supplied.partition(":")
     if not separator or len(digest) != 64 or not filename:
-        return _ImpactState(reason="test impact requires SHA256:ZIP")
+        return ImpactState(reason="test impact requires SHA256:ZIP")
     try:
         identity = consumer_identity(root, strict=True)
         revision = identity["revision"]
@@ -177,6 +186,6 @@ def _prepare(
             raise ValueError("impact archive digest differs from the caller-authorized digest")
         snapshot.seek(0)
         archive = stack.enter_context(zipfile.ZipFile(snapshot))
-        return _ImpactState(_read_anchor(archive, _ImpactAuthority(root, revision, trusted), digest))
+        return ImpactState(_read_anchor(archive, _ImpactAuthority(root, revision, trusted), digest))
     except (OSError, KeyError, ValueError, GateError, zipfile.BadZipFile, RecursionError) as error:
-        return _ImpactState(reason=str(error))
+        return ImpactState(reason=str(error))

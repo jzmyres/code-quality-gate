@@ -21,8 +21,15 @@ from .files import (
     resolve_repo,
     resolve_scope,
 )
-from .gate_result import NAME_FIELD, PATH_FIELD, add_scope, error_document, read_repository_map
-from .policy import HYGIENE, INVENTORY, LAYER_ORDER, Config, GateError, UsageError
+from .gate_result import (
+    NAME_FIELD,
+    PATH_FIELD,
+    PREFLIGHT_SCOPE,
+    add_scope,
+    error_document,
+    read_repository_map,
+)
+from .policy import HYGIENE, INVENTORY, LAYER_ORDER, AdapterName, Config, GateError, UsageError
 from .runner import ScratchCleanupError, apply_memory_limit, scratch_run
 from .tools import (
     command_tools_fetch,
@@ -45,9 +52,10 @@ class _Parser(argparse.ArgumentParser):
         raise UsageError(f"{self.prog}: {message}")
 
 
-def _add_policy_from_argument(parser: argparse.ArgumentParser) -> None:
+def _add_policy_from_argument(parser: argparse.ArgumentParser, *, required: bool = False) -> None:
     parser.add_argument(
         "--policy-from",
+        required=required,
         metavar="DIR",
         help="evaluate the working tree against an absolute trusted "
         "directory's policy and inputs",
@@ -107,6 +115,10 @@ def _build_parser() -> argparse.ArgumentParser:
         "--coverage-export", metavar="ZIP", help="publish native coverage from a trusted full check",
     )
     check.add_argument("--test-impact", metavar="SHA256:ZIP", help="use trusted coverage for targeted pytest")
+    check.add_argument(
+        "--preflight-report", metavar="PATH",
+        help="compare a prior preflight with the judged result",
+    )
     check.add_argument("--ledger", metavar="PATH", help="append per-check evidence to PATH")
     check.add_argument(
         "--json",
@@ -130,6 +142,31 @@ def _build_parser() -> argparse.ArgumentParser:
     check.add_argument("--reason", metavar="TEXT", help="reason for each exception added by --record")
     _add_policy_from_argument(check)
     _add_allow_protected_argument(check)
+    preflight = commands.add_parser(
+        PREFLIGHT_SCOPE,
+        help="check trusted inputs and selected static checks without admission",
+    )
+    _add_policy_from_argument(preflight, required=True)
+    _add_allow_protected_argument(preflight)
+    preflight.add_argument("--only", nargs="+", metavar="CHECK", help="also measure the named static checks")
+    preflight.add_argument("--diff-base", metavar="REV", help="judge diff-sensitive checks from REV")
+    preflight.add_argument(
+        "--history-ledger", metavar="PATH",
+        help="read previous native test outcomes from PATH",
+    )
+    preflight.add_argument(
+        "--test-impact", metavar="SHA256:ZIP",
+        help="measure covered changes without full-suite widening",
+    )
+    preflight.add_argument(
+        "--test-node", action="append", default=[], metavar="CHECK=NODE",
+        help="run an exact pytest node for bounded fresh diff coverage; repeat for additional nodes",
+    )
+    preflight.add_argument(
+        "--no-fail-fast", action="store_true",
+        help="continue after a failed preflight item",
+    )
+    preflight.add_argument("--json", action="store_true", help="write one JSON preflight report")
     worklist = commands.add_parser(
         "worklist", help="rank baseline debt by churn x current value"
     )
@@ -182,8 +219,12 @@ class _Options:
     full: bool = False
     diff_base: str | None = None
     ledger: str | None = None
+    history_ledger: str | None = None
     coverage_export: str | None = None
     test_impact: str | None = None
+    preflight_report: str | None = None
+    test_node: list[str] = field(default_factory=list)
+    no_fail_fast: bool = False
     json: bool = False
     only: list[str] | None = None
     prune: list[str] = field(default_factory=list)
@@ -195,6 +236,8 @@ class _Options:
     output: str | None = None
 
     def check_scope(self) -> CheckScope | None:
+        if self.command == PREFLIGHT_SCOPE:
+            return CheckScope(PREFLIGHT_SCOPE)
         if self.command != _CHECK_COMMAND:
             return None
         return requested_scope(full=self.full, only=self.only, base=self.base, prune=bool(self.prune))
@@ -239,6 +282,8 @@ def _print_error_document(
     scope = invocation.scope or options.check_scope()
     if scope is not None:
         add_scope(document, scope)
+        if scope.name == PREFLIGHT_SCOPE:
+            document[PREFLIGHT_SCOPE] = {"acceptance": False}
     print(
         json.dumps(
             document,
@@ -278,6 +323,7 @@ def _dispatch(root: Path, config: Config, args: _Options, scope: CheckScope | No
             ledger_path=args.ledger,
             coverage_export=args.coverage_export,
             test_impact=args.test_impact,
+            preflight_report=args.preflight_report,
             record=(args.record, args.reason)
             if args.record is not None and args.reason is not None
             else None,
@@ -341,6 +387,7 @@ def _run_trusted_check(root: Path, args: _Options, invocation: _Invocation) -> i
             ledger_path=args.ledger,
             coverage_export=args.coverage_export,
             test_impact=args.test_impact,
+            preflight_report=args.preflight_report,
         ),
     )
 
@@ -361,12 +408,43 @@ def _run_trusted_inventory(root: Path, args: _Options, invocation: _Invocation) 
         trust.close()
 
 
+def _run_trusted_preflight(root: Path, args: _Options, invocation: _Invocation) -> int:
+    assert args.policy_from is not None and invocation.scope is not None
+    trust = prepare_trust(root, args.policy_from, args.allow_protected)
+    invocation.loaded_digest = trust.config.policy_sha256
+    try:
+        identifiers = checks.selected_check_ids(trust.config, args.only or [])
+        assert identifiers is not None
+        selected = [
+            trust.config.checks[identifier]
+            for identifier in identifiers
+            if identifier in trust.config.checks
+        ]
+        refused = [
+            check.id for check in selected
+            if ADAPTERS[check.adapter].runs_suite or check.adapter == AdapterName.COMMAND
+        ]
+        if refused:
+            raise UsageError(f"qg.py preflight: non-static checks or prerequisites: {', '.join(refused)}")
+    except GateError:
+        trust.close()
+        raise
+    return checks.command_preflight(
+        root, trust, options=checks.CheckOptions(
+            only_ids=args.only, scope=invocation.scope, json_output=args.json,
+            ledger_path=args.history_ledger, test_impact=args.test_impact,
+            preflight_nodes=args.test_node, fail_fast=not args.no_fail_fast,
+        ),
+    )
+
+
 _STANDALONE_COMMANDS = {"tools": _run_tools, _MAP_COMMAND: _run_map}
 
 
 _TRUSTED_COMMANDS = {
     _CHECK_COMMAND: _run_trusted_check,
     INVENTORY: _run_trusted_inventory,
+    PREFLIGHT_SCOPE: _run_trusted_preflight,
 }
 
 
@@ -377,7 +455,7 @@ def _reject_affected_prune(args: _Options) -> None:
 
 def _requested_check_scope(args: _Options, invocation: _Invocation) -> None:
     invocation.scope = args.check_scope()
-    if invocation.scope is None:
+    if invocation.scope is None or args.command == PREFLIGHT_SCOPE:
         return
     _validate_record_options(args)
     if args.full and (args.only is not None or args.base is not None):
@@ -444,7 +522,7 @@ def _run_gate(root: Path, args: _Options, invocation: _Invocation) -> int:
 def _report_cli_error(
     error: GateError, root: Path | None, args: _Options, raw: list[str], invocation: _Invocation,
 ) -> int:
-    if not isinstance(error, UsageError) and args.command != _CHECK_COMMAND:
+    if not isinstance(error, UsageError) and args.command not in {_CHECK_COMMAND, PREFLIGHT_SCOPE}:
         raise error
     if "--json" in raw and args.command != _MAP_COMMAND:
         _print_error_document(root, str(error), raw, args, invocation)

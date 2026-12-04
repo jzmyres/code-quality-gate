@@ -1730,7 +1730,7 @@ Top-level keys:
   prerequisites in policy order, with `module-contracts` first when requested by ID.
 * `scope` - `targeted` for bare `check` or `--base`, `full` for explicit full
   verification, `prune` for pruning (including with `--full`), `record` for baseline recording,
-  and `partial` for `--only`.
+  `partial` for `check --only`, and `preflight` for the read-only trusted command.
   The requested scope survives widening and errors.
 * `base`, `resolved_base`, `changed_paths` - the selected scope reference spelling,
   its resolved merge base with HEAD, and the sorted path union against that merge base.
@@ -2243,6 +2243,40 @@ A budget or signal makes the raw outcome fail, and policy satisfaction then deci
 acceptance. A prune that is
 refused or fails makes the command exit 1 while `decision` still reports the
 gate evaluation.
+
+## Preflight report
+
+A successful `preflight` has scope `preflight`, decision `partial` and
+`preflight.acceptance: false`. Protected changes or baseline loosening block
+before checks or history tests run. An explicitly requested static check with
+an arbitrary command or suite prerequisite is a usage error. A bounded native
+pytest suite is available separately through `--test-impact` or `--test-node`.
+Both use a clean committed candidate and the same trusted policy. A node
+supplied explicitly must belong to a tracked file and must be collected
+by the named trusted suite. Preflight does not record, prune, publish
+coverage or append ledger rows.
+
+`preflight.failure_history` reports previous native pytest outcomes keyed by
+check and node ID. Missing history is `not measured`. An explicitly measured
+history with no failures produces an empty outcome set. The date window and
+budgets are in `history_window_days`, `history_budget_seconds` and
+`impact_budget_seconds`. `preflight.rejection_history` shows counts, the
+coverage target, selected kinds, and kinds without a preflight measurement. The history and check stage
+wall times are reported separately.
+
+`preflight.check_order` records dispatched checks. `deferred_checks` identifies
+requested checks that were not reached. `preflight.diff_crap` reports whether
+trusted CRAP checks received usable coverage on changed definitions. For a
+judged result, `preflight_comparison` exposes the predicted, observed and
+escaped rejection kinds only when the candidate and trusted inputs match.
+The comparison does not affect the judged verdict.
+
+The ledger can record compared observations for future planning. Preflight
+reports the membership, per-item sample counts and cost, and escaped findings.
+A history item is eligible to leave the preflight after at least 20 consecutive
+passes and 14 days since its last failure. A new recorded failure restores it.
+Changes selected from the candidate's diff remain eligible regardless of their
+history streak. Rejudging one preflight report cannot add another pass sample.
 
 ## Check ledger file
 

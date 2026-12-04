@@ -29,7 +29,14 @@ from .files import (
     run_git as run_git,
 )
 from .gate_result import (
-    KIND_FIELD, SUBJECT_FIELD, CheckResult, FindingDocument, check_result, measurement_payload, not_measured,
+    KIND_FIELD,
+    SUBJECT_FIELD,
+    CheckResult,
+    FindingDocument,
+    Outcome,
+    check_result,
+    measurement_payload,
+    not_measured,
 )
 from .languages import SuiteDriver, language_records
 from .policy import (
@@ -49,7 +56,7 @@ from .policy import (
 from .policy import GateError as GateError
 from .runner import mark_step, temporary_directory
 from .run_state import Failure, FailureKind
-from .test_results import Outcome, SuiteEvidence
+from .test_results import SuiteEvidence
 
 
 _TEST_CLASSES_EXPECTED = "a non-empty list of declared class names"
