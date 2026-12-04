@@ -830,11 +830,13 @@ def _spawn_worker(argv: list[str], log: Path) -> subprocess.Popen[bytes]:
 
 
 def _parallel(
-    options: _ShardOptions, tests: list[unittest.TestCase], ids: list[str],
+    options: _ShardOptions, tests: list[unittest.TestCase], ids: list[str], *,
+    blocks: list[list[int]] | None = None,
 ) -> list[_WorkerReport]:
     from .runner import temporary_directory
     assert options.workers is not None
-    blocks = _ordered_blocks(tests, ids)
+    if blocks is None:
+        blocks = _ordered_blocks(tests, ids)
     prefix = options.python_prefix or [sys.executable, "-I", "-B"]
     command = [*prefix, str(Path(__file__).resolve()), "-s", options.start, "-p", options.pattern]
     with temporary_directory(prefix="qg-shards-") as directory, contextlib.ExitStack() as workers:
@@ -984,9 +986,9 @@ def _run(options: _ShardOptions) -> tuple[list[str], list[_WorkerReport]]:
     with open(os.devnull, "w", encoding="utf-8") as output, _quiet(output):
         tests = _discover(options.start, options.pattern)
         ids = _test_ids(tests)
-        if options.workers == 1:
+        if options.workers == 1 or len(blocks := _ordered_blocks(tests, ids)) == 1:
             return ids, [_execute(tests, ids)]
-    return ids, _parallel(options, tests, ids)
+    return ids, _parallel(options, tests, ids, blocks=blocks)
 
 
 def main(argv: list[str] | None = None) -> int:

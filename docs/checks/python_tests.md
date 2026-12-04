@@ -27,7 +27,8 @@ makes the check report an error naming the file. If the process's cgroup directo
 error names the directory.
 
 The runner uses standard unittest discovery in every worker and keeps discovered instances from
-`load_tests`. Workers claim whole module blocks in order, largest first by test count, as they
+`load_tests`. A suite with a single module block runs in the runner's own process. Workers claim
+whole module blocks in order, largest first by test count, as they
 finish. Each block runs in discovery order, keeping tests that share module fixtures together.
 Tests running in different workers need to be independent. The runner reports failures and errors
 with tracebacks and prints the usual unittest counts. Empty discovery prints `NO TESTS RAN` and exits 5.

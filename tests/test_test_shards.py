@@ -173,13 +173,12 @@ class ShardsTests(unittest.TestCase):
         self.assertIn("<end of discovery>", shards._discovery_difference(["case.a"], [], 1))
 
     def test_shards_main_refuses_a_mismatched_or_incomplete_report(self) -> None:
-        tests = [unittest.FunctionTestCase(lambda: None)]
-        expected = tests[0].id()
+        expected = unittest.FunctionTestCase(lambda: None).id()
         for actual, diagnostic in ((["wrong.id"], "position 1"), ([expected], "missing")):
+            report = {"ids": actual, "records": []}
             with (
                 self.subTest(actual=actual),
-                mock.patch.object(shards, "_discover", return_value=tests),
-                mock.patch.object(shards, "_parallel", return_value=[{"ids": actual, "records": []}]),
+                mock.patch.object(shards, "_run", return_value=([expected], [report])),
                 contextlib.redirect_stderr(io.StringIO()) as error,
                 contextlib.redirect_stdout(io.StringIO()) as output,
             ):
@@ -234,6 +233,22 @@ class ShardsTests(unittest.TestCase):
         self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
         self.assertIn("usage:", result.stderr)
         self.assertFalse(plan.with_suffix(".result.jsonl").exists())
+
+    def test_shards_single_block_suite_runs_without_a_worker(self) -> None:
+        self.enterContext(mock.patch.dict(sys.modules))
+        self.enterContext(mock.patch.object(sys, "path", sys.path.copy()))
+        shard_dir = self.temporary / "shards"
+        shard_dir.mkdir()
+        with (
+            mock.patch.object(runner, "temporary_directory", return_value=contextlib.nullcontext(shard_dir)),
+            contextlib.redirect_stdout(io.StringIO()) as output,
+        ):
+            status = shards.main([
+                "-s", str(self.root / "tests"), "-p", "test_parameters.py", "--workers", "4",
+            ])
+        self.assertEqual(status, 0, output.getvalue())
+        self.assertIn("Ran 4 tests in", output.getvalue())
+        self.assertEqual(sorted(path.name for path in shard_dir.glob("worker-*")), [])
 
     def test_shards_claimed_blocks_keep_modules_and_classes_together(self) -> None:
         self.enterContext(mock.patch.dict(sys.modules))
@@ -610,6 +625,11 @@ class Releasing(unittest.TestCase):
             self.assertIn("Ran 4 tests in", report)
             self.assertIn("FAILED (errors=2)", report)
 
+    def _run_worker_fixture(self, module: str) -> subprocess.CompletedProcess[str]:
+        tests = self.root / "tests"
+        (tests / "test_parameters.py").rename(tests / f"{module}_companion.py")
+        return self._run_fixture(f"{module}*.py", 2)
+
     def test_shards_crashes_report_outstanding_tests_and_tail(self) -> None:
         serial = self._run_fixture("review_crash.py")
         inline = self._run_fixture("review_crash.py", 1)
@@ -618,7 +638,7 @@ class Releasing(unittest.TestCase):
         for result in (serial, inline):
             self.assertIn("Fatal Python error: Segmentation fault", result.stderr)
             self.assertIn("in test_b_crash", result.stderr)
-        parallel = self._run_fixture("review_crash.py", 2)
+        parallel = self._run_worker_fixture("review_crash")
         self.assertEqual(parallel.returncode, 1, parallel.stderr)
         self.assertIn(f"expected exit status 0, got {serial.returncode}", parallel.stderr)
         self.assertIn("position 2 ('review_crash.CrashCase.test_b_crash')", parallel.stderr)
@@ -631,7 +651,7 @@ class Releasing(unittest.TestCase):
         self.assertIn("Fatal Python error: Segmentation fault", parallel.stderr)
 
     def test_shards_missing_worker_record_includes_log(self) -> None:
-        result = self._run_fixture("review_missing.py", 2)
+        result = self._run_worker_fixture("review_missing")
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertIn("missing position 1 ('review_missing.MissingCase.test_unreported')", result.stderr)
         self.assertIn("fixture returned without reporting a test", result.stderr)
