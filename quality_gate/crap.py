@@ -120,6 +120,9 @@ class _FunctionCoverage(TypedDict, total=False):
     executed: int
     points: int
     hits: int
+    branches: int
+    covered_branches: int
+    score_coverage: float
     coverage: float
 
 
@@ -151,10 +154,15 @@ def partial_report(findings: list[Finding]) -> CoverageReport | None:
 
 def _is_function_coverage[Value](counts: Mapping[str, Value]) -> TypeGuard[_FunctionCoverage]:
     excluded = counts.get(EXCLUDED_LINES, ())
-    numbers = (counts.get(key, 0) for key in (_CC_FIELD, STATEMENTS, EXECUTED, POINTS, HITS))
+    numbers = (
+        counts.get(key, 0)
+        for key in (_CC_FIELD, STATEMENTS, EXECUTED, POINTS, HITS, "branches", "covered_branches")
+    )
+    score_coverage = counts.get("score_coverage")
     return (
         isinstance(excluded, (list, tuple))
         and all(isinstance(value, int) for value in chain(excluded, numbers))
+        and (score_coverage is None or isinstance(score_coverage, (int, float)))
     )
 
 
@@ -168,7 +176,8 @@ def _function_row(finding: Finding) -> _FunctionReport:
     assert _is_function_coverage(counts)
     location = finding.locations[0]
     coverage = counts.copy()
-    coverage["coverage"] = hits / points
+    score_coverage = coverage.get("score_coverage")
+    coverage["coverage"] = hits / points if score_coverage is None else float(score_coverage)
     return _FunctionReport(
         subject=finding.subject, value=finding.value,
         path=location.path, start_line=location.start_line, end_line=location.end_line,
@@ -201,13 +210,17 @@ def score(records: list[adapter_core.Measurement]) -> Scores:
 
 
 def _finding(record: adapter_core.Measurement, location: str) -> Finding:
-    coverage = record.hits / record.points
+    coverage = record.hits / record.points if record.score_coverage is None else record.score_coverage
     value = record.cc**2 * (1 - coverage)**3 + record.cc
+    extra = {"score_coverage": coverage} if record.score_coverage is not None else {}
     return Finding(
         record.identity, value, location,
         {
-            _CC_FIELD: record.cc, record.reporting.points_key: record.points,
-            record.reporting.hits_key: record.hits, **record.extra_fields,
+            _CC_FIELD: record.cc,
+            record.reporting.points_key: record.points,
+            record.reporting.hits_key: record.hits,
+            **record.extra_fields,
+            **extra,
         },
         (Location(record.path, record.start_line, record.end_line),),
     )

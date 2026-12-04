@@ -214,6 +214,8 @@ class _CoverageDetails(TypedDict, total=False):
     """Additional coverage observations supplied by a language driver."""
 
     excluded_lines: list[int] | tuple[int, ...]
+    branches: int
+    covered_branches: int
 
 
 @dataclass(frozen=True)
@@ -228,6 +230,7 @@ class Measurement:
     hits: int
     reporting: Reporting
     extra_fields: _CoverageDetails = field(default_factory=_CoverageDetails)
+    score_coverage: float | None = None
 
 
 type LanguageRegistry = Mapping[str, object]

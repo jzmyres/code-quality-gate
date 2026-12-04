@@ -14,10 +14,12 @@ from functools import partial
 from pathlib import Path
 from typing import TypedDict, TypeGuard
 
-from . import languages, output_patterns, policy, resources, shell_syntax, suite_probe, test_results
+from . import languages, output_patterns, policy, pytest_evidence, resources, shell_syntax
+from . import suite_probe, test_results
 from . import test_shards as test_shards
 from .adapter_core import AdapterContext, AdapterDescriptor, deferred_measurement, spec_budget, suite_spec
 from .coverage_tool import (
+    CoverageMode,
     combine_coverage,
     coverage_config_path,
     coverage_config_text,
@@ -52,11 +54,12 @@ from .tools import installed_tool, python_tool_args, tool_cache_dir
 @dataclass(frozen=True)
 class _PythonTestsSpec:
     run: tuple[str, ...]
-    tests_pattern: str
-    tests_pattern_re: re.Pattern[str]
+    tests_pattern: str | None
+    tests_pattern_re: re.Pattern[str] | None
     skipped_pattern: str | None
     skipped_pattern_re: re.Pattern[str] | None
     budget_seconds: int
+    coverage: CoverageMode = CoverageMode.STATEMENT
 
 
 def _parse_spec(
@@ -71,7 +74,8 @@ def _parse_spec(
     pattern_text, pattern, skipped_pattern_text, skipped_pattern = output_patterns.test_patterns(
         raw, path, full_key
     )
-    if pattern_text is None or pattern is None:
+    coverage = _coverage_mode(raw, path, full_key)
+    if coverage != CoverageMode.PYTEST and (pattern_text is None or pattern is None):
         raise config_error(
             path,
             f"{full_key}.tests_pattern",
@@ -85,6 +89,8 @@ def _parse_spec(
         f"{full_key}.budget_seconds",
         bounds=IntegerBounds(default=DEFAULT_TESTS_BUDGET_SECONDS, minimum=1),
     )
+    if coverage == CoverageMode.PYTEST and run[0] != "{python}":
+        raise config_error(path, f"{full_key}.run", "a command starting with {python}", repr(run[0]))
     return _PythonTestsSpec(
         tuple(run),
         pattern_text,
@@ -92,7 +98,19 @@ def _parse_spec(
         skipped_pattern_text,
         skipped_pattern,
         budget,
+        coverage,
     )
+
+
+def _coverage_mode(raw: RawTable, path: Path, key: str) -> CoverageMode:
+    if "coverage" not in raw:
+        return CoverageMode.STATEMENT
+    mode = policy.string(raw, "coverage", path, f"{key}.coverage")
+    try:
+        return CoverageMode(mode)
+    except ValueError as error:
+        problem = config_error(path, f"{key}.coverage", "'statement', 'branch' or 'pytest'", repr(mode))
+        raise problem from error
 
 
 def _coverage_prefix_values(root: Path, data_dir: Path) -> list[str]:
@@ -114,21 +132,29 @@ def _coverage_prefix_values(root: Path, data_dir: Path) -> list[str]:
     ]
 
 
-def _coverage_prefix(root: Path, data_dir: Path) -> list[str]:
+def _coverage_prefix(root: Path, data_dir: Path, *, branch: bool = False) -> list[str]:
     """Write the coverage configuration and return the coverage command prefix."""
-    write_coverage_config(data_dir, root)
-    return _coverage_prefix_values(root, data_dir)
+    write_coverage_config(data_dir, root, branch=branch)
+    prefix = _coverage_prefix_values(root, data_dir)
+    return [*prefix, "--branch"] if branch else prefix
 
 
-def _expand_run(run: tuple[str, ...], prefix: list[str], *, shards: bool) -> list[str]:
+def _expand_run(
+    run: tuple[str, ...],
+    prefix: list[str],
+    *,
+    shards: bool,
+    child_prefix: list[str] | None = None,
+) -> list[str]:
+    exported = prefix if child_prefix is None else child_prefix
     expanded: list[str] = []
     for argument in run:
         if argument == "{python}":
             expanded.extend(prefix)
         else:
-            expanded.append(json.dumps(prefix) if argument == "{python-prefix}" else argument)
+            expanded.append(json.dumps(exported) if argument == "{python-prefix}" else argument)
     if shards:
-        expanded.extend(("--python-prefix", json.dumps(prefix)))
+        expanded.extend(("--python-prefix", json.dumps(exported)))
     return expanded
 
 
@@ -443,6 +469,26 @@ def _test_environment() -> dict[str, str]:
     return environment
 
 
+def _combine_tests_evidence(
+    settings: str,
+    data_dir: Path,
+    combined_file: Path,
+    diagnostics: Diagnostics,
+    *,
+    status: _PythonTestStatus,
+) -> CheckResult | None:
+    try:
+        mark_step("coverage combination")
+        datasets = combine_coverage(data_dir, combined_file, settings)
+        if status.spec.coverage == CoverageMode.PYTEST:
+            pytest_evidence.merge_child_reads(data_dir / pytest_evidence.REPORT_NAME, datasets)
+    except (UnsupportedError, GateError, OSError, KeyError, ValueError) as error:
+        return tests_result(
+            f"coverage combination failed: {error}",
+            evidence=TestEvidence(outcome="unsupported", diagnostics=diagnostics, report=False),
+            source=TimedCheck(check=status.check, spec=status.spec, start=status.start, prefix=status.prefix),
+        )
+    return None
 def _tests_setup(
     root: Path,
     evidence_dir: Path,
@@ -459,7 +505,12 @@ def _tests_setup(
     try:
         data_dir.mkdir()
         mark_step("coverage setup")
-        python_prefix = _coverage_prefix(root, data_dir)
+        python_prefix = _coverage_prefix(root, data_dir, branch=spec.coverage != CoverageMode.STATEMENT)
+        if spec.coverage == CoverageMode.PYTEST:
+            operation = "stage the gate's pytest plugin"
+            plugin = Path(__file__).with_name("qg_pytest_coverage.py")
+            shutil.copyfile(plugin, data_dir / plugin.name)
+            (data_dir / "pytest-prefix.json").write_text(json.dumps(python_prefix), encoding="utf-8")
         if trace_shell:
             mark_step("Bash trace setup")
             operation = "set up Bash trace evidence"
@@ -503,7 +554,7 @@ def _tests_evidence(
 ) -> test_results.CoverageEvidence | CheckResult:
     from .coverage_tool import coverage_config_problem
 
-    settings = coverage_config_text(root)
+    settings = coverage_config_text(root, branch=status.spec.coverage != CoverageMode.STATEMENT)
     mark_step("coverage configuration validation")
     problem = coverage_config_problem(data_dir, settings)
     if problem is not None:
@@ -517,16 +568,20 @@ def _tests_evidence(
         )
     combined_file = evidence_dir / "combined" / ".coverage"
     config_file = coverage_config_path(data_dir)
-    try:
-        mark_step("coverage combination")
-        combine_coverage(data_dir, combined_file, settings)
-    except (UnsupportedError, GateError) as error:
-        return tests_result(
-            f"coverage combination failed: {error}",
-            evidence=TestEvidence(outcome="unsupported", diagnostics=diagnostics, report=False),
-            source=TimedCheck(check=status.check, spec=status.spec, start=status.start, prefix=status.prefix),
-        )
-    return test_results.CoverageEvidence(combined_file, config_file, settings)
+    failure = _combine_tests_evidence(
+        settings,
+        data_dir,
+        combined_file,
+        diagnostics,
+        status=status,
+    )
+    if failure is not None:
+        return failure
+    evidence = test_results.CoverageEvidence(combined_file, config_file, settings)
+    if status.spec.coverage == CoverageMode.PYTEST:
+        report = data_dir / pytest_evidence.REPORT_NAME
+        return replace(evidence, export=partial(pytest_evidence.export_members, evidence, root, report))
+    return evidence
 
 
 type _Translator = Callable[[Path | None], test_results.UnittestEvidence]
@@ -565,9 +620,13 @@ def _run_suite(context: AdapterContext, sampler: resources.Sampler) -> CheckResu
             evidence=TestEvidence(outcome=ERROR, execution=ERROR, diagnostics=Diagnostics(error=reason)),
             source=TimedCheck(check=check, spec=spec, start=start, prefix=prefix),
         )
-    shards = result_report == evidence_dir / "data" / "test-results.json"
-    if shards:
-        sampler.worker_argument = b"--worker"
+    shards = False
+    if spec.coverage == CoverageMode.PYTEST:
+        result_report = evidence_dir / "data" / pytest_evidence.REPORT_NAME
+    else:
+        shards = result_report == evidence_dir / "data" / "test-results.json"
+        if shards:
+            sampler.worker_argument = b"--worker"
     trace_shell = _needs_shell_trace(context)
     setup = _tests_setup(
                 root,
@@ -577,7 +636,8 @@ def _run_suite(context: AdapterContext, sampler: resources.Sampler) -> CheckResu
     if isinstance(setup, CheckResult):
         return setup
     data_dir, python_prefix = setup
-    command = _expand_run(argv, python_prefix, shards=shards)
+    mode_prefix = [*python_prefix, "--pytest"] if spec.coverage == CoverageMode.PYTEST else python_prefix
+    command = _expand_run(argv, mode_prefix, shards=shards, child_prefix=python_prefix)
     environment = _test_environment()
     if trace_shell:
         environment["BASH_ENV"] = str(evidence_dir / shell_syntax.TRACE_STARTUP)
@@ -629,37 +689,80 @@ def _finish_python_tests(
     spec = check.spec
     assert isinstance(spec, _PythonTestsSpec)
     diagnostics = child.diagnostics()
-    return test_results.finish_python(
+    status = _PythonTestStatus(check=check, spec=spec, start=start, prefix=prefix)
+    read_summary: Callable[[], test_results.PythonSummary] = partial(
+        _tests_summary, child.combined_text, diagnostics, evidence.deadline, status=status,
+    )
+    translator: _Translator = (
+        partial(_read_unittest_run, child=child, driver=translate)
+        if evidence.report is not None and evidence.report.name == "unittest-results.json"
+        else translate
+    )
+    driver = "pytest" if translate is _pytest_result_report else "unittest"
+    native = None
+    if spec.coverage == CoverageMode.PYTEST:
+        assert evidence.report is not None
+        native, error = _pytest_report(evidence.report, child)
+        translator = partial(_translate_pytest, native, error)
+        summary = read_summary if spec.tests_pattern is not None else None
+        read_summary = partial(_pytest_summary, native, error, recorded=summary)
+        driver = "pytest"
+    result = test_results.finish_python(
         context,
         start,
         child,
         report_tools=test_results.PythonReportTools(
-            translator=(
-                partial(_read_unittest_run, child=child, driver=translate)
-                if evidence.report is not None and evidence.report.name == "unittest-results.json"
-                else translate
-            ),
-            read_summary=partial(
-                _tests_summary,
-                child.combined_text,
-                diagnostics,
-                evidence.deadline,
-                status=_PythonTestStatus(check=check, spec=spec, start=start, prefix=prefix),
-            ),
+            translator=translator,
+            read_summary=read_summary,
             collect_coverage=lambda: _tests_evidence(
-                context.evidence_dir,
-                context.root,
-                evidence.data_dir,
-                diagnostics,
-                status=_PythonTestStatus(check=check, spec=spec, start=start, prefix=prefix),
+                context.evidence_dir, context.root, evidence.data_dir, diagnostics, status=status,
             ),
             sampler=evidence.sampler,
         ),
         report_files=test_results.PythonReportFiles(
-            report=evidence.report, temporary_reason=evidence.temporary_reason,
-            driver="pytest" if translate is _pytest_result_report else "unittest",
+            report=evidence.report, temporary_reason=evidence.temporary_reason, driver=driver,
         ),
     )
+    if native is not None:
+        result.report_fields["test_collection"] = {
+            "selected": native.selected, "deselected": native.deselected,
+        }
+    return result
+
+
+def _pytest_report(
+    path: Path, child: RunResult,
+) -> tuple[pytest_evidence.PytestEvidence | None, str | None]:
+    try:
+        native = pytest_evidence.read_pytest_evidence(path, complete=child.returncode == 0)
+    except (GateError, OSError, KeyError, ValueError, RecursionError) as error:
+        return None, f"invalid gate pytest evidence: {error}"
+    return native, None
+
+
+def _translate_pytest(
+    native: pytest_evidence.PytestEvidence | None, error: str | None, _path: Path | None,
+) -> test_results.UnittestEvidence:
+    return (None if native is None else native.records), error
+
+
+def _pytest_summary(
+    native: pytest_evidence.PytestEvidence | None,
+    error: str | None,
+    *,
+    recorded: Callable[[], test_results.PythonSummary] | None,
+) -> test_results.PythonSummary:
+    if native is None:
+        return None, None, error, None
+    ran = len(native.records)
+    skipped = sum(record.outcome == test_results.Outcome.SKIPPED for record in native.records)
+    if recorded is not None:
+        counts = recorded()
+        if counts[2] is not None or counts[3] is not None:
+            return counts
+        if counts[:2] != (ran, skipped):
+            return ran, skipped, "test summary differs from native pytest evidence", None
+    return ran, skipped, None, None
 
 
 def _python_executable(argv: tuple[str, ...]) -> str:
@@ -744,7 +847,7 @@ def _python_tests_spec(raw: RawTable, _root: Path, path: Path, key: str) -> Pars
 
 ADAPTER = AdapterDescriptor(
     policy.AdapterName.PYTHON_TESTS,
-    ("run", "tests_pattern", "skipped_pattern", "budget_seconds"),
+    ("run", "tests_pattern", "skipped_pattern", "budget_seconds", "coverage"),
     _python_tests_spec,
     _run_python_tests,
     budget=spec_budget,

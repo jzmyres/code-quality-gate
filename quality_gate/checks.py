@@ -21,6 +21,7 @@ from pathlib import Path
 from types import FrameType
 from typing import Final, NotRequired, TextIO, TypedDict, TypeGuard
 
+from . import coverage_export
 from . import gate_result as gate_result
 from .adapter_core import AdapterContext
 from .adapters import (
@@ -270,6 +271,7 @@ class _PolicySelection:
 class _PolicyRecords:
     results: list[CheckResult] | None = None
     ledger: _LedgerRun | None = None
+    export: coverage_export.CoverageExport | None = None
 
 
 _DEFAULT_POLICY_RECORDS = _PolicyRecords()
@@ -321,6 +323,7 @@ class _FinalizeSelection:
     scope: CheckScope
     baselines: gate_result.Baselines | None
     layer_order: gate_result.LayerOrderReport
+    export: coverage_export.CoverageExport | None = None
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -341,6 +344,7 @@ class _RunSelection:
 class _RunRecords:
     results: list[CheckResult]
     ledger: _LedgerRun | None
+    export: coverage_export.CoverageExport | None = None
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -395,6 +399,7 @@ class CheckOptions:
     only_ids: list[str] | None = None
     scope: CheckScope | None = None
     ledger_path: str | None = None
+    coverage_export: str | None = None
     record: tuple[str, str] | None = None
 
 
@@ -1080,6 +1085,8 @@ def run_policy_checks(
                 ),
                 recording=_PolicyRecords(results=results, ledger=recording.ledger),
             )
+            if recording.export is not None:
+                recording.export.capture(results)
         except BaseException:
             _remove_run_directory(run_directory, report=True)
             raise
@@ -1662,7 +1669,7 @@ def _check_command(
                 base_override=selection.scope.judged,
                 module_contracts=config.module_contracts,
             ),
-            recording=_PolicyRecords(results=results, ledger=ledger),
+            recording=_PolicyRecords(results=results, ledger=ledger, export=selection.export),
         )
     finally:
         _PRUNE_TARGETS.reset(token)
@@ -1896,7 +1903,8 @@ def _run_check_engine(
             else:
                 order = comparison
             finalize_selection = _FinalizeSelection(
-                prune_ids=requested, selected=selected, scope=scope, baselines=baselines, layer_order=order,
+                prune_ids=requested, selected=selected, scope=scope,
+                baselines=baselines, layer_order=order, export=recording.export,
             )
             results = recording.results
             _check_command(root, config, results, recording.ledger, selection=finalize_selection)
@@ -2304,6 +2312,30 @@ def command_check(
     options: CheckOptions = _DEFAULT_CHECK_OPTIONS,
 ) -> int:
     """Run policy checks and publish the chosen report, returning the corresponding process status."""
+    if options.coverage_export is None:
+        return _command_check(root, config, trust=trust, options=options)
+    try:
+        if trust is None or options.scope is None or options.scope.name != "full" or options.record:
+            raise UsageError("--coverage-export requires an explicit trusted --full check")
+        parent = Path(options.coverage_export).absolute().parent
+        with publication_directory(prefix=".qg-coverage-", dir=parent) as scratch:
+            export = coverage_export.prepare_export(root, options.coverage_export, Path(scratch))
+            return _command_check(root, config, trust=trust, options=options, export=export)
+    except OSError as error:
+        raise UsageError(f"coverage export: {error}") from error
+    finally:
+        if trust is not None:
+            trust.close()
+
+
+def _command_check(
+    root: Path,
+    config: Config,
+    *,
+    trust: Trust | None,
+    options: CheckOptions,
+    export: coverage_export.CoverageExport | None = None,
+) -> int:
     json_output = options.json_output
     scope = options.scope
     ledger_path = options.ledger_path
@@ -2323,7 +2355,7 @@ def command_check(
                     selection=_RunSelection(
                         requested=requested, only_ids=options.only_ids, scope=scope, json_output=json_output,
                     ),
-                    recording=_RunRecords(results=results, ledger=ledger),
+                    recording=_RunRecords(results=results, ledger=ledger, export=export),
                 )
             if trust is not None:
                 code, document = trust.finish(code, document, notices=notices)
@@ -2356,5 +2388,14 @@ def command_check(
         config, ledger, results, document,
         completion=_LedgerCompletion(end=end, code=code, writes=writes),
     )
+    if code == 0 and export is not None:
+        try:
+            export.publish(document)
+        except (GateError, OSError, ValueError) as error:
+            code = 2
+            document["decision"] = "error"
+            message = f"coverage export: {error}"
+            document["error"] = message
+            notices.append(message)
     _publish_check(document, results, notices, json_output=json_output)
     return code

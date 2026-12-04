@@ -18,7 +18,7 @@ from getopt import gnu_getopt
 from importlib import import_module
 from itertools import compress
 from pathlib import Path
-from types import FunctionType, ModuleType, SimpleNamespace, TracebackType
+from types import FunctionType, ModuleType, TracebackType
 from typing import Protocol, TypedDict
 
 if not __package__:
@@ -257,9 +257,10 @@ def _pytest_probe(arguments: list[str], selection: dict[str, str] | None) -> _Pr
             error = excinfo[1]
             probe.collection_failures["<suite startup>"] = [describe_failure(error.__cause__ or error)]
 
-    startup_plugin = SimpleNamespace(
-        pytest_load_initial_conftests=pytest.hookimpl(hookwrapper=True)(startup),
-    )
+    class _StartupPlugin:
+        pytest_load_initial_conftests = staticmethod(pytest.hookimpl(hookwrapper=True)(startup))
+
+    startup_plugin = _StartupPlugin()
     mode = "--collect-only" if selection is None else "--continue-on-collection-errors"
     with contextlib.redirect_stderr(io.StringIO()) as diagnostics:
         status = pytest.main(

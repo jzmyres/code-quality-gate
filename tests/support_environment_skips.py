@@ -13,6 +13,10 @@ _SKIP_NAMES = {
     "__unittest_skip__",
 }
 _ALLOWED_SKIPS = {
+    "test_pytest_coverage.py:<module>": "The integration fixture depends on optional pytest support.",
+    "test_pytest_coverage.py:PytestCoverageTests": "The integration fixture runs native pytest.",
+    "test_pytest_coverage.py:PytestCoverageTests.test_xdist_preserves_the_same_contexts":
+        "The worker aggregation fixture requires the optional pytest-xdist plugin.",
     "test_test_efficiency.py:CallbackTimingTests."
     "test_start_and_stop_boundaries_exclude_bookkeeping_and_event_collection.skip":
         "A nested fixture measures the timing of an invoked skip.",
@@ -24,6 +28,9 @@ _ALLOWED_SKIPS = {
     "test_test_shards.py:ShardsTests."
     "test_shards_store_null_fixture_durations_and_invoked_subtest_evidence.Mixed.runTest":
         "A nested fixture exercises a skipped subtest.",
+    "test_fails_first.py:FailsFirstTests."
+    "test_pytest_probe_runs_with_real_pytest_and_captures_startup_errors":
+        "The regression test invokes the real pytest probe when pytest is installed.",
 }
 
 

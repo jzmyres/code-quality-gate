@@ -180,6 +180,7 @@ class CoverageEvidence:
     path: Path
     configuration: Path
     settings: str
+    export: Callable[[set[str]], dict[str, bytes | Path]] | None = None
 
 
 class EdebugDefinition(TypedDict):
@@ -249,6 +250,7 @@ class TestResourceReport(TypedDict):
 class _SuiteReportFields(TypedDict, total=False):
     test_results: list[TestResultRow]
     test_resources: TestResourceReport
+    test_collection: dict[str, list[str]]
 
 
 class _CheckReportFields(_SuiteReportFields, total=False):

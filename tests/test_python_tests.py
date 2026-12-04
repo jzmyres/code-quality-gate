@@ -1405,7 +1405,7 @@ class PythonTestsCheckHelperTests(unittest.TestCase):
         self.assertTrue(data_dir.is_dir())
         self.assertEqual(data_dir, evidence_dir / "data")
         self.assertEqual(python_prefix, ["prefix"])
-        prefix.assert_called_once_with(Path("/repo"), data_dir)
+        prefix.assert_called_once_with(Path("/repo"), data_dir, branch=False)
 
     def setup_failure(self, error: Exception) -> CheckResult:
         temporary = tempfile.TemporaryDirectory()
@@ -1617,6 +1617,7 @@ class TestSummaryTests(unittest.TestCase):
     def summarize(
         self, spec: python_tests._PythonTestsSpec, output: str
     ) -> tuple[int | None, int | None, str | None]:
+        assert spec.tests_pattern is not None
         patterns = {"tests": spec.tests_pattern}
         if spec.skipped_pattern is not None:
             patterns["skipped"] = spec.skipped_pattern
