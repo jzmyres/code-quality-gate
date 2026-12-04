@@ -1810,6 +1810,7 @@ _BLOCKING = "blocking"
 _BASELINED = "baselined"
 _MEASUREMENT = "measurement"
 _FINDING_KINDS = (_BLOCKING, _BASELINED, _MEASUREMENT)
+_WORKLIST_HISTORY_BUDGET_SECONDS = 60.0
 
 
 class WorklistRowReport(TypedDict):
@@ -1869,7 +1870,9 @@ def worklist_file_churn(root: Path, file: str, revision: str | None = None) -> i
     result = run_git(
         root, ["--literal-pathspecs", "log", "--follow", "--format=%H",
                *([revision] if revision else []), "--", file], command,
-        execution=GitExecution(limits=RunLimits(budget_seconds=60.0, capture_limit=None)),
+        execution=GitExecution(
+            limits=RunLimits(budget_seconds=_WORKLIST_HISTORY_BUDGET_SECONDS, capture_limit=None),
+        ),
     )
     if result.output_truncated:
         raise GateError(f"{command}: expected complete output, got truncated output")

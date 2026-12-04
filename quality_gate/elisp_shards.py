@@ -11,6 +11,7 @@ from pathlib import Path
 
 
 STAGE_FILENAME = "stage.el"
+_SHARD_POLL_INTERVAL_SECONDS = 0.01
 
 
 @dataclass(frozen=True)
@@ -102,7 +103,7 @@ def _supervise() -> None:
     pending = {0: first}
     workers = None
     while pending:
-        time.sleep(0.01)
+        time.sleep(_SHARD_POLL_INTERVAL_SECONDS)
         _record_exits(shards, pending)
         if workers is not None:
             continue

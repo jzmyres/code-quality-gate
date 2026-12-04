@@ -38,6 +38,7 @@ from .runner import run as run
 PYTHON_SUFFIX = ".py"
 ELISP_SUFFIX = ".el"
 SHEBANG_LIMIT = 4096
+_GIT_INSPECTION_BUDGET_SECONDS = 600
 SOURCE_LANGUAGE_BY_SUFFIX = {
     PYTHON_SUFFIX: "python",
     ".sh": "bash",
@@ -188,7 +189,7 @@ class GitExecution:
     """Supply the environment and subprocess limits for one Git inspection."""
 
     env: dict[str, str] | None = None
-    limits: RunLimits = RunLimits(budget_seconds=600, capture_limit=None)
+    limits: RunLimits = RunLimits(budget_seconds=_GIT_INSPECTION_BUDGET_SECONDS, capture_limit=None)
     execute: Callable[..., RunResult] | None = None
 
 

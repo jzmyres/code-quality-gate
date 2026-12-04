@@ -35,6 +35,7 @@ from .runner import make_directories_writable, publication_directory, temporary_
 
 TOOLS_FETCH = "python3 -I qg.py tools fetch"
 TOOL_COMPONENT = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]*\Z")
+_TOOL_DOWNLOAD_TIMEOUT_SECONDS = 60
 _TAR_FORMAT = "tar"
 _PAYLOAD_DIRECTORY: Literal["directory"] = "directory"
 _PAYLOAD_FILE: Literal["file"] = "file"
@@ -298,7 +299,7 @@ def installed_tool(name: str) -> tuple[Tool, Path]:
 
 def _download(tool: Tool, target: Path) -> None:
     try:
-        with urllib.request.urlopen(tool.url, timeout=60) as response:
+        with urllib.request.urlopen(tool.url, timeout=_TOOL_DOWNLOAD_TIMEOUT_SECONDS) as response:
             with target.open("wb") as stream:
                 shutil.copyfileobj(response, stream)
     except (

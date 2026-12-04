@@ -53,6 +53,9 @@ from .policy import DEFAULT_TESTS_BUDGET_SECONDS
 from .run_state import READ_MANIFEST, RunState, read_result
 from .runner import RunLimits, RunResult, execution_outcome, mark_step, read_child, run, temporary_directory
 
+_ELISP_SHAPE_READER_BUDGET_SECONDS = 30
+_ELISP_MUTATION_READER_BUDGET_SECONDS = 30
+
 _ELISP_SCAN = r"""
 (progn
   (require 'json)
@@ -1083,7 +1086,7 @@ def measure_shape_facts(sources: ShapeSources) -> ShapeIndexes[FunctionShape]:
         command = elisp_batch.batch_command("emacs", helper, elisp_batch.SHAPE_READER)
         child = run(
             [*command, str(manifest)], cwd=sources.root,
-            limits=RunLimits(budget_seconds=30, capture_limit=None),
+            limits=RunLimits(budget_seconds=_ELISP_SHAPE_READER_BUDGET_SECONDS, capture_limit=None),
         )
     rows = array(load_json(_reader_output(child).decode("utf-8")), "Emacs function shape reports")
     indexes: dict[str, FileIndex[FunctionShape]] = {}
@@ -1173,8 +1176,8 @@ def measure_mutants(function: FunctionShape, source: bytes, limit: int) -> Mutan
             "emacs", _ELISP_HELPERS / "qg-elisp-complexity.el", elisp_batch.MUTATION_READER,
         )
         child = run(
-            [*command, function.name, str(function.start_line), str(manifest)],
-            cwd=directory, limits=RunLimits(budget_seconds=30, capture_limit=None),
+            [*command, function.name, str(function.start_line), str(manifest)], cwd=directory,
+            limits=RunLimits(budget_seconds=_ELISP_MUTATION_READER_BUDGET_SECONDS, capture_limit=None),
         )
     report = load_json(_reader_output(child).decode("utf-8"))
     if report is None:

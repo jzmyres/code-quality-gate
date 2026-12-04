@@ -45,6 +45,8 @@ CAPTURE_LIMIT = 1024 * 1024
 TAIL_LIMIT = 4096
 GRACE_SECONDS = 5.0
 CLEANUP_SECONDS = 1.0
+_ADOPTED_CHILD_POLL_INTERVAL_SECONDS = 0.01
+_PROCESS_GROUP_POLL_INTERVAL_SECONDS = 0.01
 CLEANUP_ERROR = (
     f"cleanup did not confirm the process group gone within {CLEANUP_SECONDS:g} s"
 )
@@ -735,7 +737,7 @@ def _stop_adopted(known: set[int]) -> str | None:
             return None
         _kill_adopted(adopted)
         if time.monotonic() < deadline:
-            time.sleep(0.01)
+            time.sleep(_ADOPTED_CHILD_POLL_INTERVAL_SECONDS)
             continue
         return _stop_remaining(known)
 
@@ -902,7 +904,7 @@ def _kill_and_wait(process: subprocess.Popen[bytes]) -> bool:
         gone = not _group_alive(process.pid)
         if gone or time.monotonic() >= deadline:
             break
-        time.sleep(0.01)
+        time.sleep(_PROCESS_GROUP_POLL_INTERVAL_SECONDS)
     try:
         process.wait(timeout=max(0.0, deadline - time.monotonic()))
     except subprocess.TimeoutExpired:

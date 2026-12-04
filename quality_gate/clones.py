@@ -55,6 +55,8 @@ from .tools import tool_binary
 
 DEFAULT_MIN_TOKENS = 50
 MIN_LINES = 5
+_CLONE_ELIGIBILITY_BUDGET_SECONDS = 600
+_CLONE_SCAN_BUDGET_SECONDS = 600
 _MIN_TOKENS_FIELD = "min_tokens"
 _JSCPD = "jscpd"
 _SUMMARY_FIELD = "summary"
@@ -535,7 +537,8 @@ def _count_eligible(
 ) -> int:
     mark_step("jscpd input eligibility")
     child = run(
-        _eligibility_command(command, output, len(inputs)), cwd=root, limits=RunLimits(budget_seconds=600)
+        _eligibility_command(command, output, len(inputs)), cwd=root,
+        limits=RunLimits(budget_seconds=_CLONE_ELIGIBILITY_BUDGET_SECONDS),
     )
     _raise_jscpd_failure(child, child.diagnostics())
     tokens = _input_summary(output / "jscpd-complexity.json", root, inputs)
@@ -585,7 +588,7 @@ def _run_jscpd(
             limits=_CloneLimits(min_tokens=min_tokens, max_bytes=max_bytes)
         )
         mark_step("jscpd")
-        result = run(command, cwd=root, limits=RunLimits(budget_seconds=600))
+        result = run(command, cwd=root, limits=RunLimits(budget_seconds=_CLONE_SCAN_BUDGET_SECONDS))
         diagnostics = result.diagnostics()
         sarif = output / "jscpd-report.sarif"
         json_report = output / "jscpd-report.json"
