@@ -618,31 +618,52 @@ def _changed_tests(
     return tests, setup
 
 
+@dataclass(frozen=True)
+class _DiscoveredChanges:
+    ids: dict[str, set[str]]
+    groups: list[_Replay]
+
+    def new_ids(self) -> dict[str, set[str]]:
+        ids: dict[str, set[str]] = {}
+        for group in self.groups:
+            ids.setdefault(group.suite.adapter, set()).update(
+                test.name for test in group.tests.values() if test.kind == "new"
+            )
+        return ids
+
+
+def _candidate_evidence(suite: _Suite, root: Path) -> SuiteEvidence:
+    try:
+        evidence = suite.discover(root)
+    except (OSError, GateError, ValueError) as error:
+        raise MeasurementUnavailableError(f"suite {suite.name} on the candidate: {error}") from error
+    if evidence.collection_errors:
+        detail = _collection_failure(evidence.collection_errors)
+        raise MeasurementUnavailableError(f"suite {suite.name} on the candidate could not collect {detail}")
+    return evidence
+
+
 def _discover_changed(
     root: Path, candidate: list[_Suite], historic: _HistoricDiscovery, evidence: _Evidence,
-) -> list[_Replay]:
+) -> _DiscoveredChanges:
     groups = []
     seen: dict[str, set[str]] = {}
+    changed: dict[str, set[str]] = {}
     counts: Counter[_TestKind] = Counter()
     for suite in candidate:
         adapter = suite.adapter
-        try:
-            candidate_evidence = suite.discover(root)
-        except (OSError, GateError, ValueError) as error:
-            raise MeasurementUnavailableError(f"suite {suite.name} on the candidate: {error}") from error
-        if candidate_evidence.collection_errors:
-            detail = _collection_failure(candidate_evidence.collection_errors)
-            raise MeasurementUnavailableError(
-                f"suite {suite.name} on the candidate could not collect {detail}"
-            )
+        candidate_evidence = _candidate_evidence(suite, root)
         seen_ids = seen.setdefault(adapter, set())
         tests, setup = _changed_tests(candidate_evidence, historic.seen.get(adapter, {}), seen_ids)
+        changed_ids = changed.setdefault(adapter, set())
+        changed_ids.update(tests)
+        changed_ids.update(row["subject"] for row in setup)
         counts.update(test.kind for test in tests.values())
         evidence.findings.extend(setup)
         groups.append(_Replay(suite, tests, historic.started.get((adapter, suite.name))))
         seen_ids.update(candidate_evidence.tests)
     evidence.counts = counts
-    return groups
+    return _DiscoveredChanges(changed, groups)
 
 
 def _exempt_characterizations(
@@ -674,9 +695,12 @@ class _SuitePolicy:
                 discovery.failed(declaration, str(error))
         return discovery
 
-    def configured(self, config: Config) -> tuple[list[_Suite], list[str]]:
+    def configured(
+        self, config: Config, names: tuple[str, ...] | None = None,
+    ) -> tuple[list[_Suite], list[str]]:
         suites, unsupported = [], []
-        for name in test_check_dependencies(None, config.checks.values()):
+        selected = test_check_dependencies(None, config.checks.values()) if names is None else names
+        for name in selected:
             check = config.checks[name]
             driver = self.drivers.get(check.adapter)
             if driver is None:
@@ -728,21 +752,41 @@ def _suite_drivers(context: AdapterContext) -> dict[str, SuiteDriver]:
     }
 
 
-def discover_base_ids(context: AdapterContext, sha: str, adapters: set[str]) -> dict[str, set[str]]:
-    """Collect native test identities on the judged base without executing the tests."""
+def _discovery_suites(
+    context: AdapterContext, names: tuple[str, ...] | None,
+) -> tuple[_SuitePolicy, list[_Suite]]:
     drivers = _suite_drivers(context)
-    policy = _SuitePolicy({adapter: drivers[adapter] for adapter in adapters & drivers.keys()})
-    with temporary_directory(prefix="qg-test-cost-base-") as directory:
-        base = Path(directory) / "repo"
-        _checkout(context.root, sha, base)
-        path = base / context.config.path.name
-        discovery = policy.discover_base(path, _base_policy(path))
-    if discovery.errors:
-        raise MeasurementUnavailableError("; ".join(discovery.errors))
-    return {adapter: set(tests) for adapter, tests in discovery.seen.items()}
+    policy = _SuitePolicy(drivers)
+    suites, unsupported = policy.configured(context.config, names)
+    if names is None:
+        return policy, suites
+    if unsupported:
+        raise MeasurementUnavailableError(f"no native test discovery for suites {', '.join(unsupported)}")
+    return _SuitePolicy({suite.adapter: drivers[suite.adapter] for suite in suites}), suites
 
 
-def _measure(context: AdapterContext, sha: str, suites: list[_Suite], policy: _SuitePolicy) -> _Evidence:
+def discover_changed_tests(
+    context: AdapterContext, base: Path | str, *, names: tuple[str, ...] | None = None,
+    evidence: _Evidence | None = None,
+) -> _DiscoveredChanges:
+    """Classify new, assertion-altered and setup-changed native IDs by suite adapter."""
+    if isinstance(base, str):
+        with temporary_directory(prefix="qg-test-cost-base-") as directory:
+            checkout = Path(directory) / "repo"
+            _checkout(context.root, base, checkout)
+            return discover_changed_tests(context, checkout, names=names, evidence=evidence)
+    policy, suites = _discovery_suites(context, names)
+    path = base / context.config.path.name
+    historic = policy.discover_base(path, _base_policy(path))
+    if evidence is None:
+        if historic.errors:
+            raise MeasurementUnavailableError("; ".join(historic.errors))
+        evidence = _Evidence()
+    evidence.errors.extend(historic.errors)
+    return _discover_changed(context.root, suites, historic, evidence)
+
+
+def _measure(context: AdapterContext, sha: str, suites: list[_Suite]) -> _Evidence:
     evidence = _Evidence()
     spec = context.check.spec
     assert isinstance(spec, _FailsFirstSpec)
@@ -761,9 +805,7 @@ def _measure(context: AdapterContext, sha: str, suites: list[_Suite], policy: _S
             paths = changed_paths(context.root, sha, operation)
             paths.update(untracked_files(context.root, operation))
             evidence.test_only = _test_only_change(context, paths, spec.test_classes, historic_rules)
-            historic = policy.discover_base(policy_path, raw)
-            evidence.errors.extend(historic.errors)
-            groups = _discover_changed(context.root, suites, historic, evidence)
+            groups = discover_changed_tests(context, base, evidence=evidence).groups
             if evidence.requires_replay():
                 if evidence.preserving:
                     tests = _classified_test_paths(context, paths, historic_rules, spec.test_classes)
@@ -833,7 +875,7 @@ def _run(
     policy = _SuitePolicy(_suite_drivers(context))
     suites, unsupported = policy.configured(context.config)
     sha = choice.base.commit
-    evidence = _measure(context, sha, suites, policy)
+    evidence = _measure(context, sha, suites)
     return _report(context, start, sha, evidence, unsupported)
 
 

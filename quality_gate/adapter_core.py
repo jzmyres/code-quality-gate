@@ -61,6 +61,7 @@ class AdapterDescriptor:
     map_fields: tuple[str, ...] = ()
     change_check: bool = False
     sampled: bool = False
+    run_alone: Callable[[AdapterContext, str], CheckResult] | None = None
 
     def allowed_keys(self) -> tuple[str, ...]:
         """Return the common policy fields and adapter-specific fields accepted at load time."""

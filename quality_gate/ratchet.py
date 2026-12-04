@@ -584,6 +584,7 @@ class RatchetCriteria:
     adapter: str | PolicyAdapter
     direction: str = "max"
     descriptor: _RatchetDescriptor | None = None
+    report: bool = True
 
 
 def load_baseline(
@@ -879,16 +880,17 @@ def _empty_reason_detail(entry: BaselineEntry) -> str:
 
 
 def _scan_entries(
-    entries: list[BaselineEntry], today: datetime.date, prefix: str,
+    entries: list[BaselineEntry], today: datetime.date, criteria: RatchetCriteria,
 ) -> set[str]:
     expired: set[str] = set()
     for entry in entries:
         if entry.expires is not None and entry.expires < today:
             expired.add(entry.subject)
-            print(
-                f"{prefix}: expired baseline entry {entry.subject} "
-                f"(expired {entry.expires.isoformat()})"
-            )
+            if criteria.report:
+                print(
+                    f"{criteria.prefix}: expired baseline entry {entry.subject} "
+                    f"(expired {entry.expires.isoformat()})"
+                )
     return expired
 
 
@@ -1116,12 +1118,15 @@ def _accumulate_verdict(
 
 
 def _report(
-    prefix: str,
+    criteria: RatchetCriteria,
     by_subject: dict[str, BaselineEntry],
     domain: Domain,
     *,
     results: _RatchetMessages,
 ) -> None:
+    if not criteria.report:
+        return
+    prefix = criteria.prefix
     for message in results.failures:
         print(message, file=sys.stderr)
     for subject in results.resolved:
@@ -1202,7 +1207,7 @@ def evaluate(
         for entry in entries
     ]
     by_subject = {entry.subject: entry for entry in entries}
-    expired_subjects = _scan_entries(entries, today, prefix)
+    expired_subjects = _scan_entries(entries, today, criteria)
     evaluation = _evaluate_all(
         findings,
         direction,
@@ -1213,7 +1218,7 @@ def evaluate(
     )
     _record_unmeasured(entries, domain, evaluation)
     _report(
-        prefix,
+        criteria,
         by_subject,
         domain,
         results=_RatchetMessages(

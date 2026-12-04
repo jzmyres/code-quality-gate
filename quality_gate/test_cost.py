@@ -1,15 +1,19 @@
 """Ratchet per-test CPU cost in multiples of the measured check median."""
 from __future__ import annotations
 
+import sys
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from statistics import median
-from typing import TypedDict
+from typing import NotRequired, TypedDict
 
-from .adapter_core import AdapterContext, AdapterDescriptor
-from .fails_first import discover_base_ids
+from . import test_shards
+from .adapter_core import ADAPTERS, AdapterContext, AdapterDescriptor
+from .fails_first import discover_changed_tests
+from .files import MeasurementUnavailableError
 from .gate_result import (
+    ERROR,
     measurement_payload,
     CheckResult,
     RatchetRecord,
@@ -33,13 +37,14 @@ from .policy import (
     policy_number,
     string,
 )
-from .ratchet import Domain, Finding
+from .ratchet import Domain, Finding, RatchetCriteria, evaluate
+from .runner import temporary_directory
 from .test_results import Outcome, reported_test_rows
 
 
 @dataclass(frozen=True)
 class _TestCostSpec:
-    new_ceiling: float | None
+    changed_ceiling: float | None
 
 
 def _parse_spec(raw: RawTable, root: Path, path: Path, key: str) -> ParsedSpec:
@@ -47,21 +52,22 @@ def _parse_spec(raw: RawTable, root: Path, path: Path, key: str) -> ParsedSpec:
         raw, "max_test_cost_medians", path, f"{key}.max_test_cost_medians",
         bounds=NumberBounds(minimum=0),
     )
-    new_ceiling = None
-    if "max_new_test_cost_medians" in raw:
-        new_ceiling = policy_number(
-            raw, "max_new_test_cost_medians", path, f"{key}.max_new_test_cost_medians",
+    changed_ceiling = None
+    if "max_changed_test_cost_medians" in raw:
+        changed_ceiling = policy_number(
+            raw, "max_changed_test_cost_medians", path, f"{key}.max_changed_test_cost_medians",
             bounds=NumberBounds(minimum=0),
         )
-        if new_ceiling > ceiling:
+        if changed_ceiling > ceiling:
             raise config_error(
-                path, f"{key}.max_new_test_cost_medians", f"a number at most {ceiling}", repr(new_ceiling)
+                path, f"{key}.max_changed_test_cost_medians",
+                f"a number at most {ceiling}", repr(changed_ceiling),
             )
     if raw.get("direction", "max") != "max":
         raise config_error(path, f"{key}.direction", "max", repr(raw["direction"]))
     requires = string(raw, "requires", path, f"{key}.requires") if "requires" in raw else None
     return ParsedSpec(
-        _TestCostSpec(new_ceiling), "test-cost/3", ("static",),
+        _TestCostSpec(changed_ceiling), "test-cost/4", ("static",),
         threshold=ceiling, baseline=baseline_path(raw, root, path, key), requires=requires,
     )
 
@@ -79,6 +85,13 @@ class _Cost(TypedDict):
     cpu_seconds: float
     wall_seconds: float
     cost_medians: float
+    reading: str
+    new: bool
+    in_run_cpu_seconds: NotRequired[float]
+    in_run_cost_medians: NotRequired[float]
+    alone_cost_medians: NotRequired[float]
+    confirmed: NotRequired[bool]
+    alone: NotRequired[dict[str, str]]
 
 
 class _SuiteReport(TypedDict):
@@ -113,7 +126,7 @@ class _SuiteCosts:
             {
                 "suite": self.name, "id": name, "subject": f"{self.name}:{name}",
                 "cpu_seconds": timing.cpu_seconds, "wall_seconds": timing.wall_seconds,
-                "cost_medians": timing.cpu_seconds / median_cpu,
+                "cost_medians": timing.cpu_seconds / median_cpu, "reading": "in-run", "new": False,
             }
             for name, timing in self.measured.items()
         ]
@@ -160,32 +173,20 @@ def _suite_costs(context: AdapterContext, name: str) -> _SuiteCosts:
     return suite
 
 
-def _findings(
-    costs: list[_Cost], known: dict[str, set[str]], new_ceiling: float | None,
-) -> list[Finding]:
-    findings = []
-    for row in costs:
-        suite = row["suite"]
-        new = suite in known and row["id"] not in known[suite]
-        findings.append(Finding(
-            row["subject"], row["cost_medians"], f"suite {suite}",
-            {"cost_medians": row["cost_medians"], "cpu_seconds": row["cpu_seconds"],
-             "wall_seconds": row["wall_seconds"], "new": new},
-            threshold=new_ceiling if new else None,
-        ))
-    return findings
+def _finding(row: _Cost, changed_ceiling: float | None) -> Finding:
+    changed = "in_run_cost_medians" in row
+    return Finding(
+        row["subject"], row["cost_medians"], f"suite {row['suite']}", dict(row),
+        threshold=changed_ceiling if changed else None,
+    )
 
 
 @dataclass(frozen=True, kw_only=True)
-class _NewTests:
-    known: dict[str, set[str]] | None = None
+class _ChangedScope:
+    ids: dict[str, set[str]] = field(default_factory=dict)
+    new_ids: dict[str, set[str]] = field(default_factory=dict)
     commit: str | None = None
     reason: str | None = None
-
-    def known_by_suite(self, suites: list[_SuiteCosts]) -> dict[str, set[str]]:
-        if self.known is None:
-            return {}
-        return {suite.name: self.known.get(suite.adapter, set()) for suite in suites}
 
     def report(self) -> dict[str, str] | None:
         if self.reason is not None:
@@ -195,15 +196,16 @@ class _NewTests:
         return None
 
 
-def _historic_ids(context: AdapterContext, suites: list[_SuiteCosts]) -> _NewTests:
+def _changed_scope(context: AdapterContext, changed_ceiling: float | None) -> _ChangedScope:
     base = context.base_override.base if context.base_override is not None else None
     if base is None:
-        return _NewTests(reason="no judged diff base for the new-test ceiling")
+        reason = "no judged diff base for the changed-test ceiling" if changed_ceiling is not None else None
+        return _ChangedScope(reason=reason)
     try:
-        known = discover_base_ids(context, base.commit, {suite.adapter for suite in suites})
+        changes = discover_changed_tests(context, base.commit, names=context.check.required)
     except (OSError, GateError, ValueError, KeyError, TypeError) as error:
-        return _NewTests(commit=base.commit, reason=str(error))
-    return _NewTests(commit=base.commit, known=known)
+        return _ChangedScope(commit=base.commit, reason=str(error))
+    return _ChangedScope(commit=base.commit, ids=changes.ids, new_ids=changes.new_ids())
 
 
 def _check_median(check: CheckDef, suites: list[_SuiteCosts]) -> tuple[float | None, str | None]:
@@ -216,36 +218,190 @@ def _check_median(check: CheckDef, suites: list[_SuiteCosts]) -> tuple[float | N
     return median_cpu, None
 
 
-def _missing_evidence(suites: list[_SuiteCosts], historic: _NewTests) -> str | None:
+def _missing_evidence(suites: list[_SuiteCosts], scope: _ChangedScope) -> str | None:
     reasons = [suite.reason for suite in suites if suite.reason]
-    match historic:
-        case _NewTests(commit=str(), reason=str() as reason):
-            reasons.append(f"new-test ceiling: {reason}")
+    match scope:
+        case _ChangedScope(commit=str(), reason=str() as reason):
+            reasons.append(f"changed-test ceiling: {reason}")
     return ". ".join(reasons) or None
+
+
+class _Confirmation(TypedDict):
+    candidates: int
+    rerun: int
+    confirmed: int
+    not_measured: int
+
+
+@dataclass
+class _ConfirmedCosts:
+    counts: _Confirmation = field(default_factory=lambda: _Confirmation(
+        candidates=0, rerun=0, confirmed=0, not_measured=0,
+    ))
+    reasons: list[str] = field(default_factory=list)
+    unmeasured: set[str] = field(default_factory=set)
+
+    def unavailable(self, row: _Cost, reason: str) -> None:
+        row["alone"] = {"status": "not measured", "reason": reason}
+        self.counts["not_measured"] += 1
+        self.reasons.append(reason)
+        self.unmeasured.add(row["subject"])
+
+    def entries_with_evidence(self, entries: list[BaselineEntry]) -> list[BaselineEntry]:
+        return [entry for entry in entries if entry.subject not in self.unmeasured]
+
+    def report(self, prefix: str) -> None:
+        counts = self.counts
+        print(
+            f"{prefix}: {counts['candidates']} confirmation candidates, {counts['rerun']} re-run, "
+            f"{counts['confirmed']} confirmed, {counts['not_measured']} not measured",
+            file=sys.stderr,
+        )
+
+
+def _alone_outcome(row: TestResultRow, name: str) -> str | None:
+    if row["id"] != name:
+        return f"unexpected test {row['id']}"
+    outcome = row["outcome"]
+    if outcome == Outcome.PASSED:
+        return None
+    if outcome == ERROR:
+        return Outcome.ERRORED
+    if outcome in test_shards.FAILED_OUTCOMES:
+        return Outcome.FAILED
+    return outcome
+
+
+def _alone_timing(result: CheckResult, name: str) -> tuple[_Timing | None, str]:
+    measured = _SuiteCosts(result.id, result.adapter)
+    for row in reported_test_rows(result):
+        if outcome := _alone_outcome(row, name):
+            return None, outcome
+    if result.outcome != "pass":
+        return None, result.reason or result.outcome
+    measured.collect(result)
+    return measured.measured.get(name), "no CPU seconds for the selected test"
+
+
+def _alone(context: AdapterContext, row: _Cost) -> tuple[_Timing | None, str | None]:
+    suite = context.config.checks[row["suite"]]
+    run_alone = ADAPTERS[suite.adapter].run_alone
+    if run_alone is None:
+        raise MeasurementUnavailableError(
+            f"expected a suite that can run one test alone, got adapter {suite.adapter}"
+        )
+    with temporary_directory(prefix="qg-test-cost-alone-") as directory:
+        isolated = replace(context, check=suite, evidence_dir=Path(directory), prior={},
+                           prefix=f"check: {suite.id} (alone)")
+        timing, outcome = _alone_timing(run_alone(isolated, row["id"]), row["id"])
+    reason = f"expected outcome passed with CPU seconds, got {outcome}" if timing is None else None
+    return timing, reason
+
+
+def _record_alone(
+    context: AdapterContext, row: _Cost, median_cpu: float, confirmation: _ConfirmedCosts,
+) -> None:
+    try:
+        timing, reason = _alone(context, row)
+    except (MeasurementUnavailableError, OSError) as error:
+        confirmation.unavailable(row, f"alone run of {row['subject']}: {error}")
+        return
+    confirmation.counts["rerun"] += 1
+    if timing is None:
+        confirmation.unavailable(row, f"alone run of {row['subject']}: {reason}")
+        return
+    calculated = timing.cpu_seconds / median_cpu
+    row["cpu_seconds"] = timing.cpu_seconds
+    row["wall_seconds"] = timing.wall_seconds
+    row["cost_medians"] = calculated
+    row["alone_cost_medians"] = calculated
+    row["reading"] = "alone"
+
+
+@dataclass(frozen=True)
+class _CostLimits:
+    median_cpu: float | None
+    changed_ceiling: float | None
+    entries: list[BaselineEntry]
+
+    def violations(self, context: AdapterContext, rows: list[_Cost]) -> set[str]:
+        findings = [_finding(row, self.changed_ceiling) for row in rows]
+        check = context.check
+        assert check.threshold is not None
+        preview = evaluate(
+            findings, self.entries, domain=Domain.all(),
+            criteria=RatchetCriteria(
+                threshold=check.threshold, enforcement="enforced", prefix=context.prefix,
+                adapter=check.adapter, direction=check.direction, descriptor=check.descriptor, report=False,
+            ),
+        )
+        return {finding.subject for finding in preview.findings if finding.blocking}
+
+
+def _rerun_candidates(
+    context: AdapterContext, candidates: list[_Cost], median_cpu: float, deadline: float,
+) -> _ConfirmedCosts:
+    confirmation = _ConfirmedCosts()
+    confirmation.counts["candidates"] = len(candidates)
+    for row in candidates:
+        if time.monotonic() >= deadline:
+            reason = f"alone run of {row['subject']}: {context.check.id} budget exhausted"
+            confirmation.unavailable(row, reason)
+        else:
+            _record_alone(context, row, median_cpu, confirmation)
+    return confirmation
+
+
+def _confirm(
+    context: AdapterContext, changed: list[_Cost], limits: _CostLimits, deadline: float,
+) -> _ConfirmedCosts:
+    assert limits.median_cpu is not None
+    candidate_ids = limits.violations(context, changed)
+    candidates = [row for row in changed if row["subject"] in candidate_ids]
+    confirmation = _rerun_candidates(context, candidates, limits.median_cpu, deadline)
+    rerun = [row for row in candidates if "alone_cost_medians" in row]
+    failures = limits.violations(context, rerun)
+    for row in rerun:
+        row["confirmed"] = row["subject"] in failures
+    confirmation.counts["confirmed"] = len(failures)
+    return confirmation
 
 
 class _Measurement(TypedDict):
     suites: list[_SuiteReport]
     slowest_tests: list[_Cost]
+    changed_tests: list[_Cost]
     measured_tests: int
     median_cpu_seconds: float | None
-    max_new_test_cost_medians: float | None
-    new_test_scope: dict[str, str] | None
+    max_changed_test_cost_medians: float | None
+    changed_test_scope: dict[str, str] | None
+    confirmation: _Confirmation
 
 
-def _measurement(
-    suites: list[_SuiteCosts], costs: list[_Cost], historic: _NewTests, new_ceiling: float | None,
-    median_cpu: float | None,
-) -> _Measurement:
-    ranked = sorted(costs, key=lambda row: (-row["cost_medians"], row["subject"]))
-    return {
-        "suites": [suite.report() for suite in suites],
-        "slowest_tests": ranked[:10],
-        "measured_tests": sum(len(suite.measured) for suite in suites),
-        "median_cpu_seconds": median_cpu,
-        "max_new_test_cost_medians": new_ceiling,
-        "new_test_scope": historic.report(),
-    }
+@dataclass(frozen=True)
+class _CostEvidence:
+    suites: list[_SuiteCosts]
+    scope: _ChangedScope
+    median_cpu: float | None
+    changed_ceiling: float | None
+
+    def costs(self) -> list[_Cost]:
+        if not self.median_cpu:
+            return []
+        return _cost_rows(self.suites, self.scope, self.median_cpu)
+
+    def measurement(self, costs: list[_Cost], changed: list[_Cost], counts: _Confirmation) -> _Measurement:
+        ranked = sorted(costs, key=lambda row: (-row["cost_medians"], row["subject"]))
+        return {
+            "suites": [suite.report() for suite in self.suites],
+            "slowest_tests": ranked[:10],
+            "changed_tests": changed,
+            "measured_tests": sum(len(suite.measured) for suite in self.suites),
+            "median_cpu_seconds": self.median_cpu,
+            "max_changed_test_cost_medians": self.changed_ceiling,
+            "changed_test_scope": self.scope.report(),
+            "confirmation": counts,
+        }
 
 
 def _baseline_domain(suites: list[_SuiteCosts], entries: list[BaselineEntry]) -> Domain:
@@ -272,17 +428,37 @@ def _report_unmeasured(
     return result
 
 
-def _ratchet_record(
-    check: CheckDef, suites: list[_SuiteCosts], historic: _NewTests, new_ceiling: float | None,
-    median_cpu: float | None,
-) -> RatchetRecord:
-    costs = [row for suite in suites for row in suite.costs(median_cpu)] if median_cpu else []
-    entries = load_check_baseline(check)
-    return RatchetRecord(
-        findings=_findings(costs, historic.known_by_suite(suites), new_ceiling), entries=entries,
-        domain=_baseline_domain(suites, entries),
-        measurement=measurement_payload(_measurement(suites, costs, historic, new_ceiling, median_cpu)),
+def _cost_rows(suites: list[_SuiteCosts], scope: _ChangedScope, median_cpu: float) -> list[_Cost]:
+    rows = []
+    for suite in suites:
+        changed = scope.ids.get(suite.adapter, set())
+        new = scope.new_ids.get(suite.adapter, set())
+        for row in suite.costs(median_cpu):
+            if row["id"] in changed:
+                row["in_run_cost_medians"] = row["cost_medians"]
+                row["in_run_cpu_seconds"] = row["cpu_seconds"]
+                row["confirmed"] = False
+                row["new"] = row["id"] in new
+            rows.append(row)
+    return rows
+
+
+def _confirmed_record(
+    context: AdapterContext, evidence: _CostEvidence, deadline: float,
+) -> tuple[RatchetRecord, list[str]]:
+    costs = evidence.costs()
+    changed = sorted((row for row in costs if "in_run_cost_medians" in row), key=lambda row: row["subject"])
+    entries = load_check_baseline(context.check)
+    limits = _CostLimits(evidence.median_cpu, evidence.changed_ceiling, entries)
+    confirmation = _confirm(context, changed, limits, deadline) if changed else _ConfirmedCosts()
+    confirmation.report(context.prefix)
+    record = RatchetRecord(
+        findings=[_finding(row, limits.changed_ceiling) for row in costs if "alone" not in row],
+        entries=entries,
+        domain=_baseline_domain(evidence.suites, confirmation.entries_with_evidence(entries)),
+        measurement=measurement_payload(evidence.measurement(costs, changed, confirmation.counts)),
     )
+    return record, confirmation.reasons
 
 
 def _run(context: AdapterContext) -> CheckResult:
@@ -292,9 +468,10 @@ def _run(context: AdapterContext) -> CheckResult:
     assert isinstance(spec, _TestCostSpec)
     suites = [_suite_costs(context, name) for name in check.required]
     median_cpu, median_reason = _check_median(check, suites)
-    historic = _NewTests() if spec.new_ceiling is None else _historic_ids(context, suites)
-    record = _ratchet_record(check, suites, historic, spec.new_ceiling, median_cpu)
-    reason = ". ".join(filter(None, (median_reason, _missing_evidence(suites, historic))))
+    scope = _changed_scope(context, spec.changed_ceiling)
+    evidence = _CostEvidence(suites, scope, median_cpu, spec.changed_ceiling)
+    record, confirmation_reasons = _confirmed_record(context, evidence, start + ADAPTER.budget_seconds(spec))
+    reason = ". ".join(filter(None, (median_reason, _missing_evidence(suites, scope), *confirmation_reasons)))
     if reason:
         return _report_unmeasured(context, start, reason, record)
     return finish_ratchet(
@@ -305,7 +482,7 @@ def _run(context: AdapterContext) -> CheckResult:
 
 ADAPTER = AdapterDescriptor(
     AdapterName.TEST_COST,
-    ("max_test_cost_medians", "max_new_test_cost_medians", "baseline", "requires"),
+    ("max_test_cost_medians", "max_changed_test_cost_medians", "baseline", "requires"),
     _parse_spec,
     _run,
     default_direction="max",

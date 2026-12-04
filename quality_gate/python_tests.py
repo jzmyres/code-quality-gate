@@ -165,7 +165,7 @@ def _refuse_worker_options(arguments: tuple[str, ...]) -> None:
 
 
 def _test_command(
-    root: Path, argv: tuple[str, ...], data_dir: Path, *, trusted: bool = False,
+    root: Path, argv: tuple[str, ...], data_dir: Path, *, trusted: bool = False, only: str | None = None,
 ) -> tuple[tuple[str, ...], Path | None]:
     if trusted and argv[:2] == ("{python}", "quality_gate/test_shards.py"):
         bundled_runner = Path(__file__).with_name("test_shards.py")
@@ -175,14 +175,15 @@ def _test_command(
         shards = _uses_shard_runner(root, argv)
     _refuse_selection(argv, shards=shards)
     if not shards:
-        return _instrumented_command(root, argv, data_dir)
+        return _instrumented_command(root, argv, data_dir, only=only)
     _refuse_worker_options(argv[2:])
     report = data_dir / "test-results.json"
-    return (*argv, "--result-report", str(report), "--workers", str(default_workers())), report
+    selection = ("--only", only) if only is not None else ()
+    return (*argv, "--result-report", str(report), "--workers", str(default_workers()), *selection), report
 
 
 def _instrumented_command(
-    root: Path, argv: tuple[str, ...], data_dir: Path,
+    root: Path, argv: tuple[str, ...], data_dir: Path, *, only: str | None = None,
 ) -> tuple[tuple[str, ...], Path | None]:
     try:
         executable, kind, arguments = _probe_command(root, argv)
@@ -199,7 +200,8 @@ def _instrumented_command(
     else:
         return argv, None
     python = _instrumented_python(argv, executable)
-    return (*python, script, mode, str(report), *arguments), report
+    selection = ("--only", only) if only is not None else ()
+    return (*python, script, mode, str(report), *selection, *arguments), report
 
 
 def _instrumented_python(argv: tuple[str, ...], executable: str) -> tuple[str, ...]:
@@ -216,10 +218,10 @@ class _UnittestReport(TypedDict):
     fixtures: list[Sequence[str]]
 
 
-def _read_result_report(path: Path) -> _UnittestReport:
+def _read_result_report(path: Path, *, only: str | None = None) -> _UnittestReport:
     try:
         document = load_json(path.read_text(encoding="utf-8"))
-        if not isinstance(document, dict) or not _validate_result_document(document):
+        if not isinstance(document, dict) or not _validate_result_document(document, only=only):
             raise ValueError("expected only the ids, records and fixtures keys")
     except FileNotFoundError as error:
         raise ValueError(f"{path}: test result report is missing") from error
@@ -228,16 +230,25 @@ def _read_result_report(path: Path) -> _UnittestReport:
     return document
 
 
-def _validate_result_document(document: JsonObject) -> TypeGuard[_UnittestReport]:
+def _report_positions(ids: list[str], only: str | None) -> Sequence[int]:
+    if only is None:
+        return range(len(ids))
+    positions = tuple(position for position, name in enumerate(ids) if name == only)
+    if positions:
+        return positions
+    raise ValueError(f"--only {only!r}: expected a discovery ID among {len(ids)} tests")
+
+
+def _validate_result_document(document: JsonObject, *, only: str | None = None) -> TypeGuard[_UnittestReport]:
     if set(document) != {"ids", "records", "fixtures"}:
         return False
     ids = document["ids"]
     if not test_shards.valid_ids(ids):
         raise ValueError("expected a discovery ID list of strings")
     test_shards.validate_records(
-        document["records"],
-        document["fixtures"],
-        selection=test_shards.ExpectedOccurrences(ids=ids, expected=range(len(ids))))
+        document["records"], document["fixtures"],
+        selection=test_shards.ExpectedOccurrences(ids=ids, expected=_report_positions(ids, only)),
+    )
     return True
 
 
@@ -347,12 +358,12 @@ def _unittest_records(document: _UnittestReport) -> list[test_results.TestRecord
     return records
 
 
-def result_report(path: Path | None) -> test_results.UnittestEvidence:
+def result_report(path: Path | None, *, only: str | None = None) -> test_results.UnittestEvidence:
     """Validate a shard runner's JSON report before using its case evidence."""
     if path is None:
         return None, None
     try:
-        report = _read_result_report(path)
+        report = _read_result_report(path, only=only)
     except ValueError as error:
         return None, str(error)
     try:
@@ -546,11 +557,22 @@ def _tests_evidence(
 type _Translator = Callable[[Path | None], test_results.UnittestEvidence]
 
 
-def _run_python_tests(context: AdapterContext) -> CheckResult:
+def _run_python_tests(context: AdapterContext, *, only: str | None = None) -> CheckResult:
     """Execute the configured test suite and assemble verified coverage and case totals."""
     sampler = resources.Sampler()
-    result = _run_suite(context, sampler)
+    result = _run_suite(context, sampler, only=only)
     return test_results.report_resources(context, result, sampler)
+
+
+def _run_alone(context: AdapterContext, name: str) -> CheckResult:
+    spec = context.check.spec
+    assert isinstance(spec, _PythonTestsSpec)
+    _, kind, _ = _probe_command(context.root, spec.run)
+    if kind in ("shards", "unittest"):
+        return _run_python_tests(context, only=name)
+    raise MeasurementUnavailableError(
+        f"expected a suite that can run one test alone, got adapter {context.check.adapter} ({kind})"
+    )
 
 
 def _needs_shell_trace(context: AdapterContext) -> bool:
@@ -560,7 +582,9 @@ def _needs_shell_trace(context: AdapterContext) -> bool:
     )
 
 
-def _run_suite(context: AdapterContext, sampler: resources.Sampler) -> CheckResult:
+def _run_suite(
+    context: AdapterContext, sampler: resources.Sampler, *, only: str | None = None,
+) -> CheckResult:
     root, check, prefix = context.root, context.check, context.prefix
     spec = check.spec
     assert isinstance(spec, _PythonTestsSpec)
@@ -569,7 +593,7 @@ def _run_suite(context: AdapterContext, sampler: resources.Sampler) -> CheckResu
     evidence_dir = context.evidence_dir
     try:
         argv, result_report = _test_command(
-            root, spec.run, evidence_dir / "data", trusted=context.config.trusted_policy,
+            root, spec.run, evidence_dir / "data", trusted=context.config.trusted_policy, only=only,
         )
     except (OSError, UsageError) as error:
         reason = f"checks.{check.id}.run: {error}"
@@ -614,7 +638,7 @@ def _run_suite(context: AdapterContext, sampler: resources.Sampler) -> CheckResu
         context,
         run_result,
         start,
-        translate=_suite_translator(context, result_report),
+        translate=_suite_translator(context, result_report, only=only),
         evidence=_CollectedTestEvidence(
             deadline=deadline,
             data_dir=data_dir,
@@ -625,7 +649,11 @@ def _run_suite(context: AdapterContext, sampler: resources.Sampler) -> CheckResu
     )
 
 
-def _suite_translator(context: AdapterContext, report: Path | None) -> _Translator:
+def _suite_translator(
+    context: AdapterContext, report: Path | None, *, only: str | None = None,
+) -> _Translator:
+    if only is not None:
+        return partial(result_report, only=only)
     if report is not None and report.name == "pytest-results.json":
         return _pytest_result_report
     return deferred_measurement(context.language_drivers, "suite_translation", "python")
@@ -762,6 +790,7 @@ ADAPTER = AdapterDescriptor(
     _python_tests_spec,
     _run_python_tests,
     budget=spec_budget,
+    run_alone=_run_alone,
     runs_suite=True,
     measures="tree",
     layer="no_debt",

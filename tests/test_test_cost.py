@@ -25,6 +25,10 @@ _CPU_BURN = """\
 """
 _SLEEP = "    import time\n    time.sleep(0.12)\n"
 _SUBJECT = "tests:test_sample.Sample.test_example"
+_CHANGED_CEILING = (
+    'max_changed_test_cost_medians = 38.0\n'
+    'reasons.max_changed_test_cost_medians = "exercise the changed-test cutoff"\n'
+)
 
 
 class TestCostTests(FixtureCase):
@@ -49,7 +53,7 @@ class TestCostTests(FixtureCase):
         self.add_file("tests/test_sample.py", source)
 
     def _add_timed_cases(self, *cpu_seconds: float, filename: str = "test_sample.py") -> None:
-        readings = [reading for seconds in cpu_seconds for reading in (0.0, seconds)]
+        readings = {f"test_case_{index}": seconds for index, seconds in enumerate(cpu_seconds)}
         source = textwrap.dedent(f"""\
             import unittest
             from unittest import mock
@@ -57,8 +61,12 @@ class TestCostTests(FixtureCase):
             class Sample(unittest.TestCase):
                 @classmethod
                 def setUpClass(cls):
-                    clock = iter({readings!r})
-                    cls.enterClassContext(mock.patch('__main__.cpu_time', side_effect=clock))
+                    cls.clock = cls.enterClassContext(mock.patch('__main__.cpu_time'))
+                    cls.readings = {readings!r}
+
+                def run(self, result=None):
+                    self.clock.side_effect = (0.0, self.readings[self._testMethodName])
+                    return super().run(result)
             """)
         for index in range(len(cpu_seconds)):
             source += f"    def test_case_{index}(self):\n        self.assertTrue(True)\n"
@@ -134,12 +142,130 @@ class TestCostTests(FixtureCase):
 
     def test_cpu_burning_child_exceeds_the_ceiling(self) -> None:
         """Charge a test for CPU consumed in a child it waits for."""
-        self._configure(ceiling=1.5)
+        self._configure(
+            ceiling=1.5,
+            extra=(
+                'max_changed_test_cost_medians = 1.5\n'
+                'reasons.max_changed_test_cost_medians = "exercise confirmation of child CPU"\n'
+            ),
+        )
+        self._add_cases(("test_quick", "    self.assertTrue(True)\n"))
+        self.commit_all()
         self._add_cases(("test_example", _CPU_BURN), ("test_quick", "    self.assertTrue(True)\n"))
-        cost = self._measure(1)
+        cost = self._measure(1, "--diff-base", "HEAD")
         finding, = [row for row in report_rows(cost, "findings") if row["blocking"]]
         self.assertEqual(finding["subject"], _SUBJECT)
         self._check_pytest_timing()
+        self.assertTrue(report_field(finding, bool, "measurement", "confirmed"))
+        self.assertGreater(report_field(finding, float, "measurement", "alone_cost_medians"), 1.5)
+        self.assertGreater(report_field(finding, float, "measurement", "in_run_cost_medians"), 1.5)
+
+    def _add_expensive_test(self, statement: str = "self.assertTrue(True)") -> str:
+        self._add_timed_cases(0.01, 0.01, 1.0)
+        path = "tests/test_sample.py"
+        self.add_file(path, self.read_file(path).removesuffix("        self.assertTrue(True)\n")
+                      + f"        {statement}\n")
+        return "tests:test_sample.Sample.test_case_2"
+
+    def _add_order_dependent_test(self, *, fail_alone: bool = False) -> str:
+        self._add_timed_cases(0.01, 0.01)
+        self.commit_all()
+        subject = self._add_expensive_test(
+            "self.assertTrue(getattr(self, 'sibling_ran', False))" if fail_alone else "self.assertTrue(True)"
+        )
+        path = "tests/test_sample.py"
+        self.add_file(path, self.read_file(path).replace(
+            "setUpClass(cls):\n", "setUpClass(cls):\n        cls.sibling_ran = False\n",
+        ).replace(
+            "self.clock.side_effect = (0.0, self.readings[self._testMethodName])",
+            "seconds = self.readings[self._testMethodName] if self.sibling_ran else 0.01\n"
+            "        self.clock.side_effect = (0.0, seconds)",
+        ).replace(
+            "def test_case_0(self):\n", "def test_case_0(self):\n        type(self).sibling_ran = True\n",
+        ))
+        return subject
+
+    def test_new_test_below_the_ceiling_alone_is_not_confirmed(self) -> None:
+        """Judge an order-dependent reading by its cost alone."""
+        self._configure(ceiling=255.0, extra=_CHANGED_CEILING, run=_UNITTEST_RUN)
+        subject = self._add_order_dependent_test()
+        cost = self._measure(0, "--diff-base", "HEAD")
+        rows = report_rows(cost, "measurement", "changed_tests")
+        row = next(row for row in rows if row["subject"] == subject)
+        self.assertFalse(report_field(row, bool, "confirmed"))
+        self.assertEqual(row["in_run_cost_medians"], 100.0)
+        self.assertEqual(row["alone_cost_medians"], 1.0)
+        self.assertEqual(report_value(cost, "measurement", "confirmation"),
+                         {"candidates": 1, "rerun": 1, "confirmed": 0, "not_measured": 0})
+
+    def _altered_finding(self, extra: str) -> dict[str, object]:
+        self._configure(ceiling=255.0, extra=extra, run=_UNITTEST_RUN)
+        subject = self._add_expensive_test()
+        self.commit_all()
+        self._add_expensive_test("self.assertEqual(2 + 2, 4)")
+        cost = self._measure(1, "--diff-base", "HEAD")
+        finding, = [row for row in report_rows(cost, "findings") if row["blocking"]]
+        self.assertEqual(finding["subject"], subject)
+        return finding
+
+    def test_altered_test_above_38_medians_alone_is_confirmed(self) -> None:
+        """Confirm the stricter limit for a changed assertion."""
+        finding = self._altered_finding(_CHANGED_CEILING)
+        self.assertEqual(finding["threshold"], 38.0)
+        self.assertTrue(report_field(finding, bool, "measurement", "confirmed"))
+        self.assertEqual(report_value(finding, "measurement", "alone_cost_medians"), 100.0)
+
+    def test_expensive_unchanged_test_runs_once(self) -> None:
+        """Use in-run cost for a test unchanged against the base."""
+        self._configure(ceiling=255.0, extra=_CHANGED_CEILING, run=_UNITTEST_RUN)
+        counter = self.base / "runs"
+        self._add_expensive_test(
+            f"with open({str(counter)!r}, 'a') as stream:\n            stream.write('run\\n')",
+        )
+        self.commit_all()
+        cost = self._measure(0, "--diff-base", "HEAD")
+        self.assertEqual(counter.read_text(encoding="utf-8").splitlines(), ["run"])
+        self.assertEqual(report_value(cost, "measurement", "confirmation", "candidates"), 0)
+
+    def test_candidate_that_fails_alone_is_not_measured(self) -> None:
+        """Expose the selected test's failing outcome."""
+        self._configure(ceiling=255.0, extra=_CHANGED_CEILING, run=_UNITTEST_RUN)
+        subject = self._add_order_dependent_test(fail_alone=True)
+        cost = self._measure(1, "--diff-base", "HEAD")
+        self.assertEqual(cost["outcome"], "unsupported")
+        self.assertIn(f"alone run of {subject}: expected outcome passed with CPU seconds, got failed",
+                      str(cost["reason"]))
+        self.assertEqual(report_value(cost, "measurement", "confirmation", "not_measured"), 1)
+
+    def test_candidate_without_adapter_support_is_not_measured(self) -> None:
+        """Identify the adapter that lacks single-test execution."""
+        from quality_gate import adapters
+
+        self._configure(ceiling=255.0, extra=_CHANGED_CEILING, run=_UNITTEST_RUN)
+        self._add_timed_cases(0.01, 0.01)
+        self.commit_all()
+        subject = self._add_expensive_test()
+        adapter = adapters.ADAPTERS["python_tests"]
+        descriptor = adapters.AdapterDescriptor(
+            adapter.name, adapter.keys, adapter.parse, adapter.run, budget=adapter.budget,
+            runs_suite=True, measures=adapter.measures, layer=adapter.layer,
+        )
+        with mock.patch.dict(adapters.ADAPTERS, python_tests=descriptor):
+            cost = self._measure(1, "--diff-base", "HEAD")
+        self.assertEqual(cost["outcome"], "unsupported")
+        self.assertIn(
+            f"alone run of {subject}: expected a suite that can run one test alone, got adapter python_tests",
+            str(cost["reason"]),
+        )
+        self.assertEqual(report_value(cost, "measurement", "confirmation", "rerun"), 0)
+
+    def test_changed_test_policy_key_applies_to_an_altered_test(self) -> None:
+        """Accept the renamed key and apply its configured threshold."""
+        finding = self._altered_finding(
+            'max_changed_test_cost_medians = 40.0\n'
+            'reasons.max_changed_test_cost_medians = "exercise the renamed policy key"\n',
+        )
+        self.assertEqual(finding["threshold"], 40.0)
 
     def test_sleep_does_not_spend_the_cpu_budget(self) -> None:
         """Retain elapsed wall time while judging CPU seconds alone."""
@@ -236,7 +362,7 @@ class TestCostTests(FixtureCase):
         subject = "tests:test_sample.Sample.test_case_2"
         self.add_file(baseline, textwrap.dedent(f"""\
             check = "test-cost"
-            metric_version = "test-cost/3"
+            metric_version = "test-cost/4"
 
             [[entry]]
             subject = "tests:test_sample.Sample.test_case_0"
@@ -264,16 +390,16 @@ class TestCostTests(FixtureCase):
         self.assertEqual(finding["subject"], subject)
 
     def test_only_new_test_uses_the_stricter_diff_ceiling(self) -> None:
-        """Use the stricter limit only for identities absent from the judged base."""
+        """Keep the ordinary ceiling for an unchanged sibling."""
         self._configure(
             ceiling=2.0,
-            extra='max_new_test_cost_medians = 0.25\n'
-                  'reasons.max_new_test_cost_medians = "exercise the tighter cutoff for new tests"\n',
+            extra='max_changed_test_cost_medians = 0.25\n'
+                  'reasons.max_changed_test_cost_medians = "exercise the tighter cutoff for changed tests"\n',
         )
         self._add_cases(("test_existing", _CPU_BURN))
         self.commit_all()
         self._add_cases(
-            ("test_existing", _CPU_BURN + "    self.assertTrue(True)\n"),
+            ("test_existing", _CPU_BURN),
             ("test_example", _CPU_BURN),
         )
         self._measure(0)
