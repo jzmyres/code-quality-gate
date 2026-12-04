@@ -573,7 +573,7 @@ def local(argv):
         result = runner.RunResult((), "completed", 0, stdout=tree)
         with (
             mock.patch.object(shell_syntax, "tool_binary", return_value=self.base / "shfmt"),
-            mock.patch.object(shell_syntax, "run", return_value=result),
+            mock.patch.object(shell_syntax, "run_report", return_value=result),
         ):
             checked = env_surface._run_env_surface(context)
         self.assertEqual(checked.outcome, "fail")

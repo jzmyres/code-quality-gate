@@ -286,7 +286,7 @@ def _scratch_command(command: tuple[str, ...], active: _Scratch) -> tuple[str, .
 
 def read_child(argv: list[str], *, cwd: Path, budget: float) -> bytes:
     """Return complete output from a reader or report its execution failure."""
-    result = run(argv, cwd=cwd, limits=RunLimits(budget_seconds=budget, capture_limit=None))
+    result = run_report(argv, cwd=cwd, limits=ReportLimits(budget_seconds=budget))
     if (result.execution, result.returncode) != ("completed", 0):
         detail = result.error or result.stderr_text.strip()
         raise OSError(f"{argv[0]}: {result.execution} (exit {result.returncode}): {detail}")
@@ -1136,3 +1136,42 @@ def run(
     except BaseException as error:
         _finish_interrupted(error, process, known)
         raise
+
+
+@dataclass(frozen=True, kw_only=True)
+class ReportLimits:
+    """Set a structured report command's time budget, termination grace and accepted exit statuses."""
+
+    budget_seconds: float
+    expected_exit: tuple[int, ...] | None = None
+    grace_seconds: float = GRACE_SECONDS
+
+
+def run_report(
+    argv: list[str] | tuple[str, ...],
+    *,
+    cwd: os.PathLike[str] | str | None = None,
+    env: dict[str, str] | None = None,
+    stdin: bytes | None = None,
+    limits: ReportLimits,
+) -> RunResult:
+    """Run a tool whose stdout is parsed as a structured report, without truncating output."""
+    result = run(
+        argv,
+        cwd=cwd,
+        env=env,
+        stdin=stdin,
+        limits=RunLimits(
+            budget_seconds=limits.budget_seconds,
+            capture_limit=None,
+            grace_seconds=limits.grace_seconds,
+        ),
+    )
+    if limits.expected_exit is not None and (
+        result.execution != COMPLETED
+        or result.returncode not in limits.expected_exit
+        or result.output_truncated
+    ):
+        details = result.error or result.stderr_text.strip()
+        raise ValueError(f"{result.execution}, exit {result.returncode}: {details}")
+    return result

@@ -1,6 +1,7 @@
 """Unit tests for the bounded runner's pipe, reaping and group helpers."""
 from __future__ import annotations
 
+import ast
 import contextlib
 import importlib
 import io
@@ -762,6 +763,141 @@ class UnconfirmedCleanupTests(unittest.TestCase):
             signal.SIGKILL, signals_before_reap[after_sigterm:],
             "Expected the drain to request SIGKILL after SIGTERM before _reap",
         )
+
+
+def _call_name(node: ast.expr) -> str:
+    if isinstance(node, ast.Name):
+        return node.id
+    if isinstance(node, ast.Attribute):
+        return node.attr
+    return ""
+
+
+def _is_run_call(node: ast.Call) -> bool:
+    name = _call_name(node.func)
+    if name == "run":
+        if isinstance(node.func, ast.Name):
+            return True
+        if isinstance(node.func, ast.Attribute) and _call_name(node.func.value) == "runner":
+            return True
+    if name == "partial" and node.args and _call_name(node.args[0]) == "run":
+        return True
+    return False
+
+
+def _has_uncapped_limit(node: ast.Call) -> bool:
+    for child in ast.walk(node):
+        if isinstance(child, ast.keyword) and child.arg == "capture_limit":
+            if isinstance(child.value, ast.Constant) and child.value.value is None:
+                return True
+    return False
+
+
+_REPORT_PARSERS = frozenset({
+    "load_json",
+    "loads",
+    "_read_pattern_matches",
+    "_mypy_report",
+    "_ruff_report",
+    "_reader_output",
+    "_compile_diagnostics",
+    "_decode_report",
+})
+
+
+def _parses_captured_output(tree: ast.AST) -> bool:
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            if _call_name(node.func) in _REPORT_PARSERS:
+                return True
+            if _call_name(node.func) == "findall":
+                for arg in ast.walk(node):
+                    if isinstance(arg, ast.Attribute) and arg.attr in (
+                        "stdout", "stdout_text", "combined_text",
+                    ):
+                        return True
+    return False
+
+
+def _capped_report_violations(source: str, label: str) -> list[str]:
+    tree = ast.parse(source, filename=label)
+    module_parses = _parses_captured_output(tree)
+    violations: list[str] = []
+    for node in ast.walk(tree):
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        run_calls = [child for child in ast.walk(node) if isinstance(child, ast.Call) and _is_run_call(child)]
+        if not run_calls:
+            continue
+        for call in run_calls:
+            if _has_uncapped_limit(call):
+                violations.append(
+                    f"{label}:{call.lineno}: {node.name} passes capture_limit=None to run(); use run_report()"
+                )
+            elif _parses_captured_output(node) or (
+                module_parses
+                and any(
+                    isinstance(child, ast.Attribute) and child.attr in ("stdout", "stdout_text")
+                    for child in ast.walk(node)
+                )
+            ):
+                violations.append(
+                    f"{label}:{call.lineno}: {node.name} parses output captured with capped run(); "
+                    "use run_report()"
+                )
+    return violations
+
+
+class ReportCaptureGuardTests(unittest.TestCase):
+    def test_run_report_captures_complete_output_and_validates_exit_status(self) -> None:
+        program = (
+            "import sys\n"
+            "payload = 'a' * (2**20 + 64)\n"
+            "sys.stdout.write(payload)\n"
+            "sys.exit(1)\n"
+        )
+        result = runner.run_report(
+            [sys.executable, "-I", "-c", program],
+            limits=runner.ReportLimits(budget_seconds=20, expected_exit=(0, 1)),
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertFalse(result.output_truncated)
+        self.assertEqual(len(result.stdout), 2**20 + 64)
+        with self.assertRaisesRegex(ValueError, "completed, exit 1"):
+            runner.run_report(
+                [sys.executable, "-I", "-c", "import sys; sys.exit(1)"],
+                limits=runner.ReportLimits(budget_seconds=20, expected_exit=(0,)),
+            )
+
+    def test_guard_rejects_capped_report_parser(self) -> None:
+        capped = (
+            "def measure():\n"
+            "    child = run(['tool'], limits=RunLimits(budget_seconds=10))\n"
+            "    return load_json(child.stdout.decode('utf-8'))\n"
+        )
+        self.assertEqual(len(_capped_report_violations(capped, "fixture.py")), 1)
+        manual_uncapped = (
+            "def measure():\n"
+            "    child = run(['tool'], limits=RunLimits(budget_seconds=10, capture_limit=None))\n"
+            "    return child.stdout\n"
+        )
+        self.assertEqual(len(_capped_report_violations(manual_uncapped, "fixture.py")), 1)
+        clean = (
+            "def measure():\n"
+            "    child = run_report(['tool'], limits=ReportLimits(budget_seconds=10, expected_exit=(0,)))\n"
+            "    return load_json(child.stdout.decode('utf-8'))\n"
+        )
+        self.assertEqual(_capped_report_violations(clean, "fixture.py"), [])
+
+    def test_structured_report_parsers_capture_complete_output(self) -> None:
+        excluded = {"runner.py", "files.py"}
+        violations: list[str] = []
+        for path in sorted((GATE / "quality_gate").glob("*.py")):
+            if path.name in excluded:
+                continue
+            source = path.read_text(encoding="utf-8")
+            violations.extend(_capped_report_violations(source, path.relative_to(GATE).as_posix()))
+        self.assertEqual(violations, [], "\n".join(violations))
 
 
 if __name__ == "__main__":

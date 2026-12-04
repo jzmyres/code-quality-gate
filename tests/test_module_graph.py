@@ -74,7 +74,7 @@ type _ShellDeclaration = tuple[_TreePath | str | None, str, str, str | None, str
 
 
 class _RunOptions(TypedDict):
-    limits: runner.RunLimits
+    limits: runner.ReportLimits
     cwd: NotRequired[os.PathLike[str] | str | None]
     env: NotRequired[dict[str, str] | None]
 
@@ -521,7 +521,7 @@ reason = "Shell measured by the graph"
             argv: list[str], *, stdin: bytes | None = None, **options: Unpack[_RunOptions]
         ) -> runner.RunResult:
             if argv[0] == "emacs":
-                return runner.run(argv, stdin=stdin, **options)
+                return runner.run_report(argv, stdin=stdin, **options)
             filename = argv[-1]
             if "--to-json" in argv:
                 return trees[filename]
@@ -536,7 +536,7 @@ reason = "Shell measured by the graph"
 
         with (
             mock.patch.object(shell_syntax, "tool_binary", return_value=self.repo / "shfmt"),
-            mock.patch.object(shell_syntax, "run", side_effect=run_shfmt) as run,
+            mock.patch.object(shell_syntax, "run_report", side_effect=run_shfmt) as run,
         ):
             yield run
 
@@ -1214,7 +1214,7 @@ sh
         self.assertEqual(run.call_args_list, [
             mock.call(
                 [str(self.repo / "shfmt"), *flags, "-ln=bash", "--filename", path],
-                stdin=stdin, limits=runner.RunLimits(budget_seconds=30, capture_limit=None),
+                stdin=stdin, limits=runner.ReportLimits(budget_seconds=30),
             )
             for path, data in (("script.py", content.encode()), ("sibling.sh", b""))
             for flags, stdin in (

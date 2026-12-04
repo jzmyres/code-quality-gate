@@ -43,6 +43,7 @@ from quality_gate import (
     domain_model,
     elisp_crap,
     elisp_lang,
+    elisp_lint,
     elisp_tests,
     files,
     gate_result,
@@ -772,6 +773,61 @@ requires = "python-suite"
             {"path": "a.py", "line": 3, "rule": "fixture", "message": "a diagnostic"},
         ])
 
+    def test_lint_reads_a_complete_large_ruff_report(self) -> None:
+        count = 12_000
+        binary = self.base / "ruff"
+        binary.write_text(
+            f"#!{sys.executable}\n"
+            "import json, sys\n"
+            "from pathlib import Path\n"
+            "source = str(Path(sys.argv[-1]).resolve())\n"
+            "rows = [dict(filename=source, location=dict(row=line), code='F821', "
+            "message='Undefined name in the diagnostic fixture') "
+            f"for line in range(1, {count + 1})]\n"
+            "report = json.dumps(rows)\n"
+            "assert len(report.encode()) > 2**20\n"
+            "print(report)\n"
+            "sys.exit(1)\n",
+            encoding="utf-8",
+        )
+        binary.chmod(0o755)
+        with mock.patch.object(python_lang, "tool_binary", return_value=binary):
+            diagnostics = python_lang.measure_lint(self.repo, ["a.py"], lint.LintSpec((), "emacs", 20))
+        self.assertEqual([row.line for row in diagnostics], list(range(1, count + 1)))
+
+    def test_elisp_lint_reads_a_complete_large_compiler_report(self) -> None:
+        count = 16_000
+        binary = self.base / "fake-emacs"
+        binary.write_text(
+            f"#!{sys.executable}\n"
+            "import json, re, sys\n"
+            "from pathlib import Path\n"
+            "form = sys.argv[sys.argv.index('--eval') + 1]\n"
+            "quoted = re.findall(r'\"([^\"]+)\"', form)\n"
+            "report = Path(quoted[-1])\n"
+            "document = {\n"
+            "    'emacs_version': '30.1', 'mode': 'compile',\n"
+            "    'files': ['a.el'], 'failed': ['a.el'], 'issues': [],\n"
+            "}\n"
+            "report.write_text(json.dumps(document), encoding='utf-8')\n"
+            "lines = [\n"
+            "    f'a.el:{line}:1: Warning: diagnostic fixture message for complete capture'\n"
+            f"    for line in range(1, {count + 1})\n"
+            "]\n"
+            "payload = '\\n'.join(lines) + '\\n'\n"
+            "assert len(payload.encode('utf-8')) > 2**20\n"
+            "sys.stderr.write(payload)\n",
+            encoding="utf-8",
+        )
+        binary.chmod(0o755)
+        spec = lint.LintSpec((), str(binary), 20)
+        with tempfile.TemporaryDirectory() as directory:
+            diagnostics = elisp_lint._batch_diagnostics(
+                spec, self.repo, ["a.el"], Path(directory),
+                emacs_pass=elisp_lint._LintPass(version="30.1", mode="compile"),
+            )
+        self.assertEqual([row.line for row in diagnostics], list(range(1, count + 1)))
+
     def test_lint_refuses_invalid_ruff_json(self) -> None:
         spec = lint.LintSpec((), "emacs", 20)
         for payload, reason in (
@@ -784,7 +840,7 @@ requires = "python-suite"
             with (
                 self.subTest(payload=payload),
                 mock.patch.object(python_lang, "tool_binary", return_value=Path("/fake/ruff")),
-                mock.patch.object(python_lang, "run", return_value=child),
+                mock.patch.object(python_lang, "run_report", return_value=child),
                 self.assertRaisesRegex(lint.LintToolError, rf"Ruff for a\.py: {reason}"),
             ):
                 python_lang.measure_lint(self.repo, ["a.py"], spec)

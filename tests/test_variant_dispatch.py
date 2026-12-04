@@ -998,7 +998,7 @@ class LispDispatchTests(VariantCase):
     def test_lisp_batch_process_failure_is_a_check_error(self) -> None:
         self.add_file("dispatch.el", "(defun first (kind) kind)\n")
         failure = RunResult((), "error", None, error="Emacs could not start")
-        with mock.patch.object(elisp_lang, "run", return_value=failure):
+        with mock.patch.object(elisp_lang, "run_report", return_value=failure):
             self.assert_check_error("Emacs could not start")
 
 

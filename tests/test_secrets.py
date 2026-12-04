@@ -23,14 +23,12 @@ from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from functools import partial
 from pathlib import Path
-from typing import Unpack
 from unittest import mock
 
 from support import (
     BASE_CONFIG,
     GATE,
     FixtureCase,
-    RunOptions,
     report_object,
     report_rows,
     report_text,
@@ -560,18 +558,24 @@ class SecretsTests(FixtureCase):
             self.assertEqual(subprocess.run(command, cwd=self.base, check=False).returncode, -signal.SIGSYS)
         forwarded: list[str] = []
 
-        def offline_run(argv: list[str] | tuple[str, ...], **options: Unpack[RunOptions]) -> runner.RunResult:
+        def offline_run(
+            argv: list[str] | tuple[str, ...],
+            *,
+            cwd: os.PathLike[str] | str | None = None,
+            env: dict[str, str] | None = None,
+            limits: runner.ReportLimits,
+        ) -> runner.RunResult:
             self.assertEqual(Path(argv[0]), binary)
             self.assertIn("--validation=false", argv)
             self.assertEqual(
                 [arg for arg in argv if "update" in arg and arg.startswith("--")], [],
             )
-            child = runner.run([*blocker, *argv], **options)
+            child = runner.run_report([*blocker, *argv], cwd=cwd, env=env, limits=limits)
             self.assertEqual(child.returncode, 1, child.combined_text)
             forwarded.extend((child.stdout_text, child.stderr_text))
             return child
 
-        with mock.patch.object(secrets, "run", side_effect=offline_run):
+        with mock.patch.object(secrets, "run_report", side_effect=offline_run):
             result, _, stderr = self._check()
         self.assertEqual(result.outcome, "fail", stderr)
         self.assertIn("github-pat", stderr)
@@ -584,12 +588,18 @@ class SecretsTests(FixtureCase):
 
         forwarded: list[bytes] = []
 
-        def run_scanner(argv: list[str] | tuple[str, ...], **options: Unpack[RunOptions]) -> runner.RunResult:
-            child = runner.run(argv, **options)
+        def run_scanner(
+            argv: list[str] | tuple[str, ...],
+            *,
+            cwd: os.PathLike[str] | str | None = None,
+            env: dict[str, str] | None = None,
+            limits: runner.ReportLimits,
+        ) -> runner.RunResult:
+            child = runner.run_report(argv, cwd=cwd, env=env, limits=limits)
             forwarded.extend((child.stdout, child.stderr))
             return child
 
-        with mock.patch.object(secrets, "run", side_effect=run_scanner):
+        with mock.patch.object(secrets, "run_report", side_effect=run_scanner):
             result, _, stderr = self._check_bytes()
         expected = b"".join(forwarded)
         self.assertEqual(result.outcome, "fail", stderr)
@@ -632,7 +642,7 @@ class SecretsTests(FixtureCase):
         )
         stderr = io.StringIO()
         with mock.patch.object(secrets, "tool_binary", return_value=Path(sys.executable)), mock.patch.object(
-            secrets, "run",
+            secrets, "run_report",
         ) as launch, contextlib.redirect_stderr(stderr):
             result = secrets._run_secrets(context)
         self.assertEqual(result.outcome, "error", stderr.getvalue())

@@ -13,7 +13,7 @@ from .elisp_tests import (
 from .json_input import JsonObject, load_json
 from .lint import Diagnostic, LintSpec, LintToolError
 from .run_state import RunState, read_result
-from .runner import COMPLETED, RunLimits, RunResult, mark_step, run
+from .runner import ReportLimits, RunLimits, RunResult, mark_step, run, run_report
 
 LintMode = Literal["compile", "checkdoc"]
 
@@ -106,16 +106,12 @@ def _batch_diagnostics(
     report = RunState(directory).result
     report.unlink(missing_ok=True)
     mark_step(f"Emacs lint {mode}")
-    child = run(
-        _command(spec, mode, files, directory, report),
-        cwd=root,
-        limits=RunLimits(budget_seconds=spec.budget_seconds),
-    )
     try:
-        if (child.execution, child.returncode) != (COMPLETED, 0):
-            status = f"{child.execution}, exit {child.returncode}"
-            details = child.error or child.stderr_text.strip()
-            raise ValueError(f"{status}: {details}")
+        child = run_report(
+            _command(spec, mode, files, directory, report),
+            cwd=root,
+            limits=ReportLimits(budget_seconds=spec.budget_seconds, expected_exit=(0,)),
+        )
         document = _read_document(report, files, mode, emacs_pass.version)
         if document["failed"]:
             return _compile_diagnostics(files[0], child)

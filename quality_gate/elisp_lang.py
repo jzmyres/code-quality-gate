@@ -51,7 +51,17 @@ from .languages import (
 from .module_graph import Edge, ElispGraphRows, GraphSource, UnresolvedReference, unresolved
 from .policy import DEFAULT_TESTS_BUDGET_SECONDS
 from .run_state import READ_MANIFEST, RunState, read_result
-from .runner import RunLimits, RunResult, execution_outcome, mark_step, read_child, run, temporary_directory
+from .runner import (
+    ReportLimits,
+    RunLimits,
+    RunResult,
+    execution_outcome,
+    mark_step,
+    read_child,
+    run,
+    run_report,
+    temporary_directory,
+)
 from .shape import ShapeIndexes
 
 _ELISP_SCAN = r"""
@@ -239,8 +249,8 @@ def _form_batch(context: CommentSource, files: list[str], helper: Path | None, f
 def _run_reader(root: Path, files: list[str], command: list[str], budget: float) -> bytes:
     with temporary_directory(prefix="qg-elisp-reader-") as directory:
         manifest = RunState(Path(directory)).write_source_manifest(files, ensure_ascii=False)
-        result = run(
-            [*command, str(manifest)], cwd=root, limits=RunLimits(budget_seconds=budget, capture_limit=None)
+        result = run_report(
+            [*command, str(manifest)], cwd=root, limits=ReportLimits(budget_seconds=budget),
         )
     return _reader_output(result)
 
@@ -1100,9 +1110,8 @@ def measure_shape_facts(sources: ShapeSources) -> ShapeIndexes[FunctionShape]:
         mark_step("Emacs Lisp function shapes")
         helper = _ELISP_HELPERS / "qg-elisp-complexity.el"
         command = elisp_batch.batch_command("emacs", helper, elisp_batch.SHAPE_READER)
-        child = run(
-            [*command, str(manifest)], cwd=sources.root,
-            limits=RunLimits(budget_seconds=30, capture_limit=None),
+        child = run_report(
+            [*command, str(manifest)], cwd=sources.root, limits=ReportLimits(budget_seconds=30),
         )
     rows = array(load_json(_reader_output(child).decode("utf-8")), "Emacs function shape reports")
     indexes: dict[str, FileIndex[FunctionShape]] = {}
@@ -1191,9 +1200,9 @@ def measure_mutants(function: FunctionShape, source: bytes, limit: int) -> Mutan
         command = elisp_batch.batch_command(
             "emacs", _ELISP_HELPERS / "qg-elisp-complexity.el", elisp_batch.MUTATION_READER,
         )
-        child = run(
+        child = run_report(
             [*command, function.name, str(function.start_line), str(manifest)],
-            cwd=directory, limits=RunLimits(budget_seconds=30, capture_limit=None),
+            cwd=directory, limits=ReportLimits(budget_seconds=30),
         )
     report = load_json(_reader_output(child).decode("utf-8"))
     if report is None:

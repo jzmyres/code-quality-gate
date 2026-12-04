@@ -14,7 +14,7 @@ from .lint import Diagnostic, LintToolError
 from .policy import GateError
 from .python_crap import TYPING_MODULES
 from .python_lang import DIAGNOSTIC_CODE_FIELD
-from .runner import COMPLETED, RunLimits, RunResult, mark_step, run
+from .runner import COMPLETED, ReportLimits, RunResult, mark_step, run_report
 from .tools import installed_tool
 from .type_check import TypesSpec
 
@@ -184,10 +184,10 @@ def measure(root: Path, files: list[str], spec: TypesSpec) -> list[Diagnostic]:
     mark_step("mypy types command")
     try:
         packages = [str(installed_tool(name)[1]) for name in _PACKAGES]
-        child = run(
+        child = run_report(
             ["python3", "-I", "-B", "-S", "-c", _BOOTSTRAP, *packages, "--strict", "--config-file=",
              "--cache-dir=/dev/null", "--output=json", "--no-error-summary", "--", *files],
-            cwd=root, limits=RunLimits(budget_seconds=spec.budget_seconds),
+            cwd=root, limits=ReportLimits(budget_seconds=spec.budget_seconds, expected_exit=(0, 1, 2)),
         )
         diagnostics = _mypy_report(child, root)
         return diagnostics + _escape_diagnostics(root, files, diagnostics)

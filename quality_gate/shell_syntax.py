@@ -11,14 +11,14 @@ from .json_input import JsonObject, mapping
 from .policy import GateError
 from .runner import (
     ExecutionOutcome,
-    RunLimits,
+    ReportLimits,
     RunResult,
     RunTimeoutError,
     execution_outcome,
     mark_step,
     remaining_budget,
+    run_report,
 )
-from .runner import run as run
 from .tools import tool_binary
 
 type ShellFields = Callable[[JsonObject], dict[str, type]]
@@ -128,8 +128,8 @@ def parse_shell(
             required_fields,
             parser=_ShellParserRuntime(
                 tool_binary=tool_binary,
-                run=lambda argv, stdin, budget: run(
-                    argv, stdin=stdin, limits=RunLimits(budget_seconds=budget, capture_limit=None)
+                run=lambda argv, stdin, budget: run_report(
+                    argv, stdin=stdin, limits=ReportLimits(budget_seconds=budget),
                 ),
                 execution_outcome=execution_outcome,
                 remaining_budget=remaining_budget,

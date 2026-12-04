@@ -260,7 +260,7 @@ enforcement = "enforced"
 
         with (
             mock.patch.object(shell_syntax, "tool_binary", return_value=self.base / "shfmt"),
-            mock.patch.object(shell_syntax, "run", return_value=result) as run,
+            mock.patch.object(shell_syntax, "run_report", return_value=result) as run,
             mock.patch.object(shell_syntax, "_decode_tree", side_effect=decode),
             mock.patch.object(shell_lang, "_shell_comment_nodes", side_effect=scan),
             runner.check_deadline("comments", time.monotonic() - elapsed, 30) as deadline,

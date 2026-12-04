@@ -2,7 +2,10 @@
 from __future__ import annotations
 
 import tomllib
+from unittest import mock
 
+from quality_gate import python_types
+from quality_gate.type_check import TypesSpec
 from support import BASE_CONFIG, TOOLS_LOCK, FixtureCase, output, report_rows, report_text, report_value
 
 __all__ = ()
@@ -125,4 +128,31 @@ reason = "Mixed measurement fixture"
             {"path": "sample.el", "reason": "lisp: types not measured"},
             {"path": "sample.sh", "reason": "bash: types not measured"},
         ])
+
+    def test_types_reads_a_complete_large_mypy_report(self) -> None:
+        count = 10_000
+        package_root = self.base / "mypy_fixture"
+        package = package_root / "mypy"
+        package.mkdir(parents=True)
+        (package / "__init__.py").write_text("", encoding="utf-8")
+        (package / "__main__.py").write_text(
+            "import json, sys\n"
+            "source = sys.argv[-1]\n"
+            "lines = [\n"
+            "    json.dumps({\n"
+            "        'file': source, 'line': line, 'column': 0,\n"
+            "        'message': 'Incompatible return value type in diagnostic fixture',\n"
+            "        'hint': None, 'code': 'return-value', 'severity': 'error',\n"
+            "    })\n"
+            f"    for line in range(1, {count + 1})\n"
+            "]\n"
+            "payload = '\\n'.join(lines) + '\\n'\n"
+            "assert len(payload.encode('utf-8')) > 2**20\n"
+            "sys.stdout.write(payload)\n"
+            "sys.exit(1)\n",
+            encoding="utf-8",
+        )
+        with mock.patch.object(python_types, "installed_tool", return_value=(None, package_root)):
+            diagnostics = python_types.measure(self.repo, ["a.py"], TypesSpec(20))
+        self.assertEqual([row.line for row in diagnostics], list(range(1, count + 1)))
 

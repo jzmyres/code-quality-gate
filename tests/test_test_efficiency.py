@@ -422,7 +422,7 @@ class TestEvidenceTests(FixtureCase):
         self.setup_python()
         with (
             mock.patch.object(python_tests, "run", wraps=python_tests.run) as launch,
-            mock.patch.object(shell_syntax, "run", wraps=shell_syntax.run) as adapter_launch,
+            mock.patch.object(shell_syntax, "run_report", wraps=shell_syntax.run_report) as adapter_launch,
         ):
             check = self.gate_rows("tests", "--base", "HEAD")
         commands = (*launch.call_args_list, *adapter_launch.call_args_list)
