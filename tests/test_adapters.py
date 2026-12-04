@@ -1179,6 +1179,39 @@ class StubAdapterTests(unittest.TestCase):
                 for prerequisite in check.required:
                     self.assertLess(scheduled.index(prerequisite), scheduled.index(check.id))
 
+    def _prior_seen_by_c(self, requirements: dict[str, tuple[str, ...]]) -> set[str]:
+        seen: set[str] = set()
+
+        def record_prior(context: adapters.AdapterContext) -> gate_result.CheckResult:
+            if context.check.id == "c":
+                seen.update(context.prior)
+            return run_stub(context)
+
+        configured = {
+            name: dataclasses.replace(fixture_check(name, "stub", StubSpec(4)), required=required)
+            for name, required in requirements.items()
+        }
+        config = fixture_config(self.root, checks=configured)
+        inventory = stub_check_result(fixture_check(policy.INVENTORY), 3)
+        descriptor = dataclasses.replace(STUB, run=record_prior)
+        workspace = checks.CheckInventory(
+            root=self.root, config=config, files=["a.py"], classes={"a.py": "python"}, inventory_code=0,
+        )
+        with (
+            mock.patch.dict(adapters.ADAPTERS, {"stub": descriptor}),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            checks.run_policy_checks(workspace=workspace, results=[inventory])
+        return seen
+
+    def test_prior_excludes_unrelated_checks(self) -> None:
+        seen = self._prior_seen_by_c({"a": (), "b": (), "c": ("a",)})
+        self.assertEqual(seen, {policy.INVENTORY, "a"})
+
+    def test_prior_includes_transitive_requirements(self) -> None:
+        seen = self._prior_seen_by_c({"a": (), "b": ("a",), "unrelated": (), "c": ("b",)})
+        self.assertEqual(seen, {policy.INVENTORY, "a", "b"})
+
     def test_stub_is_parsed_run_and_displayed_through_the_registry(self) -> None:
         config = self.config(STUB_CONFIG)
         check = config.checks["stub"]

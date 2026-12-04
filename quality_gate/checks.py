@@ -82,7 +82,6 @@ from .policy import (
     INVENTORY,
     UsageError,
     policy_order,
-    required_text,
 )
 from .policy import (
     GateError as GateError,
@@ -143,12 +142,22 @@ def require_distinct(command: str, identifiers: list[str]) -> None:
         seen.add(identifier)
 
 
+def _requirement_closures(config: Config) -> dict[str, set[str]]:
+    closures: dict[str, set[str]] = {}
+    for check in config.checks.values():
+        required = set(check.required)
+        for identifier in check.required:
+            required.update(closures[identifier])
+        closures[check.id] = required
+    return closures
+
+
 def needed_order(config: Config, selected: list[CheckDef]) -> list[str]:
     """Insert each selected check's prerequisites ahead of the check that consumes their evidence."""
+    closures = _requirement_closures(config)
     needed = {check.id for check in selected}
-    for check in reversed(list(config.checks.values())):
-        if check.id in needed:
-            needed.update(required_text(check))
+    for check in selected:
+        needed.update(closures.get(check.id, ()))
     return policy_order(config, needed)
 
 
@@ -580,8 +589,11 @@ def _dispatch_configured_checks(
     dependencies: _DispatchDependencies,
     results: list[CheckResult],
 ) -> None:
-    prior = {result.id: result for result in results if result.id == INVENTORY}
+    completed = {result.id: result for result in results if result.id == INVENTORY}
+    closures = _requirement_closures(workspace.config)
     for check in checks:
+        visible = (closures[check.id] | {INVENTORY}).intersection(completed)
+        prior = {identifier: completed[identifier] for identifier in visible}
         outcome = _run_selected_check(
             check,
             directory,
@@ -592,7 +604,7 @@ def _dispatch_configured_checks(
         results.append(outcome)
         if not _read_only_graph_check(check.adapter):
             dependencies.graph_cache.clear()
-        prior[check.id] = outcome
+        completed[check.id] = outcome
 
 
 def _policy_results(
