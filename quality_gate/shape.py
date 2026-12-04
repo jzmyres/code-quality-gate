@@ -1136,8 +1136,6 @@ def _run_shape(
     start = time.monotonic()
     spec = check.spec
     assert isinstance(spec, _ShapeSpec)
-    if context.whole_tree:
-        spec = replace(spec, scope="tree")
     try:
         limit = _crap_limit(context.config, spec)
         base = diff_base(context.root, spec.base, resolved=context.base_override)
@@ -1146,6 +1144,8 @@ def _run_shape(
                 check, start, context.prefix,
                 "no change from HEAD to judge on a clean tree; pass --diff-base",
             )
+        if context.whole_tree:
+            spec = replace(spec, scope="tree")
         mark_step("shape analysis")
         driver_for = _shape_driver(context.language_drivers)
         shapes = _shape_inputs(

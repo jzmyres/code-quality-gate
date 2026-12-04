@@ -278,13 +278,19 @@ def _source_chars_measurement(
         context.config, context.check, context.files, context.classes
     )[0]
     base = None
-    if spec.scope == "changed" and not context.file_subset and not context.whole_tree:
-        base = diff_base(
-            context.root, spec.base,
-            resolved=context.base_override,
-        )
-        changed = set(_changed_files(context.root, spec, base))
-        selected = [relative for relative in selected if relative in changed]
+    if spec.scope == "changed" and not context.file_subset:
+        if not context.whole_tree:
+            base = diff_base(
+                context.root, spec.base,
+                resolved=context.base_override,
+            )
+            changed = set(_changed_files(context.root, spec, base))
+            selected = [relative for relative in selected if relative in changed]
+        elif context.base_override is not None and context.base_override.base is not None:
+            base = diff_base(
+                context.root, spec.base,
+                resolved=context.base_override,
+            )
     mark_step("source character scan")
     return selected, _measure_source_chars(context.root, selected), base
 
