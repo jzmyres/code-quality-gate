@@ -16,11 +16,12 @@ import tomllib
 import unittest
 from collections import Counter
 from collections.abc import Mapping
+from dataclasses import dataclass
 from pathlib import Path
-from types import SimpleNamespace
 from typing import TypedDict, Unpack
 from unittest import mock
 
+from support import fixture_mapping
 from support import (
     BASE_CONFIG,
     GATE,
@@ -52,7 +53,7 @@ from quality_gate.checks import (
     _DispatchDependencies,
 )
 from quality_gate.gate_result import CheckResult, RunDocument
-from quality_gate.json_input import array, mapping
+from quality_gate.json_input import array
 from quality_gate.policy import CheckDef, ParsedSpec
 from quality_gate.runner import RunResult
 
@@ -76,10 +77,15 @@ class _SelectedCheckOptions(TypedDict):
     dependencies: _DispatchDependencies
 
 
+@dataclass(frozen=True)
+class _ChainSpec:
+    requires: str
+
+
 def _parse_chain(raw: dict[str, object], root: Path, path: Path, full_key: str) -> ParsedSpec:
     requires = policy.string(raw, "requires", path, f"{full_key}.requires")
     return ParsedSpec(
-        SimpleNamespace(requires=requires), "chain/1", ("static",),
+        _ChainSpec(requires=requires), "chain/1", ("static",),
         requires=requires,
     )
 
@@ -87,8 +93,8 @@ def _parse_chain(raw: dict[str, object], root: Path, path: Path, full_key: str) 
 def _run_chain(context: AdapterContext) -> CheckResult:
     result: CheckResult = stub_check_result(context.check, 60)
     spec = context.check.spec
-    assert isinstance(spec, SimpleNamespace)
-    required: str = spec.requires
+    assert isinstance(spec, _ChainSpec)
+    required = spec.requires
     if not context.prior[required].is_satisfied():
         result.outcome = "unsupported"
         result.reason = f"{required} did not pass"
@@ -134,7 +140,7 @@ def _chain_block(identifier: str, requires: str) -> str:
 def _parse_test_chain(raw: dict[str, object], root: Path, path: Path, full_key: str) -> ParsedSpec:
     requires = policy.string(raw, "requires", path, f"{full_key}.requires")
     return ParsedSpec(
-        SimpleNamespace(requires=requires), "chain/1", ("tests",),
+        _ChainSpec(requires=requires), "chain/1", ("tests",),
         requires=requires,
     )
 
@@ -169,13 +175,13 @@ def _tests_command_block(
     ])
 
 
-def _verification_block(baseline: str) -> str:
+def _verification_block() -> str:
     return "\n".join([
         "[checks.verification]",
         'adapter = "verification"',
         "tier = 1",
         'enforcement = "enforced"',
-        f'baseline = "{baseline}"',
+        'baseline = "verification.toml"',
     ])
 
 
@@ -477,8 +483,9 @@ class ResultTests(FixtureCase):
         self.assertEqual(check["resolved_baseline_entries"], ["gone"])
 
 
-def _ledger_command_block(identifier: str, source: str, *arguments: str) -> str:
-    return _command_block(identifier, source).replace(
+def _ledger_command_block(*arguments: str) -> str:
+    source = "raise SystemExit(9)"
+    return _command_block("skipped", source).replace(
         json.dumps(["python3", "-c", source]),
         json.dumps(["python3", "-c", source, *arguments]),
     )
@@ -503,10 +510,13 @@ allowed_dependencies = []
     def ledger_path(self) -> Path:
         return self.base / "evidence.jsonl"
 
-    def gate_arguments(self, args: tuple[str, ...], repo: Path | None, *, include_repo: bool) -> list[str]:
+    def ledger_options(self, args: tuple[str, ...]) -> tuple[str, ...]:
         if args[0] == "check" and "--ledger" not in args:
-            args = (*args, "--ledger", str(self.ledger_path))
-        return super().gate_arguments(args, repo, include_repo=include_repo)
+            return (*args, "--ledger", str(self.ledger_path))
+        return args
+
+    def gate_arguments(self, args: tuple[str, ...], repo: Path | None, *, include_repo: bool) -> list[str]:
+        return super().gate_arguments(self.ledger_options(args), repo, include_repo=include_repo)
 
     def read_ledger(self, *streams: str) -> _Record:
         for stream in streams:
@@ -516,7 +526,7 @@ allowed_dependencies = []
         lines = self.ledger_path.read_text(encoding="utf-8").splitlines()
         self.ledger_count += 1
         self.assertEqual(len(lines), self.ledger_count)
-        record = mapping(json.loads(lines[-1]), "ledger record")
+        record = fixture_mapping(json.loads(lines[-1]), "ledger record")
         self.assertEqual(record["schema"], 1)
         self.assertTrue(record["run_id"])
         return record
@@ -572,7 +582,8 @@ allowed_dependencies = []
                     self.assertEqual(row[key], check[key], key)
                 selected = check.get("selection")
                 self.assertEqual(row["selection"], None if selected is None else {
-                    key: list(mapping(report_value(selected, key), key)) for key in ("selected", "left_out")
+                    key: list(fixture_mapping(report_value(selected, key), key))
+                    for key in ("selected", "left_out")
                 })
                 self.assertTrue({"argv", "diagnostics", "reason"}.isdisjoint(row))
 
@@ -638,13 +649,10 @@ class Discovery(unittest.TestCase):
         self.fail("runtime assertion")
 """)
         self.commit_all()
-        with (
-            mock.patch.object(cli, "_refuse_in_agent_sandbox"),
-            mock.patch.object(
-                python_tests, "_coverage_prefix", return_value=[sys.executable, "-I", "-B"],
-            ),
+        with mock.patch.object(
+            python_tests, "_coverage_prefix", return_value=[sys.executable, "-I", "-B"],
         ):
-            result, document = self.run_json("--base", "HEAD")
+            result, document = self.run_json("--base", "HEAD", env={"QG_AGENT": "1"})
         self.assertEqual(document["changed_paths"], [])
         self.assertEqual(document["scope"], "targeted")
         record = self.assert_json_ledger(result, document, status=1)
@@ -1090,7 +1098,7 @@ enforcement = "enforced"
         self.assert_json_evidence(successful, document, record)
 
     def merged_check(self, *args: str, status: int = 0) -> str:
-        argv = self.gate_arguments(("check", *args), repo=None, include_repo=True)
+        argv = super().gate_arguments(self.ledger_options(("check", *args)), repo=None, include_repo=True)
         log = subprocess.run(
             [sys.executable, "-I", "-B", str(self.fixture_runner()), *argv],
             env=self.env(), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=30,
@@ -1126,7 +1134,7 @@ enforcement = "enforced"
     def test_rejected_verdict_is_last_in_the_merged_log(self) -> None:
         config = _policy_with(("smoke", "reject", "skipped"), [
             _command_block("reject", "raise SystemExit(1)"),
-            _ledger_command_block("skipped", "raise SystemExit(9)", "{files}"),
+            _ledger_command_block("{files}"),
         ])
         self.write_config(config.replace("code = true", "code = false").replace('"*.py", ', "", 1))
         self.commit_all()
@@ -1339,7 +1347,7 @@ enforcement = "enforced"
         self.write_config(BASE_CONFIG + self.module_policy)
         self.commit_all()
         head = self.git("rev-parse", "HEAD").stdout.strip()
-        result, document = self.run_json("--full", "--diff-base", "HEAD", env={"QG_DIFF_BASE": "invalid"})
+        result, document = self.run_json("--full", "--diff-base", "HEAD")
         record = self.assert_json_ledger(result, document)
         self.assertIsNone(record["base"])
         self.assertIsNone(record["changed_paths"])
@@ -1410,8 +1418,9 @@ enforcement = "enforced"
             observations.append((None, "append", args[-1]))
             append(*args)
 
-        argv = self.gate_arguments(
-            ("check", "--json", "--policy-from", str(trusted)), None, include_repo=True
+        argv = super().gate_arguments(
+            self.ledger_options(("check", "--json", "--policy-from", str(trusted))),
+            None, include_repo=True,
         )
         with (
             mock.patch.dict(os.environ, self.env(), clear=True),
@@ -1692,7 +1701,7 @@ class FailureCauseTests(FixtureCase):
             ("tests", "verification"),
             [
                 _tests_command_block("tests", "print('no test summary')"),
-                _verification_block("verification.toml"),
+                _verification_block(),
             ],
         ))
         self.add_file(
@@ -1778,7 +1787,7 @@ class FailureCauseTests(FixtureCase):
             [
                 _tests_command_block("z", "raise SystemExit(1)"),
                 _tests_command_block("a", "raise SystemExit(1)"),
-                _verification_block("verification.toml"),
+                _verification_block(),
             ],
         ))
         self.add_file(
@@ -1830,7 +1839,7 @@ class FailureCauseTests(FixtureCase):
                 _test_chain_block("b", "a"),
                 _command_block("d", "raise SystemExit(1)"),
                 _test_chain_block("c", "d"),
-                _verification_block("verification.toml"),
+                _verification_block(),
             ],
         ))
         self.add_file(

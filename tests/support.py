@@ -28,9 +28,9 @@ __all__ = ()
 
 if TYPE_CHECKING:
     from quality_gate.adapter_core import AdapterContext
-    from quality_gate.gate_result import CheckResult, _CheckFields
+    from quality_gate.gate_result import CheckResult, CoverageEvidence
     from quality_gate.languages import Language
-    from quality_gate.policy import CheckDef, ClassDef, Config
+    from quality_gate.policy import AdapterSpec, CheckDef, ClassDef, Config
     from quality_gate.python_lang import ShapeFunction
     from quality_gate.runner import RunLimits
 
@@ -245,9 +245,6 @@ def _add_check_to_class(text: str, class_name: str, check_id: str) -> str:
 def with_clones(
     classes: str = '["python"]',
     min_tokens: int = 50,
-    *,
-    tier: int = 1,
-    enforcement: str = "enforced",
 ) -> str:
     text = BASE_CONFIG
     for name in json.loads(classes):
@@ -255,8 +252,8 @@ def with_clones(
     return text + (
         "\n[checks.clones]\n"
         'adapter = "clones"\n'
-        f"tier = {tier}\n"
-        f'enforcement = "{enforcement}"\n'
+        "tier = 1\n"
+        'enforcement = "enforced"\n'
         f"min_tokens = {min_tokens}\n"
         'baseline = "quality-gate-clones.toml"\n'
     )
@@ -469,8 +466,10 @@ class FixtureCase(unittest.TestCase):
         self,
         *args: str,
         env: dict[str, str] | None = None,
+        tools_dir: str | Path | None = None,
     ) -> tuple[subprocess.CompletedProcess[str], dict[str, object]]:
-        result = self.run_qg("check", "--json", *args, env=env)
+        cache = () if tools_dir is None else ("--tools-dir", str(tools_dir))
+        result = self.run_qg(*cache, "check", "--json", *args, env=env)
         return result, self.parse_json(result)
 
     def run_evidence_check(self) -> tuple[subprocess.CompletedProcess[str], dict[str, object]]:
@@ -494,9 +493,10 @@ class FixtureCase(unittest.TestCase):
             encoding="utf-8",
         )
         prefix = self.python_prefix()
+        self.default_tool_env()
         command = [prefix[0], "-W", "error::ResourceWarning", *prefix[1:], str(runner),
-                   "--repo", str(self.repo), "check", "--json"]
-        result = subprocess.run(command, cwd=self.repo, env=self.env(self.default_tool_env()),
+                   *self.gate_arguments(("check", "--json"), None, include_repo=True)]
+        result = subprocess.run(command, cwd=self.repo, env=self.env(),
                                 capture_output=True, text=True, timeout=120)
         self.assertEqual(result.returncode, 0, output(result))
         self.assertNotIn("ResourceWarning", result.stderr)
@@ -510,8 +510,6 @@ class FixtureCase(unittest.TestCase):
     def env(self, extra: dict[str, str] | None = None) -> dict[str, str]:
         env = os.environ.copy()
         for key in (
-            "QG_TOOLS_DIR",
-            "QG_DIFF_BASE",
             "QG_FAKE_SARIF",
             "QG_FAKE_EXIT",
             "QG_FAKE_ERROR",
@@ -542,13 +540,10 @@ class FixtureCase(unittest.TestCase):
         return env
 
     def python_prefix(self) -> list[str]:
-        """The gate's coverage prefix when QG_PYTHON exports one."""
-        configured = os.environ.get("QG_PYTHON")
-        if configured:
-            from quality_gate.json_input import array, field
-
-            value: object = json.loads(configured)
-            return [field(part, str, "QG_PYTHON") for part in array(value, "QG_PYTHON")]
+        """Reuse the coverage launcher and its arguments when running under covrun."""
+        for index, argument in enumerate(sys.orig_argv[1:], 1):
+            if Path(argument).name == "covrun.py":
+                return sys.orig_argv[:index + 8]
         return [sys.executable, "-I"]
 
     def fixture_gate(self) -> Path:
@@ -579,7 +574,13 @@ class FixtureCase(unittest.TestCase):
 
         return payload_digest(directory)
 
-    def set_lock_field(self, name: str, key: str, value: str) -> None:
+    def set_tool_version(self, name: str, version: str) -> None:
+        self._set_lock_field(name, "version", version)
+
+    def set_tool_payload(self, name: str, digest: str) -> None:
+        self._set_lock_field(name, "payload_sha256", digest)
+
+    def _set_lock_field(self, name: str, key: str, value: str) -> None:
         lock = self.fixture_gate() / "tools.lock.toml"
         text = lock.read_text(encoding="utf-8")
         start = text.index(f"[{name}]\n")
@@ -619,11 +620,14 @@ class FixtureCase(unittest.TestCase):
         return runner
 
     def gate_arguments(
-        self, args: tuple[str, ...], repo: Path | None, *, include_repo: bool
+        self, args: tuple[str, ...], repo: Path | None, *, include_repo: bool,
     ) -> list[str]:
         argv: list[str] = []
         if include_repo:
             argv.extend(["--repo", str(repo or self.repo)])
+        if args[:1] != ("--tools-dir",):
+            cache = self.home / ".local/share/code-quality-gate/tools"
+            argv.extend(["--tools-dir", str(cache)])
         argv.extend(args)
         return argv
 
@@ -708,25 +712,22 @@ class FixtureCase(unittest.TestCase):
         error = process.error
         signal_number = process.signal_number
         tools = self.base / "tools"
-        destination = tools / f"jscpd-{JSCPD_VERSION}"
+        name = "jscpd"
+        destination = tools / f"{name}-{JSCPD_VERSION}"
         destination.mkdir(parents=True, exist_ok=True)
         binary = destination / "jscpd"
         binary.write_text(
             FAKE_JSCPD.replace("@PYTHON@", sys.executable), encoding="utf-8"
         )
         binary.chmod(0o755)
-        self.set_lock_field(
-            "jscpd", "payload_sha256", self.payload_digest(destination)
-        )
+        self.set_tool_payload(name, self.payload_digest(destination))
         sarif_path = self.base / "sarif.json"
         sarif_path.write_text(
             json.dumps(sarif if sarif is not None else sarif_report([])),
             encoding="utf-8",
         )
-        env = {
-            "QG_TOOLS_DIR": str(tools),
-            "QG_FAKE_SARIF": str(sarif_path),
-        }
+        self.use_tool_cache(tools)
+        env = {"QG_FAKE_SARIF": str(sarif_path)}
         if exit_code:
             env["QG_FAKE_EXIT"] = str(exit_code)
         if not report:
@@ -753,15 +754,20 @@ class FixtureCase(unittest.TestCase):
         """Give the fixture the already provisioned tool cache and a disposable home."""
         from quality_gate.tools import tool_cache_dir
 
-        return self.env({"QG_TOOLS_DIR": str(tool_cache_dir().resolve())})
+        self.use_tool_cache(tool_cache_dir().resolve())
+        return self.env()
+
+    def use_tool_cache(self, directory: Path) -> None:
+        """Expose the selected cache under the fixture's disposable home."""
+        cache = self.home / ".local/share/code-quality-gate/tools"
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        cache.unlink(missing_ok=True)
+        cache.symlink_to(directory, target_is_directory=True)
 
     def ruff_binary(self) -> Path:
-        configured = os.environ.get("QG_TOOLS_DIR")
-        tools = (
-            Path(configured).expanduser()
-            if configured
-            else Path.home() / ".local/share/code-quality-gate/tools"
-        )
+        from quality_gate.tools import tool_cache_dir
+
+        tools = tool_cache_dir()
         return (
             tools
             / f"ruff-{RUFF_VERSION}"
@@ -875,16 +881,22 @@ def report_value(record: object, *keys: str) -> object:
     return record
 
 
-def report_object(record: object, *keys: str) -> dict[str, object]:
-    from quality_gate.json_input import mapping
+def fixture_mapping(value: object, label: str) -> dict[str, object]:
+    """Validate a fixture object while retaining its mutable fields."""
+    if not isinstance(value, dict) or not all(isinstance(key, str) for key in value):
+        raise ValueError(f"{label}: expected a JSON object")
+    return value
 
-    return mapping(report_value(record, *keys), ".".join(keys))
+
+def report_object(record: object, *keys: str) -> dict[str, object]:
+    return fixture_mapping(report_value(record, *keys), ".".join(keys))
 
 
 def report_array(record: object, *keys: str) -> list[object]:
-    from quality_gate.json_input import array
-
-    return array(report_value(record, *keys), ".".join(keys))
+    value = report_value(record, *keys)
+    if not isinstance(value, list):
+        raise ValueError(f"{'.'.join(keys)}: expected a JSON array")
+    return value
 
 
 def report_strings(record: object, *keys: str) -> list[str]:
@@ -892,10 +904,8 @@ def report_strings(record: object, *keys: str) -> list[str]:
 
 
 def report_rows(record: object, *keys: str) -> list[dict[str, object]]:
-    from quality_gate.json_input import array, mapping
-
     name = ".".join(keys)
-    return [mapping(row, name) for row in array(report_value(record, *keys), name)]
+    return [fixture_mapping(row, name) for row in report_array(record, *keys)]
 
 
 def report_text(record: object, *keys: str) -> str:
@@ -931,12 +941,12 @@ def assert_base_measurement(
 
 
 def assert_temporary_failure(
-    case: unittest.TestCase, check: Mapping[str, object], marker: Path, needle: str
+    case: unittest.TestCase, check: Mapping[str, object], marker: Path
 ) -> None:
     """The leftover failed the check and the gate removed its directory."""
     reason = check["reason"]
     assert isinstance(reason, str)
-    case.assertIn(needle, reason)
+    case.assertIn("qg-read-only-", reason)
     case.assertFalse(Path(marker.read_text(encoding="utf-8")).exists())
 
 
@@ -987,7 +997,7 @@ def assert_temporary_listing_error(
     case.assertFalse(suite_tmpdir.exists())
 
 
-def fixture_check(name: str = "fixture", adapter: str = "command", spec: object = None,
+def fixture_check(name: str = "fixture", adapter: str = "command", spec: AdapterSpec = None,
                   *, threshold: float = 0) -> CheckDef:
     from quality_gate.policy import CheckDef
 
@@ -1041,9 +1051,20 @@ def fixture_context(
     )
 
 
-def stub_check_result(check: CheckDef, budget_seconds: int, **fields: Unpack[_CheckFields]) -> CheckResult:
+class _StubResultFields(TypedDict, total=False):
+    tests_ran: int
+    tests_skipped: int
+    evidence_path: Path
+    adapter_data: CoverageEvidence
+    satisfied: bool
+
+
+def stub_check_result(
+    check: CheckDef, budget_seconds: int, *, measurement: Mapping[str, object] | None = None,
+    **fields: Unpack[_StubResultFields],
+) -> CheckResult:
     """The passing CheckResult a stub adapter returns for CHECK."""
-    from quality_gate.gate_result import CheckResult
+    from quality_gate.gate_result import CheckResult, measurement_payload
 
     return CheckResult(
         id=check.id,
@@ -1059,5 +1080,6 @@ def stub_check_result(check: CheckDef, budget_seconds: int, **fields: Unpack[_Ch
         budget_seconds=budget_seconds,
         threshold=check.threshold,
         baseline_path=check.baseline,
+        measurement=measurement_payload(measurement),
         **fields,
     )

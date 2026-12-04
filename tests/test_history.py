@@ -29,20 +29,6 @@ commits = 5
 
 
 class HistoryReportTests(FixtureCase):
-    def test_changesets_keep_literal_paths_and_empty_commits_in_newest_first_order(self) -> None:
-        path = "dir with spaces/binary.dat"
-        self.add_file(path, b"\x00initial")
-        self.commit_all("root")
-        self.add_file(path, b"\x00changed")
-        self.commit_all("change binary file")
-        self.git("commit", "--allow-empty", "-m", "empty")
-
-        empty, binary_edit, initial = history.changesets(self.repo)
-
-        self.assertEqual(empty, frozenset())
-        self.assertEqual(binary_edit, frozenset({path}))
-        self.assertIn(path, initial)
-
     def test_scripted_history_measures_churn_coupling_and_function_offsets(self) -> None:
         (self.repo / "a.py").unlink()
         policy = BASE_CONFIG.replace('checks = ["smoke"]', 'checks = ["tests", "crap"]')
@@ -208,8 +194,10 @@ class Sample(unittest.TestCase):
         evidence = history.run_git(self.repo, [*history.LOG, "-3", "HEAD", "--"], "fixture log").stdout
         commits = history._parse_log(evidence, 3)
 
-        measured, = history._function_churn(self.repo, commits, results)
+        with mock.patch.object(history, "run_git", wraps=history.run_git) as run_git:
+            measured, = history._function_churn(self.repo, commits, results)
 
+        self.assertIn("--full-history", run_git.call_args.args[1])
         self.assertEqual(measured["revisions"], 2)
         self.assertEqual(measured["added"], 3)
         self.assertEqual(measured["deleted"], 1)

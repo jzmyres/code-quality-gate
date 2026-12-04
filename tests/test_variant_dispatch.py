@@ -15,18 +15,18 @@ from support import (
     fixture_check,
     fixture_context,
     output,
-    report_object,
-    report_rows,
     report_text,
     report_value,
     stub_check_result,
     syntax_node,
 )
+from support_json import report_object, report_rows
 
 from quality_gate import adapters, elisp_lang, python_lang, ratchet, shell_lang, variant_dispatch
 from quality_gate.adapters import load_config
 from quality_gate.files import DiffBase
 from quality_gate.gate_result import CheckResult
+from quality_gate.json_input import JsonObject
 from quality_gate.languages import shape_suites as _shape_suites
 from quality_gate.module_graph import ImportBinding
 from quality_gate.runner import RunResult
@@ -464,15 +464,11 @@ class VariantCase(FixtureCase):
         super().setUp()
         self.write_config(variant_config())
 
-    def run_variant(
-        self, env: dict[str, str] | None = None
-    ) -> tuple[subprocess.CompletedProcess[str], dict[str, object], dict[str, object]]:
-        result, document = self.run_json(
-            "--only", VARIANT_CHECK, env=env
-        )
+    def run_variant(self) -> tuple[subprocess.CompletedProcess[str], dict[str, object], dict[str, object]]:
+        result, document = self.run_json("--only", VARIANT_CHECK)
         return result, document, self.check_by_id(document, VARIANT_CHECK)
 
-    def rejected(self) -> list[dict[str, object]]:
+    def rejected(self) -> list[JsonObject]:
         result, _document, check = self.run_variant()
         self.assertEqual(result.returncode, 1, output(result))
         return report_rows(check, "findings")
@@ -1010,11 +1006,7 @@ class ShellDispatchTests(VariantCase):
     def setUp(self) -> None:
         super().setUp()
         self.write_config(variant_config(extra=LANGUAGE_RULE.format(suffix="sh")))
-
-    def run_variant(
-        self, env: dict[str, str] | None = None
-    ) -> tuple[subprocess.CompletedProcess[str], dict[str, object], dict[str, object]]:
-        return super().run_variant(self.default_tool_env() if env is None else env)
+        self.default_tool_env()
 
     def test_shell_branch_readers_group_literals_by_subject(self) -> None:
         source = (

@@ -291,9 +291,10 @@ class PytestImpactTests(FixtureCase):
     def test_omitted_covering_case_falls_back_and_rejects(self) -> None:
         self.add_file("tests/test_choose.py", _TRUE.replace("in (1, 2)", "== 1") + _FALSE)
         self.add_file("tests/conftest.py", (
-            "import os\n"
+            "from pathlib import Path\n"
+            "import qg_pytest_coverage\n"
             "def pytest_collection_finish(session):\n"
-            "    if os.getenv('QG_PYTEST_SELECTION'):\n"
+            "    if Path(qg_pytest_coverage.__file__).with_name('pytest-selection.json').is_file():\n"
             "        session.items[:] = [item for item in session.items if item.name != 'test_true']\n"
         ))
         trusted = self.anchor()
@@ -304,10 +305,12 @@ class PytestImpactTests(FixtureCase):
     def test_skipped_covering_case_falls_back_and_rejects(self) -> None:
         self.add_file("tests/test_choose.py", _TRUE.replace("in (1, 2)", "== 1") + _FALSE)
         self.add_file("tests/conftest.py", (
-            "import os\n"
+            "from pathlib import Path\n"
             "import pytest\n"
+            "import qg_pytest_coverage\n"
             "def pytest_runtest_setup(item):\n"
-            "    if os.getenv('QG_PYTEST_SELECTION') and item.name == 'test_true':\n"
+            "    selection = Path(qg_pytest_coverage.__file__).with_name('pytest-selection.json')\n"
+            "    if selection.is_file() and item.name == 'test_true':\n"
             "        pytest.skip('simulate a missing coverage witness')\n"
         ))
         trusted = self.anchor()
@@ -356,9 +359,9 @@ class PytestImpactTests(FixtureCase):
 
     def test_identity_drift_refuses_a_targeted_verdict(self) -> None:
         self.add_file("tests/test_choose.py", (
-            "import os\n"
-            "from pathlib import Path\n" + _TRUE
-            + "    if os.getenv('QG_PYTEST_SELECTION'):\n"
+            "from pathlib import Path\n"
+            "import qg_pytest_coverage\n" + _TRUE
+            + "    if Path(qg_pytest_coverage.__file__).with_name('pytest-selection.json').is_file():\n"
             "        Path('case.toml').write_text('value = 9\\n')\n\n" + _FALSE
         ))
         trusted = self.anchor()

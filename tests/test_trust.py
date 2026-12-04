@@ -31,11 +31,12 @@ from support_elisp_tests import MODULE, SUITE, config as elisp_tests_config
 from support_crap import crap_config
 from support_trust import CLONES_HEADER, TrustCase, with_protect
 
-from quality_gate import adapters, elisp_tests, ratchet, trust
+from quality_gate import adapters, elisp_tests, files, ratchet, trust
 from quality_gate.adapters import load_config
 from quality_gate.files import DiffBase, DiffBaseOverride
+from quality_gate.gate_result import TrustIdentity
 from quality_gate.lint import LintSpec
-from quality_gate.policy import UsageError
+from quality_gate.policy import PolicyValidation, UsageError
 from quality_gate.trust import prepare_trust
 from quality_gate.adapters import _evaluate
 
@@ -567,7 +568,11 @@ class MissingCrapBaselineTrustTests(TrustCase):
         self.assertNotIn("qg-tree-", result.stderr)
 
 
-class PruneTrustRefusalTests(TrustCase):
+class TrustedPruneTests(TrustCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.add_file("b.py", "print(2)\n")
+
     def candidate_files(self) -> dict[str, bytes]:
         return {
             path.relative_to(self.repo).as_posix(): path.read_bytes()
@@ -576,24 +581,109 @@ class PruneTrustRefusalTests(TrustCase):
             and ".git" not in path.relative_to(self.repo).parts
         }
 
-    def test_prune_with_policy_from_is_a_usage_error(self) -> None:
+    def test_trusted_prune_tightens_only_the_candidate_then_leaves_a_noop(self) -> None:
+        name = "quality-gate-clones.toml"
         self.write_config(with_clones())
         self.write_clones_baseline(bound=5)
         revision = self.directory_revision()
         before = self.candidate_files()
-        result = self.run_qg(
-            "check",
-            "--prune",
-            "clones",
-            "--policy-from",
-            revision,
-            env=self.clone_env(),
+        for bound in (5, 1):
+            with self.subTest(measured_bound=bound):
+                inode = (self.repo / name).stat().st_ino
+                result, report = self.trust_json(
+                    revision, "--prune", "all", "--diff-base", "HEAD", env=self.clone_env(),
+                )
+                self.assertEqual(result.returncode, 0, output(result))
+                self.assertEqual((report["schema"], report["scope"]), (4, "prune"))
+                self.assertEqual(report["prune"], {
+                    "requested": ["all"], "performed": True, "reason": None, "deferred": [],
+                })
+                self.assertEqual(self.baseline_bound(report, "clones", "fp1"), bound)
+                self.assertEqual(
+                    report_value(report, "trust", "identity_before"),
+                    report_value(report, "trust", "identity_after"),
+                )
+                self.assertEqual((self.repo / name).stat().st_ino == inode, bound == 1)
+        self.assertEqual((Path(revision) / name).read_bytes(), before.pop(name))
+        after = self.candidate_files()
+        self.assertIn(b"bound = 1\n", after.pop(name))
+        self.assertEqual(after, before)
+
+    def test_trusted_prune_refuses_an_unauthorized_protected_change(self) -> None:
+        self.write_config(with_protect(with_clones(), "ruff.toml"))
+        self.write_clones_baseline(bound=5)
+        self.add_file("ruff.toml", "line-length = 90\n")
+        revision = self.directory_revision()
+        self.change_ruff()
+        before = self.candidate_files()
+        result, report = self.trust_json(
+            revision, "--prune", "clones", "--diff-base", "HEAD", env=self.clone_env(),
+        )
+        self.assert_blocked(result, report)
+        self.assertFalse(report_value(report, "prune", "performed"))
+        self.assertEqual(report_value(report, "prune", "deferred"), [])
+        self.assertEqual(self.candidate_files(), before)
+
+    def test_trusted_prune_refuses_drift_during_measurement(self) -> None:
+        config = with_protect(with_clones(), "settings.toml")
+        command = "from pathlib import Path; Path('settings.toml').write_text('value = 2'); print(1)"
+        self.write_config(config.replace('"print(1)"', json.dumps(command), 1))
+        self.add_file("settings.toml", "value = 1")
+        before = self.write_clones_baseline(bound=5)
+        revision = self.directory_revision()
+        result, report = self.trust_json(
+            revision, "--prune", "clones", "--diff-base", "HEAD", env=self.clone_env(),
         )
         self.assertEqual(result.returncode, 2, output(result))
-        self.assertIn("--prune", result.stderr)
-        self.assertIn("--policy-from", result.stderr)
-        self.assertNotIn("check: inventory", result.stderr + result.stdout)
-        self.assertEqual(self.candidate_files(), before)
+        self.assertIn("protected input settings.toml changed during the run", result.stderr)
+        self.assertFalse(report_value(report, "prune", "performed"))
+        self.assertEqual(self.read_file("quality-gate-clones.toml"), before)
+
+    def test_candidate_baseline_publication_refuses_changed_bytes_and_write_failure(self) -> None:
+        path = self.add_file("ratchets/entries.toml", b"old")
+        expected = hashlib.sha256(b"old").hexdigest()
+        path.write_bytes(b"changed")
+        with self.assertRaisesRegex(ratchet.GateError, "baseline changed after measurement"):
+            files.replace_measured_file(self.repo, "ratchets/entries.toml", b"new", expected)
+        self.assertEqual(path.read_bytes(), b"changed")
+        path.write_bytes(b"old")
+        with mock.patch.object(os, "replace", side_effect=OSError("synthetic replacement refusal")):
+            with self.assertRaisesRegex(ratchet.GateError, "cannot replace measured file"):
+                files.replace_measured_file(self.repo, "ratchets/entries.toml", b"new", expected)
+        self.assertEqual(path.read_bytes(), b"old")
+        self.assertEqual(list(path.parent.iterdir()), [path])
+
+    def test_candidate_baseline_publication_refuses_a_change_during_preparation(self) -> None:
+        relative = "ratchets/entries.toml"
+        path = self.add_file(relative, b"old")
+        expected = hashlib.sha256(b"old").hexdigest()
+        with mock.patch.object(files, "_read_regular_at", side_effect=[b"old", b"changed"]):
+            with self.assertRaisesRegex(ratchet.GateError, "baseline changed before replacement"):
+                files.replace_measured_file(self.repo, relative, b"new", expected)
+        self.assertEqual(path.read_bytes(), b"old")
+        self.assertEqual(list(path.parent.iterdir()), [path])
+
+    def test_prune_publication_requires_a_finished_trust_measurement(self) -> None:
+        self.write_config(with_clones())
+        before = self.write_clones_baseline()
+        trusted = prepare_trust(self.repo, self.directory_revision(), [])
+        self.addCleanup(trusted.close)
+        with self.assertRaisesRegex(ratchet.GateError, "not a measured protected baseline"):
+            trusted.publish_prune("clones", [])
+        self.assertEqual(self.read_file("quality-gate-clones.toml"), before)
+
+    def test_baseline_publication_refuses_symlinked_parent_and_special_file(self) -> None:
+        target = self.base / "external"
+        target.mkdir()
+        (target / "entries.toml").write_bytes(b"old")
+        (self.repo / "linked").symlink_to(target, target_is_directory=True)
+        expected = hashlib.sha256(b"old").hexdigest()
+        with self.assertRaisesRegex(ratchet.GateError, "cannot replace measured file"):
+            files.replace_measured_file(self.repo, "linked/entries.toml", b"new", expected)
+        self.assertEqual((target / "entries.toml").read_bytes(), b"old")
+        os.mkfifo(self.repo / "fixture-fifo")
+        with self.assertRaisesRegex(ratchet.GateError, "expected a regular baseline"):
+            files.replace_measured_file(self.repo, "fixture-fifo", b"new", expected)
 
 
 class StubFloorTrustTests(TrustCase):
@@ -806,7 +896,7 @@ class EffectiveScopeTrustTests(TrustCase):
         self.declare_effective_scope()
         capture = trust._capture_identity
 
-        def add_effective_glob_match(prepared: trust.Trust) -> trust._Identity:
+        def add_effective_glob_match(prepared: trust.Trust) -> TrustIdentity:
             self.add_file("runtime/precheck.toml", 'mode = "precheck"\n')
             return capture(prepared)
 
@@ -1097,18 +1187,16 @@ class RenamedSuiteTrustTests(TrustCase):
         *,
         add_suite: bool = True,
         keep_old: bool = False,
-        update_policy: bool = True,
     ) -> None:
         if add_suite:
             self.add_file(suite, SUITE)
         if not keep_old:
             (self.repo / self.OLD_SUITE).unlink()
-        if update_policy:
-            self.write_config(
-                elisp_tests_config().replace(
-                    f'suite = "{self.OLD_SUITE}"', f'suite = "{suite}"'
-                )
+        self.write_config(
+            elisp_tests_config().replace(
+                f'suite = "{self.OLD_SUITE}"', f'suite = "{suite}"'
             )
+        )
 
     def inventory(
         self, *args: str
@@ -1398,11 +1486,11 @@ class DirectoryTrustTests(TrustCase):
 
 class IdentityDecisionTests(unittest.TestCase):
     def test_trust_identity_comparison_detects_only_changed_gate_and_tool_files(self) -> None:
-        before: trust._Identity = {
+        before: TrustIdentity = {
             "tools": {"ruff": {"payload_sha256": "old"}},
             "gate": {"files": {"qg.py": "old", "unchanged.py": "same"}},
         }
-        after: trust._Identity = {
+        after: TrustIdentity = {
             "tools": {"ruff": {"payload_sha256": "new"}},
             "gate": {"files": {"qg.py": "new", "unchanged.py": "same"}},
         }
@@ -1835,7 +1923,8 @@ class RepositoryPolicyTests(TrustCase):
             check="lint", metric_version="lint/1",
         ))
         trusted_root = Path(revision)
-        parsed = load_config(trusted_root, candidate_root=self.repo).checks["lint"]
+        validation = PolicyValidation(candidate_root=self.repo)
+        parsed = load_config(trusted_root, validation=validation).checks["lint"]
         spec = parsed.spec
         assert isinstance(spec, LintSpec)
         self.assertEqual(spec.load_path, ("candidate-lisp",))

@@ -13,6 +13,7 @@ from . import policy
 from .adapter_core import AdapterContext, AdapterDescriptor
 from .files import select_files, source_languages
 from .gate_result import (
+    EXECUTED_FIELD,
     CheckResult,
     RatchetEvidence,
     evaluate_ratchet,
@@ -26,6 +27,7 @@ from .policy import (
     Config,
     GateError,
     ParsedSpec,
+    RawTable,
     baseline_path,
     string,
     test_check_dependencies,
@@ -40,7 +42,7 @@ class _VerificationSpec:
 
 
 def _parse_spec(
-    raw: dict[str, object], root: Path, path: Path, full_key: str
+    raw: RawTable, root: Path, path: Path, full_key: str
 ) -> ParsedSpec:
     """Validate the verification baseline and required suite evidence from policy."""
     requires: str | None = None
@@ -84,39 +86,21 @@ def _location(relative: str, lines: list[int]) -> str:
     return f"{relative}:{lines[0]}"
 
 
-def _noqa_token_line(token: tokenize.TokenInfo) -> int | None:
-    if token.type != tokenize.COMMENT:
-        return None
-    if NOQA.search(token.string) is None:
-        return None
-    return token.start[0]
-
-
-def _file_noqa_matches(comment: str) -> list[re.Match[str]]:
-    ruff = FILE_NOQA.search(comment)
-    flake8 = FLAKE8_FILE_NOQA.match(comment)
-    matches = [ruff] if ruff is not None else []
-    if flake8 is not None and (ruff is None or flake8.start() != ruff.start()):
-        matches.insert(0, flake8)
-    return matches
-
-
 def _file_suppression_matches(token: tokenize.TokenInfo) -> list[re.Match[str]]:
     matches = list(ISORT_FILE_SKIP.finditer(token.string))
     if token.line[:token.start[1]].strip():
         return matches
-    matches.extend(_file_noqa_matches(token.string))
+    file_noqa = {
+        match.start(): match
+        for match in (FLAKE8_FILE_NOQA.match(token.string), FILE_NOQA.search(token.string))
+        if match is not None
+    }
+    matches.extend(file_noqa.values())
     if token.start[1] == 0:
         file_ignore = FILE_IGNORE.match(token.string)
         if file_ignore is not None:
             matches.append(file_ignore)
     return sorted(matches, key=lambda match: match.start())
-
-
-def _file_suppressions(token: tokenize.TokenInfo) -> list[tuple[int, str]]:
-    if token.type != tokenize.COMMENT:
-        return []
-    return [(token.start[0], match.group()) for match in _file_suppression_matches(token)]
 
 
 def _noqa_lines(
@@ -127,10 +111,12 @@ def _noqa_lines(
     try:
         tokens = tokenize.generate_tokens(io.StringIO(source).readline)
         for token in tokens:
-            line = _noqa_token_line(token)
-            if line is not None:
+            if token.type != tokenize.COMMENT:
+                continue
+            line = token.start[0]
+            if NOQA.search(token.string) is not None:
                 lines.append(line)
-            file_suppressions.extend(_file_suppressions(token))
+            file_suppressions.extend((line, match.group()) for match in _file_suppression_matches(token))
     except (tokenize.TokenError, SyntaxError) as error:
         raise GateError(f"cannot tokenize {relative}: {error}") from error
     return lines, file_suppressions
@@ -176,7 +162,7 @@ def _test_findings(
             f"tests:{check_id}:executed",
             ran - skipped,
             location,
-            kind="executed",
+            kind=EXECUTED_FIELD,
         ),
         Finding(
             f"tests:{check_id}:skipped",
@@ -319,12 +305,6 @@ class _VerificationContext:
     prefix: str
 
 
-@dataclass(frozen=True, kw_only=True)
-class _VerificationFiles:
-    files: list[str]
-    classes: dict[str, str]
-
-
 def _verification_findings(
     root: Path,
     files: list[str],
@@ -350,32 +330,6 @@ def _verification_findings(
         return _measure_verification(root, files, counts, no_cover)
     except GateError as error:
         return ratchet_error(check, status.start, status.prefix, error)
-
-
-def _verification_measurement(
-    root: Path,
-    config: Config,
-    prior: dict[str, CheckResult],
-    *,
-    status: _VerificationContext,
-    selection: _VerificationFiles,
-) -> list[Finding] | CheckResult:
-    mark_step("file selection")
-    selected, _names = select_files(config, status.check, selection.files, selection.classes)
-    mark_step("Python file selection")
-    try:
-        languages = source_languages(root, selected, config, selection.classes)
-        python_files = [path for path, language in languages.items() if language == "python"]
-        no_cover = _CrapExclusions.measure(config, prior)
-    except GateError as error:
-        return ratchet_error(status.check, status.start, status.prefix, error)
-    return _verification_findings(
-        root,
-        python_files,
-        no_cover,
-        prior,
-        status=status
-    )
 
 
 def _verification_entries(
@@ -421,15 +375,23 @@ def _verification_ratchet(
 def _run_verification(context: AdapterContext) -> CheckResult:
     """Compare test totals and measured source exemptions with their accepted bounds."""
     root, config, check = context.root, context.config, context.check
-    selected_files, file_classes = context.files, context.classes
     prefix, prior = context.prefix, context.prior
     start = time.monotonic()
-    measured = _verification_measurement(
+    mark_step("file selection")
+    selected, _names = select_files(config, check, context.files, context.classes)
+    mark_step("Python file selection")
+    try:
+        languages = source_languages(root, selected, config, context.classes)
+        python_files = [path for path, language in languages.items() if language == "python"]
+        no_cover = _CrapExclusions.measure(config, prior)
+    except GateError as error:
+        return ratchet_error(check, start, prefix, error)
+    measured = _verification_findings(
         root,
-        config,
+        python_files,
+        no_cover,
         prior,
         status=_VerificationContext(check=check, start=start, prefix=prefix),
-        selection=_VerificationFiles(files=selected_files, classes=file_classes),
     )
     if isinstance(measured, CheckResult):
         return measured

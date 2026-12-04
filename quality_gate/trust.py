@@ -19,9 +19,8 @@ import tempfile
 from collections.abc import Iterator, Mapping
 from contextlib import AbstractContextManager
 from dataclasses import asdict, dataclass, field, replace
-from datetime import date
 from pathlib import Path, PurePosixPath
-from typing import Literal, TypedDict
+from typing import Final, Literal, TypedDict
 
 from . import policy
 from . import tools as tools_module
@@ -32,15 +31,23 @@ from .files import (
     GitExecution,
     GitInspectionError,
     git,
+    replace_measured_file,
     run_git,
     split_nul,
     type_name,
 )
-from .gate_result import PATH_FIELD, RunDocument
-from .payload import PAYLOAD_SHA256_FIELD
+from .gate_result import (
+    ERROR,
+    GateFileIdentity,
+    ProtectedInputReport,
+    RunDocument,
+    TrustIdentity,
+    TrustReport,
+    TrustToolIdentity,
+)
 from .policy import CheckDef, Config, GateError, PolicyValidation
 from .policy import UsageError as UsageError
-from .ratchet import BaselineEntry, BaselineMetric, load_baseline, tighter_bound
+from .ratchet import BaselineEntry, BaselineMetric, baseline_bytes, load_baseline, tighter_bound
 from .runner import RunLimits, temporary_directory
 from .tools import Tool, default_lock_path, load_tools, tool_cache_dir, tool_payload_digest
 
@@ -48,6 +55,8 @@ POLICY_NAME = "quality-gate.toml"
 LOCK_NAME = "tools.lock.toml"
 RESULT_SCHEMA = 4
 REVISION_GIT_BUDGET_SECONDS = 60.0
+_BLOCKED = "blocked"
+_GATE_FILES_FIELD: Final = "files"
 
 
 @dataclass(frozen=True)
@@ -62,19 +71,18 @@ class _ProtectedInput:
     def identity(self) -> dict[str, str | None]:
         return {"rev_sha256": self.rev_sha256, "candidate_sha256": self.candidate_sha256}
 
-    def to_json(self) -> dict[str, object]:
-        document: dict[str, object] = {
-            PATH_FIELD: self.path,
-            **self.identity(),
-            "status": self.status,
-        }
+    def to_json(self) -> ProtectedInputReport:
+        document = ProtectedInputReport(
+            path=self.path, rev_sha256=self.rev_sha256,
+            candidate_sha256=self.candidate_sha256, status=self.status,
+        )
         if self.kind == "baseline":
             document["ignored_entries"] = list(self.ignored_entries)
         return document
 
 
 def _blocked_paths(protected: list[_ProtectedInput]) -> list[str]:
-    return [item.path for item in protected if item.status == "blocked"]
+    return [item.path for item in protected if item.status == _BLOCKED]
 
 
 def _file_description(sha256: str | None) -> str:
@@ -112,8 +120,8 @@ class Trust:
     temporary: list[tempfile.TemporaryDirectory[str]] = field(
         default_factory=list
     )
-    identity_before: _Identity | None = None
-    identity_after: _Identity | None = None
+    identity_before: TrustIdentity | None = None
+    identity_after: TrustIdentity | None = None
 
     def activate(self) -> AbstractContextManager[None]:
         """Use the authorized tool lock while the associated run measures its candidate."""
@@ -124,15 +132,13 @@ class Trust:
         for directory in reversed(self.temporary):
             directory.cleanup()
 
-    def to_json(self) -> dict[str, object]:
+    def to_json(self) -> TrustReport:
         """Expose authorization decisions and observed identities for the versioned trust report."""
-        return {
-            PATH_FIELD: str(self.trusted),
-            "digest": self.reader.digest(),
-            "protected": [item.to_json() for item in self.protected],
-            "identity_before": self.identity_before,
-            "identity_after": self.identity_after,
-        }
+        return TrustReport(
+            path=str(self.trusted), digest=self.reader.digest(),
+            protected=[item.to_json() for item in self.protected],
+            identity_before=self.identity_before, identity_after=self.identity_after,
+        )
 
     def blocked_notices(self) -> list[str]:
         """List protected changes that need explicit authorization before checks can run."""
@@ -140,7 +146,7 @@ class Trust:
         if not blocked:
             return []
         return [
-            *(_blocked_detail(item) for item in self.protected if item.status == "blocked"),
+            *(_blocked_detail(item) for item in self.protected if item.status == _BLOCKED),
             f"check: blocked: protected input changed without "
             f"--allow-protected: {', '.join(blocked)}",
         ]
@@ -163,15 +169,26 @@ class Trust:
         if problems:
             message = "; ".join(problems)
             self._report([f"check: error: {message}"], notices)
-            document["decision"] = "error"
+            document["decision"] = ERROR
             document["error"] = message
             return 2, document
         blocked = self.blocked_notices()
         if blocked:
             self._report(blocked, notices)
-            document["decision"] = "blocked"
+            document["decision"] = _BLOCKED
             return 1, document
         return code, document
+
+    def publish_prune(self, check_id: str, entries: list[BaselineEntry]) -> bool:
+        """Write a measured baseline to the candidate after trust has validated the inputs."""
+        check = self.config.checks[check_id]
+        relative = _check_baseline_name(check, self.root)
+        identity = (self.identity_after or {}).get("protected", {})
+        expected = identity.get(relative, {}).get("candidate_sha256") if relative is not None else None
+        if relative is None or expected is None:
+            raise GateError(f"{check.id}: prune destination was not a measured protected baseline")
+        raw = baseline_bytes(entries, check_id=check.id, metric_version=check.metric_version)
+        return replace_measured_file(self.root, relative, raw, expected)
 
     @staticmethod
     def _report(lines: list[str], notices: list[str] | None) -> None:
@@ -439,7 +456,7 @@ def _declared_status(item: _Input, allowed: set[str]) -> str:
         return "unchanged"
     if item.path in allowed:
         return "authorized"
-    return "blocked"
+    return _BLOCKED
 
 
 def _safe_join(root: Path, relative: str) -> Path | None:
@@ -482,11 +499,11 @@ def _policy_config(
     if not _input_changed(item):
         return rev_config, "unchanged"
     if authorized:
-        config = load_config(root, validate_headers=False)
+        config = load_config(root, validation=PolicyValidation(validate_headers=False))
         if config.policy_sha256 != item.candidate_sha256:
             raise UsageError(f"{item.path}: protected input changed during preparation")
         return config, "authorized"
-    return rev_config, "blocked"
+    return rev_config, _BLOCKED
 
 
 def _entries_from_bytes(
@@ -546,60 +563,33 @@ def _candidate_entries(
         return [], True
 
 
-def _tighter_expiry(
-    revision: date | None, candidate: date | None,
-) -> date | None:
-    if candidate is None or (revision is not None and revision <= candidate):
-        return revision
-    return candidate
-
-
-def _merge_entry(
-    entry: BaselineEntry,
-    chosen: BaselineEntry,
-    direction: str = "max",
-) -> tuple[BaselineEntry, bool, bool]:
-    merged = replace(
-        entry,
-        bound=tighter_bound(entry.bound, chosen.bound, direction),
-        expires=_tighter_expiry(entry.expires, chosen.expires),
-    )
-    return merged, merged != entry, merged != chosen
-
-
-def _merge_revision_entry(
-    entry: BaselineEntry,
-    remaining: dict[str, BaselineEntry],
-    _check: CheckDef | None,
-) -> tuple[list[BaselineEntry], list[str], bool]:
-    chosen = remaining.pop(entry.subject, None)
-    direction = entry.direction
-    if chosen is None:
-        if direction == "min":
-            return [entry], [entry.subject], False
-        return [], [], True
-    merged_entry, tightened, ignored = _merge_entry(
-        entry, chosen, direction
-    )
-    return [merged_entry], [entry.subject] if ignored else [], tightened
-
-
 def _merge_entries(
     revision: list[BaselineEntry],
     candidate: list[BaselineEntry],
-    check: CheckDef | None = None,
 ) -> tuple[list[BaselineEntry], tuple[str, ...], bool]:
     remaining = {entry.subject: entry for entry in candidate}
     merged: list[BaselineEntry] = []
     ignored: list[str] = []
     tightened = False
     for entry in revision:
-        entries, subjects, entry_tightened = _merge_revision_entry(
-            entry, remaining, check
+        chosen = remaining.pop(entry.subject, None)
+        direction = entry.direction
+        if chosen is None:
+            if direction == "min":
+                merged.append(entry)
+                ignored.append(entry.subject)
+            else:
+                tightened = True
+            continue
+        tightened_entry = replace(
+            entry,
+            bound=tighter_bound(entry.bound, chosen.bound, direction),
+            expires=min(entry.expires, chosen.expires, key=lambda expiry: (expiry is None, expiry)),
         )
-        merged.extend(entries)
-        ignored.extend(subjects)
-        tightened = tightened or entry_tightened
+        merged.append(tightened_entry)
+        if tightened_entry != chosen:
+            ignored.append(entry.subject)
+        tightened |= tightened_entry != entry
     ignored.extend(sorted(remaining))
     return merged, tuple(ignored), tightened
 
@@ -621,7 +611,7 @@ def _baseline_status(
         return "unchanged"
     if tightened and not ignored and not invalid:
         return "tightened"
-    return "blocked"
+    return _BLOCKED
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -646,9 +636,7 @@ def _merged_baseline(
     if invalid:
         merged, ignored, tightened = revision_entries, (), False
     else:
-        merged, ignored, tightened = _merge_entries(
-            revision_entries, candidate_entries, check
-        )
+        merged, ignored, tightened = _merge_entries(revision_entries, candidate_entries)
     return (
         merged,
         _baseline_status(candidate.item, tightened=tightened, ignored=ignored, invalid=invalid),
@@ -727,7 +715,7 @@ def _apply_baselines(
         if relative not in rev_names or relative in authorization.allowed:
             status = _declared_status(item, authorization.allowed)
             entries = (
-                [] if status == "blocked" else _required_candidate_entries(temporary, raw, relative, check)
+                [] if status == _BLOCKED else _required_candidate_entries(temporary, raw, relative, check)
             )
             statuses[relative] = status
         else:
@@ -776,24 +764,6 @@ def _effective_lock(
     return path, _declared_status(item, allowed)
 
 
-class _GateIdentity(TypedDict, total=False):
-    digest: str
-    files: dict[str, str]
-
-
-class _ToolIdentity(TypedDict, total=False):
-    version: str
-    payload_sha256: str | None
-
-
-class _Identity(TypedDict, total=False):
-    revision: str
-    protected: dict[str, dict[str, str | None]]
-    effective_inputs: dict[str, str | None]
-    tools: dict[str, _ToolIdentity]
-    gate: _GateIdentity
-
-
 def _gate_files(root: Path) -> list[Path]:
     package = root / "quality_gate"
     return [root / "qg.py", *sorted(
@@ -802,7 +772,7 @@ def _gate_files(root: Path) -> list[Path]:
     )]
 
 
-def _gate_identity(root: Path) -> _GateIdentity:
+def _gate_identity(root: Path) -> GateFileIdentity:
     files: dict[str, str] = {}
     for path in _gate_files(root):
         if not path.is_file():
@@ -816,7 +786,7 @@ def _gate_identity(root: Path) -> _GateIdentity:
     )
     return {
         "digest": hashlib.sha256(encoded.encode("utf-8")).hexdigest(),
-        "files": files,
+        _GATE_FILES_FIELD: files,
     }
 
 
@@ -830,12 +800,9 @@ def _tool_digest(tool: Tool) -> str | None:
         return "invalid"
 
 
-def _tool_identity(tools: dict[str, Tool]) -> dict[str, _ToolIdentity]:
+def _tool_identity(tools: dict[str, Tool]) -> dict[str, TrustToolIdentity]:
     return {
-        name: {
-            "version": tool.version,
-            PAYLOAD_SHA256_FIELD: _tool_digest(tool),
-        }
+        name: TrustToolIdentity(version=tool.version, payload_sha256=_tool_digest(tool))
         for name, tool in tools.items()
     }
 
@@ -856,13 +823,19 @@ def _file_identity_sha256(path: Path) -> str | None:
         return "refused"
 
 
-def _object_sha256(value: object) -> str:
+class _BaselineIdentity(TypedDict):
+    check: str
+    metric_version: str
+    entries: list[BaselineEntry]
+
+
+def _object_sha256(value: dict[str, Tool] | _BaselineIdentity) -> str:
     encoded = json.dumps(
         value,
         sort_keys=True,
         separators=(",", ":"),
         ensure_ascii=False,
-        default=str,
+        default=lambda item: asdict(item) if isinstance(item, (BaselineEntry, Tool)) else str(item),
     ).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
 
@@ -871,20 +844,18 @@ def _effective_identity(trust: Trust) -> dict[str, str | None]:
     inputs = {
         f"policy {POLICY_NAME}": _file_identity_sha256(trust.config.path),
         f"tool lock {LOCK_NAME}": _file_identity_sha256(trust.lock_path),
-        "tool pins": _object_sha256(
-            {name: asdict(tool) for name, tool in trust.lock_tools.items()}
-        ),
+        "tool pins": _object_sha256(trust.lock_tools),
     }
     for check in trust.config.checks.values():
         if check.effective_baseline is None:
             continue
         relative = _check_baseline_name(check, trust.root)
         inputs[f"baseline {relative}"] = _object_sha256(
-            {
-                "check": check.id,
-                "metric_version": check.metric_version,
-                "entries": [asdict(entry) for entry in check.effective_baseline],
-            }
+            _BaselineIdentity(
+                check=check.id,
+                metric_version=check.metric_version,
+                entries=list(check.effective_baseline),
+            )
         )
     return inputs
 
@@ -902,7 +873,7 @@ def _tree_protected_identity(
     }
 
 
-def _capture_identity(trust: Trust) -> _Identity:
+def _capture_identity(trust: Trust) -> TrustIdentity:
     scope = _protected_scope(trust.root, trust.reader, trust.rev_config, trust.config)
     return {
         "revision": trust.revision,
@@ -913,8 +884,8 @@ def _capture_identity(trust: Trust) -> _Identity:
     }
 
 
-def _section_problems(
-    old: Mapping[str, object], new: Mapping[str, object], what: str,
+def _section_problems[Value](
+    old: Mapping[str, Value], new: Mapping[str, Value], what: str,
 ) -> list[str]:
     return [
         f"{what} {name} changed during the run"
@@ -923,7 +894,7 @@ def _section_problems(
     ]
 
 
-def _identity_problems(before: _Identity, after: _Identity) -> list[str]:
+def _identity_problems(before: TrustIdentity, after: TrustIdentity) -> list[str]:
     old_gate, new_gate = before.get("gate"), after.get("gate")
     return [
         *_section_problems(before.get("protected", {}), after.get("protected", {}), "protected input"),
@@ -932,8 +903,8 @@ def _identity_problems(before: _Identity, after: _Identity) -> list[str]:
         ),
         *_section_problems(before.get("tools", {}), after.get("tools", {}), "tool payload"),
         *_section_problems(
-            old_gate.get("files", {}) if old_gate else {},
-            new_gate.get("files", {}) if new_gate else {},
+            old_gate.get(_GATE_FILES_FIELD, {}) if old_gate else {},
+            new_gate.get(_GATE_FILES_FIELD, {}) if new_gate else {},
             "gate file",
         ),
     ]
@@ -1077,9 +1048,8 @@ def layer_diff_base(root: Path, choice: DiffBaseOverride) -> tuple[DiffBase | No
     if choice.base is not None:
         return choice.base, None
     default = DiffBaseOverride(policy_bases=dict(choice.policy_bases))
-    default.pin(root, ["HEAD"])
-    revision, _ = default.policy_bases["HEAD"]
-    hint = "pass --diff-base or QG_DIFF_BASE"
+    revision, _ = default.policy_revision(root, "HEAD")
+    hint = "pass --diff-base"
     if revision is None:
         return None, f"HEAD does not name a Git commit; {hint}"
     base = default.for_scope(root, "HEAD")
@@ -1141,12 +1111,12 @@ def _stage_baseline(
 
 
 def _drop_class_check_assignments(decoded: policy.DecodedPolicy, removed: tuple[str, ...]) -> None:
-    classes = decoded.document.get("classes")
+    classes = decoded.document.get(policy.CLASSES_KEY)
     if isinstance(classes, dict):
         for raw in classes.values():
             match raw:
-                case {"checks": list(names)}:
-                    raw["checks"] = [name for name in names if name not in removed]
+                case {policy.CHECKS_KEY: list(names)}:
+                    raw[policy.CHECKS_KEY] = [name for name in names if name not in removed]
 
 
 def _unregistered_adapter(adapter: str) -> bool:
@@ -1154,13 +1124,13 @@ def _unregistered_adapter(adapter: str) -> bool:
 
 
 def _drop_unregistered_checks(decoded: policy.DecodedPolicy) -> dict[str, str]:
-    checks = decoded.document.get("checks")
+    checks = decoded.document.get(policy.CHECKS_KEY)
     if not isinstance(checks, dict):
         return {}
     removed = {}
     for name, raw in tuple(checks.items()):
         match raw:
-            case {"adapter": str(adapter)} if _unregistered_adapter(adapter):
+            case {policy.ADAPTER_FIELD: str(adapter)} if _unregistered_adapter(adapter):
                 removed[name] = f"adapter {adapter} no longer registered"
                 del checks[name]
     if removed:
@@ -1187,7 +1157,7 @@ def _stage_revision_baselines(
     root: Path, sha: str, label: str, temporary: Path, decoded: policy.DecodedPolicy,
 ) -> dict[str, str]:
     names = policy.raw_baselines(decoded)
-    checks = decoded.document.get("checks")
+    checks = decoded.document.get(policy.CHECKS_KEY)
     for name, baseline in names.items():
         assert isinstance(checks, dict) and isinstance(check := checks[name], dict)
         check["baseline"] = _stage_baseline(root, sha, label, temporary, baseline)
@@ -1218,6 +1188,7 @@ def read_revision_config(
             validation=PolicyValidation(
                 candidate_root=view.candidate_root, parse_candidate_inputs=view.candidate_root is not None,
                 layer_order_removals=removed if view.mode == "layer_order" else None,
+                historical=True,
             ),
         )
     except UsageError as error:

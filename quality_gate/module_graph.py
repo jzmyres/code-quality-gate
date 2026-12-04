@@ -8,16 +8,17 @@ import sys
 import time
 import tokenize
 from collections import defaultdict, deque
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from fnmatch import fnmatchcase
 from operator import itemgetter
 from pathlib import Path
-from typing import NamedTuple, TypedDict
+from typing import Final, NamedTuple, NotRequired, TypedDict
 
-from . import languages, policy, ratchet
-from .adapter_core import AdapterContext, AdapterDescriptor, LanguageRegistry, default_budget
+from . import languages, policy, ratchet, static_findings
+from .adapter_core import AdapterContext, AdapterDescriptor, LanguageRegistry
 from .files import (
+    PYTHON_SUFFIX,
     InventoryClasses,
     MeasurementUnavailableError,
     partition_languages,
@@ -27,6 +28,7 @@ from .files import (
     source_languages as source_languages,
 )
 from .gate_result import (
+    measurement_payload,
     MAP_GRAPH_FIELDS,
     PATH_FIELD,
     CheckResult,
@@ -51,7 +53,11 @@ from .graph_evidence import (
     Extraction as Extraction,
 )
 from .graph_evidence import (
+    GRAPH_EDGES_FIELD,
+    GRAPH_MODULES_FIELD,
     FunctionEvidence,
+    LocatedDiagnostic,
+    UnresolvedDiagnostic,
 )
 from .graph_evidence import (
     GraphCache as GraphCache,
@@ -60,6 +66,7 @@ from .graph_evidence import (
     GraphSource as GraphSource,
 )
 from .policy import (
+    DEFAULT_PYTHON_IMPORT_ROOTS,
     RATCHET_BUDGET_SECONDS,
     CapabilityDef,
     Config,
@@ -73,6 +80,7 @@ from .policy import (
     string_list,
 )
 from .runner import mark_step, remaining_budget
+from .json_input import JsonObject
 from .shell_syntax import GRAPH_SHELL_PARSER
 
 
@@ -104,6 +112,12 @@ class _TreeRow(TypedDict):
     files: list[_FileRow]
 
 
+class _DirectoryEdges(TypedDict):
+    source: str
+    target: str
+    edges: list[dict[str, str | int]]
+
+
 class _DirectoryCycle(TypedDict):
     component: list[str]
     edges: list[dict[str, str | int]]
@@ -113,7 +127,56 @@ class _DirectoryRollup(TypedDict):
     depth: int
     directories: list[str]
     cycles: list[_DirectoryCycle]
-    edges: list[dict[str, object]]
+    edges: list[_DirectoryEdges]
+
+
+class _MessageFinding(static_findings.FindingRule):
+    message: str
+
+
+class _UnusedPattern(_MessageFinding):
+    module: str
+    key: str
+    pattern: str
+
+
+class _InvalidEntry(_MessageFinding):
+    module: str
+    key: str
+    file: str
+    reason: str
+
+
+class _FileOwnership(_MessageFinding):
+    file: str
+    owners: NotRequired[list[str]]
+
+
+class InterfaceFinding(static_findings.FindingRule):
+    """Describe why a dependency crosses a declared module interface."""
+    edge: dict[str, str | int]
+    source_module: str
+    target_module: str
+    failed_conditions: list[str]
+    permitted_entry_points: list[str]
+
+
+class _CapabilityFinding(_MessageFinding):
+    file: str
+    line: int
+    capability: str
+    owner: str
+    source_module: str
+    edge: dict[str, str | int]
+
+
+class _SharedFileFinding(_MessageFinding):
+    file: str
+    modules: list[str]
+
+
+type OwnershipFinding = _UnusedPattern | _InvalidEntry | _FileOwnership
+type ContractFinding = InterfaceFinding | _CapabilityFinding | _SharedFileFinding
 
 
 @dataclass(frozen=True)
@@ -138,7 +201,7 @@ class _DirectoryLayer:
 
 
 def _pattern_owners(
-    modules: Mapping[str, ModuleDef], code_paths: frozenset[str], findings: list[dict[str, object]],
+    modules: Mapping[str, ModuleDef], code_paths: frozenset[str], findings: list[OwnershipFinding],
 ) -> dict[str, list[str]]:
     matches: dict[str, list[str]] = {path: [] for path in sorted(code_paths)}
     for name, module in sorted(modules.items()):
@@ -148,8 +211,10 @@ def _pattern_owners(
             owned.update(paths)
             if not paths:
                 key = f"modules.{name}.files[{index}]"
-                findings.append({"rule": "unused-pattern", "module": name, "key": key, "pattern": pattern,
-                                 "message": f"{key}: pattern {pattern!r} matches no inventoried code file"})
+                findings.append(_UnusedPattern(
+                    rule="unused-pattern", module=name, key=key, pattern=pattern,
+                    message=f"{key}: pattern {pattern!r} matches no inventoried code file",
+                ))
         for path in owned:
             matches[path].append(name)
     return matches
@@ -170,12 +235,14 @@ def _entry_point_reason(path: str, name: str, files: set[str], matches: dict[str
 
 def _entry_point_findings(
     key: str, owner: str, paths: tuple[str, ...], present: set[str], matches: dict[str, list[str]],
-) -> Iterator[dict[str, object]]:
+) -> Iterator[_InvalidEntry]:
     for index, path in enumerate(paths):
         if reason := _entry_point_reason(path, owner, present, matches):
             item = f"{key}.entry_points[{index}]"
-            yield {"rule": "invalid-entry-point", "module": owner, "key": item, "file": path,
-                   "reason": reason, "message": f"{item}: {path}: {reason}"}
+            yield _InvalidEntry(
+                rule="invalid-entry-point", module=owner, key=item, file=path,
+                reason=reason, message=f"{item}: {path}: {reason}",
+            )
 
 
 def _assign_residual_ownership(modules: Mapping[str, ModuleDef], matches: dict[str, list[str]]) -> None:
@@ -191,10 +258,10 @@ def _assign_residual_ownership(modules: Mapping[str, ModuleDef], matches: dict[s
 def resolve_ownership(
     modules: Mapping[str, ModuleDef], files: Iterable[str], code_paths: frozenset[str],
     capabilities: Iterable[tuple[str, CapabilityDef]] = (),
-) -> tuple[dict[str, str], list[dict[str, object]]]:
+) -> tuple[dict[str, str], list[OwnershipFinding]]:
     """Resolve ownership for inventoried paths and report missing, overlapping or invalid module declarations.
     """
-    findings: list[dict[str, object]] = []
+    findings: list[OwnershipFinding] = []
     matches = _pattern_owners(modules, code_paths, findings)
     _assign_residual_ownership(modules, matches)
     ownership = {}
@@ -202,11 +269,14 @@ def resolve_ownership(
         if len(owners) == 1:
             ownership[path] = owners[0]
         elif owners:
-            findings.append({"rule": "ambiguous-ownership", "file": path, "owners": owners,
-                             "message": f"{path}: multiple module owners: {', '.join(owners)}"})
+            findings.append(_FileOwnership(
+                rule="ambiguous-ownership", file=path, owners=owners,
+                message=f"{path}: multiple module owners: {', '.join(owners)}",
+            ))
         else:
-            findings.append({"rule": "uncovered-file", "file": path,
-                             "message": f"{path}: no declared module owner"})
+            findings.append(_FileOwnership(
+                rule="uncovered-file", file=path, message=f"{path}: no declared module owner",
+            ))
     present = set(files)
     for name, module in sorted(modules.items()):
         findings.extend(_entry_point_findings(f"modules.{name}", name, module.entry_points, present, matches))
@@ -217,88 +287,76 @@ def resolve_ownership(
     return ownership, findings
 
 
-def folder_ownership(modules: Mapping[str, ModuleDef], code_paths: frozenset[str]) -> dict[str, str]:
-    """Use declared ownership where unique and the containing tree folder otherwise."""
-    owners, _ = resolve_ownership(modules, code_paths, code_paths)
-    return {path: owners.get(path, Path(path).parent.as_posix()) for path in sorted(code_paths)}
-
-
-def _failed_interface_conditions(
-    modules: Mapping[str, ModuleDef], source: str, target: str, path: str,
-) -> list[str]:
-    failed = []
-    if target not in modules[source].allowed_dependencies:
-        failed.append("dependency-not-allowed")
-    if path not in modules[target].entry_points:
-        failed.append("target-not-entry-point")
-    return failed
-
-
-def _ordered_distinct_edges(edges: Iterable[Edge]) -> Iterator[Edge]:
-    distinct = {(edge.source, edge.line, edge.target, edge.kind): edge for edge in edges}
+def _ordered_distinct_edges(edges: Iterable[Edge], kinds: frozenset[str] | None) -> Iterator[Edge]:
+    distinct = {
+        (edge.source, edge.line, edge.target, edge.kind): edge for edge in edges
+        if kinds is None or edge.kind in kinds
+    }
     for key in sorted(distinct):
         yield distinct[key]
 
 
 def interface_findings(
     modules: Mapping[str, ModuleDef], owners: dict[str, str], edges: Iterable[Edge],
-) -> list[dict[str, object]]:
+) -> list[InterfaceFinding]:
     """Check resolved intermodule edges against allowed dependencies and public entry files."""
-    findings: list[dict[str, object]] = []
-    for edge in _ordered_distinct_edges(edges):
+    findings: list[InterfaceFinding] = []
+    for edge in _ordered_distinct_edges(edges, None):
         source, target = owners[edge.source], owners[edge.target]
         if source == target:
             continue
-        failed = _failed_interface_conditions(modules, source, target, edge.target)
+        failed = []
+        if target not in modules[source].allowed_dependencies:
+            failed.append("dependency-not-allowed")
+        if edge.target not in modules[target].entry_points:
+            failed.append("target-not-entry-point")
         if failed:
-            findings.append({
-                "rule": "module-interface", "edge": edge.to_json(),
-                "source_module": source, "target_module": target,
-                "failed_conditions": failed, "permitted_entry_points": sorted(modules[target].entry_points),
-            })
+            findings.append(InterfaceFinding(
+                rule="module-interface", edge=edge.to_json(), source_module=source, target_module=target,
+                failed_conditions=failed, permitted_entry_points=sorted(modules[target].entry_points),
+            ))
     return findings
 
 
-_CAPABILITY_CALL_KINDS = frozenset(("path-load", "require", "deferred-require", "source", "execute"))
+PATH_LOAD = "path-load"
+DEFERRED_PATH_LOAD = "deferred-path-load"
+_PATH_LOAD_KINDS = frozenset((PATH_LOAD, DEFERRED_PATH_LOAD))
+_CAPABILITY_CALL_KINDS = _PATH_LOAD_KINDS | {"require", "deferred-require", "source", "execute"}
 _SOURCER_LOAD_KINDS = _CAPABILITY_CALL_KINDS - {"execute"}
-
-
-def _capabilities_by_target(capabilities: Mapping[str, CapabilityDef]) -> dict[str, list[tuple[str, str]]]:
-    by_target: dict[str, list[tuple[str, str]]] = defaultdict(list)
-    for name, capability in sorted(capabilities.items()):
-        for path in capability.entry_points:
-            by_target[path].append((name, capability.owner))
-    return by_target
 
 
 def capability_findings(
     capabilities: Mapping[str, CapabilityDef], owners: dict[str, str], edges: Iterable[Edge],
-) -> Iterator[dict[str, object]]:
+) -> Iterator[_CapabilityFinding]:
     """Report consumers that bypass the declared entry points of owned capabilities."""
-    by_target = _capabilities_by_target(capabilities)
-    calls = (edge for edge in edges if edge.kind in _CAPABILITY_CALL_KINDS)
-    for edge in _ordered_distinct_edges(calls):
+    by_target: dict[str, list[tuple[str, str]]] = defaultdict(list)
+    for name, capability in sorted(capabilities.items()):
+        for path in capability.entry_points:
+            by_target[path].append((name, capability.owner))
+    for edge in _ordered_distinct_edges(edges, _CAPABILITY_CALL_KINDS):
         source = owners[edge.source]
         for name, owner in by_target.get(edge.target, ()):
             if source != owner:
-                yield {
-                    "rule": "capability-owner", "file": edge.source, "line": edge.line,
-                    "capability": name, "owner": owner, "source_module": source, "edge": edge.to_json(),
-                    "message": f"capability {name!r} can only be invoked by its owner {owner!r}",
-                }
+                yield _CapabilityFinding(
+                    rule="capability-owner", file=edge.source, line=edge.line,
+                    capability=name, owner=owner, source_module=source, edge=edge.to_json(),
+                    message=f"capability {name!r} can only be invoked by its owner {owner!r}",
+                )
 
 
 def multi_module_findings(
     owners: dict[str, str], edges: Iterable[Edge], tracked_code_paths: frozenset[str],
-) -> list[dict[str, object]]:
+) -> list[_SharedFileFinding]:
     """Find cycles among active modules using edges from tracked production code."""
     dependents: dict[str, set[str]] = {}
     for edge in edges:
         if edge.target in tracked_code_paths:
             dependents.setdefault(edge.target, set()).add(owners[edge.source])
     return [
-        {"rule": "multi-module-file", "file": path, "modules": sorted(modules),
-         "message": f"{path}: direct dependents in modules {', '.join(sorted(modules))}"}
+        _SharedFileFinding(
+            rule="multi-module-file", file=path, modules=sorted(modules),
+            message=f"{path}: direct dependents in modules {', '.join(sorted(modules))}",
+        )
         for path, modules in sorted(dependents.items()) if len(modules) >= 2
     ]
 
@@ -324,10 +382,11 @@ class UnresolvedReference:
 @dataclass(frozen=True, kw_only=True)
 class _DependencyInputs:
     """Describe the source languages, parser and Python lookup roots for graph extraction."""
-    elisp: ElispGraphRows | None = None
-    shell_modules: Sequence[str] = ()
-    parse_shell: Callable[[bytes, str], dict[str, object]] | None = None
-    python_import_roots: tuple[str, ...] = (".",)
+    parse_shell: Callable[[bytes, str], JsonObject] = GRAPH_SHELL_PARSER
+    python_import_roots: tuple[str, ...] = DEFAULT_PYTHON_IMPORT_ROOTS
+
+
+_CLASSES_KEY = policy.TOP_LEVEL_KEYS[4]
 
 
 _DEFAULT_DEPENDENCY_INPUTS = _DependencyInputs()
@@ -344,10 +403,11 @@ class GraphExecution:
 
 def unresolved(
     file: str, line: int, reason: str, message: str, *, reference: UnresolvedReference,
-) -> dict[str, object]:
+) -> UnresolvedDiagnostic:
     """Build one diagnostic row for a source reference with a failed resolution."""
-    return {"file": file, "line": line, "kind": reference.kind, "operand": reference.operand,
-            "reason": reason, "message": message}
+    return UnresolvedDiagnostic(
+        file=file, line=line, kind=reference.kind, operand=reference.operand, reason=reason, message=message,
+    )
 
 
 Outgoing = dict[str, dict[str, Edge]]
@@ -447,23 +507,20 @@ def _program_dependencies(edges: list[Edge], programs: set[str], test_sources: f
     return [edge for edge in edges if edge.target in programs and edge.source not in exempt_sources]
 
 
-type _GraphMeasurement = dict[str, object]
-
-
 def _graph_report(
     extraction: Extraction, outgoing: Outgoing, incoming: Incoming, findings: int,
-) -> dict[str, object]:
+) -> static_findings.ReportFields:
     return {
         **extraction.report(),
-        "fan_in": {module: len(incoming[module]) for module in extraction.modules},
-        "fan_out": {module: len(outgoing[module]) for module in extraction.modules},
+        _FAN_IN: {module: len(incoming[module]) for module in extraction.modules},
+        _FAN_OUT: {module: len(outgoing[module]) for module in extraction.modules},
         "value": findings,
         "threshold": 0,
     }
 
 
 def _measure_edges(
-    graph: GraphSource, groups: dict[str | None, list[str]], prepared: Mapping[str, ElispGraphRows],
+    graph: GraphSource, groups: dict[str | None, list[str]],
     driver_for: Callable[[str | None], EdgeDriver],
 ) -> list[Edge]:
     edges: list[Edge] = []
@@ -476,26 +533,19 @@ def _measure_edges(
                 raise
         else:
             mark_step("module graph dependencies")
-            edges.extend(_measure(graph, sources, prepared.get(language) if language is not None else None))
+            edges.extend(_measure(graph, sources, None))
     mark_step("module graph dependencies")
     return edges
 
 
 def _dependencies(
     root: Path,
-    sources: Mapping[str, str | None] | list[str],
+    sources: Mapping[str, str],
     *,
     selection: _DependencyInputs = _DEFAULT_DEPENDENCY_INPUTS,
     execution: GraphExecution,
 ) -> Extraction:
     """Extract repository dependency edges and retain evidence for every unresolved reference."""
-    elisp = selection.elisp
-    if isinstance(sources, list):
-        sources = (
-            dict.fromkeys(sources, languages.PYTHON)
-            | dict.fromkeys(elisp or {}, languages.LISP)
-            | dict.fromkeys(selection.shell_modules, languages.BASH)
-        )
     root = root.absolute()
     modules = sorted(sources)
     evidence = DependencyEvidence(python_import_roots=selection.python_import_roots)
@@ -506,14 +556,13 @@ def _dependencies(
     graph = GraphSource(
         root, modules, paths, evidence, selection.parse_shell, execution.evidence_dir, execution.budget
     )
-    prepared = {} if elisp is None else {languages.LISP: elisp}
-    edges = _measure_edges(graph, partition_languages(sources), prepared, execution.driver_for)
+    edges = _measure_edges(graph, partition_languages(sources), execution.driver_for)
     return Extraction(modules, edges, evidence)
 
 
 def _measure_graph(
-    extraction: Extraction, spec: _GraphSpec, *, test_sources: frozenset[str] = frozenset(),
-) -> tuple[_GraphMeasurement, list[Cycle], list[Edge], list[Edge]]:
+    extraction: Extraction, spec: _GraphSpec, *, test_sources: frozenset[str],
+) -> tuple[static_findings.ReportFields, list[Cycle], list[Edge], list[Edge]]:
     """Summarize intermodule relationships, cycles and their source locations."""
     edges = _legacy_edges(extraction.edges)
     modules = extraction.modules
@@ -576,7 +625,7 @@ def _legacy_edges(edges: list[Edge]) -> list[Edge]:
     for edge in edges:
         coordinate = edge.source, edge.target, edge.line
         existing = representatives.get(coordinate)
-        if existing is None or existing.kind == "path-load":
+        if existing is None or existing.kind in _PATH_LOAD_KINDS:
             representatives[coordinate] = edge
     return [representatives[coordinate] for coordinate in sorted(representatives)]
 
@@ -585,21 +634,21 @@ def _directory(path: str) -> _TreeRow:
     return {PATH_FIELD: path, "directories": [], "files": []}
 
 
+def _tree_directories(files: Iterable[Path]) -> dict[Path, _TreeRow]:
+    parents = {parent for file in files for parent in file.parents}
+    parents.add(Path("."))
+    return {path: _directory(path.as_posix()) for path in parents}
+
+
 def _module_tree(modules: list[str], languages: Mapping[str, str | None]) -> _TreeRow:
-    root = _directory(".")
-    directories = {".": root}
-    for file in sorted(modules):
-        paths = Path(file)
-        for parent in reversed(paths.parents):
-            path = parent.as_posix()
-            if path not in directories:
-                node = _directory(path)
-                directories[parent.parent.as_posix()]["directories"].append(node)
-                directories[path] = node
-        directories[paths.parent.as_posix()]["files"].append({PATH_FIELD: file, "language": languages[file]})
-    for node in directories.values():
-        node["directories"].sort(key=lambda row: row["path"])
-    return root
+    paths = [(file, Path(file)) for file in sorted(modules)]
+    directories = _tree_directories(path for _, path in paths)
+    root = Path(".")
+    for path in sorted(directories.keys() - {root}):
+        directories[path.parent]["directories"].append(directories[path])
+    for file, path in paths:
+        directories[path.parent]["files"].append({PATH_FIELD: file, "language": languages[file]})
+    return directories[root]
 
 
 def _cycle_membership(components: list[list[str]]) -> dict[str, int]:
@@ -640,15 +689,14 @@ def directory_layers(extraction: Extraction) -> Iterator[_DirectoryLayer]:
 def _directory_rollup(layer: _DirectoryLayer) -> _DirectoryRollup:
     groups = _directory_groups(layer.pairs)
     cycles: list[_DirectoryCycle] = [
-        {"component": list(component), "edges": [edge.to_json() for _, _, edge in pairs]}
+        _DirectoryCycle(component=list(component), edges=[edge.to_json() for _, _, edge in pairs])
         for component, pairs in layer.cyclic_pairs().items()
     ]
-    return {
-        "depth": layer.depth, "directories": layer.directories,
-        "cycles": cycles,
-        "edges": [{"source": source, "target": target, "edges": groups[source, target]}
-                  for source, target in sorted(groups)],
-    }
+    return _DirectoryRollup(
+        depth=layer.depth, directories=layer.directories, cycles=cycles,
+        edges=[_DirectoryEdges(source=source, target=target, edges=groups[source, target])
+               for source, target in sorted(groups)],
+    )
 
 
 def _file_cycles(edges: list[Edge], components: list[list[str]]) -> list[tuple[Edge, ...]]:
@@ -662,23 +710,37 @@ def _file_cycles(edges: list[Edge], components: list[list[str]]) -> list[tuple[E
 
 def measure_tree(
     extraction: Extraction, languages: Mapping[str, str | None],
-) -> tuple[dict[str, object], list[tuple[Edge, ...]]]:
+) -> tuple[static_findings.ReportFields, list[tuple[Edge, ...]]]:
     """Project resolved edges into file relationships and directory rollups."""
     modules = extraction.modules
     edges = sorted(extraction.edges)
     outgoing, incoming = _adjacency(modules, edges)
     cycles = _file_cycles(edges, _components(outgoing, incoming))
-    report = _graph_report(extraction, outgoing, incoming, len(cycles))
-    report["tree"] = _module_tree(modules, languages)
-    report["directory_rollups"] = [_directory_rollup(layer) for layer in directory_layers(extraction)]
-    return report, cycles
+    return {
+        **_graph_report(extraction, outgoing, incoming, len(cycles)),
+        _TREE: _module_tree(modules, languages),
+        _DIRECTORY_ROLLUPS: [_directory_rollup(layer) for layer in directory_layers(extraction)],
+    }, cycles
 
 
-_GRAPH_COUNTS = {"modules": "module_count", "edges": "edge_count", "providers": "provider_count"}
-_GRAPH_TOTALS = ("fan_in", "fan_out")
+_GRAPH_COUNTS = {
+    GRAPH_MODULES_FIELD: "module_count", GRAPH_EDGES_FIELD: "edge_count", "providers": "provider_count",
+}
+_FAN_IN: Final = "fan_in"
+_FAN_OUT: Final = "fan_out"
+_TREE: Final = "tree"
+_DIRECTORY_ROLLUPS: Final = "directory_rollups"
+_GRAPH_TOTALS = (_FAN_IN, _FAN_OUT)
 
 
-def _bounded_rollup(row: object) -> dict[str, object]:
+class _BoundedRollup(TypedDict):
+    depth: int
+    directory_count: int
+    edge_count: int
+    cycles: list[_DirectoryCycle]
+
+
+def _bounded_rollup(row: _DirectoryRollup) -> _BoundedRollup:
     if not isinstance(row, dict):
         raise TypeError("expected a directory rollup")
     return {
@@ -689,14 +751,15 @@ def _bounded_rollup(row: object) -> dict[str, object]:
     }
 
 
-def _bounded_rollups(rows: object) -> list[dict[str, object]]:
+def _bounded_rollups(report: static_findings.ReportFields) -> list[_BoundedRollup]:
+    rows = report[_DIRECTORY_ROLLUPS]
     if not isinstance(rows, list):
         raise TypeError("expected directory rollup list")
     return [_bounded_rollup(row) for row in rows]
 
 
-def _graph_counts(report: Mapping[str, object]) -> dict[str, object]:
-    counts: dict[str, object] = {}
+def _graph_counts(report: static_findings.ReportFields) -> dict[str, int]:
+    counts: dict[str, int] = {}
     for key, count in _GRAPH_COUNTS.items():
         rows = report[key]
         if not isinstance(rows, list):
@@ -710,17 +773,17 @@ def _graph_counts(report: Mapping[str, object]) -> dict[str, object]:
     return counts
 
 
-def bounded_report(report: Mapping[str, object]) -> Mapping[str, object]:
+def bounded_report(report: static_findings.ReportFields) -> static_findings.ReportFields:
     """Project the current graph's aggregates and diagnostic evidence."""
-    if "modules" not in report:
+    if GRAPH_MODULES_FIELD not in report:
         return report
-    detailed = {*_GRAPH_COUNTS, *_GRAPH_TOTALS, "tree", "directory_rollups"}
+    detailed = {*_GRAPH_COUNTS, *_GRAPH_TOTALS, _TREE, _DIRECTORY_ROLLUPS}
     summary = dict(report)
     for key in detailed:
         summary.pop(key, None)
     summary.update(_graph_counts(report))
-    if "directory_rollups" in report:
-        summary["directory_rollups"] = _bounded_rollups(report["directory_rollups"])
+    if _DIRECTORY_ROLLUPS in report:
+        summary[_DIRECTORY_ROLLUPS] = _bounded_rollups(report)
     return summary
 
 
@@ -770,7 +833,7 @@ class PythonImports:
         return relative.parts[:-1]
 
     def _names(self, source: Path) -> Iterator[str]:
-        if source.suffix == ".py":
+        if source.suffix == PYTHON_SUFFIX:
             for relative in self._relative_paths(source):
                 yield from _import_names(relative)
 
@@ -810,7 +873,7 @@ def parse_source(root: Path, source: str) -> tuple[ast.Module, symtable.SymbolTa
 
 
 def _module_graph_spec(raw: RawTable, root: Path, path: Path, key: str) -> ParsedSpec:
-    classes = string_list(raw, "classes", path, f"{key}.classes")
+    classes = string_list(raw, _CLASSES_KEY, path, f"{key}.classes")
     if not classes:
         raise config_error(path, f"{key}.classes", "at least one inventory class", "an empty list")
     suites = optional_string_list(raw, "suites", path, f"{key}.suites")
@@ -821,7 +884,9 @@ def _module_graph_spec(raw: RawTable, root: Path, path: Path, key: str) -> Parse
 
 
 def graph_finding(
-    subject: str, edges: tuple[Edge, ...], **measurement: object
+    subject: str,
+    edges: tuple[Edge, ...],
+    **measurement: str | list[str] | list[dict[str, str | int]] | dict[str, str | int] | None,
 ) -> ratchet.Finding:
     """Report measured edges under a stable graph subject."""
     locations = []
@@ -835,7 +900,7 @@ def graph_finding(
             target = ratchet.Location(edge.target, edge.target_line, edge.target_line)
             locations.append(target)
             descriptions.append(f"{source} -> {target}")
-    return ratchet.Finding(subject, 1, ", ".join(descriptions), measurement, tuple(locations))
+    return ratchet.Finding(subject, 1, ", ".join(descriptions), dict(measurement), tuple(locations))
 
 
 def _graph_cycle_finding(component: list[str], cycle: tuple[Edge, ...]) -> ratchet.Finding:
@@ -906,7 +971,7 @@ def graph_languages(context: AdapterContext | ContractGraphInputs, candidates: l
 
 
 def _require_graph_budget() -> None:
-    if remaining_budget(default_budget(None)) <= 0:
+    if remaining_budget(RATCHET_BUDGET_SECONDS) <= 0:
         raise ValueError("module graph dependency extraction deadline exceeded")
 
 
@@ -921,7 +986,7 @@ def read_graph(
         context.root,
         sources,
         selection=_DependencyInputs(
-            parse_shell=GRAPH_SHELL_PARSER, python_import_roots=context.config.python_import_roots,
+            python_import_roots=context.config.python_import_roots,
         ),
         execution=execution,
     )
@@ -940,14 +1005,14 @@ def extract_graph(
         return cache.completed[key]
     extraction = read_graph(context, sources, GraphExecution(
         partial=partial, evidence_dir=context.evidence_dir,
-        budget=default_budget(None), driver_for=edge_driver(context.language_drivers),
+        budget=RATCHET_BUDGET_SECONDS, driver_for=edge_driver(context.language_drivers),
     ))
     if cache is not None and not extraction.evidence.reader_refusals:
         cache.completed[key] = extraction
     return extraction
 
 
-def _print_graph_diagnostics(context: AdapterContext, rows: list[dict[str, object]]) -> None:
+def _print_graph_diagnostics(context: AdapterContext, rows: Iterable[LocatedDiagnostic]) -> None:
     for row in rows:
         print(f"{context.prefix}: {row['file']}:{row['line']}: {row['message']}", file=sys.stderr)
 
@@ -967,7 +1032,7 @@ def graph_error(
     """Include the dependency evidence collected before a graph error."""
     result = ratchet_error(context.check, start, context.prefix, error)
     if partial.reader_refusals:
-        result.measurement = partial.report()
+        result.measurement = measurement_payload(partial.report())
         _print_graph_diagnostics(context, partial.reader_refusals)
     return result
 
@@ -997,7 +1062,7 @@ def _run_module_graph(context: AdapterContext) -> CheckResult:
         start,
         f"{len(graph.modules)} modules measured",
         record=RatchetRecord(
-            findings=findings, entries=entries, measurement=measurement,
+            findings=findings, entries=entries, measurement=measurement_payload(measurement),
             domain=tree_domain(graph.evidence, findings),
         ),
     )
@@ -1017,7 +1082,7 @@ def edge_driver(registry: LanguageRegistry) -> Callable[[str | None], EdgeDriver
 
 ADAPTER = AdapterDescriptor(
     policy.AdapterName.MODULE_GRAPH,
-    ("classes", "suites", "programs", "baseline"),
+    (_CLASSES_KEY, "suites", "programs", "baseline"),
     _module_graph_spec,
     _run_module_graph,
     location_coverage="complete",

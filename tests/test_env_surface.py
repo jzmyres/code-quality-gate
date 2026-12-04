@@ -7,6 +7,8 @@ import io
 import os
 import shutil
 import unittest
+from collections import Counter
+from textwrap import indent
 from unittest import mock
 
 from support import (
@@ -15,12 +17,11 @@ from support import (
     FixtureCase,
     baseline_text,
     output,
-    report_object,
-    report_rows,
     report_text,
     report_value,
     syntax_node,
 )
+from support_json import report_object, report_rows
 
 from quality_gate import adapters, env_surface, policy, runner, shell_lang, shell_syntax
 from quality_gate.adapters import load_config
@@ -199,6 +200,128 @@ class Example:
             ("CHILD", "write"), (None, "computed"), ("PAIR", "write"), (None, "computed"),
         ])
 
+    def test_env_surface_allowlists_adjacent_local_child_environment_overrides(self) -> None:
+        names = ("EARLY", "LATE", "VALUE", "FIRST", "SECOND", "METHOD")
+        self.configure("[" + ", ".join(f'{{name = "{name}", owner = "fixture"}}' for name in names) + "]")
+        source = '''\
+import os as system
+import subprocess as process
+from subprocess import check_output as output
+def inline(argv):
+    return process.run(argv, env={"EARLY": "before", **system.environ, "LATE": system.getenv("VALUE")})
+def local(argv):
+    child = {"EARLY": "before", **system.environ, "LATE": system.getenv("VALUE")}
+    return process.run(argv, env=child)
+def copied(argv):
+    child = system.environ.copy()
+    output(argv, env=child)
+async def constructed(argv):
+    from os import environ as inherited
+    import subprocess as local_process
+    child = dict(inherited, FIRST="initial",
+                 SECOND="next")
+    result = local_process.Popen(argv, env=child)
+    return result
+class Worker:
+    def launch(self, argv):
+        child = {**system.environ, "METHOD": "enabled"}
+        return process.run(argv, env=child)
+def inline_inheritance(argv):
+    process.run(argv, env=system.environ)
+    return process.run(argv, env=system.environ.copy())
+'''
+        self.add_file("a.py", source)
+        report = self.inventory(0)
+        expected = [(5, "EARLY", "write"), (5, "LATE", "write"), (5, "VALUE", "read"),
+                    (7, "EARLY", "write"), (7, "LATE", "write"), (7, "VALUE", "read"),
+                    (15, "FIRST", "write"), (16, "SECOND", "write"), (21, "METHOD", "write")]
+        self.assertEqual(report_rows(report, "measurement", "findings"), [
+            {"name": name, "path": "a.py", "line": line, "access": access} for line, name, access in expected
+        ])
+
+        tree = ast.parse(source)
+        local = syntax_node(tree.body[4], ast.FunctionDef)
+        assignment, destination = local.body
+        value = syntax_node(syntax_node(assignment, ast.Assign).value, ast.Dict)
+        imports = env_surface.PythonImports(tree.body).names
+        argument = env_surface._forwarded_argument(destination, imports)
+        call = syntax_node(syntax_node(destination, ast.Return).value, ast.Call)
+        self.assertIs(argument, call.keywords[0].value)
+        self.assertIs(env_surface._literal_inheritance(value, imports), value.values[1])
+        self.assertIs(env_surface._forwarded_mapping(value, imports, builtin_dict=True), value.values[1])
+
+        scanner = env_surface._ChildEnvironments(tree)
+        reader = env_surface._PythonReader(ast.parse(""), "a.py")
+        scanner.function(reader, local, imports.copy())
+        self.assertEqual(reader.consumed, {argument, value.values[1]})
+        self.assertEqual([row.name for row in reader.findings], ["EARLY", "LATE"])
+
+        reader = env_surface._PythonReader(ast.parse(""), "a.py")
+        scanner.assignment(reader, assignment, destination, imports, Counter({"child": 3}))
+        self.assertEqual(reader.consumed, set())
+        reader.child_writes(value)
+        self.assertEqual([row.name for row in reader.findings], ["EARLY", "LATE"])
+
+    def assert_computed_child_environment(
+        self, body: str, lines: tuple[int, ...], *, module: str = "", parameters: str = "argv",
+    ) -> None:
+        header = f"import os\nimport subprocess\n{module}def launch({parameters}):\n"
+        source = header + indent(body + "\n", "    ")
+        self.assert_rows("a.py", source, [(line + header.count("\n"), None, "computed") for line in lines])
+
+    def test_env_surface_distinguishes_forwarded_and_computed_child_mappings(self) -> None:
+        assignment = 'child = {**os.environ, "MODE": "demo"}'
+        invocation = 'subprocess.run(argv, env=child)'
+        cases = (
+            (f'{assignment}\n{invocation}\n{invocation}', (1, 2, 3)),
+            (f'{assignment}\ninspect_mapping(child)\n{invocation}', (1, 3)),
+            (f'{assignment}\n{invocation}\nreturn child', (1, 2)),
+            (f'child = {{}}\n{assignment}\n{invocation}', (2, 3)),
+            (f'global child\n{assignment}\n{invocation}', (2, 3)),
+            (f'{assignment}\nsubprocess.run(child, env=child)', (1, 2)),
+            (f'import another_module as child\n{assignment}\n{invocation}', (2, 3)),
+            (f'match argv:\n    case child:\n        pass\n{assignment}\n{invocation}', (4, 5)),
+            (f'try:\n    pass\nexcept Exception as child:\n    pass\n{assignment}\n{invocation}', (5, 6)),
+            (f'def nested(child): pass\n{assignment}\n{invocation}', (2, 3)),
+        )
+        for body, lines in cases:
+            with self.subTest(body=body):
+                self.assert_computed_child_environment(body, lines)
+        unresolved: tuple[tuple[str, tuple[int, ...], dict[str, str]], ...] = (
+            (f'{assignment}\nother.run(argv, env=child)', (1,), {}),
+            (f'{assignment}\nsubprocess.unknown(argv, env=child)', (1, 2), {}),
+            (f'{assignment}\nsubprocess.run(argv, env=child, **opts)', (1, 2), {}),
+            (f'child = {{**os.environ, key: "demo"}}\n{invocation}', (1, 2), {}),
+            (f'child = {{**os.environ, **extra}}\n{invocation}', (1, 2), {}),
+            (f'child = dict(os.environ, **extra)\n{invocation}', (1, 2), {}),
+            (f'child = os.environ.copy(extra)\n{invocation}', (1, 2), {}),
+            (f'child = other\n{invocation}', (2,), {}),
+            (f'{assignment}\n{invocation}', (1,), {"parameters": "argv, subprocess"}),
+            (f'{assignment}\n{invocation}', (2,), {"parameters": "argv, os"}),
+            (f'child = dict(os.environ, MODE="demo")\n{invocation}', (1, 2), {"module": "dict = other\n"}),
+            (f'{assignment}\n{invocation}', (1, 2), {"module": "subprocess = other\n"}),
+            (f'{assignment}\n{invocation}', (1, 2), {"module": "subprocess.run = other\n"}),
+            (f'{assignment}\n{invocation}', (1, 2), {"module": "from extra import *\n"}),
+            (f'vars()\n{assignment}\n{invocation}', (2, 3), {}),
+            (f'getattr(subprocess, "__dict__")\n{assignment}\n{invocation}', (2, 3), {}),
+            (f'{assignment}\n{invocation}', (1, 2), {"module": "from builtins import setattr as reflect\n"}),
+        )
+        for body, expected_lines, options in unresolved:
+            with self.subTest(body=body, options=options):
+                self.assert_computed_child_environment(body, expected_lines, **options)
+        self.assert_rows("a.py", '''\
+import os, subprocess
+def outer():
+    child = None
+    def launch(argv):
+        nonlocal child
+        child = {**os.environ, "MODE": "demo"}
+        return subprocess.run(argv, env=child)
+def local(argv):
+    child = {**os.environ, "MODE": "demo"}
+    return subprocess.run(argv, env=child)
+''', [(6, None, "computed"), (7, None, "computed"), (9, "MODE", "write")])
+
     def test_env_surface_elisp_constructs(self) -> None:
         self.assert_rows("example.el", fixture_source("elisp"), [
             (2, "GET", "read"),
@@ -351,6 +474,12 @@ class Example:
             {"name": None, "path": "a.py", "line": 2, "access": "computed"},
         ])
 
+    def test_computed_python_maps_do_not_permit_unresolved_keyed_reads(self) -> None:
+        spec = env_surface._EnvSurfaceSpec((), allow_computed_python=True)
+        self.assertTrue(spec.permits(env_surface.Finding(None, "a.py", 1, "computed")))
+        self.assertFalse(spec.permits(env_surface.Finding(None, "a.sh", 1, "computed")))
+        self.assertFalse(spec.permits(env_surface.Finding(None, "a.py", 1, "computed", keyed_read=True)))
+
     def test_env_surface_shell_constructs(self) -> None:
         self.configure(shell=True)
         cases = (
@@ -491,12 +620,30 @@ class Example:
                 with self.assertRaisesRegex(policy.GateError, error):
                     load_config(self.repo)
 
+    def test_env_surface_parser_reports_the_configured_check_key(self) -> None:
+        with self.assertRaisesRegex(policy.ConfigError, r"checks\.environment\.allow_computed_python"):
+            env_surface._env_surface_spec(
+                {"allow_computed_python": "true"}, self.repo, self.config_path, "checks.environment",
+            )
+
     def test_env_surface_measures_gate_package_without_policy(self) -> None:
         files = [path.relative_to(GATE).as_posix() for path in (GATE / "quality_gate").rglob("*")
                  if path.suffix in (".py", ".el")]
         rows, errors = env_surface.measure(GATE, files)
         self.assertEqual(errors, [])
-        self.assertIn("QG_PYTHON", {row.name for row in rows})
+        self.assertEqual([row.name for row in rows if row.name and row.name.startswith("QG_")], [])
+
+    def test_gate_modules_do_not_read_gate_environment_variables(self) -> None:
+        files = ["qg.py", *(path.relative_to(GATE).as_posix()
+                           for path in (GATE / "quality_gate").rglob("*.py"))]
+        rows, errors = env_surface.measure(GATE, files)
+        self.assertEqual(errors, [])
+        reads = [f"{row.path}:{row.line}: {row.name}" for row in rows
+                 if row.access == "read" and row.name is not None and row.name.startswith("QG_")]
+        self.assertFalse(reads, "\n".join(reads))
+        unresolved = [f"{row.path}:{row.line}: unresolved environment key" for row in rows
+                      if row.name is None and row.keyed_read]
+        self.assertFalse(unresolved, "\n".join(unresolved))
 
     def test_self_policy_enforces_elisp_environment_surface(self) -> None:
         paths = sorted({
@@ -544,10 +691,10 @@ class Example:
                 if row["name"] == name and row["access"] == "read"
             }
             self.assertSetEqual(expected, actual, f"findings for {name}")
-        self.assertEqual(forbidden, {
-            (report_value(row, "measurement", "path"), report_value(row, "measurement", "line"))
-            for row in report_rows(check, "findings") if row["blocking"]
-        })
+        for relative, line in forbidden:
+            self.assertIn(f"{relative}:{line}: read 'OTHER'", result.stderr)
+        for relative, line in allowed:
+            self.assertNotIn(f"{relative}:{line}: read '{allowed_name}'", result.stderr)
 
 
 if __name__ == "__main__":

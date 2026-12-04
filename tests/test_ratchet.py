@@ -29,6 +29,12 @@ _DEFAULT_RATCHET_FIXTURE_CRITERIA = _RatchetFixtureCriteria()
 
 
 class RatchetTests(unittest.TestCase):
+    def test_location_string_formats_points_and_ranges(self) -> None:
+        point = ratchet.Location("pkg/main.py", 2, 2)
+        span = ratchet.Location("pkg/main.py", 2, 4)
+        self.assertEqual(point.__str__(), "pkg/main.py:2")
+        self.assertEqual(span.__str__(), "pkg/main.py:2-4")
+
     def decide(
         self,
         findings: list[tuple[str, float]],

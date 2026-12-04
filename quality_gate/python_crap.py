@@ -17,10 +17,18 @@ from pathlib import Path
 from typing import Protocol
 
 from . import crap, policy
-from .adapter_core import AdapterContext, AdapterDescriptor, adapter_selection, deferred_measurement
+from .adapter_core import (
+    Measurement,
+    Reporting,
+    AdapterContext,
+    AdapterDescriptor,
+    adapter_selection,
+    deferred_measurement,
+)
 from .coverage_tool import CoverageMode, coverage_config_data, import_coverage
 from .files import MeasurementUnavailableError, format_class_names
 from .gate_result import (
+    measurement_payload,
     MAP_CRAP_FIELDS,
     CheckResult,
     CoverageEvidence,
@@ -31,7 +39,7 @@ from .gate_result import (
     ratchet_result,
     tail_diagnostics,
 )
-from .policy import CheckDef, GateError, ParsedSpec, UnsupportedError
+from .policy import CheckDef, GateError, ParsedSpec, RawTable, UnsupportedError
 from .runner import Diagnostics, mark_step
 
 
@@ -42,7 +50,7 @@ class _PythonCrapSpec:
 
 
 def _parse_spec(
-    raw: dict[str, object], root: Path, path: Path, full_key: str
+    raw: RawTable, root: Path, path: Path, full_key: str
 ) -> ParsedSpec:
     """Validate the Python suite dependency, threshold and optional score baseline."""
     mode = (
@@ -97,10 +105,10 @@ class _CrapMeasurement:
     findings: list[crap.Finding]
     failures: list[str]
     excluded_lines: dict[str, tuple[int, ...]] | None
-    partial_report: dict[str, object] | None = None
+    partial_report: crap.CoverageReport | None = None
 
 
-_REPORTING = crap.Reporting("statements", "executed", "no coverage statements in the measured span")
+_REPORTING = Reporting(crap.STATEMENTS, crap.EXECUTED, "no coverage statements in the measured span")
 
 
 def _bool_operands(node: ast.BoolOp) -> int:
@@ -485,25 +493,24 @@ def _decorator_name(node: ast.AST) -> str | None:
     return None
 
 
-def _imported_from(
-    statement: ast.ImportFrom, modules: tuple[str, ...], name: str
-) -> set[str]:
-    if statement.module not in modules:
+TYPING_MODULES = ("typing", "typing_extensions")
+
+
+def _imported_from(statement: ast.ImportFrom) -> set[str]:
+    if statement.module not in TYPING_MODULES:
         return set()
     return {
         alias.asname or alias.name
         for alias in statement.names
-        if alias.name == name
+        if alias.name == "overload"
     }
 
 
-def _imported_modules(
-    statement: ast.Import, names: tuple[str, ...]
-) -> set[str]:
+def _imported_modules(statement: ast.Import) -> set[str]:
     return {
         alias.asname or alias.name
         for alias in statement.names
-        if alias.name in names
+        if alias.name in TYPING_MODULES
     }
 
 
@@ -513,17 +520,9 @@ def _typing_overload(tree: ast.Module) -> tuple[set[str], set[str]]:
     modules: set[str] = set()
     for statement in tree.body:
         if isinstance(statement, ast.ImportFrom):
-            names.update(
-                _imported_from(
-                    statement, ("typing", "typing_extensions"), "overload"
-                )
-            )
+            names.update(_imported_from(statement))
         elif isinstance(statement, ast.Import):
-            modules.update(
-                _imported_modules(
-                    statement, ("typing", "typing_extensions")
-                )
-            )
+            modules.update(_imported_modules(statement))
     return names, modules
 
 
@@ -729,7 +728,7 @@ def _outside_nodes(tree: ast.Module) -> list[ast.AST]:
 def _node_lines(nodes: list[ast.AST]) -> list[int]:
     lines: set[int] = set()
     for node in nodes:
-        line: object = vars(node).get("lineno")
+        line = vars(node).get("lineno")
         if isinstance(line, int) and line > 0:
             lines.add(line)
     return sorted(lines)
@@ -738,7 +737,7 @@ def _node_lines(nodes: list[ast.AST]) -> list[int]:
 def _last_end_line(nodes: list[ast.AST], default: int) -> int:
     ends: list[int] = []
     for node in nodes:
-        node_end: object = vars(node).get("end_lineno")
+        node_end = vars(node).get("end_lineno")
         if isinstance(node_end, int):
             ends.append(node_end)
     if not ends:
@@ -872,11 +871,11 @@ def _coverage_measurement(
     points: int,
     excluded_lines: list[int],
     hits: int,
-    reporting: crap.Reporting = _REPORTING,
-) -> crap.Measurement:
-    return crap.Measurement(
+    reporting: Reporting = _REPORTING,
+) -> Measurement:
+    return Measurement(
         function.identity, function.path, function.start_line, function.end_line,
-        function.cc, points, hits, reporting, {"excluded_lines": sorted(excluded_lines)},
+        function.cc, points, hits, reporting, {crap.EXCLUDED_LINES: sorted(excluded_lines)},
     )
 
 
@@ -884,7 +883,7 @@ def _measure_lambda(
     function: _MeasuredFunction,
     excluded: list[int],
     executed_lines: list[int],
-) -> crap.Measurement:
+) -> Measurement:
     lines = list(function.lines or ())
     if not lines:
         return _coverage_measurement(
@@ -908,7 +907,7 @@ class _FileCoverage:
     branches: dict[int, tuple[int, int]] | None
 
 
-def _measure_one(function: _MeasuredFunction, file: _FileCoverage) -> crap.Measurement:
+def _measure_one(function: _MeasuredFunction, file: _FileCoverage) -> Measurement:
     """Measure whether the tests exercised the function body.
 
     The definition and decorator lines run during import. Only the body's
@@ -942,8 +941,8 @@ def _measure_one(function: _MeasuredFunction, file: _FileCoverage) -> crap.Measu
 
 
 def _with_branches(
-    record: crap.Measurement, lines: Iterable[int], branches: dict[int, tuple[int, int]] | None,
-) -> crap.Measurement:
+    record: Measurement, lines: Iterable[int], branches: dict[int, tuple[int, int]] | None,
+) -> Measurement:
     if branches is None:
         return record
     counts = [branches[line] for line in lines if line in branches]
@@ -952,7 +951,7 @@ def _with_branches(
     return replace(record, extra_fields={**record.extra_fields, "branches": total, "covered_branches": taken})
 
 
-def _with_branch_scores(records: list[crap.Measurement]) -> list[crap.Measurement]:
+def _with_branch_scores(records: list[Measurement]) -> list[Measurement]:
     scored = []
     for record in records:
         if record.points == 0:
@@ -1024,7 +1023,7 @@ def definition_identities(root: Path, selected: list[str]) -> list[str]:
 
 def _analyse_file(
     cover: _Coverage, root: Path, relative: str, functions: list[_MeasuredFunction], *, branch: bool = False,
-) -> list[crap.Measurement]:
+) -> list[Measurement]:
     if not functions:
         return []
     filename = str(root / relative)
@@ -1038,14 +1037,14 @@ def _analyse_file(
 def _analyse_coverage(
     root: Path, selected: list[str], evidence: Path, settings: str,
     parsed: dict[str, tuple[str, list[_MeasuredFunction]]],
-) -> list[crap.Measurement]:
+) -> list[Measurement]:
     if not evidence.is_file():
         raise GateError(f"combined coverage data is missing at {evidence}")
     coverage = import_coverage()
     cover: _Coverage = coverage.Coverage(
         config_file=coverage_config_data(settings, evidence)
     )
-    records: list[crap.Measurement] = []
+    records: list[Measurement] = []
     try:
         cover.load()
         branch = "branch = True\n" in settings
@@ -1063,7 +1062,7 @@ def _analyse_coverage(
 
 def measure_records(
     root: Path, selected: list[str], evidence: Path, settings: str,
-) -> tuple[list[crap.Measurement], list[str]]:
+) -> tuple[list[Measurement], list[str]]:
     """Match Python branches and statements with hits from the gate-owned coverage settings."""
     parsed, failures = _parse_selected(root, selected)
     if failures:
@@ -1071,10 +1070,10 @@ def measure_records(
     return _analyse_coverage(root, selected, evidence, settings, parsed), []
 
 
-def _excluded_lines_by_file(records: list[crap.Measurement]) -> dict[str, tuple[int, ...]]:
+def _excluded_lines_by_file(records: list[Measurement]) -> dict[str, tuple[int, ...]]:
     excluded_by_file: dict[str, set[int]] = {}
     for record in records:
-        lines = record.extra_fields["excluded_lines"]
+        lines = record.extra_fields[crap.EXCLUDED_LINES]
         assert isinstance(lines, (tuple, list))
         excluded_by_file.setdefault(record.path, set()).update(
             line for line in lines if isinstance(line, int)
@@ -1082,12 +1081,12 @@ def _excluded_lines_by_file(records: list[crap.Measurement]) -> dict[str, tuple[
     return {path: tuple(sorted(lines)) for path, lines in excluded_by_file.items()}
 
 
-type CrapDriver = Callable[[Path, list[str], Path, str], tuple[list[crap.Measurement], list[str]]]
+type CrapDriver = Callable[[Path, list[str], Path, str], tuple[list[Measurement], list[str]]]
 
 
 def _branch_records(
     root: Path, selected: list[str], evidence: Path, settings: str, *, measure: CrapDriver,
-) -> tuple[list[crap.Measurement], list[str]]:
+) -> tuple[list[Measurement], list[str]]:
     records, failures = measure(root, selected, evidence, settings)
     return _with_branch_scores(records), failures
 
@@ -1188,7 +1187,8 @@ def _crap_measure(
         start,
         "fail",
         evidence=RatchetEvidence(
-            measurement=measurement.partial_report, diagnostics=diagnostics, reason=diagnostics.output_tail
+            measurement=measurement_payload(measurement.partial_report),
+            diagnostics=diagnostics, reason=diagnostics.output_tail,
         ),
     )
 
@@ -1240,7 +1240,7 @@ def _run_python_crap(context: AdapterContext) -> CheckResult:
             findings=measurement.findings,
             domain_for=lambda _entries: crap.crap_domain(selected),
             nouns=("functions", "function"),
-            measurement=crap.report(measurement.findings),
+            measurement=measurement_payload(crap.report(measurement.findings)),
         ),
     )
     if result.ratchet is not None:

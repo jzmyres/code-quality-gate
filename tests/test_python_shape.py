@@ -280,15 +280,11 @@ def render_json(data):
 """
 
 PTW_PARAMETER_CALLEE = """\
-def main(render):
+def invoke(render):
     return render(render)
 
 
-def render(render):
-    return render(render)
-
-
-main(render)
+invoke(str)
 """
 
 PTW_UNFORWARDED = """\
@@ -783,9 +779,9 @@ class ShapeCase(FixtureCase):
         )
 
     def run_shape(
-        self, env: dict[str, str] | None = None
+        self, *args: str
     ) -> tuple[subprocess.CompletedProcess[str], dict[str, object], dict[str, object]]:
-        result, document = self.run_json("--only", "shape", env=env)
+        result, document = self.run_json("--only", "shape", *args)
         return result, document, self.check_by_id(document, "shape")
 
     def policy_base(self, revision: str = "HEAD^") -> dict[str, str]:
@@ -813,9 +809,9 @@ class ShapeCase(FixtureCase):
         return check
 
     def errored(
-        self, env: dict[str, str] | None = None
+        self, *args: str
     ) -> tuple[dict[str, object], dict[str, object]]:
-        result, document, check = self.run_shape(env)
+        result, document, check = self.run_shape(*args)
         self.assertEqual(result.returncode, 2, output(result))
         self.assertEqual(document["decision"], "error")
         self.assertEqual(check["outcome"], "error")
@@ -852,7 +848,7 @@ class RuleTests(ShapeCase):
     def test_a_pass_through_wrapper_with_one_untested_call_site_fails(self) -> None:
         self.base_commit({"pkg/app.py": PTW_BASE})
         self.commit({
-            "pkg/app.py": PTW_WRAPPED + "\nRENDERER = render_json\n",
+            "pkg/app.py": PTW_WRAPPED,
             "tests/test_app.py": self.names_test("main"),
         })
         finding = self.rejected()
@@ -865,6 +861,15 @@ class RuleTests(ShapeCase):
         self.assertEqual(report_value(finding, "measurement", "forwarded"), ["data"])
         self.assertEqual(report_value(finding, "measurement", "constants"), 2)
         self.assertEqual(finding["location"], "pkg/app.py:8-9")
+
+    def test_a_wrapper_also_passed_as_a_value_is_not_single_use(self) -> None:
+        self.base_commit({"pkg/app.py": PTW_BASE})
+        self.commit({
+            "pkg/app.py": PTW_WRAPPED + '\nRENDERERS = {"json": render_json}\n',
+            "tests/test_app.py": self.names_test("main"),
+        })
+        check = self.accepted()
+        self.assertEqual(report_value(check, "measurement", "added"), 1)
 
     def test_a_wrapper_whose_body_is_more_than_one_statement_passes(self) -> None:
         self.base_commit({"pkg/app.py": PTW_BASE})
@@ -907,7 +912,7 @@ class RuleTests(ShapeCase):
 
     def test_a_chain_deeper_than_the_limit_fails(self) -> None:
         self.base_commit({"pkg/chain.py": "VALUE = 0\n"})
-        self.commit({"pkg/chain.py": chain_module(6) + "\nSTEP = _chain_1\n"})
+        self.commit({"pkg/chain.py": chain_module(6)})
         finding = self.rejected()
         subject = finding["subject"]
         self.assertTrue(report_text(subject).startswith("SCC chain depth 7: "), subject)
@@ -917,6 +922,12 @@ class RuleTests(ShapeCase):
         self.assertEqual(report_value(finding, "measurement", "chain_depth"), 7)
         self.assertEqual(report_value(finding, "measurement", "limit"), 6)
         self.assertEqual(len(report_array(finding, "locations")), 7)
+
+    def test_a_value_reference_breaks_a_single_caller_chain(self) -> None:
+        self.base_commit({"pkg/chain.py": "VALUE = 0\n"})
+        self.commit({"pkg/chain.py": chain_module(6) + "\nSTEP = _chain_1\n"})
+        check = self.accepted()
+        self.assertEqual(report_value(check, "measurement", "added"), 7)
 
     def test_a_chain_at_the_limit_passes(self) -> None:
         self.base_commit({"pkg/chain.py": "VALUE = 0\n"})
@@ -1094,7 +1105,7 @@ class UncalledTests(ShapeCase):
             f'\n[[rule]]\npattern = "{pattern}"\nclass = "python"\nreason = "suffixless Python"\n'
             for pattern in (f"{deleted_caller}*", "pkg/commands-*", archive, test_path)
         )))
-        sources = {f"{deleted_caller}-stub": "#!/usr/bin/env python3\n"}
+        sources: dict[str, str] = {}
         for identity in definitions:
             path, qualified = identity.split(":")
             owner, _, name = qualified.rpartition(".")
@@ -1113,7 +1124,7 @@ class UncalledTests(ShapeCase):
             "def test_covered():\n" + "".join(f"    {name}()\n" for name in sorted(direct_tests))
             + "\narchive_note()\n"
         )
-        self.base_commit(sources)
+        self.base_commit({**sources, f"{deleted_caller}-stub": "#!/usr/bin/env python3\n"})
         self.git("rm", "--", deleted_caller, policy_caller, removed)
         self.commit_all("remove the legacy caller and an obsolete definition")
 
@@ -1308,7 +1319,14 @@ class UncalledTests(ShapeCase):
 
 
 class DiffBaseTests(ShapeCase):
-    """QG_DIFF_BASE names the change, and the measurement says which one."""
+    """--diff-base names the change, and the measurement says which one."""
+
+    def test_base_content_read_error_names_the_check_and_path(self) -> None:
+        self.base_commit({"pkg/app.py": PTW_BASE})
+        base = self.git("rev-parse", "HEAD").stdout.strip()
+        sources = shape.BaseSources(self.repo, base)
+        with self.assertRaisesRegex(policy.GateError, r"^python-shape: base content for pkg/missing\.py:"):
+            sources.blob("pkg/missing.py")
 
     def setUp(self) -> None:
         super().setUp()
@@ -1323,13 +1341,13 @@ class DiffBaseTests(ShapeCase):
         self.base_commit({"pkg/app.py": COMPLEX_BASE})
         base = self.override_base()
         self.commit({"pkg/app.py": CPF_FRAGMENT})
-        result, _document, check = self.run_shape(env={"QG_DIFF_BASE": base})
+        result, _document, check = self.run_shape("--diff-base", base)
         self.assertEqual(result.returncode, 1, output(result))
         self.assertEqual(len(report_array(check, "findings")), 1, check["findings"])
         subject = report_text(report_rows(check, "findings")[0], "subject")
         self.assertIn("CPF pkg/app.py:process CC 7 -> 3", report_text(subject))
         self.assertIn("helper pkg/app.py:_step", report_text(subject))
-        assert_base_measurement(self, check, base, "QG_DIFF_BASE")
+        assert_base_measurement(self, check, base, "--diff-base")
 
     def test_hidden_worktree_edits_keep_the_judged_lines(self) -> None:
         self.base_commit({"pkg/app.py": COMPLEX_BASE})
@@ -1346,18 +1364,13 @@ class DiffBaseTests(ShapeCase):
         self.base_commit({"pkg/app.py": COMPLEX_BASE})
         self.commit({"pkg/app.py": CPF_FRAGMENT})
         head = self.override_base()
-        for args, env, source in (
-            (("--diff-base", "HEAD"), None, "--diff-base"),
-            ((), {"QG_DIFF_BASE": "HEAD"}, "QG_DIFF_BASE"),
-        ):
-            with self.subTest(source=source):
-                result, document = self.run_json("--only", "shape", *args, env=env)
-                check = self.check_by_id(document, "shape")
-                self.assertEqual(result.returncode, 0, output(result))
-                self.assertEqual(check["outcome"], "pass")
-                self.assertEqual(report_value(check, "measurement", "functions"), 0)
-                assert_base_measurement(self, check, head, source)
-                self.assertIn(f"check: shape: judged {head}: no changed definitions", result.stderr)
+        result, document = self.run_json("--only", "shape", "--diff-base", "HEAD")
+        check = self.check_by_id(document, "shape")
+        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(check["outcome"], "pass")
+        self.assertEqual(report_value(check, "measurement", "functions"), 0)
+        assert_base_measurement(self, check, head, "--diff-base")
+        self.assertIn(f"check: shape: judged {head}: no changed definitions", result.stderr)
 
     def test_a_dirty_head_judges_the_worktree(self) -> None:
         self.base_commit({"pkg/app.py": COMPLEX_BASE})
@@ -1410,7 +1423,7 @@ class DiffBaseTests(ShapeCase):
         self.assertEqual(check["execution"], "not_run")
         self.assertFalse(check["satisfied"])
         self.assertEqual(check["reason"], (
-            "no change from HEAD to judge on a clean tree; pass --diff-base or QG_DIFF_BASE"
+            "no change from HEAD to judge on a clean tree; pass --diff-base"
         ))
         self.assertNotIn("measurement", check)
 
@@ -1427,22 +1440,22 @@ class DiffBaseTests(ShapeCase):
         self.base_commit({"pkg/app.py": COMPLEX_BASE})
         base = self.override_base()
         self.commit({"pkg/app.py": CPF_FRAGMENT, "tests/test_app.py": QF12_TEST})
-        result, _document, check = self.run_shape(env={"QG_DIFF_BASE": base})
+        result, _document, check = self.run_shape("--diff-base", base)
         self.assertEqual(result.returncode, 0, output(result))
         self.assertEqual(check["outcome"], "pass")
-        assert_base_measurement(self, check, base, "QG_DIFF_BASE")
+        assert_base_measurement(self, check, base, "--diff-base")
 
     def test_an_empty_value_is_a_configuration_error_naming_it(self) -> None:
         self.base_commit({"pkg/app.py": COMPLEX_BASE})
         self.commit({"pkg/app.py": CPF_FRAGMENT})
-        document, _check = self.errored(env={"QG_DIFF_BASE": ""})
-        self.assertIn("QG_DIFF_BASE", report_text(document, "error"))
+        document, _check = self.errored("--diff-base", "")
+        self.assertIn("--diff-base", report_text(document, "error"))
 
     def test_an_unresolvable_value_is_a_configuration_error_naming_it(self) -> None:
         self.base_commit({"pkg/app.py": COMPLEX_BASE})
         self.commit({"pkg/app.py": CPF_FRAGMENT})
-        document, _check = self.errored(env={"QG_DIFF_BASE": "no-such-revision"})
-        self.assertIn("QG_DIFF_BASE", report_text(document, "error"))
+        document, _check = self.errored("--diff-base", "no-such-revision")
+        self.assertIn("--diff-base", report_text(document, "error"))
         self.assertIn("no-such-revision", report_text(document, "error"))
 
 
@@ -2396,7 +2409,7 @@ def _format(value, indented):
 
 
 class ShippedPolicyTests(FixtureCase):
-    """The gate's own policy judges one change, named by its caller."""
+    """The gate's own policy measures shape across the tree."""
 
     def setUp(self) -> None:
         super().setUp()
@@ -2425,10 +2438,10 @@ class ShippedPolicyTests(FixtureCase):
                          {"entry", "python", "test", "elisp", "elisp-suite"})
 
     def run_shipped_shape(
-        self, env: dict[str, str] | None = None
+        self, *args: str
     ) -> tuple[subprocess.CompletedProcess[str], dict[str, object], dict[str, object]]:
         result = self.run_qg_process(
-            "check", "--json", "--only", "shape", env=self.default_tool_env() | (env or {}),
+            "check", "--json", "--only", "shape", *args, env=self.default_tool_env(),
         )
         document = self.parse_json(result)
         contract = self.check_by_id(document, "module-contracts")
@@ -2446,24 +2459,28 @@ class ShippedPolicyTests(FixtureCase):
     def test_the_shipped_policy_fails_an_untested_wrapper_from_its_base(self) -> None:
         base = self.add_wrapper()
         result, _document, check = self.run_shipped_shape(
-            env={"QG_DIFF_BASE": base}
+            "--diff-base", base
         )
         self.assertEqual(result.returncode, 1, output(result))
-        subjects = [item["subject"] for item in report_rows(check, "findings")]
-        self.assertEqual(len(subjects), 1, subjects)
-        self.assertTrue(report_text(subjects[0]).startswith("PTW-SU quality_gate/mod.py:render "), subjects)
+        self.assertEqual(check["outcome"], "fail")
+        self.assertEqual(report_value(check, "measurement", "functions"), 3)
         self.assertEqual(
-            report_value(check, "measurement", "base"), {"commit": base, "source": "QG_DIFF_BASE"}
+            [report_text(item["subject"]).split()[:2] for item in report_rows(check, "findings")],
+            [["PTW-SU", "quality_gate/mod.py:render"], ["UNCALLED", "quality_gate/mod.py:build"]],
+        )
+        self.assertEqual(
+            report_value(check, "measurement", "base"), {"commit": base, "source": "--diff-base"}
         )
 
-    def test_the_shipped_policy_does_not_measure_a_clean_tree_without_the_variable(self) -> None:
+    def test_the_shipped_policy_finds_an_untested_wrapper_on_a_clean_tree(self) -> None:
         self.add_wrapper()
+        self.assertEqual(self.git("status", "--porcelain").stdout, "")
         result, document, check = self.run_shipped_shape()
         self.assertEqual(result.returncode, 1, output(result))
         self.assertEqual(document["decision"], "rejected")
-        self.assertEqual(check["outcome"], "unsupported")
-        self.assertIn("not measured (no change from HEAD to judge on a clean tree;", result.stderr)
-        self.assertEqual(check["findings"], [])
+        self.assertEqual(check["outcome"], "fail")
+        self.assertEqual(report_value(check, "measurement", "functions"), 3)
+        self.assertIn("PTW-SU quality_gate/mod.py:render ", result.stderr)
 
 
 MUTATIONS = {

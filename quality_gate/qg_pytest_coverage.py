@@ -117,9 +117,21 @@ class _Driver(Protocol):
         ...
 
 
-def _driver_module(prefix: list[str]) -> ModuleType:
+def _driver_index(prefix: list[str]) -> int:
+    index = 1
+    while index < len(prefix):
+        if prefix[index] == "-I":
+            index += 1
+        elif prefix[index] == "-X":
+            index += 2
+        else:
+            return index
+    raise ValueError("coverage prefix is missing the coverage driver path")
+
+
+def _driver_module(driver_path: str) -> ModuleType:
     name = "_qg_coverage_driver"
-    loader = importlib.util.spec_from_file_location(name, prefix[2])
+    loader = importlib.util.spec_from_file_location(name, driver_path)
     if loader is None or loader.loader is None:
         raise ValueError("cannot load the gate's pytest coverage driver")
     module = importlib.util.module_from_spec(loader)
@@ -146,17 +158,18 @@ class _Selection(TypedDict):
     changed_tests: list[str]
 
 
-def _selection() -> _Selection | None:
-    request = os.environ.get("QG_PYTEST_SELECTION")
-    if request is None:
+def _selection(data_dir: Path) -> _Selection | None:
+    request = data_dir / "pytest-selection.json"
+    if not request.is_file():
         return None
-    result: _Selection = json.loads(Path(request).read_text(encoding="utf-8"))
+    result: _Selection = json.loads(request.read_text(encoding="utf-8"))
     return result
 
 
 class _Evidence:
     def __init__(self, target: Path, cover: _Driver, audit: _Audit, *, worker: bool) -> None:
         self.target = target
+        self.context_file = target.with_name(f"context-{os.getpid()}.txt")
         self.cover = cover
         self.worker = worker
         self.collection: list[str] | None = None
@@ -164,7 +177,7 @@ class _Evidence:
         self.phases: dict[str, list[_PhaseReport]] = {}
         self.audit = audit
         self.paths: dict[str, str] = {}
-        self.selection = _selection()
+        self.selection = _selection(target.parent)
         self.pytest_collection_modifyitems = self._select
         self.pytest_runtest_setup = self._setup
         self.pytest_runtest_call = self._call
@@ -181,13 +194,13 @@ class _Evidence:
         context = f"{node}|{phase}"
         self.cover.switch_context(context)
         self.audit.context = context
-        os.environ["QG_COVERAGE_NODE"] = context
+        self.context_file.write_text(context, encoding="utf-8")
         try:
             yield
         finally:
             self.cover.switch_context("")
             self.audit.context = ""
-            os.environ.pop("QG_COVERAGE_NODE", None)
+            self.context_file.unlink(missing_ok=True)
 
     @_hookimpl(wrapper=True, tryfirst=True)
     def _setup(self, item: _Item) -> Generator[None]:
@@ -303,24 +316,31 @@ class _Evidence:
 
 
 def _add_options(parser: _Parser) -> None:
-    """Accept the test-context spelling when the gate owns coverage."""
+    """Accept the test-context and child-prefix spellings when the gate owns coverage."""
     parser.addoption("--cov-context", choices=["test"], default="test")
+    parser.addoption("--python-prefix", default=None)
 
 
 def _load_initial_conftests(early_config: _Config) -> None:
     """Install the same collector in the controller and local xdist workers."""
-    own_process = os.environ["QG_PYTEST_CONTROLLER"] == str(os.getpid())
+    data_dir = Path(__file__).resolve().parent
+    controller_file = data_dir / "pytest-controller.json"
+    if not controller_file.is_file():
+        raise pytest.UsageError("pytest was started outside the gate's coverage controller")
+    controller = json.loads(controller_file.read_text(encoding="utf-8"))
+    own_process = controller.get("pid") == os.getpid()
     worker = not own_process and "PYTEST_XDIST_WORKER" in os.environ
     if not own_process and not worker:
         raise pytest.UsageError("pytest was started outside the gate's coverage controller")
     manager = early_config.pluginmanager
     if not manager.is_blocked("cov") or manager.hasplugin("pytest_cov.plugin"):
         raise pytest.UsageError("gate coverage requires pytest-cov to be disabled")
-    prefix = json.loads(os.environ["QG_PYTHON"])
-    report = Path(prefix[3]) / "pytest.json"
+    prefix = json.loads((data_dir / "pytest-prefix.json").read_text(encoding="utf-8"))
+    driver_index = _driver_index(prefix)
+    report = Path(prefix[driver_index + 1]) / "pytest.json"
     if own_process and report.exists():
         raise pytest.UsageError("gate coverage requires one pytest session per suite command")
-    driver = _driver_module(prefix)
+    driver = _driver_module(prefix[driver_index])
     cover: _Driver | None
     if worker:
         cover = driver._start_worker(prefix)
@@ -328,7 +348,7 @@ def _load_initial_conftests(early_config: _Config) -> None:
         cover = import_module("coverage").Coverage.current()
     if cover is None:
         raise pytest.UsageError("gate coverage is inactive")
-    audit = driver._ReadAudit(Path(prefix[4]), controller=own_process)
+    audit = driver._ReadAudit(Path(prefix[driver_index + 2]), controller=own_process)
     evidence = _Evidence(report, cover, audit, worker=worker)
     evidence.audit.install()
     manager.register(evidence)
