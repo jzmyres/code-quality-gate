@@ -305,7 +305,7 @@ max_chain = 2
             )
             with (
                 self.subTest(rows=rows),
-                mock.patch.object(elisp_lang, "run", return_value=child),
+                mock.patch.object(elisp_lang, "run_report", return_value=child),
                 self.assertRaisesRegex(ValueError, path),
             ):
                 driver(languages.ShapeSources(self.repo, {path: b""}))

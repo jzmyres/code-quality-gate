@@ -40,11 +40,11 @@ class Decision:
 DECISIONS = (
     Decision(
         "lint_ruff_exit_status",
-        "quality_gate/python_lang.py",
-        "_run_ruff",
+        "quality_gate/runner.py",
+        "run_report",
         "comparison",
-        "child.returncode not in (0, 1)",
-        "Ruff exits successfully for a clean batch and with status 1 for diagnostics.",
+        "result.returncode not in limits.expected_exit",
+        "Structured report runners accept only their declared exit statuses (such as Ruff's 0 and 1).",
     ),
     Decision(
         "lint_emacs_report_mode",

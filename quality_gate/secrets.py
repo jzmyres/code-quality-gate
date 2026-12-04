@@ -57,11 +57,13 @@ from .policy import (
 from .runner import (
     COMPLETED,
     Diagnostics,
+    ReportLimits,
     RunLimits,
     RunResult,
     mark_step,
     remaining_budget,
     run,
+    run_report,
     temporary_directory,
 )
 from .static_findings import SourceMeasurement
@@ -1370,9 +1372,7 @@ def _run_secrets(context: AdapterContext) -> CheckResult:
             root = context.root.resolve()
             selected, tracked = _secrets_paths(root)
             spec = _trusted_proof_spec(context)
-            launch = partial(
-                run, cwd=scan_dir, env={}, limits=RunLimits(budget_seconds=budget, capture_limit=None),
-            )
+            launch = partial(run_report, cwd=scan_dir, env={}, limits=ReportLimits(budget_seconds=budget))
             if spec is not None:
                 verified = _scan_verified(
                     binary,

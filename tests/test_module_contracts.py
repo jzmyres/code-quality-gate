@@ -984,7 +984,7 @@ reason = "Shell source"
 
     def test_shell_source_edge_is_checked_with_the_pinned_parser(self) -> None:
         self.configure_shell("source ../library/private.sh\n")
-        with mock.patch.object(shell_syntax, "run", wraps=runner.run) as run:
+        with mock.patch.object(shell_syntax, "run_report", wraps=runner.run_report) as run:
             _, _, check = self.contract(1, env=self.default_tool_env())
         self.assertEqual([call.args[0][-1] for call in run.call_args_list],
                          ["app/use.sh"] * 3 + ["library/private.sh"] * 3)

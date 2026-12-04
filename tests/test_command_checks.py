@@ -534,7 +534,7 @@ class RegexRunnerTests(unittest.TestCase):
             with self.subTest(text=text):
                 child = runner.RunResult(argv=(), execution="completed", returncode=0,
                                          stdout=text.encode())
-                with mock.patch.object(output_patterns, "run", return_value=child):
+                with mock.patch.object(output_patterns, "run_report", return_value=child):
                     matches, result = output_patterns.pattern_matches({"tests": "pattern"}, "text", 60)
                 self.assertIsNone(matches)
                 self.assertIs(result, child)
@@ -558,6 +558,17 @@ class RegexRunnerTests(unittest.TestCase):
             {"text": "nothing", "patterns": {"tests": r"Ran (\d+)"}}
         )
         self.assertEqual(result, {"tests": []})
+
+    def test_pattern_matches_reads_a_complete_large_json_report(self) -> None:
+        token = "a" * 200
+        count = 6_000
+        source = (token + "\n") * count
+        matches, result = output_patterns.pattern_matches({"item": r"(a{200})"}, source, 20)
+        self.assertIsNotNone(result)
+        assert result is not None
+        self.assertGreater(len(result.stdout), 2**20)
+        self.assertFalse(result.output_truncated)
+        self.assertEqual(matches, {"item": [[token]] * count})
 
 
 if __name__ == "__main__":

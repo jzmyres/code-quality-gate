@@ -10,7 +10,7 @@ from typing import Protocol
 
 from .json_input import array, load_json, mapping, optional_field
 from .policy import RawTable, config_error, string
-from .runner import COMPLETED, RunLimits, RunResult, mark_step, run, temporary_directory
+from .runner import COMPLETED, ReportLimits, RunResult, mark_step, run_report, temporary_directory
 
 
 REGEX_RUNNER = Path(__file__).with_name("regexrun.py")
@@ -104,9 +104,9 @@ def pattern_matches(
         mark_step("output matching preparation")
         _write_pattern_job(job, patterns, text)
         mark_step("output matching")
-        result = run(
+        result = run_report(
             [sys.executable, "-I", str(REGEX_RUNNER), str(job)],
-            limits=RunLimits(budget_seconds=max(0.0, deadline - time.monotonic())),
+            limits=ReportLimits(budget_seconds=max(0.0, deadline - time.monotonic())),
         )
     if result.execution != COMPLETED or result.returncode != 0:
         return None, result

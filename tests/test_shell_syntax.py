@@ -20,20 +20,19 @@ class ShellSyntaxTests(TestCase):
         self.lookup = self.enterContext(
             mock.patch.object(shell_syntax, "tool_binary", return_value=self.binary),
         )
-        self.shfmt_run = self.enterContext(mock.patch.object(shell_syntax, "run"))
+        self.shfmt_run = self.enterContext(mock.patch.object(shell_syntax, "run_report"))
 
     def test_passes_filename_and_unmodified_bytes_to_pinned_shfmt(self) -> None:
         content = b"printf '\xc3\xa9'\r\n"
 
         def read_stdin(
-            argv: list[str], *, stdin: bytes, limits: runner.RunLimits,
+            argv: list[str], *, stdin: bytes, limits: runner.ReportLimits,
         ) -> runner.RunResult:
             self.assertEqual(stdin, content)
             self.assertEqual(argv, [
                 str(self.binary), "--to-json", "-ln=bash", "--filename", "my script.sh",
             ])
             self.assertEqual(limits.budget_seconds, 30)
-            self.assertIsNone(limits.capture_limit)
             return runner.RunResult((), "completed", 0, stdout=b'{"Stmts": []}')
 
         self.shfmt_run.side_effect = read_stdin
@@ -77,7 +76,7 @@ class ShellSyntaxTests(TestCase):
             )
             binary.chmod(0o700)
             self.lookup.return_value = binary
-            self.shfmt_run.side_effect = runner.run
+            self.shfmt_run.side_effect = runner.run_report
             self.assertEqual(self.parse(b'{"Stmts": []}', "stdin.sh", lambda node: {}), {"Stmts": []})
 
     def test_expired_check_never_launches_shfmt(self) -> None:

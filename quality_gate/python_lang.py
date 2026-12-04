@@ -85,7 +85,7 @@ from .python_crap import (
     start_line,
 )
 from .python_syntax import assignment_names
-from .runner import COMPLETED, RunLimits, RunResult, mark_step, run
+from .runner import ReportLimits, RunResult, mark_step, run_report
 from .shape import ShapeIndexes
 from .tools import tool_binary
 
@@ -107,14 +107,11 @@ def _ruff_diagnostic(row: JsonObject, paths: dict[Path, str]) -> Diagnostic:
 
 def _run_ruff(root: Path, files: list[str], budget_seconds: int, *, config: str) -> RunResult:
     binary = tool_binary("ruff")
-    child = run([str(binary), "check", "--no-cache", "--config", config,
-                 "--output-format", "json", "--", *files],
-                cwd=root, limits=RunLimits(budget_seconds=budget_seconds, capture_limit=None))
-    if child.execution != COMPLETED or child.returncode not in (0, 1):
-        status = f"{child.execution}, exit {child.returncode}"
-        details = child.error or child.stderr_text.strip()
-        raise ValueError(f"{status}: {details}")
-    return child
+    return run_report(
+        [str(binary), "check", "--no-cache", "--config", config,
+         "--output-format", "json", "--", *files],
+        cwd=root, limits=ReportLimits(budget_seconds=budget_seconds, expected_exit=(0, 1)),
+    )
 
 
 def _ruff_report(child: RunResult, paths: dict[Path, str]) -> list[Diagnostic]:
