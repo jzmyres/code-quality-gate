@@ -868,9 +868,8 @@ def _check_descriptor(
 
 
 @contextlib.contextmanager
-def _check_search_path(root: Path, path: Path, parent: int) -> Iterator[int]:
+def _check_search_path(root: Path, parts: tuple[str, ...], parent: int) -> Iterator[int]:
     """Open each component without following links or retaining its ancestors."""
-    parts = path.relative_to(root).parts
     fd = os.dup(parent)
     try:
         for index, part in enumerate(parts):
@@ -938,18 +937,18 @@ def _check_tree_record(path: Path, relative: str, fd: int, binary: Path) -> _Pay
 
 
 def _check_directory_records(
-    root: Path, directory: Path, fd: int, binary: Path, records: dict[str, _PayloadEntry]
-) -> list[Path]:
+    directory: Path, relative_prefix: str, fd: int, binary: Path, records: dict[str, _PayloadEntry]
+) -> list[tuple[Path, str]]:
     directories = []
     try:
         with os.scandir(fd) as children:
             for entry in children:
                 path = directory / entry.name
-                relative = path.relative_to(root).as_posix()
+                relative = relative_prefix + entry.name
                 record = _check_tree_record(path, relative, fd, binary)
                 records[relative] = record
                 if record.kind == _PAYLOAD_DIRECTORY:
-                    directories.append(path)
+                    directories.append((path, relative + "/"))
     except OSError as error:
         raise OSError(f"cannot read payload entries at {directory}: {error}") from error
     return directories
@@ -958,14 +957,15 @@ def _check_directory_records(
 def _check_tree_records(directory: Path, fd: int, binary: Path) -> dict[str, _PayloadEntry]:
     """Reopen parents from the install root to keep descriptor use independent of depth."""
     records: dict[str, _PayloadEntry] = {}
-    pending = _check_directory_records(directory, directory, fd, binary, records)
+    root_depth = len(directory.parts)
+    pending = _check_directory_records(directory, "", fd, binary, records)
     while pending:
-        path = pending.pop()
+        path, relative_prefix = pending.pop()
         with (
-            _check_search_path(directory, path.parent, fd) as parent,
+            _check_search_path(directory, path.parts[root_depth:-1], fd) as parent,
             _check_descriptor(path, os.O_DIRECTORY, parent) as child,
         ):
-            pending.extend(_check_directory_records(directory, path, child, binary, records))
+            pending.extend(_check_directory_records(path, relative_prefix, child, binary, records))
     return records
 
 
@@ -992,7 +992,7 @@ def _check_tool(tool: Tool, tools_root: Path) -> None:
         anchor = Path(cache.anchor)
         with (
             _check_descriptor(anchor, os.O_PATH | os.O_DIRECTORY) as root,
-            _check_search_path(anchor, cache, root) as parent,
+            _check_search_path(anchor, cache.parts[1:], root) as parent,
             _check_descriptor(directory, os.O_DIRECTORY, parent) as fd,
         ):
             actual = _check_tree_digest(directory, fd, binary)
