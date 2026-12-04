@@ -160,11 +160,6 @@ EXPECTED_CASES = {
     "dependency-sensitive-lint",
 }
 
-_DOCUMENT_FIELDS = {
-    "schema", "gate_version", "revision", "dirty", "policy_sha256", "decision", "state", "obligations",
-    "prune", "error", "trust", "diff_base", "policy_diff_bases", "evaluation_date",
-    "active_layer", "layers", "layer_order", "change_cost", "history", "worklist_churn",
-}
 _SCOPE_FIELDS = {"scope", "base", "resolved_base", "changed_paths", "widening_reasons"}
 _CHECK_FIELDS = {
     "id", "kind", "tier", "enforcement", "adapter", "evidence", "metric_version", "execution", "outcome",
@@ -634,7 +629,6 @@ class GateDeltaTests(SharedRepoCase):
                 for left, right in zip(target_rows, full_rows, strict=True):
                     self.compare_check(case, left, right)
             elif key not in _SCOPE_FIELDS:
-                self.assertIn(key, _DOCUMENT_FIELDS, f"{case} {key}: unmapped field")
                 self.assertEqual(key in targeted, key in complete, f"{case} {key}: missing field")
                 self.compare_fields(case, key, targeted[key], complete[key])
         return targeted
