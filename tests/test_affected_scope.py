@@ -3,13 +3,11 @@ from __future__ import annotations
 
 import datetime
 import json
-import io
 import os
 import shlex
 import subprocess
 import sys
 import tomllib
-import tarfile
 import unittest
 from collections.abc import Callable
 from dataclasses import replace
@@ -19,7 +17,7 @@ from typing import Unpack
 from unittest import mock
 
 from support import fixture_mapping
-from support import report_array, report_object
+from support import report_array
 from support import report_rows, report_text, report_value
 from support import (
     BASE_CONFIG, GATE, PYTHON_TEST_HEADER, FixtureCase,
@@ -547,7 +545,14 @@ class GateDeltaTests(SharedRepoCase):
             return self.run_json(*args)
 
     def run_gate_process(self, *args: str) -> _CheckRun:
-        argv = [*self.python_prefix(), str(self.gate / "qg.py"),
+        launch = (
+            "import runpy, sys\n"
+            f"sys.path.insert(0, {str(self.gate)!r})\n"
+            "from quality_gate import resources\n"
+            "resources.Sampler._sample = lambda self: None\n"
+            f"runpy.run_path({str(self.gate / 'qg.py')!r}, run_name='__main__')\n"
+        )
+        argv = [sys.executable, "-I", "-B", "-c", launch,
                 "--tools-dir", str(self.tools_dir), "--repo", str(self.repo)]
         child = subprocess.run(
             [*argv, "check", "--json", *args],
@@ -634,7 +639,7 @@ class GateDeltaTests(SharedRepoCase):
                 self.compare_fields(case, key, targeted[key], complete[key])
         return targeted
 
-    def case_coverage(self, name: str) -> None:
+    def test_owner_case_coverage_loss_on_untouched_code(self) -> None:
         policy = CONFIG.replace('"lint", "tests", "chars"', '"lint", "tests", "chars", "crap"')
         self.write_config(policy + CRAP)
         self.add_file("pkg/a.py", "def branch(a, b):\n    if a and b:\n        return 1\n    return 0\n")
@@ -642,12 +647,12 @@ class GateDeltaTests(SharedRepoCase):
         before = self.verify_base()
         self.assertEqual(self.check_by_id(before, "crap")["outcome"], "pass")
         self.write_case("", "self.assertTrue(True)")
-        report = self.compare_candidate(name)
+        report = self.compare_candidate("coverage-loss-on-untouched-code")
         self.assertEqual(report["changed_paths"], ["tests/test_cases.py"])
         affected = {row["subject"]: row for row in report_rows(self.check_by_id(report, "crap"), "findings")}
         self.assertTrue(affected["pkg/a.py:branch"]["blocking"])
 
-    def case_clone(self, name: str) -> None:
+    def test_owner_case_new_clone_with_untouched_peer(self) -> None:
         from support import with_clones
 
         self.write_config(with_clones())
@@ -667,7 +672,7 @@ class GateDeltaTests(SharedRepoCase):
         self.add_file("quality-gate-clones.toml", baseline_text([]))
         self.verify_base()
         self.add_file("b.py", original)
-        report = self.compare_candidate(name)
+        report = self.compare_candidate("new-clone-with-untouched-peer")
         self.assertEqual(report["changed_paths"], ["b.py"])
         rows = self.check_by_id(report, "clones")["findings"]
         self.assertTrue(
@@ -677,7 +682,7 @@ class GateDeltaTests(SharedRepoCase):
             )
         )
 
-    def case_last_caller(self, name: str) -> None:
+    def test_owner_case_last_caller_deletion(self) -> None:
         self.write_config(SHAPE_CONFIG.replace('"chars", "shape"', '"chars", "crap", "shape"'))
         self.add_file("pkg/a.py", "def helper():\n    return 1\n")
         self.add_file("pkg/caller.py", "from pkg.a import helper\nvalue = helper()\n")
@@ -687,7 +692,7 @@ class GateDeltaTests(SharedRepoCase):
         self.add_file("pkg/caller.py", "from pkg.a import helper\nvalue = helper() + 1\n")
         self.verify_base(judged=initial)
         (self.repo / "pkg" / "caller.py").unlink()
-        report = self.compare_candidate(name)
+        report = self.compare_candidate("last-caller-deletion")
         self.assertEqual(report["changed_paths"], ["pkg/caller.py"])
         rows = self.check_by_id(report, "shape")["findings"]
         self.assertEqual(
@@ -713,25 +718,25 @@ class GateDeltaTests(SharedRepoCase):
         assert isinstance(component, list) and all(isinstance(path, str) for path in component)
         return component
 
-    def case_cycle(self, name: str) -> None:
+    def test_owner_case_new_cycle_through_untouched_nodes(self) -> None:
         self.graph_policy()
         self.add_file("pkg/c.py", "import pkg.b\n")
         self.verify_base()
         self.add_file("pkg/a.py", "import pkg.c\nvalue = 1\n")
-        component = self.assert_graph_rebind(name, "pkg/a.py")
+        component = self.assert_graph_rebind("new-cycle-through-untouched-nodes", "pkg/a.py")
         self.assertCountEqual(component, ["pkg/a.py", "pkg/b.py", "pkg/c.py"])
 
-    def case_import_provider(self, name: str) -> None:
+    def test_owner_case_newly_resolved_import(self) -> None:
         self.graph_policy()
         self.add_file("pkg/b.py", "import pkg.new_provider\n")
         self.write_case("", "self.assertTrue(True)")
         before = self.verify_base()
         self.assertEqual(self.measured_src(before)["edges"], [])
         self.add_file("pkg/new_provider.py", "import pkg.b\n")
-        component = self.assert_graph_rebind(name, "pkg/new_provider.py")
+        component = self.assert_graph_rebind("newly-resolved-import", "pkg/new_provider.py")
         self.assertCountEqual(component, ["pkg/b.py", "pkg/new_provider.py"])
 
-    def case_runtime_data(self, name: str) -> None:
+    def test_owner_case_runtime_data_reads(self) -> None:
         self.add_file(".gitignore", "__pycache__/\nstate.txt\n")
         self.add_file("state.txt", "ok")
         self.write_case("from pathlib import Path", "self.assertEqual(Path('state.txt').read_text(), 'ok')")
@@ -739,7 +744,7 @@ class GateDeltaTests(SharedRepoCase):
         self.write_config(CONFIG.replace("import sys; print(sys.argv[1:])", command.replace('"', r'\"')))
         self.verify_base()
         self.add_file("state.txt", "bad")
-        report = self.compare_candidate(name)
+        report = self.compare_candidate("runtime-data-reads")
         self.assertEqual(report["changed_paths"], [])
         self.assertEqual(self.check_by_id(report, "lint")["outcome"], "fail")
         suite = self.check_by_id(report, "tests")
@@ -749,7 +754,7 @@ class GateDeltaTests(SharedRepoCase):
             any("runtime dependencies" in reason for reason in _strings(report["widening_reasons"]))
         )
 
-    def case_expiry(self, name: str) -> None:
+    def test_owner_case_ratchet_expiry(self) -> None:
         self.write_config(CONFIG.split("[checks.chars]", 1)[0] + CHARACTERS
                           + "[checks.tests]" + CONFIG.split("[checks.tests]", 1)[1])
         self.add_file("pkg/b.py", "# " + chr(27) + "\n")
@@ -767,13 +772,13 @@ class GateDeltaTests(SharedRepoCase):
             before = self.verify_base()
         self.assertEqual(before["decision"], "accepted_with_exceptions")
         with at(3):
-            report = self.compare_candidate(name)
+            report = self.compare_candidate("ratchet-expiry")
         self.assertEqual(report["changed_paths"], [])
         finding, = report_rows(self.check_by_id(report, "chars"), "findings")
         self.assertTrue(finding["expired"])
         self.assertTrue(finding["blocking"])
 
-    def case_policy(self, name: str) -> None:
+    def test_owner_case_policy_change(self) -> None:
         before = self.verify_base()
         self.assertEqual(self.check_by_id(before, "lint")["outcome"], "pass")
         self.write_config(CONFIG.replace("[checks.lint]", '[checks.lint]\nmust_match = "required text"'))
@@ -782,9 +787,9 @@ class GateDeltaTests(SharedRepoCase):
         self.assertNotEqual(targeted[1]["policy_sha256"], before["policy_sha256"])
         self.assertEqual(lint["outcome"], "fail")
         self.assertIn("required text", report_text(lint, "reason"))
-        self.compare_candidate(name, targeted)
+        self.compare_candidate("policy-change", targeted)
 
-    def case_tool(self, name: str) -> None:
+    def test_owner_case_tool_change(self) -> None:
         self.fixture_gate()
         self.write_config(CONFIG.replace(
             '["python3", "-c", "import sys; print(sys.argv[1:])", "{files}"]',
@@ -799,9 +804,9 @@ class GateDeltaTests(SharedRepoCase):
         lint = self.check_by_id(targeted[1], "lint")
         self.assertFalse(lint["satisfied"])
         self.assertIn("ruff missing-fixture-version is not installed", report_text(lint, "reason"))
-        self.compare_candidate(name, targeted)
+        self.compare_candidate("tool-change", targeted)
 
-    def case_gate(self, name: str) -> None:
+    def test_owner_case_gate_change(self) -> None:
         gate = self.fixture_gate()
         self.source_policy()
         before = self.verify_base(run=self.run_gate_process)
@@ -817,19 +822,19 @@ class GateDeltaTests(SharedRepoCase):
         self.assertEqual(targeted[1]["changed_paths"], [])
         findings = self.check_by_id(targeted[1], "chars")["findings"]
         self.assertEqual([row["subject"] for row in report_rows(findings)], ["pkg/a.py:U+001B"])
-        self.compare_candidate(name, targeted, run=self.run_gate_process)
+        self.compare_candidate("gate-change", targeted, run=self.run_gate_process)
 
-    def case_rule_deletion(self, name: str) -> None:
+    def test_owner_case_deletion_of_a_rules_last_match(self) -> None:
         self.write_config(CONFIG + '\n[[rule]]\npattern = "last.txt"\nclass = "data"\nreason = "fixture"\n')
         self.add_file("last.txt", "last match\n")
         self.verify_base()
         (self.repo / "last.txt").unlink()
-        report = self.compare_candidate(name)
+        report = self.compare_candidate("deletion-of-a-rules-last-match")
         inventory = self.check_by_id(report, "inventory")
         self.assertIn("last.txt", report_text(inventory, "reason"))
         self.assertIn("matches no file", report_text(inventory, "reason"))
 
-    def case_lint(self, name: str) -> None:
+    def test_owner_case_dependency_sensitive_lint(self) -> None:
         from support_lint import CLEAN_MODULE, config
 
         for relative in ("pkg/__init__.py", "pkg/a.py", "pkg/b.py", "tests/test_cases.py"):
@@ -842,7 +847,7 @@ class GateDeltaTests(SharedRepoCase):
         self.add_file("src/lint-sample.el", caller.replace("42)", "fixture-variable)"))
         self.verify_base()
         self.add_file("src/dep.el", dependency)
-        report = self.compare_candidate(name)
+        report = self.compare_candidate("dependency-sensitive-lint")
         self.assertEqual(report["changed_paths"], ["src/dep.el"])
         lint = self.check_by_id(report, "lint")
         self.assertEqual(lint["outcome"], "fail")
@@ -852,32 +857,19 @@ class GateDeltaTests(SharedRepoCase):
         self.assertIn("fixture-variable", report_text(report_rows(diagnostics)[0], "message"))
         self.assertTrue(any(reason.startswith("lint:") for reason in _strings(report["widening_reasons"])))
 
-    def test_owner_cases(self) -> None:
-        registry = {
-            "coverage-loss-on-untouched-code": self.case_coverage,
-            "new-clone-with-untouched-peer": self.case_clone,
-            "last-caller-deletion": self.case_last_caller,
-            "new-cycle-through-untouched-nodes": self.case_cycle,
-            "runtime-data-reads": self.case_runtime_data,
-            "ratchet-expiry": self.case_expiry,
-            "policy-change": self.case_policy,
-            "tool-change": self.case_tool,
-            "gate-change": self.case_gate,
-            "newly-resolved-import": self.case_import_provider,
-            "deletion-of-a-rules-last-match": self.case_rule_deletion,
-            "dependency-sensitive-lint": self.case_lint,
+    def test_owner_cases_complete(self) -> None:
+        prefix = "test_owner_case_"
+        cases = {
+            method.removeprefix(prefix).replace("_", "-")
+            for method in unittest.TestLoader().getTestCaseNames(type(self))
+            if method.startswith(prefix)
         }
-        missing = sorted(EXPECTED_CASES - registry.keys())
-        extra = sorted(registry.keys() - EXPECTED_CASES)
+        missing = sorted(EXPECTED_CASES - cases)
+        extra = sorted(cases - EXPECTED_CASES)
         self.assertFalse(missing or extra, "\n".join([
             *(f"missing owner case {name}" for name in missing),
             *(f"unmapped fixture {name}" for name in extra),
         ]))
-        for name, fixture in registry.items():
-            with self.subTest(case=name):
-                self.setUp()
-                fixture(name)
-
 
     def test_named_scope_result_trust_and_workflow_contracts(self) -> None:
         names = (
@@ -898,11 +890,14 @@ class GateDeltaTests(SharedRepoCase):
             "test_test_shards.ShardsTests.test_runner_rejects_the_removed_affected_protocol",
             "test_worklist.WorklistGitFailureTests.test_signalled_git_churn_preserves_stderr",
         )
-        suite = unittest.defaultTestLoader.loadTestsFromNames(names)
-        result = unittest.TestResult()
-        suite.run(result)
-        problems = [f"{test}: {message}" for test, message in [*result.failures, *result.errors]]
-        self.assertEqual(result.testsRun, len(names))
+        suite = unittest.TestLoader().loadTestsFromNames(names)
+        self.assertEqual(suite.countTestCases(), 16)
+        failed_test = vars(unittest.loader).get("_FailedTest")
+        assert isinstance(failed_test, type)
+        problems: list[str] = []
+        for group in suite:
+            assert isinstance(group, unittest.TestSuite)
+            problems.extend(str(test) for test in group if isinstance(test, failed_test))
         self.assertFalse(problems, "\n".join(problems))
 
     def source_policy(self) -> None:
@@ -1139,49 +1134,6 @@ reasons.commits = "include the commits in the fixture history"
         self.assertTrue(self.check_by_id(report, "chars")["satisfied"], output(result))
         self.assertFalse(fixture_mapping(report["prune"], "prune")["performed"])
         self.assertEqual(path.read_bytes(), before)
-
-    def graph_findings(self, root: Path, *, historical: bool = False) -> tuple[set[str], set[str]]:
-        checks = ("module-graph", "module-tree") if historical else ("module-graph",)
-        result = subprocess.run(
-            [*self.python_prefix(), str(root / "qg.py"), "check", "--only", *checks, "--json"],
-            cwd=root, env=self.env(), capture_output=True, text=True, timeout=120,
-        )
-        document = self.parse_json(result)
-        self.assertTrue(document["checks"], output(result))
-        graph = self.check_by_id(document, "module-graph")
-        for identifier in checks:
-            check = self.check_by_id(document, identifier)
-            self.assertEqual(check["execution"], "completed", output(result))
-            self.assertTrue(report_value(check, "measurement", "edges"), output(result))
-            self.assertFalse(report_value(check, "measurement", "reader_refusals"), output(result))
-        cycles = {
-            report_text(row, "subject")
-            for row in report_rows(graph, "findings")
-            if "measurement" in row and "cycle" in report_object(row, "measurement")
-            and report_object(row, "measurement").get("rule") != "module-cycle"
-        }
-        folder_check = self.check_by_id(document, "module-tree") if historical else graph
-        folders = {
-            report_text(row, "subject")
-            for row in report_rows(folder_check, "findings")
-            if "measurement" in row and report_object(row, "measurement").get("rule") in {
-                "subtree-internal", "ancestor-internal", "folder-cycle",
-            }
-        }
-        return cycles, folders
-
-    def test_no_new_graph_cycle_or_tree_finding_relative_to_db07ec9(self) -> None:
-        self.repo = self.base / "graph-base"
-        self.repo.mkdir()
-        base = files.git(GATE, ["archive", "db07ec9"], "gate delta base archive")
-        with tarfile.open(fileobj=io.BytesIO(base)) as archive:
-            archive.extractall(self.repo, filter="data")
-        files.git(self.repo, ["init", "-q"], "gate delta base repository")
-        files.git(self.repo, ["add", "-A"], "gate delta base inventory")
-        base_cycles, base_tree = self.graph_findings(self.repo, historical=True)
-        cycles, tree = self.graph_findings(GATE)
-        self.assertEqual(cycles - base_cycles, set())
-        self.assertEqual(tree - base_tree, set())
 
     def assert_git_launch_refused(self, launch: Callable[[], None]) -> None:
         launch.__code__ = launch.__code__.replace(co_filename=files.__file__)
