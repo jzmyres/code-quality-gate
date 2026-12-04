@@ -36,6 +36,11 @@ its index. The children run concurrently within one wall-clock budget.
 Tests assigned to different children must be independent. A cgroup read error makes the check
 report an error naming the file.
 
+For test-cost confirmation, the adapter runs the requested test alone in one fresh Emacs process
+using the suite's command, environment, Edebug instrumentation, and per-test CPU timing. The adapter
+stages the test name and restricts the suite's selector to that test. A name outside the suite's
+selection fails the child and appears in the error. Policy has no setting for this selection.
+
 Expected ERT results count as passed, unexpected results as failed, and skipped tests are counted
 separately. A passing check requires exit statuses of zero, valid results, at least one executed
 test (`selected - skipped`), and a completed result or skip for every selected test. Unexpected

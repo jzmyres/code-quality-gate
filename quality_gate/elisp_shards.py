@@ -33,13 +33,15 @@ def lisp_string(value: str) -> str:
     return json.dumps(value, ensure_ascii=False)
 
 
-def stage_worker(directory: Path, index: int, workers: int, ready: Path) -> None:
-    """Write a private copy of the ERT driver with its shard coordinates."""
+def stage_worker(directory: Path, index: int, workers: int, ready: Path, only: str | None = None) -> None:
+    """Write a private copy of the ERT driver with its execution settings."""
     source = Path(__file__).with_name("elisp") / "qg-elisp-child.el"
     stage = directory / STAGE_FILENAME
     text = source.read_text(encoding="utf-8").replace("qg-elisp-child", "qg-elisp-stage")
     if workers > 1:
         text += f"\n(setq qg-elisp-stage--shard '({index} {workers} {lisp_string(str(ready))}))\n"
+    if only is not None:
+        text += f"\n(setq qg-elisp-stage--only {lisp_string(only)})\n"
     stage.write_text(text, encoding="utf-8")
 
 
@@ -49,13 +51,15 @@ def _write_status(workdir: Path, status: int | str) -> None:
     staged.rename(workdir / "exit.json")
 
 
-def _launch(shards: _ShardCommands, index: int, workers: int) -> subprocess.Popen[bytes] | None:
+def _launch(
+    shards: _ShardCommands, index: int, workers: int, only: str | None = None,
+) -> subprocess.Popen[bytes] | None:
     workdir = shards.workdir(index)
     workdir.mkdir()
     try:
         temporary = shards.temporary / f"qg-t-{index}"
         temporary.mkdir(mode=0o700)
-        stage_worker(workdir, index, workers, shards.ready)
+        stage_worker(workdir, index, workers, shards.ready, only)
         return subprocess.Popen(
             shards.commands[index], stdin=subprocess.DEVNULL,
             env={**os.environ, "TMPDIR": str(temporary)},
@@ -94,10 +98,10 @@ def _launch_followers(
 
 
 def _supervise() -> None:
-    directory, temporary, commands = json.load(sys.stdin)
+    directory, temporary, commands, only = json.load(sys.stdin)
     limit = len(commands)
     shards = _ShardCommands(Path(directory), Path(temporary), commands)
-    first = _launch(shards, 0, limit)
+    first = _launch(shards, 0, limit, only)
     if first is None:
         return
     pending = {0: first}

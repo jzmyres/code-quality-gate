@@ -22,6 +22,21 @@ SUITE = """\
 """
 
 
+COST_CASES = """\
+(require 'ert)
+(defvar sample-cost-ready nil)
+(defun sample-cost-burn (seconds)
+  (let* ((start (current-cpu-time))
+         (deadline (+ (car start) (ceiling (* seconds (cdr start))))))
+    (while (< (car (current-cpu-time)) deadline))))
+(ert-deftest sample-cost-first ()
+  (setq sample-cost-ready t)
+  (sample-cost-burn 0.01)
+  (should t))
+(ert-deftest sample-cost-middle () (sample-cost-burn 0.01) (should t))
+"""
+
+
 def config(extra: str = "", *, extra_rules: str = "", instrument_suite: bool = False) -> str:
     suite_class = "module" if instrument_suite else "suite"
     return f'''\

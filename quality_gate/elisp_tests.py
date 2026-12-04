@@ -198,6 +198,7 @@ class _Shards:
     directory: Path
     temporary: Path
     translate: ErtTranslator = ert_records
+    only: str | None = None
 
     @property
     def ready(self) -> Path:
@@ -218,7 +219,7 @@ def _run_shards(shards: _Shards, limit: int) -> RunResult:
         emacs_scratch_command(tuple(shards.command(index)), shards.workdir(index))
         for index in range(limit)
     ]
-    request = [str(shards.directory), str(shards.temporary), commands]
+    request = [str(shards.directory), str(shards.temporary), commands, shards.only]
     return run(argv, cwd=shards.root, stdin=json.dumps(request).encode("utf-8"),
                limits=RunLimits(budget_seconds=shards.spec.budget_seconds))
 
@@ -758,12 +759,13 @@ def _finish_shards(
     evidence = RunState(shards.directory).write_merged_result(document)
     reported_version = document["emacs_version"]
     assert isinstance(reported_version, str)
+    records = test_results.translate(shards.translate, document["test_results"])
     return test_results.finish_ert(
         context,
         start,
         _child_status(shards, 0, group),
         evidence=test_results.ErtEvidence(
-            records=test_results.translate(shards.translate, document["test_results"]),
+            records=records,
             evidence=evidence,
             definitions=document["definitions"],
             version=reported_version,
@@ -788,16 +790,22 @@ def _finish_shard_temporary(directory: Path) -> str | None:
     return "; ".join(reasons) or None
 
 
-def _run_tests(context: AdapterContext) -> CheckResult:
+def _run_tests(context: AdapterContext, *, only: str | None = None) -> CheckResult:
     """Run the configured suite and return its check result and evidence."""
     sampler = resources.Sampler()
-    result = _run_suite(context, sampler)
+    result = _run_suite(context, sampler, only=only)
     return test_results.report_resources(
         context, result, sampler, sharded=True,
     )
 
 
-def _run_suite(context: AdapterContext, sampler: resources.Sampler) -> CheckResult:
+def _run_alone(context: AdapterContext, name: str) -> CheckResult:
+    return _run_tests(context, only=name)
+
+
+def _run_suite(
+    context: AdapterContext, sampler: resources.Sampler, *, only: str | None = None,
+) -> CheckResult:
     start = time.monotonic()
     spec = context.check.spec
     assert isinstance(spec, ElispTestsSpec)
@@ -810,7 +818,7 @@ def _run_suite(context: AdapterContext, sampler: resources.Sampler) -> CheckResu
     if collision is not None:
         return collision
     try:
-        limit = default_workers()
+        limit = default_workers() if only is None else 1
     except OSError as error:
         reason = str(error)
         return tests_result(
@@ -823,7 +831,7 @@ def _run_suite(context: AdapterContext, sampler: resources.Sampler) -> CheckResu
         )
     temporary = temporary_test_directory()
     translate: ErtTranslator = deferred_measurement(context.language_drivers, "suite_translation", "lisp")
-    shards = _Shards(spec, context.root, selected, context.evidence_dir, temporary, translate)
+    shards = _Shards(spec, context.root, selected, context.evidence_dir, temporary, translate, only)
     mark_step("Emacs test command")
     try:
         with sampler:
@@ -979,4 +987,5 @@ ADAPTER = AdapterDescriptor(
     runs_suite=True,
     measures="tree",
     layer="no_debt",
+    run_alone=_run_alone,
 )

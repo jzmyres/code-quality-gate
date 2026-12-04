@@ -11,7 +11,10 @@ from types import SimpleNamespace
 from unittest import mock
 
 from support import FixtureCase, GATE, output, report_field, report_rows, report_value
+from support_elisp_tests import COST_CASES, MODULE, config as elisp_config
 from support_python_tests import tests_config
+
+from quality_gate import elisp_tests
 
 
 _SHARD_RUN = json.dumps(["{python}", str(GATE / "quality_gate" / "test_shards.py"), "-s", "tests"])
@@ -51,6 +54,31 @@ class TestCostTests(FixtureCase):
         for name, body in cases:
             source += f"    def {name}(self):\n" + textwrap.indent(body, "    ")
         self.add_file("tests/test_sample.py", source)
+
+    def _add_ert_candidate(self, seconds: str) -> str:
+        (self.repo / "a.py").unlink()
+        config = elisp_config().replace('checks = ["legacy-tests"]', 'checks = ["legacy-tests", "test-cost"]')
+        self.write_config(config + textwrap.dedent("""
+            [checks.test-cost]
+            adapter = "test_cost"
+            tier = 1
+            enforcement = "enforced"
+            requires = "legacy-tests"
+            max_test_cost_medians = 4.0
+            reasons.max_test_cost_medians = "exercise ERT test cost confirmation"
+            """))
+        self.add_file("src/core.el", MODULE)
+        path = "tests/suite.el"
+        batch = "(ert-run-tests-batch-and-exit t)\n"
+        self.add_file(path, COST_CASES + batch)
+        self.commit_all()
+        self.add_file(path, COST_CASES + textwrap.dedent(f"""\
+            (ert-deftest sample-cost-new ()
+              (sample-cost-burn {seconds})
+              (should t))
+            """) + batch)
+        self.enterContext(mock.patch.object(elisp_tests, "default_workers", return_value=1))
+        return "legacy-tests:sample-cost-new"
 
     def _add_timed_cases(self, *cpu_seconds: float, filename: str = "test_sample.py") -> None:
         readings = {f"test_case_{index}": seconds for index, seconds in enumerate(cpu_seconds)}
@@ -198,6 +226,27 @@ class TestCostTests(FixtureCase):
         self.assertEqual(report_value(cost, "measurement", "confirmation"),
                          {"candidates": 1, "rerun": 1, "confirmed": 0, "not_measured": 0})
 
+    def test_ert_candidate_below_the_ceiling_alone_is_not_confirmed(self) -> None:
+        """Confirm ERT cost without state set by another test in the suite."""
+        subject = self._add_ert_candidate("(if sample-cost-ready 0.12 0.01)")
+        cost = self._measure(0, "--diff-base", "HEAD")
+        rows = report_rows(cost, "measurement", "changed_tests")
+        row = next(row for row in rows if row["subject"] == subject)
+        self.assertEqual(row["reading"], "alone")
+        self.assertFalse(report_field(row, bool, "confirmed"))
+        self.assertGreater(report_field(row, float, "in_run_cost_medians"), 4.0)
+        self.assertLess(report_field(row, float, "alone_cost_medians"), 4.0)
+
+    def test_ert_candidate_above_the_ceiling_alone_is_confirmed(self) -> None:
+        """Report a blocking finding when an ERT candidate still burns CPU alone."""
+        subject = self._add_ert_candidate("0.12")
+        cost = self._measure(1, "--diff-base", "HEAD")
+        self.assertEqual(cost["outcome"], "fail", cost["reason"])
+        finding, = [row for row in report_rows(cost, "findings") if row["blocking"]]
+        self.assertEqual(finding["subject"], subject)
+        self.assertEqual(report_value(finding, "measurement", "reading"), "alone")
+        self.assertTrue(report_field(finding, bool, "measurement", "confirmed"))
+
     def _altered_finding(self, extra: str) -> dict[str, object]:
         self._configure(ceiling=255.0, extra=extra, run=_UNITTEST_RUN)
         subject = self._add_expensive_test()
@@ -233,8 +282,10 @@ class TestCostTests(FixtureCase):
         subject = self._add_order_dependent_test(fail_alone=True)
         cost = self._measure(1, "--diff-base", "HEAD")
         self.assertEqual(cost["outcome"], "unsupported")
-        self.assertIn(f"alone run of {subject}: expected outcome passed with CPU seconds, got failed",
-                      str(cost["reason"]))
+        self.assertIn(
+            f"alone run of {subject}: expected outcome passed with CPU seconds, got command exited 1",
+            str(cost["reason"]),
+        )
         self.assertEqual(report_value(cost, "measurement", "confirmation", "not_measured"), 1)
 
     def test_candidate_without_adapter_support_is_not_measured(self) -> None:

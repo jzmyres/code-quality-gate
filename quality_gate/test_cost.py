@@ -8,12 +8,10 @@ from pathlib import Path
 from statistics import median
 from typing import NotRequired, TypedDict
 
-from . import test_shards
 from .adapter_core import ADAPTERS, AdapterContext, AdapterDescriptor
 from .fails_first import discover_changed_tests
 from .files import MeasurementUnavailableError
 from .gate_result import (
-    ERROR,
     measurement_payload,
     CheckResult,
     RatchetRecord,
@@ -259,26 +257,13 @@ class _ConfirmedCosts:
         )
 
 
-def _alone_outcome(row: TestResultRow, name: str) -> str | None:
-    if row["id"] != name:
-        return f"unexpected test {row['id']}"
-    outcome = row["outcome"]
-    if outcome == Outcome.PASSED:
-        return None
-    if outcome == ERROR:
-        return Outcome.ERRORED
-    if outcome in test_shards.FAILED_OUTCOMES:
-        return Outcome.FAILED
-    return outcome
-
-
 def _alone_timing(result: CheckResult, name: str) -> tuple[_Timing | None, str]:
-    measured = _SuiteCosts(result.id, result.adapter)
-    for row in reported_test_rows(result):
-        if outcome := _alone_outcome(row, name):
-            return None, outcome
     if result.outcome != "pass":
         return None, result.reason or result.outcome
+    for row in reported_test_rows(result):
+        if row["id"] != name:
+            return None, f"unexpected test {row['id']}"
+    measured = _SuiteCosts(result.id, result.adapter)
     measured.collect(result)
     return measured.measured.get(name), "no CPU seconds for the selected test"
 

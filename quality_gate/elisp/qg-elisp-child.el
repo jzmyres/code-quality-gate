@@ -16,6 +16,9 @@
 (defvar qg-elisp-child--shard nil
   "Worker index, worker limit and selection handoff path for a staged suite.")
 
+(defvar qg-elisp-child--only nil
+  "Name of the test to run alone in a staged suite.")
+
 (defvar qg-elisp-child--assignment nil
   "Test positions, worker index and worker count for the active shard.")
 
@@ -235,16 +238,28 @@ When IDS is nil, derive it from TESTS."
     (aset report 2 (> workers 1))
     (ert-run-tests-batch (qg-elisp-child--execution-selector selector selection workers))))
 
+(defun qg-elisp-child--run-alone (selector)
+  "Run the staged test alone if it belongs to SELECTOR."
+  (let ((test (cl-find qg-elisp-child--only (ert-select-tests selector t)
+                       :test #'equal :key #'qg-elisp-child--test-id)))
+    (unless test
+      (error "Suite selector did not select test %s" qg-elisp-child--only))
+    (ert-run-tests-batch (list 'member test))))
+
 (defun qg-elisp-child--suite-report (root suite)
   "Load SUITE under ROOT and return its statistics and selection details."
   (let* ((report (vector nil nil nil))
-         (run (when qg-elisp-child--shard
-                (lambda (selector)
-                  (qg-elisp-child--run-shard (or selector t) report)))))
+         (run (cond (qg-elisp-child--only #'qg-elisp-child--run-alone)
+                    (qg-elisp-child--shard
+                     (lambda (selector)
+                       (qg-elisp-child--run-shard selector report)))
+                    (t #'ert-run-tests-batch))))
     (let ((run-test (symbol-function 'ert-run-test)))
       (cl-letf (((symbol-function 'ert-run-test)
                  (lambda (test) (qg-elisp-child--timed-test run-test test))))
-        (cons (qg-elisp-child--run-tests root suite run) (append report nil))))))
+        (cons (qg-elisp-child--run-tests root suite
+                                        (lambda (selector) (funcall run (or selector t))))
+              (append report nil))))))
 
 (defun qg-elisp-child-run (root files suite result-file)
   "Instrument FILES under ROOT, run SUITE and write JSON to RESULT-FILE.

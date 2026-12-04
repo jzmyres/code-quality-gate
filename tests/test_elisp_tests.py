@@ -133,7 +133,7 @@ class ElispTests(FixtureCase):
                 if edit_reports is not None:
                     request = options["stdin"]
                     assert request is not None
-                    directory, _, _ = json.loads(request)
+                    directory, *_ = json.loads(request)
                     edit_reports(Path(directory))
                 return result
             return run(argv, **options)
@@ -165,6 +165,23 @@ class ElispTests(FixtureCase):
         rows = [line.split(maxsplit=2) for path in (self.base / "runs").iterdir()
                 for line in path.read_text().splitlines()]
         return [(name, pid, Path(directory)) for name, pid, directory in rows]
+
+    def test_run_alone_rejects_an_unknown_test_name(self) -> None:
+        """Name the missing test in the staged child's failure."""
+        self.use_workers(3)
+        policy_config = adapters.load_config(self.repo)
+        check = policy_config.checks["legacy-tests"]
+        files = ["src/core.el"]
+        context = AdapterContext(
+            self.repo, policy_config, check, files, {files[0]: "module"}, "fixture", {}, self.base,
+            language_drivers=adapters.language_drivers(), inventory_files=files,
+        )
+        name = "missing-ert-case"
+        run_alone = collector.ADAPTER.run_alone
+        assert run_alone is not None, "ERT adapter lacks run_alone"
+        result = run_alone(context, name)
+        self.assertEqual(result.outcome, "fail")
+        self.assertIn(name, result.reason or "")
 
     def test_seven_tests_run_once_in_selector_order_across_three_children(self) -> None:
         self.use_workers(3)

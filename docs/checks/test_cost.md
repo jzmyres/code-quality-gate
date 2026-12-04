@@ -35,14 +35,15 @@ ceiling was not measured.
 Unchanged tests are judged on their CPU cost in the suite run. Changed tests within their
 applicable limit pass on that evidence. Test-cost re-runs changed tests outside the limit one at a
 time in sorted `SUITE:TEST_ID` order. Both unittest entry points use `--only` to run the selected ID
-in a fresh process with the suite command, environment and coverage instrumentation. Each re-run
-uses a temporary evidence directory, which is removed after reading the result. The suite's original
-evidence is preserved. The re-run's CPU seconds divided by the original check median determine
-whether the violation is confirmed.
+in a fresh process with the suite command, environment and coverage instrumentation. ERT uses the
+same suite command, environment and Edebug instrumentation as its full run, with the adapter staging
+the selected test name. Each re-run uses a temporary evidence directory, which is removed after
+reading the result. The suite's original evidence is preserved. The re-run's CPU seconds divided by
+the original check median determine whether the violation is confirmed.
 
 A re-run that fails or yields unusable evidence leaves test-cost `not measured`, with the suite,
 test ID and outcome in the reason. A candidate from an adapter without single-test execution,
-including ERT and pytest, also leaves the check `not measured` and names the adapter. Once the
+including pytest, also leaves the check `not measured` and names the adapter. Once the
 test-cost budget has elapsed, remaining candidates are reported as `not measured`.
 
 An over-budget test needs a baseline entry keyed by `SUITE:TEST_ID` with a bound.
