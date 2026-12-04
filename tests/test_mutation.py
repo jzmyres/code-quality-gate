@@ -30,8 +30,8 @@ class MutationRunnerTests(unittest.TestCase):
         (self.root / "sample" / "__init__.py").write_text("", encoding="utf-8")
         (self.root / "tests").mkdir()
 
-    def source(self, code: str, module: str = "decision.py") -> None:
-        (self.root / "sample" / module).write_text(code, encoding="utf-8")
+    def source(self, code: str) -> None:
+        (self.root / "sample" / "decision.py").write_text(code, encoding="utf-8")
 
     def write_tests(self, code: str) -> None:
         (self.root / "tests" / "test_sample.py").write_text(code, encoding="utf-8")
@@ -43,12 +43,13 @@ class MutationRunnerTests(unittest.TestCase):
             "    def test_child(self):\n"
             "        root = str(pathlib.Path(__file__).resolve().parent.parent)\n"
             f"        code = {child!r}\n"
-            "        result = subprocess.run([sys.executable, '-I', '-c', code, root], "
+            "        result = subprocess.run([sys.executable, '-I', '-X', "
+            "f'qg-mutation-test={self.id()}', '-c', code, root], "
             "capture_output=True, text=True)\n"
             f"        {assertion}\n"
         )
 
-    def write_child_test(self, body: str, assertion: str) -> None:
+    def write_child_test(self, body: str) -> None:
         child = (
             "import sys, unittest\nsys.path.insert(0, sys.argv[1])\n"
             "from sample.decision import decision\n"
@@ -57,7 +58,7 @@ class MutationRunnerTests(unittest.TestCase):
             + "".join(f"        {line}\n" for line in body.splitlines())
             + "unittest.main(argv=[sys.argv[0]])\n"
         )
-        self.write_parent_child(child, assertion)
+        self.write_parent_child(child, "self.assertEqual(result.returncode, 0)")
 
     def write_parent_fixture(self, methods: str) -> None:
         self.write_tests(
@@ -73,16 +74,15 @@ class MutationRunnerTests(unittest.TestCase):
         target: str,
         *,
         operator: str = "comparison",
-        module: str = "decision.py",
     ) -> mutation.Decision:
-        return mutation.Decision(name, f"sample/{module}", function, operator, target, "fixture decision")
+        return mutation.Decision(name, "sample/decision.py", function, operator, target, "fixture decision")
 
     def run_fixture(self, *decisions: mutation.Decision, timeout: float = 4) -> mutation.Report:
         with contextlib.redirect_stdout(io.StringIO()):
             return mutation.run_mutations(self.root, decisions, timeout=timeout, workers=1)
 
     def assert_child_assertion_kills(self, name: str, body: str) -> None:
-        self.write_child_test(body, "self.assertEqual(result.returncode, 0)")
+        self.write_child_test(body)
         report = self.run_fixture(self.decision(name, "decision", "return True", operator="opposite_return"))
         self.assertTrue(report.passed, str(report))
         self.assertEqual(report.outcomes[0].status, "killed")
@@ -99,9 +99,7 @@ class MutationRunnerTests(unittest.TestCase):
 
     def test_probe_attributes_a_child_process_hit_to_the_parent_test(self) -> None:
         self.source("def decision():\n    return True\n")
-        self.write_child_test(
-            "self.assertTrue(decision())", "self.assertEqual(result.returncode, 0)"
-        )
+        self.write_child_test("self.assertTrue(decision())")
         self.run_targeted_fixture("child_hit")
 
     def test_targeted_kill_skips_the_full_suite(self) -> None:

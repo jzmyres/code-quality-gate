@@ -66,6 +66,7 @@ class Finding:
     measurement: dict[str, object] | None = None
     locations: tuple[Location, ...] | None = None
     kind: str = "metric"
+    threshold: float | None = field(default=None, kw_only=True)
 
 
 @dataclass(frozen=True)
@@ -84,9 +85,9 @@ class Domain:
     subjects: tuple[str, ...] | None = None
 
     @classmethod
-    def all(cls, description: str = "the complete subject domain") -> "Domain":
+    def all(cls) -> "Domain":
         """Treat every unobserved baseline entry as inside the measured subject domain."""
-        return cls(None, description)
+        return cls(None, "the complete subject domain")
 
     @classmethod
     def of_files(
@@ -212,7 +213,7 @@ def _subject_paths(entry: BaselineEntry, root: Path, adapter: str) -> tuple[str,
         return tuple(entry.extras.get(BASELINE_FILES, ()))
     if adapter == AdapterName.MODULE_TREE:
         return _cycle_paths(entry.subject)
-    if adapter == AdapterName.COMMAND:
+    if adapter in {AdapterName.COMMAND, AdapterName.TEST_COST}:
         return ()
     return _file_subject_paths(entry.subject, root, adapter)
 
@@ -304,7 +305,10 @@ class _Evaluation:
     exceptions: bool
 
 
-_BASELINE_KEYS = ("check", "metric_version", "entry")
+_BASELINE_CHECK = "check"
+_METRIC_VERSION_FIELD = "metric_version"
+_BASELINE_ENTRIES = "entry"
+_BASELINE_KEYS = (_BASELINE_CHECK, _METRIC_VERSION_FIELD, _BASELINE_ENTRIES)
 
 
 def _baseline_error(path: Path, key: str, expected: str, actual: str) -> GateError:
@@ -332,7 +336,7 @@ def _read_baseline(path: Path) -> dict[str, object]:
 def _check_header(
     path: Path, baseline: dict[str, object], check_id: str, metric_version: str
 ) -> None:
-    expected = {"check": check_id, "metric_version": metric_version}
+    expected = {_BASELINE_CHECK: check_id, _METRIC_VERSION_FIELD: metric_version}
     for key, want in expected.items():
         value = baseline.get(key)
         where = f"{want!r} (the configured check)"
@@ -404,7 +408,7 @@ def _entry_bound(path: Path, where: str, raw: dict[str, object]) -> float:
 
 
 def _entry_reason(path: Path, where: str, raw: dict[str, object]) -> str:
-    reason = raw.get("reason", "")
+    reason = raw.get(_BASELINE_REASON, "")
     if isinstance(reason, str):
         return reason
     raise _baseline_error(
@@ -415,20 +419,24 @@ def _entry_reason(path: Path, where: str, raw: dict[str, object]) -> str:
 def _entry_expires(
     path: Path, where: str, raw: dict[str, object]
 ) -> datetime.date | None:
-    if "expires" not in raw:
+    if _BASELINE_EXPIRY not in raw:
         return None
-    expires = _date_value(raw["expires"])
+    expires = _date_value(raw[_BASELINE_EXPIRY])
     if expires is not None:
         return expires
     raise _baseline_error(
         path,
         f"{where}.expires",
         "a TOML date",
-        describe(raw["expires"]),
+        describe(raw[_BASELINE_EXPIRY]),
     )
 
 
-_BASELINE_ENTRY_KEYS = ("subject", "bound", "reason", "expires")
+_BASELINE_SUBJECT = "subject"
+_BASELINE_BOUND = "bound"
+_BASELINE_REASON = "reason"
+_BASELINE_EXPIRY = "expires"
+_BASELINE_ENTRY_KEYS = (_BASELINE_SUBJECT, _BASELINE_BOUND, _BASELINE_REASON, _BASELINE_EXPIRY)
 
 
 def _parse_baseline_entry(
@@ -582,10 +590,10 @@ def load_baseline(
                 f"{path}: {key}: unknown key; allowed keys: {allowed}"
             )
     _check_header(path, baseline, metric.check_id, metric.metric_version)
-    raw_entries = baseline.get("entry", [])
+    raw_entries = baseline.get(_BASELINE_ENTRIES, [])
     if not isinstance(raw_entries, list):
         raise _baseline_error(
-            path, "entry", "an array of tables", describe(raw_entries)
+            path, _BASELINE_ENTRIES, "an array of tables", describe(raw_entries)
         )
     entries: list[BaselineEntry] = []
     seen: set[str] = set()
@@ -660,14 +668,13 @@ def _write_atomic(path: Path, text: str) -> None:
         raise GateError(f"cannot write baseline {path}: {error}") from error
 
 
-def write_baseline(
-    path: Path,
+def baseline_bytes(
     entries: list[BaselineEntry],
     *,
     check_id: str,
     metric_version: str,
 ) -> bytes:
-    """Write the check header and entries atomically so a failed write preserves prior data."""
+    """Serialize baseline entries with their check and metric identity."""
     lines = [
         f"check = {_toml_value(check_id)}",
         f"metric_version = {_toml_value(metric_version)}",
@@ -687,9 +694,20 @@ def write_baseline(
         for key in sorted(entry.extras):
             lines.append(f"{key} = {_toml_value(entry.extras[key])}")
         lines.append("")
-    text = "\n".join(lines)
-    _write_atomic(path, text)
-    return text.encode("utf-8")
+    return "\n".join(lines).encode("utf-8")
+
+
+def write_baseline(
+    path: Path,
+    entries: list[BaselineEntry],
+    *,
+    check_id: str,
+    metric_version: str,
+) -> bytes:
+    """Write the check header and entries atomically so a failed write preserves prior data."""
+    raw = baseline_bytes(entries, check_id=check_id, metric_version=metric_version)
+    _write_atomic(path, raw.decode("utf-8"))
+    return raw
 
 
 def _subject_label(subject: str, descriptor: _RatchetDescriptor | None, *, has_entry: bool) -> str:
@@ -715,12 +733,6 @@ def _within(value: float, bound: float, direction: str) -> bool:
     if direction == "min":
         return value >= bound
     return value <= bound
-
-
-def _outside(value: float, threshold: float, direction: str) -> bool:
-    if direction == "min":
-        return value < threshold
-    return value > threshold
 
 
 def tighter_bound(revision: float, candidate: float, direction: str) -> float:
@@ -839,6 +851,8 @@ def _finite_inputs(
             f"bound {entry.bound!r}",
         )
     for finding in findings:
+        if finding.threshold is not None:
+            _require_finite(finding.threshold, f"{prefix}: {finding.subject}: non-finite threshold")
         if isinstance(finding.value, bool) or not isinstance(finding.value, (int, float)):
             raise UnsupportedError(f"{prefix}: {finding.subject}: expected a measured number for bound")
         _require_finite(
@@ -1033,7 +1047,7 @@ def _max_verdict(
     rule: _VerdictRule,
 ) -> _Verdict:
     threshold = rule.threshold
-    outside = _outside(finding.value, threshold, "max")
+    outside = finding.value > threshold
     valid = _valid_entry(entry, finding.value, "max", expired=expired)
     passes = (not outside) or valid
     blocking = (not passes) and rule.enforcement == "enforced"
@@ -1104,6 +1118,8 @@ def _evaluate_finding(
     baseline: _BaselineIndex,
     rule: _VerdictRule,
 ) -> _Verdict:
+    if finding.threshold is not None:
+        rule = replace(rule, threshold=finding.threshold)
     direction = _subject_direction(rule.descriptor, direction, finding.subject)
     entry = baseline.by_subject.get(finding.subject)
     if direction == "min":
@@ -1315,7 +1331,7 @@ def _needs_recording(finding: FindingResult) -> bool:
     return not finding.covered_by_baseline and (
         finding.error is not None
         or finding.direction == "min"
-        or _outside(finding.value, finding.threshold, finding.direction)
+        or finding.value > finding.threshold
     )
 
 

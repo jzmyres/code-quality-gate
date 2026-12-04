@@ -12,23 +12,25 @@ import tomllib
 import tarfile
 import unittest
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 from types import FrameType
 from typing import Unpack
 from unittest import mock
 
+from support import fixture_mapping
 from support import report_array, report_object
 from support import report_rows, report_text, report_value
 from support import (
     BASE_CONFIG, GATE, PYTHON_TEST_HEADER, FixtureCase,
-    RunOptions, UncheckedGitLaunchError, baseline_text, output,
+    RunOptions, UncheckedGitLaunchError, baseline_text, fixture_check, output,
 )
 
 from quality_gate import (
     checks, comments, env_surface, files, module_graph, python_lang, runner, source_chars, tools,
 )
 from quality_gate import gate_result, ratchet
-from quality_gate.json_input import array, mapping
+from quality_gate.json_input import array
 from quality_gate.json_input import field as json_field
 from quality_gate.policy import CheckDef, Config
 
@@ -186,7 +188,7 @@ type _CheckRun = tuple[subprocess.CompletedProcess[str], dict[str, object]]
 
 
 def _rows(value: object) -> list[dict[str, object]]:
-    return [mapping(row, "report row") for row in array(value, "report rows")]
+    return [fixture_mapping(row, "report row") for row in array(value, "report rows")]
 
 
 def _text(value: object) -> str:
@@ -198,13 +200,14 @@ def _strings(value: object) -> list[str]:
 
 
 def _graph_aggregates(measurement: object) -> dict[str, object]:
-    summary = mapping(measurement, "graph measurement").copy()
+    summary = fixture_mapping(measurement, "graph measurement").copy()
     for aggregate, detail in _GRAPH_DETAIL.items():
         summary[aggregate] = len(array(summary.pop(detail), detail))
     for aggregate, detail in _GRAPH_TOTALS.items():
         if detail in summary:
             summary[aggregate] = sum(
-                json_field(value, int, detail) for value in mapping(summary.pop(detail), detail).values()
+                json_field(value, int, detail)
+                for value in fixture_mapping(summary.pop(detail), detail).values()
             )
     summary.pop("tree", None)
     if "directory_rollups" in summary:
@@ -219,7 +222,7 @@ def _graph_aggregates(measurement: object) -> dict[str, object]:
 def _test_rows(check: object) -> list[dict[str, object]]:
     return [
         {name: value for name, value in row.items() if name not in {
-            "duration_seconds", "worker_pid", "started_at", "ended_at",
+            "duration_seconds", "cpu_seconds", "worker_pid", "started_at", "ended_at",
             "peak_rss_mib", "samples", "memory_reason",
         }}
         for row in _rows(check)
@@ -228,7 +231,7 @@ def _test_rows(check: object) -> list[dict[str, object]]:
 
 def _diagnostics(check: object) -> dict[str, object]:
     return {
-        name: value for name, value in mapping(check, "diagnostics").items()
+        name: value for name, value in fixture_mapping(check, "diagnostics").items()
         if name not in {"argv", "output_bytes", "output_tail", "output_truncated"}
     }
 
@@ -317,6 +320,25 @@ run = ["python3", "-c", "raise SystemExit(1)"]
     def record_detail(self, reason: str = "seed detail debt") -> _CheckRun:
         return self.run_json("--full", "--record", "detail", "--reason", reason)
 
+    def test_recordable_check_requires_a_verdict_and_a_baseline_for_findings(self) -> None:
+        without_baseline = fixture_check("detail")
+        check = replace(without_baseline, baseline=self.repo / "detail.toml")
+        failure = gate_result.check_result(check, None, "fail")
+        self.assertIs(checks._recordable_check(check, failure), check)
+
+        incomplete = gate_result.check_result(check, None, "error", execution="error")
+        with self.assertRaisesRegex(checks.GateError, r"^detail: incomplete measurement \(error\)$"):
+            checks._recordable_check(check, incomplete)
+
+        passed = gate_result.check_result(without_baseline, None, "pass")
+        for missing in (None, without_baseline):
+            with self.subTest(has_check=missing is not None):
+                self.assertIsNone(checks._recordable_check(missing, passed))
+                with self.assertRaisesRegex(
+                    checks.GateError, "^detail: has findings but no baseline key in the policy$",
+                ):
+                    checks._recordable_check(missing, failure)
+
     def test_record_writes_only_detail_and_full_check_passes(self) -> None:
         self.record_fixture()
         policy = self.config_path.read_bytes()
@@ -328,7 +350,7 @@ run = ["python3", "-c", "raise SystemExit(1)"]
         self.assertEqual(result.returncode, 0, output(result))
         self.assertEqual(report["scope"], "record")
         self.assertEqual(
-            list(mapping(mapping(report["record"], "record")["entries"], "entries").items()),
+            list(fixture_mapping(fixture_mapping(report["record"], "record")["entries"], "entries").items()),
             [("detail", 1), ("chars", 1)],
         )
         self.assertIn("detail: recorded 1 entry", result.stderr)
@@ -347,7 +369,7 @@ run = ["python3", "-c", "raise SystemExit(1)"]
         recorded = self.paths["chars"].read_bytes()
         result, report = self.record_detail()
         self.assertEqual(result.returncode, 0, output(result))
-        self.assertEqual(mapping(report["record"], "record")["entries"], {})
+        self.assertEqual(fixture_mapping(report["record"], "record")["entries"], {})
         self.assertEqual(self.paths["chars"].read_bytes(), recorded)
 
     def test_record_reason_with_delete_character_round_trips(self) -> None:
@@ -371,11 +393,11 @@ run = ["python3", "-c", "raise SystemExit(1)"]
         result, report = self.record_detail()
 
         self.assertEqual(result.returncode, 1, output(result))
-        reason = _text(mapping(report["record"], "record")["reason"])
+        reason = _text(fixture_mapping(report["record"], "record")["reason"])
         self.assertRegex(reason, r"^(chars|.*/character-baseline\.toml): ")
         self.assertIn(diagnostic, result.stderr)
         self.assertIn(reason, result.stderr)
-        self.assertEqual(mapping(report["record"], "record")["entries"], {})
+        self.assertEqual(fixture_mapping(report["record"], "record")["entries"], {})
         self.assertEqual(
             {name: path.read_bytes() for name, path in self.paths.items()},
             before | (expected_edits or {}),
@@ -386,6 +408,17 @@ run = ["python3", "-c", "raise SystemExit(1)"]
     def test_record_refuses_a_check_without_baseline_key(self) -> None:
         self.record_fixture(chars_baseline=False)
         self.assert_record_refused("no baseline")
+        self.assertFalse((self.repo / "character-baseline.toml").exists())
+
+    def test_record_skips_a_clean_check_without_baseline_key(self) -> None:
+        self.record_fixture(chars_baseline=False)
+        self.add_file("a.py", "# ordinary text\n")
+
+        result, report = self.record_detail()
+
+        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(self.check_by_id(report, "chars")["outcome"], "pass")
+        self.assertEqual(report_value(report, "record", "entries"), {"detail": 1})
         self.assertFalse((self.repo / "character-baseline.toml").exists())
 
     def test_record_refuses_an_unmeasured_subject(self) -> None:
@@ -499,7 +532,8 @@ class GateDeltaTests(FixtureCase):
         )
 
     def tool_env(self) -> dict[str, str]:
-        return {"QG_TOOLS_DIR": str(self.tools_dir), "QG_AGENT": "0"}
+        self.use_tool_cache(self.tools_dir)
+        return self.env()
 
     def config_for_gate(self) -> str:
         return CONFIG.replace(SHARD_COMMAND, shard_command(self.gate))
@@ -507,7 +541,8 @@ class GateDeltaTests(FixtureCase):
     def run_gate(self, *args: str) -> _CheckRun:
         if self.gate == GATE:
             return self.run_json(*args, env=self.tool_env())
-        argv = [*self.python_prefix(), str(self.gate / "qg.py"), "--repo", str(self.repo)]
+        argv = [*self.python_prefix(), str(self.gate / "qg.py"),
+                "--tools-dir", str(self.tools_dir), "--repo", str(self.repo)]
         child = subprocess.run(
             [*argv, "check", "--json", *args],
             cwd=self.repo, env=self.env(self.tool_env()), capture_output=True, text=True, timeout=120,
@@ -524,8 +559,8 @@ class GateDeltaTests(FixtureCase):
         self.assertIs(document["dirty"], expr2=False)
         return document
 
-    def measured_src(self, document: dict[str, object], check: str) -> dict[str, object]:
-        return mapping(self.check_by_id(document, check)["measurement"], "measurement")
+    def measured_src(self, document: dict[str, object]) -> dict[str, object]:
+        return fixture_mapping(self.check_by_id(document, "graph")["measurement"], "measurement")
 
     def compare_fields(self, case: str, path: str, targeted: object, full: object) -> None:
         if isinstance(targeted, dict) and isinstance(full, dict):
@@ -680,7 +715,7 @@ class GateDeltaTests(FixtureCase):
         self.add_file("pkg/b.py", "import pkg.new_provider\n")
         self.write_case("", "self.assertTrue(True)")
         before = self.verify_base()
-        self.assertEqual(self.measured_src(before, "graph")["edges"], [])
+        self.assertEqual(self.measured_src(before)["edges"], [])
         self.add_file("pkg/new_provider.py", "import pkg.b\n")
         component = self.assert_graph_rebind(name, "pkg/new_provider.py")
         self.assertCountEqual(component, ["pkg/b.py", "pkg/new_provider.py"])
@@ -748,7 +783,7 @@ class GateDeltaTests(FixtureCase):
         diagnostics = self.check_by_id(before, "lint")["diagnostics"]
         self.assertEqual(report_value(diagnostics, "argv"), [str(self.ruff_binary()), "--version"])
         self.assertIn("ruff ", report_text(diagnostics, "output_tail"))
-        self.set_lock_field("ruff", "version", "missing-fixture-version")
+        self.set_tool_version("ruff", "missing-fixture-version")
         targeted = self.run_gate("--base", self.revision, "--diff-base", self.revision)
         lint = self.check_by_id(targeted[1], "lint")
         self.assertFalse(lint["satisfied"])
@@ -885,10 +920,10 @@ commits = 5
         result, document = self.run_gate("--only", "chars", "--diff-base", base)
 
         self.assertEqual(result.returncode, 0, output(result))
-        measurement = mapping(document["history"], "history")
+        measurement = fixture_mapping(document["history"], "history")
         self.assertEqual(measurement["range"], {"newest": document["revision"], "oldest": base, "commits": 2})
         self.assertEqual(
-            mapping(measurement["files"], "history files")["pkg/a.py"],
+            fixture_mapping(measurement["files"], "history files")["pkg/a.py"],
             {"revisions": 2, "added": 2, "deleted": 1},
         )
         self.assertEqual(measurement["functions"], [])
@@ -976,7 +1011,7 @@ commits = 5
                 ledger = self.base / "prune.jsonl"
                 result, report = self.run_gate(*args, "--prune", "chars", "--ledger", str(ledger))
                 self.assertEqual(result.returncode, 0, output(result))
-                self.assertTrue(mapping(report["prune"], "prune")["performed"])
+                self.assertTrue(fixture_mapping(report["prune"], "prune")["performed"])
                 self.assertEqual(report["decision"], "accepted")
                 self.assertEqual(report["obligations"], verification["obligations"])
                 rejected, explicit = self.run_gate("--full")
@@ -1005,7 +1040,7 @@ commits = 5
 
         self.assertEqual(result.returncode, 2, output(result))
         self.assertIn(str(ledger), _text(report["error"]))
-        self.assertFalse(mapping(report["prune"], "prune")["performed"])
+        self.assertFalse(fixture_mapping(report["prune"], "prune")["performed"])
         self.assertEqual(path.read_bytes(), before)
 
     def test_prune_records_dirty_ledger_end_after_changing_a_clean_baseline(self) -> None:
@@ -1017,7 +1052,7 @@ commits = 5
         result, report = self.run_gate("--prune", "chars", "--ledger", str(ledger))
 
         self.assertEqual(result.returncode, 0, output(result))
-        self.assertTrue(mapping(report["prune"], "prune")["performed"])
+        self.assertTrue(fixture_mapping(report["prune"], "prune")["performed"])
         self.assertNotEqual(path.read_bytes(), before)
         record = json.loads(ledger.read_text(encoding="utf-8"))
         self.assertEqual(record["start"], {"revision": head, "dirty": False})
@@ -1067,9 +1102,9 @@ commits = 5
                     record = json.loads(ledger.read_text(encoding="utf-8"))
                     self.assertFalse(record["start"]["dirty"])
                     self.assertTrue(record["end"]["dirty"])
-                self.assertIs(mapping(report["prune"], "prune")["performed"], changed)
+                self.assertIs(fixture_mapping(report["prune"], "prune")["performed"], changed)
                 self.assertEqual(
-                    mapping(report["prune"], "prune")["reason"],
+                    fixture_mapping(report["prune"], "prune")["reason"],
                     f"{failed_check}: {error}" if changed else error,
                 )
                 self.assertEqual(result.returncode, 2 if changed else 1, output(result))
@@ -1088,7 +1123,7 @@ commits = 5
         self.assertEqual(result.returncode, 2, output(result))
         self.assertEqual(report["decision"], "error")
         self.assertIn("fixture ledger failure", _text(report["error"]))
-        self.assertTrue(mapping(report["prune"], "prune")["performed"])
+        self.assertTrue(fixture_mapping(report["prune"], "prune")["performed"])
         self.assertNotEqual(path.read_bytes(), before)
         publish.assert_called_once_with(ledger, mock.ANY)
 
@@ -1123,7 +1158,7 @@ commits = 5
                 self.assertEqual(report["scope"], "prune")
                 self.assertEqual(report["decision"], "error")
                 self.assertIn(diagnostic, _text(report["error"]))
-                self.assertFalse(mapping(report["prune"], "prune")["performed"])
+                self.assertFalse(fixture_mapping(report["prune"], "prune")["performed"])
                 self.assertEqual(path.read_bytes(), before)
                 if with_ledger:
                     record = json.loads(ledger.read_text(encoding="utf-8").splitlines()[-1])
@@ -1147,7 +1182,7 @@ commits = 5
         self.assertIn(diagnostic, result.stderr)
         self.assertEqual(self.check_by_id(report, "hygiene")["execution"], "error")
         self.assertTrue(self.check_by_id(report, "chars")["satisfied"], output(result))
-        self.assertFalse(mapping(report["prune"], "prune")["performed"])
+        self.assertFalse(fixture_mapping(report["prune"], "prune")["performed"])
         self.assertEqual(path.read_bytes(), before)
 
     def graph_findings(self, root: Path) -> tuple[set[str], set[str]]:

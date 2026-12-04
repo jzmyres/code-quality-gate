@@ -14,10 +14,11 @@ import stat
 import sys
 from collections import deque
 from collections.abc import Callable, Iterable, Iterator, Mapping
+from contextlib import suppress
 from dataclasses import dataclass, field
 from itertools import product
 from pathlib import Path, PurePosixPath
-from typing import Protocol, TypedDict, runtime_checkable
+from typing import NotRequired, Protocol, TypedDict, runtime_checkable
 
 from .policy import (
     STANDALONE_BUILTINS as STANDALONE_BUILTINS,
@@ -38,7 +39,7 @@ PYTHON_SUFFIX = ".py"
 ELISP_SUFFIX = ".el"
 SHEBANG_LIMIT = 4096
 SOURCE_LANGUAGE_BY_SUFFIX = {
-    ".py": "python",
+    PYTHON_SUFFIX: "python",
     ".sh": "bash",
     ".bash": "bash",
     ".el": "lisp",
@@ -84,7 +85,6 @@ INTERPRETER_LANGUAGE = dict.fromkeys(
 ) | {"python": "python", "emacs": "lisp"}
 _PYTHON_INTERPRETER = re.compile(r"python(?:3(?:\.[0-9]+)?)?")
 _INTERPRETER_VERSION = re.compile(r"[0-9]+(?:\.[0-9]+)*$")
-DIFF_BASE_ENV = "QG_DIFF_BASE"
 BUILTIN_RESULT_KINDS = (*STANDALONE_BUILTINS, "module-contracts")
 _SHEBANG_ENV = "env"
 _TYPE_NAMES = {
@@ -274,16 +274,17 @@ class DiffBaseOverride:
     def pin(self, root: Path, references: Iterable[str]) -> None:
         """Resolve requested comparison references before a check can move them."""
         if self.base is None and self.error is None:
-            for ref in dict.fromkeys(references):
-                if ref not in self.policy_bases:
-                    self.policy_bases[ref] = verified_commit(root, ref)
+            for ref in references:
+                self.policy_revision(root, ref)
 
-    def for_scope(
-        self, root: Path, policy_base: str, *, override: bool = True
-    ) -> DiffBase:
-        """The override for a scope that takes it, else the policy base."""
-        if not override:
-            return self._policy_base(root, policy_base)
+    def policy_revision(self, root: Path, reference: str) -> tuple[str | None, str]:
+        """Resolve a policy reference once before using it to judge changes."""
+        if reference not in self.policy_bases:
+            self.policy_bases[reference] = verified_commit(root, reference)
+        return self.policy_bases[reference]
+
+    def for_scope(self, root: Path, policy_base: str) -> DiffBase:
+        """Return the resolved override or the policy base for a diff check."""
         if self.error is not None:
             raise self.error
         if self.base is not None:
@@ -291,9 +292,7 @@ class DiffBaseOverride:
         return self._policy_base(root, policy_base)
 
     def _policy_base(self, root: Path, policy_base: str) -> DiffBase:
-        if policy_base not in self.policy_bases:
-            self.policy_bases[policy_base] = verified_commit(root, policy_base)
-        commit, problem = self.policy_bases[policy_base]
+        commit, problem = self.policy_revision(root, policy_base)
         if commit is None:
             raise GateError(
                 f"base {policy_base!r}: expected an existing revision, {problem}"
@@ -301,16 +300,14 @@ class DiffBaseOverride:
         return DiffBase(commit, "base")
 
 
-def resolve_diff_base(root: Path, explicit: str | None = None) -> DiffBaseOverride:
-    """Resolve QG_DIFF_BASE once, keeping a failure for each diff check."""
-    source = "--diff-base" if explicit is not None else DIFF_BASE_ENV
-    value = explicit if explicit is not None else os.environ.get(DIFF_BASE_ENV)
+def resolve_diff_base(root: Path, value: str | None = None) -> DiffBaseOverride:
+    """Resolve --diff-base once, keeping a failure for each diff check."""
     if value is None:
         return DiffBaseOverride()
     if not value.strip():
         return DiffBaseOverride(
             error=ConfigError(
-                f"{source} {value!r}: expected a commit id, "
+                f"--diff-base {value!r}: expected a commit id, "
                 "got an empty value"
             )
         )
@@ -318,23 +315,22 @@ def resolve_diff_base(root: Path, explicit: str | None = None) -> DiffBaseOverri
     if commit is None:
         return DiffBaseOverride(
             error=ConfigError(
-                f"{source} {value!r}: expected an existing commit, "
+                f"--diff-base {value!r}: expected an existing commit, "
                 f"{problem}"
             )
         )
-    return DiffBaseOverride(base=DiffBase(commit, source))
+    return DiffBaseOverride(base=DiffBase(commit, "--diff-base"))
 
 
 def diff_base(
     root: Path,
     policy_base: str,
     *,
-    override: bool = True,
     resolved: DiffBaseOverride | None = None,
 ) -> DiffBase:
     """The commit a diff check judges from, once for every check that diffs.
 
-    QG_DIFF_BASE names the change the caller judges: a runner's item base, a
+    --diff-base names the change the caller judges: a runner's item base, a
     landing check's main commit, or CI's pushed base.  It replaces the policy
     base and never falls back to it, so an unusable value is an error.  A check
     whose scope judges the whole tree keeps its policy base.  A run passes its
@@ -343,7 +339,7 @@ def diff_base(
     choice = (
         resolved if resolved is not None else resolve_diff_base(root)
     )
-    return choice.for_scope(root, policy_base, override=override)
+    return choice.for_scope(root, policy_base)
 
 
 def _staged_entries(root: Path) -> list[GitFile]:
@@ -523,15 +519,25 @@ def format_class_names(names: list[str]) -> str:
     return ", ".join(names) or "none"
 
 
+class CheckSelectionReport(TypedDict):
+    """Expose the selected and omitted inputs of a bounded check."""
+    selected: dict[str, str]
+    left_out: dict[str, str]
+    reason: str
+    selected_count: NotRequired[int]
+
+
 @dataclass
 class CheckSelection:
     """Retain included and omitted paths with the reason a check has a restricted input."""
     selected: dict[str, str]
     left_out: dict[str, str]
     reason: str
-    def report(self) -> dict[str, object]:
+    def report(self) -> CheckSelectionReport:
         """Serialize class counts and omissions for a bounded evidence record."""
-        return {"selected": self.selected.copy(), "left_out": self.left_out.copy(), "reason": self.reason}
+        return CheckSelectionReport(
+            selected=self.selected.copy(), left_out=self.left_out.copy(), reason=self.reason,
+        )
 
 
 def requested_scope(
@@ -729,12 +735,12 @@ def _python_shebang(first_line: str, path: Path | str) -> bool:
 
 def is_python_blob(relative: str, content: bytes) -> bool:
     """Classify a regular Git blob by the same suffix and shebang as the worktree."""
-    return relative.endswith(".py") or _python_shebang(bounded_shebang(content), relative)
+    return relative.endswith(PYTHON_SUFFIX) or _python_shebang(bounded_shebang(content), relative)
 
 
 def is_python_program(root: Path, relative: str) -> bool:
     """Classify a path by suffix or an eligible Python interpreter directive."""
-    if relative.endswith(".py"):
+    if relative.endswith(PYTHON_SUFFIX):
         return True
     path = root / relative
     try:
@@ -767,6 +773,14 @@ def read_utf8(root: Path, relative: str) -> str:
         raise GateError(f"cannot read {relative}: {error}") from error
 
 
+def _read_regular_at(parent: int, name: str, *, nonregular: str) -> bytes:
+    handle = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+    with os.fdopen(handle, "rb") as stream:
+        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+            raise GateError(nonregular)
+        return stream.read()
+
+
 def read_regular(root: Path, relative: str) -> bytes | None:
     """Read bytes from a regular repository entry while rejecting unsafe substitutions."""
     parent = -1
@@ -775,16 +789,43 @@ def read_regular(root: Path, relative: str) -> bytes | None:
         name = PurePosixPath(relative).name
         if not stat.S_ISREG(os.stat(name, dir_fd=parent, follow_symlinks=False).st_mode):
             return None
-        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
-        with os.fdopen(fd, "rb") as stream:
-            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
-                raise GateError(f"cannot scan {relative}: expected a regular file")
-            return stream.read()
+        return _read_regular_at(parent, name, nonregular=f"cannot scan {relative}: expected a regular file")
     except OSError as error:
         raise GateError(f"cannot scan {relative}: {error}") from error
     finally:
         if parent >= 0:
             os.close(parent)
+
+
+def replace_measured_file(root: Path, relative: str, raw: bytes, expected: str) -> bool:
+    """Replace an unchanged regular input via its open parent, preserving a byte no-op."""
+    try:
+        parent = parent_fd(root, relative)
+        try:
+            name = PurePosixPath(relative).name
+            nonregular = f"{name}: expected a regular baseline"
+            prior = _read_regular_at(parent, name, nonregular=nonregular)
+            if hashlib.sha256(prior).hexdigest() != expected:
+                raise GateError(f"{name}: baseline changed after measurement")
+            if prior == raw:
+                return False
+            temporary = f".{name}.{os.urandom(12).hex()}"
+            handle = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=parent)
+            try:
+                with os.fdopen(handle, "wb") as stream:
+                    stream.write(raw)
+                if _read_regular_at(parent, name, nonregular=nonregular) != prior:
+                    raise GateError(f"{name}: baseline changed before replacement")
+                os.replace(temporary, name, src_dir_fd=parent, dst_dir_fd=parent)
+            except BaseException:
+                with suppress(OSError):
+                    os.unlink(temporary, dir_fd=parent)
+                raise
+            return True
+        finally:
+            os.close(parent)
+    except OSError as error:
+        raise GateError(f"{relative}: cannot replace measured file: {error}") from error
 
 
 def _stat_stamp(info: os.stat_result) -> tuple[int, ...]:
@@ -962,20 +1003,6 @@ def _known_names(names: Iterable[str]) -> str:
     return ", ".join(names) or "none"
 
 
-_CLASS_MESSAGES = {
-    (True, False): (
-        "classes.{name}: code class lists no check "
-        "(expected at least one check id)"
-    ),
-}
-
-_FILE_CLASS_MESSAGES = {
-    (True, False): (
-        "{relative}: code file classified as {class_name} "
-        "(rule {pattern})"
-    ),
-}
-
 _FILE_HIT_MESSAGES = {
     0: "{relative}: unclassified (no rule matches)",
     1: None,
@@ -1046,11 +1073,11 @@ class _InventoryValidator:
                         f"classes.{name}: unknown check {check_id!r} "
                         f"(known checks: {known})"
                     )
-            message = _CLASS_MESSAGES.get(
-                (class_def.code, bool(class_def.checks))
-            )
-            if message is not None:
-                self.violations.append(message.format(name=name))
+            if class_def.code and not class_def.checks:
+                self.violations.append(
+                    f"classes.{name}: code class lists no check "
+                    "(expected at least one check id)"
+                )
 
     def _check_rules(self) -> None:
         known = _known_names(sorted(self.config.classes))
@@ -1090,16 +1117,10 @@ class _InventoryValidator:
         if relative in self.gitlinks:
             return
         source = self._record_source(relative)
-        if source is None:
-            return
-        message = _FILE_CLASS_MESSAGES.get((source.code, class_def.code))
-        if message is not None:
+        if source is not None and source.code and not class_def.code:
             self.violations.append(
-                message.format(
-                    relative=relative,
-                    class_name=repr(rule.class_name),
-                    pattern=repr(rule.pattern),
-                )
+                f"{relative}: code file classified as {rule.class_name!r} "
+                f"(rule {rule.pattern!r})"
             )
 
     def _record_source(self, relative: str) -> _SourceClassification | None:
@@ -1201,6 +1222,9 @@ _INVENTORY_OUTCOMES = {
         ("inventory: {files} files match {rules} rules",),
     ),
 }
+
+
+_INVENTORY_ERROR = next(kind for kind in _INVENTORY_OUTCOMES if execution_outcome(kind).error)
 
 
 def _inventory_lines(
@@ -1343,7 +1367,7 @@ def hygiene_result(root: Path, config: Config) -> _HygieneResult:
             [f"hygiene: {error}"],
             "",
             ok=False,
-            execution="error",
+            execution=_INVENTORY_ERROR,
             argv=error.argv if isinstance(error, GitInspectionError) else None,
         )
     unexpected = _publication_violations(ignored, config)

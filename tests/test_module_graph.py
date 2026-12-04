@@ -1,6 +1,7 @@
 """Run dependency fixtures through the Python, Lisp and shell readers."""
 from __future__ import annotations
 
+import ast
 import json
 import os
 import subprocess
@@ -17,6 +18,7 @@ from pathlib import Path, PurePosixPath
 from typing import NotRequired, TypedDict, Unpack
 from unittest import mock
 
+from support import fixture_mapping
 from support import (
     BASE_CONFIG,
     GATE,
@@ -26,6 +28,7 @@ from support import (
     report_array,
     report_object,
     report_rows,
+    report_strings,
     report_text,
     report_value,
 )
@@ -47,7 +50,7 @@ from quality_gate import files as inventory
 from quality_gate.adapters import load_config
 from quality_gate.files import CheckSelection
 from quality_gate.gate_result import CheckResult
-from quality_gate.json_input import array, mapping
+from quality_gate.json_input import JsonObject, array
 from quality_gate.json_input import field as json_field
 from quality_gate.ratchet import FindingResult
 
@@ -55,18 +58,18 @@ __all__ = ()
 
 
 type _Row = Mapping[str, object]
-type _EditTree = Callable[[shell_lang.ShellNode], None]
+type _EditTree = Callable[[JsonObject], None]
 type _TreePath = tuple[str | int, ...]
 
 
 def _measure_python_graph(
     root: Path, modules: list[str], spec: module_graph._GraphSpec,
-) -> tuple[dict[str, object], list[module_graph.Cycle], list[module_graph.Edge], list[module_graph.Edge]]:
+) -> tuple[_Row, list[module_graph.Cycle], list[module_graph.Edge], list[module_graph.Edge]]:
     extraction = module_graph._dependencies(
-        root, modules,
+        root, dict.fromkeys(modules, "python"),
         execution=module_graph.GraphExecution(driver_for=module_graph.edge_driver(adapters.language_drivers())),
     )
-    return module_graph._measure_graph(extraction, spec)
+    return module_graph._measure_graph(extraction, spec, test_sources=frozenset())
 type _ShellDeclaration = tuple[_TreePath | str | None, str, str, str | None, str | None]
 
 
@@ -88,18 +91,18 @@ def _ratchet_rows(result: CheckResult) -> list[FindingResult]:
 
 
 def _shell_entry(node: object, key: str | int) -> object:
-    return array(node, "shell syntax")[key] if isinstance(key, int) else mapping(node, key)[key]
+    return array(node, "shell syntax")[key] if isinstance(key, int) else fixture_mapping(node, key)[key]
 
 
 def edge(source: str, target: str, line: int, kind: str = "import") -> dict[str, str | int]:
     return {"source": source, "target": target, "line": line, "kind": kind}
 
 
-def shell_literal(value: str) -> shell_lang.ShellNode:
+def shell_literal(value: str) -> dict[str, object]:
     return {"Type": "Lit", "Value": value}
 
 
-def shell_quote(*parts: str | _Row) -> shell_lang.ShellNode:
+def shell_quote(*parts: str | _Row) -> dict[str, object]:
     return {
         "Type": "DblQuoted",
         "Parts": [shell_literal(part) if isinstance(part, str) else part for part in parts],
@@ -108,7 +111,7 @@ def shell_quote(*parts: str | _Row) -> shell_lang.ShellNode:
 
 def shell_call(
     line: int, *words: str | tuple[str, Sequence[_Row]], script: str,
-) -> shell_lang.ShellNode:
+) -> dict[str, object]:
     lines = script.encode().splitlines(keepends=True)
     offset = sum(map(len, lines[:line - 1]))
     cursor = 0
@@ -122,17 +125,17 @@ def shell_call(
     return {"Cmd": {"Type": "CallExpr", "Pos": {"Line": line}, "Args": args}}
 
 
-def shell_tree(*statements: shell_lang.ShellNode) -> runner.RunResult:
+def shell_tree(*statements: dict[str, object]) -> runner.RunResult:
     return shell_json({"Type": "File", "Stmts": statements})
 
 
-def shell_dirname(line: int, script: str) -> shell_lang.ShellNode:
-    zero: shell_lang.ShellNode = {"Type": "ParamExp", "Short": True, "Param": {"Value": "0"}}
+def shell_dirname(line: int, script: str) -> dict[str, object]:
+    zero: dict[str, object] = {"Type": "ParamExp", "Short": True, "Param": {"Value": "0"}}
     call = shell_call(line, "dirname", ('"$0"', [shell_quote(zero)]), script=script)
     return {"Type": "CmdSubst", "Stmts": [call]}
 
 
-def shell_bash_source() -> shell_lang.ShellNode:
+def shell_bash_source() -> dict[str, object]:
     return {"Type": "ParamExp", "Param": {"Value": "BASH_SOURCE"}, "Exp": {
         "Op": "%", "Word": {"Parts": [shell_literal("/*")]},
     }}
@@ -164,25 +167,11 @@ def reachable(pairs: set[tuple[str, str]], start: str, end: str) -> bool:
     return False
 
 
-def subject(rule: str, boundary: str | None, source: str, target: str, kind: str) -> str:
-    return json.dumps([rule, boundary, source, target, kind], separators=(",", ":"))
+def subject(source: str, target: str, kind: str) -> str:
+    return json.dumps(["file-cycle", None, source, target, kind], separators=(",", ":"))
 
 
 class ModuleGraphTests(FixtureCase):
-    def test_folder_ownership_prefers_unique_declarations_to_containing_folders(self) -> None:
-        modules = {
-            "declared": policy.ModuleDef(("first/*.py", "second/*.py"), (), ()),
-            "overlapping": policy.ModuleDef(("second/*.py",), (), ()),
-        }
-        paths = frozenset({"first/api.py", "second/util.py", "third/nested/worker.py", "root.py"})
-
-        self.assertEqual(module_graph.folder_ownership(modules, paths), {
-            "first/api.py": "declared",
-            "second/util.py": "second",
-            "third/nested/worker.py": "third/nested",
-            "root.py": ".",
-        })
-
     def test_src_layout_absolute_and_relative_imports(self) -> None:
         self.configure_graph()
         self.write_config('python_import_roots = ["src"]\n' + self.config_path.read_text())
@@ -248,7 +237,7 @@ class ModuleGraphTests(FixtureCase):
                 shadowed = state != "initial"
                 report = module_graph._dependencies(
                     self.repo,
-                    [caller, parent, child, target, namespace_child],
+                    dict.fromkeys((caller, parent, child, target, namespace_child), "python"),
                     selection=module_graph._DependencyInputs(python_import_roots=("high", "low", ".")),
                     execution=module_graph.GraphExecution(driver_for=module_graph.edge_driver(adapters.language_drivers())),
                 ).report()
@@ -275,7 +264,7 @@ class ModuleGraphTests(FixtureCase):
         self.add_file(target, "")
         graph = module_graph._dependencies(
             self.repo,
-            [source, target],
+            dict.fromkeys((source, target), "python"),
             selection=module_graph._DependencyInputs(python_import_roots=("src",)),
             execution=module_graph.GraphExecution(driver_for=module_graph.edge_driver(adapters.language_drivers())),
         ).report()
@@ -289,6 +278,146 @@ class ModuleGraphTests(FixtureCase):
                             "__package__ or a literal package name"),
             ],
         )
+
+    def test_graph_resolves_importlib_aliases_in_their_lexical_scope(self) -> None:
+        source, target = "pkg/caller.py", "pkg/target.py"
+        self.add_file(source, "import importlib as library\n"
+                              "from importlib import import_module as load\n"
+                              "library.import_module('pkg.target')\n"
+                              "load('pkg.target')\n"
+                              "def nested():\n"
+                              "    from importlib import import_module as local\n"
+                              "    local('pkg.target')\n"
+                              "def shadowed(load, library):\n"
+                              "    load(runtime_name)\n"
+                              "    library.import_module(runtime_name)\n"
+                              "def class_parent():\n"
+                              "    class Reader:\n"
+                              "        def load(self, name):\n"
+                              "            return name\n"
+                              "        def read(self):\n"
+                              "            return load('pkg.target')\n"
+                              "load(runtime_name)\n")
+        self.add_file(target, "")
+
+        graph = self.dependency_report([source, target])
+
+        self.assertCountEqual(report_rows(graph, "edges"),
+                              [edge(source, target, line) for line in (3, 4, 7, 16)])
+        self.assertCountEqual(
+            [(row["file"], row["line"], row["message"]) for row in report_rows(graph, "reader_refusals")],
+            [
+                (source, line, "dynamic import not measured: callable binding is unresolved")
+                for line in (9, 10)
+            ] + [(source, 17, "dynamic import not measured: module name must be a string literal")],
+        )
+
+    def test_graph_ignores_named_helpers_but_refuses_unresolved_reexports(self) -> None:
+        helper, caller, reexport = "pkg/helpers.py", "pkg/caller.py", "pkg/reexport.py"
+        self.add_file(helper, "def import_module(root, name):\n"
+                              "    return root / name\n"
+                              "import_module(root, name)\n")
+        self.add_file(caller, "from helpers import import_module\n"
+                              "from reexport import import_module as load\n"
+                              "import_module(root, name)\n"
+                              "load(name)\n"
+                              "def isolated():\n"
+                              "    namespace = dict()\n"
+                              "    exec(code, namespace)\n"
+                              "    exec(code, {})\n")
+        self.add_file(reexport, "from importlib import import_module\n")
+
+        graph = self.dependency_report([helper, caller, reexport])
+
+        self.assertCountEqual(report_rows(graph, "edges"),
+                              [edge(caller, helper, 1), edge(caller, reexport, 2)])
+        self.assertEqual(
+            [(row["file"], row["line"], row["message"]) for row in report_rows(graph, "reader_refusals")],
+            [(caller, 4, "dynamic import not measured: callable binding is unresolved")],
+        )
+
+    def test_graph_refuses_a_loader_alias_with_competing_bindings(self) -> None:
+        source, target = "pkg/caller.py", "pkg/target.py"
+        self.add_file(source, "if choose_loader:\n"
+                              "    from importlib import import_module as load\n"
+                              "else:\n"
+                              "    from helpers import show as load\n"
+                              "load('pkg.target')\n")
+        self.add_file(target, "")
+
+        graph = self.dependency_report([source, target])
+
+        self.assertEqual(graph["edges"], [])
+        self.assertEqual(
+            [(row["file"], row["line"], row["message"]) for row in report_rows(graph, "reader_refusals")],
+            [(source, 5, "dynamic import not measured: callable binding is unresolved")],
+        )
+
+    def test_graph_refuses_a_helper_with_computed_namespace_access(self) -> None:
+        source = "pkg/caller.py"
+        helper = "def import_module(name):\n    return name\n"
+        diagnostic = "dynamic import not measured: callable binding is unresolved"
+        for mutation in (
+            "globals()[loader_name] = replacement\n",
+            "namespace = None\nexec(code, namespace)\n",
+            "exec(*arguments)\n",
+            "exec(code)\n",
+            "namespace = dict()\nexec((evaluated := code), namespace)\n",
+        ):
+            with self.subTest(mutation=mutation):
+                self.add_file(source, helper + mutation + "import_module(name)\n")
+                graph = self.dependency_report([source])
+                count = 3 + mutation.count("\n")
+                refusals = [(row["file"], row["line"], row["message"])
+                            for row in report_rows(graph, "reader_refusals")]
+                self.assertEqual(refusals, [(source, count, diagnostic)])
+
+    def test_graph_binding_proof_respects_a_lexical_assignment(self) -> None:
+        tree = ast.parse("import importlib as reader\n"
+                         "def isolated():\n"
+                         "    reader = other\n"
+                         "    reader.import_module('target')\n"
+                         "reader.import_module('target')\n")
+        declaration, isolated, module_call = tree.body
+        assert isinstance(declaration, ast.Import)
+        assert isinstance(isolated, ast.FunctionDef)
+        assert isinstance(module_call, ast.Expr)
+        nested = isolated.body[1]
+        assert isinstance(nested, ast.Expr)
+        assert isinstance(nested.value, ast.Call) and isinstance(module_call.value, ast.Call)
+        spelling = ("reader", "import_module")
+        evidence = python_lang._ModuleLoaderEvidence(
+            {spelling: declaration}, {"reader": {isolated.lineno}},
+            python_lang._syntax_parents(list(ast.walk(tree))),
+        )
+        self.assertIsNone(evidence.prove(nested.value, spelling))
+        self.assertIs(evidence.prove(module_call.value, spelling), declaration)
+
+    def test_graph_from_import_requires_an_in_scope_helper_provider(self) -> None:
+        source, helper = "pkg/consumer.py", "pkg/helpers.py"
+        contents = "from helpers import import_module\nimport_module(root, name)\n"
+        self.add_file(source, contents)
+        helper_file = self.add_file(helper, "def import_module(root, name): return root / name\n")
+        declaration, statement = ast.parse(contents).body
+        assert isinstance(declaration, ast.ImportFrom)
+        assert isinstance(statement, ast.Expr) and isinstance(statement.value, ast.Call)
+        discovery = python_lang._PythonDiscovery(
+            module_graph.PythonImports(self.repo, (".",)), python_lang._repository_finder(),
+        )
+        evidence = python_lang._ModuleLoaderEvidence({}, {}, {})
+        scoped = python_lang._ModuleImportResolver(
+            discovery, Path(source), {str(helper_file): helper}, evidence, [declaration], local_helper=False,
+        )
+        self.assertIsNone(scoped.from_import(statement.value, declaration))
+        outside = replace(scoped, providers={})
+        self.assertEqual(outside.from_import(statement.value, declaration),
+                         python_lang.DynamicImport(statement.value, "callable binding is unresolved"))
+
+    def dependency_report(self, paths: list[str]) -> Mapping[str, object]:
+        return module_graph._dependencies(
+            self.repo, dict.fromkeys(paths, "python"),
+            execution=module_graph.GraphExecution(driver_for=module_graph.edge_driver(adapters.language_drivers())),
+        ).report()
 
     def test_graph_rejects_unusable_import_root(self) -> None:
         self.configure_graph()
@@ -530,7 +659,7 @@ reason = "package measured by the graph"
         self.add_file("caller.py", "from lib import outside\nimport lib.outside\nfrom lib import *\n")
 
     def assert_out_of_scope_submodule_graph(self) -> _Row:
-        graph = mapping(self.graph(0)["measurement"], "measurement")
+        graph = fixture_mapping(self.graph(0)["measurement"], "measurement")
         self.assertNotIn("lib/outside.py", array(graph["modules"], "modules"))
         self.assertEqual(graph["edges"], [
             edge("caller.py", "lib/__init__.py", 1),
@@ -936,7 +1065,7 @@ sh
         for target in targets:
             self.add_file(target, "")
 
-        def parse(content: bytes, filename: str) -> shell_lang.ShellNode:
+        def parse(content: bytes, filename: str) -> JsonObject:
             tree = shell_syntax.GRAPH_SHELL_PARSER(content, filename)
             if filename == source and edit_tree is not None:
                 edit_tree(tree)
@@ -945,8 +1074,8 @@ sh
         with mock.patch.dict(os.environ, self.default_tool_env()):
             return module_graph._dependencies(
                 self.repo,
-                [],
-                selection=module_graph._DependencyInputs(shell_modules=[source, *targets], parse_shell=parse),
+                dict.fromkeys((source, *targets), "bash"),
+                selection=module_graph._DependencyInputs(parse_shell=parse),
                 execution=module_graph.GraphExecution(driver_for=module_graph.edge_driver(adapters.language_drivers())),
             ).report()
 
@@ -957,21 +1086,29 @@ sh
         *,
         nested_heads: Sequence[int] | set[int] = (),
     ) -> None:
+        from quality_gate.graph_evidence import UnresolvedDiagnostic
+
         for line, (field, kind, operand, target, reason) in enumerate(declarations, 1):
             with self.subTest(line=line, field=field):
-                unresolved: list[tuple[str, str, str | None]] = [(kind, operand, reason)] if reason else []
-                if line in nested_heads:
-                    unresolved.append(("execute", "dirname", reason))
+                unresolved: list[UnresolvedDiagnostic] = []
+                if reason is not None:
+                    references = [(kind, operand)]
+                    if line in nested_heads:
+                        references.append(("execute", "dirname"))
+                    unresolved = [
+                        UnresolvedDiagnostic(
+                            file="main.sh", line=line, kind=kind, operand=operand, reason=reason,
+                            message=f"shell {kind}: target is outside the parser",
+                        )
+                        for kind, operand in references
+                    ]
                 self.assertEqual(
                     [row for row in report_rows(report, "edges") if row["line"] == line],
                     [edge("main.sh", target, line, kind)] if target else [],
                 )
                 self.assertCountEqual(
                     [row for row in report_rows(report, "unresolved") if row["line"] == line],
-                    [{
-                        "file": "main.sh", "line": line, "kind": kind, "operand": operand, "reason": reason,
-                        "message": f"shell {kind}: target is outside the parser",
-                    } for kind, operand, reason in unresolved],
+                    unresolved,
                 )
         for key in ("edges", "unresolved"):
             self.assertTrue(
@@ -1007,7 +1144,7 @@ sh
         ]
         commands = [head + operand for head, _, operand, _, _ in fixtures]
 
-        def edit_tree(tree: shell_lang.ShellNode) -> None:
+        def edit_tree(tree: JsonObject) -> None:
             for statement, (head, _, _, field, value) in zip(
                 report_rows(tree, "Stmts"), fixtures, strict=True
             ):
@@ -1019,7 +1156,7 @@ sh
                     target = _shell_entry(target, key)
                 last = keys[-1]
                 assert isinstance(last, str)
-                mapping(target, last)[last] = value
+                fixture_mapping(target, last)[last] = value
 
         positive = self.shell_fixture_report(commands, [target])
         self.assert_shell_fixture(positive, [
@@ -1049,7 +1186,7 @@ sh
         commands = [command for command, *_ in declarations]
         targets = [hyphen, plus, target]
 
-        def edit_tree(tree: shell_lang.ShellNode) -> None:
+        def edit_tree(tree: JsonObject) -> None:
             for statement, (*_, head) in zip(report_rows(tree, "Stmts"), declarations, strict=True):
                 if head is not None:
                     report_rows(report_rows(statement, "Cmd", "Args")[0], "Parts")[0]["Value"] = head
@@ -1220,7 +1357,7 @@ reason = "Shell option lookalike measured by the graph"
         statement = shell_call(1, "source", ('"${BASH_SOURCE%/*}"/sibling.sh', [
             shell_quote({"Type": "ParamExp", "Exp": {"Op": "%"}}), shell_literal("/sibling.sh"),
         ]), script=script)
-        call = mapping(statement["Cmd"], "command")
+        call = fixture_mapping(statement["Cmd"], "command")
         word, operand = report_rows(call, "Args")
         for args, detail in (
             ([None], "field Args must contain objects"),
@@ -1269,7 +1406,7 @@ reason = "Shell option lookalike measured by the graph"
         statement = shell_call(1, "source", "./sibling.sh", script=script)
         assigned_script = "value=1 " + script
         assigned = shell_call(1, "source", "./sibling.sh", script=assigned_script)
-        mapping(assigned["Cmd"], "command")["Assigns"] = [{"Value": {"Parts": [shell_literal("1")]}}]
+        fixture_mapping(assigned["Cmd"], "command")["Assigns"] = [{"Value": {"Parts": [shell_literal("1")]}}]
         redirected = {**statement, "Redirs": [{"Word": {"Parts": [shell_literal("out")]}}]}
         fixtures = [
             (script, statement, ("Stmts",), b""),
@@ -1328,7 +1465,7 @@ reason = "Shell option lookalike measured by the graph"
                 if isinstance(last, int):
                     del array(node, "shell syntax")[last]
                 else:
-                    del mapping(node, last)[last]
+                    del fixture_mapping(node, last)[last]
                 trees["main.sh"] = shell_json(damaged)
                 check = self.shell_graph(1, trees, replay={
                     "main.sh": runner.RunResult((), "completed", 0, stdout=printed),
@@ -1338,6 +1475,26 @@ reason = "Shell option lookalike measured by the graph"
                     "main.sh: shfmt parser tree does not reproduce the file", report_text(check, "reason")
                 )
                 self.assertNotIn("measurement", check)
+
+    def test_module_graph_shell_resolves_source_in_block(self) -> None:
+        self.configure_graph(shell=True)
+        script = "{ source ./sibling.sh; }\n"
+        self.add_file("main.sh", script)
+        self.add_file("sibling.sh", "")
+        statement = shell_call(1, "source", "./sibling.sh", script=script)
+        trees = {
+            "main.sh": shell_tree({"Cmd": {"Type": "Block", "Stmts": [statement]}}),
+            "sibling.sh": shell_tree(),
+        }
+        check = self.shell_graph(0, trees)
+        self.assertEqual(
+            report_value(check, "measurement", "edges"), [edge("main.sh", "sibling.sh", 1, "source")]
+        )
+        trees["main.sh"] = shell_tree({"Cmd": {"Type": "Block"}})
+        damaged = self.shell_graph(1, trees, replay={
+            "main.sh": runner.RunResult((), "completed", 0, stdout=b"{ }\n"),
+        })
+        self.assertIn("shfmt parser tree does not reproduce the file", report_text(damaged, "reason"))
 
     def test_module_graph_shell_fails_when_shfmt_cannot_print_json(self) -> None:
         self.configure_graph(shell=True)
@@ -1420,6 +1577,122 @@ reason = "Shell option lookalike measured by the graph"
         self.assert_elisp_outcomes(report_object(self.graph(0), "measurement"), [
             edge("a.el", "b.el", 2, "deferred-require"),
         ])
+
+    def test_checkout_relative_elisp_load_edges(self) -> None:
+        self.configure_graph(elisp=True)
+        self.add_file("tests/runner.el", (
+            "(defconst fixture-root (file-name-directory (or load-file-name buffer-file-name)))\n"
+            '(defvar sibling-root (expand-file-name "../fixtures/"\n'
+            "                     (file-name-directory (or load-file-name buffer-file-name))))\n"
+            "(defun later ()\n"
+            '  (load (expand-file-name "init.el" fixture-root) nil t)\n'
+            '  (load-file (expand-file-name "setup.el" sibling-root)))\n'
+            '(load (expand-file-name "startup" sibling-root))\n'
+        ))
+        for target in ("tests/init.el", "fixtures/setup.el", "fixtures/startup.el", "init.el"):
+            self.add_file(target, "")
+        self.assert_elisp_outcomes(report_object(self.graph(0), "measurement"), [
+            edge("tests/runner.el", "fixtures/setup.el", 6, "deferred-path-load"),
+            edge("tests/runner.el", "fixtures/startup.el", 7, "path-load"),
+            edge("tests/runner.el", "tests/init.el", 5, "deferred-path-load"),
+        ])
+
+    def test_checkout_relative_elisp_load_selects_only_the_reaching_suite(self) -> None:
+        self.configure_graph('suites = ["tests/*-suite.el"]\n', elisp=True)
+        reaching, unrelated = "tests/reaching-suite.el", "tests/unrelated-suite.el"
+        self.add_file(reaching, "(require 'fixture-directory)\n(require 'fixture-loader)\n")
+        self.add_file(unrelated, "(require 'fixture-directory)\n")
+        self.add_file("tests/fixture-directory.el", (
+            '(defconst fixture-root (expand-file-name "../startup/"\n'
+            "                         (file-name-directory (or load-file-name byte-compile-current-file))))\n"
+            "(provide 'fixture-directory)\n"
+        ))
+        loader = "helpers/nested/loader.el"
+        self.add_file(loader, (
+            "(require 'fixture-directory)\n"
+            "(defun fixture-load ()\n"
+            '  (load (expand-file-name "early-init.el" fixture-root) nil t)\n'
+            '  (load (expand-file-name "init.el" fixture-root) nil t))\n'
+            "(provide 'fixture-loader)\n"
+        ))
+        self.add_file("startup/early-init.el", "")
+        self.add_file("startup/init.el", "(require 'startup-core)\n")
+        self.add_file("startup/core.el", "(provide 'startup-core)\n")
+        self.add_file("helpers/startup/init.el", "")
+        self.commit_all()
+        for target in ("startup/early-init.el", "startup/init.el", "startup/core.el"):
+            with self.subTest(target=target):
+                path = self.repo / target
+                original = path.read_text(encoding="utf-8")
+                path.write_text(original + "(defconst fixture-answer 2)\n", encoding="utf-8")
+                result, document = self.run_json("--only", "module-graph", "--base", "HEAD")
+                self.git("restore", "--source=HEAD", "--staged", "--worktree", target)
+                self.assertEqual(result.returncode, 0, output(result))
+                self.assertEqual(report_strings(document, "changed_paths"), [target])
+                rows = report_rows(self.check_by_id(document, "module-graph"), "measurement", "edges")
+                pairs = {(report_text(row, "source"), report_text(row, "target")) for row in rows}
+                selected = {suite for suite in (reaching, unrelated) if reachable(pairs, suite, target)}
+                self.assertEqual(selected, {reaching})
+                self.assertIn(edge(loader, "startup/early-init.el", 3, "deferred-path-load"), rows)
+                self.assertIn(edge(loader, "startup/init.el", 4, "deferred-path-load"), rows)
+
+    def test_checkout_relative_elisp_load_reports_dynamic_and_missing_targets(self) -> None:
+        self.configure_graph(elisp=True)
+        self.add_file("runner.el", (
+            "(defconst fixture-root (file-name-directory (or load-file-name buffer-file-name)))\n"
+            "(defun later (name)\n"
+            "  (load (expand-file-name name fixture-root))\n"
+            '  (load-file (expand-file-name "missing.el" fixture-root)))\n'
+            "(defun shadowed (fixture-root)\n"
+            '  (load (expand-file-name "init.el" fixture-root)))\n'
+            "(defvar assigned-root (file-name-directory load-file-name))\n"
+            '(setq assigned-root (getenv "FIXTURE_DIRECTORY"))\n'
+            '(load-file (expand-file-name "init.el" assigned-root))\n'
+            "(require 'base-one)\n"
+            "(require 'base-two)\n"
+            '(load-file (expand-file-name "init.el" conflicting-root))\n'
+        ))
+        self.add_file("init.el", "")
+        for provider in ("base-one", "base-two"):
+            self.add_file(f"{provider}.el", (
+                "(defconst conflicting-root (file-name-directory load-file-name))\n"
+                f"(provide '{provider})\n"
+            ))
+        report = report_object(self.graph(0), "measurement")
+        self.assertEqual(report_rows(report, "edges"), [
+            edge("runner.el", "base-one.el", 10, "require"),
+            edge("runner.el", "base-two.el", 11, "require"),
+        ])
+        dynamic, missing, shadowed, assigned, ambiguous = report_rows(report, "unresolved")
+        self.assertEqual(dynamic["line"], 3)
+        self.assertIn("computed", report_text(dynamic, "reason"))
+        self.assertEqual(missing["line"], 4)
+        self.assertIn("no measured target", report_text(missing, "reason"))
+        self.assertEqual(shadowed["line"], 6)
+        self.assertIn("computed expanded load base", report_text(shadowed, "reason"))
+        self.assertEqual(assigned["line"], 9)
+        self.assertIn("computed expanded load base", report_text(assigned, "reason"))
+        self.assertEqual(ambiguous["line"], 12)
+        self.assertIn("ambiguous expanded load base", report_text(ambiguous, "reason"))
+
+    def test_checkout_relative_elisp_load_reports_a_base_outside_the_checkout(self) -> None:
+        self.configure_graph(elisp=True)
+        self.add_file("init.el", "")
+        self.add_file("runner.el", (
+            '(defconst fixture-root (expand-file-name "../"\n'
+            "                          (file-name-directory (or load-file-name buffer-file-name))))\n"
+            "(defun later ()\n"
+            '  (load (expand-file-name "init.el" fixture-root) nil t))\n'
+            f'(defvar absolute-root "{self.base.as_posix()}/")\n'
+            '(load-file (expand-file-name "init.el" absolute-root))\n'
+        ))
+        report = report_object(self.graph(0), "measurement")
+        self.assertEqual(report_rows(report, "edges"), [])
+        outside, absolute = report_rows(report, "unresolved")
+        self.assertEqual(outside["line"], 4)
+        self.assertIn("base escapes the checkout", report_text(outside, "reason"))
+        self.assertEqual(absolute["line"], 6)
+        self.assertIn("base is not checkout-relative", report_text(absolute, "reason"))
 
     def test_module_graph_elisp_deferred_require_cycle(self) -> None:
         self.configure_graph(elisp=True)
@@ -2244,9 +2517,11 @@ enforcement = "enforced"
         self.assertEqual(program_edges, [])
 
     def test_module_graph_classes_list_is_required(self) -> None:
-        key = "checks.module-graph"
+        self.configure_graph()
+        configured = self.read_file("quality-gate.toml")
+        self.write_config(configured.replace('classes = ["python"]', "classes = []"))
         with self.assertRaisesRegex(policy.ConfigError, r"classes.*expected.*got"):
-            module_graph._module_graph_spec({"classes": []}, self.repo, self.config_path, key)
+            load_config(self.repo)
 
     def test_module_graph_unknown_class(self) -> None:
         self.configure_graph()
@@ -2298,7 +2573,7 @@ enforcement = "enforced"
         for source, target in (
             ("tests/test_adapters.py", "tests/support_python_tests.py"),
             ("tests/test_cli.py", "tests/support_crap.py"),
-            ("tests/test_cli.py", "tests/support_speculative_generality.py"),
+            ("tests/test_speculative_generality.py", "tests/support_speculative_generality.py"),
             ("tests/test_pytest_mutation.py", "tests/support_mutation.py"),
             ("tests/test_shell_crap.py", "tests/support_python_tests.py"),
         ):
@@ -2369,7 +2644,7 @@ enforcement = "enforced"
         for row in occurrences:
             source, target, kind = (report_text(row, key) for key in ("source", "target", "kind"))
             if reachable(pairs, target, source):
-                expected[subject("file-cycle", None, source, target, kind)].append(row)
+                expected[subject(source, target, kind)].append(row)
         self.assertEqual(
             [finding["subject"] for finding in report_rows(check, "findings")],
             sorted(expected, key=json.loads),
@@ -3226,7 +3501,7 @@ sh ./caller.sh
         self.assertEqual(original_witness["measurement"], current_witness["measurement"])
         self.assert_edge_rows(report_rows(check, "measurement", "edges"), occurrences)
         added = self.assert_cycle_subjects(check, occurrences) - original
-        self.assertEqual(added, {subject("file-cycle", None, "lisp/core.el", "apps/start.py", "require")})
+        self.assertEqual(added, {subject("lisp/core.el", "apps/start.py", "require")})
         self.assertEqual({row["subject"] for row in report_rows(check, "findings") if row["blocking"]}, added)
 
     def test_module_tree_singleton_self_loop_requires_own_baseline(self) -> None:
@@ -3236,9 +3511,9 @@ sh ./caller.sh
         for source, name in declarations.items():
             self.add_file(source, f"import {name}\n")
             occurrences.append(edge(source, f"{name}.py", 1))
-        singleton = subject("file-cycle", None, "solo.py", "solo.py", "import")
+        singleton = subject("solo.py", "solo.py", "import")
         subjects = {
-            subject("file-cycle", None, report_text(row, "source"), report_text(row, "target"),
+            subject(report_text(row, "source"), report_text(row, "target"),
                     report_text(row, "kind")) for row in occurrences
         }
         self.tree_baseline(subjects - {singleton})
@@ -3414,13 +3689,13 @@ sh ./caller.sh
         self.add_file("closed/target.el", "(provide 'target)\n(require 'caller)\n")
         self.add_file("solo.py", "import solo\n")
         unaffected = edge("solo.py", "solo.py", 1)
-        observed = subject("file-cycle", None, "solo.py", "solo.py", "import")
-        unobserved = subject("file-cycle", None, "a.py", "a.py", "import")
+        observed = subject("solo.py", "solo.py", "import")
+        unobserved = subject("a.py", "a.py", "import")
         original = self.tree(1)
         dependent = {
-            subject("file-cycle", None, "caller.el", "closed/target.el", "path-load"),
-            subject("file-cycle", None, "caller.el", "closed/target.el", "require"),
-            subject("file-cycle", None, "closed/target.el", "caller.el", "require"),
+            subject("caller.el", "closed/target.el", "path-load"),
+            subject("caller.el", "closed/target.el", "require"),
+            subject("closed/target.el", "caller.el", "require"),
         }
         self.assertEqual(
             {row["subject"] for row in report_rows(original, "findings")}, {observed, *dependent}

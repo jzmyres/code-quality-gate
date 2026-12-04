@@ -71,6 +71,14 @@ writer = "fixture publisher"
 reason = "The fixture publisher pins the source bytes."
 """
 
+PRUNABLE_CHARS = """
+[checks.chars]
+adapter = "source_chars"
+tier = 1
+enforcement = "enforced"
+baseline = "chars.toml"
+"""
+
 BLOCK_INTERNET = """
 import ctypes
 import os
@@ -151,7 +159,7 @@ class SecretsTests(FixtureCase):
 
     def _require_scanner(self) -> Path:
         cache = tools.tool_cache_dir().resolve()
-        self.enterContext(mock.patch.dict(os.environ, {"QG_TOOLS_DIR": str(cache)}))
+        self.enterContext(tools.tool_cache_override(cache))
         return tools.tool_binary("betterleaks").resolve()
 
     def _digest_field_config(self) -> str:
@@ -173,9 +181,8 @@ class SecretsTests(FixtureCase):
         self._add_digest_field_record()
         self.commit_all()
         result = self.run_qg_process(
-            "check", "--full", "--json", "--policy-from", str(trusted),
-            "--allow-protected", "quality-gate.toml",
-            env={"QG_TOOLS_DIR": str(binary.parent.parent)},
+            "--tools-dir", str(binary.parent.parent), "check", "--full", "--json",
+            "--policy-from", str(trusted), "--allow-protected", "quality-gate.toml",
         )
         report = self.parse_json(result)
         policy = next(
@@ -196,6 +203,38 @@ class SecretsTests(FixtureCase):
         result, check = self._run_provenance(binary, trusted, 0, 0)
         self.assertEqual(report_value(check, "measurement", "verified_digest_fields"), 1)
         self.assertNotRegex(result.stderr, r"RuleID: +generic-api-key\b")
+
+    def test_prune_only_uses_digest_fields_from_the_trusted_directory(self) -> None:
+        binary = self._require_scanner()
+        self.add_file("chars.toml", 'check = "chars"\nmetric_version = "source-chars/1"\n')
+        self._add_digest_field_record()
+        declared = self._digest_field_config().replace('checks = ["smoke"]', 'checks = ["smoke", "chars"]')
+        declared += PRUNABLE_CHARS
+        untrusted_policy = declared.split("[[checks.secrets.digest_fields]]", 1)[0] + PRUNABLE_CHARS
+        self.write_config(untrusted_policy)
+        untrusted = self._digest_field_trust()
+        self.write_config(declared)
+        args = ("--tools-dir", str(binary.parent.parent), "check", "--json", "--prune", "all",
+                "--diff-base", "HEAD", "--policy-from")
+        result = self.run_qg_process(*args, str(untrusted))
+        report = self.parse_json(result)
+        self.assertEqual((result.returncode, report["decision"]), (1, "blocked"), result.stderr)
+        self.assertEqual(self.check_by_id(report, "secrets")["outcome"], "fail")
+        self.assertFalse(report_value(report, "prune", "performed"))
+        self.assertIn("records/digest.json", result.stderr)
+
+        result = self.run_qg_process(*args, str(untrusted), "--allow-protected", "quality-gate.toml")
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("put the reviewed replacement policy in the trusted directory", result.stderr)
+
+        self.commit_all()
+        trusted = self.trusted_directory(self.git("rev-parse", "HEAD").stdout.strip(), "reviewed")
+        result = self.run_qg_process(*args, str(trusted))
+        report = self.parse_json(result)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(report_value(report, "prune", "performed"))
+        check = self.check_by_id(report, "secrets")
+        self.assertEqual(report_value(check, "measurement", "verified_digest_fields"), 1)
 
     def test_digest_fields_verify_only_a_whole_canonical_scalar(self) -> None:
         binary = self._require_scanner()
@@ -266,21 +305,23 @@ class SecretsTests(FixtureCase):
                    StartLine=1, EndLine=1, StartColumn=3, EndColumn=2 + width)
         for rule in ("generic-api-key", "generic-password", "generic-username", "provider-specific"):
             with self.subTest(rule=rule):
-                finding = dict(row, RuleID=rule, Fingerprint=f"{path}:{rule}:1")
-                self.assertEqual(secrets._digest_field_row(finding, path), rule.startswith("generic-"))
-                self.assertIsNotNone(secrets._digest_field_span(finding, record, frozenset({64})))
+                parsed = secrets._parse_finding(dict(row, RuleID=rule, Fingerprint=f"{path}:{rule}:1"))
+                self.assertEqual(secrets._digest_field_row(parsed, path), rule.startswith("generic-"))
+                self.assertIsNotNone(secrets._digest_field_span(parsed, record, frozenset({64})))
 
         (self.evidence / path).write_bytes(content)
         finding = dict(row, RuleID="generic-api-key", Fingerprint=f"{path}:generic-api-key:1")
         for altered in (dict(finding, EndLine=2), dict(finding, Match="REDACTED")):
-            self.assertIsNone(secrets._digest_field_span(altered, record, frozenset({64})))
+            parsed = secrets._parse_finding(altered)
+            self.assertIsNone(secrets._digest_field_span(parsed, record, frozenset({64})))
         declaration = digest_fields.Declaration((path,), ("tokens_sha256",), "sha256", "fixture", "fixture")
         report = runner.RunResult((), "completed", 3, stdout=json.dumps([finding]).encode())
         replay = mock.Mock(return_value=report)
         declared: dict[str, tuple[digest_fields.Declaration, ...]] = {path: (declaration,)}
-        self.assertEqual(secrets._verified_digest_field_rows([finding], self.evidence, replay, declared), {0})
+        findings = [secrets._parse_finding(finding)]
+        self.assertEqual(secrets._verified_digest_field_rows(findings, self.evidence, replay, declared), {0})
         replay.return_value = replace(report, output_truncated=True)
-        self.assertFalse(secrets._verified_digest_field_rows([finding], self.evidence, replay, declared))
+        self.assertFalse(secrets._verified_digest_field_rows(findings, self.evidence, replay, declared))
 
     def test_digest_fields_yaml_keeps_ambiguous_documents_unbound(self) -> None:
         value = hashlib.sha256(b"synthetic YAML value").hexdigest().encode()
@@ -457,8 +498,8 @@ class SecretsTests(FixtureCase):
         self._plant("new.md")
 
         completed = self.run_qg_process(
-            "check", "--only", "secrets", "--json",
-            cwd=self.repo, env={"QG_TOOLS_DIR": str(binary.parent.parent)},
+            "--tools-dir", str(binary.parent.parent), "check", "--only", "secrets", "--json",
+            cwd=self.repo,
         )
         self.assertEqual(completed.returncode, 1, completed.stderr)
         self.assertIn("path: new.md", completed.stderr)
@@ -489,7 +530,7 @@ class SecretsTests(FixtureCase):
 
     def test_missing_and_wrong_hash_scanner_are_unsupported(self) -> None:
         cache = self.base / "tools"
-        with mock.patch.dict(os.environ, {"QG_TOOLS_DIR": str(cache)}):
+        with tools.tool_cache_override(cache):
             result, _, stderr = self._check()
             self.assertEqual(result.outcome, "unsupported", stderr)
             self.assertIn("is not installed", stderr)
@@ -503,7 +544,7 @@ class SecretsTests(FixtureCase):
     def test_verified_scanner_runs_from_a_relative_cache(self) -> None:
         binary = self._require_scanner()
         relative_cache = os.path.relpath(binary.parent.parent)
-        with mock.patch.dict(os.environ, {"QG_TOOLS_DIR": relative_cache}):
+        with tools.tool_cache_override(relative_cache):
             result, _, stderr = self._check()
         self.assertEqual(result.outcome, "pass", stderr)
         argv = result.diagnostics.argv
@@ -672,8 +713,7 @@ payload_sha256 = "{digest}"
     ) -> tuple[subprocess.CompletedProcess[str], dict[str, object]]:
         trust_args = ["--only", "secrets"] if trusted is None else ["--policy-from", str(trusted)]
         result = self.run_qg_process(
-            "check", "--json", *trust_args, repo=repo,
-            env={"QG_TOOLS_DIR": str(binary.parent.parent)},
+            "--tools-dir", str(binary.parent.parent), "check", "--json", *trust_args, repo=repo,
         )
         self.assertEqual(result.returncode, status, result.stderr)
         check = self.check_by_id(self.parse_json(result), "secrets")
@@ -1000,7 +1040,7 @@ reason = "synthetic compressed payload"
                 "Tags": [], "SymlinkFile": "", "Description": "synthetic report", "Entropy": 3.8,
                 "Commit": "", "Author": "", "Email": "", "Date": "", "Message": "",
             }
-            return secrets._verified_finding_rows([row], {"checksums.py": record})
+            return secrets._verified_finding_rows([secrets._parse_finding(row)], {"checksums.py": record})
 
         control = f'comment = "Ω"; {assignment}\r\n'.encode()
         self.assertEqual(accepted(control), {0})
@@ -1061,7 +1101,8 @@ reason = "synthetic compressed payload"
         )
         self.assertEqual(child.returncode, 3, child.stderr_text)
         findings = secrets._report(child)
-        row, = findings
+        finding, = findings
+        row = finding.raw
         record = secrets._record(source, python=True)
         record.pointers[digest] = [("DIGESTS", "token_config.json")]
         records = {"checksums.py": record}
@@ -1077,8 +1118,9 @@ reason = "synthetic compressed payload"
             )
             duplicate = secrets._report(report(row, row))
             self.assertEqual(secrets._report_findings(duplicate, records, replay), (2, 0))
-            match = secrets._metadata(row, "Match", str)
-            end_column = secrets._metadata(row, "EndColumn", int)
+            match = finding.template
+            assert match is not None
+            end_column = finding.coordinate.end_column
             attributes = report_object(row["Attributes"])
             updates: tuple[dict[str, object], ...] = (
                 {"Match": match.replace("'", '"')}, {"EndColumn": end_column + 1},
@@ -1170,9 +1212,13 @@ reason = "synthetic compressed payload"
         span = prefix + b"x" * 64 + b'"'
         offset = len(span) - 1 - prefix.index(b'"')
         record_bytes = span[:offset] + span
-        self.assertIsNone(secrets._unique_value(record_bytes, prefix, 0, len(record_bytes)))
+        pattern = secrets._DigestPattern(minimum=0, prefix=prefix, suffix=b'"', width=64)
+        self.assertIsNone(
+            secrets._literal_digest_position(record_bytes, 0, len(record_bytes), pattern=pattern)
+        )
         self.assertEqual(
-            secrets._unique_value(record_bytes, prefix, 1, len(record_bytes)), offset + len(prefix),
+            secrets._literal_digest_position(record_bytes, 1, len(record_bytes), pattern=pattern),
+            offset + len(prefix),
         )
 
     def test_nonmatching_payload_and_wrong_pointer_leave_findings(self) -> None:
@@ -1500,10 +1546,11 @@ decoded_sha256 = "{decoded_pin or hashlib.sha256(record).hexdigest()}"
             return runner.RunResult((), "completed", 3 if rows else 0, stdout=json.dumps(rows).encode())
 
         replay = mock.Mock(return_value=child([finding]))
-        self.assertEqual(secrets._unique_direct_rows([finding], {0}, replay, archive_depth=1), {0})
+        parsed = secrets._parse_finding(finding)
+        self.assertEqual(secrets._unique_direct_rows([parsed], {0}, replay, archive_depth=1), {0})
         replay.assert_called_once_with(["report.json.gz"], ("--max-archive-depth=1", "--max-decode-depth=0"))
         self.assertEqual(
-            secrets._unique_direct_rows([finding, finding], {0, 1}, replay, archive_depth=1), set(),
+            secrets._unique_direct_rows([parsed, parsed], {0, 1}, replay, archive_depth=1), set(),
         )
 
         for invalid in (
@@ -1514,7 +1561,29 @@ decoded_sha256 = "{decoded_pin or hashlib.sha256(record).hexdigest()}"
         ):
             with self.subTest(invalid=invalid):
                 replay.return_value = invalid
-                self.assertEqual(secrets._unique_direct_rows([finding], {0}, replay, archive_depth=1), set())
+                self.assertEqual(secrets._unique_direct_rows([parsed], {0}, replay, archive_depth=1), set())
+
+    def test_interrupted_verified_scan_discards_child_output(self) -> None:
+        child = runner.RunResult(
+            (), "budget", None, stdout=b"incomplete report", stderr=b"scanner output",
+            output_tail=b"scanner output", output_bytes=31,
+        )
+        launch = mock.Mock(return_value=child)
+        result = secrets._scan_verified(
+            Path(sys.executable),
+            [],
+            proofs=secrets._PayloadProofs(declarations=(), tracked=set()),
+            execution=secrets._VerifiedScannerExecution(
+                open_parent=files.parent_fd, run=launch,
+                git_run=partial(secrets._secrets_git_command, self.repo, 60),
+            ),
+            checkout=secrets._ScanCheckout(root=self.repo, directory=self.evidence),
+        )
+        self.assertEqual(
+            result.child, replace(child, stdout=b"", stderr=b"", output_tail=b"", output_bytes=0),
+        )
+        self.assertEqual((result.unresolved, result.verified, result.declared_digest_fields), (0, 0, ()))
+        launch.assert_called_once()
 
     def test_structured_report_must_be_complete_and_consistent(self) -> None:
         for code, report in ((0, b"bad"), (3, b"[]"), (0, b"[{}]"), (3, b"[{}]"), (1, b"[]")):
@@ -1531,6 +1600,15 @@ decoded_sha256 = "{decoded_pin or hashlib.sha256(record).hexdigest()}"
                         ),
                         checkout=secrets._ScanCheckout(root=self.repo, directory=self.evidence),
                     )
+
+    def test_structured_report_names_wrong_type_start_line(self) -> None:
+        report = [
+            dict(File="report.json", RuleID="generic-api-key", StartLine="1",
+                 EndLine=1, StartColumn=1, EndColumn=2),
+        ]
+        child = runner.RunResult((), "completed", 3, stdout=json.dumps(report).encode())
+        with self.assertRaisesRegex(ValueError, "^Betterleaks report has invalid StartLine$"):
+            secrets._report(child)
 
     def test_provenance_declarations_reject_invalid_rows(self) -> None:
         row = {
@@ -1641,8 +1719,10 @@ decoded_sha256 = "{decoded_pin or hashlib.sha256(record).hexdigest()}"
             "Attributes": {"path": "report.json", "resource": "fs.content"},
         }
         records = {"report.json": record}
-        self.assertEqual(secrets._verified_finding_rows([finding], records), {0})
-        observations = [finding, dict(finding, Secret="incorrect redaction"), finding]
+        self.assertEqual(secrets._verified_finding_rows([secrets._parse_finding(finding)], records), {0})
+        observations = [secrets._parse_finding(row) for row in (
+            finding, dict(finding, Secret="incorrect redaction"), finding,
+        )]
         self.assertEqual(secrets._verified_finding_rows(observations, records), {0, 2})
         for changed in (
             {"EndLine": 2}, {"EndColumn": len(record_bytes) + 1}, {"StartColumn": 1},
@@ -1653,7 +1733,8 @@ decoded_sha256 = "{decoded_pin or hashlib.sha256(record).hexdigest()}"
             {"Attributes": {"path": "report.json", "resource": "fs.archive"}},
         ):
             with self.subTest(changed=changed):
-                self.assertEqual(secrets._verified_finding_rows([dict(finding, **changed)], records), set())
+                parsed = secrets._parse_finding(dict(finding, **changed))
+                self.assertEqual(secrets._verified_finding_rows([parsed], records), set())
 
     def test_oversized_record_gets_no_verification(self) -> None:
         declaration = secrets._Provenance("report.json", ("tokens_sha256",), "pack.raw", "0" * 64)

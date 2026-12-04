@@ -44,9 +44,9 @@
   (list (qg-env-surface--row (and (stringp name) name) path position
                             (if (eq head 'getenv) "read" "write"))))
 
-(defun qg-env-surface--reference (form path position access)
-  "Report names in referencing FORM at POSITION in PATH with ACCESS."
-  (mapcar (lambda (key) (qg-env-surface--row key path position access))
+(defun qg-env-surface--reference (form path position)
+  "Report the environment variables that FORM may read at POSITION in PATH."
+  (mapcar (lambda (key) (qg-env-surface--row key path position "read"))
           (or (qg-env-surface--assignments form) '(nil))))
 
 (defun qg-env-surface--setq-values (args)
@@ -116,7 +116,7 @@
      ((eq head 'with-environment-variables)
       (qg-env-surface--bindings name path position))
      ((qg-env-surface--reference-p form)
-      (qg-env-surface--reference form path position "read"))
+      (qg-env-surface--reference form path position))
      ((memq form '(process-environment initial-environment))
       (list (qg-env-surface--row nil path position "read"))))))
 

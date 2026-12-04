@@ -66,6 +66,43 @@ class PytestMutationTests(PytestMutationCase):
         })
         self.assertEqual(self.git("status", "--porcelain").stdout, "")
 
+    def test_only_local_binding_does_not_displace_a_killable_deletion(self) -> None:
+        self.prepare(
+            "def test_flag():\n    assert flag(True) == 'blue'\n    assert flag(False) == 'disabled'\n",
+            app=("def flag(enabled):\n    label = str\n    if enabled:\n"
+                 "        return label('blue')\n    return 'disabled'\n"),
+        )
+        result, _document, check = self.run_mutation()
+        self.assertEqual(result.returncode, 0, output(result))
+        records = self.mutants(check)
+        self.assertEqual([row["outcome"] for row in records], ["not generated", "killed"])
+        self.assertEqual(records[0]["rule"], "deletion removes a retained local binding")
+        self.assertEqual(records[1]["operator"], "delete")
+        self.assertEqual(records[1]["mutated"], "deleted: if enabled:")
+
+    def assert_global_fallback_deletion(self, app: str) -> None:
+        self.prepare(
+            "def test_flag():\n    assert flag() == 'blue'\n",
+            app=app,
+        )
+        result, _document, check = self.run_mutation()
+        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual([(row["mutated"], row["outcome"]) for row in self.mutants(check)], [
+            ("deleted: label = 'blue'", "killed"),
+        ])
+
+    def test_reflective_global_fallback_keeps_a_killable_deletion(self) -> None:
+        self.assert_global_fallback_deletion(
+            "def flag():\n    label = 'blue'\n    return label\n"
+            "getattr(flag, '__globals__')['label'] = 'fallback'\n",
+        )
+
+    def test_module_dictionary_global_fallback_keeps_a_killable_deletion(self) -> None:
+        self.assert_global_fallback_deletion(
+            "import sys\n\ndef flag():\n    label = 'blue'\n    return label\n"
+            "vars(sys.modules[__name__])['label'] = 'fallback'\n",
+        )
+
     def test_passing_pytest_function_reports_survivor(self) -> None:
         self.prepare("def test_flag():\n    assert isinstance(flag(), bool)\n")
         result, _document, check = self.run_mutation()
@@ -345,7 +382,152 @@ class PreferredCohortTests(PytestMutationCase):
         ]
 
     def attempts(self, runs: mock.Mock) -> list[tuple[str, list[str]]]:
-        return [(call.kwargs["stage"], list(call.args[2])) for call in runs.call_args_list]
+        return [(call.kwargs["stage"], list(call.args[0])) for call in runs.call_args_list]
+
+
+class ExactFunctionCohortTests(PytestMutationCase):
+    test_path = "tests/app_test.py"
+
+    def run_and_observe(
+        self,
+    ) -> tuple[dict[str, object], list[tuple[str, tuple[str, ...], engine._PytestEvidence]]]:
+        real = engine._run_pytest
+        attempts = []
+
+        def observe(
+            tests: tuple[str, ...], target: str, *, stage: str, session: engine._PytestSession,
+        ) -> engine._PytestEvidence:
+            evidence = real(tests, target, stage=stage, session=session)
+            assert evidence is not None
+            attempts.append((stage, tests, evidence))
+            return evidence
+
+        with mock.patch.object(engine, "_run_pytest", side_effect=observe):
+            result, _document, check = self.run_mutation()
+        self.assertEqual(result.returncode, 0, output(result))
+        return self.mutants(check)[-1], attempts
+
+    def assert_exact_mutant_error(self, detail: str) -> None:
+        with mock.patch.object(engine, "_run_pytest", wraps=engine._run_pytest) as runs:
+            self.assert_pytest_error("mutant run", detail)
+        exact = (f"{self.test_path}::test_direct",)
+        self.assertEqual([call.args[0] for call in runs.call_args_list], [exact, exact])
+
+    def test_parametrized_function_keeps_exact_ids_and_excludes_its_sibling(self) -> None:
+        self.prepare(
+            "import pytest\n"
+            "@pytest.mark.parametrize('mode', [0, 1], ids=['a::case', 'b[case]'])\n"
+            "def test_direct(mode):\n"
+            "    from pkg.app import flag as witness\n"
+            "    assert witness(mode) is True\n"
+            "def test_unrelated():\n"
+            "    raise RuntimeError('outside the witness')\n",
+            app="def flag(mode):\n    return True\n",
+        )
+        record, attempts = self.run_and_observe()
+        exact = f"{self.test_path}::test_direct"
+        self.assertEqual((record["outcome"], record["tests"]), ("killed", [exact]))
+        self.assertEqual([(stage, selected) for stage, selected, _ in attempts], [
+            ("original tests", (exact,)), ("mutant run", (exact,)),
+        ])
+        ids = (f"{exact}[a::case]", f"{exact}[b[case]]")
+        for _, _, evidence in attempts:
+            self.assertEqual(evidence.collected, ids)
+            self.assertEqual(evidence.executed, ids)
+        self.assertEqual(attempts[-1][-1].assertions, ids)
+
+    def test_tied_indirect_file_still_runs_after_an_exact_survivor(self) -> None:
+        self.prepare("def test_direct():\n    assert isinstance(flag(), bool)\n")
+        fallback = "tests/test_helper.py"
+        self.add_file(
+            fallback, IMPORT + "def helper():\n    return flag()\n"
+            "def test_indirect():\n    assert helper()\n",
+        )
+        record, attempts = self.run_and_observe()
+        exact = (f"{self.test_path}::test_direct",)
+        files = (self.test_path, fallback)
+        self.assertEqual([(stage, selected) for stage, selected, _ in attempts], [
+            ("original tests", exact), ("mutant run", exact),
+            ("original tests", files), ("mutant run", files),
+        ])
+        self.assertEqual(attempts[1][-1].assertions, ())
+        self.assertEqual((record["outcome"], record["tests"]), ("killed", list(files)))
+
+    def test_exact_function_rejects_a_mutant_that_drops_a_parameter(self) -> None:
+        self.prepare(
+            "import pytest\n"
+            "@pytest.mark.parametrize('mode', ['ordinary', 'extra'] if flag() else ['ordinary'])\n"
+            "def test_direct(mode):\n    assert flag()\n"
+            "def test_other():\n    pass\n",
+        )
+        self.assert_exact_mutant_error("collected or executed different tests from the original")
+
+    def test_exact_function_rejects_non_assertion_errors(self) -> None:
+        self.prepare(
+            "def test_direct():\n    if not flag():\n        raise RuntimeError('mutant call')\n"
+            "def test_other():\n    pass\n",
+        )
+        self.assert_exact_mutant_error(f"call error in {self.test_path}::test_direct")
+
+    def test_exact_function_timeout_cannot_kill(self) -> None:
+        self.prepare("def test_direct():\n    assert flag()\ndef test_other():\n    pass\n", mutant_seconds=3)
+        real_run = engine.run
+        selected = []
+
+        def run_or_timeout(argv: list[str], **kwargs: Unpack[RunOptions]) -> RunResult:
+            cwd = kwargs.get("cwd")
+            if isinstance(cwd, Path) and cwd.name == "copy-0001":
+                selected.append(argv[-1])
+                return RunResult(tuple(argv), "budget", None, timed_out=True)
+            return real_run(argv, **kwargs)
+
+        with mock.patch.object(engine, "run", side_effect=run_or_timeout):
+            self.assert_pytest_error("mutant run", "timed out after 3 s")
+        self.assertEqual(selected, [f"{self.test_path}::test_direct"])
+
+
+class ExactFunctionBindingTests(unittest.TestCase):
+    test_path = "tests/test_binding.py"
+
+    def test_path_with_a_selector_separator_cannot_prove_a_function_family(self) -> None:
+        source = IMPORT + "def test_direct():\n    assert flag()\n"
+        relative = "tests/test_report::diagnostic.py"
+        self.assertEqual(python_lang._exact_test_functions(relative, source), {})
+        functions = python_lang._exact_test_functions(self.test_path, source)
+        self.assertEqual(functions, {"test_direct": {"pkg.app.flag"}})
+        files = (self.test_path,)
+        wanted = {"pkg.app.flag"}
+        self.assertEqual(python_lang._exact_test_cohort(files, {self.test_path: functions}, wanted), ())
+        functions["test_other"] = set()
+        self.assertEqual(
+            python_lang._exact_test_cohort(files, {self.test_path: functions}, wanted),
+            (f"{self.test_path}::test_direct",),
+        )
+
+    def test_unproved_bindings_keep_the_whole_file(self) -> None:
+        before = IMPORT + "from pkg import app\n"
+        after = "\ndef test_indirect():\n    assert getattr(app, 'flag')()\n"
+        fixtures = (
+            "def test_direct(flag=lambda: True):\n    assert flag()\n",
+            "def test_direct():\n    flag = lambda: True\n    assert flag()\n",
+            "def test_direct():\n    def helper():\n        return flag()\n    assert helper()\n",
+            "def test_direct():\n    assert flag is not None\n",
+            "def test_direct():\n    assert flag()\ntest_direct = lambda: True\n",
+            "def test_direct():\n    assert flag()\ndel test_direct\n",
+            "def test_direct():\n    assert flag()\ndef test_direct():\n    assert True\n",
+            "@custom_decorator\ndef test_direct():\n    assert flag()\n",
+            "def test_direct():\n    assert flag()\nfrom other import *\n",
+            "def test_direct():\n    assert flag()\ngetattr(test_direct, '__globals__')\n",
+            "def test_direct():\n    global flag\n    assert flag()\n",
+            "def test_direct():\n    assert flag()\napp.flag = lambda: True\n",
+        )
+        for candidate in fixtures:
+            with self.subTest(candidate=candidate):
+                functions = python_lang._exact_test_functions(self.test_path, before + candidate + after)
+                selected = python_lang._exact_test_cohort(
+                    (self.test_path,), {self.test_path: functions}, {"pkg.app.flag"},
+                )
+                self.assertEqual(selected, ())
 
 
 class OriginalReuseTests(PytestMutationCase):
@@ -400,9 +582,9 @@ class OriginalReuseTests(PytestMutationCase):
         with mock.patch.object(engine, "_run_pytest", wraps=engine._run_pytest) as runs:
             result, _document, check = self.run_mutation()
         self.assertEqual(result.returncode, 0, output(result))
-        copy_roots = [call.args[1] for call in runs.call_args_list]
+        copy_roots = [call.kwargs["session"].copy_root for call in runs.call_args_list]
         self.assertEqual(len(copy_roots), len(set(copy_roots)))
-        attempts = [(call.kwargs["stage"], call.args[5], call.args[2]) for call in runs.call_args_list]
+        attempts = [(call.kwargs["stage"], call.args[1], call.args[0]) for call in runs.call_args_list]
         killed = [report_text(row, "subject") for row in self.mutants(check) if row["outcome"] == "killed"]
         return attempts, killed
 
@@ -543,7 +725,7 @@ class ReceiptTests(PytestMutationCase):
         real_baseline = engine._baseline
 
         def complete(argv: list[str], *, cwd: Path, **_kwargs: object) -> RunResult:
-            files = argv[8:]
+            _source, _report, _target, _roots, *files = self.pytest_child_arguments(argv)
             invocations.append(files)
             nodes = [f"{file}::test_flag" for file in files]
             assertions = [nodes[-1]] if cwd.name == "copy-0003" else []
@@ -579,8 +761,14 @@ class ReceiptTests(PytestMutationCase):
         return check
 
     @staticmethod
-    def write_receipt(argv: list[str], nodes: list[str], assertions: list[str]) -> RunResult:
-        Path(argv[5]).write_text(json.dumps({
+    def pytest_child_arguments(argv: list[str]) -> list[str]:
+        script = next(index for index, argument in enumerate(argv)
+                      if Path(argument).name == "pytest_mutation_run.py")
+        return argv[script + 1:]
+
+    def write_receipt(self, argv: list[str], nodes: list[str], assertions: list[str]) -> RunResult:
+        _source, report, _target, _roots, *_tests = self.pytest_child_arguments(argv)
+        Path(report).write_text(json.dumps({
             "collected": nodes, "executed": nodes, "assertions": assertions, "errors": [],
         }), encoding="utf-8")
         return RunResult(tuple(argv), "completed", int(bool(assertions)))
@@ -655,6 +843,62 @@ _DEFAULT_HOOK_STATUS = _HookStatus()
 
 
 class HookEvidenceTests(unittest.TestCase):
+    def test_function_selectors_require_canonical_copied_paths_and_a_function_name(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            copy = root / "copy"
+            copy.mkdir()
+            (copy / "linked.py").symlink_to(root / "outside.py")
+            select = pytest_mutation_run._selected_tests
+            path = "tests/test_unique.py"
+            chosen = [f"{path}::test_named", f"{path}::test_other"]
+            self.assertEqual(select(copy, chosen), ({copy / path}, dict.fromkeys(chosen, copy / path)))
+            for invalid in (
+                [f"{path}::"], [f"{path}::Class::test_named"], [f"{path}::test_named[x]"],
+                [f"./{path}::test_named"], ["README.md::test_named"], ["linked.py::test_named"],
+                ["../outside.py::test_named"], ["::test_named"], [f"{copy / path}::test_named"],
+                [path, chosen[0]], [chosen[0], chosen[0]],
+            ):
+                with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                    select(copy, invalid)
+
+    def test_collected_function_family_uses_copied_path_and_top_level_metadata(self) -> None:
+        path = Path("/copied/tests/test_unique.py")
+        first, second = "tests/test_unique.py::test_a", "tests/test_unique.py::test_b"
+        module = SimpleNamespace(obj=SimpleNamespace(__file__=str(path)))
+        evidence = pytest_mutation_run._Evidence(
+            {path}, object, AssertionError, expected_functions={first: path, second: path},
+            test_function=SimpleNamespace,
+        )
+
+        def item(family: str, label: str, nodeid: str, **updates: object) -> SimpleNamespace:
+            metadata = {"path": path, "parent": module, "name": label, "nodeid": nodeid,
+                        "originalname": family, "getparent": lambda _: module}
+            return SimpleNamespace(**(metadata | updates))
+
+        first_item = item("test_a", "test_a[a::id]", f"{first}[a::id]")
+        second_item = item("test_b", "test_b[b[id]]", f"{second}[b[id]]")
+        evidence.pytest_collection_finish(SimpleNamespace(items=[first_item, second_item]))
+        self.assertEqual(evidence.errors, set())
+        self.assertEqual(evidence.collected, [first_item.nodeid, second_item.nodeid])
+        evidence.pytest_deselected([second_item])
+        self.assertEqual(
+            evidence.errors.pop(), "pytest deselected an instance of a selected copied function family",
+        )
+        errors = "pytest did not collect exactly the selected copied function families"
+        for items in (
+            [first_item],
+            [first_item, item("test_b", "test_b", second, parent=object())],
+            [first_item, item("test_b", "test_b", second, parent=None, getparent=lambda _: None)],
+            [first_item, item("test_b", "test_b", "tests/other.py::test_b")],
+            [first_item, item("test_b", "test_b", second, path=Path("/outside/test_unique.py"))],
+            [first_item, item("test_b", "test_b_suffix", second + "_suffix")],
+        ):
+            with self.subTest(items=items):
+                evidence.pytest_collection_finish(SimpleNamespace(items=items))
+                self.assertIn(errors, evidence.errors)
+                evidence.errors.clear()
+
     def report(
         self,
         evidence: pytest_mutation_run._Evidence,
@@ -798,5 +1042,6 @@ def load_tests(
 ) -> unittest.TestSuite:
     """Discover dependency-free tests. Run the real pytest cases by class name."""
     return unittest.TestSuite(
-        loader.loadTestsFromTestCase(case) for case in (ReceiptTests, HookEvidenceTests)
+        loader.loadTestsFromTestCase(case)
+        for case in (ExactFunctionBindingTests, ReceiptTests, HookEvidenceTests)
     )

@@ -19,6 +19,7 @@ from types import MappingProxyType, SimpleNamespace
 from unittest import mock
 
 from support import (
+    BASE_CONFIG,
     GATE,
     FixtureCase,
     baseline_text,
@@ -61,6 +62,7 @@ from quality_gate import (
     verification,
     worklist,
 )
+from quality_gate.adapter_core import occurrence_spec
 from quality_gate.adapters import _evaluate, _load_baseline, load_config
 from quality_gate.runner import Diagnostics, RunResult
 
@@ -200,6 +202,7 @@ def _package_imports(tree: ast.AST) -> Iterator[str]:
 
 class ArchitectureTests(unittest.TestCase):
     def test_descriptors_belong_to_their_checks(self) -> None:
+        occurrence_adapters = {"comments", "compat_shims", "swallowed_errors"}
         for descriptor in adapters.ADAPTERS.values():
             with self.subTest(adapter=descriptor.name):
                 if descriptor.name == "module_contracts":
@@ -211,8 +214,11 @@ class ArchitectureTests(unittest.TestCase):
                         descriptor.parse.func if isinstance(descriptor.parse, partial) else descriptor.parse
                     )
                     run = descriptor.run.func if isinstance(descriptor.run, partial) else descriptor.run
-                    owner = inspect.getmodule(parse)
-                    self.assertIs(inspect.getmodule(run), owner)
+                    owner = inspect.getmodule(run)
+                    if descriptor.name in occurrence_adapters:
+                        self.assertIs(parse, occurrence_spec)
+                    else:
+                        self.assertIs(inspect.getmodule(parse), owner)
                 self.assertIsNotNone(owner)
                 self.assertIsNot(owner, adapters)
                 self.assertTrue(any(value is descriptor for value in vars(owner).values()))
@@ -299,10 +305,26 @@ class PolicyAdapterBoundaryTests(FixtureCase):
             destination=checks._CheckDestination(prefix=identifier, evidence_dir=self.repo),
         )
 
+    def test_removed_adapter_and_keys_are_rejected(self) -> None:
+        retired = "_".join(("shared", "files"))
+        adapter = 'adapter = "command"'
+        self.write_config(BASE_CONFIG.replace(adapter, f'adapter = "{retired}"'))
+        result = self.run_qg("check", "--only", "smoke")
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("checks.smoke.adapter: expected one of ", result.stderr)
+        self.assertIn(f"got str {retired!r}", result.stderr)
+
+        for key in ("modules", "sweep", "window"):
+            with self.subTest(key=key):
+                self.write_config(BASE_CONFIG.replace(adapter, f"{adapter}\n{key} = 4"))
+                result = self.run_qg("check", "--only", "smoke")
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn(f"checks.smoke.{key}: unknown key", result.stderr)
+
     def test_swallowed_error_runner_reports_the_selected_file(self) -> None:
         name = "swallowed_errors"
-        self.write_config(STUB_CONFIG.replace('adapter = "stub"', f'adapter = "{name}"')
-                          .replace("count = 4", ""))
+        config_text = STUB_CONFIG.replace('adapter = "stub"', f'adapter = "{name}"')
+        self.write_config(config_text.replace("count = 4", ""))
         path = "a.py"
         self.add_file(path, "try:\n    work()\nexcept:\n    pass\n")
         config = load_config(self.repo)
@@ -315,6 +337,18 @@ class PolicyAdapterBoundaryTests(FixtureCase):
         result = swallowed_errors._run_swallowed_errors(context)
         self.assertEqual(result.outcome, "fail")
         self.assertEqual(result.reason, "a.py:3: python: bare except: pass")
+
+        self.write_config(config_text.replace("count = 4", 'baseline = "baseline.toml"'))
+        self.add_file("baseline.toml", baseline_text(
+            [], check="stub", metric_version="swallowed-errors/1",
+        ))
+        config = load_config(self.repo)
+        context = dataclasses.replace(context, config=config, check=config.checks["stub"])
+        (self.repo / "baseline.toml").unlink()
+        with contextlib.redirect_stderr(io.StringIO()):
+            result = swallowed_errors._run_swallowed_errors(context)
+        self.assertFalse(result.satisfied)
+        self.assertIn("baseline.toml", result.reason or "")
 
     def test_domain_model_runner_counts_findings_for_selected_files(self) -> None:
         self.write_config(STUB_CONFIG.replace('adapter = "stub"', 'adapter = "domain_model"')
@@ -341,26 +375,6 @@ class PolicyAdapterBoundaryTests(FixtureCase):
             [row["subject"] for row in report_rows(result.to_json(), "findings")], ["a.py:render"]
         )
         self.assertIn("a.py:1 render", diagnostics.getvalue())
-
-    def test_generality_runner_reports_a_baseline_read_error(self) -> None:
-        config_text = STUB_CONFIG.replace('adapter = "stub"', 'adapter = "speculative_generality"')
-        self.write_config(config_text.replace("count = 4", 'baseline = "baseline.toml"'))
-        path = "a.py"
-        self.add_file(path, "def render(width): pass\nrender(3)\n")
-        self.add_file("baseline.toml", baseline_text(
-            [], check="stub", metric_version="speculative-generality/1",
-        ))
-        config = load_config(self.repo)
-        context = adapters.AdapterContext(
-            self.repo, config, config.checks["stub"], [path], {path: "python"}, "stub", {}, self.repo,
-            language_drivers=adapters.language_drivers(),
-            inventory_files=[path],
-        )
-        (self.repo / "baseline.toml").unlink()
-        with contextlib.redirect_stderr(io.StringIO()):
-            result = speculative_generality._run_speculative_generality(context)
-        self.assertFalse(result.satisfied)
-        self.assertIn("baseline.toml", result.reason or "")
 
     def crap_policy(self) -> policy.Config:
         text = COVERAGE_CONFIG.split("[checks.elisp-suite]")[0].replace(
@@ -526,14 +540,12 @@ requires = "python-suite"
 
     def test_crap_discards_partial_analysis(self) -> None:
         source = "def example(flag):\n    if flag:\n        return 1\n    return 0\n"
-        analyses: dict[str, dict[str, list[int]]] = {
-            "python-suite": {"first.py": [3], "second.py": [2, 3, 4]}
-        }
-        files = list(analyses["python-suite"])
+        analysis = {"first.py": [3], "second.py": [2, 3, 4]}
+        files = list(analysis)
         for path in files:
             self.add_file(path, source)
         evidence = self.add_file("fixture.coverage", "")
-        with self.fake_coverage(analyses):
+        with self.fake_coverage({"python-suite": analysis}):
             measurement = python_crap._measure_crap(self.repo, files, evidence, "python-suite")
         self.assertEqual(len(measurement.failures), 1, measurement.failures)
         self.assertIn("second.py:example: unmeasured", measurement.failures[0])
@@ -783,7 +795,7 @@ class AdapterRegistrationTests(unittest.TestCase):
     def test_adapters_declare_what_they_measure(self) -> None:
         for name, descriptor in adapters.ADAPTERS.items():
             with self.subTest(adapter=name):
-                self.assertEqual(descriptor.measures, "history" if name == "shared_files" else "tree")
+                self.assertEqual(descriptor.measures, "tree")
 
     def test_lint_registration(self) -> None:
         descriptor = adapters.ADAPTERS["lint"]
@@ -807,10 +819,10 @@ class AdapterRegistrationTests(unittest.TestCase):
         self.assertFalse(descriptor.runs_suite)
 
     def test_source_finding_registration(self) -> None:
-        for name, parser, layer in (
-            ("compat_shims", compat_shims._compat_shims_spec, "interface"),
-            ("speculative_generality", speculative_generality._speculative_generality_spec, "shape"),
-            ("swallowed_errors", swallowed_errors._swallowed_errors_spec, "detail"),
+        for name, parser, layer, supports_baseline in (
+            ("compat_shims", compat_shims._compat_shims_spec, "interface", True),
+            ("speculative_generality", speculative_generality._speculative_generality_spec, "shape", False),
+            ("swallowed_errors", swallowed_errors._swallowed_errors_spec, "detail", True),
         ):
             with self.subTest(adapter=name):
                 descriptor = adapters.ADAPTERS[name]
@@ -818,7 +830,8 @@ class AdapterRegistrationTests(unittest.TestCase):
                 parsed = parser({}, GATE, GATE / "quality-gate.toml", f"checks.{name}")
                 self.assertEqual(descriptor.layer, layer)
                 self.assertEqual((parsed.threshold, parsed.evidence), (0, ("static",)))
-                self.assertIn("baseline", descriptor.allowed_keys())
+                if supports_baseline:
+                    self.assertIn("baseline", descriptor.allowed_keys())
                 self.assertEqual(descriptor.direction_for_subject("sample.py", "min"), "max")
 
     def test_shim_occurrence_uses_names_and_preserves_location(self) -> None:
@@ -1016,8 +1029,11 @@ class MutationAdapterTests(unittest.TestCase):
             Path("quality-gate.toml"), "checks.unit",
         )
         check = fixture_check("unit", "python_tests", unit)
-        arguments = mutation._required_mutation_command(context, check, [])
-        self.assertEqual(arguments, (sys.executable, "-I", "-B", "-m", "unittest"))
+        with mock.patch.object(mutation, "tool_cache_dir", return_value=Path("/pinned/tools")):
+            arguments = mutation._required_mutation_command(context, check, [])
+        self.assertEqual(
+            arguments, (sys.executable, "-I", "-B", "-X", "qg-tools-dir=/pinned/tools", "-m", "unittest"),
+        )
 
 
 class PythonTestsAdapterTests(FixtureCase):

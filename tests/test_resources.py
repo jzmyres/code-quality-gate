@@ -13,6 +13,7 @@ from pathlib import Path
 from unittest import mock
 
 from quality_gate import resources
+from quality_gate.gate_result import TestMemory
 from quality_gate.resources import Sampler
 
 __all__ = ()
@@ -108,7 +109,7 @@ class ResourceTests(unittest.TestCase):
             "worker_pid": 101, "peak_rss_mib": None, "memory_reason": sampler.error,
         })
 
-    def _sample_phase(self, sampler: Sampler, pid: int) -> resources.TestMemory:
+    def _sample_phase(self, sampler: Sampler, pid: int) -> TestMemory:
         started = time.time()
         deadline = time.monotonic() + 5
         test = sampler.test_memory(pid, started, time.time())

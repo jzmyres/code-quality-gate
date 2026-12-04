@@ -46,10 +46,10 @@ def source_chars_baseline(entries: list[dict[str, object]]) -> str:
     )
 
 
-def character_entry(subject: str, bound: int = 1) -> dict[str, object]:
+def character_entry(subject: str) -> dict[str, object]:
     return {
         "subject": subject,
-        "bound": bound,
+        "bound": 1,
         "reason": "measured source character at adoption",
     }
 
@@ -189,9 +189,9 @@ class SourceCharsCheckTests(FixtureCase):
         self.write_config(source_chars_config())
 
     def run_source_check(
-        self, env: dict[str, str] | None = None
+        self, *args: str
     ) -> tuple[subprocess.CompletedProcess[str], dict[str, object], dict[str, object]]:
-        result, document = self.run_json(env=env)
+        result, document = self.run_json(*args)
         return result, document, self.check_by_id(document, "source-chars")
 
     def finding(
@@ -365,13 +365,13 @@ class SourceCharsCheckTests(FixtureCase):
     def test_the_override_base_judges_a_change_the_policy_base_hides(self) -> None:
         base = self.committed_change()
         head = self.git("rev-parse", "HEAD").stdout.strip()
-        cases: tuple[tuple[dict[str, str] | None, str, str, int, list[str]], ...] = (
-            (None, head, "base", 0, []),
-            ({"QG_DIFF_BASE": base}, base, "QG_DIFF_BASE", 1, ["pkg/mod.py:U+0000"]),
+        cases: tuple[tuple[tuple[str, ...], str, str, int, list[str]], ...] = (
+            ((), head, "base", 0, []),
+            (("--diff-base", base), base, "--diff-base", 1, ["pkg/mod.py:U+0000"]),
         )
-        for env, commit, source, code, subjects in cases:
+        for args, commit, source, code, subjects in cases:
             with self.subTest(source=source):
-                result, _document, check = self.run_source_check(env=env)
+                result, _document, check = self.run_source_check(*args)
                 self.assertEqual(result.returncode, code, output(result))
                 self.assertEqual(
                     [item["subject"] for item in report_rows(check, "findings")], subjects
@@ -383,11 +383,11 @@ class SourceCharsCheckTests(FixtureCase):
         for value in ("", "no-such-revision"):
             with self.subTest(value=value):
                 result, document, check = self.run_source_check(
-                    env={"QG_DIFF_BASE": value}
+                    "--diff-base", value
                 )
                 self.assertEqual(result.returncode, 2, output(result))
                 self.assertEqual(document["decision"], "error")
-                self.assertIn("QG_DIFF_BASE", report_text(document, "error"))
+                self.assertIn("--diff-base", report_text(document, "error"))
                 self.assertEqual(check["outcome"], "error")
 
     def test_malformed_baseline_is_an_error_not_a_pass(self) -> None:

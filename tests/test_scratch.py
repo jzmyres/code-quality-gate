@@ -128,14 +128,35 @@ class ScratchTests(FixtureCase):
             self.assertEqual(tempfile.tempdir, previous)
 
     def test_emacs_native_compilation_writes_inside_run_root(self) -> None:
-        """Compile a real source file and verify its output path."""
+        """Check scratch setup without native support and verify native output when enabled."""
+        from quality_gate.runner import emacs_scratch_command
+
         emacs = shutil.which("emacs")
-        self.assertIsNotNone(emacs, "the gate requires Emacs")
+        assert emacs is not None, "the gate requires Emacs"
+        command = emacs_scratch_command(
+            (emacs, "-Q", "--batch", "--eval", "(princ qg-native-enabled)"), self.scratch,
+        )
+        simulate_non_native = (
+            "(progn (defvar qg-native-enabled (featurep 'native-compile)) "
+            "(setq features (delq 'native-compile features)) "
+            "(makunbound 'native-comp-eln-load-path))"
+        )
+        result = subprocess.run(
+            (*command[:3], "--eval", simulate_non_native, *command[3:]),
+            cwd=self.scratch, capture_output=True, text=True, timeout=10,
+        )
+        self.assertEqual(result.returncode, 0, output(result))
+        self.assertIn(result.stdout, ("t", "nil"))
+        if result.stdout == "t":
+            self.assert_native_compilation_writes_inside_run_root(emacs)
+
+    def assert_native_compilation_writes_inside_run_root(self, emacs: str) -> None:
+        """Compile a real source file and verify its output path."""
         source = self.base / "native-fixture.el"
         source.write_text(";; -*- lexical-binding: t; -*-\n(defun qg-native-fixture () 42)\n")
         evidence = self.base / "native-path"
         self.configure_command(
-            str(emacs), "-Q", "--batch", "--eval",
+            emacs, "-Q", "--batch", "--eval",
             f'(progn (require \'comp) (let ((eln (native-compile {json.dumps(str(source))}))) '
             f'(unless (file-exists-p eln) (error "Missing compiled output")) '
             f'(with-temp-file {json.dumps(str(evidence))} (insert eln))) (princ 1))',

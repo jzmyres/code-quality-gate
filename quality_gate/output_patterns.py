@@ -9,8 +9,8 @@ from pathlib import Path
 from typing import Protocol
 
 from .json_input import array, load_json, mapping, optional_field
-from .policy import config_error, string
-from .runner import RunLimits, RunResult, mark_step, run, temporary_directory
+from .policy import RawTable, config_error, string
+from .runner import COMPLETED, RunLimits, RunResult, mark_step, run, temporary_directory
 
 
 REGEX_RUNNER = Path(__file__).with_name("regexrun.py")
@@ -34,7 +34,7 @@ type PatternMatches = dict[str, list[list[str | None]]]
 
 
 def _one_group_pattern(
-    raw: dict[str, object], key: str, path: Path, full_key: str
+    raw: RawTable, key: str, path: Path, full_key: str
 ) -> tuple[str | None, re.Pattern[str] | None]:
     if key not in raw:
         return None, None
@@ -59,7 +59,7 @@ def _one_group_pattern(
 
 
 def test_patterns(
-    raw: dict[str, object], path: Path, full_key: str
+    raw: RawTable, path: Path, full_key: str
 ) -> tuple[
     str | None,
     re.Pattern[str] | None,
@@ -108,7 +108,7 @@ def pattern_matches(
             [sys.executable, "-I", str(REGEX_RUNNER), str(job)],
             limits=RunLimits(budget_seconds=max(0.0, deadline - time.monotonic())),
         )
-    if result.execution != "completed" or result.returncode != 0:
+    if result.execution != COMPLETED or result.returncode != 0:
         return None, result
     try:
         mark_step("output matching analysis")

@@ -173,13 +173,13 @@ class CloneGateTests(FixtureCase):
             self.assertIn(needle, text)
         return text
 
-    def single_baseline(self, fingerprint: str, reason: str) -> dict[str, object]:
+    def single_baseline(self, reason: str) -> dict[str, object]:
         entries = tomllib.loads(
             self.read_file("quality-gate-clones.toml")
         )["entry"]
         self.assertEqual(len(entries), 1)
         entry = report_rows(entries)[0]
-        self.assertEqual(entry["subject"], fingerprint)
+        self.assertEqual(entry["subject"], "fp1")
         self.assertEqual(entry["bound"], 1)
         self.assertEqual(entry["reason"], reason)
         return entry
@@ -653,7 +653,7 @@ class CloneGateTests(FixtureCase):
         )
         result = self.run_qg("check", "--prune", "clones", env=env)
         self.assertEqual(result.returncode, 0, output(result))
-        entry = self.single_baseline("fp1", "deliberate mirror")
+        entry = self.single_baseline("deliberate mirror")
         self.assertEqual(entry["files"], ["a.py", "b.py"])
 
     def test_prune_to_an_empty_baseline_keeps_the_file(self) -> None:
@@ -719,7 +719,8 @@ class CloneGateTests(FixtureCase):
             "quality-gate-clones.toml",
             baseline_text([], check="clones"),
         )
-        env = {"QG_TOOLS_DIR": str(self.base / "empty-tools")}
+        self.use_tool_cache(self.base / "empty-tools")
+        env: dict[str, str] = {}
         self.clone_failure(env, "tools fetch")
 
     def test_no_files_in_clone_classes_fails(self) -> None:
@@ -750,7 +751,7 @@ class CloneGateTests(FixtureCase):
         )
         result = self.run_qg("check", "--prune", "clones", env=env)
         self.assertEqual(result.returncode, 0, output(result))
-        entry = self.single_baseline("fp1", "lower me")
+        entry = self.single_baseline("lower me")
         self.assertEqual(entry["files"], ["a.py", "b.py"])
 
     def test_check_prune_reports_refusal_in_json(self) -> None:
@@ -775,7 +776,7 @@ class CloneGateTests(FixtureCase):
         self.assertEqual(result.returncode, 0, output(result))
         self.assertEqual(
             document["prune"],
-            {"requested": ["clones"], "performed": True, "reason": None},
+            {"requested": ["clones"], "performed": True, "reason": None, "deferred": []},
         )
         loaded = tomllib.loads(self.read_file("quality-gate-clones.toml"))
         self.assertEqual(loaded["check"], "clones")
@@ -1036,13 +1037,14 @@ class EligibilityInventoryTests(unittest.TestCase):
 
     def test_eligibility_row_requires_a_path_and_nonnegative_integer_tokens(self) -> None:
         row = {"path": "/repo/a.py", "format": "python", "tokens": 0}
-        self.assertEqual(clones._eligibility_row(row, self.report), ("/repo/a.py", 0, "python"))
+        expected = {"/repo/a.py": "python"}
+        self.assertEqual(clones._eligibility_tokens([row], expected, self.report), {"/repo/a.py": 0})
         with self.assertRaisesRegex(policy.UnsupportedError, "row is not an object"):
-            clones._eligibility_row([], self.report)
+            clones._eligibility_tokens([[]], expected, self.report)
         for changes in ({"path": 1}, {"tokens": False}, {"tokens": "2"}, {"tokens": -1}):
             with self.subTest(changes=changes):
                 with self.assertRaisesRegex(policy.UnsupportedError, "invalid source eligibility row"):
-                    clones._eligibility_row(row | changes, self.report)
+                    clones._eligibility_tokens([row | changes], expected, self.report)
 
     def test_eligibility_tokens_require_unique_selected_paths_with_matching_formats(self) -> None:
         expected = {"/repo/a.py": "python", "/repo/b.sh": "bash"}

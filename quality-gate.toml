@@ -23,7 +23,7 @@ paths = ["ruff.toml"]
 [classes.python]
 code = true
 description = "Python programs: the gate command itself"
-checks = ["api-shape", "lint", "types", "untyped-interior", "names", "clones", "tests", "crap", "shape", "variant-dispatch", "parallel-variants", "verification", "source-chars", "comments", "swallowed_errors", "compat_shims", "speculative_generality", "domain_model", "module-graph", "surface-owner", "dead-code", "fails-first"]
+checks = ["api-shape", "lint", "types", "untyped-interior", "names", "clones", "tests", "crap", "shape", "variant-dispatch", "parallel-variants", "verification", "source-chars", "comments", "swallowed_errors", "compat_shims", "speculative_generality", "domain_model", "env_surface", "module-graph", "surface-owner", "dead-code", "fails-first"]
 
 [classes.entry]
 code = true
@@ -33,7 +33,7 @@ checks = ["api-shape", "lint", "types", "names", "clones", "tests", "crap", "sha
 [classes.test]
 code = true
 description = "Python tests that execute the gate on fixture repositories"
-checks = ["lint", "types", "names", "clones", "tests", "verification", "source-chars", "comments", "swallowed_errors", "compat_shims", "speculative_generality", "domain_model", "module-graph", "fails-first"]
+checks = ["lint", "types", "names", "clones", "tests", "test-cost", "verification", "source-chars", "comments", "swallowed_errors", "compat_shims", "speculative_generality", "domain_model", "env_surface", "module-graph", "fails-first"]
 
 [classes.hooks]
 code = true
@@ -48,7 +48,7 @@ checks = ["api-shape", "native-shape", "variant-dispatch", "parallel-variants", 
 [classes.elisp-suite]
 code = true
 description = "The ERT suite that exercises the Emacs Lisp helpers"
-checks = ["lint", "names", "source-chars", "comments", "swallowed_errors", "compat_shims", "speculative_generality", "domain_model", "env_surface", "module-graph", "fails-first"]
+checks = ["lint", "names", "test-cost", "source-chars", "comments", "swallowed_errors", "compat_shims", "speculative_generality", "domain_model", "env_surface", "module-graph", "fails-first"]
 
 [classes.config]
 code = false
@@ -58,7 +58,7 @@ checks = ["source-chars"]
 [classes.build]
 code = false
 description = "Self-check orchestration"
-checks = ["source-chars"]
+checks = ["source-chars", "comments"]
 
 [classes.make-toml]
 code = false
@@ -116,7 +116,7 @@ class = "hooks"
 reason = "Git executes pre-push and Bash sources shell_trace.sh"
 
 [[rule]]
-pattern = "[!t]*.toml"
+pattern = "[!dt]*.toml"
 class = "make-toml"
 reason = "gate configuration and pinned tool data"
 
@@ -134,6 +134,11 @@ reason = "repository README and agent guide"
 pattern = "docs/*.md"
 class = "doc"
 reason = "gate documentation"
+
+[[rule]]
+pattern = "docs/test-cost-baseline.toml"
+class = "make-toml"
+reason = "the per-test CPU bounds loaded by the gate policy"
 
 [[rule]]
 pattern = "plans/*.md"
@@ -238,17 +243,11 @@ entry_points = [
 allowed_dependencies = ["composition", "other-adapters", "ratchet", "elisp-tests"]
 
 [modules.composition]
-files = [
-    "quality_gate/adapters.py", "quality_gate/change_cost.py",
-    "quality_gate/history.py", "quality_gate/shared_files.py",
-]
-entry_points = [
-    "quality_gate/adapters.py", "quality_gate/change_cost.py",
-    "quality_gate/history.py", "quality_gate/shared_files.py",
-]
+files = ["quality_gate/adapters.py", "quality_gate/change_cost.py", "quality_gate/history.py", "quality_gate/test_cost.py"]
+entry_points = ["quality_gate/adapters.py", "quality_gate/change_cost.py", "quality_gate/history.py", "quality_gate/test_cost.py"]
 allowed_dependencies = [
     "core", "python", "elisp", "shell", "other-adapters", "ratchet", "crap", "python-crap",
-    "elisp-crap", "shell-crap", "python-tests", "elisp-tests", "fails-first", "mutation",
+    "elisp-crap", "shell-crap", "python-tests", "elisp-tests", "fails-first", "mutation", "test-results",
 ]
 
 [modules.python]
@@ -257,6 +256,7 @@ files = [
     "quality_gate/covrun.py",
     "quality_gate/python_api.py",
     "quality_gate/python_lang.py",
+    "quality_gate/python_syntax.py",
     "quality_gate/python_types.py",
     "quality_gate/pytest_mutation_run.py",
     "quality_gate/qg_pytest_coverage.py",
@@ -268,6 +268,7 @@ entry_points = [
     "quality_gate/dead_code.py",
     "quality_gate/python_api.py",
     "quality_gate/python_lang.py",
+    "quality_gate/python_syntax.py",
     "quality_gate/python_types.py",
     "quality_gate/pytest_mutation_run.py",
     "quality_gate/qg_pytest_coverage.py",
@@ -367,14 +368,25 @@ entry_points = ["quality_gate/shell_crap.py"]
 allowed_dependencies = ["core", "crap", "other-adapters"]
 
 [modules.python-tests]
-files = ["quality_gate/python_tests.py", "quality_gate/pytest_evidence.py", "quality_gate/suite_probe.py"]
-entry_points = ["quality_gate/python_tests.py", "quality_gate/pytest_evidence.py", "quality_gate/suite_probe.py"]
+files = [
+    "quality_gate/python_tests.py", "quality_gate/pytest_evidence.py",
+    "quality_gate/suite_probe.py", "quality_gate/pytest_cost.py",
+]
+entry_points = [
+    "quality_gate/python_tests.py", "quality_gate/pytest_evidence.py",
+    "quality_gate/suite_probe.py", "quality_gate/pytest_cost.py",
+]
 allowed_dependencies = ["core", "python", "python-crap", "other-adapters", "test-results"]
 
 [modules.elisp-tests]
 files = ["quality_gate/elisp_tests.py"]
 entry_points = ["quality_gate/elisp_tests.py"]
-allowed_dependencies = ["core", "test-results"]
+allowed_dependencies = ["core", "elisp-shards", "test-results"]
+
+[modules.elisp-shards]
+files = ["quality_gate/elisp_shards.py"]
+entry_points = ["quality_gate/elisp_shards.py"]
+allowed_dependencies = []
 
 [modules.test-results]
 files = ["quality_gate/test_results.py", "quality_gate/resources.py"]
@@ -445,15 +457,6 @@ adapter = "surface_owner"
 tier = 1
 enforcement = "enforced"
 
-[checks.shared-files]
-adapter = "shared_files"
-tier = 1
-enforcement = "enforced"
-window = 50
-modules = 4
-sweep = 8
-baseline = "quality-gate-shared-files.toml"
-
 [checks.api-shape]
 adapter = "api_shape"
 tier = 1
@@ -483,6 +486,7 @@ boundary = [
     "quality_gate/cli.py",
     "quality_gate/covrun.py",
     "quality_gate/elisp_lang.py",
+    "quality_gate/elisp_shards.py",
     "quality_gate/env_surface.py",
     "quality_gate/policy.py",
     "quality_gate/pytest_evidence.py",
@@ -494,7 +498,6 @@ boundary = [
     "quality_gate/tools.py",
 ]
 sources = ["json.loads", "json.load", "tomllib.loads", "tomllib.load", "argparse.ArgumentParser.parse_args"]
-baseline = "quality-gate-untyped-interior.toml"
 
 [checks.clones]
 adapter = "clones"
@@ -527,7 +530,6 @@ enforcement = "enforced"
 adapter = "speculative_generality"
 tier = 1
 enforcement = "enforced"
-baseline = "quality-gate-speculative-generality.toml"
 
 [checks.domain_model]
 adapter = "domain_model"
@@ -538,9 +540,12 @@ enforcement = "advisory"
 adapter = "env_surface"
 tier = 1
 enforcement = "enforced"
-baseline = "quality-gate-env-surface.toml"
+allow_computed_python = true
 allow = [
     {name = "HOME", owner = "POSIX"},
+    {name = "LANG", owner = "POSIX"},
+    {name = "LC_ALL", owner = "POSIX"},
+    {name = "GIT_NO_REPLACE_OBJECTS", owner = "Git"},
     {name = "PATH", owner = "POSIX"},
     {name = "TMPDIR", owner = "POSIX"},
     {prefix = "XDG_", owner = "XDG Base Directory"},
@@ -578,7 +583,7 @@ requires = "tests"
 adapter = "shape"
 tier = 1
 enforcement = "enforced"
-scope = "changed"
+scope = "tree"
 base = "HEAD"
 crap_check = "crap"
 
@@ -595,7 +600,6 @@ adapter = "variant_dispatch"
 tier = 1
 enforcement = "enforced"
 scope = "tree"
-baseline = "quality-gate-variant-dispatch.toml"
 
 [checks.parallel-variants]
 adapter = "parallel_variants"
@@ -603,7 +607,6 @@ tier = 1
 enforcement = "enforced"
 min_family = 3
 min_nodes = 20
-baseline = "quality-gate-parallel-variants.toml"
 
 [checks.verification]
 adapter = "verification"
@@ -626,11 +629,19 @@ enforcement = "enforced"
 requires = "elisp-tests"
 threshold = 6
 
+[checks.test-cost]
+adapter = "test_cost"
+tier = 1
+enforcement = "enforced"
+max_test_cpu_seconds = 24.0
+baseline = "docs/test-cost-baseline.toml"
+
 [checks.fails-first]
 adapter = "fails_first"
 tier = 1
 enforcement = "enforced"
 test_classes = ["test", "elisp-suite", "fixture"]
+preserving_subjects = ["refactor ("]
 
 [history]
 commits = 500
