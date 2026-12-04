@@ -45,7 +45,7 @@ from .policy import (
     optional_string,
     validated_names,
 )
-from .ratchet import Domain, Finding, Location
+from .ratchet import MAX_FINDING_LOCATIONS, Domain, Finding, Location
 from .runner import mark_step
 
 METRIC_VERSION = "source-chars/1"
@@ -58,7 +58,6 @@ _SUBJECT_CODES = (
     + tuple(range(0x202A, 0x202F))
     + tuple(range(0x2066, 0x206A))
 )
-_LOCATION_LIMIT = 64
 _CONTEXT = r"|(?<=[^\n])\x0c|\r(?!\n)"
 _REJECTED = re.compile(
     r"[\x00-\x08\x0b\x0e-\x1f\x7f\x80-\x9f\u202a-\u202e\u2066-\u2069]"
@@ -136,7 +135,7 @@ def _rejected_findings(
         code = value if isinstance(value, int) else ord(value)
         sample = grouped[code]
         sample.count += 1
-        if len(sample.positions) < _LOCATION_LIMIT:
+        if len(sample.positions) < MAX_FINDING_LOCATIONS:
             line = bisect.bisect_left(starts, start)
             sample.positions.append((line, start - starts[line - 1]))
     return [_finding(relative, code, sample) for code, sample in grouped.items()]

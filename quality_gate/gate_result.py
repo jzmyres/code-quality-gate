@@ -377,6 +377,8 @@ class CheckResult:
 
     def _location_coverage(self) -> str:
         coverage = self.declared_location_coverage
+        if _has_omitted_locations(self):
+            return "partial"
         if coverage == "complete" and _incomplete_locations(self):
             return "partial"
         return coverage
@@ -386,9 +388,15 @@ def _location_coverage(descriptor: PolicyAdapter | None) -> str:
     return descriptor.location_coverage if descriptor is not None else "none"
 
 
+def _has_omitted_locations(result: CheckResult) -> bool:
+    if result.ratchet is not None and any(item.omitted_locations > 0 for item in result.ratchet.findings):
+        return True
+    return any(isinstance(item, FindingResult) and item.omitted_locations > 0 for item in result.findings)
+
+
 def _incomplete_locations(result: CheckResult) -> bool:
     return result.ratchet is not None and any(
-        item.locations is None or item.omitted_locations > 0 for item in result.ratchet.findings
+        item.locations is None for item in result.ratchet.findings
     )
 
 

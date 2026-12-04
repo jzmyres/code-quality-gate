@@ -1,4 +1,5 @@
 """Exercise swallowed-error findings through the gate command."""
+import json
 from unittest import mock
 
 from support import report_rows, report_text, report_value
@@ -135,6 +136,46 @@ reason = "The legacy file intentionally ignores errors"
         self.add_file(path, "\n" + source)
         self.assertTrue(self.check_errors(0)["satisfied"])
         self.add_file(path, source + source)
+        self.assertFalse(self.check_errors(1)["satisfied"])
+
+    def test_large_finding_bounds_locations_and_preserves_full_count_and_baseline(self) -> None:
+        path, source, _ = PYTHON[0]
+        count = 80
+        self.add_file(path, source * count)
+        self.write_config(CONFIG + 'baseline = "gate-baseline.toml"\n')
+        options = {"check": CHECK, "metric_version": "swallowed-errors/1"}
+        self.add_file("gate-baseline.toml", baseline_text([], **options))
+        initial, = report_rows(self.check_errors(1), "findings")
+        subject = report_text(initial, "subject")
+
+        self.add_file("gate-baseline.toml", baseline_text([
+            {"subject": subject, "bound": count, "reason": "Legacy handlers"},
+        ], **options))
+        self.git("add", "-A")
+        ledger = self.base / "evidence.jsonl"
+        result, report = self.run_json(
+            "--only", CHECK, "--ledger", str(ledger), env=self.default_tool_env(),
+        )
+        self.assertEqual(result.returncode, 0, output(result))
+        check = self.check_by_id(report, CHECK)
+        finding, = report_rows(check, "findings")
+        self.assertEqual(finding["value"], count)
+        self.assertTrue(finding["covered_by_baseline"])
+        self.assertEqual(
+            [row["start_line"] for row in report_rows(finding, "locations")],
+            [3 + 4 * index for index in range(64)],
+        )
+        self.assertEqual(finding["omitted_locations"], count - 64)
+        self.assertEqual(check["location_coverage"], "partial")
+
+        recorded = self.check_by_id(json.loads(ledger.read_text(encoding="utf-8")), CHECK)
+        saved, = report_rows(recorded, "findings")
+        self.assertEqual(saved["omitted_locations"], count - 64)
+        self.assertEqual(saved["locations"], finding["locations"])
+
+        self.add_file("gate-baseline.toml", baseline_text([
+            {"subject": subject, "bound": count - 1, "reason": "Legacy handlers"},
+        ], **options))
         self.assertFalse(self.check_errors(1)["satisfied"])
 
     def test_python_reader_honors_the_source_encoding(self) -> None:
