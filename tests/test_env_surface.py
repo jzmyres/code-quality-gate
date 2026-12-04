@@ -660,7 +660,10 @@ def local(argv):
         for relative in paths:
             destination = self.repo / relative
             destination.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(GATE / relative, destination, follow_symlinks=False)
+            if destination.suffix == ".py":
+                destination.write_bytes(b"")
+            else:
+                shutil.copy2(GATE / relative, destination, follow_symlinks=False)
         self.git("add", "-A", "-f")
 
         args = ("check", "--only", "env_surface", "--json")
