@@ -881,6 +881,8 @@ class LispDispatchTests(VariantCase):
 
     def test_fixed_arguments_preserve_a_dependent_copy(self) -> None:
         self.add_file("owner.el", "(defconst variants '(alpha beta))\n(provide 'owner)\n")
+        lines = ["(require 'owner)"]
+        send_lines: list[int] = []
         for expression in (
             '(declare-function install "alpha")',
             "(require 'alpha nil t)",
@@ -903,9 +905,12 @@ class LispDispatchTests(VariantCase):
             '(setq tabulated-list-format (vector (list "alpha" 1 t)))',
             '(setq tabulated-list-sort-key (cons "alpha" nil))',
         ):
-            with self.subTest(expression=expression):
-                self.add_file("use.el", f"(require 'owner)\n{expression}\n(send 'alpha)\n")
-                self.assert_vocabulary_literals("use.el", [3], "variants", owner_path="owner.el")
+            lines.extend((expression, "(send 'alpha)"))
+            send_lines.append(len(lines))
+        self.add_file("use.el", "\n".join(lines) + "\n")
+        self.assert_vocabulary_literals(
+            "use.el", sorted(send_lines, key=str), "variants", owner_path="owner.el",
+        )
 
     def test_fixed_positions_keep_nested_and_adjacent_copies(self) -> None:
         self.add_file("owner.el", "(defconst variants '(alpha beta))\n(provide 'owner)\n")
