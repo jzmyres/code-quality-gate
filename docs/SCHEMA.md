@@ -1387,6 +1387,43 @@ order, with checks within the layer in policy order. JSON uses `scope: "record"`
 `reason` (the refusal message or null). Checks and the gate decision describe the
 pre-write measurement. Run the second command to verify the resulting baselines.
 
+### Debt-cleanup session evidence
+
+A session starts at the admitted base's active tree layer. Record the
+base commit, a trusted policy snapshot, a packet or time budget, and
+the ranked worklist subjects. For each packet retain its commits and
+the paths from `git diff --no-renames --name-only -z BASE PACKET_HEAD`.
+This includes both the old and new paths of a rename. Compose the
+same-layer packets in worklist order. A cherry-pick conflict defers
+that packet. A failed packet preflight returns its check ID and source
+subject when available. A failed composed preflight leaves the
+admitted base in place.
+
+Use the scoped preflight result for diagnostics. Final judgement is a
+clean `check --full --policy-from` result bound to the composed commit
+and the same trusted inputs. The judge must exit zero with an accepting
+decision before pruning. A prune report describes its own measurement
+and writes, so preserve it with the judged result. If pruning changes
+the admitted bytes, verify the resulting candidate through the
+repository's admission process.
+
+Attribute a judged rejection from the exact result as follows.
+
+- Read blocking findings from the rejected check rows. Where the
+  finding provides structured `locations`, compare every reported
+  repository-relative path with the recorded packet paths.
+- For a reported native pytest failure, use the repository-relative
+  file in its recorded node ID. The exact test node and check ID remain
+  part of the evidence.
+- Retain every intersecting packet for each finding in the rejection
+  report. Drop their union when constructing a replacement train. An
+  unknown source path, missing diagnostics, or a failure outside all
+  packet footprints leaves the whole train unadmitted.
+
+Preflight results and packet attribution do not change the gate
+decision, the active layer, or the trusted policy. Rebuild from the
+same base before preflighting and judging a replacement train.
+
 ### Fixed debt burn-down order
 
 The five layers are `elimination`, `architecture`, `interface`, `shape`, then `detail`.
