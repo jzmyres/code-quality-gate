@@ -20,6 +20,17 @@ class SurveyTests(FixtureCase):
         self.assertEqual(result.returncode, 0, output(result))
         return report_object(json.loads(path.read_text(encoding="utf-8")))
 
+    def test_survey_has_no_policy_classes(self) -> None:
+        """Report class policy as unavailable in a survey snapshot."""
+        self.config_path.unlink()
+        self.commit_all()
+
+        snapshot = self.survey_snapshot()
+
+        self.assertEqual(snapshot.get("classes"), {
+            "status": "not measured", "reason": "survey has no policy",
+        })
+
     def test_survey_reports_file_churn_across_three_commits(self) -> None:
         """Count each commit that touched a tracked file."""
         self.config_path.unlink()

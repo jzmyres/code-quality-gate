@@ -634,6 +634,9 @@ The example shows the configured tests result from the `checks` array.
   "policy_sha256": "5a3781...",
   "decision": "accepted_with_exceptions",
   "state": "accepted_with_exceptions",
+  "classes": {
+    "python": {"code": true, "checks": ["tests"], "description": "Python source"}
+  },
   "checks": [
     {
       "id": "tests",
@@ -700,6 +703,9 @@ Top-level keys:
   checks without the adapter's change-check designation, and the tier obligations using those results.
   Change checks and layer order are excluded. This field is required, including in error
   documents. A result reader refuses an input with missing `state`.
+* `classes` - the effective policy's class table, keyed by class name. Each entry has a boolean
+  `code` flag, an array of configured check IDs in policy order, and a string `description`.
+  Preflight error documents can omit the table.
 * `checks` - `inventory`, `hygiene`, and the configured checks that ran, in that order.
 * `guidance` - required except when `decision` is `error`, when it may be absent.
   `general` contains the bundled `order`, `principles`, and `refused` arrays of strings.
@@ -1480,6 +1486,7 @@ Survey exits 0 whenever it writes the snapshot.
 | --- | --- |
 | `schema` | The string `repo-map/1`. |
 | `survey` | Boolean. True for `survey --map` and false for `check --map`. |
+| `classes` | `{"status": "measured", "items": {...}}` with the saved policy class table. Surveys report `{"status": "not measured", "reason": "survey has no policy"}`. Older results without a class table report `not measured` with reason `no class table in result`. |
 | `revision`, `dirty`, `policy_sha256`, `decision`, `state` | The corresponding gate result fields. |
 | `scope` | `full` for full, prune or record runs, and `targeted` for targeted or partial runs. |
 | `result_scope` | The original scope spelling from the gate. |
@@ -1503,7 +1510,8 @@ Survey exits 0 whenever it writes the snapshot.
 | `unreported_findings` | The unavailable-overlay object that applies to a check missing from a node's `findings` object. |
 | `modules` | Module nodes sorted by name, followed by an `unassigned` node if needed. Survey maps assign every tracked file to its top-level folder and use `root` for top-level files. A check map uses recorded `module-graph` ownership when present. Otherwise, it derives owners from top-level folders for code paths identified by the check result's code-class obligations and graph module paths, using `root` for top-level code files. Files without an owner go under `unassigned`. |
 
-Every unavailable-overlay object has `status: "not measured"` and a string `reason`.
+Overlay statuses include `measured`, `not measured`, and `not applicable`.
+The `not measured` and `not applicable` statuses carry a string `reason`.
 File and function churn and hotspot overlays use the unavailable `history` report's reason.
 An older result without the field gives the reason `no history measurement in result`.
 Omitted check IDs can only be recovered from the recorded layer ledger, and only baseline
@@ -1531,7 +1539,7 @@ satisfied. Remaining findings have kind `measurement`.
 | File | `class`, `lines`, `kind` | Class, line count and kind from the inventory row. In survey maps, `kind: "unmeasured"` and null `lines` mark the checkout policy and unreadable content. |
 | File | `functions` | Scored subject nodes sorted by start line, end line and subject. |
 | Function | `subject`, `start_line`, `end_line` | Literal subject identifier and its inclusive source span. |
-| File or function | `crap` | Object keyed by measured or attempted CRAP check ID. A file with a scored subject has `status: "measured"`. A scored subject has that status and the original measurement row. Missing evidence has `status: "not measured"` and a reason. The map requires `measurement.function_measurements` on every recorded CRAP check. The array is empty when no scores were recorded. |
+| File or function | `crap` | Object keyed by recorded check IDs whose adapters declare function measurements. A file whose policy class omits the check and all its functions have `status: "not applicable"` with reason `class CLASS does not take check CHECK`. A file with a scored subject has `status: "measured"`. A scored subject has that status and the original measurement row. Missing evidence has `status: "not measured"` and a reason, including when the file has no known policy class. The map requires `measurement.function_measurements` on every recorded CRAP check. The array is empty when no scores were recorded. |
 | File or function | `churn` | `status: "measured"` with integer `revisions`, `added` and `deleted`. A function also has `stopped` from its history row. An evidenced file untouched during a measured history window has zero counts. A function with no matching history row has an unavailable overlay. |
 | File or function | `hotspot` | `status: "measured"` with the integer `score` from the formula when both churn and measured complexity are available. A file sums complexity once per distinct subject and span. An unavailable overlay explains missing churn or complexity. |
 | File | `hub` | `status: "measured"` with integer `cross_module_changes`, including for files without functions. An untouched file has zero when the measurement is available. Otherwise `status: "not measured"` and `reason` explain the missing history, hub evidence or ownership. |

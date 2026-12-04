@@ -288,6 +288,35 @@ reasons.commits = "include the documentation-only fixture commit"
                 source.read_text(encoding="utf-8"), checks.DECISION_MESSAGES, adapters={},
             )
 
+    def test_run_and_snapshot_carry_policy_classes(self) -> None:
+        document, snapshot = self.snapshot("--only", "tree")
+        classes = {
+            "python": {"code": True, "checks": ["tests", "crap"], "description": "Python source"},
+            "test": {"code": True, "checks": ["tests"], "description": "Python tests"},
+            "config": {"code": False, "checks": [], "description": "Configuration"},
+            "doc": {"code": False, "checks": [], "description": "Documentation"},
+        }
+        with self.subTest(output="run document"):
+            self.assertEqual(document.get("classes"), classes)
+        with self.subTest(output="repository map"):
+            self.assertEqual(snapshot.get("classes"), {"status": "measured", "items": classes})
+
+    def test_crap_distinguishes_unchecked_classes_from_unmeasured_files(self) -> None:
+        self.add_file("pkg/empty.py", "")
+        self.commit_all()
+
+        _, snapshot = self.snapshot("--full")
+        files = {
+            report_text(file, "path"): file
+            for module in report_rows(snapshot, "modules") for file in report_rows(module, "files")
+        }
+        self.assertEqual(report_value(files["tests/test_sample.py"], "crap", "crap"), {
+            "status": "not applicable", "reason": "class test does not take check crap",
+        })
+        self.assertEqual(report_value(files["pkg/empty.py"], "crap", "crap"), {
+            "status": "not measured", "reason": "no function measurement in result for this node",
+        })
+
     def test_full_run_preserves_measured_function_and_scope(self) -> None:
         document, snapshot = self.snapshot("--full")
         self.assertEqual(snapshot["schema"], "repo-map/1")

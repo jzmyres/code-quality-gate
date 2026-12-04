@@ -869,6 +869,10 @@ def _result_document(
         policy_sha256=config.policy_sha256,
         decision=evidence.decision,
         state=_state_decision(config, evidence.results, partial=selection.selected is not None),
+        classes={
+            name: {"code": item.code, "checks": list(item.checks), "description": item.description}
+            for name, item in config.classes.items()
+        },
         checks=[result.to_json() for result in evidence.results],
         obligations=[item.to_json() for item in evidence.obligations],
         prune=selection.prune,

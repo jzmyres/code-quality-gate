@@ -37,6 +37,7 @@ from .files import (
 )
 from .graph_evidence import GRAPH_EDGES_FIELD, GRAPH_MODULES_FIELD
 from .guidance import Guidance
+from .json_input import field as json_field
 from .json_input import JsonObject, JsonValue, load_json, mapping, optional_field
 from .policy import (
     HYGIENE,
@@ -1495,6 +1496,12 @@ class TrustReport(TypedDict):
     identity_after: TrustIdentity | None
 
 
+class _ClassReport(TypedDict):
+    code: bool
+    checks: list[str]
+    description: str
+
+
 class RunDocument(ScopeReport, LayerReport, total=False):
     """Represent the versioned JSON payload emitted after checks or policy errors."""
     schema: int
@@ -1504,6 +1511,7 @@ class RunDocument(ScopeReport, LayerReport, total=False):
     policy_sha256: str | None
     decision: str
     state: str
+    classes: dict[str, _ClassReport]
     checks: list[_CheckReport]
     guidance: Guidance
     obligations: list[ObligationReport]
@@ -1716,6 +1724,22 @@ def _map_validate_header(document: JsonObject) -> None:
         _require(condition=value is None or isinstance(value, str), field=key)
     _map_list(document.get("obligations"), dict, "obligations")
     guidance.validate_field(document)
+
+
+def _map_classes(document: JsonObject) -> dict[str, _ClassReport] | None:
+    if "classes" not in document:
+        return None
+    classes: dict[str, _ClassReport] = {}
+    for name, value in mapping(document["classes"], "classes").items():
+        field = f"classes.{name}"
+        row = mapping(value, field)
+        _require(condition=row.keys() == {"code", "checks", "description"}, field=f"{field} fields")
+        classes[name] = {
+            "code": json_field(row["code"], bool, f"{field}.code"),
+            "checks": _map_list(row.get("checks"), str, f"{field}.checks"),
+            "description": json_field(row["description"], str, f"{field}.description"),
+        }
+    return classes
 
 
 def _with_map_adapter(check: _MapCheck, adapters: Mapping[str, PolicyAdapter]) -> _MapCheck:
@@ -2131,21 +2155,34 @@ def _file_finding_counts(file: _FileNode) -> dict[str, int]:
     return _finding_counts(row for overlay in file["findings"].values() for row in overlay["items"])
 
 
-def _finish_files(files: dict[str, _FileNode], checks: list[_MapCheck], history: JsonObject) -> None:
-    missing = _unknown_crap(checks)
-    adapters = {check["id"]: check["adapter"] for check in checks}
+def _inapplicable_crap(
+    name: str | None, classes: Mapping[str, _ClassReport], checks: Iterable[str],
+) -> dict[str, _Record]:
+    if name is None or name not in classes:
+        return {}
+    return {
+        check: {"status": "not applicable", REASON_FIELD: f"class {name} does not take check {check}"}
+        for check in checks if check not in classes[name]["checks"]
+    }
+
+
+def _finish_files(files: dict[str, _FileNode], source: _MapInput) -> None:
+    missing = _unknown_crap(source.checks)
+    adapters = {check["id"]: check["adapter"] for check in source.checks}
+    classes = source.classes or {}
     for file in files.values():
-        file["crap"] = {**missing, **file["crap"]}
+        inapplicable = _inapplicable_crap(file.get("class"), classes, missing)
+        file["crap"] = {**missing, **file["crap"], **inapplicable}
         file["finding_counts"] = _file_finding_counts(file)
         _node_overlays(file, adapters)
         by_span = _file_functions(file)
         functions = [by_span[span] for span in sorted(by_span)]
         file["functions"] = functions
         for function in functions:
-            function["crap"] = {**missing, **function["crap"]}
+            function["crap"] = {**missing, **function["crap"], **inapplicable}
             _function_findings(file, function)
             _node_overlays(function, adapters)
-        _finish_history(file, functions, history)
+        _finish_history(file, functions, source.history)
 
 
 HOTSPOT_FORMULA = {
@@ -2516,7 +2553,7 @@ def _map_tree(
             _attach_function_measurements(files, check, owners, function_rows)
     _attach_history(files, source.history)
     _attach_hubs(files, source.history)
-    _finish_files(files, source.checks, source.history)
+    _finish_files(files, source)
     definitions = _map_public_definitions(owners, function_rows, survey_definitions)
     return _map_modules(files, findings, source, edges, definitions)
 
@@ -2596,6 +2633,7 @@ def _map_run_fields(document: JsonObject) -> _Record:
 class _MapInput:
     survey: bool
     run: _Record
+    classes: dict[str, _ClassReport] | None
     checks: list[_MapCheck]
     owners: dict[str, str]
     ownership: _Record
@@ -2639,6 +2677,7 @@ def _read_map_input(
     owners, ownership = _map_ownership(document, inventory, checks, survey=survey)
     return _MapInput(
         survey=survey,
+        classes=_map_classes(document),
         checks=checks,
         owners=owners,
         ownership=ownership,
@@ -2887,6 +2926,7 @@ def _project_map(
         SCHEMA_FIELD: "repo-map/1",
         "survey": survey_definitions is not None,
         **parsed.run,
+        "classes": _map_class_overlay(parsed),
         **_omissions(checks, layers),
         **_map_check_reports(checks),
         **_map_finding_summary(findings),
@@ -2902,6 +2942,14 @@ def _project_map(
         "hotspot_formula": dict(HOTSPOT_FORMULA),
         "modules": _map_tree(parsed, findings, edges["module_graph_edges"], survey_definitions),
     }
+
+
+def _map_class_overlay(source: _MapInput) -> _Record:
+    if source.survey:
+        return _map_missing("survey has no policy")
+    if source.classes is None:
+        return _map_missing("no class table in result")
+    return {"status": "measured", "items": source.classes}
 
 
 def project_repository_map(

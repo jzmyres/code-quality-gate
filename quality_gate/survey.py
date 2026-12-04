@@ -165,7 +165,8 @@ def _survey_document(root: Path, config: policy.Config, classes: InventoryClasse
     document = gate_result.RunDocument(
         schema=3, gate_version=gate_result.gate_version(),
         revision=identity["revision"], dirty=identity["dirty"], policy_sha256=config.policy_sha256,
-        decision=decision, state=decision, checks=[result.to_json() for result in results], obligations=[],
+        decision=decision, state=decision, classes={},
+        checks=[result.to_json() for result in results], obligations=[],
         guidance=run_guidance(catalog, (result.adapter for result in results)),
     )
     gate_result.add_scope(document, CheckScope("full"))
