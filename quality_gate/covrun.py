@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Start a Python program under the pinned coverage wheel.
 
-Invoked by the python_tests adapter, and exported through QG_PYTHON, as:
+Invoked by the python_tests adapter as:
 
     python -I covrun.py DATA_DIR SOURCE_ROOT COVERAGE_DIR VERSION PAYLOAD_SHA256
         CONFIG_FILE REGISTRY_DIR ARGS...
@@ -120,7 +120,7 @@ def _coverage_main(coverage_dir: Path) -> tuple[_CoverageMain, None] | tuple[Non
     sys.dont_write_bytecode = True
     try:
         module = import_module("coverage.cmdline")
-        coverage_main: object = vars(module).get("main")
+        coverage_main = vars(module).get("main")
         if not callable(coverage_main):
             raise ImportError("coverage.cmdline.main is unavailable")
     except ImportError as error:
@@ -153,12 +153,47 @@ def _pytest_environment(data_dir: Path, source_root: Path) -> None:
     os.environ["PYTEST_ADDOPTS"] = (
         f"-p no:cov -p no:cacheprovider -p qg_pytest_coverage --basetemp {temporary} {options}"
     )
-    os.environ["QG_PYTEST_CONTROLLER"] = str(os.getpid())
+    (data_dir / "pytest-controller.json").write_text(
+        json.dumps({"pid": os.getpid()}), encoding="utf-8",
+    )
 
 
-def _with_context_options() -> list[str]:
-    context = os.environ.get("QG_COVERAGE_NODE")
-    return [f"--context={context}"] if context else []
+def _parent_pid(pid: int) -> int | None:
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8")
+    except OSError:
+        return None
+    tail = stat.rsplit(")", 1)[-1].split()
+    if len(tail) < 2 or not tail[1].isdigit():
+        return None
+    parent = int(tail[1])
+    return parent if parent > 1 else None
+
+
+def _active_context(data_dir: Path) -> str | None:
+    pid: int | None = os.getppid()
+    visited: set[int] = set()
+    while pid is not None and pid > 1 and pid not in visited:
+        visited.add(pid)
+        try:
+            context = (data_dir / f"context-{pid}.txt").read_text(encoding="utf-8")
+        except OSError:
+            pid = _parent_pid(pid)
+            continue
+        return context or None
+    return None
+
+
+def _driver_index(prefix: list[str]) -> int:
+    index = 1
+    while index < len(prefix):
+        if prefix[index] == "-I":
+            index += 1
+        elif prefix[index] == "-X":
+            index += 2
+        else:
+            return index
+    raise ValueError("coverage prefix is missing the coverage driver path")
 
 
 class _WorkerCoverage(Protocol):
@@ -167,7 +202,8 @@ class _WorkerCoverage(Protocol):
 
 def _start_worker(prefix: list[str]) -> _WorkerCoverage:
     """Start registered worker coverage before pytest loads initial conftests."""
-    data_dir, root, wheel, config, registry, command = _prepared([*prefix[2:], "worker"])
+    driver_index = _driver_index(prefix)
+    data_dir, root, wheel, config, registry, command = _prepared([*prefix[driver_index:], "worker"])
     if command != ["--branch", "worker"]:
         raise ValueError("pytest worker requires the gate's branch coverage prefix")
     sys.path.insert(0, str(wheel))
@@ -191,15 +227,16 @@ def _run_dataset(
     paths: _DatasetPaths,
 ) -> int | None:
     data_file = _dataset(paths, _program(command))
+    context = _active_context(paths.data_dir)
+    context_options = [f"--context={context}"] if context else []
     argv = [
         "run",
         f"--data-file={data_file}",
         f"--source={paths.source_root}",
         f"--rcfile={paths.config_file}",
-        *_with_context_options(),
+        *context_options,
         *command,
     ]
-    context = os.environ.get("QG_COVERAGE_NODE")
     if context:
         return _run_with_reads(
             coverage_main, argv, dataset=data_file, context=context, root=paths.source_root,

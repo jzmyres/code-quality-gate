@@ -12,9 +12,9 @@ from xml.etree import ElementTree
 
 from .coverage_tool import import_coverage
 from .files import read_regular
-from .gate_result import CoverageEvidence
+from .gate_result import CoverageEvidence, Outcome
 from .json_input import array, load_json, mapping
-from .test_results import Outcome, TestRecord
+from .test_results import TestRecord
 
 REPORT_NAME = "pytest.json"
 _SETUP = "setup"

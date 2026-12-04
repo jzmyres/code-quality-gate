@@ -15,7 +15,14 @@ from .adapter_core import (
     spec_budget,
 )
 from .files import source_languages
-from .gate_result import CheckResult, RatchetRecord, TimedCheck, finish_ratchet, tests_result
+from .gate_result import (
+    CheckResult,
+    RatchetRecord,
+    TimedCheck,
+    finish_ratchet,
+    tests_result,
+    measurement_payload,
+)
 from .lint import DiagnosticDriver, collect, occurrence, report
 from .policy import AdapterName, GateError, ParsedSpec, RawTable
 
@@ -51,7 +58,7 @@ def _run(context: AdapterContext) -> CheckResult:
             findings=findings,
             entries=[],
             domain=ratchet.Domain.all(),
-            measurement=report(context.prefix, diagnostics, unavailable),
+            measurement=measurement_payload(report(context.prefix, diagnostics, unavailable)),
         ),
     )
 

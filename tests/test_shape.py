@@ -321,8 +321,8 @@ max_chain = 2
                     driver = shape._shape_driver(adapters.language_drivers())(language)
                     index = driver(languages.ShapeSources(self.repo, {path: source}))[path]
                     function, = index.functions
-                    calls = {"sample": tuple(site for site in index.calls if site.name == "sample")}
-                    self.assertTrue(shape._called_outside(calls, function))
+                    calls = (site for site in index.calls if site.name == function.final_name)
+                    self.assertTrue(any(shape._outside_sites(calls, function)))
 
     def test_old_adapter_name_is_unknown(self) -> None:
         self.configure_shape("sh", adapter="python_shape")

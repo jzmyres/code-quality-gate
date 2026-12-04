@@ -6,8 +6,9 @@ from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass
 from functools import partial
 from pathlib import Path
+from typing import TypedDict
 
-from . import elisp_tests, policy, ratchet, static_findings
+from . import elisp_tests, policy, static_findings
 from .adapter_core import (
     AdapterContext,
     AdapterDescriptor,
@@ -15,9 +16,9 @@ from .adapter_core import (
     language_measurement,
     spec_budget,
 )
-from .files import MeasurementUnavailableError, partition_languages, source_languages
+from .files import MeasurementUnavailableError, partition_languages, read_regular, source_languages
 from .gate_result import (
-    PATH_FIELD,
+    measurement_payload,
     CheckResult,
     RatchetRecord,
     TimedCheck,
@@ -25,15 +26,53 @@ from .gate_result import (
     load_check_baseline,
     tests_result,
 )
-from .policy import BaselineEntry, GateError, ParsedSpec, RawTable
+from .policy import GateError, ParsedSpec, RawTable, config_error, string
 
 
 @dataclass(frozen=True)
 class LintSpec:
-    """Carry the interpreter, load directories and budget for a batch lint invocation."""
+    """Carry the tool configuration, load directories and budget for lint."""
     load_path: tuple[str, ...]
     emacs: str
     budget_seconds: int
+    ruff_config: str | None = None
+
+
+_RUFF_PROJECT = "pyproject.toml"
+_RUFF_CONFIG_NAMES = ("ruff.toml", ".ruff.toml", _RUFF_PROJECT)
+
+
+def _parse_ruff_config(raw: RawTable, path: Path, key: str) -> str | None:
+    """Accept only the repository-root Ruff configuration filenames."""
+    if "ruff_config" not in raw:
+        return None
+    field = f"{key}.ruff_config"
+    name = string(raw, "ruff_config", path, field)
+    if name not in _RUFF_CONFIG_NAMES:
+        choices = ", ".join(_RUFF_CONFIG_NAMES)
+        raise config_error(path, field, f"a repository-root config ({choices})", repr(name))
+    return name
+
+
+def _ruff_settings(content: bytes, name: str) -> RawTable:
+    document = policy.decode_policy(content, name).document
+    if name != _RUFF_PROJECT:
+        return document
+    match document:
+        case {"tool": {"ruff": dict(settings)}}:
+            return settings
+        case _:
+            raise GateError(f"{name}: expected a [tool.ruff] table")
+
+
+def _validate_ruff_config(context: AdapterContext, name: str) -> None:
+    if name not in context.config.protect_paths:
+        raise GateError(f"{name}: Ruff config must be listed literally in [protect].paths")
+    content = read_regular(context.root, name)
+    if content is None:
+        raise GateError(f"{name}: Ruff config must be a regular file")
+    if "extend" in _ruff_settings(content, name):
+        raise GateError(f"{name}: Ruff config must be self-contained; extend is unsupported")
 
 
 @dataclass(frozen=True, order=True)
@@ -76,7 +115,17 @@ def collect[Spec](
     return sorted(diagnostics), unavailable
 
 
-def report(prefix: str, diagnostics: list[Diagnostic], unavailable: dict[str, str]) -> dict[str, object]:
+class _UnmeasuredDiagnostic(TypedDict):
+    path: str
+    reason: str
+
+
+class _LintMeasurement(TypedDict):
+    diagnostics: list[dict[str, str | int]]
+    not_measured: list[_UnmeasuredDiagnostic]
+
+
+def report(prefix: str, diagnostics: list[Diagnostic], unavailable: dict[str, str]) -> _LintMeasurement:
     """Print diagnostics and prepare the corresponding structured measurement."""
     for row in diagnostics:
         print(f"{prefix}: {row.path}:{row.line}: {row.rule}: {row.message}", file=sys.stderr)
@@ -85,17 +134,9 @@ def report(prefix: str, diagnostics: list[Diagnostic], unavailable: dict[str, st
     return {
         "diagnostics": [asdict(row) for row in diagnostics],
         "not_measured": [
-            {PATH_FIELD: path, "reason": reason} for path, reason in sorted(unavailable.items())
+            _UnmeasuredDiagnostic(path=path, reason=reason) for path, reason in sorted(unavailable.items())
         ],
     }
-
-
-def _baseline_domain(entries: list[BaselineEntry], unavailable: dict[str, str]) -> ratchet.Domain:
-    if not unavailable:
-        return ratchet.Domain.all()
-    return ratchet.Domain.of_subjects(tuple(
-        entry.subject for entry in entries if entry.subject.rpartition(":lint/")[0] not in unavailable
-    ))
 
 
 def _run(context: AdapterContext) -> CheckResult:
@@ -107,6 +148,8 @@ def _run(context: AdapterContext) -> CheckResult:
     assert isinstance(spec, LintSpec)
     try:
         sources = source_languages(context.root, selected, context.config, context.classes)
+        if spec.ruff_config is not None and "python" in sources.values():
+            _validate_ruff_config(context, spec.ruff_config)
         diagnostics, unavailable = collect(context.root, spec, sources, driver_for)
         entries = load_check_baseline(context.check)
     except GateError as error:
@@ -122,8 +165,8 @@ def _run(context: AdapterContext) -> CheckResult:
         record=RatchetRecord(
             findings=findings,
             entries=entries,
-            domain=_baseline_domain(entries, unavailable),
-            measurement=report(context.prefix, diagnostics, unavailable),
+            domain=static_findings.measured_subjects(entries, unavailable, ":lint/"),
+            measurement=measurement_payload(report(context.prefix, diagnostics, unavailable)),
         ),
     )
 
@@ -131,14 +174,15 @@ def _run(context: AdapterContext) -> CheckResult:
 
 def _lint_spec(raw: RawTable, root: Path, path: Path, key: str) -> ParsedSpec:
     return ParsedSpec(
-        LintSpec(*elisp_tests.common_spec(raw, root, path, key)), "lint/1", ("static",), threshold=0,
+        LintSpec(*elisp_tests.common_spec(raw, root, path, key),
+                 ruff_config=_parse_ruff_config(raw, path, key)), "lint/1", ("static",), threshold=0,
     )
 
 
 
 ADAPTER = AdapterDescriptor(
     policy.AdapterName.LINT,
-    ("baseline", "load_path", "emacs", "budget_seconds"),
+    ("baseline", "load_path", "emacs", "budget_seconds", "ruff_config"),
     _lint_spec,
     _run,
     location_coverage="complete",

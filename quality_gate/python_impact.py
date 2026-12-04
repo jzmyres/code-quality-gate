@@ -12,11 +12,11 @@ from typing import Protocol
 
 from .coverage_tool import import_coverage
 from .files import SOURCE_LANGUAGE_BY_SUFFIX, MeasurementUnavailableError, read_regular, run_git, split_nul
+from .gate_result import Outcome
 from .impact_anchor import ImpactAnchor
 from .json_input import array, field, load_json, mapping
 from .languages import PYTHON
 from .pytest_evidence import REPORT_NAME, PytestEvidence, context_node, read_pytest_evidence
-from .test_results import Outcome
 
 class _CoverageData(Protocol):
     read: Callable[[], None]

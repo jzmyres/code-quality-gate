@@ -28,10 +28,11 @@ from .coverage_tool import (
     write_coverage_config,
 )
 from .files import MeasurementUnavailableError
-from .gate_result import ERROR, CheckResult, TestEvidence, TimedCheck, tests_result
-from .json_input import load_json
+from .gate_result import ERROR, TESTS_FIELD, CheckResult, Outcome, TestEvidence, TimedCheck, tests_result
+from .json_input import JsonObject, array, field, load_json, mapping, optional_field
 from .policy import (
     DEFAULT_TESTS_BUDGET_SECONDS,
+    AdapterSpec,
     CheckDef,
     IntegerBounds,
     ParsedSpec,
@@ -45,13 +46,18 @@ from .policy import (
     GateError as GateError,
 )
 from .run_state import RunState
-from .runner import Diagnostics, RunLimits, RunResult, default_workers, mark_step, temporary_directory
+from .runner import (
+    Diagnostics,
+    RunLimits,
+    RunResult,
+    default_workers,
+    execution_outcome,
+    mark_step,
+    temporary_directory,
+)
 from .runner import run as run
 from .test_results import finish_temporary, read_cleanup_errors, temporary_test_directory
-from .tools import installed_tool
-
-type SuiteEvidence = test_results.SuiteEvidence
-type UnittestEvidence = test_results.UnittestEvidence
+from .tools import installed_tool, python_tool_args, tool_cache_dir
 
 
 @dataclass(frozen=True)
@@ -66,7 +72,7 @@ class _PythonTestsSpec:
 
 
 def _parse_spec(
-    raw: dict[str, object], path: Path, full_key: str
+    raw: RawTable, path: Path, full_key: str
 ) -> _PythonTestsSpec:
     """Validate the suite command, count patterns and time budget for Python coverage."""
     run = policy.command_argv(raw, path, full_key)
@@ -117,12 +123,13 @@ def _coverage_mode(raw: RawTable, path: Path, key: str) -> CoverageMode:
 
 
 def _coverage_prefix_values(root: Path, data_dir: Path) -> list[str]:
-    """The coverage command and QG_PYTHON value before creating its files."""
+    """Build the coverage command before creating its support files."""
     tool, installation = installed_tool("coverage")
     runner = Path(__file__).with_name("covrun.py")
     return [
         sys.executable,
         "-I",
+        *python_tool_args(tool_cache_dir().resolve()),
         str(runner),
         str(data_dir),
         str(root),
@@ -135,19 +142,28 @@ def _coverage_prefix_values(root: Path, data_dir: Path) -> list[str]:
 
 
 def _coverage_prefix(root: Path, data_dir: Path, *, branch: bool = False) -> list[str]:
-    """The in-place expansion of {python} and the value exported as QG_PYTHON."""
+    """Write the coverage configuration and return the coverage command prefix."""
     write_coverage_config(data_dir, root, branch=branch)
     prefix = _coverage_prefix_values(root, data_dir)
     return [*prefix, "--branch"] if branch else prefix
 
 
-def _expand_run(run: tuple[str, ...], prefix: list[str]) -> list[str]:
+def _expand_run(
+    run: tuple[str, ...],
+    prefix: list[str],
+    *,
+    shards: bool,
+    child_prefix: list[str] | None = None,
+) -> list[str]:
+    exported = prefix if child_prefix is None else child_prefix
     expanded: list[str] = []
     for argument in run:
         if argument == "{python}":
             expanded.extend(prefix)
         else:
-            expanded.append(argument)
+            expanded.append(json.dumps(exported) if argument == "{python-prefix}" else argument)
+    if shards:
+        expanded.extend(("--python-prefix", json.dumps(exported)))
     return expanded
 
 
@@ -180,22 +196,51 @@ def _test_command(
         bundled_runner = Path(__file__).with_name("test_shards.py")
         argv = (argv[0], str(bundled_runner), *argv[2:])
     elif not _uses_shard_runner(root, argv):
-        return argv, None
+        return _instrumented_command(root, argv, data_dir)
     _refuse_worker_options(argv[2:])
     report = data_dir / "test-results.json"
     return (*argv, "--result-report", str(report), "--workers", str(default_workers())), report
 
 
+def _instrumented_command(
+    root: Path, argv: tuple[str, ...], data_dir: Path,
+) -> tuple[tuple[str, ...], Path | None]:
+    try:
+        executable, kind, arguments = _probe_command(root, argv)
+    except MeasurementUnavailableError:
+        return argv, None
+    if kind == "unittest":
+        report = data_dir / "unittest-results.json"
+        script = str(Path(test_shards.__file__).resolve())
+        mode = "--_qg-unittest-run"
+    elif kind == suite_probe.PYTEST:
+        report = data_dir / "pytest-results.json"
+        script = str(Path(suite_probe.__file__).resolve())
+        mode = "--_qg-pytest-run"
+    else:
+        return argv, None
+    python = _instrumented_python(argv, executable)
+    return (*python, script, mode, str(report), *arguments), report
+
+
+def _instrumented_python(argv: tuple[str, ...], executable: str) -> tuple[str, ...]:
+    if argv[0] == "{python}":
+        return argv[:1]
+    if argv[0] == executable:
+        return argv[:argv.index("-m")]
+    return (executable,)
+
+
 class _UnittestReport(TypedDict):
     ids: list[str]
-    records: list[list[object]]
+    records: list[test_shards.ReportRecord]
     fixtures: list[Sequence[str]]
 
 
 def _read_result_report(path: Path) -> _UnittestReport:
     try:
         document = load_json(path.read_text(encoding="utf-8"))
-        if not _validate_result_document(document):
+        if not isinstance(document, dict) or not _validate_result_document(document):
             raise ValueError("expected only the ids, records and fixtures keys")
     except FileNotFoundError as error:
         raise ValueError(f"{path}: test result report is missing") from error
@@ -204,8 +249,8 @@ def _read_result_report(path: Path) -> _UnittestReport:
     return document
 
 
-def _validate_result_document(document: object) -> TypeGuard[_UnittestReport]:
-    if not isinstance(document, dict) or set(document) != {"ids", "records", "fixtures"}:
+def _validate_result_document(document: JsonObject) -> TypeGuard[_UnittestReport]:
+    if set(document) != {"ids", "records", "fixtures"}:
         return False
     ids = document["ids"]
     if not test_shards.valid_ids(ids):
@@ -217,16 +262,17 @@ def _validate_result_document(document: object) -> TypeGuard[_UnittestReport]:
     return True
 
 
-def _unittest_outcome(native: str) -> str:
-    if native == "blocked":
-        return "not run"
-    if native == "error":
-        return "errored"
+def _unittest_outcome(native: str) -> Outcome:
+    if native == ERROR:
+        return Outcome.ERRORED
     if native in test_shards.FAILED_OUTCOMES:
-        return "failed"
-    if test_shards.FIXTURE_OUTCOMES.get(native, native) == "skipped":
-        return "skipped"
-    return "passed"
+        return Outcome.FAILED
+    fixture = test_shards.FIXTURE_OUTCOMES.get(native, native)
+    if fixture == ERROR:
+        return Outcome.NOT_RUN
+    if fixture == Outcome.SKIPPED.value:
+        return Outcome.SKIPPED
+    return Outcome.PASSED
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -234,6 +280,7 @@ class _TestOccurrence:
     position: int | None = None
     boundary: resources.Boundary | None = None
     worker_pid: int | None = None
+    cpu_seconds: float | None = None
 
 
 _DEFAULT_TEST_OCCURRENCE = _TestOccurrence()
@@ -264,7 +311,7 @@ def _unittest_record(
     *,
     boundary_details: _TestOccurrence = _DEFAULT_TEST_OCCURRENCE,
 ) -> test_results.TestRecord:
-    outcome = test_results.Outcome(_unittest_outcome(native))
+    outcome = _unittest_outcome(native)
     return test_results.TestRecord(
         name,
         outcome,
@@ -274,25 +321,26 @@ def _unittest_record(
         boundary_details.position,
         boundary=boundary_details.boundary,
         worker_pid=boundary_details.worker_pid,
+        cpu_seconds=boundary_details.cpu_seconds,
     )
 
 
-def _fixture_worker(worker_pid: object, started_at: object, ended_at: object) -> int:
-    resources.validate_worker_pid(worker_pid)
-    for field, value in (("started_at", started_at), ("ended_at", ended_at)):
+def _fixture_worker(native: test_shards.ReportRecord) -> int:
+    pid, started_at, ended_at = native[6:9]
+    worker_pid = resources.worker_pid(pid)
+    for label, value in (("started_at", started_at), ("ended_at", ended_at)):
         if value is not None:
-            raise ValueError(f"{field}: expected null for a fixture-prevented test, got {value!r}")
-    assert isinstance(worker_pid, int)
+            raise ValueError(f"{label}: expected null for a fixture-prevented test, got {value!r}")
     return worker_pid
 
 
-def _unittest_terminal_record(native: list[object]) -> test_results.TestRecord:
+def _unittest_terminal_record(native: test_shards.ReportRecord) -> test_results.TestRecord:
     position = test_shards.record_position(native)
-    _, name, outcome, events, duration, fixture, worker_pid, started_at, ended_at = native
+    _, name, outcome, events, duration, fixture, worker_pid, started_at, ended_at = native[:9]
     assert isinstance(name, str) and isinstance(outcome, str)
     try:
         if fixture is not None:
-            pid = _fixture_worker(worker_pid, started_at, ended_at)
+            pid = _fixture_worker(native)
             return _unittest_record(
                        name,
                        outcome,
@@ -309,7 +357,9 @@ def _unittest_terminal_record(native: list[object]) -> test_results.TestRecord:
                outcome,
                duration,
                "\n".join(event[2] for event in events),
-               boundary_details=_TestOccurrence(position=position, boundary=interval))
+               boundary_details=_TestOccurrence(
+                   position=position, boundary=interval, cpu_seconds=test_shards.record_cpu(native),
+               ))
 
 
 def _unittest_records(document: _UnittestReport) -> list[test_results.TestRecord]:
@@ -332,6 +382,42 @@ def result_report(path: Path | None) -> test_results.UnittestEvidence:
         return None, f"{path}: invalid test result report: {error}"
 
 
+def _pytest_record(row: JsonObject, position: int) -> test_results.TestRecord:
+    label = f"pytest result {position}"
+    name = field(row["id"], str, label)
+    outcome = Outcome(field(row["outcome"], str, label))
+    condition = optional_field(row["condition"], str, label)
+    cpu, duration = row["cpu_seconds"], row["duration_seconds"]
+    if (cpu, duration, outcome) == (None, None, Outcome.NOT_RUN):
+        return test_results.TestRecord(name, outcome, None, condition, outcome.value, position)
+    if not test_shards.valid_duration(cpu) or not test_shards.valid_duration(duration):
+        raise ValueError(f"{label} ({name!r}): expected finite nonnegative CPU and wall seconds")
+    interval = resources.boundary(row["worker_pid"], row["started_at"], row["ended_at"])
+    return test_results.TestRecord(
+        name, outcome, duration, condition, outcome.value, position, interval, cpu_seconds=cpu,
+    )
+
+
+def _pytest_result_report(path: Path | None) -> test_results.UnittestEvidence:
+    assert path is not None
+    try:
+        rows = array(load_json(path.read_text(encoding="utf-8")), "pytest results")
+        return [
+            _pytest_record(mapping(row, f"pytest result {index}"), index)
+            for index, row in enumerate(rows)
+        ], None
+    except (OSError, ValueError, KeyError, TypeError, RecursionError) as error:
+        return None, f"{path}: invalid pytest result report: {error}"
+
+
+def _read_unittest_run(
+    path: Path | None, child: RunResult, driver: _Translator,
+) -> test_results.UnittestEvidence:
+    if child.returncode and path is not None and not path.exists():
+        return None, None
+    return driver(path)
+
+
 def _tests_summary(
     combined: str,
     diagnostics: Diagnostics,
@@ -346,7 +432,7 @@ def _tests_summary(
         max(0.0, deadline - time.monotonic()),
     )
     if matches is None:
-        if evaluation is not None and evaluation.execution == "budget":
+        if evaluation is not None and execution_outcome(evaluation.execution).budget:
             reason = "test summary matching exceeded the remaining budget"
             return (
                 None,
@@ -354,7 +440,9 @@ def _tests_summary(
                 reason,
                 tests_result(
                     reason,
-                    evidence=TestEvidence(execution="budget", diagnostics=diagnostics, report=False),
+                    evidence=TestEvidence(
+                        execution=evaluation.execution, diagnostics=diagnostics, report=False,
+                    ),
                     source=TimedCheck(
                         check=status.check, spec=spec, start=status.start, prefix=status.prefix
                     ),
@@ -368,26 +456,24 @@ def _tests_summary(
             tests_result(
                 reason,
                 evidence=TestEvidence(
-                    outcome="error", execution="error", diagnostics=diagnostics, report=False
+                    outcome=ERROR, execution=ERROR, diagnostics=diagnostics, report=False
                 ),
                 source=TimedCheck(check=status.check, spec=spec, start=status.start, prefix=status.prefix),
             ),
         )
     mark_step("test count analysis")
     ran, skipped, error = output_patterns.summarize_matches(
-        spec, matches.get("tests", []), matches.get("skipped", []),
+        spec, matches.get(TESTS_FIELD, []), matches.get(Outcome.SKIPPED.value, []),
     )
     return ran, skipped, error, None
 
 
-def test_environment(python_prefix: list[str]) -> dict[str, str]:
-    """Configure a child Python command with the gate's interpreter prefix and isolation settings."""
+def _test_environment() -> dict[str, str]:
+    """Inherit the caller's environment with gate-owned coverage settings."""
     environment = os.environ.copy()
     for name in list(environment):
         if name.startswith("COVERAGE_") and name != "COVERAGE_CORE":
             del environment[name]
-    environment.pop("QG_COVERAGE_NODE", None)
-    environment["QG_PYTHON"] = json.dumps(python_prefix)
     environment["PYTHONDONTWRITEBYTECODE"] = "1"
     return environment
 
@@ -405,15 +491,13 @@ def _combine_tests_evidence(
         datasets = combine_coverage(data_dir, combined_file, settings)
         if status.spec.coverage == CoverageMode.PYTEST:
             pytest_evidence.merge_child_reads(data_dir / pytest_evidence.REPORT_NAME, datasets)
-    except (GateError, OSError, KeyError, ValueError) as error:
+    except (UnsupportedError, GateError, OSError, KeyError, ValueError) as error:
         return tests_result(
             f"coverage combination failed: {error}",
             evidence=TestEvidence(outcome="unsupported", diagnostics=diagnostics, report=False),
             source=TimedCheck(check=status.check, spec=status.spec, start=status.start, prefix=status.prefix),
         )
     return None
-
-
 def _tests_setup(
     root: Path,
     evidence_dir: Path,
@@ -435,6 +519,7 @@ def _tests_setup(
             operation = "stage the gate's pytest plugin"
             plugin = Path(__file__).with_name("qg_pytest_coverage.py")
             shutil.copyfile(plugin, data_dir / plugin.name)
+            (data_dir / "pytest-prefix.json").write_text(json.dumps(python_prefix), encoding="utf-8")
         if trace_shell:
             mark_step("Bash trace setup")
             operation = "set up Bash trace evidence"
@@ -445,7 +530,7 @@ def _tests_setup(
         return tests_result(
             str(error),
             evidence=TestEvidence(
-                outcome="unsupported", execution="error", diagnostics=Diagnostics(error=str(error))
+                outcome="unsupported", execution=ERROR, diagnostics=Diagnostics(error=str(error))
             ),
             source=TimedCheck(check=check, spec=spec, start=start, prefix=prefix),
         )
@@ -454,7 +539,7 @@ def _tests_setup(
             str(error),
             configuration_error=True,
             evidence=TestEvidence(
-                outcome="error", execution="error", diagnostics=Diagnostics(error=str(error))
+                outcome=ERROR, execution=ERROR, diagnostics=Diagnostics(error=str(error))
             ),
             source=TimedCheck(check=check, spec=spec, start=start, prefix=prefix),
         )
@@ -462,7 +547,7 @@ def _tests_setup(
         message = f"cannot {operation}: {error}"
         return tests_result(
             message,
-            evidence=TestEvidence(outcome="error", execution="error", diagnostics=Diagnostics(error=message)),
+            evidence=TestEvidence(outcome=ERROR, execution=ERROR, diagnostics=Diagnostics(error=message)),
             source=TimedCheck(check=check, spec=spec, start=start, prefix=prefix),
         )
     return data_dir, python_prefix
@@ -486,7 +571,7 @@ def _tests_evidence(
             problem,
             configuration_error=True,
             evidence=TestEvidence(
-                outcome="error", execution="error", diagnostics=Diagnostics(error=problem), report=False
+                outcome=ERROR, execution=ERROR, diagnostics=Diagnostics(error=problem), report=False
             ),
             source=TimedCheck(check=status.check, spec=status.spec, start=status.start, prefix=status.prefix),
         )
@@ -652,7 +737,7 @@ def _run_delta(context: AdapterContext, anchor: impact_anchor.ImpactAnchor) -> C
     result = _run_suite(attempt, sampler, selection=request)
     report = directory / "data" / pytest_evidence.REPORT_NAME
     observed = pytest_evidence.read_pytest_evidence(report, complete=result.outcome == "pass")
-    if any(record.outcome in (test_results.Outcome.FAILED, test_results.Outcome.ERRORED)
+    if any(record.outcome in (Outcome.FAILED, Outcome.ERRORED)
            for record in observed.records):
         if not anchor.still_current():
             raise MeasurementUnavailableError("candidate identity changed during the targeted suite")
@@ -703,13 +788,16 @@ def _run_suite(
         return tests_result(
             reason,
             configuration_error=True,
-            evidence=TestEvidence(outcome="error", execution="error", diagnostics=Diagnostics(error=reason)),
+            evidence=TestEvidence(outcome=ERROR, execution=ERROR, diagnostics=Diagnostics(error=reason)),
             source=TimedCheck(check=check, spec=spec, start=start, prefix=prefix),
         )
+    shards = False
     if spec.coverage == CoverageMode.PYTEST:
         result_report = evidence_dir / "data" / pytest_evidence.REPORT_NAME
-    elif result_report is not None:
-        sampler.worker_argument = b"--worker"
+    else:
+        shards = result_report == evidence_dir / "data" / "test-results.json"
+        if shards:
+            sampler.worker_argument = b"--worker"
     trace_shell = _needs_shell_trace(context)
     setup = _tests_setup(
                 root,
@@ -720,11 +808,10 @@ def _run_suite(
         return setup
     data_dir, python_prefix = setup
     mode_prefix = [*python_prefix, "--pytest"] if spec.coverage == CoverageMode.PYTEST else python_prefix
-    command = _expand_run(argv, mode_prefix)
-    environment = test_environment(python_prefix)
-    environment.pop("QG_PYTEST_SELECTION", None)
+    command = _expand_run(argv, mode_prefix, shards=shards, child_prefix=python_prefix)
+    environment = _test_environment()
     if selection is not None:
-        environment["QG_PYTEST_SELECTION"] = str(selection)
+        shutil.copyfile(selection, data_dir / "pytest-selection.json")
     if trace_shell:
         environment["BASH_ENV"] = str(evidence_dir / shell_syntax.TRACE_STARTUP)
     temporary = temporary_test_directory()
@@ -742,12 +829,11 @@ def _run_suite(
         temporary_paths = finish_temporary(temporary)
     temporary_reason = read_cleanup_errors(temporary_paths)
 
-    translate: _Translator = deferred_measurement(context.language_drivers, "suite_translation", "python")
     return _finish_python_tests(
         context,
         run_result,
         start,
-        translate=translate,
+        translate=_suite_translator(context, result_report),
         evidence=_CollectedTestEvidence(
             deadline=deadline,
             data_dir=data_dir,
@@ -756,6 +842,12 @@ def _run_suite(
             sampler=sampler,
         ),
     )
+
+
+def _suite_translator(context: AdapterContext, report: Path | None) -> _Translator:
+    if report is not None and report.name == "pytest-results.json":
+        return _pytest_result_report
+    return deferred_measurement(context.language_drivers, "suite_translation", "python")
 
 
 def _finish_python_tests(
@@ -774,30 +866,34 @@ def _finish_python_tests(
     read_summary: Callable[[], test_results.PythonSummary] = partial(
         _tests_summary, child.combined_text, diagnostics, evidence.deadline, status=status,
     )
-    runner = "unittest"
+    translator: _Translator = (
+        partial(_read_unittest_run, child=child, driver=translate)
+        if evidence.report is not None and evidence.report.name == "unittest-results.json"
+        else translate
+    )
+    driver = "pytest" if translate is _pytest_result_report else "unittest"
     native = None
     if spec.coverage == CoverageMode.PYTEST:
         assert evidence.report is not None
         native, error = _pytest_report(evidence.report, child)
-        translate = partial(_translate_pytest, native, error)
+        translator = partial(_translate_pytest, native, error)
         summary = read_summary if spec.tests_pattern is not None else None
         read_summary = partial(_pytest_summary, native, error, recorded=summary)
-        runner = "pytest"
+        driver = "pytest"
     result = test_results.finish_python(
         context,
         start,
         child,
         report_tools=test_results.PythonReportTools(
-            translator=translate,
+            translator=translator,
             read_summary=read_summary,
             collect_coverage=lambda: _tests_evidence(
                 context.evidence_dir, context.root, evidence.data_dir, diagnostics, status=status,
             ),
             sampler=evidence.sampler,
-            runner=runner,
         ),
         report_files=test_results.PythonReportFiles(
-            report=evidence.report, temporary_reason=evidence.temporary_reason,
+            report=evidence.report, temporary_reason=evidence.temporary_reason, driver=driver,
         ),
     )
     if native is not None:
@@ -819,7 +915,7 @@ def _pytest_report(
 
 def _translate_pytest(
     native: pytest_evidence.PytestEvidence | None, error: str | None, _path: Path | None,
-) -> UnittestEvidence:
+) -> test_results.UnittestEvidence:
     return (None if native is None else native.records), error
 
 
@@ -832,7 +928,7 @@ def _pytest_summary(
     if native is None:
         return None, None, error, None
     ran = len(native.records)
-    skipped = sum(record.outcome == test_results.Outcome.SKIPPED for record in native.records)
+    skipped = sum(record.outcome == Outcome.SKIPPED for record in native.records)
     if recorded is not None:
         counts = recorded()
         if counts[2] is not None or counts[3] is not None:
@@ -887,7 +983,7 @@ def _probe_command(root: Path, argv: tuple[str, ...]) -> tuple[str, str, tuple[s
 
 
 def probe_suite(
-    root: Path, spec: object, directory: Path, selection: dict[str, str] | None,
+    root: Path, spec: AdapterSpec, directory: Path, selection: dict[str, str] | None,
 ) -> test_results.SuiteEvidence:
     """Discover Python test IDs or replay selected cases for a base-versus-candidate comparison."""
     assert isinstance(spec, _PythonTestsSpec)
@@ -895,12 +991,12 @@ def probe_suite(
     state = RunState(directory)
     report = state.result
     request = state.write_request(selection)
-    python = [executable, "-I", "-B"]
+    python = [executable, "-I", "-B", *python_tool_args(tool_cache_dir().resolve())]
     if kind in suite_probe.PROBES:
         probe = [str(Path(__file__).resolve().with_name("suite_probe.py")), kind]
     else:
         probe = [str(Path(test_shards.__file__).resolve()), "--_qg-unittest-probe", kind]
-    environment = test_environment(python)
+    environment = _test_environment()
     temporary = temporary_test_directory()
     environment["TMPDIR"] = str(temporary)
     try:
@@ -910,7 +1006,10 @@ def probe_suite(
         )
     finally:
         finish_temporary(temporary)
-    return test_results.read_suite_evidence(report, child)
+    evidence = test_results.read_suite_evidence(report, child)
+    if kind not in suite_probe.PROBES:
+        return replace(evidence, assertions=suite_probe.assertion_digests(evidence.definitions))
+    return evidence
 
 
 def replay_pytest_failures(

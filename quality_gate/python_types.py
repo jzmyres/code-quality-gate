@@ -8,12 +8,14 @@ from os.path import abspath
 from pathlib import Path
 
 from .env_surface import PythonImports
+from .gate_result import ERROR, LINE_FIELD
 from .json_input import field, load_json, mapping
 from .lint import Diagnostic, LintToolError
 from .policy import GateError
-from .python_lang import TYPING_MODULES
-from .runner import RunLimits, RunResult, mark_step, run
-from .tools import installed_tool_dir
+from .python_crap import TYPING_MODULES
+from .python_lang import DIAGNOSTIC_CODE_FIELD
+from .runner import COMPLETED, RunLimits, RunResult, mark_step, run
+from .tools import installed_tool
 from .type_check import TypesSpec
 
 
@@ -25,7 +27,7 @@ _BOOTSTRAP = (
     "runpy.run_module('mypy', run_name='__main__')\n"
 )
 _BLOCKER = re.compile(r"(.+):([1-9][0-9]*): error: (.+)  \[([\w-]+)\]")
-_MYPY_REPORTS = frozenset(("completed", code, False) for code in (0, 1, 2))
+_MYPY_REPORTS = frozenset((COMPLETED, code, False) for code in (0, 1, 2))
 _ESCAPE_NAMES = {
     "builtins": ("getattr", "hasattr"),
     **dict.fromkeys(TYPING_MODULES, ("cast",)),
@@ -122,12 +124,12 @@ def _mypy_diagnostic(line: str, root: Path) -> Diagnostic | None:
     row = mapping(load_json(line), "mypy diagnostic")
     label = "invalid mypy diagnostic"
     filename = field(row.get("file"), str, label)
-    position = field(row.get("line"), int, label)
+    position = field(row.get(LINE_FIELD), int, label)
     message = field(row.get("message"), str, label)
     if row.get("severity") == "note":
         return None
-    rule = field(row.get("code"), str, label)
-    valid = (row.get("severity") == "error", filename, type(position) is int, position > 0, message, rule)
+    rule = field(row.get(DIAGNOSTIC_CODE_FIELD), str, label)
+    valid = (row.get("severity") == ERROR, filename, type(position) is int, position > 0, message, rule)
     if not all(valid):
         raise ValueError(label)
     return Diagnostic(Path(abspath(root / filename)).relative_to(root).as_posix(), position, rule, message)
@@ -181,7 +183,7 @@ def measure(root: Path, files: list[str], spec: TypesSpec) -> list[Diagnostic]:
     """Run the pinned type checker with repository inputs and return source diagnostics."""
     mark_step("mypy types command")
     try:
-        packages = [str(installed_tool_dir(name)) for name in _PACKAGES]
+        packages = [str(installed_tool(name)[1]) for name in _PACKAGES]
         child = run(
             ["python3", "-I", "-B", "-S", "-c", _BOOTSTRAP, *packages, "--strict", "--config-file=",
              "--cache-dir=/dev/null", "--output=json", "--no-error-summary", "--", *files],

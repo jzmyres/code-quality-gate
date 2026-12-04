@@ -2,10 +2,11 @@
 from __future__ import annotations
 
 import sys
-from collections.abc import Callable, Iterable
+from collections.abc import Callable
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
+from typing import TypedDict
 
 from . import policy, ratchet, static_findings
 from .adapter_core import (
@@ -16,7 +17,7 @@ from .adapter_core import (
 )
 from .files import MeasurementUnavailableError, partition_languages, source_languages
 from .gate_result import (
-    PATH_FIELD,
+    measurement_payload,
     CheckResult,
     RatchetRecord,
     finish_ratchet,
@@ -27,6 +28,7 @@ from .policy import (
     BaselineEntry,
     GateError,
     ParsedSpec,
+    RawTable,
     baseline_path,
     config_error,
     string_list,
@@ -41,6 +43,14 @@ class _Policy:
     """Identify boundary files and the fully qualified call targets to check."""
     boundary: frozenset[str]
     sources: frozenset[str]
+
+
+class _OccurrenceDetail(TypedDict):
+    path: str
+    line: int
+    code: str
+    expression: str
+    message: str
 
 
 @dataclass(frozen=True, order=True, kw_only=True)
@@ -61,8 +71,9 @@ class Finding:
             message += f" (source {self.identity} listed in {key}.sources)"
         return static_findings.Occurrence.from_line(
             self.path, self.line, (self.code, self.identity, self.expression),
-            {PATH_FIELD: self.path, "line": self.line, "code": self.code,
-             "expression": self.expression, "message": message},
+            _OccurrenceDetail(
+                path=self.path, line=self.line, code=self.code, expression=self.expression, message=message,
+            ),
         )
 
 
@@ -75,7 +86,7 @@ def _validate_source(path: Path, key: str, source: str) -> None:
         raise config_error(path, key, "a dotted Python function name", repr(source))
 
 
-def _parse_spec(raw: dict[str, object], root: Path, path: Path, key: str) -> ParsedSpec:
+def _parse_spec(raw: RawTable, root: Path, path: Path, key: str) -> ParsedSpec:
     """Require both policy lists and validate exact paths and dotted call targets."""
     boundary = string_list(raw, "boundary", path, f"{key}.boundary")
     sources = string_list(raw, "sources", path, f"{key}.sources")
@@ -108,18 +119,13 @@ def _measure(
     return sorted(findings), unavailable
 
 
-def _domain(entries: Iterable[BaselineEntry], unavailable: dict[str, str]) -> ratchet.Domain:
-    if not unavailable:
-        return ratchet.Domain.all()
-    return ratchet.Domain.of_subjects(tuple(
-        entry.subject for entry in entries if entry.subject.rpartition(":")[0] not in unavailable
-    ))
-
-
-def _report_unavailable(prefix: str, unavailable: dict[str, str]) -> list[dict[str, str]]:
+def _report_unavailable(prefix: str, unavailable: dict[str, str]) -> list[static_findings.UnavailableSource]:
     for reason in sorted(set(unavailable.values())):
         print(f"{prefix}: {reason}", file=sys.stderr)
-    return [{PATH_FIELD: path, "reason": reason} for path, reason in sorted(unavailable.items())]
+    return [
+        static_findings.UnavailableSource(path=path, reason=reason)
+        for path, reason in sorted(unavailable.items())
+    ]
 
 
 def _finish(
@@ -132,11 +138,11 @@ def _finish(
         record=RatchetRecord(
             findings=static_findings.aggregate(_FAMILY, occurrences),
             entries=entries,
-            domain=_domain(entries, unavailable),
-            measurement={
+            domain=static_findings.measured_subjects(entries, unavailable, ":"),
+            measurement=measurement_payload({
                 "findings": [item.detail for item in occurrences],
                 "not_measured": _report_unavailable(context.prefix, unavailable),
-            },
+            }),
         ),
     )
 

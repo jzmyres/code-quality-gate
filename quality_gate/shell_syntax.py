@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
 
-from .json_input import mapping
+from .json_input import JsonObject, mapping
 from .policy import GateError
 from .runner import (
     ExecutionOutcome,
@@ -21,21 +21,19 @@ from .runner import (
 from .runner import run as run
 from .tools import tool_binary
 
-type _ShellTree = dict[str, object]
-type ShellFields = Callable[[_ShellTree], dict[str, type]]
+type ShellFields = Callable[[JsonObject], dict[str, type]]
 type ShellRunner = Callable[[list[str], bytes, int], RunResult]
 
 TRACE_LOG = "shell-xtrace.log"
 TRACE_STARTUP = "shell_trace.sh"
 
 
-def _check_fields(
-    node: dict[str, object], fields: dict[str, type], filename: str,
-) -> dict[str, object]:
+def _check_fields(node: JsonObject, fields: dict[str, type], filename: str) -> JsonObject:
     for field, expected in fields.items():
-        value: object = node
+        first, *rest = field.split(".")
         try:
-            for key in field.split("."):
+            value = node[first]
+            for key in rest:
                 value = mapping(value, key)[key]
         except (KeyError, ValueError) as error:
             raise ValueError(f"{filename}: shfmt JSON missing field {field}") from error
@@ -44,13 +42,10 @@ def _check_fields(
     return node
 
 
-def _decode_tree(
-    output: bytes, filename: str, required_fields: Callable[[dict[str, object]], dict[str, type]],
-) -> dict[str, object]:
+def _decode_tree(output: bytes, filename: str, required_fields: ShellFields) -> JsonObject:
+    decoder = json.JSONDecoder(object_hook=lambda node: _check_fields(node, required_fields(node), filename))
     try:
-        tree: object = json.loads(
-            output, object_hook=lambda node: _check_fields(node, required_fields(node), filename),
-        )
+        tree = decoder.decode(output.decode(json.detect_encoding(output), "surrogatepass"))
     except (json.JSONDecodeError, UnicodeError, RecursionError) as error:
         raise ValueError(f"{filename}: invalid shfmt JSON: {error}") from error
     if not isinstance(tree, dict):
@@ -84,7 +79,6 @@ class _ShellParserRuntime:
     run: ShellRunner
     execution_outcome: Callable[[str], ExecutionOutcome]
     remaining_budget: Callable[[float], float]
-    budget: int = 30
     verify_reproduction: bool = False
 
 
@@ -94,11 +88,11 @@ def _parse(
     required_fields: ShellFields,
     *,
     parser: _ShellParserRuntime,
-) -> _ShellTree:
+) -> JsonObject:
     """Parse bytes and validate the caller's required dotted fields for each object."""
 
     remaining_budget = parser.remaining_budget
-    budget = parser.budget
+    budget = 30
     def invoke(input_bytes: bytes, *flags: str, failure: str = "shfmt parse failed") -> bytes:
         _require_time(filename, remaining_budget(budget))
         result = parser.run(
@@ -124,7 +118,7 @@ def _parse(
 def parse_shell(
     content: bytes, filename: str, required_fields: ShellFields,
     *, verify_reproduction: bool = False,
-) -> _ShellTree:
+) -> JsonObject:
     """Parse Bash with the pinned reader and the active check budget."""
     mark_step(f"shfmt parsing {filename}")
     try:

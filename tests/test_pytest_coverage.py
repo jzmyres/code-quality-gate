@@ -36,10 +36,10 @@ def prepared():
     assert closed() == 'close'
 
 @pytest.mark.parametrize('flag', [True], ids=['a|b'])
-def test_main(prepared, flag):
+def test_main(prepared, flag, request):
     assert choose(flag) == 'yes'
     assert Path("case.toml").read_text() == "value = 1\\n"
-    subprocess.run([*json.loads(os.environ["QG_PYTHON"]), "child.py"], check=True)
+    subprocess.run([*json.loads(request.config.getoption("--python-prefix")), "child.py"], check=True)
 
 @pytest.mark.skip(reason="witness for skipped setup")
 def test_skipped():
@@ -51,7 +51,10 @@ def test_deselected():
 
 
 def _config(*, metric: str = "statement", workers: int = 0) -> str:
-    command = ["{python}", "-m", "pytest", "-k", "not test_deselected", "tests"]
+    command = [
+        "{python}", "-m", "pytest", "-k", "not test_deselected", "tests",
+        "--python-prefix", "{python-prefix}",
+    ]
     command.append("--cov-context=test")
     if workers:
         command.extend(["-n", str(workers)])

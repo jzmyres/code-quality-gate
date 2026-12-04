@@ -1,0 +1,149 @@
+"""Record process and waited-for child CPU time in pytest's test protocol."""
+from __future__ import annotations
+
+import json
+import os
+import time
+from collections.abc import Callable, Iterator
+from importlib import import_module
+from pathlib import Path
+from typing import Protocol, TypedDict
+
+from .test_shards import cpu_time
+
+
+class _Item(Protocol):
+    nodeid: str
+
+
+class _Report(Protocol):
+    nodeid: str
+    when: str
+    failed: bool
+    skipped: bool
+    longreprtext: str
+
+
+class _PluginManager(Protocol):
+    def register(self, plugin: _Recorder) -> str | None:
+        ...
+
+
+class _Parser(Protocol):
+    @property
+    def addoption(self) -> Callable[[str], None]:
+        ...
+
+
+class _Config(Protocol):
+    pluginmanager: _PluginManager
+    workeroutput: _WorkerOutput
+
+    def getoption(self, name: str) -> str:
+        ...
+
+
+class _Node(Protocol):
+    workeroutput: _WorkerOutput
+
+
+class _Timing(TypedDict):
+    id: str
+    outcome: str
+    cpu_seconds: float | None
+    duration_seconds: float | None
+    worker_pid: int | None
+    started_at: float | None
+    ended_at: float | None
+    condition: str | None
+
+
+class _WorkerOutput(TypedDict, total=False):
+    qg_test_cost: list[_Timing]
+
+
+class _Recorder:
+    def __init__(self, config: _Config) -> None:
+        self.config = config
+        self.timing: list[_Timing] = []
+        self.selected: set[str] = set()
+        self.outcome = "not run"
+        self.condition: str | None = None
+
+    @staticmethod
+    def add_report_option(parser: _Parser) -> None:
+        parser.addoption("--qg-cost-report")
+
+    @classmethod
+    def configure(cls, config: _Config) -> None:
+        pytest = import_module("pytest")
+        pytest.hookimpl(hookwrapper=True, tryfirst=True)(cls.pytest_runtest_protocol)
+        pytest.hookimpl(optionalhook=True)(cls.pytest_testnodedown)
+        pytest.hookimpl(optionalhook=True)(cls.pytest_xdist_node_collection_finished)
+        config.pluginmanager.register(cls(config))
+
+    def pytest_runtest_protocol(self, item: _Item) -> Iterator[None]:
+        self.outcome = "not run"
+        self.condition = None
+        started_at = time.time()
+        start = time.monotonic()
+        cpu = cpu_time()
+        yield
+        self.timing.append({
+            "id": item.nodeid, "outcome": self.outcome, "condition": self.condition,
+            "cpu_seconds": cpu_time() - cpu, "duration_seconds": time.monotonic() - start,
+            "worker_pid": os.getpid(), "started_at": started_at, "ended_at": time.time(),
+        })
+
+    def pytest_runtest_logreport(self, report: _Report) -> None:
+        if report.failed:
+            self.outcome = "failed" if report.when == "call" else "errored"
+            self.condition = report.longreprtext
+        elif self.outcome == "not run":
+            if report.skipped:
+                self.outcome = "skipped"
+            elif report.when == "call":
+                self.outcome = "passed"
+
+    def pytest_deselected(self, items: list[_Item]) -> None:
+        self.selected.update(item.nodeid for item in items)
+
+    def pytest_collection_finish(self, session: _Session) -> None:
+        self.selected.update(item.nodeid for item in session.items)
+
+    def pytest_xdist_node_collection_finished(self, ids: list[str]) -> None:
+        self.selected.update(ids)
+
+    def pytest_testnodedown(self, node: _Node) -> None:
+        if isinstance(vars(node).get("workeroutput"), dict):
+            rows = node.workeroutput.get("qg_test_cost")
+            if isinstance(rows, list):
+                self.timing.extend(rows)
+
+    def pytest_sessionfinish(self) -> None:
+        if isinstance(vars(self.config).get("workeroutput"), dict):
+            self.config.workeroutput["qg_test_cost"] = self.records()
+            return
+        report = Path(self.config.getoption("--qg-cost-report"))
+        report.write_text(json.dumps(self.records(), allow_nan=False), encoding="utf-8")
+
+    def records(self) -> list[_Timing]:
+        completed = [row for row in self.timing if row["cpu_seconds"] is not None]
+        collected = self.selected.union(row["id"] for row in self.timing)
+        remaining = collected.difference(row["id"] for row in completed)
+        return [*completed, *(_not_run(name) for name in sorted(remaining))]
+
+
+class _Session(Protocol):
+    items: list[_Item]
+
+
+def _not_run(name: str) -> _Timing:
+    return {
+        "id": name, "outcome": "not run", "cpu_seconds": None, "duration_seconds": None,
+        "worker_pid": None, "started_at": None, "ended_at": None, "condition": None,
+    }
+
+
+pytest_addoption = _Recorder.add_report_option
+pytest_configure = _Recorder.configure

@@ -7,6 +7,7 @@ import shlex
 import subprocess
 import unittest
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
 from typing import Unpack
@@ -67,9 +68,9 @@ def assert_report_version_mismatch(case: unittest.TestCase, check: object, versi
     case.assertLess(len(reason), 256)
 
 
+@dataclass(frozen=True)
 class _EvidenceConsumer:
-    def __init__(self, requires: str) -> None:
-        self.requires = requires
+    requires: str
 
 
 def _evidence_consumer_parse(
@@ -83,12 +84,13 @@ def _evidence_consumer_run(context: AdapterContext) -> CheckResult:
     import time
 
     from quality_gate.gate_result import check_result
+    from quality_gate.json_input import JsonValue
     check, prior = context.check, context.prior
     spec = check.spec
     assert isinstance(spec, _EvidenceConsumer)
     evidence = prior[spec.requires].evidence_path
     assert evidence is not None
-    document: object = json.loads(evidence.read_text(encoding="utf-8"))
+    document: JsonValue = json.loads(evidence.read_text(encoding="utf-8"))
     return check_result(check, time.monotonic(), "pass", measurement={"evidence": document})
 
 
@@ -127,12 +129,12 @@ class ElispTests(FixtureCase):
         run = collector.run
 
         def run_with_coverage(argv: list[str], **options: Unpack[RunOptions]) -> gate_runner.RunResult:
-            if argv[-1] == str(Path(collector.__file__).resolve()):
+            if argv[-1] == str(Path(collector.__file__).with_name("elisp_shards.py")):
                 result = run([*self.python_prefix(), argv[-1]], **options)
                 if edit_reports is not None:
                     request = options["stdin"]
                     assert request is not None
-                    _, _, _, directory, _, _ = json.loads(request)
+                    directory, _, _ = json.loads(request)
                     edit_reports(Path(directory))
                 return result
             return run(argv, **options)
@@ -392,7 +394,7 @@ requires = "legacy-tests"
             "1 entry (2 paths) left in the suite's TMPDIR: qg-read-only-",
             "(2 paths)",
         )
-        assert_temporary_failure(self, check, marker, "qg-read-only-")
+        assert_temporary_failure(self, check, marker)
 
     def test_an_unreadable_temporary_subtree_fails_closed_and_names_its_path(self) -> None:
         marker = self.base / "unreadable-tmpdir"
@@ -782,6 +784,13 @@ enforcement = "enforced"
                 _result, check = self.assert_outcome("unsupported", "result.json", "expected", "got")
                 self.assertNotIn("test_results", check)
                 self.assertEqual(report_value(check, "diagnostics", "exit_code"), 0)
+
+    def test_ert_receipt_validates_and_retains_cpu_seconds(self) -> None:
+        row = {**PASSING_RESULT, "cpu_seconds": 0.25}
+        assert collector._validate_result(row, 0, "passing")
+        self.assertEqual(collector._ert_record(row).cpu_seconds, 0.25)
+        with self.assertRaisesRegex(ValueError, "invalid CPU time"):
+            collector._validate_result({**row, "cpu_seconds": -1}, 0, "passing")
 
     def test_duplicate_test_count_is_unsupported(self) -> None:
         report = ('{"emacs_version":"30.1","selected":1,"passed":1,"failed":1,"failed":0,'

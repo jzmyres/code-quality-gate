@@ -1,6 +1,7 @@
 """The standard profile at policy load and in gate results."""
 from __future__ import annotations
 
+import json
 import shutil
 import unittest
 
@@ -15,7 +16,7 @@ from support import (
 )
 from support_environment_skips import undeclared_skips
 
-from quality_gate import adapter_core, adapters, gate_result, languages
+from quality_gate import adapter_core, adapters, checks, gate_result, languages
 from quality_gate.adapters import load_config
 from quality_gate.files import validate_inventory
 from quality_gate.policy import ConfigError
@@ -276,7 +277,11 @@ enforcement = "enforced"
         self.assertEqual(check["outcome"], "not_applicable")
         self.assertEqual(check["measurement"], {"files": 0})
         self.assertIn("passed with 1 not applicable", result.stderr)
-        exported = gate_result._repository_map(document, adapters=adapters.ADAPTERS)
+        source = self.base / "result.json"
+        source.write_text(json.dumps(document), encoding="utf-8")
+        exported = gate_result.read_repository_map(
+            source, checks.DECISION_MESSAGES, adapters=adapters.ADAPTERS,
+        )
         row = next(item for item in report_rows(exported, "checks") if item["id"] == "unused")
         self.assertEqual(row["outcome"], "not_applicable")
 

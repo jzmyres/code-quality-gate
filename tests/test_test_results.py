@@ -7,11 +7,11 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from quality_gate import elisp_tests, test_results
-from quality_gate.gate_result import CheckResult
+from quality_gate.gate_result import CheckResult, Outcome
 from quality_gate.policy import CheckDef
 from quality_gate.runner import RunResult
 from quality_gate.ratchet import FindingResult
-from quality_gate.test_results import Outcome, TestRecord
+from quality_gate.test_results import TestRecord
 
 __all__ = ()
 

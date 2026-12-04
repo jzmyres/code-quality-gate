@@ -2,14 +2,13 @@
 from __future__ import annotations
 
 import ast
-import json
 import os
 import subprocess
 import sys
 import tempfile
 import time
 import unittest
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from functools import partial
 from pathlib import Path
 from types import SimpleNamespace, TracebackType
@@ -954,12 +953,13 @@ class BudgetTests(MutationCase):
             "tests/test_app.py": COUNTDOWN_TEST,
         })
         real_run = engine.run
-        calls = {"count": 0}
+        calls = 0
 
         def delayed(argv: list[str] | tuple[str, ...], **options: Unpack[RunOptions]) -> RunResult:
-            calls["count"] += 1
+            nonlocal calls
+            calls += 1
             result = real_run(argv, **options)
-            if calls["count"] == 2:
+            if calls == 2:
                 time.sleep(1.2)
             return result
 
@@ -1225,17 +1225,15 @@ def _process_running(pid: int) -> bool:
 
 class IsolationTests(MutationCase):
     def assert_mutation_loads_pinned_coverage(
-        self, tools_dir: Path, env: dict[str, str] | None = None,
+        self, tools_dir: Path, cache_option: str | None = None,
     ) -> None:
         gate = self.fixture_gate()
         installation = tools_dir / "coverage-1.0"
         module = installation / "coverage" / "__init__.py"
         module.parent.mkdir(parents=True)
         module.write_text("VERSION = 'fixture'\n", encoding="utf-8")
-        self.set_lock_field("coverage", "version", "1.0")
-        self.set_lock_field(
-            "coverage", "payload_sha256", self.payload_digest(installation)
-        )
+        self.set_tool_version("coverage", "1.0")
+        self.set_tool_payload("coverage", self.payload_digest(installation))
 
         self.base_commit()
         self.commit({
@@ -1250,7 +1248,7 @@ class IsolationTests(MutationCase):
             self.assertEqual(import_coverage().__file__, {str(module)!r})
 """,
         })
-        result, document = self.run_json("--only", "mutation", env=env)
+        result, document = self.run_json("--only", "mutation", tools_dir=cache_option)
         self.assertEqual(result.returncode, 0, output(result))
         self.assertEqual(self.check_by_id(document, "mutation")["outcome"], "pass")
 
@@ -1261,7 +1259,7 @@ class IsolationTests(MutationCase):
 
     def test_mutation_tools_dir_resolves_a_custom_directory(self) -> None:
         self.assert_mutation_loads_pinned_coverage(
-            self.base / "custom-tools", {"QG_TOOLS_DIR": "../custom-tools"}
+            self.base / "custom-tools", "../custom-tools"
         )
 
     def test_the_mutant_and_baseline_environment_is_allowlisted(self) -> None:
@@ -1538,7 +1536,85 @@ class GeneratorTests(unittest.TestCase):
             int(record.replacement) - 1
             for record in generated if record.operator == "n+1"
         ]
-        self.assertEqual(constants, list(range(1, 20)), constants)
+        self.assertEqual(constants, list(range(1, 21)), constants)
+        removed = next(record for record in records if record.operator == "delete")
+        self.assertEqual(removed.rule, "deletion removes a retained local binding")
+
+    def test_deleting_the_only_referenced_import_does_not_fill_the_sample(self) -> None:
+        source = "def select():\n    from os import fspath\n    return fspath('a')\n"
+        _function, records = self.generated(source, 1)
+        removed, *_ = records
+        self.assertEqual(removed.mutated_line, "deleted: from os import fspath")
+        self.assertEqual(removed.rule, "deletion removes a retained local binding")
+        generated = [record for record in records if record.rule is None]
+        self.assertEqual(len(generated), 1, records)
+        self.assertIn("return fspath", generated[0].mutated_line)
+
+    def test_deleting_the_last_binding_requires_a_fallback(self) -> None:
+        cases = {
+            "unbound": ("label", ""),
+            "module": ("label", "label = 'fallback'"),
+            "import": ("label", "from names import label"),
+            "builtin": ("len", ""),
+            "star": ("label", "from names import *"),
+            "dynamic": ("label", "globals().update(label='fallback')"),
+            "module attribute": ("label", "import sys\nsys.modules[__name__].label = 'fallback'"),
+            "module alias": ("label", "import this_module as current\ncurrent.label = 'fallback'"),
+            "package metadata": ("__path__", ""),
+        }
+        for key, (name, suffix) in cases.items():
+            with self.subTest(key=key):
+                source = f"def select():\n    {name} = 'blue'\n    return {name}\n{suffix}\n"
+                _function, records = self.generated(source)
+                removed = next(record for record in records if record.operator == "delete")
+                self.assertEqual(removed.mutated_line, f"deleted: {name} = 'blue'")
+                expected = "deletion removes a retained local binding" if key == "unbound" else None
+                self.assertEqual(removed.rule, expected)
+
+    def test_method_lookups_use_the_compilers_mangled_name(self) -> None:
+        body = "class C:\n    def select(self):\n        __label = 'blue'\n        return __label\n"
+        for suffix, expected in (("", "deletion removes a retained local binding"),
+                                 ("_C__label = 'fallback'\n", None)):
+            with self.subTest(suffix=suffix):
+                source = body + suffix
+                owner = syntax_node(ast.parse(source).body[0], ast.ClassDef)
+                method = syntax_node(owner.body[0], ast.FunctionDef)
+                removed, *_ = python_lang._mutations(method, source, 1)
+                self.assertEqual(removed.mutated_line, "deleted: __label = 'blue'")
+                self.assertEqual(removed.rule, expected)
+
+    def test_deletion_requires_a_retained_read_that_changes_scope(self) -> None:
+        cases = {
+            "unbound": "def select():\n    label = 'blue'\n    return label\n",
+            "other local binding": (
+                "def select(active):\n    label = 'blue'\n"
+                "    if active:\n        label = 'new'\n    return label\n"
+            ),
+            "postponed annotation": (
+                "from __future__ import annotations\ndef select():\n    label = 'blue'\n"
+                "    def inner() -> label:\n        pass\n    return inner\n"
+            ),
+            "enclosing scope": (
+                "def enclosing():\n    label = 'fallback'\n    def select():\n"
+                "        label = 'blue'\n        return label\n    return select\n"
+            ),
+            "type parameter scope": "def select[T]():\n    label = 'blue'\n    return label\n",
+        }
+        for key, source in cases.items():
+            with self.subTest(key=key):
+                function = next(
+                    node for node in ast.walk(ast.parse(source))
+                    if isinstance(node, ast.FunctionDef) and node.name == "select"
+                )
+                records = python_lang._mutations(function, source, 100)
+                deletions = {
+                    record.mutated_line: record.rule for record in records
+                    if record.mutated_line.startswith("deleted: label =")
+                }
+                expected = "deletion removes a retained local binding" if key == "unbound" else None
+                if key == "other local binding":
+                    self.assertIsNone(deletions.pop("deleted: label = 'new'"))
+                self.assertEqual(deletions, {"deleted: label = 'blue'": expected})
 
     def test_deleting_a_decorated_definition_removes_its_decorators(self) -> None:
         _function, records = self.generated(DECORATED_NESTED)
@@ -1586,12 +1662,16 @@ class GeneratorTests(unittest.TestCase):
         )
 
 
+@dataclass(frozen=True)
+class _DiscoverySpec:
+    run: tuple[str, ...]
+
+
 class ContractTests(unittest.TestCase):
     """Direct tests of the adapter's helpers, one contract each."""
 
-    def function(
-        self, source: str, path: str = "pkg/app.py",
-    ) -> python_lang.ShapeFunction:
+    def function(self, source: str) -> python_lang.ShapeFunction:
+        path = "pkg/app.py"
         node = syntax_node(ast.parse(source).body[0], ast.FunctionDef)
         return python_lang.ShapeFunction(
             f"{path}:{node.name}", path, node.name, node, node.lineno,
@@ -1866,27 +1946,20 @@ class ContractTests(unittest.TestCase):
                 "PWD": "/src",
                 "MY_DIR": "/src/pkg",
                 "OTHER": "/tmp",
-                "QG_PYTHON": "inherited",
             }, clear=True):
                 environment = engine._environment(
-                    source_root, copy_root, source_root / "tools"
+                    source_root, copy_root
                 )
             self.assertEqual(set(environment), {
-                "PATH", "LANG", "LC_ALL", "QG_PYTHON",
+                "PATH", "LANG", "LC_ALL",
                 "PYTHONDONTWRITEBYTECODE", "PWD", "HOME", "TMPDIR",
-                "QG_TOOLS_DIR",
             })
             self.assertEqual(
                 environment["PATH"],
                 f"{copy_root / 'bin'}{os.pathsep}{os.path.realpath('/bin')}",
             )
-            self.assertEqual(
-                json.loads(environment["QG_PYTHON"]),
-                [sys.executable, "-I", "-B"],
-            )
             self.assertEqual(environment["PYTHONDONTWRITEBYTECODE"], "1")
             self.assertEqual(environment["PWD"], str(copy_root))
-            self.assertEqual(environment["QG_TOOLS_DIR"], str(source_root / "tools"))
             for name in ("HOME", "TMPDIR"):
                 path = Path(environment[name])
                 self.assertTrue(path.is_dir(), path)
@@ -1943,7 +2016,7 @@ class ContractTests(unittest.TestCase):
     def test_test_discovery_pairs_the_directory_and_pattern(self) -> None:
         check = fixture_check(
             "tests", "python_tests",
-            spec=SimpleNamespace(run=(
+            spec=_DiscoverySpec(run=(
                 "python", "-m", "unittest", "discover", "-s", "tests",
                 "-p", "check_*.py",
             )),
@@ -1988,7 +2061,7 @@ class ContractTests(unittest.TestCase):
     def test_fallback_uses_the_configured_pattern_without_a_directory(self) -> None:
         check = fixture_check(
             "tests", "python_tests",
-            spec=SimpleNamespace(run=(
+            spec=_DiscoverySpec(run=(
                 "python", "-m", "unittest", "discover", "-p", "check_*.py",
             )),
         )
@@ -2009,7 +2082,7 @@ class ContractTests(unittest.TestCase):
     def test_test_file_paths_keeps_python_files_sorted(self) -> None:
         check = fixture_check(
             "tests", "python_tests",
-            spec=SimpleNamespace(run=("-s", "checks", "-p", "check*")),
+            spec=_DiscoverySpec(run=("-s", "checks", "-p", "check*")),
         )
         context = fixture_context(
             config=fixture_config(checks={"tests": check}),
@@ -2037,9 +2110,10 @@ class ContractTests(unittest.TestCase):
 
     def test_discover_argv_runs_one_discovered_file(self) -> None:
         self.assertEqual(
-            engine._discover_argv("tests/test_app.py"),
+            engine._discover_argv("tests/test_app.py", Path("/tools")),
             [
-                sys.executable, "-I", "-B", "-c", engine._UNITTEST_DISCOVERY, "discover",
+                sys.executable, "-I", "-B", "-X", "qg-tools-dir=/tools",
+                "-c", engine._UNITTEST_DISCOVERY, "discover",
                 "-s", "tests", "-p", "test_app.py",
             ],
         )
@@ -2061,7 +2135,7 @@ class ContractTests(unittest.TestCase):
         run_test.assert_not_called()
         self.assertEqual(result.execution, "budget")
         self.assertEqual(result.argv, tuple(
-            engine._discover_argv("tests/test_app.py")
+            engine._discover_argv("tests/test_app.py", Path("/tools"))
         ))
 
     def test_mutation_tools_dir_rejects_an_empty_test_selection(self) -> None:

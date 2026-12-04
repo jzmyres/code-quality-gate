@@ -8,12 +8,11 @@ from dataclasses import dataclass, field as default_field
 from datetime import date, timedelta
 from math import isfinite
 from pathlib import Path, PurePosixPath
-from typing import Mapping, Sequence
+from typing import Mapping, Protocol, Sequence
 
-from . import python_tests, test_results
 from .gate_result import (
     ADAPTER_FIELD, CHECKS_FIELD, ERROR, FAIL, FULL_SCOPE, KIND_FIELD, OUTCOME_FIELD, PASS, PREFLIGHT_SCOPE,
-    REASON_FIELD, REJECTED, SCHEMA_FIELD, TARGETED_SCOPE, CheckResult, RunDocument, rejection_kinds,
+    REASON_FIELD, REJECTED, SCHEMA_FIELD, TARGETED_SCOPE, CheckResult, Outcome, RunDocument, rejection_kinds,
 )
 from .json_input import array, field, load_json, mapping
 from .policy import AdapterName, Config, UsageError
@@ -23,9 +22,23 @@ HISTORY_DAYS = 14
 HISTORY_BUDGET_SECONDS = 120
 PASS_STREAK = 20
 _JUDGED_SCOPES = (FULL_SCOPE, TARGETED_SCOPE)
-_NATIVE_FAILURES = (test_results.Outcome.FAILED, test_results.Outcome.ERRORED)
-_NATIVE_RESULTS = (*_NATIVE_FAILURES, test_results.Outcome.PASSED)
+_NATIVE_FAILURES = (Outcome.FAILED, Outcome.ERRORED)
+_NATIVE_RESULTS = (*_NATIVE_FAILURES, Outcome.PASSED)
 type Item = tuple[str, ...]
+
+
+class _ReplayEvidence(Protocol):
+    @property
+    def outcomes(self) -> Mapping[str, Outcome]: ...
+
+    @property
+    def collection_errors(self) -> Mapping[str, str]: ...
+
+
+class _FailureReplay(Protocol):
+    def __call__(
+        self, root: Path, spec: object, selection: dict[str, str], *, budget: int,
+    ) -> _ReplayEvidence: ...
 
 
 @dataclass
@@ -175,7 +188,8 @@ def _pytest_failure_history(run: Mapping[str, object]) -> dict[str, dict[str, st
 
 
 def _replay_failed_nodes(
-    root: Path, config: Config, selected: dict[str, dict[str, str]], *, fail_fast: bool,
+    root: Path, config: Config, selected: dict[str, dict[str, str]], *,
+    fail_fast: bool, replay: _FailureReplay,
 ) -> dict[str, dict[str, str]]:
     cutoff = time.monotonic() + HISTORY_BUDGET_SECONDS
     outcomes: dict[str, dict[str, str]] = {}
@@ -188,19 +202,20 @@ def _replay_failed_nodes(
         budget = int(cutoff - time.monotonic())
         if budget < 1:
             raise UsageError("preflight: failure-history test budget exhausted")
-        evidence = python_tests.replay_pytest_failures(root, check.spec, nodes, budget=budget)
+        evidence = replay(root, check.spec, nodes, budget=budget)
         outcomes[name] = {
-            node: evidence.outcomes.get(node, test_results.Outcome.NOT_RUN).value for node in nodes
+            node: evidence.outcomes.get(node, Outcome.NOT_RUN).value for node in nodes
         }
         if evidence.collection_errors:
             raise UsageError(f"preflight: failure-history pytest collection failed for {name!r}")
-        if fail_fast and any(value != test_results.Outcome.PASSED for value in outcomes[name].values()):
+        if fail_fast and any(value != Outcome.PASSED for value in outcomes[name].values()):
             break
     return outcomes
 
 
 def run_failure_history(
-    root: Path, config: Config, selected: dict[str, dict[str, str]] | None, *, fail_fast: bool,
+    root: Path, config: Config, selected: dict[str, dict[str, str]] | None, *,
+    fail_fast: bool, replay: _FailureReplay,
 ) -> tuple[bool, dict[str, object]]:
     """Replay exact history nodes with a shared budget and no additional suite cases."""
     if selected is None:
@@ -208,9 +223,9 @@ def run_failure_history(
             "status": "not measured",
             REASON_FIELD: "no recorded native pytest outcomes in the window",
         }
-    outcomes = _replay_failed_nodes(root, config, selected, fail_fast=fail_fast)
+    outcomes = _replay_failed_nodes(root, config, selected, fail_fast=fail_fast, replay=replay)
     passed = all(
-        value == test_results.Outcome.PASSED for group in outcomes.values() for value in group.values()
+        value == Outcome.PASSED for group in outcomes.values() for value in group.values()
     )
     return passed, {
         "status": "passed" if passed else "failed",
@@ -232,7 +247,7 @@ def impact_history_outcomes(
             for entry in array(entries, "preflight pytest results")
             for test in (mapping(entry, "pytest result"),)
         }
-        outcomes[name] = {node: str(native.get(node, test_results.Outcome.NOT_RUN)) for node in nodes}
+        outcomes[name] = {node: str(native.get(node, Outcome.NOT_RUN)) for node in nodes}
     return outcomes
 
 
@@ -374,7 +389,7 @@ def _preflight_samples(
             if outcome.get(OUTCOME_FIELD) in _NATIVE_RESULTS:
                 samples[item] = {
                     "item": list(item),
-                    "passed": outcome.get(OUTCOME_FIELD) == test_results.Outcome.PASSED,
+                    "passed": outcome.get(OUTCOME_FIELD) == Outcome.PASSED,
                     "seconds": outcome.get("duration_seconds"),
                 }
     for suite, outcomes in mapping(history.get("outcomes", {}), "history outcomes").items():
@@ -383,7 +398,7 @@ def _preflight_samples(
             if status in _NATIVE_RESULTS:
                 samples.setdefault(item, {
                     "item": list(item),
-                    "passed": status == test_results.Outcome.PASSED,
+                    "passed": status == Outcome.PASSED,
                     "seconds": None,
                 })
     return [*_kind_observations(prior), *samples.values()]

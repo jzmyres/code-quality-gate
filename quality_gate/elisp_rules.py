@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from .policy import check_keys, config_error, optional_table, string_list
+from .policy import RawTable, check_keys, config_error, optional_table, string_list
 
 
 REPEATED_FAMILIES = ("loop_clauses", "catch_all")
@@ -32,8 +32,7 @@ def _valid_symbol(value: str) -> bool:
     return bool(value) and value.isprintable() and not any(char.isspace() for char in value)
 
 
-def _symbols(raw: dict[str, object], family: str, path: Path, key: str) -> tuple[str, ...]:
-    values = string_list(raw, family, path, key)
+def _symbols(values: tuple[str, ...], path: Path, key: str) -> tuple[str, ...]:
     seen: set[str] = set()
     for index, value in enumerate(values):
         if not _valid_symbol(value):
@@ -58,13 +57,14 @@ def _validate_families(rules: dict[str, tuple[str, ...]], path: Path, key: str) 
             seen[value] = family
 
 
-def parse_rules(raw: dict[str, object], path: Path, key: str) -> dict[str, tuple[str, ...]]:
+def parse_rules(raw: RawTable, path: Path, key: str) -> dict[str, tuple[str, ...]]:
     """Replace supplied families, preserving the Emacs Lisp default for omitted ones."""
     overrides = optional_table(raw, "decision_rules", path, key)
     rules = DEFAULT_RULES.copy()
     if overrides is not None:
         check_keys(overrides, tuple(rules), path, key)
         for family in overrides:
-            rules[family] = _symbols(overrides, family, path, f"{key}.{family}")
+            family_key = f"{key}.{family}"
+            rules[family] = _symbols(string_list(overrides, family, path, family_key), path, family_key)
     _validate_families(rules, path, key)
     return rules
