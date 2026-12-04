@@ -772,6 +772,28 @@ requires = "python-suite"
             {"path": "a.py", "line": 3, "rule": "fixture", "message": "a diagnostic"},
         ])
 
+    def test_lint_reads_a_complete_large_ruff_report(self) -> None:
+        count = 12_000
+        binary = self.base / "ruff"
+        binary.write_text(
+            f"#!{sys.executable}\n"
+            "import json, sys\n"
+            "from pathlib import Path\n"
+            "source = str(Path(sys.argv[-1]).resolve())\n"
+            "rows = [dict(filename=source, location=dict(row=line), code='F821', "
+            "message='Undefined name in the diagnostic fixture') "
+            f"for line in range(1, {count + 1})]\n"
+            "report = json.dumps(rows)\n"
+            "assert len(report.encode()) > 2**20\n"
+            "print(report)\n"
+            "sys.exit(1)\n",
+            encoding="utf-8",
+        )
+        binary.chmod(0o755)
+        with mock.patch.object(python_lang, "tool_binary", return_value=binary):
+            diagnostics = python_lang.measure_lint(self.repo, ["a.py"], lint.LintSpec((), "emacs", 20))
+        self.assertEqual([row.line for row in diagnostics], list(range(1, count + 1)))
+
     def test_lint_refuses_invalid_ruff_json(self) -> None:
         spec = lint.LintSpec((), "emacs", 20)
         for payload, reason in (

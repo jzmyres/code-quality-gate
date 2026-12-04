@@ -109,7 +109,7 @@ def _run_ruff(root: Path, files: list[str], budget_seconds: int, *, config: str)
     binary = tool_binary("ruff")
     child = run([str(binary), "check", "--no-cache", "--config", config,
                  "--output-format", "json", "--", *files],
-                cwd=root, limits=RunLimits(budget_seconds=budget_seconds))
+                cwd=root, limits=RunLimits(budget_seconds=budget_seconds, capture_limit=None))
     if child.execution != COMPLETED or child.returncode not in (0, 1):
         status = f"{child.execution}, exit {child.returncode}"
         details = child.error or child.stderr_text.strip()
