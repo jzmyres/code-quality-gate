@@ -888,7 +888,9 @@ when enabled, untracked files. An invalid base is a check error, never a pass.
 
 Each finding has a `subject` of `PATH:U+XXXX`, a `value` equal to the number of occurrences, a
 `location` of `PATH:LINE:COLUMN` for the first occurrence, and a `measurement` containing that same
-path, line, column and code point plus every occurrence. A `PATH:not-scanned` finding has the path as
+path, line, column and code point plus the first 64 occurrences. The finding reports any
+`omitted_locations` separately and the baseline still uses the full count.
+A `PATH:not-scanned` finding has the path as
 its `location` and no line, and its `measurement` holds only that path. The threshold is `0`, so a new
 subject needs a baseline entry with a reason:
 

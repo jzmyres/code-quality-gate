@@ -66,6 +66,7 @@ class Finding:
     measurement: dict[str, object] | None = None
     locations: tuple[Location, ...] | None = None
     kind: str = "metric"
+    omitted_locations: int = field(default=0, kw_only=True)
     threshold: float | None = field(default=None, kw_only=True)
 
 
@@ -135,6 +136,7 @@ class FindingResult:
 
     baseline_expires: datetime.date | None = None
     kind: str = "metric"
+    omitted_locations: int = field(default=0, kw_only=True)
 
     def to_json(self) -> dict[str, object]:
         """Serialize the finding's evidence and omit fields that do not apply."""
@@ -155,6 +157,8 @@ class FindingResult:
             result["direction"] = self.direction
         if self.measurement is not None:
             result["measurement"] = self.measurement
+        if self.omitted_locations:
+            result["omitted_locations"] = self.omitted_locations
         result["locations"] = (
             [location.to_json() for location in self.locations]
             if self.locations is not None else None
@@ -957,6 +961,7 @@ def _missing_min(
         error=reason,
         measurement=finding.measurement,
         locations=finding.locations,
+        omitted_locations=finding.omitted_locations,
         direction="min",
         kind=finding.kind,
     )
@@ -1002,6 +1007,7 @@ def _finding_result(
         expired=status.expired,
         measurement=finding.measurement,
         locations=finding.locations,
+        omitted_locations=finding.omitted_locations,
         direction=rule.direction,
         kind=finding.kind,
     )

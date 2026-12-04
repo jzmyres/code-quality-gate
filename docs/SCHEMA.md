@@ -1957,7 +1957,13 @@ Configured summary patterns supply the aggregate counts for Python and command s
 A ratchet finding has `subject`, its raw `value`, `bound` (or null), `threshold`,
 `baseline_reason` (or null), `covered_by_baseline`, `blocking`, `location`,
 `locations` and `expired`. `locations` is an array of objects with `path`,
-`start_line` and `end_line`, or null when the source locations are incomplete.
+`start_line` and `end_line`, or null when structured ranges are unavailable.
+Source-character findings keep their exact total in `value`. For each file
+and code point, the first 64 occurrences in source order are retained in
+both `locations` and `measurement.occurrences`. When more exist, the
+finding and its ledger row include `omitted_locations` with the number
+omitted, and the check reports `location_coverage: "partial"`. The
+subject and its baseline bound still apply to the full count.
 Baseline errors carry `error`.
 
 #### Failing-first test evidence
