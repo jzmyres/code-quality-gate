@@ -377,6 +377,8 @@ class CheckResult:
 
     def _location_coverage(self) -> str:
         coverage = self.declared_location_coverage
+        if _has_omitted_locations(self):
+            return "partial"
         if coverage == "complete" and _incomplete_locations(self):
             return "partial"
         return coverage
@@ -384,6 +386,12 @@ class CheckResult:
 
 def _location_coverage(descriptor: PolicyAdapter | None) -> str:
     return descriptor.location_coverage if descriptor is not None else "none"
+
+
+def _has_omitted_locations(result: CheckResult) -> bool:
+    if result.ratchet is not None and any(item.omitted_locations > 0 for item in result.ratchet.findings):
+        return True
+    return any(isinstance(item, FindingResult) and item.omitted_locations > 0 for item in result.findings)
 
 
 def _incomplete_locations(result: CheckResult) -> bool:
@@ -1845,6 +1853,7 @@ class _LedgerMetricFinding(TypedDict):
     baseline_expires: str | None
     locations: list[_LocationRange] | None
     location: NotRequired[str]
+    omitted_locations: NotRequired[int]
     measurement: NotRequired[RawTable]
 
 
@@ -1865,6 +1874,8 @@ def _ratchet_finding(finding: FindingResult) -> _LedgerMetricFinding:
         row["location"] = finding.location
     else:
         row["locations"] = [_range(item.path, item.start_line, item.end_line) for item in finding.locations]
+    if finding.omitted_locations:
+        row["omitted_locations"] = finding.omitted_locations
     if finding.measurement is not None:
         row["measurement"] = {
             **_measurement_values(finding.measurement),

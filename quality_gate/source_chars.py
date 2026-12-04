@@ -11,7 +11,8 @@ from __future__ import annotations
 import bisect
 import re
 import time
-from dataclasses import dataclass
+from collections import defaultdict
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TypedDict, TypeVar
 
@@ -44,7 +45,7 @@ from .policy import (
     optional_string,
     validated_names,
 )
-from .ratchet import Domain, Finding, Location
+from .ratchet import MAX_FINDING_LOCATIONS, Domain, Finding, Location
 from .runner import mark_step
 
 METRIC_VERSION = "source-chars/1"
@@ -116,22 +117,28 @@ def _line_starts(text: str | bytes) -> list[int]:
 _EncodedText = TypeVar("_EncodedText", str, bytes)
 
 
+@dataclass
+class _CharacterSample:
+    count: int = 0
+    positions: list[tuple[int, int]] = field(default_factory=list)
+
+
 def _rejected_findings(
     relative: str, text: _EncodedText, pattern: re.Pattern[_EncodedText]
 ) -> list[Finding]:
     """One finding per rejected code point, counting every occurrence."""
     starts = _line_starts(text)
-    grouped: dict[int, list[tuple[int, int]]] = {}
+    grouped: defaultdict[int, _CharacterSample] = defaultdict(_CharacterSample)
     for match in pattern.finditer(text):
         start = match.start()
         value = text[start]
         code = value if isinstance(value, int) else ord(value)
-        line = bisect.bisect_left(starts, start)
-        grouped.setdefault(code, []).append((line, start - starts[line - 1]))
-    return [
-        _finding(relative, code, positions)
-        for code, positions in grouped.items()
-    ]
+        sample = grouped[code]
+        sample.count += 1
+        if len(sample.positions) < MAX_FINDING_LOCATIONS:
+            line = bisect.bisect_left(starts, start)
+            sample.positions.append((line, start - starts[line - 1]))
+    return [_finding(relative, code, sample) for code, sample in grouped.items()]
 
 
 class _CharacterLocation(TypedDict):
@@ -157,22 +164,23 @@ class _DecodeMeasurement(TypedDict):
 
 
 def _finding(
-    relative: str, code: int, positions: list[tuple[int, int]]
+    relative: str, code: int, sample: _CharacterSample
 ) -> Finding:
     label = _label(code)
     occurrences = [
         _CharacterLocation(path=relative, line=line, column=column, codepoint=label)
-        for line, column in positions
+        for line, column in sample.positions
     ]
-    first_line, first_column = positions[0]
+    first_line, first_column = sample.positions[0]
     return Finding(
         _subject(relative, label),
-        len(occurrences),
+        sample.count,
         f"{relative}:{first_line}:{first_column}",
         measurement=dict(_CharacterMeasurement(**occurrences[0], occurrences=occurrences)),
         locations=tuple(
-            Location(relative, line, line) for line, _column in positions
+            Location(relative, line, line) for line, _column in sample.positions
         ),
+        omitted_locations=sample.count - len(occurrences),
     )
 
 

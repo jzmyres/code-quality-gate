@@ -708,5 +708,58 @@ class BaselineExtrasTests(unittest.TestCase):
                 )
 
 
+class BoundedLocationTests(unittest.TestCase):
+    def test_finding_bounds_locations_and_preserves_value_and_baseline_identity(self) -> None:
+        locations = tuple(ratchet.Location("pkg/mod.py", line, line) for line in range(1, 131))
+        finding = ratchet.Finding("pkg/mod.py:rule/1", 130, "pkg/mod.py:1", locations=locations)
+        self.assertEqual(finding.value, 130)
+        self.assertEqual(finding.locations, locations[:ratchet.MAX_FINDING_LOCATIONS])
+        self.assertEqual(finding.omitted_locations, 130 - ratchet.MAX_FINDING_LOCATIONS)
+
+        covered = _evaluate(
+            [finding],
+            [policy.BaselineEntry("pkg/mod.py:rule/1", 130, "Accepted debt")],
+            threshold=0,
+            enforcement="enforced",
+            prefix="check: metric",
+            adapter="metric",
+            domain=ratchet.Domain.all(),
+        )
+        self.assertTrue(covered.satisfied)
+        reported = covered.findings[0].to_json()
+        self.assertEqual(reported["value"], 130)
+        self.assertEqual(reported["omitted_locations"], 130 - ratchet.MAX_FINDING_LOCATIONS)
+        self.assertEqual(len(reported["locations"]), ratchet.MAX_FINDING_LOCATIONS)
+        self.assertTrue(reported["covered_by_baseline"])
+
+        with contextlib.redirect_stderr(io.StringIO()):
+            exceeded = _evaluate(
+                [finding],
+                [policy.BaselineEntry("pkg/mod.py:rule/1", 129, "Accepted debt")],
+                threshold=0,
+                enforcement="enforced",
+                prefix="check: metric",
+                adapter="metric",
+                domain=ratchet.Domain.all(),
+            )
+        self.assertFalse(exceeded.satisfied)
+        self.assertTrue(exceeded.findings[0].blocking)
+
+        direct = ratchet.FindingResult(
+            subject="pkg/mod.py:rule/1",
+            value=130,
+            bound=None,
+            threshold=0,
+            baseline_reason=None,
+            blocking=True,
+            location="pkg/mod.py:1",
+            locations=locations,
+        )
+        self.assertEqual(direct.locations, locations[:ratchet.MAX_FINDING_LOCATIONS])
+        self.assertEqual(direct.omitted_locations, 130 - ratchet.MAX_FINDING_LOCATIONS)
+        with self.assertRaisesRegex(ValueError, "non-negative"):
+            ratchet.Finding("pkg/mod.py:rule/1", 1, "pkg/mod.py:1", omitted_locations=-1)
+
+
 if __name__ == "__main__":
     unittest.main()

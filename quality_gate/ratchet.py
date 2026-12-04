@@ -57,6 +57,9 @@ class Location:
         return f"{self.path}:{self.start_line}-{self.end_line}"
 
 
+MAX_FINDING_LOCATIONS = 64
+
+
 @dataclass(frozen=True)
 class Finding:
     """Hold a measured value with its stable subject identity and source evidence."""
@@ -66,7 +69,16 @@ class Finding:
     measurement: dict[str, object] | None = None
     locations: tuple[Location, ...] | None = None
     kind: str = "metric"
+    omitted_locations: int = field(default=0, kw_only=True)
     threshold: float | None = field(default=None, kw_only=True)
+
+    def __post_init__(self) -> None:
+        if self.omitted_locations < 0:
+            raise ValueError(f"omitted_locations must be non-negative, got {self.omitted_locations}")
+        if self.locations is not None and len(self.locations) > MAX_FINDING_LOCATIONS:
+            dropped = len(self.locations) - MAX_FINDING_LOCATIONS
+            object.__setattr__(self, "locations", self.locations[:MAX_FINDING_LOCATIONS])
+            object.__setattr__(self, "omitted_locations", self.omitted_locations + dropped)
 
 
 @dataclass(frozen=True)
@@ -135,6 +147,15 @@ class FindingResult:
 
     baseline_expires: datetime.date | None = None
     kind: str = "metric"
+    omitted_locations: int = field(default=0, kw_only=True)
+
+    def __post_init__(self) -> None:
+        if self.omitted_locations < 0:
+            raise ValueError(f"omitted_locations must be non-negative, got {self.omitted_locations}")
+        if self.locations is not None and len(self.locations) > MAX_FINDING_LOCATIONS:
+            dropped = len(self.locations) - MAX_FINDING_LOCATIONS
+            self.locations = self.locations[:MAX_FINDING_LOCATIONS]
+            self.omitted_locations += dropped
 
     def to_json(self) -> dict[str, object]:
         """Serialize the finding's evidence and omit fields that do not apply."""
@@ -155,6 +176,8 @@ class FindingResult:
             result["direction"] = self.direction
         if self.measurement is not None:
             result["measurement"] = self.measurement
+        if self.omitted_locations:
+            result["omitted_locations"] = self.omitted_locations
         result["locations"] = (
             [location.to_json() for location in self.locations]
             if self.locations is not None else None
@@ -957,6 +980,7 @@ def _missing_min(
         error=reason,
         measurement=finding.measurement,
         locations=finding.locations,
+        omitted_locations=finding.omitted_locations,
         direction="min",
         kind=finding.kind,
     )
@@ -1002,6 +1026,7 @@ def _finding_result(
         expired=status.expired,
         measurement=finding.measurement,
         locations=finding.locations,
+        omitted_locations=finding.omitted_locations,
         direction=rule.direction,
         kind=finding.kind,
     )

@@ -1,6 +1,7 @@
 """Tests for the source-character lint adapter and its ratcheted findings."""
 from __future__ import annotations
 
+import json
 import subprocess
 
 
@@ -211,6 +212,29 @@ class SourceCharsCheckTests(FixtureCase):
         finding = self.finding(check, "pkg/mod.py:U+0000")
         self.assertEqual(finding["location"], "pkg/mod.py:1:10")
         self.assertEqual(report_value(finding, "measurement", "codepoint"), "U+0000")
+
+    def test_large_finding_keeps_its_full_count_and_bounded_locations(self) -> None:
+        subject = "pkg/mod.py:U+0000"
+        entry = {**character_entry(subject), "bound": 130}
+        self.add_file(BASELINE, source_chars_baseline([entry]))
+        self.add_file("pkg/mod.py", b"ab\x00\n" * 130)
+        ledger = self.base / "evidence.jsonl"
+        result, _document, check = self.run_source_check("--ledger", str(ledger))
+        self.assertEqual(result.returncode, 0, output(result))
+        finding = self.finding(check, subject)
+        self.assertEqual(finding["value"], 130)
+        self.assertTrue(finding["covered_by_baseline"])
+        self.assertEqual([row["start_line"] for row in report_rows(finding, "locations")],
+                         list(range(1, 65)))
+        occurrences = report_rows(finding, "measurement", "occurrences")
+        self.assertEqual([(row["line"], row["column"]) for row in occurrences],
+                         [(line, 3) for line in range(1, 65)])
+        self.assertEqual(finding["omitted_locations"], 66)
+        self.assertEqual(check["location_coverage"], "partial")
+        recorded = self.check_by_id(json.loads(ledger.read_text()), "source-chars")
+        saved = self.finding(recorded, subject)
+        self.assertEqual(saved["omitted_locations"], 66)
+        self.assertEqual(saved["locations"], finding["locations"])
 
     def test_fixed_allow_and_deny_tables_are_accepted(self) -> None:
         self.write_config(
