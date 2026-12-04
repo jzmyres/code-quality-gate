@@ -10,7 +10,7 @@ def batch_command(
     """Invoke a trusted Lisp helper in a clean batch Emacs."""
     if not load_path and helper is not None and helper.is_absolute():
         load_path = (str(helper.parent),)
-    command = [emacs, "-Q", "--batch"]
+    command = [emacs, "-Q", "--batch", "--eval", "(setq vc-handled-backends nil)"]
     for directory in load_path:
         command.extend(("-L", directory))
     if helper is not None:

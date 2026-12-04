@@ -4,9 +4,12 @@ from __future__ import annotations
 import json
 import shlex
 import shutil
+from pathlib import Path
 
 from support import FixtureCase, output, report_rows, report_text
 from support_lint import CLEAN_MODULE, config
+
+from quality_gate.elisp_batch import batch_command
 
 __all__ = ()
 
@@ -24,6 +27,26 @@ class ElispLintTests(FixtureCase):
         result, document = self.run_json()
         self.assertEqual(result.returncode, expected, output(result))
         return self.check_by_id(document, "lint")
+
+    def test_lint_leaves_git_directory_unchanged(self) -> None:
+        self.commit_all()
+        git_dir = self.repo / ".git"
+        entries = sorted(git_dir.iterdir())
+        modified = git_dir.stat().st_mtime_ns
+
+        self.assertEqual(self.check_lint(0)["outcome"], "pass")
+
+        self.assertEqual(sorted(git_dir.iterdir()), entries)
+        self.assertEqual(git_dir.stat().st_mtime_ns, modified)
+
+    def test_batch_command_disables_vc_before_loading_helper(self) -> None:
+        form = "(message \"fixture\")"
+        command = batch_command("emacs", Path("helper.el"), form)
+        self.assertIn("(setq vc-handled-backends nil)", command)
+        vc_index = command.index("(setq vc-handled-backends nil)")
+        self.assertEqual(command[vc_index - 1], "--eval")
+        self.assertLess(vc_index, command.index("-l"))
+        self.assertLess(vc_index, command.index(form))
 
     def test_load_path_resolves_dependency_and_compilation_leaves_no_artifacts(self) -> None:
         self.add_file("lib/dependency.el", "(defun dependency-value () 42)\n(provide 'dependency)\n")
