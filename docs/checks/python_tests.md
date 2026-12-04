@@ -15,8 +15,10 @@
 The `run` value above uses the shared unittest runner from a gate submodule at
 `code-quality-gate/`. Pass `-s DIR` (`--start-directory DIR`) to select the discovery directory
 and optionally `-p GLOB` (`--pattern GLOB`) to change unittest's default `test*.py` pattern.
-For a standalone run, pass `-j N` (`--workers N`) with a positive worker limit. Use `-j 1` to run
-in-process. The gate adapter supplies `--workers` and `--result-report` for the command above.
+For a standalone full run, pass `-j N` (`--workers N`) with a positive worker limit. Use `-j 1` to run
+in-process. Use `--only ID` to run every occurrence of one exact discovered ID in-process. The
+worker limit is optional for a selected run.
+The gate adapter supplies `--workers` and `--result-report` for the command above.
 The gate sets the worker limit to the smaller of the process's CPU affinity size and its effective
 cgroup v2 CPU quota, with a minimum of one worker. It walks from the process's cgroup through
 the cgroup root, taking the smallest rounded-up `quota / period` from each `cpu.max`.
@@ -46,7 +48,8 @@ fixture-skipped case has a null duration. An invoked case, including a skip, mea
 elapsed time between unittest's start and stop callbacks, excluding shared fixtures. The row
 ends with the worker PID and the start and end Unix timestamps. Fixture-blocked and
 fixture-skipped rows have null timestamps.
-Duplicate IDs have distinct discovery positions. The runner exits nonzero and names
+Duplicate IDs have distinct discovery positions. With `--only`, `ids` still lists all discovered
+IDs and `records` contains only the selected occurrences. The runner exits nonzero and names
 the path if it cannot produce the requested report.
 
 `python_tests` runs the consumer's own test command once from the repository root. The token `{python}`
@@ -82,6 +85,7 @@ When `run` starts with `{python}` immediately followed by this gate installation
 `test_shards.py` script, the adapter appends `--result-report` with a path in the check's fresh
 data directory and `--workers` with the host worker limit. A policy `run` for the shard runner
 that includes `-j` or `--workers` is a usage error because the adapter supplies the worker count.
+The adapter supplies test selection through `--only`. A policy `run` may not use this option.
 The check validates the report even when the command exits zero.
 Failing occurrences and fixture errors produce findings, with subtest failures
 attributed to their parent case. A missing or invalid report fails the check and

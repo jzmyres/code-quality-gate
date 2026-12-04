@@ -141,6 +141,16 @@ def _uses_shard_runner(root: Path, command: tuple[str, ...]) -> bool:
         return False
 
 
+def _refuse_selection(arguments: tuple[str, ...], *, shards: bool) -> None:
+    spellings = ("--o", "--on", "--onl", "--only") if shards else ("--only",)
+    for argument, following in zip(arguments, (*arguments[1:], None), strict=False):
+        option, equals, inline = argument.partition("=")
+        if option in spellings:
+            value = inline if equals else following
+            detail = "without a value" if value is None else repr(value)
+            raise UsageError(f"--only {detail}: the adapter supplies the selection")
+
+
 def _refuse_worker_options(arguments: tuple[str, ...]) -> None:
     for argument, following in zip(arguments, (*arguments[1:], None), strict=False):
         option, equals, inline = argument.partition("=")
@@ -160,7 +170,11 @@ def _test_command(
     if trusted and argv[:2] == ("{python}", "quality_gate/test_shards.py"):
         bundled_runner = Path(__file__).with_name("test_shards.py")
         argv = (argv[0], str(bundled_runner), *argv[2:])
-    elif not _uses_shard_runner(root, argv):
+        shards = True
+    else:
+        shards = _uses_shard_runner(root, argv)
+    _refuse_selection(argv, shards=shards)
+    if not shards:
         return _instrumented_command(root, argv, data_dir)
     _refuse_worker_options(argv[2:])
     report = data_dir / "test-results.json"

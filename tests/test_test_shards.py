@@ -41,6 +41,115 @@ EXPECTED = {
 }
 
 
+class UnittestSelectionTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        tests = self.root / "tests"
+        tests.mkdir()
+        for name in ("test_a", "test_c"):
+            (tests / f"{name}.py").write_text(
+                "import unittest\n"
+                "from pathlib import Path\n"
+                "class Other(unittest.TestCase):\n"
+                "    def test_other(self):\n"
+                "        Path('other-ran').touch()\n",
+                encoding="utf-8",
+            )
+        self.target = tests / "test_b.py"
+        self.target.write_text(
+            "import unittest\n"
+            "class Target(unittest.TestCase):\n"
+            "    def test_selected(self):\n"
+            "        pass\n",
+            encoding="utf-8",
+        )
+        self.test_id = "test_b.Target.test_selected"
+        self.report = self.root / "results.json"
+
+    def run_selection(self, *arguments: str) -> tuple[int, str, int]:
+        with subprocess.Popen(
+            [sys.executable, "-B", str(SCRIPT), *arguments],
+            cwd=self.root, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        ) as process:
+            try:
+                output, _ = process.communicate(timeout=15)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.communicate()
+                raise
+        return process.returncode, output, process.pid
+
+    def run_shard_selection(self, test_id: str) -> tuple[int, str, int]:
+        return self.run_selection(
+            "-s", "tests", "-j", "2", "--only", test_id, "--result-report", str(self.report),
+        )
+
+    def assert_selected_records(self, pid: int, positions: list[int]) -> None:
+        document = json.loads(self.report.read_text(encoding="utf-8"))
+        records = document["records"]
+        self.assertEqual(
+            [record[:3] for record in records],
+            [[position, self.test_id, "passed"] for position in positions],
+        )
+        for record in records:
+            self.assertEqual(document["ids"][record[0]], self.test_id)
+            self.assertEqual(record[6], pid)
+            self.assertIsNotNone(shards.record_cpu(record))
+        self.assertFalse((self.root / "other-ran").exists())
+
+    def test_shards_run_only_the_selected_id_in_process(self) -> None:
+        status, output, pid = self.run_shard_selection(self.test_id)
+        self.assertEqual(status, 0, output)
+        self.assertIn("Ran 1 test in", output)
+        self.assert_selected_records(pid, [1])
+
+    def test_shards_select_with_no_worker_limit(self) -> None:
+        self.enterContext(contextlib.chdir(self.root))
+        self.enterContext(mock.patch.dict(sys.modules))
+        self.enterContext(mock.patch.object(sys, "path", sys.path.copy()))
+        self.enterContext(contextlib.redirect_stdout(io.StringIO()))
+        stderr = self.enterContext(contextlib.redirect_stderr(io.StringIO()))
+        arguments = ["-s", "tests", "--result-report", str(self.report), "--only"]
+        self.assertEqual(shards.main([*arguments, self.test_id]), 0)
+        self.assert_selected_records(os.getpid(), [1])
+        self.report.unlink()
+        self.assertEqual(shards.main([*arguments, "missing.ID"]), 1)
+        self.assertIn("expected a discovered test ID, got none among 3", stderr.getvalue())
+        self.assertFalse(self.report.exists())
+
+    def test_unittest_entry_points_reject_an_unknown_id(self) -> None:
+        for prefix, suffix in (
+            (("-s", "tests", "-j", "2"), ("--result-report", str(self.report))),
+            (("--_qg-unittest-run", str(self.report)), ("discover", "-s", "tests")),
+        ):
+            with self.subTest(entry=prefix[0]):
+                status, output, _ = self.run_selection(*prefix, "--only", "missing.ID", *suffix)
+                self.assertEqual(status, 1, output)
+                self.assertIn(
+                    "unittest shards: --only 'missing.ID': expected a discovered test ID, got none among 3",
+                    output,
+                )
+                self.assertFalse(self.report.exists())
+
+    def test_shards_run_both_occurrences_of_the_selected_id(self) -> None:
+        with self.target.open("a", encoding="utf-8") as source:
+            source.write(
+                "\ndef load_tests(loader, tests, pattern):\n"
+                "    return unittest.TestSuite([Target('test_selected'), Target('test_selected')])\n",
+            )
+        status, output, pid = self.run_shard_selection(self.test_id)
+        self.assertEqual(status, 0, output)
+        self.assertIn("Ran 2 tests in", output)
+        self.assert_selected_records(pid, [1, 2])
+
+    def test_unittest_program_runs_only_the_selected_id(self) -> None:
+        status, output, pid = self.run_selection(
+            "--_qg-unittest-run", str(self.report), "--only", self.test_id, "discover", "-s", "tests",
+        )
+        self.assertEqual(status, 0, output)
+        self.assert_selected_records(pid, [1])
+
+
 class ShardsTests(unittest.TestCase):
     maxDiff = None
 

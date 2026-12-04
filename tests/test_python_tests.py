@@ -513,6 +513,27 @@ class PackageOrigin(unittest.TestCase):
                 self.assertIn(detail, result.stderr)
                 self.assertIn("the adapter supplies the worker count", result.stderr)
 
+    def test_python_tests_refuses_a_policy_selection(self) -> None:
+        script = GATE / "quality_gate" / "test_shards.py"
+        test_id = "test_sample.Sample.test_passes"
+        self.add_test("test_sample", "    def test_passes(self):\n        pass\n")
+        for command, selection in (
+            ([str(script), "-s", "tests"], ["--only", test_id]),
+            ([str(script), "-s", "tests"], [f"--only={test_id}"]),
+            ([str(script), "-s", "tests"], ["--on", test_id]),
+            (["-m", "unittest"], ["--only", test_id, "discover", "-s", "tests"]),
+        ):
+            with self.subTest(command=command, selection=selection):
+                argv = ["{python}", *command, *selection]
+                self.write_config(tests_config(run=json.dumps(argv)))
+                result, document = self.run_tests()
+                self.assertEqual(document["decision"], "error")
+                self.assertIn(
+                    f"checks.tests.run: --only {test_id!r}: the adapter supplies the selection",
+                    result.stderr,
+                )
+                self.assertEqual(result.returncode, 2, output(result))
+
     def test_shard_suite_reports_unittest_import_error_id(self) -> None:
         self.use_shard_runner()
         self.add_file("tests/test_broken.py", "raise ImportError('broken fixture import')\n")

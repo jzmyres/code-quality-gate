@@ -415,8 +415,19 @@ def _run_cases(
     return result
 
 
-def _execute(tests: Sequence[unittest.TestCase], ids: list[str]) -> _WorkerReport:
-    result = _run_cases(tests, ids, range(len(tests)), None)
+def _selected_positions(ids: Sequence[str], only: str | None) -> Sequence[int]:
+    if only is None:
+        return range(len(ids))
+    positions = [position for position, name in enumerate(ids) if name == only]
+    if not positions:
+        raise ValueError(f"--only {only!r}: expected a discovered test ID, got none among {len(ids)}")
+    return positions
+
+
+def _execute(
+    tests: Sequence[unittest.TestCase], ids: list[str], selected: Sequence[int] | None = None,
+) -> _WorkerReport:
+    result = _run_cases(tests, ids, range(len(tests)) if selected is None else selected, None)
     return {"ids": ids, "records": result.records, "fixtures": result.fixtures, "started": result.started}
 
 
@@ -612,7 +623,7 @@ def _validate_records(
     _validate_started(ids, expected, terminal, started)
 
 
-def _validate_reports(ids: list[str], reports: list[_WorkerReport]) -> None:
+def _validate_reports(ids: list[str], reports: list[_WorkerReport], *, only: str | None = None) -> None:
     for worker, report in enumerate(reports, 1):
         difference = _discovery_difference(ids, report["ids"], worker)
         if difference:
@@ -622,7 +633,10 @@ def _validate_reports(ids: list[str], reports: list[_WorkerReport]) -> None:
     validate_records(
         records,
         fixtures,
-        selection=ExpectedOccurrences(ids=ids, expected=range(len(ids)), started=_report_starts(reports)))
+        selection=ExpectedOccurrences(
+            ids=ids, expected=_selected_positions(ids, only), started=_report_starts(reports),
+        ),
+    )
 
 
 def _valid_positions(positions: Sequence[object]) -> TypeGuard[Sequence[int]]:
@@ -936,9 +950,11 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("-s", "--start-directory", dest="start", required=True)
     parser.add_argument("-p", "--pattern", default="test*.py")
     parser.add_argument("-j", "--workers", type=int)
+    selection = parser.add_mutually_exclusive_group()
+    selection.add_argument("--only", metavar="ID")
+    selection.add_argument("--worker", nargs=2, help=argparse.SUPPRESS)
     parser.add_argument("--result-report", type=Path, metavar="PATH")
     parser.add_argument("--python-prefix", type=_worker_prefix, metavar="JSON")
-    parser.add_argument("--worker", nargs=2, help=argparse.SUPPRESS)
     return parser
 
 
@@ -947,6 +963,7 @@ class _ShardOptions:
     start: str
     pattern: str
     workers: int | None
+    only: str | None
     worker: list[str] | None
     result_report: Path | None
     python_prefix: list[str] | None
@@ -963,9 +980,10 @@ def _read_options(
 def _options(argv: list[str] | None) -> _ShardOptions:
     parser = _build_parser()
     options = _read_options(parser, argv)
-    if options.workers is None and options.worker is None:
-        parser.error("--workers is required")
-    if options.workers is not None and options.workers < 1:
+    if options.workers is None:
+        if options.worker is None and options.only is None:
+            parser.error("--workers is required")
+    elif options.workers < 1:
         parser.error(f"--workers: expected an integer >= 1, got {options.workers}")
     return options
 
@@ -982,11 +1000,23 @@ def _quiet(output: TextIO) -> Iterator[None]:
             yield
 
 
+def _parallel_blocks(
+    tests: list[unittest.TestCase], ids: list[str], workers: int | None,
+) -> list[list[int]] | None:
+    if workers == 1:
+        return None
+    blocks = _ordered_blocks(tests, ids)
+    return None if len(blocks) == 1 else blocks
+
+
 def _run(options: _ShardOptions) -> tuple[list[str], list[_WorkerReport]]:
     with open(os.devnull, "w", encoding="utf-8") as output, _quiet(output):
         tests = _discover(options.start, options.pattern)
         ids = _test_ids(tests)
-        if options.workers == 1 or len(blocks := _ordered_blocks(tests, ids)) == 1:
+        if options.only is not None:
+            return ids, [_execute(tests, ids, _selected_positions(ids, options.only))]
+        blocks = _parallel_blocks(tests, ids, options.workers)
+        if blocks is None:
             return ids, [_execute(tests, ids)]
     return ids, _parallel(options, tests, ids, blocks=blocks)
 
@@ -1001,7 +1031,7 @@ def main(argv: list[str] | None = None) -> int:
             _worker(options)
             return 0
         ids, reports = _run(options)
-        _validate_reports(ids, reports)
+        _validate_reports(ids, reports, only=options.only)
     except (ValueError, ImportError, OSError) as error:
         print(f"unittest shards: {error}", file=sys.stderr)
         if options is not None and options.result_report is not None:
@@ -1028,9 +1058,27 @@ class _TimedUnittestRunner(unittest.TextTestRunner):
         )
 
 
+def _run_unittest_selection(report: Path, only: str, arguments: list[str]) -> int:
+    start = time.monotonic()
+    try:
+        tests = _unittest_discovery("unittest", arguments, unittest.TestLoader())
+        ids = _test_ids(tests)
+        reports = [_execute(tests, ids, _selected_positions(ids, only))]
+        _validate_reports(ids, reports, only=only)
+    except (ValueError, ImportError, OSError) as error:
+        print(f"unittest shards: {error}", file=sys.stderr)
+        return 1
+    return _write_result_report(report, ids, reports, _summary(reports, time.monotonic() - start))
+
+
 def _run_unittest(argv: list[str]) -> int:
     sys.path.insert(0, str(Path.cwd()))
     report, *arguments = argv
+    if arguments[:1] == ["--only"]:
+        if len(arguments) < 2:
+            print("unittest shards: --only: expected a test ID", file=sys.stderr)
+            return 1
+        return _run_unittest_selection(Path(report), arguments[1], arguments[2:])
     program = unittest.TestProgram(
         module=None, argv=["python -m unittest", *arguments], testRunner=_TimedUnittestRunner, exit=False,
     )
