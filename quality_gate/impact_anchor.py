@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import contextlib
+import datetime
 import hashlib
 import os
 import stat
@@ -9,12 +10,14 @@ import zipfile
 from collections.abc import Iterator, Mapping
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
-from pathlib import Path
+from functools import cached_property
+from pathlib import Path, PurePosixPath
+from types import MappingProxyType
 
 from . import coverage_export
-from .files import MeasurementUnavailableError, run_git
+from .files import MeasurementUnavailableError, live_diff_paths, run_git, split_nul
 from .gate_result import ACCEPTING_DECISIONS, consumer_identity
-from .json_input import load_json, mapping
+from .json_input import array, load_json, mapping
 from .policy import GateError
 from .runner import temporary_file
 
@@ -37,6 +40,7 @@ class ImpactAnchor:
     revision: str
     digest: str
     members: dict[str, str]
+    changes: Mapping[str, str]
 
     def read(self, name: str) -> bytes:
         """Verify the bytes of a named member before handing it to a consumer."""
@@ -47,6 +51,30 @@ class ImpactAnchor:
         if hashlib.sha256(content).hexdigest() != self.members.get(name):
             raise MeasurementUnavailableError(f"invalid impact member digest for {name}")
         return content
+
+    @cached_property
+    def verdict(self) -> Mapping[str, object]:
+        """Read the authenticated verdict once for coverage and scope consumers."""
+        return mapping(load_json(self.read("verdict.json").decode("utf-8")), "impact verdict")
+
+    def full_check(self, identifier: str) -> Mapping[str, object] | None:
+        """Return that check's usable full measurement under this evaluation date."""
+        verdict = self.verdict
+        if verdict.get("evaluation_date") != datetime.date.today().isoformat():
+            return None
+        for value in array(verdict.get("checks"), "impact checks"):
+            row = mapping(value, "impact check")
+            match row:
+                case {"id": name, "execution": "completed", "outcome": outcome, "satisfied": True,
+                      "measurement_scope": {"mode": "full"}} if name == identifier:
+                    if outcome == "pass":
+                        return row
+                    if (
+                        outcome == "fail" and row.get("enforcement") == "enforced"
+                        and _covered_findings(row.get("findings"))
+                    ):
+                        return row
+        return None
 
     def still_current(self) -> bool:
         """Check that the candidate identity stayed fixed while the selected tests ran."""
@@ -69,6 +97,28 @@ class ImpactState:
 
 
 CURRENT_IMPACT: ContextVar[ImpactState | None] = ContextVar("impact", default=None)
+
+
+def measured_diff_paths(
+    root: Path, base: str, operation: str, *, include_deleted: bool,
+) -> list[str]:
+    """Reuse the authenticated path domain when the adapter judges the same revision."""
+    state = CURRENT_IMPACT.get()
+    anchor = state.anchor if state is not None else None
+    if anchor is not None and anchor.authority.root == root and anchor.revision == base:
+        if not anchor.still_current():
+            raise MeasurementUnavailableError("candidate identity changed after diff selection")
+        return sorted(
+            path for path, status in anchor.changes.items() if include_deleted or status != "D"
+        )
+    return live_diff_paths(root, base, operation, include_deleted=include_deleted)
+
+
+def _covered_findings(value: object) -> bool:
+    findings = array(value, "impact findings")
+    return all(isinstance(row, dict) and row.get("blocking") is False for row in findings) and any(
+        isinstance(row, dict) and row.get("covered_by_baseline") is True for row in findings
+    )
 
 
 def _member_names(artifact: zipfile.ZipFile, declared: Mapping[str, object]) -> dict[str, str]:
@@ -95,12 +145,54 @@ def _check_tree(authority: _ImpactAuthority, revision: str, tree: object) -> Non
         raise ValueError("impact revision is not an ancestor of the candidate")
 
 
+def _global_input(path: str) -> bool:
+    name = PurePosixPath(path).name
+    return (
+        name in {
+            "conftest.py", "pytest.ini", ".pytest.ini", "pyproject.toml", "setup.cfg", "setup.py",
+            "tox.ini", "Pipfile", "Pipfile.lock", "uv.lock", "poetry.lock", "tools.lock.toml",
+            "quality-gate.toml", ".python-version", ".gitmodules", ".gitignore", ".gitattributes",
+            "ruff.toml", ".ruff.toml", ".editorconfig",
+        }
+        or name.startswith(("requirements", "pytest_", "test_plugin"))
+        or path.startswith((".github/", "plugins/"))
+    )
+
+
+def _changes(authority: _ImpactAuthority, revision: str) -> Mapping[str, str]:
+    result = run_git(
+        authority.root,
+        ["diff", "--raw", "--no-renames", "--no-ext-diff", "-z", revision, authority.revision, "--"],
+        "impact diff",
+    )
+    if result.output_truncated:
+        raise ValueError("impact diff was truncated")
+    fields = split_nul(result.stdout)
+    changes: dict[str, str] = {}
+    protected = mapping(authority.before.get("protected"), "impact protected inputs")
+    for entry, name in zip(fields[::2], fields[1::2], strict=True):
+        old_mode, new_mode, _old, _new, status = entry.removeprefix(":").split()
+        path = PurePosixPath(name)
+        if not path.parts or path.is_absolute() or ".." in path.parts or path.as_posix() != name:
+            raise ValueError(f"invalid impact path {name!r}")
+        if name in changes or status not in ("A", "D", "M", "T"):
+            raise ValueError(f"{name}: unsupported impact change {status!r}")
+        if "160000" in (old_mode, new_mode):
+            raise ValueError(f"{name}: submodule pin changed")
+        if name in protected:
+            raise ValueError(f"{name}: protected input changed")
+        if _global_input(name):
+            raise ValueError(f"{name}: test infrastructure changed")
+        changes[name] = status
+    return MappingProxyType(changes)
+
+
 def _gate_digest(identity: Mapping[str, object]) -> object:
     return mapping(identity.get("gate"), "impact gate identity").get("digest")
 
 
 def _check_verdict(anchor: ImpactAnchor) -> None:
-    verdict = mapping(load_json(anchor.read("verdict.json").decode("utf-8")), "impact verdict")
+    verdict = anchor.verdict
     if (
         verdict.get("scope") != "full"
         or verdict.get("decision") not in ACCEPTING_DECISIONS
@@ -135,7 +227,8 @@ def _read_anchor(artifact: zipfile.ZipFile, authority: _ImpactAuthority, digest:
         raise ValueError("invalid impact revision")
     members = _member_names(artifact, mapping(entries, "impact members"))
     _check_tree(authority, revision, tree)
-    anchor = ImpactAnchor(artifact, authority, revision, digest, members)
+    changes = _changes(authority, revision)
+    anchor = ImpactAnchor(artifact, authority, revision, digest, members, changes)
     _check_verdict(anchor)
     return anchor
 

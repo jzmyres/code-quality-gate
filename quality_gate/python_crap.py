@@ -26,7 +26,7 @@ from .adapter_core import (
     deferred_measurement,
 )
 from .coverage_tool import CoverageMode, coverage_config_data, import_coverage
-from .files import MeasurementUnavailableError, format_class_names, git, live_diff_paths, split_nul
+from .files import MeasurementUnavailableError, format_class_names, git, split_nul
 from .gate_result import (
     measurement_payload,
     MAP_CRAP_FIELDS,
@@ -1089,7 +1089,9 @@ def _diff_definitions(
 def _measure_diff_records(
     root: Path, selected: list[str], evidence: Path, settings: str, *, base: str,
 ) -> tuple[list[Measurement], list[str]]:
-    changed = set(live_diff_paths(root, base, "preflight CRAP changed sources", include_deleted=False))
+    changed = set(impact_anchor.measured_diff_paths(
+        root, base, "preflight CRAP changed sources", include_deleted=False,
+    ))
     paths = [path for path in selected if path in changed]
     parsed, failures = _parse_selected(root, paths)
     if failures:
@@ -1232,6 +1234,29 @@ def _crap_measure(
     )
 
 
+def _impact_coverage_selection(
+    context: AdapterContext, suite: str, selected: list[str],
+) -> tuple[list[str], str] | None:
+    state = impact_anchor.CURRENT_IMPACT.get()
+    anchor = state.anchor if state is not None else None
+    if anchor is None or anchor.authority.root != context.root or not anchor.still_current():
+        return None
+    if any(check.adapter == policy.AdapterName.VERIFICATION for check in context.config.checks.values()):
+        return None
+    if anchor.full_check(context.check.id) is None:
+        return None
+    witness = context.prior.get(suite)
+    if witness is None:
+        return None
+    match witness.report_fields.get("test_impact"):
+        case {"mode": "delta", "anchor": base, "affected_coverage_files": list(files)}:
+            if base != anchor.revision:
+                return None
+            paths = [path for path in selected if path in anchor.changes or path in files]
+            return (paths, anchor.revision) if paths else None
+    return None
+
+
 def _run_python_crap(context: AdapterContext) -> CheckResult:
     """Read the required Python suite evidence and evaluate the resulting coverage-adjusted scores."""
     measure: CrapDriver = deferred_measurement(context.language_drivers, "crap", "python")
@@ -1262,8 +1287,12 @@ def _run_python_crap(context: AdapterContext) -> CheckResult:
 
     impact = impact_anchor.CURRENT_IMPACT.get()
     diff_only = impact is not None and impact.diff_base is not None
+    comparison = None
     if impact is not None and impact.diff_base is not None:
-        measure = partial(_measure_diff_records, base=impact.diff_base)
+        comparison = impact.diff_base
+        measure = partial(_measure_diff_records, base=comparison)
+    elif affected := _impact_coverage_selection(context, spec.requires, selected):
+        selected, comparison = affected
     measurement, failure = _crap_measure(
         root,
         measure,
@@ -1294,6 +1323,12 @@ def _run_python_crap(context: AdapterContext) -> CheckResult:
     )
     if result.ratchet is not None:
         result.excluded_lines = measurement.excluded_lines
+    if comparison is not None:
+        anchor = impact.anchor if impact is not None else None
+        if anchor is not None and anchor.revision == comparison and not anchor.still_current():
+            raise MeasurementUnavailableError("candidate identity changed during CRAP measurement")
+        result.resolved_base = comparison
+        result.report_fields["definition_scope"] = "changed"
     return result
 
 
@@ -1308,6 +1343,7 @@ ADAPTER = AdapterDescriptor(
     requires_adapter="python_tests",
     runs_suite=True,
     measures="tree",
+    dependency="definition",
     layer=policy.DETAIL_LAYER,
     map_fields=MAP_CRAP_FIELDS,
 )

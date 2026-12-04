@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from datetime import date
 from functools import partial
 from pathlib import Path
-from typing import Callable, NamedTuple, NotRequired, Protocol, TypedDict, Unpack, runtime_checkable
+from typing import Callable, Literal, NamedTuple, NotRequired, Protocol, TypedDict, Unpack, runtime_checkable
 
 from . import policy, ratchet
 from .files import CheckSelection, DiffBaseOverride, MeasurementUnavailableError, select_files
@@ -34,6 +34,8 @@ from .policy import (
 )
 from .runner import mark_step
 
+DependencyKind = Literal["file", "definition", "declared-inputs", "graph"]
+
 
 @dataclass(frozen=True)
 class AdapterDescriptor:
@@ -57,6 +59,10 @@ class AdapterDescriptor:
     no_tests_hint: str = ""
     runs_suite: bool = field(kw_only=True)
     measures: MeasurementSource = field(kw_only=True)
+    dependency: DependencyKind = field(default="graph", kw_only=True)
+    inventory_wide: bool = field(default=False, kw_only=True)
+    file_scope_languages: frozenset[str] = field(default=frozenset(), kw_only=True)
+    file_scope_refusal: Callable[[object], str | None] | None = field(default=None, kw_only=True)
     layer: str | None = None
     advisory_context_adapters: tuple[str, ...] = ()
     map_fields: tuple[str, ...] = ()
@@ -94,6 +100,28 @@ class _BudgetedSpec(Protocol):
     @property
     def budget_seconds(self) -> int:
         ...
+
+
+@runtime_checkable
+class RequestedScopeSpec(Protocol):
+    """An older adapter specification with an explicit comparison scope."""
+
+    @property
+    def scope(self) -> str:
+        """Return the scope requested by policy."""
+
+
+@runtime_checkable
+class DeclaredInputsSpec(Protocol):
+    """A command specification that declares its complete file input set."""
+
+    @property
+    def inputs(self) -> tuple[str, ...]:
+        """Return the repository-relative patterns affecting execution."""
+
+    @property
+    def run(self) -> tuple[str, ...]:
+        """Return the command arguments before expansion."""
 
 
 def spec_budget(spec: AdapterSpec) -> int:
@@ -253,6 +281,8 @@ class AdapterContext:
     inventory_files: list[str] = field(kw_only=True)
     language_drivers: LanguageRegistry = field(kw_only=True)
     graph_cache: GraphCache | None = field(default=None, kw_only=True)
+    file_subset: bool = field(default=False, kw_only=True)
+    whole_tree: bool = field(default=False, kw_only=True)
 
 
 class _AdapterSelection(NamedTuple):

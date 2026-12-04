@@ -704,7 +704,10 @@ def _run_delta(context: AdapterContext, anchor: impact_anchor.ImpactAnchor) -> C
     impact = impact_anchor.CURRENT_IMPACT.get()
     if (impact is None or impact.deadline is None) and _needs_complete_suite(context):
         raise MeasurementUnavailableError("another check requires complete suite execution evidence")
-    plan = python_impact.plan_suite(anchor, context.check.id, context.evidence_dir / "anchor")
+    plan = python_impact.plan_suite(
+        anchor, context.check.id, context.evidence_dir / "anchor",
+        import_roots=context.config.python_import_roots,
+    )
     previous = (impact.previous_failures or {}).get(context.check.id, {}) if impact else {}
     for node in previous:
         if node not in plan.suite.paths:
@@ -1039,5 +1042,6 @@ ADAPTER = AdapterDescriptor(
     budget=spec_budget,
     runs_suite=True,
     measures="tree",
+    dependency="definition",
     layer="no_debt",
 )

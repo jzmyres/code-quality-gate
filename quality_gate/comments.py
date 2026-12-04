@@ -533,5 +533,6 @@ ADAPTER = AdapterDescriptor(
     _run_comments,
     runs_suite=False,
     measures="tree",
+    dependency="file",
     layer=policy.DETAIL_LAYER,
 )

@@ -5,17 +5,18 @@ import ast
 import hashlib
 import json
 import re
-from collections.abc import Callable
-from dataclasses import dataclass
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass, field as dataclass_field
 from pathlib import Path, PurePosixPath
 from typing import Protocol
 
 from .coverage_tool import import_coverage
-from .files import SOURCE_LANGUAGE_BY_SUFFIX, MeasurementUnavailableError, read_regular, run_git, split_nul
+from .files import SOURCE_LANGUAGE_BY_SUFFIX, MeasurementUnavailableError, read_regular, run_git
 from .gate_result import Outcome
 from .impact_anchor import ImpactAnchor
 from .json_input import array, field, load_json, mapping
 from .languages import PYTHON
+from .module_graph import PythonImports, callee_parts
 from .pytest_evidence import REPORT_NAME, PytestEvidence, context_node, read_pytest_evidence
 
 class _CoverageData(Protocol):
@@ -78,29 +79,99 @@ def _old_bytes(anchor: ImpactAnchor, filename: str) -> bytes:
     ).stdout
 
 
-def _changes(anchor: ImpactAnchor) -> dict[str, str]:
-    result = run_git(
-        anchor.authority.root,
-        ["diff", "--no-renames", "--name-status", "-z", anchor.revision, anchor.authority.revision],
-        "impact diff",
-    )
-    if result.output_truncated:
-        raise ValueError("impact diff was truncated")
-    fields = split_nul(result.stdout)
-    return {_relative(name): status for status, name in zip(fields[::2], fields[1::2], strict=True)}
+def _definition_names(nodes: Iterable[ast.stmt], prefix: str = "") -> set[str]:
+    names = set()
+    for node in nodes:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            name = prefix + node.name
+            names.add(name)
+            if isinstance(node, ast.ClassDef):
+                names.update(_definition_names(node.body, name + "."))
+    return names
 
 
-def _infrastructure(path: str) -> bool:
-    name = PurePosixPath(path).name
-    return (
-        name in {
-            "conftest.py", "pytest.ini", ".pytest.ini", "pyproject.toml", "setup.cfg", "setup.py",
-            "tox.ini", "Pipfile", "Pipfile.lock", "uv.lock", "poetry.lock", "tools.lock.toml",
-            "quality-gate.toml", ".python-version",
-        }
-        or name.startswith(("requirements", "pytest_", "test_plugin"))
-        or path.startswith((".github/", "plugins/"))
-    )
+def _retired_names(plan: _ImpactPlan, changed: Mapping[str, str], roots: tuple[str, ...]) -> set[str]:
+    root = plan.anchor.authority.root
+    source_paths = [
+        path for path, status in changed.items()
+        if status in ("D", "M") and path.endswith(".py") and path not in plan.suite.paths.values()
+    ]
+    identities = PythonImports.from_repository(root, roots).identities(source_paths)
+    names: set[str] = set()
+    for path in source_paths:
+        before = _definition_names(ast.parse(_old_bytes(plan.anchor, path), filename=path).body)
+        current = read_regular(root, path) if changed[path] == "M" else None
+        after = set() if current is None else _definition_names(ast.parse(current, filename=path).body)
+        names.update(f"{module}.{name}" for module in identities[path] for name in before - after)
+    return names
+
+
+def _import_bindings(nodes: list[ast.AST], package: tuple[str, ...]) -> dict[str, set[str]]:
+    bindings: dict[str, set[str]] = {}
+    for node in nodes:
+        if isinstance(node, ast.Import):
+            prefix = ""
+        elif isinstance(node, ast.ImportFrom) and node.level <= len(package):
+            parent = package[:len(package) - node.level + 1] if node.level else ()
+            parts = (*parent, node.module) if node.module else parent
+            prefix = ".".join(parts) + "."
+        else:
+            continue
+        for alias in node.names:
+            bindings.setdefault(alias.asname or alias.name, set()).add(prefix + alias.name)
+    return bindings
+
+
+def _qualified_reference(node: ast.expr, bindings: dict[str, set[str]]) -> set[str]:
+    if isinstance(node, ast.Call) and node.args and callee_parts(node.func)[-1:] == ("import_module",):
+        return _qualified_reference(node.args[0], bindings)
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return {node.value}
+    parts = callee_parts(node)
+    if not parts:
+        return set()
+    owner, *suffix = parts
+    qualified = {".".join((name, *suffix)) for name in bindings.get(owner, ())}
+    return qualified | {".".join(parts)}
+
+
+def _reference_paths(source: bytes, path: str, imports: PythonImports) -> set[str]:
+    nodes = list(ast.walk(ast.parse(source, filename=path)))
+    bindings = _import_bindings(nodes, imports.package(Path(path)))
+    paths = {name for targets in bindings.values() for name in targets}
+    for node in nodes:
+        if isinstance(node, (ast.Name, ast.Attribute, ast.Constant)):
+            paths.update(_qualified_reference(node, bindings))
+        elif isinstance(node, ast.Call) and len(node.args) >= 2:
+            member = node.args[1]
+            if (callee_parts(node.func)[-1:] in (("getattr",), ("setattr",), ("object",))
+                    and isinstance(member, ast.Constant) and isinstance(member.value, str)):
+                owners = _qualified_reference(node.args[0], bindings)
+                paths.update(f"{owner}.{member.value}" for owner in owners)
+    return paths
+
+
+def _add_retired_reference_tests(
+    plan: _ImpactPlan, changed: Mapping[str, str], roots: tuple[str, ...],
+) -> dict[str, set[str]]:
+    names = _retired_names(plan, changed, roots)
+    matches: dict[str, set[str]] = {}
+    if not names:
+        return matches
+    root = plan.anchor.authority.root
+    imports = PythonImports.from_repository(root, roots)
+    for path in sorted(set(plan.suite.paths.values())):
+        old = _old_bytes(plan.anchor, path)
+        current = read_regular(root, path) if path in changed else old
+        references = _reference_paths(old, path, imports)
+        if current is not None and current != old:
+            references.update(_reference_paths(current, path, imports))
+        if found := names.intersection(references):
+            matches[path] = found
+    for node, path in plan.suite.paths.items():
+        for name in matches.get(path, ()):
+            plan.reasons.setdefault(node, set()).add(f"{path}: static reference to removed definition {name}")
+    return matches
 
 
 @dataclass(frozen=True)
@@ -178,6 +249,7 @@ class _ImpactPlan:
     reasons: dict[str, set[str]]
     changed_tests: set[str]
     touched: set[str]
+    coverage_files: set[str] = dataclass_field(default_factory=set)
 
     def write_request(
         self, path: Path, *, priority: list[str] | None = None, fail_fast: bool = False,
@@ -201,6 +273,7 @@ class _ImpactPlan:
             reasons=reasons, executed=[record.name for record in observed.records],
             removed=sorted(self.suite.paths.keys() - observed.paths.keys()),
             touched_definitions=sorted(self.touched),
+            affected_coverage_files=sorted(self.coverage_files),
         )
 
 
@@ -251,8 +324,6 @@ def _select_test_file(plan: _ImpactPlan, filename: str, status: str, nodes: set[
 
 
 def _track_change(plan: _ImpactPlan, filename: str, status: str, sources: _Source) -> None:
-    if _infrastructure(filename):
-        raise ValueError(f"{filename}: test infrastructure changed")
     nodes = {node for node, name in plan.suite.paths.items() if name == filename}
     if nodes:
         _select_test_file(plan, filename, status, nodes)
@@ -271,7 +342,7 @@ def _track_change(plan: _ImpactPlan, filename: str, status: str, sources: _Sourc
     _source_coverage(plan, filename, _body_edits(filename, old, current))
 
 
-def _changed_reads(plan: _ImpactPlan, sources: _Source, changed: dict[str, str]) -> None:
+def _changed_reads(plan: _ImpactPlan, sources: _Source, changed: Mapping[str, str]) -> None:
     for filename, nodes in _readers(plan.suite).items():
         if filename not in changed:
             if filename not in sources.read_hashes and (plan.anchor.authority.root / filename).exists():
@@ -286,7 +357,7 @@ def _changed_reads(plan: _ImpactPlan, sources: _Source, changed: dict[str, str])
             plan.reasons.setdefault(node, set()).add(f"{filename}: runtime read")
 
 
-def _validate_inputs(plan: _ImpactPlan, sources: _Source, changed: dict[str, str]) -> None:
+def _validate_inputs(plan: _ImpactPlan, sources: _Source, changed: Mapping[str, str]) -> None:
     database = _load_dataset(plan.database)
     for filename in database.measured_files():
         path = Path(filename)
@@ -302,7 +373,9 @@ def _validate_inputs(plan: _ImpactPlan, sources: _Source, changed: dict[str, str
             raise ValueError(f"{name}: bytes differ from the recorded unchanged input")
 
 
-def plan_suite(anchor: ImpactAnchor, identifier: str, directory: Path) -> _ImpactPlan:
+def plan_suite(
+    anchor: ImpactAnchor, identifier: str, directory: Path, *, import_roots: tuple[str, ...] = (".",),
+) -> _ImpactPlan:
     """Select every affected native test or declare why complete measurement is required."""
     prefix = f"checks/{identifier}/"
     directory.mkdir()
@@ -319,10 +392,17 @@ def plan_suite(anchor: ImpactAnchor, identifier: str, directory: Path) -> _Impac
     database = directory / ".coverage"
     database.write_bytes(anchor.read(prefix + ".coverage"))
     plan = _ImpactPlan(anchor, full, database, sources.root, {}, set(), set())
-    changed = _changes(anchor)
+    changed = anchor.changes
     _validate_inputs(plan, sources, changed)
-    for filename, status in changed.items():
-        _track_change(plan, filename, status, sources)
+    references = _add_retired_reference_tests(plan, changed, import_roots)
+    try:
+        for filename, status in changed.items():
+            _track_change(plan, filename, status, sources)
+    except ValueError as error:
+        if not references:
+            raise
+        files = ", ".join(sorted(references))
+        raise ValueError(f"{error}; static references to removed definitions require {files}") from error
     _changed_reads(plan, sources, changed)
     if not plan.reasons:
         raise ValueError("no attributable changed test or source")
@@ -386,6 +466,7 @@ def _touched_functions(
         }
         if not lines:
             continue
+        plan.coverage_files.add(relative)
         source = (
             _old_bytes(plan.anchor, relative)
             if from_archive else read_regular(root, relative)

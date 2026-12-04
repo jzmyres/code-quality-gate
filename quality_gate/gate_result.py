@@ -270,6 +270,7 @@ class _SuiteReportFields(TypedDict, total=False):
 class _CheckReportFields(_SuiteReportFields, total=False):
     selection: CheckSelectionReport
     definitions: Sequence[EdebugDefinition]
+    measurement_scope: Measurement
 
 
 class _CheckReport(_SuiteReportFields):

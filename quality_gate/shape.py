@@ -15,11 +15,11 @@ from __future__ import annotations
 import itertools
 import time
 from collections.abc import Callable, Iterable, Iterator, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Protocol
 
-from . import policy
+from . import impact_anchor, policy
 from .adapter_core import AdapterContext, AdapterDescriptor, LanguageRegistry
 from .files import (
     GitInspectionError,
@@ -33,7 +33,6 @@ from .files import (
     git,
     is_python_blob,
     is_python_program,
-    live_diff_paths,
     matching_rules,
     partition_languages,
     select_files,
@@ -335,7 +334,7 @@ def _base_caller_paths(
 ) -> set[str]:
     paths = selected.keys() & diff.paths
     if spec.scope == CHANGED_SCOPE:
-        paths.update(live_diff_paths(
+        paths.update(impact_anchor.measured_diff_paths(
             sources.root, sources.base, "shape base caller selection", include_deleted=True,
         ))
     return paths
@@ -1145,6 +1144,8 @@ def _run_shape(
                 check, start, context.prefix,
                 "no change from HEAD to judge on a clean tree; pass --diff-base",
             )
+        if context.whole_tree:
+            spec = replace(spec, scope="tree")
         mark_step("shape analysis")
         driver_for = _shape_driver(context.language_drivers)
         shapes = _shape_inputs(
@@ -1205,6 +1206,7 @@ ADAPTER = AdapterDescriptor(
     location_coverage="complete",
     runs_suite=False,
     measures="tree",
+    dependency="definition",
     layer=policy.SHAPE_LAYER,
     advisory_context_adapters=(policy.AdapterName.ELISP_TESTS, policy.AdapterName.PYTHON_CRAP,
                                policy.AdapterName.ELISP_CRAP),

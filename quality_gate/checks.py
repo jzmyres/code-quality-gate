@@ -14,17 +14,17 @@ import sys
 import tempfile
 import time
 import uuid
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
+from fnmatch import fnmatchcase
 from pathlib import Path
 from types import FrameType
 from typing import Final, NotRequired, TextIO, TypedDict, TypeGuard
 
 from . import coverage_export, impact_anchor, preflight_history
 from . import gate_result as gate_result
-from .adapter_core import AdapterContext
-from .json_input import mapping
+from .adapter_core import AdapterContext, DeclaredInputsSpec, RequestedScopeSpec
 from .adapters import (
     AdapterDescriptor,
     ContractEvidence,
@@ -90,7 +90,7 @@ from .gate_result import (
     CheckResult as CheckResult,
 )
 from .graph_evidence import Extraction
-from .json_input import optional_field
+from .json_input import array, mapping, optional_field
 from .policy import (
     HYGIENE,
     LAYER_ORDER,
@@ -206,6 +206,7 @@ class _CheckWorkspace:
     config: Config
     files: list[str]
     classes: dict[str, str]
+    inventory: list[str] | None = None
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -420,6 +421,10 @@ _PREFLIGHT_FAIL_FAST: ContextVar[bool] = ContextVar("qg_preflight_fail_fast", de
 _PREFLIGHT_ORDER: ContextVar[tuple[str, ...]] = ContextVar("qg_preflight_order", default=())
 
 
+_FULL_SCOPES = frozenset({"full", "prune", gate_result.MAP_RECORD_SCOPE})
+_WHOLE_TREE: ContextVar[bool] = ContextVar("qg_whole_tree", default=False)
+
+
 _PRUNE_TARGETS: ContextVar[frozenset[str]] = ContextVar("qg_prune_targets", default=frozenset())
 
 
@@ -501,7 +506,9 @@ def _adapter_runner(
         execution.prior or {},
         destination.evidence_dir,
         execution.base_override,
-        inventory_files=workspace.files,
+        inventory_files=workspace.files if workspace.inventory is None else workspace.inventory,
+        file_subset=workspace.inventory is not None,
+        whole_tree=_WHOLE_TREE.get(),
         language_drivers=language_drivers(),
         graph_cache=execution.graph_cache,
     )
@@ -957,6 +964,116 @@ def _dispatch_attempt(
     return ledger.dispatch(identifier, check) if ledger is not None else contextlib.nullcontext()
 
 
+@dataclass(frozen=True)
+class _FileMeasurement:
+    files: list[str]
+    anchor: impact_anchor.ImpactAnchor
+    previous: Mapping[str, object]
+
+
+def _verified_check_anchor(
+    identifier: str, root: Path,
+) -> tuple[impact_anchor.ImpactAnchor, Mapping[str, object]] | None:
+    state = impact_anchor.CURRENT_IMPACT.get()
+    anchor = state.anchor if state is not None else None
+    if anchor is None or anchor.authority.root != root or _WHOLE_TREE.get() or not anchor.still_current():
+        return None
+    previous = anchor.full_check(identifier)
+    return (anchor, previous) if previous is not None else None
+
+
+def _file_language_scope(
+    check: CheckDef, workspace: CheckInventory, anchor: impact_anchor.ImpactAnchor,
+    supported: frozenset[str],
+) -> bool:
+    if any(status != "M" for status in anchor.changes.values()):
+        return False
+    selected, _ = select_files(workspace.config, check, workspace.files, workspace.classes)
+    try:
+        sources = source_languages(workspace.root, selected, workspace.config, workspace.classes)
+    except GateError:
+        return False
+    return set(sources.values()).issubset(supported)
+
+
+def _changed_file_inputs(check: CheckDef, workspace: CheckInventory) -> _FileMeasurement | None:
+    """Bound file-local work to an authenticated full ancestor and the shared Git diff."""
+    descriptor = _check_descriptor(check)
+    if descriptor.dependency != "file":
+        return None
+    if descriptor.file_scope_refusal is not None and descriptor.file_scope_refusal(check.spec):
+        return None
+    evidence = _verified_check_anchor(check.id, workspace.root)
+    if evidence is None:
+        return None
+    anchor, previous = evidence
+    if descriptor.file_scope_languages and not _file_language_scope(
+        check, workspace, anchor, descriptor.file_scope_languages,
+    ):
+        return None
+    paths = [path for path in workspace.files if path in anchor.changes]
+    selected = paths if descriptor.inventory_wide else select_files(
+        workspace.config, check, paths, workspace.classes,
+    )[0]
+    return _FileMeasurement(paths, anchor, previous) if selected else None
+
+
+def _restore_unmeasured_exceptions(result: CheckResult, previous: Mapping[str, object]) -> None:
+    if result.ratchet is None or not result.unmeasured_baseline_entries:
+        return
+    unmeasured = set(result.unmeasured_baseline_entries)
+    result.ratchet.exceptions |= any(
+        isinstance(finding, dict)
+        and finding.get("covered_by_baseline") is True
+        and finding.get("subject") in unmeasured
+        for finding in array(previous.get("findings"), "impact findings")
+    )
+
+
+def _report_file_scope(result: CheckResult, scope: _FileMeasurement) -> None:
+    if not scope.anchor.still_current():
+        raise GateError(f"{result.id}: candidate identity changed during file measurement")
+    _restore_unmeasured_exceptions(result, scope.previous)
+    result.report_fields["measurement_scope"] = _measurement_scope(
+        result, "file", "changed", scope.anchor.revision, None,
+    )
+
+
+@dataclass(frozen=True)
+class _CommandMeasurement:
+    anchor: impact_anchor.ImpactAnchor
+    affected: bool
+
+
+def _command_scope(check: CheckDef, config: Config) -> _CommandMeasurement | None:
+    if _check_descriptor(check).dependency != "declared-inputs":
+        return None
+    spec = check.spec
+    if not isinstance(spec, DeclaredInputsSpec) or not spec.inputs:
+        return None
+    if check.baseline is not None or "tests" in check.evidence:
+        return None
+    if "{files}" in spec.run or any(
+        check.id in other.required for other in config.checks.values()
+    ):
+        return None
+    evidence = _verified_check_anchor(check.id, config.root)
+    if evidence is None:
+        return None
+    anchor, previous = evidence
+    if previous.get("outcome") != "pass":
+        return None
+    affected = any(fnmatchcase(path, pattern) for path in anchor.changes for pattern in spec.inputs)
+    return _CommandMeasurement(anchor, affected)
+
+
+def _skipped_command(check: CheckDef, scope: _CommandMeasurement) -> CheckResult:
+    reason = "declared inputs unchanged since the authenticated full check"
+    result = check_result(check, None, gate_result.PASS, reason=reason)
+    result.report_fields["measurement_scope"] = _measurement_scope(
+        result, "declared-inputs", "skipped", scope.anchor.revision, reason,
+    )
+    return result
 def _run_selected_check(
     check: CheckDef,
     directory: Path,
@@ -971,20 +1088,36 @@ def _run_selected_check(
         if check.adapter == "module_tree":
             result.report_fields["selection"] = CheckSelection({}, {}, "inventory failed").report()
         return result
+    command_scope = _command_scope(check, workspace.config)
+    if command_scope is not None and not command_scope.affected:
+        return _skipped_command(check, command_scope)
     evidence_dir = directory / check.id
     evidence_dir.mkdir()
     prefix = f"check: {check.id}"
     print(f"{prefix} ({check.adapter})", flush=True)
-    return _run_check(
+    changed = _changed_file_inputs(check, workspace)
+    files = workspace.files if changed is None else changed.files
+    result = _run_check(
         check,
         workspace=_CheckWorkspace(
-            root=workspace.root, config=workspace.config, files=workspace.files, classes=workspace.classes
+            root=workspace.root, config=workspace.config, files=files, classes=workspace.classes,
+            inventory=None if changed is None else workspace.files,
         ),
         execution=_CheckExecution(
             prior=prior, base_override=dependencies.diff, graph_cache=dependencies.graph_cache
         ),
         destination=_CheckDestination(prefix=prefix, evidence_dir=evidence_dir),
     )
+    if changed is not None:
+        _report_file_scope(result, changed)
+    if command_scope is not None:
+        if not command_scope.anchor.still_current():
+            raise GateError(f"{result.id}: candidate identity changed during command measurement")
+        result.report_fields["measurement_scope"] = _measurement_scope(
+            result, "declared-inputs", "changed", command_scope.anchor.revision,
+            "a declared input changed",
+        )
+    return result
 
 
 def _read_only_graph_check(adapter: str) -> bool:
@@ -1291,7 +1424,13 @@ def _prune_targets_refusal(
         if failure is not None:
             return _prune_refusal(failure.id, requested)
     for identifier in ids:
-        if not _prune_allowed(results, _prune_check_result(results, identifier)):
+        result = _prune_check_result(results, identifier)
+        match result.report_fields.get("measurement_scope"):
+            case {"mode": "changed" | "skipped"}:
+                reason = f"{identifier}: prune requires whole-tree measurement"
+                print(f"check: {reason}", file=sys.stderr)
+                return {"requested": requested, "performed": False, "reason": reason}
+        if not _prune_allowed(results, result):
             return _prune_refusal(identifier, requested)
     return None
 
@@ -1475,12 +1614,17 @@ def inventory_check(root: Path, config: Config) -> tuple[CheckResult, list[str],
 def _hygiene_check(root: Path, config: Config) -> CheckResult:
     print("check: hygiene", flush=True)
     hygiene_start = time.monotonic()
-    hygiene = hygiene_result(root, config)
+    evidence = _verified_check_anchor("hygiene", root)
+    anchor = evidence[0] if evidence is not None else None
+    changed = frozenset(anchor.changes) if anchor is not None else None
+    hygiene = hygiene_result(root, config, changed=changed)
+    if anchor is not None and not anchor.still_current():
+        raise GateError("hygiene: candidate identity changed during file measurement")
     for message in hygiene.messages:
         print(message, file=sys.stderr)
     if hygiene.ok:
         print(hygiene.summary)
-    return _builtin_result(
+    result = _builtin_result(
         HYGIENE,
         messages=hygiene.messages,
         argv=hygiene.argv,
@@ -1488,6 +1632,17 @@ def _hygiene_check(root: Path, config: Config) -> CheckResult:
             ok=hygiene.ok, duration_seconds=time.monotonic() - hygiene_start, execution=hygiene.execution
         ),
     )
+    state = impact_anchor.CURRENT_IMPACT.get()
+    result.report_fields["measurement_scope"] = {
+        **_measurement_scope(
+            result, "file", "full" if anchor is None else "changed",
+            anchor.revision if anchor is not None else None,
+            state.reason if state is not None else None,
+        ),
+        "measured_subjects": hygiene.measured_files,
+    }
+    return result
+
 
 DECISION_MESSAGES = {
     gate_result.ACCEPTED: "check: passed",
@@ -1619,6 +1774,68 @@ def _bounded_results(results: list[CheckResult], scope: CheckScope) -> None:
             _bounded_graph_result(result, scope)
 
 
+def _measured_subject_count(result: CheckResult) -> int | None:
+    """Count recorded subjects when the adapter exposes its measurement domain."""
+    if result.tests_ran is not None:
+        return result.tests_ran
+    if result.ratchet is not None:
+        return len(result.ratchet.measured.keys() | set(result.ratchet.resolved))
+    return None
+
+
+def _measurement_scope(
+    result: CheckResult, dependency: str, mode: str, base: object, reason: str | None,
+) -> dict[str, object]:
+    return {
+        "dependency": dependency, "mode": mode, "base": base, "reason": reason,
+        "measured_subjects": _measured_subject_count(result),
+        "unmeasured_baseline_subjects": len(result.unmeasured_baseline_entries),
+    }
+
+
+def _report_measurement_scopes(
+    config: Config, results: list[CheckResult], scope: CheckScope,
+) -> None:
+    for result in results:
+        if "measurement_scope" in result.report_fields:
+            continue
+        check = config.checks.get(result.id)
+        spec = check.spec if check is not None else None
+        descriptor = adapter_for(result.adapter)
+        dependency = descriptor.dependency if descriptor is not None else "graph"
+        mode = "full"
+        state = impact_anchor.CURRENT_IMPACT.get()
+        file_widening = state.reason if dependency == "file" and state is not None else None
+        if file_widening is None and descriptor is not None and descriptor.file_scope_refusal and check:
+            file_widening = descriptor.file_scope_refusal(check.spec)
+        reason = file_widening or _full_measurement_reason(result) or scope.reason
+        base = scope.commit
+        impact = result.report_fields.get("test_impact")
+        if not result.completed_with_verdict():
+            mode, reason = "not_measured", result.reason
+        elif isinstance(impact, dict) and impact.get("mode") in ("delta", "preflight"):
+            mode, base = "changed", impact.get("anchor", base)
+        elif result.report_fields.get("definition_scope") == "changed":
+            mode, base = "changed", result.resolved_base
+            if state is not None and state.anchor is not None:
+                previous = state.anchor.full_check(result.id)
+                if previous is not None:
+                    _restore_unmeasured_exceptions(result, previous)
+        elif (
+            check is not None
+            and isinstance(spec, RequestedScopeSpec)
+            and spec.scope == "changed"
+            and (scope.name not in _FULL_SCOPES or check.adapter == AdapterName.MUTATION)
+        ):
+            mode = "changed"
+            measured_base = (result.measurement or {}).get("base")
+            if isinstance(measured_base, dict):
+                base = measured_base.get("commit", base)
+        result.report_fields["measurement_scope"] = _measurement_scope(
+            result, dependency, mode, base, reason,
+        )
+
+
 def _finalize_check(
     root: Path,
     config: Config,
@@ -1630,8 +1847,6 @@ def _finalize_check(
     scope = selection.scope
     prune_document = gate_result.PruneReport(requested=selection.prune_ids, performed=False, reason=None)
     exit_code = _decision_exit_code(evidence.decision, [], prune_document)
-    if scope.name == "targeted":
-        _bounded_results(evidence.results, scope)
     document = _result_document(
         root,
         config,
@@ -1686,12 +1901,13 @@ def _check_command(
     *,
     selection: _FinalizeSelection,
 ) -> None:
-    files, classes, code = _run_builtins(root, config, results, ledger)
     configured = (
         None if selection.selected is None else [name for name in selection.selected if name in config.checks]
     )
     token = _PRUNE_TARGETS.set(frozenset(_expand_prune_ids(config, selection.prune_ids)))
+    whole_tree_token = _WHOLE_TREE.set(selection.scope.name in _FULL_SCOPES)
     try:
+        files, classes, code = _run_builtins(root, config, results, ledger)
         run_policy_checks(
             workspace=CheckInventory(
                 root=root, config=config, files=files, classes=classes, inventory_code=code,
@@ -1707,6 +1923,7 @@ def _check_command(
             recording=_PolicyRecords(results=results, ledger=ledger, export=selection.export),
         )
     finally:
+        _WHOLE_TREE.reset(whole_tree_token)
         _PRUNE_TARGETS.reset(token)
 
 
@@ -1944,6 +2161,9 @@ def _run_check_engine(
             results = recording.results
             _check_command(root, config, results, recording.ledger, selection=finalize_selection)
             _assign_causes(config, results)
+            if scope.name == "targeted":
+                _bounded_results(results, scope)
+            _report_measurement_scopes(config, results, scope)
             partial = selected is not None
             obligations = gate_result.obligations(config, results, partial=partial)
             decision, configuration_error = _check_decision(results, obligations, partial=partial)
@@ -2528,6 +2748,9 @@ def _finalize_preflight_results(
     scope: CheckScope,
 ) -> tuple[int, gate_result.RunDocument]:
     _assign_causes(config, results)
+    if scope.name == "targeted":
+        _bounded_results(results, scope)
+    _report_measurement_scopes(config, results, scope)
     partial = selected is not None
     obligations = gate_result.obligations(config, results, partial=partial)
     decision, configuration_error = _check_decision(results, obligations, partial=partial)
@@ -2558,16 +2781,16 @@ def _preflight_evidence(
     if plan.crap_ids and base is None:
         raise UsageError("preflight: diff CRAP requires an existing comparison base")
     bounded = bool(plan.crap_ids or plan.explicit_nodes)
+    bound = impact_anchor.ImpactState(
+        deadline=time.monotonic() + _PREFLIGHT_IMPACT_BUDGET,
+        diff_base=base.commit if base else None, previous_failures=plan.past_failures,
+        explicit_nodes=plan.explicit_nodes, fail_fast=options.fail_fast,
+        test_rates=preflight_history.test_rates(plan.membership),
+    ) if bounded else None
     impact = (
-        impact_anchor.use_impact(
-            root, options.test_impact, trust.identity_before,
-            bounded=impact_anchor.ImpactState(
-                deadline=time.monotonic() + _PREFLIGHT_IMPACT_BUDGET,
-                diff_base=base.commit if base else None, previous_failures=plan.past_failures,
-                explicit_nodes=plan.explicit_nodes, fail_fast=options.fail_fast,
-                test_rates=preflight_history.test_rates(plan.membership),
-            ),
-        ) if bounded else contextlib.nullcontext()
+        impact_anchor.use_impact(root, options.test_impact, trust.identity_before, bounded=bound)
+        if bounded or options.test_impact is not None
+        else contextlib.nullcontext()
     )
     identity = gate_result.consumer_identity(root, strict=True) if bounded else None
     if identity is not None and (not identity["revision"] or identity["dirty"] is not False):

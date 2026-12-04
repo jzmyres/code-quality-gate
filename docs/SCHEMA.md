@@ -206,6 +206,11 @@ Rules:
   `layer = "<name>"` from the [fixed order](#fixed-debt-burn-down-order).
   A command baseline uses metric version `command-exit/1`, direction `max`, and
   subject `command`. A completed command failure measures 1 against a threshold of 0.
+* An observation-only `command` may declare `inputs` as canonical repository-relative
+  path globs. The list must cover every input that can change the result. Additions,
+  modifications, deletions and both sides of renames are considered. A targeted run
+  can reuse an authenticated full pass when no declared input changed. Commands with
+  a baseline, test counts, `{files}` expansion or dependent checks always run.
 * `api_shape` supplies static evidence in the interface layer at threshold 0 and accepts
   no baseline. Any policy declaring this adapter must also declare a fully qualified Python
   class name in `[api_shape].error_root`. The shipped policy uses `quality_gate.policy.GateError`.
@@ -2280,6 +2285,28 @@ A budget or signal makes the raw outcome fail, and policy satisfaction then deci
 acceptance. A prune that is
 refused or fails makes the command exit 1 while `decision` still reports the
 gate evaluation.
+
+## Check measurement scope
+
+Each check reports a `measurement_scope` with its `dependency`, `mode`, comparison
+`base`, and widening or reuse `reason` when available. The report gives
+`measured_subjects` when the measurement exposes a count, and
+`unmeasured_baseline_subjects`. A skipped command reuses its full pass and has
+no fresh measurement. File-local observations outside the changed paths stay
+unmeasured, including their baseline entries. Targeted hygiene still checks
+tracked ignore rules across the inventory. It checks sizes and forbidden paths
+in the changed domain. Python-only lint can use the changed domain when the
+file inventory and protected configuration match the full-run basis.
+
+Trusted targeted checks and preflight use the same authenticated full-run archive.
+A change to protected inputs, test infrastructure or a submodule pin prevents
+reuse. Graph checks measure the whole tree. The scanner widens for exact payload
+provenance, which can depend on bytes outside a changed file. A native delta
+suite records affected coverage files from the replaced test contexts and fresh
+coverage. CRAP measures those files and changed sources. Verification consumers
+that require the complete exclusion map keep CRAP whole-tree. Explicit full and
+prune runs measure the whole file domain. Prune refuses a result obtained with
+partial coverage of that domain.
 
 ## Preflight report
 

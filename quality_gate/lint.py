@@ -191,5 +191,7 @@ ADAPTER = AdapterDescriptor(
     parse_candidate_inputs=True,
     runs_suite=False,
     measures="tree",
+    dependency="file",
+    file_scope_languages=frozenset({"python"}),
     layer=policy.DETAIL_LAYER,
 )

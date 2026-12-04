@@ -586,6 +586,8 @@ class GateDeltaTests(FixtureCase):
                 continue
             self.assertIn(key, targeted, f"{case} {where}: missing in targeted")
             self.assertIn(key, full, f"{case} {where}: missing in full")
+            if key == "measurement_scope":
+                continue
             left, right = targeted[key], full[key]
             if key == "measurement":
                 if isinstance(right, dict) and "modules" in right and full["adapter"] in {
@@ -1171,10 +1173,12 @@ commits = 5
         hygiene = checks.hygiene_result
         diagnostic = "fatal: injected failure during hygiene enumeration"
 
-        def fail_hygiene(root: Path, config: Config) -> files._HygieneResult:
+        def fail_hygiene(
+            root: Path, config: Config, *, changed: frozenset[str] | None = None,
+        ) -> files._HygieneResult:
             child = runner.RunResult(("git",), "completed", 128, stderr=diagnostic.encode())
             with mock.patch.object(files, "run", return_value=child):
-                return hygiene(root, config)
+                return hygiene(root, config, changed=changed)
 
         with mock.patch.object(checks, "hygiene_result", side_effect=fail_hygiene):
             result, report = self.run_gate("--prune", "chars")

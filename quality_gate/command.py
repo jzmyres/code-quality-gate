@@ -53,6 +53,7 @@ class CommandSpec:
     tests_pattern_re: re.Pattern[str] | None = None
     skipped_pattern: str | None = None
     skipped_pattern_re: re.Pattern[str] | None = None
+    inputs: tuple[str, ...] = ()
 
 
 def _parse_spec(
@@ -93,6 +94,9 @@ def _parse_command(
     tests_text, tests_re, skipped_text, skipped_re = output_patterns.test_patterns(
         raw, path, full_key
     )
+    inputs = policy.optional_string_list(raw, "inputs", path, f"{full_key}.inputs")
+    for index, input_pattern in enumerate(inputs):
+        policy.validate_module_path(path, f"{full_key}.inputs[{index}]", input_pattern)
     return CommandSpec(
         tuple(run),
         budget,
@@ -102,6 +106,7 @@ def _parse_command(
         tests_re,
         skipped_text,
         skipped_re,
+        inputs,
     )
 
 
@@ -489,12 +494,16 @@ def _run_command_with_baseline(context: AdapterContext) -> CheckResult:
 
 ADAPTER = AdapterDescriptor(
     policy.AdapterName.COMMAND,
-    ("run", "budget_seconds", "must_match", "tests_pattern", "skipped_pattern", "layer", "baseline"),
+    (
+        "run", "budget_seconds", "must_match", "tests_pattern", "skipped_pattern",
+        "layer", "baseline", "inputs",
+    ),
     _command_with_baseline_spec,
     _run_command_with_baseline,
     no_tests_hint=" (no tests_pattern)",
     budget=spec_budget,
     runs_suite=False,
     measures="tree",
+    dependency="declared-inputs",
     layer="configured",
 )
