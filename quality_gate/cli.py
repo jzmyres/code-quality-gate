@@ -26,6 +26,8 @@ from .policy import HYGIENE, INVENTORY, LAYER_ORDER, Config, GateError, UsageErr
 from .runner import ScratchCleanupError, apply_memory_limit, scratch_run
 from .survey import command_survey
 from .tools import (
+    TOOL_RESOLUTIONS,
+    ResolvedTool,
     command_tools_fetch,
     command_tools_path,
     default_lock_path,
@@ -293,22 +295,28 @@ def _load_trust(root: Path, args: _Options, invocation: _Invocation) -> Trust:
 
 
 def _run_trusted_check(root: Path, args: _Options, invocation: _Invocation) -> int:
-    trust = _load_trust(root, args, invocation)
-    if args.prune and not trust.config.policy_from_trusted_directory:
-        trust.close()
-        raise UsageError("--prune: put the reviewed replacement policy in the trusted directory first")
-    return checks.command_check(
-        root,
-        trust.config,
-        trust=trust,
-        options=checks.CheckOptions(
-            json_output=args.json,
-            prune_ids=args.prune,
-            only_ids=args.only,
-            scope=invocation.scope,
-            map_path=args.map_path,
-        ),
-    )
+    resolved_tools: dict[str, ResolvedTool] = {}
+    token = TOOL_RESOLUTIONS.set(resolved_tools)
+    try:
+        trust = _load_trust(root, args, invocation)
+        trust.resolved_tools = resolved_tools
+        if args.prune and not trust.config.policy_from_trusted_directory:
+            trust.close()
+            raise UsageError("--prune: put the reviewed replacement policy in the trusted directory first")
+        return checks.command_check(
+            root,
+            trust.config,
+            trust=trust,
+            options=checks.CheckOptions(
+                json_output=args.json,
+                prune_ids=args.prune,
+                only_ids=args.only,
+                scope=invocation.scope,
+                map_path=args.map_path,
+            ),
+        )
+    finally:
+        TOOL_RESOLUTIONS.reset(token)
 
 
 def _run_trusted_inventory(root: Path, args: _Options, invocation: _Invocation) -> int:

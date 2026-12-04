@@ -31,7 +31,7 @@ from support_elisp_tests import MODULE, SUITE, config as elisp_tests_config
 from support_crap import crap_config
 from support_trust import CLONES_HEADER, TrustCase, with_protect
 
-from quality_gate import adapters, elisp_tests, files, ratchet, trust
+from quality_gate import adapters, elisp_tests, files, ratchet, tools, trust
 from quality_gate.adapters import load_config
 from quality_gate.files import DiffBase, DiffBaseOverride
 from quality_gate.gate_result import TrustIdentity
@@ -904,20 +904,30 @@ class EffectiveScopeTrustTests(TrustCase):
 
 class PolicyTrustTests(TrustCase):
     def test_historical_package_lock_remains_usable(self) -> None:
+        cache = self.base / "tools"
+        binary = cache / "legacy-1/bin/legacy"
+        binary.parent.mkdir(parents=True)
+        binary.write_text("print(1)\n", encoding="utf-8")
+        self.use_tool_cache(cache)
+        self.write_config(BASE_CONFIG.replace(
+            'run = ["python3", "-c", "print(1)"]', 'run = ["python3", "{tool:legacy}"]',
+        ))
         lock = (
             '[legacy]\nversion = "1"\nurl = "file:///unused"\n'
-            f'sha256 = "{"0" * 64}"\npayload_sha256 = "{"0" * 64}"\n'
+            f'sha256 = "{"0" * 64}"\npayload_sha256 = "{self.payload_digest(binary.parent.parent)}"\n'
             'format = "conda"\nbinary = "bin/legacy"\n'
         )
         self.add_file("tools.lock.toml", lock)
         revision = self.directory_revision()
-        self.add_file("tools.lock.toml", "")
-        result, document = self.trust_json(revision)
+        _, document = self.trust_json(revision)
+        (self.repo / "tools.lock.toml").unlink()
+        result, blocked_document = self.trust_json(revision)
         self.assertEqual(result.returncode, 1, output(result))
         self.assertEqual(
             report_value(document, 'trust', 'identity_before', 'tools', 'legacy', 'version'),
             "1",
         )
+        document = blocked_document
         self.assertEqual(
             self.protected(document, "tools.lock.toml")["status"], "blocked"
         )
@@ -1557,6 +1567,30 @@ class PreparationRaceTests(TrustCase):
 
 
 class IdentityTrustTests(TrustCase):
+    def test_trusted_run_hashes_no_unresolved_tool_payload(self) -> None:
+        self.install_fake_jscpd()
+        revision = self.directory_revision()
+        with (
+            mock.patch.object(tools, "tool_payload_digest", wraps=tools.tool_payload_digest) as digest,
+            mock.patch.object(trust, "tool_payload_digest", digest, create=True),
+        ):
+            result, document = self.trust_json(revision, "--full")
+        self.assertEqual(result.returncode, 0, output(result))
+        digest.assert_not_called()
+        for snapshot in ("identity_before", "identity_after"):
+            self.assertEqual(report_object(document, "trust", snapshot, "tools"), {})
+
+    def test_trusted_identity_lists_exactly_the_resolved_tools(self) -> None:
+        self.write_config(with_clones())
+        self.empty_clones_baseline()
+        env = self.install_fake_jscpd()
+        tool = tools.load_tools(self.gate / "tools.lock.toml")["jscpd"]
+        result, document = self.trust_json(self.directory_revision(), "--full", env=env)
+        self.assertEqual(result.returncode, 0, output(result))
+        expected = {"jscpd": {"version": tool.version, "payload_sha256": tool.payload_sha256}}
+        for snapshot in ("identity_before", "identity_after"):
+            self.assertEqual(report_object(document, "trust", snapshot, "tools"), expected)
+
     def test_effective_baseline_digest_ignores_default_field_omitted_by_writer(self) -> None:
         extended_entry: type[ratchet.BaselineEntry] = make_dataclass(
             "ExtendedEntry", [("note", str, "")], bases=(ratchet.BaselineEntry,), frozen=True,

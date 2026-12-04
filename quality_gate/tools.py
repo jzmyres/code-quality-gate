@@ -67,9 +67,18 @@ class Tool:
     format: str = _TAR_FORMAT
 
 
+class ResolvedTool(NamedTuple):
+    """Keep the first verified payload and install path for a resolved tool."""
+
+    tool: Tool
+    directory: Path
+    payload_sha256: str
+
+
 _LOCK_OVERRIDE: Path | None = None
 _LOCK_TOOLS: dict[str, Tool] | None = None
 _CACHE_OVERRIDE: ContextVar[Path | None] = ContextVar("tool_cache_override", default=None)
+TOOL_RESOLUTIONS: ContextVar[dict[str, ResolvedTool] | None] = ContextVar("tool_resolutions", default=None)
 _TOOLS_OPTION = "qg-tools-dir"
 
 
@@ -263,7 +272,7 @@ def tool_payload_digest(_tool: Tool, directory: Path) -> str:
     return payload_digest(directory)
 
 
-def _verify_tool_payload(tool: Tool, directory: Path) -> Path:
+def _verify_tool_payload(tool: Tool, directory: Path) -> str:
     binary = directory / tool.binary
     try:
         if not binary.is_file():
@@ -280,20 +289,23 @@ def _verify_tool_payload(tool: Tool, directory: Path) -> Path:
         ) from error
     if actual != tool.payload_sha256:
         raise _payload_mismatch(tool, directory, actual)
-    return directory
+    return actual
 
 
 def _verify_tool_directory(name: str, directory: Path) -> Path:
     """Verify an install directory against its pinned payload digest."""
     _lock, tool = _pinned_tool(name)
-    return _verify_tool_payload(tool, directory)
+    _verify_tool_payload(tool, directory)
+    return directory
 
 
 def installed_tool(name: str) -> tuple[Tool, Path]:
     """The pinned tool and its verified install directory."""
     _lock, tool = _pinned_tool(name)
     directory = tool_cache_dir() / f"{tool.name}-{tool.version}"
-    _verify_tool_payload(tool, directory)
+    digest = _verify_tool_payload(tool, directory)
+    if (resolved := TOOL_RESOLUTIONS.get()) is not None:
+        resolved.setdefault(name, ResolvedTool(tool, directory, digest))
     return tool, directory
 
 

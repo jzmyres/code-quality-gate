@@ -789,12 +789,15 @@ A `--policy-from` result adds one `trust` object and declares schema 4:
   baseline whose bytes changed while its entries did not.
 * `identity_before` and `identity_after` record `DIR`'s path as `revision`,
   each protected input's file SHA-256 values, the effective policy, tool lock,
-  tool pins and each in-memory baseline under `effective_inputs`, every pinned
-  tool's `payload_sha256` (or null when not installed, or `invalid` when the
-  tree has no digest), and the gate program's own per-file SHA-256 values plus
-  one combined `digest`. The protected scope is enumerated again for
-  `identity_after`, including ignored untracked files, and an added or removed
-  path is a difference; a refused candidate path is recorded as `refused`.
+  tool pins and each in-memory baseline under `effective_inputs`, and the gate
+  program's own per-file SHA-256 values plus one combined `digest`. The `tools`
+  section records each tool the run resolves, with its version and
+  `payload_sha256` at first resolution in `identity_before` and at the end of
+  the run in `identity_after`. An end-of-run tool digest is null when the install
+  is missing or `invalid` when the tree has no digest. The protected scope is
+  enumerated again for `identity_after`, including ignored untracked files,
+  and an added or removed path is a difference; a refused candidate path is
+  recorded as `refused`.
   `identity_after` is captured after the checks. A difference in any protected
   or effective input, tool payload or gate file makes the decision `error`
   (exit 2) naming the changed input. In a trusted prune this snapshot is taken

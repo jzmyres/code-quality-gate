@@ -49,7 +49,7 @@ from .policy import CheckDef, Config, GateError, PolicyValidation
 from .policy import UsageError as UsageError
 from .ratchet import BaselineEntry, BaselineMetric, baseline_bytes, load_baseline, tighter_bound
 from .runner import RunLimits, temporary_directory
-from .tools import Tool, default_lock_path, load_tools, tool_cache_dir, tool_payload_digest
+from .tools import ResolvedTool, Tool, default_lock_path, load_tools
 
 POLICY_NAME = "quality-gate.toml"
 LOCK_NAME = "tools.lock.toml"
@@ -123,6 +123,7 @@ class Trust:
     )
     identity_before: TrustIdentity | None = None
     identity_after: TrustIdentity | None = None
+    resolved_tools: dict[str, ResolvedTool] = field(default_factory=dict)
 
     def activate(self) -> AbstractContextManager[None]:
         """Use the authorized tool lock while the associated run measures its candidate."""
@@ -162,8 +163,14 @@ class Trust:
         self, code: int, document: RunDocument, *, notices: list[str] | None = None,
     ) -> tuple[int, RunDocument]:
         """Validate run identity stability and attach the result of trust checks to the report."""
+        before = self.identity_before or {}
+        before["tools"] = {
+            name: TrustToolIdentity(version=tool.version, payload_sha256=digest)
+            for name, (tool, _, digest) in self.resolved_tools.items()
+        }
         after = _capture_identity(self)
-        problems = _identity_problems(self.identity_before or {}, after)
+        after["tools"] = _tool_identity(self.resolved_tools)
+        problems = _identity_problems(before, after)
         self.identity_after = after
         document["schema"] = RESULT_SCHEMA
         document["trust"] = self.to_json()
@@ -791,20 +798,19 @@ def _gate_identity(root: Path) -> GateFileIdentity:
     }
 
 
-def _tool_digest(tool: Tool) -> str | None:
-    directory = tool_cache_dir() / f"{tool.name}-{tool.version}"
+def _tool_digest(tool: Tool, directory: Path) -> str | None:
     if not directory.is_dir():
         return None
     try:
-        return tool_payload_digest(tool, directory)
+        return tools_module.tool_payload_digest(tool, directory)
     except OSError:
         return "invalid"
 
 
-def _tool_identity(tools: dict[str, Tool]) -> dict[str, TrustToolIdentity]:
+def _tool_identity(tools: dict[str, ResolvedTool]) -> dict[str, TrustToolIdentity]:
     return {
-        name: TrustToolIdentity(version=tool.version, payload_sha256=_tool_digest(tool))
-        for name, tool in tools.items()
+        name: TrustToolIdentity(version=tool.version, payload_sha256=_tool_digest(tool, directory))
+        for name, (tool, directory, _) in tools.items()
     }
 
 
@@ -874,7 +880,7 @@ def _capture_identity(trust: Trust) -> TrustIdentity:
         "revision": trust.revision,
         "protected": _tree_protected_identity(trust, scope),
         "effective_inputs": _effective_identity(trust),
-        "tools": _tool_identity(trust.lock_tools),
+        "tools": {},
         "gate": _gate_identity(Path(__file__).resolve().parent.parent),
     }
 

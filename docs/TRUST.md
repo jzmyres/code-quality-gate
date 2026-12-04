@@ -247,26 +247,29 @@ baseline is left in place. Pruning applies measured improvements in every select
 
 ## Identity
 
-Before any check runs, the gate records in `trust.identity_before`:
+The gate records in `trust.identity_before`:
 
 * `DIR`'s path as `revision`;
 * each protected file's trusted and candidate SHA-256 (stored per path);
 * the effective policy and tool lock file SHA-256, a digest of the captured
   tool pins, and a digest of each effective baseline held in memory;
-* each pinned tool's actual install-tree payload digest (the M2a encoding); and
+* each tool the run resolves, with its version and actual install-tree
+  payload digest (the M2a encoding) at first resolution; and
 * a digest and per-file SHA-256 of the gate program's own files
   (`qg.py` and every file under `quality_gate/`, regardless of extension or
   tracking status, except the running interpreter's `__pycache__` directories).
 
-The initial identity must match the protected dispositions recorded before the
+The gate captures the other entries before any check runs. The initial
+protected identity must match the protected dispositions recorded before the
 run. The gate enumerates the same scope again after the checks, including ignored
 untracked files, and compares those facts. Any protected path added, removed or
 changed under that scope, any effective input whose recorded value changed, and
-any pinned tool payload or gate file that changed during the run makes the
+any resolved tool payload or gate file that changed during the run makes the
 decision `error` (exit 2) with a message naming what changed.
-`trust.identity_after` records the snapshot captured after the checks. A
-missing tool install is recorded as
-`null`; a tree that has no payload digest is recorded as `invalid`; a candidate
+`trust.identity_after` records the snapshot captured after the checks, including
+the version and end-of-run payload digest for each resolved tool. A missing
+resolved tool install is recorded as `null`; a tree that has no payload digest
+is recorded as `invalid`; a candidate
 path that is refused as a non-regular file is recorded as `refused`.
 
 The `effective_inputs` identity maps `policy quality-gate.toml` and
