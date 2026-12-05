@@ -1651,6 +1651,9 @@ Each entry has a `node` of `{"module": NAME}` or `{"file": PATH}` and zero-based
 `text`. The span covers the displayed name. Each occurrence has its own entry,
 in text order.
 
+Module, folder, file, and function rows have a `label` with the displayed name at
+the start of `text`. A module label includes the file count, as in `pkg  (2 files)`.
+
 Module, file, and function rows also have `cells`, keyed by `crap`, `complexity`,
 `coverage`, `churn`, `hotspot`, `findings`, and `lines`. Each cell has
 `text` for display and a numeric `value` from the saved metric, or null when

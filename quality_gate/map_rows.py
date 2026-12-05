@@ -527,8 +527,10 @@ def _file_checks(view: _View, file: _Data, snapshot: _Data) -> None:
 
 def _file(view: _View, name: str, path: str, file: _Data, snapshot: _Data) -> None:
     cells = _cells(file)
+    title = _plain(name)
     body = view.row(
-        _heading(name, cells), node={"file": path}, cells=cells, addressed_text=_plain(_heading(path, cells)),
+        _heading(title, cells), label=title, node={"file": path}, cells=cells,
+        addressed_text=_plain(_heading(path, cells)),
     )
     for label, key in (("Imports", "imports"), ("Imported by", "imported_by")):
         text = _LinkText(f"{label}  ")
@@ -541,10 +543,12 @@ def _file(view: _View, name: str, path: str, file: _Data, snapshot: _Data) -> No
     if functions.value is None:
         body.line(f"Functions  {_MISSING}")
     for function in functions.items():
+        function_name = _plain(function.get("name").text())
         function_cells = _cells(function)
         function_node: JsonObject = {"function": function.get(_SUBJECT).text(), "file": path}
         function_view = body.row(
-            _heading(function.get("name").text(), function_cells), node=function_node, cells=function_cells,
+            _heading(function_name, function_cells),
+            label=function_name, node=function_node, cells=function_cells,
         )
         _node_findings(function_view, function.get(_FINDINGS))
         _node_evidence(function_view, function)
@@ -562,7 +566,8 @@ def _tree(view: _View, children: _Data, snapshot: _Data, files: dict[str, _Data]
     for child in children.items():
         name = child.get("name").text()
         if child.get("kind").string() == "folder":
-            body = view.row(_heading(name, _cells(child)))
+            title = _plain(name)
+            body = view.row(_heading(title, _cells(child)), label=title)
             _tree(body, child.get("children"), snapshot, files)
             body.line("Folder  Derived from file paths")
         else:
@@ -578,9 +583,9 @@ def _module_size(module: _Data) -> tuple[int | None, int | None]:
 def _module(view: _View, module: _Data, snapshot: _Data) -> None:
     name = module.get("name").text()
     files, _ = _module_size(module)
-    title = f"{name}  ({_count(files, 'file')})"
+    title = f"{_plain(name)}  ({_count(files, 'file')})"
     cells = _cells(module)
-    body = view.row(_heading(title, cells), node={"module": name}, cells=cells)
+    body = view.row(_heading(title, cells), label=title, node={"module": name}, cells=cells)
     for label, key in (("Uses", "uses"), ("Used by", "used_by")):
         text = _LinkText(f"{label}  ")
         _relations(text, module.get(key), "module")

@@ -166,6 +166,26 @@ class RepoMapTests(FixtureCase):
             for source in report_rows(module, "files"):
                 self.assertIn({"file": source["path"]}, nodes)
 
+    def test_node_rows_carry_their_label(self) -> None:
+        _, snapshot = self.outline_snapshot("--only", "tree")
+        rows = report_rows(snapshot, "rows")
+        modules = report_rows(rows[2], "children")
+        module = next(row for row in modules if row.get("node") == {"module": "pkg"})
+        folder = next(row for row in report_rows(module, "children")
+                      if report_text(row, "text").startswith("pkg/  CRAP "))
+
+        def check_labels(rows: list[dict[str, object]]) -> None:
+            for row in rows:
+                if "cells" in row or row is folder:
+                    self.assertIn("label", row.keys())
+                    self.assertTrue(report_text(row, "text").startswith(report_text(row, "label")))
+                if "children" in row:
+                    check_labels(report_rows(row, "children"))
+
+        check_labels(rows)
+        self.assertEqual(report_text(module, "label"), "pkg  (2 files)")
+        self.assertEqual(report_text(folder, "label"), "pkg/")
+
     def test_rows_carry_link_targets(self) -> None:
         source, target = "tests/test_sample.py", "pkg/loader.py"
         document = self.parse_json(self.run_qg("check", "--json", "--only", "tree"))
