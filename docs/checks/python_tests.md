@@ -88,6 +88,11 @@ actual tracers in `measurement.coverage_cores`. If the registry cannot be read, 
 and `measurement.coverage_cores_reason` names the affected path and the cause. A missing dataset
 is reported by path. A branch dataset without arcs fails and names the interpreter and coverage core.
 
+For pytest-xdist, the gate supplies `--basetemp` when pytest has no configured value. Xdist's
+controller initializes this scratch directory even when tests never request `tmp_path`. The
+gate places it beside the run's coverage data in the evidence directory, which the gate removes
+after the run. The suite's separate `TMPDIR` still checks for files left by tests.
+
 When `run` starts with `{python}` immediately followed by this gate installation's
 `test_shards.py` script, the adapter appends `--result-report` with a path in the check's fresh
 data directory and `--workers` with the host worker limit. A policy `run` for the shard runner

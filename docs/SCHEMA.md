@@ -988,6 +988,8 @@ The `python_tests` measurement always includes `coverage_mode` (`line` or `branc
 `measurement.coverage_cores` lists the sorted names of the tracers that ran. It is null when the
 registry cannot be read. In that case `measurement.coverage_cores_reason` names the affected path
 and the cause.
+Pytest-xdist uses scratch space inside the check's evidence directory when `--basetemp` is
+absent. This scratch space is separate from the suite's `TMPDIR` cleanup check.
 The `python_tests` adapter declares `location_coverage = "partial"`. Failed or errored pytest
 items supply a `locations` range at their definition in the repository, or at line 1 of the
 item's collecting test file when the defining file lies outside the repository. When an xdist

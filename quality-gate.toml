@@ -516,6 +516,7 @@ allow = [
     {name = "TMPDIR", owner = "POSIX"},
     {prefix = "XDG_", owner = "XDG Base Directory"},
     {name = "COVERAGE_CORE", owner = "coverage.py"},
+    {name = "PYTEST_XDIST_WORKER", owner = "pytest-xdist"},
     {name = "PYTHONDONTWRITEBYTECODE", owner = "Python"},
     {name = "BASH_ENV", owner = "Bash"},
     {name = "BASH_XTRACEFD", owner = "Bash"},

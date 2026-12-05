@@ -267,3 +267,29 @@ class PytestRealTests(FixtureCase):
                         [{"path": "tests/test_crash.py", "start_line": 1, "end_line": 1}],
                         output(result),
                     )
+
+    def test_xdist_default_basetemp_does_not_pollute_suite_tmpdir(self) -> None:
+        self.write_config(pytest_config(
+            run='["{python}", "-m", "pytest", "-n", "2", "-q", "--", "tests"]',
+        ))
+        self.add_file(
+            "tests/test_worker.py",
+            "import os\n\n"
+            "def test_worker(tmp_path):\n"
+            "    assert os.environ['PYTEST_XDIST_WORKER']\n"
+            "    assert tmp_path.is_dir()\n",
+        )
+        result, document = self.run_pytest_json("--full")
+        check = self.check_by_id(document, "tests")
+        self.assertEqual(check["outcome"], "pass", output(result))
+        row, = report_rows(check, "test_results")
+        self.assertEqual(row["outcome"], "passed")
+
+        explicit = self.base / "explicit-basetemp"
+        self.write_config(pytest_config(
+            run=f'["{{python}}", "-m", "pytest", "-n", "2", "--basetemp={explicit}", "-q", "--", "tests"]',
+        ))
+        result, document = self.run_pytest_json("--full")
+        check = self.check_by_id(document, "tests")
+        self.assertEqual(check["outcome"], "pass", output(result))
+        self.assertTrue(any(path.name.startswith("popen-gw") for path in explicit.iterdir()))
