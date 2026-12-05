@@ -275,16 +275,24 @@ selected by its inventory class can still use the Python shebang of its regular 
 
 ### Process memory limit
 
-At startup, each `qg.py` command lowers its soft and hard `RLIMIT_DATA` limits before it starts
-any child process. The gate and all its descendants share the same per-process cap on private
-writable memory. Runtimes can still reserve address space without making it writable.
+A `qg.py` command that uses a policy loads the effective policy before lowering its soft and
+hard `RLIMIT_DATA` limits and running checks. Commands without a policy use logical CPUs. The gate
+and child processes started after the cap is applied, including checks and their descendants, share
+the same per-process cap on private writable memory. Runtimes can still reserve address space
+without making it writable.
 
 The gate reads `MemAvailable` from `/proc/meminfo` and walks its cgroup v2 path up to the cgroup
 root. It takes the smaller of `MemAvailable` and the tightest readable `memory.max` minus
 `memory.current`, skipping unlimited cgroups and unreadable memory files. It divides that budget
-by the worker count from CPU affinity and cgroup CPU quotas, rounding down. The gate keeps a
+by the same worker count used by checks, rounding down. The gate keeps a
 smaller inherited limit, including in a nested run. If `/proc/meminfo` is unreadable or lacks
 `MemAvailable`, the command stops with an error naming the file and the expected field.
+
+Set the top-level `cpu_unit` in `quality-gate.toml` to `"physical"` to count the distinct
+physical cores represented in the process's CPU affinity mask. The default `"logical"`
+counts logical CPUs in that mask. Logical sizing is the default because it ran the test check
+faster on the reference host. Cgroup CPU quotas cap either count. Physical sizing
+requires readable and consistent Linux `thread_siblings` topology files.
 
 The command reports the cap once on stderr as
 `memory: <N> MiB per process (<A> MiB available / <W> workers)` or

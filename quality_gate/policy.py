@@ -20,6 +20,10 @@ DEFAULT_BUDGET_SECONDS = 600
 DEFAULT_TESTS_BUDGET_SECONDS = 900
 DEFAULT_PYTHON_IMPORT_ROOTS = (".",)
 WORKERS_TOKEN = "{workers}"
+CPU_UNIT_KEY = "cpu_unit"
+LOGICAL_CPU_UNIT = "logical"
+PHYSICAL_CPU_UNIT = "physical"
+CPU_UNITS = (LOGICAL_CPU_UNIT, PHYSICAL_CPU_UNIT)
 SUPPORTED_SCHEMA = 2
 DETAIL_LAYER = "detail"
 LAYER_ORDER = ("elimination", "architecture", "interface", "shape", DETAIL_LAYER)
@@ -65,6 +69,7 @@ TOP_LEVEL_KEYS = (
     PROTECT_KEY,
     MODULES_KEY,
     CAPABILITIES_KEY,
+    CPU_UNIT_KEY,
 )
 
 
@@ -241,6 +246,7 @@ class Config:
     protect_paths: tuple[str, ...] = ()
     module_dirs: tuple[str, ...] | None = None
     python_import_roots: tuple[str, ...] = DEFAULT_PYTHON_IMPORT_ROOTS
+    cpu_unit: str = LOGICAL_CPU_UNIT
     trusted_policy: bool = dataclass_field(default=False, kw_only=True)
     policy_from_trusted_directory: bool = dataclass_field(default=False, kw_only=True)
     publication_trees: tuple[_PublicationTree, ...] = ()
@@ -1603,6 +1609,15 @@ def _parse_python_import_roots(document: dict[str, object], path: Path) -> tuple
     return roots
 
 
+def _parse_cpu_unit(document: dict[str, object], path: Path) -> str:
+    if CPU_UNIT_KEY not in document:
+        return LOGICAL_CPU_UNIT
+    unit = string(document, CPU_UNIT_KEY, path, CPU_UNIT_KEY)
+    if unit not in CPU_UNITS:
+        raise config_error(path, CPU_UNIT_KEY, f"one of {', '.join(CPU_UNITS)}", describe(unit))
+    return unit
+
+
 def _parse_history(
     document: dict[str, object], path: Path, *, layer_order: bool = False,
 ) -> HistorySpec | None:
@@ -1769,6 +1784,7 @@ def config_from_data(
         modules_declared=modules_declared,
         capabilities=_parse_capabilities(document, path, modules),
         python_import_roots=_parse_python_import_roots(document, path),
+        cpu_unit=_parse_cpu_unit(document, path),
     )
 
 

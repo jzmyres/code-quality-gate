@@ -1,12 +1,15 @@
 """Fixture and subprocess tests for the gate's inherited memory limit."""
 from __future__ import annotations
 
+import json
+import os
 import resource
+import sys
 import subprocess
 from pathlib import Path
 from unittest import mock
 
-from support import GATE, FixtureCase
+from support import BASE_CONFIG, GATE, FixtureCase, _ISOLATE_ADAPTERS, _add_check_to_class
 
 from quality_gate import runner
 
@@ -87,16 +90,131 @@ class MemoryLimitTests(FixtureCase):
             mock.patch.object(runner, "MEMINFO", self.meminfo, create=True),
             mock.patch.object(runner, "CGROUP_ROOT", self.root),
             mock.patch.object(runner, "CGROUP_MEMBERSHIP", self.membership),
-            mock.patch.object(runner, "default_workers", return_value=2),
             mock.patch.object(resource, "getrlimit", return_value=(inherited, inherited)),
             mock.patch.object(resource, "setrlimit") as setrlimit,
         ):
             self.assertEqual(
-                runner.apply_memory_limit(),
+                runner._apply_memory_limit(2),
                 "memory: kept inherited limit of 64 MiB per process"
                 "; checks run one at a time (inherited data limit)",
             )
         setrlimit.assert_not_called()
+
+    def write_cpu_topology(self) -> Path:
+        cpu_root = self.base / "cpus"
+        for cpu, content in ((0, b"5\n"), (1, b"a\n"), (2, b"5\n"), (3, b"a\n")):
+            siblings = cpu_root / f"cpu{cpu}" / "topology" / "thread_siblings"
+            siblings.parent.mkdir(parents=True, exist_ok=True)
+            siblings.write_bytes(content)
+        return cpu_root
+
+    def write_worker_policy(self, command: list[str], *, advisory: bool = False) -> None:
+        enforcement = 'enforcement = "advisory"\nlayer = "shape"' if advisory else 'enforcement = "enforced"'
+        self.write_config(
+            'cpu_unit = "physical"\n'
+            + _add_check_to_class(BASE_CONFIG, "python", "worker-memory")
+            + f"""
+[checks.worker-memory]
+adapter = "command"
+tier = 1
+{enforcement}
+run = {json.dumps(command)}
+"""
+        )
+
+    def test_trusted_policy_sets_the_worker_count(self) -> None:
+        self.assert_policy_worker_count("check")
+
+    def test_debt_policy_sets_the_worker_count(self) -> None:
+        self.assert_policy_worker_count("debt")
+
+    def test_debt_json_emits_error_document_on_memory_budget_failure(self) -> None:
+        self.meminfo.unlink()
+        self.write_config(BASE_CONFIG)
+        result = self.run_cli_with_memory_fixtures("debt", "--json")
+        self.assertEqual(result.returncode, 2, result.stderr)
+        document = json.loads(result.stdout)
+        self.assertEqual(document["decision"], "error")
+        self.assertIn(f"{self.meminfo}: expected a MemAvailable line", document["error"])
+        self.assertIn(f"{self.meminfo}: expected a MemAvailable line", result.stderr)
+
+    def assert_policy_worker_count(self, command: str) -> None:
+        cpu_root = self.write_cpu_topology()
+        recorded = self.base / "workers.txt"
+        child = f"import sys; from pathlib import Path; Path({str(recorded)!r}).write_text(sys.argv[1])"
+        self.write_worker_policy([sys.executable, "-I", "-c", child, "{workers}"], advisory=command == "debt")
+        self.commit_all()
+        args = (
+            ("check", "--full", "--policy-from", str(self.trusted_directory("HEAD")))
+            if command == "check" else ("debt",)
+        )
+
+        with (
+            mock.patch.object(runner, "CGROUP_ROOT", self.root),
+            mock.patch.object(runner, "CGROUP_MEMBERSHIP", self.membership),
+            mock.patch.object(runner, "CPU_TOPOLOGY_ROOT", cpu_root),
+            mock.patch.object(os, "sched_getaffinity", return_value={0, 1, 2, 3}),
+        ):
+            result = self.run_qg(*args)
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(recorded.read_text(encoding="utf-8"), "2")
+
+    def test_memory_share_uses_the_policy_cpu_unit(self) -> None:
+        """Use a 1 GiB fixture budget for the instrumented gate and child process."""
+        self.meminfo.write_text("MemAvailable: 1048576 kB\n", encoding="ascii")
+        cpu_root = self.write_cpu_topology()
+        recorded = self.base / "worker-memory.json"
+        child = (
+            "import json, resource, sys; from pathlib import Path; "
+            f"Path({str(recorded)!r}).write_text("
+            "json.dumps([sys.argv[1], *resource.getrlimit(resource.RLIMIT_DATA)]))"
+        )
+        self.write_worker_policy([sys.executable, "-I", "-c", child, "{workers}"])
+        inherited, _ = resource.getrlimit(resource.RLIMIT_DATA)
+        result = self.run_cli_with_memory_fixtures(
+            "check", "--only", "worker-memory", cpu_root=cpu_root,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        share = 512 * _MIB
+        if inherited != resource.RLIM_INFINITY and inherited < share:
+            self.assertIn(
+                f"memory: kept inherited limit of {inherited // _MIB} MiB per process", result.stderr,
+            )
+            expected = inherited
+        else:
+            self.assertIn("memory: 512 MiB per process (1024 MiB available / 2 workers)", result.stderr)
+            expected = share
+        self.assertEqual(json.loads(recorded.read_text()), ["2", expected, expected])
+
+    def run_cli_with_memory_fixtures(
+        self, *args: str, cpu_root: Path | None = None,
+    ) -> subprocess.CompletedProcess[str]:
+        topology = (
+            f"runner.CPU_TOPOLOGY_ROOT = Path({str(cpu_root)!r})\n"
+            "os.sched_getaffinity = lambda _pid: {0, 1, 2, 3}\n"
+            if cpu_root is not None else ""
+        )
+        program = (
+            "import os, sys\n"
+            "from pathlib import Path\n"
+            "sys.dont_write_bytecode = True\n"
+            f"sys.path.insert(0, {str(GATE)!r})\n"
+            + _ISOLATE_ADAPTERS
+            + "from quality_gate import cli, runner\n"
+            f"runner.MEMINFO = Path({str(self.meminfo)!r})\n"
+            f"runner.CGROUP_ROOT = Path({str(self.root)!r})\n"
+            f"runner.CGROUP_MEMBERSHIP = Path({str(self.membership)!r})\n"
+            + topology
+            + f"sys.argv[1:] = {['--repo', str(self.repo), *args]!r}\n"
+            "raise SystemExit(cli.main())\n"
+        )
+        script = self.base / "cli-memory.py"
+        script.write_text(program, encoding="utf-8")
+        return subprocess.run(
+            [*self.python_prefix(), str(script)],
+            capture_output=True, text=True, timeout=15, check=False,
+        )
 
     def test_child_can_allocate_below_the_limit(self) -> None:
         result = self.run_with_limit(
@@ -144,7 +262,7 @@ class MemoryLimitTests(FixtureCase):
             f"runner.MEMINFO = Path({str(self.meminfo)!r})\n"
             f"runner.CGROUP_ROOT = Path({str(self.root)!r})\n"
             f"runner.CGROUP_MEMBERSHIP = Path({str(self.membership)!r})\n"
-            "runner.default_workers = lambda: 2\n"
+            "runner.default_workers = lambda _unit=None: 2\n"
             + (f"resource.setrlimit(resource.RLIMIT_DATA, {inherited!r})\n" if inherited else "")
             + "def run_child(_options):\n"
             f"    result = runner.run([sys.executable, '-I', '-c', {child!r}],\n"

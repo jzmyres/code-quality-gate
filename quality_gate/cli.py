@@ -22,8 +22,8 @@ from .files import (
     resolve_scope,
 )
 from .gate_result import NAME_FIELD, PATH_FIELD, add_scope, error_document
-from .policy import HYGIENE, INVENTORY, LAYER_ORDER, Config, GateError, UsageError
-from .runner import ScratchCleanupError, apply_memory_limit, scratch_run
+from .policy import HYGIENE, INVENTORY, LAYER_ORDER, LOGICAL_CPU_UNIT, Config, GateError, UsageError
+from .runner import ScratchCleanupError, scratch_run, worker_budget
 from .survey import command_survey
 from .tools import (
     TOOL_RESOLUTIONS,
@@ -197,6 +197,12 @@ class _Options:
 class _Invocation:
     scope: CheckScope | None = None
     loaded_digest: str | None = None
+    limit_memory: bool = False
+    resources: contextlib.ExitStack = field(default_factory=contextlib.ExitStack)
+
+    def set_worker_budget(self, cpu_unit: str) -> None:
+        """Keep the selected count in scope until the command finishes."""
+        self.resources.enter_context(worker_budget(cpu_unit, limit_memory=self.limit_memory))
 
 
 def _read_options(raw: list[str]) -> tuple[_Options, UsageError | None]:
@@ -291,6 +297,11 @@ def _load_trust(root: Path, args: _Options, invocation: _Invocation) -> Trust:
     assert args.policy_from is not None
     trust = prepare_trust(root, args.policy_from, args.allow_protected)
     invocation.loaded_digest = trust.config.policy_sha256
+    try:
+        invocation.set_worker_budget(trust.config.cpu_unit)
+    except BaseException:
+        trust.close()
+        raise
     return trust
 
 
@@ -403,9 +414,10 @@ def _run_gate(root: Path, args: _Options, invocation: _Invocation) -> int:
             "qg.py: --allow-protected: expected --policy-from"
         )
     if args.command == "debt":
-        return command_debt(root, args.revision, json_output=args.json)
+        return command_debt(root, args.revision, json_output=args.json, limit_memory=invocation.limit_memory)
     config = load_config(root)
     invocation.loaded_digest = config.policy_sha256
+    invocation.set_worker_budget(config.cpu_unit)
     load_tools(default_lock_path())
     if args.command == "worklist":
         return command_worklist(root, config, args.check_ids, json_output=args.json)
@@ -429,15 +441,17 @@ def _resolve_check_scope(root: Path, args: _Options, invocation: _Invocation) ->
         resolve_scope(root, invocation.scope, args.base, args.diff_base)
 
 
-def _main(raw: list[str], args: _Options) -> int:
+def _main(raw: list[str], args: _Options, *, limit_memory: bool) -> int:
     root: Path | None = None
-    invocation = _Invocation()
+    invocation = _Invocation(limit_memory=limit_memory)
     try:
-        with tool_cache_override(args.tools_dir):
+        with invocation.resources, tool_cache_override(args.tools_dir):
             if args.command == "tools":
+                invocation.set_worker_budget(LOGICAL_CPU_UNIT)
                 return _run_tools(args)
             if args.command == _SURVEY_COMMAND:
                 assert args.map_path is not None
+                invocation.set_worker_budget(LOGICAL_CPU_UNIT)
                 return command_survey(resolve_repo(args.repo), args.map_path)
             with scratch_run():
                 _requested_check_scope(args, invocation)
@@ -452,7 +466,7 @@ def _main(raw: list[str], args: _Options) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Run a gate command, applying the process-wide memory limit at CLI startup."""
+    """Run a gate command; a command-line run applies the process memory limit once its CPU unit is known."""
     raw = list(sys.argv[1:] if argv is None else argv)
     args = _Options()
     try:
@@ -460,8 +474,6 @@ def main(argv: list[str] | None = None) -> int:
         args, error = _read_options(raw)
         if error is not None:
             raise error
-        if argv is None:
-            print(apply_memory_limit(), file=sys.stderr)
     except UsageError as error:
         return _report_cli_error(error, None, args, raw, _Invocation())
-    return _main(raw, args)
+    return _main(raw, args, limit_memory=argv is None)

@@ -16,16 +16,18 @@ has no `trust` key.
 
 ## Process memory budget
 
-Each `qg.py` command measures the budget once, before any subprocess starts. It takes the
+Each `qg.py` command measures the budget once after loading its effective policy and before
+running checks or their subprocesses. Commands without a policy use logical CPU sizing. The gate takes the
 minimum of `MemAvailable` from `/proc/meminfo` and the readable cgroup v2 headroom values along
 its membership path through the cgroup root. Headroom is `memory.max` minus `memory.current`,
 with a floor of zero. The gate skips levels with an unlimited `memory.max` or unreadable memory
 files. An unreadable `/proc/meminfo` or a missing `MemAvailable` line stops the command with a
 diagnostic naming the file and expected field.
 
-The gate divides the budget in bytes by `runner.default_workers()` and rounds down. It lowers the
-process's soft and hard `RLIMIT_DATA` to that share or its smaller inherited limit. Every
-descendant inherits the cap on private writable memory. In a `python_tests` or `command` check's
+The gate divides the budget in bytes by the worker count and rounds down. It lowers the
+process's soft and hard `RLIMIT_DATA` to that share or its smaller inherited limit. Child
+processes started after the cap is applied, including checks and their descendants, inherit the cap
+on private writable memory. In a `python_tests` or `command` check's
 `run` list, the standalone argument `{workers}` expands to that worker count; embedding `{workers}`
 inside a longer argument is a usage error.
 
@@ -179,6 +181,12 @@ reason = "Python source"
 Rules:
 
 * `schema = 2` is mandatory. Unknown keys are configuration errors.
+* Optional top-level `cpu_unit` accepts `"logical"` (default) and `"physical"`. The former counts
+  logical CPUs in the affinity mask. The latter counts distinct sibling masks represented in it,
+  using Linux `cpuN/topology/thread_siblings` files. An unreadable or inconsistent mask stops the
+  command with a diagnostic naming the file, its content or read error, and the expected input.
+  Logical sizing is the default because it ran the test check faster on the reference host.
+  The effective cgroup CPU quota caps either count, with a minimum of one worker.
 * Optional top-level `python_import_roots` configures Python import analysis. See
   [Python import roots](#python-import-roots).
 * `[modules]` requires `[checks.module-graph]` with `adapter = "module_graph"` and

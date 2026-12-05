@@ -39,7 +39,7 @@ from .policy import (
     UsageError,
 )
 from .ratchet import BaselineEntry, FindingResult, RatchetResult
-from .runner import COMPLETED
+from .runner import COMPLETED, worker_budget
 from .tools import default_lock_path, load_tools
 from .trust import POLICY_NAME, revision_config, revision_staging_area
 
@@ -627,16 +627,23 @@ def _debt_advisories(root: Path, sha: str | None, config: Config) -> list[CheckR
     return advisory_results(root, config)
 
 
-def command_debt(root: Path, revision: str | None, *, json_output: bool) -> int:
+def command_debt(
+    root: Path, revision: str | None, *, json_output: bool, limit_memory: bool = False,
+) -> int:
     """Report debt at the requested policy revision or the current checkout."""
     try:
         sha, config, names, baselines = _read_debt(root, revision)
-        with contextlib.redirect_stdout(sys.stderr):
-            measured = _debt_advisories(root, sha, config)
-        rows = gate_result.layer_ledger(config, baselines, measured)
     except GateError as error:
         print(f"debt: {error}", file=sys.stderr)
         return error.exit_code
+    with worker_budget(config.cpu_unit, limit_memory=limit_memory):
+        try:
+            with contextlib.redirect_stdout(sys.stderr):
+                measured = _debt_advisories(root, sha, config)
+            rows = gate_result.layer_ledger(config, baselines, measured)
+        except GateError as error:
+            print(f"debt: {error}", file=sys.stderr)
+            return error.exit_code
     reports = _check_debts(config, names, baselines)
     status = gate_result.layer_report(rows)
     if json_output:

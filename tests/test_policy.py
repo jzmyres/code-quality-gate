@@ -376,6 +376,22 @@ allowed_dependencies = []
             with self.subTest(value=value):
                 self.config_error(f"python_import_roots = {value}\n" + BASE_CONFIG, key, "expected")
 
+    def test_cpu_unit_rejects_an_unknown_value(self) -> None:
+        self.config_error(
+            'cpu_unit = "cores"\n' + BASE_CONFIG,
+            "cpu_unit",
+            "one of logical, physical",
+        )
+        self.write_config(BASE_CONFIG)
+        self.assertEqual(load_config(self.repo).cpu_unit, "logical")
+        for valid in ("logical", "physical"):
+            with self.subTest(valid=valid):
+                self.write_config(f'cpu_unit = "{valid}"\n' + BASE_CONFIG)
+                self.assertEqual(load_config(self.repo).cpu_unit, valid)
+        for invalid in ('""', "4"):
+            with self.subTest(invalid=invalid):
+                self.config_error(f"cpu_unit = {invalid}\n" + BASE_CONFIG, "cpu_unit", "expected")
+
     def test_unknown_class_key(self) -> None:
         self.config_error(
             BASE_CONFIG.replace(

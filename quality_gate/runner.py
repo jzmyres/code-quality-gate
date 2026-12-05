@@ -21,6 +21,7 @@ import fcntl
 import json
 import multiprocessing
 import os
+import re
 import resource
 import selectors
 import shutil
@@ -41,16 +42,19 @@ from pathlib import Path
 from types import FrameType
 from typing import IO, Generic, NotRequired, TypedDict, TypeVar
 
-from .policy import UsageError
+from .policy import LOGICAL_CPU_UNIT, PHYSICAL_CPU_UNIT, UsageError
 
 CGROUP_ROOT = Path("/sys/fs/cgroup")
 CGROUP_MEMBERSHIP = Path("/proc/self/cgroup")
+CPU_TOPOLOGY_ROOT = Path("/sys/devices/system/cpu")
 MEMINFO = Path("/proc/meminfo")
 _MIB = 1024 * 1024
 CAPTURE_LIMIT = 1024 * 1024
 TAIL_LIMIT = 4096
 GRACE_SECONDS = 5.0
 CHECK_POOL = 1
+_WORKER_COUNT: contextvars.ContextVar[int | None] = contextvars.ContextVar("worker_count", default=None)
+_SIBLING_MASK = re.compile(rb"[0-9a-fA-F]{1,8}(?:,[0-9a-fA-F]{8})*\n?")
 CLEANUP_SECONDS = 1.0
 _ADOPTED_CHILD_POLL_INTERVAL_SECONDS = 0.01
 _PROCESS_GROUP_POLL_INTERVAL_SECONDS = 0.01
@@ -326,11 +330,74 @@ def _cgroup_cpu_quota(root: Path, membership: Path) -> int | None:
     return min((quota for quota in quotas if quota is not None), default=None)
 
 
-def default_workers() -> int:
-    """Bound test concurrency using CPU affinity and any readable cgroup quota."""
-    affinity = len(os.sched_getaffinity(0))
+def _thread_siblings(cpu: int) -> tuple[Path, bytes, int]:
+    """Read the kernel mask of comma-separated 32-bit words, most significant first."""
+    path = CPU_TOPOLOGY_ROOT / f"cpu{cpu}" / "topology" / "thread_siblings"
+    expected = f"{path}: expected a hexadecimal CPU mask that contains cpu{cpu}"
+    try:
+        content = path.read_bytes()
+    except OSError as error:
+        raise UsageError(f"{expected}, content unavailable: {error}") from error
+    if _SIBLING_MASK.fullmatch(content) is None:
+        raise UsageError(f"{expected}, got {content!r}")
+    mask = int(content.strip().replace(b",", b""), 16)
+    if not mask & (1 << cpu):
+        raise UsageError(f"{expected}, got {content!r}")
+    return path, content, mask
+
+
+def _physical_cores(cpus: set[int]) -> int:
+    """Count distinct, disjoint sibling masks represented in the affinity mask."""
+    groups: dict[int, Path] = {}
+    for cpu in sorted(cpus):
+        path, content, mask = _thread_siblings(cpu)
+        if mask in groups:
+            continue
+        for other_mask, other_path in groups.items():
+            if mask & other_mask:
+                raise UsageError(
+                    f"{path}: expected a mask identical to or disjoint from {other_path} "
+                    f"(0x{other_mask:x}), got {content!r}"
+                )
+        groups[mask] = path
+    return len(groups)
+
+
+def default_workers(cpu_unit: str | None = None) -> int:
+    """Use the invocation's worker count or measure affinity and the cgroup quota."""
+    workers = _WORKER_COUNT.get() if cpu_unit is None else None
+    if workers is not None:
+        return workers
+    cpus = os.sched_getaffinity(0)
+    if cpu_unit in (None, LOGICAL_CPU_UNIT):
+        affinity = len(cpus)
+    elif cpu_unit == PHYSICAL_CPU_UNIT:
+        affinity = _physical_cores(cpus)
+    else:
+        raise UsageError(
+            f"cpu_unit: expected one of {LOGICAL_CPU_UNIT}, {PHYSICAL_CPU_UNIT}, got {cpu_unit!r}",
+        )
     quota = _cgroup_cpu_quota(CGROUP_ROOT, CGROUP_MEMBERSHIP)
     return max(1, min(affinity, quota if quota is not None else affinity))
+
+
+@contextlib.contextmanager
+def worker_budget(cpu_unit: str, *, limit_memory: bool) -> Iterator[None]:
+    """Use one measured count for check dispatch, test workers and the memory share."""
+    workers = None
+    if limit_memory or cpu_unit != LOGICAL_CPU_UNIT:
+        try:
+            workers = default_workers(cpu_unit)
+        except OSError as error:
+            raise UsageError(str(error)) from error
+    token = _WORKER_COUNT.set(workers)
+    try:
+        if limit_memory:
+            assert workers is not None
+            print(_apply_memory_limit(workers), file=sys.stderr)
+        yield
+    finally:
+        _WORKER_COUNT.reset(token)
 
 
 def _mem_available(path: Path) -> int:
@@ -366,11 +433,10 @@ def _available_memory() -> int:
     return budget
 
 
-def apply_memory_limit() -> str:
-    """Lower both data limits for this process and its descendants and return the log line."""
+def _apply_memory_limit(workers: int) -> str:
+    """Lower both data limits using the selected worker count and return the log line."""
     global CHECK_POOL
     budget = _available_memory()
-    workers = default_workers()
     share = budget // workers
     soft, hard = resource.getrlimit(resource.RLIMIT_DATA)
     limit = share if soft == resource.RLIM_INFINITY else min(soft, share)

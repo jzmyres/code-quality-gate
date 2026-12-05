@@ -49,14 +49,13 @@ class CheckPoolTests(unittest.TestCase):
             with (
                 self.subTest(workers=workers, inherited=inherited),
                 mock.patch.object(runner, "CHECK_POOL", 1),
-                mock.patch.object(runner, "default_workers", return_value=workers),
                 mock.patch.object(runner, "_mem_available", return_value=2**30),
                 mock.patch.object(runner, "_cgroup_ancestors", return_value=(Path("/cgroup"),)),
                 mock.patch.object(runner, "_memory_headroom", return_value=2**29),
                 mock.patch.object(resource, "getrlimit", return_value=(inherited, inherited)),
                 mock.patch.object(resource, "setrlimit"),
             ):
-                line = runner.apply_memory_limit()
+                line = runner._apply_memory_limit(workers)
                 self.assertEqual(runner.CHECK_POOL, expected_pool)
                 self.assertEqual(line, expected_line)
 
@@ -174,8 +173,22 @@ class WorkerCountTests(unittest.TestCase):
         self.parent_cpu_max = self.cpu_max.parent.parent / "cpu.max"
         self.enterContext(mock.patch.object(runner, "CGROUP_ROOT", self.cgroup_root, create=True))
         self.enterContext(mock.patch.object(runner, "CGROUP_MEMBERSHIP", self.cgroup_membership, create=True))
+        self.cpu_root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(mock.patch.object(runner, "CPU_TOPOLOGY_ROOT", self.cpu_root, create=True))
         self.enterContext(mock.patch.object(runner.os, "cpu_count", return_value=16))
         self.enterContext(mock.patch.object(runner.os, "sched_getaffinity", return_value=set(range(12))))
+
+    def _write_siblings(self, masks: dict[int, bytes]) -> None:
+        for cpu, content in masks.items():
+            siblings = self.cpu_root / f"cpu{cpu}" / "topology" / "thread_siblings"
+            siblings.parent.mkdir(parents=True, exist_ok=True)
+            siblings.write_bytes(content)
+
+    def _write_core_pairs(self) -> None:
+        """Pair cpuN with cpuN+6 on six cores, in the kernel's comma-grouped hexadecimal mask format."""
+        self._write_siblings({
+            cpu: f"00000000,{(1 << cpu % 6) | (1 << cpu % 6 + 6):08x}\n".encode() for cpu in range(12)
+        })
 
     def test_default_workers_respect_quota_and_affinity(self) -> None:
         for content, expected in (
@@ -250,6 +263,57 @@ class WorkerCountTests(unittest.TestCase):
         self.assertIn(str(self.cpu_max), str(raised.exception))
         self.assertIn("content unavailable", str(raised.exception))
         self.assertIn("permission denied", str(raised.exception))
+
+    def test_physical_unit_counts_sibling_groups_in_the_affinity_mask(self) -> None:
+        self._write_core_pairs()
+        self.assertEqual(runner.default_workers("physical"), 6)
+        with mock.patch.object(runner.os, "sched_getaffinity", return_value={0, 1, 6}):
+            self.assertEqual(runner.default_workers("physical"), 2)
+        self.cpu_max.write_text("900000 100000\n", encoding="utf-8")
+        self.assertEqual(runner.default_workers("physical"), 6)
+        self.cpu_max.write_text("300000 100000\n", encoding="utf-8")
+        self.assertEqual(runner.default_workers("physical"), 3)
+
+    def test_physical_unit_with_unreadable_topology_is_an_error_naming_the_file(self) -> None:
+        cpu0 = self.cpu_root / "cpu0" / "topology" / "thread_siblings"
+        self.enterContext(mock.patch.object(runner.os, "sched_getaffinity", return_value={0, 1}))
+        with self.assertRaises(runner.UsageError) as raised:
+            runner.default_workers("physical")
+        self.assertIn(
+            f"{cpu0}: expected a hexadecimal CPU mask that contains cpu0, content unavailable",
+            str(raised.exception),
+        )
+        for content in (b"", b"invalid\n", b"3,\n", b"1,3\n", b"0\n", b"2\n"):
+            with self.subTest(content=content):
+                self._write_siblings({0: content})
+                with self.assertRaises(runner.UsageError) as raised:
+                    runner.default_workers("physical")
+                self.assertEqual(
+                    str(raised.exception),
+                    f"{cpu0}: expected a hexadecimal CPU mask that contains cpu0, got {content!r}",
+                )
+        self._write_siblings({0: b"5\n", 1: b"6\n"})
+        with self.assertRaises(runner.UsageError) as raised:
+            runner.default_workers("physical")
+        cpu1 = self.cpu_root / "cpu1" / "topology" / "thread_siblings"
+        self.assertEqual(
+            str(raised.exception),
+            f"{cpu1}: expected a mask identical to or disjoint from {cpu0} (0x5), got {b'6\n'!r}",
+        )
+
+    def test_worker_count_rejects_an_unknown_cpu_unit(self) -> None:
+        self._write_core_pairs()
+        with self.assertRaisesRegex(
+            runner.UsageError, "cpu_unit: expected one of logical, physical, got 'typo'",
+        ):
+            runner.default_workers("typo")
+
+    def test_logical_unit_is_the_default(self) -> None:
+        self.assertEqual(runner.default_workers(), 12)
+        self._write_core_pairs()
+        with runner.worker_budget("physical", limit_memory=False):
+            self.assertEqual(runner.default_workers(), 6)
+        self.assertEqual(runner.default_workers(), 12)
 
 
 class ReadChunkTests(unittest.TestCase):
