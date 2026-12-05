@@ -1679,11 +1679,12 @@ Module, folder, file, and function rows have a `label` with the displayed name a
 the start of the joined column text. A module label includes the file count, as
 in `pkg  (2 files)`.
 
-Module, file, and function rows also have `cells`, keyed by `crap`, `complexity`,
-`coverage`, `churn`, `hotspot`, `findings`, and `lines`. Each cell has
-`text` for display and a numeric `value` from the saved metric, or null when
-unavailable. The row's columns include the formatted CRAP cell and the other
-labelled metric values.
+Module, folder, file, and function rows also have `cells`, keyed by `crap`,
+`complexity`, `coverage`, `churn`, `hotspot`, `findings`, and `lines`. Measured
+cells have formatted `text` and a numeric `value`. Unavailable cells have a null
+`value`, a short status in `text` (such as `not measured` or `not applicable`),
+and the explanation in `reason`. The row's `value` columns include the metric
+labels and retain the full status and reason for unavailable metrics.
 
 A file may supply `addressed_text` for its heading when opened directly. A group
 may supply a `folded_suffix` for its folded heading. An `inline: true` row indents

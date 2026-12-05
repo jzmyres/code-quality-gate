@@ -343,7 +343,11 @@ def _relations(
 
 def _metric(record: _Data, percent_scale: int | None) -> JsonObject:
     if (unavailable := record.unavailable()) is not None:
-        return {"text": _plain(unavailable), "value": None}
+        status, separator, reason = _plain(unavailable).partition(": ")
+        cell: JsonObject = {"text": status, "value": None}
+        if separator:
+            cell["reason"] = reason
+        return cell
     value = record.get(_VALUE).number()
     text = _number(value) if percent_scale is None else _percent(value, percent_scale)
     return {"text": text, "value": value}
@@ -355,7 +359,14 @@ def _cells(node: _Data) -> JsonObject:
 
 
 def _metric_columns(cells: JsonObject) -> tuple[tuple[_Role, str], ...]:
-    return tuple(("value", f"{label} {mapping(cells[key], key)['text']}") for key, label, _ in _METRICS)
+    columns: list[tuple[_Role, str]] = []
+    for key, label, _ in _METRICS:
+        cell = mapping(cells[key], key)
+        text = f"{label} {cell['text']}"
+        if "reason" in cell:
+            text += f": {cell['reason']}"
+        columns.append(("value", text))
+    return tuple(columns)
 
 
 def _location(record: _Data, *, missing: str = "No source location") -> str:
@@ -585,7 +596,8 @@ def _tree(view: _View, children: _Data, snapshot: _Data, files: dict[str, _Data]
         name = child.get("name").text()
         if child.get("kind").string() == "folder":
             title = _plain(name)
-            body = view.row(("name", title), *_metric_columns(_cells(child)), label=title)
+            cells = _cells(child)
+            body = view.row(("name", title), *_metric_columns(cells), label=title, cells=cells)
             _tree(body, child.get("children"), snapshot, files)
             body.line(("name", "Folder"), ("detail", "Derived from file paths"))
         else:

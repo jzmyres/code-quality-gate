@@ -4,6 +4,7 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+from collections.abc import Iterator
 from pathlib import Path
 from unittest import mock
 
@@ -121,6 +122,13 @@ def _row_text(row: dict[str, object], layouts: dict[str, object]) -> str:
     return "  ".join(parts)
 
 
+def _walk_rows(rows: list[dict[str, object]]) -> Iterator[dict[str, object]]:
+    for row in rows:
+        yield row
+        if "children" in row:
+            yield from _walk_rows(report_rows(row, "children"))
+
+
 class RepoMapTests(FixtureCase):
     def setUp(self) -> None:
         super().setUp()
@@ -201,6 +209,29 @@ class RepoMapTests(FixtureCase):
         check_labels(rows)
         self.assertEqual(report_text(module, "label"), "pkg  (2 files)")
         self.assertEqual(report_text(folder, "label"), "pkg/")
+
+    def test_folder_rows_carry_cells(self) -> None:
+        _, snapshot = self.outline_snapshot("--only", "tree")
+        rows = list(_walk_rows(report_rows(snapshot, "rows")))
+        file = next(row for row in rows if row.get("node") == {"file": "pkg/loader.py"})
+        file_keys = report_object(file, "cells").keys()
+        folders = [row for row in rows if str(row.get("label", "")).endswith("/")]
+        self.assertTrue(folders)
+        for folder in folders:
+            self.assertIn("cells", folder.keys(), report_text(folder, "label"))
+            self.assertEqual(report_object(folder, "cells").keys(), file_keys)
+
+    def test_unavailable_cells_carry_status_and_reason(self) -> None:
+        _, snapshot = self.outline_snapshot("--only", "tree")
+        for row in _walk_rows(report_rows(snapshot, "rows")):
+            if "cells" not in row:
+                continue
+            for cell in report_object(row, "cells").values():
+                if report_value(cell, "value") is None:
+                    self.assertNotIn(": ", report_text(cell, "text"))
+                    self.assertTrue(report_text(cell, "reason"))
+                else:
+                    self.assertNotIn("reason", report_object(cell))
 
     def test_rows_carry_columns_that_rebuild_their_text(self) -> None:
         path, snapshot = self.outline_snapshot("--only", "tree")
