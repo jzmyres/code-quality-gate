@@ -2004,5 +2004,76 @@ class RepositoryPolicyTests(TrustCase):
         self.assertEqual(candidate_result.returncode, 0, output(candidate_result))
 
 
+class TrustedPartialRunTests(TrustCase):
+    def two_check_config(self, extra_run: str = '["python3", "-c", "print(1)"]') -> str:
+        return BASE_CONFIG.replace(
+            'checks = ["smoke"]', 'checks = ["smoke", "extra"]'
+        ) + (
+            '\n[checks.extra]\n'
+            'adapter = "command"\n'
+            'tier = 1\n'
+            'enforcement = "enforced"\n'
+            f'run = {extra_run}\n'
+        )
+
+    def test_trusted_only_run_is_partial_and_uses_the_trusted_policy(self) -> None:
+        self.write_config(
+            self.two_check_config('["python3", "-c", "raise SystemExit(1)"]')
+        )
+        revision = self.directory_revision()
+        trusted_sha = hashlib.sha256(
+            (Path(revision) / "quality-gate.toml").read_bytes()
+        ).hexdigest()
+
+        result, document = self.trust_json(revision, "--only", "smoke")
+        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(document["schema"], 4)
+        self.assertEqual(document["decision"], "partial")
+        self.assertEqual(document["scope"], "partial")
+        self.assertEqual(document["selected"], ["smoke"])
+        self.assertEqual(document["policy_sha256"], trusted_sha)
+        self.assertEqual(report_value(document, "trust", "path"), revision)
+        self.assertEqual(
+            [row["id"] for row in report_rows(document, "checks")],
+            ["inventory", "hygiene", "smoke"],
+        )
+        for obligation in report_rows(document, "obligations"):
+            self.assertEqual(obligation["status"], "not_evaluated")
+
+    def test_trusted_only_run_ignores_a_candidate_policy_that_drops_the_check(self) -> None:
+        self.write_config(
+            self.two_check_config('["python3", "-c", "raise SystemExit(1)"]')
+        )
+        revision = self.directory_revision()
+        trusted_sha = hashlib.sha256(
+            (Path(revision) / "quality-gate.toml").read_bytes()
+        ).hexdigest()
+        self.write_config(BASE_CONFIG)
+
+        result, document = self.trust_json(revision, "--only", "extra")
+        self.assertEqual(result.returncode, 1, output(result))
+        self.assertEqual(document["schema"], 4)
+        self.assertEqual(document["decision"], "blocked")
+        self.assertEqual(document["scope"], "partial")
+        self.assertEqual(document["selected"], ["extra"])
+        self.assertEqual(document["policy_sha256"], trusted_sha)
+        self.assertEqual(self.protected(document, "quality-gate.toml")["status"], "blocked")
+        self.assertEqual(self.check_by_id(document, "extra")["outcome"], "fail")
+
+    def test_only_still_excludes_prune(self) -> None:
+        self.write_config(self.two_check_config())
+        revision = self.directory_revision()
+        for extra_args in ((), ("--policy-from", revision)):
+            with self.subTest(extra_args=extra_args):
+                result = self.run_qg(
+                    "check", "--only", "smoke", "--prune", "smoke", *extra_args
+                )
+                text = output(result)
+                self.assertEqual(result.returncode, 2, text)
+                self.assertIn("--only", text)
+                self.assertIn("--prune", text)
+                self.assertNotIn("check: inventory", text)
+
+
 if __name__ == "__main__":
     unittest.main()

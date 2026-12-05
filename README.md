@@ -523,10 +523,11 @@ summary spells it and `CAUSE` is a root check id. A consequence still rejects an
 
 `check --only CHECK [CHECK ...]` runs inventory and hygiene, then the
 selected checks and their requirements in policy order. It remains partial when combined
-with `--base`, which records the scope reference for diagnostics. The suite runner
+with `--base`, which records the scope reference for diagnostics, or with
+`--policy-from DIR`, which evaluates the selected checks under the trusted policy. The suite runner
 uses the policy's configured arguments in both cases. An unknown or repeated check id
 is a usage error. `--full` excludes `--only` and `--base`. `--only` also excludes
-`--prune` and `--policy-from`. Pruning uses complete measurements and reports `scope: prune`,
+`--prune`. Pruning uses complete measurements and reports `scope: prune`,
 including when combined with `--full`.
 
 Gate-authored Git inspection suppresses optional Git writes, including index
