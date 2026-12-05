@@ -962,6 +962,11 @@ executed tests, including an entirely skipped suite, fail with
 included when applicable. The executed count is in `measurement`. Verification reports the executed
 and skipped counts as `tests:ID:executed` and `tests:ID:skipped`.
 Configured summary patterns supply the aggregate counts for Python and command suites.
+The `python_tests` adapter declares `location_coverage = "partial"`. Failed or errored pytest
+items supply a `locations` range at their definition in the repository, or at line 1 of the
+item's collecting test file when the defining file lies outside the repository. When an xdist
+worker is lost, the findings for unreported items use line 1 of each collected item's collecting
+test file. A pytest report row without a test file path is invalid.
 
 A ratchet finding has `subject`, its raw `value`, `bound` (or null), `threshold`,
 `baseline_reason` (or null), `covered_by_baseline`, `blocking`, `location`,

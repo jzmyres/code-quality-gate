@@ -41,7 +41,7 @@ from .json_input import (
     JsonValue, array, field as json_field, load_json,
 )
 from .policy import AdapterSpec, CheckDef, UsageError
-from .ratchet import FindingResult
+from .ratchet import FindingResult, Location
 from .resources import Boundary, Sampler
 from .run_state import Failure, FailureKind, read_result
 from .runner import (
@@ -252,6 +252,7 @@ class TestRecord:
     memory_reason: str | None = "test boundary unavailable"
     worker_pid: int | None = None
     cpu_seconds: float | None = field(default=None, kw_only=True)
+    source: tuple[str, int] | None = field(default=None, kw_only=True)
 
 
 class _CountFields(TypedDict, total=False):
@@ -286,18 +287,29 @@ def ert_native_counts(records: Sequence[TestRecord]) -> dict[str, int]:
 
 
 def _failures(records: Sequence[TestRecord]) -> list[TestRecord]:
-    return [record for record in records if record.outcome in (Outcome.FAILED, Outcome.ERRORED)]
+    return [
+        record for record in records
+        if record.outcome in (Outcome.FAILED, Outcome.ERRORED)
+        or (record.outcome == Outcome.NOT_RUN
+            and record.source is not None and record.failure_text is not None)
+    ]
 
 
 def _findings(
     failures: Sequence[TestRecord], location: str,
 ) -> list[FindingResult]:
+    sources: dict[str, set[Location]] = {}
+    for record in failures:
+        recorded = sources.setdefault(record.name, set())
+        if record.source is not None:
+            path, line = record.source
+            recorded.add(Location(path, line, line))
     return [
         FindingResult(
             subject=name, value=1, bound=None, threshold=0, baseline_reason=None,
-            blocking=True, location=location,
+            blocking=True, location=location, locations=tuple(sorted(recorded, key=str)) or None,
         )
-        for name in sorted({record.name for record in failures})
+        for name, recorded in sorted(sources.items())
     ]
 
 

@@ -686,8 +686,12 @@ function's range, every owner range of a vocabulary and a trial reader's caller,
 every clone in a fingerprint group.
 CRAP's module subject uses the span from its first to last outside-function node; that conservative
 span can include intervening functions. Verification supplies every inline and file-wide suppression
-line, one location per directive, but its test-count metrics have no source location. Command checks,
-Python test results, inventory and hygiene have no complete source locations.
+line, one location per directive, but its test-count metrics have no source location. Python test
+checks report partial location coverage. Findings for failed or errored pytest items name the
+defining file and line, or line 1 of the item's collecting test file when the definition lies
+outside the repository. When an xdist worker is lost, findings for unreported items name line 1
+of each collected item's collecting test file. Command checks, inventory and hygiene have no
+complete source locations.
 
 Each result's `location_coverage` is `complete`, `partial` or `none`. A finding's `locations` is an
 array of `{path, start_line, end_line}` ranges, or null when its locations are incomplete.
