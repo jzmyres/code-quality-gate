@@ -444,7 +444,9 @@ requires = "python-suite"
 
             return SimpleNamespace(
                 load=lambda: None, analysis2=analyse,
-                get_data=lambda: SimpleNamespace(lines=lambda _filename: [1, 2, 3, 4]),
+                get_data=lambda: SimpleNamespace(
+                    has_arcs=lambda: False, lines=lambda _filename: [1, 2, 3, 4],
+                ),
             )
 
         return SimpleNamespace(Coverage=coverage, CoverageException=RuntimeError)

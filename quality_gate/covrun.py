@@ -27,10 +27,11 @@ import json
 import os
 import sys
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from importlib import import_module
 from pathlib import Path
 from types import ModuleType
+from typing import Protocol
 
 sys.dont_write_bytecode = True
 
@@ -100,34 +101,64 @@ def _program(command: list[str]) -> str:
     return command[0]
 
 
-def _register(registry: Path, dataset: str, program: str) -> None:
-    registry.mkdir(parents=True, exist_ok=True)
-    invocation = uuid.uuid4().hex
-    temporary = registry / f"{invocation}.tmp"
-    temporary.write_text(
-        json.dumps({"dataset": dataset, "program": program}),
-        encoding="utf-8",
-    )
-    temporary.replace(registry / f"{invocation}.json")
+def _register(record: Path, fields: dict[str, str]) -> None:
+    record.parent.mkdir(parents=True, exist_ok=True)
+    temporary = record.with_suffix(".tmp")
+    temporary.write_text(json.dumps(fields), encoding="utf-8")
+    temporary.replace(record)
 
 
-_CoverageMain = Callable[[list[str]], int | None]
+class _Coverage(Protocol):
+    start: Callable[[], None]
+
+    def sys_info(self) -> Iterable[tuple[str, str]]:
+        ...
 
 
-def _coverage_main(coverage_dir: Path) -> tuple[_CoverageMain, None] | tuple[None, str]:
-    sys.dont_write_bytecode = True
+type _RegisterTracer = Callable[[str], None]
+type _CoverageCommand = Callable[[list[str], _RegisterTracer], int | str | None]
+
+
+def _coverage_command(coverage_dir: Path) -> tuple[_CoverageCommand, None] | tuple[None, str]:
     try:
         module = import_module("coverage.cmdline")
-        coverage_main = vars(module).get("main")
-        if not callable(coverage_main):
+        main = vars(module).get("main")
+        if not callable(main):
             raise ImportError("coverage.cmdline.main is unavailable")
     except ImportError as error:
         return None, (
             f"cannot import coverage from {coverage_dir}: {error}; "
             "run 'python3 -I qg.py tools fetch'"
         )
-    entry: _CoverageMain = coverage_main
-    return entry, None
+
+    def execute(arguments: list[str], register: _RegisterTracer) -> int | str | None:
+        """Preserve CLI error handling and record the core before the program can exit.
+
+        Depends on pinned coverage.cmdline exposing its Coverage factory attribute;
+        guarded by test_coverage_cores_match_the_pinned_tracer_in_both_modes.
+        """
+        namespace = vars(module)
+        factory: Callable[..., _Coverage] = namespace["Coverage"]
+
+        def coverage_instance(**options: str | bool | list[str] | None) -> _Coverage:
+            instance = factory(**options)
+            start = instance.start
+
+            def start_and_register() -> None:
+                start()
+                register(dict(instance.sys_info())["core"])
+
+            instance.start = start_and_register
+            return instance
+
+        namespace["Coverage"] = coverage_instance
+        try:
+            status: int | str | None = main(arguments)
+            return status
+        finally:
+            namespace["Coverage"] = factory
+
+    return execute, None
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -139,22 +170,33 @@ class _DatasetPaths:
 
 
 def _run_dataset(
-    coverage_main: _CoverageMain,
+    coverage_command: _CoverageCommand,
     command: list[str],
     *,
     paths: _DatasetPaths,
-) -> int | None:
+) -> int | str | None:
     dataset = f".coverage.{uuid.uuid4().hex}"
-    _register(paths.registry, dataset, _program(command))
+    fields = {
+        "dataset": dataset,
+        "program": _program(command),
+        "interpreter": f"{sys.executable} (Python {sys.version.split()[0]})",
+    }
+    registration = paths.registry / f"{uuid.uuid4().hex}.json"
+    _register(registration, fields)
     data_file = paths.data_dir / dataset
-    return coverage_main(
+    def register_tracer(core: str) -> None:
+        fields["core"] = core
+        _register(registration, fields)
+
+    return coverage_command(
         [
             "run",
             f"--data-file={data_file}",
             f"--source={paths.source_root}",
             f"--rcfile={paths.config_file}",
             *command,
-        ]
+        ],
+        register_tracer,
     )
 
 
@@ -183,12 +225,8 @@ def _prepared(
     return data_dir, source_root, coverage_dir, config_file, registry, command
 
 
-def _run(argv: list[str]) -> int | None:
-    """Run coverage with the gate-owned metric settings.
-
-    The metric measures lines only. The consumer's configuration cannot
-    add branch measurement or omit rules.
-    """
+def _run(argv: list[str]) -> int | str | None:
+    """Run coverage with the gate-owned metric settings."""
     if len(argv) < 9:
         return _usage()
     _remove_overrides()
@@ -208,12 +246,12 @@ def _run(argv: list[str]) -> int | None:
     os.environ["COVERAGE_CORE"] = "sysmon"
     os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
 
-    entry = _coverage_main(coverage_dir)
+    entry = _coverage_command(coverage_dir)
     if entry[0] is None:
         return _fail(entry[1])
-    coverage_main, _ = entry
+    coverage_command, _ = entry
     return _run_dataset(
-        coverage_main,
+        coverage_command,
         command,
         paths=_DatasetPaths(
             data_dir=data_dir, source_root=source_root, config_file=config_file, registry=registry

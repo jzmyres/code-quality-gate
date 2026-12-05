@@ -109,6 +109,7 @@ baseline = "quality-gate-clones.toml"
 
 [checks.tests]
 adapter = "python_tests"
+coverage = "line"                       # optional; "line" or "branch"
 tier = 1
 enforcement = "enforced"
 run = ["{python}", "-m", "unittest", "discover", "-s", "tests"]
@@ -983,6 +984,10 @@ executed tests, including an entirely skipped suite, fail with
 included when applicable. The executed count is in `measurement`. Verification reports the executed
 and skipped counts as `tests:ID:executed` and `tests:ID:skipped`.
 Configured summary patterns supply the aggregate counts for Python and command suites.
+The `python_tests` measurement always includes `coverage_mode` (`line` or `branch`) from policy.
+`measurement.coverage_cores` lists the sorted names of the tracers that ran. It is null when the
+registry cannot be read. In that case `measurement.coverage_cores_reason` names the affected path
+and the cause.
 The `python_tests` adapter declares `location_coverage = "partial"`. Failed or errored pytest
 items supply a `locations` range at their definition in the repository, or at line 1 of the
 item's collecting test file when the defining file lies outside the repository. When an xdist
@@ -1213,6 +1218,8 @@ Emacs Lisp supplies `no Edebug stop point in this definition`, and Bash supplies
 `no Bash traceable statements`.
 
 Python CRAP findings carry `measurement` with `cc`, `statements`, `executed` and `excluded_lines`.
+The metric version is `python-lines/1` for line data and `python-lines-branches/1` for arc data.
+The baseline header must match the metric.
 Emacs Lisp CRAP findings carry `measurement` with `cc` (cyclomatic complexity), `points` (Edebug
 stop points) and `hits` (reached stop points); their metric version is `elisp-edebug/1`.
 Shell CRAP findings carry `measurement` with `cc`, `statements` and `executed`.
@@ -1613,7 +1620,7 @@ counts. For older results, windowed churn supports ranking for paths in the save
 * Debt result: `schema = 1`.
 * Repository map: `schema = "repo-map/1"`.
 * Metric versions: `command-exit/1`, `test-count/1`,
-  `jscpd-clone-occurrences/1`, `python-lines/1`, `elisp-edebug/1`, `shell-xtrace/1`,
+  `jscpd-clone-occurrences/1`, `python-lines/1`, `python-lines-branches/1`, `elisp-edebug/1`, `shell-xtrace/1`,
   `elisp-lint/1`, `verification/1`,
   `inventory/1`, `hygiene/1`, `module-graph/4`.
 
@@ -1622,8 +1629,7 @@ of the version-2 contract:
 
 * mandatory tier 3 for every module;
 * a separate `[[waiver]]` table;
-* MCP and SARIF result surfaces before a consumer exists;
-* the `python-lines-branches/1` metric (line coverage only is version 2).
+* MCP and SARIF result surfaces before a consumer exists.
 
 The plans remain as design history. Use this document when implementing or
 consuming the gate.

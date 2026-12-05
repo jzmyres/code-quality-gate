@@ -81,7 +81,10 @@ with the reason `no coverage statements in the measured span`.
 
 Python, Emacs Lisp and shell supply per-subject identities, source spans, complexity, measurable
 points, points hit and reporting data. `quality_gate/crap.py` defines the score and builds findings.
-Coverage is points hit divided by measurable points, and CRAP is
+In line mode, coverage is points hit divided by measurable points. When the combined coverage data
+contains arcs, coverage uses the smaller of the statement fraction and the branch fraction for any
+span containing branches. Branch statistics come from `Coverage.branch_stats`, attributed to a span
+by source line. CRAP is
 `CC^2 * (1 - cov)^3 + CC`. A zero-point measurement produces no finding and reports its supplied
 reason. The adapter registry supplies the generic finding and location constructors.
 Findings go through the generic
@@ -90,7 +93,10 @@ decimal, comparisons do not. An untested CC-3 function has value `3^2 * 1^3 + 3 
 
 Each finding carries `measurement`: `cc`, `statements`, `executed` and `excluded_lines` (the lines
 excluded by `# pragma: no cover` inside the measured span). An added pragma is therefore visible in
-`check --json`. The metric version is `python-lines/1`.
+`check --json`. Branch-mode findings also carry `branches`, `covered_branches`, and
+`coverage` (the fraction used in the score). Combined line data uses metric version
+`python-lines/1`, and combined arc data uses `python-lines-branches/1`. A baseline recorded
+under one mode is refused in the other.
 
 ## Policy
 

@@ -39,6 +39,7 @@ from support import (
     report_object,
     report_rows,
     report_text,
+    report_value,
     unreadable_cgroup,
 )
 from support_python_tests import tests_config
@@ -68,7 +69,9 @@ def assert_tests_pass(
     case.assertEqual(result.returncode, 0, output(result))
     check = case.check_by_id(document, "tests")
     case.assertEqual(check["outcome"], "pass")
-    case.assertEqual(check["measurement"], {"tests": expected})
+    case.assertEqual(report_value(check, "measurement", "tests"), expected)
+    if check["adapter"] == "python_tests":
+        case.assertEqual(report_value(check, "measurement", "coverage_mode"), "line")
     return check
 
 
@@ -165,6 +168,56 @@ class PythonTestsTests(FixtureCase):
         self.assertEqual(check["findings"], [])
         self.assertIn("passed (2 tests", result.stderr)
 
+    def test_coverage_cores_match_the_pinned_tracer_in_both_modes(self) -> None:
+        self.add_test("test_sample", "    def test_ok(self):\n        self.assertTrue(True)\n")
+        install = coverage_tool._coverage_installation()
+        for mode in ("line", "branch"):
+            with self.subTest(mode=mode):
+                config = tests_config().replace(
+                    "[checks.tests]", f'[checks.tests]\ncoverage = "{mode}"'
+                )
+                self.write_config(config)
+                settings = self.base / "probe.ini"
+                settings.write_text(
+                    f"[run]\nbranch = {mode == 'branch'}\n"
+                    f"sigterm = true\nsource =\n    {self.repo}\n",
+                    encoding="utf-8",
+                )
+                probe = subprocess.run(
+                    [sys.executable, "-I", "-c",
+                     f"import os, sys; sys.path.insert(0, {str(install)!r}); "
+                     "import coverage; os.environ['COVERAGE_CORE'] = 'sysmon'; "
+                     f"active = coverage.Coverage(config_file={str(settings)!r}); "
+                     "active.start(); active.stop(); print(dict(active.sys_info())['core'])"],
+                    capture_output=True, text=True, check=True, timeout=60,
+                )
+                result, document = self.run_tests()
+                self.assertEqual(result.returncode, 0, output(result))
+                check = self.check_by_id(document, "tests")
+                self.assertEqual(
+                    report_value(check, "measurement", "coverage_cores"), [probe.stdout.strip()]
+                )
+
+    def test_invalid_coverage_registry_reports_null_cores_and_the_reason(self) -> None:
+        self.add_test(
+            "test_sample",
+            "    def test_corrupt_registration(self):\n"
+            "        from pathlib import Path\n"
+            "        import coverage\n"
+            "        active = coverage.Coverage.current()\n"
+            "        data = Path(active.get_data().data_filename()).parent\n"
+            "        (data / 'registry' / 'invalid.json').write_text('{')\n"
+            "        self.fail('suite failed')\n",
+        )
+        _, check = self.failed_tests("suite failed")
+        self.assertEqual(report_value(check, "measurement", "coverage_mode"), "line")
+        self.assertIsNone(report_value(check, "measurement", "coverage_cores"))
+        reason = report_value(check, "measurement", "coverage_cores_reason")
+        self.assertIsInstance(reason, str)
+        assert isinstance(reason, str)
+        self.assertIn("registry/invalid.json", reason)
+        self.assertIn("unreadable", reason)
+
     def test_shard_fixture_reports_resources_and_writes_evidence(self) -> None:
         self.use_shard_runner()
         self.add_test("test_sample", "    def test_slow(self):\n        __import__('time').sleep(0.35)\n")
@@ -212,7 +265,7 @@ class PythonTestsTests(FixtureCase):
         self.assertEqual(check["outcome"], "fail")
         self.assertIn(str(paths[0]), report_text(check, "reason"))
         self.assertIn(os.strerror(errno.EISDIR), report_text(check, "reason"))
-        self.assertEqual(check["measurement"], {"tests": 1})
+        self.assertEqual(report_value(check, "measurement", "tests"), 1)
         self.assertIn("test_resources", check)
         self.assertIn("check: tests: failed (1 tests", result.stderr)
 
@@ -403,7 +456,7 @@ class PythonTestsTests(FixtureCase):
             "no test executed: 1 ran, 1 skipped",
             "zero tests is not a pass",
         )
-        self.assertEqual(check["measurement"], {"tests": 0})
+        self.assertEqual(report_value(check, "measurement", "tests"), 0)
 
     def test_ambiguous_test_summary_is_unsupported(self) -> None:
         self.add_file(
@@ -489,7 +542,7 @@ class PackageOrigin(unittest.TestCase):
         )
         _result, check = self.failed_tests("command exited 1", "first failure", "second failure")
         self.assert_failed_ids(check, "test_failures.Sample.test_one", "test_failures.Sample.test_two")
-        self.assertEqual(check["measurement"], {"tests": 2})
+        self.assertEqual(report_value(check, "measurement", "tests"), 2)
 
     def test_shard_runner_refuses_a_policy_worker_count(self) -> None:
         script = GATE / "quality_gate" / "test_shards.py"
@@ -565,7 +618,7 @@ class PackageOrigin(unittest.TestCase):
             result, document = self.run_tests()
         assert_unreadable_cgroup(self, result, document, "tests", cpu_max)
 
-    def test_failed_command_without_summary_has_no_measurement(self) -> None:
+    def test_failed_command_without_summary_has_no_test_count(self) -> None:
         self.add_file(
             "tests/test_shards.py",
             "import sys\nassert len(sys.argv) == 1\nprint('no summary')\nsys.exit(1)\n",
@@ -574,7 +627,7 @@ class PackageOrigin(unittest.TestCase):
             tests_config(run='["{python}", "tests/test_shards.py"]')
         )
         _result, check = self.failed_tests("command exited 1", "no summary")
-        self.assertNotIn("measurement", check)
+        self.assertNotIn("tests", report_object(check["measurement"]))
         self.assertEqual(check["findings"], [])
 
     def test_failed_command_with_zero_executed_tests_reports_counts(self) -> None:
@@ -595,7 +648,7 @@ class PackageOrigin(unittest.TestCase):
             "command exited 1 and no test executed: 1 ran, 1 skipped",
             "zero tests is not a pass",
         )
-        self.assertEqual(check["measurement"], {"tests": 0})
+        self.assertEqual(report_value(check, "measurement", "tests"), 0)
 
     def test_timeout_reports_budget(self) -> None:
         self.write_config(tests_config(budget=1))
@@ -794,14 +847,17 @@ class CovrunTests(unittest.TestCase):
             mock.patch.object(covrun, "import_module", return_value=module),
             mock.patch.object(sys, "dont_write_bytecode", new=True),
         ):
-            entry, reason = covrun._coverage_main(self.coverage_dir)
-            main = mock.Mock(return_value=0)
-            vars(module)["main"] = main
-            available, available_reason = covrun._coverage_main(self.coverage_dir)
+            entry, reason = covrun._coverage_command(self.coverage_dir)
+            vars(module)["Coverage"] = mock.Mock()
+            command = mock.Mock(return_value=0)
+            vars(module)["main"] = command
+            available, available_reason = covrun._coverage_command(self.coverage_dir)
         self.assertIsNone(entry)
         self.assertIn(str(self.coverage_dir), reason or "")
         self.assertIn("coverage.cmdline.main is unavailable", reason or "")
-        self.assertIs(available, main)
+        assert available is not None
+        self.assertEqual(available(["run"], mock.Mock()), 0)
+        command.assert_called_once_with(["run"])
         self.assertIsNone(available_reason)
 
     def setUp(self) -> None:
@@ -885,6 +941,12 @@ class CovrunTests(unittest.TestCase):
             self.base / "combined" / ".coverage",
             coverage_tool.coverage_config_text(self.source_root),
         )
+
+    def test_missing_module_prints_only_the_coverage_diagnostic(self) -> None:
+        result = self.run_program("-m", "covrun_missing_fixture")
+        self.assertEqual(result.returncode, 1, output(result))
+        self.assertEqual(result.stdout.strip(), "No module named 'covrun_missing_fixture'")
+        self.assertNotIn("Traceback", result.stderr)
 
     def test_program_imports_its_own_quality_gate_package(self) -> None:
         package = self.source_root / "quality_gate"
@@ -978,7 +1040,7 @@ class CovrunTests(unittest.TestCase):
     def test_run_wires_the_gate_configuration_before_execution(self) -> None:
         calls: list[list[str]] = []
 
-        def fake_main(arguments: list[str]) -> int:
+        def fake_main(arguments: list[str], _register: Callable[[str], None]) -> int:
             calls.append(arguments)
             for argument in arguments:
                 if argument.startswith("--data-file="):
@@ -990,7 +1052,7 @@ class CovrunTests(unittest.TestCase):
         with mock.patch.dict(
             os.environ, {"COVERAGE_TEST_OVERRIDE": "1"}
         ), mock.patch.object(
-            covrun, "_coverage_main", return_value=(fake_main, None)
+            covrun, "_coverage_command", return_value=(fake_main, None)
         ), mock.patch.object(sys, "path", list(sys.path)):
             code = covrun._run(
                 [
@@ -1133,7 +1195,10 @@ class CoverageRegistryTests(unittest.TestCase):
         path.write_text(
             text
             if text is not None
-            else json.dumps({"dataset": dataset, "program": "prog.py"}),
+            else json.dumps({
+                "dataset": dataset, "program": "prog.py",
+                "interpreter": "fixture Python", "core": "FixtureTracer",
+            }),
             encoding="utf-8",
         )
         return path
@@ -1144,6 +1209,55 @@ class CoverageRegistryTests(unittest.TestCase):
             self.data_dir / "combined" / ".coverage",
             coverage_tool.coverage_config_text(self.data_dir),
         )
+
+    def test_missing_branch_data_names_the_interpreter_and_core(self) -> None:
+        self.record(text=json.dumps({
+            "dataset": ".coverage.abc",
+            "program": "prog.py",
+            "interpreter": "python-test",
+            "core": "TestTracer",
+        }))
+        coverage = coverage_tool.import_coverage()
+        measured = coverage.CoverageData(str(self.data_dir / ".coverage.abc"))
+        measured.add_lines({str(self.data_dir / "prog.py"): {1}})
+        measured.write()
+        with self.assertRaisesRegex(policy.GateError, "no branch data with python-test.*TestTracer"):
+            coverage_tool.combine_coverage(
+                self.data_dir,
+                self.data_dir / "combined" / ".coverage",
+                coverage_tool.coverage_config_text(self.data_dir),
+                branch=True,
+            )
+        self.assertEqual(coverage_tool.reported_coverage_cores(self.data_dir), ("TestTracer",))
+
+    def test_branch_run_reports_a_missing_dataset_separately_from_missing_arcs(self) -> None:
+        self.record(text=json.dumps({
+            "dataset": ".coverage.abc", "program": "prog.py",
+            "interpreter": "fixture Python", "core": "FixtureTracer",
+        }))
+        message = r"dataset .*\.coverage\.abc is missing"
+        with self.assertRaisesRegex(policy.UnsupportedError, message) as raised:
+            coverage_tool.combine_coverage(
+                self.data_dir,
+                self.data_dir / "combined" / ".coverage",
+                coverage_tool.coverage_config_text(self.data_dir),
+                branch=True,
+            )
+        self.assertNotIn("no branch data", str(raised.exception))
+
+    def test_incomplete_registry_records_name_the_field_and_the_record(self) -> None:
+        fields = {
+            "dataset": ".coverage.abc", "program": "prog.py",
+            "interpreter": "fixture Python", "core": "FixtureTracer",
+        }
+        for field in ("program", "interpreter", "core"):
+            for invalid in (None, "", 3):
+                with self.subTest(field=field, invalid=invalid):
+                    record = self.record(text=json.dumps(fields | {field: invalid}))
+                    with self.assertRaises(policy.UnsupportedError) as raised:
+                        coverage_tool.reported_coverage_cores(self.data_dir)
+                    self.assertIn(str(record), str(raised.exception))
+                    self.assertIn(field, str(raised.exception))
 
     def test_no_registration_is_unsupported(self) -> None:
         with self.assertRaises(policy.UnsupportedError) as raised:
@@ -1443,7 +1557,7 @@ class PythonTestsCheckHelperTests(unittest.TestCase):
         self.assertTrue(data_dir.is_dir())
         self.assertEqual(data_dir, evidence_dir / "data")
         self.assertEqual(python_prefix, ["prefix"])
-        prefix.assert_called_once_with(Path("/repo"), data_dir)
+        prefix.assert_called_once_with(Path("/repo"), data_dir, branch=False)
 
     def setup_failure(self, error: Exception) -> CheckResult:
         temporary = tempfile.TemporaryDirectory()
@@ -1615,7 +1729,7 @@ class PythonTestsCheckHelperTests(unittest.TestCase):
         data_dir = evidence_dir / "data"
         data_dir.mkdir()
         coverage_tool.write_coverage_config(data_dir, data_dir)
-        with mock.patch.object(python_tests, "combine_coverage", return_value=None):
+        with mock.patch.object(python_tests, "combine_coverage", return_value=("SysMonitor",)):
             result = self.finish_suite("Ran 3 tests in 0.1s\nskipped=1", data_dir, data_dir)
         self.assertEqual(result.outcome, "pass")
         self.assertEqual(result.measurement, {"tests": 2})

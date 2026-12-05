@@ -22,10 +22,13 @@ from .coverage_tool import (
     coverage_config_path,
     coverage_config_text,
     registry_dir,
+    reported_coverage_cores,
     write_coverage_config,
 )
 from .files import MeasurementUnavailableError
-from .gate_result import ERROR, TESTS_FIELD, CheckResult, TestEvidence, TimedCheck, tests_result
+from .gate_result import (
+    ERROR, TESTS_FIELD, CheckResult, MeasurementValue, TestEvidence, TimedCheck, tests_result,
+)
 from .json_input import JsonObject, array, field, load_json, mapping, optional_field
 from .policy import (
     DEFAULT_TESTS_BUDGET_SECONDS,
@@ -57,6 +60,7 @@ class _PythonTestsSpec:
     skipped_pattern: str | None
     skipped_pattern_re: re.Pattern[str] | None
     budget_seconds: int
+    branch: bool = False
 
 
 def _parse_spec(
@@ -85,6 +89,9 @@ def _parse_spec(
         f"{full_key}.budget_seconds",
         bounds=IntegerBounds(default=DEFAULT_TESTS_BUDGET_SECONDS, minimum=1),
     )
+    mode = raw.get("coverage", "line")
+    if mode not in ("line", "branch"):
+        raise config_error(path, f"{full_key}.coverage", "'line' or 'branch'", repr(mode))
     return _PythonTestsSpec(
         tuple(run),
         pattern_text,
@@ -92,6 +99,7 @@ def _parse_spec(
         skipped_pattern_text,
         skipped_pattern,
         budget,
+        branch=mode == "branch",
     )
 
 
@@ -114,9 +122,9 @@ def _coverage_prefix_values(root: Path, data_dir: Path) -> list[str]:
     ]
 
 
-def _coverage_prefix(root: Path, data_dir: Path) -> list[str]:
+def _coverage_prefix(root: Path, data_dir: Path, *, branch: bool = False) -> list[str]:
     """Write the coverage configuration and return the coverage command prefix."""
-    write_coverage_config(data_dir, root)
+    write_coverage_config(data_dir, root, branch=branch)
     return _coverage_prefix_values(root, data_dir)
 
 
@@ -498,7 +506,7 @@ def _tests_setup(
     try:
         data_dir.mkdir()
         mark_step("coverage setup")
-        python_prefix = _coverage_prefix(root, data_dir)
+        python_prefix = _coverage_prefix(root, data_dir, branch=spec.branch)
         if trace_shell:
             mark_step("Bash trace setup")
             operation = "set up Bash trace evidence"
@@ -542,7 +550,8 @@ def _tests_evidence(
 ) -> test_results.CoverageEvidence | CheckResult:
     from .coverage_tool import coverage_config_problem
 
-    settings = coverage_config_text(root)
+    branch = status.spec.branch
+    settings = coverage_config_text(root, branch=branch)
     mark_step("coverage configuration validation")
     problem = coverage_config_problem(data_dir, settings)
     if problem is not None:
@@ -558,14 +567,14 @@ def _tests_evidence(
     config_file = coverage_config_path(data_dir)
     try:
         mark_step("coverage combination")
-        combine_coverage(data_dir, combined_file, settings)
+        cores = combine_coverage(data_dir, combined_file, settings, branch=branch)
     except (UnsupportedError, GateError) as error:
         return tests_result(
             f"coverage combination failed: {error}",
             evidence=TestEvidence(outcome="unsupported", diagnostics=diagnostics, report=False),
             source=TimedCheck(check=status.check, spec=status.spec, start=status.start, prefix=status.prefix),
         )
-    return test_results.CoverageEvidence(combined_file, config_file, settings)
+    return test_results.CoverageEvidence(combined_file, config_file, settings, cores)
 
 
 type _Translator = Callable[[Path | None], test_results.UnittestEvidence]
@@ -575,6 +584,24 @@ def _run_python_tests(context: AdapterContext, *, only: str | None = None) -> Ch
     """Execute the configured test suite and assemble verified coverage and case totals."""
     sampler = resources.Sampler()
     result = _run_suite(context, sampler, only=only)
+    spec = context.check.spec
+    assert isinstance(spec, _PythonTestsSpec)
+    measurement: dict[str, MeasurementValue] = {
+        **(result.measurement or {}),
+        "coverage_mode": "branch" if spec.branch else "line",
+        "coverage_cores": None,
+    }
+    coverage = result.adapter_data
+    try:
+        cores = (
+            coverage.cores if isinstance(coverage, test_results.CoverageEvidence)
+            else reported_coverage_cores(context.evidence_dir / "data")
+        )
+    except UnsupportedError as error:
+        measurement["coverage_cores_reason"] = str(error)
+    else:
+        measurement["coverage_cores"] = list(cores)
+    result.measurement = measurement
     return test_results.report_resources(context, result, sampler)
 
 
@@ -804,7 +831,7 @@ def _python_tests_spec(raw: RawTable, _root: Path, path: Path, key: str) -> Pars
 
 ADAPTER = AdapterDescriptor(
     policy.AdapterName.PYTHON_TESTS,
-    ("run", "tests_pattern", "skipped_pattern", "budget_seconds"),
+    ("run", "tests_pattern", "skipped_pattern", "budget_seconds", "coverage"),
     _python_tests_spec,
     _run_python_tests,
     budget=spec_budget,

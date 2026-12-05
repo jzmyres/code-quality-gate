@@ -1,4 +1,4 @@
-"""Python CRAP measurement: ast complexity joined with coverage line data.
+"""Python CRAP measurement: AST complexity joined with coverage data.
 
 Cyclomatic complexity starts at one, then adds the table counter's
 result for each matching construct. The walk includes nested function
@@ -10,10 +10,10 @@ from __future__ import annotations
 
 import ast
 import sys
-from collections.abc import Callable, Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Protocol
+from typing import Protocol, runtime_checkable
 
 from . import crap, policy
 from .adapter_core import (
@@ -48,6 +48,27 @@ class _PythonCrapSpec:
     requires: str
 
 
+@runtime_checkable
+class _BranchSpec(Protocol):
+    @property
+    def branch(self) -> bool:
+        ...
+
+
+def _python_crap_metric(*, branch: bool) -> str:
+    return "python-lines-branches/1" if branch else "python-lines/1"
+
+
+def _resolve_metric_version(
+    default: str, requires: str | None, checks: Mapping[str, CheckDef],
+) -> str:
+    if requires is None:
+        return default
+    suite = checks[requires].spec
+    assert isinstance(suite, _BranchSpec)
+    return _python_crap_metric(branch=suite.branch)
+
+
 def _parse_spec(
     raw: RawTable, root: Path, path: Path, full_key: str
 ) -> ParsedSpec:
@@ -57,7 +78,9 @@ def _parse_spec(
                root,
                path,
                full_key,
-               metric=crap.CrapMetric(spec_type=_PythonCrapSpec, version="python-lines/1"))
+               metric=crap.CrapMetric(
+                   spec_type=_PythonCrapSpec, version=_python_crap_metric(branch=False),
+               ))
 
 
 @dataclass(frozen=True)
@@ -97,6 +120,7 @@ class _CrapMeasurement:
     failures: list[str]
     excluded_lines: dict[str, tuple[int, ...]] | None
     partial_report: crap.CoverageReport | None = None
+    metric_version: str | None = None
 
 
 _REPORTING = Reporting(crap.STATEMENTS, crap.EXECUTED, "no coverage statements in the measured span")
@@ -888,24 +912,41 @@ def _measure_lambda(
     return _coverage_measurement(function, len(lines), excluded_lines, executed)
 
 
-def _measure_one(
-    function: _MeasuredFunction,
-    statements: list[int],
-    excluded: list[int],
-    missing: list[int],
-    executed_lines: list[int],
-) -> Measurement:
+@dataclass(frozen=True)
+class _FileCoverage:
+    statements: list[int]
+    excluded: list[int]
+    missing: list[int]
+    executed: list[int]
+    branches: dict[int, tuple[int, int]] | None
+
+    def score(self, record: Measurement, lines: Iterable[int]) -> Measurement:
+        if self.branches is None or not record.points:
+            return record
+        counts = [self.branches[line] for line in lines if line in self.branches]
+        total = sum(points for points, _ in counts)
+        covered = sum(hits for _, hits in counts)
+        statement_coverage = record.hits / record.points
+        return replace(record, extra_fields={
+            **record.extra_fields,
+            "branches": total,
+            "covered_branches": covered,
+            "coverage": min(statement_coverage, covered / total) if total else statement_coverage,
+        })
+
+
+def _measure_one(function: _MeasuredFunction, file: _FileCoverage) -> Measurement:
     """Measure whether the tests exercised the function body.
 
     The definition and decorator lines run during import. Only the body's
     statements count toward coverage of the function.
     """
     if isinstance(function.node, ast.Lambda):
-        return _measure_lambda(function, excluded, executed_lines)
+        return file.score(_measure_lambda(function, file.excluded, file.executed), function.lines or ())
     if function.lines is not None:
         owned = set(function.lines)
-        lines = _lines_in(statements, owned)
-        excluded_lines = _lines_in(excluded, owned)
+        lines = _lines_in(file.statements, owned)
+        excluded_lines = _lines_in(file.excluded, owned)
     else:
         assert isinstance(
             function.node, (ast.FunctionDef, ast.AsyncFunctionDef)
@@ -917,15 +958,17 @@ def _measure_one(
                 ),
             )
         body_start = function.node.body[0].lineno
-        lines = _lines_between(statements, body_start, function.end_line)
+        lines = _lines_between(file.statements, body_start, function.end_line)
         excluded_lines = _lines_between(
-            excluded, body_start, function.end_line
+            file.excluded, body_start, function.end_line
         )
-    executed = _executed_count(lines, missing)
-    return _coverage_measurement(function, len(lines), excluded_lines, executed)
+    executed = _executed_count(lines, file.missing)
+    return file.score(_coverage_measurement(function, len(lines), excluded_lines, executed), lines)
 
 
 class _CoverageData(Protocol):
+    def has_arcs(self) -> bool: ...
+
     def lines(self, filename: str) -> list[int] | None:
         ...
 
@@ -934,6 +977,7 @@ class _Coverage(Protocol):
     load: Callable[[], None]
     get_data: Callable[[], _CoverageData]
     analysis2: Callable[[str], tuple[str, list[int], list[int], list[int], str]]
+    branch_stats: Callable[[str], dict[int, tuple[int, int]]]
 
 
 def _executed_lines(cover: _Coverage, filename: str) -> list[int]:
@@ -975,20 +1019,22 @@ def definition_identities(root: Path, selected: list[str]) -> list[str]:
 
 
 def _analyse_file(
-    cover: _Coverage, root: Path, relative: str, functions: list[_MeasuredFunction],
+    cover: _Coverage, root: Path, relative: str, functions: list[_MeasuredFunction], *, branch: bool,
 ) -> list[Measurement]:
     if not functions:
         return []
     filename = str(root / relative)
     _filename, statements, excluded, missing, _formatted = cover.analysis2(filename)
-    executed_lines = _executed_lines(cover, filename)
-    return [_measure_one(function, statements, excluded, missing, executed_lines) for function in functions]
+    executed = _executed_lines(cover, filename)
+    branches = cover.branch_stats(filename) if branch else None
+    file = _FileCoverage(statements, excluded, missing, executed, branches)
+    return [_measure_one(function, file) for function in functions]
 
 
 def _analyse_coverage(
     root: Path, selected: list[str], evidence: Path, settings: str,
     parsed: dict[str, tuple[str, list[_MeasuredFunction]]],
-) -> list[Measurement]:
+) -> tuple[list[Measurement], bool]:
     if not evidence.is_file():
         raise GateError(f"combined coverage data is missing at {evidence}")
     coverage = import_coverage()
@@ -998,24 +1044,26 @@ def _analyse_coverage(
     records: list[Measurement] = []
     try:
         cover.load()
+        branch = cover.get_data().has_arcs()
         for relative in selected:
             _source, functions = parsed[relative]
-            records.extend(_analyse_file(cover, root, relative, functions))
+            records.extend(_analyse_file(cover, root, relative, functions, branch=branch))
     except (coverage.CoverageException, OSError) as error:
         raise GateError(
             f"cannot analyse coverage data at {evidence}: {error}"
         ) from error
-    return records
+    return records, branch
 
 
 def measure_records(
     root: Path, selected: list[str], evidence: Path, settings: str,
-) -> tuple[list[Measurement], list[str]]:
+) -> tuple[list[Measurement], list[str], str | None]:
     """Match Python branches and statements with hits from the gate-owned coverage settings."""
     parsed, failures = _parse_selected(root, selected)
     if failures:
-        return [], failures
-    return _analyse_coverage(root, selected, evidence, settings, parsed), []
+        return [], failures, None
+    records, branch = _analyse_coverage(root, selected, evidence, settings, parsed)
+    return records, [], _python_crap_metric(branch=branch)
 
 
 def _excluded_lines_by_file(records: list[Measurement]) -> dict[str, tuple[int, ...]]:
@@ -1029,7 +1077,7 @@ def _excluded_lines_by_file(records: list[Measurement]) -> dict[str, tuple[int, 
     return {path: tuple(sorted(lines)) for path, lines in excluded_by_file.items()}
 
 
-type CrapDriver = Callable[[Path, list[str], Path, str], tuple[list[Measurement], list[str]]]
+type CrapDriver = Callable[[Path, list[str], Path, str], tuple[list[Measurement], list[str], str | None]]
 
 
 def _measure_crap(
@@ -1041,7 +1089,7 @@ def _measure_crap(
 ) -> _CrapMeasurement:
     """Measure every function and outside-function subject in SELECTED."""
     try:
-        records, failures = crap.measure(measure, root, selected, evidence, settings)
+        records, failures, metric_version = crap.measure(measure, root, selected, evidence, settings)
     except MeasurementUnavailableError as error:
         return _CrapMeasurement([], [str(error)], None)
     if failures:
@@ -1051,7 +1099,9 @@ def _measure_crap(
         return _CrapMeasurement(
             [], scores.failures, None, crap.partial_report(scores.findings, is_private_name),
         )
-    return _CrapMeasurement(scores.findings, [], _excluded_lines_by_file(records))
+    return _CrapMeasurement(
+        scores.findings, [], _excluded_lines_by_file(records), metric_version=metric_version,
+    )
 
 
 def _file_present(path: Path | None) -> bool:
@@ -1172,7 +1222,14 @@ def _run_python_crap(context: AdapterContext) -> CheckResult:
     )
     if failure is not None:
         return failure
-    assert measurement is not None
+    assert measurement is not None and measurement.metric_version is not None
+    if measurement.metric_version != check.metric_version:
+        return ratchet_error(
+            check, start, prefix, GateError(
+                f"combined coverage data at {evidence_path}: "
+                f"expected {check.metric_version!r}, got {measurement.metric_version!r}"
+            ),
+        )
     result = finish_crap_ratchet(
         check,
         prefix,
@@ -1203,4 +1260,5 @@ ADAPTER = AdapterDescriptor(
     preflight=PreflightPart.NOT_COVERED,
     layer=policy.DETAIL_LAYER,
     map_fields=MAP_CRAP_FIELDS,
+    metric_version=_resolve_metric_version,
 )

@@ -79,6 +79,7 @@ class AdapterDescriptor:
     change_check: bool = False
     sampled: bool = False
     run_alone: Callable[[AdapterContext, str], CheckResult] | None = None
+    metric_version: Callable[[str, str | None, Mapping[str, CheckDef]], str] | None = None
 
     def allowed_keys(self) -> tuple[str, ...]:
         """Return the common policy fields and adapter-specific fields accepted at load time."""
@@ -106,6 +107,14 @@ class AdapterDescriptor:
                 check.id for check in earlier if check.adapter == policy.AdapterName.PYTHON_CRAP
             )
         return tuple(dependencies)
+
+    def resolve_metric_version(
+        self, default: str, requires: str | None, checks: Mapping[str, CheckDef],
+    ) -> str:
+        """Resolve the check's metric version using any adapter-provided hook."""
+        if self.metric_version is not None:
+            return self.metric_version(default, requires, checks)
+        return default
 
 
 @runtime_checkable
@@ -243,6 +252,9 @@ class _CoverageDetails(TypedDict, total=False):
     """Additional coverage observations supplied by a language driver."""
 
     excluded_lines: list[int] | tuple[int, ...]
+    branches: int
+    covered_branches: int
+    coverage: float
 
 
 @dataclass(frozen=True)

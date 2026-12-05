@@ -180,6 +180,7 @@ class CoverageEvidence:
     path: Path
     configuration: Path
     settings: str
+    cores: tuple[str, ...] = ()
 
 
 class EdebugDefinition(TypedDict):

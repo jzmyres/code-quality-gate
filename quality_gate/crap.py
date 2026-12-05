@@ -178,7 +178,7 @@ def _function_row(finding: Finding) -> _FunctionReport:
     assert _is_function_coverage(counts)
     location = finding.locations[0]
     coverage = counts.copy()
-    coverage["coverage"] = hits / points
+    coverage.setdefault("coverage", hits / points)
     return _FunctionReport(
         subject=finding.subject, value=finding.value,
         path=location.path, start_line=location.start_line, end_line=location.end_line,
@@ -211,7 +211,7 @@ def score(records: list[adapter_core.Measurement]) -> Scores:
 
 
 def _finding(record: adapter_core.Measurement, location: str) -> Finding:
-    coverage = record.hits / record.points
+    coverage = record.extra_fields.get("coverage", record.hits / record.points)
     value = record.cc**2 * (1 - coverage)**3 + record.cc
     return Finding(
         record.identity, value, location,

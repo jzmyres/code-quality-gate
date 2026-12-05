@@ -87,7 +87,11 @@ class Surface:
 type SurfaceDriver = Callable[[Path, list[str]], list[Surface]]
 
 
-type _CoverageDriver = Callable[..., list[Measurement] | tuple[list[Measurement], list[str]]]
+type _CoverageDriver = Callable[..., (
+    list[Measurement]
+    | tuple[list[Measurement], list[str]]
+    | tuple[list[Measurement], list[str], str | None]
+)]
 
 
 @dataclass(frozen=True)
