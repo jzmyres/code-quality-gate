@@ -8,7 +8,7 @@ import shutil
 import sys
 import time
 import unittest
-from collections.abc import Callable, Collection, Sequence
+from collections.abc import Callable, Collection, Iterable, Sequence
 from dataclasses import dataclass, replace
 from functools import partial
 from pathlib import Path
@@ -48,9 +48,11 @@ from .policy import (
     GateError as GateError,
 )
 from .run_state import RunState
-from .runner import Diagnostics, RunLimits, RunResult, default_workers, execution_outcome, mark_step
+from .runner import (
+    Diagnostics, RunLimits, RunResult, default_workers, execution_outcome, mark_step, temporary_directory,
+)
 from .runner import run as run
-from .test_map import load_test_function_parts
+from .test_map import load_test_map_parts
 from .test_results import finish_temporary, read_cleanup_errors, temporary_test_directory
 from .tools import installed_tool, python_tool_args, tool_cache_dir
 
@@ -175,8 +177,15 @@ def _refuse_worker_options(arguments: tuple[str, ...]) -> None:
         raise UsageError(f"{option} {detail}: the adapter supplies the worker count")
 
 
+def _selection_args(only: str | None, affected: Path | None) -> tuple[str, ...]:
+    if affected is not None:
+        return (suite_probe.AFFECTED_TESTS_OPTION, str(affected))
+    return ("--only", only) if only is not None else ()
+
+
 def _test_command(
-    root: Path, argv: tuple[str, ...], data_dir: Path, *, trusted: bool = False, only: str | None = None,
+    root: Path, argv: tuple[str, ...], data_dir: Path, *,
+    trusted: bool = False, selection: tuple[str, ...] = (),
 ) -> tuple[tuple[str, ...], Path | None]:
     if trusted and argv[:2] == ("{python}", "quality_gate/test_shards.py"):
         bundled_runner = Path(__file__).with_name("test_shards.py")
@@ -185,16 +194,18 @@ def _test_command(
     else:
         shards = _uses_shard_runner(root, argv)
     _refuse_selection(argv, shards=shards)
+    if any(argument.split("=", 1)[0] == suite_probe.AFFECTED_TESTS_OPTION for argument in argv):
+        raise UsageError(f"{suite_probe.AFFECTED_TESTS_OPTION}: the adapter supplies the selection")
     if not shards:
-        return _instrumented_command(root, argv, data_dir, only=only)
+        return _instrumented_command(root, argv, data_dir, selection=selection)
     _refuse_worker_options(argv[2:])
     report = data_dir / "test-results.json"
-    selection = ("--only", only) if only is not None else ()
     return (*argv, "--result-report", str(report), "--workers", str(default_workers()), *selection), report
 
 
 def _instrumented_command(
-    root: Path, argv: tuple[str, ...], data_dir: Path, *, only: str | None = None,
+    root: Path, argv: tuple[str, ...], data_dir: Path, *,
+    selection: tuple[str, ...] = (),
 ) -> tuple[tuple[str, ...], Path | None]:
     try:
         executable, kind, arguments = _probe_command(root, argv)
@@ -211,7 +222,6 @@ def _instrumented_command(
     else:
         return argv, None
     python = _instrumented_python(argv, executable)
-    selection = ("--only", only) if only is not None else ()
     return (*python, script, mode, str(report), *selection, *arguments), report
 
 
@@ -303,6 +313,7 @@ class _CollectedTestEvidence:
     temporary_reason: str | None
     sampler: resources.Sampler | None = None
     required_workers: set[str] | None = None
+    affected: Path | None = None
 
 
 def _unittest_record(
@@ -619,11 +630,15 @@ def _run_python_tests(context: AdapterContext, *, only: str | None = None) -> Ch
     return test_results.report_resources(context, result, sampler)
 
 
+def _supports_selection(kind: str) -> bool:
+    return kind in ("shards", "unittest", suite_probe.PYTEST)
+
+
 def _run_alone(context: AdapterContext, name: str) -> CheckResult:
     spec = context.check.spec
     assert isinstance(spec, _PythonTestsSpec)
     _, kind, _ = _probe_command(context.root, spec.run)
-    if kind in ("shards", "unittest", suite_probe.PYTEST):
+    if _supports_selection(kind):
         return _run_python_tests(context, only=name)
     raise MeasurementUnavailableError(
         f"expected a suite that can run one test alone, got adapter {context.check.adapter} ({kind})"
@@ -647,10 +662,19 @@ def _run_suite(
     deadline = start + spec.budget_seconds
     evidence_dir = context.evidence_dir
     data_dir = evidence_dir / "data"
+    scope = context.affected
+    scoped = scope is not None and not scope.widened and scope.suite_widened_reason is None
+    affected = evidence_dir / "affected-tests.json" if scoped else None
     try:
+        if affected is not None:
+            assert scope is not None
+            affected.write_text(json.dumps([scope.affected_files(), scope.mapped_tests]), encoding="utf-8")
         argv, result_report = _test_command(
-            root, spec.run, data_dir, trusted=context.config.trusted_policy, only=only,
+            root, spec.run, data_dir, trusted=context.config.trusted_policy,
+            selection=_selection_args(only, affected),
         )
+        if affected is not None and result_report is None:
+            raise UsageError("expected a native suite command for affected-test selection")
     except (OSError, UsageError) as error:
         reason = f"checks.{check.id}.run: {error}"
         return tests_result(
@@ -668,7 +692,7 @@ def _run_suite(
     shards = result_report == data_dir / "test-results.json"
     if shards:
         sampler.worker_argument = b"--worker"
-    trace_shell = _needs_shell_trace(context)
+    trace_shell = affected is None and _needs_shell_trace(context)
     setup = _tests_setup(
                 root,
                 evidence_dir,
@@ -709,6 +733,7 @@ def _run_suite(
             temporary_reason=temporary_reason,
             sampler=sampler,
             required_workers=required_workers,
+            affected=affected,
         ),
     )
 
@@ -722,7 +747,10 @@ def _attach_function_report(result: CheckResult, path: Path) -> None:
     if result.outcome != PASS:
         return
     try:
-        result.test_functions = load_test_function_parts(path)
+        loaded = load_test_map_parts(path)
+        result.test_functions = loaded.tests
+        result.test_inputs = loaded.inputs
+        result.suite_inputs = loaded.suite_inputs
     except (OSError, ValueError, RecursionError) as error:
         reason = f"{path}: expected a valid pytest function report: {error}"
         result.outcome = ERROR
@@ -790,6 +818,10 @@ def _finish_python_tests(
         report_files=test_results.PythonReportFiles(
             report=evidence.report, temporary_reason=evidence.temporary_reason,
             driver="pytest" if _is_pytest_report(evidence.report) else "unittest",
+            omission_report=(
+                suite_probe.AffectedTests.report(evidence.affected)
+                if evidence.affected is not None else None
+            ),
         ),
     )
     refusals = read_worker_refusals(evidence.data_dir)
@@ -845,6 +877,80 @@ def _probe_command(root: Path, argv: tuple[str, ...]) -> tuple[str, str, tuple[s
     raise _unsupported_probe(argv)
 
 
+_STANDARD_TESTS_PATTERNS = {
+    "shards": {None, r"^Ran (\d+) tests? in", r"^Ran ([0-9]+) tests? in"},
+    unittest.__name__: {None, r"^Ran (\d+) tests? in", r"^Ran ([0-9]+) tests? in"},
+    suite_probe.PYTEST: {None, r"(\d+) passed", r"([0-9]+) passed"},
+}
+_STANDARD_SKIPPED_PATTERNS = {
+    "shards": {None, r"skipped=(\d+)", r"skipped=([0-9]+)"},
+    unittest.__name__: {None, r"skipped=(\d+)", r"skipped=([0-9]+)"},
+    suite_probe.PYTEST: {None, r"(\d+) skipped", r"([0-9]+) skipped"},
+}
+
+
+def preflight_omission_reason(root: Path, check: CheckDef) -> str | None:
+    """Return why a Python test suite cannot be claimed covered by scoped preflight, or None."""
+    spec = check.spec
+    assert isinstance(spec, _PythonTestsSpec)
+    try:
+        _, kind, _ = _probe_command(root, spec.run)
+    except MeasurementUnavailableError:
+        return "suite command has no affected-test selection"
+    if not _supports_selection(kind):
+        return "suite command has no affected-test selection"
+    if (
+        spec.tests_pattern not in _STANDARD_TESTS_PATTERNS.get(kind, {None})
+        or spec.skipped_pattern not in _STANDARD_SKIPPED_PATTERNS.get(kind, {None})
+    ):
+        return "suite output pattern cannot be verified by scoped native counts"
+    return None
+
+
+def preflight_suite_plugins(root: Path, checks: Iterable[CheckDef]) -> tuple[str, ...]:
+    """Return explicit pytest -p plugin module names configured on covered Python suites."""
+    plugins: list[str] = []
+    for check in checks:
+        spec = check.spec
+        if not isinstance(spec, _PythonTestsSpec):
+            continue
+        try:
+            _, kind, arguments = _probe_command(root, spec.run)
+        except MeasurementUnavailableError:
+            continue
+        if kind != suite_probe.PYTEST:
+            continue
+        index = 0
+        while index < len(arguments):
+            token = arguments[index]
+            plugin = None
+            if token == "-p" and index + 1 < len(arguments):
+                plugin = arguments[index + 1]
+                index += 2
+            elif token.startswith("-p") and len(token) > 2:
+                plugin = token[2:].removeprefix("=")
+                index += 1
+            else:
+                index += 1
+            if plugin and not plugin.startswith("no:") and plugin not in plugins:
+                plugins.append(plugin)
+    return tuple(plugins)
+
+
+def collect_preflight_tests(root: Path, checks: Iterable[CheckDef]) -> tuple[dict[str, str], str | None]:
+    """Read discovered test IDs and defining paths through each suite's own discovery rules."""
+    tests: dict[str, str] = {}
+    for check in checks:
+        with temporary_directory(prefix="qg-preflight-discovery-") as directory:
+            evidence = probe_suite(root, check.spec, Path(directory), None)
+        if evidence.collection_errors:
+            errors = sorted(evidence.collection_errors.items())
+            details = "; ".join(f"{item}: {reason}" for item, reason in errors)
+            return tests, f"{check.id}: static ownership could not collect tests: {details}"
+        tests.update(evidence.tests)
+    return tests, None
+
+
 def probe_suite(
     root: Path, spec: AdapterSpec, directory: Path, selection: dict[str, str] | None,
 ) -> test_results.SuiteEvidence:
@@ -890,7 +996,7 @@ ADAPTER = AdapterDescriptor(
     run_alone=_run_alone,
     runs_suite=True,
     measures="tree",
-    preflight=PreflightPart.NOT_COVERED,
+    preflight=PreflightPart.SCOPED,
     location_coverage="partial",
     layer="no_debt",
 )

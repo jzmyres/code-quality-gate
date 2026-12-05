@@ -496,11 +496,20 @@ evaluation date. Trusted full verification requires an explicit `--full` run in 
 runner with `scope: full` and a decision of `accepted` or `accepted_with_exceptions`.
 
 For a clean checkout with a pytest suite, a successful local
-`check --full --test-map PATH` writes the tested commit, the loaded policy SHA-256
-and the Python functions entered during each test. Local xdist workers contribute
-separate parts. A test ID reported twice or any recorded pytest suite that did not
-pass refuses to publish the map. Imports, collection before a test starts, and
-functions executed in child Python processes have no measured owner. The destination
+`check --full --test-map PATH` writes the tested commit, the loaded policy SHA-256,
+the Python functions entered during each test, the per-test repository-relative runtime
+inputs opened during each test (`inputs`), and suite-level inputs opened during
+collection, session start, or setup of fixtures wider than `function` scope
+(`suite_inputs`), each with its SHA-256 digest at record time (or `null` when
+missing at record time). Symlinks record both the lexical repository-relative path
+as opened and, when inside the repository, the resolved target (an in-repo symlink
+pointing outside the repository is recorded by its link path). Audit events the
+recorder can observe but cannot hash—child processes (`subprocess.Popen`, `os.system`,
+`os.exec`, `os.posix_spawn`, `os.spawn`, `os.fork`), `sqlite3.connect`, in-repo
+directory listings (`os.listdir`, `os.scandir`), and opened directories—mark that test
+(or the whole suite when triggered in a suite-level window) as `null` (inputs not fully
+recorded). Local xdist workers contribute separate parts. A test ID reported twice or
+any recorded pytest suite that did not pass refuses to publish the map. The destination
 can be outside the checkout or under an ignored path. See [pytest test maps](docs/SCHEMA.md#pytest-test-maps).
 
 When a finalized check has a resolved base, `change_cost` reports additions and removals
@@ -564,6 +573,40 @@ selection. The result reports these checks as `part: scoped`, `measured: affecte
 findings match the full check's findings on those files, and baseline entries outside the
 affected set are unmeasured. A widened preflight uses the full selection
 (`measured: tree`). Checks that need the whole tree report `part: whole`.
+
+For the bundled Python runner, unittest, and pytest, preflight discovers the configured suite
+and runs the tests defined in statically owning files, including files with unresolved or refused
+imports. The check reports `tests_unowned`, the count omitted by preflight. When ownership is complete and selects no tests, the suite reports
+`not_applicable` with reason `no affected tests`. A path that static ownership cannot place, such as a
+data file or implicit test configuration, widens the suite and names the reason. A widened preflight
+runs the entire configured suite. Only the pytest plugin records runtime inputs, so unittest and
+bundled-runner suites are reported in `not_covered` with reason `per-test inputs not recorded`
+whenever preflight omits any of their tests. The
+`not_covered` list also names checks requiring whole-suite evidence and suites without native selection.
+
+Pass `--test-map PATH` to add mapped pytest node ownership and runtime-input
+verification in a preflight. The map's commit must match the resolved `--diff-base` and
+its policy digest must match the effective policy, including when using `--policy-from`.
+The preflight re-hashes every recorded runtime input: a changed, missing, or incomplete
+(`null`) suite-level input widens the suite so every test runs; a missing, changed, or
+incomplete (`null`) per-test input selects that test even when the tracked diff alone
+would not select it. In practice, any wider-than-function fixture or code run while test
+modules load that starts a child process, calls `sqlite3.connect`, or lists a directory
+inside the repository makes `suite_inputs` `null`, so every preflight of that map runs
+the whole suite (still sound, no selection benefit; for example, a session-scoped fixture
+that runs `git`); move that work into a function-scoped fixture or the test itself so
+only the tests that use it are always selected. When a scoped suite has any omitted test
+without recorded inputs (map absent, recorded before input recording, or an omitted test
+absent from `inputs`), preflight reports the suite in `not_covered` with reason
+`per-test inputs not recorded`. The result reports `test_ownership` as `static` or
+`static_and_map`. Known runtime-input limits not caught: existence or `stat`-only checks
+with no `open` (Python emits no `open` audit event); one test writing a file that
+another, unselected test reads (hashes are compared before any test runs); reads with no
+repository frame on the call stack, such as a fixture in an installed pytest plugin
+reading a repository file (the recorder counts only repository-initiated events via
+`_is_repo_initiated` in `quality_gate/pytest_map.py`); and reads done by native code
+without a Python-level `open` audit event, such as an extension module opening or
+mapping a file itself (`sqlite3.connect` is the handled exception).
 
 Gate-authored Git inspection suppresses optional Git writes, including index
 stat refreshes. This guarantee excludes explicit `--prune` writes, policy checks and their

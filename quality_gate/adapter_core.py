@@ -149,12 +149,11 @@ def register_adapter(descriptor: AdapterDescriptor) -> AdapterDescriptor:
     if descriptor.preflight not in PreflightPart:
         raise ValueError(f"{label}: preflight must be 'whole', 'scoped' or 'not_covered'")
     if (
-        descriptor.runs_suite
-        or descriptor.requires_tests
+        descriptor.requires_tests
         or descriptor.requires_adapter is not None
     ) and descriptor.preflight != PreflightPart.NOT_COVERED:
         raise ValueError(
-            f"{label}: preflight must be 'not_covered' when adapter runs a suite or requires suite evidence"
+            f"{label}: preflight must be 'not_covered' when adapter requires suite evidence"
         )
     ADAPTERS[name] = descriptor
     return descriptor

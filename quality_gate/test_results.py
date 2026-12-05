@@ -16,6 +16,7 @@ from typing import Literal, Protocol, TypedDict, runtime_checkable
 from .adapter_core import AdapterContext
 from .files import MeasurementUnavailableError
 from .gate_result import (
+    NOT_APPLICABLE,
     ERROR,
     NAME_FIELD,
     OUTCOME_FIELD,
@@ -496,6 +497,7 @@ class PythonReportFiles:
     report: Path | None
     temporary_reason: str | None
     driver: str = "unittest"
+    omission_report: Path | None = None
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -639,6 +641,40 @@ def translate[Native, Evidence](driver: Callable[[Native], Evidence], evidence: 
     return driver(evidence)
 
 
+def _scoped_python_result(
+    status: _PythonExecutionStatus, child: RunResult, report: Path,
+    evidence: _UnittestEvidence,
+) -> CheckResult:
+    records = evidence.records or []
+    error = evidence.error
+    unowned = None
+    try:
+        unowned = int(report.read_text(encoding="utf-8"))
+        if unowned < 0:
+            raise ValueError(f"expected a nonnegative omission count, got {unowned}")
+    except (OSError, ValueError) as problem:
+        error = combined_reason(error, f"{report}: {problem}")
+    counts = _Counts(len(records), sum(record.outcome == Outcome.SKIPPED for record in records))
+    reason = None
+    if child.returncode:
+        reason = f"command exited {child.returncode}"
+    elif records or not unowned:
+        reason = _zero_tests_reason(counts)
+    reason = combined_reason(reason, error)
+    outcome = "fail" if reason else "pass"
+    if reason is None and not records:
+        outcome = NOT_APPLICABLE
+        reason = "no affected tests"
+    result = check_result(
+        status.check, status.start, outcome, reason=reason,
+        diagnostics=child.diagnostics(), budget_seconds=status.spec.budget_seconds,
+        **counts.fields(),
+    )
+    if unowned is not None:
+        result.report_fields["tests_unowned"] = unowned
+    return result
+
+
 def finish_python(
     context: _SuiteContext,
     start: float,
@@ -671,15 +707,23 @@ def finish_python(
         return finish_test_result(result, temporary_reason, context.prefix, combined)
     findings = _findings(_failures(records or []), report_files.driver)
     error = _unittest_report_error(report, child, findings, error, driver=report_files.driver)
-    result = _python_summary_result(context, child, start, report_tools.read_summary())
-    result = _with_coverage(result, start, temporary_reason, error, report_tools.collect_coverage)
+    report_evidence = _UnittestEvidence(
+        records=records, findings=findings, error=error, sampler=report_tools.sampler,
+    )
+    if report_files.omission_report is None:
+        result = _python_summary_result(context, child, start, report_tools.read_summary())
+        result = _with_coverage(result, start, temporary_reason, error, report_tools.collect_coverage)
+    else:
+        result = _scoped_python_result(
+            _PythonExecutionStatus(check=context.check, spec=spec, prefix=context.prefix, start=start),
+            child, report_files.omission_report, report_evidence,
+        )
+        report_evidence = replace(report_evidence, error=None)
     _attach_unittest_report(
         result,
         child,
         report,
-        report_evidence=_UnittestEvidence(
-            records=records, findings=findings, error=error, sampler=report_tools.sampler
-        ),
+        report_evidence=report_evidence,
     )
     if result.outcome != "pass" or temporary_reason is not None:
         return finish_test_result(result, temporary_reason, context.prefix, combined)

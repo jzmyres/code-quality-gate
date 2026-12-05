@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import datetime
+import hashlib
 import json
+import sqlite3
 import subprocess
 import sys
 from collections.abc import Callable
@@ -607,3 +609,84 @@ class GateDeltaFixture(support.SharedRepoCase):
                          [("src/lint-sample.el", "byte-compile")])
         self.assertIn("fixture-variable", report_text(report_rows(diagnostics)[0], "message"))
         self.assertTrue(any(reason.startswith("lint:") for reason in _strings(report["widening_reasons"])))
+
+
+def write_stamped_test_map(case: support.FixtureCase) -> tuple[Path, str, str]:
+    """Commit the fixture repository and write a stamped function map next to it."""
+    case.commit_all()
+    commit = case.git("rev-parse", "HEAD").stdout.strip()
+    digest = hashlib.sha256(case.config_path.read_bytes()).hexdigest()
+    path = case.base / "test-map.json"
+    path.write_text(json.dumps({
+        "commit": commit,
+        "policy_sha256": digest,
+        "tests": {"tests/test_item.py::test_read": {"a.py": ["Item.read", "read"]}},
+    }), encoding="utf-8")
+    return path, commit, digest
+
+
+def write_synthetic_test_map(
+    case: support.FixtureCase,
+    *,
+    commit: str,
+    inputs: dict[str, dict[str, str | None] | None],
+    tests: dict[str, dict[str, list[str]]] | None = None,
+    suite_inputs: dict[str, str | None] | None = None,
+    name: str = "test-map.json",
+) -> Path:
+    """Write a synthetic stamped test map with per-test and suite-level inputs for a fixture."""
+    digest = hashlib.sha256((case.repo / "quality-gate.toml").read_bytes()).hexdigest()
+    path = case.base / name
+    path.write_text(json.dumps({
+        "commit": commit,
+        "policy_sha256": digest,
+        "tests": tests or {},
+        "inputs": inputs,
+        "suite_inputs": {} if suite_inputs is None else suite_inputs,
+    }), encoding="utf-8")
+    return path
+
+
+def setup_ignored_runtime_input_repo(case: support.FixtureCase, *, config: str) -> str:
+    """Create a repo where an untouched pytest reads a gitignored file, plus an unrelated module."""
+    case.write_config(config)
+    case.add_file(".gitignore", "__pycache__/\nruntime.txt\n")
+    case.add_file("runtime.txt", "ok\n")
+    case.add_file("a.py", "value = 1\n")
+    case.add_file(
+        "tests/test_runtime.py",
+        "from pathlib import Path\n\n"
+        "def test_reads_ignored_input():\n"
+        "    assert Path('runtime.txt').read_text(encoding='utf-8') == 'ok\\n'\n",
+    )
+    case.commit_all()
+    return case.git("rev-parse", "HEAD").stdout.strip()
+
+
+def setup_runtime_probe_repo(
+    case: support.FixtureCase,
+    *,
+    config: str,
+    ignored: str,
+    files: dict[str, str],
+) -> str:
+    """Create and commit a repo with ignored runtime fixtures and an unrelated module."""
+    case.write_config(config)
+    case.add_file(".gitignore", "__pycache__/\n" + ignored)
+    case.add_file("a.py", "value = 1\n")
+    for name, text in files.items():
+        case.add_file(name, text)
+    case.commit_all()
+    return case.git("rev-parse", "HEAD").stdout.strip()
+
+
+def write_sqlite_value(path: Path, value: int) -> None:
+    """Replace a one-row SQLite database fixture with the given integer value."""
+    path.unlink(missing_ok=True)
+    connection = sqlite3.connect(path)
+    try:
+        with connection:
+            connection.execute("create table t (v integer)")
+            connection.execute("insert into t values (?)", (value,))
+    finally:
+        connection.close()

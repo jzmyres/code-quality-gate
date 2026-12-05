@@ -84,6 +84,9 @@ measure_history = history.measure
 history_owners = history.history_owners
 PlanInputs = affected_scope.PlanInputs
 plan_preflight = affected_scope.plan_preflight
+preflight_suite_omission_reason = python_tests.preflight_omission_reason
+preflight_suite_plugins = python_tests.preflight_suite_plugins
+collect_preflight_tests = python_tests.collect_preflight_tests
 
 
 def _python_definitions(root: Path, path: str) -> list[str]:

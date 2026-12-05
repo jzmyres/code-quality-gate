@@ -57,6 +57,7 @@ class _Config(Protocol):
     pluginmanager: _PluginManager
     invocation_params: _Invocation
     rootpath: Path
+    option: Namespace
     workeroutput: _WorkerOutput
 
     def getoption(self, name: str) -> str:
@@ -270,7 +271,8 @@ class _Recorder:
         }
 
     def pytest_deselected(self, items: list[_Item]) -> None:
-        self.selected.update((item.nodeid, self.source(item)) for item in items)
+        if not vars(self.config.option).get("qg_affected_selection"):
+            self.selected.update((item.nodeid, self.source(item)) for item in items)
 
     def pytest_collection_finish(self, session: _Session) -> None:
         self.selected.update((item.nodeid, self.source(item)) for item in session.items)

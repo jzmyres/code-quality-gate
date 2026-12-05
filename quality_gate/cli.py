@@ -110,7 +110,11 @@ def _build_parser() -> argparse.ArgumentParser:
     check.add_argument(
         "--map", dest="map_path", metavar="PATH", help="write this run's repository map to PATH",
     )
-    check.add_argument("--test-map", metavar="PATH", help="write the pytest function map from a full run")
+    check.add_argument(
+        "--test-map",
+        metavar="PATH",
+        help="write a pytest function map from --full, or read one for --preflight",
+    )
     check.add_argument(
         "--json",
         action="store_true",
@@ -324,6 +328,7 @@ def _run_trusted_check(root: Path, args: _Options, invocation: _Invocation) -> i
                 only_ids=args.only,
                 scope=invocation.scope,
                 map_path=args.map_path,
+                test_map_path=Path(args.test_map) if args.test_map is not None else None,
             ),
         )
     finally:
@@ -381,16 +386,17 @@ def _requested_check_scope(args: _Options, invocation: _Invocation) -> None:
     _reject_preflight_options(args)
     _validate_record_options(args)
     if args.test_map is not None:
-        if not args.full:
-            raise UsageError("qg.py: --test-map: requires --full")
-        conflicts = {"--policy-from": args.policy_from, "--record": args.record, "--prune": args.prune}
-        for option, active in conflicts.items():
-            if active:
-                raise UsageError(f"qg.py: --test-map: cannot be combined with {option}")
-        if args.map_path is not None and Path(args.map_path).resolve() == Path(args.test_map).resolve():
-            raise UsageError(
-                f"qg.py: --test-map: cannot write to the same destination as --map ({Path(args.test_map).resolve()})"
-            )
+        if not args.full and not args.preflight:
+            raise UsageError("qg.py: --test-map: requires --full or --preflight")
+        if args.full:
+            conflicts = {"--policy-from": args.policy_from, "--record": args.record, "--prune": args.prune}
+            for option, active in conflicts.items():
+                if active:
+                    raise UsageError(f"qg.py: --test-map: cannot be combined with {option}")
+            if args.map_path is not None and Path(args.map_path).resolve() == Path(args.test_map).resolve():
+                raise UsageError(
+                    f"qg.py: --test-map: cannot write to the same destination as --map ({Path(args.test_map).resolve()})"
+                )
     if args.full and (args.only is not None or args.base is not None):
         raise UsageError("qg.py: --full: cannot be combined with --only or --base")
     _reject_partial_options(args)

@@ -39,7 +39,10 @@ from .adapters import (
     language_drivers,
     measure_change_cost,
     measure_history,
+    collect_preflight_tests,
     plan_preflight,
+    preflight_suite_omission_reason,
+    preflight_suite_plugins,
     validate_contract_selection,
 )
 from .files import (
@@ -121,7 +124,14 @@ from .runner import (
     publication_directory,
     temporary_directory,
 )
-from .test_map import map_revision, merge_test_functions, write_test_map
+from .test_map import (
+    map_revision,
+    merge_suite_inputs,
+    merge_test_functions,
+    merge_test_inputs,
+    read_test_map,
+    write_test_map,
+)
 from .tools import TOOL_RESOLUTIONS, ResolvedTool, default_lock_path
 from .trust import (
     RevisionPolicyError,
@@ -297,6 +307,7 @@ class _FinalizeSelection:
     baselines: gate_result.Baselines | None
     layer_order: gate_result.LayerOrderReport
     only_selected: list[str] | None = None
+    test_map_path: Path | None = None
     preflight: gate_result.PreflightReport | None = None
     record_test_map: bool = False
 
@@ -309,6 +320,7 @@ class _RunSelection:
     json_output: bool
     map_requested: bool = False
     record_test_map: bool = False
+    test_map_path: Path | None = None
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -1430,12 +1442,17 @@ def _selected_check_ids(config: Config, only_ids: list[str] | None) -> list[str]
 
 
 def _preflight_selection(
-    config: Config,
+    root: Path, config: Config,
 ) -> tuple[list[str], list[gate_result.PreflightUncovered]]:
     closures = _requirement_closures(config)
     uncovered: dict[str, str] = {}
     for check_id, check in config.checks.items():
         descriptor = _check_descriptor(check)
+        if check.adapter == AdapterName.PYTHON_TESTS:
+            omission = preflight_suite_omission_reason(root, check)
+            if omission is not None:
+                uncovered[check_id] = omission
+                continue
         if descriptor.preflight == PreflightPart.NOT_COVERED:
             if descriptor.requires_tests or descriptor.requires_adapter is not None:
                 uncovered[check_id] = "requires suite evidence"
@@ -1465,14 +1482,38 @@ def _preflight_report(
     affected: AffectedScope,
     identity: tuple[str, str],
 ) -> gate_result.PreflightReport:
+    uncovered = {entry["id"]: entry["reason"] for entry in not_covered}
+    if affected.suite_not_covered_reason is not None:
+        for check_id in covered:
+            if config.checks[check_id].adapter == AdapterName.PYTHON_TESTS:
+                uncovered[check_id] = affected.suite_not_covered_reason
+        closures = _requirement_closures(config)
+        for check_id in covered:
+            if check_id in uncovered:
+                continue
+            missing = [dep for dep in config.checks if dep in closures[check_id] and dep in uncovered]
+            if missing:
+                uncovered[check_id] = f"requires uncovered check {', '.join(missing)}"
     measurements = {}
     for check_id in covered:
-        part = _check_descriptor(config.checks[check_id]).preflight
-        measured = "affected" if (part == PreflightPart.SCOPED and not affected.widened) else "tree"
-        measurements[check_id] = gate_result.PreflightCheckMeasurement(
+        if check_id in uncovered:
+            continue
+        check = config.checks[check_id]
+        part = _check_descriptor(check).preflight
+        reason = affected.suite_widened_reason if check.adapter == AdapterName.PYTHON_TESTS else None
+        measured = "affected" if part == PreflightPart.SCOPED and not affected.widened and reason is None else "tree"
+        measurement = gate_result.PreflightCheckMeasurement(
             part=part,
             measured=measured,
         )
+        if reason is not None:
+            measurement["reason"] = reason
+        measurements[check_id] = measurement
+    final_not_covered = [
+        gate_result.PreflightUncovered(id=check_id, reason=uncovered[check_id])
+        for check_id in config.checks
+        if check_id in uncovered
+    ]
     gate_commit, tools_lock_sha256 = identity
     return gate_result.PreflightReport(
         gate_commit=gate_commit,
@@ -1480,7 +1521,8 @@ def _preflight_report(
         affected=affected.to_json(),
         affected_files=list(affected.affected_files()),
         checks=measurements,
-        not_covered=not_covered,
+        not_covered=final_not_covered,
+        test_ownership="static_and_map" if affected.map_used else "static",
         widened=affected.widened,
         widened_reason=affected.widened_reason,
     )
@@ -1538,7 +1580,19 @@ def _check_command(
             root, config, inventory=_InventoryCodes(classes=classes, inventory_code=code),
         )
         changed_paths = selection.scope.changed or ()
+        test_map = None
+        if selection.test_map_path is not None:
+            judged = selection.scope.judged.base
+            assert judged is not None
+            test_map = read_test_map(
+                selection.test_map_path.expanduser(), commit=judged.commit,
+                policy_sha256=config.policy_sha256,
+            )
         if code == 0:
+            suites = [
+                config.checks[name] for name in selection.selected or ()
+                if config.checks[name].adapter == AdapterName.PYTHON_TESTS
+            ]
             affected = plan_preflight(
                 PlanInputs(
                     root=root,
@@ -1548,6 +1602,9 @@ def _check_command(
                     drivers=language_drivers(),
                     graph_cache=graph_cache,
                     protected_changes=changed_protected_inputs,
+                    test_map=test_map,
+                    collect_tests=lambda: collect_preflight_tests(root, suites),
+                    suite_plugins=preflight_suite_plugins(root, suites),
                 ),
                 changed_paths,
             )
@@ -1556,6 +1613,17 @@ def _check_command(
                 changed=tuple(sorted(changed_paths)), dependent=(), owning_tests=(),
             )
     owners = history_owners(config, files, classes) if config.history is not None and code == 0 else {}
+    selected_ids = selection.selected
+    if affected is not None and affected.suite_not_covered_reason is not None and selected_ids is not None:
+        omitted_suites = {
+            check_id for check_id in selected_ids
+            if config.checks[check_id].adapter == AdapterName.PYTHON_TESTS
+        }
+        closures = _requirement_closures(config)
+        selected_ids = [
+            check_id for check_id in selected_ids
+            if check_id not in omitted_suites and closures[check_id].isdisjoint(omitted_suites)
+        ]
     token = _PRUNE_TARGETS.set(frozenset(_expand_prune_ids(config, selection.prune_ids)))
     try:
         run_policy_checks(
@@ -1564,7 +1632,7 @@ def _check_command(
                 record_test_map=selection.record_test_map,
             ),
             selection=CheckSelectionPlan(
-                selected_ids=selection.selected,
+                selected_ids=selected_ids,
                 base_override=selection.scope.judged,
                 affected=affected,
                 graph_cache=graph_cache,
@@ -1741,7 +1809,7 @@ def _run_check_engine(
     only_selected: list[str] | None
     not_covered: list[gate_result.PreflightUncovered] = []
     if preflight:
-        selected, not_covered = _preflight_selection(config)
+        selected, not_covered = _preflight_selection(root, config)
         only_selected = None
     else:
         selected = _selected_check_ids(config, selection.only_ids)
@@ -1769,6 +1837,7 @@ def _run_check_engine(
                 baselines=baselines,
                 layer_order=order,
                 record_test_map=selection.record_test_map,
+                test_map_path=selection.test_map_path,
             )
             owners, affected = _check_command(root, config, results, selection=finalize_selection)
             if preflight:
@@ -1870,10 +1939,12 @@ def _check_selection(root: Path, options: CheckOptions) -> _RunSelection:
     scope = _check_scope(
         root, options.scope, options.only_ids, requested, recording=options.record is not None,
     )
+    is_preflight = scope.name == "preflight"
     return _RunSelection(
         requested=requested, only_ids=options.only_ids, scope=scope,
         json_output=options.json_output, map_requested=options.map_path is not None,
-        record_test_map=options.test_map_path is not None,
+        record_test_map=options.test_map_path is not None and not is_preflight,
+        test_map_path=options.test_map_path if is_preflight else None,
     )
 
 
@@ -2070,21 +2141,32 @@ def _publish_test_map(
     recorded = [row for row in results if row.recorded_test_functions]
     if not recorded:
         raise UsageError(f"--test-map {path}: expected a completed pytest suite, got no function records")
-    missing = [row for row in recorded if row.test_functions is None]
+    missing = [row for row in recorded if row.test_functions is None or row.test_inputs is None]
     if missing:
         details = ", ".join(f"{row.id} ({row.outcome})" for row in missing)
         raise UsageError(
             f"--test-map {path}: expected function records from every recorded pytest suite, "
             f"missing {details}"
         )
-    parts = [row.test_functions for row in recorded if row.test_functions is not None]
+    function_parts = [row.test_functions for row in recorded if row.test_functions is not None]
+    input_parts = [row.test_inputs for row in recorded if row.test_inputs is not None]
+    suite_input_parts = [row.suite_inputs for row in recorded]
     try:
-        tests = merge_test_functions(parts)
+        tests = merge_test_functions(function_parts)
+        inputs = merge_test_inputs(input_parts)
+        suite_inputs = merge_suite_inputs(suite_input_parts)
     except ValueError as error:
         raise UsageError(f"--test-map {path}: {error}") from error
     if config.policy_sha256 is None:
         raise UsageError(f"--test-map {path}: expected the loaded policy SHA-256, got no digest")
-    write_test_map(path, commit=commit, policy_sha256=config.policy_sha256, tests=tests)
+    write_test_map(
+        path,
+        commit=commit,
+        policy_sha256=config.policy_sha256,
+        tests=tests,
+        inputs=inputs,
+        suite_inputs=suite_inputs,
+    )
 
 
 def command_check(
@@ -2096,7 +2178,7 @@ def command_check(
 ) -> int:
     """Run policy checks and publish the chosen report, returning the corresponding process status."""
     selection = _check_selection(root, options)
-    test_map = options.test_map_path
+    test_map = options.test_map_path if selection.record_test_map else None
     map_commit = map_revision(root, test_map) if test_map is not None else None
     json_output = selection.json_output
     record = options.record

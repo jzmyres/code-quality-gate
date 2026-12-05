@@ -85,7 +85,7 @@ from .runner import (
     execution_outcome,
     mark_step,
 )
-from .test_map import TestFunctions
+from .test_map import InputDigests, TestFunctions, TestInputs
 
 PASS = "pass"
 FAIL = "fail"
@@ -251,6 +251,7 @@ class TestResourceReport(TypedDict):
 class _SuiteReportFields(TypedDict, total=False):
     test_results: list[TestResultRow]
     test_resources: TestResourceReport
+    tests_unowned: int
 
 
 class _CheckReportFields(_SuiteReportFields, total=False):
@@ -320,6 +321,8 @@ class CheckResult:
     resolved_base: str | None = None
     declared_location_coverage: str = "none"
     test_functions: TestFunctions | None = None
+    test_inputs: TestInputs | None = None
+    suite_inputs: InputDigests | None = None
     recorded_test_functions: bool = False
 
     def is_satisfied(self) -> bool:
@@ -1526,6 +1529,7 @@ class PreflightCheckMeasurement(TypedDict):
     """Describe what one covered check measured during a preflight run."""
     part: str
     measured: str
+    reason: NotRequired[str]
 
 
 def preflight_identity(lock: Path) -> tuple[str, str]:
@@ -1546,6 +1550,7 @@ class PreflightReport(TypedDict):
     affected_files: list[str]
     checks: dict[str, PreflightCheckMeasurement]
     not_covered: list[PreflightUncovered]
+    test_ownership: Literal["static", "static_and_map"]
     widened: bool
     widened_reason: str | None
 

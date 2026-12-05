@@ -18,6 +18,7 @@ from .files import SOURCE_LANGUAGE_BY_SUFFIX, read_regular, source_languages
 from .graph_evidence import AffectedScope as AffectedScope
 from .graph_evidence import AlwaysAffectedImport, DependencyEvidence, Edge, Extraction, GraphCache
 from .policy import RATCHET_BUDGET_SECONDS, Config, GateError
+from .test_map import InputDigests, TestInputs, TestMap, hash_file_or_missing
 
 class _PreflightRefusalError(GateError):
     """Raised when the planner cannot soundly determine the affected scope."""
@@ -36,6 +37,9 @@ class PlanInputs:
     drivers: Mapping[str, languages.Language]
     graph_cache: GraphCache | None = None
     protected_changes: Callable[[Config, Iterable[str]], list[str]] | None = None
+    test_map: TestMap | None = None
+    collect_tests: Callable[[], tuple[dict[str, str], str | None]] | None = None
+    suite_plugins: tuple[str, ...] = ()
 
 
 def _is_code_path(path: str, config: Config, classes: Mapping[str, str]) -> bool:
@@ -92,10 +96,6 @@ def _transitive_importers(changed: set[str], edges: list[Edge]) -> set[str]:
                 seen.add(source)
                 queue.append(source)
     return seen - changed
-
-
-def _is_test_file(path: str) -> bool:
-    return languages.is_native_test_path(path, frozenset())
 
 
 def _read_python(root: Path, path: str) -> str:
@@ -175,7 +175,7 @@ def _python_test_mentions(root: Path, test_path: str) -> tuple[set[str], set[str
 
 
 def _reference_owning_tests(
-    inputs: PlanInputs, python_files: set[str], targets: set[str], already_owned: set[str],
+    inputs: PlanInputs, python_files: set[str], targets: set[str], test_files: frozenset[str],
 ) -> set[str]:
     target_python = sorted(targets & python_files)
     if not target_python:
@@ -187,9 +187,7 @@ def _reference_owning_tests(
         target_modules.update(identities.get(path, ()))
     target_defs = _python_defined_names(inputs.root, target_python)
     extra: set[str] = set()
-    for test_path in sorted(python_files):
-        if test_path in already_owned or not _is_test_file(test_path):
-            continue
+    for test_path in sorted(python_files & test_files):
         names, modules = _python_test_mentions(inputs.root, test_path)
         if not target_modules.isdisjoint(modules) or (target_defs and not target_defs.isdisjoint(names)):
             extra.add(test_path)
@@ -302,6 +300,7 @@ def plan_preflight(inputs: PlanInputs, changed_paths: Iterable[str]) -> Affected
     changed = tuple(sorted(set(changed_paths)))
     protected_changes = inputs.protected_changes
     triggers = protected_changes(inputs.config, changed) if protected_changes is not None else []
+    map_used = inputs.test_map is not None
     if triggers:
         return AffectedScope(
             changed=changed,
@@ -311,6 +310,7 @@ def plan_preflight(inputs: PlanInputs, changed_paths: Iterable[str]) -> Affected
             graph_evaluated=False,
             widened=True,
             widened_reason=f"whole-tree change: {', '.join(triggers)}",
+            map_used=map_used,
         )
     inventory_set = frozenset(inputs.inventory_files)
     changed_set = set(changed)
@@ -345,27 +345,134 @@ def plan_preflight(inputs: PlanInputs, changed_paths: Iterable[str]) -> Affected
         ) from error
     always_affected = _always_affected(extraction)
     unknown = {item["file"] for item in always_affected}
-    if not changed_code:
-        return AffectedScope(
-            changed=changed,
-            dependent=(),
-            owning_tests=tuple(sorted(filter(_is_test_file, unknown))),
-            always_affected=always_affected,
-        )
-    deleted = [path for path in changed if path not in inventory_set]
+    importers = unknown - changed_set
     python_files = {path for path, language in sources.items() if language == languages.PYTHON}
-    _refuse_deleted_importers(inputs, python_files, deleted, extraction)
     all_edges = [*extraction.edges, *symlink_edges]
-    importers = unknown | _transitive_importers(changed_set | unknown, all_edges)
-    importers -= changed_set
-    dependent = sorted(path for path in importers if not _is_test_file(path))
-    owning = {path for path in importers if _is_test_file(path)}
-    owning.update(path for path in changed if path in inventory_set and _is_test_file(path))
-    owning.update(_reference_owning_tests(inputs, python_files, changed_set | set(dependent), owning))
-    owning_tests = sorted(owning)
+    if changed_code:
+        _refuse_deleted_importers(inputs, python_files, sorted(changed_set - inventory_set), extraction)
+        importers.update(_transitive_importers(changed_set | unknown, all_edges) - changed_set)
+    suite_reason = _suite_ownership_gap(changed, source_kinds)
+    recorded_inputs = inputs.test_map.inputs if inputs.test_map is not None else None
+    if suite_reason is None and inputs.test_map is not None and recorded_inputs is not None:
+        suite_reason = _suite_input_gap(inputs.root, inputs.test_map.suite_inputs)
+    discovered_tests: dict[str, str] = {}
+    if suite_reason is None and inputs.collect_tests is not None and (
+        changed_code or unknown or inputs.test_map is not None
+    ):
+        discovered_tests, suite_reason = inputs.collect_tests()
+    test_files = frozenset(discovered_tests.values())
+    if suite_reason is None and changed_code:
+        suite_reason = _unindexed_python_gap(inputs, changed_set - test_files, python_files)
+    if suite_reason is None and changed_code:
+        suite_reason = _implicit_runner_gap(inputs, (changed_set | importers) & python_files, python_files)
+    dependent = importers - test_files
+    owning = (importers | changed_set) & test_files
+    if changed_code:
+        owning.update(_reference_owning_tests(
+            inputs, python_files, changed_set | dependent, test_files - owning,
+        ))
+    affected = changed_set | dependent | unknown
+    mapped_set = {
+        node for node, files in (inputs.test_map.tests if inputs.test_map is not None else {}).items()
+        if files.keys() & affected
+    }
+    if recorded_inputs is not None:
+        mapped_set.update(_changed_input_nodes(inputs.root, recorded_inputs))
+    mapped = tuple(sorted(mapped_set))
+    suite_not_covered_reason: str | None = None
+    if suite_reason is None:
+        if recorded_inputs is None:
+            suite_not_covered_reason = "per-test inputs not recorded"
+        else:
+            affected_file_set = affected | owning
+            if any(
+                node not in recorded_inputs
+                for node, path in discovered_tests.items()
+                if path not in affected_file_set and node not in mapped_set
+            ):
+                suite_not_covered_reason = "per-test inputs not recorded"
     return AffectedScope(
         changed=changed,
-        dependent=tuple(dependent),
-        owning_tests=tuple(owning_tests),
+        dependent=tuple(sorted(dependent)),
+        owning_tests=tuple(sorted(owning)),
         always_affected=always_affected,
+        mapped_tests=mapped,
+        map_used=map_used,
+        suite_widened_reason=suite_reason,
+        suite_not_covered_reason=suite_not_covered_reason,
     )
+
+
+def _suite_input_gap(root: Path, suite_inputs: InputDigests | None) -> str | None:
+    if suite_inputs is None:
+        return "suite-level inputs not fully recorded"
+    changed = [
+        rel_path for rel_path, expected in sorted(suite_inputs.items())
+        if expected is None or hash_file_or_missing(root / rel_path) != expected
+    ]
+    return f"changed or missing suite-level inputs: {', '.join(changed)}" if changed else None
+
+
+def _changed_input_nodes(root: Path, recorded_inputs: TestInputs) -> set[str]:
+    selected: set[str] = set()
+    digests: dict[str, str | None] = {}
+    for node, file_digests in recorded_inputs.items():
+        if file_digests is None:
+            selected.add(node)
+            continue
+        for rel_path, expected in file_digests.items():
+            if expected is None:
+                selected.add(node)
+                break
+            if rel_path not in digests:
+                digests[rel_path] = hash_file_or_missing(root / rel_path)
+            if digests[rel_path] != expected:
+                selected.add(node)
+                break
+    return selected
+
+
+def _implicit_runner_gap(
+    inputs: PlanInputs, affected_python: set[str], python_files: set[str],
+) -> str | None:
+    if inputs.suite_plugins and affected_python:
+        imports = module_graph.PythonImports.from_repository(
+            inputs.root, inputs.config.python_import_roots,
+        )
+        identities = imports.identities(python_files)
+        plugin_set = set(inputs.suite_plugins)
+        matched = sorted(
+            path for path in affected_python
+            if identities.get(path, frozenset()) & plugin_set
+        )
+        if matched:
+            return f"changed implicit pytest plugin: {', '.join(matched)}"
+    load_tests_hooks: list[str] = []
+    for path in sorted(affected_python):
+        tree = _parse_python(inputs.root, path)
+        if any(isinstance(node, ast.FunctionDef) and node.name == "load_tests" for node in tree.body):
+            load_tests_hooks.append(path)
+    if load_tests_hooks:
+        return f"changed unittest load_tests hook: {', '.join(load_tests_hooks)}"
+    return None
+
+
+def _suite_ownership_gap(changed: tuple[str, ...], kinds: Mapping[str, str | None]) -> str | None:
+    unknown = [
+        path for path in changed
+        if kinds.get(path) != languages.PYTHON
+        or PurePosixPath(path).name in {"conftest.py", "__init__.py"}
+    ]
+    return f"static ownership cannot place: {', '.join(unknown)}" if unknown else None
+
+
+def _unindexed_python_gap(
+    inputs: PlanInputs, changed_non_tests: set[str], python_files: set[str],
+) -> str | None:
+    targets = sorted(changed_non_tests & python_files)
+    if not targets:
+        return None
+    imports = module_graph.PythonImports.from_repository(inputs.root, inputs.config.python_import_roots)
+    identities = imports.identities(python_files)
+    unindexed = [path for path in targets if not identities.get(path)]
+    return f"static ownership cannot place: {', '.join(unindexed)}" if unindexed else None

@@ -737,6 +737,22 @@ Top-level keys:
   A check's `part` is `scoped` or `whole`. Its `measured` value is `affected` when a scoped check
   measures its policy selection intersected with `affected_files`, and `tree` when it uses its full
   policy selection. Whole checks and covered checks in a widened preflight report `tree`.
+  A scoped suite intersects its discovery with static file ownership, mapped
+  pytest node IDs from `--test-map PATH`, and tests whose recorded runtime inputs
+  are missing, have a changed SHA-256 digest, or are marked incomplete (`null`)
+  (see [pytest test maps](#pytest-test-maps)). A changed, missing, or incomplete
+  (`null`) `suite_inputs` entry widens the suite (`measured: tree`) so every test runs.
+  Its check result includes `tests_unowned`, the number of discovered
+  tests omitted. `test_ownership` is `static` by default and `static_and_map` when an
+  explicit function map was read.
+  Only the pytest plugin records runtime inputs, so unittest and bundled-runner suites
+  are reported in `not_covered` with reason `per-test inputs not recorded` whenever
+  preflight omits any of their tests. The same reason applies when a scoped pytest suite
+  has any omitted test without recorded runtime inputs (no map, a map without `inputs`,
+  or a test absent from `inputs`).
+  If static ownership cannot place a path, the suite reports `measured: tree` and a `reason`.
+  A complete selection that owns no tests reports `outcome: not_applicable` with
+  `reason: "no affected tests"` and zero executed tests.
   A changed protected input widens the measurement and names the path in `widened_reason` (noting
   when a path is the gate's own root inside the evaluated repository, equal to or under that root
   whether checked-in files or a submodule gitlink; a gate outside the repository adds no path).
@@ -1011,6 +1027,16 @@ A successful local `check --full --test-map PATH` writes a separate UTF-8 JSON o
 `policy_sha256` is the SHA-256 digest of the loaded policy bytes.
 `tests` maps pytest node IDs to objects keyed by repository-relative source path.
 Each value is an array of distinct code-object qualified names from that path.
+`inputs` maps each recorded pytest node ID either to `null` (inputs not fully
+recorded for that test) or to an object keyed by repository-relative path opened
+during that test (tracked and gitignored files alike, recording both the lexical
+path as opened and any in-repo resolved symlink target); each path value is the
+lowercase SHA-256 hex digest of the file's bytes at record time, or `null` when
+the opened path was missing at record time.
+`suite_inputs` is either `null` (suite-level inputs not fully recorded) or an
+object with the same repository-relative path-to-digest format for files opened
+during collection/import of test modules, session start, or setup of any fixture
+whose scope is wider than `function`.
 
 ```json
 {
@@ -1021,14 +1047,50 @@ Each value is an array of distinct code-object qualified names from that path.
       "pkg/item.py": ["Item.read"],
       "tests/test_item.py": ["test_item"]
     }
-  }
+  },
+  "inputs": {
+    "tests/test_item.py::test_item": {
+      "data/fixture.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "suite_inputs": {}
 }
 ```
 
 A changed file can be matched to every test with an entry for that path.
-Each local xdist worker contributes its own node records. Duplicate node IDs are
-an error, and every recorded pytest suite must pass before a map is published.
-Code executed before test setup or inside child Python processes has no node ID.
+Each local xdist worker contributes its own node and suite-level records; any
+incomplete (`null`) worker `suite_inputs` marks the merged `suite_inputs` as
+`null`. Duplicate node IDs are an error, and every recorded pytest suite must
+pass before a map is published.
+
+The preflight reader (`check --preflight --diff-base REV --test-map PATH`,
+including with `--policy-from`) requires both stamps to match its inputs. A mismatch
+is an error with the map path, the field, the expected stamp and the actual stamp.
+The reader returns the function records as written, including qualified names, and
+the optional `inputs` and `suite_inputs` fields (both absent on maps recorded before
+runtime-input recording; when `inputs` is present, `suite_inputs` is required).
+Preflight widens the suite when `suite_inputs` is `null` or any suite-level input is
+missing or changed, and unions mapped node IDs whose recorded files intersect the
+affected files with static ownership and with every test whose recorded `inputs`
+entry is `null` or contains a missing (`null` at record time or absent during
+preflight) or changed SHA-256 digest. In practice, any wider-than-function fixture or
+code run while test modules load that starts a child process, calls `sqlite3.connect`,
+or lists a directory inside the repository makes `suite_inputs` `null`, so every
+preflight of that map runs the whole suite (still sound, no selection benefit; for
+example, a session-scoped fixture that runs `git`). Moving that work into a
+function-scoped fixture or the test itself limits always-selected status to the tests
+that use it. When a scoped suite has any omitted test without recorded inputs,
+preflight reports the suite in `not_covered` with reason
+`per-test inputs not recorded`.
+
+Known runtime-input limits not caught by this mechanism: existence or `stat`-only
+checks with no `open` (Python emits no `open` audit event); one test writing a file
+that another, unselected test reads (digests are compared before any test runs); reads
+with no repository frame on the call stack, such as a fixture in an installed pytest
+plugin reading a repository file (the recorder counts only repository-initiated events
+via `_is_repo_initiated` in `quality_gate/pytest_map.py`); and reads done by native
+code without a Python-level `open` audit event, such as an extension module opening or
+mapping a file itself (`sqlite3.connect` is the handled exception).
 
 #### Failing-first test evidence
 

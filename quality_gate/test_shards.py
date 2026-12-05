@@ -46,7 +46,7 @@ if not __package__:
     sys.modules[__package__] = support
 
 from .run_state import Failure, FailureKind
-from .suite_probe import describe_failure
+from .suite_probe import AFFECTED_TESTS_OPTION, AffectedTests, describe_failure
 
 FAILED_OUTCOMES = ("unexpected success", "failure", "error")
 EVENT_OUTCOMES = ("passed", "skipped", "expected failure", *FAILED_OUTCOMES)
@@ -914,6 +914,9 @@ def _print_summary(ran: int, elapsed: float, status: str) -> None:
     print(status)
 
 
+_NO_TESTS_EXECUTED = 5
+
+
 def _summary(reports: list[_WorkerReport], elapsed: float) -> int:
     records = sorted(_records(reports), key=record_position)
     events = list(_events(records, reports))
@@ -924,7 +927,7 @@ def _summary(reports: list[_WorkerReport], elapsed: float) -> int:
     failed, status = _summary_status(counts)
     if ran == 0 and not counts["skipped"]:
         _print_summary(ran, elapsed, status if failed else "NO TESTS RAN")
-        return 5
+        return _NO_TESTS_EXECUTED
     _print_summary(ran, elapsed, status)
     return int(failed)
 
@@ -952,6 +955,7 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("-j", "--workers", type=int)
     selection = parser.add_mutually_exclusive_group()
     selection.add_argument("--only", metavar="ID")
+    selection.add_argument(AFFECTED_TESTS_OPTION, type=Path, help=argparse.SUPPRESS)
     selection.add_argument("--worker", nargs=2, help=argparse.SUPPRESS)
     parser.add_argument("--result-report", type=Path, metavar="PATH")
     parser.add_argument("--python-prefix", type=_worker_prefix, metavar="JSON")
@@ -964,6 +968,7 @@ class _ShardOptions:
     pattern: str
     workers: int | None
     only: str | None
+    qg_affected_tests: Path | None
     worker: list[str] | None
     result_report: Path | None
     python_prefix: list[str] | None
@@ -1009,9 +1014,26 @@ def _parallel_blocks(
     return None if len(blocks) == 1 else blocks
 
 
+def _affected_cases(tests: list[unittest.TestCase], request: Path) -> list[unittest.TestCase]:
+    ownership = AffectedTests.read(request)
+    ids = _test_ids(tests)
+    paths, errors, _ = _unittest_collection(tests, ids, capture_source=False)
+    if errors:
+        raise ValueError(f"unittest discovery failed: {errors}")
+    selected = [
+        case for case, name in zip(tests, ids, strict=True) if ownership.owns(name, paths[name])
+    ]
+    AffectedTests.report(request).write_text(str(len(tests) - len(selected)), encoding="utf-8")
+    return selected
+
+
 def _run(options: _ShardOptions) -> tuple[list[str], list[_WorkerReport]]:
     with open(os.devnull, "w", encoding="utf-8") as output, _quiet(output):
         tests = _discover(options.start, options.pattern)
+        if options.qg_affected_tests is not None:
+            tests = _affected_cases(tests, options.qg_affected_tests)
+            ids = _test_ids(tests)
+            return ids, [_execute(tests, ids)]
         ids = _test_ids(tests)
         if options.only is not None:
             return ids, [_execute(tests, ids, _selected_positions(ids, options.only))]
@@ -1039,6 +1061,8 @@ def main(argv: list[str] | None = None) -> int:
                   file=sys.stderr)
         return 1
     status = _summary(reports, time.monotonic() - start)
+    if status == _NO_TESTS_EXECUTED and options.qg_affected_tests is not None and not ids:
+        status = 0
     return _write_result_report(options.result_report, ids, reports, status)
 
 
@@ -1058,17 +1082,24 @@ class _TimedUnittestRunner(unittest.TextTestRunner):
         )
 
 
-def _run_unittest_selection(report: Path, only: str, arguments: list[str]) -> int:
+def _run_unittest_selection(
+    report: Path, arguments: list[str], *, only: str | None = None, request: Path | None = None,
+) -> int:
     start = time.monotonic()
     try:
         tests = _unittest_discovery("unittest", arguments, unittest.TestLoader())
+        if request is not None:
+            tests = _affected_cases(tests, request)
         ids = _test_ids(tests)
         reports = [_execute(tests, ids, _selected_positions(ids, only))]
         _validate_reports(ids, reports, only=only)
     except (ValueError, ImportError, OSError) as error:
         print(f"unittest shards: {error}", file=sys.stderr)
         return 1
-    return _write_result_report(report, ids, reports, _summary(reports, time.monotonic() - start))
+    status = _summary(reports, time.monotonic() - start)
+    if status == _NO_TESTS_EXECUTED and request is not None and not ids:
+        status = 0
+    return _write_result_report(report, ids, reports, status)
 
 
 def _run_unittest(argv: list[str]) -> int:
@@ -1078,13 +1109,16 @@ def _run_unittest(argv: list[str]) -> int:
         if len(arguments) < 2:
             print("unittest shards: --only: expected a test ID", file=sys.stderr)
             return 1
-        return _run_unittest_selection(Path(report), arguments[1], arguments[2:])
+        return _run_unittest_selection(Path(report), arguments[2:], only=arguments[1])
+    if arguments[:1] == [AFFECTED_TESTS_OPTION]:
+        _, request, *arguments = arguments
+        return _run_unittest_selection(Path(report), arguments, request=Path(request))
     program = unittest.TestProgram(
         module=None, argv=["python -m unittest", *arguments], testRunner=_TimedUnittestRunner, exit=False,
     )
     result = program.result
     assert isinstance(result, _ShardResult)
-    status = int(not result.wasSuccessful()) if result.testsRun or result.skipped else 5
+    status = int(not result.wasSuccessful()) if result.testsRun or result.skipped else _NO_TESTS_EXECUTED
     return _write_result_report(
         Path(report), result.ids,
         [{"ids": result.ids, "records": result.records, "fixtures": result.fixtures}],

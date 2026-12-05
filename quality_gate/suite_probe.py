@@ -27,6 +27,7 @@ if not __package__:
     support.__path__ = [str(Path(__file__).resolve().parent)]
     sys.modules[__package__] = support
 
+from .json_input import array, field, load_json
 from .run_state import Failure, FailureKind
 
 
@@ -423,9 +424,40 @@ def _probe_main(argv: list[str]) -> None:
     request.report.write_text(json.dumps(evidence), encoding="utf-8")
 
 
+AFFECTED_TESTS_OPTION = "--qg-affected-tests"
+
+
+@dataclass(frozen=True)
+class AffectedTests:
+    """Exchange planned file and node ownership and the runner's omission count."""
+
+    files: frozenset[str]
+    nodes: frozenset[str]
+
+    @classmethod
+    def read(cls, path: Path) -> AffectedTests:
+        """Read the adapter's file and node selection request."""
+        files, nodes = array(load_json(path.read_text(encoding="utf-8")), "test selection")
+        return cls(
+            frozenset(field(item, str, "test file") for item in array(files, "test files")),
+            frozenset(field(item, str, "test node") for item in array(nodes, "test nodes")),
+        )
+
+    def owns(self, name: str, path: str) -> bool:
+        """Match static defining files and coverage-backed test identifiers."""
+        return path in self.files or name in self.nodes
+
+    @staticmethod
+    def report(path: Path) -> Path:
+        """Locate the omission count alongside the selection request."""
+        return path.with_suffix(".unowned")
+
+
 class _PytestSelection:
-    def __init__(self, node_id: str) -> None:
+    def __init__(self, node_id: str | None, request: Path | None) -> None:
         self.node_id = node_id
+        self.request = request
+        self.omitted = 0
 
     def pytest_configure(self, config: _PytestConfig) -> None:
         """Disable distribution before xdist's configure hook consults dist."""
@@ -434,30 +466,52 @@ class _PytestSelection:
         options["dist"] = "no"
 
     def pytest_sessionstart(self, session: _PytestSession) -> None:
-        session.config.args[:] = [self.node_id]
-        vars(session.config.option)["pyargs"] = False
+        if self.node_id is not None:
+            session.config.args[:] = [self.node_id]
+            vars(session.config.option)["pyargs"] = False
+        if self.request is not None:
+            vars(session.config.option)["qg_affected_selection"] = True
 
-    def pytest_collection_finish(self, session: _PytestSession) -> None:
-        session.items[:] = [item for item in session.items if item.nodeid == self.node_id]
+    def pytest_collection_modifyitems(self, items: list[_PytestItem]) -> None:
+        if self.request is None:
+            items[:] = [item for item in items if item.nodeid == self.node_id]
+            return
+        ownership = AffectedTests.read(self.request)
+        selected = [
+            item for item in items
+            if ownership.owns(item.nodeid, _relative_source(item.path))
+        ]
+        self.omitted = len(items) - len(selected)
+        items[:] = selected
+        AffectedTests.report(self.request).write_text(str(self.omitted), encoding="utf-8")
 
 
 def _pytest_run(argv: list[str]) -> int:
     report, *arguments = argv
     only = None
     if arguments[:1] == ["--only"]:
+        if len(arguments) < 2:
+            raise ValueError("expected a pytest node ID after --only")
         only, arguments = arguments[1], arguments[2:]
+    request = None
+    if arguments[:1] == [AFFECTED_TESTS_OPTION]:
+        _, filename, *arguments = arguments
+        request = Path(filename)
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     sys.path.insert(1, str(Path.cwd()))
     pytest = import_module("pytest")
-    plugins: list[_PytestSelection] = []
-    if only is not None:
+    selection = None
+    if only is not None or request is not None:
         pytest.hookimpl(tryfirst=True)(_PytestSelection.pytest_configure)
-        pytest.hookimpl(tryfirst=True)(_PytestSelection.pytest_collection_finish)
-        plugins.append(_PytestSelection(only))
-    return int(pytest.main(
+        pytest.hookimpl(tryfirst=True)(_PytestSelection.pytest_collection_modifyitems)
+        selection = _PytestSelection(only, request)
+    status = int(pytest.main(
         ["-p", "quality_gate.pytest_cost", "--qg-cost-report", report, *arguments],
-        plugins=plugins,
+        plugins=[selection] if selection is not None else [],
     ))
+    if status == pytest.ExitCode.NO_TESTS_COLLECTED and selection is not None and selection.omitted:
+        return 0
+    return status
 
 
 if __name__ == "__main__":

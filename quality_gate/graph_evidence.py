@@ -218,6 +218,10 @@ class AffectedScope:
     graph_evaluated: bool = True
     widened: bool = False
     widened_reason: str | None = None
+    mapped_tests: tuple[str, ...] = ()
+    map_used: bool = False
+    suite_widened_reason: str | None = None
+    suite_not_covered_reason: str | None = None
 
     def affected_files(self) -> tuple[str, ...]:
         """Return every path in the preflight selection in sorted order."""
