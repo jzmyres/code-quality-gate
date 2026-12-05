@@ -723,6 +723,34 @@ class RepoMapTests(FixtureCase):
              "debt": unavailable, "clean": unavailable},
         ])
 
+    def test_change_check_state_names_its_judged_commit(self) -> None:
+        head = self.git("rev-parse", "HEAD").stdout.strip()
+        result = self.run_qg("check", "--json", "--only", "tree", "--diff-base", head)
+        self.assertEqual(result.returncode, 0, output(result))
+        document = self.parse_json(result)
+        reason = "fixture failure"
+        report_array(document, "checks").append({
+            "id": "fails-first", "adapter": "fails_first", "execution": "completed", "outcome": "fail",
+            "satisfied": False, "reason": reason, "findings": [{"subject": "fixture", "blocking": True}],
+        })
+        self.add_guidance(document)
+        snapshot = self._map_document(document)
+
+        states = report_object(snapshot, "check_states")
+        self.assertEqual(report_object(states, "fails-first").get("judged_from"), head)
+        self.assertNotIn("judged_from", report_object(states, "tree"))
+        verdict = report_rows(snapshot, "rows")[0]
+        row = next(row for row in _walk_rows([verdict])
+                   if "preview" in row and "fails-first" in report_strings(row, "columns"))
+        line = _row_text(row, report_object(snapshot, "row_layouts"))
+        self.assertTrue(line.endswith(f" — {reason} · judged from {head}"), line)
+        lines = self.outline_lines(self.base / "snapshot.json", "--section", "1", "--depth", "3")
+        self.assertIn(line, [entry.strip() for entry in lines])
+
+        del document["diff_base"]
+        snapshot = self._map_document(document)
+        self.assertNotIn("judged_from", report_object(snapshot, "check_states", "fails-first"))
+
     def test_map_matches_ranked_rows_to_their_findings(self) -> None:
         result = self.run_qg("check", "--json", "--only", "tree")
         self.assertEqual(result.returncode, 0, output(result))

@@ -719,9 +719,11 @@ def _check_baselines(view: _View, snapshot: _Data, check: str) -> None:
 def _check(view: _View, snapshot: _Data, check: str, report: _Data) -> None:
     state = snapshot.get(_CHECK_STATES).get(check)
     status, reason = state.get(_STATE).text(), state.get("reason").string()
+    commit = state.get("judged_from").string()
+    detail = " · ".join(filter(None, (reason, f"judged from {commit}" if commit else None)))
     heading_counts, body_counts = _check_counts(snapshot.get(_FINDING_TOTALS).get(check))
     body = view.row(
-        ("status", status), ("name", check), ("count", heading_counts), ("detail", reason or None),
+        ("status", status), ("name", check), ("count", heading_counts), ("detail", detail),
         kind=_status_kind(status, default="heading"), preview=0 if status == "pass" else 3,
     )
     adapter = report.get("adapter").string() or ""

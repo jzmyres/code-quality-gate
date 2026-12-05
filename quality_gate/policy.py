@@ -312,6 +312,11 @@ class PolicyAdapter(Protocol):
         ...
 
     @property
+    def change_check(self) -> bool:
+        """Indicate whether the adapter judges a change from a diff base."""
+        ...
+
+    @property
     def requires_adapter(self) -> str | None:
         """Identify the adapter that must supply prerequisite evidence."""
         ...

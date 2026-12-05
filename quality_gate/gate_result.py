@@ -2803,11 +2803,23 @@ def _map_finding_summary(findings: dict[str, list[_MapFinding]]) -> _Record:
 
 
 def _map_check_reports(checks: list[_MapCheck], layers: list[JsonObject]) -> MapChecks:
+    omissions = _omissions(checks, layers)
     return {
-        **_omissions(checks, layers),
+        "not_run": omissions["not_run"],
+        "not_measured": omissions["not_measured"],
         "failed_checks": [check["id"] for check in checks if not check["satisfied"]],
         "checks": [_check_summary(check) for check in checks],
     }
+
+
+def _change_check_bases(source: _MapInput) -> dict[str, str]:
+    match source.run["diff_base"]:
+        case {"commit": str() as commit}:
+            return {
+                check["id"]: commit for check in source.checks
+                if (adapter := check.get("map_adapter")) is not None and adapter.change_check
+            }
+    return {}
 
 
 def _require_verdicts(document: JsonObject, success_decisions: Mapping[str, str]) -> None:
@@ -2854,7 +2866,9 @@ def _project_map(
     modules = _map_tree(parsed, findings, edges["module_graph_edges"], survey_definitions)
     snapshot["modules"] = modules
     relations = MapRelationInput(modules, edges, history)
-    snapshot.update(derive_map(reports, layers, plan["layers"], findings, relations))
+    snapshot.update(derive_map(
+        {**reports, "judged_from": _change_check_bases(parsed)}, layers, plan["layers"], findings, relations,
+    ))
     return snapshot
 
 

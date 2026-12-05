@@ -139,12 +139,13 @@ class CheckOmission(TypedDict):
 
 
 class MapChecks(TypedDict):
-    """Check reports, unsatisfied verdicts and omission ledgers."""
+    """Check reports, unsatisfied verdicts, omission ledgers and change bases."""
 
     not_run: list[CheckOmission]
     not_measured: list[CheckOmission]
     failed_checks: list[str]
     checks: list[JsonObject]
+    judged_from: NotRequired[dict[str, str]]
 
 
 type RankedMapRow = dict[str, JsonValue | list[MapFinding]]
@@ -179,6 +180,7 @@ class PlanLayer(TypedDict):
 class _CheckState(TypedDict):
     state: str
     reason: NotRequired[str]
+    judged_from: NotRequired[str]
 
 
 class _Unavailable(TypedDict):
@@ -210,9 +212,7 @@ def _report_state(report: JsonObject, passing_state: str) -> _CheckState:
     return state
 
 
-def _check_states(
-    reports: MapChecks, members: dict[str, list[str]],
-) -> dict[str, _CheckState]:
+def _check_states(reports: MapChecks, members: dict[str, list[str]]) -> dict[str, _CheckState]:
     failures = dict.fromkeys(reports["failed_checks"], "fail")
     states = {
         (check := field(row["id"], str, "checks.id")): _report_state(row, failures.get(check, "pass"))
@@ -220,6 +220,8 @@ def _check_states(
     }
     for rows, state in ((reports["not_run"], "not run"), (reports["not_measured"], "not measured")):
         states.update({row["check"]: _CheckState(state=state, reason=row["reason"]) for row in rows})
+    for check, commit in reports.get("judged_from", {}).items():
+        states[check]["judged_from"] = commit
     for check in chain.from_iterable(members.values()):
         states.setdefault(check, {"state": "not measured", "reason": "no check report in result"})
     return states
