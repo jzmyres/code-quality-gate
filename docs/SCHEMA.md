@@ -1638,6 +1638,18 @@ Addressable rows have one of these `node` objects.
 | Module | `{"module": NAME}` |
 | File | `{"file": PATH}` |
 | Function | `{"function": SUBJECT, "file": PATH}` |
+| Located finding or ranked item | `{"file": PATH, "line": N}` with a start line, `{"file": PATH}` otherwise |
+
+A finding row uses its first recorded location. A ranked item uses its saved
+location, taking the line from the matched finding when available. Rows without
+a location omit `node`.
+
+Relation lines for Uses, Used by, Imports, Imported by, Changes with, Rows,
+and history coupling pairs have a `links` array when they name a module or file.
+Each entry has a `node` of `{"module": NAME}` or `{"file": PATH}` and zero-based
+`start` and exclusive `end` offsets measured in Unicode code points of the row's
+`text`. The span covers the displayed name. Each occurrence has its own entry,
+in text order.
 
 Module, file, and function rows also have `cells`, keyed by `crap`, `complexity`,
 `coverage`, `churn`, `hotspot`, `findings`, and `lines`. Each cell has

@@ -1,9 +1,14 @@
 """Build the display rows saved in a repository map."""
 from __future__ import annotations
 
+import re
+from collections.abc import Callable
+from typing import TypedDict
+
 from .json_input import JsonObject, JsonValue, array, field, mapping
 
 _MISSING = "not measured"
+_RANKED_SPAN = re.compile(r"(.+?):([0-9]+)(?:-[0-9]+)?(?:; |\Z)", re.DOTALL)
 
 _ACTIVE_LAYER = "active_layer"
 _BASE = "base"
@@ -202,12 +207,30 @@ def _plain(text: str) -> str:
     )
 
 
+class _LinkText:
+    def __init__(self, text: str) -> None:
+        self.text = text
+        self.links: list[JsonValue] = []
+
+    def add_link(self, target: str, name: str | None) -> None:
+        start = len(self.text)
+        self.text += _MISSING if name is None else name
+        if name:
+            self.links.append({"start": start, "end": len(self.text), "node": {target: name}})
+
+
 class _View:
     def __init__(self, rows: list[JsonValue]) -> None:
         self.rows = rows
 
-    def line(self, text: str, *, kind: str = "detail") -> None:
-        self.rows.append({"text": _plain(text), "open": False, "kind": kind})
+    def line(self, text: str, *, kind: str = "detail", links: list[JsonValue] | None = None) -> None:
+        row: JsonObject = {"text": _plain(text), "open": False, "kind": kind}
+        if links:
+            row["links"] = links
+        self.rows.append(row)
+
+    def linked_line(self, text: _LinkText) -> None:
+        self.line(text.text, links=text.links)
 
     def row(
         self, title: str, *, opened: bool = False, kind: str = "heading", **fields: JsonValue,
@@ -270,30 +293,36 @@ def _index(record: _Data, key: str) -> dict[str, _Data]:
     return {item.get(key).text(): item for item in record.items()}
 
 
-def _relations(record: _Data, collection: str, name: str) -> str:
-    if (unavailable := record.unavailable()) is not None:
-        return unavailable
-    rows = record.get(collection)
-    if rows.value is None:
-        return _MISSING
-    return ", ".join(
-        f"{row.get(name).text()} {_number(row.get('count').integer())}" for row in rows.items()
-    ) or "—"
+def _relation_count(record: _Data) -> str:
+    return _number(record.get("count").integer())
 
 
 def _shared(record: _Data) -> str:
     degree = _percent(record.get("degree").number(), 0)
     shared = _count(record.get("shared_revisions").integer(), "shared revision")
-    return f"{record.get('path').text()} {degree}, {shared}"
+    return f"{degree}, {shared}"
 
 
-def _changes(record: _Data) -> str:
+def _relation_items(text: _LinkText, record: _Data, collection: str) -> list[_Data]:
     if (unavailable := record.unavailable()) is not None:
-        return unavailable
-    files = record.get("files")
-    if files.value is None:
-        return _MISSING
-    return ", ".join(_shared(item) for item in files.items()) or "—"
+        text.text += unavailable
+        return []
+    rows = record.get(collection)
+    items = rows.items()
+    if not items:
+        text.text += _MISSING if rows.value is None else "—"
+    return items
+
+
+def _relations(
+    text: _LinkText, record: _Data, target: str, suffix: Callable[[_Data], str] = _relation_count,
+) -> None:
+    collection, name = (_MODULES, "module") if target == "module" else ("files", "path")
+    for index, row in enumerate(_relation_items(text, record, collection)):
+        if index:
+            text.text += ", "
+        text.add_link(target, row.get(name).string())
+        text.text += f" {suffix(row)}"
 
 
 def _metric(record: _Data, percent_scale: int | None) -> JsonObject:
@@ -322,6 +351,18 @@ def _location(record: _Data) -> str:
     if start is None:
         return path
     return f"{path}:{start}" if end in (None, start) else f"{path}:{start}–{end}"
+
+
+class _LocationNodeField(TypedDict, total=False):
+    node: JsonObject
+
+
+def _location_node(location: _Data) -> _LocationNodeField:
+    path = location.get("path").string()
+    if not path:
+        return {}
+    line = location.get(_START_LINE).integer()
+    return {"node": {"file": path} if line is None else {"file": path, "line": line}}
 
 
 def _without_path(subject: str, location: _Data) -> str:
@@ -374,14 +415,18 @@ def _finding_message(view: _View, finding: _Data) -> None:
             view.line(f"{label.capitalize()}  {message}")
 
 
+def _first_location(location: _Data, locations: list[_Data]) -> _Data:
+    return next(iter(locations), location) if location.value is None else location
+
+
 def _finding(view: _View, check: str, item: _Data) -> None:
     finding = item.get("finding")
     kind = item.get("kind").text()
     locations = item.get(_LOCATIONS).items()
-    location = item.get(_LOCATION)
-    if location.value is None:
-        location = next(iter(locations), location)
-    body = view.row(_finding_heading(check, kind, finding, location), kind="finding")
+    location = _first_location(item.get(_LOCATION), locations)
+    body = view.row(
+        _finding_heading(check, kind, finding, location), kind="finding", **_location_node(location),
+    )
     covered = finding.get(_COVERED_BY_BASELINE).flag()
     body.line(f"Check  {check}")
     _finding_message(body, finding)
@@ -486,8 +531,12 @@ def _file(view: _View, name: str, path: str, file: _Data, snapshot: _Data) -> No
         _heading(name, cells), node={"file": path}, cells=cells, addressed_text=_plain(_heading(path, cells)),
     )
     for label, key in (("Imports", "imports"), ("Imported by", "imported_by")):
-        body.line(f"{label}  {_relations(file.get(key), 'files', 'path')}")
-    body.line(f"Changes with  {_changes(file.get('changes_with'))}")
+        text = _LinkText(f"{label}  ")
+        _relations(text, file.get(key), "file")
+        body.linked_line(text)
+    changes = _LinkText("Changes with  ")
+    _relations(changes, file.get("changes_with"), "file", _shared)
+    body.linked_line(changes)
     functions = file.get("functions")
     if functions.value is None:
         body.line(f"Functions  {_MISSING}")
@@ -532,8 +581,10 @@ def _module(view: _View, module: _Data, snapshot: _Data) -> None:
     title = f"{name}  ({_count(files, 'file')})"
     cells = _cells(module)
     body = view.row(_heading(title, cells), node={"module": name}, cells=cells)
-    body.line(f"Uses  {_relations(module.get('uses'), _MODULES, 'module')}")
-    body.line(f"Used by  {_relations(module.get('used_by'), _MODULES, 'module')}")
+    for label, key in (("Uses", "uses"), ("Used by", "used_by")):
+        text = _LinkText(f"{label}  ")
+        _relations(text, module.get(key), "module")
+        body.linked_line(text)
     _tree(body, module.get("tree"), snapshot, _index(module.get("files"), "path"))
     _node_findings(body, module.get(_FINDINGS))
     _node_evidence(body, module, (
@@ -644,12 +695,25 @@ def _check(view: _View, snapshot: _Data, check: str, report: _Data) -> None:
     _check_findings(body, snapshot, check)
 
 
+def _ranked_node(row: _Data, location: str | None) -> _LocationNodeField:
+    if not location:
+        return {}
+    for item in row.get(_FINDINGS).items():
+        first = _first_location(item.get(_LOCATION), item.get(_LOCATIONS).items())
+        if target := _location_node(first):
+            return target
+    if span := _RANKED_SPAN.match(location):
+        return {"node": {"file": span[1], "line": int(span[2])}}
+    return {"node": {"file": location}}
+
+
 def _ranked(view: _View, rows: list[_Data]) -> None:
     for rank, row in enumerate(rows, 1):
         check = row.get("check").text()
         score = _number(row.get("churn_x_value").number())
-        location = row.get(_LOCATION).string() or "No source location"
-        body = view.row(f"{rank:2}  {check:16} {score:>8}  {location}")
+        location = row.get(_LOCATION).string()
+        display = location or "No source location"
+        body = view.row(f"{rank:2}  {check:16} {score:>8}  {display}", **_ranked_node(row, location))
         _evidence_fields(body, row, (_FINDINGS,))
 
 
@@ -729,18 +793,22 @@ def _verdict(view: _View, snapshot: _Data) -> None:
     _approach(view, snapshot)
 
 
-def _row_module(name: str, modules: dict[str, _Data]) -> str:
-    module = modules.get(name, _Data(None, _MODULES))
+def _row_module(text: _LinkText, name: _Data, modules: dict[str, _Data]) -> None:
+    module = modules.get(name.text(), _Data(None, _MODULES))
     files, lines = _module_size(module)
-    uses = _relations(module.get("uses"), _MODULES, "module")
-    return f"{name} ({_count(files, 'file')}, {_count(lines, 'line')})  uses: {uses}"
+    text.add_link("module", name.string())
+    text.text += f" ({_count(files, 'file')}, {_count(lines, 'line')})  uses: "
+    _relations(text, module.get("uses"), "module")
 
 
-def _component(record: _Data, modules: dict[str, _Data]) -> str:
+def _component(text: _LinkText, record: _Data, modules: dict[str, _Data]) -> None:
     names = record.items()
-    return ("cycle  " if len(names) > 1 else "") + "  |  ".join(
-        _row_module(name.text(), modules) for name in names
-    )
+    if len(names) > 1:
+        text.text += "cycle  "
+    for index, name in enumerate(names):
+        if index:
+            text.text += "  |  "
+        _row_module(text, name, modules)
 
 
 def _isolated(view: _View, record: _Data) -> None:
@@ -751,13 +819,21 @@ def _isolated(view: _View, record: _Data) -> None:
     elif names:
         body = view.row("No recorded dependencies:", opened=True, inline=True)
         for name in names:
-            body.line(name.text())
+            text = _LinkText("")
+            text.add_link("module", name.string())
+            body.linked_line(text)
 
 
-def _dependency_row(record: _Data, modules: dict[str, _Data]) -> str:
+def _dependency_row(record: _Data, modules: dict[str, _Data]) -> _LinkText:
     components = record.get("components")
-    members = "  ·  ".join(_component(component, modules) for component in components.items())
-    return f"{_number(record.get('row').integer())}  {members if components.value is not None else _MISSING}"
+    text = _LinkText(f"{_number(record.get('row').integer())}  ")
+    if components.value is None:
+        text.text += _MISSING
+    for index, component in enumerate(components.items()):
+        if index:
+            text.text += "  ·  "
+        _component(text, component, modules)
+    return text
 
 
 def _rows(view: _View, record: _Data, modules: dict[str, _Data]) -> None:
@@ -770,7 +846,7 @@ def _rows(view: _View, record: _Data, modules: dict[str, _Data]) -> None:
     if rows.value is None:
         body.line(_MISSING)
     for row in rows.items():
-        body.line(_dependency_row(row, modules))
+        body.linked_line(_dependency_row(row, modules))
     _isolated(body, record)
 
 
@@ -787,8 +863,11 @@ def _coupling(view: _View, record: _Data) -> None:
     for pair in pairs:
         degree = _percent(pair.get("degree").number(), 0)
         shared = _number(pair.get("shared_revisions").integer())
-        left, right = pair.get("left").text(), pair.get("right").text()
-        body.line(f"{degree:>6}  {shared:>4} shared  {left} ↔ {right}")
+        text = _LinkText(f"{degree:>6}  {shared:>4} shared  ")
+        text.add_link("file", pair.get("left").string())
+        text.text += " ↔ "
+        text.add_link("file", pair.get("right").string())
+        body.linked_line(text)
 
 
 def _structure(view: _View, snapshot: _Data) -> None:

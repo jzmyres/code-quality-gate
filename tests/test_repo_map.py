@@ -166,6 +166,41 @@ class RepoMapTests(FixtureCase):
             for source in report_rows(module, "files"):
                 self.assertIn({"file": source["path"]}, nodes)
 
+    def test_rows_carry_link_targets(self) -> None:
+        source, target = "tests/test_sample.py", "pkg/loader.py"
+        document = self.parse_json(self.run_qg("check", "--json", "--only", "tree"))
+        tree = self.check_by_id(document, "tree")
+        report_object(tree, "measurement")["edges"] = [
+            {"source": source, "target": target, "line": 2, "kind": "import"},
+        ]
+        tree["findings"] = [{"subject": "fixture finding", "blocking": True, "locations": [
+            {"path": source, "start_line": 2, "end_line": 3},
+        ]}]
+        report_array(document, "checks").append({
+            **tree, "id": "change-hub", "adapter": "change_hub", "measurement": {},
+            "findings": [{"subject": source, "blocking": True}],
+        })
+        self.add_guidance(document)
+        snapshot = self._map_document(document)
+        modules = report_rows(snapshot, "rows")[2]
+        module = next(row for row in report_rows(modules, "children")
+                      if row.get("node") == {"module": "tests"})
+        children = report_rows(module, "children")
+
+        for check, node in (("tree", {"file": source, "line": 2}), ("change-hub", {"file": source})):
+            with self.subTest(row="finding", check=check):
+                group = next(row for row in children if report_text(row, "text").startswith(f"{check}  "))
+                finding = next(row for row in report_rows(group, "children") if row["kind"] == "finding")
+                self.assertEqual(finding.get("node"), node)
+
+        with self.subTest(row="uses"):
+            uses = next(row for row in children if report_text(row, "text").startswith("Uses  "))
+            self.assertIn("links", uses)
+            link, = report_rows(uses, "links")
+            start, end = report_field(link, int, "start"), report_field(link, int, "end")
+            self.assertEqual(report_text(uses, "text")[start:end], "pkg")
+            self.assertEqual(link["node"], {"module": "pkg"})
+
     def test_outline_reads_saved_rows(self) -> None:
         head = self.git("rev-parse", "HEAD").stdout.strip()
         path, snapshot = self.outline_snapshot("--only", "tree", "--diff-base", head)
