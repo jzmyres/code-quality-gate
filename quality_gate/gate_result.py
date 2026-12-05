@@ -69,7 +69,6 @@ from .policy import (
     UnsupportedError,
     UsageError,
     policy_order,
-    required_text,
 )
 from .ratchet import (
     STALE_BASELINE_ENTRY,
@@ -1170,7 +1169,7 @@ def _root_causes(
 ) -> list[str]:
     """The root check ids an unsatisfied check's failure comes from."""
     roots: set[str] = set()
-    for required in required_text(config.checks[identifier]):
+    for required in config.checks[identifier].required:
         if check_unsatisfied(by_id.get(required)):
             roots.update(_root_causes(config, required, by_id))
     if not roots:

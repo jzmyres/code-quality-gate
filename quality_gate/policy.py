@@ -992,11 +992,6 @@ def test_check_dependencies(
     ]
 
 
-def required_text(check: CheckDef) -> list[str]:
-    """Describe the prerequisite check in errors about missing or incompatible evidence."""
-    return list(check.required)
-
-
 def policy_order(config: Config, needed: set[str]) -> list[str]:
     """Order selected checks and their transitive prerequisites according to the policy."""
     return [identifier for identifier in config.checks if identifier in needed]
