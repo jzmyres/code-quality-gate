@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import time
+from argparse import Namespace
 from collections.abc import Callable, Iterator
 from importlib import import_module
 from pathlib import Path
@@ -73,6 +74,10 @@ class _WorkerOutput(TypedDict, total=False):
     qg_test_cost: list[_Timing]
 
 
+class _EarlyConfig(Protocol):
+    known_args_namespace: Namespace
+
+
 class _Recorder:
     def __init__(self, config: _Config) -> None:
         self.config = config
@@ -87,6 +92,21 @@ class _Recorder:
     @staticmethod
     def add_report_option(parser: _Parser) -> None:
         parser.addoption("--qg-cost-report")
+
+    @staticmethod
+    def load_initial_conftests(early_config: _EarlyConfig, args: list[str]) -> None:
+        """Keep xdist's own scratch directories in the gate-owned evidence directory.
+
+        Assumes the adapter places --qg-cost-report inside <evidence>/data/.
+        """
+        options = vars(early_config.known_args_namespace)
+        if (
+            not os.environ.get("PYTEST_XDIST_WORKER")
+            and (options.get("tx") or options.get("numprocesses"))
+            and options.get("basetemp") is None
+        ):
+            evidence = Path(options["qg_cost_report"]).parent.parent
+            args.insert(0, f"--basetemp={evidence / 'pytest-temp'}")
 
     @classmethod
     def configure(cls, config: _Config) -> None:
@@ -236,4 +256,5 @@ def _not_run(name: str, source: tuple[str, int], condition: str | None) -> _Timi
 
 
 pytest_addoption = _Recorder.add_report_option
+pytest_load_initial_conftests = _Recorder.load_initial_conftests
 pytest_configure = _Recorder.configure

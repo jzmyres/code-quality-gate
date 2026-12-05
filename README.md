@@ -1133,6 +1133,7 @@ Notes:
   in the dependent Python CRAP check. The tests result reports the coverage mode and the cores used,
   or gives a reason when the core registry cannot be read. Python CRAP baselines use
   `python-lines/1` for line coverage and `python-lines-branches/1` for branch coverage.
+  Pytest-xdist uses a gate-owned scratch directory when no `--basetemp` is configured.
   Test-cost confirmation runs a single pytest node ID in a fresh process without xdist workers.
 * A `python_crap` check needs `requires`, naming one `python_tests` check declared earlier in the
   policy, and may name a `baseline` path, which must exist; without one it accepts no baseline
