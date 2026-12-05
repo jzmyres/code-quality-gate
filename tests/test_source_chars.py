@@ -16,7 +16,7 @@ from support import (
 )
 
 from quality_gate.policy import GateError
-from quality_gate.ratchet import Finding
+from quality_gate.ratchet import Finding, Location
 from quality_gate.source_chars import _measure_source_chars
 
 __all__ = ()
@@ -86,18 +86,9 @@ class MeasurementTests(FixtureCase):
                         "line": 2,
                         "column": 3,
                         "codepoint": label,
-                        "occurrences": [
-                            {
-                                "path": "pkg/mod.py",
-                                "line": 2,
-                                "column": 3,
-                                "codepoint": label,
-                            }
-                        ],
                     },
                 )
-                self.assertEqual((finding.locations or ())[0].path, "pkg/mod.py")
-                self.assertEqual((finding.locations or ())[0].start_line, 2)
+                self.assertEqual(finding.locations, (Location("pkg/mod.py", 2, 2),))
 
     def test_repeated_code_points_are_one_counted_finding(self) -> None:
         findings = self.findings_for(b"\x00a\x00\n")
@@ -106,10 +97,43 @@ class MeasurementTests(FixtureCase):
         self.assertEqual(finding.value, 2)
         self.assertEqual(finding.location, "pkg/mod.py:1:1")
         self.assertEqual(
-            [item["column"] for item in report_rows(finding.measurement, "occurrences")],
-            [1, 3],
+            finding.measurement,
+            {
+                "path": "pkg/mod.py",
+                "line": 1,
+                "column": 1,
+                "codepoint": "U+0000",
+            },
         )
-        self.assertEqual(len(finding.locations or ()), 2)
+        self.assertEqual(finding.locations, (Location("pkg/mod.py", 1, 1),))
+
+    def test_consecutive_lines_merge_into_one_location_range(self) -> None:
+        findings = self.findings_for(b"\x00a\x00\n\x00\n\x00\nok\n\x00\n\x00\n")
+        self.assertEqual(len(findings), 1)
+        self.assertEqual(
+            findings[0].locations,
+            (Location("pkg/mod.py", 1, 3), Location("pkg/mod.py", 5, 6)),
+        )
+
+    def test_finding_lists_each_occurrence_once(self) -> None:
+        findings = self.findings_for(b"\x00a\x00\n\x00\n")
+        self.assertEqual(len(findings), 1)
+        finding = findings[0]
+        self.assertEqual(
+            finding.measurement,
+            {
+                "path": "pkg/mod.py",
+                "line": 1,
+                "column": 1,
+                "codepoint": "U+0000",
+            },
+        )
+        self.assertEqual(finding.locations, (Location("pkg/mod.py", 1, 2),))
+
+    def test_value_still_counts_every_occurrence(self) -> None:
+        findings = self.findings_for(b"\x00a\x00\n\x00\n\x00\nok\n\x00\n")
+        self.assertEqual(len(findings), 1)
+        self.assertEqual(findings[0].value, 5)
 
     def test_rejected_range_boundaries_are_exact(self) -> None:
         rejected = ("\u0080", "\u009f", "\u202a", "\u2069")

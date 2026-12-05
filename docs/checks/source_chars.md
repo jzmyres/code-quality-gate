@@ -25,9 +25,10 @@ cannot be tuned to one case. `scope = "all"` is the default and scans the whole 
 scan is cheap enough for every run. `scope = "changed"` limits it to files changed from `base` and,
 when enabled, untracked files. An invalid base is a check error, never a pass.
 
-Each finding has a `subject` of `PATH:U+XXXX`, a `value` equal to the number of occurrences, a
-`location` of `PATH:LINE:COLUMN` for the first occurrence, and a `measurement` containing that same
-path, line, column and code point plus every occurrence. A `PATH:not-scanned` finding has the path as
+Each finding has a `subject` of `PATH:U+XXXX`, a `value` equal to the total number of occurrences, a
+`location` of `PATH:LINE:COLUMN` for the first occurrence, a `measurement` containing that first
+occurrence's `path`, `line`, `column` and `codepoint`, and `locations` merging consecutive lines
+with occurrences into `start_line`–`end_line` ranges. A `PATH:not-scanned` finding has the path as
 its `location` and no line, and its `measurement` holds only that path. The threshold is `0`, so a new
 subject needs a baseline entry:
 
